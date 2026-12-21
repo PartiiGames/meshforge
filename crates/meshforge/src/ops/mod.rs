@@ -59,6 +59,7 @@ mod displace;
 mod dissolve;
 mod extrude;
 mod fill;
+mod fill_groups;
 mod fill_loops;
 #[cfg(any(
     feature = "cloth",

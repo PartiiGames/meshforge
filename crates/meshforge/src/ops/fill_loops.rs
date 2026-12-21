@@ -25,13 +25,12 @@ pub(crate) struct FillOutcome {
     pub unfilled: usize,
 }
 
-/// Steps the exact ear clipping of one outline may take in triangles mode
-/// (about 64 n^2 for an outline of 2048 vertices; see
-/// `ops::fill::MAX_TRIANGULATED_LOOP`); n-gon outlines with holes get
-/// 64 n^2, at least this and at most [`MAX_NGON_HOLES_WORK`].
+/// Fewest steps the exact ear clipping of one outline (with its holes)
+/// gets; it gets 64 n^2 for n vertices in all, up to
+/// [`MAX_NGON_HOLES_WORK`].
 const FILL_WORK: u64 = 1 << 28;
 
-/// Most steps an n-gon outline with holes may take (64 n^2 for 8192
+/// Most steps one outline with its holes may take (64 n^2 for 8192
 /// vertices in all): past it the outline is left unfilled (reported).
 const MAX_NGON_HOLES_WORK: u64 = 1 << 32;
 
@@ -185,20 +184,14 @@ pub(crate) fn fill_loops_with(
         let outer = q(o);
         let hs: Vec<Vec<(IP, u32)>> = owned[k].iter().map(|&h| q(h)).collect();
         let n: usize = outer.len() + hs.iter().map(Vec::len).sum::<usize>();
-        // Triangles: a fixed allowance (the `fill` command refuses longer
-        // loops). An n-gon outline with holes (a bisect cap through a
-        // pipe, an n-gon fill around holes) gets 64 n^2 steps, at least the
-        // fixed one and at most MAX_NGON_HOLES_WORK (outlines and holes of
-        // up to 8192 vertices in all), so large caps still fill. An outline the ear clipping
+        // 64 n^2 steps for the outline and its holes together, at least
+        // FILL_WORK and at most MAX_NGON_HOLES_WORK (up to 8192 vertices
+        // in all), so large caps still fill. An outline the ear clipping
         // cannot finish within its allowance is left unfilled.
-        let allowance = if style.triangles {
-            FILL_WORK
-        } else {
-            (n as u64)
-                .saturating_mul(n as u64)
-                .saturating_mul(64)
-                .clamp(FILL_WORK, MAX_NGON_HOLES_WORK)
-        };
+        let allowance = (n as u64)
+            .saturating_mul(n as u64)
+            .saturating_mul(64)
+            .clamp(FILL_WORK, MAX_NGON_HOLES_WORK);
         let mut work = Work::new(allowance);
         let (mut tris, _) = geom::triangulate(&outer, &hs, &mut work);
         if work.over() || tris.len() + 2 < n {

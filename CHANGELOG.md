@@ -38,15 +38,18 @@ For game code written against rc.1, the short upgrade guide is
   loops with one n-gon each (Make Face), triangles with beauty flips
   (Fill; loops inside others stay holes) or `mode: "fan"`, triangles
   around a new vertex at each loop's mean (Make Face then Poke). A loop in
-  the plane of a larger one and strictly inside it is filled with it (as
-  a hole); every other loop is filled along its own normal, so both rims
-  of an open tube, both faces of an opening through a thin panel and
-  holes spread around a curved surface each get their own cap. In
-  triangles mode the triangulation has a fixed work allowance and
-  `mode: "triangles"` is refused (field `mode`) for loops over 2048
-  vertices (`ops::MAX_TRIANGULATED_LOOP`); n-gon outlines with holes get
-  64 n^2 steps (up to about 8192 vertices in all; larger ones are left
-  open with a warning). The face budget counts each loop's vertices plus 2. New
+  the plane of a larger one (every vertex within 1e-4 of its size) and
+  inside it (one vertex strictly inside, no edge touching its outline) is
+  filled with it as a hole; every other loop is filled along its own
+  normal, so both rims of an open tube, both faces of an opening through
+  a thin panel (tapered or not) and holes spread around a curved surface
+  each get their own cap. Loops are matched through grids, so thousands
+  of holes group quickly; if the grouping's work runs out no loop is
+  filled (a warning), so no hole is ever capped over. An outline with its
+  holes gets 64 n^2 triangulation steps (up to about 8192 vertices in
+  all; larger ones are left open with a warning), and `mode: "triangles"`
+  is refused (field `mode`) for loops over 2048 vertices
+  (`ops::MAX_TRIANGULATED_LOOP`). The face budget counts each loop's vertices plus 2. New
   corners take the UVs and colours of the faces around the loop (as Make
   Face does), also for bisect's cap and grid fill; a fan centre or grid
   inside blends them. **`grid_fill`** (command, `ops::grid_fill`): a quad

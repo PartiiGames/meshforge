@@ -258,18 +258,20 @@ fn an_opening_through_a_thin_panel_gets_a_cap_on_each_face() {
     let h = 0.005f32;
     let sq =
         |r: f32, z: f32| -> Vec<Point3> { vec![[-r, -r, z], [r, -r, z], [r, r, z], [-r, r, z]] };
-    let mut p = sq(1.0, h); // 0..4 front outer
-    p.extend(sq(0.5, h)); // 4..8 front inner
-    p.extend(sq(1.0, -h)); // 8..12 back outer
-    p.extend(sq(0.5, -h)); // 12..16 back inner
-    let mut faces: Vec<Vec<u32>> = Vec::new();
-    for i in 0..4u32 {
-        let j = (i + 1) % 4;
-        faces.push(vec![i, j, 4 + j, 4 + i]);
-        faces.push(vec![8 + i, 12 + i, 12 + j, 8 + j]);
-        faces.push(vec![j, i, 8 + i, 8 + j]);
-    }
-    for tri in [false, true] {
+    // Straight through, and tapered (the back opening 0.9 m, inside the
+    // front one seen along the panel, but 1 cm off its plane).
+    for (back, tri) in [(0.5, false), (0.5, true), (0.45, false), (0.45, true)] {
+        let mut p = sq(1.0, h); // 0..4 front outer
+        p.extend(sq(0.5, h)); // 4..8 front inner
+        p.extend(sq(1.0, -h)); // 8..12 back outer
+        p.extend(sq(back, -h)); // 12..16 back inner
+        let mut faces: Vec<Vec<u32>> = Vec::new();
+        for i in 0..4u32 {
+            let j = (i + 1) % 4;
+            faces.push(vec![i, j, 4 + j, 4 + i]);
+            faces.push(vec![8 + i, 12 + i, 12 + j, 8 + j]);
+            faces.push(vec![j, i, 8 + i, 8 + j]);
+        }
         let mut m = Mesh::from_polygons(&p, &faces).unwrap();
         let loops: Vec<HalfEdgeId> = m.boundary_loops().into_iter().map(|l| l[0]).collect();
         assert_eq!(loops.len(), 2);
@@ -316,5 +318,106 @@ fn ten_thousand_holes_in_a_grid_fill_within_the_grouping_budget() {
     assert_eq!(m.boundary_loops().len(), 1, "only the grid's border");
     for &f in &r.faces {
         assert!(m.face_normal(f)[2] > 0.99, "caps face up like the grid");
+    }
+}
+
+#[test]
+fn an_outline_with_a_thousand_holes_gets_one_cap_around_them() {
+    // An open drum (a 4096-gon rim at z = 0, walls and a floor) with 1000
+    // blind square holes (rims at z = 0, inward walls and a floor) inside
+    // the rim: one cap with 1000 holes, no face over any hole.
+    let (n, r) = (4096u32, 10.0f32);
+    let mut p: Vec<Point3> = Vec::new();
+    for z in [0.0f32, -1.0] {
+        for i in 0..n {
+            let t = std::f32::consts::TAU * i as f32 / n as f32;
+            p.push([r * t.cos(), r * t.sin(), z]);
+        }
+    }
+    let mut faces: Vec<Vec<u32>> = vec![(n..2 * n).rev().collect()];
+    for i in 0..n {
+        let j = (i + 1) % n;
+        faces.push(vec![n + i, n + j, j, i]);
+    }
+    let a = 0.05f32;
+    let mut holes = 0;
+    for gy in 0..25 {
+        for gx in 0..40 {
+            let (cx, cy) = (
+                -6.0 + 12.0 * gx as f32 / 39.0,
+                -6.0 + 12.0 * gy as f32 / 24.0,
+            );
+            let b = p.len() as u32;
+            for z in [0.0f32, -0.5] {
+                p.extend([
+                    [cx - a, cy - a, z],
+                    [cx + a, cy - a, z],
+                    [cx + a, cy + a, z],
+                    [cx - a, cy + a, z],
+                ]);
+            }
+            for i in 0..4u32 {
+                let j = (i + 1) % 4;
+                faces.push(vec![b + i, b + j, b + 4 + j, b + 4 + i]);
+            }
+            faces.push(vec![b + 4, b + 5, b + 6, b + 7]);
+            holes += 1;
+        }
+    }
+    assert_eq!(holes, 1000);
+    let mut m = Mesh::from_polygons(&p, &faces).unwrap();
+    m.validate().unwrap();
+    let loops: Vec<HalfEdgeId> = m.boundary_loops().into_iter().map(|l| l[0]).collect();
+    assert_eq!(loops.len(), 1001);
+    let res = fill_holes(&mut m, &loops, false, false).unwrap();
+    m.validate().unwrap();
+    assert_eq!(res.unfilled, 0);
+    // An outline of n and 1000 holes of 4, triangulated: n + 4000 + 2000 - 2.
+    assert_eq!(res.faces.len(), n as usize + 4000 + 2000 - 2);
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(m.euler_characteristic(), 2);
+    // No overlap: the cap's area is the rim's minus the holes'.
+    let cap: f64 = res.faces.iter().map(|&f| m.face_area(f) as f64).sum();
+    let rim = 0.5 * n as f64 * (r as f64).powi(2) * (std::f64::consts::TAU / n as f64).sin();
+    let want = rim - 1000.0 * (2.0 * a as f64).powi(2);
+    assert!((cap - want).abs() < 1e-3 * want, "cap {cap} want {want}");
+    for &f in &res.faces {
+        assert!(m.face_normal(f)[2] > 0.99, "the cap faces up");
+    }
+}
+
+#[test]
+fn a_loop_crossing_a_concave_outline_is_not_its_hole() {
+    // A U-shaped outline (two prongs) and a rectangle whose corners lie in
+    // both prongs: its edges cross the notch, so it is no hole of the U;
+    // a rectangle inside one prong is.
+    let u: [[f32; 2]; 8] = [
+        [0.0, 0.0],
+        [5.0, 0.0],
+        [5.0, 3.0],
+        [4.0, 3.0],
+        [4.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 3.0],
+        [0.0, 3.0],
+    ];
+    for (rect, together) in [
+        ([0.5f32, 2.0, 4.5, 2.5], false),
+        ([0.2, 1.5, 0.8, 2.5], true),
+    ] {
+        let mut m = Mesh::new();
+        let outline: Vec<VertId> = u.iter().map(|q| m.add_vertex([q[0], q[1], 0.0])).collect();
+        let [x0, y0, x1, y1] = rect;
+        // Clockwise seen from +Z: a hole.
+        let hole: Vec<VertId> = [[x0, y1], [x1, y1], [x1, y0], [x0, y0]]
+            .iter()
+            .map(|q| m.add_vertex([q[0], q[1], 0.0]))
+            .collect();
+        let g = match crate::ops::fill_groups::groups(&m, &[outline, hole]) {
+            crate::ops::fill_groups::Grouping::Groups(g) => g,
+            crate::ops::fill_groups::Grouping::TooMany => panic!("two loops"),
+        };
+        assert_eq!(g.len(), if together { 1 } else { 2 }, "{rect:?}");
+        assert!(g[0].1[2] > 0.99, "the outline's normal");
     }
 }

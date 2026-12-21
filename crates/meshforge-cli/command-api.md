@@ -4070,14 +4070,16 @@ default true, flipping diagonals towards even triangles), or with a fan
 of triangles around a new vertex at the mean of each loop
 (`"mode":"fan"`, Blender's Make Face then Poke). `loops` names a vertex
 on each loop to fill; without it every open loop is filled. With `ngon`
-and `triangles`, a loop lying in the plane of a larger loop and strictly
-inside it is filled together with it, as a hole in the face around it;
+and `triangles`, a loop lying in the plane of a larger loop and inside
+it (no edge touching its outline) is filled together with it, as a hole
+in the face around it;
 every other loop is filled along its own normal (each rim of an open tube gets
 its own cap). `fan` fills every loop on its own. `triangles` refuses
 (field `mode`) a loop over 2048 vertices; use `ngon` or `fan` there. An
-`ngon` outline with holes inside it is triangulated, taking time that
-grows with the square of its vertices; past about 8000 vertices in all
-it is left open, with a warning. New faces copy the material of the face beside them and
+outline with holes inside it is triangulated, taking time that grows
+with the square of its vertices; past about 8000 vertices in all it is
+left open, with a warning, as are all loops if there are too many to
+sort into outlines and holes. New faces copy the material of the face beside them and
 are selected. Their corners take the UVs (and other corner values) of the
 faces around the loop, edge by edge (as Make Face does); a fan's centre
 corners take the mean of the loop's.

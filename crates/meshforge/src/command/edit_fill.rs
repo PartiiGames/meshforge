@@ -207,7 +207,7 @@ impl Session {
                     let mut warnings = Vec::new();
                     if r.unfilled > 0 {
                         warnings.push(format!(
-                            "fill: {} loop(s) could not be filled (a loop touching itself, fewer than 3 vertices, or a hole outside every outline)",
+                            "fill: {} loop(s) could not be filled (a loop touching itself, fewer than 3 vertices, a hole outside every outline, an outline with holes over about 8000 vertices, or too many loops to sort into outlines and holes)",
                             r.unfilled
                         ));
                     }

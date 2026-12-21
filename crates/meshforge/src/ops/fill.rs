@@ -19,19 +19,16 @@
 use super::fill_loops::{fill_loops_with, inherit_face_layers, CornerSources, FillStyle};
 use super::util::{blend_weights, lerp_value};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
-use crate::math::{add, cross, scale, sub, Point3, Vec3};
+use crate::math::{add, scale, sub, Point3};
 use crate::mesh::Mesh;
 use std::fmt;
 
-/// Longest loop the `fill` command triangulates in mode triangles: there
-/// the exact ear clipping has a fixed work allowance, which loops up to
-/// this size stay well inside, and longer loops are refused. A fan has no
-/// limit, nor has an n-gon fill of a loop without holes (one face); an
-/// n-gon outline with holes is triangulated with an allowance of 64 n^2
-/// steps (time growing with the square of its vertices), so one of more
-/// than about 8192 vertices in all is left unfilled. [`fill_holes`]
-/// itself leaves an outline it cannot finish within its allowance
-/// unfilled.
+/// Longest loop the `fill` command triangulates in mode triangles (longer
+/// ones are refused there). Triangulating an outline with its holes takes
+/// time growing with the square of their vertices: it gets 64 n^2 steps,
+/// so an outline with more than about 8192 vertices in all (an n-gon fill
+/// around holes, a bisect cap through a pipe) is left unfilled. A fan, and
+/// an n-gon fill of a loop without holes (one face), have no limit.
 pub const MAX_TRIANGULATED_LOOP: usize = 2048;
 
 /// What [`fill_holes`] / [`grid_fill`] made.
@@ -85,22 +82,14 @@ fn loop_of(mesh: &Mesh, h: HalfEdgeId) -> Result<Vec<VertId>, FillError> {
         .collect())
 }
 
-/// Newell normal of a vertex loop (unnormalised).
-fn newell(mesh: &Mesh, l: &[VertId]) -> Vec3 {
-    let mut n = [0.0f32; 3];
-    for i in 0..l.len() {
-        let (a, b) = (mesh.position(l[i]), mesh.position(l[(i + 1) % l.len()]));
-        n = add(n, cross(a, b));
-    }
-    n
-}
-
 /// Fills the boundary loops through `loops` (one boundary half-edge per
-/// loop; duplicates of a loop are ignored). Loops are grouped first: a loop
-/// lying in the plane of a larger loop and strictly inside it (a cut
-/// through a hollow part) is filled together with it, along the larger
-/// loop's normal, as a hole; every other loop is filled on its own along
-/// its own normal (the two rims of an open tube each get a cap).
+/// loop; duplicates of a loop are ignored). Loops are grouped first (see
+/// `ops/fill_groups.rs`): a loop lying in the plane of a larger loop and
+/// inside it (a cut through a hollow part) is filled together with it,
+/// along the larger loop's normal, as a hole; every other loop is filled
+/// on its own along its own normal (the two rims of an open tube each get
+/// a cap). If the grouping runs out of work, no loop is filled (all count
+/// in `unfilled`), so no hole is capped over.
 pub fn fill_holes(
     mesh: &mut Mesh,
     loops: &[HalfEdgeId],
@@ -119,187 +108,22 @@ pub fn fill_holes(
     }
     let style = FillStyle { triangles, beauty };
     let mut res = FillResult::default();
-    for (group, n) in coplanar_groups(mesh, &ls) {
+    let groups = match super::fill_groups::groups(mesh, &ls) {
+        super::fill_groups::Grouping::Groups(g) => g,
+        super::fill_groups::Grouping::TooMany => {
+            // Sorting them into outlines and holes ran out of work: fill
+            // none rather than cap a hole over.
+            res.unfilled = ls.len();
+            return Ok(res);
+        }
+    };
+    for (group, n) in groups {
         let gl: Vec<Vec<VertId>> = group.iter().map(|&i| ls[i].clone()).collect();
         let o = fill_loops_with(mesh, &gl, n, style);
         res.faces.extend(o.faces);
         res.unfilled += o.unfilled;
     }
     Ok(res)
-}
-
-/// Pair tests (loop vertices times seed vertices, for the containment
-/// test) [`fill_holes`] spends grouping loops at most; past it the rest of
-/// the loops are filled on their own.
-const GROUP_WORK: u64 = 1 << 26;
-
-/// Groups of loops (indices; groups in order of their seed) to fill
-/// together, each with its seed's normal. Loops are taken largest first
-/// (by the length of their Newell normal, i.e. twice their area); a loop
-/// joins the first group whose seed (its largest loop) it lies in: its
-/// normal parallel or opposite to the seed's within about 10 degrees, its
-/// centroid within 2% of the seed's size of the seed's plane, and every
-/// one of its vertices strictly inside the seed's outline seen along the
-/// seed's normal. Otherwise it seeds a group of its own. Comparing with the
-/// seed (not with any member) keeps loops spread around a curved surface
-/// apart, and the seed's normal (not a sum) never cancels. At most
-/// [`GROUP_WORK`] pair tests are spent; later loops seed their own groups.
-fn coplanar_groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Vec<(Vec<usize>, Vec3)> {
-    struct Info {
-        n: [f64; 3],
-        len: f64,
-        c: [f64; 3],
-        lo: [f64; 3],
-        hi: [f64; 3],
-    }
-    let info: Vec<Info> = ls
-        .iter()
-        .map(|l| {
-            let nv = newell(mesh, l);
-            let n = nv.map(|x| x as f64);
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            let (mut c, mut lo, mut hi) = ([0.0f64; 3], [f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-            for &v in l {
-                let p = mesh.position(v);
-                for a in 0..3 {
-                    c[a] += p[a] as f64;
-                    lo[a] = lo[a].min(p[a] as f64);
-                    hi[a] = hi[a].max(p[a] as f64);
-                }
-            }
-            let m = l.len().max(1) as f64;
-            let len = if len.is_finite() { len } else { 0.0 };
-            Info {
-                n: if len > 0.0 {
-                    n.map(|x| x / len)
-                } else {
-                    [0.0; 3]
-                },
-                len,
-                c: c.map(|x| x / m),
-                lo,
-                hi,
-            }
-        })
-        .collect();
-    let mut order: Vec<usize> = (0..ls.len()).collect();
-    order.sort_by(|&a, &b| info[b].len.total_cmp(&info[a].len).then(a.cmp(&b)));
-    // Seeds: (loop, its outline projected on its plane, 2D basis).
-    type Seed = (usize, Vec<[f64; 2]>, [[f64; 3]; 2]);
-    let mut seeds: Vec<Seed> = Vec::new();
-    let mut members: Vec<Vec<usize>> = Vec::new();
-    let mut work = GROUP_WORK;
-    let cos_limit = 10f64.to_radians().cos();
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    for &i in &order {
-        let li = &info[i];
-        let mut joined = None;
-        if li.len > 0.0 {
-            for (g, (s, outline, basis)) in seeds.iter().enumerate() {
-                let si = &info[*s];
-                if work == 0 {
-                    break;
-                }
-                work -= 1;
-                if dot(li.n, si.n).abs() < cos_limit {
-                    continue;
-                }
-                let size = (0..3).map(|a| si.hi[a] - si.lo[a]).fold(0.0f64, f64::max);
-                let off = [li.c[0] - si.c[0], li.c[1] - si.c[1], li.c[2] - si.c[2]];
-                if dot(off, si.n).abs() > 0.02 * size {
-                    continue;
-                }
-                if (0..3)
-                    .any(|a| li.lo[a] < si.lo[a] - 0.02 * size || li.hi[a] > si.hi[a] + 0.02 * size)
-                {
-                    continue;
-                }
-                let cost = (ls[i].len() as u64).saturating_mul(ls[*s].len() as u64);
-                if work < cost {
-                    work = 0;
-                    break;
-                }
-                work -= cost;
-                let inside_all = ls[i].iter().all(|&v| {
-                    let p = mesh.position(v).map(|x| x as f64);
-                    strictly_inside(outline, [dot(p, basis[0]), dot(p, basis[1])])
-                });
-                if inside_all {
-                    joined = Some(g);
-                    break;
-                }
-            }
-        }
-        match joined {
-            Some(g) => members[g].push(i),
-            None => {
-                let (u, v) = super::fill_loops::plane_basis(if li.len > 0.0 {
-                    li.n.map(|x| x as f32)
-                } else {
-                    [0.0, 0.0, 1.0]
-                });
-                let (u, v) = (u.map(|x| x as f64), v.map(|x| x as f64));
-                let outline = ls[i]
-                    .iter()
-                    .map(|&x| {
-                        let p = mesh.position(x).map(|q| q as f64);
-                        [dot(p, u), dot(p, v)]
-                    })
-                    .collect();
-                seeds.push((i, outline, [u, v]));
-                members.push(vec![i]);
-            }
-        }
-    }
-    seeds
-        .iter()
-        .zip(members)
-        .map(|((s, _, _), mut m)| {
-            m.sort_unstable();
-            let n = if info[*s].len > 0.0 {
-                info[*s].n.map(|x| x as f32)
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-            (m, n)
-        })
-        .collect()
-}
-
-/// `q` inside `poly` and not on its outline (within 1e-9 of its size).
-fn strictly_inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
-    let n = poly.len();
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for p in poly {
-        for a in 0..2 {
-            lo[a] = lo[a].min(p[a]);
-            hi[a] = hi[a].max(p[a]);
-        }
-    }
-    let eps = 1e-9 * (hi[0] - lo[0]).max(hi[1] - lo[1]);
-    let mut c = false;
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + 1) % n]);
-        // On the segment a-b: not strictly inside.
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let l2 = dx * dx + dy * dy;
-        let t = if l2 > 0.0 {
-            (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (ex, ey) = (a[0] + t * dx - q[0], a[1] + t * dy - q[1]);
-        if (ex * ex + ey * ey).sqrt() <= eps {
-            return false;
-        }
-        if (a[1] > q[1]) != (b[1] > q[1]) {
-            let x = a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
-            if q[0] < x {
-                c = !c;
-            }
-        }
-    }
-    c
 }
 
 /// Closes each boundary loop through `loops` (one boundary half-edge per
