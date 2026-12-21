@@ -39,6 +39,9 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++; the optional 
   [feature "bake", default; default-features = false, feature "std"; no dependencies]. A Rust
   port of Morten S. Mikkelsen's MikkTSpace reference code (zlib licence); used for the tangent
   frames of tangent-space normal bakes (crates/meshforge/src/bake/tangent.rs).
+- robust 1.2 (MIT OR Apache-2.0), https://github.com/georust/robust  [always on; no dependencies]:
+  Shewchuk's adaptive-precision orient3d and orient2d predicates (Shewchuk 1997, public domain)
+  for the exact convex hull in crates/meshforge/src/ops/hull.rs
 - faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
   features "std", "sparse-linalg"; sparse Cholesky for crates/meshforge/src/weights]
   - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,

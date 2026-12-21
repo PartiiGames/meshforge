@@ -22,6 +22,7 @@
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
 //! | [`revolve`] | builds a new mesh from a 2D profile (lathe), faces tagged |
+//! | [`convex_hull`] | builds a new mesh: the exact convex hull of points (Quickhull) |
 //! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
 //! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
 //! | [`fit::poke_through`] | read-only: where a garment and a body pass through each other |
@@ -67,6 +68,7 @@ pub mod fit;
     feature = "decimate"
 ))]
 pub mod garment;
+pub mod hull;
 mod inset;
 mod join;
 pub mod loft;
@@ -74,11 +76,17 @@ mod loop_cut;
 mod merge;
 mod mirror;
 mod normals;
+pub(crate) mod rebuild;
+mod separate;
+mod smooth;
+mod spin;
+mod symmetrize;
 pub mod revolve;
 mod self_intersect;
 pub mod shape_tags;
 mod subdivide;
 pub mod sweep;
+pub mod triangulate;
 pub(crate) mod util;
 mod vertex_color;
 
@@ -102,6 +110,7 @@ pub use corner_normals::{corner_normals, NormalMode};
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use extrude::{extrude_faces, ExtrudeResult};
+pub use hull::{convex_hull, convex_hull_mesh_vertices, HullError, HullResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};
@@ -118,7 +127,15 @@ pub use revolve::{
     MAX_PROFILE_POINTS,
 };
 pub use self_intersect::{self_intersections, SelfIntersections};
+pub use separate::{split_by_material, split_loose, split_parts};
+pub use spin::{predict_spin_faces, spin, SpinError, SpinOptions, SpinResult, MAX_SPIN_STEPS};
+pub use symmetrize::{symmetrize, SymmetrizeOptions, SymmetrizeResult};
+pub use smooth::{signed_volume, smooth_vertices, taubin_mu, SmoothOptions, SmoothResult, MAX_SMOOTH_REPEAT};
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};
+pub use triangulate::{
+    triangulate_faces, triangulate_work, tris_to_quads, NgonMethod, MAX_FLIP_CORNERS, QuadMethod, TriangulateResult, TrisToQuadsOptions,
+    TrisToQuadsResult,
+};
 pub use vertex_color::{clear_vertex_colors, paint_vertex_colors, ColorFill, PaintRegion};

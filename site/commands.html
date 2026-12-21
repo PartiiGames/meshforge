@@ -73,6 +73,14 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#subdivide">subdivide</a></li>
 <li class="l3"><a href="#mirror">mirror</a></li>
 <li class="l3"><a href="#merge_by_distance">merge_by_distance</a></li>
+<li class="l3"><a href="#smooth">smooth</a></li>
+<li class="l3"><a href="#separate">separate</a></li>
+<li class="l3"><a href="#triangulate">triangulate</a></li>
+<li class="l3"><a href="#tris_to_quads">tris_to_quads</a></li>
+<li class="l3"><a href="#symmetrize">symmetrize</a></li>
+<li class="l3"><a href="#convex_hull">convex_hull</a></li>
+<li class="l3"><a href="#spin">spin</a></li>
+<li class="l3"><a href="#screw">screw</a></li>
 <li class="l3"><a href="#decimate">decimate</a></li>
 <li class="l3"><a href="#delete_faces">delete_faces</a></li>
 <li class="l3"><a href="#bevel">bevel</a></li>
@@ -271,6 +279,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>action</code></td><td><code>keyframe</code>, <code>sample_action</code>, <code>delete_action</code>, <code>import_gltf</code>: <code>{name, fps, duration, channels, keys, targets, actions}</code> (<code>sample_action</code> adds <code>time</code>, <code>posed</code>)</td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
+<tr><td><code>hull</code></td><td><code>convex_hull</code>: <code>{object, hull_vertices, triangles, faces, interior_points}</code> (<code>triangles</code> before <code>join_triangles</code>, <code>faces</code> after)</td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
 <tr><td><code>contacts</code></td><td><code>check_contacts</code>: <code>{objects, ground, tolerance, contact, intersecting, gap, floating, pairs}</code> (brief replies leave <code>pairs</code> out)</td></tr>
 <tr><td><code>face_groups</code></td><td><code>sweep</code>, <code>pipe</code>: face id ranges <code>[first, count]</code> by part: <code>side</code>, <code>inner</code> (a hollow pipe's inner wall), and on open paths <code>cap_start</code>, <code>cap_end</code></td></tr>
@@ -292,7 +301,7 @@ opting out; the Rust and JS <code>Session</code> APIs stay full by default). The
 non-empty), <code>closed</code>, <code>warnings</code>,
 <code>renumbered</code>, and the payload the command
 exists for: <code>query</code>, <code>uv</code>, <code>edges</code> (bevel), <code>limits</code>, <code>checkpoints</code>, <code>import</code>, <code>points</code>, <code>path_length</code>,
-<code>text</code>, <code>font</code>, <code>material</code>, <code>assigned_faces</code>, <code>tagged_faces</code>, <code>fit</code>, <code>snap</code>, <code>poke_through</code>, <code>glb_bytes</code>, <code>stl_bytes</code>,
+<code>text</code>, <code>font</code>, <code>material</code>, <code>assigned_faces</code>, <code>tagged_faces</code>, <code>fit</code>, <code>snap</code>, <code>poke_through</code>, <code>hull</code>, <code>glb_bytes</code>, <code>stl_bytes</code>,
 <code>path</code>, <code>stats</code> (<code>export_glb</code> only), <code>reverted</code>, <code>reapplied</code>.
 <code>glb_base64</code> and <code>stl_base64</code> read <code>"elided: reply full"</code>: ask with
 <code>"reply":"full"</code> for the bytes <code>face_groups</code> (sweep, pipe, revolve, loft) is
@@ -407,13 +416,22 @@ bounding box and has UVs. <code>center</code> moves it (default origin). <code>n
 defaults to the kind, made unique (<code>cube</code>, <code>cube.1</code>, ...). Passing a
 parameter the kind does not take is an error. Face counts: cube 6, grid
 nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
-segments + 1, torus segments x rings, capsule segments x (2 rings + 1).</p>
+segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
+ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).</p>
+<p><code>ico_sphere</code> (<code>radius</code> 0.5, <code>subdivisions</code> 2, 1..=10; 1 is the
+icosahedron, each step splits every triangle in four and pushes the new
+vertices onto the sphere; poles on Y) and <code>circle</code> (<code>radius</code> 0.5,
+<code>segments</code> 32 vertices, in XZ facing +Y; <code>fill</code> <code>ngon</code> (one polygon,
+default) or <code>triangle_fan</code> (a centre vertex and <code>segments</code> triangles)).
+A circle is always filled: meshes here hold faces, not loose edges.</p>
 <pre><code>{"op":"create_primitive","kind":"cube","name":"box","size":2}</code></pre>
 <pre><code>{"op":"create_primitive","kind":"cube","name":"plank","size":[1.2,0.05,0.3],"center":[0,0.5,0]}</code></pre>
 <pre><code>{"op":"create_primitive","kind":"cylinder","name":"pillar","radius":0.25,"height":3,"segments":24,"center":[2,1.5,0]}</code></pre>
 <pre><code>{"op":"create_primitive","kind":"cone","name":"leaves","radius":0.6,"height":1.4,"segments":8,"center":[0,1.4,0]}</code></pre>
 <pre><code>{"op":"create_primitive","kind":"torus","name":"tyre","radius":0.4,"minor_radius":0.12,"segments":24,"rings":12,"center":[3,0,0]}</code></pre>
 <pre><code>{"op":"create_primitive","kind":"capsule","name":"post","radius":0.1,"height":1.2,"segments":12,"rings":3}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"ico_sphere","name":"pebble","radius":0.2,"subdivisions":3}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"circle","name":"disc","radius":1,"segments":24,"fill":"triangle_fan"}</code></pre>
 <p>Result: <code>{"op":"create_primitive","object":"box","created_objects":["box"],"changed_objects":["box"],"counts":{"vertices":8,"edges":12,"faces":6},"selection":{"domain":"faces","count":0,"ids":[]},"stats":{"tris":12,"vertices":8,"faces":6,"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]}},"history":{"undo":1,"redo":0}}</code></p>
 <p>A cube's faces are 0: -Z, 1: +Z, 2: -Y (bottom), 3: +Y (top), 4: -X, 5: +X.
 Rather than relying on that, select by tag: every primitive tags its faces
@@ -567,6 +585,105 @@ Each level multiplies the face count by about 4.</p>
 <p>Welds vertices closer than <code>distance</code>. Restricted to <code>vertices</code> if given,
 else to the current selection's vertices, else applies to all vertices.</p>
 <pre><code>{"op":"merge_by_distance","object":"box","distance":0.0001}</code></pre>
+<h3 id="smooth">smooth</h3>
+<p>Moves vertices towards the mean of their neighbours (like Blender's
+Smooth Vertices): <code>vertices</code>, or the vertices of <code>faces</code>, else the
+selection's vertices, else all. <code>factor</code> (0.5, 0..=1) is the share of the
+way per pass, <code>repeat</code> (1, up to 1000) the passes; <code>axes</code> (<code>"xyz"</code>) names
+the axes that may change. Open-border vertices move along with the rest
+unless <code>pin_boundary</code>. Plain smoothing shrinks a closed shape;
+<code>preserve_volume</code> scales the moved part back to its volume after every
+pass (like Laplacian Smooth's Preserve Volume), and <code>taubin</code> instead
+follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
+(Taubin 1995), which removes noise without shrinking. Returns
+<code>moved_vertices</code>; warns when nothing moved or the volume could not be kept.</p>
+<pre><code>{"op":"smooth","object":"pebble","factor":0.5,"repeat":10,"taubin":true}</code></pre>
+<h3 id="separate">separate</h3>
+<p>Moves faces into new objects (Blender's Separate). <code>by</code>: <code>selected</code>
+(default; <code>faces</code> or the face selection become one new object), <code>loose</code>
+(every connected part but the first, in face order, becomes its own
+object) or <code>material</code> (every material but the lowest index; faces without
+one count as lowest). The object keeps the rest; vertices shared by both
+sides are copied. New objects are named <code>name</code> (default the object's
+name) made unique (<code>rock.1</code>, <code>rock.2</code>, ...) and keep the skeleton, skin
+weights, UVs, colours, seams, pose and modifiers. With nothing to split
+(one part, one material, or every face chosen) it warns and changes
+nothing. One call makes at most 10000 new objects: above that it fails
+with <code>budget_exceeded</code> (<code>limit_kind</code> <code>objects</code>, field <code>by</code>) before
+anything changes.</p>
+<pre><code>{"op":"separate","object":"tyre","by":"loose"}</code></pre>
+<pre><code>{"op":"separate","object":"disc","faces":[0,1],"name":"slice"}</code></pre>
+<h3 id="triangulate">triangulate</h3>
+<p>Splits faces with more than three corners into triangles: <code>faces</code>, else
+the face selection, else all. <code>quad_method</code>: <code>beauty</code> (default: the
+diagonal giving the larger smallest angle), <code>fixed</code> (corner 0 to 2),
+<code>fixed_alternate</code> (1 to 3), <code>shortest_diagonal</code>, <code>longest_diagonal</code>.
+<code>ngon_method</code>: <code>beauty</code> (default: ear clipping, then edge flips towards
+wider angles; faces over 4096 corners skip the flips) or <code>clip</code> (ear
+clipping only). A convex face becomes a fan when every fan triangle has
+area (straight corners are kept off the fan's apex); otherwise it is
+clipped, so no triangle has zero area. UVs, colours, weights and seams
+carry over; the new triangles are selected when faces were chosen.
+Clipping a face costs up to 4 x its corners squared: when the chosen
+faces add up to more than 268435456 such steps (one non-convex face of
+about 8000 corners) it fails with
+<code>budget_exceeded</code> (<code>limit_kind</code> <code>triangulate_work</code>, field <code>faces</code>) before
+anything changes.</p>
+<pre><code>{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}</code></pre>
+<h3 id="tris_to_quads">tris_to_quads</h3>
+<p>Joins pairs of neighbouring triangles into quads, flattest and squarest
+pairs first (Blender's Tris to Quads): <code>faces</code>, else the face selection,
+else all. A pair joins when the angle between its normals is at most
+<code>face_threshold_deg</code> (40) and every corner of the quad is within
+<code>shape_threshold_deg</code> (40) of 90 degrees. Pairs are kept apart across UV
+seams (<code>seams</code>, default true), hard edges of stored normals (<code>sharp</code>,
+true), different materials (<code>materials</code>, true), and, when asked, where
+<code>uv0</code> (<code>uvs</code>, false) or vertex colours (<code>colors</code>, false) differ. Warns
+when nothing joined.</p>
+<pre><code>{"op":"tris_to_quads","object":"post","face_threshold_deg":20}</code></pre>
+<h3 id="symmetrize">symmetrize</h3>
+<p>Cuts the object at the plane normal to <code>axis</code> (<code>x</code>) at <code>offset</code> (0),
+drops one half and replaces it with a mirror copy of the other, welded at
+the plane (Blender's Symmetrize). <code>keep</code>: <code>negative</code> (default, copies -X
+onto +X as Blender does) or <code>positive</code>. Faces crossing the plane are cut,
+their new corners interpolating UVs, colours and weights; vertices within
+<code>merge_distance</code> (0.0001) of the plane snap onto it and weld. Mirrored
+faces keep the tags of the faces they copy (unlike <code>mirror</code>, side tags
+are not swapped). Fails (field <code>keep</code>) when no face reaches into the
+kept half.</p>
+<pre><code>{"op":"symmetrize","object":"pebble","axis":"x","keep":"positive"}</code></pre>
+<h3 id="convex_hull">convex_hull</h3>
+<p>The exact convex hull (Quickhull with exact orientation tests, so no
+point is left outside) of <code>vertices</code>, the vertices of <code>faces</code>, the
+selection's vertices, or all. With <code>name</code> the hull goes into a new object
+and the source stays; otherwise it replaces the faces made only of the
+chosen vertices (all of them when nothing is chosen). Flat neighbouring
+triangles are joined into quads like <code>tris_to_quads</code> (<code>join_triangles</code>
+true, <code>face_threshold_deg</code> 40, <code>shape_threshold_deg</code> 40), as Blender's
+Convex Hull does by default. Needs at least 4 points not in one plane.
+When it replaces part of an object the hull is a separate shell in it: it
+is not welded to the faces that stay (they can cross it). The result's
+<code>hull</code> field says what was made: <code>{object, hull_vertices, triangles,
+faces, interior_points}</code> (<code>triangles</code> before joining, <code>faces</code> after).</p>
+<pre><code>{"op":"convex_hull","object":"tyre","name":"tyre_collider"}</code></pre>
+<h3 id="spin">spin</h3>
+<p>Sweeps faces around an axis (Blender's Spin): <code>faces</code>, else the face
+selection, else all. <code>axis</code> ([0,1,0]) through <code>center</code> ([0,0,0]),
+<code>angle_deg</code> (360; the sign turns the other way, right hand about <code>axis</code>:
+the opposite of Blender's Spin, so Blender's <code>angle</code> is our <code>-angle_deg</code>),
+<code>steps</code> (12). Walls are built from the border of the faces in every step
+and the faces move to the end, where they stay selected. A loose profile
+also gets a start cap and its faces are flipped if needed so the solid
+faces out; a full turn of a loose profile joins its last step to the
+first (<code>merge</code>, true). Vertices on the axis are not copied, so a profile
+touching the axis closes like a lathe.</p>
+<pre><code>{"op":"spin","object":"slice","axis":[1,0,0],"center":[0,0,-2],"angle_deg":180,"steps":16}</code></pre>
+<h3 id="screw">screw</h3>
+<p><code>spin</code> that also moves <code>offset</code> along the axis per turn (Blender's
+Screw): <code>turns</code> (1; negative turns the other way) with <code>steps</code> (12) per
+turn, at most 4096 steps in all. Springs, threads and spiral stairs.</p>
+<pre><code>{"op":"create_primitive","kind":"circle","name":"coil","radius":0.1,"segments":12}</code></pre>
+<pre><code>{"op":"screw","object":"coil","offset":0.3,"axis":[0,0,1],"center":[-0.5,0,0],"turns":4,"steps":16}</code></pre>
 <h3 id="decimate">decimate</h3>
 <p>Simplifies the object by quadric edge collapse (<code>meshforge::ops::decimate</code>).
 Give exactly one target: <code>ratio</code> (fraction of the triangles to keep, in
@@ -3417,7 +3534,7 @@ these codes with their fields, generated from the parser.</p>
 <tr><td><code>edge_not_found</code></td><td>the two vertices are not joined by an edge</td></tr>
 <tr><td><code>empty_selection</code></td><td>the command needs a selection (or explicit ids)</td></tr>
 <tr><td><code>invalid_argument</code></td><td>a value is out of range; <code>field</code> and <code>reason</code> say which, <code>valid_range</code> what is accepted (from the field's own bound where it has one: <code>set_modifier</code> <code>"set":{"count":-1}</code> gives <code>"field":"set.count","reason":"must be a whole number with count &gt;= 1, got -1","valid_range":"count &gt;= 1"</code>), <code>hint</code> what to do</td></tr>
-<tr><td><code>budget_exceeded</code></td><td>the command (or import) would make more than <code>max_faces</code> faces in one object (<code>"limit_kind":"object"</code>), or with <code>"limit_kind":"total"</code> push all objects past <code>max_total_faces</code>; <code>estimated_faces</code>, <code>limit</code>, <code>field</code> (the argument to lower) and <code>hint</code>; nothing was allocated. <code>auto_weights</code> / <code>transfer_weights</code> use <code>"limit_kind":"weights"</code>: live vertices x deforming joints over a fixed cap of 67108864 (<code>estimated_faces</code> holds that product)</td></tr>
+<tr><td><code>budget_exceeded</code></td><td>the command (or import) would make more than <code>max_faces</code> faces in one object (<code>"limit_kind":"object"</code>), or with <code>"limit_kind":"total"</code> push all objects past <code>max_total_faces</code>; <code>estimated_faces</code>, <code>limit</code>, <code>field</code> (the argument to lower) and <code>hint</code>; nothing was allocated. <code>auto_weights</code> / <code>transfer_weights</code> use <code>"limit_kind":"weights"</code>: live vertices x deforming joints over a fixed cap of 67108864 (<code>estimated_faces</code> holds that product). <code>separate</code> uses <code>"limit_kind":"objects"</code> (objects it would create, cap 10000) and <code>triangulate</code> <code>"limit_kind":"triangulate_work"</code> (corner steps of non-convex faces, cap 268435456)</td></tr>
 <tr><td><code>not_implemented</code></td><td>the op is part of the API but not in this build yet</td></tr>
 <tr><td><code>unsupported_op</code></td><td>this meshforge build was compiled without the cargo feature the op needs (<code>boolean</code> needs <code>boolean</code>, <code>uv_unwrap</code> needs <code>uv</code>, <code>decimate</code> needs <code>decimate</code>); <code>op</code>, <code>feature</code> and <code>hint</code> say which; nothing changed</td></tr>
 <tr><td><code>op_failed</code></td><td>the kernel refused the edit; <code>reason</code> says why</td></tr>

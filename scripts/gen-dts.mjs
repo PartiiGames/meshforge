@@ -289,6 +289,12 @@ const API = `declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** shape_key_add, shape_key_set, shape_key_apply, shape_key_remove, shape_key_mirror: the object's shape keys now (mirrored / unmatched from shape_key_mirror). */
+    shape_keys?: { keys: { name: string; value: number; relative_to?: string; slider: [number, number]; mute?: true; max_offset: number; moved_vertices: number }[]; blend_max_offset: number; mirrored?: number; unmatched?: number };
+    /** keyframe, sample_action, delete_action, import_gltf: the action (time and posed from sample_action; actions lists every action). */
+    action?: { name: string; fps: number; duration: number; channels: number; keys: number; targets: string[]; time?: number; posed?: string[]; actions: string[] };
+    /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
+    hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */

@@ -66,6 +66,12 @@ pub enum Command {
         /// Translation applied after construction (default origin).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         center: Option<[f32; 3]>,
+        /// Ico sphere subdivisions 1..=10 (default 2; 1 is the icosahedron).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subdivisions: Option<u32>,
+        /// Circle fill (default `ngon`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<CircleFill>,
     },
     /// Removes an object.
     DeleteObject {
@@ -2846,6 +2852,250 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         texture: Option<HairFurTexture>,
     },
+    /// Smooths vertices towards their neighbours (Blender's Smooth
+    /// Vertices; `preserve_volume` keeps the volume like Laplacian Smooth;
+    /// `taubin` smooths without shrinking).
+    Smooth {
+        /// Object name.
+        object: String,
+        /// Vertex ids; default: the selection's vertices, else all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Smooth the vertices of these faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// How far each pass moves towards the neighbour mean, 0..=1 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Passes, 1..=1000 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<u32>,
+        /// Axes that may change, e.g. `"xy"` (default `"xyz"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axes: Option<String>,
+        /// Keep the mesh's volume (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preserve_volume: bool,
+        /// Keep open-boundary vertices in place (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pin_boundary: bool,
+        /// Taubin lambda/mu passes: smooth, then step back, so the surface
+        /// does not shrink (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        taubin: bool,
+    },
+    /// Splits faces off into new objects (Blender's Separate).
+    Separate {
+        /// Object name.
+        object: String,
+        /// What goes into new objects (default `selected`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<SeparateMode>,
+        /// `selected`: these face ids; default: the face selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Base name of the new objects (default: the object's name; made
+        /// unique: `rock.1`, `rock.2`, ...).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Splits faces with more than three corners into triangles.
+    Triangulate {
+        /// Object name.
+        object: String,
+        /// Face ids; default: the face selection, else all faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// How quads split (default `beauty`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quad_method: Option<QuadMethodArg>,
+        /// How larger polygons split (default `beauty`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ngon_method: Option<NgonMethodArg>,
+    },
+    /// Joins pairs of neighbouring triangles into quads (Blender's Tris to
+    /// Quads).
+    TrisToQuads {
+        /// Object name.
+        object: String,
+        /// Face ids; default: the face selection, else all faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Largest angle between the two triangles' normals, degrees 0..=180
+        /// (default 40).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face_threshold_deg: Option<f32>,
+        /// Largest deviation of a quad corner from 90 degrees, 0..=180
+        /// (default 40).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape_threshold_deg: Option<f32>,
+        /// Keep triangles whose `uv0` differs across the shared edge (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uvs: Option<bool>,
+        /// Do not join across marked UV seams (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seams: Option<bool>,
+        /// Do not join across hard edges of stored normals (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sharp: Option<bool>,
+        /// Do not join faces of different materials (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        materials: Option<bool>,
+        /// Keep triangles whose vertex colours differ across the edge (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colors: Option<bool>,
+    },
+    /// Mirrors one half of an object onto the other along an axis and
+    /// welds them at the plane (Blender's Symmetrize).
+    Symmetrize {
+        /// Object name.
+        object: String,
+        /// Mirror axis (default `x`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        /// The half that is kept and copied (default `negative`: -X to +X,
+        /// Blender's default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<SymmetrizeKeep>,
+        /// Plane position along the axis (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// Vertices this close to the plane are welded (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_distance: Option<f32>,
+    },
+    /// Replaces the chosen vertices' geometry with their convex hull, or
+    /// puts the hull in a new object.
+    ConvexHull {
+        /// Object name.
+        object: String,
+        /// Vertex ids; default: the selection's vertices, else all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// The vertices of these faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// New object for the hull; the source stays as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Join coplanar-ish triangle pairs into quads (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_triangles: Option<bool>,
+        /// Joining: largest angle between triangle normals (default 40).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face_threshold_deg: Option<f32>,
+        /// Joining: largest quad corner deviation from 90 degrees (default 40).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape_threshold_deg: Option<f32>,
+    },
+    /// Sweeps faces around an axis in steps (Blender's Spin).
+    Spin {
+        /// Object name.
+        object: String,
+        /// Face ids; default: the face selection, else all faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Axis direction (default `[0, 1, 0]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<[f32; 3]>,
+        /// A point on the axis (default the origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Angle in degrees, -3600..=3600, not 0 (default 360).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Steps, 1..=4096 (default 12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+        /// A full turn joins its last step to the first (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge: Option<bool>,
+    },
+    /// Sweeps faces around an axis while moving along it (Blender's Screw).
+    Screw {
+        /// Object name.
+        object: String,
+        /// Face ids; default: the face selection, else all faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Distance along the axis per turn.
+        offset: f32,
+        /// Axis direction (default `[0, 1, 0]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<[f32; 3]>,
+        /// A point on the axis (default the origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Turns, 0.01..=100 (default 1; negative turns the other way).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<f32>,
+        /// Steps per turn, 1..=4096 (default 12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+    },
+}
+
+/// What `separate` splits off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeparateMode {
+    /// The given (or selected) faces become one new object.
+    #[default]
+    Selected,
+    /// Every loose part but the first becomes a new object.
+    Loose,
+    /// Every material but the first becomes a new object.
+    Material,
+}
+
+/// How `triangulate` splits quads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuadMethodArg {
+    /// The split with the larger smallest angle.
+    #[default]
+    Beauty,
+    /// Corner 0 to corner 2.
+    Fixed,
+    /// Corner 1 to corner 3.
+    FixedAlternate,
+    /// The shorter diagonal.
+    ShortestDiagonal,
+    /// The longer diagonal.
+    LongestDiagonal,
+}
+
+/// How `triangulate` splits polygons with more than four corners.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NgonMethodArg {
+    /// Ear clipping, then edge flips towards larger angles.
+    #[default]
+    Beauty,
+    /// Ear clipping.
+    Clip,
+}
+
+/// The half `symmetrize` keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymmetrizeKeep {
+    /// Keep the negative side and copy it onto the positive one.
+    #[default]
+    Negative,
+    /// Keep the positive side and copy it onto the negative one.
+    Positive,
+}
+
+/// How `create_primitive` fills a circle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircleFill {
+    /// One polygon.
+    #[default]
+    Ngon,
+    /// A centre vertex and a fan of triangles.
+    TriangleFan,
 }
 
 /// `cloth_simulate` rest bending angles (`rest_bend`).
@@ -3500,6 +3750,21 @@ pub struct SnapInfo {
     pub rotation_deg: f32,
 }
 
+/// `convex_hull` result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HullInfo {
+    /// The object the hull went into (`name`, or the source object).
+    pub object: String,
+    /// Chosen vertices on the hull (its corners).
+    pub hull_vertices: usize,
+    /// Hull triangles before `join_triangles`.
+    pub triangles: usize,
+    /// Hull faces after joining (quads and triangles).
+    pub faces: usize,
+    /// Chosen points inside or on the hull but not corners of it.
+    pub interior_points: usize,
+}
+
 /// `check_poke_through` result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PokeInfo {
@@ -3919,6 +4184,14 @@ pub const ALL_OPS: &[&str] = &[
     "hair_stroke",
     "hair_cards",
     "hair_fur",
+    "smooth",
+    "separate",
+    "triangulate",
+    "tris_to_quads",
+    "symmetrize",
+    "convex_hull",
+    "spin",
+    "screw",
 ];
 
 impl Command {
@@ -4026,6 +4299,14 @@ impl Command {
             Command::HairStroke { .. } => "hair_stroke",
             Command::HairCards { .. } => "hair_cards",
             Command::HairFur { .. } => "hair_fur",
+            Command::Smooth { .. } => "smooth",
+            Command::Separate { .. } => "separate",
+            Command::Triangulate { .. } => "triangulate",
+            Command::TrisToQuads { .. } => "tris_to_quads",
+            Command::Symmetrize { .. } => "symmetrize",
+            Command::ConvexHull { .. } => "convex_hull",
+            Command::Spin { .. } => "spin",
+            Command::Screw { .. } => "screw",
         }
     }
 }
@@ -4265,6 +4546,10 @@ pub enum PrimitiveKind {
     Torus,
     /// Capsule along Y; `radius`, `height` (tip to tip), `segments`, `rings`.
     Capsule,
+    /// Ico sphere; `radius`, `subdivisions`.
+    IcoSphere,
+    /// Filled circle in XZ facing +Y; `radius`, `segments`, `fill`.
+    Circle,
 }
 
 impl PrimitiveKind {
@@ -4277,6 +4562,8 @@ impl PrimitiveKind {
             PrimitiveKind::Cone => "cone",
             PrimitiveKind::Torus => "torus",
             PrimitiveKind::Capsule => "capsule",
+            PrimitiveKind::IcoSphere => "ico_sphere",
+            PrimitiveKind::Circle => "circle",
         }
     }
 }
@@ -6022,6 +6309,9 @@ pub struct CommandResult {
     /// action (`delete_action`: what is left in `actions`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionInfo>,
+    /// `convex_hull`: what the hull is made of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hull: Option<HullInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
@@ -6158,8 +6448,10 @@ pub enum CommandError {
         limit: u64,
         /// Which limit was hit: `"object"` for the per-object `max_faces`,
         /// `"total"` for the session-wide `max_total_faces`; `"weights"`,
-        /// and for hair `"hair_points"` / `"hair_points_total"` (then
-        /// `estimated_faces` counts strand points).
+        /// for hair `"hair_points"` / `"hair_points_total"` (then
+        /// `estimated_faces` counts strand points), `"objects"` for
+        /// `separate` (objects it would create) and `"triangulate_work"`
+        /// (corner work of big non-convex n-gons).
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
@@ -6474,6 +6766,14 @@ impl fmt::Display for CommandError {
                 Some("hair_points_total") => write!(
                     f,
                     "{op} would bring the session to about {estimated_faces} strand points in all hair objects, over the session limit of {limit}; nothing was allocated or changed; {hint}"
+                ),
+                Some("objects") => write!(
+                    f,
+                    "{op} would create {estimated_faces} objects, over the limit of {limit} per call; nothing was changed; {hint}"
+                ),
+                Some("triangulate_work") => write!(
+                    f,
+                    "{op} would take about {estimated_faces} corner steps, over the limit of {limit} per call; nothing was changed; {hint}"
                 ),
                 Some("total") => write!(
                     f,

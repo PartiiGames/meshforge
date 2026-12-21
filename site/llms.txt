@@ -48,7 +48,7 @@ The reference documents meshforge 0.5.0; features marked "since 0.5.0" are new i
 
 ## Optional
 
-- Benchmarks against headless Blender (speed, memory, quality per op): https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-568f752/board.md
+- Benchmarks against headless Blender (speed, memory, quality per op): https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-d298a96/board.md
 - Repository: https://github.com/PartiiGames/meshforge
 - Changelog: https://github.com/PartiiGames/meshforge/blob/main/CHANGELOG.md
 - Licence: MIT OR Apache-2.0; third-party notices: https://github.com/PartiiGames/meshforge/blob/main/NOTICE

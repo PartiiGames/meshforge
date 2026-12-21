@@ -389,7 +389,8 @@ pub(crate) fn tag_primitive(m: &mut Mesh, kind: PrimitiveKind) {
                     SIDE
                 }
             }
-            PrimitiveKind::UvSphere | PrimitiveKind::Torus => {
+            PrimitiveKind::Circle => TOP,
+            PrimitiveKind::UvSphere | PrimitiveKind::Torus | PrimitiveKind::IcoSphere => {
                 if n[1] > FLAT {
                     TOP
                 } else if n[1] < -FLAT {
