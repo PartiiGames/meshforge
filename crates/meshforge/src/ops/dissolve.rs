@@ -239,27 +239,36 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -
         }
     }
     // Faces must keep 3 corners: drop candidates of faces that would not.
-    loop {
-        let mut changed = false;
-        let fs: Vec<FaceId> = cands
-            .iter()
-            .filter(|v| cand[v.index()])
-            .flat_map(|&v| mesh.vertex_faces(v).collect::<Vec<_>>())
-            .collect();
-        for f in fs {
-            let vs: Vec<VertId> = mesh.face_vertices(f).collect();
-            let k = vs.iter().filter(|v| cand[v.index()]).count();
-            if vs.len() - k < 3 {
-                for v in vs {
-                    if cand[v.index()] {
-                        cand[v.index()] = false;
-                        changed = true;
-                    }
-                }
+    // Each face around a candidate is checked once, in the order the
+    // candidates first reach it (a large n-gon with many candidates is
+    // walked once, not once per candidate). One pass is enough: a face
+    // that keeps 3 corners still does after other faces clear candidates
+    // (that only adds corners), and a face that clears its candidates
+    // keeps all its corners.
+    let mut seen = vec![false; mesh.f_he.len()];
+    let mut fs: Vec<FaceId> = Vec::new();
+    for &v in cands {
+        if !cand[v.index()] {
+            continue;
+        }
+        for f in mesh.vertex_faces(v) {
+            if !seen[f.index()] {
+                seen[f.index()] = true;
+                fs.push(f);
             }
         }
-        if !changed {
-            break;
+    }
+    drop(seen);
+    for f in fs {
+        let (mut n, mut k) = (0usize, 0usize);
+        for v in mesh.face_vertices(f) {
+            n += 1;
+            k += cand[v.index()] as usize;
+        }
+        if n - k < 3 {
+            for h in mesh.face_halfedges(f) {
+                cand[mesh.he[h.index()].from as usize] = false;
+            }
         }
     }
     // Each face: its loop minus the dropped vertices, and the corner
@@ -272,10 +281,10 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -
         if gone.is_empty() {
             return 0;
         }
-        let mut faces: Vec<u32> = gone
-            .iter()
-            .flat_map(|&v| mesh.vertex_faces(v).map(|f| f.0).collect::<Vec<_>>())
-            .collect();
+        let mut faces: Vec<u32> = Vec::with_capacity(2 * gone.len());
+        for &v in &gone {
+            faces.extend(mesh.vertex_faces(v).map(|f| f.0));
+        }
         faces.sort_unstable();
         faces.dedup();
         let plans: Vec<(u32, Vec<VertId>, Vec<u32>)> = faces
