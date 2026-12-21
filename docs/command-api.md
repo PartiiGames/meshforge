@@ -4546,7 +4546,9 @@ warning, and so are that outline and its holes, since the caps would
 overlap. This includes a loop that touches the outline only through the
 outline itself (its vertices, or along its edges) but runs inside it
 between them, and a copy of the outline; one that only meets it from
-outside, at a vertex or along an edge, is fine;
+outside, at a vertex or along an edge, is fine (contact means exact
+shared positions: a vertex set on a slanted outline edge is rounded off
+it and counts as inside, leaving both open, or outside);
 every other loop is filled along its own normal (each rim of an open tube gets
 its own cap). `fan` fills every loop on its own. `triangles` refuses
 (field `mode`) a loop over 2048 vertices; use `ngon` or `fan` there. An

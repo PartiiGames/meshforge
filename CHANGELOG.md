@@ -21,12 +21,19 @@ For game code written against rc.1, the short upgrade guide is
     piece is placed. A piece inside the outline (a chord between its
     vertices, say), or a loop lying all along it (a copy), leaves both
     loops and the outline's group open with the overlap warning; contact
-    from outside stays fine. This was the documented limitation.
+    from outside stays fine (only edges that make contact are split, so
+    long shared runs stay cheap). This was the documented limitation.
+    Contact means exact shared positions (within 1e-9 of the outline's
+    size): a vertex set on a slanted outline edge is rounded off it by f32
+    and counts as inside (both left open) or outside.
   - Sharp edges: dissolving two or more neighbouring vertices of a sharp
     chain together (each with just the chain's two sharp edges) now counts
     the joined sharp edge as carried, with no false "dropped sharp edges"
     warning; the chain's creases are still reported when its two ends
-    already shared an edge (that edge is not their join).
+    already shared an edge (that edge is not their join), when the run
+    branches, or when an end of the chain is removed too. Runs are found
+    with a union-find (union by size, path halving), linear for long
+    chains in any vertex order.
   - Test: `grid_fill` keeps non-key float layers a convex blend of the rim
     (a mask stays in its range) while `shape_key:*` layers get the Coons
     weights.

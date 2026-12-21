@@ -516,6 +516,7 @@ fn a_loop_touching_an_outline_only_through_its_vertices_is_placed() {
         ("diamond", &diamond[..]),
         ("triangle", &tri[..]),
         ("copy", &copy[..]),
+        ("same-way copy", &sq[..]),
     ] {
         let (g, t) = group_2d(&[&sq, l]);
         assert!(g.is_empty(), "{what}: {g:?}");
@@ -718,4 +719,23 @@ fn grid_fill_keeps_other_float_layers_a_convex_blend() {
             k[v.index()]
         );
     }
+}
+
+#[test]
+fn two_long_loops_sharing_a_long_run_from_outside_fill_apart() {
+    // Two strips side by side, 2000 vertices each, sharing their 1000
+    // vertices along y = 1 (the same positions, from outside): each is a
+    // face of its own, found within the grouping's work.
+    let n = 1000;
+    let x = |i: usize| i as f32 * 0.01;
+    let strip = |y0: f32, y1: f32| -> Vec<[f32; 2]> {
+        let mut l: Vec<[f32; 2]> = (0..n).map(|i| [x(i), y0]).collect();
+        l.extend((0..n).rev().map(|i| [x(i), y1]));
+        l
+    };
+    let (a, b) = (strip(0.0, 1.0), strip(1.0, 1.9));
+    assert_eq!((a.len(), b.len()), (2000, 2000));
+    let (g, t) = group_2d(&[&a, &b]);
+    assert_eq!(g.len(), 2, "{:?}", g.iter().map(|x| &x.0).collect::<Vec<_>>());
+    assert!(t.is_empty(), "{t:?}");
 }

@@ -518,3 +518,122 @@ fn dissolving_two_sharp_vertices_whose_chain_ends_share_an_edge_warns() {
         .expect("c-d");
     assert!(m.is_sharp(h.edge()));
 }
+
+#[test]
+fn dissolving_a_sharp_chain_with_an_end_removed_or_a_branch_reports_it() {
+    // An open sharp chain a-m1-m2 on the 8-gon's bottom row: dissolving m1
+    // and m2 removes its end m2 too, so a-b is not its join (and is not
+    // sharp: m2-b was not): both creases are reported.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":3,"ny":1,"size_x":3,"size_y":1}),
+    );
+    let inner = |s: &Session, x: f32| [vert_at(s, "g", [x, -0.5]), vert_at(s, "g", [x, 0.5])];
+    let e = [inner(&s, -0.5), inner(&s, 0.5)];
+    ok(&mut s, json!({"op":"dissolve","object":"g","edges":e}));
+    let [a, m1, m2] = [-1.5, -0.5, 0.5].map(|x| vert_at(&s, "g", [x, -0.5]));
+    ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"g","edges":[[a,m1],[m1,m2]]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","vertices":[m1,m2]}),
+    );
+    assert!(
+        r["warnings"].to_string().contains("dropped 2 of the 2 sharp edges"),
+        "{r}"
+    );
+    assert_eq!(s.object("g").unwrap().mesh.num_sharp(), 0);
+
+    // A branch: the centre of a triangulated 2 x 2 grid with three sharp
+    // edges. Dissolving it leaves no single join for three creases.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":2,"ny":2,"size_x":2,"size_y":2}),
+    );
+    ok(&mut s, json!({"op":"triangulate","object":"g"}));
+    let mid = vert_at(&s, "g", [0.0, 0.0]);
+    let around: Vec<u32> = {
+        let m = &s.object("g").unwrap().mesh;
+        m.vertex_outgoing(VertId::new(mid))
+            .map(|h| m.to_vertex(h).index() as u32)
+            .take(3)
+            .collect()
+    };
+    assert_eq!(around.len(), 3);
+    let edges: Vec<[u32; 2]> = around.iter().map(|&w| [mid, w]).collect();
+    ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"g","edges":edges}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","vertices":[mid]}),
+    );
+    assert!(
+        r["warnings"].to_string().contains("dropped 3 of the 3 sharp edges"),
+        "{r}"
+    );
+}
+
+#[test]
+fn a_long_sharp_chain_dissolved_in_falling_order_is_carried_quickly() {
+    // One 20000-gon with every edge sharp; dissolving all but vertices
+    // 0, 1, 2 leaves a triangle whose side 2-0 joins the 19998-edge chain.
+    // The lost edges are fed in falling vertex order (the order that made
+    // deep parent chains in a naive union-find): the chain still counts as
+    // carried, and the bookkeeping stays linear.
+    let n = 20_000u32;
+    let p: Vec<[f32; 3]> = (0..n)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / n as f32;
+            [t.cos(), t.sin(), 0.0]
+        })
+        .collect();
+    let face: Vec<u32> = (0..n).collect();
+    let mut m = Mesh::from_polygons(&p, &[face]).unwrap();
+    let all: Vec<crate::EdgeId> = m.edges().collect();
+    for e in all {
+        m.set_sharp(e, true);
+    }
+    let mut snap = EditSnapshot::capture(&m);
+    snap.sharp.sort_by_key(|&(a, b, _, _)| std::cmp::Reverse(a.max(b)));
+    let gone: Vec<VertId> = (3..n).rev().map(VertId::new).collect();
+    crate::ops::dissolve_verts(&mut m, &gone);
+    m.validate().unwrap();
+    assert_eq!(m.num_vertices(), 3);
+    let t = std::time::Instant::now();
+    let w = carry_sharp(
+        "dissolve",
+        &mut m,
+        &snap.sharp,
+        &snap.sharp_spans,
+        &snap.slots.verts,
+        None,
+    );
+    let took = t.elapsed();
+    assert!(w.is_none(), "{w:?}");
+    assert_eq!(m.num_sharp(), 3);
+    assert!(took.as_secs_f64() < 5.0, "carry_sharp took {took:?}");
+
+    // The same chain with its join not sharp (the triangle's side 2-0
+    // cleared): every one of the chain's 19998 edges is reported.
+    let e = m
+        .find_halfedge(VertId::new(2), VertId::new(0))
+        .unwrap()
+        .edge();
+    m.set_sharp(e, false);
+    let w = carry_sharp(
+        "dissolve",
+        &mut m,
+        &snap.sharp,
+        &snap.sharp_spans,
+        &snap.slots.verts,
+        None,
+    )
+    .expect("a warning");
+    assert!(w.contains("dropped 19998 of the 20000"), "{w}");
+}

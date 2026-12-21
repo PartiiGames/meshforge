@@ -31,6 +31,11 @@
 //! strictly inside the outline (a chord or a run through its vertices)
 //! conflicts, and so does a loop with every piece on the outline (the two
 //! caps would coincide). Pieces outside or along the outline are fine.
+//! "On the outline" means within 1e-9 of the outline's size, so contact
+//! is caught when the loops share exact positions (shared vertices, or a
+//! vertex on an axis-aligned edge). A vertex placed on a slanted outline
+//! edge is rounded off it by f32 and counts as inside or outside: inside,
+//! the loop conflicts (both left open); outside, it is a separate face.
 //! Comparing with the seed (not with any member) keeps loops spread around
 //! a curved surface apart, and the seed's normal never cancels.
 //!
@@ -223,18 +228,6 @@ impl Outline {
         false
     }
 
-    /// Where `q` lies: strictly inside, on the outline (within `eps`), or
-    /// outside.
-    fn classify(&self, q: P2, work: &mut u64) -> Side {
-        if self.strictly_inside(q, work) {
-            Side::Inside
-        } else if self.on_edge(q, work) {
-            Side::On
-        } else {
-            Side::Outside
-        }
-    }
-
     /// Where along `a`-`b` (0 < t < 1) the outline's vertices lie on it
     /// (within `eps`), sorted.
     fn vertices_on(&self, a: P2, b: P2, work: &mut u64) -> Vec<f64> {
@@ -287,14 +280,6 @@ impl Outline {
         }
         false
     }
-}
-
-/// Where a point lies against an outline.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Side {
-    Inside,
-    On,
-    Outside,
 }
 
 fn seg_dist(a: P2, b: P2, q: P2) -> f64 {
@@ -523,10 +508,7 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
                         return Grouping::TooMany;
                     }
                 }
-                if !hit
-                    && !inside
-                    && (0..m).any(|e| o.touches(q[e], q[(e + 1) % m], true, &mut work))
-                {
+                if !hit && !inside {
                     // Contact only through the outline (its vertices, or
                     // along its edges): split each edge where an outline
                     // vertex lies on it and see where the pieces run. Into
@@ -600,13 +582,24 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
 
 /// For a loop `q` with no vertex strictly inside the outline and no proper
 /// crossing: whether a piece of it runs strictly inside the outline, or
-/// none runs outside (it lies along the outline). Each edge is split at the
-/// outline's vertices on it, and the middle of each piece is classified.
+/// none runs outside (it lies along the outline). An edge that does not
+/// touch the outline lies outside it (its ends are not inside, and it does
+/// not cross). An edge that does is split at the outline's vertices on it
+/// and the middle of each piece is placed: on the outline (cheap, from the
+/// edge grid), else inside or outside (a ray), so a long run shared with a
+/// neighbour costs no rays.
 fn touches_inside(o: &Outline, q: &[P2], work: &mut u64) -> bool {
     let m = q.len();
     let mut outside = false;
     for e in 0..m {
+        if *work == 0 {
+            return false;
+        }
         let (a, b) = (q[e], q[(e + 1) % m]);
+        if !o.touches(a, b, true, work) {
+            outside = true;
+            continue;
+        }
         let mut ts = o.vertices_on(a, b, work);
         ts.insert(0, 0.0);
         ts.push(1.0);
@@ -617,11 +610,13 @@ fn touches_inside(o: &Outline, q: &[P2], work: &mut u64) -> bool {
             }
             let t = 0.5 * (w[0] + w[1]);
             let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-            match o.classify(p, work) {
-                Side::Inside => return true,
-                Side::Outside => outside = true,
-                Side::On => {}
+            if o.on_edge(p, work) {
+                continue;
             }
+            if o.strictly_inside(p, work) {
+                return true;
+            }
+            outside = true;
         }
     }
     !outside
