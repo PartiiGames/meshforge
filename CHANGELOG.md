@@ -40,7 +40,9 @@ For game code written against rc.1, the short upgrade guide is
   around a new vertex at each loop's mean (Make Face then Poke). A loop in
   the plane of a larger one (every vertex within 1e-4 of its size) and
   inside it (one vertex strictly inside, no edge touching its outline) is
-  filled with it as a hole; every other loop is filled along its own
+  filled with it as a hole; one partly inside it but touching or crossing
+  its outline is left open (a warning: its own cap would overlap); every
+  other loop is filled along its own
   normal, so both rims of an open tube, both faces of an opening through
   a thin panel (tapered or not) and holes spread around a curved surface
   each get their own cap. Loops are matched through grids, so thousands

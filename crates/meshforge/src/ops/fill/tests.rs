@@ -259,12 +259,30 @@ fn an_opening_through_a_thin_panel_gets_a_cap_on_each_face() {
     let sq =
         |r: f32, z: f32| -> Vec<Point3> { vec![[-r, -r, z], [r, -r, z], [r, r, z], [-r, r, z]] };
     // Straight through, and tapered (the back opening 0.9 m, inside the
-    // front one seen along the panel, but 1 cm off its plane).
+    // front one seen along the panel, but 1 cm off its plane). The panel is
+    // tilted 30 degrees about X, so the tapered back rim also lies inside
+    // the front rim's box: only the plane test keeps it apart.
+    let (sn, cs) = 30f32.to_radians().sin_cos();
+    let tilt = |q: Point3| -> Point3 { [q[0], cs * q[1] - sn * q[2], sn * q[1] + cs * q[2]] };
     for (back, tri) in [(0.5, false), (0.5, true), (0.45, false), (0.45, true)] {
         let mut p = sq(1.0, h); // 0..4 front outer
         p.extend(sq(0.5, h)); // 4..8 front inner
         p.extend(sq(1.0, -h)); // 8..12 back outer
         p.extend(sq(back, -h)); // 12..16 back inner
+        if back < 0.5 {
+            // The back rim's box is inside the front rim's.
+            let (f, b) = (&p[4..8], &p[12..16]);
+            let (f, b): (Vec<Point3>, Vec<Point3>) = (
+                f.iter().map(|&q| tilt(q)).collect(),
+                b.iter().map(|&q| tilt(q)).collect(),
+            );
+            for a in 0..3 {
+                let lo = |v: &[Point3]| v.iter().map(|q| q[a]).fold(f32::INFINITY, f32::min);
+                let hi = |v: &[Point3]| v.iter().map(|q| q[a]).fold(f32::NEG_INFINITY, f32::max);
+                assert!(lo(&b) >= lo(&f) && hi(&b) <= hi(&f), "axis {a}");
+            }
+        }
+        let p: Vec<Point3> = p.into_iter().map(tilt).collect();
         let mut faces: Vec<Vec<u32>> = Vec::new();
         for i in 0..4u32 {
             let j = (i + 1) % 4;
@@ -283,7 +301,7 @@ fn an_opening_through_a_thin_panel_gets_a_cap_on_each_face() {
         assert_eq!(m.euler_characteristic(), 2);
         for &f in &r.faces {
             let (c, n) = (m.face_centroid(f), m.face_normal(f));
-            assert!(c[2] * n[2] > 0.0, "caps face out");
+            assert!(crate::math::dot(c, n) > 0.0, "caps face out");
         }
     }
 }
@@ -386,11 +404,31 @@ fn an_outline_with_a_thousand_holes_gets_one_cap_around_them() {
     }
 }
 
+/// `groups` on vertex loops given as 2D points at z = 0.
+fn group_2d(loops: &[&[[f32; 2]]]) -> (Vec<(Vec<usize>, crate::math::Vec3)>, Vec<usize>) {
+    let mut m = Mesh::new();
+    let ls: Vec<Vec<VertId>> = loops
+        .iter()
+        .map(|l| l.iter().map(|q| m.add_vertex([q[0], q[1], 0.0])).collect())
+        .collect();
+    match crate::ops::fill_groups::groups(&m, &ls) {
+        crate::ops::fill_groups::Grouping::Groups { groups, touching } => (groups, touching),
+        crate::ops::fill_groups::Grouping::TooMany => panic!("a few loops"),
+    }
+}
+
+/// A rectangle `[x0, y0, x1, y1]`, clockwise seen from +Z (a hole).
+fn cw_rect(r: [f32; 4]) -> Vec<[f32; 2]> {
+    let [x0, y0, x1, y1] = r;
+    vec![[x0, y1], [x1, y1], [x1, y0], [x0, y0]]
+}
+
 #[test]
 fn a_loop_crossing_a_concave_outline_is_not_its_hole() {
-    // A U-shaped outline (two prongs) and a rectangle whose corners lie in
-    // both prongs: its edges cross the notch, so it is no hole of the U;
-    // a rectangle inside one prong is.
+    // A U-shaped outline (two prongs). A rectangle inside one prong is its
+    // hole. One whose corners lie in both prongs crosses the notch: it is
+    // neither a hole of the U nor a face of its own (that would overlap
+    // the U's), so it is reported (left unfilled).
     let u: [[f32; 2]; 8] = [
         [0.0, 0.0],
         [5.0, 0.0],
@@ -401,23 +439,107 @@ fn a_loop_crossing_a_concave_outline_is_not_its_hole() {
         [1.0, 3.0],
         [0.0, 3.0],
     ];
-    for (rect, together) in [
-        ([0.5f32, 2.0, 4.5, 2.5], false),
-        ([0.2, 1.5, 0.8, 2.5], true),
-    ] {
-        let mut m = Mesh::new();
-        let outline: Vec<VertId> = u.iter().map(|q| m.add_vertex([q[0], q[1], 0.0])).collect();
-        let [x0, y0, x1, y1] = rect;
-        // Clockwise seen from +Z: a hole.
-        let hole: Vec<VertId> = [[x0, y1], [x1, y1], [x1, y0], [x0, y0]]
-            .iter()
-            .map(|q| m.add_vertex([q[0], q[1], 0.0]))
-            .collect();
-        let g = match crate::ops::fill_groups::groups(&m, &[outline, hole]) {
-            crate::ops::fill_groups::Grouping::Groups(g) => g,
-            crate::ops::fill_groups::Grouping::TooMany => panic!("two loops"),
-        };
-        assert_eq!(g.len(), if together { 1 } else { 2 }, "{rect:?}");
-        assert!(g[0].1[2] > 0.99, "the outline's normal");
+    let (g, t) = group_2d(&[&u, &cw_rect([0.2, 1.5, 0.8, 2.5])]);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, vec![0, 1]);
+    assert!(t.is_empty());
+    assert!(g[0].1[2] > 0.99, "the outline's normal");
+    let (g, t) = group_2d(&[&u, &cw_rect([0.5, 2.0, 4.5, 2.5])]);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, vec![0]);
+    assert_eq!(t, vec![1]);
+}
+
+#[test]
+fn a_hole_touching_its_outline_is_left_unfilled() {
+    // A square outline and a diamond inside it with one corner on the
+    // outline's bottom edge: not a clean hole, and capping it on its own
+    // would overlap the outline's cap. A diamond clear of the outline is a
+    // hole; one beside the outline (outside it) is a face of its own.
+    let sq: [[f32; 2]; 4] = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+    let diamond = |cx: f32, cy: f32| {
+        vec![
+            [cx, cy - 1.0],
+            [cx - 1.0, cy],
+            [cx, cy + 1.0],
+            [cx + 1.0, cy],
+        ]
+    };
+    let (g, t) = group_2d(&[&sq, &diamond(2.0, 1.0)]);
+    assert_eq!((g.len(), t.clone()), (1, vec![1]), "{g:?}");
+    let (g, t) = group_2d(&[&sq, &diamond(2.0, 2.0)]);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, vec![0, 1]);
+    assert!(t.is_empty());
+    let (g, t) = group_2d(&[&sq, &diamond(6.0, 2.0)]);
+    assert_eq!(g.len(), 2);
+    assert!(t.is_empty());
+}
+
+#[test]
+fn a_bisected_pipe_gets_one_cap_with_a_hole() {
+    // A thick pipe along Z (outer radius 1, inner 0.5) cut at z = 0.3 with
+    // the top cleared and no fill, the inner rim then nudged a rounding
+    // step off the plane: filling both rims gives one ring-shaped cap
+    // (the inner rim a hole), not a disk over the bore.
+    let n = 32u32;
+    let mut p: Vec<Point3> = Vec::new();
+    for (r, z) in [(1.0f32, -1.0f32), (1.0, 1.0), (0.5, -1.0), (0.5, 1.0)] {
+        for i in 0..n {
+            let t = std::f32::consts::TAU * i as f32 / n as f32;
+            p.push([r * t.cos(), r * t.sin(), z]);
+        }
+    }
+    let (ob, ot, ib, it) = (0, n, 2 * n, 3 * n);
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        faces.push(vec![ob + i, ob + j, ot + j, ot + i]);
+        faces.push(vec![it + i, it + j, ib + j, ib + i]);
+        faces.push(vec![ot + i, ot + j, it + j, it + i]);
+        faces.push(vec![ob + i, ib + i, ib + j, ob + j]);
+    }
+    let mut m = Mesh::from_polygons(&p, &faces).unwrap();
+    m.validate().unwrap();
+    assert!(m.boundary_loops().is_empty());
+    let o = crate::ops::BisectOptions {
+        fill: false,
+        clear_inner: false,
+        clear_outer: true,
+        ..Default::default()
+    };
+    crate::ops::bisect(&mut m, [0.0, 0.0, 0.3], [0.0, 0.0, 1.0], &o).unwrap();
+    let rims = m.boundary_loops();
+    assert_eq!(rims.len(), 2);
+    let mut nudged = 0;
+    for l in &rims {
+        for &h in l {
+            let v = m.from_vertex(h);
+            let mut q = m.position(v);
+            if q[0].hypot(q[1]) < 0.75 {
+                // One ulp above the outer rim's plane.
+                q[2] = f32::from_bits(q[2].to_bits() + 1);
+                m.set_position(v, q);
+                nudged += 1;
+            }
+        }
+    }
+    assert_eq!(nudged, n);
+    let loops: Vec<HalfEdgeId> = rims.iter().map(|l| l[0]).collect();
+    for tri in [false, true] {
+        let mut m = m.clone();
+        let r = fill_holes(&mut m, &loops, tri, false).unwrap();
+        m.validate().unwrap();
+        assert_eq!(r.unfilled, 0);
+        assert!(m.boundary_loops().is_empty());
+        assert_eq!(m.euler_characteristic(), 0, "a ring: one hole through it");
+        // One cap: its area is the ring's (a second cap over the bore
+        // would add the inner disk), every face facing +Z.
+        let cap: f64 = r.faces.iter().map(|&f| m.face_area(f) as f64).sum();
+        let ring = 0.5 * n as f64 * (1.0 - 0.25) * (std::f64::consts::TAU / n as f64).sin();
+        assert!((cap - ring).abs() < 1e-3 * ring, "cap {cap} ring {ring}");
+        for &f in &r.faces {
+            assert!(m.face_normal(f)[2] > 0.99, "the cap faces up");
+        }
     }
 }

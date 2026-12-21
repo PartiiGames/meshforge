@@ -7,6 +7,8 @@
 //!
 //! - its normal is parallel or opposite to the seed's within about 10
 //!   degrees;
+//! - its bounding box lies in the seed's, both padded by the plane
+//!   tolerance below (a rim a rounding step off a bisect plane counts);
 //! - every one of its vertices is within 1e-4 of the seed's size of the
 //!   seed's plane (so the two faces of an opening through a thin panel,
 //!   even a tapered one, stay apart);
@@ -14,7 +16,11 @@
 //!   the seed's outline and none of its edges touches or crosses an edge of
 //!   the outline (so it lies inside a concave outline too).
 //!
-//! Otherwise it seeds a group of its own, filled along its own normal.
+//! A loop that passes the plane tests with a vertex strictly inside the
+//! outline but touches or crosses it (a shared vertex, say) is neither a
+//! hole nor a face of its own (that cap would overlap the outline's): it is
+//! reported in `touching` and left unfilled. Otherwise it seeds a group of
+//! its own, filled along its own normal.
 //! Comparing with the seed (not with any member) keeps loops spread around
 //! a curved surface apart, and the seed's normal never cancels.
 //!
@@ -160,6 +166,7 @@ impl Outline {
         // On (or within eps of) an edge near q: not strictly inside.
         for r in qr.saturating_sub(1)..=(qr + 1).min(self.ny - 1) {
             for c in qc.saturating_sub(1)..=(qc + 1).min(self.nx - 1) {
+                *work = work.saturating_sub(1);
                 for &e in &self.cells[r * self.nx + c] {
                     *work = work.saturating_sub(1);
                     let (a, b) = self.edge(e);
@@ -172,11 +179,13 @@ impl Outline {
         // Ray to +x: each crossing counted in the cell it lies in.
         let mut inside = false;
         for c in qc..self.nx {
+            *work = work.saturating_sub(1);
             for &e in &self.cells[qr * self.nx + c] {
                 *work = work.saturating_sub(1);
                 let (a, b) = self.edge(e);
                 if (a[1] > q[1]) != (b[1] > q[1]) {
-                    let x = a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                    let x = (a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
+                        .clamp(a[0].min(b[0]), a[0].max(b[0]));
                     if x > q[0] && self.cell_of([x, q[1]]).0 == c {
                         inside = !inside;
                     }
@@ -192,6 +201,7 @@ impl Outline {
         let (c1, r1) = self.cell_of([a[0].max(b[0]) + self.eps, a[1].max(b[1]) + self.eps]);
         for r in r0..=r1 {
             for c in c0..=c1 {
+                *work = work.saturating_sub(1);
                 for &e in &self.cells[r * self.nx + c] {
                     *work = work.saturating_sub(1);
                     let (p, q) = self.edge(e);
@@ -240,7 +250,13 @@ fn segments_touch(a: P2, b: P2, p: P2, q: P2, eps: f64) -> bool {
 pub(crate) enum Grouping {
     /// Groups of loop indices (each sorted; groups in seed order) with the
     /// normal to fill them along.
-    Groups(Vec<(Vec<usize>, Vec3)>),
+    Groups {
+        groups: Vec<(Vec<usize>, Vec3)>,
+        /// Loops touching the outline of a loop they partly lie inside
+        /// (a shared vertex or edge): neither its hole nor a face of their
+        /// own, so they are left unfilled.
+        touching: Vec<usize>,
+    },
     /// The work ran out: fill nothing.
     TooMany,
 }
@@ -318,13 +334,16 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
     let mut work = GROUP_WORK;
     let cos_limit = 10f64.to_radians().cos();
     let mut cand: Vec<u32> = Vec::new();
+    let mut touching: Vec<usize> = Vec::new();
     for &i in &order {
         if work == 0 {
             return Grouping::TooMany;
         }
         let li = &info[i];
         let mut joined = None;
-        if li.len > 0.0 && !ls[i].is_empty() {
+        let mut conflict = false;
+        let finite = (0..3).all(|a| li.lo[a].is_finite() && li.hi[a].is_finite());
+        if li.len > 0.0 && finite && !ls[i].is_empty() {
             cand.clear();
             let p0 = mesh.position(ls[i][0]).map(|x| x as f64);
             if let Some(v) = grid.get(&gkey(p0)) {
@@ -340,14 +359,16 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
                 }
                 let s = seeds[g as usize].0;
                 let si = &info[s];
-                if (0..3).any(|a| li.lo[a] < si.lo[a] || li.hi[a] > si.hi[a]) {
-                    continue;
-                }
                 if dot(li.n, si.n).abs() < cos_limit {
                     continue;
                 }
                 let size = (0..3).map(|a| si.hi[a] - si.lo[a]).fold(0.0f64, f64::max);
                 let tol = 1e-4 * size;
+                // Within the seed's box (padded by the plane tolerance:
+                // a rim a rounding step off a bisect plane still counts).
+                if (0..3).any(|a| li.lo[a] < si.lo[a] - tol || li.hi[a] > si.hi[a] + tol) {
+                    continue;
+                }
                 work = work.saturating_sub(ls[i].len() as u64);
                 let in_plane = ls[i].iter().all(|&v| {
                     let p = mesh.position(v).map(|x| x as f64);
@@ -366,12 +387,35 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
                     .iter()
                     .map(|&v| o.project(mesh.position(v).map(|x| x as f64)))
                     .collect();
-                if !o.strictly_inside(q[0], &mut work) {
+                let m = q.len();
+                let mut inside = false;
+                for &p in &q {
+                    if o.strictly_inside(p, &mut work) {
+                        inside = true;
+                        break;
+                    }
+                    if work == 0 {
+                        return Grouping::TooMany;
+                    }
+                }
+                if !inside {
+                    // Outside this seed (or only on its outline).
                     continue;
                 }
-                let m = q.len();
-                if (0..m).any(|e| o.touches(q[e], q[(e + 1) % m], &mut work)) {
-                    continue;
+                let mut touch = false;
+                for e in 0..m {
+                    if o.touches(q[e], q[(e + 1) % m], &mut work) {
+                        touch = true;
+                        break;
+                    }
+                    if work == 0 {
+                        return Grouping::TooMany;
+                    }
+                }
+                if touch {
+                    // Partly inside, touching the outline: left unfilled.
+                    conflict = true;
+                    break;
                 }
                 if work == 0 {
                     return Grouping::TooMany;
@@ -380,15 +424,24 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
                 break;
             }
         }
+        if conflict {
+            touching.push(i);
+            continue;
+        }
         match joined {
             Some(g) => members[g].push(i),
             None => {
                 let id = seeds.len() as u32;
-                let (a, b) = (gkey(li.lo), gkey(li.hi));
+                // Registered over its box padded like the box test above.
+                let size = (0..3).map(|a| li.hi[a] - li.lo[a]).fold(0.0f64, f64::max);
+                let pad = 1e-4 * size;
+                let (a, b) = (gkey(li.lo.map(|x| x - pad)), gkey(li.hi.map(|x| x + pad)));
                 let cells = (0..3).fold(1u64, |acc, x| {
-                    acc.saturating_mul((b[x] - a[x] + 1).max(1) as u64)
+                    acc.saturating_mul(b[x].saturating_sub(a[x]).saturating_add(1).max(1) as u64)
                 });
-                if cells > LARGE_SEED_CELLS {
+                if !finite {
+                    // Never a candidate (its box is not finite).
+                } else if cells > LARGE_SEED_CELLS {
                     large.push(id);
                     work = work.saturating_sub(1);
                 } else {
@@ -406,8 +459,10 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
             }
         }
     }
-    Grouping::Groups(
-        seeds
+    touching.sort_unstable();
+    Grouping::Groups {
+        touching,
+        groups: seeds
             .iter()
             .zip(members)
             .map(|((s, _), mut m)| {
@@ -420,5 +475,5 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
                 (m, n)
             })
             .collect(),
-    )
+    }
 }

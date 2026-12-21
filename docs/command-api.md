@@ -4072,7 +4072,9 @@ of triangles around a new vertex at the mean of each loop
 on each loop to fill; without it every open loop is filled. With `ngon`
 and `triangles`, a loop lying in the plane of a larger loop and inside
 it (no edge touching its outline) is filled together with it, as a hole
-in the face around it;
+in the face around it. A loop partly inside such an outline but touching
+or crossing it (a shared vertex, say) is left open with a warning, since
+a cap of its own would overlap the outline's;
 every other loop is filled along its own normal (each rim of an open tube gets
 its own cap). `fan` fills every loop on its own. `triangles` refuses
 (field `mode`) a loop over 2048 vertices; use `ngon` or `fan` there. An
