@@ -97,7 +97,7 @@ fn patch_cos(seg: &Seg<'_, '_>) -> f64 {
         c.extend(
             seg.nbrs(f)
                 .iter()
-                .map(|&(o, _)| dot3(n, seg.g.normal[o as usize])),
+                .map(|&o| dot3(n, seg.g.normal[o as usize])),
         );
     }
     if c.is_empty() {
@@ -114,10 +114,38 @@ fn patch_cos(seg: &Seg<'_, '_>) -> f64 {
     c3.clamp(PATCH_COS_MAX_ANGLE, PATCH_COS)
 }
 
+/// Patch of each face slot (`NOLABEL` for dead faces and, in a
+/// [`Patches::subset`], for faces outside it).
+enum FaceOf<'p> {
+    /// The whole patch graph: one patch id per face slot.
+    Own(Vec<u32>),
+    /// A subset: the whole graph's per-face patch ids (borrowed, not one
+    /// face-slot array per subset), mapped through `loc` (whole-graph patch
+    /// id -> subset patch id, `NOLABEL` outside the subset).
+    Sub { of: &'p [u32], loc: Vec<u32> },
+}
+
+impl FaceOf<'_> {
+    #[inline]
+    fn get(&self, f: u32) -> u32 {
+        match self {
+            FaceOf::Own(of) => of[f as usize],
+            FaceOf::Sub { of, loc } => {
+                let g = of[f as usize];
+                if g == NOLABEL {
+                    NOLABEL
+                } else {
+                    loc[g as usize]
+                }
+            }
+        }
+    }
+}
+
 /// The patch graph.
-pub(super) struct Patches {
-    /// Patch of each face slot (`NOLABEL` for dead faces).
-    of: Vec<u32>,
+pub(super) struct Patches<'p> {
+    /// Patch of each face slot.
+    of: FaceOf<'p>,
     /// `faces[start[p]..start[p + 1]]`: patch `p`'s faces (growth order).
     start: Vec<u32>,
     faces: Vec<u32>,
@@ -145,7 +173,7 @@ pub(super) struct Patches {
     spread: Vec<f64>,
 }
 
-impl Patches {
+impl Patches<'_> {
     pub(super) fn len(&self) -> usize {
         self.stats.len()
     }
@@ -216,13 +244,33 @@ impl Patches {
     /// The patch graph of the patches `ids` (increasing) alone, renumbered
     /// `0..ids.len()` in that order; neighbours outside become `NOLABEL`
     /// (like a cut, with their shared lengths and sides kept).
-    pub(super) fn subset(&self, ids: &[u32]) -> Patches {
+    pub(super) fn subset(&self, ids: &[u32]) -> Patches<'_> {
         let np = ids.len();
         let mut loc = vec![NOLABEL; self.len()];
         for (i, &p) in ids.iter().enumerate() {
             loc[p as usize] = i as u32;
         }
-        let mut of = vec![NOLABEL; self.of.len()];
+        // Per face: the whole graph's ids, mapped through `loc` (composed
+        // with this subset's own map if this is a subset already).
+        let of = match &self.of {
+            FaceOf::Own(of) => FaceOf::Sub {
+                of,
+                loc: loc.clone(),
+            },
+            FaceOf::Sub { of, loc: l0 } => FaceOf::Sub {
+                of,
+                loc: l0
+                    .iter()
+                    .map(|&x| {
+                        if x == NOLABEL {
+                            NOLABEL
+                        } else {
+                            loc[x as usize]
+                        }
+                    })
+                    .collect(),
+            },
+        };
         let mut start = Vec::with_capacity(np + 1);
         start.push(0u32);
         let mut faces = Vec::new();
@@ -232,12 +280,9 @@ impl Patches {
         let mut bv_start = Vec::with_capacity(np + 1);
         bv_start.push(0u32);
         let mut bv = Vec::new();
-        for (i, &p) in ids.iter().enumerate() {
+        for &p in ids {
             let p = p as usize;
-            for &f in self.faces_of(p) {
-                of[f as usize] = i as u32;
-                faces.push(f);
-            }
+            faces.extend_from_slice(self.faces_of(p));
             start.push(faces.len() as u32);
             adj.extend(self.nbrs(p).iter().map(|&(q, l, s)| {
                 let q = if q == NOLABEL {
@@ -293,7 +338,7 @@ impl Patches {
 
     /// The patch of face slot `f`.
     pub(super) fn patch_of(&self, f: u32) -> usize {
-        self.of[f as usize] as usize
+        self.of.get(f) as usize
     }
 
     pub(super) fn faces_of(&self, p: usize) -> &[u32] {
@@ -312,7 +357,7 @@ impl Patches {
     /// faces in `order` (flattest first), over uncut edges, keeping every
     /// face within the patch angle ([`patch_cos`], 5 to 12 degrees) of the
     /// seed's normal.
-    pub(super) fn build(seg: &Seg<'_, '_>, order: &[u32], k: usize) -> Patches {
+    pub(super) fn build(seg: &Seg<'_, '_>, order: &[u32], k: usize) -> Patches<'static> {
         let nf = seg.label.len();
         let cos_p = patch_cos(seg);
         let mut of = vec![NOLABEL; nf];
@@ -332,7 +377,7 @@ impl Patches {
             'grow: while qi < faces.len() {
                 let f = faces[qi] as usize;
                 qi += 1;
-                for &(o, _) in seg.nbrs(f) {
+                for &o in seg.nbrs(f) {
                     if faces.len() - first >= k {
                         break 'grow;
                     }
@@ -403,7 +448,7 @@ impl Patches {
                     safe &= seg.safe[fi];
                     let deg = seg.face_verts(fi).len() as u32;
                     let mut inner_sides = 0u32;
-                    for &(o, l) in seg.nbrs(fi) {
+                    for (o, l) in seg.nbrs_len(fi) {
                         let q = of[o as usize];
                         if q == p {
                             per -= l;
@@ -503,7 +548,7 @@ impl Patches {
             bv.extend_from_slice(&x.bv);
         }
         Patches {
-            of,
+            of: FaceOf::Own(of),
             start,
             faces,
             stats,
@@ -539,7 +584,7 @@ fn encloses_unsafe(seg: &Seg<'_, '_>, of: &[u32], p: u32, f: usize) -> bool {
 impl Seg<'_, '_> {
     /// The face tests of the growth: every face of patch `p` within the
     /// per-face deviation of `fit` and the cone around the mean normal `mn`.
-    fn patch_faces_fit(&self, pt: &Patches, p: usize, fit: &(f64, V3, f64), mn: V3) -> bool {
+    fn patch_faces_fit(&self, pt: &Patches<'_>, p: usize, fit: &(f64, V3, f64), mn: V3) -> bool {
         let lim = self.lim;
         // Every face normal is within `spread` of the patch's unit mean
         // normal `c`, so its deviation is within `spread` of c's and its
@@ -563,14 +608,14 @@ impl Seg<'_, '_> {
 
     /// Curvature made chart-interior by adding patch `p` to chart `c`
     /// (`None` if a vertex over its defect limit would become interior).
-    fn patch_gain(&self, pt: &Patches, p: usize, c: u32) -> Option<f64> {
+    fn patch_gain(&self, pt: &Patches<'_>, p: usize, c: u32) -> Option<f64> {
         let mut k = pt.inner_defect[p];
         for &v in pt.bverts(p) {
             let vi = v as usize;
             if self
                 .vert_faces(vi)
                 .iter()
-                .all(|&x| pt.of[x as usize] == p as u32 || self.label[x as usize] == c)
+                .all(|&x| pt.of.get(x) == p as u32 || self.label[x as usize] == c)
             {
                 let d = self.g.defect[vi].abs();
                 if d > self.vlimit(vi) {
@@ -583,13 +628,13 @@ impl Seg<'_, '_> {
     }
 
     /// Deviation of patch `p`'s mean normal from the proxy `fit`.
-    fn patch_dev(&self, pt: &Patches, p: usize, fit: &(f64, V3, f64)) -> f64 {
+    fn patch_dev(&self, pt: &Patches<'_>, p: usize, fit: &(f64, V3, f64)) -> f64 {
         let st = &pt.stats[p];
         let m = scale3(st.m, 1.0 / st.a.max(1e-300));
         (dot3(m, fit.1) - fit.2).abs()
     }
 
-    fn set_patch_label(&mut self, pt: &Patches, p: usize, c: u32, plab: &mut [u32]) {
+    fn set_patch_label(&mut self, pt: &Patches<'_>, p: usize, c: u32, plab: &mut [u32]) {
         plab[p] = c;
         for &f in pt.faces_of(p) {
             self.label[f as usize] = c;
@@ -598,7 +643,7 @@ impl Seg<'_, '_> {
 
     /// [`Seg::grow_greedy`] over patches: new charts from unlabelled
     /// patches, in patch order (flattest seeds first).
-    pub(super) fn grow_greedy_patches(&mut self, pt: &Patches, plab: &mut [u32]) {
+    pub(super) fn grow_greedy_patches(&mut self, pt: &Patches<'_>, plab: &mut [u32]) {
         let lim = self.lim;
         let np = pt.len();
         let mut rejected: Vec<u32> = vec![NOLABEL; np];
@@ -672,7 +717,7 @@ impl Seg<'_, '_> {
 
     /// [`Seg::lloyd`] over patches. The charts' interior curvature is only
     /// needed after the last round (by the merge), so `last` recomputes it.
-    pub(super) fn lloyd_patches(&mut self, pt: &Patches, plab: &mut [u32], last: bool) {
+    pub(super) fn lloyd_patches(&mut self, pt: &Patches<'_>, plab: &mut [u32], last: bool) {
         let (proxies, seeds, _) = self.lloyd_proxies(pt, plab, None);
         plab.iter_mut().for_each(|l| *l = NOLABEL);
         self.label.iter_mut().for_each(|l| *l = NOLABEL);
@@ -691,10 +736,10 @@ impl Seg<'_, '_> {
     /// growth found and a chart may span regions.
     pub(super) fn lloyd_patches_split(
         &mut self,
-        pt: &Patches,
+        pt: &Patches<'_>,
         plab: &mut [u32],
         last: bool,
-        subs: &[(Vec<u32>, Patches)],
+        subs: &[(Vec<u32>, Patches<'_>)],
         region_of: &[u32],
         risky: &[u32],
     ) {
@@ -745,11 +790,11 @@ impl Seg<'_, '_> {
             }
             let r0 = vf
                 .iter()
-                .map(|&f| region_of[pt.of[f as usize] as usize])
+                .map(|&f| region_of[pt.patch_of(f)])
                 .min()
                 .unwrap_or(0);
             for &f in &vf {
-                let p = pt.of[f as usize] as usize;
+                let p = pt.patch_of(f);
                 if region_of[p] != r0 && plab[p] != NOLABEL {
                     plab[p] = NOLABEL;
                     for &g in pt.faces_of(p) {
@@ -808,7 +853,7 @@ impl Seg<'_, '_> {
     /// each region it covers, with `regions`), smallest id on ties.
     fn lloyd_proxies(
         &self,
-        pt: &Patches,
+        pt: &Patches<'_>,
         plab: &[u32],
         regions: Option<(&[u32], usize)>,
     ) -> (Vec<Proxy>, Seeds, Vec<u32>) {
@@ -890,7 +935,7 @@ impl Seg<'_, '_> {
     /// `dist[p]`: the flood distance at which `p` was labelled.
     fn lloyd_flood(
         &mut self,
-        pt: &Patches,
+        pt: &Patches<'_>,
         plab: &mut [u32],
         proxies: &[Proxy],
         seeds: &[(u32, u32)],
@@ -910,7 +955,7 @@ impl Seg<'_, '_> {
     /// the flood would have.
     fn lloyd_continue(
         &mut self,
-        pt: &Patches,
+        pt: &Patches<'_>,
         plab: &mut [u32],
         proxies: &[Proxy],
         dist: &mut [f64],
@@ -928,7 +973,7 @@ impl Seg<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn lloyd_push(
         &self,
-        pt: &Patches,
+        pt: &Patches<'_>,
         plab: &[u32],
         proxies: &[Proxy],
         chart: u32,
@@ -963,7 +1008,7 @@ impl Seg<'_, '_> {
 
     fn lloyd_run(
         &mut self,
-        pt: &Patches,
+        pt: &Patches<'_>,
         plab: &mut [u32],
         proxies: &[Proxy],
         seed_of: &[u32],
