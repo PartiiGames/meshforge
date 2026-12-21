@@ -138,6 +138,8 @@ declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
+    hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
@@ -733,19 +735,19 @@ declare module "meshforge" {
    *  @example {"kind":"cube","name":"box","op":"create_primitive","size":2} */
   export interface CreatePrimitiveCommand {
     op: "create_primitive";
-    /** Shape: cube (size), grid (nx, ny, size_x, size_y; lies in XY facing +Z), uv_sphere (radius, segments, rings), cylinder along Y (radius, height, segments, capped), cone along Y, apex up (radius, height, segments, capped), torus around Y (radius, minor_radius, segments, rings), capsule along Y (radius, height tip to tip, segments, rings). Face counts: cube 6, grid nx*ny, uv_sphere segments*rings, cylinder segments+2, cone segments+1, torus segments*rings, capsule segments*(2*rings+1). */
-    kind: "cube" | "grid" | "uv_sphere" | "cylinder" | "cone" | "torus" | "capsule";
+    /** Shape: cube (size), grid (nx, ny, size_x, size_y; lies in XY facing +Z), uv_sphere (radius, segments, rings), cylinder along Y (radius, height, segments, capped), cone along Y, apex up (radius, height, segments, capped), torus around Y (radius, minor_radius, segments, rings), capsule along Y (radius, height tip to tip, segments, rings), ico_sphere (radius, subdivisions), circle in XZ facing +Y (radius, segments, fill). Face counts: cube 6, grid nx*ny, uv_sphere segments*rings, cylinder segments+2, cone segments+1, torus segments*rings, capsule segments*(2*rings+1), ico_sphere 20*4^(subdivisions-1), circle 1 (triangle_fan: segments). */
+    kind: "cube" | "grid" | "uv_sphere" | "cylinder" | "cone" | "torus" | "capsule" | "ico_sphere" | "circle";
     /** Object name (must be new). Default: the kind, made unique (cube, cube.1, ...). */
     name?: string;
     /** cube: edge length, or [x, y, z] for a box. Default 1. Range > 0. */
     size?: number | Vec3;
-    /** uv_sphere, cylinder, cone: radius (default 0.5); torus: ring radius to the tube centre (default 0.5); capsule: radius (default 0.25). Range > 0. */
+    /** uv_sphere, ico_sphere, circle, cylinder, cone: radius (default 0.5); torus: ring radius to the tube centre (default 0.5); capsule: radius (default 0.25). Range > 0. */
     radius?: number;
     /** torus: tube radius, below radius. Default 0.15. Range > 0. */
     minor_radius?: number;
     /** cylinder, cone: height along Y; capsule: tip to tip, at least 2*radius. Default 1. Range > 0. */
     height?: number;
-    /** uv_sphere, cylinder, cone, capsule: segments around Y (default 16); torus: around Y (default 24). Range >= 3, <= 4096. */
+    /** uv_sphere, cylinder, cone, capsule: segments around Y (default 16); torus: around Y (default 24); circle: vertices (default 32). Range >= 3, <= 4096. */
     segments?: number;
     /** uv_sphere: rings pole to pole (default 8, min 2); torus: around the tube (default 12, min 3); capsule: per rounded end (default 4, min 1). Range >= 1, <= 4096. */
     rings?: number;
@@ -761,6 +763,10 @@ declare module "meshforge" {
     size_y?: number;
     /** Moves the new object here. Default [0,0,0]. */
     center?: Vec3;
+    /** ico_sphere: 1 is the icosahedron; each step splits every triangle in four. Default 2. Range >= 1, <= 10. */
+    subdivisions?: number;
+    /** circle: one polygon, or a centre vertex and a triangle fan. Default "ngon". */
+    fill?: "ngon" | "triangle_fan";
   }
   /** Removes an object from the session (undoable).
    *  @example {"object":"box","op":"delete_object"} */
@@ -2971,6 +2977,150 @@ declare module "meshforge" {
         seed?: number;
       };
   }
+  /** Moves vertices towards the mean of their neighbours (Blender's Smooth Vertices): the given vertices, the vertices of faces, else the selection's, else all.
+   *  @example {"factor":0.5,"object":"pebble","op":"smooth","repeat":10,"taubin":true} */
+  export interface SmoothCommand {
+    op: "smooth";
+    /** Object name. */
+    object: string;
+    /** Vertex ids to move (not with faces). */
+    vertices?: number[];
+    /** Move the vertices of these faces. */
+    faces?: number[];
+    /** Share of the way to the neighbour mean per pass. Default 0.5. Range >= 0, <= 1. */
+    factor?: number;
+    /** Passes. Default 1. Range >= 1, <= 1000. */
+    repeat?: number;
+    /** Axes that may change, letters from xyz. Default "xyz". */
+    axes?: string;
+    /** Scale the moved part back to the volume it had (like Laplacian Smooth's Preserve Volume). Default false. */
+    preserve_volume?: boolean;
+    /** Keep open-border vertices in place. Default false. */
+    pin_boundary?: boolean;
+    /** Taubin lambda/mu: each pass smooths, then steps back by mu = 1/(0.1 - 1/factor), so noise goes without shrinking. Default false. */
+    taubin?: boolean;
+  }
+  /** Moves faces into new objects (Blender's Separate). The object keeps the rest; new objects are named after it (rock.1, rock.2, ...) and keep its skeleton and weights.
+   *  @example {"by":"loose","object":"tyre","op":"separate"} */
+  export interface SeparateCommand {
+    op: "separate";
+    /** Object name. */
+    object: string;
+    /** selected: the given or selected faces become one object; loose: every connected part but the first; material: every material but the lowest. Default "selected". */
+    by?: "selected" | "loose" | "material";
+    /** by selected: face ids (default: the face selection). */
+    faces?: number[];
+    /** Base name of the new objects (default: the object's name). */
+    name?: string;
+  }
+  /** Splits faces with more than three corners into triangles: the given faces, else the selection, else all. UVs, colours, weights and seams carry over.
+   *  @example {"object":"post","op":"triangulate","quad_method":"shortest_diagonal"} */
+  export interface TriangulateCommand {
+    op: "triangulate";
+    /** Object name. */
+    object: string;
+    /** Face ids. */
+    faces?: number[];
+    /** Quads: beauty (larger smallest angle), fixed (corner 0-2), fixed_alternate (1-3), shortest_diagonal, longest_diagonal. Default "beauty". */
+    quad_method?: "beauty" | "fixed" | "fixed_alternate" | "shortest_diagonal" | "longest_diagonal";
+    /** Larger polygons: beauty (ear clipping, then flips to wider angles) or clip (ear clipping). Default "beauty". */
+    ngon_method?: "beauty" | "clip";
+  }
+  /** Joins pairs of neighbouring triangles into quads, flattest and squarest first (Blender's Tris to Quads): the given faces, else the selection, else all.
+   *  @example {"face_threshold_deg":20,"object":"post","op":"tris_to_quads"} */
+  export interface TrisToQuadsCommand {
+    op: "tris_to_quads";
+    /** Object name. */
+    object: string;
+    /** Face ids. */
+    faces?: number[];
+    /** Largest angle between the two normals. Default 40. Range >= 0, <= 180. */
+    face_threshold_deg?: number;
+    /** Largest quad corner deviation from 90 degrees. Default 40. Range >= 0, <= 180. */
+    shape_threshold_deg?: number;
+    /** Do not join across UV seams. Default true. */
+    seams?: boolean;
+    /** Do not join across hard edges of stored normals. Default true. */
+    sharp?: boolean;
+    /** Do not join faces of different materials. Default true. */
+    materials?: boolean;
+    /** Do not join where uv0 differs across the edge. Default false. */
+    uvs?: boolean;
+    /** Do not join where vertex colours differ across the edge. Default false. */
+    colors?: boolean;
+  }
+  /** Cuts the object at a plane, drops one half and replaces it with a mirror copy of the other, welded at the plane (Blender's Symmetrize).
+   *  @example {"axis":"x","keep":"positive","object":"pebble","op":"symmetrize"} */
+  export interface SymmetrizeCommand {
+    op: "symmetrize";
+    /** Object name. */
+    object: string;
+    /** Plane normal. Default "x". */
+    axis?: "x" | "y" | "z";
+    /** Half kept and copied: negative copies -X onto +X (Blender's default). Default "negative". */
+    keep?: "negative" | "positive";
+    /** Plane position along the axis. Default 0. */
+    offset?: number;
+    /** Vertices this close to the plane snap onto it and weld. Default 0.0001. Range >= 0. */
+    merge_distance?: number;
+  }
+  /** Exact convex hull of the given vertices, the vertices of faces, the selection's, else all. Replaces the faces made only of those vertices, or with name goes into a new object.
+   *  @example {"name":"tyre_collider","object":"tyre","op":"convex_hull"} */
+  export interface ConvexHullCommand {
+    op: "convex_hull";
+    /** Object name. */
+    object: string;
+    /** Vertex ids (at least 4, not all in one plane). */
+    vertices?: number[];
+    /** Use the vertices of these faces. */
+    faces?: number[];
+    /** New object for the hull (must be new); the source stays. */
+    name?: string;
+    /** Join flat neighbouring triangles into quads, as Blender does. Default true. */
+    join_triangles?: boolean;
+    /** Joining: largest angle between normals. Default 40. Range >= 0, <= 180. */
+    face_threshold_deg?: number;
+    /** Joining: largest corner deviation from 90 degrees. Default 40. Range >= 0, <= 180. */
+    shape_threshold_deg?: number;
+  }
+  /** Sweeps faces around an axis in steps, building walls from their border and moving them to the end (Blender's Spin). A loose profile gets a start cap; a full turn joins up; vertices on the axis are not copied.
+   *  @example {"angle_deg":180,"axis":[1,0,0],"center":[0,0,-2],"object":"slice","op":"spin","steps":16} */
+  export interface SpinCommand {
+    op: "spin";
+    /** Object name. */
+    object: string;
+    /** Face ids (default: the face selection, else all). */
+    faces?: number[];
+    /** Axis direction. Default [0,1,0]. */
+    axis?: Vec3;
+    /** A point on the axis. Default [0,0,0]. */
+    center?: Vec3;
+    /** Sweep angle, not 0; the sign gives the direction (right hand about axis; Blender's spin turns the other way for the same sign). Default 360. Range >= -3600, <= 3600. */
+    angle_deg?: number;
+    /** Steps. Default 12. Range >= 1, <= 4096. */
+    steps?: number;
+    /** A loose full turn joins its last step to the first. Default true. */
+    merge?: boolean;
+  }
+  /** Spin that also moves along the axis: offset per turn, over turns (Blender's Screw). Springs, threads and spiral stairs.
+   *  @example {"axis":[0,0,1],"center":[-0.5,0,0],"object":"coil","offset":0.3,"op":"screw","steps":16,"turns":4} */
+  export interface ScrewCommand {
+    op: "screw";
+    /** Object name. */
+    object: string;
+    /** Distance along the axis per turn. */
+    offset: number;
+    /** Face ids (default: the face selection, else all). */
+    faces?: number[];
+    /** Axis direction. Default [0,1,0]. */
+    axis?: Vec3;
+    /** A point on the axis. Default [0,0,0]. */
+    center?: Vec3;
+    /** Turns; negative turns the other way. Default 1. Range >= -100, <= 100. */
+    turns?: number;
+    /** Steps per turn (at most 4096 in all). Default 12. Range >= 1, <= 4096. */
+    steps?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -3065,7 +3215,15 @@ declare module "meshforge" {
     | HairSetAttributesCommand
     | HairStrokeCommand
     | HairCardsCommand
-    | HairFurCommand;
+    | HairFurCommand
+    | SmoothCommand
+    | SeparateCommand
+    | TriangulateCommand
+    | TrisToQuadsCommand
+    | SymmetrizeCommand
+    | ConvexHullCommand
+    | SpinCommand
+    | ScrewCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

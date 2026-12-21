@@ -38,6 +38,7 @@ mod cloth;
 mod hair;
 mod hair_cards;
 mod bake;
+mod edit_b;
 mod shapes;
 mod uvparity;
 
@@ -537,6 +538,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         .and_then(Value::as_str)
         .ok_or("input.generator missing")?;
     let p = input.get("params").cloned().unwrap_or(json!({}));
+    if let Some(r) = edit_b::gen(gen, &p) {
+        return r;
+    }
     match gen {
         "param_set" => uvparity::param_set(&p, &REPO_ROOT.get().cloned().unwrap_or_default()),
         "obj_file" => gen_obj_file(
@@ -827,6 +831,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     let op = case.get("op").and_then(Value::as_str).ok_or("op missing")?;
     let p = op_params(case);
     if let Some(r) = shapes::prepare(op, &p, input) {
+        return r;
+    }
+    if let Some(r) = edit_b::prepare(op, &p) {
         return r;
     }
     if let Some(r) = cloth::prepare(op, &p, input) {

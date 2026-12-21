@@ -1045,6 +1045,7 @@ through JSON commands. The same contract works natively
 | `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` (`waist_inset`, `crossings`, `crossings_complete`, `neck_stretch`: tshirt; the cap gives `crossings` and `neck_stretch` 0 and leaves `crossings_complete` out), and for `cap` `edges` (`{"panel.edge": [vertex ids]}`) and `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
+| `hull` | `convex_hull`: `{object, hull_vertices, triangles, faces, interior_points}` (`triangles` before `join_triangles`, `faces` after) |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
 | `contacts` | `check_contacts`: `{objects, ground, tolerance, contact, intersecting, gap, floating, pairs}` (brief replies leave `pairs` out) |
 | `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
@@ -1068,7 +1069,7 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
   exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
-  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `glb_bytes`, `stl_bytes`,
+  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
@@ -1199,7 +1200,15 @@ bounding box and has UVs. `center` moves it (default origin). `name`
 defaults to the kind, made unique (`cube`, `cube.1`, ...). Passing a
 parameter the kind does not take is an error. Face counts: cube 6, grid
 nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
-segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
+segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
+ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).
+
+`ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
+icosahedron, each step splits every triangle in four and pushes the new
+vertices onto the sphere; poles on Y) and `circle` (`radius` 0.5,
+`segments` 32 vertices, in XZ facing +Y; `fill` `ngon` (one polygon,
+default) or `triangle_fan` (a centre vertex and `segments` triangles)).
+A circle is always filled: meshes here hold faces, not loose edges.
 
 ```json
 {"op":"create_primitive","kind":"cube","name":"box","size":2}
@@ -1223,6 +1232,14 @@ segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
 
 ```json
 {"op":"create_primitive","kind":"capsule","name":"post","radius":0.1,"height":1.2,"segments":12,"rings":3}
+```
+
+```json
+{"op":"create_primitive","kind":"ico_sphere","name":"pebble","radius":0.2,"subdivisions":3}
+```
+
+```json
+{"op":"create_primitive","kind":"circle","name":"disc","radius":1,"segments":24,"fill":"triangle_fan"}
 ```
 
 Result: `{"op":"create_primitive","object":"box","created_objects":["box"],"changed_objects":["box"],"counts":{"vertices":8,"edges":12,"faces":6},"selection":{"domain":"faces","count":0,"ids":[]},"stats":{"tris":12,"vertices":8,"faces":6,"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]}},"history":{"undo":1,"redo":0}}`
@@ -1455,6 +1472,151 @@ else to the current selection's vertices, else applies to all vertices.
 
 ```json
 {"op":"merge_by_distance","object":"box","distance":0.0001}
+```
+
+### smooth
+
+Moves vertices towards the mean of their neighbours (like Blender's
+Smooth Vertices): `vertices`, or the vertices of `faces`, else the
+selection's vertices, else all. `factor` (0.5, 0..=1) is the share of the
+way per pass, `repeat` (1, up to 1000) the passes; `axes` (`"xyz"`) names
+the axes that may change. Open-border vertices move along with the rest
+unless `pin_boundary`. Plain smoothing shrinks a closed shape;
+`preserve_volume` scales the moved part back to its volume after every
+pass (like Laplacian Smooth's Preserve Volume), and `taubin` instead
+follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
+(Taubin 1995), which removes noise without shrinking. Returns
+`moved_vertices`; warns when nothing moved or the volume could not be kept.
+
+```json
+{"op":"smooth","object":"pebble","factor":0.5,"repeat":10,"taubin":true}
+```
+
+### separate
+
+Moves faces into new objects (Blender's Separate). `by`: `selected`
+(default; `faces` or the face selection become one new object), `loose`
+(every connected part but the first, in face order, becomes its own
+object) or `material` (every material but the lowest index; faces without
+one count as lowest). The object keeps the rest; vertices shared by both
+sides are copied. New objects are named `name` (default the object's
+name) made unique (`rock.1`, `rock.2`, ...) and keep the skeleton, skin
+weights, UVs, colours, seams, pose and modifiers. With nothing to split
+(one part, one material, or every face chosen) it warns and changes
+nothing. One call makes at most 10000 new objects: above that it fails
+with `budget_exceeded` (`limit_kind` `objects`, field `by`) before
+anything changes.
+
+```json
+{"op":"separate","object":"tyre","by":"loose"}
+```
+
+```json
+{"op":"separate","object":"disc","faces":[0,1],"name":"slice"}
+```
+
+### triangulate
+
+Splits faces with more than three corners into triangles: `faces`, else
+the face selection, else all. `quad_method`: `beauty` (default: the
+diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
+`fixed_alternate` (1 to 3), `shortest_diagonal`, `longest_diagonal`.
+`ngon_method`: `beauty` (default: ear clipping, then edge flips towards
+wider angles; faces over 4096 corners skip the flips) or `clip` (ear
+clipping only). A convex face becomes a fan when every fan triangle has
+area (straight corners are kept off the fan's apex); otherwise it is
+clipped, so no triangle has zero area. UVs, colours, weights and seams
+carry over; the new triangles are selected when faces were chosen.
+Clipping a face costs up to 4 x its corners squared: when the chosen
+faces add up to more than 268435456 such steps (one non-convex face of
+about 8000 corners) it fails with
+`budget_exceeded` (`limit_kind` `triangulate_work`, field `faces`) before
+anything changes.
+
+```json
+{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}
+```
+
+### tris_to_quads
+
+Joins pairs of neighbouring triangles into quads, flattest and squarest
+pairs first (Blender's Tris to Quads): `faces`, else the face selection,
+else all. A pair joins when the angle between its normals is at most
+`face_threshold_deg` (40) and every corner of the quad is within
+`shape_threshold_deg` (40) of 90 degrees. Pairs are kept apart across UV
+seams (`seams`, default true), hard edges of stored normals (`sharp`,
+true), different materials (`materials`, true), and, when asked, where
+`uv0` (`uvs`, false) or vertex colours (`colors`, false) differ. Warns
+when nothing joined.
+
+```json
+{"op":"tris_to_quads","object":"post","face_threshold_deg":20}
+```
+
+### symmetrize
+
+Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
+drops one half and replaces it with a mirror copy of the other, welded at
+the plane (Blender's Symmetrize). `keep`: `negative` (default, copies -X
+onto +X as Blender does) or `positive`. Faces crossing the plane are cut,
+their new corners interpolating UVs, colours and weights; vertices within
+`merge_distance` (0.0001) of the plane snap onto it and weld. Mirrored
+faces keep the tags of the faces they copy (unlike `mirror`, side tags
+are not swapped). Fails (field `keep`) when no face reaches into the
+kept half.
+
+```json
+{"op":"symmetrize","object":"pebble","axis":"x","keep":"positive"}
+```
+
+### convex_hull
+
+The exact convex hull (Quickhull with exact orientation tests, so no
+point is left outside) of `vertices`, the vertices of `faces`, the
+selection's vertices, or all. With `name` the hull goes into a new object
+and the source stays; otherwise it replaces the faces made only of the
+chosen vertices (all of them when nothing is chosen). Flat neighbouring
+triangles are joined into quads like `tris_to_quads` (`join_triangles`
+true, `face_threshold_deg` 40, `shape_threshold_deg` 40), as Blender's
+Convex Hull does by default. Needs at least 4 points not in one plane.
+When it replaces part of an object the hull is a separate shell in it: it
+is not welded to the faces that stay (they can cross it). The result's
+`hull` field says what was made: `{object, hull_vertices, triangles,
+faces, interior_points}` (`triangles` before joining, `faces` after).
+
+```json
+{"op":"convex_hull","object":"tyre","name":"tyre_collider"}
+```
+
+### spin
+
+Sweeps faces around an axis (Blender's Spin): `faces`, else the face
+selection, else all. `axis` ([0,1,0]) through `center` ([0,0,0]),
+`angle_deg` (360; the sign turns the other way, right hand about `axis`:
+the opposite of Blender's Spin, so Blender's `angle` is our `-angle_deg`),
+`steps` (12). Walls are built from the border of the faces in every step
+and the faces move to the end, where they stay selected. A loose profile
+also gets a start cap and its faces are flipped if needed so the solid
+faces out; a full turn of a loose profile joins its last step to the
+first (`merge`, true). Vertices on the axis are not copied, so a profile
+touching the axis closes like a lathe.
+
+```json
+{"op":"spin","object":"slice","axis":[1,0,0],"center":[0,0,-2],"angle_deg":180,"steps":16}
+```
+
+### screw
+
+`spin` that also moves `offset` along the axis per turn (Blender's
+Screw): `turns` (1; negative turns the other way) with `steps` (12) per
+turn, at most 4096 steps in all. Springs, threads and spiral stairs.
+
+```json
+{"op":"create_primitive","kind":"circle","name":"coil","radius":0.1,"segments":12}
+```
+
+```json
+{"op":"screw","object":"coil","offset":0.3,"axis":[0,0,1],"center":[-0.5,0,0],"turns":4,"steps":16}
 ```
 
 ### decimate
@@ -4932,7 +5094,7 @@ these codes with their fields, generated from the parser.
 | `edge_not_found` | the two vertices are not joined by an edge |
 | `empty_selection` | the command needs a selection (or explicit ids) |
 | `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted (from the field's own bound where it has one: `set_modifier` `"set":{"count":-1}` gives `"field":"set.count","reason":"must be a whole number with count >= 1, got -1","valid_range":"count >= 1"`), `hint` what to do |
-| `budget_exceeded` | the command (or import) would make more than `max_faces` faces in one object (`"limit_kind":"object"`), or with `"limit_kind":"total"` push all objects past `max_total_faces`; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated. `auto_weights` / `transfer_weights` use `"limit_kind":"weights"`: live vertices x deforming joints over a fixed cap of 67108864 (`estimated_faces` holds that product) |
+| `budget_exceeded` | the command (or import) would make more than `max_faces` faces in one object (`"limit_kind":"object"`), or with `"limit_kind":"total"` push all objects past `max_total_faces`; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated. `auto_weights` / `transfer_weights` use `"limit_kind":"weights"`: live vertices x deforming joints over a fixed cap of 67108864 (`estimated_faces` holds that product). `separate` uses `"limit_kind":"objects"` (objects it would create, cap 10000) and `triangulate` `"limit_kind":"triangulate_work"` (corner steps of non-convex faces, cap 268435456) |
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
