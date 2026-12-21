@@ -152,8 +152,15 @@ impl<'a> Ctx<'a> {
                 uf_union(&mut parent, ci(m.next(h)), ci(t));
             }
         }
-        // Store each set’s wedge in the root corner itself.
-        let mut pos: Vec<V3> = Vec::with_capacity(faces.len());
+        // Store each set’s wedge in the root corner itself. (Union by
+        // smaller index: each set's root is its first corner, so the roots
+        // are the wedges, in order, and size `pos` exactly.)
+        let n_wedges = parent
+            .iter()
+            .enumerate()
+            .filter(|&(i, &p)| p == i as u32)
+            .count();
+        let mut pos: Vec<V3> = Vec::with_capacity(n_wedges);
         for i in 0..corners.len() {
             let r = uf_find(&mut parent, i as u32) as usize;
             if corners[r].1 == u32::MAX {
@@ -164,6 +171,7 @@ impl<'a> Ctx<'a> {
             corners[i].1 = corners[r].1;
         }
         drop(parent);
+        debug_assert_eq!(pos.len(), n_wedges);
         let wedge = |h| corners[ci(h) as usize].1;
         let mut tris = Vec::with_capacity(nt);
         for &f in &faces {
@@ -222,6 +230,7 @@ impl<'a> Ctx<'a> {
             boundary: b_edges.iter().map(|&(a, b, _)| [a, b]).collect(),
             loops,
             nonmanifold,
+            area: None,
         }
     }
 
@@ -407,6 +416,8 @@ pub(crate) struct ChartMesh {
     pub loops: Vec<Vec<u32>>,
     /// A wedge with two outgoing boundary edges (should not happen).
     pub nonmanifold: bool,
+    /// [`ChartMesh::area3d`], kept by [`ChartMesh::release_pos`].
+    area: Option<f64>,
 }
 
 impl ChartMesh {
@@ -443,8 +454,39 @@ impl ChartMesh {
         adj
     }
 
+    /// Frees the wedge positions and boundary loops of a chart that is laid
+    /// out (keeping its [`ChartMesh::area3d`]); [`ChartMesh::wedge_positions`]
+    /// rebuilds the positions from the mesh.
+    pub fn release_pos(&mut self) {
+        self.area = Some(self.area3d());
+        self.pos = Vec::new();
+        self.loops = Vec::new();
+    }
+
+    /// The 3D position per wedge: `pos`, or rebuilt from the mesh after
+    /// [`ChartMesh::release_pos`] (the same values `build` stored).
+    pub fn wedge_positions<'s>(&'s self, mesh: &Mesh) -> std::borrow::Cow<'s, [V3]> {
+        if !self.pos.is_empty() || self.corners.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.pos);
+        }
+        let n = self
+            .corners
+            .iter()
+            .map(|c| c.1)
+            .max()
+            .map_or(0, |w| w as usize + 1);
+        let mut pos = vec![[0.0; 3]; n];
+        for &(h, w) in &self.corners {
+            pos[w as usize] = v3(mesh.position(mesh.from_vertex(HalfEdgeId::new(h))));
+        }
+        std::borrow::Cow::Owned(pos)
+    }
+
     /// Total 3D area.
     pub fn area3d(&self) -> f64 {
+        if let Some(a) = self.area {
+            return a;
+        }
         self.tris
             .iter()
             .map(|t| {

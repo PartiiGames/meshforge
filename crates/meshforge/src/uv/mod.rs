@@ -433,9 +433,20 @@ fn compute(
     if opts.charts == ChartMode::Auto && opts.quality == UvQuality::Standard {
         cut_sharp_edges(mesh, &mut ctx);
     }
+    // Laid-out charts free their wedge positions (rebuilt from the mesh
+    // where needed) unless pinned corners re-flatten them (`apply_pins`).
+    let release = !(opts.use_pins
+        && mesh
+            .attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+            .and_then(|a| a.as_i32())
+            .is_some()
+        && mesh
+            .attr(AttrDomain::Corner, &opts.layer)
+            .and_then(|a| a.as_vec2())
+            .is_some());
     let mut done = match opts.charts {
-        ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
-        ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
+        ChartMode::Project => project_and_split(&mut ctx, opts, &mut report, release),
+        ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report, release),
     };
     report.seam_edges = mesh
         .edges()
@@ -710,6 +721,7 @@ fn project_and_split(
     ctx: &mut Ctx,
     opts: &UnwrapOptions,
     report: &mut UnwrapReport,
+    release: bool,
 ) -> Vec<(ChartMesh, Vec<V2>)> {
     let (nm, charts) =
         project::project_charts(ctx, opts.angle_limit_deg as f64, opts.area_weight as f64);
@@ -722,8 +734,9 @@ fn project_and_split(
     while !pending.is_empty() {
         // Directions (parallel), then peel steep faces (sequential: labels).
         let batch = std::mem::take(&mut pending);
+        let c: &Ctx = ctx;
         let dirs: Vec<V3> = par_map(&batch, |(faces, cluster)| {
-            project::chart_direction(faces, &nm, *cluster)
+            project::chart_direction(c, faces, &nm, *cluster)
         });
         let mut keep: Vec<(Vec<FaceId>, V3)> = Vec::with_capacity(batch.len());
         for ((faces, _), d) in batch.into_iter().zip(dirs) {
@@ -738,8 +751,11 @@ fn project_and_split(
         // Build and project (parallel).
         let c: &Ctx = ctx;
         let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_owned(keep, |(faces, d)| {
-            let cm = c.build(faces);
+            let mut cm = c.build(faces);
             let uv = project::project(&cm, d);
+            if release && uv.is_some() {
+                cm.release_pos();
+            }
             (cm, d, uv)
         });
         for (cm, d, r) in results {
@@ -773,7 +789,14 @@ fn flatten_charts(
     ctx: &mut Ctx,
     opts: &UnwrapOptions,
     report: &mut UnwrapReport,
+    release: bool,
 ) -> Vec<(ChartMesh, Vec<V2>)> {
+    let laid_out = |mut cm: ChartMesh, uv: Vec<V2>| {
+        if release {
+            cm.release_pos();
+        }
+        (cm, uv)
+    };
     let charts = match opts.charts {
         ChartMode::Auto => {
             let g = segment::face_geometry(ctx);
@@ -881,17 +904,17 @@ fn flatten_charts(
         }
         for (cm, r) in ready.into_iter().zip(slots) {
             match r.expect("every chart solved") {
-                Solved::Whole(uv) => done.push((cm, uv)),
+                Solved::Whole(uv) => done.push(laid_out(cm, uv)),
                 Solved::Single(uv, w) => {
                     report.warnings.push(w);
-                    done.push((cm, uv));
+                    done.push(laid_out(cm, uv));
                 }
                 Solved::Split(t) => {
                     // Labels in the order the pieces were made (a piece's
                     // own pieces relabel it).
                     ctx.label_pieces(&t.made);
                     report.splits += t.splits;
-                    done.extend(t.done);
+                    done.extend(t.done.into_iter().map(|(cm, uv)| laid_out(cm, uv)));
                     pending.extend(t.deferred);
                     report.warnings.extend(t.warnings);
                 }
@@ -1194,14 +1217,15 @@ fn finish(
     let idx: Vec<usize> = (0..done.len()).collect();
     let per_chart: Vec<(usize, f64)> = par_map(&idx, |&i| {
         let (cm, uv) = &done[i];
+        let pos = cm.wedge_positions(mesh);
         let mut flipped = 0;
         for t in &cm.tris {
             let q = t.map(|w| {
                 let p = uv[w as usize];
                 [p[0] as f32 as f64, (1.0 - (1.0 - p[1]) as f32 as f64)]
             });
-            let e1 = geom::sub3(cm.pos[t[1] as usize], cm.pos[t[0] as usize]);
-            let e2 = geom::sub3(cm.pos[t[2] as usize], cm.pos[t[0] as usize]);
+            let e1 = geom::sub3(pos[t[1] as usize], pos[t[0] as usize]);
+            let e2 = geom::sub3(pos[t[2] as usize], pos[t[0] as usize]);
             let a3 = geom::len3(geom::cross3(e1, e2));
             let scale = geom::dot3(e1, e1).max(geom::dot3(e2, e2));
             if a3 > 2e-12 * scale && geom::orient2(q[0], q[1], q[2]) < 0.0 {
