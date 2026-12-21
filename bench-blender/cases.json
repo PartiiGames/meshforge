@@ -678,6 +678,7 @@
       "op": "bake_ao",
       "op_params": { "size": 2048, "samples": 64, "distance": 0.5, "margin": 16, "seed": 0 },
       "max_repeat": 3,
+      "quality": { "reference_case": "bake_ao_terrain_2k_ref", "tol_psnr_db": 0.0 },
       "expect": { "verts": 263169, "edges": 525312, "faces": 262144 }
     },
     {
