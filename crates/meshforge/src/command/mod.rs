@@ -696,9 +696,9 @@ struct EditSnapshot {
     seam_pairs: Vec<(VertId, VertId)>,
     /// Sharp edges as vertex pairs with their end positions.
     sharp: Vec<SharpPair>,
-    /// Vertex pairs (lower id first) that were already joined by an edge
-    /// while both were sharp neighbours of one vertex: removing that
-    /// vertex does not make a new sharp edge between them.
+    /// Edges (vertex pairs, lower id first) whose two ends both had a
+    /// sharp edge: when the op removes the sharp vertices between two such
+    /// ends, the edge between them is not their join.
     sharp_spans: Vec<(VertId, VertId)>,
 }
 
@@ -707,18 +707,25 @@ type SharpPair = (VertId, VertId, Point3, Point3);
 
 impl EditSnapshot {
     fn capture(mesh: &Mesh) -> Self {
-        // For each vertex with exactly two sharp edges, whether its two
-        // sharp neighbours already share an edge.
+        // Every edge between two vertices that each have a sharp edge:
+        // the ends of a sharp chain a dissolve removes the middle of may
+        // already share one.
         let mut sharp_spans = Vec::new();
         if mesh.has_sharp() {
+            let mut on = vec![false; mesh.vertex_slots()];
+            for e in mesh.sharp_edges() {
+                let (a, b) = mesh.edge_vertices(e);
+                on[a.index()] = true;
+                on[b.index()] = true;
+            }
             for v in mesh.vertices() {
-                let mut ends = mesh
-                    .vertex_outgoing(v)
-                    .filter(|h| mesh.is_sharp(h.edge()))
-                    .map(|h| mesh.to_vertex(h));
-                if let (Some(x), Some(y), None) = (ends.next(), ends.next(), ends.next()) {
-                    if mesh.find_halfedge(x, y).is_some() {
-                        sharp_spans.push((x.min(y), x.max(y)));
+                if !on[v.index()] {
+                    continue;
+                }
+                for h in mesh.vertex_outgoing(v) {
+                    let w = mesh.to_vertex(h);
+                    if v < w && on[w.index()] {
+                        sharp_spans.push((v, w));
                     }
                 }
             }
@@ -5049,11 +5056,11 @@ fn seam_drop_warning(
 /// at exactly the same two positions) gets its flag back; the rest are
 /// reported. Two cases count as carried, not lost: an edge split by the
 /// op (loop cut, subdivide, bisect), whose ends are now joined by a chain
-/// of sharp edges through vertices the op added; and two sharp edges
-/// a-m, m-b whose middle vertex m the op removed (dissolve), now one
-/// sharp edge (or such a chain) a-b that was not an edge before (`spans`
-/// lists the pairs that were). `old_verts` is the vertex alive bitmap
-/// before the op.
+/// of sharp edges through vertices the op added; and a sharp chain
+/// a-m1-...-mk-b whose inner vertices the op all removed (dissolve; each
+/// mi had just the two sharp edges of the chain), now one sharp edge (or
+/// such a chain) a-b that was not an edge before (`spans` lists the pairs
+/// that were). `old_verts` is the vertex alive bitmap before the op.
 fn carry_sharp(
     op: &str,
     m: &mut Mesh,
@@ -5092,6 +5099,8 @@ fn carry_sharp(
     // Sharp edges that lost one end: the removed (old) vertex -> the other
     // ends (old ids).
     let mut lost_mid: std::collections::BTreeMap<u32, Vec<VertId>> = Default::default();
+    // Sharp edges that lost both ends (old ids).
+    let mut lost_both: Vec<(u32, u32)> = Vec::new();
     for &(a, b, pa, pb) in before {
         let (ma, mb) = (map(m, a), map(m, b));
         let mut edge = match (ma, mb) {
@@ -5119,26 +5128,84 @@ fn carry_sharp(
                 (Some(x), Some(y)) if sharp_chain(m, x, y, &old) => {}
                 (Some(_), None) => lost_mid.entry(b.0).or_default().push(a),
                 (None, Some(_)) => lost_mid.entry(a.0).or_default().push(b),
+                (None, None) => lost_both.push((a.0, b.0)),
                 _ => missing += 1,
             },
         }
     }
-    for ends in lost_mid.values() {
-        let joined = match ends.as_slice() {
-            // Not when the two ends were already an edge (a triangle's
-            // third side): that edge is not the join.
-            [x, y] if spans.binary_search(&((*x).min(*y), (*x).max(*y))).is_ok() => false,
-            [x, y] => match (map(m, *x), map(m, *y)) {
-                (Some(x), Some(y)) => {
-                    m.find_halfedge(x, y).is_some_and(|h| m.is_sharp(h.edge()))
-                        || sharp_chain(m, x, y, &old)
-                }
+    // Removed vertices joined by lost sharp edges form runs: each run with
+    // its surviving ends and the sharp edges it lost. Dense ids, then a
+    // union-find with union by size and path halving (linear in practice
+    // whatever order the edges come in).
+    let mut ids: Vec<u32> = lost_mid.keys().copied().collect();
+    ids.extend(lost_both.iter().flat_map(|&(a, b)| [a, b]));
+    ids.sort_unstable();
+    ids.dedup();
+    let at = |v: u32| ids.binary_search(&v).expect("a removed vertex");
+    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    let mut size = vec![1usize; ids.len()];
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for &(a, b) in &lost_both {
+        let (ra, rb) = (find(&mut parent, at(a)), find(&mut parent, at(b)));
+        if ra != rb {
+            let (big, small) = if size[ra] >= size[rb] { (ra, rb) } else { (rb, ra) };
+            parent[small] = big;
+            size[big] += size[small];
+        }
+    }
+    let root: Vec<usize> = (0..ids.len()).map(|i| find(&mut parent, i)).collect();
+    // Per run (indexed by its root): removed vertices, sharp edges lost
+    // inside it, and its surviving ends (old ids); per removed vertex, its
+    // lost sharp edges.
+    let mut runs: Vec<(usize, usize, Vec<VertId>)> = vec![(0, 0, Vec::new()); ids.len()];
+    let mut degree = vec![0usize; ids.len()];
+    for &r in &root {
+        runs[r].0 += 1;
+    }
+    for &(a, b) in &lost_both {
+        let (ia, ib) = (at(a), at(b));
+        runs[root[ia]].1 += 1;
+        degree[ia] += 1;
+        degree[ib] += 1;
+    }
+    for (&v, ends) in &lost_mid {
+        let i = at(v);
+        runs[root[i]].2.extend_from_slice(ends);
+        degree[i] += ends.len();
+    }
+    let mut simple = vec![true; ids.len()];
+    for (i, &d) in degree.iter().enumerate() {
+        simple[root[i]] &= d == 2;
+    }
+    for (r, (verts, inner, ends)) in runs.iter().enumerate() {
+        if *verts == 0 {
+            continue;
+        }
+        // A path: every removed vertex has two sharp edges, and the run
+        // has one edge fewer than vertices inside it.
+        let path = simple[r] && *inner + 1 == *verts;
+        let joined = path
+            && match ends.as_slice() {
+                // Not when the two ends were already an edge (a triangle's
+                // third side): that edge is not the join.
+                [x, y] if spans.binary_search(&((*x).min(*y), (*x).max(*y))).is_ok() => false,
+                [x, y] => match (map(m, *x), map(m, *y)) {
+                    (Some(x), Some(y)) => {
+                        m.find_halfedge(x, y).is_some_and(|h| m.is_sharp(h.edge()))
+                            || sharp_chain(m, x, y, &old)
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        };
+            };
         if !joined {
-            missing += ends.len();
+            missing += ends.len() + inner;
         }
     }
     // The lost ones, counted directly (an op that splits an edge may leave
