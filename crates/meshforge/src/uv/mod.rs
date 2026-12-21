@@ -723,7 +723,7 @@ fn project_and_split(
     report: &mut UnwrapReport,
     release: bool,
 ) -> Vec<(ChartMesh, Vec<V2>)> {
-    let (nm, charts) =
+    let (mut nm, charts) =
         project::project_charts(ctx, opts.angle_limit_deg as f64, opts.area_weight as f64);
     // Faces tilted further than this from their chart's direction are
     // peeled off into their own charts (bounds the worst stretch).
@@ -748,6 +748,9 @@ fn project_and_split(
                 None => keep.push((faces, d)),
             }
         }
+        // The first round read every triangle normal; free them before
+        // the charts are built (later rounds recompute the few they need).
+        nm.release_tri();
         // Build and project (parallel).
         let c: &Ctx = ctx;
         let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_owned(keep, |(faces, d)| {

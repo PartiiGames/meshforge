@@ -62,10 +62,14 @@ pub(crate) struct Normals {
     pub face: Vec<V3>,
     /// Per face slot: area.
     pub area: Vec<f64>,
+    /// Per triangle of `Ctx::tris`: unit normal (zero if degenerate), or
+    /// empty once `release_tri` freed it (then recomputed where needed:
+    /// the same values).
+    tri: Vec<V3>,
 }
 
-/// Unit normal of a triangle of `Ctx::tris` (zero if degenerate). Not
-/// stored per triangle: recomputed where needed, the same value each time.
+/// Unit normal of a triangle of `Ctx::tris` (zero if degenerate), computed
+/// as `Normals::new` does.
 #[inline]
 fn tri_normal(ctx: &Ctx, t: &[crate::handles::HalfEdgeId; 3]) -> V3 {
     let m = ctx.mesh;
@@ -89,7 +93,7 @@ fn worst_of(normals: &[V3], d: V3) -> f64 {
 impl Normals {
     /// The face normals and areas, plus per triangle of `Ctx::tris` its
     /// unit normal and area (for the direction histogram only).
-    fn new(ctx: &Ctx) -> (Self, Vec<V3>, Vec<f64>) {
+    fn new(ctx: &Ctx) -> (Self, Vec<f64>) {
         let m = ctx.mesh;
         let n = m.face_slots();
         let mut face = vec![[0.0; 3]; n];
@@ -109,13 +113,16 @@ impl Normals {
             area[f.index()] = 0.5 * len3(s);
             face[f.index()] = norm3(s);
         }
-        (Normals { face, area }, tri, tri_area)
+        (Normals { face, area, tri }, tri_area)
     }
 
     /// Smallest cosine between `d` and the normal of any non-degenerate
     /// triangle of face `f` (`+inf` if it has none).
     #[inline]
     pub fn worst(&self, ctx: &Ctx, f: FaceId, d: V3) -> f64 {
+        if !self.tri.is_empty() {
+            return worst_of(&self.tri[tris_of(ctx, f)], d);
+        }
         let mut w = f64::INFINITY;
         for t in ctx.face_tris(f) {
             let n = tri_normal(ctx, t);
@@ -124,6 +131,22 @@ impl Normals {
             }
         }
         w
+    }
+
+    /// Unit normal of triangle `t` (index into `Ctx::tris`).
+    #[inline]
+    fn tri_n(&self, ctx: &Ctx, t: usize) -> V3 {
+        if self.tri.is_empty() {
+            tri_normal(ctx, &ctx.tris[t])
+        } else {
+            self.tri[t]
+        }
+    }
+
+    /// Frees the stored triangle normals (after the first projection
+    /// round, which reads all of them; later rounds see few faces).
+    pub fn release_tri(&mut self) {
+        self.tri = Vec::new();
     }
 }
 
@@ -245,7 +268,7 @@ pub(crate) fn project_charts(
 ) -> (Normals, Vec<(Vec<FaceId>, V3)>) {
     // Reuse triangle areas for histogram weights. A zero-area triangle
     // already has a zero normal, so later tilt tests only need normals.
-    let (nm, tri_normals, mut weight) = Normals::new(ctx);
+    let (nm, mut weight) = Normals::new(ctx);
     let m = ctx.mesh;
     let nf = m.face_slots();
     let half = (0.5 * angle_limit_deg).to_radians();
@@ -271,11 +294,9 @@ pub(crate) fn project_charts(
             weight[ts].fill(0.0);
         }
     }
-    let dirs = directions(&tri_normals, &weight, cos_half);
+    let dirs = directions(&nm.tri, &weight, cos_half);
     drop(weight);
-    // (The triangle normals are kept until the charts are made; the
-    // projection rounds after that recompute the few they need.)
-    let worst = |f: FaceId, d: V3| worst_of(&tri_normals[tris_of(ctx, f)], d);
+    let worst = |f: FaceId, d: V3| nm.worst(ctx, f, d);
     // Per face: the direction that keeps its most tilted triangle flattest
     // (faces without a normal get their own chart).
     const NODIR: u32 = u32::MAX;
@@ -420,8 +441,8 @@ pub(crate) fn chart_direction(ctx: &Ctx, faces: &[FaceId], nm: &Normals, cluster
     let mut tn: Vec<V3> = Vec::with_capacity(faces.len() * 2);
     for f in faces {
         s = add3(s, scale3(nm.face[f.index()], nm.area[f.index()]));
-        for t in ctx.face_tris(*f) {
-            let n = tri_normal(ctx, t);
+        for t in tris_of(ctx, *f) {
+            let n = nm.tri_n(ctx, t);
             if dot3(n, n) > 0.5 {
                 tn.push(n);
             }
