@@ -9,15 +9,16 @@
 //! build that feature unification changes the key order of the written JSON
 //! (on main too). The BIN chunk is compared byte for byte. Both hold in
 //! every build, so the test runs in all of them. `MESHFORGE_PRINT_HASHES=1`
-//! prints the hashes.
+//! prints the hashes. Pins measured at origin/main 81e79863 with this file,
+//! default-features and workspace builds alike (boat bx_cbyeyss2).
 #![cfg(all(feature = "command", feature = "uv"))]
 
 #[test]
 fn default_export_is_unchanged() {
     // FNV-1a 64 of the BIN chunk's bytes, and of the JSON chunk written
     // back with sorted keys (serde_json's compact form).
-    const WANT_BIN: u64 = 0x0000_0000_0000_0000;
-    const WANT_JSON: u64 = 0x0000_0000_0000_0000;
+    const WANT_BIN: u64 = 0x64c4_9dfe_72ac_b6d6;
+    const WANT_JSON: u64 = 0x4b8b_9bb2_2cca_ddc5;
     let batch = r#"[{"op":"create_primitive","kind":"cylinder","name":"can","segments":24},{"op":"mark_seam","object":"can","select":{"edges":"border","of":{"tag":"top"}}},{"op":"subdivide","object":"can","levels":1},{"op":"uv_unwrap","object":"can"},{"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":20,"rings":10,"center":[3,0,0]},{"op":"export_glb","objects":["can","ball"]}]"#;
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(batch);
