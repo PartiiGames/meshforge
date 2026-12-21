@@ -171,7 +171,9 @@ impl Mesh {
         // directly; long ones (an n-gon of thousands, e.g. after a
         // dissolve) sort a copy, so the check stays O(n log n).
         let first_repeat = if n <= 32 {
-            (0..n).find(|&i| verts[..i].contains(&verts[i])).unwrap_or(n)
+            (0..n)
+                .find(|&i| verts[..i].contains(&verts[i]))
+                .unwrap_or(n)
         } else {
             let mut by_vert: Vec<(u32, u32)> = verts
                 .iter()
