@@ -135,6 +135,35 @@ PY
     python3 -I "$BENCH_DIR/fetch_scene.py" --blender "$blender" $scenes || die "could not prepare scenes: $scenes"
   fi
 
+  # Converged bake references hosted as release assets (refs/fetch.sh): fetch
+  # the ones the selected rows are judged against into $MESHFORGE_BENCH_REFS
+  # (default <repo>/.cache/bench-refs), sha256-checked, instead of rebuilding
+  # them. A reference case run in this same job is not fetched (its own
+  # meshes/<side>/ copy is read first). BENCH_FETCH_REFS=0 turns this off.
+  if [[ "${BENCH_FETCH_REFS:-1}" != 0 ]]; then
+    local refcases
+    refcases="$(python3 -I - "$cases_json" "${case_list[@]}" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+want = set(sys.argv[2:])
+print(" ".join(sorted({(c.get("quality") or {}).get("reference_case") for c in d["cases"]
+                       if c["name"] in want} - {None} - want)))
+PY
+)" || die "could not read $cases_json"
+    if [[ -n "$refcases" ]]; then
+      local refs_line
+      # shellcheck disable=SC2086  # case names are words
+      if refs_line="$("$BENCH_DIR/refs/fetch.sh" $refcases)"; then
+        if [[ "$refs_line" == "export MESHFORGE_BENCH_REFS="* ]]; then
+          export MESHFORGE_BENCH_REFS="${refs_line#export MESHFORGE_BENCH_REFS=}"
+          log "bench refs: MESHFORGE_BENCH_REFS=$MESHFORGE_BENCH_REFS"
+        fi
+      else
+        die "could not fetch the hosted bench references ($refcases); BENCH_FETCH_REFS=0 skips them"
+      fi
+    fi
+  fi
+
   log "measuring Blender start-up time (3 runs)"
   local startup; startup="$(measure_startup "$blender" 3)"
   log "start-up ms: $startup"

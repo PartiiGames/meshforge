@@ -23,6 +23,9 @@
 #                                  (default: download.blender.org, then mirrors)
 #   BLENDER_PINNED_SHA256          expected sha256 of the tarball; "" disables the pin
 #   MESHFORGE_BENCH                  path to the meshforge-bench binary
+#   MESHFORGE_BENCH_REFS           converged bake references dir (refs/fetch.sh fills it with
+#                                  the hosted ones the selected rows need; default
+#                                  <repo>/.cache/bench-refs); BENCH_FETCH_REFS=0 skips the fetch
 
 set -euo pipefail
 # shellcheck source=bench_lib.sh

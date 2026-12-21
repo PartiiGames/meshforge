@@ -13,6 +13,19 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **AO references stored, not rebuilt** (bench harness): the converged AO
+  references (`bake_ao_terrain_1k_ref`: 1024², 4096 samples; and
+  `bake_ao_terrain_2k_ref`: 2048², 1024 samples; seed 1, both sides,
+  Blender 5.0.1, built on a default 4 vCPU boat VM at 0d8d3ab) are assets of
+  the GitHub prerelease `bench-refs-ao-1`, and their sums are listed in
+  `bench-blender/refs/SHA256SUMS`. The new `bench-blender/refs/fetch.sh`
+  downloads them, checks them with `sha256sum -c` and prints the
+  `MESHFORGE_BENCH_REFS` line; `run_farm.sh` and `run_mac.sh` call it for
+  the references the selected rows need (`BENCH_FETCH_REFS=0` turns it
+  off), so boards judge the AO rows without the 37-minute rebuild. Rebuild
+  only when the case input, the Blender version or the sample count
+  changes (`bench-blender/refs/README.md`).
+
 - **AO bake rows judged again** (bench harness): `bake_ao_terrain_2k` is now
   judged like the 1k rows, by PSNR against Blender's converged bake of the
   same input (`bake_ao_terrain_2k_ref` in `cases-bake.json`: 2048², 1024
