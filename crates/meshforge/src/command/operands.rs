@@ -25,7 +25,8 @@
 //!   undo and redo again), so an edit of the operand cannot grow the host
 //!   past the budget. Every host stack also gets `max_faces` as its hard
 //!   stage limit ([`crate::modifiers::ModifierStack::set_face_limit`]),
-//!   which catches what the estimate misses.
+//!   which catches what the estimate misses (the reply warns about each
+//!   stage it refuses); an object without operands has no limit.
 
 use super::*;
 use crate::modifiers::{mesh_content_hash, ModifierKind, Operand};
@@ -38,6 +39,9 @@ pub(super) struct Bound {
     pub changed: Vec<String>,
     /// One per operand refused for size.
     pub warnings: Vec<String>,
+    /// How much the rebound hosts' predicted sizes grew together (negative:
+    /// shrank).
+    pub grew: i128,
 }
 
 /// Faces and triangles of `m`.
@@ -133,7 +137,18 @@ impl Session {
 
     fn bind_all(&self) -> Bound {
         let mut out = Bound::default();
-        if !self.objects.iter().any(|o| o.modifiers.has_operands()) {
+        // An object whose last boolean was removed drops its stage limit
+        // (the limit belongs to hosts only).
+        let mut hosts = false;
+        for o in &self.objects {
+            if o.modifiers.has_operands() {
+                hosts = true;
+            } else if o.modifiers.face_limit().is_some() {
+                o.modifiers.set_face_limit(None);
+                out.changed.push(o.name.clone());
+            }
+        }
+        if !hosts {
             return out;
         }
         let index = self.name_index();
@@ -173,11 +188,13 @@ impl Session {
         order
     }
 
-    /// A stamp of object `j`'s state as an operand: its [`Gen`] and its
-    /// own bindings.
-    fn operand_stamp(&self, j: usize) -> u64 {
+    /// A stamp of object `j`'s state as an operand: its [`Gen`], its stage
+    /// limit and its own bindings.
+    pub(super) fn operand_stamp(&self, j: usize) -> u64 {
         let o = &self.objects[j];
         let mut h = mix(0x6d66_6f70, o.gen.0);
+        // Its stage limit changes what its stack makes (a nested host).
+        h = mix(h, o.modifiers.face_limit().map_or(0, |l| l as u64 + 1));
         for n in o.modifiers.operand_names() {
             h = mix(h, o.modifiers.operand_key(n).unwrap_or(0));
         }
@@ -248,6 +265,7 @@ impl Session {
             }
             return;
         }
+        let before = Self::host_faces(host);
         let mut accepted: Vec<(&str, (u64, u64))> = Vec::new();
         for (name, c) in names.iter().copied().zip(cands) {
             let (j, stamp) = match c {
@@ -280,8 +298,22 @@ impl Session {
         }
         host.modifiers.set_bind_stamp(hs);
         if any {
+            out.grew = out
+                .grew
+                .saturating_add(Self::host_faces(host) as i128 - before as i128);
             out.changed.push(host.name.clone());
         }
+    }
+
+    /// `host`'s predicted size with its current bindings (a refused or
+    /// missing binding counts as pass-through).
+    fn host_faces(host: &SessionObject) -> u64 {
+        super::budget::stack_faces(&host.mesh, host.modifiers.entries(), &|n| {
+            match host.modifiers.bound_operand(n) {
+                Some(Operand::Mesh(m)) => Some(face_tris(&m)),
+                _ => None,
+            }
+        })
     }
 
     /// Operand `j`'s evaluated mesh for `host`'s binding `name`: the bound
@@ -362,10 +394,12 @@ impl Session {
         out
     }
 
-    /// True if object `name` changed only through a boolean binding and its
-    /// stack keeps the boolean's result within its inputs' bounds (no
-    /// array, transform or solidify after the first boolean): the
-    /// coordinate check can skip evaluating it.
+    /// True if object `idx`, changed only through a boolean binding, keeps
+    /// its result within its inputs' bounds: every enabled stage from its
+    /// first boolean on is a boolean, subdivide, merge or mirror (mirror
+    /// reflects through the origin, so it keeps the same range). The
+    /// coordinate check can then skip evaluating it; any other kind (array,
+    /// transform, solidify, bevel, custom, kinds added later) is evaluated.
     pub(super) fn bounded_by_inputs(&self, idx: usize) -> bool {
         let st = self.objects[idx].modifiers.entries();
         let Some(first) = st
@@ -375,12 +409,12 @@ impl Session {
             return false;
         };
         st[first..].iter().filter(|e| e.enabled).all(|e| {
-            !matches!(
+            matches!(
                 e.kind,
-                ModifierKind::Array { .. }
-                    | ModifierKind::Transform { .. }
-                    | ModifierKind::Solidify { .. }
-                    | ModifierKind::Custom(_)
+                ModifierKind::Boolean { .. }
+                    | ModifierKind::Subdivide { .. }
+                    | ModifierKind::Merge { .. }
+                    | ModifierKind::Mirror { .. }
             )
         })
     }

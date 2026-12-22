@@ -1223,13 +1223,18 @@ impl Session {
         }
     }
 
-    /// After objects grew through their boolean operands (not checked
-    /// before the command, since only binding shows it): a warning when
-    /// the session is now over `max_total_faces`.
-    pub(super) fn total_after_operands(&self) -> Option<String> {
+    /// After a rebind grew the objects that use boolean operands by `grew`
+    /// predicted faces (not checked before the command, since only binding
+    /// shows it): a warning when that growth took the session past
+    /// `max_total_faces` (not when it was over already).
+    pub(super) fn total_after_operands(&self, grew: i128) -> Option<String> {
+        if grew <= 0 {
+            return None;
+        }
         let total = self.total_faces();
         let limit = self.max_total_faces();
-        (total > limit).then(|| {
+        let before = (total as i128 - grew).max(0) as u64;
+        (total > limit && before <= limit).then(|| {
             format!(
                 "objects that use a changed boolean operand grew: the session now has about {total} faces, over max_total_faces {limit}; commands that add faces will fail until objects are removed or reduced (or raise it with set_limits)"
             )

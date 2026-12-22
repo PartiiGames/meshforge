@@ -640,10 +640,10 @@ fn growing_one_operand_rechecks_the_others() {
             json!({"op":"create_primitive","kind":"uv_sphere","name":n,"segments":8,"rings":4,"radius":0.4,"center":[x,0,0]}),
         );
     }
-    // 1800: both small spheres fit (estimate 886), and after `a` is
-    // subdivided `a` alone fits (982; the boolean's own strict bound is
-    // about 1580) but `a` and `b` together do not (1966).
-    ok(&mut s, json!({"op":"set_limits","max_faces":1800}));
+    // 1000: both small spheres fit (estimate 886), and after `a` is
+    // subdivided `a` alone fits (982) but `a` and `b` together do not
+    // (1966).
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
     ok(
         &mut s,
         json!({"op":"set_modifiers","object":"plate","modifiers":[{"type":"boolean","with":"a","mode":"union"},{"type":"boolean","with":"b","mode":"union"}]}),
@@ -655,7 +655,7 @@ fn growing_one_operand_rechecks_the_others() {
     let e = stage_errors(&s, "plate");
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].contains("operand 'b'"), "{e:?}");
-    assert!(s.object("plate").unwrap().evaluated().num_faces() <= 1800);
+    assert!(s.object("plate").unwrap().evaluated().num_faces() <= 1000);
 }
 
 /// An empty host is estimated on a unit cube, so a later array counts.
@@ -715,6 +715,14 @@ fn a_shared_cutter_edit_warns_about_the_total() {
         "{r}"
     );
     assert!(s.total_faces() > 6000);
+    // Moving the cutter rebinds every host but adds nothing: no warning
+    // while the session stays over.
+    let r = ok(
+        &mut s,
+        json!({"op":"transform","object":"ball","target":"object","translate":[0.05,0,0]}),
+    );
+    assert!(changed(&r).contains(&"h0".to_string()), "{r}");
+    assert!(!r["warnings"].to_string().contains("over max_total_faces"), "{r}");
 }
 
 /// High-segment cutters: the estimate stays at or above the real count,
@@ -723,8 +731,6 @@ fn a_shared_cutter_edit_warns_about_the_total() {
 #[test]
 fn high_segment_bores_are_estimated_from_above() {
     let mut s = Session::new();
-    // Room for the boolean's strict bound on the crossing cut.
-    ok(&mut s, json!({"op":"set_limits","max_faces":2000000}));
     bx(&mut s, "block", [2.0, 2.0, 2.0], [0.0, 0.0, 0.0]);
     ok(
         &mut s,
@@ -894,4 +900,153 @@ fn joining_an_operand_away_warns() {
             .contains("'plate' modifier 0 (boolean) used 'cutter'"),
         "{r}"
     );
+}
+
+/// A quad-heavy host near the default limit: the boolean's work bound
+/// counts its quads twice, but only the real result is held to max_faces.
+#[test]
+fn a_quad_heavy_host_near_the_default_limit_is_cut() {
+    let mut s = Session::new();
+    bx(&mut s, "body", [2.0, 2.0, 2.0], [0.0, 0.0, 0.0]);
+    ok(&mut s, json!({"op":"subdivide","object":"body","levels":4}));
+    ok(&mut s, json!({"op":"subdivide","object":"body","levels":3}));
+    let quads = s.object("body").unwrap().mesh.num_faces();
+    assert_eq!(quads, 98_304);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.1,"height":4,"center":[0.013,0.007,0]}),
+    );
+    assert_eq!(s.max_faces(), 200_000);
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"body","modifier":{"type":"boolean","with":"drill","mode":"difference"}}),
+    );
+    assert!(r["modifiers"]["stages"][0].get("error").is_none(), "{}", r["modifiers"]);
+    let real = s.object("body").unwrap().evaluated().num_faces();
+    assert!(real > quads && real < 120_000, "{real}");
+}
+
+/// Raising the limit re-reads a nested host's operand: `outer` uses
+/// `inner`, which uses `drill`; `inner`'s stage limit changes, so does its
+/// stamp as an operand.
+#[test]
+fn a_limit_change_rebinds_nested_hosts() {
+    let mut s = Session::new();
+    bx(&mut s, "outer", [2.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+    bx(&mut s, "inner", [1.0, 2.0, 2.0], [1.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.2,"height":4,"center":[1,0,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"inner","modifier":{"type":"boolean","with":"drill","mode":"difference"}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"outer","modifier":{"type":"boolean","with":"inner","mode":"difference"}}),
+    );
+    let j = s.find("inner").unwrap();
+    let before = s.operand_stamp(j);
+    ok(&mut s, json!({"op":"set_limits","max_faces":300000}));
+    let after = s.operand_stamp(j);
+    assert_ne!(before, after);
+    let outer = s.object("outer").unwrap();
+    assert_eq!(outer.modifiers.operand_source("inner"), Some(after));
+    let inner = s.object("inner").unwrap();
+    let Some(crate::modifiers::Operand::Mesh(bound)) = outer.modifiers.bound_operand("inner")
+    else {
+        panic!("inner is not bound");
+    };
+    assert_eq!(
+        crate::modifiers::mesh_content_hash(&bound),
+        crate::modifiers::mesh_content_hash(&inner.evaluated())
+    );
+}
+
+/// Removing an object's last boolean drops its stage limit: a big array
+/// after raising max_faces runs.
+#[test]
+fn removing_the_boolean_drops_the_stage_limit() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    ok(&mut s, json!({"op":"subdivide","object":"plate","levels":4}));
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"cutter","mode":"difference"}}),
+    );
+    assert_eq!(s.object("plate").unwrap().modifiers.face_limit(), Some(200_000));
+    ok(
+        &mut s,
+        json!({"op":"remove_modifier","object":"plate","index":0}),
+    );
+    assert_eq!(s.object("plate").unwrap().modifiers.face_limit(), None);
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000000}));
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"array","count":200,"offset":[3,0,0]}}),
+    );
+    assert!(r["modifiers"]["stages"][0].get("error").is_none(), "{}", r["modifiers"]);
+    assert_eq!(s.object("plate").unwrap().evaluated().num_faces(), 200 * 1536);
+}
+
+/// The coordinate check skips evaluating a host that only re-cuts
+/// (subdivide and merge after its boolean keep its inputs' range), and
+/// still evaluates one with an array, a transform or a bevel after it.
+/// The typed apply builds no summary, so the host's stage cache shows
+/// whether the check evaluated it.
+#[test]
+fn coordinate_check_skips_only_bounded_hosts() {
+    for (tail, evaluated) in [
+        (json!([{"type":"subdivide","levels":1},{"type":"merge","distance":0.0001}]), false),
+        (json!([{"type":"array","count":2,"offset":[3,0,0]}]), true),
+        (json!([{"type":"transform","translate":[0,1,0]}]), true),
+        (json!([{"type":"bevel","width":0.01}]), true),
+    ] {
+        let mut s = Session::new();
+        plate_and_cutter(&mut s);
+        let mut st = vec![json!({"type":"boolean","with":"cutter","mode":"difference"})];
+        st.extend(tail.as_array().unwrap().iter().cloned());
+        ok(
+            &mut s,
+            json!({"op":"set_modifiers","object":"plate","modifiers":st}),
+        );
+        let t: Command = serde_json::from_value(
+            json!({"op":"transform","object":"cutter","target":"object","translate":[0.25,0,0]}),
+        )
+        .unwrap();
+        let r = s.apply(t).unwrap();
+        assert!(r.changed_objects.contains(&"plate".to_string()), "{tail}");
+        let o = s.object("plate").unwrap();
+        let ev = o.modifiers.evaluate(&o.mesh);
+        assert_eq!(ev.stages[0].cached, evaluated, "{tail}");
+    }
+}
+
+/// A stage the face limit refuses is reported in the reply's warnings: a
+/// bevel after the boolean is estimated on the base (an ico sphere with no
+/// sharp edges) but bevels the cut's rim.
+#[test]
+fn a_stage_refused_by_the_limit_is_warned() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"ico_sphere","name":"ball","radius":1,"subdivisions":3}),
+    );
+    bx(&mut s, "box", [1.0, 1.0, 1.0], [0.8, 0.8, 0.8]);
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"ball","modifiers":[{"type":"boolean","with":"box","mode":"difference"},{"type":"bevel","width":0.005,"segments":64,"angle_deg":50}]}),
+    );
+    let o = s.object("ball").unwrap();
+    let ev = o.modifiers.evaluate(&o.mesh);
+    assert!(ev.stages.iter().all(|x| x.error.is_none()));
+    let real = ev.mesh.num_faces() as u64;
+    let est = s.total_faces() - s.object("box").unwrap().mesh.num_faces() as u64;
+    assert!(real > est, "real {real}, estimate {est}");
+    let r = ok(&mut s, json!({"op":"set_limits","max_faces":est}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'ball' modifier 1 (bevel): the stage would make about"), "{r}");
+    let e = stage_errors(&s, "ball");
+    assert_eq!(e.len(), 1, "{e:?}");
 }

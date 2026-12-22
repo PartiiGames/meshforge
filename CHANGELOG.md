@@ -36,14 +36,18 @@ For game code written against rc.1, the short upgrade guide is
   operand's faces, twice its triangles and the seam faces (several cuts add up); an
   operand edit that would take a host past `max_faces` makes that host's
   stage pass its input through, with a warning (once; again on undo and
-  redo), and one that takes the session past `max_total_faces` warns.
-  Every stage of a stack with a boolean is also held to `max_faces` as it
-  runs (`ModifierStack::set_face_limit`; the boolean's own strict bound,
-  other stages predicted on their real input and checked on their
-  output). Rebinding after a command skips hosts and operands whose state
-  is unchanged; a host changed only through its operand is evaluated for
-  the coordinate check only if an array, transform or solidify follows
-  its boolean. Library: `ModifierKind::Boolean`,
+  redo), and a rebind that takes the session past `max_total_faces` warns
+  (once, not again while it stays over). Every stage of a stack with a
+  boolean is also held to `max_faces` as it runs
+  (`ModifierStack::set_face_limit`: each stage's real output is checked,
+  other stages are also predicted on their real input, and a boolean's
+  work is capped at 16 x `max_faces`); a stage refused this way is listed
+  in the reply's `warnings`. An object loses the limit when its last
+  boolean goes. Rebinding after a command skips hosts and operands whose
+  state is unchanged (a nested host's stamp includes its limit); a host
+  changed only through its operand skips the coordinate check only when
+  every stage from its boolean on is a boolean, subdivide, merge or
+  mirror. Library: `ModifierKind::Boolean`,
   `BooleanModifierMode`, `ModifierStack::set_operand` / `set_operand_from` /
   `Operand` (bindings are derived state like the stage cache); `ModifierKind::apply` alone
   refuses a boolean (no operand). Exact and watertight, as the `boolean`

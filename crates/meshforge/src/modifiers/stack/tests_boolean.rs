@@ -237,18 +237,25 @@ fn the_face_limit_stops_boolean_and_later_stages() {
     assert_eq!(free.stages[0].error, None);
     let real = free.mesh.num_faces();
     assert!(real > 256, "{real}");
-    // Below the result: the boolean refuses (its own strict bound).
-    assert!(st.set_face_limit(Some(real / 2)));
+    // One below the result: refused on the real output.
+    assert!(st.set_face_limit(Some(real - 1)));
     let ev = st.evaluate(&base);
     let e = ev.stages[0].error.as_deref().unwrap();
-    assert!(e.contains("over max_faces"), "{e}");
+    assert!(e.starts_with(&format!("the stage would make about {real} faces")), "{e}");
     assert_eq!(ev.mesh.num_faces(), 6);
-    // Raising it again recomputes (the limit is in the cache key).
-    // (The boolean's bound is strict and loose: 100x the result is enough.)
-    st.set_face_limit(Some(100 * real));
+    // Exactly the result fits; changing the limit recomputes (it is in
+    // the cache key).
+    st.set_face_limit(Some(real));
     let ev = st.evaluate(&base);
     assert_eq!(ev.stages[0].error, None);
+    assert!(!ev.stages[0].cached);
     assert_eq!(ev.mesh.num_faces(), real);
+    // A limit far below the boolean's work bound (16 x the limit) stops
+    // the boolean before it runs.
+    st.set_face_limit(Some(8));
+    let e = st.evaluate(&base).stages[0].error.clone().unwrap();
+    assert!(e.starts_with("the boolean's work bound"), "{e}");
+    st.set_face_limit(Some(real));
     // An array after the boolean is checked on its real input.
     st.push(ModifierKind::Array {
         count: 200,

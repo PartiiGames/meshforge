@@ -1106,19 +1106,25 @@ impl Session {
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     let b = self.bind_operands();
-                    let grew = !b.changed.is_empty();
+                    let grew = b.grew;
                     for n in b.changed {
                         if !r.changed_objects.contains(&n) {
                             r.changed_objects.push(n);
                         }
                     }
                     r.warnings.extend(b.warnings);
-                    if grew {
-                        r.warnings.extend(self.total_after_operands());
-                    }
+                    r.warnings.extend(self.total_after_operands(grew));
                     // Objects changed only through an operand are checked
-                    // too (their boolean stage read a new mesh).
-                    self.check_coordinates(op, &tx, &r.changed_objects).map(|()| r)
+                    // too (their boolean stage read a new mesh); a stage
+                    // the face limit refused there is reported.
+                    let mut w = Vec::new();
+                    self.check_coordinates(op, &tx, &r.changed_objects, &mut w)?;
+                    for x in w {
+                        if !r.warnings.contains(&x) {
+                            r.warnings.push(x);
+                        }
+                    }
+                    Ok(r)
                 }) {
                     Ok(r) => {
                         if !tx.is_empty() {
@@ -1150,6 +1156,7 @@ impl Session {
         op: &str,
         tx: &[Saved],
         also: &[String],
+        warnings: &mut Vec<String>,
     ) -> Result<(), CommandError> {
         // Many items (a separate into thousands of parts): look names up
         // in a map built once, not one scan per item.
@@ -1193,9 +1200,14 @@ impl Session {
                     .copied()
             });
             let bad = hair_bad.or_else(|| out_of_range(&o.mesh)).or_else(|| {
-                (!o.modifiers.is_empty())
-                    .then(|| out_of_range(&o.evaluated()))
-                    .flatten()
+                if o.modifiers.is_empty() {
+                    return None;
+                }
+                let ev = o.modifiers.evaluate(&o.mesh);
+                if o.modifiers.face_limit().is_some() {
+                    warnings.extend(limit_refusals(&o.name, &ev));
+                }
+                out_of_range(&ev.mesh)
             });
             if let Some(x) = bad {
                 return Err(CommandError::invalid_with(
@@ -1959,10 +1971,12 @@ impl Session {
         // A new or changed boolean entry reads its operand now; objects
         // that use this one as an operand change with it.
         let users = self.bind_operands();
+        let total = self.total_after_operands(users.grew);
         let o = &self.objects[idx];
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![o.name.clone()];
         res.warnings.extend(users.warnings);
+        res.warnings.extend(total);
         for n in users.changed {
             if !res.changed_objects.contains(&n) {
                 res.changed_objects.push(n);
@@ -4966,6 +4980,25 @@ fn check_scale(s: [f32; 3]) -> Result<(), CommandError> {
         ));
     }
     Ok(())
+}
+
+/// Warnings for the stages of `name`'s evaluation that its face limit
+/// refused ([`crate::modifiers::ModifierStack::set_face_limit`]).
+fn limit_refusals(name: &str, ev: &crate::modifiers::Evaluation) -> Vec<String> {
+    ev.stages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, st)| {
+            let e = st.error.as_deref()?;
+            // The stage limit's own refusals; an operand refused at
+            // binding was warned about when it was refused.
+            (e.starts_with("the stage would make about")
+                || e.starts_with("the boolean's work bound"))
+            .then(|| {
+                format!("'{name}' modifier {i} ({}): {e}", st.type_name)
+            })
+        })
+        .collect()
 }
 
 fn command_object(cmd: &Command) -> Option<&str> {
