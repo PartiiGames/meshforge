@@ -276,6 +276,16 @@ pub type LatticeReport = super::deform::DeformReport;
 /// Applies a lattice deform (see the module docs) in place. Stored
 /// normals and tangents are removed when vertices move.
 pub fn lattice_deform(mesh: &mut Mesh, p: &LatticeParams) -> Result<LatticeReport, String> {
+    deform_with(mesh, p, 32)
+}
+
+/// [`lattice_deform`], summing over the moved points alone when there are
+/// at most `sparse_max` of them (the tests check both paths agree).
+pub(crate) fn deform_with(
+    mesh: &mut Mesh,
+    p: &LatticeParams,
+    sparse_max: usize,
+) -> Result<LatticeReport, String> {
     p.validate().map_err(|(f, r)| format!("{f}: {r}"))?;
     let mut rep = LatticeReport::default();
     let Some(bb) = mesh.bounding_box() else {
@@ -330,7 +340,20 @@ pub fn lattice_deform(mesh: &mut Mesh, p: &LatticeParams) -> Result<LatticeRepor
     let alive: Vec<bool> = (0..mesh.vertex_slots())
         .map(|i| mesh.is_vertex_alive(VertId(i as u32)))
         .collect();
-    let disp = &disp;
+    // The moved points in index order. With few of them, each vertex sums
+    // over these only: the same nonzero terms in the same order as the
+    // dense window loop below (the skipped terms are exact zeros), so both
+    // paths give the same bits.
+    let moved: Vec<([usize; 3], [f64; 3])> = disp
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.iter().any(|&c| c != 0.0))
+        .map(|(f, d)| ([f % n[0], (f / n[0]) % n[1], f / (n[0] * n[1])], *d))
+        .collect();
+    let sparse = moved.len() <= sparse_max;
+    let weight_at =
+        |w: &[(usize, f64); 4], i: usize| w.iter().find(|e| e.0 == i && e.1 != 0.0).map(|e| e.1);
+    let (disp, moved) = (&disp, &moved);
     crate::ops::util::fill_chunks(mesh.positions_mut(), 1024, |ci, chunk| {
         for (j, pt) in chunk.iter_mut().enumerate() {
             if !alive[ci * 1024 + j] {
@@ -340,6 +363,23 @@ pub fn lattice_deform(mesh: &mut Mesh, p: &LatticeParams) -> Result<LatticeRepor
             let wv = axis_weights(interp, n[1], coord(1, pt[1]));
             let ww = axis_weights(interp, n[2], coord(2, pt[2]));
             let mut acc = [0.0f64; 3];
+            if sparse {
+                for &([i, jj, k], d) in moved {
+                    let (Some(fi), Some(fj), Some(fk)) =
+                        (weight_at(&wu, i), weight_at(&wv, jj), weight_at(&ww, k))
+                    else {
+                        continue;
+                    };
+                    let f = fi * (fj * fk);
+                    acc[0] += f * d[0];
+                    acc[1] += f * d[1];
+                    acc[2] += f * d[2];
+                }
+                for c in 0..3 {
+                    pt[c] = (pt[c] as f64 + strength * acc[c]) as f32;
+                }
+                continue;
+            }
             for &(k, fk) in &ww {
                 if fk == 0.0 {
                     continue;

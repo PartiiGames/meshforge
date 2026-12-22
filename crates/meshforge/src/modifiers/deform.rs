@@ -505,14 +505,14 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
         match mode {
             SimpleDeformMode::Twist => {
                 let t = z.clamp(lo, hi);
-                let (s, c) = (libm::sin(k * t), libm::cos(k * t));
+                let (s, c) = libm::sincos(k * t);
                 [x * c - y * s, x * s + y * c, z]
             }
             SimpleDeformMode::Bend => {
                 let t = x.clamp(lo, hi);
                 let r = 1.0 / k;
                 let th = k * t;
-                let (s, c) = (libm::sin(th), libm::cos(th));
+                let (s, c) = libm::sincos(th);
                 let e = x - t;
                 [(r - y) * s + e * c, r - (r - y) * c + e * s, z]
             }

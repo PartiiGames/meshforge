@@ -1262,7 +1262,7 @@ fn lindii_followups_cli() {
         &[
             "apply",
             "-e",
-            r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"add_modifier","object":"post","modifier":{"type":"wave"}}]"#,
+            r#"[{"op":"create_primitive","kind":"cube","name":"post"},{"op":"add_modifier","object":"post","modifier":{"type":"ocean"}}]"#,
         ],
         None,
     );

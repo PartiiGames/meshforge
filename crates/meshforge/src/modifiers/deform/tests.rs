@@ -705,3 +705,53 @@ fn deform_kinds_round_trip_as_json() {
     )
     .is_err());
 }
+
+#[test]
+fn lattice_sparse_and_dense_sums_agree_bit_for_bit() {
+    let base = Mesh::uv_sphere(1.0, 24, 12);
+    for interpolation in [
+        LatticeInterpolation::Bspline,
+        LatticeInterpolation::Linear,
+        LatticeInterpolation::CatmullRom,
+        LatticeInterpolation::Cardinal,
+    ] {
+        let p = LatticeParams {
+            resolution: [4, 5, 3],
+            interpolation,
+            // Smaller than the sphere, so some vertices fold onto the ends.
+            bounds_min: Some([-0.8, -0.9, -0.7]),
+            bounds_max: Some([0.8, 0.6, 0.9]),
+            points: vec![
+                LatticePoint {
+                    index: [1, 2, 1],
+                    offset: Some([0.2, -0.1, 0.3]),
+                    position: None,
+                },
+                LatticePoint {
+                    index: [3, 4, 2],
+                    offset: Some([-0.3, 0.0, 0.1]),
+                    position: None,
+                },
+                LatticePoint {
+                    index: [0, 0, 0],
+                    offset: Some([0.0, 0.0, 0.0]),
+                    position: None,
+                },
+                LatticePoint {
+                    index: [2, 1, 2],
+                    offset: None,
+                    position: Some([0.5, 0.0, 1.2]),
+                },
+            ],
+            strength: 0.8,
+        };
+        let (mut a, mut b) = (base.clone(), base.clone());
+        crate::modifiers::lattice::deform_with(&mut a, &p, usize::MAX).unwrap();
+        crate::modifiers::lattice::deform_with(&mut b, &p, 0).unwrap();
+        assert_ne!(a.positions(), base.positions());
+        let bits = |m: &Mesh| -> Vec<[u32; 3]> {
+            m.positions().iter().map(|q| q.map(f32::to_bits)).collect()
+        };
+        assert_eq!(bits(&a), bits(&b), "{interpolation:?}");
+    }
+}

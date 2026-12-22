@@ -1298,36 +1298,38 @@ impl std::fmt::Debug for ModifierStack {
 }
 
 /// Content hash of a mesh: topology, positions, layers and skin weights.
+///
+/// The bulk arrays go through [`hash_items`] (four interleaved lanes per
+/// fixed-size piece, pieces hashed in parallel with `rayon` and combined in
+/// order), so the value is the same with and without `rayon` and on wasm.
+/// Only equality matters (it keys the stage cache and operand changes);
+/// the value itself is never stored or shown.
 pub fn mesh_content_hash(m: &Mesh) -> u64 {
     let mut h = FxHasher::default();
-    h.write_usize(m.v_he.len());
-    for &x in &m.v_he {
-        h.write_u32(x);
-    }
-    for p in &m.pos {
-        for c in p {
-            h.write_u32(c.to_bits());
-        }
-    }
-    h.write_usize(m.he.len());
-    for e in &m.he {
-        h.write_u32(e.from);
-        h.write_u32(e.next);
-        h.write_u32(e.face);
-    }
-    for &x in &m.f_he {
-        h.write_u32(x);
-    }
+    hash_items(&mut h, &m.v_he, |&x| [x as u64]);
+    hash_items(&mut h, &m.pos, |p| {
+        [
+            p[0].to_bits() as u64 | (p[1].to_bits() as u64) << 32,
+            p[2].to_bits() as u64,
+        ]
+    });
+    hash_items(&mut h, &m.he, |e| {
+        [e.from as u64 | (e.next as u64) << 32, e.face as u64]
+    });
+    hash_items(&mut h, &m.f_he, |&x| [x as u64]);
     for layers in [&m.vattrs, &m.cattrs, &m.fattrs] {
         for (name, d) in &layers.layers {
             h.write(name.as_bytes());
             h.write_u8(0xff);
+            let b = |x: &f32| x.to_bits() as u64;
             match d {
-                AttrData::F32(v) => v.iter().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::I32(v) => v.iter().for_each(|x| h.write_i32(*x)),
-                AttrData::Vec2(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::Vec3(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::Vec4(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
+                AttrData::F32(v) => hash_items(&mut h, v, |x| [b(x)]),
+                AttrData::I32(v) => hash_items(&mut h, v, |&x| [x as u32 as u64]),
+                AttrData::Vec2(v) => hash_items(&mut h, v, |x| [b(&x[0]) | b(&x[1]) << 32]),
+                AttrData::Vec3(v) => hash_items(&mut h, v, |x| [b(&x[0]) | b(&x[1]) << 32, b(&x[2])]),
+                AttrData::Vec4(v) => hash_items(&mut h, v, |x| {
+                    [b(&x[0]) | b(&x[1]) << 32, b(&x[2]) | b(&x[3]) << 32]
+                }),
             }
         }
         h.write_u8(0xfe);
@@ -1350,6 +1352,56 @@ pub fn mesh_content_hash(m: &Mesh) -> u64 {
         }
     }
     h.finish()
+}
+
+/// Items per piece of [`hash_items`] (fixed, so the value does not depend
+/// on the thread count).
+const HASH_PIECE: usize = 1 << 14;
+
+/// Feeds `items` into `h`: their count, then one hash per piece of
+/// [`HASH_PIECE`] items. Within a piece, four FxHash lanes take every
+/// fourth item's words, so the multiplies overlap instead of forming one
+/// serial chain.
+fn hash_items<T: Sync, const M: usize>(
+    h: &mut FxHasher,
+    items: &[T],
+    words: impl Fn(&T) -> [u64; M] + Sync,
+) {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let piece = |c: &[T]| -> u64 {
+        let mut l: [u64; 4] = [1, 2, 3, 4];
+        let mut quads = c.chunks_exact(4);
+        for q in &mut quads {
+            for w in 0..M {
+                for k in 0..4 {
+                    l[k] = (l[k].rotate_left(5) ^ words(&q[k])[w]).wrapping_mul(K);
+                }
+            }
+        }
+        for t in quads.remainder() {
+            for x in words(t) {
+                l[0] = (l[0].rotate_left(5) ^ x).wrapping_mul(K);
+            }
+        }
+        let mut f = FxHasher::default();
+        l.iter().for_each(|&x| f.write_u64(x));
+        f.finish()
+    };
+    h.write_usize(items.len());
+    #[cfg(feature = "rayon")]
+    let pieces: Vec<u64> = {
+        use rayon::prelude::*;
+        if items.len() > HASH_PIECE {
+            items.par_chunks(HASH_PIECE).map(piece).collect()
+        } else {
+            items.chunks(HASH_PIECE).map(piece).collect()
+        }
+    };
+    #[cfg(not(feature = "rayon"))]
+    let pieces: Vec<u64> = items.chunks(HASH_PIECE).map(piece).collect();
+    for p in pieces {
+        h.write_u64(p);
+    }
 }
 
 fn operand_key(o: &Operand) -> u64 {
@@ -1759,5 +1811,32 @@ mod deform_check_tests {
         assert!(matches!(errs[..], [crate::mesh::ValidationError::NonFinitePosition(3)]));
         // The full check finds the same.
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn content_hash_sees_every_change_across_pieces() {
+        // Over 16k vertices and half-edges, so the arrays span pieces.
+        let m = Mesh::grid(140, 140, 1.0, 1.0);
+        assert!(m.v_he.len() > HASH_PIECE && m.he.len() > 4 * HASH_PIECE);
+        let h0 = mesh_content_hash(&m);
+        assert_eq!(h0, mesh_content_hash(&m.clone()));
+        let last = m.pos.len() - 1;
+        for (v, c) in [(0, 0), (HASH_PIECE, 1), (last, 2), (last - 1, 2)] {
+            let mut n = m.clone();
+            n.pos[v][c] = f32::from_bits(n.pos[v][c].to_bits() ^ 1);
+            assert_ne!(mesh_content_hash(&n), h0, "vertex {v} axis {c}");
+        }
+        let mut n = m.clone();
+        n.pos.swap(5, HASH_PIECE + 5);
+        assert_ne!(mesh_content_hash(&n), h0, "swapped positions");
+        let mut n = m.clone();
+        let e = n.he.len() - 3;
+        n.he[e].face ^= 1;
+        assert_ne!(mesh_content_hash(&n), h0, "half-edge face");
+        #[cfg(feature = "rayon")]
+        {
+            let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+            assert_eq!(one.install(|| mesh_content_hash(&m)), h0, "same with one thread");
+        }
     }
 }
