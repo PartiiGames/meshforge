@@ -423,10 +423,10 @@ impl DeformSpace {
             (w[2] + self.origin[2]) as f32,
         ]
     }
-    fn to_frame(&self, q: [f64; 3]) -> [f64; 3] {
+    fn local_to_frame(&self, q: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| self.fr[i].1 * q[self.fr[i].0])
     }
-    fn from_frame(&self, f: [f64; 3]) -> [f64; 3] {
+    fn frame_to_local(&self, f: [f64; 3]) -> [f64; 3] {
         let mut q = [0.0; 3];
         for i in 0..3 {
             q[self.fr[i].0] = self.fr[i].1 * f[i];
@@ -469,7 +469,7 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
     let (mut lo0, mut hi0) = (f64::INFINITY, f64::NEG_INFINITY);
     for (i, &q) in mesh.positions().iter().enumerate() {
         if alive[i] {
-            let c = sp.to_frame(sp.local(q))[lc];
+            let c = sp.local_to_frame(sp.local(q))[lc];
             lo0 = lo0.min(c);
             hi0 = hi0.max(c);
         }
@@ -533,7 +533,7 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
                 continue;
             }
             let q = sp.local(*pt);
-            let mut q2 = sp.from_frame(f(sp.to_frame(q)));
+            let mut q2 = sp.frame_to_local(f(sp.local_to_frame(q)));
             for a in 0..3 {
                 if locked[a] {
                     q2[a] = q[a];
