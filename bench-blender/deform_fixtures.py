@@ -109,6 +109,11 @@ def cases():
                                        {"index": [1, 1, 2], "position": [0.4, 0.0, 0.8]}]}))
     out.append(("sphere", {"type": "lattice", "resolution": [3, 3, 3], "strength": 0.5,
                            "points": [{"index": [2, 1, 1], "offset": [0.5, 0.0, 0.0]}]}))
+    # The flat grid (no extent along z): the middle-layer rule.
+    out.append(("grid", {"type": "lattice", "resolution": [3, 4, 3],
+                         "points": [{"index": [1, 1, 1], "offset": [0.3, 0.2, 0.4]},
+                                    {"index": [2, 3, 0], "offset": [0.0, -0.3, 0.2]},
+                                    {"index": [0, 2, 2], "offset": [0.2, 0.0, -0.5]}]}))
     out.append(("grid", {"type": "wave", "time": 5}))
     out.append(("grid", {"type": "wave", "time": 7.5, "height": 0.3, "width": 0.6,
                          "narrowness": 3.0, "speed": -0.05, "start": [0.4, -0.3],

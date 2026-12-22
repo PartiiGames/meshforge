@@ -755,3 +755,108 @@ fn lattice_sparse_and_dense_sums_agree_bit_for_bit() {
         assert_eq!(bits(&a), bits(&b), "{interpolation:?}");
     }
 }
+
+#[test]
+fn tiny_bends_stay_on_their_circle() {
+    // The line along x of bend_keeps_the_axis_length, bent by tiny angles:
+    // the radius 1/k is huge, and the end must still land on the arc (the
+    // radius form would lose it to cancellation at 1e-12 degrees).
+    let mut p: Vec<[f32; 3]> = (0..=10).map(|i| [i as f32 * 0.2, 0.0, 0.0]).collect();
+    p.extend((0..=10).map(|i| [i as f32 * 0.2, 0.0, 0.1]));
+    let quads: Vec<[u32; 4]> = (0..10).map(|i| [i, i + 1, i + 12, i + 11]).collect();
+    let base = Mesh::from_polygons(&p, &quads).unwrap();
+    for deg in [1e-12f32, 1e-6, 0.04, 0.06, 1.0] {
+        let mut m = base.clone();
+        let o = SimpleDeformParams {
+            angle_deg: Some(deg),
+            ..sd(SimpleDeformMode::Bend, ModAxis::Z)
+        };
+        simple_deform(&mut m, &o).unwrap();
+        let th = (deg as f64).to_radians();
+        for i in [3usize, 10] {
+            let x = 0.2 * i as f64;
+            let a = th * x / 2.0;
+            // Arc point at length x on the circle of radius 2/th.
+            let want = [x * a.sin() / a, x * (a / 2.0).sin().powi(2) * 2.0 / a, 0.0];
+            assert!(
+                close(m.positions()[i], want, 1e-6),
+                "{deg}° vertex {i}: {:?} vs {want:?}",
+                m.positions()[i]
+            );
+        }
+    }
+}
+
+#[test]
+fn lattice_far_outside_tiny_bounds_moves_by_the_end_displacement() {
+    // Bounds far smaller than the mesh: every vertex is hundreds of
+    // millions of cells outside, and must move with the end points (all
+    // moved by the same offset here), not 8/3 times as far.
+    let mut m = Mesh::uv_sphere(1.0, 12, 6);
+    let base = m.clone();
+    let points = (0..8u32)
+        .map(|f| LatticePoint {
+            index: [f & 1, (f >> 1) & 1, f >> 2],
+            offset: Some([0.1, -0.05, 0.02]),
+            position: None,
+        })
+        .collect();
+    let p = LatticeParams {
+        bounds_min: Some([-1e-9, -1e-9, -1e-9]),
+        bounds_max: Some([1e-9, 1e-9, 1e-9]),
+        points,
+        ..LatticeParams::default()
+    };
+    lattice_deform(&mut m, &p).unwrap();
+    for (a, b) in m.positions().iter().zip(base.positions()) {
+        let want = [b[0] as f64 + 0.1, b[1] as f64 - 0.05, b[2] as f64 + 0.02];
+        assert!(close(*a, want, 1e-6), "{a:?} vs {want:?}");
+    }
+}
+
+#[test]
+fn a_flat_mesh_sits_at_the_lattice_middle_layer() {
+    // A flat grid (no z extent) in a 3x3x3 lattice: t_z is the middle, 1.
+    // The middle vertex has t = (1, 1, 1) and B-spline weight 2/3 per axis
+    // on point [1, 1, 1].
+    let mut m = Mesh::grid(4, 4, 2.0, 2.0);
+    let c = m
+        .positions()
+        .iter()
+        .position(|q| q[0].abs() < 1e-6 && q[1].abs() < 1e-6)
+        .expect("a middle vertex");
+    let z0 = m.positions()[c][2] as f64;
+    let p = LatticeParams {
+        resolution: [3, 3, 3],
+        points: vec![LatticePoint {
+            index: [1, 1, 1],
+            offset: Some([0.0, 0.0, 0.5]),
+            position: None,
+        }],
+        ..LatticeParams::default()
+    };
+    lattice_deform(&mut m, &p).unwrap();
+    let w = (2.0f64 / 3.0).powi(3);
+    assert!(
+        close(m.positions()[c], [0.0, 0.0, z0 + 0.5 * w], 1e-6),
+        "{:?}",
+        m.positions()[c]
+    );
+}
+
+#[test]
+fn a_flat_wave_warns() {
+    let mut m = Mesh::grid(4, 4, 2.0, 2.0);
+    let w = WaveParams {
+        narrowness: 0.0,
+        time: 3.0,
+        ..WaveParams::default()
+    };
+    let r = wave(&mut m, &w).unwrap();
+    assert!(
+        r.warnings.iter().any(|s| s.contains("narrowness is 0")),
+        "{:?}",
+        r.warnings
+    );
+    assert_eq!(m.positions(), Mesh::grid(4, 4, 2.0, 2.0).positions());
+}

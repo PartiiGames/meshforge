@@ -6,8 +6,14 @@
 //! bounding box) with `resolution = [u, v, w]` points per axis; point
 //! `[i, j, k]` rests at `min + (max - min) * [i/(u-1), j/(v-1), k/(w-1)]`.
 //! A vertex's lattice coordinate along an axis is
-//! `t = (p - min) / (max - min) * (n - 1)` (0 on an axis with no extent),
-//! not clamped. Each control point carries a displacement (its moved
+//! `t = (p - min) / (max - min) * (n - 1)`, clamped to `[-2, n + 1]`
+//! (past that every kernel tap folds onto the end point already, so the
+//! clamp changes nothing but keeps `t - g` exact when tiny bounds make
+//! `t` huge). On an axis with no extent (a flat mesh's default bounds, or
+//! equal bounds) `t` is the middle, `(n - 1) / 2`, and every layer rests
+//! at that coordinate: Blender cannot scale a lattice object to zero
+//! (it then deforms nothing), and a lattice of any thickness centred on
+//! the flat mesh gives this result. Each control point carries a displacement (its moved
 //! position minus its rest), and a vertex moves by
 //! `strength * sum(w_i(t_u) w_j(t_v) w_k(t_w) * displacement[i, j, k])`,
 //! so an unmoved lattice leaves the mesh exactly as it was.
@@ -251,6 +257,9 @@ fn kernel(interp: LatticeInterpolation, x: f64) -> f64 {
 fn axis_weights(interp: LatticeInterpolation, n: usize, t: f64) -> [(usize, f64); 4] {
     let mut out = [(0usize, 0.0f64); 4];
     let mut len = 0;
+    // Far outside, all taps fold onto the end point anyway; clamping
+    // keeps `t - g` exact (a huge `t` would round every tap to K(0)).
+    let t = t.clamp(-2.0, (n + 1) as f64);
     let base = libm::floor(t);
     // Integers within 2 of t: base-1 ..= base+2.
     for d in -1..=2 {
@@ -334,7 +343,7 @@ pub(crate) fn deform_with(
         if ext[a] > 0.0 {
             (x as f64 - lo64[a]) / ext[a] * (n[a] - 1) as f64
         } else {
-            0.0
+            (n[a] - 1) as f64 / 2.0
         }
     };
     let alive: Vec<bool> = (0..mesh.vertex_slots())

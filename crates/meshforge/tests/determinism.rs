@@ -922,7 +922,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The deform modifiers (two lattices and a wave along normals on an
     // ico sphere; twist, bend, taper, stretch and a one-axis wave on a
     // bar): native (rayon and no-rayon) and wasm32 measured equal
-    // (bench-weights --det-hash under node, boat run d1 at ea9dd93).
+    // (bench-weights --det-hash under node, boat runs d1 at ea9dd93 and
+    // gB at 64da72b).
     ("modifiers/deform", 0x2bc1ad3c24d6dd13, 0x2bc1ad3c24d6dd13),
 ];
 

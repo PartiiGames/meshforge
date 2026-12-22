@@ -380,15 +380,16 @@ pub const CLOTH_REGION_FIELDS: &[Field] = &[
     Field::opt("shape_stiffness", "number", "Shape-matching stiffness on the region (1/s²; 0 = none), replacing the cloth's shape_stiffness there.").range(0.0, 1e9),
 ];
 
-/// The keys of one target region of `cloth_simulate` (the
-/// `lattice_point[]` type), in the order the GBNF grammar writes them.
+/// The keys of one moved point of the `lattice` modifier (the
+/// `lattice_point[]` type; the GBNF `lattice-point` rule lists them in
+/// this order).
 pub const LATTICE_POINT_FIELDS: &[Field] = &[
     Field::req("index", "int[3]", "[i, j, k]: the point, each index below the resolution on its axis."),
     Field::opt("offset", "number[3]", "Move it by this much from its rest position. Give offset or position."),
     Field::opt("position", "number[3]", "Move it to this point (mesh space). Give offset or position."),
 ];
 
-/// The keys of one cloth target region (the
+/// The keys of one target region of `cloth_simulate` (the
 /// `cloth_target_region[]` type).
 pub const CLOTH_TARGET_REGION_FIELDS: &[Field] = &[
     Field::req("select", "selector", "The region's vertices (faces pick their vertices), e.g. {\"tag\":\"crown\"}."),

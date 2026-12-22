@@ -776,6 +776,34 @@ impl Modifier for ModifierKind {
                 h.write(c.type_name().as_bytes());
                 h.write_u64(c.cache_key());
             }
+            // A lattice can carry up to 64³ points: hash them directly
+            // instead of formatting them (bit patterns, so equal keys mean
+            // equal parameters, as with the Debug strings below).
+            ModifierKind::Lattice(p) => {
+                h.write(b"lattice\xff");
+                p.resolution.iter().for_each(|&x| h.write_u32(x));
+                h.write(format!("{:?}", p.interpolation).as_bytes());
+                h.write_u32(p.strength.to_bits());
+                for b in [p.bounds_min, p.bounds_max] {
+                    match b {
+                        Some(v) => v.iter().for_each(|c| h.write_u32(c.to_bits())),
+                        None => h.write_u8(0xfe),
+                    }
+                }
+                h.write_usize(p.points.len());
+                for q in &p.points {
+                    q.index.iter().for_each(|&x| h.write_u32(x));
+                    for v in [q.offset, q.position] {
+                        match v {
+                            Some(v) => {
+                                h.write_u8(1);
+                                v.iter().for_each(|c| h.write_u32(c.to_bits()));
+                            }
+                            None => h.write_u8(0),
+                        }
+                    }
+                }
+            }
             // Debug output of f32 is the shortest exact round trip, so equal
             // strings mean equal parameters.
             _ => h.write(format!("{self:?}").as_bytes()),

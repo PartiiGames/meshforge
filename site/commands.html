@@ -944,11 +944,13 @@ mesh's own frame when absent). <code>twist</code> turns about <code>axis</code> 
 across the mesh's extent along it; <code>bend</code> bends the mesh around <code>axis</code>
 (<code>x</code> bends the z extent towards +y, <code>y</code> bends z towards +x, <code>z</code> bends x
 towards +y) by <code>angle_deg</code>; <code>taper</code> scales across <code>axis</code> by
-<code>1 + factor * t / extent</code>; <code>stretch</code> stretches along it by
-<code>1 + factor / extent</code> and squashes across it. <code>t</code> is the coordinate
-along the axis measured from the origin, so the origin's position
-matters. <code>limits</code> (fractions of the extent, lower &lt;= upper) bound the
-part that deforms; the rest follows rigidly. <code>lock</code> keeps taper's or
+<code>1 + factor * t / range</code>; <code>stretch</code> stretches along it by
+<code>1 + factor / range</code> and squashes across it. <code>t</code> is the coordinate
+along the axis measured from the origin (so the origin's position
+matters), clamped to the limited range; <code>range</code> is that range's
+length (<code>upper - lower</code> limit times the extent), and the angle too is
+spread over it. <code>limits</code> (fractions of the extent, lower &lt;= upper)
+bound the part that deforms; the rest follows rigidly. <code>lock</code> keeps taper's or
 stretch's coordinates on the named axes. A mesh with no extent within
 the limits, or an angle or factor of 0, warns and passes through.</li>
 <li><code>lattice</code> spans <code>bounds_min</code>..<code>bounds_max</code> (default: the stage input's
@@ -961,7 +963,10 @@ unmoved lattice changes nothing. <code>bspline</code> (Blender's default) smooth
 and does not reach a moved point exactly; <code>linear</code>, <code>catmull_rom</code> and
 <code>cardinal</code> pass through them. Points past the lattice's ends count as
 the end point (Blender's rule too), so vertices outside the bounds move
-with the nearest end layer.</li>
+with the nearest end layer. On an axis with no extent (a flat
+mesh's default bounds) the mesh sits at the lattice's middle layer and
+every layer rests there (in Blender: a lattice of any thickness centred
+on the flat mesh).</li>
 <li><code>wave</code> lifts vertices along +Z (or along their normals with
 <code>along_normals</code>, masked to <code>normal_axes</code>) by
 <code>height * (exp(-(narrowness p)^2) - exp(-(narrowness width)^2))</code>, where

@@ -1934,11 +1934,13 @@ headless Blender 5.0.1 to within float rounding:
   across the mesh's extent along it; `bend` bends the mesh around `axis`
   (`x` bends the z extent towards +y, `y` bends z towards +x, `z` bends x
   towards +y) by `angle_deg`; `taper` scales across `axis` by
-  `1 + factor * t / extent`; `stretch` stretches along it by
-  `1 + factor / extent` and squashes across it. `t` is the coordinate
-  along the axis measured from the origin, so the origin's position
-  matters. `limits` (fractions of the extent, lower <= upper) bound the
-  part that deforms; the rest follows rigidly. `lock` keeps taper's or
+  `1 + factor * t / range`; `stretch` stretches along it by
+  `1 + factor / range` and squashes across it. `t` is the coordinate
+  along the axis measured from the origin (so the origin's position
+  matters), clamped to the limited range; `range` is that range's
+  length (`upper - lower` limit times the extent), and the angle too is
+  spread over it. `limits` (fractions of the extent, lower <= upper)
+  bound the part that deforms; the rest follows rigidly. `lock` keeps taper's or
   stretch's coordinates on the named axes. A mesh with no extent within
   the limits, or an angle or factor of 0, warns and passes through.
 - `lattice` spans `bounds_min`..`bounds_max` (default: the stage input's
@@ -1951,7 +1953,10 @@ headless Blender 5.0.1 to within float rounding:
   and does not reach a moved point exactly; `linear`, `catmull_rom` and
   `cardinal` pass through them. Points past the lattice's ends count as
   the end point (Blender's rule too), so vertices outside the bounds move
-  with the nearest end layer.
+  with the nearest end layer. On an axis with no extent (a flat
+  mesh's default bounds) the mesh sits at the lattice's middle layer and
+  every layer rests there (in Blender: a lattice of any thickness centred
+  on the flat mesh).
 - `wave` lifts vertices along +Z (or along their normals with
   `along_normals`, masked to `normal_axes`) by
   `height * (exp(-(narrowness p)^2) - exp(-(narrowness width)^2))`, where

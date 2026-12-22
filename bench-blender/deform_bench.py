@@ -118,7 +118,9 @@ def apply_wire(obj, w):
         hi = np.array(w.get("bounds_max", hi), dtype=float)
         rest = np.array([tuple(p.co) for p in lt.points])
         span = rest.max(axis=0) - rest.min(axis=0)  # (n - 1) per axis
-        scale = (hi - lo) / span
+        # An axis with no extent (a flat mesh): any thickness centred on
+        # it gives meshforge's rule (middle layer); 1 keeps offsets as given.
+        scale = np.where(hi - lo > 0, (hi - lo) / span, 1.0)
         lo_obj = _link(bpy.data.objects.new("lattice", lt))
         lo_obj.location = tuple((lo + hi) / 2)
         lo_obj.scale = tuple(scale)

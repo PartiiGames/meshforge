@@ -25,7 +25,7 @@ For game code written against rc.1, the short upgrade guide is
   `wave` raises travelling crests along +Z or the normals at frame
   `time` (height, width, narrowness, speed, start, falloff, lifetime,
   cyclic). All three keep the topology and ids. Checked vertex by vertex
-  against headless Blender 5.0.1 on 45 fixtures
+  against headless Blender 5.0.1 on 46 fixtures
   (`testdata/blender/deform_fixtures.json`, from
   `bench-blender/deform_fixtures.py`). Library: `modifiers::simple_deform`,
   `modifiers::lattice_deform`, `modifiers::wave`, and
@@ -33,6 +33,8 @@ For game code written against rc.1, the short upgrade guide is
   `deform_twist_bar`, `deform_bend_bar`, `deform_lattice_sphere`,
   `deform_wave_grid`. The schema gains the `int[3]` and `lattice_point[]`
   types.
+  The stage cache key hashes meshes in parallel pieces (faster for every
+  modifier stack; the key is only compared in memory).
 - **Boolean work cap bounds the intersection pass.** `BooleanOptions::max_faces`
   (the `boolean` command's `max_faces`, and the modifier stack's work cap
   of 16 x `max_faces`, at least 65,536 triangles) used to be checked only

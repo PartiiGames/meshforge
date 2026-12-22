@@ -186,7 +186,10 @@ impl SimpleDeformParams {
         let m = self.mode.as_str();
         if self.mode.uses_angle() {
             if self.factor.is_some() {
-                return Err(("factor", format!("{m} takes angle_deg, not factor")));
+                return Err((
+                    "factor",
+                    format!("{m} takes angle_deg, not factor (changing the mode with set_modifier: also pass \"factor\": null)"),
+                ));
             }
             if let Some(a) = self.angle_deg {
                 if !(a.is_finite() && a.abs() <= 36000.0) {
@@ -199,12 +202,15 @@ impl SimpleDeformParams {
             if !self.lock.is_empty() {
                 return Err((
                     "lock",
-                    format!("lock applies to taper and stretch, not {m}"),
+                    format!("lock applies to taper and stretch, not {m} (changing the mode with set_modifier: also pass \"lock\": [])"),
                 ));
             }
         } else {
             if self.angle_deg.is_some() {
-                return Err(("angle_deg", format!("{m} takes factor, not angle_deg")));
+                return Err((
+                    "angle_deg",
+                    format!("{m} takes factor, not angle_deg (changing the mode with set_modifier: also pass \"angle_deg\": null)"),
+                ));
             }
             if let Some(f) = self.factor {
                 if !(f.is_finite() && f.abs() <= 1e6) {
@@ -355,6 +361,15 @@ fn axis_index(a: ModAxis) -> usize {
     }
 }
 
+/// `sin(x) / x`, 1 at 0.
+fn sinc(x: f64) -> f64 {
+    if x == 0.0 {
+        1.0
+    } else {
+        libm::sin(x) / x
+    }
+}
+
 /// XYZ Euler (degrees) to a rotation matrix `Rz Ry Rx`, rows. libm, so the
 /// bits are the same on every target.
 pub(crate) fn euler_xyz(r: Vec3) -> [[f64; 3]; 3] {
@@ -500,6 +515,10 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
     }
     locked[axis_index(p.axis)] = false;
     let mode = p.mode;
+    // Below about 0.001 rad over the range, the radius form loses digits
+    // to cancellation (r = 1/k is huge); a cancellation-free form takes
+    // over. Larger bends keep the radius form (the pinned bits).
+    let small_bend = (k * lo).abs().max((k * hi).abs()) < 1e-3;
     let f = |q: [f64; 3]| -> [f64; 3] {
         let [x, y, z] = q;
         match mode {
@@ -507,6 +526,22 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
                 let t = z.clamp(lo, hi);
                 let (s, c) = libm::sincos(k * t);
                 [x * c - y * s, x * s + y * c, z]
+            }
+            SimpleDeformMode::Bend if small_bend => {
+                // The same circle without r = 1/k: r * sin(th) is
+                // t * sinc(th) and r * (1 - cos(th)) is
+                // t * sin(th/2) * sinc(th/2), so nothing cancels when
+                // the radius is huge (a tiny angle).
+                let t = x.clamp(lo, hi);
+                let th = k * t;
+                let (s, c) = libm::sincos(th);
+                let sh = libm::sin(0.5 * th);
+                let e = x - t;
+                [
+                    t * sinc(th) - y * s + e * c,
+                    t * sh * sinc(0.5 * th) + y * c + e * s,
+                    z,
+                ]
             }
             SimpleDeformMode::Bend => {
                 let t = x.clamp(lo, hi);
@@ -612,11 +647,14 @@ pub fn wave(mesh: &mut Mesh, w: &WaveParams) -> Result<DeformReport, String> {
         return Ok(rep);
     }
     let life = wave_life(w);
-    if life == 0.0 || w.height == 0.0 {
+    if life == 0.0 || w.height == 0.0 || w.narrowness == 0.0 {
         rep.warnings.push(if life == 0.0 {
             "the wave has died out at this time; nothing moves".into()
-        } else {
+        } else if w.height == 0.0 {
             "height is 0; nothing moves".into()
+        } else {
+            // exp(-(0 p)²) - exp(-(0 width)²) is 0 everywhere.
+            "narrowness is 0, which makes the wave flat; nothing moves".into()
         });
         return Ok(rep);
     }

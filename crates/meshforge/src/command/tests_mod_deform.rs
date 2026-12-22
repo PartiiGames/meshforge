@@ -141,6 +141,12 @@ fn deform_modifier_errors_name_the_field() {
         json!({"op":"set_modifier","object":"a","index":0,"set":{"mode":"taper"}}),
     );
     assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert!(e.to_string().contains(r#"\"angle_deg\": null"#), "{e}");
+    // ... and following the hint works.
+    ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"a","index":0,"set":{"mode":"taper","angle_deg":null,"factor":0.3}}),
+    );
     // A stage with nothing to do warns and passes its input through.
     ok(
         &mut s,
