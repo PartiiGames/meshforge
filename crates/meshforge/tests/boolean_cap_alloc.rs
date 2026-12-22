@@ -1,6 +1,6 @@
 //! The boolean's `max_faces` cap bounds its intersection pass: two dense
 //! boxes whose coplanar tops cross pairwise (millions of intersection
-//! points, gigabytes uncapped) must be refused quickly while allocating
+//! points uncapped) must be refused quickly while allocating
 //! little. Measured with a counting global allocator, so this test lives
 //! in its own binary.
 //!
@@ -74,7 +74,7 @@ fn strip_box(n: u32, swap: bool) -> Mesh {
 #[test]
 fn dense_coplanar_boolean_is_refused_with_bounded_memory() {
     // 2000 x 2000 crossing top triangles (and as many bottom ones): about
-    // 8 million candidate pairs and tens of millions of points uncapped.
+    // 8 million candidate pairs and millions of points uncapped.
     let a = strip_box(1000, false);
     let b = strip_box(1000, true);
     let o = BooleanOptions {
@@ -92,10 +92,10 @@ fn dense_coplanar_boolean_is_refused_with_bounded_memory() {
         "{:?}",
         r.map(|m| m.num_faces())
     );
-    // Operands, BVH and at most ~17k point records: a few MB. Uncapped it
-    // is gigabytes.
+    // Operands, BVH and at most ~16k point records: a few MB (6.6 MB
+    // measured on a release build).
     assert!(peak < 64 << 20, "peak extra allocation {peak} bytes");
-    // Generous (debug builds, shared machines); uncapped it takes minutes.
+    // Generous (debug builds, shared machines); about 8 ms in release.
     assert!(elapsed.as_secs() < 20, "{elapsed:?}");
     eprintln!("boolean refused in {elapsed:?}, peak extra allocation {peak} bytes");
 }
