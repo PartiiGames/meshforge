@@ -2262,6 +2262,29 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                 }
                 notes.push(note);
             }
+            // Vertex-exact cases (quality.match_vertex_delta /
+            // tol_vertex_delta): with the same vertex order and faces the
+            // largest vertex difference is the measure; Hausdorff and
+            // normals then also see how each side splits bent quads.
+            if g.json["same_vertex_order_and_faces"] == json!(true) && v != "match" {
+                let q = &case["quality"];
+                if let Some(d) = g.json["max_vertex_delta"].as_f64() {
+                    let (m, t) = (q["match_vertex_delta"].as_f64(), q["tol_vertex_delta"].as_f64());
+                    if m.is_some_and(|m| d <= m) {
+                        v = "match".into();
+                        notes = vec![format!(
+                            "vertex match: largest vertex difference {d:.1e} <= {:.0e} with the same vertex order and faces (Hausdorff and normals also see how each side splits bent quads)",
+                            m.unwrap_or(0.0)
+                        )];
+                    } else if t.is_some_and(|t| d <= t) {
+                        v = "within tolerance".into();
+                        notes = vec![format!(
+                            "largest vertex difference {d:.1e} <= {:.0e} with the same vertex order and faces",
+                            t.unwrap_or(0.0)
+                        )];
+                    }
+                }
+            }
             if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
                 notes.push(n.to_string());
             }

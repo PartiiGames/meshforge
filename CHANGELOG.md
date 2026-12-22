@@ -27,12 +27,15 @@ For game code written against rc.1, the short upgrade guide is
     inside the crate; merge's own results are unchanged).
   - `smooth` moves each vertex (open borders too) `factor` of the way to
     the mean of its edges' midpoints, `repeat` times, on the `axes` given.
-    It is `smooth_vertices` at half the factor.
+    That is `smooth_vertices` at half the factor; the stage has its own
+    loop with the neighbours taken from the edge list (`modifiers::smooth`).
   - `cast` moves vertices towards a sphere, a cylinder (along
     `cylinder_axis`, default `y`) or a cuboid about `center`, with
     Blender's `factor`, `radius`, `size` (0 = automatic),
     `size_from_radius` and axis mask.
-  - Library: `modifiers::weld`, `WeldMode`, `modifiers::cast`,
+  - Smooth and cast stages skip the whole-mesh validation after the
+    stage: they only move vertices.
+  - Library: `modifiers::weld`, `WeldMode`, `modifiers::smooth`, `modifiers::cast`,
     `CastOptions`, `CastShape`, `ModifierKind::{Weld, Smooth, Cast}`.
   - Not offered: vertex groups, weld's only-loose-edges, cast's
     control-object rotation and scale, and the Laplacian and Corrective

@@ -31,6 +31,7 @@
 
 use crate::math::{Point3, Scalar, Vec3};
 use crate::mesh::{Mesh, DEAD};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The shape a cast moves vertices towards.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,24 +111,22 @@ pub struct CastResult {
 /// Casts the live vertices of `mesh` (see the module docs). Topology and
 /// ids are unchanged.
 pub fn cast(mesh: &mut Mesh, o: &CastOptions) -> CastResult {
-    let live: Vec<u32> = (0..mesh.v_he.len() as u32)
-        .filter(|&v| mesh.v_he[v as usize] != DEAD)
-        .collect();
-    cast_points(&mut mesh.pos, &live, o)
+    let v_he = &mesh.v_he;
+    cast_points(&mut mesh.pos, |v| v_he[v] != DEAD, o)
 }
 
-/// [`cast`] on the points `pos[i]` for `i` in `live`.
-pub(crate) fn cast_points(pos: &mut [Point3], live: &[u32], o: &CastOptions) -> CastResult {
+/// [`cast`] on the points `pos[i]` for which `live(i)` holds. The size is
+/// summed in index order (f64); each point then moves on its own (in
+/// parallel with the `rayon` feature, same bits).
+pub(crate) fn cast_points(
+    pos: &mut [Point3],
+    live: impl Fn(usize) -> bool + Sync,
+    o: &CastOptions,
+) -> CastResult {
     let c = o.center.map(|x| x as f64);
     let rel = |p: Point3| -> [f64; 3] { std::array::from_fn(|k| p[k] as f64 - c[k]) };
     let len = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     let ax = o.cylinder_axis.min(2);
-    // The part of v across the cylinder axis.
-    let across = |v: [f64; 3]| {
-        let mut w = v;
-        w[ax] = 0.0;
-        w
-    };
     let given = if o.size_from_radius && o.radius > 0.0 {
         o.radius as f64
     } else {
@@ -135,14 +134,21 @@ pub(crate) fn cast_points(pos: &mut [Point3], live: &[u32], o: &CastOptions) -> 
     };
     let auto = given.is_nan() || given <= 0.0;
     let mut res = CastResult::default();
-    if live.is_empty() {
+    let n_live = (0..pos.len()).filter(|&i| live(i)).count();
+    if n_live == 0 {
         return res;
     }
     // Shape size: one radius, or three half sides for the cuboid.
     let half: [f64; 3] = match o.shape {
         CastShape::Sphere | CastShape::Cylinder => {
             let s = if auto {
-                live.iter().map(|&v| len(rel(pos[v as usize]))).sum::<f64>() / live.len() as f64
+                let mut sum = 0.0;
+                for (i, &p) in pos.iter().enumerate() {
+                    if live(i) {
+                        sum += len(rel(p));
+                    }
+                }
+                sum / n_live as f64
             } else {
                 given
             };
@@ -151,10 +157,12 @@ pub(crate) fn cast_points(pos: &mut [Point3], live: &[u32], o: &CastOptions) -> 
         CastShape::Cuboid => {
             if auto {
                 let mut h = [0.0f64; 3];
-                for &v in live {
-                    let r = rel(pos[v as usize]);
-                    for k in 0..3 {
-                        h[k] = h[k].max(r[k].abs());
+                for (i, &p) in pos.iter().enumerate() {
+                    if live(i) {
+                        let r = rel(p);
+                        for k in 0..3 {
+                            h[k] = h[k].max(r[k].abs());
+                        }
                     }
                 }
                 h
@@ -166,22 +174,23 @@ pub(crate) fn cast_points(pos: &mut [Point3], live: &[u32], o: &CastOptions) -> 
     res.size = half[0].max(half[1]).max(half[2]);
     let radius = o.radius as f64;
     let f = o.factor as f64;
-    for &v in live {
-        let p = pos[v as usize];
+    // The new position of p, or None if it stays.
+    let move_one = |p: Point3| -> Option<Point3> {
         let r = rel(p);
         let target = match o.shape {
             CastShape::Sphere => {
                 let l = len(r);
                 if (radius > 0.0 && l > radius) || l == 0.0 {
-                    continue;
+                    return None;
                 }
                 r.map(|x| x / l * half[0])
             }
             CastShape::Cylinder => {
-                let w = across(r);
+                let mut w = r;
+                w[ax] = 0.0;
                 let l = len(w);
                 if (radius > 0.0 && l > radius) || l == 0.0 {
-                    continue;
+                    return None;
                 }
                 let mut t = w.map(|x| x / l * half[0]);
                 t[ax] = r[ax];
@@ -190,7 +199,7 @@ pub(crate) fn cast_points(pos: &mut [Point3], live: &[u32], o: &CastOptions) -> 
             CastShape::Cuboid => {
                 let m = r[0].abs().max(r[1].abs()).max(r[2].abs());
                 if (radius > 0.0 && m > radius) || m == 0.0 {
-                    continue;
+                    return None;
                 }
                 let mut s = f64::INFINITY;
                 for k in 0..3 {
@@ -207,8 +216,22 @@ pub(crate) fn cast_points(pos: &mut [Point3], live: &[u32], o: &CastOptions) -> 
                 q[k] = (p[k] as f64 + f * (target[k] - r[k])) as Scalar;
             }
         }
-        pos[v as usize] = q;
-        res.moved += 1;
-    }
+        Some(q)
+    };
+    const CHUNK: usize = 1024;
+    let moved = AtomicUsize::new(0);
+    crate::ops::util::fill_chunks(pos, CHUNK, |ci, chunk| {
+        let mut n = 0;
+        for (j, p) in chunk.iter_mut().enumerate() {
+            if live(ci * CHUNK + j) {
+                if let Some(q) = move_one(*p) {
+                    *p = q;
+                    n += 1;
+                }
+            }
+        }
+        moved.fetch_add(n, Ordering::Relaxed);
+    });
+    res.moved = moved.into_inner();
     res
 }

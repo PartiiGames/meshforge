@@ -1378,6 +1378,29 @@ limit and clean follow rules both sides document, so they are judged
 (match: 1e-5); smooth uses different formulas (ours: `(1 - factor) x own +
 factor x neighbour mean` per pass), so its difference is reported.
 
+## Weld, Smooth and Cast modifiers (`mod_weld_bench.py`, phase `mod-weld`)
+
+These rows put one modifier on a fresh object and time the evaluated
+depsgraph. They compare it with `ModifierStack::evaluate` on a fresh stack
+holding the same stage (no cache; both sides copy the input):
+
+- `mod_weld_noisy_grid`: Weld, mode all, 0.001. The input
+  (`grid_split_noisy`) is a 512 x 512 grid whose faces own their corners,
+  with every coordinate nudged by up to 1e-4 (a hash of the corner index).
+- `mod_smooth_terrain_x10`: Smooth, factor 0.5, 10 passes, on an open 384
+  x 384 terrain.
+- `mod_cast_sphere_cube`: Cast to a sphere, factor 1, automatic size, on a
+  cube of 6 x 128 x 128 quads.
+
+Both sides define these the same way: the weld groups and their means, the
+midpoint average of Smooth, and Cast's projection and automatic size
+(measured against Blender 5.0.1 as a black box; see the module docs of
+`modifiers::weld` and `modifiers::cast`). So quality is the largest vertex
+difference, with the same vertex order and faces on both sides. Only the
+order of the float sums differs. The `cast_matches_blender` and
+`smooth_matches_blender` tests in `modifiers::stack` check the other
+shapes and options against Blender's own output.
+
 ## Peak memory (every case, both sides)
 
 Memory is measured in a **separate, untimed pass**: after a case is timed,

@@ -23,7 +23,7 @@
 //! the stages after it.
 
 use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
-use super::{cast, weld, CastOptions, CastShape, WeldMode};
+use super::{cast, smooth, weld, CastOptions, CastShape, WeldMode};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::hash::FxHasher;
 use crate::math::{add, Vec3};
@@ -1108,19 +1108,8 @@ impl Modifier for ModifierKind {
                 axes,
             } => {
                 let axes = axes_mask(axes.as_deref()).map_err(|e| e.reason)?;
-                // Blender's step to the mean of the edge midpoints is half
-                // the step to the mean of the neighbours.
-                let r = ops::smooth_vertices(
-                    mesh,
-                    None,
-                    &ops::SmoothOptions {
-                        factor: 0.5 * factor,
-                        repeat: *repeat,
-                        axes,
-                        ..Default::default()
-                    },
-                );
-                if r.moved == 0 {
+                let movable = smooth(mesh, *factor, *repeat, axes);
+                if movable == 0 || *repeat == 0 || *factor == 0.0 {
                     out.warnings.push(
                         if *repeat == 0 || *factor == 0.0 {
                             "repeat or factor is 0; nothing to smooth"
@@ -1319,6 +1308,11 @@ fn apply_boolean_meshes(
     _out: &mut ModifierOutput,
 ) -> Result<(), String> {
     Err("boolean modifiers need meshforge's `boolean` feature".into())
+}
+
+/// True for stages that only move vertices (ids and topology kept).
+fn moves_only(k: &ModifierKind) -> bool {
+    matches!(k, ModifierKind::Smooth { .. } | ModifierKind::Cast { .. })
 }
 
 /// One entry of a stack.
@@ -1841,6 +1835,9 @@ impl ModifierStack {
                     let mut m = input.clone();
                     let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
                     let (mesh, out) = match self.apply_kind(&e.kind, &mut m) {
+                        // Smooth and cast only move vertices: the topology
+                        // is the input's, already valid.
+                        Ok(o) if moves_only(&e.kind) => (Arc::new(m), Ok(o)),
                         Ok(o) => match m.validate() {
                             Ok(()) => (Arc::new(m), Ok(o)),
                             Err(errs) => (
