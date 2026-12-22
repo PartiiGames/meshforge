@@ -95,10 +95,8 @@ fn shrinkwrap_follows_its_target_live() {
         json!({"op":"apply_modifier","object":"shell","index":0}),
     );
     assert!(s.object("shell").unwrap().modifiers.is_empty());
-    let cage = &s.object("shell").unwrap().mesh;
-    assert!(cage
-        .vertices()
-        .all(|v| (crate::math::length(cage.position(v)) - 0.52).abs() < 1e-3));
+    // The baked cage keeps the offset from the (faceted) body.
+    assert!(worst(&s, "shell", "body", 0.02) < 1e-4);
 }
 
 #[test]
@@ -180,7 +178,7 @@ fn shrinkwrap_targets_are_checked_like_operands() {
         &mut s,
         json!({"op":"query","object":"shell","include":["modifiers"]}),
     );
-    let stack = q["modifiers"]["stack"].clone();
+    let stack = q["query"]["modifiers"]["stack"].clone();
     assert_eq!(stack[0]["type"], "shrinkwrap", "{q}");
     ok(
         &mut s,

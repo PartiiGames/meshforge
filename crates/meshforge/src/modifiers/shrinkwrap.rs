@@ -271,8 +271,10 @@ mod imp {
                     Vec::new()
                 };
                 let axis = o.axis.map(normalize);
+                // Inclusive, with a little slack for the rounding of a
+                // ray that ends exactly on the surface.
                 let t_max = if o.limit > 0.0 {
-                    o.limit
+                    o.limit * (1.0 + 1e-5) + 1e-7
                 } else {
                     f32::INFINITY
                 };
