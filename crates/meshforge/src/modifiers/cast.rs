@@ -18,8 +18,8 @@
 //! `radius` when `size_from_radius` holds and `radius > 0`, else `size`
 //! when it is > 0, else automatic: the mean distance of all vertices from
 //! the centre for the sphere and the cylinder (Blender measures that in 3D
-//! for the cylinder too), the per-axis bounds for the cuboid. A `radius`
-//! > 0 leaves vertices farther than it from the centre where they are
+//! for the cylinder too), the per-axis bounds for the cuboid. A positive
+//! `radius` leaves vertices farther than it from the centre where they are
 //! (measured across the axis for the cylinder, as the largest coordinate
 //! for the cuboid). Vertices at the centre (or on the cylinder's axis, or
 //! with no coordinate to scale) stay.
