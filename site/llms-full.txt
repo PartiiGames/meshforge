@@ -1839,7 +1839,7 @@ the result's ids are new. Rules:
 - The operand is read in bind pose (its `pose` is not applied), like
   `export_glb`'s mesh.
 - Face budgets: commands are checked against an estimate in which a
-  boolean stage adds the operand's faces and triangles plus the cut
+  boolean stage adds the operand's faces, twice its triangles and the cut
   seams, so several cuts add up rather than multiply. An operand edited
   or created so that a stage using it would pass `max_faces` is not read:
   that stage passes its input through with the reason, and the reply

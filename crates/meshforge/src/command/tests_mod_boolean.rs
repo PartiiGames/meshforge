@@ -640,7 +640,10 @@ fn growing_one_operand_rechecks_the_others() {
             json!({"op":"create_primitive","kind":"uv_sphere","name":n,"segments":8,"rings":4,"radius":0.4,"center":[x,0,0]}),
         );
     }
-    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    // 1800: both small spheres fit (estimate 886), and after `a` is
+    // subdivided `a` alone fits (982; the boolean's own strict bound is
+    // about 1580) but `a` and `b` together do not (1966).
+    ok(&mut s, json!({"op":"set_limits","max_faces":1800}));
     ok(
         &mut s,
         json!({"op":"set_modifiers","object":"plate","modifiers":[{"type":"boolean","with":"a","mode":"union"},{"type":"boolean","with":"b","mode":"union"}]}),
@@ -652,7 +655,7 @@ fn growing_one_operand_rechecks_the_others() {
     let e = stage_errors(&s, "plate");
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].contains("operand 'b'"), "{e:?}");
-    assert!(s.object("plate").unwrap().evaluated().num_faces() <= 1000);
+    assert!(s.object("plate").unwrap().evaluated().num_faces() <= 1800);
 }
 
 /// An empty host is estimated on a unit cube, so a later array counts.

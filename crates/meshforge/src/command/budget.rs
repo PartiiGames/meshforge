@@ -1447,8 +1447,9 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
 /// estimate: stages see the base mesh, not their real input; an empty base
 /// is measured on a unit cube so later stages still count). Most stages
 /// scale the running count by their growth on the base mesh. A boolean
-/// stage adds instead: the operand's faces and triangles (its faces may
-/// come out split) plus `8 * sqrt(t * tb)` for the cut seams, where `tb`
+/// stage adds instead: the operand's faces plus twice its triangles (a
+/// cut splits them: a 1024-segment bore through a cube gives about
+/// 8 x 1024 faces) plus `8 * sqrt(t * tb)` for the cut seams, where `tb`
 /// is the operand's triangles (`operand(with)` gives faces and triangles;
 /// `None` leaves the stage out) and `t` the triangles the operand can meet:
 /// the host's own surface at that stage plus the earlier operands'
@@ -1510,7 +1511,7 @@ pub(super) fn stack_faces(
                 };
                 f = f
                     .saturating_add(bf)
-                    .saturating_add(bt)
+                    .saturating_add(bt.saturating_mul(2))
                     .saturating_add(seams.saturating_mul(8));
                 cut_tris = cut_tris.saturating_add(bt);
             }

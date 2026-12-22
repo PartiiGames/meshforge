@@ -33,7 +33,7 @@ For game code written against rc.1, the short upgrade guide is
   `keep_sources`) warn about each stage that used the object. Operands are
   read in bind pose. An empty operand leaves the input as it is (union,
   difference) or empty (intersection). Face budgets add a boolean stage's
-  operand faces, triangles and seam faces (several cuts add up); an
+  operand's faces, twice its triangles and the seam faces (several cuts add up); an
   operand edit that would take a host past `max_faces` makes that host's
   stage pass its input through, with a warning (once; again on undo and
   redo), and one that takes the session past `max_total_faces` warns.

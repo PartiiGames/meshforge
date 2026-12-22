@@ -863,7 +863,7 @@ faces leaves the input unchanged (<code>union</code>, <code>difference</code>) o
 <li>The operand is read in bind pose (its <code>pose</code> is not applied), like
 <code>export_glb</code>'s mesh.</li>
 <li>Face budgets: commands are checked against an estimate in which a
-boolean stage adds the operand's faces and triangles plus the cut
+boolean stage adds the operand's faces, twice its triangles and the cut
 seams, so several cuts add up rather than multiply. An operand edited
 or created so that a stage using it would pass <code>max_faces</code> is not read:
 that stage passes its input through with the reason, and the reply
