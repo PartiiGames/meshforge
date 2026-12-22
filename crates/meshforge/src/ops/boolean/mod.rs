@@ -259,6 +259,7 @@ pub fn boolean(
 /// take the target's most used material, so a drilled hole's walls match
 /// the object it was drilled into. Faces with their own material keep it.
 /// The cutter object itself is not changed (this runs on a copy).
+#[cfg(feature = "modifiers")]
 pub(crate) fn cutter_takes_target_material(target: &Mesh, cutter: &mut Mesh) {
     use crate::attr::{AttrData, AttrDomain, MATERIAL};
     let Some(t) = target
