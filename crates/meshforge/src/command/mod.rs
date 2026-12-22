@@ -105,6 +105,8 @@ mod tests_modifiers;
 #[cfg(all(test, feature = "boolean"))]
 mod tests_mod_boolean;
 #[cfg(test)]
+mod tests_mod_weld;
+#[cfg(test)]
 mod tests_visibility;
 #[cfg(test)]
 mod tests_normals;

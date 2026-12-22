@@ -2722,6 +2722,56 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         ],
         example: r#"{"type":"boolean","with":"cutter","mode":"difference"}"#,
     },
+    ModifierSpec {
+        ty: "weld",
+        summary: "Blender's Weld: merges vertices closer than distance, greedily in id order, each at its group's mean; collapsed faces are removed.",
+        fields: &[
+            Field::opt("distance", "number", "Merge distance (pairs strictly closer merge).")
+                .def("0.001")
+                .at_least(0.0),
+            Field::opt("mode", "string", "all: any close vertices; connected: only the two ends of a short edge.")
+                .def("\"all\"")
+                .enums(&["all", "connected"]),
+        ],
+        example: r#"{"type":"weld","distance":0.001}"#,
+    },
+    ModifierSpec {
+        ty: "smooth",
+        summary: "Blender's Smooth: each pass moves every vertex (borders too) factor of the way to the mean of its edges' midpoints.",
+        fields: &[
+            Field::opt("factor", "number", "Share of the way per pass; outside 0..1 overshoots or pushes apart.")
+                .def("0.5")
+                .range(-10.0, 10.0),
+            Field::opt("repeat", "int", "Passes.").def("1").range(0.0, 1000.0),
+            Field::opt("axes", "string", "Axes that may change, letters from xyz.").def("\"xyz\""),
+        ],
+        example: r#"{"type":"smooth","factor":0.5,"repeat":10}"#,
+    },
+    ModifierSpec {
+        ty: "cast",
+        summary: "Blender's Cast: moves vertices factor of the way towards a sphere, cylinder or cuboid about center.",
+        fields: &[
+            Field::opt("shape", "string", "Target shape.")
+                .def("\"sphere\"")
+                .enums(&["sphere", "cylinder", "cuboid"]),
+            Field::opt("factor", "number", "Share of the way (1 reaches the shape).")
+                .def("0.5")
+                .range(-10.0, 10.0),
+            Field::opt("radius", "number", "Only vertices this close to center move (0: all).")
+                .def("0")
+                .at_least(0.0),
+            Field::opt("size", "number", "Shape radius or half side (0: automatic, the mean distance; cuboid: the bounds).")
+                .def("0")
+                .at_least(0.0),
+            Field::opt("size_from_radius", "bool", "Use radius as the size when radius > 0.").def("true"),
+            Field::opt("axes", "string", "Axes along which vertices may move, letters from xyz.").def("\"xyz\""),
+            Field::opt("center", "number[3]", "Centre of the shape.").def("[0,0,0]"),
+            Field::opt("cylinder_axis", "string", "The cylinder's axis.")
+                .def("\"y\"")
+                .enums(&["x", "y", "z"]),
+        ],
+        example: r#"{"type":"cast","shape":"sphere","factor":1}"#,
+    },
 ];
 
 /// The modifier object schema (`"modifier"` / `"modifier[]"` field types).

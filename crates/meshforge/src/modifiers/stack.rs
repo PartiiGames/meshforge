@@ -23,6 +23,7 @@
 //! the stages after it.
 
 use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
+use super::{cast, weld, CastOptions, CastShape, WeldMode};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::hash::FxHasher;
 use crate::math::{add, Vec3};
@@ -141,6 +142,14 @@ fn default_thickness_offset() -> f32 {
 fn default_scale() -> [f32; 3] {
     [1.0; 3]
 }
+#[cfg(feature = "command")]
+fn default_weld_distance() -> f32 {
+    1e-3
+}
+#[cfg(feature = "command")]
+fn default_half() -> f32 {
+    0.5
+}
 
 /// Which boolean a [`ModifierKind::Boolean`] computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,7 +241,9 @@ pub enum ModifierKind {
         #[cfg_attr(feature = "command", serde(default))]
         harden_normals: bool,
     },
-    /// Weld vertices closer than `distance`.
+    /// Weld vertices closer than `distance`: every chain of close vertices
+    /// becomes one vertex at its lowest-slot member's position (merge by
+    /// distance; [`ModifierKind::Weld`] is Blender's Weld modifier).
     Merge {
         /// Weld distance (> 0).
         distance: f32,
@@ -336,6 +347,74 @@ pub enum ModifierKind {
         /// `union`, `difference` (input minus operand) or `intersection`.
         mode: BooleanModifierMode,
     },
+    /// Blender's Weld modifier: merges vertices closer than `distance`,
+    /// greedily, each merged vertex at the mean of its group; collapsed
+    /// faces are removed (see [`super::weld()`]).
+    Weld {
+        /// Merge distance, >= 0 (default 0.001); pairs strictly closer merge.
+        #[cfg_attr(feature = "command", serde(default = "default_weld_distance"))]
+        distance: f32,
+        /// `all` (default): any close vertices; `connected`: only the two
+        /// ends of an edge shorter than `distance`.
+        #[cfg_attr(feature = "command", serde(default))]
+        mode: WeldMode,
+    },
+    /// Blender's Smooth modifier: every vertex moves `factor` of the way to
+    /// the mean of the midpoints of its edges, all at once, `repeat` times;
+    /// open-border vertices too (their edges along the border and inwards).
+    Smooth {
+        /// Share of the way per pass, -10..=10 (default 0.5); outside 0..=1
+        /// it overshoots or pushes apart.
+        #[cfg_attr(feature = "command", serde(default = "default_half"))]
+        factor: f32,
+        /// Passes, 0..=1000 (default 1).
+        #[cfg_attr(feature = "command", serde(default = "default_one_u32"))]
+        repeat: u32,
+        /// Axes that may change, letters from `xyz` (default all).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        axes: Option<String>,
+    },
+    /// Blender's Cast modifier: moves vertices towards a sphere, a cylinder
+    /// or a cuboid about `center` (see [`super::cast()`]).
+    Cast {
+        /// `sphere` (default), `cylinder` or `cuboid`.
+        #[cfg_attr(feature = "command", serde(default))]
+        shape: CastShape,
+        /// Share of the way to the shape, -10..=10 (default 0.5).
+        #[cfg_attr(feature = "command", serde(default = "default_half"))]
+        factor: f32,
+        /// Only vertices within this distance of the centre move; 0 = all
+        /// (default 0).
+        #[cfg_attr(feature = "command", serde(default))]
+        radius: f32,
+        /// The shape's size; 0 = automatic (default 0).
+        #[cfg_attr(feature = "command", serde(default))]
+        size: f32,
+        /// Use `radius` as the size when it is > 0 (default true).
+        #[cfg_attr(feature = "command", serde(default = "default_true"))]
+        size_from_radius: bool,
+        /// Axes along which vertices may move, letters from `xyz` (default all).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        axes: Option<String>,
+        /// The shape's centre (default the origin).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        center: Option<Vec3>,
+        /// The cylinder's axis (default `y`).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        cylinder_axis: Option<ModAxis>,
+    },
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -367,6 +446,43 @@ fn bad(field: &'static str, reason: impl Into<String>) -> ModifierParamError {
     ModifierParamError {
         field,
         reason: reason.into(),
+    }
+}
+
+/// The `axes` mask of a smooth or cast modifier: letters from `xyz`
+/// (default all).
+fn axes_mask(axes: Option<&str>) -> Result<[bool; 3], ModifierParamError> {
+    let Some(s) = axes else {
+        return Ok([true; 3]);
+    };
+    let mut out = [false; 3];
+    for c in s.chars() {
+        match c.to_ascii_lowercase() {
+            'x' => out[0] = true,
+            'y' => out[1] = true,
+            'z' => out[2] = true,
+            _ => {
+                return Err(bad(
+                    "axes",
+                    format!("must be letters from \"xyz\" (e.g. \"xz\"), got {s:?}"),
+                ))
+            }
+        }
+    }
+    if out == [false; 3] {
+        return Err(bad("axes", "must name at least one axis, e.g. \"xyz\""));
+    }
+    Ok(out)
+}
+
+/// The largest factor magnitude of smooth and cast modifiers.
+const MAX_MOD_FACTOR: f32 = 10.0;
+
+fn factor_ok(factor: f32) -> Result<(), ModifierParamError> {
+    if factor.is_finite() && factor.abs() <= MAX_MOD_FACTOR {
+        Ok(())
+    } else {
+        Err(bad("factor", "must be a number in -10..=10"))
     }
 }
 
@@ -449,9 +565,71 @@ impl ModifierKind {
                     return Err(bad("with", "must name the operand object"));
                 }
             }
+            ModifierKind::Weld { distance, .. } => {
+                if !(distance.is_finite() && *distance >= 0.0) {
+                    return Err(bad("distance", "must be a finite number >= 0"));
+                }
+            }
+            ModifierKind::Smooth {
+                factor,
+                repeat,
+                axes,
+            } => {
+                factor_ok(*factor)?;
+                if *repeat > ops::MAX_SMOOTH_REPEAT {
+                    return Err(bad(
+                        "repeat",
+                        format!("{repeat} is outside 0..={}", ops::MAX_SMOOTH_REPEAT),
+                    ));
+                }
+                axes_mask(axes.as_deref())?;
+            }
+            ModifierKind::Cast { .. } => {
+                self.cast_options()?;
+            }
             ModifierKind::Custom(_) => {}
         }
         Ok(())
+    }
+
+    /// The cast options of a `Cast` modifier (checked).
+    pub fn cast_options(&self) -> Result<CastOptions, ModifierParamError> {
+        let ModifierKind::Cast {
+            shape,
+            factor,
+            radius,
+            size,
+            size_from_radius,
+            axes,
+            center,
+            cylinder_axis,
+        } = self
+        else {
+            return Err(bad("type", "not a cast modifier"));
+        };
+        factor_ok(*factor)?;
+        if !(radius.is_finite() && *radius >= 0.0) {
+            return Err(bad("radius", "must be a finite number >= 0 (0: every vertex)"));
+        }
+        if !(size.is_finite() && *size >= 0.0) {
+            return Err(bad("size", "must be a finite number >= 0 (0: automatic)"));
+        }
+        let center = center.unwrap_or([0.0; 3]);
+        finite3("center", center)?;
+        Ok(CastOptions {
+            shape: *shape,
+            factor: *factor,
+            radius: *radius,
+            size: *size,
+            size_from_radius: *size_from_radius,
+            axes: axes_mask(axes.as_deref())?,
+            center,
+            cylinder_axis: match cylinder_axis.unwrap_or(ModAxis::Y) {
+                ModAxis::X => 0,
+                ModAxis::Y => 1,
+                ModAxis::Z => 2,
+            },
+        })
     }
 
     /// The array options of an `Array` modifier (checked).
@@ -701,6 +879,9 @@ impl Modifier for ModifierKind {
             ModifierKind::Array { .. } => "array",
             ModifierKind::Solidify { .. } => "solidify",
             ModifierKind::Boolean { .. } => "boolean",
+            ModifierKind::Weld { .. } => "weld",
+            ModifierKind::Smooth { .. } => "smooth",
+            ModifierKind::Cast { .. } => "cast",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -727,7 +908,11 @@ impl Modifier for ModifierKind {
                     .saturating_mul(4usize.saturating_pow(levels.saturating_sub(1))),
             ),
             ModifierKind::Mirror { .. } => Some(f * 2),
-            ModifierKind::Merge { .. } | ModifierKind::Transform { .. } => Some(f),
+            ModifierKind::Merge { .. }
+            | ModifierKind::Transform { .. }
+            | ModifierKind::Weld { .. }
+            | ModifierKind::Smooth { .. }
+            | ModifierKind::Cast { .. } => Some(f),
             ModifierKind::Bevel {
                 segments,
                 angle_deg,
@@ -897,6 +1082,70 @@ impl Modifier for ModifierKind {
                 return Err(format!(
                     "with: a boolean modifier reads its operand '{with}' from its stack; evaluate it in a ModifierStack after set_operand"
                 ))
+            }
+            ModifierKind::Weld { distance, mode } => {
+                let r = weld(mesh, *distance, *mode);
+                out.renumbered = r.merged_vertices > 0;
+                if r.merged_vertices > 0 {
+                    // As for merge: the tangent frames were baked for the
+                    // old topology.
+                    mesh.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+                    mesh.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
+                } else {
+                    out.warnings.push(match mode {
+                        WeldMode::All => {
+                            format!("no two vertices are closer than {distance}; nothing welded")
+                        }
+                        WeldMode::Connected => {
+                            format!("no edge is shorter than {distance}; nothing welded")
+                        }
+                    });
+                }
+            }
+            ModifierKind::Smooth {
+                factor,
+                repeat,
+                axes,
+            } => {
+                let axes = axes_mask(axes.as_deref()).map_err(|e| e.reason)?;
+                // Blender's step to the mean of the edge midpoints is half
+                // the step to the mean of the neighbours.
+                let r = ops::smooth_vertices(
+                    mesh,
+                    None,
+                    &ops::SmoothOptions {
+                        factor: 0.5 * factor,
+                        repeat: *repeat,
+                        axes,
+                        ..Default::default()
+                    },
+                );
+                if r.moved == 0 {
+                    out.warnings.push(
+                        if *repeat == 0 || *factor == 0.0 {
+                            "repeat or factor is 0; nothing to smooth"
+                        } else {
+                            "no vertex has an edge; nothing to smooth"
+                        }
+                        .into(),
+                    );
+                } else {
+                    strip_normals(mesh);
+                }
+            }
+            ModifierKind::Cast { .. } => {
+                let o = self.cast_options().map_err(|e| e.reason)?;
+                let r = cast(mesh, &o);
+                if o.factor == 0.0 {
+                    out.warnings.push("factor is 0; nothing to cast".into());
+                } else if r.moved == 0 {
+                    out.warnings.push(
+                        "no vertex is inside the radius and off the centre; nothing to cast"
+                            .into(),
+                    );
+                } else {
+                    strip_normals(mesh);
+                }
             }
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
@@ -1667,3 +1916,7 @@ impl ModifierStack {
 mod tests;
 #[cfg(all(test, feature = "boolean"))]
 mod tests_boolean;
+#[cfg(test)]
+mod blender_probe;
+#[cfg(test)]
+mod tests_weld;

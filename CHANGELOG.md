@@ -13,6 +13,30 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Weld, Smooth and Cast modifiers** (`{"type":"weld","distance":0.001}`,
+  `{"type":"smooth","factor":0.5,"repeat":10}`,
+  `{"type":"cast","shape":"sphere","factor":1}`), new stack stages that
+  follow Blender's modifiers of the same names, measured against Blender
+  5.0.1 as a black box. Like every stage they are also one-shot edits
+  through `apply_modifier`.
+  - `weld` merges vertices strictly closer than `distance`, greedily in
+    id order (`all`), or only the two ends of short edges (`connected`).
+    Each merged vertex sits at its group's mean, and collapsed faces are
+    removed. Unlike `merge` it is not transitive. It reuses merge by
+    distance's grid search and face rebuild (`ops::merge` now exposes both
+    inside the crate; merge's own results are unchanged).
+  - `smooth` moves each vertex (open borders too) `factor` of the way to
+    the mean of its edges' midpoints, `repeat` times, on the `axes` given.
+    It is `smooth_vertices` at half the factor.
+  - `cast` moves vertices towards a sphere, a cylinder (along
+    `cylinder_axis`, default `y`) or a cuboid about `center`, with
+    Blender's `factor`, `radius`, `size` (0 = automatic),
+    `size_from_radius` and axis mask.
+  - Library: `modifiers::weld`, `WeldMode`, `modifiers::cast`,
+    `CastOptions`, `CastShape`, `ModifierKind::{Weld, Smooth, Cast}`.
+  - Not offered: vertex groups, weld's only-loose-edges, cast's
+    control-object rotation and scale, and the Laplacian and Corrective
+    Smooth modifiers.
 - **Boolean work cap bounds the intersection pass.** `BooleanOptions::max_faces`
   (the `boolean` command's `max_faces`, and the modifier stack's work cap
   of 16 x `max_faces`, at least 65,536 triangles) used to be checked only

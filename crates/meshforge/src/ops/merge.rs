@@ -69,7 +69,22 @@ pub fn merge_vertices_by_distance(
         }
     };
     let rep = clusters(&mesh.pos, &live, distance.max(0.0));
+    rebuild_welded(mesh, &live, &rep, false)
+}
 
+/// Collapses every cluster of `live` onto one vertex and rebuilds the
+/// faces (see the module docs). `rep[i]` is the index into `live` of the
+/// root of `live[i]`'s cluster, the cluster's lowest index; vertices outside
+/// `live` stay as they are. The merged vertex sits at its root's position,
+/// or with `centroid` at the mean of its cluster's positions (f64 sums in
+/// slot order). Its vertex layers and skin weights are the root's.
+pub(crate) fn rebuild_welded(
+    mesh: &mut Mesh,
+    live: &[u32],
+    rep: &[u32],
+    centroid: bool,
+) -> MergeResult {
+    let nv = mesh.v_he.len();
     let identity = |mesh: &Mesh| MergeResult {
         vertex_map: (0..nv as u32)
             .map(|v| (mesh.v_he[v as usize] != DEAD).then_some(VertId(v)))
@@ -135,7 +150,24 @@ pub fn merge_vertices_by_distance(
         offsets.push(corners.len() as u32);
         face_src.push(f as u32);
     }
-    let positions: Vec<Point3> = root_slot.iter().map(|&v| mesh.pos[v as usize]).collect();
+    let positions: Vec<Point3> = if centroid {
+        let mut acc = vec![([0.0f64; 3], 0u32); root_slot.len()];
+        for v in 0..nv {
+            let k = vertex_map_raw[v];
+            if k != NONE {
+                let (a, c) = &mut acc[k as usize];
+                for (x, &p) in a.iter_mut().zip(&mesh.pos[v]) {
+                    *x += p as f64;
+                }
+                *c += 1;
+            }
+        }
+        acc.iter()
+            .map(|(a, c)| a.map(|x| (x / *c as f64) as Scalar))
+            .collect()
+    } else {
+        root_slot.iter().map(|&v| mesh.pos[v as usize]).collect()
+    };
     let (mut out, report) = Mesh::from_flat_polygons(&positions, &corners, &offsets)
         .expect("indices and positions come from a valid mesh");
 
@@ -206,6 +238,42 @@ pub(crate) fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
     if n < 2 {
         return parent;
     }
+    fn find(parent: &mut [u32], mut x: u32) -> u32 {
+        while parent[x as usize] != x {
+            let g = parent[parent[x as usize] as usize];
+            parent[x as usize] = g;
+            x = g;
+        }
+        x
+    }
+    close_pairs(pos, live, d, false, |a, b| {
+        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+        if ra != rb {
+            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            parent[hi as usize] = lo;
+        }
+    });
+    for i in 0..n as u32 {
+        let r = find(&mut parent, i);
+        parent[i as usize] = r;
+    }
+    parent
+}
+
+/// Calls `pair(a, b)` (indices into `live`) once for every pair of live
+/// vertices at most `d` apart (`strict`: less than `d` apart), each pair
+/// once, in an order that depends only on the positions.
+pub(crate) fn close_pairs(
+    pos: &[Point3],
+    live: &[u32],
+    d: Scalar,
+    strict: bool,
+    mut pair: impl FnMut(u32, u32),
+) {
+    let n = live.len();
+    if n < 2 {
+        return;
+    }
     let p = |i: usize| pos[live[i] as usize];
     let mut lo = [Scalar::INFINITY; 3];
     let mut hi = [Scalar::NEG_INFINITY; 3];
@@ -252,21 +320,11 @@ pub(crate) fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
         let dx = x[0] - y[0];
         let dy = x[1] - y[1];
         let dz = x[2] - y[2];
-        dx * dx + dy * dy + dz * dz <= d2
-    };
-    fn find(parent: &mut [u32], mut x: u32) -> u32 {
-        while parent[x as usize] != x {
-            let g = parent[parent[x as usize] as usize];
-            parent[x as usize] = g;
-            x = g;
-        }
-        x
-    }
-    let union = |parent: &mut Vec<u32>, a: u32, b: u32| {
-        let (ra, rb) = (find(parent, a), find(parent, b));
-        if ra != rb {
-            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
-            parent[hi as usize] = lo;
+        let q = dx * dx + dy * dy + dz * dz;
+        if strict {
+            q < d2
+        } else {
+            q <= d2
         }
     };
 
@@ -277,7 +335,7 @@ pub(crate) fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
             for j in i + 1..e {
                 let (a, b) = (keys[i].1, keys[j].1);
                 if close(a, b) {
-                    union(&mut parent, a, b);
+                    pair(a, b);
                 }
             }
         }
@@ -315,7 +373,7 @@ pub(crate) fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
                     for b in s2..e2 {
                         let (x, y) = (keys[a].1, keys[b].1);
                         if close(x, y) {
-                            union(&mut parent, x, y);
+                            pair(x, y);
                         }
                     }
                 }
@@ -323,11 +381,6 @@ pub(crate) fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
             }
         }
     }
-    for i in 0..n as u32 {
-        let r = find(&mut parent, i);
-        parent[i as usize] = r;
-    }
-    parent
 }
 
 /// LSD radix sort of `(key, payload)` by key, keys `< bound`.

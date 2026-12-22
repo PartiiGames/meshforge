@@ -55,7 +55,8 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Shapes | sweep, pipe, revolve (lathe), loft, helix, thread, 3D text (TTF) | works |
 | Curves | Bezier / NURBS curves with bevel and extrude; text on curve | missing |
 | Modifiers | stack: subdivide, mirror, bevel, array, solidify, live boolean (union, difference, intersection with another object's evaluated mesh, by name; operand edits re-evaluate; renames follow; cycles refused) | works |
-| Modifiers | lattice, simple deform (bend/twist/taper), curve deform, smooth, cast, wave, weld, wireframe, skin, remesh, live decimate/shrinkwrap | missing |
+| Modifiers | weld (all, connected), smooth (factor, repeat, axes), cast (sphere, cylinder, cuboid; factor, radius, size, size from radius, axes, centre), as Blender's, positions matched against Blender 5.0.1. Gaps: vertex groups, weld's only-loose-edges, cast's control-object rotation and scale, Laplacian Smooth and Corrective Smooth | works |
+| Modifiers | lattice, simple deform (bend/twist/taper), curve deform, wave, wireframe, skin, remesh, live decimate/shrinkwrap | missing |
 | Normals | shade smooth/flat, auto-smooth by angle, mark/clear sharp (from seams, by angle), weighted normals, recalculate outside/inside, flip, custom normals (direction, transfer from a mesh) with glTF export | works (auto smooth is static, not a live modifier) |
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |

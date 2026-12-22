@@ -928,6 +928,40 @@ optional `"enabled"` (default true):
 | `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]), `rotate_copies` (true); grid `count2`+`offset2`, `count3`+`offset3`; `merge_distance` (0) |
 | `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
 | `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
+| `weld` | `distance` (0.001), `mode` (`all`, or `connected`: only the two ends of a short edge) |
+| `smooth` | `factor` (0.5, -10 to 10), `repeat` (1, up to 1000), `axes` (`"xyz"`) |
+| `cast` | `shape` (`sphere`, `cylinder`, `cuboid`), `factor` (0.5, -10 to 10), `radius` (0: every vertex), `size` (0: automatic), `size_from_radius` (true), `axes` (`"xyz"`), `center` ([0,0,0]), `cylinder_axis` (`y`) |
+
+`weld`, `smooth` and `cast` follow Blender's Weld, Smooth and Cast
+modifiers (measured against Blender 5.0.1). They differ from Blender in these ways:
+
+- `weld` differs from `merge`. It is greedy and not transitive: in `all`
+  mode each vertex not yet taken, in id order, takes every free vertex
+  strictly closer than `distance`. In `connected` mode each edge shorter
+  than `distance`, in id order, merges its two ends if both are still
+  free. A merged vertex sits at the mean of its group. Faces that
+  collapse are removed. A face that collapses to an edge leaves nothing,
+  where Blender keeps a loose edge.
+- `smooth` moves every vertex, open borders included, `factor` of the
+  way to the mean of its edges' midpoints, all vertices at once, `repeat`
+  times. `axes` limits the move.
+- `cast` takes vectors from `center` (Blender: the object origin, or a
+  control object's location with Use Transform off). `sphere` scales them
+  to `size`. `cylinder` does the same across `cylinder_axis` (Blender's
+  runs along its local Z; ours defaults to `y`, meshforge's up). `cuboid`
+  scales them out to a box with half sides `size`. Each vertex then moves
+  `factor` of the way there, along `axes` only.
+  - `size` is `radius` when `size_from_radius` holds and `radius` > 0.
+    Otherwise it is `size` when that is > 0, or automatic: the mean
+    distance from `center` (in 3D, for the cylinder too), and for a cuboid
+    the largest coordinate per axis.
+  - A `radius` > 0 leaves farther vertices where they are. The distance is
+    measured across the axis for a cylinder, and as the largest coordinate
+    for a cuboid.
+- Not offered: vertex groups, Weld's Only Loose Edges, and Cast's control
+  object rotation and scale. Blender's Laplacian Smooth and Corrective
+  Smooth modifiers are not offered either; the `smooth` command has
+  `preserve_volume` and `taubin` for shrink-free smoothing.
 
 A `boolean` modifier is a live boolean: it reads the `with` object as it is
 now, after that object's own modifiers, every time the stack is evaluated.

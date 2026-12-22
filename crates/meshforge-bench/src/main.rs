@@ -44,6 +44,7 @@ mod normals;
 mod edit_b;
 mod modstack;
 mod rig_weights;
+mod mod_weld;
 mod shapes;
 mod uvparity;
 
@@ -552,6 +553,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
     if let Some(r) = rig_weights::gen(gen, &p) {
         return r;
     }
+    if let Some(r) = mod_weld::gen(gen, &p) {
+        return r;
+    }
     match gen {
         "param_set" => uvparity::param_set(&p, &REPO_ROOT.get().cloned().unwrap_or_default()),
         "obj_file" => gen_obj_file(
@@ -859,6 +863,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = rig_weights::prepare(op, case, &p) {
+        return r;
+    }
+    if let Some(r) = mod_weld::prepare(op, &p) {
         return r;
     }
     if let Some(r) = cloth::prepare(op, &p, input) {

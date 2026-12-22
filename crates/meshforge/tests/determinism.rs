@@ -262,6 +262,34 @@ fn modifiers_boolean_hash() -> u64 {
     h
 }
 
+/// Weld, smooth and cast modifiers (mod-weld track) on trig-free inputs:
+/// a subdivided cube cast to a sphere, smoothed and cast again (cylinder
+/// about an off-origin centre with a radius, cuboid), and grids squeezed
+/// along one axis then welded (all, connected) and smoothed. FNV-1a 64
+/// over the evaluated positions as f32 bits. f64 sums in a fixed order,
+/// sqrt and divisions only: native, wasm32, rayon and no-rayon agree.
+#[cfg(feature = "command")]
+fn modifiers_weld_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c"},{"op":"set_modifiers","object":"c","modifiers":[{"type":"subdivide","levels":3},{"type":"cast","factor":0.8},{"type":"smooth","factor":0.6,"repeat":5,"axes":"xy"},{"type":"cast","shape":"cylinder","factor":0.5,"radius":0.7,"center":[0.1,0,0.05]},{"type":"cast","shape":"cuboid","factor":0.3}]},{"op":"create_primitive","kind":"grid","name":"g","nx":20,"ny":20,"size_x":1,"size_y":1},{"op":"set_modifiers","object":"g","modifiers":[{"type":"transform","scale":[0.1,1,1]},{"type":"weld","distance":0.012},{"type":"smooth","factor":0.5,"repeat":2}]},{"op":"create_primitive","kind":"grid","name":"k","nx":20,"ny":20,"size_x":1,"size_y":1},{"op":"set_modifiers","object":"k","modifiers":[{"type":"transform","scale":[1,0.1,1]},{"type":"weld","distance":0.008,"mode":"connected"}]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["c", "g", "k"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none() && st.warnings.is_empty()),
+            "{name}: {:?}",
+            info.stages
+        );
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -636,6 +664,11 @@ fn cases() -> Vec<Case> {
         name: "modifiers/boolean".to_string(),
         run: Box::new(modifiers_boolean_hash),
     });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "modifiers/weld".to_string(),
+        run: Box::new(modifiers_weld_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -887,6 +920,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // native (rayon and no-rayon) and wasm32 measured equal (bench-weights
     // --det-hash under node, boat bx_6jtv8yvu at 6aaecce).
     ("modifiers/boolean", 0x59bc394f3e4e0e24, 0x59bc394f3e4e0e24),
+    // Weld, smooth and cast modifiers (mod-weld): native (rayon and
+    // no-rayon) and wasm32 (bench-weights --det-hash under node).
+    ("modifiers/weld", 0, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {

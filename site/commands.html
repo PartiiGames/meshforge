@@ -868,7 +868,43 @@ optional <code>"enabled"</code> (default true):</p>
 <tr><td><code>array</code></td><td><code>count</code>; linear <code>offset</code> ([1,0,0]) or radial <code>axis</code>, <code>angle_deg</code> (360), <code>center</code> ([0,0,0]), <code>rotate_copies</code> (true); grid <code>count2</code>+<code>offset2</code>, <code>count3</code>+<code>offset3</code>; <code>merge_distance</code> (0)</td></tr>
 <tr><td><code>solidify</code></td><td><code>thickness</code>; <code>offset</code> (-1), <code>even_thickness</code> (false), <code>fill_rim</code> (true)</td></tr>
 <tr><td><code>boolean</code></td><td><code>with</code> (another object), <code>mode</code> (<code>union</code>, <code>difference</code>, <code>intersection</code>)</td></tr>
+<tr><td><code>weld</code></td><td><code>distance</code> (0.001), <code>mode</code> (<code>all</code>, or <code>connected</code>: only the two ends of a short edge)</td></tr>
+<tr><td><code>smooth</code></td><td><code>factor</code> (0.5, -10 to 10), <code>repeat</code> (1, up to 1000), <code>axes</code> (<code>"xyz"</code>)</td></tr>
+<tr><td><code>cast</code></td><td><code>shape</code> (<code>sphere</code>, <code>cylinder</code>, <code>cuboid</code>), <code>factor</code> (0.5, -10 to 10), <code>radius</code> (0: every vertex), <code>size</code> (0: automatic), <code>size_from_radius</code> (true), <code>axes</code> (<code>"xyz"</code>), <code>center</code> ([0,0,0]), <code>cylinder_axis</code> (<code>y</code>)</td></tr>
 </tbody></table></div>
+<p><code>weld</code>, <code>smooth</code> and <code>cast</code> follow Blender's Weld, Smooth and Cast
+modifiers (measured against Blender 5.0.1). They differ from Blender in these ways:</p>
+<ul>
+<li><code>weld</code> differs from <code>merge</code>. It is greedy and not transitive: in <code>all</code>
+mode each vertex not yet taken, in id order, takes every free vertex
+strictly closer than <code>distance</code>. In <code>connected</code> mode each edge shorter
+than <code>distance</code>, in id order, merges its two ends if both are still
+free. A merged vertex sits at the mean of its group. Faces that
+collapse are removed. A face that collapses to an edge leaves nothing,
+where Blender keeps a loose edge.</li>
+<li><code>smooth</code> moves every vertex, open borders included, <code>factor</code> of the
+way to the mean of its edges' midpoints, all vertices at once, <code>repeat</code>
+times. <code>axes</code> limits the move.</li>
+<li><code>cast</code> takes vectors from <code>center</code> (Blender: the object origin, or a
+control object's location with Use Transform off). <code>sphere</code> scales them
+to <code>size</code>. <code>cylinder</code> does the same across <code>cylinder_axis</code> (Blender's
+runs along its local Z; ours defaults to <code>y</code>, meshforge's up). <code>cuboid</code>
+scales them out to a box with half sides <code>size</code>. Each vertex then moves
+<code>factor</code> of the way there, along <code>axes</code> only.
+<ul>
+<li><code>size</code> is <code>radius</code> when <code>size_from_radius</code> holds and <code>radius</code> &gt; 0.
+Otherwise it is <code>size</code> when that is &gt; 0, or automatic: the mean
+distance from <code>center</code> (in 3D, for the cylinder too), and for a cuboid
+the largest coordinate per axis.</li>
+<li>A <code>radius</code> &gt; 0 leaves farther vertices where they are. The distance is
+measured across the axis for a cylinder, and as the largest coordinate
+for a cuboid.</li>
+</ul></li>
+<li>Not offered: vertex groups, Weld's Only Loose Edges, and Cast's control
+object rotation and scale. Blender's Laplacian Smooth and Corrective
+Smooth modifiers are not offered either; the <code>smooth</code> command has
+<code>preserve_volume</code> and <code>taubin</code> for shrink-free smoothing.</li>
+</ul>
 <p>A <code>boolean</code> modifier is a live boolean: it reads the <code>with</code> object as it is
 now, after that object's own modifiers, every time the stack is evaluated.
 Move, edit or re-stack the operand and the result follows (the reply of a
