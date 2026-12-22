@@ -899,9 +899,6 @@ fn box_dist2(n: &Node, p: Point3) -> f32 {
     d2
 }
 
-/// Möller–Trumbore, two-sided, with a tiny edge tolerance. Returns `(t, u, v)` with the hit at
-/// `(1 − u − v)·v0 + u·v1 + v·v2`.
-#[inline]
 /// [`ray_tri`] in `f64`: far from small triangles the `f32` barycentrics
 /// lose more than the edge tolerance, so a ray through a shared edge could
 /// miss both triangles.
@@ -944,6 +941,9 @@ fn ray_tri_f64(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> O
     }
 }
 
+/// Möller–Trumbore, two-sided, with a tiny edge tolerance. Returns `(t, u, v)` with the hit at
+/// `(1 − u − v)·v0 + u·v1 + v·v2`.
+#[inline]
 fn ray_tri(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Option<(f32, f32, f32)> {
     let e1 = sub(v[1], v[0]);
     let e2 = sub(v[2], v[0]);
@@ -1045,7 +1045,6 @@ fn lerp(a: Point3, d: Vec3, t: f32) -> Point3 {
     [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t]
 }
 
-/// [`closest_on_tri`] computed in `f64` (see [`Bvh::closest_point_f64`]).
 /// Squared distance from `p` to the triangle `v`, exactly as
 /// [`Bvh::closest_point_f64`] measures each triangle.
 #[cfg(feature = "modifiers")]
@@ -1055,6 +1054,7 @@ pub(crate) fn dist2_to_tri_f64(p: Point3, v: &[Point3; 3]) -> f32 {
     dot(dq, dq)
 }
 
+/// [`closest_on_tri`] computed in `f64` (see [`Bvh::closest_point_f64`]).
 fn closest_on_tri_f64_pt(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
     let w = |x: Point3| [x[0] as f64, x[1] as f64, x[2] as f64];
     let (q, bary) = closest_on_tri_f64(w(p), w(v[0]), w(v[1]), w(v[2]));

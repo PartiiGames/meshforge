@@ -1013,6 +1013,7 @@ are kept. As in Blender's Shrinkwrap modifier:
   hits on faces' `front` or `back` sides with `cull` (a culled first hit
   blocks the ray; `invert_cull` swaps the side for the backward ray) and
   rays longer than `limit`; vertices whose rays miss stay, with a warning.
+  A vertex already on the target (within 1e-6 of its size) stays.
   `nearest_vertex` snaps to the closest target vertex.
 - `offset` is kept along the line from the surface point back to the
   vertex, as `snap` says: `on_surface` towards the vertex's original
@@ -1032,7 +1033,8 @@ as Blender's Wireframe modifier: each vertex gets two shell vertices on its
 normal (`thickness` apart; `offset` in [-1, 1] puts the struts inside, -1,
 centred, 0, or outside, 1), each face corner one vertex inset into its face
 (with `even_thickness` at distance `thickness / 2` from both corner edges,
-else along the corner's bisector), and each face edge two quads, so an
+but at most 5 x `thickness` from the corner on corners sharper than about
+11.5 degrees; else along the corner's bisector), and each face edge two quads, so an
 edge between two faces becomes a closed tube. `boundary` closes the struts
 along open borders; `relative_thickness` scales the thickness at each
 vertex by the mean length of its edges; `replace_original` false keeps the

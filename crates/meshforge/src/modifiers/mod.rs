@@ -51,4 +51,5 @@ pub use stack::{
 };
 pub use wireframe::{
     predict_wireframe_faces, wireframe, WireframeError, WireframeOptions, WireframeResult,
+    MAX_EVEN_INSET,
 };

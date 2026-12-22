@@ -238,7 +238,7 @@ impl Session {
                 Some(j) if Self::operand_reaches(edges, j, i) => Candidate::Fixed(
                     2,
                     format!(
-                        "operand '{name}' uses '{}' through its own boolean modifiers (a cycle); the stage passed its input through",
+                        "operand '{name}' uses '{}' through its own boolean or shrinkwrap modifiers (a cycle); the stage passed its input through",
                         host.name
                     ),
                 ),

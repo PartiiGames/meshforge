@@ -11,7 +11,9 @@
 //! - every face corner gets one vertex inside its face: `v + n_v·h·o` plus
 //!   an inset of length `h` towards the face's interior, perpendicular to
 //!   the corner's two edges (with `even_thickness`, the point at distance
-//!   `h` from both edges; otherwise `h` along the corner's bisector);
+//!   `h` from both edges, but at most [`MAX_EVEN_INSET`]` · h` from the
+//!   corner on corners sharper than about 11.5 degrees; otherwise `h`
+//!   along the corner's bisector);
 //! - every face edge `a → b` with corner vertices `c_a`, `c_b` gives two
 //!   quads, `[c_a, c_b, bottom_b, bottom_a]` and `[c_b, c_a, top_a, top_b]`,
 //!   so each edge between two faces becomes a closed four-sided tube;
@@ -22,7 +24,9 @@
 //!   length of its edges.
 //!
 //! Faces: `2 × corners + 2 × boundary edges` (with `boundary`), plus the
-//! input faces when `replace_original` is off. On a closed mesh every edge
+//! input faces when `replace_original` is off. Loose vertices and edges
+//! (no face) are dropped. Zero-area faces still make their struts (flat
+//! ones: their corner vertices sit on the vertex), so the count holds. On a closed mesh every edge
 //! has two corners on each side, so that is 4 quads per edge. Vertices:
 //! `2 × vertices + corners (+ boundary corners)`, plus the input's when it
 //! is kept. Vertex layers and skin weights follow each new vertex's input
@@ -126,6 +130,12 @@ pub fn predict_wireframe_faces(m: &Mesh, boundary: bool, replace_original: bool)
     n
 }
 
+/// The longest even-thickness inset, in units of the half thickness: the
+/// even inset of a corner of angle `a` is `1 / sin(a / 2)`, which would
+/// reach thousands near a hairpin. 10 caps corners sharper than about
+/// 11.5 degrees and leaves every other corner exact.
+pub const MAX_EVEN_INSET: f32 = 10.0;
+
 /// The unit direction of half-edge `h` (zero if it has no length).
 fn dir(m: &Mesh, h: HalfEdgeId) -> Vec3 {
     normalize(sub(
@@ -143,9 +153,16 @@ fn inset(n: Vec3, d_in: Vec3, d_out: Vec3, even: bool) -> Vec3 {
     let p2 = normalize(cross(n, d_out));
     let s = add(p1, p2);
     if even {
+        // Length sqrt(2 / c): it grows without bound as the corner closes
+        // into a hairpin, so it is capped at MAX_EVEN_INSET along the
+        // bisector (corners sharper than about 11.5 degrees).
         let c = 1.0 + dot(p1, p2);
-        if c > 1e-6 {
-            return scale(s, 1.0 / c);
+        let u = normalize(s);
+        if u != [0.0; 3] {
+            if c * MAX_EVEN_INSET * MAX_EVEN_INSET > 2.0 {
+                return scale(s, 1.0 / c);
+            }
+            return scale(u, MAX_EVEN_INSET);
         }
     } else {
         let u = normalize(s);

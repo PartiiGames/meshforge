@@ -960,7 +960,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // gB at 64da72b).
     ("modifiers/deform", 0x2bc1ad3c24d6dd13, 0x2bc1ad3c24d6dd13),
     // Live shrinkwrap (nearest, project) and wireframe modifiers, the
-    // target moved after adding (mod-wrap track).
+    // target moved after adding (mod-wrap track): native (rayon and
+    // no-rayon) and wasm32 measured equal (bench-weights --det-hash under
+    // node: boat runs gB2 bx_t43rernq at 5cf7a6c and gC bx_xrcyttmj at
+    // 768a271).
     ("modifiers/wrap", 0x69d88ba485a2244e, 0x69d88ba485a2244e),
 ];
 

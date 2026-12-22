@@ -358,3 +358,70 @@ fn bad_options_and_tombstones() {
     assert_eq!(r.strut_faces, 0);
     assert_eq!(e.num_vertices(), 1);
 }
+
+#[test]
+fn sliver_corners_are_capped() {
+    // A sliver triangle (a 0.06 degree corner): the even inset would be
+    // ~1900 half-thicknesses; it is capped at MAX_EVEN_INSET, and nothing
+    // jumps as the corner closes further.
+    let t = 0.02;
+    for &tip in &[1e-3f32, 1e-5, 1e-7, 0.0] {
+        let m = mesh(
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, tip, 0.0]],
+            &[&[0, 1, 2]],
+        );
+        for even in [true, false] {
+            let o = WireframeOptions {
+                thickness: t,
+                even_thickness: even,
+                ..Default::default()
+            };
+            let w = wire(m.clone(), o);
+            for v in w.vertices() {
+                let p = w.position(v);
+                assert!(p.iter().all(|x| x.is_finite()), "tip {tip}: {p:?}");
+                // Every new vertex stays within the cap of an input vertex.
+                let near = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, tip, 0.0]]
+                    .iter()
+                    .map(|q| length(sub(p, *q)))
+                    .fold(f32::MAX, f32::min);
+                assert!(
+                    near <= MAX_EVEN_INSET * t / 2.0 + t,
+                    "tip {tip}, even {even}: {near}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_area_faces_keep_the_count() {
+    // A quad next to a zero-area triangle (three collinear points along
+    // its edge's line): flat struts, finite positions, exact count.
+    let m = mesh(
+        &[
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+        ],
+        &[&[0, 1, 2, 3], &[1, 0, 4]],
+    );
+    for boundary in [false, true] {
+        let o = WireframeOptions {
+            boundary,
+            ..Default::default()
+        };
+        let w = wire(m.clone(), o);
+        assert_eq!(
+            w.num_faces(),
+            2 * 7 + if boundary { 2 * 5 } else { 0 },
+            "boundary {boundary}"
+        );
+        assert!(w
+            .positions()
+            .iter()
+            .all(|p| p.iter().all(|x| x.is_finite())));
+    }
+}

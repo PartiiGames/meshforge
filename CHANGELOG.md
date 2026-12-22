@@ -30,6 +30,9 @@ For game code written against rc.1, the short upgrade guide is
   `modifiers::wireframe`, `modifiers::shrinkwrap_to`. Board rows
   `shrinkwrap_nearest_sphere`, `shrinkwrap_project_sphere`,
   `wireframe_grid_64`, `wireframe_cube_32`.
+  Message change for booleans too: the cycle refusal and the cycle stage
+  error now say "through its (own) boolean or shrinkwrap modifiers" (was
+  "boolean modifiers"); error codes and fields are unchanged.
 - **Deform modifiers: `simple_deform`, `lattice`, `wave`** (like Blender's
   Simple Deform, Lattice and Wave; also usable once with `apply_modifier`).
   `simple_deform` twists, bends, tapers or stretches along `axis` in the

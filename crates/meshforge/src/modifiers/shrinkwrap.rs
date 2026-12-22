@@ -171,8 +171,9 @@ mod imp {
     use crate::strands::kdtree::{KdTree, Nearest};
     use super::target::WrapTarget;
 
-    /// Where one vertex goes: `None` leaves it (a miss, or kept by the
-    /// snap mode); the flag says whether it was a miss.
+    /// Where one vertex goes: `Ok(p)` moves it to `p`; `Err(miss)` leaves
+    /// it, `miss` true for a ray that missed (or no target point), false
+    /// for a vertex the snap mode keeps or a dead slot.
     type Place = Result<Point3, bool>;
 
     /// The snap rule for a vertex at `p` whose surface point is `h`, with

@@ -1032,6 +1032,16 @@ impl Modifier for ModifierKind {
                     }
                 }
             }
+            // The resolved options, so an omitted field and its default
+            // (positive None and Some(true), say) share a key.
+            ModifierKind::Shrinkwrap { target, .. } => match self.wrap_options() {
+                Ok(o) => {
+                    h.write(b"shrinkwrap\xff");
+                    h.write(target.as_bytes());
+                    h.write(format!("{o:?}").as_bytes());
+                }
+                Err(_) => h.write(format!("{self:?}").as_bytes()),
+            },
             // Debug output of f32 is the shortest exact round trip, so equal
             // strings mean equal parameters.
             _ => h.write(format!("{self:?}").as_bytes()),

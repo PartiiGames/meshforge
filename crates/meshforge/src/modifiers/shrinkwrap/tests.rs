@@ -411,3 +411,120 @@ fn nearest_does_not_depend_on_vertex_order() {
         assert_eq!(a.positions()[i], b.positions()[n - 1 - i], "vertex {i}");
     }
 }
+
+#[test]
+fn project_onto_a_copy_of_itself_stays() {
+    // Every vertex lies on the target: projecting backwards or both ways,
+    // along the normals or an axis, with or without an offset, moves
+    // nothing (Blender's Shrinkwrap leaves such a host in place: probe 3).
+    let t = Mesh::uv_sphere(1.0, 24, 12);
+    for (negative, positive, axis, offset) in [
+        (true, false, None, 0.0),
+        (true, true, None, 0.0),
+        (true, false, None, 0.05),
+        (true, true, None, 0.05),
+        (true, true, Some([0.0, 0.0, 1.0]), 0.0),
+    ] {
+        let mut m = t.clone();
+        let o = WrapOptions {
+            method: WrapMethod::Project,
+            negative,
+            positive,
+            axis,
+            offset,
+            ..Default::default()
+        };
+        let r = shrinkwrap_to(&mut m, &t, &o);
+        assert_eq!((r.moved, r.missed), (0, 0), "{o:?}");
+        assert_eq!(m.positions(), t.positions(), "{o:?}");
+    }
+}
+
+#[test]
+fn rays_through_diagonals_and_vertices_match_blender() {
+    let down = |pts: &[Point3], target: &Mesh, want: &[Point3], what: &str| {
+        let mut m = points(pts);
+        let o = WrapOptions {
+            method: WrapMethod::Project,
+            axis: Some([0.0, 0.0, 1.0]),
+            positive: false,
+            negative: true,
+            ..Default::default()
+        };
+        let r = shrinkwrap_to(&mut m, target, &o);
+        assert_eq!(r.missed, 0, "{what}");
+        check(&m, want, &[], what);
+    };
+    // A quad (two triangles; rays through its diagonal, corners and edges).
+    let quad = Mesh::from_polygons(
+        &[
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ],
+        &[&[0, 1, 2, 3][..]],
+    )
+    .unwrap();
+    down(QUAD_RAYS_IN, &quad, QUAD_RAYS, "quad");
+    // A fan of six triangles (rays through the shared vertices).
+    let fan_v: Vec<Point3> = FAN_RAYS[..7].iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let fan_f: Vec<[u32; 3]> = (0..6).map(|k| [0, 1 + k, 1 + (k + 1) % 6]).collect();
+    let fan_r: Vec<&[u32]> = fan_f.iter().map(|f| &f[..]).collect();
+    let fan = Mesh::from_polygons(&fan_v, &fan_r).unwrap();
+    down(FAN_RAYS_IN, &fan, FAN_RAYS, "fan");
+}
+
+#[test]
+fn inside_and_outside_beside_a_zero_area_face() {
+    // A closed 2-cube whose top front edge carries a zero-area triangle
+    // (4, 5, 8) with 8 the edge's midpoint: points near it still get the
+    // right side.
+    let mut pos = cube().positions().to_vec();
+    pos.push([0.0, -1.0, 1.0]);
+    let tris: &[&[u32]] = &[
+        &[0, 3, 2],
+        &[0, 2, 1],
+        &[0, 1, 5],
+        &[0, 5, 4],
+        &[4, 5, 8],
+        &[4, 8, 7],
+        &[8, 5, 6],
+        &[8, 6, 7],
+        &[1, 2, 6],
+        &[1, 6, 5],
+        &[2, 3, 7],
+        &[2, 7, 6],
+        &[3, 0, 4],
+        &[3, 4, 7],
+    ];
+    let t = Mesh::from_polygons(&pos, tris).unwrap();
+    assert!(t.boundary_loops().is_empty());
+    let out_pt = [0.0, -1.02, 1.02]; // 0.028 outside the edge
+    let in_pt = [0.0, -0.98, 0.98]; // 0.02 inside both faces
+    let far_out = [0.0, -1.5, 1.5];
+    let run = |p: Point3, snap: SnapMode| {
+        let mut m = points(&[p]);
+        let o = WrapOptions {
+            snap,
+            offset: 0.1,
+            ..Default::default()
+        };
+        let r = shrinkwrap_to(&mut m, &t, &o);
+        (m.positions()[0], r)
+    };
+    // Outside: the inside point goes 0.1 outside (through the front or the
+    // top face: it is as near to both); the far point stays.
+    let (q, _) = run(in_pt, SnapMode::Outside);
+    assert!(
+        (q[1] + 1.1).abs() < 1e-5 || (q[2] - 1.1).abs() < 1e-5,
+        "{q:?}"
+    );
+    let (q, r) = run(far_out, SnapMode::Outside);
+    assert_eq!((q, r.kept), (far_out, 1));
+    // Inside: the outside point goes 0.1 inside; a point deep inside stays.
+    let (q, _) = run(out_pt, SnapMode::Inside);
+    assert!(q[1] > -1.0 && q[2] < 1.0, "{q:?}");
+    let (q, r) = run([0.0, -0.5, 0.5], SnapMode::Inside);
+    assert_eq!((q, r.kept), ([0.0, -0.5, 0.5], 1));
+}

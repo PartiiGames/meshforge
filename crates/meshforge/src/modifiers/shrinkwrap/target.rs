@@ -9,6 +9,8 @@ use crate::mesh::Mesh;
 use crate::weights::bvh::Bvh;
 
 pub(super) struct WrapTarget {
+    /// Ray hits this close to the origin count as on the surface.
+    eps: f32,
     pos: Vec<Point3>,
     tris: Vec<[u32; 3]>,
     face_n: Vec<Vec3>,
@@ -77,7 +79,11 @@ impl WrapTarget {
             *n = normalize(*n);
         }
         let bvh = Bvh::new(&pos, &tris);
+        let diag = crate::math::Aabb::from_points(pos.iter().copied())
+            .map_or(1.0, |b| crate::math::length(b.size()));
+        let eps = 1e-6 * diag.max(1e-30);
         Some(WrapTarget {
+            eps,
             pos,
             tris,
             face_n,
@@ -94,37 +100,44 @@ impl WrapTarget {
     /// vertex (Bærentzen and Aanæs' pseudo-normals).
     fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
         let t = self.tris[tri as usize];
-        let fz = self.face_n[tri as usize];
-        let zero: Vec<usize> = (0..3).filter(|&k| bary[k] <= ZERO).collect();
-        match zero.len() {
+        let mut fz = self.face_n[tri as usize];
+        if fz == [0.0; 3] {
+            // A zero-area triangle has no side of its own: its corners'
+            // normals (made by the faces around them) decide.
+            let mut n = [0.0f32; 3];
+            for &v in &t {
+                n = add(n, self.vert_pn[v as usize]);
+            }
+            fz = normalize(n);
+        }
+        let on = bary.map(|b| b <= ZERO);
+        let zeros = on.iter().filter(|&&z| z).count();
+        let n = match zeros {
             1 => {
-                let k = zero[0];
+                let k = on.iter().position(|&z| z).unwrap_or(0);
                 let (a, b) = (t[(k + 1) % 3], t[(k + 2) % 3]);
                 let mut n = [0.0f32; 3];
-                for &tj in
-                    &self.ring[self.start[a as usize] as usize..self.start[a as usize + 1] as usize]
-                {
+                let (s0, s1) = (
+                    self.start[a as usize] as usize,
+                    self.start[a as usize + 1] as usize,
+                );
+                for &tj in &self.ring[s0..s1] {
                     if self.tris[tj as usize].contains(&b) {
                         n = add(n, self.face_n[tj as usize]);
                     }
                 }
-                let n = normalize(n);
-                if n == [0.0; 3] {
-                    fz
-                } else {
-                    n
-                }
+                normalize(n)
             }
             2 => {
-                let k = (0..3).find(|k| !zero.contains(k)).unwrap_or(0);
-                let n = self.vert_pn[t[k] as usize];
-                if n == [0.0; 3] {
-                    fz
-                } else {
-                    n
-                }
+                let k = on.iter().position(|&z| !z).unwrap_or(0);
+                self.vert_pn[t[k] as usize]
             }
             _ => fz,
+        };
+        if n == [0.0; 3] {
+            fz
+        } else {
+            n
         }
     }
 
@@ -147,7 +160,8 @@ impl WrapTarget {
     }
 
     /// The first surface hit along the ray `o + t·d` (`d` unit) with
-    /// `0 < t < t_max`, as (point, triangle, barycentrics, pseudo-normal,
+    /// `-eps <= t < t_max` (a hit within `eps` of `o` counts as `o` itself,
+    /// at `t = 0`; `eps` is 1e-6 of the target's size), as (point, triangle, barycentrics, pseudo-normal,
     /// t), or `None` if it misses or the first hit is culled: `cull_front`
     /// refuses a hit on a face's front side (its normal against the ray),
     /// `cull_back` one on its back side. A culled hit blocks the ray (the
@@ -160,13 +174,20 @@ impl WrapTarget {
         cull_front: bool,
         cull_back: bool,
     ) -> Option<(Point3, u32, [f32; 3], Vec3, f32)> {
-        let h = self.bvh.intersect_closest_padded(o, d, 0.0, t_max)?;
+        // A vertex on the surface (within rounding) hits it at t = 0 in
+        // either direction, so it stays instead of being cast through.
+        let eps = self.eps;
+        let h = self.bvh.intersect_closest_padded(o, d, -eps, t_max)?;
         let front = dot(self.face_n[h.tri as usize], d) < 0.0;
         if (front && cull_front) || (!front && cull_back) {
             return None;
         }
-        let point = add(o, scale(d, h.t));
-        Some((point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary), h.t))
+        let (point, t) = if h.t.abs() <= eps {
+            (o, 0.0)
+        } else {
+            (add(o, scale(d, h.t)), h.t)
+        };
+        Some((point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary), t))
     }
 
     /// The smooth normal at barycentrics `bary` of triangle `tri`: the
