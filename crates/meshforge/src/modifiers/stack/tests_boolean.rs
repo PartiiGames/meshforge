@@ -222,3 +222,53 @@ fn boolean_json_roundtrip() {
     .is_err());
     assert!(serde_json::from_str::<ModifierEntry>(r#"{"type":"boolean","mode":"union"}"#).is_err());
 }
+
+/// The hard limit: a boolean stage whose result could pass it, and an
+/// array after it, fail and pass their input through; the limit is part
+/// of the cache key, so raising it recomputes.
+#[test]
+fn the_face_limit_stops_boolean_and_later_stages() {
+    let base = Mesh::cube(2.0);
+    let cutter = Mesh::cylinder(0.5, 4.0, 256, true);
+    let mut st = ModifierStack::new();
+    st.push(boolean("c", BooleanModifierMode::Difference));
+    st.set_operand("c", Operand::Mesh(Arc::new(cutter)));
+    let free = st.evaluate(&base);
+    assert_eq!(free.stages[0].error, None);
+    let real = free.mesh.num_faces();
+    assert!(real > 256, "{real}");
+    // Below the result: the boolean refuses (its own strict bound).
+    assert!(st.set_face_limit(Some(real / 2)));
+    let ev = st.evaluate(&base);
+    let e = ev.stages[0].error.as_deref().unwrap();
+    assert!(e.contains("over max_faces"), "{e}");
+    assert_eq!(ev.mesh.num_faces(), 6);
+    // Raising it again recomputes (the limit is in the cache key).
+    // (The boolean's bound is strict and loose: 100x the result is enough.)
+    st.set_face_limit(Some(100 * real));
+    let ev = st.evaluate(&base);
+    assert_eq!(ev.stages[0].error, None);
+    assert_eq!(ev.mesh.num_faces(), real);
+    // An array after the boolean is checked on its real input.
+    st.push(ModifierKind::Array {
+        count: 200,
+        offset: Some([3.0, 0.0, 0.0]),
+        axis: None,
+        angle_deg: None,
+        center: None,
+        merge_distance: 0.0,
+        count2: None,
+        offset2: None,
+        count3: None,
+        offset3: None,
+        rotate_copies: None,
+    });
+    let ev = st.evaluate(&base);
+    assert_eq!(ev.stages[0].error, None);
+    let e = ev.stages[1].error.as_deref().unwrap();
+    assert!(e.contains(&format!("{} faces", 200 * real)), "{e}");
+    assert_eq!(ev.mesh.num_faces(), real);
+    // No limit: the array runs.
+    st.set_face_limit(None);
+    assert_eq!(st.evaluate(&base).mesh.num_faces(), 200 * real);
+}

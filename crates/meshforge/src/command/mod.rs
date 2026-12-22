@@ -402,6 +402,9 @@ pub struct Session {
     /// [`Session::apply_json`] call began: changed although their own
     /// state was not (the brief summary lists them).
     rebound: Vec<String>,
+    /// True while [`Session::apply_json`] runs (`rebound` then collects
+    /// over the whole call; a direct [`Session::apply`] starts it afresh).
+    in_json: bool,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -920,6 +923,7 @@ impl Session {
         // pointers): the brief summary lists only what changed.
         let before = self.objects.clone();
         self.rebound.clear();
+        self.in_json = true;
         // Object names the commands gave (`"name"`): a made-and-deleted
         // object is listed only when the caller named it.
         let mut named: Vec<String> = Vec::new();
@@ -1026,6 +1030,7 @@ impl Session {
                 }
             }
         }
+        self.in_json = false;
         out.to_string()
     }
 
@@ -1076,6 +1081,11 @@ impl Session {
 
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
+        if !self.in_json {
+            self.rebound.clear();
+        }
+        // Hosts rebound by a command that then fails are not reported.
+        let mark = self.rebound.len();
         let mut res = match cmd {
             Command::Undo { steps } => self.undo_redo(true, steps)?,
             Command::Redo { steps } => self.undo_redo(false, steps)?,
@@ -1093,12 +1103,16 @@ impl Session {
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     let b = self.bind_operands();
+                    let grew = !b.changed.is_empty();
                     for n in b.changed {
                         if !r.changed_objects.contains(&n) {
                             r.changed_objects.push(n);
                         }
                     }
                     r.warnings.extend(b.warnings);
+                    if grew {
+                        r.warnings.extend(self.total_after_operands());
+                    }
                     // Objects changed only through an operand are checked
                     // too (their boolean stage read a new mesh).
                     self.check_coordinates(op, &tx, &r.changed_objects).map(|()| r)
@@ -1114,6 +1128,7 @@ impl Session {
                             self.swap(item);
                         }
                         self.bind_operands();
+                        self.rebound.truncate(mark);
                         return Err(e);
                     }
                 }
@@ -1145,11 +1160,12 @@ impl Session {
                 .collect()
         });
         let mut seen = std::collections::HashSet::new();
+        let edited = tx.iter().flat_map(|item| self.saved_names(item)).count();
         let names = tx
             .iter()
             .flat_map(|item| self.saved_names(item))
             .chain(also.iter().cloned());
-        for name in names {
+        for (k, name) in names.enumerate() {
             if !seen.insert(name.clone()) {
                 continue;
             }
@@ -1158,6 +1174,12 @@ impl Session {
                 None => self.find(&name),
             };
             let Some(i) = found else { continue };
+            // Changed only through a boolean operand, with nothing after
+            // the boolean that could move its result past its inputs
+            // (both already in range): no need to evaluate it here.
+            if k >= edited && self.bounded_by_inputs(i) {
+                continue;
+            }
             let o = &self.objects[i];
             let hair_bad = o.hair.as_ref().and_then(|h| {
                 h.curves
@@ -1484,9 +1506,21 @@ impl Session {
             res.warnings
                 .push(format!("only {available} step(s) could be {action}ne"));
         }
-        for n in self.bind_operands().changed {
+        let b = self.bind_operands();
+        for n in b.changed {
             if !res.changed_objects.contains(&n) {
                 res.changed_objects.push(n);
+            }
+        }
+        // Operands refused for size are reported again (the restored
+        // bindings may match, so binding alone would not warn).
+        for w in b
+            .warnings
+            .into_iter()
+            .chain(self.size_refusals(&res.changed_objects))
+        {
+            if !res.warnings.contains(&w) {
+                res.warnings.push(w);
             }
         }
         for n in &res.changed_objects {

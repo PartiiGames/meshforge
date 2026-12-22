@@ -30,6 +30,7 @@ use crate::mesh::Mesh;
 use crate::ops::bevel::assemble::Out;
 use crate::ops::{self, BevelOptions, WidthMode};
 use std::hash::Hasher;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What a modifier reports besides the new mesh.
@@ -924,6 +925,7 @@ fn apply_boolean(
     with: &str,
     mode: BooleanModifierMode,
     operand: &Operand,
+    limit: Option<usize>,
 ) -> Result<ModifierOutput, String> {
     let b = match operand {
         Operand::Mesh(b) => b,
@@ -959,7 +961,7 @@ fn apply_boolean(
         }
         return Ok(out);
     }
-    apply_boolean_meshes(mesh, with, mode, b, &mut out)?;
+    apply_boolean_meshes(mesh, with, mode, b, limit, &mut out)?;
     Ok(out)
 }
 
@@ -969,6 +971,7 @@ fn apply_boolean_meshes(
     with: &str,
     mode: BooleanModifierMode,
     b: &Mesh,
+    limit: Option<usize>,
     out: &mut ModifierOutput,
 ) -> Result<(), String> {
     use crate::ops::{BooleanError, BooleanOp, BooleanOperand};
@@ -989,8 +992,18 @@ fn apply_boolean_meshes(
     } else {
         b
     };
-    let r = ops::boolean_with_report(mesh, other, op, &ops::BooleanOptions::default()).map_err(
+    let opts = ops::BooleanOptions {
+        max_faces: limit,
+        ..Default::default()
+    };
+    let r = ops::boolean_with_report(mesh, other, op, &opts).map_err(
         |e| match e {
+            BooleanError::BudgetExceeded {
+                estimated_faces,
+                limit,
+            } => format!(
+                "the stage could make up to {estimated_faces} faces, over max_faces {limit}; it passed its input through (lower the operand's detail, or raise max_faces with set_limits)"
+            ),
             BooleanError::NotClosed {
                 operand: BooleanOperand::A,
                 boundary_edges,
@@ -1022,6 +1035,7 @@ fn apply_boolean_meshes(
     _with: &str,
     _mode: BooleanModifierMode,
     _b: &Mesh,
+    _limit: Option<usize>,
     _out: &mut ModifierOutput,
 ) -> Result<(), String> {
     Err("boolean modifiers need meshforge's `boolean` feature".into())
@@ -1122,6 +1136,12 @@ pub struct ModifierStack {
     cache: Mutex<Vec<Cached>>,
     /// Boolean operands by name (derived state, like the cache).
     operands: Mutex<Vec<Bound>>,
+    /// Largest face count a stage may produce (0: no limit); see
+    /// [`ModifierStack::set_face_limit`]. Derived state, set by the owner.
+    face_limit: AtomicU64,
+    /// The owner's stamp of the state the bindings were made from (0:
+    /// none); see [`ModifierStack::bind_stamp`].
+    bind_stamp: AtomicU64,
 }
 
 /// An operand binding: the name, what it stands for, and its key (the
@@ -1149,6 +1169,8 @@ impl Clone for ModifierStack {
             entries: self.entries.clone(),
             cache: Mutex::new(self.cache.lock().map(|c| c.clone()).unwrap_or_default()),
             operands: Mutex::new(lock(&self.operands).clone()),
+            face_limit: AtomicU64::new(self.face_limit.load(Ordering::Relaxed)),
+            bind_stamp: AtomicU64::new(self.bind_stamp.load(Ordering::Relaxed)),
         }
     }
 }
@@ -1251,8 +1273,7 @@ impl ModifierStack {
     pub fn from_entries(entries: Vec<ModifierEntry>) -> Self {
         ModifierStack {
             entries,
-            cache: Mutex::default(),
-            operands: Mutex::default(),
+            ..ModifierStack::default()
         }
     }
 
@@ -1376,14 +1397,65 @@ impl ModifierStack {
 
     /// Applies `kind` to `m`, reading its operand when it is a boolean.
     fn apply_kind(&self, kind: &ModifierKind, m: &mut Mesh) -> Result<ModifierOutput, String> {
-        match kind {
+        let limit = self.face_limit();
+        let over = |faces: usize, limit: usize| {
+            format!(
+                "the stage would make about {faces} faces, over max_faces {limit}; it passed its input through (lower this modifier's count/levels/segments or its operand's detail, or raise max_faces with set_limits)"
+            )
+        };
+        if let Some(limit) = limit {
+            // The stage's real input, so the prediction is exact for
+            // array, mirror and subdivide.
+            if let Some(p) = kind.predict_faces(m) {
+                if p > limit {
+                    return Err(over(p, limit));
+                }
+            }
+        }
+        let out = match kind {
             ModifierKind::Boolean { with, mode } => {
                 kind.validate()
                     .map_err(|e| format!("{}: {}", e.field, e.reason))?;
-                apply_boolean(m, with, *mode, &self.operand(with).0)
+                apply_boolean(m, with, *mode, &self.operand(with).0, limit)?
             }
-            k => k.apply(m),
+            k => k.apply(m)?,
+        };
+        match limit {
+            Some(limit) if m.num_faces() > limit => Err(over(m.num_faces(), limit)),
+            _ => Ok(out),
         }
+    }
+
+    /// Sets the largest face count any stage may produce (`None`: no
+    /// limit). A stage that would pass it (predicted from its real input
+    /// where the modifier can predict, and checked on its output) fails
+    /// and passes its input through, like any failing stage; a boolean
+    /// stage gets it as [`ops::BooleanOptions::max_faces`]. Takes `&self`:
+    /// derived state, like the operands; the limit is part of the stage
+    /// cache keys. Returns true if it changed.
+    pub fn set_face_limit(&self, limit: Option<usize>) -> bool {
+        let v = limit.map_or(0, |l| (l as u64).max(1));
+        self.face_limit.swap(v, Ordering::Relaxed) != v
+    }
+
+    /// The limit set by [`set_face_limit`](Self::set_face_limit).
+    pub fn face_limit(&self) -> Option<usize> {
+        match self.face_limit.load(Ordering::Relaxed) {
+            0 => None,
+            v => Some(v as usize),
+        }
+    }
+
+    /// The owner's stamp of the state its bindings were last made from (0:
+    /// none), so it can skip rebinding when nothing they depend on
+    /// changed. Cloned with the stack.
+    pub fn bind_stamp(&self) -> u64 {
+        self.bind_stamp.load(Ordering::Relaxed)
+    }
+
+    /// Sets [`bind_stamp`](Self::bind_stamp).
+    pub fn set_bind_stamp(&self, stamp: u64) {
+        self.bind_stamp.store(stamp, Ordering::Relaxed);
     }
 
     /// The entries in order.
@@ -1454,6 +1526,9 @@ impl ModifierStack {
             Err(p) => p.into_inner(),
         };
         let mut key = mesh_content_hash(base);
+        if let Some(l) = self.face_limit() {
+            key = chain(key, 0x6c69_6d69_7400_0000 ^ l as u64);
+        }
         let mut cur: Option<Arc<Mesh>> = None;
         let mut stages = Vec::with_capacity(n);
         let mut keep: Vec<Cached> = Vec::new();

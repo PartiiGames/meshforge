@@ -673,7 +673,7 @@ impl Session {
                 let o = self.object(object)?;
                 let mut st = o.modifiers.entries().to_vec();
                 st.insert(index.unwrap_or(st.len()).min(st.len()), modifier.clone());
-                Some(self.stack_prediction(&o.mesh, &st))
+                Some(self.stack_prediction(&o.mesh, &st, &o.modifiers))
             }
             Command::SetModifier {
                 object,
@@ -693,11 +693,11 @@ impl Session {
                 if let Some(b) = enabled {
                     e.enabled = *b;
                 }
-                Some(self.stack_prediction(&o.mesh, &st))
+                Some(self.stack_prediction(&o.mesh, &st, &o.modifiers))
             }
             Command::SetModifiers { object, modifiers } => {
                 let o = self.object(object)?;
-                Some(self.stack_prediction(&o.mesh, modifiers))
+                Some(self.stack_prediction(&o.mesh, modifiers, &o.modifiers))
             }
             Command::ApplyModifier { object, index, all } => {
                 let o = self.object(object)?;
@@ -707,7 +707,7 @@ impl Session {
                 } else {
                     st.get(index.unwrap_or(0)).cloned().into_iter().collect()
                 };
-                Some(self.stack_prediction(&o.mesh, &sel))
+                Some(self.stack_prediction(&o.mesh, &sel, &o.modifiers))
             }
             Command::RemoveModifier { .. } | Command::MoveModifier { .. } => None,
             // Checked in dispatch after base64 decoding, before mesh decoding.
@@ -812,7 +812,7 @@ impl Session {
                 let o = self.object(object)?;
                 let look = super::cloth_cmd::cloth_look(l).ok()?;
                 let st = super::cloth_cmd::look_stack(o.modifiers.entries(), &look);
-                Some(self.stack_prediction(&o.mesh, &st))
+                Some(self.stack_prediction(&o.mesh, &st, &o.modifiers))
             }
             // Cloth moves vertices only; its work is bounded by
             // `check_cloth_work` (cloth_cmd.rs) instead.
@@ -1176,12 +1176,24 @@ impl Session {
     }
 
     /// Estimated faces after the enabled modifiers of `stack` run on `m`
-    /// (see [`stack_faces`]). A boolean stage reads its operand's
+    /// (see [`stack_faces`]), for an object whose current stack is
+    /// `bound`. A boolean stage counts what `bound` binds its operand to
+    /// (nothing when the binding is refused: that stage passes its input
+    /// through), or, for an operand not bound yet, that object's
     /// evaluated mesh from the session.
-    fn stack_prediction(&self, m: &Mesh, stack: &[crate::modifiers::ModifierEntry]) -> Prediction {
-        let f = stack_faces(m, stack, &|with| {
-            self.operand_mesh(with)
-                .map(|b| super::operands::face_tris(&b))
+    fn stack_prediction(
+        &self,
+        m: &Mesh,
+        stack: &[crate::modifiers::ModifierEntry],
+        bound: &crate::modifiers::ModifierStack,
+    ) -> Prediction {
+        use crate::modifiers::Operand;
+        let f = stack_faces(m, stack, &|with| match bound.bound_operand(with) {
+            Some(Operand::Mesh(b)) => Some(super::operands::face_tris(&b)),
+            Some(Operand::Unavailable(_)) => None,
+            None => self
+                .operand_mesh(with)
+                .map(|b| super::operands::face_tris(&b)),
         });
         Prediction::grow(m, f)
             .field("modifier")
@@ -1194,8 +1206,22 @@ impl Session {
         if o.modifiers.is_empty() {
             o.mesh.num_faces() as u64
         } else {
-            self.stack_prediction(&o.mesh, o.modifiers.entries()).faces
+            self.stack_prediction(&o.mesh, o.modifiers.entries(), &o.modifiers)
+                .faces
         }
+    }
+
+    /// After objects grew through their boolean operands (not checked
+    /// before the command, since only binding shows it): a warning when
+    /// the session is now over `max_total_faces`.
+    pub(super) fn total_after_operands(&self) -> Option<String> {
+        let total = self.total_faces();
+        let limit = self.max_total_faces();
+        (total > limit).then(|| {
+            format!(
+                "objects that use a changed boolean operand grew: the session now has about {total} faces, over max_total_faces {limit}; commands that add faces will fail until objects are removed or reduced (or raise it with set_limits)"
+            )
+        })
     }
 
     /// Faces of all objects together (the quantity `max_total_faces`
@@ -1418,22 +1444,32 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
 }
 
 /// Estimated faces after the enabled modifiers of `stack` run on `m` (an
-/// estimate: stages see the base mesh, not their real input). Most stages
+/// estimate: stages see the base mesh, not their real input; an empty base
+/// is measured on a unit cube so later stages still count). Most stages
 /// scale the running count by their growth on the base mesh. A boolean
-/// stage adds instead: its operand's faces, plus `8 * sqrt(t * tb)` for
-/// the cut seams, where `tb` is the operand's triangles (`operand(with)`
-/// gives faces and triangles; `None` leaves the stage out) and `t` the
-/// triangles of the host's own surface at that stage (the base mesh scaled
-/// by the stages so far, without earlier booleans' faces: each cutter cuts
-/// the host's surface, not the other cutters). So several cuts grow the
-/// estimate by a sum, not a product.
+/// stage adds instead: the operand's faces and triangles (its faces may
+/// come out split) plus `8 * sqrt(t * tb)` for the cut seams, where `tb`
+/// is the operand's triangles (`operand(with)` gives faces and triangles;
+/// `None` leaves the stage out) and `t` the triangles the operand can meet:
+/// the host's own surface at that stage plus the earlier operands'
+/// triangles (crossing cuts). So several cuts grow the estimate by a sum,
+/// not a product. The session's hard limit is the stage check
+/// ([`crate::modifiers::ModifierStack::set_face_limit`]); this estimate
+/// only refuses commands early.
 pub(super) fn stack_faces(
     m: &Mesh,
     stack: &[crate::modifiers::ModifierEntry],
     operand: &dyn Fn(&str) -> Option<(u64, u64)>,
 ) -> u64 {
     use crate::modifiers::{Modifier, ModifierKind};
-    let base = (m.num_faces() as u64).max(1);
+    let probe;
+    let pm: &Mesh = if m.num_faces() == 0 {
+        probe = Mesh::cube(1.0);
+        &probe
+    } else {
+        m
+    };
+    let base = pm.num_faces() as u64;
     let scale = |f: u64, g: u64| -> u64 {
         if g >= base {
             f.saturating_mul(g / base)
@@ -1443,8 +1479,10 @@ pub(super) fn stack_faces(
         }
     };
     let mut f = m.num_faces() as u64;
-    // The host's own surface, in faces, and its triangles per face.
+    // The host's own surface, in faces, its triangles per face, and the
+    // triangles earlier operands brought in.
     let mut surface = f;
+    let mut cut_tris = 0u64;
     let mut tris_per_face: Option<f64> = None;
     for e in stack
         .iter()
@@ -1463,18 +1501,24 @@ pub(super) fn stack_faces(
                         mt as f64 / mf as f64
                     }
                 });
-                let seams = ((surface as f64 * r) * bt as f64).sqrt().ceil();
+                let t = surface as f64 * r + cut_tris as f64;
+                let seams = (t * bt as f64).sqrt().ceil();
                 let seams = if seams.is_finite() && seams < u64::MAX as f64 / 16.0 {
                     seams as u64
                 } else {
                     u64::MAX / 16
                 };
-                f = f.saturating_add(bf).saturating_add(seams.saturating_mul(8));
+                f = f
+                    .saturating_add(bf)
+                    .saturating_add(bt)
+                    .saturating_add(seams.saturating_mul(8));
+                cut_tris = cut_tris.saturating_add(bt);
             }
             k => {
-                if let Some(p) = k.predict_faces(m) {
+                if let Some(p) = k.predict_faces(pm) {
                     f = scale(f, p as u64);
                     surface = scale(surface, p as u64);
+                    cut_tris = scale(cut_tris, p as u64);
                 }
             }
         }

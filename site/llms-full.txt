@@ -1838,11 +1838,16 @@ the result's ids are new. Rules:
   (`intersection`), with a warning.
 - The operand is read in bind pose (its `pose` is not applied), like
   `export_glb`'s mesh.
-- Face budgets: a boolean stage counts as the input plus the operand's
-  faces plus the cut seams, so several cuts add up rather than multiply.
-  An operand edited or created so that a stage using it would pass
-  `max_faces` is not read: that stage passes its input through with the
-  reason, and the reply warns.
+- Face budgets: commands are checked against an estimate in which a
+  boolean stage adds the operand's faces and triangles plus the cut
+  seams, so several cuts add up rather than multiply. An operand edited
+  or created so that a stage using it would pass `max_faces` is not read:
+  that stage passes its input through with the reason, and the reply
+  warns once (undo and redo warn again). On top of the estimate, every
+  stage of an object with a boolean modifier is held to `max_faces` as it
+  runs (the boolean's own bound; array, subdivide and the others on their
+  real input): a stage over it passes its input through with an error.
+  An operand edit that takes the session past `max_total_faces` warns.
 - The operand object stays in the scene and in `export_glb`; leave it out
   with `export_glb`'s `objects`.
 - Cutter faces with no material take the input's main material, as with

@@ -21,8 +21,11 @@
 //! - Operands are read in bind pose (the object's mesh and modifiers; its
 //!   `pose` is not applied).
 //! - An operand that would take its host's predicted stack past
-//!   `max_faces` is not read (the stage reports it; the reply warns), so an
-//!   edit of the operand cannot grow the host past the budget.
+//!   `max_faces` is not read (the stage reports it; the reply warns once,
+//!   undo and redo again), so an edit of the operand cannot grow the host
+//!   past the budget. Every host stack also gets `max_faces` as its hard
+//!   stage limit ([`crate::modifiers::ModifierStack::set_face_limit`]),
+//!   which catches what the estimate misses.
 
 use super::*;
 use crate::modifiers::{mesh_content_hash, ModifierKind, Operand};
@@ -41,6 +44,22 @@ pub(super) struct Bound {
 pub(super) fn face_tris(m: &Mesh) -> (u64, u64) {
     let tris: usize = m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum();
     (m.num_faces() as u64, tris as u64)
+}
+
+/// One operand name of a host before binding: a fixed reason (with a code
+/// for the host's stamp) or an object index and its state stamp.
+enum Candidate {
+    Fixed(u64, String),
+    Mesh(usize, u64),
+}
+
+/// Text every size refusal contains (see [`refusal`]).
+const SIZE_MARK: &str = "over max_faces";
+
+fn refusal(name: &str, host: &str, est: u64, limit: u64) -> String {
+    format!(
+        "operand '{name}' would take '{host}' to about {est} faces, {SIZE_MARK} {limit}; the stage passed its input through (lower the operand's detail, or raise max_faces with set_limits)"
+    )
 }
 
 fn mix(h: u64, x: u64) -> u64 {
@@ -154,18 +173,23 @@ impl Session {
         order
     }
 
-    /// A stamp of object `j`'s state as an operand: its [`Gen`], its own
-    /// bindings and the face limit (the size check below depends on it).
+    /// A stamp of object `j`'s state as an operand: its [`Gen`] and its
+    /// own bindings.
     fn operand_stamp(&self, j: usize) -> u64 {
         let o = &self.objects[j];
         let mut h = mix(0x6d66_6f70, o.gen.0);
-        h = mix(h, self.max_faces());
         for n in o.modifiers.operand_names() {
             h = mix(h, o.modifiers.operand_key(n).unwrap_or(0));
         }
         h.max(1)
     }
 
+    /// Binds object `i`'s operands. The whole host is skipped when nothing
+    /// its bindings depend on changed (its own state, each operand's
+    /// stamp, `max_faces`: the host's [`ModifierStack::bind_stamp`]);
+    /// otherwise every operand is size-checked again, in stack order,
+    /// against the ones accepted before it, so growing one operand
+    /// re-checks the others.
     fn bind_one(
         &self,
         i: usize,
@@ -177,122 +201,188 @@ impl Session {
         if !host.modifiers.has_operands() {
             return;
         }
+        let limit = self.max_faces();
+        let mut any = host
+            .modifiers
+            .set_face_limit(Some(limit.min(usize::MAX as u64) as usize));
         host.modifiers.retain_operands();
-        let mut any = false;
         let names = host.modifiers.operand_names();
-        for (at, name) in names.iter().copied().enumerate() {
-            let j = match index.get(name).copied() {
-                None => {
-                    any |= host.modifiers.set_operand(
-                        name,
-                        Operand::Unavailable(format!(
-                            "operand '{name}' does not exist (deleted or renamed?); the stage passed its input through"
-                        )),
-                    );
-                    continue;
-                }
-                Some(j) => j,
-            };
-            if Self::operand_reaches(edges, j, i) {
-                any |= host.modifiers.set_operand(
-                    name,
-                    Operand::Unavailable(format!(
+        let mut hs = mix(mix(0x686f_7374, host.gen.0), limit);
+        let mut cands: Vec<Candidate> = Vec::with_capacity(names.len());
+        for name in names.iter().copied() {
+            let c = match index.get(name).copied() {
+                None => Candidate::Fixed(
+                    1,
+                    format!(
+                        "operand '{name}' does not exist (deleted or renamed?); the stage passed its input through"
+                    ),
+                ),
+                Some(j) if Self::operand_reaches(edges, j, i) => Candidate::Fixed(
+                    2,
+                    format!(
                         "operand '{name}' uses '{}' through its own boolean modifiers (a cycle); the stage passed its input through",
                         host.name
-                    )),
-                );
-                continue;
-            }
-            let o = &self.objects[j];
-            if o.hair.is_some() {
-                any |= host.modifiers.set_operand(
-                    name,
-                    Operand::Unavailable(format!(
+                    ),
+                ),
+                Some(j) if self.objects[j].hair.is_some() => Candidate::Fixed(
+                    3,
+                    format!(
                         "operand '{name}' is a hair object (strands, no faces); the stage passed its input through"
-                    )),
-                );
-                continue;
-            }
-            let stamp = self.operand_stamp(j);
-            if host.modifiers.operand_source(name) == Some(stamp) {
-                continue;
-            }
-            let mesh = if o.modifiers.is_empty() {
-                if host.modifiers.operand_key(name) == Some(mesh_content_hash(&o.mesh)) {
-                    // Same content (an edit that changed nothing): keep
-                    // the binding, note the new stamp.
-                    if let Some(Operand::Mesh(m)) = host.modifiers.bound_operand(name) {
-                        if self.operand_fits(host, &names[..at], name, &m).is_ok() {
-                            host.modifiers
-                                .set_operand_from(name, Operand::Mesh(m), stamp);
-                            continue;
-                        }
-                    }
-                }
-                Arc::new(o.mesh.clone())
-            } else {
-                o.modifiers.evaluate(&o.mesh).mesh
+                    ),
+                ),
+                Some(j) => Candidate::Mesh(j, self.operand_stamp(j)),
             };
-            let operand = match self.operand_fits(host, &names[..at], name, &mesh) {
-                Ok(()) => Operand::Mesh(mesh),
-                Err(est) => {
-                    let why = format!(
-                        "operand '{name}' would take '{}' to about {est} faces, over max_faces {}; the stage passed its input through (lower the operand's detail, or raise max_faces with set_limits)",
-                        host.name,
-                        self.max_faces()
-                    );
-                    out.warnings.push(why.clone());
+            hs = mix(
+                hs,
+                match &c {
+                    Candidate::Fixed(code, _) => *code,
+                    Candidate::Mesh(_, st) => *st,
+                },
+            );
+            cands.push(c);
+        }
+        let hs = hs.max(1);
+        if host.modifiers.bind_stamp() == hs {
+            if any {
+                out.changed.push(host.name.clone());
+            }
+            return;
+        }
+        let mut accepted: Vec<(&str, (u64, u64))> = Vec::new();
+        for (name, c) in names.iter().copied().zip(cands) {
+            let (j, stamp) = match c {
+                Candidate::Fixed(_, why) => {
                     any |= host.modifiers.set_operand(name, Operand::Unavailable(why));
                     continue;
                 }
+                Candidate::Mesh(j, stamp) => (j, stamp),
             };
-            any |= host.modifiers.set_operand_from(name, operand, stamp);
+            let mesh = self.read_operand(host, name, j, stamp);
+            let ft = face_tris(&mesh);
+            match Self::operand_fits(host, &accepted, name, ft, limit) {
+                Ok(()) => {
+                    accepted.push((name, ft));
+                    any |= host
+                        .modifiers
+                        .set_operand_from(name, Operand::Mesh(mesh), stamp);
+                }
+                Err(est) => {
+                    let why = refusal(name, &host.name, est, limit);
+                    let changed = host
+                        .modifiers
+                        .set_operand(name, Operand::Unavailable(why.clone()));
+                    if changed {
+                        out.warnings.push(why);
+                    }
+                    any |= changed;
+                }
+            }
         }
+        host.modifiers.set_bind_stamp(hs);
         if any {
             out.changed.push(host.name.clone());
         }
     }
 
-    /// The size check for binding `mesh` as operand `name` of `host`: the
-    /// host's predicted stack size (see [`Session::stack_faces`]) with
-    /// `mesh` and the operands bound before it (`earlier`), later ones left
-    /// out. `Err` gives the estimate when it is over `max_faces` and more
-    /// than the stack would be without this operand.
-    fn operand_fits(
-        &self,
-        host: &SessionObject,
-        earlier: &[&str],
-        name: &str,
-        mesh: &Mesh,
-    ) -> Result<(), u64> {
-        let limit = self.max_faces();
-        let st = host.modifiers.entries();
-        let bound = |n: &str| -> Option<(u64, u64)> {
-            if !earlier.contains(&n) {
-                return None;
-            }
-            match host.modifiers.bound_operand(n) {
-                Some(Operand::Mesh(m)) => Some(face_tris(&m)),
-                _ => None,
-            }
+    /// Operand `j`'s evaluated mesh for `host`'s binding `name`: the bound
+    /// mesh again when it was read from the same state (`stamp`) or has
+    /// the same content, else read now.
+    fn read_operand(&self, host: &SessionObject, name: &str, j: usize, stamp: u64) -> Arc<Mesh> {
+        let bound = match host.modifiers.bound_operand(name) {
+            Some(Operand::Mesh(m)) => Some(m),
+            _ => None,
         };
-        let this = face_tris(mesh);
+        if let Some(m) = &bound {
+            if host.modifiers.operand_source(name) == Some(stamp) {
+                return m.clone();
+            }
+        }
+        let o = &self.objects[j];
+        if o.modifiers.is_empty() {
+            if let Some(m) = bound {
+                if host.modifiers.operand_key(name) == Some(mesh_content_hash(&o.mesh)) {
+                    return m;
+                }
+            }
+            Arc::new(o.mesh.clone())
+        } else {
+            o.modifiers.evaluate(&o.mesh).mesh
+        }
+    }
+
+    /// The size check for binding an operand of `ft` (faces, triangles) as
+    /// `name` of `host`: the host's predicted stack size (see
+    /// [`super::budget::stack_faces`]) with it and the operands accepted
+    /// before it, others left out. `Err` gives the estimate when it is
+    /// over `limit` and more than the stack would be without this
+    /// operand.
+    fn operand_fits(
+        host: &SessionObject,
+        accepted: &[(&str, (u64, u64))],
+        name: &str,
+        ft: (u64, u64),
+        limit: u64,
+    ) -> Result<(), u64> {
+        let st = host.modifiers.entries();
+        let earlier = |n: &str| accepted.iter().find(|(a, _)| *a == n).map(|(_, x)| *x);
         let with = super::budget::stack_faces(&host.mesh, st, &|n| {
             if n == name {
-                Some(this)
+                Some(ft)
             } else {
-                bound(n)
+                earlier(n)
             }
         });
         if with <= limit {
             return Ok(());
         }
-        let without = super::budget::stack_faces(&host.mesh, st, &bound);
+        let without = super::budget::stack_faces(&host.mesh, st, &earlier);
         if with > without {
             Err(with)
         } else {
             Ok(())
         }
+    }
+
+    /// Warnings for each operand of the objects `names` that is refused
+    /// for size now (undo and redo report them again).
+    pub(super) fn size_refusals(&self, names: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in names {
+            let Some(o) = self.objects.iter().find(|o| &o.name == n) else {
+                continue;
+            };
+            for name in o.modifiers.operand_names() {
+                if let Some(Operand::Unavailable(why)) = o.modifiers.bound_operand(name) {
+                    if why.contains(SIZE_MARK) {
+                        out.push(why);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// True if object `name` changed only through a boolean binding and its
+    /// stack keeps the boolean's result within its inputs' bounds (no
+    /// array, transform or solidify after the first boolean): the
+    /// coordinate check can skip evaluating it.
+    pub(super) fn bounded_by_inputs(&self, idx: usize) -> bool {
+        let st = self.objects[idx].modifiers.entries();
+        let Some(first) = st
+            .iter()
+            .position(|e| e.enabled && matches!(e.kind, ModifierKind::Boolean { .. }))
+        else {
+            return false;
+        };
+        st[first..].iter().filter(|e| e.enabled).all(|e| {
+            !matches!(
+                e.kind,
+                ModifierKind::Array { .. }
+                    | ModifierKind::Transform { .. }
+                    | ModifierKind::Solidify { .. }
+                    | ModifierKind::Custom(_)
+            )
+        })
     }
 
     /// Checks the boolean entries the command adds or changes in

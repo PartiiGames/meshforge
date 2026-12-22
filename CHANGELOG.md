@@ -33,10 +33,17 @@ For game code written against rc.1, the short upgrade guide is
   `keep_sources`) warn about each stage that used the object. Operands are
   read in bind pose. An empty operand leaves the input as it is (union,
   difference) or empty (intersection). Face budgets add a boolean stage's
-  operand and seam faces (several cuts add up); an operand edit that
-  would take a host past `max_faces` makes that host's stage pass its
-  input through, with a warning. Rebinding after a command skips
-  operands whose state is unchanged. Library: `ModifierKind::Boolean`,
+  operand faces, triangles and seam faces (several cuts add up); an
+  operand edit that would take a host past `max_faces` makes that host's
+  stage pass its input through, with a warning (once; again on undo and
+  redo), and one that takes the session past `max_total_faces` warns.
+  Every stage of a stack with a boolean is also held to `max_faces` as it
+  runs (`ModifierStack::set_face_limit`; the boolean's own strict bound,
+  other stages predicted on their real input and checked on their
+  output). Rebinding after a command skips hosts and operands whose state
+  is unchanged; a host changed only through its operand is evaluated for
+  the coordinate check only if an array, transform or solidify follows
+  its boolean. Library: `ModifierKind::Boolean`,
   `BooleanModifierMode`, `ModifierStack::set_operand` / `set_operand_from` /
   `Operand` (bindings are derived state like the stage cache); `ModifierKind::apply` alone
   refuses a boolean (no operand). Exact and watertight, as the `boolean`

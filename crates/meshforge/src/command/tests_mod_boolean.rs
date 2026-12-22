@@ -605,13 +605,194 @@ fn an_operand_grown_past_the_hosts_budget_is_refused_by_the_stage() {
     let e = stage_errors(&s, "plate");
     assert!(e.iter().any(|e| e.contains("max_faces")), "{e:?}");
     assert!(close(vol(&s, "plate"), 2.0));
+    // Warned once: later commands neither re-read nor re-warn.
+    let src = s.object("plate").unwrap().modifiers.bind_stamp();
+    for c in [
+        json!({"op":"query","object":"plate"}),
+        json!({"op":"create_primitive","kind":"cube","name":"other","center":[0,5,0]}),
+        json!({"op":"add_modifier","object":"other","modifier":{"type":"subdivide","levels":1}}),
+    ] {
+        let r = ok(&mut s, c);
+        assert!(!r["warnings"].to_string().contains("over max_faces"), "{r}");
+    }
+    assert_eq!(s.object("plate").unwrap().modifiers.bind_stamp(), src);
+    ok(&mut s, json!({"op":"undo","steps":2}));
     // Undo: the small ball binds again.
     ok(&mut s, json!({"op":"undo"}));
     assert!(stage_errors(&s, "plate").is_empty());
+    // Redo brings the refusal back, and says so.
+    let r = ok(&mut s, json!({"op":"redo"}));
+    assert!(r["warnings"].to_string().contains("over max_faces 1000"), "{r}");
     // Raising the limit binds the big one.
-    ok(&mut s, json!({"op":"redo"}));
     ok(&mut s, json!({"op":"set_limits","max_faces":100000}));
     assert!(stage_errors(&s, "plate").is_empty());
+}
+
+/// Two operands: growing the first re-checks the second (the host would
+/// otherwise reach well past max_faces with no warning).
+#[test]
+fn growing_one_operand_rechecks_the_others() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    for (n, x) in [("a", 1.0), ("b", -1.0)] {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"uv_sphere","name":n,"segments":8,"rings":4,"radius":0.4,"center":[x,0,0]}),
+        );
+    }
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"plate","modifiers":[{"type":"boolean","with":"a","mode":"union"},{"type":"boolean","with":"b","mode":"union"}]}),
+    );
+    assert!(stage_errors(&s, "plate").is_empty());
+    let r = ok(&mut s, json!({"op":"subdivide","object":"a","levels":1}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("operand 'b' would take 'plate'"), "{r}");
+    let e = stage_errors(&s, "plate");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("operand 'b'"), "{e:?}");
+    assert!(s.object("plate").unwrap().evaluated().num_faces() <= 1000);
+}
+
+/// An empty host is estimated on a unit cube, so a later array counts.
+#[test]
+fn an_empty_host_still_counts_later_stages() {
+    let mut s = Session::new();
+    bx(&mut s, "e", [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"delete_faces","object":"e","faces":[0,1,2,3,4,5]}),
+    );
+    assert_eq!(s.object("e").unwrap().mesh.num_faces(), 0);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"big","segments":32,"rings":16,"center":[0,3,0]}),
+    );
+    ok(&mut s, json!({"op":"set_limits","max_faces":100000}));
+    let e = err(
+        &mut s,
+        json!({"op":"set_modifiers","object":"e","modifiers":[{"type":"boolean","with":"big","mode":"union"},{"type":"array","count":1000,"offset":[2,0,0]}]}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    // A count that fits runs.
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"e","modifiers":[{"type":"boolean","with":"big","mode":"union"},{"type":"array","count":3,"offset":[2,0,0]}]}),
+    );
+    assert!(stage_errors(&s, "e").is_empty());
+    let faces = s.object("big").unwrap().mesh.num_faces();
+    assert_eq!(s.object("e").unwrap().evaluated().num_faces(), 3 * faces);
+}
+
+/// Hosts sharing a cutter: one edit of the cutter that takes the session
+/// past max_total_faces warns, and the total counts what the hosts bind.
+#[test]
+fn a_shared_cutter_edit_warns_about_the_total() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":8,"rings":4,"radius":0.4,"center":[0.5,0,0]}),
+    );
+    for k in 0..3 {
+        let n = format!("h{k}");
+        bx(&mut s, &n, [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+        ok(
+            &mut s,
+            json!({"op":"add_modifier","object":n,"modifier":{"type":"boolean","with":"ball","mode":"union"}}),
+        );
+    }
+    ok(
+        &mut s,
+        json!({"op":"set_limits","max_faces":100000,"max_total_faces":6000}),
+    );
+    let r = ok(&mut s, json!({"op":"subdivide","object":"ball","levels":2}));
+    assert!(
+        r["warnings"].to_string().contains("over max_total_faces 6000"),
+        "{r}"
+    );
+    assert!(s.total_faces() > 6000);
+}
+
+/// High-segment cutters: the estimate stays at or above the real count,
+/// for one bore and for two crossing bores, and every host stack gets the
+/// session's max_faces as its hard stage limit.
+#[test]
+fn high_segment_bores_are_estimated_from_above() {
+    let mut s = Session::new();
+    bx(&mut s, "block", [2.0, 2.0, 2.0], [0.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"bore1","radius":0.5,"height":3,"segments":1024}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"bore2","radius":0.5,"height":3,"segments":2048}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"bore2","target":"object","rotate_deg":[0,0,90]}),
+    );
+    let others = |s: &Session| {
+        (s.object("bore1").unwrap().mesh.num_faces() + s.object("bore2").unwrap().mesh.num_faces())
+            as u64
+    };
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"block","modifier":{"type":"boolean","with":"bore1","mode":"difference"}}),
+    );
+    assert!(stage_errors(&s, "block").is_empty());
+    let est1 = s.total_faces() - others(&s);
+    let real1 = s.object("block").unwrap().evaluated().num_faces() as u64;
+    assert!(est1 >= real1, "one bore: estimate {est1} < real {real1}");
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"block","modifier":{"type":"boolean","with":"bore2","mode":"difference"}}),
+    );
+    assert!(stage_errors(&s, "block").is_empty());
+    let est2 = s.total_faces() - others(&s);
+    let real2 = s.object("block").unwrap().evaluated().num_faces() as u64;
+    assert!(est2 >= real2, "crossing: estimate {est2} < real {real2}");
+    println!("bores: one {real1} real / {est1} est, crossing {real2} real / {est2} est");
+    assert_eq!(
+        s.object("block").unwrap().modifiers.face_limit(),
+        Some(s.max_faces() as usize)
+    );
+    // Below the real count: both stages pass their input through.
+    ok(
+        &mut s,
+        json!({"op":"set_limits","max_faces":(real1 - 1)}),
+    );
+    let e = stage_errors(&s, "block");
+    assert!(!e.is_empty() && e.iter().all(|e| e.contains("max_faces")), "{e:?}");
+    assert!(s.object("block").unwrap().evaluated().num_faces() as u64 <= real1 - 1);
+}
+
+/// The typed apply path starts `rebound` afresh each call.
+#[test]
+fn typed_apply_clears_rebound() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"cutter","mode":"difference"}}),
+    );
+    let t: Command = serde_json::from_value(
+        json!({"op":"transform","object":"cutter","target":"object","translate":[0.1,0,0]}),
+    )
+    .unwrap();
+    s.apply(t).unwrap();
+    assert_eq!(s.rebound, vec!["plate".to_string()]);
+    let q: Command = serde_json::from_value(json!({"op":"query","object":"cutter"})).unwrap();
+    s.apply(q).unwrap();
+    assert!(s.rebound.is_empty());
+    // A failed command's rollback is not recorded either.
+    let bad: Command = serde_json::from_value(
+        json!({"op":"transform","object":"cutter","target":"object","translate":[2e9,0,0]}),
+    )
+    .unwrap();
+    assert!(s.apply(bad).is_err());
+    assert!(s.rebound.is_empty(), "{:?}", s.rebound);
 }
 
 /// Brief replies list an object changed only through its operand.
