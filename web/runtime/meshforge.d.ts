@@ -3853,6 +3853,50 @@ declare module "meshforge" {
     /** union, difference (this minus with) or intersection. */
     mode: "union" | "difference" | "intersection";
   }
+  /** Blender's Weld: merges vertices closer than distance, greedily in id order, each at its group's mean; collapsed faces are removed. */
+  export interface WeldModifier {
+    type: "weld";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Merge distance (pairs strictly closer merge). Default 0.001. Range >= 0. */
+    distance?: number;
+    /** all: any close vertices; connected: only the two ends of a short edge. Default "all". */
+    mode?: "all" | "connected";
+  }
+  /** Blender's Smooth: each pass moves every vertex (borders too) factor of the way to the mean of its edges' midpoints. */
+  export interface SmoothModifier {
+    type: "smooth";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Share of the way per pass; outside 0..1 overshoots or pushes apart. Default 0.5. Range >= -10, <= 10. */
+    factor?: number;
+    /** Passes. Default 1. Range >= 0, <= 1000. */
+    repeat?: number;
+    /** Axes that may change, letters from xyz. Default "xyz". */
+    axes?: string;
+  }
+  /** Blender's Cast: moves vertices factor of the way towards a sphere, cylinder or cuboid about center. */
+  export interface CastModifier {
+    type: "cast";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Target shape. Default "sphere". */
+    shape?: "sphere" | "cylinder" | "cuboid";
+    /** Share of the way (1 reaches the shape). Default 0.5. Range >= -10, <= 10. */
+    factor?: number;
+    /** Only vertices this close to center move (0: all). Default 0. Range >= 0. */
+    radius?: number;
+    /** Shape radius or half side (0: automatic, the mean distance; cuboid: the bounds). Default 0. Range >= 0. */
+    size?: number;
+    /** Use radius as the size when radius > 0. Default true. */
+    size_from_radius?: boolean;
+    /** Axes along which vertices may move, letters from xyz. Default "xyz". */
+    axes?: string;
+    /** Centre of the shape. Default [0,0,0]. */
+    center?: Vec3;
+    /** The cylinder's axis. Default "y". */
+    cylinder_axis?: "x" | "y" | "z";
+  }
   /** A modifier object (see add_modifier). */
   export type Modifier =
     | SubdivideModifier
@@ -3862,7 +3906,10 @@ declare module "meshforge" {
     | TransformModifier
     | ArrayModifier
     | SolidifyModifier
-    | BooleanModifier;
+    | BooleanModifier
+    | WeldModifier
+    | SmoothModifier
+    | CastModifier;
   /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */
   export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };
   /** The value of select's "select": exactly one key plus that key's options. */

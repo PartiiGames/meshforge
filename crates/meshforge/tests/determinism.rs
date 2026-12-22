@@ -922,7 +922,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/boolean", 0x59bc394f3e4e0e24, 0x59bc394f3e4e0e24),
     // Weld, smooth and cast modifiers (mod-weld): native (rayon and
     // no-rayon) and wasm32 (bench-weights --det-hash under node).
-    ("modifiers/weld", 0, 0),
+    ("modifiers/weld", 0x78f6f898737b7bb9, 0x78f6f898737b7bb9),
 ];
 
 fn expected(name: &str) -> Option<u64> {
