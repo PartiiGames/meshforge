@@ -118,6 +118,10 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
                     let c = it.next().expect("5 copies");
                     std::hint::black_box(kind.apply(c).ok());
                 });
+                eprintln!(
+                    "DEFORM_BREAKDOWN {} total {t:.3} ms: content_hash {hash_ms:.3}, clone {clone_ms:.3}, deform_in_place {deform_ms:.3}",
+                    s.type_name
+                );
                 Ok((
                     t,
                     out,
