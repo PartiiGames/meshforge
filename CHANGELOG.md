@@ -20,11 +20,15 @@ For game code written against rc.1, the short upgrade guide is
   `tris(A) x tris(B)` on dense, overlapping or near-coplanar operands. Now
   the operands' triangle counts are checked before any work, and the pass
   stops as soon as its point records push the strict bound (triangles of
-  both operands plus 12 per record) over the limit, so time and memory
-  stay bounded. The refusal is deterministic (it counts only records really
-  found, so it refuses exactly when the full pass would, with or without
-  rayon and on wasm); an early refusal reports as `estimated_faces` the
-  bound at the first record over the cap. Results are bit-identical
+  both operands plus 12 per record) over the limit, so memory stays
+  bounded, and so does time for triangle pairs that make points. Pairs
+  whose boxes overlap but that do not cross make no points and are not
+  counted, so they can still cost about `tris(A) x tris(B)` exact tests.
+  The refusal is deterministic (it counts only records really found, so it
+  refuses exactly when the full pass would, with or without rayon and on
+  wasm); every refusal from the pass reports as `estimated_faces` the
+  smallest strict bound above the limit, a lower bound on the real one.
+  Results are bit-identical
   whenever the cap is not hit; with no limit the pass is unchanged.
 - **Live boolean modifier** (`{"type":"boolean","with":"cutter","mode":"difference"}`
   in `add_modifier`, `set_modifier`, `set_modifiers`): a non-destructive

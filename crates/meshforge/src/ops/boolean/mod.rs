@@ -107,10 +107,13 @@ pub struct BooleanOptions {
     /// count of both operands plus 12 per intersection point record. The
     /// operands' triangles are checked before any work, and the intersection
     /// pass stops as soon as its records push the bound over the limit, so
-    /// the limit also bounds the time and memory of the intersection pass
-    /// (dense, overlapping or coplanar inputs can otherwise make up to
-    /// `tris(A) · tris(B)` points). Results are unchanged whenever the limit
-    /// is not hit. `None` (default): no limit.
+    /// the limit also bounds the memory of the intersection pass (dense,
+    /// overlapping or coplanar inputs can otherwise make up to
+    /// `tris(A) · tris(B)` points), and its time for triangle pairs that make
+    /// points. Pairs whose boxes overlap but that do not cross make no points
+    /// and are not counted, so they can still cost about `tris(A) · tris(B)`
+    /// exact tests. Results are unchanged whenever the limit is not hit.
+    /// `None` (default): no limit.
     pub max_faces: Option<usize>,
 }
 
@@ -162,10 +165,12 @@ pub enum BooleanError {
     SelfIntersecting,
     /// The output could exceed `max_faces`.
     BudgetExceeded {
-        /// Upper bound on the output face count. When the refusal came
-        /// before the intersection pass finished, this is the bound reached
-        /// when it stopped (above `limit`, the same with any thread count);
-        /// the full bound is at least this.
+        /// Upper bound on the output face count. A refusal before any work
+        /// reports the operands' triangle count. Every refusal from the
+        /// intersection pass reports the smallest strict bound above `limit`
+        /// (the operands' triangles plus 12 per point record, one record
+        /// over the cap), the same with any thread count: a lower bound on
+        /// the real one.
         estimated_faces: usize,
         /// The limit.
         limit: usize,
@@ -410,8 +415,8 @@ pub fn boolean_with_report(
     let bound = base + 12 * hits.pts.len();
     stats.face_bound = bound;
     if let Some(limit) = opts.max_faces {
-        // find_hits refuses any pass over the cap; this catches only an
-        // operand whose triangles alone exceed it.
+        // Defensive, unreachable: the triangle check before the pass and
+        // find_hits's cap already keep the bound within the limit.
         if bound > limit {
             return Err(BooleanError::BudgetExceeded {
                 estimated_faces: bound,
