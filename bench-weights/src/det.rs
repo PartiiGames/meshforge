@@ -233,6 +233,32 @@ fn modifiers_boolean_hash() -> u64 {
     h
 }
 
+/// Live shrinkwrap modifiers (nearest with outside_surface after a
+/// subdivide; project along -z with above_surface, then a relative
+/// wireframe) onto an ico sphere moved after they were added, and a
+/// wireframe after a subdivide: FNV-1a 64 over the evaluated positions as
+/// f32 bits.
+fn modifiers_wrap_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"ball","subdivisions":2},{"op":"create_primitive","kind":"cube","name":"cage","size":1.6},{"op":"set_modifiers","object":"cage","modifiers":[{"type":"subdivide","levels":2},{"type":"shrinkwrap","target":"ball","offset":0.02,"snap":"outside_surface"}]},{"op":"create_primitive","kind":"grid","name":"sheet","nx":8,"ny":8,"size_x":0.8,"size_y":0.8,"center":[0,0,1]},{"op":"add_modifier","object":"sheet","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","axis":"z","negative":true,"offset":0.01,"snap":"above_surface"}},{"op":"add_modifier","object":"sheet","modifier":{"type":"wireframe","thickness":0.02,"boundary":true,"relative_thickness":true}},{"op":"create_primitive","kind":"cube","name":"frame","center":[3,0,0]},{"op":"set_modifiers","object":"frame","modifiers":[{"type":"subdivide","levels":1},{"type":"wireframe","thickness":0.05,"offset":0.3}]},{"op":"transform","object":"ball","target":"object","translate":[0.05,0,-0.02]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["cage", "sheet", "frame"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none() && st.warnings.is_empty()),
+            "{name}: {:?}",
+            info.stages
+        );
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -548,6 +574,7 @@ pub fn run() {
     println!("    (\"shading/hard\", 0x{:016x}),", shading_hard_hash());
     println!("    (\"edit/wave2\", 0x{:016x}),", edit_wave2_hash());
     println!("    (\"modifiers/boolean\", 0x{:016x}),", modifiers_boolean_hash());
+    println!("    (\"modifiers/wrap\", 0x{:016x}),", modifiers_wrap_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

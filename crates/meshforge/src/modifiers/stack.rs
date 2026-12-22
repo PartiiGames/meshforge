@@ -20,9 +20,11 @@
 //! each name to that object's evaluated mesh after every command) sets it
 //! again when the operand changes. The operand's content is part of the
 //! stage's cache key, so a changed operand recomputes the boolean stage and
-//! the stages after it.
+//! the stages after it. [`ModifierKind::Shrinkwrap`] reads its `target`
+//! the same way.
 
 use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
+use super::{CullFace, SnapMode, WireframeOptions, WrapMethod, WrapOptions};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::hash::FxHasher;
 use crate::math::{add, Vec3};
@@ -140,6 +142,10 @@ fn default_thickness_offset() -> f32 {
 #[cfg(feature = "command")]
 fn default_scale() -> [f32; 3] {
     [1.0; 3]
+}
+#[cfg(feature = "command")]
+fn default_wire_thickness() -> f32 {
+    0.02
 }
 
 /// Which boolean a [`ModifierKind::Boolean`] computes.
@@ -336,6 +342,81 @@ pub enum ModifierKind {
         /// `union`, `difference` (input minus operand) or `intersection`.
         mode: BooleanModifierMode,
     },
+    /// Moves every vertex onto another object's surface, the target (by
+    /// name, like a boolean's operand; see [`ModifierStack::set_operand`]
+    /// and [`super::shrinkwrap_to`]). Topology is kept.
+    Shrinkwrap {
+        /// The target's name (in a session: another object; its evaluated
+        /// mesh, modifiers included).
+        target: String,
+        /// `nearest` (default), `project` or `nearest_vertex`.
+        #[cfg_attr(feature = "command", serde(default))]
+        mode: WrapMethod,
+        /// How the offset is applied (default `on_surface`; not for
+        /// `nearest_vertex`).
+        #[cfg_attr(feature = "command", serde(default))]
+        snap: SnapMode,
+        /// Distance kept from the target (default 0).
+        #[cfg_attr(feature = "command", serde(default))]
+        offset: f32,
+        /// Project: ray direction (default: each vertex's normal).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        axis: Option<AxisArg>,
+        /// Project: cast along the direction (default true).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        positive: Option<bool>,
+        /// Project: cast against the direction (default false).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        negative: Option<bool>,
+        /// Project: face sides to ignore (default `off`).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        cull: Option<CullFace>,
+        /// Project: swap the culled side for the backward ray (default false).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        invert_cull: Option<bool>,
+        /// Project: longest ray (default 0: no limit).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        limit: Option<f32>,
+    },
+    /// Struts along every face edge (see [`super::wireframe`]).
+    Wireframe {
+        /// Strut thickness (> 0; default 0.02).
+        #[cfg_attr(feature = "command", serde(default = "default_wire_thickness"))]
+        thickness: f32,
+        /// Placement in [-1, 1]: 0 centred (default), 1 outside, -1 inside.
+        #[cfg_attr(feature = "command", serde(default))]
+        offset: f32,
+        /// Keep the strut width at sharp corners (default true).
+        #[cfg_attr(feature = "command", serde(default = "default_true"))]
+        even_thickness: bool,
+        /// Thickness times the mean edge length at each vertex (default false).
+        #[cfg_attr(feature = "command", serde(default))]
+        relative_thickness: bool,
+        /// Drop the input faces (default true) or keep them.
+        #[cfg_attr(feature = "command", serde(default = "default_true"))]
+        replace_original: bool,
+        /// Close the struts along open borders (default false).
+        #[cfg_attr(feature = "command", serde(default))]
+        boundary: bool,
+    },
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -449,9 +530,151 @@ impl ModifierKind {
                     return Err(bad("with", "must name the operand object"));
                 }
             }
+            ModifierKind::Shrinkwrap { target, .. } => {
+                if target.trim().is_empty() {
+                    return Err(bad("target", "must name the target object"));
+                }
+                self.wrap_options()?;
+            }
+            ModifierKind::Wireframe { .. } => {
+                self.wireframe_options()?;
+            }
             ModifierKind::Custom(_) => {}
         }
         Ok(())
+    }
+
+    /// The object this modifier reads (a boolean's `with`, a shrinkwrap's
+    /// `target`), `None` for the others.
+    pub fn operand_name(&self) -> Option<&str> {
+        match self {
+            ModifierKind::Boolean { with, .. } => Some(with),
+            ModifierKind::Shrinkwrap { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// The operand name's field (`"with"` or `"target"`).
+    pub fn operand_field(&self) -> Option<&'static str> {
+        match self {
+            ModifierKind::Boolean { .. } => Some("with"),
+            ModifierKind::Shrinkwrap { .. } => Some("target"),
+            _ => None,
+        }
+    }
+
+    /// Mutable [`operand_name`](Self::operand_name) (renames).
+    pub fn operand_name_mut(&mut self) -> Option<&mut String> {
+        match self {
+            ModifierKind::Boolean { with, .. } => Some(with),
+            ModifierKind::Shrinkwrap { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// The wrap options of a `Shrinkwrap` modifier (checked; the target is
+    /// not).
+    pub fn wrap_options(&self) -> Result<WrapOptions, ModifierParamError> {
+        let ModifierKind::Shrinkwrap {
+            mode,
+            snap,
+            offset,
+            axis,
+            positive,
+            negative,
+            cull,
+            invert_cull,
+            limit,
+            ..
+        } = *self
+        else {
+            return Err(bad("type", "not a shrinkwrap modifier"));
+        };
+        if !(offset.is_finite() && offset.abs() <= crate::MAX_COORDINATE) {
+            return Err(bad("offset", "must be a finite number in -1e9..=1e9"));
+        }
+        if mode != WrapMethod::Project {
+            for (field, given) in [
+                ("axis", axis.is_some()),
+                ("positive", positive.is_some()),
+                ("negative", negative.is_some()),
+                ("cull", cull.is_some()),
+                ("invert_cull", invert_cull.is_some()),
+                ("limit", limit.is_some()),
+            ] {
+                if given {
+                    return Err(bad(field, "only applies to \"mode\":\"project\""));
+                }
+            }
+        }
+        if mode == WrapMethod::NearestVertex && snap != SnapMode::OnSurface {
+            return Err(bad(
+                "snap",
+                "nearest_vertex has no snap modes (its offset is always towards the original position)",
+            ));
+        }
+        let axis = match axis {
+            Some(a) => {
+                let v = a.vector();
+                finite3("axis", v)?;
+                if v.iter().all(|&c| c == 0.0) {
+                    return Err(bad("axis", "must not be the zero vector"));
+                }
+                Some(v)
+            }
+            None => None,
+        };
+        let (positive, negative) = (positive.unwrap_or(true), negative.unwrap_or(false));
+        if !positive && !negative {
+            return Err(bad(
+                "positive",
+                "positive and negative are both false, so no ray is cast; set one true",
+            ));
+        }
+        let limit = limit.unwrap_or(0.0);
+        if !(limit.is_finite() && limit >= 0.0) {
+            return Err(bad("limit", "must be a finite number >= 0 (0: no limit)"));
+        }
+        Ok(WrapOptions {
+            method: mode,
+            snap,
+            offset,
+            axis,
+            positive,
+            negative,
+            cull: cull.unwrap_or_default(),
+            invert_cull: invert_cull.unwrap_or(false),
+            limit,
+        })
+    }
+
+    /// The options of a `Wireframe` modifier (checked).
+    pub fn wireframe_options(&self) -> Result<WireframeOptions, ModifierParamError> {
+        let ModifierKind::Wireframe {
+            thickness,
+            offset,
+            even_thickness,
+            relative_thickness,
+            replace_original,
+            boundary,
+        } = *self
+        else {
+            return Err(bad("type", "not a wireframe modifier"));
+        };
+        if !(thickness.is_finite() && thickness > 0.0 && thickness <= crate::MAX_COORDINATE) {
+            return Err(bad("thickness", "must be a finite number > 0"));
+        }
+        if !(offset.is_finite() && (-1.0..=1.0).contains(&offset)) {
+            return Err(bad("offset", "must be in [-1, 1]"));
+        }
+        Ok(WireframeOptions {
+            thickness,
+            offset,
+            even_thickness,
+            relative_thickness,
+            replace_original,
+            boundary,
+        })
     }
 
     /// The array options of an `Array` modifier (checked).
@@ -701,6 +924,8 @@ impl Modifier for ModifierKind {
             ModifierKind::Array { .. } => "array",
             ModifierKind::Solidify { .. } => "solidify",
             ModifierKind::Boolean { .. } => "boolean",
+            ModifierKind::Shrinkwrap { .. } => "shrinkwrap",
+            ModifierKind::Wireframe { .. } => "wireframe",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -749,6 +974,17 @@ impl Modifier for ModifierKind {
             }
             // Depends on the operand: see `predict_boolean_faces`.
             ModifierKind::Boolean { .. } => None,
+            // Moves vertices only.
+            ModifierKind::Shrinkwrap { .. } => Some(f),
+            ModifierKind::Wireframe {
+                boundary,
+                replace_original,
+                ..
+            } => Some(super::predict_wireframe_faces(
+                mesh,
+                *boundary,
+                *replace_original,
+            )),
             ModifierKind::Custom(c) => c.predict_faces(mesh),
         }
     }
@@ -897,6 +1133,22 @@ impl Modifier for ModifierKind {
                 return Err(format!(
                     "with: a boolean modifier reads its operand '{with}' from its stack; evaluate it in a ModifierStack after set_operand"
                 ))
+            }
+            ModifierKind::Shrinkwrap { target, .. } => {
+                return Err(format!(
+                    "target: a shrinkwrap modifier reads its target '{target}' from its stack; evaluate it in a ModifierStack after set_operand"
+                ))
+            }
+            ModifierKind::Wireframe { .. } => {
+                let o = self.wireframe_options().map_err(|e| e.reason)?;
+                if mesh.num_faces() == 0 {
+                    out.warnings
+                        .push("the mesh has no faces; nothing to turn into struts".into());
+                    return Ok(out);
+                }
+                super::wireframe(mesh, &o).map_err(|e| e.to_string())?;
+                strip_normals(mesh);
+                out.renumbered = true;
             }
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
@@ -1070,6 +1322,90 @@ fn apply_boolean_meshes(
     _out: &mut ModifierOutput,
 ) -> Result<(), String> {
     Err("boolean modifiers need meshforge's `boolean` feature".into())
+}
+
+/// Runs a shrinkwrap stage onto `operand`, its target.
+fn apply_shrinkwrap(
+    mesh: &mut Mesh,
+    kind: &ModifierKind,
+    operand: &Operand,
+) -> Result<ModifierOutput, String> {
+    let o = kind
+        .wrap_options()
+        .map_err(|e| format!("{}: {}", e.field, e.reason))?;
+    let t = match operand {
+        Operand::Mesh(t) => t,
+        Operand::Unavailable(why) => return Err(format!("target: {why}")),
+    };
+    let name = kind.operand_name().unwrap_or("");
+    let mut out = ModifierOutput::default();
+    let empty = if o.method == WrapMethod::NearestVertex {
+        t.num_vertices() == 0
+    } else {
+        t.num_faces() == 0
+    };
+    if empty {
+        out.warnings.push(format!(
+            "target '{name}' has no {}; nothing moved",
+            if o.method == WrapMethod::NearestVertex {
+                "vertices"
+            } else {
+                "faces"
+            }
+        ));
+        return Ok(out);
+    }
+    wrap_meshes(mesh, t, &o, name, &mut out)?;
+    Ok(out)
+}
+
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+fn wrap_meshes(
+    mesh: &mut Mesh,
+    t: &Mesh,
+    o: &WrapOptions,
+    name: &str,
+    out: &mut ModifierOutput,
+) -> Result<(), String> {
+    let r = super::shrinkwrap_to(mesh, t, o);
+    if r.moved > 0 {
+        strip_normals(mesh);
+    }
+    let live = mesh.num_vertices();
+    if r.missed > 0 && r.missed == live {
+        out.warnings.push(format!(
+            "no vertex's ray hits target '{name}', so nothing moved (check axis, positive/negative, cull and limit)"
+        ));
+    } else if r.missed > 0 {
+        out.warnings.push(format!(
+            "{} of {live} vertices' rays miss target '{name}' and stayed where they were",
+            r.missed
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+)))]
+fn wrap_meshes(
+    _mesh: &mut Mesh,
+    _t: &Mesh,
+    _o: &WrapOptions,
+    _name: &str,
+    _out: &mut ModifierOutput,
+) -> Result<(), String> {
+    Err("shrinkwrap modifiers need one of meshforge's `cloth`, `command`, `weights`, `boolean` or `decimate` features (for the closest-point queries)".into())
 }
 
 /// One entry of a stack.
@@ -1308,13 +1644,13 @@ impl ModifierStack {
         }
     }
 
-    /// The operand names of the boolean entries (enabled or not), each once,
-    /// in stack order.
+    /// The operand names of the boolean and shrinkwrap entries (enabled or
+    /// not), each once, in stack order.
     pub fn operand_names(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for e in &self.entries {
-            if let ModifierKind::Boolean { with, .. } = &e.kind {
-                if !out.contains(&with.as_str()) {
+            if let Some(with) = e.kind.operand_name() {
+                if !out.contains(&with) {
                     out.push(with);
                 }
             }
@@ -1322,11 +1658,9 @@ impl ModifierStack {
         out
     }
 
-    /// True if any entry is a boolean (it then reads an operand).
+    /// True if any entry reads an operand (a boolean or a shrinkwrap).
     pub fn has_operands(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|e| matches!(e.kind, ModifierKind::Boolean { .. }))
+        self.entries.iter().any(|e| e.kind.operand_name().is_some())
     }
 
     /// Sets what operand `name` stands for. Takes `&self`: bindings are
@@ -1448,6 +1782,9 @@ impl ModifierStack {
                 kind.validate()
                     .map_err(|e| format!("{}: {}", e.field, e.reason))?;
                 apply_boolean(m, with, *mode, &self.operand(with).0, limit.map(boolean_work_cap))?
+            }
+            ModifierKind::Shrinkwrap { target, .. } => {
+                apply_shrinkwrap(m, kind, &self.operand(target).0)?
             }
             k => k.apply(m)?,
         };
@@ -1581,7 +1918,7 @@ impl ModifierStack {
                 continue;
             }
             key = chain(key, e.kind.cache_key());
-            if let ModifierKind::Boolean { with, .. } = &e.kind {
+            if let Some(with) = e.kind.operand_name() {
                 key = chain(key, self.operand(with).1);
             }
             let hit = cache.iter().find(|c| c.key == key).cloned();

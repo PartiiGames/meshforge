@@ -2722,6 +2722,47 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         ],
         example: r#"{"type":"boolean","with":"cutter","mode":"difference"}"#,
     },
+    ModifierSpec {
+        ty: "shrinkwrap",
+        summary: "Moves every vertex onto another object's surface (its evaluated mesh, read live like a boolean's operand); topology kept. offset is kept along the line from the surface point to the vertex, as snap says.",
+        fields: &[
+            Field::req("target", "string", "The object to wrap onto (not this one; no cycles). Renaming it updates this."),
+            Field::opt("mode", "string", "nearest: closest surface point; project: a ray along axis (or the vertex normal); nearest_vertex: closest target vertex.")
+                .def("\"nearest\"")
+                .enums(&["nearest", "project", "nearest_vertex"]),
+            Field::opt("snap", "string", "on_surface: offset towards the vertex; outside_surface: towards the outside; above_surface: along the target's smooth normal; inside / outside: only vertices outside / inside (or nearer than offset) move. Not for nearest_vertex.")
+                .def("\"on_surface\"")
+                .enums(&["on_surface", "inside", "outside", "outside_surface", "above_surface"]),
+            Field::opt("offset", "number", "Distance kept from the target.").def("0"),
+            Field::opt("axis", "string | number[3]", "project: ray direction, a name or a vector (default: each vertex's normal).")
+                .enums(&["x", "y", "z"]),
+            Field::opt("positive", "bool", "project: cast along the direction.").def("true"),
+            Field::opt("negative", "bool", "project: cast against it (both: the nearer hit).").def("false"),
+            Field::opt("cull", "string", "project: ignore hits on faces' front or back sides (a culled first hit blocks the ray).")
+                .def("\"off\"")
+                .enums(&["off", "front", "back"]),
+            Field::opt("invert_cull", "bool", "project: swap the culled side for the negative ray.").def("false"),
+            Field::opt("limit", "number", "project: longest ray (0: no limit). Vertices whose rays miss stay.")
+                .def("0")
+                .at_least(0.0),
+        ],
+        example: r#"{"type":"shrinkwrap","target":"body","offset":0.01}"#,
+    },
+    ModifierSpec {
+        ty: "wireframe",
+        summary: "Struts along every face edge: 4-sided tubes (2 quads per face corner, plus 2 per boundary edge with boundary).",
+        fields: &[
+            Field::opt("thickness", "number", "Strut thickness.").def("0.02").positive(),
+            Field::opt("offset", "number", "Placement: 0 centred on the surface, 1 outside, -1 inside.")
+                .def("0")
+                .range(-1.0, 1.0),
+            Field::opt("even_thickness", "bool", "Keep the strut width at sharp corners.").def("true"),
+            Field::opt("relative_thickness", "bool", "Thickness times the mean edge length at each vertex.").def("false"),
+            Field::opt("replace_original", "bool", "Drop the input faces (false: keep them too).").def("true"),
+            Field::opt("boundary", "bool", "Close the struts along open borders.").def("false"),
+        ],
+        example: r#"{"type":"wireframe","thickness":0.02}"#,
+    },
 ];
 
 /// The modifier object schema (`"modifier"` / `"modifier[]"` field types).
