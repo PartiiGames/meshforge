@@ -922,9 +922,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // --det-hash under node, boat bx_6jtv8yvu at 6aaecce).
     ("modifiers/boolean", 0x59bc394f3e4e0e24, 0x59bc394f3e4e0e24),
     // Live shrinkwrap (nearest, project) and wireframe modifiers, the
-    // target moved after adding: pinned when native, no-rayon and wasm32
-    // agree (mod-wrap track).
-    ("modifiers/wrap", 0, 0),
+    // target moved after adding (mod-wrap track).
+    ("modifiers/wrap", 0x20b7b4858884b922, 0x20b7b4858884b922),
 ];
 
 fn expected(name: &str) -> Option<u64> {
