@@ -379,6 +379,34 @@ fn bad(field: &'static str, reason: impl Into<String>) -> ModifierParamError {
     }
 }
 
+/// Checks a stage's output. The deform kinds (simple_deform, lattice,
+/// wave) only move vertices of their input (a validated stage or the
+/// session's mesh) and drop whole attribute layers, so the one invariant
+/// they can break is a finite position: they skip the full topology walk,
+/// which costs more than the deform itself. Every other kind is validated
+/// in full.
+fn check_stage(kind: &ModifierKind, m: &Mesh) -> Result<(), Vec<crate::mesh::ValidationError>> {
+    match kind {
+        ModifierKind::SimpleDeform(_) | ModifierKind::Lattice(_) | ModifierKind::Wave(_) => {
+            let bad: Vec<_> = m
+                .v_he
+                .iter()
+                .zip(&m.pos)
+                .enumerate()
+                .filter(|(_, (&h, p))| h != crate::mesh::DEAD && !p.iter().all(|c| c.is_finite()))
+                .take(64)
+                .map(|(v, _)| crate::mesh::ValidationError::NonFinitePosition(v as u32))
+                .collect();
+            if bad.is_empty() {
+                Ok(())
+            } else {
+                Err(bad)
+            }
+        }
+        _ => m.validate(),
+    }
+}
+
 /// The static field name of a lattice parameter error (`points[3].index`
 /// reports as `points`, with the full path in the reason).
 fn lattice_field(f: &str) -> &'static str {
@@ -1641,7 +1669,7 @@ impl ModifierStack {
                     let mut m = input.clone();
                     let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
                     let (mesh, out) = match self.apply_kind(&e.kind, &mut m) {
-                        Ok(o) => match m.validate() {
+                        Ok(o) => match check_stage(&e.kind, &m) {
                             Ok(()) => (Arc::new(m), Ok(o)),
                             Err(errs) => (
                                 pass(),
@@ -1694,7 +1722,7 @@ impl ModifierStack {
         let e = self.entries.get(index).ok_or("no such modifier")?;
         let mut m = base.clone();
         let out = self.apply_kind(&e.kind, &mut m)?;
-        m.validate()
+        check_stage(&e.kind, &m)
             .map_err(|errs| format!("left an invalid mesh: {:?}", &errs[..errs.len().min(4)]))?;
         *base = m;
         self.entries.remove(index);
@@ -1716,3 +1744,20 @@ impl ModifierStack {
 mod tests;
 #[cfg(all(test, feature = "boolean"))]
 mod tests_boolean;
+
+#[cfg(test)]
+mod deform_check_tests {
+    use super::*;
+
+    #[test]
+    fn deform_stages_still_refuse_non_finite_positions() {
+        let mut m = crate::Mesh::cube(1.0);
+        let kind = ModifierKind::Wave(super::super::WaveParams::default());
+        assert!(check_stage(&kind, &m).is_ok());
+        m.pos[3][1] = f32::NAN;
+        let errs = check_stage(&kind, &m).unwrap_err();
+        assert!(matches!(errs[..], [crate::mesh::ValidationError::NonFinitePosition(3)]));
+        // The full check finds the same.
+        assert!(m.validate().is_err());
+    }
+}

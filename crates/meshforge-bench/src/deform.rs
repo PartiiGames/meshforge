@@ -6,7 +6,7 @@
 //! `bar` generator mirrors `gen_bar` there.
 
 use crate::{f, timed, u, Input, Runner};
-use meshforge::modifiers::{ModifierKind, ModifierStack};
+use meshforge::modifiers::{Modifier, ModifierKind, ModifierStack};
 use meshforge::Mesh;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -92,7 +92,37 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
                     return Err(format!("stage warned: {:?}", s.warnings));
                 }
                 let out: Mesh = Arc::try_unwrap(ev.mesh).unwrap_or_else(|a| (*a).clone());
-                Ok((t, out, json!({"type": s.type_name})))
+                // Untimed breakdown of the stack's evaluation (median of 5
+                // each): the base mesh's content hash (the cache key), the
+                // copy of the base mesh, and the deform itself in place.
+                let med = |f: &mut dyn FnMut()| {
+                    let mut v: Vec<f64> = (0..5)
+                        .map(|_| {
+                            let t0 = std::time::Instant::now();
+                            f();
+                            t0.elapsed().as_secs_f64() * 1000.0
+                        })
+                        .collect();
+                    v.sort_by(f64::total_cmp);
+                    v[2]
+                };
+                let hash_ms = med(&mut || {
+                    std::hint::black_box(meshforge::modifiers::mesh_content_hash(&m));
+                });
+                let clone_ms = med(&mut || {
+                    std::hint::black_box(m.clone());
+                });
+                let mut copies: Vec<Mesh> = (0..5).map(|_| m.clone()).collect();
+                let mut it = copies.iter_mut();
+                let deform_ms = med(&mut || {
+                    let c = it.next().expect("5 copies");
+                    std::hint::black_box(kind.apply(c).ok());
+                });
+                Ok((
+                    t,
+                    out,
+                    json!({"type": s.type_name, "breakdown_ms": {"content_hash": hash_ms, "clone": clone_ms, "deform_in_place": deform_ms}}),
+                ))
             }) as Runner,
         ))
     })())

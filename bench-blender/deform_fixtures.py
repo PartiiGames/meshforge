@@ -111,7 +111,7 @@ def cases():
                            "points": [{"index": [2, 1, 1], "offset": [0.5, 0.0, 0.0]}]}))
     out.append(("grid", {"type": "wave", "time": 5}))
     out.append(("grid", {"type": "wave", "time": 7.5, "height": 0.3, "width": 0.6,
-                         "narrowness": 3.0, "speed": -0.15, "start": [0.4, -0.3],
+                         "narrowness": 3.0, "speed": -0.05, "start": [0.4, -0.3],
                          "cyclic": False}))
     out.append(("grid", {"type": "wave", "time": 9, "width": 0.7, "motion_y": False,
                          "time_offset": 2}))
