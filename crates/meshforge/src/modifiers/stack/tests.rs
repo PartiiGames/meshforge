@@ -251,9 +251,9 @@ fn json_roundtrip() {
     assert!(e.kind.validate().is_ok());
 }
 
-/// A position-only stage shares its input's topology, layers and weights
-/// (copy-on-write), and writing to either side later never shows on the
-/// other.
+/// A position-only stage shares its (shared) input's topology, layers and
+/// seams (copy-on-write), and writing to either side later never shows on
+/// the other.
 #[test]
 fn position_only_stage_shares_topology() {
     use crate::attr::{AttrDomain, AttrKind, UV0};
@@ -268,7 +268,15 @@ fn position_only_stage_shares_topology() {
         rotate_deg: [0.0, 0.0, 30.0],
         scale: [1.0, 2.0, 1.0],
     });
+    // An owned base is copied by its first stage, as before.
     let ev = st.evaluate(&base);
+    assert!(!CowVec::ptr_eq(&ev.mesh.he, &base.he));
+    let owned = mesh_content_hash(&ev.mesh);
+    // A shared base (as a command session keeps it) is not.
+    base.share();
+    st.clear_cache();
+    let ev = st.evaluate(&base);
+    assert_eq!(mesh_content_hash(&ev.mesh), owned);
     let out = &*ev.mesh;
     assert!(CowVec::ptr_eq(&out.he, &base.he));
     assert!(CowVec::ptr_eq(&out.v_he, &base.v_he));

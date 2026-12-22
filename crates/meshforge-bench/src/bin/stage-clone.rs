@@ -2,7 +2,8 @@
 //! track): `Mesh::clone` alone, and a fresh one-stage `transform` stack's
 //! `evaluate`, each timed (median of `--repeat`) and its peak extra memory
 //! measured once in the same process (Linux VmHWM reset, after malloc_trim).
-//! Uses the public API only, so the same file builds on any recent sha.
+//! Uses the public API only, so the same file builds on any recent sha
+//! (minus the `cow-only` line).
 //!
 //! `stage-clone [--n 320] [--repeat 30] [--uv]`: an n x n quad grid
 //! ((n+1)^2 vertices); `--uv` adds a corner `uv0` layer.
@@ -91,6 +92,9 @@ fn main() {
         base.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
     }
     drop((pos, faces));
+    // As a command session keeps its meshes (the line is dropped when this
+    // file is built at a sha before copy-on-write meshes).
+    base.share(); // cow-only
     let stage = ModifierKind::Transform {
         translate: [0.1, 0.0, 0.0],
         rotate_deg: [0.0, 0.0, 30.0],

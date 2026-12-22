@@ -1119,6 +1119,7 @@ impl Session {
                 // Boolean modifier operands are rebound before the
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
+                    self.share_meshes();
                     let b = self.bind_operands();
                     let grew = b.grew;
                     for n in b.changed {
@@ -1166,8 +1167,21 @@ impl Session {
                 }
             }
         };
+        self.share_meshes();
         res.history = self.history();
         Ok(res)
+    }
+
+    /// Lets clones of the objects' meshes (modifier stages, undo copies)
+    /// share what they do not write (`Mesh::share`; no copy, no output
+    /// change). Objects held elsewhere too (an undo step) were shared when
+    /// they were last changed.
+    fn share_meshes(&mut self) {
+        for o in &mut self.objects {
+            if let Some(o) = Arc::get_mut(o) {
+                o.mesh.share();
+            }
+        }
     }
 
     /// Every object `tx` changed, and every object in `also` (hosts the

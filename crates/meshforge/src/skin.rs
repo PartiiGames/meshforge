@@ -79,6 +79,12 @@ impl SkinWeights {
         }
     }
 
+    /// Lets clones share the arrays (see `Mesh::share`).
+    pub(crate) fn share(&mut self) {
+        self.spans.share();
+        self.data.share();
+    }
+
     /// Own copies of the arrays shared with a clone (see `Mesh::unshare`).
     pub(crate) fn unshare(&mut self) {
         self.spans.make_mut();

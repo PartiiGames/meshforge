@@ -13,14 +13,18 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
-- **Cheaper mesh copies (internal, no output change).** A `Mesh` now keeps
-  its connectivity, attribute layers (each layer on its own), seams, sharp
-  edges and skin weights copy-on-write: cloning a mesh shares them, and the
-  first write to a shared array copies that array only. Positions are still
-  copied with the mesh. A modifier stage that only moves vertices (such as
-  `transform`) therefore copies positions and shares the rest of its input,
-  in time and memory. Every result is bit-identical; the public API is
-  unchanged.
+- **Cheaper mesh copies (internal, no output change).** A `Mesh` can now
+  share its connectivity, attribute layers (each layer on its own), seams,
+  sharp edges and skin weights copy-on-write: after the new
+  `Mesh::share()`, a clone shares them, and the first write to a shared
+  array takes it back (no copy if no one else holds it, else a copy of that
+  array alone). Positions are always copied. The modifier stack shares every
+  stage's output and a command session shares its objects' meshes after
+  each command, so a stage that only moves vertices (such as `transform`)
+  copies positions and shares the rest, and undo copies cost only what the
+  next edit writes. Owned (unshared) meshes clone and edit exactly as
+  before; `Mesh::unshare()` makes a mesh own its arrays again. Every result
+  is bit-identical.
 - **Boolean work cap bounds the intersection pass.** `BooleanOptions::max_faces`
   (the `boolean` command's `max_faces`, and the modifier stack's work cap
   of 16 x `max_faces`, at least 65,536 triangles) used to be checked only

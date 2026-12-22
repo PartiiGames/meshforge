@@ -1593,7 +1593,12 @@ impl ModifierStack {
                     let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
                     let (mesh, out) = match self.apply_kind(&e.kind, &mut m) {
                         Ok(o) => match m.validate() {
-                            Ok(()) => (Arc::new(m), Ok(o)),
+                            Ok(()) => {
+                                // The next stage's clone shares what it
+                                // does not write (copy-on-write).
+                                m.share();
+                                (Arc::new(m), Ok(o))
+                            }
                             Err(errs) => (
                                 pass(),
                                 Err(format!(

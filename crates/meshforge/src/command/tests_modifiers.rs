@@ -954,3 +954,44 @@ fn bevel_reply_counts_edges() {
     );
     assert!(r.get("edges").is_none(), "{r}");
 }
+
+/// The session shares its meshes (copy-on-write): a transform stage shares
+/// the cage's connectivity, and an edit, undo and redo after it give the
+/// same results as fresh, unshared copies.
+#[test]
+fn shared_meshes_edit_undo_after_position_stage() {
+    use crate::cow::CowVec;
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"transform","translate":[1,0,0]}}),
+    );
+    let o = s.object("a").unwrap();
+    let ev = o.evaluated();
+    assert!(CowVec::ptr_eq(&ev.he, &o.mesh.he));
+    let before = crate::modifiers::mesh_content_hash(&o.mesh);
+    let ev_before = crate::modifiers::mesh_content_hash(&ev);
+
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"a","faces":[3],"distance":0.5}),
+    );
+    // The edit took the arrays back; the old stage output is untouched.
+    assert_eq!(crate::modifiers::mesh_content_hash(&ev), ev_before);
+    let o = s.object("a").unwrap();
+    let mut fresh = o.mesh.clone();
+    fresh.unshare();
+    let mut expect = fresh.clone();
+    for p in expect.positions_mut() {
+        p[0] += 1.0;
+    }
+    assert_eq!(o.evaluated().positions(), expect.positions());
+    let after = crate::modifiers::mesh_content_hash(&o.mesh);
+    assert_ne!(after, before);
+
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(crate::modifiers::mesh_content_hash(&s.object("a").unwrap().mesh), before);
+    ok(&mut s, json!({"op":"redo"}));
+    assert_eq!(crate::modifiers::mesh_content_hash(&s.object("a").unwrap().mesh), after);
+}

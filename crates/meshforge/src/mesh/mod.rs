@@ -11,9 +11,10 @@
 //! valid. Slots are never reused until [`Mesh::compact`] renumbers everything
 //! and returns a [`Remap`]. See `docs/mesh-core.md`.
 //!
-//! Everything but positions is copy-on-write (`crate::cow`): cloning a mesh
-//! shares connectivity, attribute layers, seams, sharp flags and weights,
-//! and the first write to a shared array copies that array alone.
+//! Everything but positions can be shared copy-on-write ([`Mesh::share`],
+//! `crate::cow`): a clone of a shared mesh shares connectivity, attribute
+//! layers, seams, sharp flags and weights, and the first write to a shared
+//! array copies that array alone (or nothing, if no one else holds it).
 
 mod build;
 pub(crate) mod edit;
@@ -112,11 +113,33 @@ impl Mesh {
     pub fn face_slots(&self) -> usize {
         self.f_he.len()
     }
-    /// Gives this mesh its own copy of every array it still shares with a
-    /// clone (meshes are copy-on-write: a clone shares connectivity,
-    /// attribute layers, seams, sharp flags and skin weights until one side
-    /// writes). Later edits then never copy. Results never depend on it; it
-    /// only moves the copying to now, e.g. before timing an edit.
+    /// Makes clones of this mesh share its connectivity, attribute layers,
+    /// seams, sharp flags and skin weights (copy-on-write; positions are
+    /// always copied). The first write to a shared array, on either side,
+    /// takes it back: without a copy when no one else still holds it, else
+    /// by copying that array alone. Cheap (no copy); results never depend
+    /// on it. The modifier stack shares every stage's output, and a command
+    /// session shares its objects' meshes after each command, so a stage
+    /// that only moves positions copies positions alone.
+    pub fn share(&mut self) {
+        self.v_he.share();
+        self.he.share();
+        self.f_he.share();
+        self.seams.share();
+        self.sharp.share();
+        for l in [&mut self.vattrs, &mut self.cattrs, &mut self.fattrs] {
+            for (_, d) in &mut l.layers {
+                d.share();
+            }
+        }
+        if let Some(w) = &mut self.weights {
+            w.share();
+        }
+    }
+    /// The reverse of [`Mesh::share`]: gives this mesh its own copy of
+    /// every array it still shares, so later edits never copy. Results never
+    /// depend on it; it only moves the copying to now, e.g. before timing
+    /// an edit.
     pub fn unshare(&mut self) {
         self.v_he.make_mut();
         self.he.make_mut();
