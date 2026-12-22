@@ -772,7 +772,7 @@ fn high_segment_bores_are_estimated_from_above() {
     );
     let e = stage_errors(&s, "block");
     assert!(!e.is_empty() && e.iter().all(|e| e.contains("max_faces")), "{e:?}");
-    assert!(s.object("block").unwrap().evaluated().num_faces() as u64 <= real1 - 1);
+    assert!((s.object("block").unwrap().evaluated().num_faces() as u64) < real1);
 }
 
 /// The typed apply path starts `rebound` afresh each call.
