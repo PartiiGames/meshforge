@@ -723,6 +723,8 @@ fn a_shared_cutter_edit_warns_about_the_total() {
 #[test]
 fn high_segment_bores_are_estimated_from_above() {
     let mut s = Session::new();
+    // Room for the boolean's strict bound on the crossing cut.
+    ok(&mut s, json!({"op":"set_limits","max_faces":2000000}));
     bx(&mut s, "block", [2.0, 2.0, 2.0], [0.0, 0.0, 0.0]);
     ok(
         &mut s,
@@ -730,7 +732,7 @@ fn high_segment_bores_are_estimated_from_above() {
     );
     ok(
         &mut s,
-        json!({"op":"create_primitive","kind":"cylinder","name":"bore2","radius":0.5,"height":3,"segments":2048}),
+        json!({"op":"create_primitive","kind":"cylinder","name":"bore2","radius":0.3,"height":3,"segments":2048}),
     );
     ok(
         &mut s,
@@ -744,7 +746,8 @@ fn high_segment_bores_are_estimated_from_above() {
         &mut s,
         json!({"op":"add_modifier","object":"block","modifier":{"type":"boolean","with":"bore1","mode":"difference"}}),
     );
-    assert!(stage_errors(&s, "block").is_empty());
+    let e = stage_errors(&s, "block");
+    assert!(e.is_empty(), "{e:?}");
     let est1 = s.total_faces() - others(&s);
     let real1 = s.object("block").unwrap().evaluated().num_faces() as u64;
     assert!(est1 >= real1, "one bore: estimate {est1} < real {real1}");
@@ -752,7 +755,8 @@ fn high_segment_bores_are_estimated_from_above() {
         &mut s,
         json!({"op":"add_modifier","object":"block","modifier":{"type":"boolean","with":"bore2","mode":"difference"}}),
     );
-    assert!(stage_errors(&s, "block").is_empty());
+    let e = stage_errors(&s, "block");
+    assert!(e.is_empty(), "{e:?}");
     let est2 = s.total_faces() - others(&s);
     let real2 = s.object("block").unwrap().evaluated().num_faces() as u64;
     assert!(est2 >= real2, "crossing: estimate {est2} < real {real2}");
