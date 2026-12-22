@@ -1,0 +1,188 @@
+//! The shrinkwrap target: the target's triangles in the crate's BVH, plus
+//! the normals the snap modes read (face normals, angle-weighted vertex
+//! normals and, on demand, edge normals from a vertex-to-triangle table).
+//! A lighter build than `ops::fit::FitTarget` (no crease corner normals, no
+//! edge map) with the same pseudo-normals, so the side test is the same.
+
+use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
+use crate::mesh::Mesh;
+use crate::weights::bvh::Bvh;
+
+pub(super) struct WrapTarget {
+    pos: Vec<Point3>,
+    tris: Vec<[u32; 3]>,
+    face_n: Vec<Vec3>,
+    vert_pn: Vec<Vec3>,
+    /// Triangles around each vertex (CSR: `ring[start[v]..start[v + 1]]`,
+    /// in triangle order).
+    start: Vec<u32>,
+    ring: Vec<u32>,
+    bvh: Bvh,
+}
+
+/// Barycentrics at most this small put a point on an edge or a vertex.
+const ZERO: f32 = 1e-5;
+
+impl WrapTarget {
+    /// `None` if `m` has no faces.
+    pub(super) fn new(m: &Mesh) -> Option<WrapTarget> {
+        let mut map = vec![u32::MAX; m.vertex_slots()];
+        let mut pos = Vec::with_capacity(m.num_vertices());
+        for v in m.vertices() {
+            map[v.index()] = pos.len() as u32;
+            pos.push(m.positions()[v.index()]);
+        }
+        let tris: Vec<[u32; 3]> = m
+            .to_triangles()
+            .into_iter()
+            .map(|t| t.map(|i| map[i as usize]))
+            .collect();
+        if tris.is_empty() {
+            return None;
+        }
+        let face_n: Vec<Vec3> = crate::ops::util::collect(tris.len(), |i| {
+            let [a, b, c] = tris[i].map(|v| pos[v as usize]);
+            normalize(cross(sub(b, a), sub(c, a)))
+        });
+        let mut start = vec![0u32; pos.len() + 1];
+        for t in &tris {
+            for &v in t {
+                start[v as usize + 1] += 1;
+            }
+        }
+        for i in 0..pos.len() {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start.clone();
+        let mut ring = vec![0u32; tris.len() * 3];
+        for (ti, t) in tris.iter().enumerate() {
+            for &v in t {
+                ring[fill[v as usize] as usize] = ti as u32;
+                fill[v as usize] += 1;
+            }
+        }
+        // Angle-weighted vertex normals, summed in triangle order.
+        let mut vert_pn = vec![[0.0f32; 3]; pos.len()];
+        for (ti, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                let p = pos[t[k] as usize];
+                let e1 = normalize(sub(pos[t[(k + 1) % 3] as usize], p));
+                let e2 = normalize(sub(pos[t[(k + 2) % 3] as usize], p));
+                let w = libm::acosf(dot(e1, e2).clamp(-1.0, 1.0));
+                let v = t[k] as usize;
+                vert_pn[v] = add(vert_pn[v], scale(face_n[ti], w));
+            }
+        }
+        for n in &mut vert_pn {
+            *n = normalize(*n);
+        }
+        let bvh = Bvh::new(&pos, &tris);
+        Some(WrapTarget {
+            pos,
+            tris,
+            face_n,
+            vert_pn,
+            start,
+            ring,
+            bvh,
+        })
+    }
+
+    /// The normal deciding which side of the surface a point beyond
+    /// (`tri`, `bary`) lies on: the face normal inside a triangle, the sum
+    /// of its triangles' normals on an edge, the angle-weighted normal at a
+    /// vertex (Bærentzen and Aanæs' pseudo-normals).
+    fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
+        let t = self.tris[tri as usize];
+        let fz = self.face_n[tri as usize];
+        let zero: Vec<usize> = (0..3).filter(|&k| bary[k] <= ZERO).collect();
+        match zero.len() {
+            1 => {
+                let k = zero[0];
+                let (a, b) = (t[(k + 1) % 3], t[(k + 2) % 3]);
+                let mut n = [0.0f32; 3];
+                for &tj in
+                    &self.ring[self.start[a as usize] as usize..self.start[a as usize + 1] as usize]
+                {
+                    if self.tris[tj as usize].contains(&b) {
+                        n = add(n, self.face_n[tj as usize]);
+                    }
+                }
+                let n = normalize(n);
+                if n == [0.0; 3] {
+                    fz
+                } else {
+                    n
+                }
+            }
+            2 => {
+                let k = (0..3).find(|k| !zero.contains(k)).unwrap_or(0);
+                let n = self.vert_pn[t[k] as usize];
+                if n == [0.0; 3] {
+                    fz
+                } else {
+                    n
+                }
+            }
+            _ => fz,
+        }
+    }
+
+    /// The squared distance from `p` to triangle `tri`, as the BVH's
+    /// closest-point search measures it.
+    pub(super) fn dist2_to(&self, p: Point3, tri: u32) -> f32 {
+        let t = self.tris[tri as usize].map(|v| self.pos[v as usize]);
+        crate::weights::bvh::dist2_to_tri_f64(p, &t)
+    }
+
+    /// The closest surface point to `p` as (point, triangle, barycentrics,
+    /// pseudo-normal), searching only within `sqrt(max_dist2)`.
+    pub(super) fn nearest(
+        &self,
+        p: Point3,
+        max_dist2: f32,
+    ) -> Option<(Point3, u32, [f32; 3], Vec3)> {
+        let h = self.bvh.closest_point_f64(p, max_dist2)?;
+        Some((h.point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary)))
+    }
+
+    /// The first surface hit along the ray `o + t·d` (`d` unit) with
+    /// `0 < t < t_max`, as (point, triangle, barycentrics, pseudo-normal,
+    /// t), or `None` if it misses or the first hit is culled: `cull_front`
+    /// refuses a hit on a face's front side (its normal against the ray),
+    /// `cull_back` one on its back side. A culled hit blocks the ray (the
+    /// faces behind it are not tried), as Blender's shrinkwrap modifier does.
+    pub(super) fn ray_first(
+        &self,
+        o: Point3,
+        d: Vec3,
+        t_max: f32,
+        cull_front: bool,
+        cull_back: bool,
+    ) -> Option<(Point3, u32, [f32; 3], Vec3, f32)> {
+        let h = self.bvh.intersect_closest_padded(o, d, 0.0, t_max)?;
+        let front = dot(self.face_n[h.tri as usize], d) < 0.0;
+        if (front && cull_front) || (!front && cull_back) {
+            return None;
+        }
+        let point = add(o, scale(d, h.t));
+        Some((point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary), h.t))
+    }
+
+    /// The smooth normal at barycentrics `bary` of triangle `tri`: the
+    /// angle-weighted vertex normals interpolated (no crease), unit; the
+    /// face normal where they cancel.
+    pub(super) fn smooth_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
+        let t = self.tris[tri as usize];
+        let mut n = [0.0f32; 3];
+        for k in 0..3 {
+            n = add(n, scale(self.vert_pn[t[k] as usize], bary[k]));
+        }
+        let n = normalize(n);
+        if n == [0.0; 3] {
+            self.face_n[tri as usize]
+        } else {
+            n
+        }
+    }
+}

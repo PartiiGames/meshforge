@@ -367,3 +367,47 @@ fn an_empty_target_moves_nothing() {
     assert_eq!(r, WrapReport::default());
     assert_eq!(m.positions(), &PROBE[..]);
 }
+
+#[test]
+fn rays_through_box_edges_hit() {
+    // A 1.2 box: rays from inside aimed exactly at its edges (where two
+    // faces meet at right angles) must hit one of the two faces.
+    let mut t = cube();
+    for p in t.positions_mut() {
+        *p = p.map(|x| x * 0.6);
+    }
+    for i in 0..40 {
+        let f = i as f32 * 0.0137;
+        let p = [-0.5987 + f, -0.5987 + 0.5 * f, 0.532 - f];
+        let e = [0.6, 0.6, -0.533 + 0.7 * f];
+        let mut m = points(&[p]);
+        let o = WrapOptions {
+            method: WrapMethod::Project,
+            axis: Some(crate::math::sub(e, p)),
+            ..Default::default()
+        };
+        let r = shrinkwrap_to(&mut m, &t, &o);
+        assert_eq!((r.moved, r.missed), (1, 0), "ray {i} from {p:?}");
+    }
+}
+
+#[test]
+fn nearest_does_not_depend_on_vertex_order() {
+    // The bounded searches start from the previous vertex's triangle:
+    // reversing the order must give the same bits.
+    let t = Mesh::uv_sphere(0.7, 40, 20);
+    let m = Mesh::uv_sphere(1.0, 64, 32);
+    let ps: Vec<Point3> = m.vertices().map(|v| m.position(v)).collect();
+    let rev: Vec<Point3> = ps.iter().rev().copied().collect();
+    let o = WrapOptions {
+        offset: 0.01,
+        ..Default::default()
+    };
+    let (mut a, mut b) = (points(&ps), points(&rev));
+    shrinkwrap_to(&mut a, &t, &o);
+    shrinkwrap_to(&mut b, &t, &o);
+    let n = ps.len();
+    for i in 0..n {
+        assert_eq!(a.positions()[i], b.positions()[n - 1 - i], "vertex {i}");
+    }
+}

@@ -24,7 +24,7 @@
 //!   `offset` outside.
 //!
 //! Inside and outside come from the angle-weighted pseudo-normal of the
-//! nearest feature ([`crate::ops::fit::FitTarget`]). `nearest_vertex`
+//! nearest feature (as in `ops::fit::FitTarget`). `nearest_vertex`
 //! always offsets towards the original position. Each vertex is
 //! independent, so with the `rayon` feature they run in parallel; results
 //! are the same bits either way.
@@ -155,12 +155,21 @@ pub use imp::shrinkwrap_to;
     feature = "boolean",
     feature = "decimate"
 ))]
+mod target;
+
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
 mod imp {
     use super::*;
     use crate::math::{add, dot, length, normalize, scale, sub, Point3};
     use crate::mesh::Mesh;
-    use crate::ops::fit::FitTarget;
     use crate::strands::kdtree::{KdTree, Nearest};
+    use super::target::WrapTarget;
 
     /// Where one vertex goes: `None` leaves it (a miss, or kept by the
     /// snap mode); the flag says whether it was a miss.
@@ -215,6 +224,25 @@ mod imp {
         })
     }
 
+    /// `f(range, out)` over fixed runs of `RUN` slots of an `n`-slot
+    /// output (in parallel with rayon; the runs do not depend on it).
+    fn chunked(n: usize, f: impl Fn(core::ops::Range<usize>, &mut [Place]) + Sync + Send) -> Vec<Place> {
+        const RUN: usize = 256;
+        let mut out: Vec<Place> = vec![Err(false); n];
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            out.par_chunks_mut(RUN)
+                .enumerate()
+                .for_each(|(i, c)| f(i * RUN..i * RUN + c.len(), c));
+        }
+        #[cfg(not(feature = "rayon"))]
+        for (i, c) in out.chunks_mut(RUN).enumerate() {
+            f(i * RUN..i * RUN + c.len(), c);
+        }
+        out
+    }
+
     /// Moves every vertex of `mesh` onto `target` (see the module docs).
     /// Topology, layers and skin weights are kept. Vertices stay where
     /// `target` has no faces (or, for `nearest_vertex`, no vertices).
@@ -248,21 +276,39 @@ mod imp {
                 })
             }
             WrapMethod::Nearest => {
-                let Some(t) = FitTarget::new(target) else {
+                let Some(t) = WrapTarget::new(target) else {
                     return rep;
                 };
-                crate::ops::util::collect(n, |v| {
-                    if !alive[v] {
-                        return Err(false);
+                // Runs of neighbouring vertices: each search starts bounded
+                // by the distance to the previous vertex's triangle, which
+                // prunes most of the tree. The bound is a little above
+                // that distance, so the search finds the same point as an
+                // unbounded one; runs are fixed, so threads do not matter.
+                chunked(n, |range, out| {
+                    let mut prev: Option<u32> = None;
+                    for (v, slot) in range.zip(out.iter_mut()) {
+                        if !alive[v] {
+                            *slot = Err(false);
+                            continue;
+                        }
+                        let p = pos[v];
+                        let bound = prev.map_or(f32::INFINITY, |tri| {
+                            let d2 = t.dist2_to(p, tri);
+                            d2 * (1.0 + 1e-4) + 1e-12
+                        });
+                        let hit = t.nearest(p, bound).or_else(|| t.nearest(p, f32::INFINITY));
+                        *slot = match hit {
+                            Some((h, tri, bary, n_out)) => {
+                                prev = Some(tri);
+                                snap(p, h, n_out, || t.smooth_normal(tri, bary), o)
+                            }
+                            None => Err(true),
+                        };
                     }
-                    let Some((h, tri, bary, n_out)) = t.nearest_with_side(pos[v]) else {
-                        return Err(true);
-                    };
-                    snap(pos[v], h, n_out, || t.smooth_normal(tri, bary), o)
                 })
             }
             WrapMethod::Project => {
-                let Some(t) = FitTarget::new(target) else {
+                let Some(t) = WrapTarget::new(target) else {
                     return rep;
                 };
                 let normals = if o.axis.is_none() {

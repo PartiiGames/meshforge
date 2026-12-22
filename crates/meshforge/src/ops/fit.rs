@@ -322,56 +322,6 @@ impl FitTarget {
     pub fn num_triangles(&self) -> usize {
         self.tris.len()
     }
-
-    /// The closest surface point to `p` with the outward pseudo-normal of
-    /// the feature it lies on (the shrinkwrap modifier's inside test).
-    #[cfg(feature = "modifiers")]
-    pub(crate) fn nearest_with_side(&self, p: Point3) -> Option<(Point3, u32, [f32; 3], Vec3)> {
-        let h = self.bvh.closest_point_f64(p, f32::INFINITY)?;
-        Some((h.point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary)))
-    }
-
-    /// The first surface hit along the ray `o + t·d` (`d` unit) with
-    /// `0 <= t <= t_max`, as (point, triangle, barycentrics, pseudo-normal),
-    /// or `None` if it misses or the first hit is culled: `cull_front`
-    /// refuses a hit on a face's front side (its normal against the ray),
-    /// `cull_back` one on its back side. A culled hit blocks the ray (the
-    /// faces behind it are not tried), as Blender's shrinkwrap modifier does.
-    #[cfg(feature = "modifiers")]
-    pub(crate) fn ray_first(
-        &self,
-        o: Point3,
-        d: Vec3,
-        t_max: f32,
-        cull_front: bool,
-        cull_back: bool,
-    ) -> Option<(Point3, u32, [f32; 3], Vec3, f32)> {
-        let h = self.bvh.intersect_closest(o, d, 0.0, t_max)?;
-        let front = dot(self.face_n[h.tri as usize], d) < 0.0;
-        if (front && cull_front) || (!front && cull_back) {
-            return None;
-        }
-        let point = add(o, scale(d, h.t));
-        Some((point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary), h.t))
-    }
-
-    /// The smooth normal at barycentrics `bary` of triangle `tri`: the
-    /// angle-weighted vertex normals interpolated (no crease), unit; the
-    /// face normal where they cancel.
-    #[cfg(feature = "modifiers")]
-    pub(crate) fn smooth_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
-        let t = self.tris[tri as usize];
-        let mut n = [0.0f32; 3];
-        for k in 0..3 {
-            n = add(n, scale(self.vert_pn[t[k] as usize], bary[k]));
-        }
-        let n = normalize(n);
-        if n == [0.0; 3] {
-            self.face_n[tri as usize]
-        } else {
-            n
-        }
-    }
 }
 
 /// How [`shrinkwrap`] finds each vertex's place on the target.

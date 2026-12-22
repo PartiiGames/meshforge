@@ -1556,6 +1556,22 @@ impl std::fmt::Debug for ModifierStack {
     }
 }
 
+/// A stage's output check: a shrinkwrap only moves vertices of its
+/// (valid) input, so only its positions need checking; every other stage
+/// gets the full [`Mesh::validate`].
+fn checked(kind: &ModifierKind, m: &Mesh) -> Result<(), Vec<crate::mesh::ValidationError>> {
+    if matches!(kind, ModifierKind::Shrinkwrap { .. }) {
+        let bad: Vec<_> = m
+            .vertices()
+            .filter(|&v| !m.position(v).iter().all(|x| x.is_finite()))
+            .map(|v| crate::mesh::ValidationError::NonFinitePosition(v.0))
+            .take(4)
+            .collect();
+        return if bad.is_empty() { Ok(()) } else { Err(bad) };
+    }
+    m.validate()
+}
+
 /// Content hash of a mesh: topology, positions, layers and skin weights.
 pub fn mesh_content_hash(m: &Mesh) -> u64 {
     let mut h = FxHasher::default();
@@ -1929,7 +1945,7 @@ impl ModifierStack {
                     let mut m = input.clone();
                     let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
                     let (mesh, out) = match self.apply_kind(&e.kind, &mut m) {
-                        Ok(o) => match m.validate() {
+                        Ok(o) => match checked(&e.kind, &m) {
                             Ok(()) => (Arc::new(m), Ok(o)),
                             Err(errs) => (
                                 pass(),
