@@ -243,6 +243,32 @@ pub struct SessionObject {
     /// Shape keys in order (their offsets are vertex layers of `mesh`, see
     /// [`crate::shape_keys`]).
     pub(crate) shape_keys: Vec<crate::shape_keys::ShapeKey>,
+    /// Stamp of this state (see [`Gen`]).
+    pub(crate) gen: Gen,
+}
+
+/// A stamp for one state of an object: new objects and every
+/// [`Session::obj_mut`] take a fresh value, so two objects with the same
+/// stamp hold the same mesh and modifiers (a clone, an undo snapshot).
+/// Boolean modifiers use it to skip rereading an operand that has not
+/// changed. Always equal under `==`, so it never changes how objects
+/// compare.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Gen(pub(crate) u64);
+
+impl Gen {
+    /// A value no object has had (never 0).
+    pub(crate) fn fresh() -> Gen {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Gen(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for Gen {
+    fn eq(&self, _: &Gen) -> bool {
+        true
+    }
 }
 
 impl SessionObject {
@@ -372,6 +398,10 @@ pub struct Session {
     checkpoints: Vec<checkpoints::Checkpoint>,
     /// Actions (keyframed clips), in creation order.
     actions: Vec<SessionAction>,
+    /// Objects whose boolean operands were rebound since the current
+    /// [`Session::apply_json`] call began: changed although their own
+    /// state was not (the brief summary lists them).
+    rebound: Vec<String>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -889,6 +919,7 @@ impl Session {
         // The objects as the call found them (shared, so this copies
         // pointers): the brief summary lists only what changed.
         let before = self.objects.clone();
+        self.rebound.clear();
         // Object names the commands gave (`"name"`): a made-and-deleted
         // object is listed only when the caller named it.
         let mut named: Vec<String> = Vec::new();
@@ -1061,12 +1092,16 @@ impl Session {
                 // Boolean modifier operands are rebound before the
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
-                    for n in self.bind_operands() {
+                    let b = self.bind_operands();
+                    for n in b.changed {
                         if !r.changed_objects.contains(&n) {
                             r.changed_objects.push(n);
                         }
                     }
-                    self.check_coordinates(op, &tx).map(|()| r)
+                    r.warnings.extend(b.warnings);
+                    // Objects changed only through an operand are checked
+                    // too (their boolean stage read a new mesh).
+                    self.check_coordinates(op, &tx, &r.changed_objects).map(|()| r)
                 }) {
                     Ok(r) => {
                         if !tx.is_empty() {
@@ -1092,10 +1127,15 @@ impl Session {
     /// ±[`crate::MAX_COORDINATE`], on its cage and its evaluated stack.
     /// Catches what no single argument check can (a scale applied twice,
     /// an array of many copies far apart, noise on a huge grid).
-    fn check_coordinates(&self, op: &str, tx: &[Saved]) -> Result<(), CommandError> {
+    fn check_coordinates(
+        &self,
+        op: &str,
+        tx: &[Saved],
+        also: &[String],
+    ) -> Result<(), CommandError> {
         // Many items (a separate into thousands of parts): look names up
         // in a map built once, not one scan per item.
-        let map: Option<std::collections::HashMap<&str, usize>> = (tx.len() > 8).then(|| {
+        let map: Option<std::collections::HashMap<&str, usize>> = (tx.len() + also.len() > 8).then(|| {
             #[cfg(test)]
             count_name_steps(self.objects.len());
             self.objects
@@ -1104,35 +1144,41 @@ impl Session {
                 .map(|(i, o)| (o.name.as_str(), i))
                 .collect()
         });
-        for item in tx {
-            for name in self.saved_names(item) {
-                let found = match &map {
-                    Some(m) => m.get(name.as_str()).copied(),
-                    None => self.find(&name),
-                };
-                let Some(i) = found else { continue };
-                let o = &self.objects[i];
-                let hair_bad = o.hair.as_ref().and_then(|h| {
-                    h.curves
-                        .positions
-                        .iter()
-                        .flatten()
-                        .find(|x| !(x.is_finite() && in_coord_range(**x)))
-                        .copied()
-                });
-                let bad = hair_bad.or_else(|| out_of_range(&o.mesh)).or_else(|| {
-                    (!o.modifiers.is_empty())
-                        .then(|| out_of_range(&o.evaluated()))
-                        .flatten()
-                });
-                if let Some(x) = bad {
-                    return Err(CommandError::invalid_with(
-                        "result",
-                        format!("{op} would give object {name} a coordinate of {x}, outside ±1e9"),
-                        "every coordinate within -1e9..=1e9",
-                        COORD_HINT,
-                    ));
-                }
+        let mut seen = std::collections::HashSet::new();
+        let names = tx
+            .iter()
+            .flat_map(|item| self.saved_names(item))
+            .chain(also.iter().cloned());
+        for name in names {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let found = match &map {
+                Some(m) => m.get(name.as_str()).copied(),
+                None => self.find(&name),
+            };
+            let Some(i) = found else { continue };
+            let o = &self.objects[i];
+            let hair_bad = o.hair.as_ref().and_then(|h| {
+                h.curves
+                    .positions
+                    .iter()
+                    .flatten()
+                    .find(|x| !(x.is_finite() && in_coord_range(**x)))
+                    .copied()
+            });
+            let bad = hair_bad.or_else(|| out_of_range(&o.mesh)).or_else(|| {
+                (!o.modifiers.is_empty())
+                    .then(|| out_of_range(&o.evaluated()))
+                    .flatten()
+            });
+            if let Some(x) = bad {
+                return Err(CommandError::invalid_with(
+                    "result",
+                    format!("{op} would give object {name} a coordinate of {x}, outside ±1e9"),
+                    "every coordinate within -1e9..=1e9",
+                    COORD_HINT,
+                ));
             }
         }
         Ok(())
@@ -1165,6 +1211,7 @@ impl Session {
         if shared {
             o.modifiers.clear_cache();
         }
+        o.gen = Gen::fresh();
         o
     }
 
@@ -1437,7 +1484,7 @@ impl Session {
             res.warnings
                 .push(format!("only {available} step(s) could be {action}ne"));
         }
-        for n in self.bind_operands() {
+        for n in self.bind_operands().changed {
             if !res.changed_objects.contains(&n) {
                 res.changed_objects.push(n);
             }
@@ -1673,6 +1720,7 @@ impl Session {
             pose: None,
             hair: None,
             shape_keys: Vec::new(),
+            gen: Gen::fresh(),
         }));
     }
 
@@ -1700,6 +1748,7 @@ impl Session {
             pose: None,
             hair: None,
             shape_keys: Vec::new(),
+            gen: Gen::fresh(),
         }));
     }
 
@@ -1869,14 +1918,15 @@ impl Session {
         Ok(())
     }
 
-    fn modifier_result(&self, op: &str, idx: usize) -> CommandResult {
+    fn modifier_result(&mut self, op: &str, idx: usize) -> CommandResult {
         // A new or changed boolean entry reads its operand now; objects
         // that use this one as an operand change with it.
         let users = self.bind_operands();
         let o = &self.objects[idx];
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![o.name.clone()];
-        for n in users {
+        res.warnings.extend(users.warnings);
+        for n in users.changed {
             if !res.changed_objects.contains(&n) {
                 res.changed_objects.push(n);
             }
@@ -2875,7 +2925,7 @@ impl Session {
                 {
                     let mut st = self.objects[idx].modifiers.entries().to_vec();
                     st.insert(at, modifier.clone());
-                    self.check_boolean_entries(idx, &st, &|k| {
+                    self.check_boolean_entries(idx, &st, &|k| k == at, &|k| {
                         if k == at {
                             "modifier".into()
                         } else {
@@ -2939,9 +2989,18 @@ impl Session {
                         e => e,
                     })?;
                     let mut st = self.objects[idx].modifiers.entries().to_vec();
+                    // An entry that keeps its operand (a new mode, or
+                    // enabling it) is not checked again.
+                    let same_with = match (&st[index].kind, &m.kind) {
+                        (
+                            crate::modifiers::ModifierKind::Boolean { with: a, .. },
+                            crate::modifiers::ModifierKind::Boolean { with: b, .. },
+                        ) => a == b,
+                        _ => false,
+                    };
                     st[index] = m.clone();
                     let key = if partial { "set" } else { "modifier" };
-                    self.check_boolean_entries(idx, &st, &|k| {
+                    self.check_boolean_entries(idx, &st, &|k| k == index && !same_with, &|k| {
                         if k == index {
                             key.into()
                         } else {
@@ -2992,7 +3051,21 @@ impl Session {
                         e => e,
                     })?;
                 }
-                self.check_boolean_entries(idx, &modifiers, &|k| format!("modifiers[{k}]"))?;
+                {
+                    // Entries naming an operand the stack already uses are
+                    // not checked again (a stack read back with query can
+                    // always be set again).
+                    let old = self.objects[idx].modifiers.operand_names();
+                    let fresh = |k: usize| match &modifiers[k].kind {
+                        crate::modifiers::ModifierKind::Boolean { with, .. } => {
+                            !old.contains(&with.as_str())
+                        }
+                        _ => false,
+                    };
+                    self.check_boolean_entries(idx, &modifiers, &fresh, &|k| {
+                        format!("modifiers[{k}]")
+                    })?;
+                }
                 self.save_modifiers(tx, idx);
                 *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
                 Ok(self.modifier_result(op, idx))

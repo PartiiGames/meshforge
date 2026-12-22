@@ -843,17 +843,30 @@ before the boolean mirrors the input only, and a mirror after it mirrors
 the cut too. Both meshes must be closed, as for the <code>boolean</code> command, and
 the result's ids are new. Rules:</p>
 <ul>
-<li><code>with</code> must name another existing mesh object, and no cycle is allowed
-(<code>a</code> cutting with <code>b</code> while <code>b</code> cuts with <code>a</code>, at any depth; disabled
+<li>A boolean entry that a command adds, or whose <code>with</code> it changes, must
+name another existing mesh object and must not close a cycle (<code>a</code>
+cutting with <code>b</code> while <code>b</code> cuts with <code>a</code>, at any depth; disabled
 modifiers count): <code>add_modifier</code>, <code>set_modifier</code> and <code>set_modifiers</code>
-refuse it with an <code>invalid_argument</code> naming <code>modifier.with</code>.</li>
+refuse it with an <code>invalid_argument</code> naming <code>modifier.with</code>. Entries
+already in the stack are not checked again, so a stack read back from a
+reply can always be set again.</li>
 <li><code>rename_object</code> renames the operand in every stack that uses it.</li>
-<li>If the operand is deleted, or is open (has boundary edges), or the
-stage's input is open, the stage passes its input through and
-<code>modifiers.stages[i].error</code> says why (<code>delete_object</code> warns about each
-stage that used the object). An operand with no faces leaves the input
-unchanged (<code>union</code>, <code>difference</code>) or empty (<code>intersection</code>), with a
-warning.</li>
+<li>If the operand is deleted (or removed by <code>join</code> without
+<code>keep_sources</code>), or is open (has boundary edges), or the stage's input
+is open, the stage passes its input through and
+<code>modifiers.stages[i].error</code> says why (<code>delete_object</code> and <code>join</code> warn
+about each stage that used the object). Renaming an object, or creating
+one under a missing operand's name, can still make a cycle; both stages
+then pass their input through with a "cycle" error. An operand with no
+faces leaves the input unchanged (<code>union</code>, <code>difference</code>) or empty
+(<code>intersection</code>), with a warning.</li>
+<li>The operand is read in bind pose (its <code>pose</code> is not applied), like
+<code>export_glb</code>'s mesh.</li>
+<li>Face budgets: a boolean stage counts as the input plus the operand's
+faces plus the cut seams, so several cuts add up rather than multiply.
+An operand edited or created so that a stage using it would pass
+<code>max_faces</code> is not read: that stage passes its input through with the
+reason, and the reply warns.</li>
 <li>The operand object stays in the scene and in <code>export_glb</code>; leave it out
 with <code>export_glb</code>'s <code>objects</code>.</li>
 <li>Cutter faces with no material take the input's main material, as with

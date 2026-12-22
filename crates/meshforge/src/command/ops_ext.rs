@@ -1199,6 +1199,11 @@ impl Session {
         if !reuses_source {
             res.created_objects.push(name.clone());
         }
+        // A removed source that was a boolean operand: its users now pass
+        // their input through (as after delete_object).
+        for n in &res.deleted_objects {
+            res.warnings.extend(self.operand_users(n));
+        }
         res.changed_objects = res.deleted_objects.clone();
         res.changed_objects.push(name);
         Ok(res)

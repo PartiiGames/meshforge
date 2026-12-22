@@ -979,9 +979,7 @@ fn apply_boolean_meshes(
     };
     // Unmaterialled cutter faces take the input's main material (as the
     // `boolean` command does), on a copy only when there is one to give.
-    let has_material = mesh
-        .attr(AttrDomain::Face, crate::attr::MATERIAL)
-        .is_some();
+    let has_material = mesh.attr(AttrDomain::Face, crate::attr::MATERIAL).is_some();
     let copy;
     let other = if has_material {
         let mut c = b.clone();
@@ -1133,6 +1131,9 @@ struct Bound {
     name: String,
     operand: Operand,
     key: u64,
+    /// The owner's stamp of the state the operand was read from (0: none);
+    /// see [`ModifierStack::set_operand_from`].
+    source: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1283,35 +1284,53 @@ impl ModifierStack {
     /// if the binding changed (a new mesh content or a new reason). A name
     /// never set is unavailable ("no operand 'name' is set").
     pub fn set_operand(&self, name: &str, operand: Operand) -> bool {
+        self.set_operand_from(name, operand, 0)
+    }
+
+    /// [`set_operand`](Self::set_operand), recording `source`, the
+    /// owner's stamp of the state `operand` was read from (any value that
+    /// changes whenever that state may have; 0 = none). An owner that finds
+    /// the same stamp in [`operand_source`](Self::operand_source) can skip
+    /// reading and hashing the operand again.
+    pub fn set_operand_from(&self, name: &str, operand: Operand, source: u64) -> bool {
         let mut b = lock(&self.operands);
         let old = b.iter().position(|x| x.name == name);
         if let (Some(i), Operand::Mesh(m)) = (old, &operand) {
             if let Operand::Mesh(prev) = &b[i].operand {
                 if Arc::ptr_eq(prev, m) {
+                    b[i].source = source;
                     return false;
                 }
             }
         }
         let key = operand_key(&operand);
+        let new = Bound {
+            name: name.to_string(),
+            operand,
+            key,
+            source,
+        };
         match old {
             Some(i) => {
                 let changed = b[i].key != key;
-                b[i] = Bound {
-                    name: name.to_string(),
-                    operand,
-                    key,
-                };
+                b[i] = new;
                 changed
             }
             None => {
-                b.push(Bound {
-                    name: name.to_string(),
-                    operand,
-                    key,
-                });
+                b.push(new);
                 true
             }
         }
+    }
+
+    /// The stamp given with operand `name`'s binding
+    /// ([`set_operand_from`](Self::set_operand_from)); `None` if it is not
+    /// set or was set without one.
+    pub fn operand_source(&self, name: &str) -> Option<u64> {
+        lock(&self.operands)
+            .iter()
+            .find(|x| x.name == name && x.source != 0)
+            .map(|x| x.source)
     }
 
     /// The content key of operand `name`'s binding (see
@@ -1322,6 +1341,14 @@ impl ModifierStack {
             .iter()
             .find(|x| x.name == name)
             .map(|x| x.key)
+    }
+
+    /// What operand `name` is bound to now (`None`: never set).
+    pub fn bound_operand(&self, name: &str) -> Option<Operand> {
+        lock(&self.operands)
+            .iter()
+            .find(|x| x.name == name)
+            .map(|x| x.operand.clone())
     }
 
     /// Drops every operand binding not named by an entry.

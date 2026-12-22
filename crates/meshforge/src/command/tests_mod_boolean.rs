@@ -101,10 +101,7 @@ fn mirror_before_or_after_the_boolean() {
     let mut s = Session::new();
     bx(&mut s, "a", [1.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
     bx(&mut s, "cutter", [1.0, 2.0, 2.0], [0.25, 0.0, 0.0]);
-    ok(
-        &mut s,
-        json!({"op":"duplicate","object":"a","name":"b"}),
-    );
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"b"}));
     let mirror = json!({"type":"mirror","axis":"x"});
     let cut = json!({"type":"boolean","with":"cutter","mode":"difference"});
     ok(
@@ -149,7 +146,11 @@ fn the_operand_is_read_with_its_own_modifiers() {
         json!({"op":"add_modifier","object":"block","modifier":{"type":"boolean","with":"bar","mode":"intersection"}}),
     );
     // block ∩ (bar - 3 slabs): x in [-0.5, 3.5] minus 3 x 0.2, area 0.25.
-    assert!(close(vol(&s, "block"), (4.0 - 0.6) * 0.25), "{}", vol(&s, "block"));
+    assert!(
+        close(vol(&s, "block"), (4.0 - 0.6) * 0.25),
+        "{}",
+        vol(&s, "block")
+    );
     // Disabling the slab's array reaches block through bar.
     let r = ok(
         &mut s,
@@ -259,7 +260,10 @@ fn rename_follows_and_delete_warns() {
     // Deleting the operand: the stage passes its input through, warned.
     let r = ok(&mut s, json!({"op":"delete_object","object":"cutter"}));
     let w = r["warnings"].to_string();
-    assert!(w.contains("'plate' modifier 0 (boolean) used 'cutter'"), "{w}");
+    assert!(
+        w.contains("'plate' modifier 0 (boolean) used 'cutter'"),
+        "{w}"
+    );
     assert!(changed(&r).contains(&"plate".to_string()), "{r}");
     assert!(close(vol(&s, "plate"), 2.0));
     let q = ok(
@@ -342,11 +346,363 @@ fn doc_example_runs() {
     assert!(out.contains(r#""ok":true"#), "{out}");
     let p = s.object("bracket").unwrap();
     let info = p.modifiers_info();
-    assert!(info.stages.iter().all(|st| st.error.is_none()), "{:?}", info.stages);
+    assert!(
+        info.stages.iter().all(|st| st.error.is_none()),
+        "{:?}",
+        info.stages
+    );
     let ev = p.evaluated();
     assert!(ev.boundary_loops().is_empty());
     ev.validate().unwrap();
     // The plate (0.4) minus the hole (about 0.014) and the chamfers.
     let v = signed_volume(&ev);
     assert!(v < 0.39 && v > 0.37, "{v}");
+}
+
+fn stage_errors(s: &Session, name: &str) -> Vec<String> {
+    let o = s.object(name).unwrap();
+    o.modifiers
+        .evaluate(&o.mesh)
+        .stages
+        .iter()
+        .filter_map(|st| st.error.clone())
+        .collect()
+}
+
+/// Several boolean stages grow the face estimate by a sum, not a product:
+/// a cube with five cylinder cuts, or three sphere cuts, fits the default
+/// budget.
+#[test]
+fn several_cuts_fit_the_budget() {
+    let mut s = Session::new();
+    bx(&mut s, "block", [2.0, 1.0, 2.0], [0.0, 0.0, 0.0]);
+    let mut stack = Vec::new();
+    for k in 0..5 {
+        let n = format!("bore{k}");
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cylinder","name":n,"radius":0.1,"height":2,"center":[-0.8 + 0.4 * k as f32,0,0]}),
+        );
+        stack.push(json!({"type":"boolean","with":n,"mode":"difference"}));
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"block","modifiers":stack}),
+    );
+    assert!(
+        r["modifiers"]["stages"].to_string().find("error").is_none(),
+        "{r}"
+    );
+    assert!(vol(&s, "block") < 4.0 - 0.1, "{}", vol(&s, "block"));
+    let mut s = Session::new();
+    bx(&mut s, "block", [2.0, 1.0, 2.0], [0.0, 0.0, 0.0]);
+    for k in 0..3 {
+        let n = format!("ball{k}");
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"uv_sphere","name":n,"radius":0.25,"center":[-0.6 + 0.6 * k as f32,0.5,0]}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"add_modifier","object":"block","modifier":{"type":"boolean","with":n,"mode":"difference"}}),
+        );
+    }
+    assert!(stage_errors(&s, "block").is_empty());
+}
+
+/// A plate of about 1,500 faces with ten holes: the estimate stays within
+/// a small multiple of the real result.
+#[test]
+fn ten_holes_in_a_plate_are_estimated_by_a_sum() {
+    let mut s = Session::new();
+    bx(&mut s, "plate", [4.0, 0.4, 4.0], [0.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"subdivide","object":"plate","levels":4}),
+    );
+    let plate_faces = s.object("plate").unwrap().mesh.num_faces();
+    assert_eq!(plate_faces, 1536);
+    let mut stack = Vec::new();
+    for k in 0..10 {
+        let n = format!("hole{k}");
+        let (x, z) = (-1.0 + 0.5 * (k % 5) as f32, if k < 5 { -0.5 } else { 0.5 });
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cylinder","name":n,"radius":0.1,"height":2,"center":[x,0,z]}),
+        );
+        stack.push(json!({"type":"boolean","with":n,"mode":"difference"}));
+    }
+    let before = s.total_faces();
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"plate","modifiers":stack}),
+    );
+    assert!(stage_errors(&s, "plate").is_empty());
+    let estimate = s.total_faces() - (before - plate_faces as u64);
+    let real = s.object("plate").unwrap().evaluated().num_faces() as u64;
+    assert!(estimate >= real, "estimate {estimate} < real {real}");
+    assert!(estimate < 60_000, "estimate {estimate} (real {real})");
+}
+
+/// Only entries a command adds or changes are checked: after the operand
+/// is deleted, the stack can still be edited and set back as queried.
+#[test]
+fn a_dangling_entry_does_not_block_other_edits() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"plate","modifiers":[{"type":"bevel","width":0.02},{"type":"boolean","with":"cutter","mode":"difference"}]}),
+    );
+    ok(&mut s, json!({"op":"delete_object","object":"cutter"}));
+    let r = ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"subdivide","levels":1}}),
+    );
+    let stack = r["modifiers"]["stack"].clone();
+    assert_eq!(stack.as_array().unwrap().len(), 3);
+    assert!(r["modifiers"]["stages"][1]["error"]
+        .as_str()
+        .unwrap()
+        .contains("'cutter' does not exist"));
+    ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"plate","index":0,"set":{"width":0.03}}),
+    );
+    // A change to the dangling entry that keeps its operand is allowed too.
+    ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"plate","index":1,"set":{"mode":"union"}}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"plate","modifiers":stack}),
+    );
+    assert_eq!(r["modifiers"]["stack"], stack);
+    // Naming the missing object anew is still refused.
+    let e = err(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"gone","mode":"union"}}),
+    );
+    assert_eq!(e["field"], "modifier.with");
+    let e = err(
+        &mut s,
+        json!({"op":"set_modifier","object":"plate","index":1,"set":{"with":"gone"}}),
+    );
+    assert_eq!(e["field"], "set.with");
+}
+
+/// A rename can still make a cycle (the check runs when an entry is set,
+/// not when another object is renamed): both stages report it and pass
+/// their input through, and other edits keep working.
+#[test]
+fn a_rename_made_cycle_is_a_stage_error() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    bx(&mut s, "x", [0.5, 0.5, 0.5], [3.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"cutter","mode":"difference"}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"cutter","modifier":{"type":"boolean","with":"x","mode":"union"}}),
+    );
+    ok(&mut s, json!({"op":"delete_object","object":"x"}));
+    // plate -> cutter -> "x"; renaming plate to x closes the loop.
+    ok(
+        &mut s,
+        json!({"op":"rename_object","object":"plate","name":"x"}),
+    );
+    for n in ["x", "cutter"] {
+        let e = stage_errors(&s, n);
+        assert!(e.iter().any(|e| e.contains("a cycle")), "{n}: {e:?}");
+    }
+    assert!(close(vol(&s, "x"), 2.0));
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"x","modifier":{"type":"subdivide","levels":1}}),
+    );
+    // Removing one side of the loop lets the other cut again.
+    ok(
+        &mut s,
+        json!({"op":"remove_modifier","object":"cutter","index":0}),
+    );
+    assert!(
+        stage_errors(&s, "x").is_empty(),
+        "{:?}",
+        stage_errors(&s, "x")
+    );
+}
+
+/// Checkpoints and a batch that fails midway keep bindings in step with
+/// the operands.
+#[test]
+fn checkpoints_and_failed_batches_rebind() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"cutter","mode":"difference"}}),
+    );
+    ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"cutter","target":"object","translate":[0.25,0,0]}),
+    );
+    assert!(close(vol(&s, "plate"), 1.75));
+    let r = ok(&mut s, json!({"op":"restore","name":"cp"}));
+    assert!(changed(&r).contains(&"plate".to_string()), "{r}");
+    assert!(close(vol(&s, "plate"), 1.5), "{}", vol(&s, "plate"));
+    // The second command fails (a coordinate past 1e9) and is rolled back;
+    // the first stays, and the plate shows it.
+    let out = run(
+        &mut s,
+        json!([
+            {"op":"transform","object":"cutter","target":"object","translate":[0.25,0,0]},
+            {"op":"transform","object":"cutter","target":"object","translate":[2e9,0,0]}
+        ]),
+    );
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(out["failed_index"], 1);
+    assert!(close(vol(&s, "plate"), 1.75), "{}", vol(&s, "plate"));
+    // An operand edit that would push the host past the coordinate range
+    // is refused: a union with a far operand, then an array that shifts
+    // the copy by 2e8.
+    bx(&mut s, "far", [1.0, 1.0, 1.0], [5.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"plate","modifiers":[{"type":"boolean","with":"far","mode":"union"},{"type":"array","count":2,"offset":[2e8,0,0]}]}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"transform","object":"far","target":"object","translate":[9e8,0,0]}),
+    );
+    assert!(e["reason"].as_str().unwrap().contains("plate"), "{e}");
+}
+
+/// Editing an operand so its host would pass max_faces: the edit runs,
+/// the host's stage passes its input through and the reply warns.
+#[test]
+fn an_operand_grown_past_the_hosts_budget_is_refused_by_the_stage() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":8,"rings":4,"radius":0.4,"center":[1,0,0]}),
+    );
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"ball","mode":"union"}}),
+    );
+    assert!(stage_errors(&s, "plate").is_empty());
+    let r = ok(&mut s, json!({"op":"subdivide","object":"ball","levels":2}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("over max_faces 1000"), "{r}");
+    assert!(changed(&r).contains(&"plate".to_string()), "{r}");
+    let e = stage_errors(&s, "plate");
+    assert!(e.iter().any(|e| e.contains("max_faces")), "{e:?}");
+    assert!(close(vol(&s, "plate"), 2.0));
+    // Undo: the small ball binds again.
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(stage_errors(&s, "plate").is_empty());
+    // Raising the limit binds the big one.
+    ok(&mut s, json!({"op":"redo"}));
+    ok(&mut s, json!({"op":"set_limits","max_faces":100000}));
+    assert!(stage_errors(&s, "plate").is_empty());
+}
+
+/// Brief replies list an object changed only through its operand.
+#[test]
+fn brief_replies_list_hosts_of_a_moved_operand() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"cutter","mode":"difference"}}),
+    );
+    let out = run(
+        &mut s,
+        json!({"op":"transform","object":"cutter","target":"object","translate":[0.25,0,0],"reply":"brief"}),
+    );
+    let names: Vec<&str> = out["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"plate"), "{out}");
+    let plate = out["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "plate")
+        .unwrap();
+    assert!(plate["tris"].as_u64().unwrap() > 12, "{plate}");
+    // A read-only query lists nothing and rebinding is skipped.
+    let key = s
+        .object("plate")
+        .unwrap()
+        .modifiers
+        .operand_source("cutter");
+    assert!(key.is_some());
+    let out = run(
+        &mut s,
+        json!({"op":"query","object":"cutter","reply":"brief"}),
+    );
+    assert!(
+        out["objects"].as_array().is_none_or(|a| a.is_empty()),
+        "{out}"
+    );
+    assert_eq!(
+        s.object("plate")
+            .unwrap()
+            .modifiers
+            .operand_source("cutter"),
+        key
+    );
+}
+
+/// Deep operand chains bind without recursion.
+#[test]
+fn a_long_operand_chain_binds() {
+    let mut s = Session::new();
+    let n = 300;
+    let mut cmds = Vec::new();
+    for k in 0..n {
+        cmds.push(json!({"op":"create_primitive","kind":"cube","name":format!("c{k}"),"size":[1,1,1],"center":[0.01 * k as f32,0,0]}));
+    }
+    for k in 0..n - 1 {
+        cmds.push(json!({"op":"add_modifier","object":format!("c{k}"),"modifier":{"type":"boolean","with":format!("c{}", k + 1),"mode":"union","enabled":false}}));
+    }
+    let out = run(&mut s, Value::Array(cmds));
+    assert_eq!(out["ok"], true);
+    ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"c0","index":0,"enabled":true}),
+    );
+    assert!(stage_errors(&s, "c0").is_empty());
+}
+
+/// Joining an operand away (keep_sources false) warns like delete_object.
+#[test]
+fn joining_an_operand_away_warns() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    bx(&mut s, "other", [0.5, 0.5, 0.5], [0.0, 3.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"cutter","mode":"difference"}}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"join","objects":["other","cutter"],"keep_sources":false}),
+    );
+    assert!(
+        r["warnings"]
+            .to_string()
+            .contains("'plate' modifier 0 (boolean) used 'cutter'"),
+        "{r}"
+    );
 }

@@ -897,17 +897,30 @@ before the boolean mirrors the input only, and a mirror after it mirrors
 the cut too. Both meshes must be closed, as for the `boolean` command, and
 the result's ids are new. Rules:
 
-- `with` must name another existing mesh object, and no cycle is allowed
-  (`a` cutting with `b` while `b` cuts with `a`, at any depth; disabled
+- A boolean entry that a command adds, or whose `with` it changes, must
+  name another existing mesh object and must not close a cycle (`a`
+  cutting with `b` while `b` cuts with `a`, at any depth; disabled
   modifiers count): `add_modifier`, `set_modifier` and `set_modifiers`
-  refuse it with an `invalid_argument` naming `modifier.with`.
+  refuse it with an `invalid_argument` naming `modifier.with`. Entries
+  already in the stack are not checked again, so a stack read back from a
+  reply can always be set again.
 - `rename_object` renames the operand in every stack that uses it.
-- If the operand is deleted, or is open (has boundary edges), or the
-  stage's input is open, the stage passes its input through and
-  `modifiers.stages[i].error` says why (`delete_object` warns about each
-  stage that used the object). An operand with no faces leaves the input
-  unchanged (`union`, `difference`) or empty (`intersection`), with a
-  warning.
+- If the operand is deleted (or removed by `join` without
+  `keep_sources`), or is open (has boundary edges), or the stage's input
+  is open, the stage passes its input through and
+  `modifiers.stages[i].error` says why (`delete_object` and `join` warn
+  about each stage that used the object). Renaming an object, or creating
+  one under a missing operand's name, can still make a cycle; both stages
+  then pass their input through with a "cycle" error. An operand with no
+  faces leaves the input unchanged (`union`, `difference`) or empty
+  (`intersection`), with a warning.
+- The operand is read in bind pose (its `pose` is not applied), like
+  `export_glb`'s mesh.
+- Face budgets: a boolean stage counts as the input plus the operand's
+  faces plus the cut seams, so several cuts add up rather than multiply.
+  An operand edited or created so that a stage using it would pass
+  `max_faces` is not read: that stage passes its input through with the
+  reason, and the reply warns.
 - The operand object stays in the scene and in `export_glb`; leave it out
   with `export_glb`'s `objects`.
 - Cutter faces with no material take the input's main material, as with

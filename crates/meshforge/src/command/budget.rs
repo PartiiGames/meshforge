@@ -1175,34 +1175,14 @@ impl Session {
         Ok(())
     }
 
-    /// Estimated faces after the enabled modifiers of `stack` run on `m`:
-    /// each stage's growth factor on the base mesh, chained (an estimate;
-    /// stages see the base mesh, not their real input). A boolean stage
-    /// reads its operand's evaluated mesh from the session.
+    /// Estimated faces after the enabled modifiers of `stack` run on `m`
+    /// (see [`stack_faces`]). A boolean stage reads its operand's
+    /// evaluated mesh from the session.
     fn stack_prediction(&self, m: &Mesh, stack: &[crate::modifiers::ModifierEntry]) -> Prediction {
-        use crate::modifiers::{Modifier, ModifierKind};
-        let base = (m.num_faces() as u64).max(1);
-        let mut f = m.num_faces() as u64;
-        for e in stack
-            .iter()
-            .filter(|e| e.enabled && e.kind.validate().is_ok())
-        {
-            let p = match &e.kind {
-                ModifierKind::Boolean { with, .. } => self
-                    .operand_mesh(with)
-                    .map(|b| crate::modifiers::predict_boolean_faces(m, &b)),
-                k => k.predict_faces(m),
-            };
-            if let Some(p) = p {
-                let g = p as u64;
-                f = if g >= base {
-                    f.saturating_mul(g / base)
-                        .saturating_add(f.saturating_mul(g % base) / base)
-                } else {
-                    f
-                };
-            }
-        }
+        let f = stack_faces(m, stack, &|with| {
+            self.operand_mesh(with)
+                .map(|b| super::operands::face_tris(&b))
+        });
         Prediction::grow(m, f)
             .field("modifier")
             .hint("lower the modifier's segments/count/levels, or disable it")
@@ -1435,4 +1415,69 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
             (1 + c * a as u64).saturating_mul(1 + c * b as u64)
         })
         .fold(0u64, u64::saturating_add)
+}
+
+/// Estimated faces after the enabled modifiers of `stack` run on `m` (an
+/// estimate: stages see the base mesh, not their real input). Most stages
+/// scale the running count by their growth on the base mesh. A boolean
+/// stage adds instead: its operand's faces, plus `8 * sqrt(t * tb)` for
+/// the cut seams, where `tb` is the operand's triangles (`operand(with)`
+/// gives faces and triangles; `None` leaves the stage out) and `t` the
+/// triangles of the host's own surface at that stage (the base mesh scaled
+/// by the stages so far, without earlier booleans' faces: each cutter cuts
+/// the host's surface, not the other cutters). So several cuts grow the
+/// estimate by a sum, not a product.
+pub(super) fn stack_faces(
+    m: &Mesh,
+    stack: &[crate::modifiers::ModifierEntry],
+    operand: &dyn Fn(&str) -> Option<(u64, u64)>,
+) -> u64 {
+    use crate::modifiers::{Modifier, ModifierKind};
+    let base = (m.num_faces() as u64).max(1);
+    let scale = |f: u64, g: u64| -> u64 {
+        if g >= base {
+            f.saturating_mul(g / base)
+                .saturating_add(f.saturating_mul(g % base) / base)
+        } else {
+            f
+        }
+    };
+    let mut f = m.num_faces() as u64;
+    // The host's own surface, in faces, and its triangles per face.
+    let mut surface = f;
+    let mut tris_per_face: Option<f64> = None;
+    for e in stack
+        .iter()
+        .filter(|e| e.enabled && e.kind.validate().is_ok())
+    {
+        match &e.kind {
+            ModifierKind::Boolean { with, .. } => {
+                let Some((bf, bt)) = operand(with) else {
+                    continue;
+                };
+                let r = *tris_per_face.get_or_insert_with(|| {
+                    let (mf, mt) = super::operands::face_tris(m);
+                    if mf == 0 {
+                        0.0
+                    } else {
+                        mt as f64 / mf as f64
+                    }
+                });
+                let seams = ((surface as f64 * r) * bt as f64).sqrt().ceil();
+                let seams = if seams.is_finite() && seams < u64::MAX as f64 / 16.0 {
+                    seams as u64
+                } else {
+                    u64::MAX / 16
+                };
+                f = f.saturating_add(bf).saturating_add(seams.saturating_mul(8));
+            }
+            k => {
+                if let Some(p) = k.predict_faces(m) {
+                    f = scale(f, p as u64);
+                    surface = scale(surface, p as u64);
+                }
+            }
+        }
+    }
+    f
 }

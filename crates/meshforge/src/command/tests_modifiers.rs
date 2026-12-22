@@ -824,6 +824,7 @@ fn bench_bracket(s: &mut Session) {
         pose: None,
         hair: None,
         shape_keys: Vec::new(),
+        gen: super::Gen::fresh(),
     }));
 }
 

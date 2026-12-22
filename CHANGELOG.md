@@ -23,14 +23,22 @@ For game code written against rc.1, the short upgrade guide is
   stage cache key), and the reply lists the object in `changed_objects`;
   undo and redo do the same. `rename_object` renames the operand in every
   stack (undoable). Refused with `invalid_argument` on `modifier.with`
-  (`set.with`, `modifiers[i].with`): the object itself, a missing or hair
-  object, and cycles at any depth (disabled entries count). A deleted or
-  open operand, or an open stage input, makes the stage pass its input
-  through with the reason in `modifiers.stages[i].error`; `delete_object`
-  warns about each stage that used the object. An empty operand leaves the
-  input as it is (union, difference) or empty (intersection). Face
-  budgets count the operand. Library: `ModifierKind::Boolean`,
-  `BooleanModifierMode`, `ModifierStack::set_operand` / `Operand` (bindings
+  (`set.with`, `modifiers[i].with`) when a command adds a boolean entry
+  or changes its `with`: the object itself, a missing or hair object, and
+  cycles at any depth (disabled entries count); entries already in the
+  stack are not checked again. A deleted or open operand, a cycle made
+  later by a rename or a new object, or an open stage input, makes the
+  stage pass its input through with the reason in
+  `modifiers.stages[i].error`; `delete_object` and `join` (without
+  `keep_sources`) warn about each stage that used the object. Operands are
+  read in bind pose. An empty operand leaves the input as it is (union,
+  difference) or empty (intersection). Face budgets add a boolean stage's
+  operand and seam faces (several cuts add up); an operand edit that
+  would take a host past `max_faces` makes that host's stage pass its
+  input through, with a warning. Rebinding after a command skips
+  operands whose state is unchanged. Library: `ModifierKind::Boolean`,
+  `BooleanModifierMode`, `ModifierStack::set_operand` / `set_operand_from` /
+  `Operand` (bindings
   are derived state like the stage cache); `ModifierKind::apply` alone
   refuses a boolean (no operand). Exact and watertight, as the `boolean`
   command; the stage strips stored normals like subdivide. New

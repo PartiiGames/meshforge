@@ -605,7 +605,8 @@ impl Session {
     /// call changed, against `before` (the objects as the call found
     /// them): one entry per object made or whose mesh or modifiers changed
     /// (a rotation or a UV edit counts even when the entry reads the
-    /// same), and `{"name","deleted":true}` for one that is gone now. An
+    /// same; so does an object whose boolean operand changed), and
+    /// `{"name","deleted":true}` for one that is gone now. An
     /// object made and removed in the same call is listed (as deleted)
     /// only when a command gave it its `"name"` (`named`). Also returns
     /// the names the summary had no room for (it keeps the last
@@ -626,10 +627,11 @@ impl Session {
                 (None, None) => continue,
                 (Some(_), None) => json!({"name": n, "deleted": true}),
                 (Some(a), Some(b))
-                    if Arc::ptr_eq(a, b)
-                        || (a.mesh == b.mesh
-                            && a.modifiers.entries() == b.modifiers.entries()
-                            && a.pose == b.pose) =>
+                    if !self.rebound.contains(n)
+                        && (Arc::ptr_eq(a, b)
+                            || (a.mesh == b.mesh
+                                && a.modifiers.entries() == b.modifiers.entries()
+                                && a.pose == b.pose)) =>
                 {
                     continue
                 }
