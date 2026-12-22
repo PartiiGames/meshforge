@@ -832,6 +832,8 @@ impl Session {
             o.modifiers = src.modifiers.clone();
             // The pieces keep their vertices' offset layers: keep the keys.
             o.shape_keys = src.shape_keys.clone();
+            // A split hidden cutter is still a cutter: the pieces stay hidden.
+            o.hidden = src.hidden;
             created.push(n);
         }
         let mut res = self.base_result(op, idx);

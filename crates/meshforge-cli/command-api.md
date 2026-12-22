@@ -378,17 +378,22 @@ only the host.
 {"op":"set_visibility","object":"column","hidden":false}
 ```
 
-Result: `hidden` (the flag now), `changed_objects` (the object, so a
-viewer can hide or show it); setting the flag it already has changes
-nothing and warns. Undoable (`undo` restores the flag); checkpoints keep
+Result: `hidden` (the flag now) and `changed_objects` with the object
+(its geometry is unchanged: it is listed so a viewer can hide or show
+it); setting the flag it already has changes nothing, warns and adds no
+undo step. Undoable (`undo` restores the flag); checkpoints keep
 it. `query` reports it: `"hidden":true` in a one-object query, in each
 `query.scene` row and in the `objects` listing (absent when visible); a
 brief reply's `objects` summary entry carries `"hidden":true` too.
-`rename_object` keeps the flag; `duplicate` copies it (a copy of a hidden
-cutter is another hidden cutter); `join` makes a hidden object only when
-every source is hidden. Other ops that make new objects (`separate`,
-imports, generators) make visible ones. Viewers decide themselves
-whether to draw hidden objects (the flag only governs export).
+`rename_object` keeps the flag; `duplicate` and `separate` copy it (a
+copy or a piece of a hidden cutter is still a hidden cutter); `join`
+makes a hidden object only when every source is hidden. Other ops that
+make new objects (imports, generators) make visible ones. The CLI's
+`--out` (`.glb`, `.stl`, `.obj`) and `--preview` leave hidden objects out
+too. Viewers decide themselves whether to draw hidden objects (the flag
+only governs export). Unlike Blender's render visibility, bakes (`bake_*`
+occluders and `bake_lightmap`'s scene), `place` and `check_contacts`
+still see hidden objects.
 
 ### delete_object
 
@@ -620,7 +625,8 @@ object) or `material` (every material but the lowest index; faces without
 one count as lowest). The object keeps the rest; vertices shared by both
 sides are copied. New objects are named `name` (default the object's
 name) made unique (`rock.1`, `rock.2`, ...) and keep the skeleton, skin
-weights, UVs, colours, seams, pose and modifiers. With nothing to split
+weights, UVs, colours, seams, pose and modifiers, and the
+`set_visibility` flag (pieces of a hidden cutter stay hidden). With nothing to split
 (one part, one material, or every face chosen) it warns and changes
 nothing. One call makes at most 10000 new objects: above that it fails
 with `budget_exceeded` (`limit_kind` `objects`, field `by`) before

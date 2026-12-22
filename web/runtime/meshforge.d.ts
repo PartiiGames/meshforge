@@ -200,6 +200,8 @@ declare module "meshforge" {
     normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     angleDeg?: number;
     applyModifiers?: boolean;
+    /** Also export objects hidden with set_visibility (default false). */
+    includeHidden?: boolean;
   }
 
   export interface Session {
@@ -215,7 +217,7 @@ declare module "meshforge" {
     selection(name: string): { domain: "faces" | "vertices"; ids: Uint32Array } | null;
     /** Throws MeshforgeError: unknown_object if there is no such object, invalid_argument on a bad option. */
     meshData(name: string, opts?: MeshDataOptions): MeshData;
-    /** Binary glTF of the named objects (default all). Throws MeshforgeError on failure. */
+    /** Binary glTF of the named objects (default: every object not hidden with set_visibility). Throws MeshforgeError on failure. */
     exportGlb(names?: string | string[], opts?: ExportOptions): Uint8Array;
     /** Frees the session's wasm memory. */
     free(): void;

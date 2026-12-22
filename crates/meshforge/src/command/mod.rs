@@ -2061,6 +2061,15 @@ impl Session {
         Ok(())
     }
 
+    /// The operands of the boolean entries in `entries` that object
+    /// `idx`'s stack does not use yet (each once, in order).
+    fn newly_bound(&self, idx: usize, entries: &[ModifierEntry]) -> Vec<String> {
+        let old = boolean_operands(self.objects[idx].modifiers.entries());
+        let mut bound = boolean_operands(entries);
+        bound.retain(|n| !old.contains(n));
+        bound
+    }
+
     /// A tip for boolean operands a modifier command just bound that still
     /// export (not hidden): hide them with `set_visibility`. Operands that
     /// do not exist (the stage reports those) are skipped.
@@ -3097,7 +3106,7 @@ impl Session {
                         }
                     })?;
                 }
-                let bound = boolean_operands(std::slice::from_ref(&modifier));
+                let bound = self.newly_bound(idx, std::slice::from_ref(&modifier));
                 self.save_modifiers(tx, idx);
                 self.obj_mut(idx)
                     .modifiers
@@ -3175,14 +3184,10 @@ impl Session {
                         }
                     })?;
                 }
-                // A boolean entry given a new operand.
+                // A boolean entry given an operand the stack did not use.
                 let bound = match &modifier {
-                    Some(m) if boolean_operands(&self.objects[idx].modifiers.entries()[index..=index])
-                        != boolean_operands(std::slice::from_ref(m)) =>
-                    {
-                        boolean_operands(std::slice::from_ref(m))
-                    }
-                    _ => Vec::new(),
+                    Some(m) => self.newly_bound(idx, std::slice::from_ref(m)),
+                    None => Vec::new(),
                 };
                 self.save_modifiers(tx, idx);
                 let e = &mut self.obj_mut(idx).modifiers.entries_mut()[index];
@@ -3244,10 +3249,7 @@ impl Session {
                         format!("modifiers[{k}]")
                     })?;
                 }
-                // Operands the stack did not use before.
-                let old = boolean_operands(self.objects[idx].modifiers.entries());
-                let mut bound = boolean_operands(&modifiers);
-                bound.retain(|n| !old.contains(n));
+                let bound = self.newly_bound(idx, &modifiers);
                 self.save_modifiers(tx, idx);
                 *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
                 let mut res = self.modifier_result(op, idx);

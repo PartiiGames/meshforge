@@ -7,10 +7,13 @@ use meshforge::attr::{AttrDomain, UV0};
 use meshforge::command::Session;
 use std::fmt::Write;
 
+/// The visible objects of `session` (their own meshes, the cages) as one
+/// OBJ, an `o` block per object.
 pub fn write_obj(session: &Session) -> String {
     let mut s = String::from("# written by meshforge\n");
     let (mut vbase, mut tbase) = (1usize, 1usize);
-    for o in session.objects() {
+    // Hidden objects (set_visibility) are left out, as in export_glb.
+    for o in session.objects().iter().filter(|o| !o.hidden) {
         let m = &o.mesh;
         let _ = writeln!(s, "o {}", o.name);
         let mut remap = vec![0usize; m.vertex_slots()];

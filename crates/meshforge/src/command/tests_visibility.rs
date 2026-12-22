@@ -350,3 +350,93 @@ fn hair_objects_can_be_hidden() {
     let r = ok(&mut s, json!({"op":"export_glb","include_hidden":true}));
     assert!(r["stats"]["line_segments"].as_u64().unwrap() > 0, "{r}");
 }
+
+/// The tip is given only when a command binds a visible operand the host
+/// did not already use: add_modifier and set_modifier as set_modifiers.
+#[cfg(feature = "boolean")]
+#[test]
+fn the_tip_names_only_newly_bound_visible_operands() {
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    bx(&mut s, "plug", [0.2, 2.0, 0.2], [-0.5, 0.0, 0.0]);
+    let tip = |r: &Value| r["warnings"].to_string().contains("set_visibility");
+    let add = |s: &mut Session, with: &str| {
+        ok(
+            s,
+            json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":with,"mode":"difference"}}),
+        )
+    };
+    assert!(tip(&add(&mut s, "cutter")));
+    // The same operand again: already used, no tip.
+    assert!(!tip(&add(&mut s, "cutter")));
+    // set_modifier: a mode change keeps the operand (no tip) ...
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"plate","index":1,"set":{"mode":"intersection"}}),
+    );
+    assert!(!tip(&r), "{r}");
+    // ... an operand the stack already uses (no tip) ...
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"plate","index":1,"modifier":{"type":"boolean","with":"cutter","mode":"union"}}),
+    );
+    assert!(!tip(&r), "{r}");
+    // ... a new visible one (tip naming it) ...
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"plate","index":1,"set":{"with":"plug"}}),
+    );
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'plug'") && !w.contains("'cutter'"), "{r}");
+    // ... and a new hidden one (no tip).
+    bx(&mut s, "pin", [0.1, 2.0, 0.1], [-0.8, 0.0, 0.0]);
+    hide(&mut s, "pin", true);
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"plate","index":1,"set":{"with":"pin"}}),
+    );
+    assert!(!tip(&r), "{r}");
+}
+
+#[test]
+fn a_no_op_set_visibility_adds_no_undo_step() {
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    let depth = |r: &Value| r["history"]["undo"].as_u64().unwrap();
+    let r = hide(&mut s, "a", true);
+    let d = depth(&r);
+    let r = hide(&mut s, "a", true);
+    assert!(r["warnings"].to_string().contains("already hidden"), "{r}");
+    assert_eq!(depth(&r), d, "{r}");
+    let r = hide(&mut s, "a", false);
+    assert_eq!(depth(&r), d + 1, "{r}");
+}
+
+#[test]
+fn separate_keeps_a_hidden_cutter_hidden() {
+    let mut s = Session::new();
+    bx(&mut s, "c1", [1.0; 3], [0.0; 3]);
+    bx(&mut s, "c2", [1.0; 3], [3.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"join","objects":["c1","c2"],"name":"cutters"}),
+    );
+    hide(&mut s, "cutters", true);
+    let r = ok(
+        &mut s,
+        json!({"op":"separate","object":"cutters","by":"loose"}),
+    );
+    let made = r["created_objects"][0].as_str().unwrap().to_string();
+    assert!(hidden_in_query(&mut s, "cutters"));
+    assert!(hidden_in_query(&mut s, &made), "{r}");
+    // A visible object's pieces stay visible.
+    bx(&mut s, "v1", [1.0; 3], [0.0, 3.0, 0.0]);
+    bx(&mut s, "v2", [1.0; 3], [3.0, 3.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"join","objects":["v1","v2"],"name":"vis"}),
+    );
+    let r = ok(&mut s, json!({"op":"separate","object":"vis","by":"loose"}));
+    let made = r["created_objects"][0].as_str().unwrap().to_string();
+    assert!(!hidden_in_query(&mut s, &made), "{r}");
+}

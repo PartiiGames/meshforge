@@ -28,7 +28,20 @@ For game code written against rc.1, the short upgrade guide is
   operand are not re-read. A modifier command that binds a visible
   operand warns once with the `set_visibility` command to hide it (it
   never hides anything itself). Exports of sessions without hidden
-  objects write the same bytes as before.
+  objects write the same bytes as before. The CLI's `--out` (`.glb`,
+  `.stl`, `.obj`) and `--preview` leave hidden objects out too (the `.stl`
+  file stays byte-equal to `export_stl`); with every object hidden they
+  refuse with a hint that says so. Bakes, `place` and `check_contacts`
+  still see hidden objects (unlike Blender's render visibility).
+- **Changed (breaking for struct literals and exhaustive matches):**
+  `Command::ExportGlb` and `Command::ExportStl` gained the field
+  `include_hidden` (add `include_hidden: None`); `Command` gained the
+  variant `SetVisibility` (exhaustive `match`es need an arm);
+  `SceneRow`, `QueryOutput`, `CommandResult` and `ObjectSummary` gained
+  the public field `hidden` (`ObjectSummary` has no `Default`: add
+  `hidden: false`; the others can use `..Default::default()`), and
+  `SessionObject` gained the public field `hidden` (read it; objects are
+  made by the session).
 - **Live boolean modifier** (`{"type":"boolean","with":"cutter","mode":"difference"}`
   in `add_modifier`, `set_modifier`, `set_modifiers`): a non-destructive
   union, difference or intersection with another object, read as it is
