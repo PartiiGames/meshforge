@@ -250,3 +250,52 @@ fn json_roundtrip() {
             .unwrap();
     assert!(e.kind.validate().is_ok());
 }
+
+/// A position-only stage shares its input's topology, layers and weights
+/// (copy-on-write), and writing to either side later never shows on the
+/// other.
+#[test]
+fn position_only_stage_shares_topology() {
+    use crate::attr::{AttrDomain, AttrKind, UV0};
+    use crate::cow::CowVec;
+    let mut base = Mesh::cube(2.0);
+    base.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
+    let e0 = base.edges().next().unwrap();
+    base.set_seam(e0, true);
+    let mut st = ModifierStack::new();
+    st.push(ModifierKind::Transform {
+        translate: [1.0, 0.0, 0.0],
+        rotate_deg: [0.0, 0.0, 30.0],
+        scale: [1.0, 2.0, 1.0],
+    });
+    let ev = st.evaluate(&base);
+    let out = &*ev.mesh;
+    assert!(CowVec::ptr_eq(&out.he, &base.he));
+    assert!(CowVec::ptr_eq(&out.v_he, &base.v_he));
+    assert!(CowVec::ptr_eq(&out.f_he, &base.f_he));
+    assert!(CowVec::ptr_eq(&out.seams, &base.seams));
+    assert!(core::ptr::eq(
+        out.attr(AttrDomain::Corner, UV0).unwrap(),
+        base.attr(AttrDomain::Corner, UV0).unwrap()
+    ));
+    assert_ne!(out.positions(), base.positions());
+
+    // Writes after the share stay on their own side.
+    let before = mesh_content_hash(&base);
+    let snap = base.clone();
+    let mut edited = (*ev.mesh).clone();
+    crate::ops::subdivide_catmull_clark(&mut edited, 1);
+    if let Some(crate::attr::AttrData::Vec2(uv)) = edited.attr_mut(AttrDomain::Corner, UV0) {
+        uv[0] = [0.5, 0.5];
+    }
+    edited.set_seam(e0, false);
+    assert_eq!(mesh_content_hash(&base), before);
+    assert_eq!(base, snap);
+    assert!(edited.num_faces() > base.num_faces());
+    // Editing the base leaves the cached stage alone.
+    let stage = mesh_content_hash(&ev.mesh);
+    base.add_vertex([9.0, 9.0, 9.0]);
+    base.set_seam(e0, false);
+    assert_eq!(mesh_content_hash(&ev.mesh), stage);
+    assert!(!CowVec::ptr_eq(&ev.mesh.v_he, &base.v_he));
+}

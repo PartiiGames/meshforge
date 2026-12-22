@@ -164,7 +164,7 @@ fn layers_from(l: &AttrLayers, n: usize, at: impl Fn(usize) -> Src + Copy) -> At
         layers: l
             .layers
             .iter()
-            .map(|(name, d)| (name.clone(), layer_from(d, n, at)))
+            .map(|(name, d)| (name.clone(), layer_from(d, n, at).into()))
             .collect(),
     }
 }
@@ -223,7 +223,7 @@ pub(crate) fn rebuild(src: &Mesh, soup: &Soup) -> (Mesh, BuildReport) {
             }
         }
         if any {
-            out.seams = seams;
+            out.seams = seams.into();
         }
     }
     // Sharp edges, the same way.

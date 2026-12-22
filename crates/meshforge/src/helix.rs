@@ -550,10 +550,10 @@ fn tube_mesh(p: Vec<Point3>, path: &[Point3], ring: &[(f32, f32)], capped: bool)
         }
     }
     let mut m = Mesh {
-        v_he,
+        v_he: v_he.into(),
         pos: p,
-        he,
-        f_he,
+        he: he.into(),
+        f_he: f_he.into(),
         ..Mesh::default()
     };
     m.set_attr(AttrDomain::Corner, UV0, uv)

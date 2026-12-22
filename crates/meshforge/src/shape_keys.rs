@@ -281,7 +281,7 @@ pub fn transform_offsets(mesh: &mut Mesh, lin: &[[f32; 3]; 3], verts: Option<&[u
         if !n.starts_with(LAYER_PREFIX) {
             continue;
         }
-        let AttrData::Vec3(o) = d else { continue };
+        let AttrData::Vec3(o) = &mut **d else { continue };
         any = true;
         let f = |x: [f32; 3]| -> [f32; 3] {
             core::array::from_fn(|i| lin[i][0] * x[0] + lin[i][1] * x[1] + lin[i][2] * x[2])

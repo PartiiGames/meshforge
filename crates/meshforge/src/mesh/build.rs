@@ -302,10 +302,10 @@ impl Mesh {
             nonmanifold_edges: 0,
         };
         let mesh = Mesh {
-            v_he,
+            v_he: v_he.into(),
             pos: positions,
-            he,
-            f_he,
+            he: he.into(),
+            f_he: f_he.into(),
             ..Mesh::default()
         };
         Ok((mesh, report))
@@ -418,9 +418,9 @@ fn build_tiled(
         nonmanifold_edges: r0.nonmanifold_edges * tiles,
     };
     let mesh = Mesh {
-        v_he,
-        he,
-        f_he,
+        v_he: v_he.into(),
+        he: he.into(),
+        f_he: f_he.into(),
         ..Mesh::default()
     };
     Some((mesh, report))
@@ -968,10 +968,10 @@ fn build_counted_with(
         None
     };
     let mesh = Mesh {
-        v_he,
+        v_he: v_he.into(),
         pos,
-        he,
-        f_he,
+        he: he.into(),
+        f_he: f_he.into(),
         ..Mesh::default()
     };
     Ok((mesh, report, counts))

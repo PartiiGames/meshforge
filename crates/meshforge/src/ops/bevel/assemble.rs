@@ -372,7 +372,7 @@ pub(crate) fn copied_vertex_layers(m: &Mesh) -> (AttrLayers, Option<SkinWeights>
     let mut layers = map_layers(&m.vattrs, nv, |i| Src::Blend(&rec[i..i + 1]));
     for (name, d) in &mut layers.layers {
         if name == NORMAL {
-            if let AttrData::Vec3(v) = d {
+            if let AttrData::Vec3(v) = &mut **d {
                 for n in v.iter_mut() {
                     *n = normalize(*n);
                 }
@@ -416,7 +416,7 @@ fn map_layers<'a>(
         layers: src
             .layers
             .iter()
-            .map(|(name, d)| (name.clone(), map_layer(d, n, &get)))
+            .map(|(name, d)| (name.clone(), map_layer(d, n, &get).into()))
             .collect(),
     }
 }

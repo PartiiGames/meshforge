@@ -453,7 +453,7 @@ fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
                 .enumerate()
                 .map(|(i, (name, d))| {
                     let r = rest.and_then(|r| r.layers.get(i)).map(|x| &x.1);
-                    (name.clone(), cat(d, r, t))
+                    (name.clone(), cat(d, r.map(|x| &**x), t).into())
                 })
                 .collect(),
         }
@@ -478,10 +478,10 @@ fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
         _ => None,
     };
     Some(Mesh {
-        v_he,
+        v_he: v_he.into(),
         pos,
-        he,
-        f_he,
+        he: he.into(),
+        f_he: f_he.into(),
         dead_v: 0,
         dead_e: 0,
         dead_f: 0,
@@ -490,13 +490,13 @@ fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
         fattrs: rep(&n0.fattrs, None),
         weights,
         seams: if n0.seams.is_empty() {
-            Vec::new()
+            Default::default()
         } else {
             let ne = nh / 2;
             (0..ne * t).map(|k| n0.seam_raw(k % ne)).collect()
         },
         sharp: if n0.sharp.is_empty() {
-            Vec::new()
+            Default::default()
         } else {
             let ne = nh / 2;
             (0..ne * t).map(|k| n0.sharp_raw(k % ne)).collect()

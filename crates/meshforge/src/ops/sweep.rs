@@ -1152,7 +1152,13 @@ fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]
         }
     }
     let f_he: Vec<u32> = (0..nf).map(|f| c2h[offsets[f] as usize]).collect();
-    let mut mesh = Mesh { v_he, pos, he, f_he, ..Mesh::default() };
+    let mut mesh = Mesh {
+        v_he: v_he.into(),
+        pos,
+        he: he.into(),
+        f_he: f_he.into(),
+        ..Mesh::default()
+    };
     let layer = mesh
         .add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2)
         .as_vec2_mut()

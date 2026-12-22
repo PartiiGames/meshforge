@@ -18,6 +18,8 @@
 //! Positions are not a layer (they are always present); skin weights are not a
 //! layer either (they are sparse, see [`SkinWeights`](crate::SkinWeights)).
 
+use crate::cow::CowBox;
+
 /// Conventional layer name for normals (corner or vertex domain).
 pub const NORMAL: &str = "normal";
 /// Conventional layer name for the first UV set (corner domain). Further sets: `uv1`, `uv2`, ...
@@ -268,32 +270,33 @@ fn bits<const N: usize>(a: &[f32; N]) -> [u32; N] {
     a.map(f32::to_bits)
 }
 
-/// The named layers of one domain.
+/// The named layers of one domain. Each layer is copy-on-write, so a mesh
+/// clone shares them until one is written.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AttrLayers {
-    pub(crate) layers: Vec<(String, AttrData)>,
+    pub(crate) layers: Vec<(String, CowBox<AttrData>)>,
 }
 
 impl AttrLayers {
     pub(crate) fn get(&self, name: &str) -> Option<&AttrData> {
-        self.layers.iter().find(|(n, _)| n == name).map(|(_, d)| d)
+        self.layers.iter().find(|(n, _)| n == name).map(|(_, d)| &**d)
     }
     pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut AttrData> {
         self.layers
             .iter_mut()
             .find(|(n, _)| n == name)
-            .map(|(_, d)| d)
+            .map(|(_, d)| &mut **d)
     }
     pub(crate) fn insert(&mut self, name: &str, data: AttrData) {
-        if let Some(d) = self.get_mut(name) {
-            *d = data;
+        if let Some((_, d)) = self.layers.iter_mut().find(|(n, _)| n == name) {
+            *d = CowBox::new(data);
         } else {
-            self.layers.push((name.to_string(), data));
+            self.layers.push((name.to_string(), CowBox::new(data)));
         }
     }
     pub(crate) fn remove(&mut self, name: &str) -> Option<AttrData> {
         let i = self.layers.iter().position(|(n, _)| n == name)?;
-        Some(self.layers.remove(i).1)
+        Some(self.layers.remove(i).1.into_inner())
     }
     pub(crate) fn push_default(&mut self) {
         for (_, d) in &mut self.layers {
@@ -316,7 +319,7 @@ impl AttrLayers {
     }
     pub(crate) fn gather(&mut self, src: &[u32]) {
         for (_, d) in &mut self.layers {
-            *d = d.gather(src);
+            *d = CowBox::new(d.gather(src));
         }
     }
 }

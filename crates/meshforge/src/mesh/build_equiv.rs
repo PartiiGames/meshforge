@@ -317,10 +317,10 @@ fn old_build(
         None
     };
     let mesh = Mesh {
-        v_he,
+        v_he: v_he.into(),
         pos,
-        he,
-        f_he,
+        he: he.into(),
+        f_he: f_he.into(),
         ..Mesh::default()
     };
     Ok((mesh, report))

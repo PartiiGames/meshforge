@@ -560,7 +560,7 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
             .vattrs
             .layers
             .iter()
-            .map(|(n, d)| (n.clone(), stencil_layer(m, &kinds, d, nv_out)))
+            .map(|(n, d)| (n.clone(), stencil_layer(m, &kinds, d, nv_out).into()))
             .collect(),
     };
     let cattrs = AttrLayers {
@@ -568,7 +568,7 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
             .cattrs
             .layers
             .iter()
-            .map(|(n, d)| (n.clone(), corner_layer(m, d, ne, &corner_he, nh_out)))
+            .map(|(n, d)| (n.clone(), corner_layer(m, d, ne, &corner_he, nh_out).into()))
             .collect(),
     };
     let fattrs = AttrLayers {
@@ -576,7 +576,7 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
             .fattrs
             .layers
             .iter()
-            .map(|(n, d)| (n.clone(), d.gather(&parent)))
+            .map(|(n, d)| (n.clone(), d.gather(&parent).into()))
             .collect(),
     };
     let weights = m.weights.as_ref().map(|w| stencil_weights(m, &kinds, w));
@@ -593,10 +593,10 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
     };
 
     let out = Mesh {
-        v_he,
+        v_he: v_he.into(),
         pos,
-        he,
-        f_he,
+        he: he.into(),
+        f_he: f_he.into(),
         dead_v: 0,
         dead_e: 0,
         dead_f: 0,
@@ -604,8 +604,8 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
         cattrs,
         fattrs,
         weights,
-        seams,
-        sharp,
+        seams: seams.into(),
+        sharp: sharp.into(),
     };
     (out, parent)
 }

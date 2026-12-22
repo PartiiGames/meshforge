@@ -430,7 +430,7 @@ fn approx_mesh_bytes(m: &Mesh) -> usize {
     let mut b = m.vertex_slots() * 16 + m.halfedge_slots() * 16 + m.face_slots() * 4;
     for layers in [&m.vattrs, &m.cattrs, &m.fattrs] {
         for (_, d) in &layers.layers {
-            let w = match d {
+            let w = match &**d {
                 AttrData::F32(_) | AttrData::I32(_) => 4,
                 AttrData::Vec2(_) => 8,
                 AttrData::Vec3(_) => 12,

@@ -366,8 +366,8 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
     // in every key, so the axis component of their offsets goes.
     for (n, d) in &mut mesh.vattrs.layers {
         if n.starts_with(crate::shape_keys::LAYER_PREFIX) {
-            flip(Some(&mut *d), nv..nv + vsrc.len(), &[]);
-            if let AttrData::Vec3(o) = d {
+            flip(Some(&mut **d), nv..nv + vsrc.len(), &[]);
+            if let AttrData::Vec3(o) = &mut **d {
                 for v in 0..nv {
                     if merged[v] {
                         o[v][ax] = 0.0;

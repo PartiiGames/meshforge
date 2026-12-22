@@ -27,13 +27,14 @@ impl Mesh {
         let i = e.index();
         if sharp {
             if self.sharp.len() <= i {
-                self.sharp.resize(self.halfedge_slots() / 2, false);
+                let n = self.halfedge_slots() / 2;
+                self.sharp.resize(n, false);
             }
             self.sharp[i] = true;
         } else {
             self.sharp[i] = false;
             if !self.sharp.iter().any(|&b| b) {
-                self.sharp = Vec::new();
+                self.sharp = Default::default();
             }
         }
         true
@@ -66,7 +67,7 @@ impl Mesh {
 
     /// Clears every sharp flag.
     pub fn clear_sharp(&mut self) {
-        self.sharp = Vec::new();
+        self.sharp = Default::default();
     }
 
     /// Raw flag of edge slot `e` (no liveness check), for ops.
@@ -81,8 +82,8 @@ impl Mesh {
             if !sharp {
                 return;
             }
-            self.sharp
-                .resize((self.halfedge_slots() / 2).max(e + 1), false);
+            let n = (self.halfedge_slots() / 2).max(e + 1);
+            self.sharp.resize(n, false);
         }
         self.sharp[e] = sharp;
     }

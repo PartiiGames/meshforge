@@ -13,6 +13,14 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Cheaper mesh copies (internal, no output change).** A `Mesh` now keeps
+  its connectivity, attribute layers (each layer on its own), seams, sharp
+  edges and skin weights copy-on-write: cloning a mesh shares them, and the
+  first write to a shared array copies that array only. Positions are still
+  copied with the mesh. A modifier stage that only moves vertices (such as
+  `transform`) therefore copies positions and shares the rest of its input,
+  in time and memory. Every result is bit-identical; the public API is
+  unchanged.
 - **Boolean work cap bounds the intersection pass.** `BooleanOptions::max_faces`
   (the `boolean` command's `max_faces`, and the modifier stack's work cap
   of 16 x `max_faces`, at least 65,536 triangles) used to be checked only

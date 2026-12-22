@@ -91,7 +91,7 @@ pub fn join_meshes(parts: &[&Mesh]) -> Result<Mesh, JoinError> {
     let new_layers = |l: &[(String, AttrKind)]| AttrLayers {
         layers: l
             .iter()
-            .map(|(n, k)| (n.clone(), AttrData::new(*k, 0)))
+            .map(|(n, k)| (n.clone(), AttrData::new(*k, 0).into()))
             .collect(),
     };
     out.vattrs = new_layers(&vl);

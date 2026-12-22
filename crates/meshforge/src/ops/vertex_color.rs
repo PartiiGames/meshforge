@@ -268,7 +268,7 @@ mod tests {
             AttrData::F32(vec![0.0; 24]),
         ] {
             let mut m = Mesh::cube(1.0);
-            m.cattrs.layers.push((COLOR0.to_string(), data));
+            m.cattrs.layers.push((COLOR0.to_string(), data.into()));
             let n = paint_vertex_colors(
                 &mut m,
                 PaintRegion::All,

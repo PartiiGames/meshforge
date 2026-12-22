@@ -655,7 +655,7 @@ fn collapse_impl(
         layers: l
             .layers
             .iter()
-            .map(|(n, d)| (n.clone(), d.gather(src)))
+            .map(|(n, d)| (n.clone(), d.gather(src).into()))
             .collect(),
     };
     out.vattrs = gather(&m.vattrs, &vsrc);

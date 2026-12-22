@@ -144,7 +144,7 @@ fn auto_smooth_fnorm(m: &mut Mesh, angle_deg: f32, keep_sharp: bool, fnorm: &[Ve
     if m.sharp.is_empty() {
         let n = marks.iter().filter(|&&b| b).count();
         if n > 0 {
-            m.sharp = marks;
+            m.sharp = marks.into();
         }
         return n;
     }
@@ -266,7 +266,7 @@ pub fn hard_edges(m: &Mesh) -> Vec<bool> {
     let flat = flat_layer(m).filter(|l| l.iter().any(|&x| x != 0));
     let Some(flat) = flat else {
         // Sharp edges alone: the flags are the hard edges (short is fine).
-        return m.sharp.clone();
+        return m.sharp.to_vec();
     };
     let ne = m.he.len() / 2;
     let flat_face = |h: usize| {
@@ -1122,7 +1122,7 @@ fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
         layers: l
             .layers
             .iter()
-            .map(|(n, d)| (n.clone(), d.gather(src)))
+            .map(|(n, d)| (n.clone(), d.gather(src).into()))
             .collect(),
     };
     out.vattrs = gather(&m.vattrs, &vsrc);

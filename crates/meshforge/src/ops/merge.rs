@@ -165,7 +165,7 @@ pub fn merge_vertices_by_distance(
         layers: l
             .layers
             .iter()
-            .map(|(n, d)| (n.clone(), d.gather(src)))
+            .map(|(n, d)| (n.clone(), d.gather(src).into()))
             .collect(),
     };
     out.vattrs = gather(&mesh.vattrs, &vsrc);

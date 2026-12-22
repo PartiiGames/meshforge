@@ -10,6 +10,10 @@
 //! Deleting an element tombstones its slot; handles of all other elements stay
 //! valid. Slots are never reused until [`Mesh::compact`] renumbers everything
 //! and returns a [`Remap`]. See `docs/mesh-core.md`.
+//!
+//! Everything but positions is copy-on-write (`crate::cow`): cloning a mesh
+//! shares connectivity, attribute layers, seams, sharp flags and weights,
+//! and the first write to a shared array copies that array alone.
 
 mod build;
 pub(crate) mod edit;
@@ -24,6 +28,7 @@ pub use edit::{Remap, TopologyError};
 pub use validate::ValidationError;
 
 use crate::attr::{AttrData, AttrDomain, AttrKind, AttrLayers};
+use crate::cow::CowVec;
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::math::Point3;
 use crate::skin::SkinWeights;
@@ -50,11 +55,11 @@ pub(crate) struct HalfEdge {
 pub struct Mesh {
     /// Outgoing half-edge per vertex; boundary half-edge if the vertex is on a
     /// boundary; `NONE` if isolated; `DEAD` if deleted.
-    pub(crate) v_he: Vec<u32>,
+    pub(crate) v_he: CowVec<u32>,
     pub(crate) pos: Vec<Point3>,
-    pub(crate) he: Vec<HalfEdge>,
+    pub(crate) he: CowVec<HalfEdge>,
     /// One half-edge per face, `DEAD` if deleted.
-    pub(crate) f_he: Vec<u32>,
+    pub(crate) f_he: CowVec<u32>,
     pub(crate) dead_v: u32,
     pub(crate) dead_e: u32,
     pub(crate) dead_f: u32,
@@ -65,10 +70,10 @@ pub struct Mesh {
     /// Marked UV seams, one flag per edge slot (`mesh/seam.rs`). Empty
     /// when the mesh has no seams; shorter than the edge slots when edges
     /// were added after the last mark (the rest are not seams).
-    pub(crate) seams: Vec<bool>,
+    pub(crate) seams: CowVec<bool>,
     /// Sharp edges, one flag per edge slot (`mesh/sharp.rs`); stored like
     /// `seams`.
-    pub(crate) sharp: Vec<bool>,
+    pub(crate) sharp: CowVec<bool>,
 }
 
 impl Mesh {

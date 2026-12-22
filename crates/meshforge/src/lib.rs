@@ -53,6 +53,7 @@ pub mod gpu;
 #[cfg(feature = "hair")]
 pub mod hair;
 pub mod hair_cards;
+pub(crate) mod cow;
 mod handles;
 pub(crate) mod hash;
 pub mod helix;

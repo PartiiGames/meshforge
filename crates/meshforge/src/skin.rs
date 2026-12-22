@@ -8,6 +8,7 @@
 
 use crate::math::{mat4_inverse, mat4_mul, mat4_transform_point, Mat4, Point3, MAT4_IDENTITY};
 use std::fmt;
+use crate::cow::CowVec;
 
 /// Hard upper bound of influences per vertex.
 pub const MAX_INFLUENCES: usize = 8;
@@ -62,8 +63,9 @@ struct Span {
 /// reclaimed by [`SkinWeights::compact_storage`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkinWeights {
-    spans: Vec<Span>,
-    data: Vec<Influence>,
+    // Copy-on-write: a mesh clone shares the weights until one is written.
+    spans: CowVec<Span>,
+    data: CowVec<Influence>,
     garbage: usize,
 }
 
@@ -71,8 +73,8 @@ impl SkinWeights {
     /// Weights for `n` vertices, all without influences.
     pub fn new(n: usize) -> Self {
         SkinWeights {
-            spans: vec![Span::default(); n],
-            data: Vec::new(),
+            spans: vec![Span::default(); n].into(),
+            data: Vec::new().into(),
             garbage: 0,
         }
     }
@@ -243,8 +245,8 @@ impl SkinWeights {
             .map(|&s| self.spans[s as usize].len as usize)
             .sum();
         let mut out = SkinWeights {
-            spans: Vec::with_capacity(src.len()),
-            data: Vec::with_capacity(total),
+            spans: Vec::with_capacity(src.len()).into(),
+            data: Vec::with_capacity(total).into(),
             garbage: 0,
         };
         for &s in src {
@@ -280,8 +282,8 @@ impl SkinWeights {
     /// holding `influences` in all.
     pub(crate) fn with_capacity(vertices: usize, influences: usize) -> Self {
         SkinWeights {
-            spans: Vec::with_capacity(vertices),
-            data: Vec::with_capacity(influences),
+            spans: Vec::with_capacity(vertices).into(),
+            data: Vec::with_capacity(influences).into(),
             garbage: 0,
         }
     }

@@ -24,13 +24,14 @@ impl Mesh {
         let i = e.index();
         if seam {
             if self.seams.len() <= i {
-                self.seams.resize(self.halfedge_slots() / 2, false);
+                let n = self.halfedge_slots() / 2;
+                self.seams.resize(n, false);
             }
             self.seams[i] = true;
         } else {
             self.seams[i] = false;
             if !self.seams.iter().any(|&b| b) {
-                self.seams = Vec::new();
+                self.seams = Default::default();
             }
         }
         true
@@ -63,7 +64,7 @@ impl Mesh {
 
     /// Clears every seam.
     pub fn clear_seams(&mut self) {
-        self.seams = Vec::new();
+        self.seams = Default::default();
     }
 
     /// Raw flag of edge slot `e` (no liveness check), for ops.
@@ -78,8 +79,8 @@ impl Mesh {
             if !seam {
                 return;
             }
-            self.seams
-                .resize((self.halfedge_slots() / 2).max(e + 1), false);
+            let n = (self.halfedge_slots() / 2).max(e + 1);
+            self.seams.resize(n, false);
         }
         self.seams[e] = seam;
     }

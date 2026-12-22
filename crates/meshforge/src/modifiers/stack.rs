@@ -1245,7 +1245,7 @@ pub fn mesh_content_hash(m: &Mesh) -> u64 {
         for (name, d) in &layers.layers {
             h.write(name.as_bytes());
             h.write_u8(0xff);
-            match d {
+            match &**d {
                 AttrData::F32(v) => v.iter().for_each(|x| h.write_u32(x.to_bits())),
                 AttrData::I32(v) => v.iter().for_each(|x| h.write_i32(*x)),
                 AttrData::Vec2(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),

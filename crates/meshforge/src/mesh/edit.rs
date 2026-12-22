@@ -116,14 +116,15 @@ impl Mesh {
     /// Appends a new edge `a -> b` with both halves on the boundary and
     /// unlinked (`next`/`prev` = NONE). Caller must link it. Returns `a -> b`.
     pub(crate) fn new_edge(&mut self, a: u32, b: u32) -> u32 {
-        let h = self.he.len() as u32;
-        self.he.push(HalfEdge {
+        let he = self.he.make_mut();
+        let h = he.len() as u32;
+        he.push(HalfEdge {
             from: a,
             next: NONE,
             prev: NONE,
             face: NONE,
         });
-        self.he.push(HalfEdge {
+        he.push(HalfEdge {
             from: b,
             next: NONE,
             prev: NONE,
@@ -136,8 +137,10 @@ impl Mesh {
 
     #[inline]
     pub(crate) fn link(&mut self, h: u32, n: u32) {
-        self.he[h as usize].next = n;
-        self.he[n as usize].prev = h;
+        // One copy-on-write check for both writes.
+        let he = self.he.make_mut();
+        he[h as usize].next = n;
+        he[n as usize].prev = h;
     }
 
     /// Makes `v_he[v]` a boundary half-edge if `v` has one.
@@ -273,8 +276,9 @@ impl Mesh {
         let f = self.f_he.len() as u32;
         self.f_he.push(hs[0]);
         self.fattrs.push_default();
+        let he = self.he.make_mut();
         for &h in &hs {
-            self.he[h as usize].face = f;
+            he[h as usize].face = f;
         }
 
         let mut links: Vec<(u32, u32)> = Vec::with_capacity(3 * n);
@@ -310,8 +314,10 @@ impl Mesh {
             }
             links.push((inner_prev, inner_next));
         }
+        let he = self.he.make_mut();
         for (h, nx) in links {
-            self.link(h, nx);
+            he[h as usize].next = nx;
+            he[nx as usize].prev = h;
         }
         for &v in verts {
             self.adjust_outgoing(v.0);
@@ -471,9 +477,9 @@ impl Mesh {
                 .map(|&h| self.seam_raw(h as usize / 2))
                 .collect();
             self.seams = if seams.iter().any(|&b| b) {
-                seams
+                seams.into()
             } else {
-                Vec::new()
+                Default::default()
             };
         }
         if !self.sharp.is_empty() {
@@ -483,15 +489,15 @@ impl Mesh {
                 .map(|&h| self.sharp_raw(h as usize / 2))
                 .collect();
             self.sharp = if sharp.iter().any(|&b| b) {
-                sharp
+                sharp.into()
             } else {
-                Vec::new()
+                Default::default()
             };
         }
-        self.he = he;
-        self.v_he = v_he;
+        self.he = he.into();
+        self.v_he = v_he.into();
         self.pos = pos;
-        self.f_he = f_he;
+        self.f_he = f_he.into();
         self.dead_v = 0;
         self.dead_e = 0;
         self.dead_f = 0;
