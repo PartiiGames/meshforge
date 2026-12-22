@@ -24,7 +24,7 @@ pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
 };
 pub use stack::{
-    array_options, mesh_content_hash, predict_boolean_faces, ArrayExtra, AxisArg,
+    array_options, is_limit_refusal, mesh_content_hash, predict_boolean_faces, ArrayExtra, AxisArg,
     BooleanModifierMode, Evaluation, ModAxis, Modifier, ModifierEntry, ModifierKind,
     ModifierOutput, ModifierParamError, ModifierStack, Operand, StageInfo,
 };

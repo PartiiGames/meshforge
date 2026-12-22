@@ -41,13 +41,16 @@ For game code written against rc.1, the short upgrade guide is
   boolean is also held to `max_faces` as it runs
   (`ModifierStack::set_face_limit`: each stage's real output is checked,
   other stages are also predicted on their real input, and a boolean's
-  work is capped at 16 x `max_faces`); a stage refused this way is listed
-  in the reply's `warnings`. An object loses the limit when its last
+  work is capped at 4 x `max_faces`, at least 65,536 triangles); a stage
+  refused this way is listed in the reply's `warnings`, again on each
+  command that edits that object, on `set_limits` and when one of its
+  operands grows, while the refusal stands
+  (library: `modifiers::is_limit_refusal`). An object loses the limit when its last
   boolean goes. Rebinding after a command skips hosts and operands whose
   state is unchanged (a nested host's stamp includes its limit); a host
   changed only through its operand skips the coordinate check only when
   every stage from its boolean on is a boolean, subdivide, merge or
-  mirror. Library: `ModifierKind::Boolean`,
+  mirror, and not after `set_limits` or when one of its operands grew. Library: `ModifierKind::Boolean`,
   `BooleanModifierMode`, `ModifierStack::set_operand` / `set_operand_from` /
   `Operand` (bindings are derived state like the stage cache); `ModifierKind::apply` alone
   refuses a boolean (no operand). Exact and watertight, as the `boolean`

@@ -925,8 +925,10 @@ the result's ids are new. Rules:
   stage of an object with a boolean modifier is held to `max_faces` as it
   runs: each stage's real output is checked (array, subdivide and the
   others are also predicted from their real input, and a boolean's work
-  is capped at 16 x `max_faces`). A stage over it passes its input
-  through with an error, and the reply's `warnings` name it. An operand
+  is capped at 4 x `max_faces`, at least 65,536 triangles). A stage over
+  it passes its input through with an error, and the reply's `warnings`
+  name it (again on each command that edits that object, on `set_limits`,
+  and when one of its operands grows, while the refusal stands). An operand
   edit that takes the session past `max_total_faces` warns once (not
   again while it stays over).
 - The operand object stays in the scene and in `export_glb`; leave it out

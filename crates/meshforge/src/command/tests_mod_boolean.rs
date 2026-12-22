@@ -723,6 +723,13 @@ fn a_shared_cutter_edit_warns_about_the_total() {
     );
     assert!(changed(&r).contains(&"h0".to_string()), "{r}");
     assert!(!r["warnings"].to_string().contains("over max_total_faces"), "{r}");
+    // Undo goes back under; redo takes the session past it again and
+    // warns, as the command did.
+    let r = ok(&mut s, json!({"op":"undo","steps":2}));
+    assert!(!r["warnings"].to_string().contains("over max_total_faces"), "{r}");
+    assert!(s.total_faces() <= 6000);
+    let r = ok(&mut s, json!({"op":"redo","steps":2}));
+    assert!(r["warnings"].to_string().contains("over max_total_faces"), "{r}");
 }
 
 /// High-segment cutters: the estimate stays at or above the real count,
@@ -1049,4 +1056,58 @@ fn a_stage_refused_by_the_limit_is_warned() {
     assert!(w.contains("'ball' modifier 1 (bevel): the stage would make about"), "{r}");
     let e = stage_errors(&s, "ball");
     assert_eq!(e.len(), 1, "{e:?}");
+    // A modifier command on the host lists the stage once (its own
+    // "failed and was skipped" line, not a second limit line).
+    let r = ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"ball","index":1,"modifier":{"type":"bevel","width":0.006,"segments":64,"angle_deg":50}}),
+    );
+    let w = r["warnings"].to_string();
+    assert_eq!(w.matches("modifier 1 (bevel)").count(), 1, "{r}");
+    assert!(w.contains("failed and was skipped: the stage would make about"), "{r}");
+}
+
+/// A boolean-only host (nothing after the boolean moves geometry) is
+/// still evaluated after set_limits and after one of its operands grows,
+/// so a stage the limit refuses there is reported. The typed apply builds
+/// no summary, so the stage cache shows whether the check evaluated it.
+#[test]
+fn boolean_only_hosts_are_checked_after_limits_and_growth() {
+    let typed = |s: &mut Session, v: Value| {
+        let c: Command = serde_json::from_value(v).unwrap();
+        s.apply(c).unwrap()
+    };
+    let mut s = Session::new();
+    plate_and_cutter(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"cutter","mode":"difference"}}),
+    );
+    let cached = |s: &Session| {
+        let o = s.object("plate").unwrap();
+        o.modifiers.evaluate(&o.mesh).stages[0].cached
+    };
+    // A move of the cutter (no growth) is skipped ...
+    typed(&mut s, json!({"op":"transform","object":"cutter","target":"object","translate":[0.1,0,0]}));
+    assert!(!cached(&s));
+    // ... set_limits is not ...
+    let r = typed(&mut s, json!({"op":"set_limits","max_faces":150000}));
+    assert!(r.changed_objects.contains(&"plate".to_string()));
+    assert!(cached(&s));
+    // ... and neither is a cutter that grew.
+    typed(&mut s, json!({"op":"subdivide","object":"cutter","levels":1}));
+    assert!(cached(&s));
+    // Below the output: set_limits warns about the plate.
+    let real = s.object("plate").unwrap().evaluated().num_faces();
+    let r = ok(&mut s, json!({"op":"set_limits","max_faces":real - 1}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'plate'") && w.contains("max_faces"), "{r}");
+    assert!(stage_errors(&s, "plate").iter().all(|e| e.contains("max_faces")));
+    // A cutter grown past the limit warns too (1000: the 24-face cutter
+    // fits, about 320 estimated; the 384-face one does not, about 2700).
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    assert!(stage_errors(&s, "plate").is_empty());
+    let r = ok(&mut s, json!({"op":"subdivide","object":"cutter","levels":2}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'plate'") && w.contains("max_faces"), "{r}");
 }

@@ -250,11 +250,21 @@ fn the_face_limit_stops_boolean_and_later_stages() {
     assert_eq!(ev.stages[0].error, None);
     assert!(!ev.stages[0].cached);
     assert_eq!(ev.mesh.num_faces(), real);
-    // A limit far below the boolean's work bound (16 x the limit) stops
-    // the boolean before it runs.
+    // A small boolean is under the work cap's floor whatever the limit:
+    // a tiny limit refuses it on its output.
     st.set_face_limit(Some(8));
     let e = st.evaluate(&base).stages[0].error.clone().unwrap();
+    assert!(e.starts_with("the stage would make about"), "{e}");
+    // A big cutter's work bound (its triangles plus 12 per crossing, over
+    // 65,536 here) is past the cap: the boolean stops before it builds
+    // anything.
+    let mut big = ModifierStack::new();
+    big.push(boolean("c", BooleanModifierMode::Difference));
+    big.set_operand("c", Operand::Mesh(Arc::new(Mesh::cylinder(0.5, 4.0, 8192, true))));
+    big.set_face_limit(Some(8));
+    let e = big.evaluate(&base).stages[0].error.clone().unwrap();
     assert!(e.starts_with("the boolean's work bound"), "{e}");
+    assert!(crate::modifiers::is_limit_refusal(&e));
     st.set_face_limit(Some(real));
     // An array after the boolean is checked on its real input.
     st.push(ModifierKind::Array {

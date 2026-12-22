@@ -923,11 +923,31 @@ pub fn predict_boolean_faces(mesh: &Mesh, operand: &Mesh) -> usize {
 /// boolean's own bound counts the triangles of both whole operands plus
 /// 12 per intersection point, several times a typical result (a host of
 /// quads counts twice), so it only caps work; the limit itself is checked
-/// on the stage's real output.
-pub(crate) const BOOLEAN_WORK_FACTOR: usize = 16;
+/// on the stage's real output. The cap is checked after the boolean's
+/// intersection pass, which it does not bound.
+pub(crate) const BOOLEAN_WORK_FACTOR: usize = 4;
+
+/// The least work cap: a small boolean (a 256-segment bore through a cube
+/// has a bound of about 13k triangles, 17 times its result) is cheap
+/// whatever the limit, and an operand the session's estimate accepted
+/// must not then fail on the cap.
+pub(crate) const BOOLEAN_WORK_FLOOR: usize = 1 << 16;
+
+/// How a stage error the face limit caused starts (see
+/// [`is_limit_refusal`]).
+const LIMIT_PREFIX: &str = "the stage would make about";
+const WORK_PREFIX: &str = "the boolean's work bound";
+
+/// True if a stage error is a refusal by the stack's face limit
+/// ([`ModifierStack::set_face_limit`]).
+pub fn is_limit_refusal(error: &str) -> bool {
+    error.starts_with(LIMIT_PREFIX) || error.starts_with(WORK_PREFIX)
+}
 
 fn boolean_work_cap(limit: usize) -> usize {
-    limit.saturating_mul(BOOLEAN_WORK_FACTOR)
+    limit
+        .saturating_mul(BOOLEAN_WORK_FACTOR)
+        .max(BOOLEAN_WORK_FLOOR)
 }
 
 /// Runs a boolean stage: `mesh <mode> operand`.
@@ -1013,7 +1033,7 @@ fn apply_boolean_meshes(
                 estimated_faces,
                 limit,
             } => format!(
-                "the boolean's work bound ({estimated_faces} triangles) is over its cap {limit} ({BOOLEAN_WORK_FACTOR} x max_faces); it passed its input through (lower the operand's detail, or raise max_faces with set_limits)"
+                "{WORK_PREFIX} ({estimated_faces} triangles) is over its cap {limit} ({BOOLEAN_WORK_FACTOR} x max_faces, at least {BOOLEAN_WORK_FLOOR}); it passed its input through (lower the operand's detail, or raise max_faces with set_limits)"
             ),
             BooleanError::NotClosed {
                 operand: BooleanOperand::A,
@@ -1411,7 +1431,7 @@ impl ModifierStack {
         let limit = self.face_limit();
         let over = |faces: usize, limit: usize| {
             format!(
-                "the stage would make about {faces} faces, over max_faces {limit}; it passed its input through (lower this modifier's count/levels/segments or its operand's detail, or raise max_faces with set_limits)"
+                "{LIMIT_PREFIX} {faces} faces, over max_faces {limit}; it passed its input through (lower this modifier's count/levels/segments or its operand's detail, or raise max_faces with set_limits)"
             )
         };
         if let Some(limit) = limit {
@@ -1442,8 +1462,8 @@ impl ModifierStack {
     /// where the modifier can predict, and checked on its output) fails
     /// and passes its input through, like any failing stage. A boolean
     /// stage is checked on its output; its work is capped at
-    /// [`BOOLEAN_WORK_FACTOR`] times the limit
-    /// ([`ops::BooleanOptions::max_faces`]). Takes `&self`:
+    /// [`BOOLEAN_WORK_FACTOR`] times the limit, at least
+    /// [`BOOLEAN_WORK_FLOOR`] ([`ops::BooleanOptions::max_faces`]). Takes `&self`:
     /// derived state, like the operands; the limit is part of the stage
     /// cache keys. Returns true if it changed.
     pub fn set_face_limit(&self, limit: Option<usize>) -> bool {

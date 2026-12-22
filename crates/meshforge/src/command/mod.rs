@@ -408,6 +408,10 @@ pub struct Session {
     /// True while [`Session::apply_json`] runs (`rebound` then collects
     /// over the whole call; a direct [`Session::apply`] starts it afresh).
     in_json: bool,
+    /// Hosts one of whose boolean operands grew (or was newly refused for
+    /// size) during the current command: the coordinate check evaluates
+    /// them, so a stage the face limit refuses is reported.
+    grown: Vec<String>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -1089,6 +1093,7 @@ impl Session {
         }
         // Hosts rebound by a command that then fails are not reported.
         let mark = self.rebound.len();
+        self.grown.clear();
         let mut res = match cmd {
             Command::Undo { steps } => self.undo_redo(true, steps)?,
             Command::Redo { steps } => self.undo_redo(false, steps)?,
@@ -1120,8 +1125,13 @@ impl Session {
                     let mut w = Vec::new();
                     self.check_coordinates(op, &tx, &r.changed_objects, &mut w)?;
                     for x in w {
-                        if !r.warnings.contains(&x) {
-                            r.warnings.push(x);
+                        // A modifier command already lists its own
+                        // object's failed stages.
+                        let listed = r.object.as_deref() == Some(x.host.as_str())
+                            && r.modifiers.is_some();
+                        let text = x.text();
+                        if !listed && !r.warnings.contains(&text) {
+                            r.warnings.push(text);
                         }
                     }
                     Ok(r)
@@ -1156,7 +1166,7 @@ impl Session {
         op: &str,
         tx: &[Saved],
         also: &[String],
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<LimitRefusal>,
     ) -> Result<(), CommandError> {
         // Many items (a separate into thousands of parts): look names up
         // in a map built once, not one scan per item.
@@ -1186,8 +1196,14 @@ impl Session {
             let Some(i) = found else { continue };
             // Changed only through a boolean operand, with nothing after
             // the boolean that could move its result past its inputs
-            // (both already in range): no need to evaluate it here.
-            if k >= edited && self.bounded_by_inputs(i) {
+            // (both already in range): no need to evaluate it here. Not
+            // after set_limits or an operand that grew, which can make a
+            // stage pass the face limit (reported below).
+            if k >= edited
+                && op != "set_limits"
+                && !self.grown.contains(&name)
+                && self.bounded_by_inputs(i)
+            {
                 continue;
             }
             let o = &self.objects[i];
@@ -1527,6 +1543,7 @@ impl Session {
                 res.changed_objects.push(n);
             }
         }
+        res.warnings.extend(self.total_after_operands(b.grew));
         // Operands refused for size are reported again (the restored
         // bindings may match, so binding alone would not warn).
         for w in b
@@ -4982,9 +4999,21 @@ fn check_scale(s: [f32; 3]) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// Warnings for the stages of `name`'s evaluation that its face limit
-/// refused ([`crate::modifiers::ModifierStack::set_face_limit`]).
-fn limit_refusals(name: &str, ev: &crate::modifiers::Evaluation) -> Vec<String> {
+/// A stage of `host`'s evaluation that its face limit refused
+/// ([`crate::modifiers::ModifierStack::set_face_limit`]).
+struct LimitRefusal {
+    host: String,
+    text: String,
+}
+
+impl LimitRefusal {
+    fn text(&self) -> String {
+        self.text.clone()
+    }
+}
+
+/// The stages of `name`'s evaluation that its face limit refused.
+fn limit_refusals(name: &str, ev: &crate::modifiers::Evaluation) -> Vec<LimitRefusal> {
     ev.stages
         .iter()
         .enumerate()
@@ -4992,10 +5021,9 @@ fn limit_refusals(name: &str, ev: &crate::modifiers::Evaluation) -> Vec<String> 
             let e = st.error.as_deref()?;
             // The stage limit's own refusals; an operand refused at
             // binding was warned about when it was refused.
-            (e.starts_with("the stage would make about")
-                || e.starts_with("the boolean's work bound"))
-            .then(|| {
-                format!("'{name}' modifier {i} ({}): {e}", st.type_name)
+            crate::modifiers::is_limit_refusal(e).then(|| LimitRefusal {
+                host: name.to_string(),
+                text: format!("'{name}' modifier {i} ({}): {e}", st.type_name),
             })
         })
         .collect()
