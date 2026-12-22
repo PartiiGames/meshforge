@@ -336,6 +336,15 @@ pub enum ModifierKind {
         /// `union`, `difference` (input minus operand) or `intersection`.
         mode: BooleanModifierMode,
     },
+    /// Twist, bend, taper or stretch along an axis (Blender's Simple
+    /// Deform; see [`super::deform`]).
+    SimpleDeform(super::SimpleDeformParams),
+    /// Free-form deformation by a lattice of control points (Blender's
+    /// Lattice; see [`super::lattice`]).
+    Lattice(super::LatticeParams),
+    /// A sine-like wave over the surface (Blender's Wave; see
+    /// [`super::deform`]).
+    Wave(super::WaveParams),
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -368,6 +377,24 @@ fn bad(field: &'static str, reason: impl Into<String>) -> ModifierParamError {
         field,
         reason: reason.into(),
     }
+}
+
+/// The static field name of a lattice parameter error (`points[3].index`
+/// reports as `points`, with the full path in the reason).
+fn lattice_field(f: &str) -> &'static str {
+    const FIELDS: [&str; 6] = [
+        "resolution",
+        "interpolation",
+        "bounds_min",
+        "bounds_max",
+        "points",
+        "strength",
+    ];
+    FIELDS
+        .iter()
+        .find(|&&x| f == x || f.starts_with(&format!("{x}[")))
+        .copied()
+        .unwrap_or("points")
 }
 
 fn finite3(field: &'static str, v: Vec3) -> Result<(), ModifierParamError> {
@@ -449,6 +476,12 @@ impl ModifierKind {
                     return Err(bad("with", "must name the operand object"));
                 }
             }
+            ModifierKind::SimpleDeform(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Wave(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Lattice(p) => p.validate().map_err(|(f, r)| ModifierParamError {
+                field: lattice_field(&f),
+                reason: if lattice_field(&f) == f { r } else { format!("{f}: {r}") },
+            })?,
             ModifierKind::Custom(_) => {}
         }
         Ok(())
@@ -701,6 +734,9 @@ impl Modifier for ModifierKind {
             ModifierKind::Array { .. } => "array",
             ModifierKind::Solidify { .. } => "solidify",
             ModifierKind::Boolean { .. } => "boolean",
+            ModifierKind::SimpleDeform(_) => "simple_deform",
+            ModifierKind::Lattice(_) => "lattice",
+            ModifierKind::Wave(_) => "wave",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -727,7 +763,11 @@ impl Modifier for ModifierKind {
                     .saturating_mul(4usize.saturating_pow(levels.saturating_sub(1))),
             ),
             ModifierKind::Mirror { .. } => Some(f * 2),
-            ModifierKind::Merge { .. } | ModifierKind::Transform { .. } => Some(f),
+            ModifierKind::Merge { .. }
+            | ModifierKind::Transform { .. }
+            | ModifierKind::SimpleDeform(_)
+            | ModifierKind::Lattice(_)
+            | ModifierKind::Wave(_) => Some(f),
             ModifierKind::Bevel {
                 segments,
                 angle_deg,
@@ -897,6 +937,15 @@ impl Modifier for ModifierKind {
                 return Err(format!(
                     "with: a boolean modifier reads its operand '{with}' from its stack; evaluate it in a ModifierStack after set_operand"
                 ))
+            }
+            ModifierKind::SimpleDeform(p) => {
+                out.warnings = super::simple_deform(mesh, p)?.warnings;
+            }
+            ModifierKind::Lattice(p) => {
+                out.warnings = super::lattice_deform(mesh, p)?.warnings;
+            }
+            ModifierKind::Wave(p) => {
+                out.warnings = super::wave(mesh, p)?.warnings;
             }
             ModifierKind::Custom(c) => return c.apply(mesh),
         }

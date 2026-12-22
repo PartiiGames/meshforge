@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, TRS_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, LATTICE_POINT_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, TRS_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -160,6 +160,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "number[3|4][]" => array(type_schema("number[3|4]", f), None, None),
         "int[]" => array(scalar("int", f), None, None),
         "int[2]" => array(scalar("int", f), Some(2), Some(2)),
+        "int[3]" => array(scalar("int", f), Some(3), Some(3)),
         "string[]" => array(scalar("string", &plain), None, None),
         "string | string[]" => {
             json!({"anyOf": [scalar("string", &plain), type_schema("string[]", &plain)]})
@@ -179,6 +180,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "motion_key[]" => array(object_schema(MOTION_KEY_FIELDS, &[]), None, None),
         "cloth_region[]" => array(object_schema(CLOTH_REGION_FIELDS, &[]), None, None),
         "cloth_target_region[]" => array(object_schema(CLOTH_TARGET_REGION_FIELDS, &[]), None, None),
+        "lattice_point[]" => array(object_schema(LATTICE_POINT_FIELDS, &[]), None, None),
         "number | number[3]" => {
             json!({"anyOf": [scalar("number", f), type_schema("number[3]", f)]})
         }
@@ -399,6 +401,7 @@ const PRIMITIVES: &[(&str, &str)] = &[
         r#""[" ws ( number3 ( ws "," ws number3 )* )? ws "]""#,
     ),
     ("int2", r#""[" ws int ws "," ws int ws "]""#),
+    ("int3", r#""[" ws int ws "," ws int ws "," ws int ws "]""#),
     (
         "int2-list",
         r#""[" ws ( int2 ( ws "," ws int2 )* )? ws "]""#,
@@ -518,6 +521,7 @@ impl Gbnf {
             "number[3|4][]" => "number34-list".into(),
             "int[]" => "int-list".into(),
             "int[2]" => "int2".into(),
+            "int[3]" => "int3".into(),
             "string[]" => "string-list".into(),
             "string | string[]" => self.add(here, "string | string-list".into()),
             "int[2][]" => "int2-list".into(),
@@ -578,6 +582,14 @@ impl Gbnf {
                 let obj = self.object("cloth-target-region", &members);
                 self.add(
                     "cloth-target-region-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
+            "lattice_point[]" => {
+                let members = self.members("lattice-point", LATTICE_POINT_FIELDS);
+                let obj = self.object("lattice-point", &members);
+                self.add(
+                    "lattice-point-list".into(),
                     format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
                 )
             }

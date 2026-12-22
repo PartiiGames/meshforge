@@ -1,9 +1,12 @@
 //! Non-destructive modifiers and the ops that only exist as modifiers so far.
 //!
-//! [`array`] and [`solidify`] are plain mesh ops (also usable directly);
-//! the modifier stack lives in [`stack`].
+//! [`array`], [`solidify`] and the deforms ([`deform`]: simple deform and
+//! wave; [`lattice`]) are plain mesh ops (also usable directly); the
+//! modifier stack lives in [`stack`].
 
 mod array;
+pub mod deform;
+pub mod lattice;
 mod solidify;
 mod stack;
 
@@ -20,6 +23,12 @@ pub use array::{
     feature = "decimate"
 ))]
 pub(crate) use solidify::{solidify_with, SHELL_SOURCE};
+pub use deform::{
+    simple_deform, wave, DeformReport, SimpleDeformMode, SimpleDeformParams, WaveParams,
+};
+pub use lattice::{
+    lattice_deform, LatticeInterpolation, LatticeParams, LatticePoint, MAX_LATTICE_RESOLUTION,
+};
 pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
 };

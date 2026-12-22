@@ -928,6 +928,9 @@ optional `"enabled"` (default true):
 | `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]), `rotate_copies` (true); grid `count2`+`offset2`, `count3`+`offset3`; `merge_distance` (0) |
 | `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
 | `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
+| `simple_deform` | `mode` (`twist`, `bend`, `taper`, `stretch`); `angle_deg` (45; twist, bend) or `factor` (0.785398; taper, stretch), `axis` (`x`), `limits` ([0,1]), `origin` ([0,0,0]), `origin_rotate_deg` ([0,0,0]), `lock` ([]; taper, stretch) |
+| `lattice` | `resolution` ([2,2,2], 2..=64 each), `interpolation` (`bspline`; `linear`, `catmull_rom`, `cardinal`), `bounds_min`/`bounds_max` (the input's bounding box), `points` ([] of `{index:[i,j,k], offset:[x,y,z]}` or `{index, position:[x,y,z]}`), `strength` (1) |
+| `wave` | `height` (0.5), `width` (1.5), `narrowness` (1.5), `speed` (0.25), `time` (0, a frame), `time_offset` (0), `lifetime` (0 = forever), `damping_time` (10), `falloff_radius` (0 = none), `start` ([0,0]), `motion_x`/`motion_y` (true), `cyclic` (true), `along_normals` (false), `normal_axes` (["x","y","z"]) |
 
 A `boolean` modifier is a live boolean: it reads the `with` object as it is
 now, after that object's own modifiers, every time the stack is evaluated.
@@ -990,6 +993,55 @@ the result's ids are new. Rules:
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
   {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
   {"op":"set_visibility","object":"bore","hidden":true}
+]
+```
+
+The three **deform modifiers** move vertices and keep the mesh's
+topology and ids (stored normals are dropped and recomputed). They follow
+Blender's Simple Deform, Lattice and Wave modifiers, measured against
+headless Blender 5.0.1 to within float rounding:
+
+- `simple_deform` works in the frame of `origin` and `origin_rotate_deg`
+  (the location and XYZ Euler rotation of Blender's origin object; the
+  mesh's own frame when absent). `twist` turns about `axis` by `angle_deg`
+  across the mesh's extent along it; `bend` bends the mesh around `axis`
+  (`x` bends the z extent towards +y, `y` bends z towards +x, `z` bends x
+  towards +y) by `angle_deg`; `taper` scales across `axis` by
+  `1 + factor * t / extent`; `stretch` stretches along it by
+  `1 + factor / extent` and squashes across it. `t` is the coordinate
+  along the axis measured from the origin, so the origin's position
+  matters. `limits` (fractions of the extent, lower <= upper) bound the
+  part that deforms; the rest follows rigidly. `lock` keeps taper's or
+  stretch's coordinates on the named axes. A mesh with no extent within
+  the limits, or an angle or factor of 0, warns and passes through.
+- `lattice` spans `bounds_min`..`bounds_max` (default: the stage input's
+  bounding box, so it follows earlier modifiers) with
+  `resolution` points per axis, point `[i,j,k]` resting at
+  `min + (max - min) * [i/(u-1), j/(v-1), k/(w-1)]`. Each entry of
+  `points` moves one point by `offset`, or to `position`; the rest stay.
+  Every vertex moves by the weighted sum of the points' moves, so an
+  unmoved lattice changes nothing. `bspline` (Blender's default) smooths
+  and does not reach a moved point exactly; `linear`, `catmull_rom` and
+  `cardinal` pass through them. Points past the lattice's ends count as
+  the end point (Blender's rule too), so vertices outside the bounds move
+  with the nearest end layer.
+- `wave` lifts vertices along +Z (or along their normals with
+  `along_normals`, masked to `normal_axes`) by
+  `height * (exp(-(narrowness p)^2) - exp(-(narrowness width)^2))`, where
+  `p` is the distance from `start` (circular with both motions, signed
+  along one axis with one) minus `speed * (time - time_offset)`; only
+  `|p| < width` moves, or with `cyclic` every crest behind the front, one
+  every `2 * width`. `falloff_radius` fades it to 0 at that distance;
+  after `lifetime` frames it fades over `damping_time` frames. `time` is
+  the frame (Blender reads the scene's frame); set it to animate.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"bar","size":[0.4,0.4,3]},
+  {"op":"subdivide","object":"bar","levels":3},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":180}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,2],"offset":[0.4,0,0.2]}]}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"wave","height":0.05,"width":0.3,"narrowness":4,"time":12,"along_normals":true}}
 ]
 ```
 

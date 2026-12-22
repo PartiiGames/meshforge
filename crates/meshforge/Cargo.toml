@@ -228,6 +228,10 @@ name = "lindii"
 required-features = ["command"]
 
 [[test]]
+name = "deform_blender"
+required-features = ["command"]
+
+[[test]]
 name = "props"
 required-features = ["gltf"]
 
