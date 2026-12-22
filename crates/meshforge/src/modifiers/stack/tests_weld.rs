@@ -427,3 +427,27 @@ fn faces_are_predicted() {
         assert_eq!(k.predict_faces(&base), Some(6), "{k:?}");
     }
 }
+
+#[test]
+fn weld_stage_equals_the_op_and_keeps_the_face_limit() {
+    let base = noisy_split_grid(8, 1e-4);
+    for mode in [WeldMode::All, WeldMode::Connected] {
+        let (m, info) = run(weld(1e-3, mode), &base);
+        let mut w = base.clone();
+        super::super::weld(&mut w, 1e-3, mode);
+        assert_eq!(positions(&m), positions(&w), "{mode:?}");
+        assert_eq!(m.num_faces(), w.num_faces());
+        assert_eq!(info.vertices, w.num_vertices());
+    }
+    let mut st = ModifierStack::new();
+    st.push(weld(1e-3, WeldMode::All));
+    st.set_face_limit(Some(10));
+    let ev = st.evaluate(&base);
+    let e = ev.stages[0].error.as_deref().unwrap();
+    assert!(is_limit_refusal(e), "{e}");
+    assert_eq!(ev.mesh.num_vertices(), base.num_vertices());
+    st.set_face_limit(Some(64));
+    let ev = st.evaluate(&base);
+    assert!(ev.stages[0].error.is_none());
+    assert_eq!(ev.mesh.num_vertices(), 81);
+}

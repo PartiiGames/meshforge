@@ -61,6 +61,16 @@ impl WeldMode {
 /// If nothing merges the mesh is untouched; otherwise it is renumbered and
 /// the result maps old vertices and faces to new ones.
 pub fn weld(mesh: &mut Mesh, distance: Scalar, mode: WeldMode) -> MergeResult {
+    let (out, r) = weld_from(mesh, distance, mode);
+    if let Some(out) = out {
+        *mesh = out;
+    }
+    r
+}
+
+/// [`weld`] that leaves `mesh` as it is: the welded mesh, or `None` when
+/// nothing merges.
+pub(crate) fn weld_from(mesh: &Mesh, distance: Scalar, mode: WeldMode) -> (Option<Mesh>, MergeResult) {
     let nv = mesh.v_he.len();
     let live: Vec<u32> = (0..nv as u32)
         .filter(|&v| mesh.v_he[v as usize] != DEAD)

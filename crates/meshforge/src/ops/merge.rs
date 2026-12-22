@@ -69,7 +69,11 @@ pub fn merge_vertices_by_distance(
         }
     };
     let rep = clusters(&mesh.pos, &live, distance.max(0.0));
-    rebuild_welded(mesh, &live, &rep, false)
+    let (out, res) = rebuild_welded(mesh, &live, &rep, false);
+    if let Some(out) = out {
+        *mesh = out;
+    }
+    res
 }
 
 /// Collapses every cluster of `live` onto one vertex and rebuilds the
@@ -77,13 +81,14 @@ pub fn merge_vertices_by_distance(
 /// root of `live[i]`'s cluster, the cluster's lowest index; vertices outside
 /// `live` stay as they are. The merged vertex sits at its root's position,
 /// or with `centroid` at the mean of its cluster's positions (f64 sums in
-/// slot order). Its vertex layers and skin weights are the root's.
+/// slot order). Its vertex layers and skin weights are the root's. Returns
+/// the new mesh, or `None` when nothing merges (the input stands).
 pub(crate) fn rebuild_welded(
-    mesh: &mut Mesh,
+    mesh: &Mesh,
     live: &[u32],
     rep: &[u32],
     centroid: bool,
-) -> MergeResult {
+) -> (Option<Mesh>, MergeResult) {
     let nv = mesh.v_he.len();
     let identity = |mesh: &Mesh| MergeResult {
         vertex_map: (0..nv as u32)
@@ -102,7 +107,7 @@ pub(crate) fn rebuild_welded(
         .filter(|&(i, &r)| r as usize == i)
         .count();
     if n_roots == live.len() {
-        return identity(mesh);
+        return (None, identity(mesh));
     }
 
     // Cluster root slot per old vertex slot (vertices outside `live` are
@@ -226,8 +231,7 @@ pub(crate) fn rebuild_welded(
         merged_vertices: live.len() - n_roots,
         removed_faces: report.dropped_faces.len(),
     };
-    *mesh = out;
-    res
+    (Some(out), res)
 }
 
 /// Union-find root per live vertex (as an index into `live`); roots are the

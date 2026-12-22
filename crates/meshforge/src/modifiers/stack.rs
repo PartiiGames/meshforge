@@ -1092,14 +1092,7 @@ impl Modifier for ModifierKind {
                     mesh.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
                     mesh.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
                 } else {
-                    out.warnings.push(match mode {
-                        WeldMode::All => {
-                            format!("no two vertices are closer than {distance}; nothing welded")
-                        }
-                        WeldMode::Connected => {
-                            format!("no edge is shorter than {distance}; nothing welded")
-                        }
-                    });
+                    out.warnings.push(weld_none_warning(*distance, *mode));
                 }
             }
             ModifierKind::Smooth {
@@ -1308,6 +1301,20 @@ fn apply_boolean_meshes(
     _out: &mut ModifierOutput,
 ) -> Result<(), String> {
     Err("boolean modifiers need meshforge's `boolean` feature".into())
+}
+
+/// The refusal of a stage over the face limit.
+fn over_limit(faces: usize, limit: usize) -> String {
+    format!(
+        "{LIMIT_PREFIX} {faces} faces, over max_faces {limit}; it passed its input through (lower this modifier's count/levels/segments or its operand's detail, or raise max_faces with set_limits)"
+    )
+}
+
+fn weld_none_warning(distance: f32, mode: WeldMode) -> String {
+    match mode {
+        WeldMode::All => format!("no two vertices are closer than {distance}; nothing welded"),
+        WeldMode::Connected => format!("no edge is shorter than {distance}; nothing welded"),
+    }
 }
 
 /// True for stages that only move vertices (ids and topology kept).
@@ -1670,13 +1677,45 @@ impl ModifierStack {
     }
 
     /// Applies `kind` to `m`, reading its operand when it is a boolean.
+    /// A weld stage builds its result from its input without copying it
+    /// first (the copy would be a third of its memory peak): `None` for
+    /// other kinds; `Ok((None, _))` when nothing welds (the input stands).
+    #[allow(clippy::type_complexity)]
+    fn weld_stage(
+        &self,
+        kind: &ModifierKind,
+        input: &Mesh,
+    ) -> Option<Result<(Option<Mesh>, ModifierOutput), String>> {
+        let ModifierKind::Weld { distance, mode } = kind else {
+            return None;
+        };
+        if let Err(e) = kind.validate() {
+            return Some(Err(format!("{}: {}", e.field, e.reason)));
+        }
+        if let Some(limit) = self.face_limit() {
+            // A weld never adds faces; as for every stage, an input over
+            // the limit is refused.
+            if input.num_faces() > limit {
+                return Some(Err(over_limit(input.num_faces(), limit)));
+            }
+        }
+        let (m, r) = super::weld::weld_from(input, *distance, *mode);
+        let mut out = ModifierOutput::default();
+        let m = m.map(|mut m| {
+            m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+            m.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
+            m
+        });
+        out.renumbered = r.merged_vertices > 0;
+        if m.is_none() {
+            out.warnings.push(weld_none_warning(*distance, *mode));
+        }
+        Some(Ok((m, out)))
+    }
+
     fn apply_kind(&self, kind: &ModifierKind, m: &mut Mesh) -> Result<ModifierOutput, String> {
         let limit = self.face_limit();
-        let over = |faces: usize, limit: usize| {
-            format!(
-                "{LIMIT_PREFIX} {faces} faces, over max_faces {limit}; it passed its input through (lower this modifier's count/levels/segments or its operand's detail, or raise max_faces with set_limits)"
-            )
-        };
+        let over = over_limit;
         if let Some(limit) = limit {
             // The stage's real input, so the prediction is exact for
             // array, mirror and subdivide.
@@ -1832,13 +1871,21 @@ impl ModifierStack {
                 Some(c) => (c, true),
                 None => {
                     let input = cur.as_deref().unwrap_or(base);
-                    let mut m = input.clone();
                     let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
-                    let (mesh, out) = match self.apply_kind(&e.kind, &mut m) {
+                    // The stage's result: a new mesh, or None when its
+                    // input stands.
+                    let r = match self.weld_stage(&e.kind, input) {
+                        Some(r) => r,
+                        None => {
+                            let mut m = input.clone();
+                            self.apply_kind(&e.kind, &mut m).map(|o| (Some(m), o))
+                        }
+                    };
+                    let (mesh, out) = match r {
                         // Smooth and cast only move vertices: the topology
                         // is the input's, already valid.
-                        Ok(o) if moves_only(&e.kind) => (Arc::new(m), Ok(o)),
-                        Ok(o) => match m.validate() {
+                        Ok((Some(m), o)) if moves_only(&e.kind) => (Arc::new(m), Ok(o)),
+                        Ok((Some(m), o)) => match m.validate() {
                             Ok(()) => (Arc::new(m), Ok(o)),
                             Err(errs) => (
                                 pass(),
@@ -1848,6 +1895,7 @@ impl ModifierStack {
                                 )),
                             ),
                         },
+                        Ok((None, o)) => (pass(), Ok(o)),
                         Err(s) => (pass(), Err(s)),
                     };
                     (Cached { key, mesh, out }, false)
