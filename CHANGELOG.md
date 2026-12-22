@@ -37,13 +37,15 @@ For game code written against rc.1, the short upgrade guide is
   determinism case `rig/weights`). Blender rows `weights_*` on the bench
   (`bench-blender/rig_weights_bench.py`). The CLI's ops index has a `rig`
   group. Every weight edit first merges a joint listed twice on a vertex
-  (a glTF file with `JOINTS_0` = [3, 3, ..]) into one influence. Smoothing
+  (a glTF file with `JOINTS_0` = [3, 3, ..]) into one influence, on the
+  whole mesh, not only the selection. Smoothing
   one group does not push it into a vertex that already holds 8 other
   joints. `weights_smooth` work (vertices x repeat) is capped at 2^27.
 - **`export_glb` `max_influences`**: 4 (default, as before: what three.js
   reads) or 8 (adds `JOINTS_1`/`WEIGHTS_1`). A vertex with more skin
   influences than the file holds keeps its largest, rescaled, and the
-  result now warns (it was silent).
+  result now warns (it was silent). Unweighted vertices bind fully to
+  joint 0 with 8 as with 4 (glTF needs weights to sum to 1).
 
 - **AO bake rows judged again** (bench harness): `bake_ao_terrain_2k` is now
   judged like the 1k rows, by PSNR against Blender's converged bake of the

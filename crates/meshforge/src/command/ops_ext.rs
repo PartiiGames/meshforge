@@ -464,10 +464,25 @@ impl Session {
                     },
                 });
             }
-            if let Some(w) = mesh.skin_weights() {
+            // Weights are written only with a non-empty skeleton (a skin);
+            // a joint repeated in one vertex's row counts once.
+            let skinned = sk.is_some_and(|k| !scene.skeletons[k].is_empty());
+            if let (true, Some(w)) = (skinned, mesh.skin_weights()) {
                 over += mesh
                     .vertices()
-                    .filter(|v| v.index() < w.len() && w.get(v.index()).len() > max_influences as usize)
+                    .filter(|v| {
+                        let i = v.index();
+                        if i >= w.len() {
+                            return false;
+                        }
+                        let row = w.get(i);
+                        let distinct = row
+                            .iter()
+                            .enumerate()
+                            .filter(|&(k, x)| row[..k].iter().all(|y| y.bone != x.bone))
+                            .count();
+                        distinct > max_influences as usize
+                    })
                     .count();
             }
             let keys = self.export_shape_keys(o, &mut mesh, apply_modifiers, &mut warnings);

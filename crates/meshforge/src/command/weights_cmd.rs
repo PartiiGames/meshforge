@@ -147,16 +147,29 @@ impl Session {
 
     /// The work cap of `weights_smooth` (checked with the budget, before
     /// dispatch): the object's live vertices x `repeat` passes over
-    /// [`MAX_WEIGHT_SMOOTH_WORK`] is `budget_exceeded` on `repeat`.
+    /// [`MAX_WEIGHT_SMOOTH_WORK`] is `budget_exceeded` on `repeat`. A
+    /// `repeat` outside 1..=[`MAX_WEIGHT_SMOOTH_REPEAT`] is left to dispatch,
+    /// so its range error comes first, and `factor` 0 (no passes) always
+    /// passes.
     pub(super) fn check_weight_edit_work(&self, cmd: &Command) -> Result<(), CommandError> {
-        let Command::WeightsSmooth { object, repeat, .. } = cmd else {
+        let Command::WeightsSmooth {
+            object,
+            repeat,
+            factor,
+            ..
+        } = cmd
+        else {
             return Ok(());
         };
+        let passes = repeat.unwrap_or(1);
+        if !(1..=MAX_WEIGHT_SMOOTH_REPEAT).contains(&passes) || *factor == Some(0.0) {
+            return Ok(());
+        }
         let Some(o) = self.object(object) else {
             return Ok(());
         };
         let verts = o.mesh.num_vertices() as u64;
-        let passes = repeat.unwrap_or(1) as u64;
+        let passes = passes as u64;
         let work = verts.saturating_mul(passes);
         if work <= MAX_WEIGHT_SMOOTH_WORK {
             return Ok(());
@@ -168,7 +181,7 @@ impl Session {
             limit_kind: Some("weights".into()),
             field: Some("repeat".into()),
             hint: format!(
-                "{verts} vertices x {passes} passes is too much work for one call; lower repeat, raise factor, or smooth a selection"
+                "{verts} vertices x {passes} passes is too much work for one call; lower repeat, or split the passes over several calls"
             ),
         })
     }

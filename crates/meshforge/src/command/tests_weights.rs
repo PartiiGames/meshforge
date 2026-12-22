@@ -790,19 +790,21 @@ fn edited_weights_export_to_glb() {
     let bm = &back.objects[0].mesh;
     let w = bm.skin_weights().unwrap();
     assert_eq!(w.max_influences() as u64, most);
-    // Unweighted vertices come back without influences; the rest sum to 1.
-    let mut empty = 0;
+    // Every vertex sums to 1 (glTF requires it); unweighted vertices bind fully
+    // to joint 0, as in the 4-wide path.
+    let mut top = 0;
     for v in bm.vertices() {
         let r = w.get(v.index());
-        if r.is_empty() {
-            empty += 1;
-            assert!(bm.position(v)[1] > 1.95);
-        } else {
-            let sum: f32 = r.iter().map(|x| x.weight).sum();
-            assert!((sum - 1.0).abs() < 1e-4, "{sum}");
+        let sum: f32 = r.iter().map(|x| x.weight).sum();
+        assert!((sum - 1.0).abs() < 1e-4, "{sum}");
+        if bm.position(v)[1] > 1.95 {
+            top += 1;
+            assert_eq!(r.len(), 1, "{r:?}");
+            assert_eq!(r[0].bone, 0);
+            assert_eq!(r[0].weight, 1.0);
         }
     }
-    assert!(empty > 0);
+    assert!(top > 0);
     let e = err(&mut s, json!({"op":"export_glb","max_influences":6}));
     assert_eq!(e["field"], "max_influences", "{e}");
 }
@@ -902,4 +904,17 @@ fn review_follow_ups_bind_clean_and_work_cap() {
     );
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert_eq!(e["field"], "repeat", "{e}");
+    assert!(!e.to_string().contains("selection"), "{e}");
+    // Out of range comes before the work cap.
+    let e = err(
+        &mut s,
+        json!({"op":"weights_smooth","object":"g","repeat":1001}),
+    );
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "repeat", "{e}");
+    // factor 0 does no passes, so it is never over the cap.
+    ok(
+        &mut s,
+        json!({"op":"weights_smooth","object":"g","repeat":1000,"factor":0}),
+    );
 }

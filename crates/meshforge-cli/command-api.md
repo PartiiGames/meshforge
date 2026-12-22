@@ -1584,6 +1584,9 @@ Skin weights are written 4 per vertex (`JOINTS_0`/`WEIGHTS_0`, what
 three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
 to 1, and the result warns. `"max_influences":8` writes up to 8
 (`JOINTS_1`/`WEIGHTS_1` too); other values are `invalid_argument`.
+Either way an unweighted vertex binds fully to joint 0 (glTF needs each
+vertex's weights to sum to 1). Only objects with a skeleton that has
+joints get weights, so only they count toward the warning.
 
 Shape keys are written as morph targets (`POSITION` and, unless
 `"morph_normals":false`, `NORMAL` offsets, as sparse accessors when
@@ -3496,10 +3499,12 @@ the nearest names; a weight layer), `group` (no such group: the hint lists
 the object's groups), `limit` (outside 1..=8), `threshold`, `factor`
 (outside 0..=1), `repeat` (outside 1..=1000). Weight edits never add
 faces; their work is linear in the vertices. Smooth's is vertices x
-`repeat`: over 2^27 (134,217,728) it is `budget_exceeded` on `repeat`.
-Every weight edit first merges a joint listed twice on a vertex (from a
-glTF file with `JOINTS_0` = [3, 3, ..], say) into one influence holding
-the sum. On a weight layer, `weights_clean` ignores `keep_single` and
+`repeat`: over 2^27 (134,217,728) it is `budget_exceeded` on `repeat`
+(a `repeat` out of range is `invalid_argument` first, and `factor` 0 does
+no passes). Every weight edit first merges a joint listed twice on a
+vertex (from a glTF file with `JOINTS_0` = [3, 3, ..], say) into one
+influence holding the sum, on every vertex of the object, not only the
+chosen ones. On a weight layer, `weights_clean` ignores `keep_single` and
 `normalize` (warned).
 
 ### vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from
