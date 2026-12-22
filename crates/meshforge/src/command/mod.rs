@@ -3685,6 +3685,7 @@ impl Session {
                 pose_clip,
                 animations,
                 morph_normals,
+                max_influences,
             } => self.export(
                 op,
                 objects,
@@ -3695,6 +3696,7 @@ impl Session {
                 pose_clip.unwrap_or(false),
                 animations.unwrap_or(true),
                 morph_normals.unwrap_or(true),
+                max_influences,
             ),
             Command::SetLimits {
                 max_faces,

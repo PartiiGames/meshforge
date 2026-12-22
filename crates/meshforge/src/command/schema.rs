@@ -937,6 +937,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pose_clip", "bool", "Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones.").def("false"),
             Field::opt("animations", "bool", "Write the session's actions over the exported objects and skeletons as glTF animations (joint and object TRS, shape-key weights). Shape keys are always written, as morph targets.").def("true"),
             Field::opt("morph_normals", "bool", "Write NORMAL offsets with each morph target.").def("true"),
+            Field::opt("max_influences", "int", "Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1).").def("4"),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -1664,7 +1665,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "weights_smooth",
-        summary: "Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 where they were; a vertex reaching more than 8 joints keeps its 8 largest (capped, warned). Returns weights like weights_normalize.",
+        summary: "Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 only where the neighbours' do too (one group: normalize after). Over 8 joints: every joint keeps its 8 largest; one group does not enter that vertex (capped, last pass, warned). Returns weights like weights_normalize.",
         fields: &[
             Field::req("object", "string", "The object."),
             Field::opt("group", "string", "Only this group (a joint or a weight layer). Default: every joint."),

@@ -618,3 +618,288 @@ fn bone_heat_weights_edit_cleanly() {
     );
     assert!(p["pose"]["max_offset"].as_f64().unwrap() > 0.3, "{p}");
 }
+
+/// Index of object `name` in the session.
+fn index_of(s: &Session, name: &str) -> usize {
+    s.objects.iter().position(|o| o.name == name).unwrap()
+}
+
+/// Vertices of `object` holding one joint more than once.
+fn repeats(s: &Session, object: &str) -> Vec<usize> {
+    let w = s.object(object).unwrap().mesh.skin_weights().unwrap();
+    (0..w.len())
+        .filter(|&v| {
+            let r = w.get(v);
+            (1..r.len()).any(|k| r[..k].iter().any(|x| x.bone == r[k].bone))
+        })
+        .collect()
+}
+
+#[test]
+fn a_joint_repeated_in_an_imported_glb_is_merged() {
+    use crate::skin::Influence;
+    let mut s = tube();
+    // A glTF file with JOINTS_0 = [0, 0, 1, ..]: written from weights that
+    // list joint 0 twice on every vertex.
+    let i = index_of(&s, "tube");
+    let m = &mut s.obj_mut(i).mesh;
+    let mut w = m.skin_weights().unwrap().clone();
+    for v in 0..w.len() {
+        w.set(
+            v,
+            &[
+                Influence {
+                    bone: 0,
+                    weight: 0.3,
+                },
+                Influence {
+                    bone: 0,
+                    weight: 0.2,
+                },
+                Influence {
+                    bone: 1,
+                    weight: 0.4,
+                },
+            ],
+        )
+        .unwrap();
+    }
+    m.set_skin_weights(w).unwrap();
+    let ex = ok(&mut s, json!({"op":"export_glb","objects":["tube"]}));
+    let import = |name: &str| {
+        let mut t = Session::new();
+        ok(
+            &mut t,
+            json!({"op":"import_gltf","name":name,"data":ex["glb_base64"]}),
+        );
+        assert!(!repeats(&t, name).is_empty(), "the import keeps the repeat");
+        t
+    };
+    // Limit 1 keeps one influence per vertex: joint 0 with 0.5 (the sum).
+    let mut t = import("a");
+    ok(
+        &mut t,
+        json!({"op":"weights_limit","object":"a","limit":1,"normalize":false}),
+    );
+    let w = t.object("a").unwrap().mesh.skin_weights().unwrap();
+    for v in t.object("a").unwrap().mesh.vertices() {
+        let r = w.get(v.index());
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0].bone, 0);
+        assert!((r[0].weight - 0.5 / 0.9).abs() < 1e-5, "{r:?}");
+    }
+    // Replace sets the joint's one weight (both copies before).
+    let mut t = import("b");
+    ok(
+        &mut t,
+        json!({"op":"vertex_group_assign","object":"b","group":"upper","weight":0.25}),
+    );
+    assert!(repeats(&t, "b").is_empty());
+    let w = t.object("b").unwrap().mesh.skin_weights().unwrap();
+    for v in t.object("b").unwrap().mesh.vertices() {
+        let on0: Vec<f32> = w
+            .get(v.index())
+            .iter()
+            .filter(|x| x.bone == 0)
+            .map(|x| x.weight)
+            .collect();
+        assert_eq!(on0, vec![0.25]);
+    }
+}
+
+#[test]
+fn edited_weights_export_to_glb() {
+    use crate::io::base64;
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"c","radius":0.2,"height":2,"segments":8,"center":[0,1,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"loop_cut","object":"c","select":{"edges":"vertical"},"cuts":7}),
+    );
+    let joints: Vec<Value> = (0..7)
+        .map(|k| {
+            let mut j = json!({"name":format!("j{k}"),"head":[0, k as f32 * 2.0 / 7.0, 0]});
+            if k > 0 {
+                j["parent"] = json!(format!("j{}", k - 1));
+            }
+            if k == 6 {
+                j["tail"] = json!([0, 2, 0]);
+            }
+            j
+        })
+        .collect();
+    ok(
+        &mut s,
+        json!({"op":"create_skeleton","name":"rig","joints":joints}),
+    );
+    // Overlapping bands: the middle rings carry 6 joints.
+    for k in 0..7 {
+        let lo = k as f32 * 0.15;
+        ok(
+            &mut s,
+            json!({"op":"vertex_group_assign","object":"c","group":format!("j{k}"),"weight":0.1 + 0.05 * k as f32,"skeleton":"rig","select":{"in_box":{"min":[-9,lo,-9],"max":[9,lo + 1.2,9]},"domain":"vertices"}}),
+        );
+    }
+    let r = ok(&mut s, json!({"op":"weights_normalize","object":"c"}));
+    let most = r["weights"]["max_influences"].as_u64().unwrap();
+    assert!((5..=8).contains(&most), "{r}");
+    // The top ring unweighted, and a weight layer.
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_remove_from","object":"c","all":true,"select":above(1.95)}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_add","object":"c","group":"mask"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_assign","object":"c","group":"mask","weight":0.5,"select":below(0.5)}),
+    );
+    // Default: 4 per vertex, with a warning.
+    let ex = ok(&mut s, json!({"op":"export_glb"}));
+    assert!(
+        ex["warnings"]
+            .to_string()
+            .contains("more than 4 skin influences"),
+        "{ex}"
+    );
+    let glb = base64::decode(ex["glb_base64"].as_str().unwrap()).unwrap();
+    let back = crate::io::gltf::import(&glb).unwrap();
+    assert_eq!(
+        back.objects[0]
+            .mesh
+            .skin_weights()
+            .unwrap()
+            .max_influences(),
+        4
+    );
+    // 8: JOINTS_1 holds the rest.
+    let ex = ok(&mut s, json!({"op":"export_glb","max_influences":8}));
+    assert!(
+        !ex["warnings"].to_string().contains("skin influences"),
+        "{ex}"
+    );
+    let glb = base64::decode(ex["glb_base64"].as_str().unwrap()).unwrap();
+    let text = String::from_utf8_lossy(&glb);
+    assert!(text.contains("JOINTS_1"), "no JOINTS_1");
+    let back = crate::io::gltf::import(&glb).unwrap();
+    let bm = &back.objects[0].mesh;
+    let w = bm.skin_weights().unwrap();
+    assert_eq!(w.max_influences() as u64, most);
+    // Unweighted vertices come back without influences; the rest sum to 1.
+    let mut empty = 0;
+    for v in bm.vertices() {
+        let r = w.get(v.index());
+        if r.is_empty() {
+            empty += 1;
+            assert!(bm.position(v)[1] > 1.95);
+        } else {
+            let sum: f32 = r.iter().map(|x| x.weight).sum();
+            assert!((sum - 1.0).abs() < 1e-4, "{sum}");
+        }
+    }
+    assert!(empty > 0);
+    let e = err(&mut s, json!({"op":"export_glb","max_influences":6}));
+    assert_eq!(e["field"], "max_influences", "{e}");
+}
+
+#[test]
+fn a_layer_and_a_joint_of_the_same_name_after_a_later_bind() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"c","radius":0.2,"height":2,"center":[0,1,0]}),
+    );
+    // A layer named like a joint that comes later.
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_add","object":"c","group":"lower"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_skeleton","name":"rig","joints":[{"name":"upper","head":[0,0,0]},{"name":"lower","parent":"upper","head":[0,1,0],"tail":[0,2,0]}]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_assign","object":"c","group":"upper","skeleton":"rig"}),
+    );
+    // The layer wins while it exists.
+    let r = ok(
+        &mut s,
+        json!({"op":"vertex_group_assign","object":"c","group":"lower","weight":0.5,"select":above(1.0)}),
+    );
+    assert_eq!(r["weights"]["kind"], "layer", "{r}");
+    let w = s.object("c").unwrap().mesh.skin_weights().unwrap();
+    assert!(w.iter().all(|(_, r)| r.iter().all(|x| x.bone == 0)));
+    let r = ok(
+        &mut s,
+        json!({"op":"weights_smooth","object":"c","group":"lower"}),
+    );
+    assert_eq!(r["weights"]["kind"], "layer", "{r}");
+    // Removed, the name means the joint.
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_remove","object":"c","group":"lower"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"vertex_group_assign","object":"c","group":"lower","weight":0.5,"select":above(1.0)}),
+    );
+    assert_eq!(r["weights"]["kind"], "joint", "{r}");
+    // A new layer of a joint's name is refused.
+    let e = err(
+        &mut s,
+        json!({"op":"vertex_group_add","object":"c","group":"lower"}),
+    );
+    assert_eq!(e["field"], "group", "{e}");
+}
+
+#[test]
+fn review_follow_ups_bind_clean_and_work_cap() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"prop"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_skeleton","name":"rig","joints":[{"name":"hand","head":[0,0,0],"tail":[0,1,0]}]}),
+    );
+    // Nothing chosen: no binding, and the reply says so.
+    let r = ok(
+        &mut s,
+        json!({"op":"vertex_group_assign","object":"prop","group":"hand","skeleton":"rig","select":{"in_box":{"min":[50,50,50],"max":[51,51,51]},"domain":"vertices"}}),
+    );
+    assert!(r["warnings"].to_string().contains("not bound"), "{r}");
+    assert!(s.object("prop").unwrap().skeleton.is_none());
+    assert!(s.object("prop").unwrap().mesh.skin_weights().is_none());
+    // Clean on a layer ignores keep_single and normalize, and says so.
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_add","object":"prop","group":"m"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"weights_clean","object":"prop","group":"m","threshold":0.1,"keep_single":true}),
+    );
+    assert!(r["warnings"].to_string().contains("keep_single"), "{r}");
+    // The work cap: vertices x repeat.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":400,"ny":400}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"vertex_group_assign","object":"g","group":"hand","skeleton":"rig"}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"weights_smooth","object":"g","repeat":1000}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["field"], "repeat", "{e}");
+}

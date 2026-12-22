@@ -1266,6 +1266,8 @@ declare module "meshforge" {
     animations?: boolean;
     /** Write NORMAL offsets with each morph target. Default true. */
     morph_normals?: boolean;
+    /** Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1). Default 4. */
+    max_influences?: number;
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -2392,7 +2394,7 @@ declare module "meshforge" {
     /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
     select?: Selector;
   }
-  /** Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 where they were; a vertex reaching more than 8 joints keeps its 8 largest (capped, warned). Returns weights like weights_normalize.
+  /** Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 only where the neighbours' do too (one group: normalize after). Over 8 joints: every joint keeps its 8 largest; one group does not enter that vertex (capped, last pass, warned). Returns weights like weights_normalize.
    *  @example {"factor":0.5,"object":"body","op":"weights_smooth","repeat":3} */
   export interface WeightsSmoothCommand {
     op: "weights_smooth";

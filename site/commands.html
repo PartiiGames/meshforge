@@ -1348,6 +1348,10 @@ warning, and the clip uses the first one's (example under <code>pose</code>). A
 posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.</p>
+<p>Skin weights are written 4 per vertex (<code>JOINTS_0</code>/<code>WEIGHTS_0</code>, what
+three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
+to 1, and the result warns. <code>"max_influences":8</code> writes up to 8
+(<code>JOINTS_1</code>/<code>WEIGHTS_1</code> too); other values are <code>invalid_argument</code>.</p>
 <p>Shape keys are written as morph targets (<code>POSITION</code> and, unless
 <code>"morph_normals":false</code>, <code>NORMAL</code> offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
@@ -2819,9 +2823,14 @@ weight do not follow the skeleton: the result warns.</li>
 weight to <code>(1 - factor) x its own + factor x the mean of its edge
 neighbours'</code> (a neighbour without the joint counts 0), all vertices
 from the previous pass. Every joint, or one <code>group</code> (the other joints
-stay). Neighbours outside <code>select</code> are read, not changed. Sums that were
-1 stay 1; a vertex that gathers more than 8 joints keeps its 8 largest,
-scaled to keep its sum (<code>capped</code>, warned).</li>
+stay). Neighbours outside <code>select</code> are read, not changed. Smoothing
+every joint keeps a vertex's sum at 1 only where its neighbours sum to 1
+too; smoothing one group changes the sums (run <code>weights_normalize</code>
+after, locking that group to keep it). Every joint: a vertex that
+gathers more than 8 joints keeps its 8 largest, scaled to keep its sum.
+One group: it does not enter a vertex that already holds 8 other joints
+(that vertex stays). <code>capped</code> counts what the last pass dropped
+(warned).</li>
 </ul>
 <pre><code>{"op":"weights_smooth","object":"arm","factor":0.5,"repeat":3}</code></pre>
 <pre><code>{"op":"weights_limit","object":"arm","limit":2}</code></pre>
@@ -2833,14 +2842,22 @@ first; a hair object), <code>lock</code> (not a joint of the object's skeleton, 
 the nearest names; a weight layer), <code>group</code> (no such group: the hint lists
 the object's groups), <code>limit</code> (outside 1..=8), <code>threshold</code>, <code>factor</code>
 (outside 0..=1), <code>repeat</code> (outside 1..=1000). Weight edits never add
-faces; their work is linear in the vertices (smooth: times <code>repeat</code>).</p>
+faces; their work is linear in the vertices. Smooth's is vertices x
+<code>repeat</code>: over 2^27 (134,217,728) it is <code>budget_exceeded</code> on <code>repeat</code>.
+Every weight edit first merges a joint listed twice on a vertex (from a
+glTF file with <code>JOINTS_0</code> = [3, 3, ..], say) into one influence holding
+the sum. On a weight layer, <code>weights_clean</code> ignores <code>keep_single</code> and
+<code>normalize</code> (warned).</p>
 <h3 id="vertex_group_add-vertex_group_rename-vertex_group_remove-vertex_group_assign-vertex_group_remove_from">vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from</h3>
 <p>Vertex groups by hand. Every joint of the skeleton an object is bound to
 is a group already: <code>vertex_group_assign</code> sets its weight on vertices
 (<code>weight</code>, default 1; <code>mode</code> <code>replace</code> (default), <code>add</code>, at most 1, or
 <code>subtract</code>, where 0 takes the vertex out of the group). With <code>skeleton</code>,
 an object that is not skinned yet is bound to that skeleton first, so a
-prop can be rigged to one joint without bone heat. Other weights are not
+prop can be rigged to one joint without bone heat (when <code>select</code> picks no
+vertex, nothing is bound, and the result says so). When a layer and a
+joint share a name (a layer made before the object was bound), the layer
+is the group until it is removed. Other weights are not
 rescaled: <code>weights_normalize</code> does that (the result warns while weights
 do not sum to 1). A vertex already holding 8 joints gives up its smallest
 weight when the new one is larger (<code>capped</code>), else keeps its weights

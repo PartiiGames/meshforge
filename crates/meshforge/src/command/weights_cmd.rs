@@ -145,6 +145,34 @@ impl Session {
         })
     }
 
+    /// The work cap of `weights_smooth` (checked with the budget, before
+    /// dispatch): the object's live vertices x `repeat` passes over
+    /// [`MAX_WEIGHT_SMOOTH_WORK`] is `budget_exceeded` on `repeat`.
+    pub(super) fn check_weight_edit_work(&self, cmd: &Command) -> Result<(), CommandError> {
+        let Command::WeightsSmooth { object, repeat, .. } = cmd else {
+            return Ok(());
+        };
+        let Some(o) = self.object(object) else {
+            return Ok(());
+        };
+        let verts = o.mesh.num_vertices() as u64;
+        let passes = repeat.unwrap_or(1) as u64;
+        let work = verts.saturating_mul(passes);
+        if work <= MAX_WEIGHT_SMOOTH_WORK {
+            return Ok(());
+        }
+        Err(CommandError::BudgetExceeded {
+            op: cmd.op_name().into(),
+            estimated_faces: work,
+            limit: MAX_WEIGHT_SMOOTH_WORK,
+            limit_kind: Some("weights".into()),
+            field: Some("repeat".into()),
+            hint: format!(
+                "{verts} vertices x {passes} passes is too much work for one call; lower repeat, raise factor, or smooth a selection"
+            ),
+        })
+    }
+
     /// The reply of a weight command on object `i`.
     fn weights_result(
         &self,
@@ -334,6 +362,13 @@ impl Session {
                 };
                 let gr = group.as_deref().zip(g.as_ref());
                 let mut res = self.weights_result(op, i, gr, &rep);
+                if let Some(Group::Layer(name)) = &g {
+                    if keep_single || normalize {
+                        res.warnings.push(format!(
+                            "weights_clean: '{name}' is a weight layer: keep_single and normalize apply to joints only, so they were not used"
+                        ));
+                    }
+                }
                 if !keep_single && rep.unweighted > 0 && !matches!(g, Some(Group::Layer(_))) {
                     res.warnings.push(format!(
                         "weights_clean: {} chosen vertices have no weight now and will not follow the skeleton; \"keep_single\":true keeps each vertex's largest weight",
@@ -389,10 +424,17 @@ impl Session {
                 let gr = group.as_deref().zip(g.as_ref());
                 let mut res = self.weights_result(op, i, gr, &rep);
                 if rep.capped > 0 {
-                    res.warnings.push(format!(
-                        "weights_smooth: {} influences dropped where a vertex gathered more than {MAX_INFLUENCES} joints (each kept its largest, with its weight sum); weights_limit trims to 4",
-                        rep.capped
-                    ));
+                    res.warnings.push(match &g {
+                        Some(Group::Joint(_)) => format!(
+                            "weights_smooth: '{}' did not enter {} vertices that already hold {MAX_INFLUENCES} other joints (last pass); their weights stayed as they were",
+                            group.as_deref().unwrap_or(""),
+                            rep.capped
+                        ),
+                        _ => format!(
+                            "weights_smooth: {} influences dropped where a vertex gathered more than {MAX_INFLUENCES} joints in the last pass (each kept its largest, with its weight sum); weights_limit trims to 4",
+                            rep.capped
+                        ),
+                    });
                 }
                 Ok(res)
             }
@@ -563,6 +605,16 @@ impl Session {
                             AssignMode::Subtract => (x - weight).max(0.0),
                         })
                     }
+                    Group::Joint(_) if verts.as_ref().is_some_and(|v| v.is_empty()) => {
+                        // Nothing chosen: no weights, and no binding either.
+                        if self.objects[i].skeleton.is_none() {
+                            res_warnings.push(format!(
+                                "vertex_group_assign: no vertex was chosen, so '{object}' was not bound to skeleton '{}'",
+                                skeleton.as_deref().unwrap_or("")
+                            ));
+                        }
+                        WeightEditReport::default()
+                    }
                     Group::Joint(b) => {
                         let bind = self.objects[i].skeleton.is_none();
                         let o = self.obj_mut(i);
@@ -703,6 +755,10 @@ impl Session {
 
 /// Applies `f` to the float layer `name` on the chosen vertices (`None`:
 /// every live vertex); counts the changed values.
+/// Most vertex-passes one `weights_smooth` may run (live vertices x
+/// `repeat`): about 10 s on a laptop core.
+pub const MAX_WEIGHT_SMOOTH_WORK: u64 = 1 << 27;
+
 fn layer_edit(
     mesh: &mut crate::Mesh,
     name: &str,

@@ -681,6 +681,10 @@ pub enum Command {
         /// true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         morph_normals: Option<bool>,
+        /// Skin influences written per vertex: 4 (`JOINTS_0`, default; what
+        /// three.js reads) or 8 (adds `JOINTS_1` where a vertex has more).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_influences: Option<u32>,
     },
     /// Sets session limits; without fields, reports them. Not recorded in
     /// undo history.

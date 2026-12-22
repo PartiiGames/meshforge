@@ -1580,6 +1580,11 @@ posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.
 
+Skin weights are written 4 per vertex (`JOINTS_0`/`WEIGHTS_0`, what
+three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
+to 1, and the result warns. `"max_influences":8` writes up to 8
+(`JOINTS_1`/`WEIGHTS_1` too); other values are `invalid_argument`.
+
 Shape keys are written as morph targets (`POSITION` and, unless
 `"morph_normals":false`, `NORMAL` offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
@@ -3458,9 +3463,14 @@ same bits on every target, with or without threads.
   weight to `(1 - factor) x its own + factor x the mean of its edge
   neighbours'` (a neighbour without the joint counts 0), all vertices
   from the previous pass. Every joint, or one `group` (the other joints
-  stay). Neighbours outside `select` are read, not changed. Sums that were
-  1 stay 1; a vertex that gathers more than 8 joints keeps its 8 largest,
-  scaled to keep its sum (`capped`, warned).
+  stay). Neighbours outside `select` are read, not changed. Smoothing
+  every joint keeps a vertex's sum at 1 only where its neighbours sum to 1
+  too; smoothing one group changes the sums (run `weights_normalize`
+  after, locking that group to keep it). Every joint: a vertex that
+  gathers more than 8 joints keeps its 8 largest, scaled to keep its sum.
+  One group: it does not enter a vertex that already holds 8 other joints
+  (that vertex stays). `capped` counts what the last pass dropped
+  (warned).
 
 ```json
 {"op":"weights_smooth","object":"arm","factor":0.5,"repeat":3}
@@ -3485,7 +3495,12 @@ first; a hair object), `lock` (not a joint of the object's skeleton, with
 the nearest names; a weight layer), `group` (no such group: the hint lists
 the object's groups), `limit` (outside 1..=8), `threshold`, `factor`
 (outside 0..=1), `repeat` (outside 1..=1000). Weight edits never add
-faces; their work is linear in the vertices (smooth: times `repeat`).
+faces; their work is linear in the vertices. Smooth's is vertices x
+`repeat`: over 2^27 (134,217,728) it is `budget_exceeded` on `repeat`.
+Every weight edit first merges a joint listed twice on a vertex (from a
+glTF file with `JOINTS_0` = [3, 3, ..], say) into one influence holding
+the sum. On a weight layer, `weights_clean` ignores `keep_single` and
+`normalize` (warned).
 
 ### vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from
 
@@ -3494,7 +3509,10 @@ is a group already: `vertex_group_assign` sets its weight on vertices
 (`weight`, default 1; `mode` `replace` (default), `add`, at most 1, or
 `subtract`, where 0 takes the vertex out of the group). With `skeleton`,
 an object that is not skinned yet is bound to that skeleton first, so a
-prop can be rigged to one joint without bone heat. Other weights are not
+prop can be rigged to one joint without bone heat (when `select` picks no
+vertex, nothing is bound, and the result says so). When a layer and a
+joint share a name (a layer made before the object was bound), the layer
+is the group until it is removed. Other weights are not
 rescaled: `weights_normalize` does that (the result warns while weights
 do not sum to 1). A vertex already holding 8 joints gives up its smallest
 weight when the new one is larger (`capped`), else keeps its weights

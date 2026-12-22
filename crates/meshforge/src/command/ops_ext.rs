@@ -333,7 +333,19 @@ impl Session {
         pose_clip: bool,
         animations: bool,
         morph_normals: bool,
+        max_influences: Option<u32>,
     ) -> Result<CommandResult, CommandError> {
+        let max_influences = max_influences.unwrap_or(4);
+        if max_influences != 4 && max_influences != 8 {
+            return Err(CommandError::invalid_with(
+                "max_influences",
+                format!("must be 4 or 8, got {max_influences}"),
+                "4 or 8",
+                "4 is what three.js and most engines read; 8 adds JOINTS_1/WEIGHTS_1",
+            ));
+        }
+        // Vertices with more skin influences than the file will hold.
+        let mut over = 0usize;
         let idxs: Vec<usize> = match objects {
             Some(names) => {
                 if names.is_empty() {
@@ -452,6 +464,12 @@ impl Session {
                     },
                 });
             }
+            if let Some(w) = mesh.skin_weights() {
+                over += mesh
+                    .vertices()
+                    .filter(|v| v.index() < w.len() && w.get(v.index()).len() > max_influences as usize)
+                    .count();
+            }
             let keys = self.export_shape_keys(o, &mut mesh, apply_modifiers, &mut warnings);
             let k = scene.add_object(&o.name, mesh, sk);
             scene.objects[k].shape_keys = keys.clone();
@@ -485,8 +503,13 @@ impl Session {
             pose_clip: clip,
             lines,
             morph_normals,
-            ..Default::default()
+            max_influences: max_influences as usize,
         };
+        if over > 0 {
+            warnings.push(format!(
+                "{over} vertices have more than {max_influences} skin influences: the {max_influences} largest were written, rescaled to sum to 1 (weights_limit trims them in the session; max_influences: 8 writes up to 8)"
+            ));
+        }
         let (glb, st) =
             gltf::export_glb_with_stats(&scene, &opts).map_err(|e| CommandError::Export {
                 reason: e.to_string(),

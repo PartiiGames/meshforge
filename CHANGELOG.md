@@ -36,7 +36,14 @@ For game code written against rc.1, the short upgrade guide is
   sums: the same bits native, wasm32, with and without rayon (pinned
   determinism case `rig/weights`). Blender rows `weights_*` on the bench
   (`bench-blender/rig_weights_bench.py`). The CLI's ops index has a `rig`
-  group.
+  group. Every weight edit first merges a joint listed twice on a vertex
+  (a glTF file with `JOINTS_0` = [3, 3, ..]) into one influence. Smoothing
+  one group does not push it into a vertex that already holds 8 other
+  joints. `weights_smooth` work (vertices x repeat) is capped at 2^27.
+- **`export_glb` `max_influences`**: 4 (default, as before: what three.js
+  reads) or 8 (adds `JOINTS_1`/`WEIGHTS_1`). A vertex with more skin
+  influences than the file holds keeps its largest, rescaled, and the
+  result now warns (it was silent).
 
 - **AO bake rows judged again** (bench harness): `bake_ao_terrain_2k` is now
   judged like the 1k rows, by PSNR against Blender's converged bake of the

@@ -27,6 +27,10 @@ use crate::mesh::Mesh;
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
 use crate::{AttrData, AttrDomain};
 
+/// How far below 0 the unlocked share may be in [`normalize_weights`] (locked
+/// weights summing to 1 plus float error) and still count as 0.
+const NORMALIZE_TOLERANCE: f64 = 1e-6;
+
 /// Most passes [`smooth_weights`] and [`smooth_layer`] accept.
 pub const MAX_WEIGHT_SMOOTH_REPEAT: u32 = 1000;
 
@@ -45,7 +49,9 @@ pub struct WeightEditReport {
     /// scale or locked weights over 1; an assign that would not fit (the
     /// vertex holds [`MAX_INFLUENCES`] larger weights).
     pub skipped: usize,
-    /// Influences dropped to stay within [`MAX_INFLUENCES`] (smooth, assign).
+    /// Influences dropped to stay within [`MAX_INFLUENCES`] (assign; smooth:
+    /// in its last pass only, since every pass starts again from the
+    /// previous one).
     pub capped: usize,
     /// Chosen vertices without any influence afterwards.
     pub unweighted: usize,
@@ -154,6 +160,39 @@ fn put(w: &mut SkinWeights, v: usize, new: &[Influence], rep: &mut WeightEditRep
     debug_assert!(r.is_ok());
 }
 
+/// Merges a joint listed more than once on a vertex (weights from
+/// [`SkinWeights::set`] or a glTF file with `JOINTS_0 = [3, 3, ..]`) into one
+/// influence holding the sum (f64, then f32), at the first copy's place.
+/// Every edit starts with it, so "a joint's weight" is always one entry.
+fn merge_repeats(w: &mut SkinWeights) {
+    let mut buf = [Influence::default(); MAX_INFLUENCES];
+    for v in 0..w.len() {
+        let src = w.get(v);
+        let n = src.len();
+        let repeated = (1..n).any(|k| src[..k].iter().any(|x| x.bone == src[k].bone));
+        if !repeated {
+            continue;
+        }
+        let mut m = 0;
+        let mut sums = [0.0f64; MAX_INFLUENCES];
+        for x in src {
+            match buf[..m].iter().position(|b| b.bone == x.bone) {
+                Some(k) => sums[k] += x.weight as f64,
+                None => {
+                    buf[m] = *x;
+                    sums[m] = x.weight as f64;
+                    m += 1;
+                }
+            }
+        }
+        for k in 0..m {
+            buf[k].weight = sums[k] as f32;
+        }
+        let r = w.set(v, &buf[..m]);
+        debug_assert!(r.is_ok());
+    }
+}
+
 /// Runs `f` on the mesh's skin weights (taken out and put back), creating
 /// empty ones first when `create` is set. `None` without skin weights.
 fn with_weights<R>(
@@ -169,6 +208,7 @@ fn with_weights<R>(
     if w.len() != mesh.vertex_slots() {
         w.resize(mesh.vertex_slots());
     }
+    merge_repeats(&mut w);
     let r = f(mesh, &mut w);
     w.compact_storage();
     let r2 = mesh.set_skin_weights(w);
@@ -210,7 +250,12 @@ pub fn normalize_weights(
                     free_sum += i.weight as f64;
                 }
             }
-            let target = 1.0 - lock_sum;
+            // Locked weights that sum to 1 within float error (target just
+            // below 0) leave 0 for the others rather than skipping the vertex.
+            let mut target = 1.0 - lock_sum;
+            if (-NORMALIZE_TOLERANCE..0.0).contains(&target) {
+                target = 0.0;
+            }
             if free_sum <= 0.0 || target < 0.0 {
                 rep.skipped += 1;
                 continue;
@@ -368,15 +413,56 @@ fn accumulate(acc: &mut Vec<(u16, f64)>, bone: u16, x: f64) {
     }
 }
 
+/// Rows of influences for the chosen vertices, in one flat buffer sized to
+/// the real counts (row `i`: `data[off[i]..off[i + 1]]`).
+struct Rows {
+    off: Vec<u32>,
+    data: Vec<Influence>,
+}
+
+impl Rows {
+    fn with_capacity(rows: usize, influences: usize) -> Self {
+        let mut off = Vec::with_capacity(rows + 1);
+        off.push(0);
+        Rows {
+            off,
+            data: Vec::with_capacity(influences),
+        }
+    }
+    fn clear(&mut self) {
+        self.off.truncate(1);
+        self.data.clear();
+    }
+    fn push(&mut self, r: &[Influence]) {
+        self.data.extend_from_slice(r);
+        self.off.push(self.data.len() as u32);
+    }
+    fn get(&self, i: usize) -> &[Influence] {
+        &self.data[self.off[i] as usize..self.off[i + 1] as usize]
+    }
+}
+
+/// The edge neighbours of `v`, each once, ascending, into `out`.
+fn neighbours_of(mesh: &Mesh, v: u32, out: &mut Vec<u32>) {
+    out.clear();
+    out.extend(mesh.vertex_neighbors(VertId(v)).map(|w| w.0));
+    // A neighbour reached through two half-edges (non-manifold fans)
+    // counts once.
+    out.sort_unstable();
+    out.dedup();
+}
+
 /// Smooths skin weights: each pass sets every chosen vertex's weight on a
 /// joint to `(1 - factor) * own + factor * mean of its edge neighbours'`
 /// (a neighbour without the joint counts as 0), all vertices from the
 /// previous pass's values. `only`: that joint alone (the other influences
 /// stay); `None`: every joint. Neighbours outside the choice are read, not
-/// changed; a vertex without neighbours stays. A vertex that ends up with
-/// more than [`MAX_INFLUENCES`] keeps its largest, scaled to keep its sum
-/// (`capped` counts the dropped). `factor` in 0..=1, `repeat` passes. A
-/// mesh without skin weights: `None`.
+/// changed; a vertex without neighbours stays. A vertex that would end up
+/// with more than [`MAX_INFLUENCES`] joints: with `only`, that joint does
+/// not enter it (the other joints stay as they are); with every joint, it
+/// keeps its largest, scaled to keep its sum. `capped` counts the entries
+/// dropped in the last pass. `factor` in 0..=1, `repeat` passes. A mesh
+/// without skin weights: `None`.
 pub fn smooth_weights(
     mesh: &mut Mesh,
     verts: Option<&[VertId]>,
@@ -386,30 +472,46 @@ pub fn smooth_weights(
 ) -> Option<WeightEditReport> {
     let sel = chosen(mesh, verts);
     let f = factor.clamp(0.0, 1.0) as f64;
-    let repeat = repeat.min(MAX_WEIGHT_SMOOTH_REPEAT);
+    let repeat = if f == 0.0 {
+        0
+    } else {
+        repeat.min(MAX_WEIGHT_SMOOTH_REPEAT)
+    };
     with_weights(mesh, false, |mesh, w| {
         let mut rep = WeightEditReport {
             vertices: sel.len(),
             ..Default::default()
         };
-        let (off, nb) = neighbours(mesh, &sel);
-        let before: Vec<(u8, [Influence; MAX_INFLUENCES])> =
-            sel.iter().map(|&v| row(w.get(v as usize))).collect();
-        let mut next: Vec<(u8, [Influence; MAX_INFLUENCES])> = before.clone();
+        // Row index of each chosen vertex (u32::MAX: not chosen).
+        let mut slot = vec![u32::MAX; w.len()];
+        for (i, &v) in sel.iter().enumerate() {
+            slot[v as usize] = i as u32;
+        }
+        let guess: usize = sel.iter().map(|&v| w.get(v as usize).len()).sum::<usize>() * 3 / 2;
+        // `cur`: the previous pass (the first pass reads `w`); `nxt`: this one.
+        let mut cur: Option<Rows> = None;
+        let mut nxt = Rows::with_capacity(sel.len(), guess);
         let mut acc: Vec<(u16, f64)> = Vec::with_capacity(64);
-        let mut capped_last = vec![0u8; sel.len()];
+        let mut out: Vec<Influence> = Vec::with_capacity(64);
+        let mut nbs: Vec<u32> = Vec::with_capacity(32);
+        let mut capped_last = 0usize;
         for _ in 0..repeat {
-            if f == 0.0 {
-                break;
-            }
-            for (i, &v) in sel.iter().enumerate() {
-                let (a, b) = (off[i] as usize, off[i + 1] as usize);
-                let own = w.get(v as usize);
-                if a == b {
-                    next[i] = row(own);
+            nxt.clear();
+            capped_last = 0;
+            let read = |v: u32| -> &[Influence] {
+                match (&cur, slot[v as usize]) {
+                    (Some(c), i) if i != u32::MAX => c.get(i as usize),
+                    _ => w.get(v as usize),
+                }
+            };
+            for &v in &sel {
+                let own = read(v);
+                neighbours_of(mesh, v, &mut nbs);
+                if nbs.is_empty() {
+                    nxt.push(&own[..own.len().min(MAX_INFLUENCES)]);
                     continue;
                 }
-                let inv = 1.0 / (b - a) as f64;
+                let inv = 1.0 / nbs.len() as f64;
                 acc.clear();
                 // Every joint of the vertex and its neighbours (or `only`).
                 for x in own {
@@ -417,32 +519,38 @@ pub fn smooth_weights(
                         accumulate(&mut acc, x.bone, (1.0 - f) * x.weight as f64);
                     }
                 }
-                for &n in &nb[a..b] {
-                    for x in w.get(n as usize) {
+                for &n in &nbs {
+                    for x in read(n) {
                         if only.is_none_or(|o| o == x.bone) {
                             accumulate(&mut acc, x.bone, f * inv * x.weight as f64);
                         }
                     }
                 }
-                let mut out: Vec<Influence> = acc
-                    .iter()
-                    .filter(|e| e.1 > 0.0)
-                    .map(|e| Influence {
-                        bone: e.0,
-                        weight: e.1 as f32,
-                    })
-                    .filter(|x| x.weight > 0.0)
-                    .collect();
+                out.clear();
+                out.extend(
+                    acc.iter()
+                        .filter(|e| e.1 > 0.0)
+                        .map(|e| Influence {
+                            bone: e.0,
+                            weight: e.1 as f32,
+                        })
+                        .filter(|x| x.weight > 0.0),
+                );
                 if let Some(o) = only {
-                    // The other joints stay as they were.
+                    // The other joints stay as they were; no room: the
+                    // smoothed joint does not enter this vertex.
+                    let others = own.iter().filter(|x| x.bone != o).count();
+                    if others + out.len() > MAX_INFLUENCES {
+                        capped_last += out.len();
+                        out.clear();
+                    }
                     out.extend(own.iter().filter(|x| x.bone != o).copied());
                 }
                 out.sort_unstable_by_key(|x| x.bone);
-                capped_last[i] = 0;
                 if out.len() > MAX_INFLUENCES {
                     let sum: f64 = out.iter().map(|x| x.weight as f64).sum();
                     out.sort_unstable_by(by_weight);
-                    capped_last[i] = (out.len() - MAX_INFLUENCES) as u8;
+                    capped_last += out.len() - MAX_INFLUENCES;
                     out.truncate(MAX_INFLUENCES);
                     let kept: f64 = out.iter().map(|x| x.weight as f64).sum();
                     if kept > 0.0 {
@@ -453,20 +561,19 @@ pub fn smooth_weights(
                     }
                     out.sort_unstable_by_key(|x| x.bone);
                 }
-                next[i] = row(&out);
+                nxt.push(&out);
             }
-            for (i, &v) in sel.iter().enumerate() {
-                let (n, r) = &next[i];
-                let r2 = w.set(v as usize, &r[..*n as usize]);
-                debug_assert!(r2.is_ok());
+            // This pass becomes the previous one; the old buffer is reused.
+            let old = cur.replace(std::mem::replace(&mut nxt, Rows::with_capacity(0, 0)));
+            if let Some(o) = old {
+                nxt = o;
             }
         }
-        // Count against the weights before the first pass.
+        rep.capped = capped_last;
+        // Count against the weights before the first pass (still in `w`).
         for (i, &v) in sel.iter().enumerate() {
-            let (n0, r0) = &before[i];
-            let old = &r0[..*n0 as usize];
-            let new = w.get(v as usize);
-            rep.capped += capped_last[i] as usize;
+            let old = w.get(v as usize);
+            let new = cur.as_ref().map_or(old, |c| c.get(i));
             if new.is_empty() {
                 rep.unweighted += 1;
             }
@@ -481,15 +588,28 @@ pub fn smooth_weights(
             rep.removed += old.len() - kept;
             rep.added += new.len() - kept;
         }
+        drop(nxt);
+        if let Some(c) = cur {
+            // The result, built once at its exact size.
+            let total: usize = (0..w.len())
+                .map(|v| match slot[v] {
+                    u32::MAX => w.get(v).len(),
+                    i => c.get(i as usize).len(),
+                })
+                .sum();
+            let mut fresh = SkinWeights::with_capacity(w.len(), total);
+            for (v, &i) in slot.iter().enumerate() {
+                let r = if i == u32::MAX {
+                    fresh.push(w.get(v))
+                } else {
+                    fresh.push(c.get(i as usize))
+                };
+                debug_assert!(r.is_ok());
+            }
+            *w = fresh;
+        }
         rep
     })
-}
-
-fn row(src: &[Influence]) -> (u8, [Influence; MAX_INFLUENCES]) {
-    let mut r = [Influence::default(); MAX_INFLUENCES];
-    let n = src.len().min(MAX_INFLUENCES);
-    r[..n].copy_from_slice(&src[..n]);
-    (n as u8, r)
 }
 
 /// Smooths the float vertex layer `layer` like [`smooth_weights`] smooths
@@ -867,6 +987,57 @@ mod tests {
         assert_eq!(m.skin_weights().unwrap().get(4).len(), MAX_INFLUENCES);
         assert!(r.capped > 0);
         assert!((sum(&m, 4) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn repeated_joints_are_merged_first() {
+        // Joint 3 twice on vertex 0 (as SkinWeights::set or a glTF file with
+        // JOINTS_0 = [3, 3, ..] leave it).
+        let mut m = grid(&[&[(3, 0.25), (3, 0.25), (1, 0.3), (2, 0.2)]]);
+        assert_eq!(m.skin_weights().unwrap().get(0).len(), 4);
+        let r = limit_weights(&mut m, Some(&[VertId(0)]), 1, false).unwrap();
+        assert_eq!(sorted(&m, 0), vec![(3, 0.5)], "{r:?}");
+        let mut m = grid(&[&[(3, 0.25), (1, 0.3), (3, 0.25)]]);
+        assign_weight(&mut m, Some(&[VertId(0)]), 3, 0.9, AssignMode::Replace);
+        assert_eq!(sorted(&m, 0), vec![(1, 0.3), (3, 0.9)]);
+        let mut m = grid(&[&[(3, 0.25), (1, 0.5), (3, 0.25)]]);
+        normalize_weights(&mut m, None, &[]).unwrap();
+        assert_eq!(sorted(&m, 0), vec![(1, 0.5), (3, 0.5)]);
+    }
+
+    #[test]
+    fn locked_weights_at_one_within_float_error_zero_the_rest() {
+        // 0.6 + 0.4 as f32 sums a little over 1 in f64.
+        let mut m = grid(&[&[(0, 0.6), (1, 0.4), (2, 0.2)]]);
+        let s: f64 = 0.6f32 as f64 + 0.4f32 as f64;
+        assert!(s > 1.0 && s - 1.0 < 1e-6, "{s}");
+        let r = normalize_weights(&mut m, None, &[0, 1]).unwrap();
+        assert_eq!(r.skipped, 0);
+        assert_eq!(sorted(&m, 0), vec![(0, 0.6), (1, 0.4)]);
+        // Clearly over 1: skipped.
+        let mut m = grid(&[&[(0, 0.8), (1, 0.3), (2, 0.2)]]);
+        let r = normalize_weights(&mut m, None, &[0, 1]).unwrap();
+        assert_eq!(r.skipped, 1);
+    }
+
+    #[test]
+    fn smoothing_one_joint_into_a_full_vertex_leaves_the_others() {
+        // Vertex 4 holds 8 other joints; its neighbours hold joint 30.
+        let full: Vec<(u16, f32)> = (0..8).map(|b| (b, 0.125)).collect();
+        let rows: Vec<Vec<(u16, f32)>> = (0..9)
+            .map(|v| {
+                if v == 4 {
+                    full.clone()
+                } else {
+                    vec![(30, 1.0)]
+                }
+            })
+            .collect();
+        let refs: Vec<&[(u16, f32)]> = rows.iter().map(|r| r.as_slice()).collect();
+        let mut m = grid(&refs);
+        let r = smooth_weights(&mut m, Some(&[VertId(4)]), Some(30), 0.5, 3).unwrap();
+        assert_eq!(sorted(&m, 4), full);
+        assert_eq!((r.capped, r.changed), (1, 0));
     }
 
     #[test]
