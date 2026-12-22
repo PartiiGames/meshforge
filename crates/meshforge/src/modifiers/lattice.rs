@@ -13,7 +13,11 @@
 //! equal bounds) `t` is the middle, `(n - 1) / 2`, and every layer rests
 //! at that coordinate: Blender cannot scale a lattice object to zero
 //! (it then deforms nothing), and a lattice of any thickness centred on
-//! the flat mesh gives this result. Each control point carries a displacement (its moved
+//! the flat mesh gives this result for `offset` points. Two cases have no
+//! Blender equivalent: `position` points on a flat axis (Blender measures
+//! each layer from its own rest position, so its result depends on the
+//! thickness; here every layer rests on the plane), and equal user bounds
+//! on a mesh that is not flat (every vertex takes the middle `t`). Each control point carries a displacement (its moved
 //! position minus its rest), and a vertex moves by
 //! `strength * sum(w_i(t_u) w_j(t_v) w_k(t_w) * displacement[i, j, k])`,
 //! so an unmoved lattice leaves the mesh exactly as it was.
