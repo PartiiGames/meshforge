@@ -42,9 +42,6 @@ pub(super) struct Bound {
     /// How much the rebound hosts' predicted sizes grew together (negative:
     /// shrank).
     pub grew: i128,
-    /// Hosts one of whose operands grew (more faces than its previous
-    /// binding, or newly refused for size).
-    pub grown: Vec<String>,
 }
 
 /// Faces and triangles of `m`.
@@ -130,11 +127,6 @@ impl Session {
     /// operand is neither evaluated nor hashed again.
     pub(super) fn bind_operands(&mut self) -> Bound {
         let out = self.bind_all();
-        for n in &out.grown {
-            if !self.grown.contains(n) {
-                self.grown.push(n.clone());
-            }
-        }
         for n in &out.changed {
             if !self.rebound.contains(n) {
                 self.rebound.push(n.clone());
@@ -274,7 +266,6 @@ impl Session {
             return;
         }
         let before = Self::host_faces(host);
-        let mut grown = false;
         let mut accepted: Vec<(&str, (u64, u64))> = Vec::new();
         for (name, c) in names.iter().copied().zip(cands) {
             let (j, stamp) = match c {
@@ -286,11 +277,6 @@ impl Session {
             };
             let mesh = self.read_operand(host, name, j, stamp);
             let ft = face_tris(&mesh);
-            let had = match host.modifiers.bound_operand(name) {
-                Some(Operand::Mesh(m)) => m.num_faces() as u64,
-                _ => 0,
-            };
-            grown |= ft.0 > had;
             match Self::operand_fits(host, &accepted, name, ft, limit) {
                 Ok(()) => {
                     accepted.push((name, ft));
@@ -305,16 +291,12 @@ impl Session {
                         .set_operand(name, Operand::Unavailable(why.clone()));
                     if changed {
                         out.warnings.push(why);
-                        grown = true;
                     }
                     any |= changed;
                 }
             }
         }
         host.modifiers.set_bind_stamp(hs);
-        if grown {
-            out.grown.push(host.name.clone());
-        }
         if any {
             out.grew = out
                 .grew
@@ -410,33 +392,6 @@ impl Session {
             }
         }
         out
-    }
-
-    /// True if object `idx`, changed only through a boolean binding, keeps
-    /// its result within its inputs' bounds: every enabled stage from its
-    /// first boolean on is a boolean, subdivide, merge or mirror (mirror
-    /// reflects through the origin, so it keeps the same range; Catmull-Clark
-    /// subdivide can extrapolate slightly at valence-2 vertices, far less
-    /// than the margin between the ±1e9 range and f32's reach). The
-    /// coordinate check can then skip evaluating it; any other kind (array,
-    /// transform, solidify, bevel, custom, kinds added later) is evaluated.
-    pub(super) fn bounded_by_inputs(&self, idx: usize) -> bool {
-        let st = self.objects[idx].modifiers.entries();
-        let Some(first) = st
-            .iter()
-            .position(|e| e.enabled && matches!(e.kind, ModifierKind::Boolean { .. }))
-        else {
-            return false;
-        };
-        st[first..].iter().filter(|e| e.enabled).all(|e| {
-            matches!(
-                e.kind,
-                ModifierKind::Boolean { .. }
-                    | ModifierKind::Subdivide { .. }
-                    | ModifierKind::Merge { .. }
-                    | ModifierKind::Mirror { .. }
-            )
-        })
     }
 
     /// Checks the boolean entries the command adds or changes in

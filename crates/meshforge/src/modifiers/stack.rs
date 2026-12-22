@@ -925,12 +925,11 @@ pub fn predict_boolean_faces(mesh: &Mesh, operand: &Mesh) -> usize {
 /// quads counts twice), so it only caps work; the limit itself is checked
 /// on the stage's real output. The cap is checked after the boolean's
 /// intersection pass, which it does not bound.
-pub(crate) const BOOLEAN_WORK_FACTOR: usize = 4;
+pub(crate) const BOOLEAN_WORK_FACTOR: usize = 16;
 
 /// The least work cap: a small boolean (a 256-segment bore through a cube
 /// has a bound of about 13k triangles, 17 times its result) is cheap
-/// whatever the limit, and an operand the session's estimate accepted
-/// must not then fail on the cap.
+/// whatever the limit.
 pub(crate) const BOOLEAN_WORK_FLOOR: usize = 1 << 16;
 
 /// How a stage error the face limit caused starts (see

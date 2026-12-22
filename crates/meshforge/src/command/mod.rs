@@ -408,10 +408,6 @@ pub struct Session {
     /// True while [`Session::apply_json`] runs (`rebound` then collects
     /// over the whole call; a direct [`Session::apply`] starts it afresh).
     in_json: bool,
-    /// Hosts one of whose boolean operands grew (or was newly refused for
-    /// size) during the current command: the coordinate check evaluates
-    /// them, so a stage the face limit refuses is reported.
-    grown: Vec<String>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -1093,7 +1089,6 @@ impl Session {
         }
         // Hosts rebound by a command that then fails are not reported.
         let mark = self.rebound.len();
-        self.grown.clear();
         let mut res = match cmd {
             Command::Undo { steps } => self.undo_redo(true, steps)?,
             Command::Redo { steps } => self.undo_redo(false, steps)?,
@@ -1126,12 +1121,16 @@ impl Session {
                     self.check_coordinates(op, &tx, &r.changed_objects, &mut w)?;
                     for x in w {
                         // A modifier command already lists its own
-                        // object's failed stages.
+                        // object's failed stages ("modifier i (T) failed
+                        // and was skipped"); keep one line per stage.
+                        let skipped = format!(
+                            "modifier {} ({}) failed and was skipped",
+                            x.stage, x.type_name
+                        );
                         let listed = r.object.as_deref() == Some(x.host.as_str())
-                            && r.modifiers.is_some();
-                        let text = x.text();
-                        if !listed && !r.warnings.contains(&text) {
-                            r.warnings.push(text);
+                            && r.warnings.iter().any(|w| w.starts_with(&skipped));
+                        if !listed && !r.warnings.contains(&x.text) {
+                            r.warnings.push(x.text);
                         }
                     }
                     Ok(r)
@@ -1157,10 +1156,13 @@ impl Session {
         Ok(res)
     }
 
-    /// Every object `tx` changed keeps finite coordinates within
+    /// Every object `tx` changed, and every object in `also` (hosts the
+    /// command rebound), keeps finite coordinates within
     /// ±[`crate::MAX_COORDINATE`], on its cage and its evaluated stack.
     /// Catches what no single argument check can (a scale applied twice,
-    /// an array of many copies far apart, noise on a huge grid).
+    /// an array of many copies far apart, noise on a huge grid). Each
+    /// stage the face limit refused in an evaluated stack goes to
+    /// `warnings`.
     fn check_coordinates(
         &self,
         op: &str,
@@ -1180,12 +1182,11 @@ impl Session {
                 .collect()
         });
         let mut seen = std::collections::HashSet::new();
-        let edited = tx.iter().flat_map(|item| self.saved_names(item)).count();
         let names = tx
             .iter()
             .flat_map(|item| self.saved_names(item))
             .chain(also.iter().cloned());
-        for (k, name) in names.enumerate() {
+        for name in names {
             if !seen.insert(name.clone()) {
                 continue;
             }
@@ -1194,18 +1195,6 @@ impl Session {
                 None => self.find(&name),
             };
             let Some(i) = found else { continue };
-            // Changed only through a boolean operand, with nothing after
-            // the boolean that could move its result past its inputs
-            // (both already in range): no need to evaluate it here. Not
-            // after set_limits or an operand that grew, which can make a
-            // stage pass the face limit (reported below).
-            if k >= edited
-                && op != "set_limits"
-                && !self.grown.contains(&name)
-                && self.bounded_by_inputs(i)
-            {
-                continue;
-            }
             let o = &self.objects[i];
             let hair_bad = o.hair.as_ref().and_then(|h| {
                 h.curves
@@ -5003,13 +4992,9 @@ fn check_scale(s: [f32; 3]) -> Result<(), CommandError> {
 /// ([`crate::modifiers::ModifierStack::set_face_limit`]).
 struct LimitRefusal {
     host: String,
+    stage: usize,
+    type_name: String,
     text: String,
-}
-
-impl LimitRefusal {
-    fn text(&self) -> String {
-        self.text.clone()
-    }
 }
 
 /// The stages of `name`'s evaluation that its face limit refused.
@@ -5023,6 +5008,8 @@ fn limit_refusals(name: &str, ev: &crate::modifiers::Evaluation) -> Vec<LimitRef
             // binding was warned about when it was refused.
             crate::modifiers::is_limit_refusal(e).then(|| LimitRefusal {
                 host: name.to_string(),
+                stage: i,
+                type_name: st.type_name.to_string(),
                 text: format!("'{name}' modifier {i} ({}): {e}", st.type_name),
             })
         })

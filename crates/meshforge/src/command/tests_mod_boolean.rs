@@ -997,42 +997,10 @@ fn removing_the_boolean_drops_the_stage_limit() {
     assert_eq!(s.object("plate").unwrap().evaluated().num_faces(), 200 * 1536);
 }
 
-/// The coordinate check skips evaluating a host that only re-cuts
-/// (subdivide and merge after its boolean keep its inputs' range), and
-/// still evaluates one with an array, a transform or a bevel after it.
-/// The typed apply builds no summary, so the host's stage cache shows
-/// whether the check evaluated it.
-#[test]
-fn coordinate_check_skips_only_bounded_hosts() {
-    for (tail, evaluated) in [
-        (json!([{"type":"subdivide","levels":1},{"type":"merge","distance":0.0001}]), false),
-        (json!([{"type":"array","count":2,"offset":[3,0,0]}]), true),
-        (json!([{"type":"transform","translate":[0,1,0]}]), true),
-        (json!([{"type":"bevel","width":0.01}]), true),
-    ] {
-        let mut s = Session::new();
-        plate_and_cutter(&mut s);
-        let mut st = vec![json!({"type":"boolean","with":"cutter","mode":"difference"})];
-        st.extend(tail.as_array().unwrap().iter().cloned());
-        ok(
-            &mut s,
-            json!({"op":"set_modifiers","object":"plate","modifiers":st}),
-        );
-        let t: Command = serde_json::from_value(
-            json!({"op":"transform","object":"cutter","target":"object","translate":[0.25,0,0]}),
-        )
-        .unwrap();
-        let r = s.apply(t).unwrap();
-        assert!(r.changed_objects.contains(&"plate".to_string()), "{tail}");
-        let o = s.object("plate").unwrap();
-        let ev = o.modifiers.evaluate(&o.mesh);
-        assert_eq!(ev.stages[0].cached, evaluated, "{tail}");
-    }
-}
-
 /// A stage the face limit refuses is reported in the reply's warnings: a
 /// bevel after the boolean is estimated on the base (an ico sphere with no
-/// sharp edges) but bevels the cut's rim.
+/// sharp edges) but bevels the cut's rim, so the operand is accepted at
+/// binding and the bevel's real output is over the limit.
 #[test]
 fn a_stage_refused_by_the_limit_is_warned() {
     let mut s = Session::new();
@@ -1043,7 +1011,7 @@ fn a_stage_refused_by_the_limit_is_warned() {
     bx(&mut s, "box", [1.0, 1.0, 1.0], [0.8, 0.8, 0.8]);
     ok(
         &mut s,
-        json!({"op":"set_modifiers","object":"ball","modifiers":[{"type":"boolean","with":"box","mode":"difference"},{"type":"bevel","width":0.005,"segments":64,"angle_deg":50}]}),
+        json!({"op":"set_modifiers","object":"ball","modifiers":[{"type":"merge","distance":0.0001},{"type":"boolean","with":"box","mode":"difference"},{"type":"bevel","width":0.005,"segments":64,"angle_deg":50}]}),
     );
     let o = s.object("ball").unwrap();
     let ev = o.modifiers.evaluate(&o.mesh);
@@ -1053,24 +1021,70 @@ fn a_stage_refused_by_the_limit_is_warned() {
     assert!(real > est, "real {real}, estimate {est}");
     let r = ok(&mut s, json!({"op":"set_limits","max_faces":est}));
     let w = r["warnings"].to_string();
-    assert!(w.contains("'ball' modifier 1 (bevel): the stage would make about"), "{r}");
+    assert!(w.contains("'ball' modifier 2 (bevel): the stage would make about"), "{r}");
     let e = stage_errors(&s, "ball");
     assert_eq!(e.len(), 1, "{e:?}");
     // A modifier command on the host lists the stage once (its own
     // "failed and was skipped" line, not a second limit line).
     let r = ok(
         &mut s,
-        json!({"op":"set_modifier","object":"ball","index":1,"modifier":{"type":"bevel","width":0.006,"segments":64,"angle_deg":50}}),
+        json!({"op":"set_modifier","object":"ball","index":2,"modifier":{"type":"bevel","width":0.006,"segments":64,"angle_deg":50}}),
     );
     let w = r["warnings"].to_string();
-    assert_eq!(w.matches("modifier 1 (bevel)").count(), 1, "{r}");
+    assert_eq!(w.matches("modifier 2 (bevel)").count(), 1, "{r}");
     assert!(w.contains("failed and was skipped: the stage would make about"), "{r}");
+    // Moving the cutter rebinds the ball: the refusal is reported again.
+    let r = ok(
+        &mut s,
+        json!({"op":"transform","object":"box","target":"object","translate":[0.01,0,0]}),
+    );
+    assert!(changed(&r).contains(&"ball".to_string()), "{r}");
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'ball' modifier 2 (bevel): the stage would make about"), "{r}");
+    // apply_modifier with an index lists no failed stages itself: the
+    // later refused stage (now modifier 1) still warns.
+    let r = ok(
+        &mut s,
+        json!({"op":"apply_modifier","object":"ball","index":0}),
+    );
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'ball' modifier 1 (bevel): the stage would make about"), "{r}");
 }
 
-/// A boolean-only host (nothing after the boolean moves geometry) is
-/// still evaluated after set_limits and after one of its operands grows,
-/// so a stage the limit refuses there is reported. The typed apply builds
-/// no summary, so the stage cache shows whether the check evaluated it.
+/// A 2048-segment bore at max_faces just above its estimate, reached by a
+/// cutter move: the boolean's work bound (about 17 x its result) stays
+/// under the work cap (16 x max_faces, at least 65,536), so it is
+/// accepted; a refusal would at least be warned about.
+#[test]
+fn a_fine_bore_at_its_estimate_is_cut_or_warned() {
+    let mut s = Session::new();
+    bx(&mut s, "block", [2.0, 2.0, 2.0], [0.0, 0.0, 0.0]);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"bore","radius":0.5,"height":3,"segments":2048}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"block","modifier":{"type":"boolean","with":"bore","mode":"difference"}}),
+    );
+    let est = s.total_faces() - s.object("bore").unwrap().mesh.num_faces() as u64;
+    ok(&mut s, json!({"op":"set_limits","max_faces":est + 1}));
+    let r = ok(
+        &mut s,
+        json!({"op":"transform","object":"bore","target":"object","translate":[0.01,0.003,0]}),
+    );
+    assert!(changed(&r).contains(&"block".to_string()), "{r}");
+    let e = stage_errors(&s, "block");
+    let w = r["warnings"].to_string();
+    assert!(e.is_empty() || w.contains("'block'"), "{e:?} {r}");
+    assert!(e.is_empty(), "{e:?}");
+    assert!(s.object("block").unwrap().evaluated().num_faces() as u64 <= est);
+}
+
+/// Every host a command rebinds is evaluated by the coordinate check, a
+/// boolean-only one too, so a stage the limit refuses there is reported.
+/// The typed apply builds no summary, so the stage cache shows whether
+/// the check evaluated it.
 #[test]
 fn boolean_only_hosts_are_checked_after_limits_and_growth() {
     let typed = |s: &mut Session, v: Value| {
@@ -1087,14 +1101,13 @@ fn boolean_only_hosts_are_checked_after_limits_and_growth() {
         let o = s.object("plate").unwrap();
         o.modifiers.evaluate(&o.mesh).stages[0].cached
     };
-    // A move of the cutter (no growth) is skipped ...
+    // A move of the cutter, set_limits and a cutter that grew all
+    // evaluate the host.
     typed(&mut s, json!({"op":"transform","object":"cutter","target":"object","translate":[0.1,0,0]}));
-    assert!(!cached(&s));
-    // ... set_limits is not ...
+    assert!(cached(&s));
     let r = typed(&mut s, json!({"op":"set_limits","max_faces":150000}));
     assert!(r.changed_objects.contains(&"plate".to_string()));
     assert!(cached(&s));
-    // ... and neither is a cutter that grew.
     typed(&mut s, json!({"op":"subdivide","object":"cutter","levels":1}));
     assert!(cached(&s));
     // Below the output: set_limits warns about the plate.
