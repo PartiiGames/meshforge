@@ -14,8 +14,11 @@
 //!    repeated consecutive corners and repairs anything non-manifold the weld
 //!    created.
 //!
-//! Corner layers follow their corners and face layers their faces, so UV seams
-//! survive the weld as differing corner values. If nothing merges, the mesh is
+//! Corner layers follow their corners and face layers their faces, so UV
+//! splits survive the weld as differing corner values. Marked seam and sharp
+//! edge flags ([`Mesh::set_seam`], [`Mesh::set_sharp`]) are not carried: the
+//! merged mesh has none (the Weld modifier, which shares this rebuild, does
+//! carry them). If nothing merges, the mesh is
 //! left untouched (handles stay valid); otherwise vertices, edges and faces
 //! are renumbered and [`MergeResult::vertex_map`] translates vertex handles.
 
@@ -69,29 +72,22 @@ pub fn merge_vertices_by_distance(
         }
     };
     let rep = clusters(&mesh.pos, &live, distance.max(0.0));
-    let (out, res) = rebuild_welded(mesh, &live, &rep, false);
-    if let Some(out) = out {
-        *mesh = out;
+    match rebuild_welded(mesh, &live, &rep, false, false) {
+        Ok((Some(out), res)) => {
+            *mesh = out;
+            res
+        }
+        Ok((None, res)) => res,
+        // Only non-finite positions fail the rebuild: such a mesh is left
+        // as it is.
+        Err(_) => identity_merge(mesh),
     }
-    res
 }
 
-/// Collapses every cluster of `live` onto one vertex and rebuilds the
-/// faces (see the module docs). `rep[i]` is the index into `live` of the
-/// root of `live[i]`'s cluster, the cluster's lowest index; vertices outside
-/// `live` stay as they are. The merged vertex sits at its root's position,
-/// or with `centroid` at the mean of its cluster's positions (f64 sums in
-/// slot order). Its vertex layers and skin weights are the root's. Returns
-/// the new mesh, or `None` when nothing merges (the input stands).
-pub(crate) fn rebuild_welded(
-    mesh: &Mesh,
-    live: &[u32],
-    rep: &[u32],
-    centroid: bool,
-) -> (Option<Mesh>, MergeResult) {
-    let nv = mesh.v_he.len();
-    let identity = |mesh: &Mesh| MergeResult {
-        vertex_map: (0..nv as u32)
+/// The result of a merge that merged nothing.
+pub(crate) fn identity_merge(mesh: &Mesh) -> MergeResult {
+    MergeResult {
+        vertex_map: (0..mesh.v_he.len() as u32)
             .map(|v| (mesh.v_he[v as usize] != DEAD).then_some(VertId(v)))
             .collect(),
         face_map: (0..mesh.f_he.len() as u32)
@@ -99,7 +95,28 @@ pub(crate) fn rebuild_welded(
             .collect(),
         merged_vertices: 0,
         removed_faces: 0,
-    };
+    }
+}
+
+/// Collapses every cluster of `live` onto one vertex and rebuilds the
+/// faces (see the module docs). `rep[i]` is the index into `live` of the
+/// root of `live[i]`'s cluster, the cluster's lowest index; vertices outside
+/// `live` stay as they are. The merged vertex sits at its root's position,
+/// or with `centroid` at the mean of its cluster's positions (f64 sums in
+/// slot order). Its vertex layers and skin weights are the root's. With
+/// `carry_flags`, a marked seam or sharp edge stays marked when its two
+/// merged ends still share an edge. Returns the new mesh, or `None` when
+/// nothing merges (the input stands); fails (with the builder's error) only
+/// on non-finite positions.
+pub(crate) fn rebuild_welded(
+    mesh: &Mesh,
+    live: &[u32],
+    rep: &[u32],
+    centroid: bool,
+    carry_flags: bool,
+) -> Result<(Option<Mesh>, MergeResult), crate::mesh::BuildError> {
+    let nv = mesh.v_he.len();
+    let identity = identity_merge;
     // rep is indexed like `live`; rep[i] is the live index of the cluster root.
     let n_roots = rep
         .iter()
@@ -107,7 +124,7 @@ pub(crate) fn rebuild_welded(
         .filter(|&(i, &r)| r as usize == i)
         .count();
     if n_roots == live.len() {
-        return (None, identity(mesh));
+        return Ok((None, identity(mesh)));
     }
 
     // Cluster root slot per old vertex slot (vertices outside `live` are
@@ -173,8 +190,10 @@ pub(crate) fn rebuild_welded(
     } else {
         root_slot.iter().map(|&v| mesh.pos[v as usize]).collect()
     };
-    let (mut out, report) = Mesh::from_flat_polygons(&positions, &corners, &offsets)
-        .expect("indices and positions come from a valid mesh");
+    let (mut out, report) = Mesh::from_flat_polygons(&positions, &corners, &offsets)?;
+    if carry_flags && (mesh.has_seams() || mesh.has_sharp()) {
+        carry_edge_flags(mesh, &vertex_map_raw, &report.vertex_origin, &mut out);
+    }
 
     // Attributes through the build report.
     let vsrc: Vec<u32> = report
@@ -231,7 +250,47 @@ pub(crate) fn rebuild_welded(
         merged_vertices: live.len() - n_roots,
         removed_faces: report.dropped_faces.len(),
     };
-    (Some(out), res)
+    Ok((Some(out), res))
+}
+
+/// Marks the edges of `out` whose ends (through `origin`, an output vertex's
+/// merged vertex) were joined by a marked seam or sharp edge of `mesh`
+/// (ends through `merged`, an old slot's merged vertex). An edge that
+/// collapsed to a point leaves nothing.
+fn carry_edge_flags(mesh: &Mesh, merged: &[u32], origin: &[u32], out: &mut Mesh) {
+    let key = |a: u32, b: u32| if a < b { (a, b) } else { (b, a) };
+    let mut seams: Vec<(u32, u32)> = Vec::new();
+    let mut sharp: Vec<(u32, u32)> = Vec::new();
+    for e in mesh.edges() {
+        let (s, h) = (mesh.is_seam(e), mesh.is_sharp(e));
+        if !s && !h {
+            continue;
+        }
+        let (a, b) = mesh.edge_vertices(e);
+        let (a, b) = (merged[a.index()], merged[b.index()]);
+        if a == b || a == NONE || b == NONE {
+            continue;
+        }
+        if s {
+            seams.push(key(a, b));
+        }
+        if h {
+            sharp.push(key(a, b));
+        }
+    }
+    seams.sort_unstable();
+    sharp.sort_unstable();
+    let edges: Vec<_> = out.edges().collect();
+    for e in edges {
+        let (a, b) = out.edge_vertices(e);
+        let k = key(origin[a.index()], origin[b.index()]);
+        if seams.binary_search(&k).is_ok() {
+            out.set_seam_raw(e.index(), true);
+        }
+        if sharp.binary_search(&k).is_ok() {
+            out.set_sharp_raw(e.index(), true);
+        }
+    }
 }
 
 /// Union-find root per live vertex (as an index into `live`); roots are the
@@ -264,6 +323,77 @@ pub(crate) fn clusters(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
     parent
 }
 
+/// The live vertices binned into a uniform grid of cells of side at least
+/// `2 * d` (grown if the bounding box would need more than 2^20 cells per
+/// axis), so every pair within `d` lies in the same or neighbouring cells.
+/// Cell keys are linear with a one-cell border, so a neighbour's key is the
+/// cell's key plus `(dx * dim[1] + dy) * dim[2] + dz`.
+pub(crate) struct Cells {
+    /// `(cell key, index into live)`, sorted by key.
+    pub(crate) keys: Vec<(u64, u32)>,
+    /// The distinct cell keys, ascending.
+    pub(crate) cell_key: Vec<u64>,
+    /// Start of each cell's run in `keys`, plus the end.
+    pub(crate) cell_start: Vec<u32>,
+    /// Cells per axis, borders included.
+    pub(crate) dim: [u64; 3],
+    lo: [Scalar; 3],
+    inv: Scalar,
+}
+
+impl Cells {
+    pub(crate) fn new(pos: &[Point3], live: &[u32], d: Scalar) -> Cells {
+        let n = live.len();
+        let p = |i: usize| pos[live[i] as usize];
+        let mut lo = [Scalar::INFINITY; 3];
+        let mut hi = [Scalar::NEG_INFINITY; 3];
+        for i in 0..n {
+            let q = p(i);
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let ext = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, Scalar::max);
+        let mut cell = (2.0 * d).max(ext / (1u32 << 20) as Scalar);
+        if cell.is_nan() || cell <= 0.0 || cell.is_infinite() {
+            cell = Scalar::MIN_POSITIVE.max(ext); // d == 0 and a single point / flat
+            if cell.is_nan() || cell <= 0.0 {
+                cell = 1.0;
+            }
+        }
+        let inv = 1.0 / cell;
+        let dim: [u64; 3] = std::array::from_fn(|k| (((hi[k] - lo[k]) * inv) as u64) + 3);
+        let mut g = Cells {
+            keys: Vec::new(),
+            cell_key: Vec::new(),
+            cell_start: Vec::new(),
+            dim,
+            lo,
+            inv,
+        };
+        let mut keys: Vec<(u64, u32)> = collect(n, |i| (g.key_of(p(i)), i as u32));
+        radix_sort(&mut keys, dim[0] * dim[1] * dim[2]);
+        for (i, &(k, _)) in keys.iter().enumerate() {
+            if g.cell_key.last() != Some(&k) {
+                g.cell_key.push(k);
+                g.cell_start.push(i as u32);
+            }
+        }
+        g.cell_start.push(n as u32);
+        g.keys = keys;
+        g
+    }
+
+    /// The key of the cell holding `q`.
+    pub(crate) fn key_of(&self, q: Point3) -> u64 {
+        let (lo, inv, dim) = (self.lo, self.inv, self.dim);
+        let c: [u64; 3] =
+            std::array::from_fn(|k| (((q[k] - lo[k]) * inv) as u64).min(dim[k] - 3) + 1);
+        (c[0] * dim[1] + c[1]) * dim[2] + c[2]
+    }
+}
+
 /// Calls `pair(a, b)` (indices into `live`) once for every pair of live
 /// vertices at most `d` apart (`strict`: less than `d` apart), each pair
 /// once, in an order that depends only on the positions.
@@ -279,43 +409,13 @@ pub(crate) fn close_pairs(
         return;
     }
     let p = |i: usize| pos[live[i] as usize];
-    let mut lo = [Scalar::INFINITY; 3];
-    let mut hi = [Scalar::NEG_INFINITY; 3];
-    for i in 0..n {
-        let q = p(i);
-        for k in 0..3 {
-            lo[k] = lo[k].min(q[k]);
-            hi[k] = hi[k].max(q[k]);
-        }
-    }
-    let ext = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, Scalar::max);
-    let mut cell = (2.0 * d).max(ext / (1u32 << 20) as Scalar);
-    if cell.is_nan() || cell <= 0.0 || cell.is_infinite() {
-        cell = Scalar::MIN_POSITIVE.max(ext); // d == 0 and a single point / flat
-        if cell.is_nan() || cell <= 0.0 {
-            cell = 1.0;
-        }
-    }
-    let inv = 1.0 / cell;
-    let dim: [u64; 3] = std::array::from_fn(|k| (((hi[k] - lo[k]) * inv) as u64) + 3);
-    let key_of = |q: Point3| -> u64 {
-        let c: [u64; 3] =
-            std::array::from_fn(|k| (((q[k] - lo[k]) * inv) as u64).min(dim[k] - 3) + 1);
-        (c[0] * dim[1] + c[1]) * dim[2] + c[2]
-    };
-    let mut keys: Vec<(u64, u32)> = collect(n, |i| (key_of(p(i)), i as u32));
-    radix_sort(&mut keys, dim[0] * dim[1] * dim[2]);
-
-    // Unique cells: start offsets into `keys`.
-    let mut cell_key: Vec<u64> = Vec::new();
-    let mut cell_start: Vec<u32> = Vec::new();
-    for (i, &(k, _)) in keys.iter().enumerate() {
-        if cell_key.last() != Some(&k) {
-            cell_key.push(k);
-            cell_start.push(i as u32);
-        }
-    }
-    cell_start.push(n as u32);
+    let Cells {
+        keys,
+        cell_key,
+        cell_start,
+        dim,
+        ..
+    } = Cells::new(pos, live, d);
     let nc = cell_key.len();
 
     let d2 = d * d;

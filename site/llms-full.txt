@@ -1855,23 +1855,31 @@ optional `"enabled"` (default true):
 | `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]), `rotate_copies` (true); grid `count2`+`offset2`, `count3`+`offset3`; `merge_distance` (0) |
 | `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
 | `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
-| `weld` | `distance` (0.001), `mode` (`all`, or `connected`: only the two ends of a short edge) |
+| `weld` | `distance` (0.001), `mode` (`all`, or `connected`: only along edges) |
 | `smooth` | `factor` (0.5, -10 to 10), `repeat` (1, up to 1000), `axes` (`"xyz"`) |
 | `cast` | `shape` (`sphere`, `cylinder`, `cuboid`), `factor` (0.5, -10 to 10), `radius` (0: every vertex), `size` (0: automatic), `size_from_radius` (true), `axes` (`"xyz"`), `center` ([0,0,0]), `cylinder_axis` (`y`) |
 
 `weld`, `smooth` and `cast` follow Blender's Weld, Smooth and Cast
 modifiers (measured against Blender 5.0.1). They differ from Blender in these ways:
 
-- `weld` differs from `merge`. It is greedy and not transitive: in `all`
-  mode each vertex not yet taken, in id order, takes every free vertex
-  strictly closer than `distance`. In `connected` mode each edge shorter
-  than `distance`, in id order, merges its two ends if both are still
-  free. A merged vertex sits at the mean of its group. Faces that
-  collapse are removed. A face that collapses to an edge leaves nothing,
-  where Blender keeps a loose edge.
+- `weld` differs from `merge`. In `all` mode it is greedy and not
+  transitive: each vertex not yet taken, in id order, takes every free
+  vertex strictly closer than `distance`. In `connected` mode the edges
+  are visited in meshforge's edge order, and each edge joins the groups
+  of its two ends when their means are at most `distance` apart, so a
+  chain of short edges merges while its mean stays close (0, 0.1, 0.2,
+  0.3, 0.4 in a line at 0.15 give 0.1 and 0.35, as in Blender). Blender
+  visits edges in its own order, which can pick different chains on
+  meshes built from faces. A merged vertex sits at the mean of its
+  group. Faces that collapse are removed. A face that collapses to an
+  edge leaves nothing, where Blender keeps a loose edge. Marked seams
+  and sharp edges stay marked when their welded ends still share an
+  edge (`merge` drops them).
 - `smooth` moves every vertex, open borders included, `factor` of the
   way to the mean of its edges' midpoints, all vertices at once, `repeat`
-  times. `axes` limits the move.
+  times. `axes` limits the move. A `factor` outside 0 to 2 grows the
+  shape each pass, and a stage whose result is no longer finite fails
+  (and passes its input through), as does a cast that overflows.
 - `cast` takes vectors from `center` (Blender: the object origin, or a
   control object's location with Use Transform off). `sphere` scales them
   to `size`. `cylinder` does the same across `cylinder_axis` (Blender's
@@ -1881,7 +1889,10 @@ modifiers (measured against Blender 5.0.1). They differ from Blender in these wa
   - `size` is `radius` when `size_from_radius` holds and `radius` > 0.
     Otherwise it is `size` when that is > 0, or automatic: the mean
     distance from `center` (in 3D, for the cylinder too), and for a cuboid
-    the largest coordinate per axis.
+    the largest coordinate per axis. meshforge sums that mean exactly (in
+    f64); Blender sums it in f32, so on large meshes its automatic size
+    differs by about 1e-5 relative (1.2808087 against 1.2808252 on a
+    98,306-vertex cube).
   - A `radius` > 0 leaves farther vertices where they are. The distance is
     measured across the axis for a cylinder, and as the largest coordinate
     for a cuboid.

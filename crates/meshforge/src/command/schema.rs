@@ -2724,12 +2724,12 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
     },
     ModifierSpec {
         ty: "weld",
-        summary: "Blender's Weld: merges vertices closer than distance, greedily in id order, each at its group's mean; collapsed faces are removed.",
+        summary: "Blender's Weld: merges vertices closer than distance (greedily in id order, or along edges), each at its group's mean; collapsed faces are removed.",
         fields: &[
-            Field::opt("distance", "number", "Merge distance (pairs strictly closer merge).")
+            Field::opt("distance", "number", "Merge distance (all: pairs strictly closer merge; connected: groups whose means are at most this far apart).")
                 .def("0.001")
                 .at_least(0.0),
-            Field::opt("mode", "string", "all: any close vertices; connected: only the two ends of a short edge.")
+            Field::opt("mode", "string", "all: any close vertices; connected: only along edges, chains while their mean stays close.")
                 .def("\"all\"")
                 .enums(&["all", "connected"]),
         ],

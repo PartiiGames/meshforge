@@ -20,11 +20,16 @@ For game code written against rc.1, the short upgrade guide is
   5.0.1 as a black box. Like every stage they are also one-shot edits
   through `apply_modifier`.
   - `weld` merges vertices strictly closer than `distance`, greedily in
-    id order (`all`), or only the two ends of short edges (`connected`).
-    Each merged vertex sits at its group's mean, and collapsed faces are
-    removed. Unlike `merge` it is not transitive. It reuses merge by
-    distance's grid search and face rebuild (`ops::merge` now exposes both
-    inside the crate; merge's own results are unchanged).
+    id order (`all`, not transitive, unlike `merge`), or along edges
+    (`connected`: in edge order, an edge joins the groups of its ends
+    while their means are at most `distance` apart, so chains of short
+    edges merge as in Blender). Each merged vertex sits at its group's
+    mean, collapsed faces are removed, and marked seams and sharp edges
+    stay marked when their ends still share an edge. Mode `all` keeps
+    O(n) memory for any distance (no list of close pairs). It reuses merge
+    by distance's grid and face rebuild (`ops::merge` exposes both inside
+    the crate; merge's results are unchanged, and a mesh with a
+    non-finite position is now left as it is instead of panicking).
   - `smooth` moves each vertex (open borders too) `factor` of the way to
     the mean of its edges' midpoints, `repeat` times, on the `axes` given.
     That is `smooth_vertices` at half the factor; the stage has its own
@@ -32,9 +37,12 @@ For game code written against rc.1, the short upgrade guide is
   - `cast` moves vertices towards a sphere, a cylinder (along
     `cylinder_axis`, default `y`) or a cuboid about `center`, with
     Blender's `factor`, `radius`, `size` (0 = automatic),
-    `size_from_radius` and axis mask.
+    `size_from_radius` and axis mask. The automatic size is summed in f64;
+    Blender's f32 sum differs by about 1e-5 relative on large meshes.
   - Smooth and cast stages skip the whole-mesh validation after the
-    stage: they only move vertices.
+    stage (they only move vertices) and check only that every position is
+    still finite: a smooth with a factor outside 0..2 over many passes, or
+    a cast with a huge size, fails and passes its input through.
   - Library: `modifiers::weld`, `WeldMode`, `modifiers::smooth`, `modifiers::cast`,
     `CastOptions`, `CastShape`, `ModifierKind::{Weld, Smooth, Cast}`.
   - Not offered: vertex groups, weld's only-loose-edges, cast's

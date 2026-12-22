@@ -17,7 +17,12 @@ use crate::mesh::{Mesh, DEAD};
 
 /// Smooths every vertex of `mesh` (see the module docs) and returns how
 /// many vertices have an edge (the ones that can move). Nothing changes
-/// when `repeat` or `factor` is 0 or no axis is given.
+/// when `repeat` or `factor` is 0 or no axis is given. Dead vertex slots
+/// are skipped. `factor` is used as given: outside 0..2 each pass grows
+/// the shape instead of shrinking it, so many passes can overflow to
+/// infinite or NaN positions. The modifier stage limits `factor` to
+/// -10..10 and `repeat` to 1000 and fails on a non-finite result; callers
+/// of this function check their own.
 pub fn smooth(mesh: &mut Mesh, factor: Scalar, repeat: u32, axes: [bool; 3]) -> usize {
     let nv = mesh.v_he.len();
     let ne = mesh.he.len() / 2;

@@ -76,8 +76,13 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
     }
     Some(Ok((
         format!(
-            "meshforge::modifiers::ModifierStack::evaluate with one {} stage (fresh stack, no cache; includes the copy of the input)",
-            op.trim_start_matches("mod_")
+            "meshforge::modifiers::ModifierStack::evaluate with one {} stage (fresh stack, no cache; includes the stack's content hash of the input{})",
+            op.trim_start_matches("mod_"),
+            if op == "mod_weld" {
+                "; the weld builds its output straight from the input, no copy"
+            } else {
+                " and the copy of the input the stage moves"
+            }
         ),
         Box::new(move |m: Mesh| {
             let mut st = ModifierStack::new();

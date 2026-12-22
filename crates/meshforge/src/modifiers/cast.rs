@@ -24,6 +24,12 @@
 //! for the cuboid). Vertices at the centre (or on the cylinder's axis, or
 //! with no coordinate to scale) stay.
 //!
+//! The automatic size is summed exactly (f64, in slot order). Blender
+//! sums it in f32, so on large meshes its size differs by about 1e-5
+//! relative (measured: 1.2808087 against the exact mean 1.2808252 on a
+//! cube of 98,306 vertices), which moves every vertex by about that much
+//! times the size.
+//!
 //! Blender's cylinder runs along its local Z; ours along `cylinder_axis`
 //! (Y by default, meshforge's up). Blender's vertex group and control
 //! object rotation and scale ("Use Transform") are not offered; `center`
@@ -109,7 +115,11 @@ pub struct CastResult {
 }
 
 /// Casts the live vertices of `mesh` (see the module docs). Topology and
-/// ids are unchanged.
+/// ids are unchanged. The options are used as given: a NaN or infinite
+/// factor, centre or size, or one so large the move overflows, leaves
+/// non-finite positions (the modifier stage checks
+/// [`super::ModifierKind::validate`]'s ranges first and fails on a
+/// non-finite result; callers of this function check their own).
 pub fn cast(mesh: &mut Mesh, o: &CastOptions) -> CastResult {
     let v_he = &mesh.v_he;
     cast_points(&mut mesh.pos, |v| v_he[v] != DEAD, o)

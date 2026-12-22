@@ -30,7 +30,12 @@ fn smooth_grid() -> Mesh {
     let mut f = Vec::new();
     for y in 0..n - 1 {
         for x in 0..n - 1 {
-            f.push([y * n + x, y * n + x + 1, (y + 1) * n + x + 1, (y + 1) * n + x]);
+            f.push([
+                y * n + x,
+                y * n + x + 1,
+                (y + 1) * n + x + 1,
+                (y + 1) * n + x,
+            ]);
         }
     }
     Mesh::from_polygons(bp::SMOOTH_IN, &f).unwrap()
@@ -99,18 +104,54 @@ fn cast_kind(
 fn cast_matches_blender() {
     use CastShape::{Cuboid, Cylinder, Sphere};
     let cases: &[(ModifierKind, &[[f32; 3]])] = &[
-        (cast_kind(Sphere, 0.7, 0.0, 0.0, false, "xyz", false), bp::CAST_SPHERE_AUTO),
-        (cast_kind(Sphere, 1.0, 3.0, 0.0, false, "xyz", false), bp::CAST_SPHERE_RAD),
-        (cast_kind(Sphere, 1.0, 3.0, 0.0, true, "xyz", false), bp::CAST_SPHERE_RAD_SIZE),
-        (cast_kind(Sphere, 0.6, 0.0, 1.5, false, "xz", false), bp::CAST_SPHERE_XZ),
-        (cast_kind(Sphere, 0.9, 2.0, 0.0, false, "xyz", true), bp::CAST_SPHERE_CENTER),
-        (cast_kind(Cylinder, 1.0, 0.0, 0.0, false, "xyz", false), bp::CAST_CYL_AUTO),
-        (cast_kind(Cylinder, -0.5, 2.2, 0.0, false, "xyz", false), bp::CAST_CYL_RAD),
-        (cast_kind(Cylinder, 0.8, 0.0, 1.2, false, "xy", true), bp::CAST_CYL_CENTER),
-        (cast_kind(Cuboid, 1.0, 0.0, 0.0, false, "xyz", false), bp::CAST_CUBE_AUTO),
-        (cast_kind(Cuboid, 0.75, 2.5, 0.0, false, "xyz", false), bp::CAST_CUBE_RAD),
-        (cast_kind(Cuboid, 1.0, 0.0, 1.25, false, "xy", false), bp::CAST_CUBE_SIZE_XY),
-        (cast_kind(Cuboid, 0.5, 0.0, 0.0, false, "xyz", true), bp::CAST_CUBE_CENTER),
+        (
+            cast_kind(Sphere, 0.7, 0.0, 0.0, false, "xyz", false),
+            bp::CAST_SPHERE_AUTO,
+        ),
+        (
+            cast_kind(Sphere, 1.0, 3.0, 0.0, false, "xyz", false),
+            bp::CAST_SPHERE_RAD,
+        ),
+        (
+            cast_kind(Sphere, 1.0, 3.0, 0.0, true, "xyz", false),
+            bp::CAST_SPHERE_RAD_SIZE,
+        ),
+        (
+            cast_kind(Sphere, 0.6, 0.0, 1.5, false, "xz", false),
+            bp::CAST_SPHERE_XZ,
+        ),
+        (
+            cast_kind(Sphere, 0.9, 2.0, 0.0, false, "xyz", true),
+            bp::CAST_SPHERE_CENTER,
+        ),
+        (
+            cast_kind(Cylinder, 1.0, 0.0, 0.0, false, "xyz", false),
+            bp::CAST_CYL_AUTO,
+        ),
+        (
+            cast_kind(Cylinder, -0.5, 2.2, 0.0, false, "xyz", false),
+            bp::CAST_CYL_RAD,
+        ),
+        (
+            cast_kind(Cylinder, 0.8, 0.0, 1.2, false, "xy", true),
+            bp::CAST_CYL_CENTER,
+        ),
+        (
+            cast_kind(Cuboid, 1.0, 0.0, 0.0, false, "xyz", false),
+            bp::CAST_CUBE_AUTO,
+        ),
+        (
+            cast_kind(Cuboid, 0.75, 2.5, 0.0, false, "xyz", false),
+            bp::CAST_CUBE_RAD,
+        ),
+        (
+            cast_kind(Cuboid, 1.0, 0.0, 1.25, false, "xy", false),
+            bp::CAST_CUBE_SIZE_XY,
+        ),
+        (
+            cast_kind(Cuboid, 0.5, 0.0, 0.0, false, "xyz", true),
+            bp::CAST_CUBE_CENTER,
+        ),
     ];
     for (k, want) in cases {
         let o = k.cast_options().unwrap();
@@ -168,7 +209,11 @@ fn cast_cube_to_sphere_through_the_stack() {
         .collect();
     let mean = lens.iter().sum::<f64>() / lens.len() as f64;
     for l in &lens {
-        assert!((l - lens[0]).abs() < 1e-5, "all on one sphere: {l} vs {}", lens[0]);
+        assert!(
+            (l - lens[0]).abs() < 1e-5,
+            "all on one sphere: {l} vs {}",
+            lens[0]
+        );
     }
     // The size is the mean distance of the cube's vertices.
     let cube_mean = positions(&cube)
@@ -217,7 +262,10 @@ fn cylinder_axis_defaults_to_y() {
     for (p, q) in positions(&a).iter().zip(positions(&base)) {
         assert_eq!(p[1], q[1], "y is kept along a y cylinder");
         let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
-        assert!((r - 1.0).abs() < 1e-6 || (q[0] == 0.0 && q[2] == 0.0), "{p:?}");
+        assert!(
+            (r - 1.0).abs() < 1e-6 || (q[0] == 0.0 && q[2] == 0.0),
+            "{p:?}"
+        );
     }
 }
 
@@ -242,7 +290,12 @@ fn weld_short_edge_like_blender() {
         assert!(info.error.is_none() && info.warnings.is_empty(), "{info:?}");
         m.validate().unwrap();
         let got = positions(&m);
-        let want = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.025, 0.0], [0.0, 1.0, 0.0]];
+        let want = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.025, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
         assert!(max_diff(&got, &want) < 1e-7, "{mode:?}: {got:?}");
         assert_eq!(m.num_faces(), 1);
         assert_eq!(m.face_vertices(m.faces().next().unwrap()).count(), 4);
@@ -312,7 +365,12 @@ fn weld_noisy_split_grid_welds_back() {
     let g = Mesh::grid(n, n, 2.0, 2.0);
     let mut gp = positions(&g);
     let mut mp = positions(&m);
-    let key = |p: &[f32; 3]| ((p[0] * 1000.0).round() as i64, (p[1] * 1000.0).round() as i64);
+    let key = |p: &[f32; 3]| {
+        (
+            (p[0] * 1000.0).round() as i64,
+            (p[1] * 1000.0).round() as i64,
+        )
+    };
     gp.sort_by_key(key);
     mp.sort_by_key(key);
     let d = max_diff(&mp, &gp);
@@ -403,7 +461,10 @@ fn bad_parameters_name_their_field() {
         // A bad stage passes its input through with the error.
         let (m, info) = run(k, &base);
         assert_eq!(m.num_faces(), 6);
-        assert!(info.error.as_deref().unwrap().starts_with(field), "{info:?}");
+        assert!(
+            info.error.as_deref().unwrap().starts_with(field),
+            "{info:?}"
+        );
     }
 }
 
@@ -450,4 +511,208 @@ fn weld_stage_equals_the_op_and_keeps_the_face_limit() {
     let ev = st.evaluate(&base);
     assert!(ev.stages[0].error.is_none());
     assert_eq!(ev.mesh.num_vertices(), 81);
+}
+
+/// Smooth with a factor of -10 over 1000 passes grows without bound: the
+/// stage fails and passes its input through, and a weld after it runs on
+/// that finite input instead of panicking.
+#[test]
+fn non_finite_smooth_fails_and_a_weld_after_it_runs() {
+    let g = smooth_grid();
+    let mut st = ModifierStack::new();
+    st.push(smooth(-10.0, 1000, None));
+    st.push(weld(1e-3, WeldMode::All));
+    st.push(weld(1e-3, WeldMode::Connected));
+    let ev = st.evaluate(&g);
+    let e = ev.stages[0].error.as_deref().expect("smooth fails");
+    assert!(e.contains("non-finite"), "{e}");
+    assert!(
+        ev.stages[1].error.is_none() && ev.stages[2].error.is_none(),
+        "{:?}",
+        ev.stages
+    );
+    assert_eq!(positions(&ev.mesh), bp::SMOOTH_IN);
+    // A cast whose size overflows fails the same way.
+    let (m, info) = run(
+        cast_kind(CastShape::Sphere, 10.0, 0.0, 3e38, false, "xyz", false),
+        &g,
+    );
+    assert!(
+        info.error.as_deref().unwrap().contains("non-finite"),
+        "{info:?}"
+    );
+    assert_eq!(positions(&m), bp::SMOOTH_IN);
+}
+
+/// Weld and merge leave a mesh with a non-finite position as it is (the
+/// rebuild used to panic on it).
+#[test]
+fn weld_and_merge_leave_non_finite_meshes_alone() {
+    let mut g = smooth_grid();
+    g.pos[3][1] = f32::NAN;
+    let before = positions(&g);
+    for mode in [WeldMode::All, WeldMode::Connected] {
+        let mut w = g.clone();
+        let r = super::super::weld(&mut w, 10.0, mode);
+        assert_eq!(r.merged_vertices, 0);
+        assert_eq!(w.num_vertices(), g.num_vertices());
+        let (_, info) = run(weld(10.0, mode), &g);
+        assert!(
+            info.error.as_deref().unwrap().contains("non-finite"),
+            "{info:?}"
+        );
+    }
+    let mut m = g.clone();
+    let r = crate::ops::merge_by_distance(&mut m, 10.0);
+    assert_eq!(r.merged_vertices, 0);
+    let after = positions(&m);
+    assert_eq!(after.len(), before.len());
+    assert!(after[3][1].is_nan());
+}
+
+/// A weld that merges every vertex leaves an empty mesh, through the stack
+/// and through `weld`.
+#[test]
+fn weld_can_empty_the_mesh() {
+    let tri = Mesh::from_polygons(
+        &[[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0]],
+        &[[0, 1, 2]],
+    )
+    .unwrap();
+    for mode in [WeldMode::All, WeldMode::Connected] {
+        let mut w = tri.clone();
+        let r = super::super::weld(&mut w, 1.0, mode);
+        assert_eq!(r.merged_vertices, 2, "{mode:?}");
+        assert_eq!(r.removed_faces, 1);
+        assert_eq!(r.face_map, [None]);
+        assert_eq!(w.num_faces(), 0);
+        assert!(w.validate().is_ok());
+        let (m, info) = run(weld(1.0, mode), &tri);
+        assert!(info.error.is_none(), "{info:?}");
+        assert_eq!(m.num_faces(), 0);
+        assert_eq!(info.faces, 0);
+    }
+}
+
+/// Dead vertex slots are skipped: smoothing a mesh with holes in its slots
+/// gives the positions of smoothing its compacted copy, and a weld maps the
+/// dead slots to nothing.
+#[test]
+fn smooth_and_weld_skip_dead_slots() {
+    let mut g = Mesh::grid(4, 4, 2.0, 2.0);
+    let f0 = g.faces().next().unwrap();
+    g.delete_face(f0, true).unwrap();
+    assert!(g.v_he.contains(&crate::mesh::DEAD));
+    let mut c = g.clone();
+    c.compact();
+    let (a, ia) = run(smooth(0.7, 4, None), &g);
+    let (b, _) = run(smooth(0.7, 4, None), &c);
+    assert!(ia.error.is_none(), "{ia:?}");
+    assert_eq!(a.v_he.len(), g.v_he.len(), "ids kept");
+    let d = max_diff(&positions(&a), &positions(&b));
+    assert!(d < 1e-6, "{d}");
+
+    let mut s = noisy_split_grid(2, 0.0);
+    let f0 = s.faces().next().unwrap();
+    s.delete_face(f0, true).unwrap();
+    let dead: Vec<usize> = (0..s.v_he.len())
+        .filter(|&v| s.v_he[v] == crate::mesh::DEAD)
+        .collect();
+    assert_eq!(dead.len(), 4);
+    for mode in [WeldMode::All, WeldMode::Connected] {
+        let mut w = s.clone();
+        let r = super::super::weld(&mut w, 1e-3, mode);
+        for &v in &dead {
+            assert_eq!(r.vertex_map[v], None);
+        }
+        assert!(w.validate().is_ok());
+        if mode == WeldMode::All {
+            // The 3 x 3 corners less the one only the deleted quad had.
+            assert_eq!(w.num_vertices(), 8);
+        }
+    }
+}
+
+/// A cuboid cast on a flat grid (no extent along z): finite, still flat,
+/// and with factor 1 every vertex but the centre lands on the rectangle's
+/// border.
+#[test]
+fn cuboid_cast_on_a_flat_grid() {
+    let g = Mesh::grid(6, 4, 3.0, 2.0);
+    let (m, info) = run(
+        cast_kind(CastShape::Cuboid, 1.0, 0.0, 0.0, false, "xyz", false),
+        &g,
+    );
+    assert!(info.error.is_none(), "{info:?}");
+    for p in positions(&m) {
+        assert!(p.iter().all(|c| c.is_finite()), "{p:?}");
+        assert_eq!(p[2], 0.0);
+        if p[0] != 0.0 || p[1] != 0.0 {
+            let on = ((p[0].abs() - 1.5).abs() < 1e-5 && p[1].abs() <= 1.0 + 1e-5)
+                || ((p[1].abs() - 1.0).abs() < 1e-5 && p[0].abs() <= 1.5 + 1e-5);
+            assert!(on, "{p:?}");
+        }
+    }
+}
+
+/// Marked seams and sharp edges stay marked when their welded ends still
+/// share an edge.
+#[test]
+fn weld_keeps_seams_and_sharp_edges() {
+    let mut s = noisy_split_grid(2, 0.0);
+    let find = |m: &Mesh, a: [f32; 2], b: [f32; 2]| {
+        m.edges()
+            .find(|&e| {
+                let (u, v) = m.edge_vertices(e);
+                let (p, q) = (m.position(u), m.position(v));
+                let is = |p: [f32; 3], a: [f32; 2]| {
+                    (p[0] - a[0]).abs() < 1e-6 && (p[1] - a[1]).abs() < 1e-6
+                };
+                (is(p, a) && is(q, b)) || (is(p, b) && is(q, a))
+            })
+            .unwrap()
+    };
+    // Each split quad has its own copy of a shared edge; mark one copy.
+    let e = find(&s, [-1.0, -1.0], [0.0, -1.0]);
+    s.set_seam(e, true);
+    let e = find(&s, [0.0, -1.0], [0.0, 0.0]);
+    s.set_sharp(e, true);
+    // (Split quads share no edges, so only mode `all` welds them.)
+    let (m, info) = run(weld(1e-3, WeldMode::All), &s);
+    assert!(info.error.is_none(), "{info:?}");
+    assert_eq!(m.num_vertices(), 9);
+    assert_eq!(m.num_seams(), 1);
+    assert_eq!(m.num_sharp(), 1);
+    assert!(m.is_seam(find(&m, [-1.0, -1.0], [0.0, -1.0])));
+    assert!(m.is_sharp(find(&m, [0.0, -1.0], [0.0, 0.0])));
+    // Connected: a 3 x 1 strip whose middle column of edges is short; the
+    // marked long edges across it keep their marks, one welded end each.
+    let mut t = Mesh::from_polygons(
+        &[
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0005, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0005, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ],
+        &[[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6]],
+    )
+    .unwrap();
+    let e = find(&t, [0.0, 0.0], [1.0, 0.0]);
+    t.set_seam(e, true);
+    let e = find(&t, [1.0005, 1.0], [2.0, 1.0]);
+    t.set_sharp(e, true);
+    let (m, info) = run(weld(1e-3, WeldMode::Connected), &t);
+    assert!(info.error.is_none(), "{info:?}");
+    assert_eq!((m.num_vertices(), m.num_faces()), (6, 2));
+    assert_eq!((m.num_seams(), m.num_sharp()), (1, 1));
+    assert!(m.is_seam(find(&m, [0.0, 0.0], [1.00025, 0.0])));
+    assert!(m.is_sharp(find(&m, [1.00025, 1.0], [2.0, 1.0])));
+    // Merge by distance does not carry them (documented).
+    let mut g = s.clone();
+    crate::ops::merge_by_distance(&mut g, 1e-3);
+    assert_eq!(g.num_seams() + g.num_sharp(), 0);
 }

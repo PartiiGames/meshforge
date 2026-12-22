@@ -23,7 +23,8 @@
 //! the stages after it.
 
 use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
-use super::{cast, smooth, weld, CastOptions, CastShape, WeldMode};
+use super::weld::weld_from;
+use super::{cast, smooth, CastOptions, CastShape, WeldMode};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::hash::FxHasher;
 use crate::math::{add, Vec3};
@@ -348,14 +349,15 @@ pub enum ModifierKind {
         mode: BooleanModifierMode,
     },
     /// Blender's Weld modifier: merges vertices closer than `distance`,
-    /// greedily, each merged vertex at the mean of its group; collapsed
-    /// faces are removed (see [`super::weld()`]).
+    /// greedily or along edges, each merged vertex at the mean of its
+    /// group; collapsed faces are removed (see [`super::weld()`]).
     Weld {
-        /// Merge distance, >= 0 (default 0.001); pairs strictly closer merge.
+        /// Merge distance, >= 0 (default 0.001).
         #[cfg_attr(feature = "command", serde(default = "default_weld_distance"))]
         distance: f32,
-        /// `all` (default): any close vertices; `connected`: only the two
-        /// ends of an edge shorter than `distance`.
+        /// `all` (default): any vertices strictly closer than `distance`;
+        /// `connected`: only along edges, groups whose means are at most
+        /// `distance` apart.
         #[cfg_attr(feature = "command", serde(default))]
         mode: WeldMode,
     },
@@ -1084,15 +1086,16 @@ impl Modifier for ModifierKind {
                 ))
             }
             ModifierKind::Weld { distance, mode } => {
-                let r = weld(mesh, *distance, *mode);
-                out.renumbered = r.merged_vertices > 0;
-                if r.merged_vertices > 0 {
-                    // As for merge: the tangent frames were baked for the
-                    // old topology.
-                    mesh.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
-                    mesh.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
-                } else {
-                    out.warnings.push(weld_none_warning(*distance, *mode));
+                match weld_from(mesh, *distance, *mode).map_err(non_finite_input)? {
+                    (Some(m), _) => {
+                        *mesh = m;
+                        out.renumbered = true;
+                        // As for merge: the tangent frames were baked for
+                        // the old topology.
+                        mesh.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+                        mesh.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
+                    }
+                    (None, _) => out.warnings.push(weld_none_warning(*distance, *mode)),
                 }
             }
             ModifierKind::Smooth {
@@ -1102,6 +1105,13 @@ impl Modifier for ModifierKind {
             } => {
                 let axes = axes_mask(axes.as_deref()).map_err(|e| e.reason)?;
                 let movable = smooth(mesh, *factor, *repeat, axes);
+                // Factors outside 0..2 grow every pass; many passes can
+                // overflow. Such a result is an error, never a mesh.
+                if let Some(v) = first_non_finite(mesh) {
+                    return Err(format!(
+                        "factor {factor} over {repeat} passes moved vertex {v} to a non-finite position"
+                    ));
+                }
                 if movable == 0 || *repeat == 0 || *factor == 0.0 {
                     out.warnings.push(
                         if *repeat == 0 || *factor == 0.0 {
@@ -1118,6 +1128,12 @@ impl Modifier for ModifierKind {
             ModifierKind::Cast { .. } => {
                 let o = self.cast_options().map_err(|e| e.reason)?;
                 let r = cast(mesh, &o);
+                if let Some(v) = first_non_finite(mesh) {
+                    return Err(format!(
+                        "the cast moved vertex {v} to a non-finite position (size {}, factor {})",
+                        r.size, o.factor
+                    ));
+                }
                 if o.factor == 0.0 {
                     out.warnings.push("factor is 0; nothing to cast".into());
                 } else if r.moved == 0 {
@@ -1313,8 +1329,22 @@ fn over_limit(faces: usize, limit: usize) -> String {
 fn weld_none_warning(distance: f32, mode: WeldMode) -> String {
     match mode {
         WeldMode::All => format!("no two vertices are closer than {distance}; nothing welded"),
-        WeldMode::Connected => format!("no edge is shorter than {distance}; nothing welded"),
+        WeldMode::Connected => {
+            format!("no edge is {distance} long or shorter; nothing welded")
+        }
     }
+}
+
+/// The first live vertex with a NaN or infinite coordinate. Smooth and cast
+/// stages skip the whole-mesh validation (they keep the topology), so this
+/// O(n) scan is their only check, and the weld relies on finite input.
+fn first_non_finite(mesh: &Mesh) -> Option<usize> {
+    (0..mesh.v_he.len())
+        .find(|&v| mesh.v_he[v] != crate::mesh::DEAD && mesh.pos[v].iter().any(|c| !c.is_finite()))
+}
+
+fn non_finite_input(v: usize) -> String {
+    format!("vertex {v} of the input has a non-finite position; nothing welded")
 }
 
 /// True for stages that only move vertices (ids and topology kept).
@@ -1699,7 +1729,10 @@ impl ModifierStack {
                 return Some(Err(over_limit(input.num_faces(), limit)));
             }
         }
-        let (m, r) = super::weld::weld_from(input, *distance, *mode);
+        let (m, r) = match weld_from(input, *distance, *mode) {
+            Ok(x) => x,
+            Err(v) => return Some(Err(non_finite_input(v))),
+        };
         let mut out = ModifierOutput::default();
         let m = m.map(|mut m| {
             m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
