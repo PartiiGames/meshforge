@@ -1120,6 +1120,8 @@ impl Session {
             }
             Command::DeleteObject { .. }
             | Command::RenameObject { .. }
+            // Visibility only: no geometry, and operands read the same mesh.
+            | Command::SetVisibility { .. }
             | Command::MergeByDistance { .. }
             | Command::DeleteFaces { .. }
             | Command::Transform { .. }

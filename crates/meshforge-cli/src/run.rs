@@ -614,13 +614,20 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 write_stl(&mut session, path)?
             } else {
                 let (bytes, stats) = if is_obj {
-                    if session.objects().len() > 1 {
+                    let shown = session.objects().iter().filter(|o| !o.hidden).count();
+                    if shown == 0 && !session.objects().is_empty() {
+                        return Err(CliError::command(
+                            "export",
+                            format!("cannot write output: every object is hidden; nothing to write to {path}"),
+                        )
+                        .hint(no_output_hint(&session)));
+                    }
+                    if shown > 1 {
                         eprintln!(
-                        "note: {path} holds {} objects; importing an OBJ gives one merged object",
-                        session.objects().len()
+                        "note: {path} holds {shown} objects; importing an OBJ gives one merged object"
                     );
                     }
-                    if session.objects().iter().any(|o| !o.modifiers.is_empty()) {
+                    if session.objects().iter().any(|o| !o.hidden && !o.modifiers.is_empty()) {
                         eprintln!(
                         "note: {path}: OBJ holds each object's own mesh (the cage); modifier stacks are not written (apply_modifier bakes them, or write .glb)"
                     );
@@ -652,7 +659,13 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             opts.materials = a.preview_materials;
             opts.style = a.preview_style;
             opts.depth_cue = a.preview_style == render::Style::Debug;
-            let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
+            // Hidden objects (set_visibility) are not exported, so not drawn.
+            let names: Vec<String> = session
+                .objects()
+                .iter()
+                .filter(|o| !o.hidden)
+                .map(|o| o.name.clone())
+                .collect();
             let png = render::render_session(&session, &names, &opts)?;
             write_file(path, &png.bytes)?;
             eprintln!("wrote {path} ({}x{})", png.width, png.height);
@@ -769,12 +782,18 @@ pub fn check_glb_path(p: &str) -> CliResult<()> {
     }
 }
 
-/// Triangles, vertices and bounding box over every object, from `query`
+/// Triangles, vertices and bounding box over every visible object (hidden
+/// ones, `set_visibility`, are not written), from `query`
 /// (`{"tris","vertices","bbox"}` like the export stats). `cage`: the boxes
 /// of the objects' own meshes (what an OBJ holds) instead of their
 /// evaluated modifier stacks.
 fn session_stats(session: &mut Session, cage: bool) -> CliResult<Value> {
-    let names: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
+    let names: Vec<String> = session
+        .objects()
+        .iter()
+        .filter(|o| !o.hidden)
+        .map(|o| o.name.clone())
+        .collect();
     let (mut tris, mut verts) = (0u64, 0u64);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for n in names {
@@ -807,7 +826,7 @@ fn session_stats(session: &mut Session, cage: bool) -> CliResult<Value> {
     Ok(json!({"tris": tris, "vertices": verts, "bbox": bbox}))
 }
 
-/// Exports every session object through the API's `export_glb` (default
+/// Exports every visible session object through the API's `export_glb` (default
 /// normals). Returns the bytes and the export's `stats`.
 pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     let reply: Value =
@@ -819,7 +838,7 @@ pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
             .unwrap_or("export failed")
             .to_string();
         return Err(CliError::command("export", format!("cannot write output: {msg}"))
-            .hint("the session has no objects to export; load one with --in or create one with create_primitive"));
+            .hint(no_output_hint(session)));
     }
     let s = reply["result"]["glb_base64"].as_str().unwrap_or("");
     let bytes = b64::decode(s)
@@ -827,22 +846,33 @@ pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     Ok((bytes, reply["result"]["stats"].clone()))
 }
 
-/// Writes every session object (modifiers applied, bind pose) as one binary
-/// STL at `path`, streamed: the same bytes and stats as the API's
-/// `export_stl`, without holding the file (or its base64) in memory.
-/// Returns the bytes written and the stats.
+/// Why `--out` has nothing to write: an empty session, or every object
+/// hidden (`set_visibility`).
+fn no_output_hint(session: &Session) -> String {
+    if !session.objects().is_empty() && session.objects().iter().all(|o| o.hidden) {
+        "every object is hidden (set_visibility); show one with {\"op\":\"set_visibility\",\"object\":NAME,\"hidden\":false}, or export them with {\"op\":\"export_glb\",\"include_hidden\":true,\"path\":...}".into()
+    } else {
+        "the session has no objects to export; load one with --in or create one with create_primitive".into()
+    }
+}
+
+/// Writes every visible session object (hidden ones, `set_visibility`, are
+/// left out; modifiers applied, bind pose) as one binary STL at `path`,
+/// streamed: the same bytes and stats as the API's `export_stl`, without
+/// holding the file (or its base64) in memory. Returns the bytes written
+/// and the stats.
 fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
-    if session.objects().is_empty() {
-        // The API's error and hint for an empty session.
+    if session.objects().iter().all(|o| o.hidden) {
+        // The API's error, with the hint for an empty or all-hidden session.
         export_stl(session)?;
     }
-    let evaluated: Vec<Option<std::sync::Arc<meshforge::Mesh>>> = session
-        .objects()
+    let shown: Vec<&meshforge::command::SessionObject> =
+        session.objects().iter().filter(|o| !o.hidden).map(|o| &**o).collect();
+    let evaluated: Vec<Option<std::sync::Arc<meshforge::Mesh>>> = shown
         .iter()
         .map(|o| (!o.modifiers.is_empty()).then(|| o.evaluated()))
         .collect();
-    let meshes: Vec<&meshforge::Mesh> = session
-        .objects()
+    let meshes: Vec<&meshforge::Mesh> = shown
         .iter()
         .zip(&evaluated)
         .map(|(o, e)| e.as_deref().unwrap_or(&o.mesh))
@@ -881,7 +911,7 @@ fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
     ))
 }
 
-/// Exports every session object through the API's `export_stl`. Returns
+/// Exports every visible session object through the API's `export_stl`. Returns
 /// the bytes and the export's `stats`.
 pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     let reply: Value =
@@ -893,7 +923,7 @@ pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
             .unwrap_or("export failed")
             .to_string();
         return Err(CliError::command("export", format!("cannot write output: {msg}"))
-            .hint("the session has no objects to export; load one with --in or create one with create_primitive"));
+            .hint(no_output_hint(session)));
     }
     let s = reply["result"]["stl_base64"].as_str().unwrap_or("");
     let bytes = b64::decode(s)

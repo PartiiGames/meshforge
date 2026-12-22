@@ -235,13 +235,14 @@ export function createApi(glue, cfg) {
       d.free();
       return out;
     }
-    /** Binary glTF of the named objects (default: all). Throws MeshforgeError on failure. */
-    exportGlb(names, { normals, angleDeg, applyModifiers } = {}) {
+    /** Binary glTF of the named objects (default: every object not hidden with set_visibility; includeHidden: true adds hidden ones). Throws MeshforgeError on failure. */
+    exportGlb(names, { normals, angleDeg, applyModifiers, includeHidden } = {}) {
       const cmd = { op: 'export_glb' };
       if (names != null) cmd.objects = Array.isArray(names) ? names : [names];
       if (normals != null) cmd.normals = normals;
       if (angleDeg != null) cmd.angle_deg = angleDeg;
       if (applyModifiers != null) cmd.apply_modifiers = applyModifiers;
+      if (includeHidden != null) cmd.include_hidden = includeHidden;
       const r = this.apply(cmd);
       if (!r.ok) throw new MeshforgeError(r.error);
       return b64(r.result.glb_base64);

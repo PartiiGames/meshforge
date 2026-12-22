@@ -3414,3 +3414,57 @@ fn brief_replies_leave_out_closed_loops_and_empty_results() {
     let j = r.json();
     assert!(j.get("results").is_some(), "{j}");
 }
+
+/// `--out .stl/.obj/.glb` and `--preview` leave hidden objects
+/// (`set_visibility`) out, like the API's exports; with every object hidden
+/// the error says so.
+#[test]
+fn apply_out_skips_hidden_objects() {
+    let d = tmpdir("hidden-out");
+    let two = r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"uv_sphere","name":"b","center":[3,0,0]},{"op":"set_visibility","object":"b","hidden":true}"#;
+    // STL: streamed bytes equal the API's export_stl.
+    let batch = format!(r#"{two},{{"op":"export_stl","path":"api.stl"}}]"#);
+    let r = run_in(&d, &["apply", "-e", &batch, "-o", "x.stl"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(j["triangles"], 12, "{j}");
+    assert_eq!(j["out_bytes"], 84 + 50 * 12, "{j}");
+    let (x, api) = (
+        std::fs::read(d.join("x.stl")).unwrap(),
+        std::fs::read(d.join("api.stl")).unwrap(),
+    );
+    assert_eq!(x, api);
+    // OBJ: only the visible cube.
+    let batch = format!("{two}]");
+    let r = run_in(&d, &["apply", "-e", &batch, "-o", "x.obj"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!((j["triangles"].as_u64(), j["vertices"].as_u64()), (Some(12), Some(8)), "{j}");
+    let obj = std::fs::read_to_string(d.join("x.obj")).unwrap();
+    let objects: Vec<&str> = obj.lines().filter(|l| l.starts_with("o ")).collect();
+    assert_eq!(objects, ["o a"], "{obj}");
+    assert_eq!(obj.lines().filter(|l| l.starts_with("v ")).count(), 8);
+    assert!(!r.stderr.contains("holds 2 objects"), "{}", r.stderr);
+    // GLB: the cube's stats.
+    let r = run_in(&d, &["apply", "-e", &batch, "-o", "x.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.json()["triangles"], 12);
+    // Preview: the same picture as without the hidden sphere.
+    let r = run_in(&d, &["apply", "-e", &batch, "--preview", "h.png"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["apply", "-e", CUBE.replace("box", "a").as_str(), "--preview", "v.png"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        std::fs::read(d.join("h.png")).unwrap(),
+        std::fs::read(d.join("v.png")).unwrap()
+    );
+    // Every object hidden: each output refuses, and the hint says why.
+    let all = format!(r#"{two},{{"op":"set_visibility","object":"a","hidden":true}}]"#);
+    for out in ["y.stl", "y.obj", "y.glb"] {
+        let r = run_in(&d, &["apply", "-e", &all, "-o", out], None);
+        assert_ne!(r.code, 0, "{out}: {}", r.stdout);
+        let text = format!("{}{}", r.stdout, r.stderr);
+        assert!(text.contains("every object is hidden"), "{out}: {text}");
+        assert!(!d.join(out).exists(), "{out}");
+    }
+}

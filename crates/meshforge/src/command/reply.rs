@@ -102,6 +102,7 @@ const PAYLOAD: &[&str] = &[
     "action",
     "hull",
     "shading",
+    "hidden",
 ];
 
 /// Significant digits of a float in a brief reply line (`"reply":"full"`
@@ -516,7 +517,8 @@ fn cap_query(q: &mut Value) {
 
 /// Keys a brief line may carry and still only echo the request: the
 /// object names it made or removed (the `objects` summary lists them too),
-/// a material it was given, `closed` when true, the tags an edit always
+/// a material it was given, `hidden` (`set_visibility`: the summary shows
+/// it), `closed` when true, the tags an edit always
 /// adds (`new_tags`: `extruded`, `cut_wall`, ...), and the selection count
 /// of any op but `select`. `renumbered` is news: old ids are void.
 const ECHO_KEYS: &[&str] = &[
@@ -530,6 +532,7 @@ const ECHO_KEYS: &[&str] = &[
     "closed",
     "selected",
     "new_tags",
+    "hidden",
 ];
 
 /// A brief line that says nothing the request and the `objects` summary do
@@ -604,7 +607,8 @@ pub(super) fn collapse_lines(lines: &mut Vec<Value>, brief: &[bool], cut: &[Stri
 impl Session {
     /// The final summary of `names` (objects the results named) that the
     /// call changed, against `before` (the objects as the call found
-    /// them): one entry per object made or whose mesh or modifiers changed
+    /// them): one entry per object made or whose mesh, modifiers, pose or
+    /// visibility changed
     /// (a rotation or a UV edit counts even when the entry reads the
     /// same; so does an object whose boolean operand changed), and
     /// `{"name","deleted":true}` for one that is gone now. An
@@ -632,7 +636,8 @@ impl Session {
                         && (Arc::ptr_eq(a, b)
                             || (a.mesh == b.mesh
                                 && a.modifiers.entries() == b.modifiers.entries()
-                                && a.pose == b.pose)) =>
+                                && a.pose == b.pose
+                                && a.hidden == b.hidden)) =>
                 {
                     continue
                 }
@@ -653,8 +658,9 @@ impl Session {
 }
 
 /// One object's summary entry: `tris`, `shells`, `boundary_loops`, `bbox`
-/// (of what export writes: the bind pose), and `posed: true` when the
-/// object has a pose (`query` `bbox` gives the posed box under `pose`).
+/// (of what export writes: the bind pose), `hidden: true` when it is hidden
+/// from export (`set_visibility`), and `posed: true` when the object has a
+/// pose (`query` `bbox` gives the posed box under `pose`).
 fn summary_entry(o: &SessionObject) -> Value {
     let ev = o.evaluated();
     let mut m = Map::new();
@@ -670,6 +676,9 @@ fn summary_entry(o: &SessionObject) -> Value {
                 b.max.iter().map(|&x| x as f64).collect::<Vec<_>>()
             ]),
         );
+    }
+    if o.hidden {
+        m.insert("hidden".into(), json!(true));
     }
     if o.pose.is_some() {
         m.insert("posed".into(), json!(true));

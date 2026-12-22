@@ -86,6 +86,16 @@ pub enum Command {
         /// New name (must not be empty or taken by another object).
         name: String,
     },
+    /// Hides an object from export (`export_glb`, `export_stl`) or shows it
+    /// again, like Blender's per-object render visibility. A hidden object
+    /// stays in the session: it is still a boolean operand, its modifier
+    /// stack still evaluates, and `query` reports it.
+    SetVisibility {
+        /// Object name.
+        object: String,
+        /// True hides the object from export; false shows it again.
+        hidden: bool,
+    },
     /// Extrudes faces along their normals (region extrude).
     Extrude {
         /// Object name.
@@ -685,6 +695,10 @@ pub enum Command {
         /// three.js reads) or 8 (adds `JOINTS_1` where a vertex has more).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_influences: Option<u32>,
+        /// Also export hidden objects (`set_visibility`; default false:
+        /// they are left out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_hidden: Option<bool>,
     },
     /// Sets session limits; without fields, reports them. Not recorded in
     /// undo history.
@@ -1211,6 +1225,10 @@ pub enum Command {
         /// the bind pose).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         posed: Option<bool>,
+        /// Also export hidden objects (`set_visibility`; default false:
+        /// they are left out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_hidden: Option<bool>,
     },
     /// A helix along +Y: by default a tube swept along it (a spring, a
     /// coil) as a new object; with `"output":"path"` only its points (a path
@@ -4522,6 +4540,7 @@ pub const ALL_OPS: &[&str] = &[
     "create_primitive",
     "delete_object",
     "rename_object",
+    "set_visibility",
     "extrude",
     "subdivide",
     "mirror",
@@ -4661,6 +4680,7 @@ impl Command {
             Command::CreatePrimitive { .. } => "create_primitive",
             Command::DeleteObject { .. } => "delete_object",
             Command::RenameObject { .. } => "rename_object",
+            Command::SetVisibility { .. } => "set_visibility",
             Command::Extrude { .. } => "extrude",
             Command::Subdivide { .. } => "subdivide",
             Command::Mirror { .. } => "mirror",
@@ -5957,6 +5977,9 @@ pub struct SceneRow {
     /// Hair objects: strand count (their mesh counts are empty).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strands: Option<usize>,
+    /// Hidden from export (`set_visibility`); absent when visible.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// `bbox`: `[min, max]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[[f32; 3]; 2]>,
@@ -6513,6 +6536,9 @@ pub struct ObjectSummary {
     /// Hair objects: strand count.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strands: Option<usize>,
+    /// Hidden from export (`set_visibility`); absent when visible.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// One skeleton in an `objects` listing.
@@ -6607,6 +6633,10 @@ pub struct QueryOutput {
     /// True if `faces` or `vertices` hit `limit`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// One-object query: the object is hidden from export
+    /// (`set_visibility`); absent when visible.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// One named checkpoint.
@@ -6685,6 +6715,9 @@ pub struct CommandResult {
     /// Objects whose geometry changed (redraw these).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changed_objects: Vec<String>,
+    /// `set_visibility`: whether `object` is now hidden from export.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
     /// Ids of faces created.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_faces: Vec<u32>,

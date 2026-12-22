@@ -200,6 +200,8 @@ declare module "meshforge" {
     normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     angleDeg?: number;
     applyModifiers?: boolean;
+    /** Also export objects hidden with set_visibility (default false). */
+    includeHidden?: boolean;
   }
 
   export interface Session {
@@ -215,7 +217,7 @@ declare module "meshforge" {
     selection(name: string): { domain: "faces" | "vertices"; ids: Uint32Array } | null;
     /** Throws MeshforgeError: unknown_object if there is no such object, invalid_argument on a bad option. */
     meshData(name: string, opts?: MeshDataOptions): MeshData;
-    /** Binary glTF of the named objects (default all). Throws MeshforgeError on failure. */
+    /** Binary glTF of the named objects (default: every object not hidden with set_visibility). Throws MeshforgeError on failure. */
     exportGlb(names?: string | string[], opts?: ExportOptions): Uint8Array;
     /** Frees the session's wasm memory. */
     free(): void;
@@ -790,6 +792,15 @@ declare module "meshforge" {
     /** The new name: not empty, not taken by another object (object_exists). The same name is a no-op with a warning. */
     name: string;
   }
+  /** Hides an object from export_glb and export_stl, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.
+   *  @example {"hidden":true,"object":"cutter","op":"set_visibility"} */
+  export interface SetVisibilityCommand {
+    op: "set_visibility";
+    /** Object name. */
+    object: string;
+    /** true hides the object from export; false shows it again. */
+    hidden: boolean;
+  }
   /** Region-extrudes faces along their normals by distance (negative = inwards) and selects the extruded caps.
    *  @example {"distance":0.2,"faces":[3],"object":"box","op":"extrude"} */
   export interface ExtrudeCommand {
@@ -1250,7 +1261,7 @@ declare module "meshforge" {
    *  @example {"normals":"auto","objects":["box"],"op":"export_glb","path":"out/box.glb"} */
   export interface ExportGlbCommand {
     op: "export_glb";
-    /** Object names. Default: all objects. */
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
     objects?: string[];
     /** Normals written: object (each object's shading: custom normals, else flat faces and sharp edges; auto for an object never shaded), auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). auto and smooth also keep sharp edges and flat faces hard. Default "object". */
     normals?: "object" | "auto" | "flat" | "smooth" | "keep";
@@ -1268,6 +1279,8 @@ declare module "meshforge" {
     morph_normals?: boolean;
     /** Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1). Default 4. */
     max_influences?: number;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -1636,7 +1649,7 @@ declare module "meshforge" {
    *  @example {"objects":["tri"],"op":"export_stl","path":"out/tri.stl","z_up":true} */
   export interface ExportStlCommand {
     op: "export_stl";
-    /** Object names. Default: all objects. */
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
     objects?: string[];
     /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
     apply_modifiers?: boolean;
@@ -1646,6 +1659,8 @@ declare module "meshforge" {
     path?: string;
     /** Write posed objects (see pose) in their pose, for a 3D print of a posed figure (false: the bind pose). Default false. */
     posed?: boolean;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
   }
   /** A helix rising along +Y from (radius, 0, 0): by default a tube swept along it (a spring, coil, spiral handle) as a new object with closed ends; with output "path" no object, only its points (points, path_length) for use as a sweep path. Refuses tubes that would cut into themselves.
    *  @example {"name":"spring","op":"helix","pitch":0.15,"radius":0.3,"tube_radius":0.03,"turns":6} */
@@ -3595,6 +3610,7 @@ declare module "meshforge" {
     | CreatePrimitiveCommand
     | DeleteObjectCommand
     | RenameObjectCommand
+    | SetVisibilityCommand
     | ExtrudeCommand
     | SubdivideCommand
     | MirrorCommand
