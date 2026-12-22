@@ -1351,7 +1351,10 @@ approximately.</p>
 <p>Skin weights are written 4 per vertex (<code>JOINTS_0</code>/<code>WEIGHTS_0</code>, what
 three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
 to 1, and the result warns. <code>"max_influences":8</code> writes up to 8
-(<code>JOINTS_1</code>/<code>WEIGHTS_1</code> too); other values are <code>invalid_argument</code>.</p>
+(<code>JOINTS_1</code>/<code>WEIGHTS_1</code> too); other values are <code>invalid_argument</code>.
+Either way an unweighted vertex binds fully to joint 0 (glTF needs each
+vertex's weights to sum to 1). Only objects with a skeleton that has
+joints get weights, so only they count toward the warning.</p>
 <p>Shape keys are written as morph targets (<code>POSITION</code> and, unless
 <code>"morph_normals":false</code>, <code>NORMAL</code> offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
@@ -2843,10 +2846,12 @@ the nearest names; a weight layer), <code>group</code> (no such group: the hint 
 the object's groups), <code>limit</code> (outside 1..=8), <code>threshold</code>, <code>factor</code>
 (outside 0..=1), <code>repeat</code> (outside 1..=1000). Weight edits never add
 faces; their work is linear in the vertices. Smooth's is vertices x
-<code>repeat</code>: over 2^27 (134,217,728) it is <code>budget_exceeded</code> on <code>repeat</code>.
-Every weight edit first merges a joint listed twice on a vertex (from a
-glTF file with <code>JOINTS_0</code> = [3, 3, ..], say) into one influence holding
-the sum. On a weight layer, <code>weights_clean</code> ignores <code>keep_single</code> and
+<code>repeat</code>: over 2^27 (134,217,728) it is <code>budget_exceeded</code> on <code>repeat</code>
+(a <code>repeat</code> out of range is <code>invalid_argument</code> first, and <code>factor</code> 0 does
+no passes). Every weight edit first merges a joint listed twice on a
+vertex (from a glTF file with <code>JOINTS_0</code> = [3, 3, ..], say) into one
+influence holding the sum, on every vertex of the object, not only the
+chosen ones. On a weight layer, <code>weights_clean</code> ignores <code>keep_single</code> and
 <code>normalize</code> (warned).</p>
 <h3 id="vertex_group_add-vertex_group_rename-vertex_group_remove-vertex_group_assign-vertex_group_remove_from">vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from</h3>
 <p>Vertex groups by hand. Every joint of the skeleton an object is bound to
