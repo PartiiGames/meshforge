@@ -3853,14 +3853,14 @@ declare module "meshforge" {
     /** union, difference (this minus with) or intersection. */
     mode: "union" | "difference" | "intersection";
   }
-  /** Blender's Weld: merges vertices closer than distance, greedily in id order, each at its group's mean; collapsed faces are removed. */
+  /** Blender's Weld: merges vertices closer than distance (greedily in id order, or along edges), each at its group's mean; collapsed faces are removed. */
   export interface WeldModifier {
     type: "weld";
     /** Run this modifier. Default true. */
     enabled?: boolean;
-    /** Merge distance (pairs strictly closer merge). Default 0.001. Range >= 0. */
+    /** Merge distance (all: pairs strictly closer merge; connected: groups whose means are at most this far apart). Default 0.001. Range >= 0. */
     distance?: number;
-    /** all: any close vertices; connected: only the two ends of a short edge. Default "all". */
+    /** all: any close vertices; connected: only along edges, chains while their mean stays close. Default "all". */
     mode?: "all" | "connected";
   }
   /** Blender's Smooth: each pass moves every vertex (borders too) factor of the way to the mean of its edges' midpoints. */

@@ -378,7 +378,7 @@ fn weld_noisy_split_grid_welds_back() {
     // Connected: the copies share no edge, so nothing welds.
     let (c, info) = run(weld(1e-3, WeldMode::Connected), &base);
     assert_eq!(c.num_vertices(), base.num_vertices());
-    assert!(info.warnings[0].contains("no edge is shorter"), "{info:?}");
+    assert!(info.warnings[0].contains("long or shorter; nothing welded"), "{info:?}");
     // Too small a distance: nothing welds, the mesh is untouched.
     let (u, info) = run(weld(1e-6, WeldMode::All), &base);
     assert_eq!(positions(&u), positions(&base));
