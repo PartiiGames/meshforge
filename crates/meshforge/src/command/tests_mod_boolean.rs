@@ -567,16 +567,17 @@ fn checkpoints_and_failed_batches_rebind() {
     assert_eq!(out["failed_index"], 1);
     assert!(close(vol(&s, "plate"), 1.75), "{}", vol(&s, "plate"));
     // An operand edit that would push the host past the coordinate range
-    // is refused: a union with a far operand, then an array that shifts
-    // the copy by 2e8.
-    bx(&mut s, "far", [1.0, 1.0, 1.0], [5.0, 0.0, 0.0]);
+    // is refused: a union with a large far operand, then an array whose
+    // copy sits just inside the range until the operand moves.
+    bx(&mut s, "far", [100.0, 100.0, 100.0], [200.0, 0.0, 0.0]);
     ok(
         &mut s,
-        json!({"op":"set_modifiers","object":"plate","modifiers":[{"type":"boolean","with":"far","mode":"union"},{"type":"array","count":2,"offset":[2e8,0,0]}]}),
+        json!({"op":"set_modifiers","object":"plate","modifiers":[{"type":"boolean","with":"far","mode":"union"},{"type":"array","count":2,"offset":[9.99e8,0,0]}]}),
     );
+    assert!(stage_errors(&s, "plate").is_empty());
     let e = err(
         &mut s,
-        json!({"op":"transform","object":"far","target":"object","translate":[9e8,0,0]}),
+        json!({"op":"transform","object":"far","target":"object","translate":[2e6,0,0]}),
     );
     assert!(e["reason"].as_str().unwrap().contains("plate"), "{e}");
 }
