@@ -139,9 +139,55 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
                     extra["offset_error_max"] = json!(worst);
                     extra["offset_error_mean"] =
                         json!(if moved > 0 { total / moved as f64 } else { 0.0 });
+                    // Inputs of the vertices that did not move (at most 8).
+                    let stayed: Vec<[f32; 3]> = out
+                        .vertices()
+                        .filter(|&v| out.position(v) == input.position(v))
+                        .take(8)
+                        .map(|v| input.position(v))
+                        .collect();
+                    extra["stayed"] = json!(stayed);
+                }
+                if std::env::var_os("MODWRAP_PROFILE").is_some() {
+                    extra["profile_ms"] = profile(&m, target.as_deref(), &k);
                 }
                 Ok((t, out, extra))
             }) as Runner,
         ))
     })())
+}
+
+/// Untimed phase times (ms) of one evaluation, for MODWRAP_PROFILE runs.
+fn profile(m: &Mesh, target: Option<&Mesh>, k: &ModifierKind) -> Value {
+    use std::time::Instant;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let h = meshforge::modifiers::mesh_content_hash(m);
+    let hash = ms(t);
+    let t = Instant::now();
+    let mut c = m.clone();
+    let clone = ms(t);
+    let t = Instant::now();
+    let ok = c.validate().is_ok();
+    let validate = ms(t);
+    let t = Instant::now();
+    let nl = m.vertex_normals().len();
+    let normals = ms(t);
+    let mut out = json!({"hash": hash, "clone": clone, "validate": validate, "normals": normals, "_": [h, ok, nl]});
+    if let (Some(tg), ModifierKind::Shrinkwrap { .. }) = (target, k) {
+        let t = Instant::now();
+        let th = meshforge::modifiers::mesh_content_hash(tg);
+        out["target_hash"] = json!(ms(t));
+        let t = Instant::now();
+        let ft = FitTarget::new(tg).map(|f| f.nearest([0.0; 3]).is_some());
+        out["fit_target"] = json!(ms(t));
+        out["_t"] = json!([th, ft]);
+        if let Ok(o) = k.wrap_options() {
+            let t = Instant::now();
+            let r = meshforge::modifiers::shrinkwrap_to(&mut c, tg, &o);
+            out["shrinkwrap_to"] = json!(ms(t));
+            out["report"] = json!([r.moved, r.missed, r.kept]);
+        }
+    }
+    out
 }
