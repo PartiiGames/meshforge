@@ -318,7 +318,7 @@
         }
       },
       "op": "bake_ao",
-      "status": "active",
+      "status": "reference",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_ref",
       "op_params": {
