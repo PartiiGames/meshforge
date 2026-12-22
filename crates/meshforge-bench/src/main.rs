@@ -43,6 +43,7 @@ mod edit;
 mod normals;
 mod edit_b;
 mod modstack;
+mod rig_weights;
 mod shapes;
 mod uvparity;
 
@@ -548,6 +549,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
     if let Some(r) = modstack::gen(gen, &p) {
         return r;
     }
+    if let Some(r) = rig_weights::gen(gen, &p) {
+        return r;
+    }
     match gen {
         "param_set" => uvparity::param_set(&p, &REPO_ROOT.get().cloned().unwrap_or_default()),
         "obj_file" => gen_obj_file(
@@ -852,6 +856,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = modstack::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = rig_weights::prepare(op, case, &p) {
         return r;
     }
     if let Some(r) = cloth::prepare(op, &p, input) {
@@ -1423,6 +1430,9 @@ fn dump_case(
     if anim::OPS.contains(&op) {
         anim::dump(dir, case)?;
     }
+    if rig_weights::OPS.contains(&op) {
+        rig_weights::dump(dir, name, out)?;
+    }
     if op == "stl_export" {
         let bytes = shapes::stl_export_bytes(out)?;
         if extra["stl_bytes"].as_u64() != Some(bytes.len() as u64) {
@@ -1775,7 +1785,23 @@ fn main() -> ExitCode {
             eprintln!("{dir}: {e}");
             return ExitCode::from(2);
         }
+        let mut weights_written = std::collections::BTreeSet::new();
         for c in &selected {
+            if c["input"]["generator"].as_str() == Some("weights_body") {
+                let p = &c["input"]["params"];
+                let file = rig_weights::input_name(p);
+                if weights_written.insert(file) {
+                    let root = REPO_ROOT.get().cloned().unwrap_or_default();
+                    match rig_weights::write_input(&root, std::path::Path::new(dir), p) {
+                        Ok(f) => println!("INPUT {f}"),
+                        Err(e) => {
+                            eprintln!("{}: {e}", c["name"].as_str().unwrap_or("?"));
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                continue;
+            }
             if c["op"].as_str() == Some("hair_cards_bake") {
                 let name = c["name"].as_str().unwrap_or("?");
                 match hair_cards::input_strands(c) {

@@ -1798,6 +1798,148 @@ fn winding_case(
     ))
 }
 
+/// `<name>.weights.bin` (crates/meshforge-bench/src/rig_weights.rs `dump`,
+/// bench-blender/rig_weights_bench.py): per vertex (joint, weight) pairs.
+fn read_weights(path: &Path) -> Result<Vec<Vec<(u16, f32)>>, String> {
+    let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if b.len() < 8 || &b[..4] != b"MFWW" {
+        return Err(format!("{}: not a weights file", path.display()));
+    }
+    let n = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+    let mut at = 8;
+    let mut rows = Vec::with_capacity(n);
+    for _ in 0..n {
+        let k = *b.get(at).ok_or("weights file truncated")? as usize;
+        at += 1;
+        let mut r = Vec::with_capacity(k);
+        for _ in 0..k {
+            let s = b.get(at..at + 6).ok_or("weights file truncated")?;
+            r.push((
+                u16::from_le_bytes([s[0], s[1]]),
+                f32::from_le_bytes([s[2], s[3], s[4], s[5]]),
+            ));
+            at += 6;
+        }
+        rows.push(r);
+    }
+    Ok(rows)
+}
+
+/// Weight-editing rows: ours vs Blender on the same input weights. Normalize,
+/// limit and clean are deterministic rules both sides document, so they
+/// should match (1e-5); smooth uses different formulas, so its difference
+/// is reported, not judged (both sides' sums and counts are).
+fn weights_case(
+    op: &str,
+    name: &str,
+    bdir: &Path,
+    mdir: &Path,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let b = read_weights(&bdir.join(format!("{name}.weights.bin")))?;
+    let m = read_weights(&mdir.join(format!("{name}.weights.bin")))?;
+    if b.len() != m.len() {
+        return Err(format!(
+            "weights: {} vertices (Blender) vs {} (ours)",
+            b.len(),
+            m.len()
+        ));
+    }
+    let (mut max_d, mut sum_d, mut pairs, mut set_differs) = (0f64, 0f64, 0usize, 0usize);
+    let mut worst = 0usize;
+    for (v, (rb, rm)) in b.iter().zip(&m).enumerate() {
+        let mut joints: Vec<u16> = rb.iter().chain(rm).map(|x| x.0).collect();
+        joints.sort_unstable();
+        joints.dedup();
+        let get = |r: &[(u16, f32)], j: u16| {
+            r.iter()
+                .filter(|x| x.0 == j)
+                .map(|x| x.1 as f64)
+                .sum::<f64>()
+        };
+        for &j in &joints {
+            let d = (get(rb, j) - get(rm, j)).abs();
+            if d > max_d {
+                max_d = d;
+                worst = v;
+            }
+            sum_d += d;
+            pairs += 1;
+        }
+        let set = |r: &[(u16, f32)]| {
+            let mut s: Vec<u16> = r.iter().filter(|x| x.1 > 0.0).map(|x| x.0).collect();
+            s.sort_unstable();
+            s
+        };
+        if set(rb) != set(rm) {
+            set_differs += 1;
+        }
+    }
+    let side = |rows: &[Vec<(u16, f32)>]| {
+        let mut off = 0usize;
+        let mut max_off = 0f64;
+        let (mut max_inf, mut total, mut over4, mut unweighted) = (0usize, 0usize, 0usize, 0usize);
+        for r in rows {
+            let k = r.iter().filter(|x| x.1 > 0.0).count();
+            let s: f64 = r.iter().map(|x| x.1 as f64).sum();
+            if k == 0 {
+                unweighted += 1;
+            } else if (s - 1.0).abs() > 1e-4 {
+                off += 1;
+                max_off = max_off.max((s - 1.0).abs());
+            }
+            max_inf = max_inf.max(k);
+            total += k;
+            over4 += usize::from(k > 4);
+        }
+        json!({ "sum_off_1": off, "max_sum_error": r(max_off), "max_influences": max_inf,
+                "influences": total, "over_4": over4, "unweighted": unweighted })
+    };
+    let (sb, sm) = (side(&b), side(&m));
+    let mean_d = if pairs > 0 { sum_d / pairs as f64 } else { 0.0 };
+    let summary = format!(
+        "max |w ours - w Blender| {max_d:.2e} (vertex {worst}), mean {mean_d:.2e}; joint sets differ on {set_differs} of {} vertices; sums off 1: ours {} / Blender {}; max influences ours {} / Blender {}",
+        b.len(),
+        sm["sum_off_1"],
+        sb["sum_off_1"],
+        sm["max_influences"],
+        sb["max_influences"]
+    );
+    let mut notes = Vec::new();
+    let no_worse = sm["sum_off_1"].as_u64() <= sb["sum_off_1"].as_u64()
+        && sm["max_influences"].as_u64() <= sb["max_influences"].as_u64();
+    let verdict = if op == "weights_smooth" {
+        notes.push("smoothing formulas differ (ours: (1 - factor) own + factor neighbour mean, every pass); the difference is reported, not judged".into());
+        if no_worse {
+            "reported"
+        } else {
+            "differs"
+        }
+    } else if max_d <= 1e-5 && set_differs == 0 {
+        "match"
+    } else if max_d <= 1e-3 && no_worse {
+        notes.push(
+            "largest weight difference at most 1e-3, sums and influence counts no worse".into(),
+        );
+        "within tolerance"
+    } else {
+        "differs"
+    };
+    Ok((
+        json!({
+            "vertices": b.len(),
+            "max_abs_diff": max_d,
+            "mean_abs_diff": mean_d,
+            "worst_vertex": worst,
+            "joint_set_differs": set_differs,
+            "meshforge": sm,
+            "blender": sb,
+        }),
+        summary,
+        verdict.into(),
+        notes,
+    ))
+}
+
 fn checked_for(op: &str) -> &'static str {
     match op {
         "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" => {
@@ -1857,6 +1999,9 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back by meshforge's importer and posed (every action sampled) at 6 times vs the input file posed the same way: largest distance to the nearest input vertex, both ways; morph targets, channels, size"
         }
         "shape_key_blend" => "the blended positions: ours vs Blender (same vertex order), largest vertex difference",
+        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth" => {
+            "skin weights ours vs Blender per (vertex, joint) (max and mean abs difference, a missing weight is 0); per side: vertices whose weights do not sum to 1 (1e-4), influences per vertex (max, total), vertices with a different joint set"
+        }
         "gltf_roundtrip" => {
             "both .glb read back vs the input file: material factors, texture maps (UV set, transform, wrap), image bytes, geometry (Hausdorff), same input sha256"
         }
@@ -2067,6 +2212,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         "cloth" => cloth_quality::cloth_case(case, dir, &input(case, &mdir, root)?, &b, &m, samples)?,
         "gltf_roundtrip" => roundtrip_case(dir, name, &bdir, &mdir, samples)?,
         "anim_export" => anim_export_case(dir, name, &bdir, &mdir)?,
+        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth" => {
+            weights_case(op, name, &bdir, &mdir)?
+        }
         "stl_export" => stl_case(
             name,
             &bdir,

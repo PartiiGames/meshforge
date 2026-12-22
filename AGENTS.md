@@ -150,7 +150,12 @@ available from the CLI (`meshforge weights
 model.glb --skeleton-from rig.glb -o skinned.glb`, `meshforge transfer
 skinned.glb backpack.glb -o backpack_skinned.glb`), the library
 (`meshforge::weights::{auto_weights, transfer_weights}`) or the runtime
-(`meshforge.autoWeights`, `meshforge.transferWeights`).
+(`meshforge.autoWeights`, `meshforge.transferWeights`). Weights are
+edited like Blender's vertex groups: `weights_normalize`, `weights_limit`,
+`weights_clean`, `weights_smooth` and `vertex_group_assign` /
+`vertex_group_remove_from` (a joint is a group; `vertex_group_add` makes a
+weight layer; `vertex_group_assign` with `skeleton` rigs a prop to one
+joint).
 
 ## Working on meshforge
 

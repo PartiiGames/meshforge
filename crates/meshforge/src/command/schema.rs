@@ -492,6 +492,13 @@ const FLOW_TEXTURE_FIELDS: &[Field] = &[
     Field::opt("uv", "int", "UV set of the surface: 0 = uv0.").def("0").range(0.0, 7.0),
 ];
 
+/// The `select` field of the weight-editing ops.
+const SELECT_FIELD: Field = Field::opt(
+    "select",
+    "selector",
+    "Only these vertices (faces pick their vertices), e.g. {\"tag\":\"top\"}; default: every vertex (the current selection is not used).",
+);
+
 /// Every op, in [`ALL_OPS`] order.
 pub const OPS: &[OpSpec] = &[
     OpSpec {
@@ -930,6 +937,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pose_clip", "bool", "Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones.").def("false"),
             Field::opt("animations", "bool", "Write the session's actions over the exported objects and skeletons as glTF animations (joint and object TRS, shape-key weights). Shape keys are always written, as morph targets.").def("true"),
             Field::opt("morph_normals", "bool", "Write NORMAL offsets with each morph target.").def("true"),
+            Field::opt("max_influences", "int", "Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1).").def("4"),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -1620,6 +1628,104 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("reset", "bool", "Back to the bind pose (alone, without rotations).").def("false"),
         ],
         example: r#"{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}"#,
+    },
+    OpSpec {
+        op: "weights_normalize",
+        summary: "Scales each vertex's skin weights to sum to 1 (Blender's Normalize All). Locked joints keep their weight and the others share the rest; a vertex with nothing unlocked, or locked weights over 1, stays (skipped, warned). Returns weights {vertices, changed, removed, added, skipped, max_influences, unnormalized, unweighted}.",
+        fields: &[
+            Field::req("object", "string", "The skinned object."),
+            Field::opt("lock", "string[]", "Joints whose weights stay as they are."),
+            SELECT_FIELD,
+        ],
+        example: r#"{"op":"weights_normalize","object":"body"}"#,
+    },
+    OpSpec {
+        op: "weights_limit",
+        summary: "Keeps each vertex's limit largest influences (Blender's Limit Total; ties keep the lower joint index), then by default scales them to sum to 1. Returns weights like weights_normalize.",
+        fields: &[
+            Field::req("object", "string", "The skinned object."),
+            Field::opt("limit", "int", "Influences kept per vertex (4: what glTF holds).").def("4").range(1.0, 8.0),
+            Field::opt("normalize", "bool", "Scale each vertex's weights to sum to 1 afterwards.").def("true"),
+            SELECT_FIELD,
+        ],
+        example: r#"{"op":"weights_limit","object":"body","limit":4}"#,
+    },
+    OpSpec {
+        op: "weights_clean",
+        summary: "Removes weights at or below threshold (Blender's Clean): every joint, or one group (a joint or a weight layer, whose values become 0). Vertices left with no weight are warned about. Returns weights like weights_normalize.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::req("threshold", "number", "Weights at or below this are removed.").range(0.0, 1.0),
+            Field::opt("keep_single", "bool", "A vertex that would lose every influence keeps its largest.").def("false"),
+            Field::opt("group", "string", "Only this group (a joint or a weight layer). Default: every joint."),
+            Field::opt("normalize", "bool", "Scale each vertex's weights to sum to 1 afterwards.").def("false"),
+            SELECT_FIELD,
+        ],
+        example: r#"{"op":"weights_clean","object":"body","threshold":0.01,"keep_single":true}"#,
+    },
+    OpSpec {
+        op: "weights_smooth",
+        summary: "Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 only where the neighbours' do too (one group: normalize after). Over 8 joints: every joint keeps its 8 largest; one group does not enter that vertex (capped, last pass, warned). Returns weights like weights_normalize.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::opt("group", "string", "Only this group (a joint or a weight layer). Default: every joint."),
+            Field::opt("factor", "number", "How far each pass moves towards the neighbour mean.").def("0.5").range(0.0, 1.0),
+            Field::opt("repeat", "int", "Passes.").def("1").range(1.0, 1000.0),
+            Field::opt("select", "selector", "Only these vertices change (neighbours outside are read), e.g. {\"tag\":\"top\"}; default: every vertex."),
+        ],
+        example: r#"{"op":"weights_smooth","object":"body","factor":0.5,"repeat":3}"#,
+    },
+    OpSpec {
+        op: "vertex_group_add",
+        summary: "Adds a weight layer: a vertex group no joint deforms, every weight 0 (fill it with vertex_group_assign; hair masks read it as vertex_group). Joints of the object's skeleton are groups already. Returns weights {group, kind}.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::req("group", "string", "The new group's name (not a vertex layer or joint already)."),
+        ],
+        example: r#"{"op":"vertex_group_add","object":"body","group":"hair_mask"}"#,
+    },
+    OpSpec {
+        op: "vertex_group_rename",
+        summary: "Renames a weight layer. A joint's group is named by its joint, for every object bound to the skeleton: renaming one is refused.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::req("group", "string", "The weight layer."),
+            Field::req("to", "string", "Its new name."),
+        ],
+        example: r#"{"op":"vertex_group_rename","object":"body","group":"hair_mask","to":"scalp"}"#,
+    },
+    OpSpec {
+        op: "vertex_group_remove",
+        summary: "Removes a group from the object: a weight layer, or a joint's weights (the joint stays in the skeleton; vertices left with no weight are warned about).",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::req("group", "string", "A weight layer, or a joint."),
+        ],
+        example: r#"{"op":"vertex_group_remove","object":"body","group":"scalp"}"#,
+    },
+    OpSpec {
+        op: "vertex_group_assign",
+        summary: "Sets a group's weight on vertices (Blender's Assign): replace, add (at most 1) or subtract (at 0 the vertex leaves the group). The group is a weight layer or a joint; with skeleton, an unskinned object is bound to it first (a prop held by a hand joint). At most 8 joints per vertex: a full vertex gives up its smallest weight if the new one is larger. Other weights are not rescaled (weights_normalize does it). Returns weights like weights_normalize.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::req("group", "string", "A joint of the object's skeleton (or of skeleton), or a weight layer."),
+            Field::opt("weight", "number", "The weight.").def("1").range(0.0, 1.0),
+            Field::opt("mode", "string", "replace, add or subtract.").def("\"replace\"").enums(&["replace", "add", "subtract"]),
+            SELECT_FIELD,
+            Field::opt("skeleton", "string", "Bind an unskinned object to this skeleton first."),
+        ],
+        example: r#"{"op":"vertex_group_assign","object":"sword","group":"hand_r","skeleton":"rig"}"#,
+    },
+    OpSpec {
+        op: "vertex_group_remove_from",
+        summary: "Removes vertices from a group (a joint, or a weight layer: values become 0), or from every joint with all (Blender's Remove from group). Vertices left with no weight are warned about. Returns weights like weights_normalize.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::opt("group", "string", "The group (a joint or a weight layer)."),
+            Field::opt("all", "bool", "Every joint instead of group."),
+            SELECT_FIELD,
+        ],
+        example: r#"{"op":"vertex_group_remove_from","object":"body","group":"head","select":{"in_box":{"min":[-1,0,-1],"max":[1,1,1]},"domain":"vertices"}}"#,
     },
     OpSpec {
         op: "shape_key_add",

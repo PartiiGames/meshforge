@@ -121,6 +121,62 @@ fn pose_leg_hash() -> u64 {
     h
 }
 
+/// Weight editing (`weights_smooth`, `vertex_group_assign`,
+/// `weights_normalize` with a lock, `weights_clean`, `weights_limit`, a
+/// weight layer) on the leg of `pose/leg`, then posed. FNV-1a 64 over the
+/// skin weights (joint, weight bits), the layer and the posed positions.
+/// Serial f64 sums and libm trigonometry: native and wasm32 agree.
+#[cfg(feature = "command")]
+fn rig_weights_hash() -> u64 {
+    const LEG_OBJ: &str = include_str!("../../..//testdata/synth/arm.obj");
+    fn b64(data: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let batch = format!(
+        r#"[{{"op":"import_obj","name":"leg","data":"{}"}},{{"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[{{"name":"hip","head":[0,0,0]}},{{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}}]}},{{"op":"weights_smooth","object":"leg","factor":0.4,"repeat":3}},{{"op":"vertex_group_assign","object":"leg","group":"knee","weight":0.3,"mode":"add","select":{{"in_box":{{"min":[-1,0.6,-1],"max":[1,1.2,1]}},"domain":"vertices"}}}},{{"op":"weights_normalize","object":"leg","lock":["hip"]}},{{"op":"weights_clean","object":"leg","threshold":0.05,"keep_single":true,"normalize":true}},{{"op":"weights_limit","object":"leg","limit":2}},{{"op":"weights_smooth","object":"leg","group":"knee","factor":0.7,"repeat":2,"select":{{"in_box":{{"min":[-1,0.5,-1],"max":[1,1.5,1]}},"domain":"vertices"}}}},{{"op":"weights_normalize","object":"leg"}},{{"op":"vertex_group_add","object":"leg","group":"mask"}},{{"op":"vertex_group_assign","object":"leg","group":"mask","weight":0.7,"select":{{"in_box":{{"min":[-1,1.5,-1],"max":[1,3,1]}},"domain":"vertices"}}}},{{"op":"weights_smooth","object":"leg","group":"mask","repeat":4}},{{"op":"pose","object":"leg","rotations":{{"knee":[40,0,10]}}}}]"#,
+        b64(LEG_OBJ.as_bytes())
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let o = s.object("leg").unwrap();
+    let w = o.mesh.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    let mask = o
+        .mesh
+        .attr(meshforge::AttrDomain::Vertex, "mask")
+        .and_then(|d| d.as_f32())
+        .unwrap();
+    for x in mask {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    for x in s.preview_buffers("leg", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 /// Shape keys and an action (`keyframe`, `sample_action`): the leg of
 /// `pose/leg` keyed with cubic joint rotations and a translation, and a
 /// trig-free grid with a mirrored shape key and a cubic object transform,
@@ -512,6 +568,11 @@ fn cases() -> Vec<Case> {
     });
     #[cfg(feature = "command")]
     v.push(Case {
+        name: "rig/weights".to_string(),
+        run: Box::new(rig_weights_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
         name: "shading/normals".to_string(),
         run: Box::new(shading_normals_hash),
     });
@@ -771,6 +832,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // native (rayon and no-rayon) and wasm32 (bench-weights --det-hash
     // under node), boat check run c1 at aa06806.
     ("anim/sample", 0xcbcddf5296e2a8a0, 0xcbcddf5296e2a8a0),
+    // Weight editing on the auto-weighted leg, then posed (rig-weights;
+    // native with and without rayon and wasm32 agree).
+    ("rig/weights", 0xaf76120fcaffdc45, 0xaf76120fcaffdc45),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.

@@ -3463,6 +3463,12 @@ import modstack_bench  # noqa: E402
 OPS.update(modstack_bench.OPS)
 GENERATORS.update(modstack_bench.GENERATORS)
 
+# Weight editing rows (bench-blender/rig_weights_bench.py).
+import rig_weights_bench  # noqa: E402
+
+OPS.update(rig_weights_bench.OPS)
+GENERATORS.update(rig_weights_bench.GENERATORS)
+
 
 # --------------------------------------------------------------------------
 # Driver

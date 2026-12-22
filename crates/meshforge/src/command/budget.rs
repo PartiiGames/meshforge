@@ -790,6 +790,18 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            // Weight edits change skin weights or a weight layer, never
+            // faces; their work is linear in the vertices (smooth: times
+            // `repeat`, capped by `check_weight_edit_work`, weights_cmd.rs).
+            Command::WeightsNormalize { .. }
+            | Command::WeightsLimit { .. }
+            | Command::WeightsClean { .. }
+            | Command::WeightsSmooth { .. }
+            | Command::VertexGroupAdd { .. }
+            | Command::VertexGroupRename { .. }
+            | Command::VertexGroupRemove { .. }
+            | Command::VertexGroupAssign { .. }
+            | Command::VertexGroupRemoveFrom { .. } => None,
             // Shape keys add offset layers, never faces: their memory
             // (vertex slots x keys) is bounded by `check_shape_key_work`
             // (anim_cmd.rs) instead, like weights.
@@ -1328,6 +1340,7 @@ impl Session {
         self.check_cloth_work(cmd)?;
         self.check_hair_points(cmd)?;
         self.check_edit_b_work(cmd)?;
+        self.check_weight_edit_work(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {
             return match self.text_prediction(cmd)? {
                 Some(p) => self.check_prediction(cmd.op_name(), p, 0),

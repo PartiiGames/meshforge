@@ -237,9 +237,14 @@ impl SkinWeights {
 
     /// New weights whose vertex `i` copies vertex `src[i]` (`u32::MAX` = no influences).
     pub fn gather(&self, src: &[u32]) -> SkinWeights {
+        let total: usize = src
+            .iter()
+            .filter(|&&s| s != u32::MAX)
+            .map(|&s| self.spans[s as usize].len as usize)
+            .sum();
         let mut out = SkinWeights {
             spans: Vec::with_capacity(src.len()),
-            data: Vec::new(),
+            data: Vec::with_capacity(total),
             garbage: 0,
         };
         for &s in src {
@@ -269,6 +274,16 @@ impl SkinWeights {
             len: s.len,
             cap: s.len,
         });
+    }
+
+    /// Empty weights with room for `vertices` [`SkinWeights::push`] calls
+    /// holding `influences` in all.
+    pub(crate) fn with_capacity(vertices: usize, influences: usize) -> Self {
+        SkinWeights {
+            spans: Vec::with_capacity(vertices),
+            data: Vec::with_capacity(influences),
+            garbage: 0,
+        }
     }
 
     pub(crate) fn resize(&mut self, n: usize) {

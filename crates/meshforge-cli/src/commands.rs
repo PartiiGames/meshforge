@@ -253,6 +253,24 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
     ),
     ("place", &["place", "align", "check_contacts"]),
     (
+        "rig",
+        &[
+            "create_skeleton",
+            "auto_weights",
+            "transfer_weights",
+            "pose",
+            "weights_normalize",
+            "weights_limit",
+            "weights_clean",
+            "weights_smooth",
+            "vertex_group_add",
+            "vertex_group_rename",
+            "vertex_group_remove",
+            "vertex_group_assign",
+            "vertex_group_remove_from",
+        ],
+    ),
+    (
         "anim",
         &[
             "shape_key_add",

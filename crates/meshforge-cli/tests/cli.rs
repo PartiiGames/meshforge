@@ -2281,7 +2281,9 @@ fn ops_index_signatures_and_several_ops() {
     for args in [&["ops"][..], &["ops", "--text"][..]] {
         let r = run_in(&d, args, None);
         assert_eq!(r.code, 0, "{}", r.stderr);
-        assert!(r.stdout.len() < 2_000, "{args:?}: {} bytes", r.stdout.len());
+        // 2,000 until the nine weight-editing ops (rig-weights) took it to
+        // about 2,130.
+        assert!(r.stdout.len() < 2_200, "{args:?}: {} bytes", r.stdout.len());
         for op in all_ops {
             assert!(r.stdout.contains(op), "{args:?} lacks {op}");
         }
