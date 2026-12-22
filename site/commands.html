@@ -977,12 +977,12 @@ Vertex layers follow each new vertex's input vertex, UVs are read from the
 source face, materials come from the source face. Not supported: crease
 edges, material offset and vertex groups.</p>
 <pre><code>[
-  {"op":"create_primitive","kind":"uv_sphere","name":"body","radius":0.5},
-  {"op":"create_primitive","kind":"cylinder","name":"sleeve","radius":0.7,"height":0.6,"capped":false},
-  {"op":"add_modifier","object":"sleeve","modifier":{"type":"shrinkwrap","target":"body","offset":0.01}},
-  {"op":"create_primitive","kind":"cube","name":"cage","size":1,"center":[2,0,0]},
-  {"op":"add_modifier","object":"cage","modifier":{"type":"subdivide","levels":1}},
-  {"op":"add_modifier","object":"cage","modifier":{"type":"wireframe","thickness":0.04}}
+  {"op":"create_primitive","kind":"uv_sphere","name":"core_ball","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"wrap_tube","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"wrap_tube","modifier":{"type":"shrinkwrap","target":"core_ball","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"trellis","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"wireframe","thickness":0.04}}
 ]</code></pre>
 <p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
 to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:

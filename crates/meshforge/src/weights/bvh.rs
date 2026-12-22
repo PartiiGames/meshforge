@@ -288,9 +288,9 @@ impl Bvh {
     }
 
     /// [`intersect_closest`](Self::intersect_closest) with box tests
-    /// widened by a few ulps, so a ray that grazes a box face exactly
-    /// (through an edge where two axis-aligned faces meet, say) is not
-    /// lost to rounding. Same hits otherwise; used by the shrinkwrap
+    /// widened by a few ulps and the triangle test in `f64`, so a ray
+    /// through an edge (where two axis-aligned faces meet, say, far from
+    /// the ray's origin) is not lost to rounding. Used by the shrinkwrap
     /// modifier, which must hit every edge of its target.
     #[cfg(feature = "modifiers")]
     pub(crate) fn intersect_closest_padded(
@@ -326,7 +326,12 @@ impl Bvh {
             if node.count > 0 {
                 let s = node.first as usize;
                 for i in s..s + node.count as usize {
-                    if let Some((t, u, v)) = ray_tri(o, d, &self.verts[i], t_min, t_far) {
+                    let h = if PAD {
+                        ray_tri_f64(o, d, &self.verts[i], t_min, t_far)
+                    } else {
+                        ray_tri(o, d, &self.verts[i], t_min, t_far)
+                    };
+                    if let Some((t, u, v)) = h {
                         let hit = RayHit {
                             t,
                             tri: self.tri_id[i],
@@ -897,6 +902,48 @@ fn box_dist2(n: &Node, p: Point3) -> f32 {
 /// Möller–Trumbore, two-sided, with a tiny edge tolerance. Returns `(t, u, v)` with the hit at
 /// `(1 − u − v)·v0 + u·v1 + v·v2`.
 #[inline]
+/// [`ray_tri`] in `f64`: far from small triangles the `f32` barycentrics
+/// lose more than the edge tolerance, so a ray through a shared edge could
+/// miss both triangles.
+fn ray_tri_f64(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Option<(f32, f32, f32)> {
+    let f = |p: Point3| [p[0] as f64, p[1] as f64, p[2] as f64];
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let (o, d, v0) = (f(o), f(d), f(v[0]));
+    let e1 = sub(f(v[1]), v0);
+    let e2 = sub(f(v[2]), v0);
+    let pv = cross(d, e2);
+    let det = dot(e1, pv);
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tv = sub(o, v0);
+    const TOL: f64 = 1e-9;
+    let u = dot(tv, pv) * inv;
+    if !(-TOL..=1.0 + TOL).contains(&u) {
+        return None;
+    }
+    let qv = cross(tv, e1);
+    let w = dot(d, qv) * inv;
+    if w < -TOL || u + w > 1.0 + TOL {
+        return None;
+    }
+    let t = dot(e2, qv) * inv;
+    if t > t_min as f64 && t < t_max as f64 {
+        Some((t as f32, u as f32, w as f32))
+    } else {
+        None
+    }
+}
+
 fn ray_tri(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Option<(f32, f32, f32)> {
     let e1 = sub(v[1], v[0]);
     let e2 = sub(v[2], v[0]);

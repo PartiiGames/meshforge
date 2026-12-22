@@ -279,16 +279,16 @@ fn doc_example_runs() {
     let mut s = Session::new();
     let out = s.apply_json(
         r#"[
-  {"op":"create_primitive","kind":"uv_sphere","name":"body","radius":0.5},
-  {"op":"create_primitive","kind":"cylinder","name":"sleeve","radius":0.7,"height":0.6,"capped":false},
-  {"op":"add_modifier","object":"sleeve","modifier":{"type":"shrinkwrap","target":"body","offset":0.01}},
-  {"op":"create_primitive","kind":"cube","name":"cage","size":1,"center":[2,0,0]},
-  {"op":"add_modifier","object":"cage","modifier":{"type":"subdivide","levels":1}},
-  {"op":"add_modifier","object":"cage","modifier":{"type":"wireframe","thickness":0.04}}
+  {"op":"create_primitive","kind":"uv_sphere","name":"core_ball","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"wrap_tube","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"wrap_tube","modifier":{"type":"shrinkwrap","target":"core_ball","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"trellis","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"wireframe","thickness":0.04}}
 ]"#,
     );
     assert!(out.contains(r#""ok":true"#), "{out}");
-    for name in ["sleeve", "cage"] {
+    for name in ["wrap_tube", "trellis"] {
         let info = s.object(name).unwrap().modifiers_info();
         assert!(
             info.stages.iter().all(|st| st.error.is_none()),
@@ -296,14 +296,14 @@ fn doc_example_runs() {
             info.stages
         );
     }
-    let body = s.object("body").unwrap().evaluated();
+    let body = s.object("core_ball").unwrap().evaluated();
     let ft = FitTarget::new(&body).unwrap();
-    let sleeve = s.object("sleeve").unwrap().evaluated();
+    let sleeve = s.object("wrap_tube").unwrap().evaluated();
     for v in sleeve.vertices() {
         let d = ft.nearest(sleeve.position(v)).unwrap().dist;
         assert!((d - 0.01).abs() < 1e-4, "{d}");
     }
-    let cage = s.object("cage").unwrap().evaluated();
+    let cage = s.object("trellis").unwrap().evaluated();
     // 24 quads after one subdivide: 96 corners, 2 faces each.
     assert_eq!(cage.num_faces(), 192);
     assert!(cage.boundary_loops().is_empty());

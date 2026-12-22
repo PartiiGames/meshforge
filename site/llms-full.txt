@@ -1969,12 +1969,12 @@ edges, material offset and vertex groups.
 
 ```json
 [
-  {"op":"create_primitive","kind":"uv_sphere","name":"body","radius":0.5},
-  {"op":"create_primitive","kind":"cylinder","name":"sleeve","radius":0.7,"height":0.6,"capped":false},
-  {"op":"add_modifier","object":"sleeve","modifier":{"type":"shrinkwrap","target":"body","offset":0.01}},
-  {"op":"create_primitive","kind":"cube","name":"cage","size":1,"center":[2,0,0]},
-  {"op":"add_modifier","object":"cage","modifier":{"type":"subdivide","levels":1}},
-  {"op":"add_modifier","object":"cage","modifier":{"type":"wireframe","thickness":0.04}}
+  {"op":"create_primitive","kind":"uv_sphere","name":"core_ball","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"wrap_tube","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"wrap_tube","modifier":{"type":"shrinkwrap","target":"core_ball","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"trellis","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"wireframe","thickness":0.04}}
 ]
 ```
 
