@@ -928,7 +928,7 @@ the result's ids are new. Rules:
   is capped at 16 x `max_faces`, at least 65,536 triangles). A stage
   over it passes its input through with an error, and the reply's
   `warnings` name it, again on each command that edits or rebinds that
-  object (an operand change, `set_limits`) while the refusal stands. An operand
+  object (an operand change, `set_limits`, undo, redo) while the refusal stands. An operand
   edit that takes the session past `max_total_faces` warns once (not
   again while it stays over).
 - The operand object stays in the scene and in `export_glb`; leave it out
