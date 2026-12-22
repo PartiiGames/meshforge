@@ -72,6 +72,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Animation | NLA (action strips, blending), drivers, F-curve modifiers, Bezier handles you place yourself | missing |
 | Physics | rigid bodies (settle props), soft bodies | missing |
 | Placement | place on surface, align, contact / floating checks, shrinkwrap, snap | works |
+| Scene | per-object hide from export (render visibility: `set_visibility`; hidden cutters stay boolean operands; `include_hidden` on export) | works (no separate viewport flag: viewers choose) |
 | Scene | hierarchy / parenting, collections, empties, cameras and lights in export | missing |
 | Files | glTF / OBJ / STL import; glTF / STL export | works |
 | Files | OBJ / PLY / 3MF export; FBX (open readers only); USD | missing |

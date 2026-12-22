@@ -105,6 +105,8 @@ mod tests_modifiers;
 #[cfg(all(test, feature = "boolean"))]
 mod tests_mod_boolean;
 #[cfg(test)]
+mod tests_visibility;
+#[cfg(test)]
 mod tests_normals;
 #[cfg(test)]
 mod tests_place;
@@ -246,6 +248,10 @@ pub struct SessionObject {
     /// Shape keys in order (their offsets are vertex layers of `mesh`, see
     /// [`crate::shape_keys`]).
     pub(crate) shape_keys: Vec<crate::shape_keys::ShapeKey>,
+    /// Hidden from export (`set_visibility`): `export_glb` and
+    /// `export_stl` leave the object out unless asked to include hidden
+    /// objects. It stays a boolean operand and its stack still evaluates.
+    pub hidden: bool,
     /// Stamp of this state (see [`Gen`]).
     pub(crate) gen: Gen,
 }
@@ -355,6 +361,13 @@ enum Saved {
         to: String,
         copied: usize,
     },
+    /// `set_visibility`: the object's `hidden` flag before the change.
+    /// `copied` as for [`Saved::Rename`].
+    Visibility {
+        name: String,
+        hidden: bool,
+        copied: usize,
+    },
     /// The whole scene (`restore`): objects are shared, so this costs one
     /// pointer per object. `bytes`: objects not shared with the live scene.
     Scene {
@@ -455,6 +468,7 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Actions(a) => a.iter().map(SessionAction::approx_bytes).sum::<usize>() + 64,
         Saved::Scene { bytes, .. } => *bytes,
         Saved::Rename { from, to, copied } => from.len() + to.len() + 64 + copied,
+        Saved::Visibility { name, copied, .. } => name.len() + 64 + copied,
     }
 }
 
@@ -1233,7 +1247,8 @@ impl Session {
             | Saved::Positions { name, .. }
             | Saved::Modifiers { name, .. }
             | Saved::Pose { name, .. }
-            | Saved::ShapeKeys { name, .. } => vec![name.clone()],
+            | Saved::ShapeKeys { name, .. }
+            | Saved::Visibility { name, .. } => vec![name.clone()],
             Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
             Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
             Saved::Skeleton { .. } | Saved::Materials(_) | Saved::Actions(_) => Vec::new(),
@@ -1337,6 +1352,16 @@ impl Session {
                 Saved::Rename {
                     from: to,
                     to: from,
+                    copied,
+                }
+            }
+            Saved::Visibility { name, hidden, .. } => {
+                let i = self.find(&name).expect("history is linear: object exists");
+                let was = self.objects[i].hidden;
+                let copied = self.set_hidden_at(i, hidden);
+                Saved::Visibility {
+                    name,
+                    hidden: was,
                     copied,
                 }
             }
@@ -1642,6 +1667,54 @@ impl Session {
         copied
     }
 
+    /// Sets object `idx`'s `hidden` flag (no geometry change, so its
+    /// stamp and modifier cache stay); returns the bytes copied when an
+    /// undo step or checkpoint shares it (copy on write), as
+    /// [`Self::rename_at`].
+    fn set_hidden_at(&mut self, idx: usize, hidden: bool) -> usize {
+        let cur = &self.objects[idx];
+        let retained = Arc::strong_count(cur) > 1 && self.history_holds(cur);
+        let copied = if retained {
+            checkpoints::object_bytes(cur) + cur.selection.ids.len() * 4 + 64
+        } else {
+            0
+        };
+        Arc::make_mut(&mut self.objects[idx]).hidden = hidden;
+        copied
+    }
+
+    /// `set_visibility`: hides the object from export or shows it again.
+    /// Nothing else changes (not its stamp: hosts that use it as a boolean
+    /// operand read the same mesh).
+    fn set_visibility(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        hidden: bool,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let mut res;
+        if self.objects[idx].hidden == hidden {
+            res = self.base_result(op, idx);
+            res.warnings.push(format!(
+                "set_visibility: '{object}' is already {}; nothing changed",
+                if hidden { "hidden" } else { "visible" }
+            ));
+        } else {
+            let copied = self.set_hidden_at(idx, hidden);
+            tx.push(Saved::Visibility {
+                name: object.clone(),
+                hidden: !hidden,
+                copied,
+            });
+            res = self.base_result(op, idx);
+            res.changed_objects = vec![object];
+        }
+        res.hidden = Some(hidden);
+        Ok(res)
+    }
+
     /// Whether an undo/redo step or a checkpoint holds this very object.
     fn history_holds(&self, o: &Arc<SessionObject>) -> bool {
         let in_saved = |s: &Saved| match s {
@@ -1788,6 +1861,7 @@ impl Session {
             pose: None,
             hair: None,
             shape_keys: Vec::new(),
+            hidden: false,
             gen: Gen::fresh(),
         }));
     }
@@ -1816,6 +1890,7 @@ impl Session {
             pose: None,
             hair: None,
             shape_keys: Vec::new(),
+            hidden: false,
             gen: Gen::fresh(),
         }));
     }
@@ -1984,6 +2059,22 @@ impl Session {
             ));
         }
         Ok(())
+    }
+
+    /// A tip for boolean operands a modifier command just bound that still
+    /// export (not hidden): hide them with `set_visibility`. Operands that
+    /// do not exist (the stage reports those) are skipped.
+    fn visible_operand_tip(&self, bound: &[String]) -> Option<String> {
+        let shown: Vec<&String> = bound
+            .iter()
+            .filter(|n| self.object(n).is_some_and(|o| !o.hidden))
+            .collect();
+        let first = serde_json::to_string(shown.first()?).unwrap_or_default();
+        let names: Vec<String> = shown.iter().map(|n| format!("'{n}'")).collect();
+        Some(format!(
+            "boolean operand {} still exports with the scene; hide it with {{\"op\":\"set_visibility\",\"object\":{first},\"hidden\":true}} (it stays an operand)",
+            names.join(", ")
+        ))
     }
 
     fn modifier_result(&mut self, op: &str, idx: usize) -> CommandResult {
@@ -2442,6 +2533,9 @@ impl Session {
                 })
             }
             Command::RenameObject { object, name } => self.rename_object(tx, op, object, name),
+            Command::SetVisibility { object, hidden } => {
+                self.set_visibility(tx, op, object, hidden)
+            }
             Command::Extrude {
                 object,
                 faces,
@@ -3003,12 +3097,15 @@ impl Session {
                         }
                     })?;
                 }
+                let bound = boolean_operands(std::slice::from_ref(&modifier));
                 self.save_modifiers(tx, idx);
                 self.obj_mut(idx)
                     .modifiers
                     .entries_mut()
                     .insert(at, modifier);
-                Ok(self.modifier_result(op, idx))
+                let mut res = self.modifier_result(op, idx);
+                res.warnings.extend(self.visible_operand_tip(&bound));
+                Ok(res)
             }
             Command::SetModifier {
                 object,
@@ -3078,6 +3175,15 @@ impl Session {
                         }
                     })?;
                 }
+                // A boolean entry given a new operand.
+                let bound = match &modifier {
+                    Some(m) if boolean_operands(&self.objects[idx].modifiers.entries()[index..=index])
+                        != boolean_operands(std::slice::from_ref(m)) =>
+                    {
+                        boolean_operands(std::slice::from_ref(m))
+                    }
+                    _ => Vec::new(),
+                };
                 self.save_modifiers(tx, idx);
                 let e = &mut self.obj_mut(idx).modifiers.entries_mut()[index];
                 if let Some(m) = modifier {
@@ -3086,7 +3192,9 @@ impl Session {
                 if let Some(b) = enabled {
                     e.enabled = b;
                 }
-                Ok(self.modifier_result(op, idx))
+                let mut res = self.modifier_result(op, idx);
+                res.warnings.extend(self.visible_operand_tip(&bound));
+                Ok(res)
             }
             Command::RemoveModifier { object, index } => {
                 let idx = self.require(&object)?;
@@ -3136,9 +3244,15 @@ impl Session {
                         format!("modifiers[{k}]")
                     })?;
                 }
+                // Operands the stack did not use before.
+                let old = boolean_operands(self.objects[idx].modifiers.entries());
+                let mut bound = boolean_operands(&modifiers);
+                bound.retain(|n| !old.contains(n));
                 self.save_modifiers(tx, idx);
                 *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
-                Ok(self.modifier_result(op, idx))
+                let mut res = self.modifier_result(op, idx);
+                res.warnings.extend(self.visible_operand_tip(&bound));
+                Ok(res)
             }
             Command::ApplyModifier { object, index, all } => {
                 let idx = self.require(&object)?;
@@ -3813,6 +3927,7 @@ impl Session {
                 z_up,
                 path,
                 posed,
+                include_hidden,
             } => self.export_stl(
                 op,
                 objects,
@@ -3820,6 +3935,7 @@ impl Session {
                 z_up.unwrap_or(false),
                 path,
                 posed.unwrap_or(false),
+                include_hidden.unwrap_or(false),
             ),
             Command::ExportGlb {
                 objects,
@@ -3831,6 +3947,7 @@ impl Session {
                 animations,
                 morph_normals,
                 max_influences,
+                include_hidden,
             } => self.export(
                 op,
                 objects,
@@ -3842,6 +3959,7 @@ impl Session {
                 animations.unwrap_or(true),
                 morph_normals.unwrap_or(true),
                 max_influences,
+                include_hidden.unwrap_or(false),
             ),
             Command::SetLimits {
                 max_faces,
@@ -4718,6 +4836,7 @@ impl Session {
                 rows.push(SceneRow {
                     name: o.name.clone(),
                     strands: Some(h.curves.len()),
+                    hidden: o.hidden,
                     bbox: has(QueryItem::Bbox)
                         .then(|| h.curves.bounding_box().map(|b| [b.min, b.max]))
                         .flatten(),
@@ -4728,6 +4847,7 @@ impl Session {
             let ev = o.evaluated();
             let mut row = SceneRow {
                 name: o.name.clone(),
+                hidden: o.hidden,
                 ..Default::default()
             };
             if has(QueryItem::Bbox) {
@@ -4803,6 +4923,12 @@ impl Session {
                     "drop include to get the hair summary",
                 ));
             }
+            if self.objects[idx.expect("hair object")].hidden {
+                res.query = Some(QueryOutput {
+                    hidden: true,
+                    ..Default::default()
+                });
+            }
             res.object = object;
             res.hair = Some(h.info());
             res.stats = Some(Stats {
@@ -4822,6 +4948,7 @@ impl Session {
                             skeleton: o.skeleton.clone(),
                             selected: o.selection.ids.len(),
                             strands: o.hair.as_ref().map(|h| h.curves.len()),
+                            hidden: o.hidden,
                         })
                         .collect(),
                 );
@@ -4978,6 +5105,7 @@ impl Session {
         if let Some(i) = idx {
             res.object = Some(self.objects[i].name.clone());
             res.counts = Some(counts(&self.objects[i].mesh));
+            q.hidden = self.objects[i].hidden;
         }
         res.query = Some(q);
         Ok(res)
@@ -5029,6 +5157,20 @@ fn limit_refusals(name: &str, ev: &crate::modifiers::Evaluation) -> Vec<LimitRef
         .collect()
 }
 
+/// The operand names of the boolean entries in `entries`, in order, each
+/// once.
+fn boolean_operands(entries: &[ModifierEntry]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in entries {
+        if let crate::modifiers::ModifierKind::Boolean { with, .. } = &e.kind {
+            if !out.contains(with) {
+                out.push(with.clone());
+            }
+        }
+    }
+    out
+}
+
 fn command_object(cmd: &Command) -> Option<&str> {
     match cmd {
         Command::CreatePrimitive { name, .. }
@@ -5038,6 +5180,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Garment { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::RenameObject { object, .. }
+        | Command::SetVisibility { object, .. }
         | Command::Extrude { object, .. }
         | Command::Subdivide { object, .. }
         | Command::Mirror { object, .. }

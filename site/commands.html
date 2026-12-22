@@ -64,6 +64,7 @@ main{overflow-wrap:break-word}
 <li class="l2"><a href="#commands">Commands</a></li>
 <li class="l3"><a href="#create_primitive">create_primitive</a></li>
 <li class="l3"><a href="#rename_object">rename_object</a></li>
+<li class="l3"><a href="#set_visibility">set_visibility</a></li>
 <li class="l3"><a href="#delete_object">delete_object</a></li>
 <li class="l3"><a href="#select">select</a></li>
 <li class="l3"><a href="#tags">Tags</a></li>
@@ -265,6 +266,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>selection</code></td><td><code>{domain, count, ids}</code> of <code>object</code> afterwards; over 50 ids, <code>ids</code> holds the first 50 and <code>"truncated":true</code> (<code>count</code> stays exact)</td></tr>
 <tr><td><code>stats</code></td><td><code>{tris, vertices, faces, bbox}</code> of <code>object</code> afterwards, all of what export writes: the evaluated stack when <code>object</code> has modifiers, and then <code>cage_tris</code>, <code>cage_vertices</code>, <code>cage_faces</code> and <code>cage_bbox</code> describe its own mesh (the cage, which edits and selectors act on; <code>counts</code> above are the cage's too); for <code>export_glb</code> <code>{tris, vertices, bbox, glb_bytes}</code> of the file (vertices after splitting at seams and hard edges)</td></tr>
 <tr><td><code>path</code></td><td><code>export_glb</code>: the <code>path</code> you passed (the CLI writes the file there)</td></tr>
+<tr><td><code>hidden</code></td><td><code>set_visibility</code>: whether <code>object</code> is now hidden from export</td></tr>
 <tr><td><code>limits</code></td><td><code>set_limits</code>: <code>{max_faces, max_total_faces, total_faces}</code></td></tr>
 <tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> plus any texture maps, <code>emissive</code>, <code>alpha_mode</code>, ... it has, and how many faces got it</td></tr>
 <tr><td><code>text</code></td><td><code>create_text</code>: <code>{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}</code></td></tr>
@@ -314,7 +316,9 @@ non-empty), <code>closed</code>, <code>warnings</code>,
 <code>renumbered</code>, and the payload the command
 exists for: <code>query</code>, <code>uv</code>, <code>edges</code> (bevel), <code>limits</code>, <code>checkpoints</code>, <code>import</code>, <code>points</code>, <code>path_length</code>,
 <code>text</code>, <code>font</code>, <code>material</code>, <code>assigned_faces</code>, <code>tagged_faces</code>, <code>fit</code>, <code>snap</code>, <code>poke_through</code>, <code>hull</code>, <code>shading</code>, <code>glb_bytes</code>, <code>stl_bytes</code>,
-<code>path</code>, <code>stats</code> (<code>export_glb</code> only), <code>reverted</code>, <code>reapplied</code>.
+<code>path</code>, <code>stats</code> (<code>export_glb</code> only), <code>reverted</code>, <code>reapplied</code>, <code>hidden</code>
+(<code>set_visibility</code>; in a batch such a line is dropped, as the <code>objects</code>
+summary shows the flag).
 <code>glb_base64</code> and <code>stl_base64</code> read <code>"elided: reply full"</code>: ask with
 <code>"reply":"full"</code> for the bytes <code>face_groups</code> (sweep, pipe, revolve, loft) is
 left out: select parts by tag; a <code>points</code> path over 64 points reads
@@ -335,8 +339,9 @@ command asked in full (<code>"reply":"full"</code>) are never dropped;</li>
 changed, as it is afterwards: <code>"objects":[{"name","tris","shells",
 "boundary_loops","bbox":[min,max]}]</code> (of what export writes, so with
 modifiers evaluated; the CLI lists <code>boundary_loops</code> only when it is
-above 0, that is for an open object: absent = closed), or <code>{"name","deleted":true}</code>. An object whose mesh
-and modifiers did not change (a <code>query</code>, a <code>select</code>, a <code>tag</code>) is left
+above 0, that is for an open object: absent = closed), plus
+<code>"hidden":true</code> for an object hidden from export (<code>set_visibility</code>), or <code>{"name","deleted":true}</code>. An object whose mesh,
+modifiers and visibility did not change (a <code>query</code>, a <code>select</code>, a <code>tag</code>) is left
 out; one made and deleted in the same call is listed as deleted only
 when a command gave it its <code>"name"</code>; with nothing changed there is no
 <code>objects</code>. Then <code>redo</code> when there are steps to redo. The undo depth is
@@ -465,6 +470,29 @@ it was made: <code>restore</code> brings that name back.</p>
 (the new name in <code>created_objects</code>, the old one in <code>deleted_objects</code>, so
 a viewer redraws the object under its new name); brief:
 <code>{"op":"rename_object","object":"column","ok":true,"new":["column"],"deleted":["pillar"]}</code>.</p>
+<h3 id="set_visibility">set_visibility</h3>
+<p>Hides an object from export, or shows it again: the per-object switch
+Blender calls render visibility. <code>"hidden":true</code> leaves the object out of
+<code>export_glb</code> and <code>export_stl</code> (unless they pass <code>"include_hidden":true</code>);
+<code>"hidden":false</code> shows it again. Nothing else changes: a hidden object
+stays in the session, its mesh and modifier stack still evaluate, it is
+still read as a <code>boolean</code> operand (command or modifier), and every other
+op works on it as before. So a cutter that a live <code>boolean</code> modifier
+uses can be hidden: the host still shows the cut, and the export holds
+only the host.</p>
+<pre><code>{"op":"set_visibility","object":"column","hidden":true}</code></pre>
+<pre><code>{"op":"set_visibility","object":"column","hidden":false}</code></pre>
+<p>Result: <code>hidden</code> (the flag now), <code>changed_objects</code> (the object, so a
+viewer can hide or show it); setting the flag it already has changes
+nothing and warns. Undoable (<code>undo</code> restores the flag); checkpoints keep
+it. <code>query</code> reports it: <code>"hidden":true</code> in a one-object query, in each
+<code>query.scene</code> row and in the <code>objects</code> listing (absent when visible); a
+brief reply's <code>objects</code> summary entry carries <code>"hidden":true</code> too.
+<code>rename_object</code> keeps the flag; <code>duplicate</code> copies it (a copy of a hidden
+cutter is another hidden cutter); <code>join</code> makes a hidden object only when
+every source is hidden. Other ops that make new objects (<code>separate</code>,
+imports, generators) make visible ones. Viewers decide themselves
+whether to draw hidden objects (the flag only governs export).</p>
 <h3 id="delete_object">delete_object</h3>
 <pre><code>{"op":"delete_object","object":"column"}</code></pre>
 <h3 id="select">select</h3>
@@ -879,8 +907,11 @@ over it passes its input through with an error, and the reply's
 object (an operand change, <code>set_limits</code>, undo, redo) while the refusal stands. An operand
 edit that takes the session past <code>max_total_faces</code> warns once (not
 again while it stays over).</li>
-<li>The operand object stays in the scene and in <code>export_glb</code>; leave it out
-with <code>export_glb</code>'s <code>objects</code>.</li>
+<li>The operand object stays in the scene and in <code>export_glb</code>; hide it with
+<code>set_visibility</code> (it is still read as the operand, and the export holds
+only the host), or leave it out with <code>export_glb</code>'s <code>objects</code>. A modifier
+command that binds an operand which is not hidden warns once with that
+<code>set_visibility</code> command; nothing is hidden for you.</li>
 <li>Cutter faces with no material take the input's main material, as with
 the <code>boolean</code> command.</li>
 </ul>
@@ -889,7 +920,8 @@ the <code>boolean</code> command.</li>
   {"op":"create_primitive","kind":"cylinder","name":"bore","radius":0.15,"height":1,"center":[0.5,0,0]},
   {"op":"add_modifier","object":"bracket","modifier":{"type":"boolean","with":"bore","mode":"difference"}},
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
-  {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]}
+  {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
+  {"op":"set_visibility","object":"bore","hidden":true}
 ]</code></pre>
 <p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
 to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:
@@ -1290,7 +1322,7 @@ overlapping in one object, normal for kitbashed props), with up to 16
 <code>overlapping_part_pairs</code> and a note in <code>warnings</code>; they leave <code>valid</code> true.
 On meshes over 20000 triangles an even sample of 20000 is probed and
 <code>self_intersections_sampled</code> says so), <code>objects</code> (every object and
-skeleton), <code>modifiers</code> (the modifier stack, see above), <code>tags</code> (each face
+skeleton; a hidden object's entry has <code>"hidden":true</code>), <code>modifiers</code> (the modifier stack, see above), <code>tags</code> (each face
 tag present with its face count, <code>{"side":4,"top":1,...}</code>), <code>volume</code> (or
 its synonym <code>area</code>: adds <code>volume</code>, the enclosed volume, signed so it is
 negative when the faces point inwards and meaningful only when closed;
@@ -1307,7 +1339,8 @@ no <code>object</code> is given. <code>faces</code> / <code>vertices</code> deta
 the selection, else everything, up to <code>limit</code> (256).</p>
 <pre><code>{"op":"query","object":"box","include":["counts","bbox","faces"],"limit":50}</code></pre>
 <p><strong>Scene table.</strong> Without <code>object</code> (or with <code>"objects":"*"</code> or a list of
-names), <code>query</code> returns one row per object in <code>query.scene</code>: <code>name</code> and
+names), <code>query</code> returns one row per object in <code>query.scene</code> (hidden
+objects too, with <code>"hidden":true</code>): <code>name</code> and
 what <code>include</code> asks for, of what export writes: <code>bbox</code> as <code>[min, max]</code>,
 <code>counts</code> as <code>tris</code> and <code>shells</code>, <code>volume</code> (when closed), <code>area</code>, <code>closed</code>,
 <code>validate</code> as <code>valid</code>, <code>tags</code> as each face tag on the object and its face
@@ -1376,7 +1409,10 @@ primitives with different target counts, give a warning and zero offsets.</p>
 <h3 id="export_glb">export_glb</h3>
 <p>Exports <code>objects</code> (default all) with their skeletons as binary glTF, with
 their modifier stacks evaluated (<code>"apply_modifiers":false</code> exports the
-cages instead).</p>
+cages instead). Hidden objects (<code>set_visibility</code>) are left out unless
+<code>"include_hidden":true</code>: by default silently, and when <code>objects</code> names
+them with a warning; naming only hidden objects (or a default export of
+a session whose objects are all hidden) is an <code>invalid_argument</code>.</p>
 <pre><code>{"op":"export_glb","objects":["box"]}</code></pre>
 <p>Options: <code>normals</code> <code>object</code> (default: each object's shading, see "Shading
 and normals"; an object never shaded writes <code>auto</code>), <code>auto</code> (hard edges
@@ -1485,7 +1521,9 @@ closed result (<code>watertight</code> true) is ready for <code>boolean</code>; 
 a larger <code>weld_distance</code>.</p>
 <h3 id="export_stl">export_stl</h3>
 <p>Exports <code>objects</code> (default all) as one binary STL: every face triangulated,
-facet normals from the triangles, no materials or UVs. Modifier stacks are
+facet normals from the triangles, no materials or UVs. Hidden objects
+(<code>set_visibility</code>) are left out unless <code>"include_hidden":true</code>, as in
+<code>export_glb</code>. Modifier stacks are
 evaluated unless <code>"apply_modifiers":false</code>. <code>"z_up":true</code> writes Z-up for
 slicers and CAD. Posed objects (<code>pose</code>) are written in bind pose unless
 <code>"posed":true</code> (a 3D print of a posed figure). <code>path</code> is echoed back; the
@@ -1592,7 +1630,8 @@ corners through every edit, modifiers, <code>duplicate</code> and <code>join</co
 colours, a linear gradient without <code>from</code>/<code>to</code> (or with <code>from</code> equal to
 <code>to</code>), or a radial one without <code>center</code>/<code>radius</code>.</p>
 <h3 id="duplicate">duplicate</h3>
-<p>Copies an object (geometry, materials, selection) to a new object, <code>name</code>
+<p>Copies an object (geometry, materials, selection, and its <code>set_visibility</code>
+flag: a copy of a hidden object is hidden) to a new object, <code>name</code>
 defaulting to the source name made unique (<code>crate.1</code>). Optional
 <code>translate</code>, <code>rotate_deg</code>, <code>scale</code> and <code>pivot</code> transform the copy as
 <code>transform</code> with <code>"target":"object"</code> would.</p>
@@ -1601,7 +1640,8 @@ defaulting to the source name made unique (<code>crate.1</code>). Optional
 <p>Merges two or more <code>objects</code> into one object <code>name</code> (default: the first
 one's name). The parts stay separate shells (nothing is welded) and keep
 their materials, UVs and other attributes. The sources are removed unless
-<code>keep_sources</code> is true.</p>
+<code>keep_sources</code> is true. The result is hidden (<code>set_visibility</code>) only when
+every source is.</p>
 <pre><code>{"op":"join","objects":["crate","crate2"],"name":"crates"}</code></pre>
 <p>Result: <code>created_objects</code> <code>["crates"]</code>, <code>deleted_objects</code> (the sources),
 <code>counts</code> of the result. When some parts have a material and others have

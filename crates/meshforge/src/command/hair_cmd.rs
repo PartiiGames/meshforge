@@ -327,6 +327,7 @@ impl Session {
             pose: None,
             hair: Some(Arc::new(hair)),
             shape_keys: Vec::new(),
+            hidden: false,
             gen: super::Gen::fresh(),
         }));
         self.objects.len() - 1
@@ -677,6 +678,7 @@ impl Session {
                 | Command::HairCards { .. }
                 | Command::DeleteObject { .. }
                 | Command::RenameObject { .. }
+                | Command::SetVisibility { .. }
                 | Command::Query { .. }
                 | Command::ExportGlb { .. }
                 | Command::Checkpoint { .. }
@@ -719,7 +721,7 @@ impl Session {
                     k,
                     format!("{n} is a hair object; {op} works on meshes"),
                     "a mesh object",
-                    "hair objects take hair_* ops, query, export_glb, rename_object and delete_object",
+                    "hair objects take hair_* ops, query, export_glb, rename_object, set_visibility and delete_object",
                 ));
             }
         }

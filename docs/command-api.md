@@ -102,6 +102,7 @@ through JSON commands. The same contract works natively
 | `selection` | `{domain, count, ids}` of `object` afterwards; over 50 ids, `ids` holds the first 50 and `"truncated":true` (`count` stays exact) |
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
+| `hidden` | `set_visibility`: whether `object` is now hidden from export |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
@@ -153,7 +154,9 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   `renumbered`, and the payload the command
   exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
   `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `shading`, `glb_bytes`, `stl_bytes`,
-  `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
+  `path`, `stats` (`export_glb` only), `reverted`, `reapplied`, `hidden`
+  (`set_visibility`; in a batch such a line is dropped, as the `objects`
+  summary shows the flag).
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
   left out: select parts by tag; a `points` path over 64 points reads
@@ -174,8 +177,9 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
   modifiers evaluated; the CLI lists `boundary_loops` only when it is
-  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
-  and modifiers did not change (a `query`, a `select`, a `tag`) is left
+  above 0, that is for an open object: absent = closed), plus
+  `"hidden":true` for an object hidden from export (`set_visibility`), or `{"name","deleted":true}`. An object whose mesh,
+  modifiers and visibility did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
   `objects`. Then `redo` when there are steps to redo. The undo depth is
@@ -353,6 +357,38 @@ Result: `{"op":"rename_object","object":"column","created_objects":["column"],"d
 (the new name in `created_objects`, the old one in `deleted_objects`, so
 a viewer redraws the object under its new name); brief:
 `{"op":"rename_object","object":"column","ok":true,"new":["column"],"deleted":["pillar"]}`.
+
+### set_visibility
+
+Hides an object from export, or shows it again: the per-object switch
+Blender calls render visibility. `"hidden":true` leaves the object out of
+`export_glb` and `export_stl` (unless they pass `"include_hidden":true`);
+`"hidden":false` shows it again. Nothing else changes: a hidden object
+stays in the session, its mesh and modifier stack still evaluate, it is
+still read as a `boolean` operand (command or modifier), and every other
+op works on it as before. So a cutter that a live `boolean` modifier
+uses can be hidden: the host still shows the cut, and the export holds
+only the host.
+
+```json
+{"op":"set_visibility","object":"column","hidden":true}
+```
+
+```json
+{"op":"set_visibility","object":"column","hidden":false}
+```
+
+Result: `hidden` (the flag now), `changed_objects` (the object, so a
+viewer can hide or show it); setting the flag it already has changes
+nothing and warns. Undoable (`undo` restores the flag); checkpoints keep
+it. `query` reports it: `"hidden":true` in a one-object query, in each
+`query.scene` row and in the `objects` listing (absent when visible); a
+brief reply's `objects` summary entry carries `"hidden":true` too.
+`rename_object` keeps the flag; `duplicate` copies it (a copy of a hidden
+cutter is another hidden cutter); `join` makes a hidden object only when
+every source is hidden. Other ops that make new objects (`separate`,
+imports, generators) make visible ones. Viewers decide themselves
+whether to draw hidden objects (the flag only governs export).
 
 ### delete_object
 
@@ -931,8 +967,11 @@ the result's ids are new. Rules:
   object (an operand change, `set_limits`, undo, redo) while the refusal stands. An operand
   edit that takes the session past `max_total_faces` warns once (not
   again while it stays over).
-- The operand object stays in the scene and in `export_glb`; leave it out
-  with `export_glb`'s `objects`.
+- The operand object stays in the scene and in `export_glb`; hide it with
+  `set_visibility` (it is still read as the operand, and the export holds
+  only the host), or leave it out with `export_glb`'s `objects`. A modifier
+  command that binds an operand which is not hidden warns once with that
+  `set_visibility` command; nothing is hidden for you.
 - Cutter faces with no material take the input's main material, as with
   the `boolean` command.
 
@@ -942,7 +981,8 @@ the result's ids are new. Rules:
   {"op":"create_primitive","kind":"cylinder","name":"bore","radius":0.15,"height":1,"center":[0.5,0,0]},
   {"op":"add_modifier","object":"bracket","modifier":{"type":"boolean","with":"bore","mode":"difference"}},
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
-  {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]}
+  {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
+  {"op":"set_visibility","object":"bore","hidden":true}
 ]
 ```
 
@@ -1474,7 +1514,7 @@ overlapping in one object, normal for kitbashed props), with up to 16
 `overlapping_part_pairs` and a note in `warnings`; they leave `valid` true.
 On meshes over 20000 triangles an even sample of 20000 is probed and
 `self_intersections_sampled` says so), `objects` (every object and
-skeleton), `modifiers` (the modifier stack, see above), `tags` (each face
+skeleton; a hidden object's entry has `"hidden":true`), `modifiers` (the modifier stack, see above), `tags` (each face
 tag present with its face count, `{"side":4,"top":1,...}`), `volume` (or
 its synonym `area`: adds `volume`, the enclosed volume, signed so it is
 negative when the faces point inwards and meaningful only when closed;
@@ -1495,7 +1535,8 @@ the selection, else everything, up to `limit` (256).
 ```
 
 **Scene table.** Without `object` (or with `"objects":"*"` or a list of
-names), `query` returns one row per object in `query.scene`: `name` and
+names), `query` returns one row per object in `query.scene` (hidden
+objects too, with `"hidden":true`): `name` and
 what `include` asks for, of what export writes: `bbox` as `[min, max]`,
 `counts` as `tris` and `shells`, `volume` (when closed), `area`, `closed`,
 `validate` as `valid`, `tags` as each face tag on the object and its face
@@ -1599,7 +1640,10 @@ Imports Wavefront OBJ text given as base64, as one object (default name
 
 Exports `objects` (default all) with their skeletons as binary glTF, with
 their modifier stacks evaluated (`"apply_modifiers":false` exports the
-cages instead).
+cages instead). Hidden objects (`set_visibility`) are left out unless
+`"include_hidden":true`: by default silently, and when `objects` names
+them with a warning; naming only hidden objects (or a default export of
+a session whose objects are all hidden) is an `invalid_argument`.
 
 ```json
 {"op":"export_glb","objects":["box"]}
@@ -1746,7 +1790,9 @@ a larger `weld_distance`.
 ### export_stl
 
 Exports `objects` (default all) as one binary STL: every face triangulated,
-facet normals from the triangles, no materials or UVs. Modifier stacks are
+facet normals from the triangles, no materials or UVs. Hidden objects
+(`set_visibility`) are left out unless `"include_hidden":true`, as in
+`export_glb`. Modifier stacks are
 evaluated unless `"apply_modifiers":false`. `"z_up":true` writes Z-up for
 slicers and CAD. Posed objects (`pose`) are written in bind pose unless
 `"posed":true` (a 3D print of a posed figure). `path` is echoed back; the
@@ -1920,7 +1966,8 @@ colours, a linear gradient without `from`/`to` (or with `from` equal to
 
 ### duplicate
 
-Copies an object (geometry, materials, selection) to a new object, `name`
+Copies an object (geometry, materials, selection, and its `set_visibility`
+flag: a copy of a hidden object is hidden) to a new object, `name`
 defaulting to the source name made unique (`crate.1`). Optional
 `translate`, `rotate_deg`, `scale` and `pivot` transform the copy as
 `transform` with `"target":"object"` would.
@@ -1934,7 +1981,8 @@ defaulting to the source name made unique (`crate.1`). Optional
 Merges two or more `objects` into one object `name` (default: the first
 one's name). The parts stay separate shells (nothing is welded) and keep
 their materials, UVs and other attributes. The sources are removed unless
-`keep_sources` is true.
+`keep_sources` is true. The result is hidden (`set_visibility`) only when
+every source is.
 
 ```json
 {"op":"join","objects":["crate","crate2"],"name":"crates"}

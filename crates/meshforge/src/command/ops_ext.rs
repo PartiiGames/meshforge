@@ -334,6 +334,7 @@ impl Session {
         animations: bool,
         morph_normals: bool,
         max_influences: Option<u32>,
+        include_hidden: bool,
     ) -> Result<CommandResult, CommandError> {
         let max_influences = max_influences.unwrap_or(4);
         if max_influences != 4 && max_influences != 8 {
@@ -346,26 +347,8 @@ impl Session {
         }
         // Vertices with more skin influences than the file will hold.
         let mut over = 0usize;
-        let idxs: Vec<usize> = match objects {
-            Some(names) => {
-                if names.is_empty() {
-                    return Err(CommandError::invalid(
-                        "objects",
-                        "must not be empty; omit it to export everything",
-                    ));
-                }
-                names
-                    .iter()
-                    .map(|n| self.require(n))
-                    .collect::<Result<_, _>>()?
-            }
-            None => (0..self.objects.len()).collect(),
-        };
-        if idxs.is_empty() {
-            return Err(CommandError::Export {
-                reason: "the session has no objects".into(),
-            });
-        }
+        let mut warnings = Vec::new();
+        let idxs = self.export_indices(objects, include_hidden, &mut warnings)?;
         // Default `object`: objects without shading state export as
         // `auto` did before (the same bits).
         let normals = normals.unwrap_or(NormalsArg::Object);
@@ -402,7 +385,6 @@ impl Session {
         let mut bbox: Option<crate::Aabb> = None;
         let idxs_for_clip = idxs.clone();
         let mut lines = Vec::new();
-        let mut warnings = Vec::new();
         // Session name and shape keys of each scene object, in scene order.
         let mut scene_objs: Vec<(String, Vec<crate::shape_keys::ShapeKey>)> = Vec::new();
         for i in idxs {
@@ -631,6 +613,7 @@ impl Session {
         z_up: bool,
         path: Option<String>,
         posed: bool,
+        include_hidden: bool,
     ) -> Result<CommandResult, CommandError> {
         if posed && !apply_modifiers {
             return Err(CommandError::invalid_with(
@@ -640,26 +623,8 @@ impl Session {
                 "drop \"apply_modifiers\":false, or drop \"posed\"",
             ));
         }
-        let idxs: Vec<usize> = match objects {
-            Some(names) => {
-                if names.is_empty() {
-                    return Err(CommandError::invalid(
-                        "objects",
-                        "must not be empty; omit it to export everything",
-                    ));
-                }
-                names
-                    .iter()
-                    .map(|n| self.require(n))
-                    .collect::<Result<_, _>>()?
-            }
-            None => (0..self.objects.len()).collect(),
-        };
-        if idxs.is_empty() {
-            return Err(CommandError::Export {
-                reason: "the session has no objects".into(),
-            });
-        }
+        let mut warnings = Vec::new();
+        let idxs = self.export_indices(objects, include_hidden, &mut warnings)?;
         if let Some(p) = &path {
             if p.trim().is_empty() {
                 return Err(CommandError::invalid(
@@ -712,8 +677,81 @@ impl Session {
                 bbox: bbox.map(bbox_info),
                 ..Default::default()
             }),
+            warnings,
             ..Default::default()
         })
+    }
+
+    /// The objects an export writes, in session order: `objects` (checked;
+    /// default all), without hidden ones (`set_visibility`) unless
+    /// `include_hidden`. Naming only hidden objects is an error; naming
+    /// some among visible ones leaves them out with a warning.
+    fn export_indices(
+        &self,
+        objects: Option<Vec<String>>,
+        include_hidden: bool,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<usize>, CommandError> {
+        let named = objects.is_some();
+        let idxs: Vec<usize> = match objects {
+            Some(names) => {
+                if names.is_empty() {
+                    return Err(CommandError::invalid(
+                        "objects",
+                        "must not be empty; omit it to export everything",
+                    ));
+                }
+                names
+                    .iter()
+                    .map(|n| self.require(n))
+                    .collect::<Result<_, _>>()?
+            }
+            None => (0..self.objects.len()).collect(),
+        };
+        if idxs.is_empty() {
+            return Err(CommandError::Export {
+                reason: "the session has no objects".into(),
+            });
+        }
+        if include_hidden {
+            return Ok(idxs);
+        }
+        let (shown, hidden): (Vec<usize>, Vec<usize>) =
+            idxs.into_iter().partition(|&i| !self.objects[i].hidden);
+        if hidden.is_empty() {
+            return Ok(shown);
+        }
+        let list = |n: usize| {
+            let names: Vec<String> = hidden
+                .iter()
+                .take(n)
+                .map(|&i| format!("'{}'", self.objects[i].name))
+                .collect();
+            let more = hidden.len().saturating_sub(n);
+            if more > 0 {
+                format!("{} and {more} more", names.join(", "))
+            } else {
+                names.join(", ")
+            }
+        };
+        if shown.is_empty() {
+            return Err(CommandError::invalid_with(
+                if named { "objects" } else { "include_hidden" },
+                format!(
+                    "every object to export is hidden ({}); nothing to write",
+                    list(8)
+                ),
+                "at least one visible object, or include_hidden true",
+                "show one with {\"op\":\"set_visibility\",\"object\":...,\"hidden\":false}, or add \"include_hidden\":true",
+            ));
+        }
+        if named {
+            warnings.push(format!(
+                "{} hidden (set_visibility) and left out; \"include_hidden\":true exports hidden objects",
+                list(8)
+            ));
+        }
+        Ok(shown)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1012,6 +1050,8 @@ impl Session {
         self.obj_mut(new).selection = src.selection;
         self.obj_mut(new).uv0_generated = src.uv0_generated;
         self.obj_mut(new).shape_keys = src.shape_keys;
+        // A copy of a hidden object (a second cutter) stays hidden.
+        self.obj_mut(new).hidden = src.hidden;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -1095,6 +1135,11 @@ impl Session {
         let generated = objects
             .iter()
             .all(|n| self.object(n).is_some_and(|o| o.uv0_generated));
+        // Joined hidden cutters stay a hidden cutter; any visible part
+        // makes the result visible.
+        let hidden = objects
+            .iter()
+            .all(|n| self.object(n).is_some_and(|o| o.hidden));
         // Each part keeps its own material, so parts never painted stay
         // grey next to painted ones: say which, before they surprise.
         let painted: Vec<bool> = parts.iter().map(|m| has_material(m)).collect();
@@ -1220,6 +1265,7 @@ impl Session {
         self.obj_mut(new).uv0_generated = generated;
         self.obj_mut(new).pose = pose;
         self.obj_mut(new).shape_keys = keys;
+        self.obj_mut(new).hidden = hidden;
         let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;

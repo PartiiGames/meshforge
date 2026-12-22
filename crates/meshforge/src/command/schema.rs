@@ -541,6 +541,15 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"rename_object","object":"box","name":"crate"}"#,
     },
     OpSpec {
+        op: "set_visibility",
+        summary: "Hides an object from export_glb and export_stl, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.",
+        fields: &[
+            OBJECT,
+            Field::req("hidden", "bool", "true hides the object from export; false shows it again."),
+        ],
+        example: r#"{"op":"set_visibility","object":"cutter","hidden":true}"#,
+    },
+    OpSpec {
         op: "extrude",
         summary: "Region-extrudes faces along their normals by distance (negative = inwards) and selects the extruded caps.",
         fields: &[
@@ -927,7 +936,7 @@ pub const OPS: &[OpSpec] = &[
         op: "export_glb",
         summary: "Exports objects (default all) with their skeletons and materials as binary glTF, returned base64 in glb_base64, with stats {tris, vertices, bbox, glb_bytes}.",
         fields: &[
-            Field::opt("objects", "string[]", "Object names. Default: all objects."),
+            Field::opt("objects", "string[]", "Object names. Default: all objects. Hidden objects (set_visibility) are left out."),
             Field::opt("normals", "string", "Normals written: object (each object's shading: custom normals, else flat faces and sharp edges; auto for an object never shaded), auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). auto and smooth also keep sharp edges and flat faces hard.")
                 .def("\"object\"")
                 .enums(&["object", "auto", "flat", "smooth", "keep"]),
@@ -938,6 +947,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("animations", "bool", "Write the session's actions over the exported objects and skeletons as glTF animations (joint and object TRS, shape-key weights). Shape keys are always written, as morph targets.").def("true"),
             Field::opt("morph_normals", "bool", "Write NORMAL offsets with each morph target.").def("true"),
             Field::opt("max_influences", "int", "Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1).").def("4"),
+            Field::opt("include_hidden", "bool", "Also export hidden objects (set_visibility).").def("false"),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -1121,11 +1131,12 @@ pub const OPS: &[OpSpec] = &[
         op: "export_stl",
         summary: "Exports objects (default all) as one binary STL (triangulated, facet normals; no materials or UVs), returned base64 in stl_base64, with stl_bytes and stats {tris, vertices, bbox}.",
         fields: &[
-            Field::opt("objects", "string[]", "Object names. Default: all objects."),
+            Field::opt("objects", "string[]", "Object names. Default: all objects. Hidden objects (set_visibility) are left out."),
             Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
             Field::opt("z_up", "bool", "Write Z-up (for slicers and CAD): (x, y, z) -> (x, -z, y).").def("false"),
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the STL there (and drops the base64)."),
             Field::opt("posed", "bool", "Write posed objects (see pose) in their pose, for a 3D print of a posed figure (false: the bind pose).").def("false"),
+            Field::opt("include_hidden", "bool", "Also export hidden objects (set_visibility).").def("false"),
         ],
         example: r#"{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}"#,
     },

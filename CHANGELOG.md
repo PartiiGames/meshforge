@@ -13,6 +13,22 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Hide objects from export** (`{"op":"set_visibility","object":"cutter","hidden":true}`,
+  like Blender's per-object render visibility): `export_glb` and
+  `export_stl` leave hidden objects out (a warning when `objects` names
+  some; `invalid_argument` when every object to export is hidden), and
+  `"include_hidden":true` exports them too. A hidden object is still a
+  boolean operand (command and live modifier) and its stack still
+  evaluates, so a host cut by a hidden cutter exports alone with the cut.
+  `query` shows `"hidden":true` (one object, `query.scene` rows, the
+  `objects` listing), and so does a brief reply's `objects` summary.
+  Undo, redo and checkpoints keep the flag; `rename_object` keeps it,
+  `duplicate` copies it, `join` is hidden only when every source is.
+  Visibility is not a geometry change: hosts that use the object as an
+  operand are not re-read. A modifier command that binds a visible
+  operand warns once with the `set_visibility` command to hide it (it
+  never hides anything itself). Exports of sessions without hidden
+  objects write the same bytes as before.
 - **Live boolean modifier** (`{"type":"boolean","with":"cutter","mode":"difference"}`
   in `add_modifier`, `set_modifier`, `set_modifiers`): a non-destructive
   union, difference or intersection with another object, read as it is

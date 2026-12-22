@@ -187,6 +187,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "join",
             "delete_object",
             "rename_object",
+            "set_visibility",
         ],
     ),
     (
