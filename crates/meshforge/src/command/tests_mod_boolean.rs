@@ -1075,9 +1075,7 @@ fn a_fine_bore_at_its_estimate_is_cut_or_warned() {
     );
     assert!(changed(&r).contains(&"block".to_string()), "{r}");
     let e = stage_errors(&s, "block");
-    let w = r["warnings"].to_string();
-    assert!(e.is_empty() || w.contains("'block'"), "{e:?} {r}");
-    assert!(e.is_empty(), "{e:?}");
+    assert!(e.is_empty(), "{e:?} {r}");
     assert!(s.object("block").unwrap().evaluated().num_faces() as u64 <= est);
 }
 
@@ -1123,4 +1121,50 @@ fn boolean_only_hosts_are_checked_after_limits_and_growth() {
     let r = ok(&mut s, json!({"op":"subdivide","object":"cutter","levels":2}));
     let w = r["warnings"].to_string();
     assert!(w.contains("'plate'") && w.contains("max_faces"), "{r}");
+}
+
+/// Undo and redo report stages the face limit refuses in the state they
+/// restore: shrink the bevel, lower max_faces (not in the history), undo
+/// the shrink, and the bevel is over the limit again.
+#[test]
+fn undo_and_redo_report_limit_refusals() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"ico_sphere","name":"ball","radius":1,"subdivisions":3}),
+    );
+    bx(&mut s, "box", [1.0, 1.0, 1.0], [0.8, 0.8, 0.8]);
+    let bevel = |segments: u32| {
+        json!({"type":"bevel","width":0.005,"segments":segments,"angle_deg":50})
+    };
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"ball","modifiers":[{"type":"merge","distance":0.0001},{"type":"boolean","with":"box","mode":"difference"},bevel(64)]}),
+    );
+    let est = s.total_faces() - s.object("box").unwrap().mesh.num_faces() as u64;
+    let refused = "'ball' modifier 2 (bevel): the stage would make about";
+    // (1) Shrink: one bevel segment fits under the estimate.
+    ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"ball","index":2,"modifier":bevel(1)}),
+    );
+    // (2) Lower max_faces to the estimate: nothing is refused.
+    let r = ok(&mut s, json!({"op":"set_limits","max_faces":est}));
+    assert!(!r["warnings"].to_string().contains("'ball'"), "{r}");
+    assert!(stage_errors(&s, "ball").is_empty());
+    // (3) Undo the shrink: the 64-segment bevel is over the limit.
+    let r = ok(&mut s, json!({"op":"undo"}));
+    assert!(r["warnings"].to_string().contains(refused), "{r}");
+    // Redo to the small bevel: nothing to report.
+    let r = ok(&mut s, json!({"op":"redo"}));
+    assert!(!r["warnings"].to_string().contains(refused), "{r}");
+    // Grow it again, undo, then redo into the refused state: redo warns.
+    ok(
+        &mut s,
+        json!({"op":"set_modifier","object":"ball","index":2,"modifier":bevel(64)}),
+    );
+    let r = ok(&mut s, json!({"op":"undo"}));
+    assert!(!r["warnings"].to_string().contains(refused), "{r}");
+    let r = ok(&mut s, json!({"op":"redo"}));
+    assert!(r["warnings"].to_string().contains(refused), "{r}");
 }

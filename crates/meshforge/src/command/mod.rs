@@ -1544,6 +1544,19 @@ impl Session {
                 res.warnings.push(w);
             }
         }
+        // Stages the face limit refuses in the restored state are reported
+        // as after any command (the limit may have changed since).
+        for n in &res.changed_objects {
+            let Some(o) = self.object(n) else { continue };
+            if o.modifiers.face_limit().is_none() {
+                continue;
+            }
+            for x in limit_refusals(n, &o.modifiers.evaluate(&o.mesh)) {
+                if !res.warnings.contains(&x.text) {
+                    res.warnings.push(x.text);
+                }
+            }
+        }
         for n in &res.changed_objects {
             if self.find(n).is_none() {
                 res.deleted_objects.push(n.clone());
