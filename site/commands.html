@@ -868,6 +868,9 @@ optional <code>"enabled"</code> (default true):</p>
 <tr><td><code>array</code></td><td><code>count</code>; linear <code>offset</code> ([1,0,0]) or radial <code>axis</code>, <code>angle_deg</code> (360), <code>center</code> ([0,0,0]), <code>rotate_copies</code> (true); grid <code>count2</code>+<code>offset2</code>, <code>count3</code>+<code>offset3</code>; <code>merge_distance</code> (0)</td></tr>
 <tr><td><code>solidify</code></td><td><code>thickness</code>; <code>offset</code> (-1), <code>even_thickness</code> (false), <code>fill_rim</code> (true)</td></tr>
 <tr><td><code>boolean</code></td><td><code>with</code> (another object), <code>mode</code> (<code>union</code>, <code>difference</code>, <code>intersection</code>)</td></tr>
+<tr><td><code>simple_deform</code></td><td><code>mode</code> (<code>twist</code>, <code>bend</code>, <code>taper</code>, <code>stretch</code>); <code>angle_deg</code> (45; twist, bend) or <code>factor</code> (0.785398; taper, stretch), <code>axis</code> (<code>x</code>), <code>limits</code> ([0,1]), <code>origin</code> ([0,0,0]), <code>origin_rotate_deg</code> ([0,0,0]), <code>lock</code> ([]; taper, stretch)</td></tr>
+<tr><td><code>lattice</code></td><td><code>resolution</code> ([2,2,2], 2..=64 each), <code>interpolation</code> (<code>bspline</code>; <code>linear</code>, <code>catmull_rom</code>, <code>cardinal</code>), <code>bounds_min</code>/<code>bounds_max</code> (the input's bounding box), <code>points</code> ([] of <code>{index:[i,j,k], offset:[x,y,z]}</code> or <code>{index, position:[x,y,z]}</code>), <code>strength</code> (1)</td></tr>
+<tr><td><code>wave</code></td><td><code>height</code> (0.5), <code>width</code> (1.5), <code>narrowness</code> (1.5), <code>speed</code> (0.25), <code>time</code> (0, a frame), <code>time_offset</code> (0), <code>lifetime</code> (0 = forever), <code>damping_time</code> (10), <code>falloff_radius</code> (0 = none), <code>start</code> ([0,0]), <code>motion_x</code>/<code>motion_y</code> (true), <code>cyclic</code> (true), <code>along_normals</code> (false), <code>normal_axes</code> (["x","y","z"])</td></tr>
 </tbody></table></div>
 <p>A <code>boolean</code> modifier is a live boolean: it reads the <code>with</code> object as it is
 now, after that object's own modifiers, every time the stack is evaluated.
@@ -929,6 +932,57 @@ the <code>boolean</code> command.</li>
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
   {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
   {"op":"set_visibility","object":"bore","hidden":true}
+]</code></pre>
+<p>The three <strong>deform modifiers</strong> move vertices and keep the mesh's
+topology and ids (stored normals are dropped and recomputed). They follow
+Blender's Simple Deform, Lattice and Wave modifiers, measured against
+headless Blender 5.0.1 to within float rounding:</p>
+<ul>
+<li><code>simple_deform</code> works in the frame of <code>origin</code> and <code>origin_rotate_deg</code>
+(the location and XYZ Euler rotation of Blender's origin object; the
+mesh's own frame when absent). <code>twist</code> turns about <code>axis</code> by <code>angle_deg</code>
+across the mesh's extent along it; <code>bend</code> bends the mesh around <code>axis</code>
+(<code>x</code> bends the z extent towards +y, <code>y</code> bends z towards +x, <code>z</code> bends x
+towards +y) by <code>angle_deg</code>; <code>taper</code> scales across <code>axis</code> by
+<code>1 + factor * t / range</code>; <code>stretch</code> stretches along it by
+<code>1 + factor / range</code> and squashes across it. <code>t</code> is the coordinate
+along the axis measured from the origin (so the origin's position
+matters), clamped to the limited range; <code>range</code> is that range's
+length (<code>upper - lower</code> limit times the extent), and the angle too is
+spread over it. <code>limits</code> (fractions of the extent, lower &lt;= upper)
+bound the part that deforms; the rest follows rigidly. <code>lock</code> keeps taper's or
+stretch's coordinates on the named axes. A mesh with no extent within
+the limits, or an angle or factor of 0, warns and passes through.</li>
+<li><code>lattice</code> spans <code>bounds_min</code>..<code>bounds_max</code> (default: the stage input's
+bounding box, so it follows earlier modifiers) with
+<code>resolution</code> points per axis, point <code>[i,j,k]</code> resting at
+<code>min + (max - min) * [i/(u-1), j/(v-1), k/(w-1)]</code>. Each entry of
+<code>points</code> moves one point by <code>offset</code>, or to <code>position</code>; the rest stay.
+Every vertex moves by the weighted sum of the points' moves, so an
+unmoved lattice changes nothing. <code>bspline</code> (Blender's default) smooths
+and does not reach a moved point exactly; <code>linear</code>, <code>catmull_rom</code> and
+<code>cardinal</code> pass through them. Points past the lattice's ends count as
+the end point (Blender's rule too), so vertices outside the bounds move
+with the nearest end layer. On an axis with no extent (a flat
+mesh's default bounds) the mesh sits at the lattice's middle layer and
+every layer rests there (in Blender: a lattice of any thickness centred
+on the flat mesh).</li>
+<li><code>wave</code> lifts vertices along +Z (or along their normals with
+<code>along_normals</code>, masked to <code>normal_axes</code>) by
+<code>height * (exp(-(narrowness p)^2) - exp(-(narrowness width)^2))</code>, where
+<code>p</code> is the distance from <code>start</code> (circular with both motions, signed
+along one axis with one) minus <code>speed * (time - time_offset)</code>; only
+<code>|p| &lt; width</code> moves, or with <code>cyclic</code> every crest behind the front, one
+every <code>2 * width</code>. <code>falloff_radius</code> fades it to 0 at that distance;
+after <code>lifetime</code> frames it fades over <code>damping_time</code> frames. <code>time</code> is
+the frame (Blender reads the scene's frame); set it to animate.</li>
+</ul>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"bar","size":[0.4,0.4,3]},
+  {"op":"subdivide","object":"bar","levels":3},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":180}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,2],"offset":[0.4,0,0.2]}]}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"wave","height":0.05,"width":0.3,"narrowness":4,"time":12,"along_normals":true}}
 ]</code></pre>
 <p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
 to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:

@@ -336,6 +336,15 @@ pub enum ModifierKind {
         /// `union`, `difference` (input minus operand) or `intersection`.
         mode: BooleanModifierMode,
     },
+    /// Twist, bend, taper or stretch along an axis (Blender's Simple
+    /// Deform; see [`super::deform`]).
+    SimpleDeform(super::SimpleDeformParams),
+    /// Free-form deformation by a lattice of control points (Blender's
+    /// Lattice; see [`super::lattice`]).
+    Lattice(super::LatticeParams),
+    /// A sine-like wave over the surface (Blender's Wave; see
+    /// [`super::deform`]).
+    Wave(super::WaveParams),
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -368,6 +377,52 @@ fn bad(field: &'static str, reason: impl Into<String>) -> ModifierParamError {
         field,
         reason: reason.into(),
     }
+}
+
+/// Checks a stage's output. The deform kinds (simple_deform, lattice,
+/// wave) only move vertices of their input (a validated stage or the
+/// session's mesh) and drop whole attribute layers, so the one invariant
+/// they can break is a finite position: they skip the full topology walk,
+/// which costs more than the deform itself. Every other kind is validated
+/// in full.
+fn check_stage(kind: &ModifierKind, m: &Mesh) -> Result<(), Vec<crate::mesh::ValidationError>> {
+    match kind {
+        ModifierKind::SimpleDeform(_) | ModifierKind::Lattice(_) | ModifierKind::Wave(_) => {
+            let bad: Vec<_> = m
+                .v_he
+                .iter()
+                .zip(&m.pos)
+                .enumerate()
+                .filter(|(_, (&h, p))| h != crate::mesh::DEAD && !p.iter().all(|c| c.is_finite()))
+                .take(64)
+                .map(|(v, _)| crate::mesh::ValidationError::NonFinitePosition(v as u32))
+                .collect();
+            if bad.is_empty() {
+                Ok(())
+            } else {
+                Err(bad)
+            }
+        }
+        _ => m.validate(),
+    }
+}
+
+/// The static field name of a lattice parameter error (`points[3].index`
+/// reports as `points`, with the full path in the reason).
+fn lattice_field(f: &str) -> &'static str {
+    const FIELDS: [&str; 6] = [
+        "resolution",
+        "interpolation",
+        "bounds_min",
+        "bounds_max",
+        "points",
+        "strength",
+    ];
+    FIELDS
+        .iter()
+        .find(|&&x| f == x || f.starts_with(&format!("{x}[")))
+        .copied()
+        .unwrap_or("points")
 }
 
 fn finite3(field: &'static str, v: Vec3) -> Result<(), ModifierParamError> {
@@ -449,6 +504,12 @@ impl ModifierKind {
                     return Err(bad("with", "must name the operand object"));
                 }
             }
+            ModifierKind::SimpleDeform(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Wave(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Lattice(p) => p.validate().map_err(|(f, r)| ModifierParamError {
+                field: lattice_field(&f),
+                reason: if lattice_field(&f) == f { r } else { format!("{f}: {r}") },
+            })?,
             ModifierKind::Custom(_) => {}
         }
         Ok(())
@@ -701,6 +762,9 @@ impl Modifier for ModifierKind {
             ModifierKind::Array { .. } => "array",
             ModifierKind::Solidify { .. } => "solidify",
             ModifierKind::Boolean { .. } => "boolean",
+            ModifierKind::SimpleDeform(_) => "simple_deform",
+            ModifierKind::Lattice(_) => "lattice",
+            ModifierKind::Wave(_) => "wave",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -711,6 +775,34 @@ impl Modifier for ModifierKind {
             ModifierKind::Custom(c) => {
                 h.write(c.type_name().as_bytes());
                 h.write_u64(c.cache_key());
+            }
+            // A lattice can carry up to 64³ points: hash them directly
+            // instead of formatting them (bit patterns, so equal keys mean
+            // equal parameters, as with the Debug strings below).
+            ModifierKind::Lattice(p) => {
+                h.write(b"lattice\xff");
+                p.resolution.iter().for_each(|&x| h.write_u32(x));
+                h.write(format!("{:?}", p.interpolation).as_bytes());
+                h.write_u32(p.strength.to_bits());
+                for b in [p.bounds_min, p.bounds_max] {
+                    match b {
+                        Some(v) => v.iter().for_each(|c| h.write_u32(c.to_bits())),
+                        None => h.write_u8(0xfe),
+                    }
+                }
+                h.write_usize(p.points.len());
+                for q in &p.points {
+                    q.index.iter().for_each(|&x| h.write_u32(x));
+                    for v in [q.offset, q.position] {
+                        match v {
+                            Some(v) => {
+                                h.write_u8(1);
+                                v.iter().for_each(|c| h.write_u32(c.to_bits()));
+                            }
+                            None => h.write_u8(0),
+                        }
+                    }
+                }
             }
             // Debug output of f32 is the shortest exact round trip, so equal
             // strings mean equal parameters.
@@ -727,7 +819,11 @@ impl Modifier for ModifierKind {
                     .saturating_mul(4usize.saturating_pow(levels.saturating_sub(1))),
             ),
             ModifierKind::Mirror { .. } => Some(f * 2),
-            ModifierKind::Merge { .. } | ModifierKind::Transform { .. } => Some(f),
+            ModifierKind::Merge { .. }
+            | ModifierKind::Transform { .. }
+            | ModifierKind::SimpleDeform(_)
+            | ModifierKind::Lattice(_)
+            | ModifierKind::Wave(_) => Some(f),
             ModifierKind::Bevel {
                 segments,
                 angle_deg,
@@ -897,6 +993,15 @@ impl Modifier for ModifierKind {
                 return Err(format!(
                     "with: a boolean modifier reads its operand '{with}' from its stack; evaluate it in a ModifierStack after set_operand"
                 ))
+            }
+            ModifierKind::SimpleDeform(p) => {
+                out.warnings = super::simple_deform(mesh, p)?.warnings;
+            }
+            ModifierKind::Lattice(p) => {
+                out.warnings = super::lattice_deform(mesh, p)?.warnings;
+            }
+            ModifierKind::Wave(p) => {
+                out.warnings = super::wave(mesh, p)?.warnings;
             }
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
@@ -1221,36 +1326,38 @@ impl std::fmt::Debug for ModifierStack {
 }
 
 /// Content hash of a mesh: topology, positions, layers and skin weights.
+///
+/// The bulk arrays go through [`hash_items`] (four interleaved lanes per
+/// fixed-size piece, pieces hashed in parallel with `rayon` and combined in
+/// order), so the value is the same with and without `rayon` and on wasm.
+/// Only equality matters (it keys the stage cache and operand changes);
+/// the value itself is never stored or shown.
 pub fn mesh_content_hash(m: &Mesh) -> u64 {
     let mut h = FxHasher::default();
-    h.write_usize(m.v_he.len());
-    for &x in &m.v_he {
-        h.write_u32(x);
-    }
-    for p in &m.pos {
-        for c in p {
-            h.write_u32(c.to_bits());
-        }
-    }
-    h.write_usize(m.he.len());
-    for e in &m.he {
-        h.write_u32(e.from);
-        h.write_u32(e.next);
-        h.write_u32(e.face);
-    }
-    for &x in &m.f_he {
-        h.write_u32(x);
-    }
+    hash_items(&mut h, &m.v_he, |&x| [x as u64]);
+    hash_items(&mut h, &m.pos, |p| {
+        [
+            p[0].to_bits() as u64 | (p[1].to_bits() as u64) << 32,
+            p[2].to_bits() as u64,
+        ]
+    });
+    hash_items(&mut h, &m.he, |e| {
+        [e.from as u64 | (e.next as u64) << 32, e.face as u64]
+    });
+    hash_items(&mut h, &m.f_he, |&x| [x as u64]);
     for layers in [&m.vattrs, &m.cattrs, &m.fattrs] {
         for (name, d) in &layers.layers {
             h.write(name.as_bytes());
             h.write_u8(0xff);
+            let b = |x: &f32| x.to_bits() as u64;
             match &**d {
-                AttrData::F32(v) => v.iter().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::I32(v) => v.iter().for_each(|x| h.write_i32(*x)),
-                AttrData::Vec2(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::Vec3(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::Vec4(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
+                AttrData::F32(v) => hash_items(&mut h, v, |x| [b(x)]),
+                AttrData::I32(v) => hash_items(&mut h, v, |&x| [x as u32 as u64]),
+                AttrData::Vec2(v) => hash_items(&mut h, v, |x| [b(&x[0]) | b(&x[1]) << 32]),
+                AttrData::Vec3(v) => hash_items(&mut h, v, |x| [b(&x[0]) | b(&x[1]) << 32, b(&x[2])]),
+                AttrData::Vec4(v) => hash_items(&mut h, v, |x| {
+                    [b(&x[0]) | b(&x[1]) << 32, b(&x[2]) | b(&x[3]) << 32]
+                }),
             }
         }
         h.write_u8(0xfe);
@@ -1273,6 +1380,56 @@ pub fn mesh_content_hash(m: &Mesh) -> u64 {
         }
     }
     h.finish()
+}
+
+/// Items per piece of [`hash_items`] (fixed, so the value does not depend
+/// on the thread count).
+const HASH_PIECE: usize = 1 << 14;
+
+/// Feeds `items` into `h`: their count, then one hash per piece of
+/// [`HASH_PIECE`] items. Within a piece, four FxHash lanes take every
+/// fourth item's words, so the multiplies overlap instead of forming one
+/// serial chain.
+fn hash_items<T: Sync, const M: usize>(
+    h: &mut FxHasher,
+    items: &[T],
+    words: impl Fn(&T) -> [u64; M] + Sync,
+) {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let piece = |c: &[T]| -> u64 {
+        let mut l: [u64; 4] = [1, 2, 3, 4];
+        let mut quads = c.chunks_exact(4);
+        for q in &mut quads {
+            for w in 0..M {
+                for k in 0..4 {
+                    l[k] = (l[k].rotate_left(5) ^ words(&q[k])[w]).wrapping_mul(K);
+                }
+            }
+        }
+        for t in quads.remainder() {
+            for x in words(t) {
+                l[0] = (l[0].rotate_left(5) ^ x).wrapping_mul(K);
+            }
+        }
+        let mut f = FxHasher::default();
+        l.iter().for_each(|&x| f.write_u64(x));
+        f.finish()
+    };
+    h.write_usize(items.len());
+    #[cfg(feature = "rayon")]
+    let pieces: Vec<u64> = {
+        use rayon::prelude::*;
+        if items.len() > HASH_PIECE {
+            items.par_chunks(HASH_PIECE).map(piece).collect()
+        } else {
+            items.chunks(HASH_PIECE).map(piece).collect()
+        }
+    };
+    #[cfg(not(feature = "rayon"))]
+    let pieces: Vec<u64> = items.chunks(HASH_PIECE).map(piece).collect();
+    for p in pieces {
+        h.write_u64(p);
+    }
 }
 
 fn operand_key(o: &Operand) -> u64 {
@@ -1592,7 +1749,7 @@ impl ModifierStack {
                     let mut m = input.clone();
                     let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
                     let (mesh, out) = match self.apply_kind(&e.kind, &mut m) {
-                        Ok(o) => match m.validate() {
+                        Ok(o) => match check_stage(&e.kind, &m) {
                             Ok(()) => {
                                 // The next stage's clone shares what it
                                 // does not write (copy-on-write).
@@ -1650,7 +1807,7 @@ impl ModifierStack {
         let e = self.entries.get(index).ok_or("no such modifier")?;
         let mut m = base.clone();
         let out = self.apply_kind(&e.kind, &mut m)?;
-        m.validate()
+        check_stage(&e.kind, &m)
             .map_err(|errs| format!("left an invalid mesh: {:?}", &errs[..errs.len().min(4)]))?;
         *base = m;
         self.entries.remove(index);
@@ -1672,3 +1829,47 @@ impl ModifierStack {
 mod tests;
 #[cfg(all(test, feature = "boolean"))]
 mod tests_boolean;
+
+#[cfg(test)]
+mod deform_check_tests {
+    use super::*;
+
+    #[test]
+    fn deform_stages_still_refuse_non_finite_positions() {
+        let mut m = crate::Mesh::cube(1.0);
+        let kind = ModifierKind::Wave(super::super::WaveParams::default());
+        assert!(check_stage(&kind, &m).is_ok());
+        m.pos[3][1] = f32::NAN;
+        let errs = check_stage(&kind, &m).unwrap_err();
+        assert!(matches!(errs[..], [crate::mesh::ValidationError::NonFinitePosition(3)]));
+        // The full check finds the same.
+        assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn content_hash_sees_every_change_across_pieces() {
+        // Over 16k vertices and half-edges, so the arrays span pieces.
+        let m = Mesh::grid(140, 140, 1.0, 1.0);
+        assert!(m.v_he.len() > HASH_PIECE && m.he.len() > 4 * HASH_PIECE);
+        let h0 = mesh_content_hash(&m);
+        assert_eq!(h0, mesh_content_hash(&m.clone()));
+        let last = m.pos.len() - 1;
+        for (v, c) in [(0, 0), (HASH_PIECE, 1), (last, 2), (last - 1, 2)] {
+            let mut n = m.clone();
+            n.pos[v][c] = f32::from_bits(n.pos[v][c].to_bits() ^ 1);
+            assert_ne!(mesh_content_hash(&n), h0, "vertex {v} axis {c}");
+        }
+        let mut n = m.clone();
+        n.pos.swap(5, HASH_PIECE + 5);
+        assert_ne!(mesh_content_hash(&n), h0, "swapped positions");
+        let mut n = m.clone();
+        let e = n.he.len() - 3;
+        n.he[e].face ^= 1;
+        assert_ne!(mesh_content_hash(&n), h0, "half-edge face");
+        #[cfg(feature = "rayon")]
+        {
+            let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+            assert_eq!(one.install(|| mesh_content_hash(&m)), h0, "same with one thread");
+        }
+    }
+}
