@@ -294,12 +294,13 @@ fn query_listings_and_brief_summaries_show_the_flag() {
     bx(&mut s, "a", [1.0; 3], [0.0; 3]);
     bx(&mut s, "b", [1.0; 3], [2.0, 0.0, 0.0]);
     // Visible objects carry no key (replies unchanged).
-    let r = ok(&mut s, json!({"op":"query"}));
+    let r = ok(&mut s, json!({"op":"query","include":["objects"]}));
+    assert!(r["query"]["objects"].is_array(), "{r}");
     assert!(!r.to_string().contains("hidden"), "{r}");
     let r = ok(&mut s, json!({"op":"query","objects":"*"}));
     assert!(!r.to_string().contains("hidden"), "{r}");
     hide(&mut s, "b", true);
-    let r = ok(&mut s, json!({"op":"query"}));
+    let r = ok(&mut s, json!({"op":"query","include":["objects"]}));
     let objs = r["query"]["objects"].as_array().unwrap();
     assert!(objs[0].get("hidden").is_none(), "{r}");
     assert_eq!(objs[1]["hidden"], true, "{r}");
