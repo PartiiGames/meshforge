@@ -1586,7 +1586,10 @@ to 1, and the result warns. `"max_influences":8` writes up to 8
 (`JOINTS_1`/`WEIGHTS_1` too); other values are `invalid_argument`.
 Either way an unweighted vertex binds fully to joint 0 (glTF needs each
 vertex's weights to sum to 1). Only objects with a skeleton that has
-joints get weights, so only they count toward the warning.
+joints get weights, so only they count toward the warning. It counts
+raw entries: export does not merge a joint listed twice on a vertex (from
+an imported file), so such a vertex can lose a real influence to the trim
+and is warned; any weight edit merges the repeats first.
 
 Shape keys are written as morph targets (`POSITION` and, unless
 `"morph_normals":false`, `NORMAL` offsets, as sparse accessors when

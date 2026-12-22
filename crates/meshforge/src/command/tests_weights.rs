@@ -636,6 +636,42 @@ fn repeats(s: &Session, object: &str) -> Vec<usize> {
 }
 
 #[test]
+fn a_repeated_joint_over_4_entries_warns_on_a_4_wide_export() {
+    use crate::skin::Influence;
+    let mut s = tube();
+    // Five raw entries, two distinct joints: [0, 0, 0, 0, 1].
+    let i = index_of(&s, "tube");
+    let m = &mut s.obj_mut(i).mesh;
+    let mut w = m.skin_weights().unwrap().clone();
+    let row: Vec<Influence> = [0u16, 0, 0, 0, 1]
+        .iter()
+        .map(|&bone| Influence { bone, weight: 0.2 })
+        .collect();
+    for v in 0..w.len() {
+        w.set(v, &row).unwrap();
+    }
+    m.set_skin_weights(w).unwrap();
+    let ex = ok(
+        &mut s,
+        json!({"op":"export_glb","objects":["tube"],"max_influences":8}),
+    );
+    let mut t = Session::new();
+    ok(
+        &mut t,
+        json!({"op":"import_gltf","name":"a","data":ex["glb_base64"]}),
+    );
+    assert!(!repeats(&t, "a").is_empty(), "the import keeps the repeat");
+    // Width 4 trims a real entry (export does not merge repeats): warned.
+    let ex = ok(&mut t, json!({"op":"export_glb","objects":["a"]}));
+    assert!(
+        ex["warnings"]
+            .to_string()
+            .contains("more than 4 skin influences"),
+        "{ex}"
+    );
+}
+
+#[test]
 fn a_joint_repeated_in_an_imported_glb_is_merged() {
     use crate::skin::Influence;
     let mut s = tube();
@@ -912,6 +948,21 @@ fn review_follow_ups_bind_clean_and_work_cap() {
     );
     assert_eq!(e["code"], "invalid_argument", "{e}");
     assert_eq!(e["field"], "repeat", "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"weights_smooth","object":"g","repeat":1000,"factor":1.5}),
+    );
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "factor", "{e}");
+    // NaN can't come through JSON: build the command directly.
+    let nan = Command::WeightsSmooth {
+        object: "g".into(),
+        group: None,
+        factor: Some(f32::NAN),
+        repeat: Some(1000),
+        select: None,
+    };
+    assert!(s.check_weight_edit_work(&nan).is_ok());
     // factor 0 does no passes, so it is never over the cap.
     ok(
         &mut s,

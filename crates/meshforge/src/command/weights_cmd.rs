@@ -148,9 +148,9 @@ impl Session {
     /// The work cap of `weights_smooth` (checked with the budget, before
     /// dispatch): the object's live vertices x `repeat` passes over
     /// [`MAX_WEIGHT_SMOOTH_WORK`] is `budget_exceeded` on `repeat`. A
-    /// `repeat` outside 1..=[`MAX_WEIGHT_SMOOTH_REPEAT`] is left to dispatch,
-    /// so its range error comes first, and `factor` 0 (no passes) always
-    /// passes.
+    /// `repeat` outside 1..=[`MAX_WEIGHT_SMOOTH_REPEAT`] or a `factor`
+    /// outside 0..=1 (or NaN) is left to dispatch, so its range error comes
+    /// first, and `factor` 0 (no passes) always passes.
     pub(super) fn check_weight_edit_work(&self, cmd: &Command) -> Result<(), CommandError> {
         let Command::WeightsSmooth {
             object,
@@ -162,7 +162,12 @@ impl Session {
             return Ok(());
         };
         let passes = repeat.unwrap_or(1);
-        if !(1..=MAX_WEIGHT_SMOOTH_REPEAT).contains(&passes) || *factor == Some(0.0) {
+        let f = factor.unwrap_or(0.5);
+        // Out-of-range repeat or factor (NaN too) is left to dispatch's
+        // range error; factor 0 does no passes.
+        if !(1..=MAX_WEIGHT_SMOOTH_REPEAT).contains(&passes)
+            || !(f.is_finite() && f > 0.0 && f <= 1.0)
+        {
             return Ok(());
         }
         let Some(o) = self.object(object) else {

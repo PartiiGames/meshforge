@@ -44,8 +44,11 @@ For game code written against rc.1, the short upgrade guide is
 - **`export_glb` `max_influences`**: 4 (default, as before: what three.js
   reads) or 8 (adds `JOINTS_1`/`WEIGHTS_1`). A vertex with more skin
   influences than the file holds keeps its largest, rescaled, and the
-  result now warns (it was silent). Unweighted vertices bind fully to
-  joint 0 with 8 as with 4 (glTF needs weights to sum to 1).
+  result now warns (it was silent). The warning counts only objects with
+  a skeleton that has joints, and counts raw entries (export does not merge
+  a repeated joint, so the trim can drop a real influence). Unweighted
+  vertices bind fully to joint 0 with 8 as with 4 (glTF needs weights to
+  sum to 1).
 
 - **AO bake rows judged again** (bench harness): `bake_ao_terrain_2k` is now
   judged like the 1k rows, by PSNR against Blender's converged bake of the

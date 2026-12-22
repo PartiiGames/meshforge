@@ -464,24 +464,15 @@ impl Session {
                     },
                 });
             }
-            // Weights are written only with a non-empty skeleton (a skin);
-            // a joint repeated in one vertex's row counts once.
+            // Weights are written only with a non-empty skeleton (a skin).
+            // Raw entries are counted: export does not merge a repeated
+            // joint, so the trim can drop a real influence.
             let skinned = sk.is_some_and(|k| !scene.skeletons[k].is_empty());
             if let (true, Some(w)) = (skinned, mesh.skin_weights()) {
                 over += mesh
                     .vertices()
                     .filter(|v| {
-                        let i = v.index();
-                        if i >= w.len() {
-                            return false;
-                        }
-                        let row = w.get(i);
-                        let distinct = row
-                            .iter()
-                            .enumerate()
-                            .filter(|&(k, x)| row[..k].iter().all(|y| y.bone != x.bone))
-                            .count();
-                        distinct > max_influences as usize
+                        v.index() < w.len() && w.get(v.index()).len() > max_influences as usize
                     })
                     .count();
             }
