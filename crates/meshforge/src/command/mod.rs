@@ -69,6 +69,7 @@ mod select;
 mod shapes;
 mod sweep_cmd;
 mod tags;
+mod weights_cmd;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -113,6 +114,8 @@ mod tests_reply;
 mod tests_rig;
 #[cfg(test)]
 mod tests_rig_multipart;
+#[cfg(test)]
+mod tests_weights;
 #[cfg(test)]
 mod tests_shapes;
 #[cfg(test)]
@@ -3682,6 +3685,7 @@ impl Session {
                 pose_clip,
                 animations,
                 morph_normals,
+                max_influences,
             } => self.export(
                 op,
                 objects,
@@ -3692,6 +3696,7 @@ impl Session {
                 pose_clip.unwrap_or(false),
                 animations.unwrap_or(true),
                 morph_normals.unwrap_or(true),
+                max_influences,
             ),
             Command::SetLimits {
                 max_faces,
@@ -4375,6 +4380,15 @@ impl Session {
                 frame,
             } => self.sample_action(tx, op, action, time, frame),
             Command::DeleteAction { action } => self.delete_action(tx, op, action),
+            c @ (Command::WeightsNormalize { .. }
+            | Command::WeightsLimit { .. }
+            | Command::WeightsClean { .. }
+            | Command::WeightsSmooth { .. }
+            | Command::VertexGroupAdd { .. }
+            | Command::VertexGroupRename { .. }
+            | Command::VertexGroupRemove { .. }
+            | Command::VertexGroupAssign { .. }
+            | Command::VertexGroupRemoveFrom { .. }) => self.weights_cmd(tx, op, c),
             c @ (Command::Smooth { .. }
             | Command::Separate { .. }
             | Command::Triangulate { .. }
@@ -4917,7 +4931,16 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::ShapeKeySet { object, .. }
         | Command::ShapeKeyApply { object, .. }
         | Command::ShapeKeyRemove { object, .. }
-        | Command::ShapeKeyMirror { object, .. } => Some(object),
+        | Command::ShapeKeyMirror { object, .. }
+        | Command::WeightsNormalize { object, .. }
+        | Command::WeightsLimit { object, .. }
+        | Command::WeightsClean { object, .. }
+        | Command::WeightsSmooth { object, .. }
+        | Command::VertexGroupAdd { object, .. }
+        | Command::VertexGroupRename { object, .. }
+        | Command::VertexGroupRemove { object, .. }
+        | Command::VertexGroupAssign { object, .. }
+        | Command::VertexGroupRemoveFrom { object, .. } => Some(object),
         Command::Keyframe { action, .. }
         | Command::SampleAction { action, .. }
         | Command::DeleteAction { action } => Some(action),

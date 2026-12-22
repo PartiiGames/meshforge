@@ -758,6 +758,7 @@ fn command_json_roundtrip() {
             pose_clip: None,
             animations: None,
             morph_normals: None,
+            max_influences: None,
         },
         Command::Displace {
             object: "p".into(),

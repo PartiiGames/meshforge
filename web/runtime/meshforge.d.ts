@@ -124,6 +124,8 @@ declare module "meshforge" {
     skeleton?: { name: string; joints: number; tips?: string[] };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
+    /** weights_normalize, weights_limit, weights_clean, weights_smooth, vertex_group_*: what changed; max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
+    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
@@ -1264,6 +1266,8 @@ declare module "meshforge" {
     animations?: boolean;
     /** Write NORMAL offsets with each morph target. Default true. */
     morph_normals?: boolean;
+    /** Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1). Default 4. */
+    max_influences?: number;
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -2348,6 +2352,121 @@ declare module "meshforge" {
     merge?: boolean;
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
+  }
+  /** Scales each vertex's skin weights to sum to 1 (Blender's Normalize All). Locked joints keep their weight and the others share the rest; a vertex with nothing unlocked, or locked weights over 1, stays (skipped, warned). Returns weights {vertices, changed, removed, added, skipped, max_influences, unnormalized, unweighted}.
+   *  @example {"object":"body","op":"weights_normalize"} */
+  export interface WeightsNormalizeCommand {
+    op: "weights_normalize";
+    /** The skinned object. */
+    object: string;
+    /** Joints whose weights stay as they are. */
+    lock?: string[];
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+  }
+  /** Keeps each vertex's limit largest influences (Blender's Limit Total; ties keep the lower joint index), then by default scales them to sum to 1. Returns weights like weights_normalize.
+   *  @example {"limit":4,"object":"body","op":"weights_limit"} */
+  export interface WeightsLimitCommand {
+    op: "weights_limit";
+    /** The skinned object. */
+    object: string;
+    /** Influences kept per vertex (4: what glTF holds). Default 4. Range >= 1, <= 8. */
+    limit?: number;
+    /** Scale each vertex's weights to sum to 1 afterwards. Default true. */
+    normalize?: boolean;
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+  }
+  /** Removes weights at or below threshold (Blender's Clean): every joint, or one group (a joint or a weight layer, whose values become 0). Vertices left with no weight are warned about. Returns weights like weights_normalize.
+   *  @example {"keep_single":true,"object":"body","op":"weights_clean","threshold":0.01} */
+  export interface WeightsCleanCommand {
+    op: "weights_clean";
+    /** The object. */
+    object: string;
+    /** Weights at or below this are removed. Range >= 0, <= 1. */
+    threshold: number;
+    /** A vertex that would lose every influence keeps its largest. Default false. */
+    keep_single?: boolean;
+    /** Only this group (a joint or a weight layer). Default: every joint. */
+    group?: string;
+    /** Scale each vertex's weights to sum to 1 afterwards. Default false. */
+    normalize?: boolean;
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+  }
+  /** Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 only where the neighbours' do too (one group: normalize after). Over 8 joints: every joint keeps its 8 largest; one group does not enter that vertex (capped, last pass, warned). Returns weights like weights_normalize.
+   *  @example {"factor":0.5,"object":"body","op":"weights_smooth","repeat":3} */
+  export interface WeightsSmoothCommand {
+    op: "weights_smooth";
+    /** The object. */
+    object: string;
+    /** Only this group (a joint or a weight layer). Default: every joint. */
+    group?: string;
+    /** How far each pass moves towards the neighbour mean. Default 0.5. Range >= 0, <= 1. */
+    factor?: number;
+    /** Passes. Default 1. Range >= 1, <= 1000. */
+    repeat?: number;
+    /** Only these vertices change (neighbours outside are read), e.g. {"tag":"top"}; default: every vertex. */
+    select?: Selector;
+  }
+  /** Adds a weight layer: a vertex group no joint deforms, every weight 0 (fill it with vertex_group_assign; hair masks read it as vertex_group). Joints of the object's skeleton are groups already. Returns weights {group, kind}.
+   *  @example {"group":"hair_mask","object":"body","op":"vertex_group_add"} */
+  export interface VertexGroupAddCommand {
+    op: "vertex_group_add";
+    /** The object. */
+    object: string;
+    /** The new group's name (not a vertex layer or joint already). */
+    group: string;
+  }
+  /** Renames a weight layer. A joint's group is named by its joint, for every object bound to the skeleton: renaming one is refused.
+   *  @example {"group":"hair_mask","object":"body","op":"vertex_group_rename","to":"scalp"} */
+  export interface VertexGroupRenameCommand {
+    op: "vertex_group_rename";
+    /** The object. */
+    object: string;
+    /** The weight layer. */
+    group: string;
+    /** Its new name. */
+    to: string;
+  }
+  /** Removes a group from the object: a weight layer, or a joint's weights (the joint stays in the skeleton; vertices left with no weight are warned about).
+   *  @example {"group":"scalp","object":"body","op":"vertex_group_remove"} */
+  export interface VertexGroupRemoveCommand {
+    op: "vertex_group_remove";
+    /** The object. */
+    object: string;
+    /** A weight layer, or a joint. */
+    group: string;
+  }
+  /** Sets a group's weight on vertices (Blender's Assign): replace, add (at most 1) or subtract (at 0 the vertex leaves the group). The group is a weight layer or a joint; with skeleton, an unskinned object is bound to it first (a prop held by a hand joint). At most 8 joints per vertex: a full vertex gives up its smallest weight if the new one is larger. Other weights are not rescaled (weights_normalize does it). Returns weights like weights_normalize.
+   *  @example {"group":"hand_r","object":"sword","op":"vertex_group_assign","skeleton":"rig"} */
+  export interface VertexGroupAssignCommand {
+    op: "vertex_group_assign";
+    /** The object. */
+    object: string;
+    /** A joint of the object's skeleton (or of skeleton), or a weight layer. */
+    group: string;
+    /** The weight. Default 1. Range >= 0, <= 1. */
+    weight?: number;
+    /** replace, add or subtract. Default "replace". */
+    mode?: "replace" | "add" | "subtract";
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+    /** Bind an unskinned object to this skeleton first. */
+    skeleton?: string;
+  }
+  /** Removes vertices from a group (a joint, or a weight layer: values become 0), or from every joint with all (Blender's Remove from group). Vertices left with no weight are warned about. Returns weights like weights_normalize.
+   *  @example {"group":"head","object":"body","op":"vertex_group_remove_from","select":{"domain":"vertices","in_box":{"max":[1,1,1],"min":[-1,0,-1]}}} */
+  export interface VertexGroupRemoveFromCommand {
+    op: "vertex_group_remove_from";
+    /** The object. */
+    object: string;
+    /** The group (a joint or a weight layer). */
+    group?: string;
+    /** Every joint instead of group. */
+    all?: boolean;
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
   }
   /** Adds a shape key (morph target) to object: a copy of the basis (offsets 0), the current blend (from mix), or another object's positions (from_object: same vertices, e.g. an edited duplicate). Preview and query show the blend of every key, value x (key - relative key), before modifiers; export_glb writes keys as morph targets. Returns shape_keys {keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}.
    *  @example {"from_object":"head_smile","name":"smile","object":"head","op":"shape_key_add","value":1} */
@@ -3552,6 +3671,15 @@ declare module "meshforge" {
     | AlignCommand
     | CheckContactsCommand
     | PoseCommand
+    | WeightsNormalizeCommand
+    | WeightsLimitCommand
+    | WeightsCleanCommand
+    | WeightsSmoothCommand
+    | VertexGroupAddCommand
+    | VertexGroupRenameCommand
+    | VertexGroupRemoveCommand
+    | VertexGroupAssignCommand
+    | VertexGroupRemoveFromCommand
     | ShapeKeyAddCommand
     | ShapeKeySetCommand
     | ShapeKeyApplyCommand

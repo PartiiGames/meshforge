@@ -940,7 +940,15 @@ fn build_document(
                 let w0: Vec<[f32; 4]> = flat
                     .vert_src
                     .iter()
-                    .map(|&v| first4(&wt[v as usize]))
+                    .map(|&v| {
+                        let x = &wt[v as usize];
+                        // Unweighted vertices bind fully to joint 0 (glTF requires sum 1).
+                        if x.iter().all(|&w| w == 0.0) {
+                            [1.0, 0.0, 0.0, 0.0]
+                        } else {
+                            first4(x)
+                        }
+                    })
                     .collect();
                 let w1: Vec<[f32; 4]> = flat
                     .vert_src

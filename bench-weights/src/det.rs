@@ -136,6 +136,61 @@ fn pose_leg_hash() -> u64 {
     h
 }
 
+/// Weight editing (`weights_smooth`, `vertex_group_assign`,
+/// `weights_normalize` with a lock, `weights_clean`, `weights_limit`, a
+/// weight layer) on the leg of `pose/leg`, then posed. FNV-1a 64 over the
+/// skin weights (joint, weight bits), the layer and the posed positions.
+/// Serial f64 sums and libm trigonometry: native and wasm32 agree.
+fn rig_weights_hash() -> u64 {
+    const LEG_OBJ: &str = include_str!("../..//testdata/synth/arm.obj");
+    fn b64(data: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let batch = format!(
+        r#"[{{"op":"import_obj","name":"leg","data":"{}"}},{{"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[{{"name":"hip","head":[0,0,0]}},{{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}}]}},{{"op":"weights_smooth","object":"leg","factor":0.4,"repeat":3}},{{"op":"vertex_group_assign","object":"leg","group":"knee","weight":0.3,"mode":"add","select":{{"in_box":{{"min":[-1,0.6,-1],"max":[1,1.2,1]}},"domain":"vertices"}}}},{{"op":"weights_normalize","object":"leg","lock":["hip"]}},{{"op":"weights_clean","object":"leg","threshold":0.05,"keep_single":true,"normalize":true}},{{"op":"weights_limit","object":"leg","limit":2}},{{"op":"weights_smooth","object":"leg","group":"knee","factor":0.7,"repeat":2,"select":{{"in_box":{{"min":[-1,0.5,-1],"max":[1,1.5,1]}},"domain":"vertices"}}}},{{"op":"weights_normalize","object":"leg"}},{{"op":"vertex_group_add","object":"leg","group":"mask"}},{{"op":"vertex_group_assign","object":"leg","group":"mask","weight":0.7,"select":{{"in_box":{{"min":[-1,1.5,-1],"max":[1,3,1]}},"domain":"vertices"}}}},{{"op":"weights_smooth","object":"leg","group":"mask","repeat":4}},{{"op":"pose","object":"leg","rotations":{{"knee":[40,0,10]}}}}]"#,
+        b64(LEG_OBJ.as_bytes())
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let o = s.object("leg").unwrap();
+    let w = o.mesh.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    let mask = o
+        .mesh
+        .attr(meshforge::AttrDomain::Vertex, "mask")
+        .and_then(|d| d.as_f32())
+        .unwrap();
+    for x in mask {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    for x in s.preview_buffers("leg", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 /// The wave-2 edit commands on libm/IEEE-only inputs (an ico sphere, grids
 /// and cubes): `smooth` (plain and Taubin), `symmetrize`, `convex_hull`,
 /// `spin`, `screw`, `triangulate`, `tris_to_quads` and `separate`. FNV-1a
@@ -456,6 +511,7 @@ pub fn run() {
     // Synthetic, so it runs without testdata/cc0.
     println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
     println!("    (\"anim/sample\", 0x{:016x}),", anim_sample_hash());
+    println!("    (\"rig/weights\", 0x{:016x}),", rig_weights_hash());
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());

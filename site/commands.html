@@ -141,6 +141,8 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#shrinkwrap-snap_to_surface-check_poke_through">shrinkwrap / snap_to_surface / check_poke_through</a></li>
 <li class="l3"><a href="#place-align-check_contacts">place / align / check_contacts</a></li>
 <li class="l3"><a href="#pose">pose</a></li>
+<li class="l3"><a href="#weights_normalize-weights_limit-weights_clean-weights_smooth">weights_normalize / weights_limit / weights_clean / weights_smooth</a></li>
+<li class="l3"><a href="#vertex_group_add-vertex_group_rename-vertex_group_remove-vertex_group_assign-vertex_group_remove_from">vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from</a></li>
 <li class="l3"><a href="#shape_key_add-shape_key_set-shape_key_apply-shape_key_remove-shape_key_mirror">shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror</a></li>
 <li class="l3"><a href="#keyframe-sample_action-delete_action">keyframe / sample_action / delete_action</a></li>
 <li class="l3"><a href="#cloth_simulate">cloth_simulate</a></li>
@@ -1346,6 +1348,16 @@ warning, and the clip uses the first one's (example under <code>pose</code>). A
 posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.</p>
+<p>Skin weights are written 4 per vertex (<code>JOINTS_0</code>/<code>WEIGHTS_0</code>, what
+three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
+to 1, and the result warns. <code>"max_influences":8</code> writes up to 8
+(<code>JOINTS_1</code>/<code>WEIGHTS_1</code> too); other values are <code>invalid_argument</code>.
+Either way an unweighted vertex binds fully to joint 0 (glTF needs each
+vertex's weights to sum to 1). Only objects with a skeleton that has
+joints get weights, so only they count toward the warning. It counts
+raw entries: export does not merge a joint listed twice on a vertex (from
+an imported file), so such a vertex can lose a real influence to the trim
+and is warned; any weight edit merges the repeats first.</p>
 <p>Shape keys are written as morph targets (<code>POSITION</code> and, unless
 <code>"morph_normals":false</code>, <code>NORMAL</code> offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
@@ -2786,6 +2798,107 @@ Errors: <code>invalid_argument</code> with a hint: field <code>object</code> (no
 (both given, no such skeleton, or nothing bound to it), <code>rotations</code> (a joint the skeleton does not have:
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), <code>reset</code> (with rotations or merge).</p>
+<h3 id="weights_normalize-weights_limit-weights_clean-weights_smooth">weights_normalize / weights_limit / weights_clean / weights_smooth</h3>
+<p>Weight editing: Blender's vertex-group tools for a skinned object's
+weights (after <code>auto_weights</code>, <code>transfer_weights</code>, an import, or weights
+assigned by hand). A <strong>group</strong> is a joint of the object's skeleton (its
+skin weights: at most 8 joints per vertex) or a weight layer
+(<code>vertex_group_add</code>, below). Each command acts on every vertex, or on the
+vertices <code>select</code> picks (a selector, as <code>select</code> takes; faces pick their
+vertices; the current selection is not used), is one undo step, and
+returns <code>weights</code>: <code>vertices</code> (chosen), <code>changed</code>, <code>removed</code> and <code>added</code>
+(influences), <code>skipped</code> and <code>capped</code> when not 0, and for the whole object
+afterwards <code>max_influences</code>, <code>unnormalized</code> (weighted vertices whose
+weights do not sum to 1 within 1e-4) and <code>unweighted</code>. Results are the
+same bits on every target, with or without threads.</p>
+<ul>
+<li><code>weights_normalize</code>: scales each vertex's weights to sum to 1 (Normalize
+All). <code>lock</code> joints keep their weight and the others share what is
+left; a vertex with no unlocked weight, or whose locked weights sum to
+more than 1, stays as it is (<code>skipped</code>, with a warning).</li>
+<li><code>weights_limit</code>: keeps each vertex's <code>limit</code> largest influences (Limit
+Total; default 4, what glTF holds; ties keep the lower joint index),
+then scales them to sum to 1 (<code>"normalize":false</code> keeps them as they
+are, as Blender does).</li>
+<li><code>weights_clean</code>: removes weights at or below <code>threshold</code> (Clean), from
+every joint or one <code>group</code> (a weight layer's values become 0).
+<code>keep_single</code> keeps each vertex's largest weight when all would go;
+<code>normalize</code> scales what is left to sum to 1. Vertices left with no
+weight do not follow the skeleton: the result warns.</li>
+<li><code>weights_smooth</code>: each of <code>repeat</code> passes sets every chosen vertex's
+weight to <code>(1 - factor) x its own + factor x the mean of its edge
+neighbours'</code> (a neighbour without the joint counts 0), all vertices
+from the previous pass. Every joint, or one <code>group</code> (the other joints
+stay). Neighbours outside <code>select</code> are read, not changed. Smoothing
+every joint keeps a vertex's sum at 1 only where its neighbours sum to 1
+too; smoothing one group changes the sums (run <code>weights_normalize</code>
+after, locking that group to keep it). Every joint: a vertex that
+gathers more than 8 joints keeps its 8 largest, scaled to keep its sum.
+One group: it does not enter a vertex that already holds 8 other joints
+(that vertex stays). <code>capped</code> counts what the last pass dropped
+(warned).</li>
+</ul>
+<pre><code>{"op":"weights_smooth","object":"arm","factor":0.5,"repeat":3}</code></pre>
+<pre><code>{"op":"weights_limit","object":"arm","limit":2}</code></pre>
+<pre><code>{"op":"weights_normalize","object":"arm","lock":["upper"]}</code></pre>
+<pre><code>{"op":"weights_clean","object":"arm","threshold":0.01,"keep_single":true}</code></pre>
+<p>The arm has 108 vertices, so each result reads <code>"weights":{"vertices":108,"changed":...,"removed":...,"added":...,"max_influences":2,"unnormalized":0,"unweighted":0}</code>.</p>
+<p>Errors: <code>invalid_argument</code> with a hint: <code>object</code> (not skinned: weight it
+first; a hair object), <code>lock</code> (not a joint of the object's skeleton, with
+the nearest names; a weight layer), <code>group</code> (no such group: the hint lists
+the object's groups), <code>limit</code> (outside 1..=8), <code>threshold</code>, <code>factor</code>
+(outside 0..=1), <code>repeat</code> (outside 1..=1000). Weight edits never add
+faces; their work is linear in the vertices. Smooth's is vertices x
+<code>repeat</code>: over 2^27 (134,217,728) it is <code>budget_exceeded</code> on <code>repeat</code>
+(a <code>repeat</code> out of range is <code>invalid_argument</code> first, and <code>factor</code> 0 does
+no passes). Every weight edit first merges a joint listed twice on a
+vertex (from a glTF file with <code>JOINTS_0</code> = [3, 3, ..], say) into one
+influence holding the sum, on every vertex of the object, not only the
+chosen ones. On a weight layer, <code>weights_clean</code> ignores <code>keep_single</code> and
+<code>normalize</code> (warned).</p>
+<h3 id="vertex_group_add-vertex_group_rename-vertex_group_remove-vertex_group_assign-vertex_group_remove_from">vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from</h3>
+<p>Vertex groups by hand. Every joint of the skeleton an object is bound to
+is a group already: <code>vertex_group_assign</code> sets its weight on vertices
+(<code>weight</code>, default 1; <code>mode</code> <code>replace</code> (default), <code>add</code>, at most 1, or
+<code>subtract</code>, where 0 takes the vertex out of the group). With <code>skeleton</code>,
+an object that is not skinned yet is bound to that skeleton first, so a
+prop can be rigged to one joint without bone heat (when <code>select</code> picks no
+vertex, nothing is bound, and the result says so). When a layer and a
+joint share a name (a layer made before the object was bound), the layer
+is the group until it is removed. Other weights are not
+rescaled: <code>weights_normalize</code> does that (the result warns while weights
+do not sum to 1). A vertex already holding 8 joints gives up its smallest
+weight when the new one is larger (<code>capped</code>), else keeps its weights
+(<code>skipped</code>); both are warned about.</p>
+<p><code>vertex_group_add</code> makes a weight layer: a group no joint deforms, every
+weight 0, for masks (hair masks read it as <code>vertex_group</code>). Assign, clean,
+smooth and remove_from work on it too; normalize and limit leave it
+alone. <code>vertex_group_rename</code> renames a weight layer (a joint's group is
+named by its joint, for every object bound to the skeleton, so renaming
+one is refused). <code>vertex_group_remove</code> removes a weight layer, or a
+joint's weights from the object (the joint stays in the skeleton).
+<code>vertex_group_remove_from</code> takes the chosen vertices out of <code>group</code>, or
+out of every joint with <code>"all":true</code>.</p>
+<pre><code>{"op":"vertex_group_assign","object":"sleeve","group":"lower","weight":0.5,"select":{"in_box":{"min":[-1,1.2,-1],"max":[1,3,1]},"domain":"vertices"}}</code></pre>
+<pre><code>{"op":"vertex_group_remove_from","object":"sleeve","group":"lower","select":{"in_box":{"min":[-1,1.2,-1],"max":[1,3,1]},"domain":"vertices"}}</code></pre>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"bracelet","size":0.1,"center":[0,1.5,0.25]},
+  {"op":"vertex_group_assign","object":"bracelet","group":"lower","skeleton":"arm_rig"}
+]</code></pre>
+<pre><code>[
+  {"op":"vertex_group_add","object":"arm","group":"sleeve_mask"},
+  {"op":"vertex_group_assign","object":"arm","group":"sleeve_mask","weight":0.8,"select":{"in_box":{"min":[-1,0,-1],"max":[1,0.6,1]},"domain":"vertices"}},
+  {"op":"weights_smooth","object":"arm","group":"sleeve_mask","repeat":2}
+]</code></pre>
+<pre><code>{"op":"vertex_group_rename","object":"arm","group":"sleeve_mask","to":"cuff"}</code></pre>
+<pre><code>{"op":"vertex_group_remove","object":"arm","group":"cuff"}</code></pre>
+<p>Result (bracelet): <code>"weights":{"group":"lower","kind":"joint","vertices":8,"changed":8,"removed":0,"added":8,"max_influences":1,"unnormalized":0,"unweighted":0}</code>.</p>
+<p>Errors: <code>invalid_argument</code> with a hint: <code>group</code> (no such group, with the
+nearest names; a new name that is empty, over 128 bytes, starts with
+<code>shape_key:</code>, or is a vertex layer or joint already; renaming a joint;
+neither or both of <code>group</code> and <code>all</code>; on an object with no skeleton and no
+such layer: pass <code>skeleton</code>), <code>to</code> (taken), <code>skeleton</code> (no such skeleton,
+or the object is bound to another one), <code>weight</code> (outside 0..=1).</p>
 <h3 id="shape_key_add-shape_key_set-shape_key_apply-shape_key_remove-shape_key_mirror">shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror</h3>
 <p>Shape keys (morph targets, blend shapes) store other shapes of an object's
 vertices as offsets from its mesh (the basis). The preview, <code>query</code>,

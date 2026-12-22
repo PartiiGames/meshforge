@@ -27,6 +27,42 @@ For game code written against rc.1, the short upgrade guide is
   so a full `cases-bake.json` sweep no longer rebuilds it. Rebuild
   only when the case input, the Blender version or the sample count
   changes (`bench-blender/refs/README.md`).
+- **Weight editing** (`weights_normalize`, `weights_limit`,
+  `weights_clean`, `weights_smooth`, `vertex_group_add`,
+  `vertex_group_rename`, `vertex_group_remove`, `vertex_group_assign`,
+  `vertex_group_remove_from`; library `meshforge::skin_edit`): Blender's
+  vertex-group tools on skin weights, so a body weighted by `auto_weights`
+  can be cleaned up and an object rigged by hand without Blender.
+  Normalize All with locked joints (a vertex whose weight is all locked,
+  or locked over 1, stays and is warned about), Limit Total (default 4,
+  renormalized unless `"normalize":false`; ties keep the lower joint),
+  Clean (at or below a threshold, `keep_single`, one group or all,
+  optional renormalize), Smooth (`(1 - factor) x own + factor x
+  neighbour mean` per pass, every joint or one group, within a selection;
+  more than 8 joints on a vertex keep the 8 largest with their sum).
+  A group is a joint of the object's skeleton or a weight layer (a float
+  vertex layer no joint deforms, also read by the hair masks).
+  `vertex_group_assign` replaces, adds or subtracts a weight and, with
+  `skeleton`, binds an unskinned prop to a joint. Every op takes a
+  `select` selector, is one undo step, and replies `weights` (changed,
+  removed, added, and the object's `max_influences`, `unnormalized`,
+  `unweighted` afterwards; kept in brief replies). Serial, fixed-order f64
+  sums: the same bits native, wasm32, with and without rayon (pinned
+  determinism case `rig/weights`). Blender rows `weights_*` on the bench
+  (`bench-blender/rig_weights_bench.py`). The CLI's ops index has a `rig`
+  group. Every weight edit first merges a joint listed twice on a vertex
+  (a glTF file with `JOINTS_0` = [3, 3, ..]) into one influence, on the
+  whole mesh, not only the selection. Smoothing
+  one group does not push it into a vertex that already holds 8 other
+  joints. `weights_smooth` work (vertices x repeat) is capped at 2^27.
+- **`export_glb` `max_influences`**: 4 (default, as before: what three.js
+  reads) or 8 (adds `JOINTS_1`/`WEIGHTS_1`). A vertex with more skin
+  influences than the file holds keeps its largest, rescaled, and the
+  result now warns (it was silent). The warning counts only objects with
+  a skeleton that has joints, and counts raw entries (export does not merge
+  a repeated joint, so the trim can drop a real influence). Unweighted
+  vertices bind fully to joint 0 with 8 as with 4 (glTF needs weights to
+  sum to 1).
 
 - **AO bake rows judged again** (bench harness): `bake_ao_terrain_2k` is now
   judged like the 1k rows, by PSNR against Blender's converged bake of the

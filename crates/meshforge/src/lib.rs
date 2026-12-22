@@ -66,6 +66,7 @@ mod primitives;
 pub mod scene;
 pub mod shape_keys;
 pub mod skin;
+pub mod skin_edit;
 pub mod strands;
 pub mod text;
 #[cfg(feature = "texgen")]
