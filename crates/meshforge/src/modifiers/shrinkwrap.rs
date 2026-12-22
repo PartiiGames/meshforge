@@ -380,5 +380,14 @@ mod imp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        feature = "cloth",
+        feature = "weights",
+        feature = "command",
+        feature = "boolean",
+        feature = "decimate"
+    )
+))]
 mod tests;
