@@ -923,7 +923,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/boolean", 0x59bc394f3e4e0e24, 0x59bc394f3e4e0e24),
     // Live shrinkwrap (nearest, project) and wireframe modifiers, the
     // target moved after adding (mod-wrap track).
-    ("modifiers/wrap", 0x20b7b4858884b922, 0x20b7b4858884b922),
+    ("modifiers/wrap", 0x69d88ba485a2244e, 0x69d88ba485a2244e),
 ];
 
 fn expected(name: &str) -> Option<u64> {

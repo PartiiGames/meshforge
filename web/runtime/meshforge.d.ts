@@ -3853,6 +3853,50 @@ declare module "meshforge" {
     /** union, difference (this minus with) or intersection. */
     mode: "union" | "difference" | "intersection";
   }
+  /** Moves every vertex onto another object's surface (its evaluated mesh, read live like a boolean's operand); topology kept. offset is kept along the line from the surface point to the vertex, as snap says. */
+  export interface ShrinkwrapModifier {
+    type: "shrinkwrap";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** The object to wrap onto (not this one; no cycles). Renaming it updates this. */
+    target: string;
+    /** nearest: closest surface point; project: a ray along axis (or the vertex normal); nearest_vertex: closest target vertex. Default "nearest". */
+    mode?: "nearest" | "project" | "nearest_vertex";
+    /** on_surface: offset towards the vertex; outside_surface: towards the outside; above_surface: along the target's smooth normal; inside / outside: only vertices outside / inside (or nearer than offset) move. Not for nearest_vertex. Default "on_surface". */
+    snap?: "on_surface" | "inside" | "outside" | "outside_surface" | "above_surface";
+    /** Distance kept from the target. Default 0. */
+    offset?: number;
+    /** project: ray direction, a name or a vector (default: each vertex's normal). */
+    axis?: "x" | "y" | "z" | Vec3;
+    /** project: cast along the direction. Default true. */
+    positive?: boolean;
+    /** project: cast against it (both: the nearer hit). Default false. */
+    negative?: boolean;
+    /** project: ignore hits on faces' front or back sides (a culled first hit blocks the ray). Default "off". */
+    cull?: "off" | "front" | "back";
+    /** project: swap the culled side for the negative ray. Default false. */
+    invert_cull?: boolean;
+    /** project: longest ray (0: no limit). Vertices whose rays miss stay. Default 0. Range >= 0. */
+    limit?: number;
+  }
+  /** Struts along every face edge: 4-sided tubes (2 quads per face corner, plus 2 per boundary edge with boundary). */
+  export interface WireframeModifier {
+    type: "wireframe";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Strut thickness. Default 0.02. Range > 0. */
+    thickness?: number;
+    /** Placement: 0 centred on the surface, 1 outside, -1 inside. Default 0. Range >= -1, <= 1. */
+    offset?: number;
+    /** Keep the strut width at sharp corners. Default true. */
+    even_thickness?: boolean;
+    /** Thickness times the mean edge length at each vertex. Default false. */
+    relative_thickness?: boolean;
+    /** Drop the input faces (false: keep them too). Default true. */
+    replace_original?: boolean;
+    /** Close the struts along open borders. Default false. */
+    boundary?: boolean;
+  }
   /** A modifier object (see add_modifier). */
   export type Modifier =
     | SubdivideModifier
@@ -3862,7 +3906,9 @@ declare module "meshforge" {
     | TransformModifier
     | ArrayModifier
     | SolidifyModifier
-    | BooleanModifier;
+    | BooleanModifier
+    | ShrinkwrapModifier
+    | WireframeModifier;
   /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */
   export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };
   /** The value of select's "select": exactly one key plus that key's options. */
