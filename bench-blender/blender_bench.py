@@ -3468,6 +3468,12 @@ import modwrap_bench  # noqa: E402
 
 OPS.update(modwrap_bench.OPS)
 
+# Deform modifier rows (bench-blender/deform_bench.py).
+import deform_bench  # noqa: E402
+
+OPS.update(deform_bench.OPS)
+GENERATORS.update(deform_bench.GENERATORS)
+
 # Weight editing rows (bench-blender/rig_weights_bench.py).
 import rig_weights_bench  # noqa: E402
 

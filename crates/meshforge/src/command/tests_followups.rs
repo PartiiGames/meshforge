@@ -195,7 +195,7 @@ fn parse_errors_name_the_nested_field() {
     assert_eq!(e["field"], "modifier.count", "{e}");
     let e = err(
         &mut s,
-        json!({"op":"add_modifier","object":"rock","modifier":{"type":"wave"}}),
+        json!({"op":"add_modifier","object":"rock","modifier":{"type":"ocean"}}),
     );
     assert_eq!(e["field"], "modifier.type", "{e}");
     assert!(e["expected"].as_str().unwrap().contains("subdivide"), "{e}");

@@ -1,10 +1,13 @@
 //! Non-destructive modifiers and the ops that only exist as modifiers so far.
 //!
-//! [`array`], [`solidify`] and [`wireframe`] are plain mesh ops (also usable
+//! [`array`], [`solidify`], [`wireframe`] and the deforms ([`deform`]:
+//! simple deform and wave; [`lattice`]) are plain mesh ops (also usable
 //! directly), as is [`shrinkwrap_to`] (the shrinkwrap modifier's wrap);
 //! the modifier stack lives in [`stack`].
 
 mod array;
+pub mod deform;
+pub mod lattice;
 mod shrinkwrap;
 mod solidify;
 mod stack;
@@ -14,7 +17,6 @@ pub use array::{
     array, predict_array_faces, ArrayError, ArrayMode, ArrayOptions, ArrayResult, MAX_ARRAY_COUNT,
     NO_GRID,
 };
-// The cloth look (ops::cloth) passes its normals in.
 #[cfg(any(
     feature = "cloth",
     feature = "weights",
@@ -24,6 +26,7 @@ pub use array::{
 ))]
 pub use shrinkwrap::shrinkwrap_to;
 pub use shrinkwrap::{CullFace, SnapMode, WrapMethod, WrapOptions, WrapReport};
+// The cloth look (ops::cloth) passes its normals in.
 #[cfg(any(
     feature = "cloth",
     feature = "weights",
@@ -32,6 +35,12 @@ pub use shrinkwrap::{CullFace, SnapMode, WrapMethod, WrapOptions, WrapReport};
     feature = "decimate"
 ))]
 pub(crate) use solidify::{solidify_with, SHELL_SOURCE};
+pub use deform::{
+    simple_deform, wave, DeformReport, SimpleDeformMode, SimpleDeformParams, WaveParams,
+};
+pub use lattice::{
+    lattice_deform, LatticeInterpolation, LatticeParams, LatticePoint, MAX_LATTICE_RESOLUTION,
+};
 pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
 };

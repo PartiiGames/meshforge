@@ -54,7 +54,7 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 | Assets | `asset`: a whole prop in one call (16 kinds: chair, table, barrel, crate, house, tree, rock, sword, ...), closed parts with UVs, materials and part tags |
 | Shapes | primitives; `sweep`, `pipe` / `tube`, `revolve` / `lathe`, `loft`; `helix`, `thread`; `create_text` (3D text in a built-in font, or a TrueType font via `load_font`; CFF fonts are refused) |
 | Booleans | union, difference, intersection; exact predicates, watertight output |
-| Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify |
+| Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify, live boolean, simple deform, lattice, wave |
 | UVs | unwrap (LSCM + ARAP charts, or fast planar projection; `quality` standard or high) and packing; seams and pins (`mark_seam`, `uv_pin`), `uv_relax`, `uv_stitch`, `uv_align`, texel density (`uv_texel`), UDIM packing (`uv_udim`), lightmap UVs (`uv_lightmap`) |
 | Decimate | quadric edge collapse with UV seams, normals, colours and skin weights carried across |
 | Files | glTF 2.0 import and export (.glb, .gltf), STL import (binary, ASCII) and export (binary), OBJ import, `EXT_meshopt_compression` decoding |

@@ -262,6 +262,33 @@ fn modifiers_boolean_hash() -> u64 {
     h
 }
 
+#[cfg(feature = "command")]
+/// The deform modifiers (lattice B-spline and Catmull-Rom, wave along the
+/// normals; twist with a turned origin, bend with limits, taper with a
+/// lock, stretch, a one-axis wave) on an ico sphere and a subdivided bar:
+/// FNV-1a 64 over the evaluated positions as f32 bits. libm and IEEE
+/// operations only.
+fn modifiers_deform_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"s","subdivisions":3},{"op":"set_modifiers","object":"s","modifiers":[{"type":"lattice","resolution":[4,3,5],"points":[{"index":[1,1,4],"offset":[0,0,0.4]},{"index":[3,0,0],"position":[1.3,-1.2,-1.1]}]},{"type":"lattice","resolution":[3,3,3],"interpolation":"catmull_rom","bounds_min":[-0.8,-0.8,-0.8],"bounds_max":[0.8,0.8,0.8],"points":[{"index":[1,1,1],"offset":[0.1,0.2,0]}]},{"type":"wave","time":6,"width":0.6,"narrowness":3,"height":0.1,"along_normals":true}]},{"op":"create_primitive","kind":"cube","name":"b","size":[0.4,0.4,3]},{"op":"subdivide","object":"b","levels":2},{"op":"set_modifiers","object":"b","modifiers":[{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":120,"origin":[0.1,0,0.2],"origin_rotate_deg":[10,20,30]},{"type":"simple_deform","mode":"bend","axis":"x","angle_deg":80,"limits":[0.1,0.9]},{"type":"simple_deform","mode":"taper","axis":"z","factor":0.4,"lock":["y"]},{"type":"simple_deform","mode":"stretch","axis":"y","factor":-0.3},{"type":"wave","time":3.5,"motion_y":false,"cyclic":false,"start":[0.2,0],"height":0.05,"width":0.5}]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["s", "b"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none() && st.warnings.is_empty()),
+            "{name}: {:?}",
+            info.stages
+        );
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// Live shrinkwrap modifiers (nearest with outside_surface after a
 /// subdivide; project along -z with above_surface, then a relative
 /// wireframe) onto an ico sphere moved after they were added, and a
@@ -667,6 +694,11 @@ fn cases() -> Vec<Case> {
     });
     #[cfg(feature = "command")]
     v.push(Case {
+        name: "modifiers/deform".to_string(),
+        run: Box::new(modifiers_deform_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
         name: "modifiers/wrap".to_string(),
         run: Box::new(modifiers_wrap_hash),
     });
@@ -921,6 +953,12 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // native (rayon and no-rayon) and wasm32 measured equal (bench-weights
     // --det-hash under node, boat bx_6jtv8yvu at 6aaecce).
     ("modifiers/boolean", 0x59bc394f3e4e0e24, 0x59bc394f3e4e0e24),
+    // The deform modifiers (two lattices and a wave along normals on an
+    // ico sphere; twist, bend, taper, stretch and a one-axis wave on a
+    // bar): native (rayon and no-rayon) and wasm32 measured equal
+    // (bench-weights --det-hash under node, boat runs d1 at ea9dd93 and
+    // gB at 64da72b).
+    ("modifiers/deform", 0x2bc1ad3c24d6dd13, 0x2bc1ad3c24d6dd13),
     // Live shrinkwrap (nearest, project) and wireframe modifiers, the
     // target moved after adding (mod-wrap track).
     ("modifiers/wrap", 0x69d88ba485a2244e, 0x69d88ba485a2244e),
