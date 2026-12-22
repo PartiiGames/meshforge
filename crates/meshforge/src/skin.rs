@@ -79,6 +79,12 @@ impl SkinWeights {
         }
     }
 
+    /// Own copies of the arrays shared with a clone (see `Mesh::unshare`).
+    pub(crate) fn unshare(&mut self) {
+        self.spans.make_mut();
+        self.data.make_mut();
+    }
+
     /// Number of vertices covered.
     pub fn len(&self) -> usize {
         self.spans.len()

@@ -298,4 +298,16 @@ fn position_only_stage_shares_topology() {
     base.set_seam(e0, false);
     assert_eq!(mesh_content_hash(&ev.mesh), stage);
     assert!(!CowVec::ptr_eq(&ev.mesh.v_he, &base.v_he));
+
+    // unshare: same values, own arrays.
+    let mut own = (*ev.mesh).clone();
+    assert!(CowVec::ptr_eq(&own.he, &ev.mesh.he));
+    own.unshare();
+    assert!(!CowVec::ptr_eq(&own.he, &ev.mesh.he));
+    assert!(!CowVec::ptr_eq(&own.seams, &ev.mesh.seams));
+    assert!(!core::ptr::eq(
+        own.attr(AttrDomain::Corner, UV0).unwrap(),
+        ev.mesh.attr(AttrDomain::Corner, UV0).unwrap()
+    ));
+    assert_eq!(own, *ev.mesh);
 }

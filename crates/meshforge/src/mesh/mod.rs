@@ -112,6 +112,26 @@ impl Mesh {
     pub fn face_slots(&self) -> usize {
         self.f_he.len()
     }
+    /// Gives this mesh its own copy of every array it still shares with a
+    /// clone (meshes are copy-on-write: a clone shares connectivity,
+    /// attribute layers, seams, sharp flags and skin weights until one side
+    /// writes). Later edits then never copy. Results never depend on it; it
+    /// only moves the copying to now, e.g. before timing an edit.
+    pub fn unshare(&mut self) {
+        self.v_he.make_mut();
+        self.he.make_mut();
+        self.f_he.make_mut();
+        self.seams.make_mut();
+        self.sharp.make_mut();
+        for l in [&mut self.vattrs, &mut self.cattrs, &mut self.fattrs] {
+            for (_, d) in &mut l.layers {
+                d.make_mut();
+            }
+        }
+        if let Some(w) = &mut self.weights {
+            w.unshare();
+        }
+    }
     /// True if any slot is a tombstone (i.e. [`Mesh::compact`] would renumber).
     pub fn has_garbage(&self) -> bool {
         self.dead_v + self.dead_e + self.dead_f > 0

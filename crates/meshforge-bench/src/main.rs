@@ -765,7 +765,10 @@ fn mem_pass(case: &Value, pool: &rayon::ThreadPool) -> Value {
         // prepared there too); its untimed preparation happens before the trim.
         pool.install(|| {
             let (_, runner) = prepare(case, input)?;
-            let m = base.clone();
+            // Own arrays, as before copy-on-write meshes: the op's first
+            // write must not pay for the setup copy.
+            let mut m = base.clone();
+            m.unshare();
             trim();
             *MEM_SAMPLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             MEM_ARMED.store(true, Ordering::SeqCst);
@@ -1598,7 +1601,8 @@ fn run_case(
         let mut times = Vec::with_capacity(repeat);
         let mut last = None;
         for i in 0..warmup + repeat {
-            let m = base.clone();
+            let mut m = base.clone();
+            m.unshare();
             let (t, out, extra) = runner(m)?;
             if i >= warmup {
                 times.push(t);

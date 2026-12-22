@@ -130,6 +130,11 @@ impl<T> CowBox<T> {
 }
 
 impl<T: Clone> CowBox<T> {
+    /// Unique mutable access, copying the value first if it is shared.
+    #[inline]
+    pub(crate) fn make_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.0)
+    }
     /// The value, without a copy when this is the only owner.
     #[inline]
     pub(crate) fn into_inner(self) -> T {
