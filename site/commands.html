@@ -868,6 +868,8 @@ optional <code>"enabled"</code> (default true):</p>
 <tr><td><code>array</code></td><td><code>count</code>; linear <code>offset</code> ([1,0,0]) or radial <code>axis</code>, <code>angle_deg</code> (360), <code>center</code> ([0,0,0]), <code>rotate_copies</code> (true); grid <code>count2</code>+<code>offset2</code>, <code>count3</code>+<code>offset3</code>; <code>merge_distance</code> (0)</td></tr>
 <tr><td><code>solidify</code></td><td><code>thickness</code>; <code>offset</code> (-1), <code>even_thickness</code> (false), <code>fill_rim</code> (true)</td></tr>
 <tr><td><code>boolean</code></td><td><code>with</code> (another object), <code>mode</code> (<code>union</code>, <code>difference</code>, <code>intersection</code>)</td></tr>
+<tr><td><code>shrinkwrap</code></td><td><code>target</code> (another object); <code>mode</code> (<code>nearest</code>, <code>project</code>, <code>nearest_vertex</code>), <code>snap</code> (<code>on_surface</code>), <code>offset</code> (0); project only: <code>axis</code> (each vertex's normal), <code>positive</code> (true), <code>negative</code> (false), <code>cull</code> (<code>off</code>), <code>invert_cull</code> (false), <code>limit</code> (0: none)</td></tr>
+<tr><td><code>wireframe</code></td><td><code>thickness</code> (0.02); <code>offset</code> (0), <code>even_thickness</code> (true), <code>relative_thickness</code> (false), <code>replace_original</code> (true), <code>boundary</code> (false)</td></tr>
 </tbody></table></div>
 <p>A <code>boolean</code> modifier is a live boolean: it reads the <code>with</code> object as it is
 now, after that object's own modifiers, every time the stack is evaluated.
@@ -929,6 +931,58 @@ the <code>boolean</code> command.</li>
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
   {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
   {"op":"set_visibility","object":"bore","hidden":true}
+]</code></pre>
+<p>A <code>shrinkwrap</code> modifier moves every vertex onto another object's surface,
+the <code>target</code>, read live like a boolean's operand (after its own modifiers,
+in bind pose): the same refusals (itself, a missing or hair object, a
+cycle through boolean or shrinkwrap modifiers; the error names
+<code>modifier.target</code>), renames, delete warnings and hidden targets apply,
+and the stage limit holds its object to <code>max_faces</code> too. Topology and ids
+are kept. As in Blender's Shrinkwrap modifier:</p>
+<ul>
+<li><code>mode</code>: <code>nearest</code> takes the closest point of the target's surface;
+<code>project</code> casts a ray from each vertex along <code>axis</code> (<code>"x"</code>, <code>"y"</code>,
+<code>"z"</code> or a vector; without it, the vertex's own normal), forwards with
+<code>positive</code>, backwards with <code>negative</code> (both: the nearer hit), ignoring
+hits on faces' <code>front</code> or <code>back</code> sides with <code>cull</code> (a culled first hit
+blocks the ray; <code>invert_cull</code> swaps the side for the backward ray) and
+rays longer than <code>limit</code>; vertices whose rays miss stay, with a warning.
+<code>nearest_vertex</code> snaps to the closest target vertex.</li>
+<li><code>offset</code> is kept along the line from the surface point back to the
+vertex, as <code>snap</code> says: <code>on_surface</code> towards the vertex's original
+position (a vertex already on the surface gets none), <code>outside_surface</code>
+towards the target's outside, <code>above_surface</code> along the target's smooth
+normal; <code>inside</code> leaves vertices at least <code>offset</code> inside the target and
+moves the rest to <code>offset</code> inside, <code>outside</code> the same outside. Inside and
+outside come from the target's face orientation, so the target should
+be closed and consistently wound for those two. <code>nearest_vertex</code> has no
+<code>snap</code> (its offset is always towards the original position), and the
+project-only fields are refused with other modes.</li>
+<li>Not supported: Blender's Target Normal Project mode, the projection's
+temporary subdivision levels and auxiliary target, and vertex groups.</li>
+</ul>
+<p>A <code>wireframe</code> modifier turns every face edge into a thin four-sided strut,
+as Blender's Wireframe modifier: each vertex gets two shell vertices on its
+normal (<code>thickness</code> apart; <code>offset</code> in [-1, 1] puts the struts inside, -1,
+centred, 0, or outside, 1), each face corner one vertex inset into its face
+(with <code>even_thickness</code> at distance <code>thickness / 2</code> from both corner edges,
+else along the corner's bisector), and each face edge two quads, so an
+edge between two faces becomes a closed tube. <code>boundary</code> closes the struts
+along open borders; <code>relative_thickness</code> scales the thickness at each
+vertex by the mean length of its edges; <code>replace_original</code> false keeps the
+input faces too. The result has exactly <code>2 x face corners</code> faces, plus
+<code>2 x boundary edges</code> with <code>boundary</code>, plus the input's faces when they are
+kept (4 per edge on a closed mesh), and that is the face budget's estimate.
+Vertex layers follow each new vertex's input vertex, UVs are read from the
+source face, materials come from the source face. Not supported: crease
+edges, material offset and vertex groups.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"uv_sphere","name":"body","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"sleeve","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"sleeve","modifier":{"type":"shrinkwrap","target":"body","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"cage","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"cage","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"cage","modifier":{"type":"wireframe","thickness":0.04}}
 ]</code></pre>
 <p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
 to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:

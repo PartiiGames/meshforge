@@ -13,6 +13,23 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Shrinkwrap and wireframe modifiers.** `{"type":"shrinkwrap","target":"body","offset":0.01}`
+  moves every vertex onto another object's surface, read live after that
+  object's own modifiers, as Blender's Shrinkwrap modifier: `mode`
+  `nearest` (closest surface point), `project` (rays along `axis` or the
+  vertex normal, `positive` / `negative`, `cull`, `invert_cull`, `limit`)
+  or `nearest_vertex`, and `snap` `on_surface`, `inside`, `outside`,
+  `outside_surface` or `above_surface` for where `offset` goes. The target
+  is bound like a live boolean's operand (cycles refused, renames follow,
+  delete warns, hidden targets still read, undo). `{"type":"wireframe"}`
+  turns face edges into four-sided struts as Blender's Wireframe modifier
+  (`thickness` 0.02, `offset`, `even_thickness`, `relative_thickness`,
+  `replace_original`, `boundary`); it makes exactly 2 faces per face
+  corner (+2 per boundary edge with `boundary`, + the input's faces when
+  kept), which is also its face-budget estimate. Library:
+  `modifiers::wireframe`, `modifiers::shrinkwrap_to`. Board rows
+  `shrinkwrap_nearest_sphere`, `shrinkwrap_project_sphere`,
+  `wireframe_grid_64`, `wireframe_cube_32`.
 - **Boolean work cap bounds the intersection pass.** `BooleanOptions::max_faces`
   (the `boolean` command's `max_faces`, and the modifier stack's work cap
   of 16 x `max_faces`, at least 65,536 triangles) used to be checked only

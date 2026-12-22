@@ -928,6 +928,8 @@ optional `"enabled"` (default true):
 | `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]), `rotate_copies` (true); grid `count2`+`offset2`, `count3`+`offset3`; `merge_distance` (0) |
 | `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
 | `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
+| `shrinkwrap` | `target` (another object); `mode` (`nearest`, `project`, `nearest_vertex`), `snap` (`on_surface`), `offset` (0); project only: `axis` (each vertex's normal), `positive` (true), `negative` (false), `cull` (`off`), `invert_cull` (false), `limit` (0: none) |
+| `wireframe` | `thickness` (0.02); `offset` (0), `even_thickness` (true), `relative_thickness` (false), `replace_original` (true), `boundary` (false) |
 
 A `boolean` modifier is a live boolean: it reads the `with` object as it is
 now, after that object's own modifiers, every time the stack is evaluated.
@@ -990,6 +992,62 @@ the result's ids are new. Rules:
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
   {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
   {"op":"set_visibility","object":"bore","hidden":true}
+]
+```
+
+A `shrinkwrap` modifier moves every vertex onto another object's surface,
+the `target`, read live like a boolean's operand (after its own modifiers,
+in bind pose): the same refusals (itself, a missing or hair object, a
+cycle through boolean or shrinkwrap modifiers; the error names
+`modifier.target`), renames, delete warnings and hidden targets apply,
+and the stage limit holds its object to `max_faces` too. Topology and ids
+are kept. As in Blender's Shrinkwrap modifier:
+
+- `mode`: `nearest` takes the closest point of the target's surface;
+  `project` casts a ray from each vertex along `axis` (`"x"`, `"y"`,
+  `"z"` or a vector; without it, the vertex's own normal), forwards with
+  `positive`, backwards with `negative` (both: the nearer hit), ignoring
+  hits on faces' `front` or `back` sides with `cull` (a culled first hit
+  blocks the ray; `invert_cull` swaps the side for the backward ray) and
+  rays longer than `limit`; vertices whose rays miss stay, with a warning.
+  `nearest_vertex` snaps to the closest target vertex.
+- `offset` is kept along the line from the surface point back to the
+  vertex, as `snap` says: `on_surface` towards the vertex's original
+  position (a vertex already on the surface gets none), `outside_surface`
+  towards the target's outside, `above_surface` along the target's smooth
+  normal; `inside` leaves vertices at least `offset` inside the target and
+  moves the rest to `offset` inside, `outside` the same outside. Inside and
+  outside come from the target's face orientation, so the target should
+  be closed and consistently wound for those two. `nearest_vertex` has no
+  `snap` (its offset is always towards the original position), and the
+  project-only fields are refused with other modes.
+- Not supported: Blender's Target Normal Project mode, the projection's
+  temporary subdivision levels and auxiliary target, and vertex groups.
+
+A `wireframe` modifier turns every face edge into a thin four-sided strut,
+as Blender's Wireframe modifier: each vertex gets two shell vertices on its
+normal (`thickness` apart; `offset` in [-1, 1] puts the struts inside, -1,
+centred, 0, or outside, 1), each face corner one vertex inset into its face
+(with `even_thickness` at distance `thickness / 2` from both corner edges,
+else along the corner's bisector), and each face edge two quads, so an
+edge between two faces becomes a closed tube. `boundary` closes the struts
+along open borders; `relative_thickness` scales the thickness at each
+vertex by the mean length of its edges; `replace_original` false keeps the
+input faces too. The result has exactly `2 x face corners` faces, plus
+`2 x boundary edges` with `boundary`, plus the input's faces when they are
+kept (4 per edge on a closed mesh), and that is the face budget's estimate.
+Vertex layers follow each new vertex's input vertex, UVs are read from the
+source face, materials come from the source face. Not supported: crease
+edges, material offset and vertex groups.
+
+```json
+[
+  {"op":"create_primitive","kind":"uv_sphere","name":"body","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"sleeve","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"sleeve","modifier":{"type":"shrinkwrap","target":"body","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"cage","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"cage","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"cage","modifier":{"type":"wireframe","thickness":0.04}}
 ]
 ```
 

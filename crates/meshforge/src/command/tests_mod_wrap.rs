@@ -274,3 +274,39 @@ fn wireframe_modifier_counts_and_budget() {
     );
     assert_eq!(s.object("g").unwrap().mesh.num_faces(), 80800);
 }
+
+/// The command-api.md example, run as written.
+#[test]
+fn doc_example_runs() {
+    let mut s = Session::new();
+    let out = s.apply_json(
+        r#"[
+  {"op":"create_primitive","kind":"uv_sphere","name":"body","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"sleeve","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"sleeve","modifier":{"type":"shrinkwrap","target":"body","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"cage","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"cage","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"cage","modifier":{"type":"wireframe","thickness":0.04}}
+]"#,
+    );
+    assert!(out.contains(r#""ok":true"#), "{out}");
+    for name in ["sleeve", "cage"] {
+        let info = s.object(name).unwrap().modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none()),
+            "{name}: {:?}",
+            info.stages
+        );
+    }
+    let body = s.object("body").unwrap().evaluated();
+    let ft = FitTarget::new(&body).unwrap();
+    let sleeve = s.object("sleeve").unwrap().evaluated();
+    for v in sleeve.vertices() {
+        let d = ft.nearest(sleeve.position(v)).unwrap().dist;
+        assert!((d - 0.01).abs() < 1e-4, "{d}");
+    }
+    let cage = s.object("cage").unwrap().evaluated();
+    // 24 quads after one subdivide: 96 corners, 2 faces each.
+    assert_eq!(cage.num_faces(), 192);
+    assert!(cage.boundary_loops().is_empty());
+}
