@@ -2729,7 +2729,8 @@ impl Session {
             #[cfg(feature = "boolean")]
             Command::Boolean { object, with, mode } => {
                 // The face budget was checked in `predict` before dispatch;
-                // the op also enforces it strictly after the intersection pass.
+                // the op also enforces it strictly, stopping the intersection pass
+                // as soon as it is exceeded.
                 let idx = self.require(&object)?;
                 let widx = self.require(&with)?;
                 let mut other = self.objects[widx].mesh.clone();

@@ -368,7 +368,16 @@ fn tri_tri(ctx: &Ctx, ta: u32, tb: u32, out: &mut Hits) {
 }
 
 /// Broad phase (BVH over B in grid units) plus exact pair tests.
-pub(crate) fn find_hits(ctx: &Ctx) -> Hits {
+///
+/// With `max_pts`, the pass stops as soon as it has proven that more than
+/// `max_pts` point records exist and returns `None`; otherwise (and always
+/// without a cap) it returns every hit. The decision is deterministic: the
+/// pass stops only on a count of records it really found, so it refuses
+/// exactly when the full pass would have more than `max_pts` records,
+/// whatever the thread timing. Records kept in memory stay below about
+/// `max_pts` plus a small allowance per worker thread.
+pub(crate) fn find_hits(ctx: &Ctx, max_pts: Option<usize>) -> Option<Hits> {
+    use std::sync::atomic::{AtomicUsize, Ordering as AO};
     let [a, b] = ctx.ops;
     let to_f = |p: &P3| p.map(|x| x as f32);
     let bpos: Vec<[f32; 3]> = b.pos.iter().map(to_f).collect();
@@ -385,11 +394,23 @@ pub(crate) fn find_hits(ctx: &Ctx) -> Hits {
         })
         .collect();
     let bvh = Bvh::new(&bpos, &btris);
+    // Records found so far by all chunks (flushed in small steps), only
+    // kept with a cap. It never exceeds the true total, so going over the
+    // cap proves the full pass would too.
+    let found = AtomicUsize::new(0);
+    // A chunk publishes its count at least every FLUSH records.
+    const FLUSH: usize = 64;
     // Snapped coordinates are < 2^29; f32 rounds them by < 2^5.
     const PAD: f32 = 64.0;
-    let run = |range: std::ops::Range<usize>| -> Hits {
+    let run = |range: std::ops::Range<usize>| -> Option<Hits> {
         let mut out = Hits::default();
         let mut cand = Vec::new();
+        let mut flushed = 0usize;
+        if let Some(cap) = max_pts {
+            if found.load(AO::Relaxed) > cap {
+                return None;
+            }
+        }
         for ta in range {
             if a.planes[ta].is_degenerate() {
                 continue;
@@ -406,33 +427,66 @@ pub(crate) fn find_hits(ctx: &Ctx) -> Hits {
             cand.clear();
             bvh.for_each_box_overlap(mn, mx, |t| cand.push(t));
             out.pairs_tested += cand.len();
-            for &tb in &cand {
-                tri_tri(ctx, ta as u32, tb, &mut out);
+            match max_pts {
+                None => {
+                    for &tb in &cand {
+                        tri_tri(ctx, ta as u32, tb, &mut out);
+                    }
+                }
+                Some(cap) => {
+                    for &tb in &cand {
+                        tri_tri(ctx, ta as u32, tb, &mut out);
+                        let n = out.pts.len();
+                        if n - flushed >= FLUSH {
+                            found.fetch_add(n - flushed, AO::Relaxed);
+                            flushed = n;
+                        }
+                        if n > cap || found.load(AO::Relaxed) > cap {
+                            found.fetch_add(n - flushed, AO::Relaxed);
+                            return None;
+                        }
+                    }
+                }
             }
         }
-        out
+        if max_pts.is_some() {
+            found.fetch_add(out.pts.len() - flushed, AO::Relaxed);
+        }
+        Some(out)
     };
     let n = a.tris.len();
     const CHUNK: usize = 512;
     #[cfg(feature = "rayon")]
-    {
+    let parts: Vec<Option<Hits>> = {
         use rayon::prelude::*;
-        let parts: Vec<Hits> = (0..n.div_ceil(CHUNK))
+        (0..n.div_ceil(CHUNK))
             .into_par_iter()
             .map(|c| run(c * CHUNK..((c + 1) * CHUNK).min(n)))
-            .collect();
-        let mut all = Hits::default();
-        for p in parts {
-            all.append(p);
-        }
-        all
-    }
+            .collect()
+    };
     #[cfg(not(feature = "rayon"))]
-    {
-        let mut all = Hits::default();
+    let parts: Vec<Option<Hits>> = {
+        let mut parts = Vec::new();
         for c in 0..n.div_ceil(CHUNK) {
-            all.append(run(c * CHUNK..((c + 1) * CHUNK).min(n)));
+            let p = run(c * CHUNK..((c + 1) * CHUNK).min(n));
+            let stop = p.is_none();
+            parts.push(p);
+            if stop {
+                break;
+            }
         }
-        all
+        parts
+    };
+    let mut all = Hits::default();
+    let mut total = 0usize;
+    for p in parts {
+        let p = p?;
+        total += p.pts.len();
+        all.append(p);
     }
+    // Every chunk finished: the count is exact.
+    if max_pts.is_some_and(|cap| total > cap) {
+        return None;
+    }
+    Some(all)
 }

@@ -333,7 +333,8 @@ pub(crate) fn uv_unwrap(
 
 /// Replaces `mesh` by `mesh <mode> other` (both closed). Renumbers everything:
 /// no old id survives, so the selection is cleared. `max_faces` is a strict
-/// output bound checked before re-triangulating.
+/// output bound, also enforced during the intersection pass (which stops
+/// once it is exceeded), before re-triangulating.
 #[cfg(feature = "boolean")]
 pub(crate) fn boolean(
     mesh: &mut Mesh,

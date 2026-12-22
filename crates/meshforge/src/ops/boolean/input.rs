@@ -137,6 +137,12 @@ pub(crate) fn grid_scale(a: &Mesh, b: &Mesh) -> f64 {
     2f64.powi(COORD_BITS - e)
 }
 
+/// Number of triangles [`Operand::new`] makes of `m` (`degree - 2` per
+/// face), counted without building anything.
+pub(crate) fn tri_count(m: &Mesh) -> usize {
+    m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum()
+}
+
 /// Number of boundary half-edges (0 for a closed mesh).
 pub(crate) fn boundary_halfedges(m: &Mesh) -> usize {
     m.halfedges().filter(|&h| m.is_boundary_halfedge(h)).count()

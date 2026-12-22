@@ -925,7 +925,8 @@ the result's ids are new. Rules:
   stage of an object with a boolean modifier is held to `max_faces` as it
   runs: each stage's real output is checked (array, subdivide and the
   others are also predicted from their real input, and a boolean's work
-  is capped at 16 x `max_faces`, at least 65,536 triangles). A stage
+  is capped at 16 x `max_faces`, at least 65,536 triangles; the cap
+  stops the boolean's intersection pass as soon as it is passed). A stage
   over it passes its input through with an error, and the reply's
   `warnings` name it, again on each command that edits or rebinds that
   object (an operand change, `set_limits`, undo, redo) while the refusal stands. An operand
@@ -2007,6 +2008,11 @@ is open (has boundary edges), with a hint: `merge_by_distance` welds
 cracks, `solidify` gives a sheet thickness, or rebuild the part from closed
 primitives. `op_failed` if an operand intersects itself; `invalid_argument`
 (field `with`) if the result could exceed the face limit.
+The op also holds a strict bound to `max_faces` while it runs (the
+triangles of both operands plus 12 per intersection point): the
+intersection pass stops as soon as it is over, so dense, overlapping or
+coplanar operands are refused quickly with little memory instead of
+computing millions of crossings.
 
 ### checkpoint / restore / list_checkpoints / drop_checkpoint
 

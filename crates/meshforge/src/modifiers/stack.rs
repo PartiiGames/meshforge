@@ -923,8 +923,9 @@ pub fn predict_boolean_faces(mesh: &Mesh, operand: &Mesh) -> usize {
 /// boolean's own bound counts the triangles of both whole operands plus
 /// 12 per intersection point, several times a typical result (a host of
 /// quads counts twice), so it only caps work; the limit itself is checked
-/// on the stage's real output. The cap is checked after the boolean's
-/// intersection pass, which it does not bound.
+/// on the stage's real output. The cap also bounds the boolean's
+/// intersection pass, which stops as soon as its points push the bound over
+/// the cap.
 pub(crate) const BOOLEAN_WORK_FACTOR: usize = 16;
 
 /// The least work cap: a small boolean (a 256-segment bore through a cube

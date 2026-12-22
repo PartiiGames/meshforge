@@ -103,8 +103,14 @@ pub struct BooleanOptions {
     /// Improve the shape of new triangles with Delaunay flips (default `true`).
     pub delaunay: bool,
     /// Refuse with [`BooleanError::BudgetExceeded`] if a rigorous upper bound
-    /// on the output face count, computed after the intersection pass but
-    /// before re-triangulating, exceeds this. `None` (default): no limit.
+    /// on the output face count exceeds this. The bound is the triangle
+    /// count of both operands plus 12 per intersection point record. The
+    /// operands' triangles are checked before any work, and the intersection
+    /// pass stops as soon as its records push the bound over the limit, so
+    /// the limit also bounds the time and memory of the intersection pass
+    /// (dense, overlapping or coplanar inputs can otherwise make up to
+    /// `tris(A) · tris(B)` points). Results are unchanged whenever the limit
+    /// is not hit. `None` (default): no limit.
     pub max_faces: Option<usize>,
 }
 
@@ -156,7 +162,10 @@ pub enum BooleanError {
     SelfIntersecting,
     /// The output could exceed `max_faces`.
     BudgetExceeded {
-        /// Upper bound on the output face count.
+        /// Upper bound on the output face count. When the refusal came
+        /// before the intersection pass finished, this is the bound reached
+        /// when it stopped (above `limit`, the same with any thread count);
+        /// the full bound is at least this.
         estimated_faces: usize,
         /// The limit.
         limit: usize,
@@ -237,10 +246,9 @@ pub struct BooleanOutput {
 /// solids grows like the square root of the face counts. It is an estimate,
 /// not a hard bound: a strict bound is quadratic (`tris(a)·tris(b)`) and
 /// useless for budgeting. [`BooleanOptions::max_faces`] applies a strict bound
-/// after the intersection pass, before re-triangulating.
+/// during the intersection pass, before re-triangulating.
 pub fn predict_faces(a: &Mesh, b: &Mesh) -> usize {
-    let tris = |m: &Mesh| -> usize { m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum() };
-    let (ta, tb) = (tris(a), tris(b));
+    let (ta, tb) = (input::tri_count(a), input::tri_count(b));
     let cross = ((ta as f64) * (tb as f64)).sqrt().ceil() as usize;
     a.num_faces() + b.num_faces() + 8 * cross
 }
@@ -357,6 +365,19 @@ pub fn boolean_with_report(
             });
         }
     }
+    // Strict bound: an input triangle with n inserted points becomes at most
+    // 2n + 1 triangles, and each point record reaches at most 6 triangles,
+    // so the output has at most tris(A) + tris(B) + 12 * records faces.
+    // The input triangles alone are counted before any work.
+    if let Some(limit) = opts.max_faces {
+        let base = input::tri_count(a).saturating_add(input::tri_count(b));
+        if base > limit {
+            return Err(BooleanError::BudgetExceeded {
+                estimated_faces: base,
+                limit,
+            });
+        }
+    }
     let scale = input::grid_scale(a, b);
     let (oa, ob) = join(|| Operand::new(a, scale), || Operand::new(b, scale));
     let ops = [oa, ob];
@@ -366,17 +387,31 @@ pub fn boolean_with_report(
         ops: [&ops[0], &ops[1]],
         nva,
     };
-    let hits = intersect::find_hits(&ctx);
+    let base = ops[0].tris.len() + ops[1].tris.len();
+    // The most point records the cap allows; the intersection pass stops
+    // as soon as it has found more.
+    let max_pts = opts.max_faces.map(|limit| limit.saturating_sub(base) / 12);
+    let Some(hits) = intersect::find_hits(&ctx, max_pts) else {
+        let limit = opts.max_faces.unwrap_or(usize::MAX);
+        // The bound the first record over the cap gives (deterministic,
+        // whichever thread found it): the true bound is at least this.
+        let reached = max_pts.map_or(usize::MAX, |m| {
+            base.saturating_add(m.saturating_add(1).saturating_mul(12))
+        });
+        return Err(BooleanError::BudgetExceeded {
+            estimated_faces: reached.max(limit.saturating_add(1)),
+            limit,
+        });
+    };
     let mut stats = BooleanStats {
         pairs_tested: hits.pairs_tested,
         ..Default::default()
     };
-
-    // Strict bound: an input triangle with n inserted points becomes at most
-    // 2n + 1 triangles, and each point record reaches at most 6 triangles.
-    let bound = ops[0].tris.len() + ops[1].tris.len() + 12 * hits.pts.len();
+    let bound = base + 12 * hits.pts.len();
     stats.face_bound = bound;
     if let Some(limit) = opts.max_faces {
+        // find_hits refuses any pass over the cap; this catches only an
+        // operand whose triangles alone exceed it.
         if bound > limit {
             return Err(BooleanError::BudgetExceeded {
                 estimated_faces: bound,

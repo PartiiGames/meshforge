@@ -626,3 +626,138 @@ fn random_transforms_regression_cube_sphere_neck() {
     assert_eq!(u.euler_characteristic(), 4);
     assert_no_self_intersections(&u, 1000, "cube/sphere neck union");
 }
+
+/// The unit box `[0,1]^3` with its top and bottom split into `2n` long thin
+/// triangles (strips across x; across y with `swap`). Two such boxes, one
+/// swapped, have coplanar tops whose triangles all cross each other: the
+/// intersection pass makes on the order of `n^2` points.
+pub(crate) fn strip_box(n: u32, swap: bool) -> Mesh {
+    let mut p: Vec<Point3> = Vec::new();
+    // v(i, y, z): x = i/n, y and z in {0, 1}.
+    let v = |i: u32, y: u32, z: u32| 4 * i + 2 * y + z;
+    for i in 0..=n {
+        for y in 0..2 {
+            for z in 0..2 {
+                let x = i as f32 / n as f32;
+                let (x, y) = if swap { (y as f32, x) } else { (x, y as f32) };
+                p.push([x, y, z as f32]);
+            }
+        }
+    }
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for i in 0..n {
+        let (a, b, c, d) = (v(i, 0, 1), v(i + 1, 0, 1), v(i + 1, 1, 1), v(i, 1, 1));
+        f.push(vec![a, b, c]);
+        f.push(vec![a, c, d]);
+        let (a, b, c, d) = (v(i, 0, 0), v(i + 1, 0, 0), v(i + 1, 1, 0), v(i, 1, 0));
+        f.push(vec![a, c, b]);
+        f.push(vec![a, d, c]);
+        f.push(vec![v(i, 0, 0), v(i + 1, 0, 0), v(i + 1, 0, 1), v(i, 0, 1)]);
+        f.push(vec![v(i, 1, 0), v(i, 1, 1), v(i + 1, 1, 1), v(i + 1, 1, 0)]);
+    }
+    f.push(vec![v(0, 0, 0), v(0, 0, 1), v(0, 1, 1), v(0, 1, 0)]);
+    f.push(vec![v(n, 0, 0), v(n, 1, 0), v(n, 1, 1), v(n, 0, 1)]);
+    if swap {
+        // Swapping x and y mirrors the box: restore the outward winding.
+        for face in &mut f {
+            face.reverse();
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn strip_boxes_are_closed_and_cross_densely() {
+    let (a, b) = (strip_box(12, false), strip_box(12, true));
+    for m in [&a, &b] {
+        m.validate().unwrap();
+        assert!(m.boundary_loops().is_empty());
+        assert!((volume(m) - 1.0).abs() < 1e-6, "{}", volume(m));
+    }
+    let r = boolean_with_report(&a, &b, BooleanOp::Union, &opts()).unwrap();
+    check(&r.mesh, "strip union");
+    // Many more points than triangles: the tops cross pairwise.
+    assert!(r.stats.new_points > 4 * 12 * 12, "{:?}", r.stats);
+}
+
+/// The cap refuses exactly when the full pass's bound is over it, and a
+/// result under the cap is the uncapped result, bit for bit.
+#[test]
+fn cap_refuses_exactly_at_the_bound() {
+    let cases = [
+        (strip_box(24, false), strip_box(24, true)),
+        (
+            Mesh::uv_sphere(1.0, 32, 16),
+            moved(Mesh::uv_sphere(1.0, 32, 16), [0.5, 0.0, 0.0]),
+        ),
+        (Mesh::cube(2.0), moved(Mesh::cube(2.0), [1.0, 0.5, 0.25])),
+        (Mesh::cube(2.0), Mesh::cube(2.0)),
+    ];
+    for (k, (a, b)) in cases.iter().enumerate() {
+        for op in [BooleanOp::Union, BooleanOp::Difference, BooleanOp::Intersection] {
+            let free = boolean_with_report(a, b, op, &opts()).unwrap();
+            let bound = free.stats.face_bound;
+            let at = BooleanOptions {
+                max_faces: Some(bound),
+                ..opts()
+            };
+            let capped = boolean_with_report(a, b, op, &at).unwrap();
+            assert!(capped.mesh == free.mesh, "case {k} {op:?}: capped result differs");
+            assert_eq!(capped.stats, free.stats, "case {k} {op:?}");
+            assert_eq!(capped.warnings, free.warnings, "case {k} {op:?}");
+            let under = BooleanOptions {
+                max_faces: Some(bound - 1),
+                ..opts()
+            };
+            match boolean_with_report(a, b, op, &under) {
+                Err(BooleanError::BudgetExceeded {
+                    estimated_faces,
+                    limit,
+                }) => {
+                    assert_eq!(limit, bound - 1);
+                    assert!(estimated_faces > limit && estimated_faces <= bound, "case {k}");
+                }
+                r => panic!("case {k} {op:?}: expected a refusal, got {:?}", r.map(|o| o.stats)),
+            }
+        }
+    }
+}
+
+/// Two dense coplanar strip boxes would make millions of points; with a
+/// cap the pass stops early, the same way every time.
+#[test]
+fn dense_coplanar_operands_are_refused_early() {
+    let (a, b) = (strip_box(1000, false), strip_box(1000, true));
+    let limit = 200_000;
+    let o = BooleanOptions {
+        max_faces: Some(limit),
+        ..opts()
+    };
+    let base = input::tri_count(&a) + input::tri_count(&b);
+    let want = base + 12 * ((limit - base) / 12 + 1);
+    for _ in 0..3 {
+        match boolean(&a, &b, BooleanOp::Union, &o) {
+            Err(BooleanError::BudgetExceeded {
+                estimated_faces,
+                limit: l,
+            }) => {
+                assert_eq!(l, limit);
+                assert_eq!(estimated_faces, want);
+            }
+            r => panic!("expected a refusal, got {:?}", r.map(|m| m.num_faces())),
+        }
+    }
+    // Operands whose triangles alone are over the cap are refused before
+    // any work, with their triangle count.
+    let small = BooleanOptions {
+        max_faces: Some(base - 1),
+        ..opts()
+    };
+    assert_eq!(
+        boolean(&a, &b, BooleanOp::Union, &small),
+        Err(BooleanError::BudgetExceeded {
+            estimated_faces: base,
+            limit: base - 1
+        })
+    );
+}
