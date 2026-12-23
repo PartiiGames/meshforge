@@ -10,6 +10,7 @@ mod array;
 mod cast;
 pub mod deform;
 pub mod lattice;
+mod moved;
 mod shrinkwrap;
 mod smooth;
 mod solidify;

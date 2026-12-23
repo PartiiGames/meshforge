@@ -25,12 +25,13 @@
 
 use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
 use super::weld::weld_from;
-use super::{cast, smooth, CastOptions, CastShape, WeldMode};
+use super::{CastOptions, CastShape, WeldMode};
 use super::{CullFace, SnapMode, WireframeOptions, WrapMethod, WrapOptions};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::hash::FxHasher;
-use crate::math::{add, Vec3};
-use crate::mesh::Mesh;
+use super::moved::{split, StageMesh, Topo};
+use crate::math::{add, Point3, Vec3};
+use crate::mesh::{Mesh, DEAD};
 use crate::ops::bevel::assemble::Out;
 use crate::ops::{self, BevelOptions, WidthMode};
 use std::hash::Hasher;
@@ -592,24 +593,34 @@ fn check_stage(kind: &ModifierKind, m: &Mesh) -> Result<(), Vec<crate::mesh::Val
         | ModifierKind::Wave(_)
         | ModifierKind::Shrinkwrap { .. }
         | ModifierKind::Smooth { .. }
-        | ModifierKind::Cast { .. } => {
-            let bad: Vec<_> = m
-                .v_he
-                .iter()
-                .zip(&m.pos)
-                .enumerate()
-                .filter(|(_, (&h, p))| h != crate::mesh::DEAD && !p.iter().all(|c| c.is_finite()))
-                .take(64)
-                .map(|(v, _)| crate::mesh::ValidationError::NonFinitePosition(v as u32))
-                .collect();
-            if bad.is_empty() {
-                Ok(())
-            } else {
-                Err(bad)
-            }
-        }
+        | ModifierKind::Cast { .. } => finite_positions(&m.v_he, &m.pos),
         _ => m.validate(),
     }
+}
+
+/// [`check_stage`] for the move-only kinds: every live position finite.
+fn finite_positions(
+    v_he: &[u32],
+    pos: &[Point3],
+) -> Result<(), Vec<crate::mesh::ValidationError>> {
+    let bad: Vec<_> = v_he
+        .iter()
+        .zip(pos)
+        .enumerate()
+        .filter(|(_, (&h, p))| h != DEAD && !p.iter().all(|c| c.is_finite()))
+        .take(64)
+        .map(|(v, _)| crate::mesh::ValidationError::NonFinitePosition(v as u32))
+        .collect();
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad)
+    }
+}
+
+/// A stage error for an output that failed [`check_stage`].
+fn invalid_stage(errs: &[crate::mesh::ValidationError]) -> String {
+    format!("left an invalid mesh: {:?}", &errs[..errs.len().min(4)])
 }
 
 /// The static field name of a lattice parameter error (`points[3].index`
@@ -1445,39 +1456,13 @@ impl Modifier for ModifierKind {
                     (None, _) => out.warnings.push(weld_none_warning(*distance, *mode)),
                 }
             }
-            ModifierKind::Smooth {
-                factor,
-                repeat,
-                axes,
-            } => {
-                let axes = axes_mask(axes.as_deref()).map_err(|e| e.reason)?;
-                let movable = smooth(mesh, *factor, *repeat, axes);
-                if movable == 0 || *repeat == 0 || *factor == 0.0 {
-                    out.warnings.push(
-                        if *repeat == 0 || *factor == 0.0 {
-                            "repeat or factor is 0; nothing to smooth"
-                        } else {
-                            "no vertex has an edge; nothing to smooth"
-                        }
-                        .into(),
-                    );
-                } else {
+            ModifierKind::Smooth { .. } | ModifierKind::Cast { .. } => {
+                let (t, pos) = split(mesh);
+                let (o, strip) = self.move_body(t, pos)?;
+                if strip {
                     strip_normals(mesh);
                 }
-            }
-            ModifierKind::Cast { .. } => {
-                let o = self.cast_options().map_err(|e| e.reason)?;
-                let r = cast(mesh, &o);
-                if o.factor == 0.0 {
-                    out.warnings.push("factor is 0; nothing to cast".into());
-                } else if r.moved == 0 {
-                    out.warnings.push(
-                        "no vertex is inside the radius and off the centre; nothing to cast"
-                            .into(),
-                    );
-                } else {
-                    strip_normals(mesh);
-                }
+                return Ok(o);
             }
             ModifierKind::Shrinkwrap { target, .. } => {
                 return Err(format!(
@@ -1507,6 +1492,91 @@ impl Modifier for ModifierKind {
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
         Ok(out)
+    }
+}
+
+impl ModifierKind {
+    /// True if this stage only moves vertices and runs on positions alone
+    /// ([`StageMesh`]): simple_deform, lattice, smooth, cast, a wave that
+    /// does not move along vertex normals and a shrinkwrap that does not
+    /// project along them. Those two read the input's vertex normals, so
+    /// they take the whole-mesh path like every other kind.
+    fn moves_positions_only(&self) -> bool {
+        match self {
+            ModifierKind::SimpleDeform(_)
+            | ModifierKind::Lattice(_)
+            | ModifierKind::Smooth { .. }
+            | ModifierKind::Cast { .. } => true,
+            ModifierKind::Wave(p) => !p.along_normals,
+            ModifierKind::Shrinkwrap { .. } => wrap_on_positions(self),
+            _ => false,
+        }
+    }
+
+    /// The body of a move-only kind other than shrinkwrap
+    /// ([`moves_positions_only`](Self::moves_positions_only)), after
+    /// [`validate`](Self::validate): positions `pos` over topology `t`
+    /// move; returns the report and whether stored normals and tangents go
+    /// (the caller strips them). [`Modifier::apply`] runs smooth and cast
+    /// through this too.
+    fn move_body(&self, t: Topo<'_>, pos: &mut Vec<Point3>) -> Result<(ModifierOutput, bool), String> {
+        let mut out = ModifierOutput::default();
+        let strip = match self {
+            ModifierKind::SimpleDeform(p) => {
+                let r = super::deform::simple_deform_pos(t, pos, p)?;
+                out.warnings = r.warnings;
+                r.moved
+            }
+            ModifierKind::Lattice(p) => {
+                let r = super::lattice::lattice_pos(t, pos, p, 32)?;
+                out.warnings = r.warnings;
+                r.moved
+            }
+            ModifierKind::Wave(p) if !p.along_normals => {
+                let r = super::deform::wave_pos(t, pos, p, None)?;
+                out.warnings = r.warnings;
+                r.moved
+            }
+            ModifierKind::Smooth {
+                factor,
+                repeat,
+                axes,
+            } => {
+                let axes = axes_mask(axes.as_deref()).map_err(|e| e.reason)?;
+                let movable = super::smooth::smooth_pos(t, pos, *factor, *repeat, axes);
+                if movable == 0 || *repeat == 0 || *factor == 0.0 {
+                    out.warnings.push(
+                        if *repeat == 0 || *factor == 0.0 {
+                            "repeat or factor is 0; nothing to smooth"
+                        } else {
+                            "no vertex has an edge; nothing to smooth"
+                        }
+                        .into(),
+                    );
+                    false
+                } else {
+                    true
+                }
+            }
+            ModifierKind::Cast { .. } => {
+                let o = self.cast_options().map_err(|e| e.reason)?;
+                let r = super::cast::cast_points(pos, |v| t.v_he[v] != DEAD, &o);
+                if o.factor == 0.0 {
+                    out.warnings.push("factor is 0; nothing to cast".into());
+                    false
+                } else if r.moved == 0 {
+                    out.warnings.push(
+                        "no vertex is inside the radius and off the centre; nothing to cast"
+                            .into(),
+                    );
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => return Err(format!("{}: not a move-only modifier", self.type_name())),
+        };
+        Ok((out, strip))
     }
 }
 
@@ -1704,6 +1774,16 @@ fn apply_shrinkwrap(
     kind: &ModifierKind,
     operand: &Operand,
 ) -> Result<ModifierOutput, String> {
+    shrinkwrap_stage(kind, operand, |t, o, name, out| wrap_meshes(mesh, t, o, name, out))
+}
+
+/// A shrinkwrap stage's checks around `wrap(target, options, name, out)`,
+/// which moves the vertices.
+fn shrinkwrap_stage(
+    kind: &ModifierKind,
+    operand: &Operand,
+    wrap: impl FnOnce(&Mesh, &WrapOptions, &str, &mut ModifierOutput) -> Result<(), String>,
+) -> Result<ModifierOutput, String> {
     let o = kind
         .wrap_options()
         .map_err(|e| format!("{}: {}", e.field, e.reason))?;
@@ -1729,8 +1809,73 @@ fn apply_shrinkwrap(
         ));
         return Ok(out);
     }
-    wrap_meshes(mesh, t, &o, name, &mut out)?;
+    wrap(t, &o, name, &mut out)?;
     Ok(out)
+}
+
+/// The shrinkwrap stage on positions `pos` over topology `t` (see
+/// [`ModifierKind::moves_positions_only`]); the bool: stored normals go.
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+fn shrinkwrap_on_positions(
+    kind: &ModifierKind,
+    t: Topo<'_>,
+    pos: &mut [Point3],
+    operand: &Operand,
+) -> Result<(ModifierOutput, bool), String> {
+    let mut strip = false;
+    let out = shrinkwrap_stage(kind, operand, |target, o, name, out| {
+        let r = super::shrinkwrap::shrinkwrap_pos(t, pos, target, o);
+        strip = wrap_report(&r, t.live, name, out);
+        Ok(())
+    })?;
+    Ok((out, strip))
+}
+
+#[cfg(not(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+)))]
+fn shrinkwrap_on_positions(
+    _kind: &ModifierKind,
+    _t: Topo<'_>,
+    _pos: &mut [Point3],
+    _operand: &Operand,
+) -> Result<(ModifierOutput, bool), String> {
+    Err("shrinkwrap modifiers need one of meshforge's `cloth`, `command`, `weights`, `boolean` or `decimate` features (for the closest-point queries)".into())
+}
+
+/// True if a shrinkwrap stage can run on positions alone: the wrap is
+/// built in, the options are valid and it needs no vertex normals.
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+fn wrap_on_positions(kind: &ModifierKind) -> bool {
+    kind.wrap_options()
+        .is_ok_and(|o| !super::shrinkwrap::wrap_needs_normals(&o))
+}
+
+#[cfg(not(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+)))]
+fn wrap_on_positions(_kind: &ModifierKind) -> bool {
+    false
 }
 
 #[cfg(any(
@@ -1748,10 +1893,22 @@ fn wrap_meshes(
     out: &mut ModifierOutput,
 ) -> Result<(), String> {
     let r = super::shrinkwrap_to(mesh, t, o);
-    if r.moved > 0 {
+    if wrap_report(&r, mesh.num_vertices(), name, out) {
         strip_normals(mesh);
     }
-    let live = mesh.num_vertices();
+    Ok(())
+}
+
+/// A wrap's warnings (`live`: the input's live vertices); true if any
+/// vertex moved (stored normals go).
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+fn wrap_report(r: &super::WrapReport, live: usize, name: &str, out: &mut ModifierOutput) -> bool {
     if r.missed > 0 && r.missed == live {
         out.warnings.push(format!(
             "no vertex's ray hits target '{name}', so nothing moved (check axis, positive/negative, cull and limit)"
@@ -1762,7 +1919,7 @@ fn wrap_meshes(
             r.missed
         ));
     }
-    Ok(())
+    r.moved > 0
 }
 
 #[cfg(not(any(
@@ -1866,7 +2023,7 @@ pub struct Evaluation {
 #[derive(Clone, Debug)]
 struct Cached {
     key: u64,
-    mesh: Arc<Mesh>,
+    mesh: StageMesh,
     out: Result<ModifierOutput, String>,
 }
 
@@ -2226,6 +2383,48 @@ impl ModifierStack {
         Some(Ok((m, out)))
     }
 
+    /// A move-only stage ([`ModifierKind::moves_positions_only`]) on its
+    /// input's positions alone, checked as [`apply_kind`](Self::apply_kind)
+    /// checks it (these kinds keep the face count, so the predicted count
+    /// is the input's): a new positions buffer over the input's mesh.
+    /// `None` for other kinds.
+    fn move_stage(
+        &self,
+        kind: &ModifierKind,
+        input: &StageMesh,
+        base: &Mesh,
+    ) -> Option<Result<(StageMesh, ModifierOutput), String>> {
+        if !kind.moves_positions_only() {
+            return None;
+        }
+        let topo = input.topo(base);
+        if let Some(limit) = self.face_limit() {
+            let f = topo.num_faces();
+            if f > limit {
+                return Some(Err(over_limit(f, limit)));
+            }
+        }
+        let t = Topo::of(topo);
+        let mut pos = super::moved::copy(input.positions(base));
+        let r = match kind {
+            ModifierKind::Shrinkwrap { target, .. } => {
+                shrinkwrap_on_positions(kind, t, &mut pos, &self.operand(target).0)
+            }
+            k => k
+                .validate()
+                .map_err(|e| format!("{}: {}", e.field, e.reason))
+                .and_then(|()| k.move_body(t, &mut pos)),
+        };
+        Some(r.map(|(out, strip)| {
+            let s = StageMesh {
+                over: input.over.clone(),
+                pos: Some(Arc::new(pos)),
+                strip: input.strip || strip,
+            };
+            (s, out)
+        }))
+    }
+
     fn apply_kind(&self, kind: &ModifierKind, m: &mut Mesh) -> Result<ModifierOutput, String> {
         let limit = self.face_limit();
         let over = over_limit;
@@ -2326,12 +2525,27 @@ impl ModifierStack {
         self.entries.insert(to, e);
     }
 
-    /// The meshes the cache holds now, one per cached stage (for memory
-    /// accounting).
+    /// The whole meshes the cache holds now, one per cached stage that has
+    /// a mesh of its own (for memory accounting). A move-only stage keeps
+    /// only its positions over another stage's mesh (or the base):
+    /// [`cached_extra_bytes`](Self::cached_extra_bytes) counts those.
     pub fn cached_meshes(&self) -> Vec<Arc<Mesh>> {
         self.cache
             .lock()
-            .map(|c| c.iter().map(|x| x.mesh.clone()).collect())
+            .map(|c| {
+                c.iter()
+                    .filter(|x| x.mesh.is_whole())
+                    .filter_map(|x| x.mesh.over.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Bytes of the positions buffers the cache's move-only stages hold.
+    pub(crate) fn cached_extra_bytes(&self) -> usize {
+        self.cache
+            .lock()
+            .map(|c| c.iter().map(|x| x.mesh.extra_bytes()).sum())
             .unwrap_or_default()
     }
 
@@ -2360,13 +2574,13 @@ impl ModifierStack {
         if let Some(l) = self.face_limit() {
             key = chain(key, 0x6c69_6d69_7400_0000 ^ l as u64);
         }
-        let mut cur: Option<Arc<Mesh>> = None;
+        let mut cur: Option<StageMesh> = None;
         let mut stages = Vec::with_capacity(n);
         let mut keep: Vec<Cached> = Vec::new();
         for e in &self.entries[..n] {
             let type_name = e.kind.type_name().to_string();
             if !e.enabled {
-                let m = cur.as_deref().unwrap_or(base);
+                let m = cur.as_ref().map_or(base, |c| c.topo(base));
                 stages.push(StageInfo {
                     type_name,
                     enabled: false,
@@ -2386,30 +2600,42 @@ impl ModifierStack {
             let (c, cached) = match hit {
                 Some(c) => (c, true),
                 None => {
-                    let input = cur.as_deref().unwrap_or(base);
-                    let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
-                    // The stage's result: a new mesh, or None when its
-                    // input stands.
-                    let r = match self.weld_stage(&e.kind, input) {
-                        Some(r) => r,
-                        None => {
-                            let mut m = input.clone();
-                            self.apply_kind(&e.kind, &mut m).map(|o| (Some(m), o))
+                    // The stage's input; a failing stage passes it through.
+                    let input = cur.clone().unwrap_or_default();
+                    let (mesh, out) = match self.move_stage(&e.kind, &input, base) {
+                        // Positions only, over the input's mesh.
+                        Some(Ok((s, o))) => {
+                            match finite_positions(&s.topo(base).v_he, s.positions(base)) {
+                                Ok(()) => (s, Ok(o)),
+                                Err(errs) => (input, Err(invalid_stage(&errs))),
+                            }
                         }
-                    };
-                    let (mesh, out) = match r {
-                        Ok((Some(m), o)) => match check_stage(&e.kind, &m) {
-                            Ok(()) => (Arc::new(m), Ok(o)),
-                            Err(errs) => (
-                                pass(),
-                                Err(format!(
-                                    "left an invalid mesh: {:?}",
-                                    &errs[..errs.len().min(4)]
-                                )),
-                            ),
-                        },
-                        Ok((None, o)) => (pass(), Ok(o)),
-                        Err(s) => (pass(), Err(s)),
+                        Some(Err(s)) => (input, Err(s)),
+                        None => {
+                            // The stage's result: a new mesh, or None when
+                            // its input stands.
+                            let welds = matches!(e.kind, ModifierKind::Weld { .. });
+                            let welded = if welds && !input.is_whole() {
+                                self.weld_stage(&e.kind, &input.to_mesh(base))
+                            } else {
+                                self.weld_stage(&e.kind, input.topo(base))
+                            };
+                            let r = match welded {
+                                Some(r) => r,
+                                None => {
+                                    let mut m = input.to_mesh(base);
+                                    self.apply_kind(&e.kind, &mut m).map(|o| (Some(m), o))
+                                }
+                            };
+                            match r {
+                                Ok((Some(m), o)) => match check_stage(&e.kind, &m) {
+                                    Ok(()) => (StageMesh::full(Arc::new(m)), Ok(o)),
+                                    Err(errs) => (input, Err(invalid_stage(&errs))),
+                                },
+                                Ok((None, o)) => (input, Ok(o)),
+                                Err(s) => (input, Err(s)),
+                            }
+                        }
                     };
                     (Cached { key, mesh, out }, false)
                 }
@@ -2418,11 +2644,12 @@ impl ModifierStack {
                 Ok(o) => (None, o.warnings.clone()),
                 Err(s) => (Some(s.clone()), Vec::new()),
             };
+            let m = c.mesh.topo(base);
             stages.push(StageInfo {
                 type_name,
                 enabled: true,
-                faces: c.mesh.num_faces(),
-                vertices: c.mesh.num_vertices(),
+                faces: m.num_faces(),
+                vertices: m.num_vertices(),
                 cached,
                 error,
                 warnings,
@@ -2430,6 +2657,24 @@ impl ModifierStack {
             cur = Some(c.mesh.clone());
             keep.push(c);
         }
+        let mesh = match cur {
+            None => Arc::new(base.clone()),
+            Some(StageMesh {
+                over: Some(m),
+                pos: None,
+                strip: false,
+            }) => m,
+            Some(s) => {
+                // The result needs a mesh of its own: build it once and keep
+                // it as the last stage's entry (`cur` is that entry's), so
+                // the next evaluation returns it as is.
+                drop(s);
+                let last = keep.last_mut().expect("the last stage is kept");
+                let m = std::mem::take(&mut last.mesh).into_arc(base);
+                last.mesh = StageMesh::full(m.clone());
+                m
+            }
+        };
         // Keep this evaluation's stages, plus older ones up to a small cap
         // (so toggling back and forth stays cheap).
         for old in cache.drain(..) {
@@ -2441,7 +2686,6 @@ impl ModifierStack {
             }
         }
         *cache = keep;
-        let mesh = cur.unwrap_or_else(|| Arc::new(base.clone()));
         Evaluation { mesh, stages }
     }
 
@@ -2452,8 +2696,7 @@ impl ModifierStack {
         let e = self.entries.get(index).ok_or("no such modifier")?;
         let mut m = base.clone();
         let out = self.apply_kind(&e.kind, &mut m)?;
-        check_stage(&e.kind, &m)
-            .map_err(|errs| format!("left an invalid mesh: {:?}", &errs[..errs.len().min(4)]))?;
+        check_stage(&e.kind, &m).map_err(|errs| invalid_stage(&errs))?;
         *base = m;
         self.entries.remove(index);
         Ok(out)
@@ -2478,6 +2721,8 @@ mod tests_boolean;
 mod blender_probe;
 #[cfg(test)]
 mod tests_weld;
+#[cfg(test)]
+mod tests_moved;
 
 #[cfg(test)]
 mod deform_check_tests {
