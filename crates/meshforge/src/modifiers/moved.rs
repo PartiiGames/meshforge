@@ -94,6 +94,7 @@ impl StageMesh {
 
     /// Positions bytes this stage holds beyond its `over` mesh (for memory
     /// accounting).
+    #[cfg(feature = "command")]
     pub fn extra_bytes(&self) -> usize {
         self.pos.as_ref().map_or(0, |p| p.len() * core::mem::size_of::<Point3>())
     }

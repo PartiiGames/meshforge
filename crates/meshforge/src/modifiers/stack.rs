@@ -2545,7 +2545,9 @@ impl ModifierStack {
             .unwrap_or_default()
     }
 
-    /// Bytes of the positions buffers the cache's move-only stages hold.
+    /// Bytes of the positions buffers the cache's move-only stages hold
+    /// (the session's memory accounting).
+    #[cfg(feature = "command")]
     pub(crate) fn cached_extra_bytes(&self) -> usize {
         self.cache
             .lock()
