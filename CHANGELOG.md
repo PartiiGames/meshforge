@@ -19,11 +19,11 @@ For game code written against rc.1, the short upgrade guide is
   follow Blender's modifiers of the same names, measured against Blender
   5.0.1 as a black box. Like every stage they are also one-shot edits
   through `apply_modifier`.
-  - `weld` merges vertices strictly closer than `distance`, greedily in
-    id order (`all`, not transitive, unlike `merge`), or along edges
-    (`connected`: in edge order, an edge joins the groups of its ends
-    while their means are at most `distance` apart, so chains of short
-    edges merge as in Blender). Each merged vertex sits at its group's
+  - `weld` has two modes. `all` merges vertices strictly closer than
+    `distance`, greedily in id order (not transitive, unlike `merge`).
+    `connected` merges only along edges: in edge order, an edge joins the
+    groups of its ends while their means are at most `distance` apart, so
+    chains of short edges merge as in Blender. Each merged vertex sits at its group's
     mean, collapsed faces are removed, and marked seams and sharp edges
     stay marked when their ends still share an edge. Mode `all` keeps
     O(n) memory for any distance (no list of close pairs). It reuses merge

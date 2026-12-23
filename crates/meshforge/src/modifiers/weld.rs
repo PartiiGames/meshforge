@@ -54,10 +54,13 @@ use crate::ops::MergeResult;
     serde(rename_all = "snake_case")
 )]
 pub enum WeldMode {
-    /// Any vertices closer than the distance (greedy in slot order).
+    /// Any vertices strictly closer than the distance (greedy in slot
+    /// order, not transitive).
     #[default]
     All,
-    /// Only the two ends of an edge shorter than the distance.
+    /// Only along edges: in edge order, an edge joins the groups of its two
+    /// ends when their means are at most the distance apart, so chains of
+    /// short edges merge while their mean stays close.
     Connected,
 }
 
@@ -311,6 +314,16 @@ mod tests {
             }
             p.push([0.25, 0.25, 0.25]);
             p.push([0.25 + d, 0.25, 0.25]);
+            // Negative coordinates, and rows spaced by the cell width (2d)
+            // with points half a distance and almost a distance either side.
+            let c = 2.0 * d;
+            for k in 0..8 {
+                let x = -1.0 + c * k as f32;
+                p.push([x, -0.5, -0.25]);
+                p.push([x + 0.5 * d, -0.5, -0.25]);
+                p.push([x - 0.999 * d, -0.5 + 0.5 * d, -0.25]);
+                p.push([-x, -1.0 + c, -0.25 - d]);
+            }
             assert_eq!(groups(&p, d), groups_all_pairs(&p, d), "n {n} d {d}");
         }
     }
