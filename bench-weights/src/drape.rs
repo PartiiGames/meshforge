@@ -204,6 +204,8 @@ struct Run {
     ms_rest_max: Option<f64>,
     rest_rms: Option<usize>,
     last_max: f64,
+    /// The frame the solver refused as unstable (the run stops there).
+    unstable: Option<usize>,
 }
 
 /// Runs up to `frames` frames (stops `stop_extra` frames after the max-speed
@@ -233,7 +235,11 @@ fn run_from(sc: &Scene, o: &ClothOptions, frames: usize, stop: bool, warm: Optio
     let mut r = Run::default();
     let (mut run_max, mut run_rms) = (0, 0);
     for f in 1..=frames {
-        sim.step_frame(&refs).expect("step");
+        if let Err(e) = sim.step_frame(&refs) {
+            println!("UNSTABLE frame {f}: {e:?}");
+            r.unstable = Some(f);
+            break;
+        }
         let cur = sim.positions();
         let (mut mx, mut s2, mut n) = (0f64, 0f64, 0usize);
         for i in 0..cur.len() {
@@ -393,7 +399,7 @@ fn layer_offsets(sc: &Scene) -> String {
 fn print(name: &str, sc: &Scene, r: &Run, extra: &str) {
     let o96 = if r.at96.is_empty() { String::new() } else { format!(",\"at96\":{{{}}}", metrics(sc, &r.at96)) };
     println!(
-        "DRAPE {{\"variant\":\"{name}\",\"verts\":{},\"frames\":{},\"ms\":{:.0},\"ms_per_frame\":{:.1},\"rest_max\":{:?},\"ms_rest_max\":{:?},\"rest_rms\":{:?},\"last_max_speed\":{:.4},\"end\":{{{}}}{o96}{extra}}}",
+        "DRAPE {{\"variant\":\"{name}\",\"verts\":{},\"frames\":{},\"ms\":{:.0},\"ms_per_frame\":{:.1},\"rest_max\":{:?},\"ms_rest_max\":{:?},\"rest_rms\":{:?},\"last_max_speed\":{:.4},\"unstable\":{:?},\"end\":{{{}}}{o96}{extra}}}",
         sc.cloth.vertex_slots(),
         r.frames,
         r.ms,
@@ -402,6 +408,7 @@ fn print(name: &str, sc: &Scene, r: &Run, extra: &str) {
         r.ms_rest_max.map(|x| x.round()),
         r.rest_rms,
         r.last_max,
+        r.unstable,
         metrics(sc, &r.pos),
     );
 }
@@ -504,7 +511,7 @@ pub fn run_cli(args: &[String]) {
                 write_glb(o, name, sc, p);
             }
         };
-        r2(&dir, args.iter().any(|a| a == "r2wasm"), &glb);
+        r2(&dir, args.iter().any(|a| a == "r2wasm"), args.iter().any(|a| a == "skip-coarse"), &glb);
         return;
     }
     let pon = poncho(&dir, 32, 160);
@@ -651,7 +658,7 @@ fn layer_mesh(sc: &Scene) -> Mesh {
 /// (damping x4, up to 20 s, max-speed rule); and show-through with the base
 /// layer as a collider or clearance from its offset. `wasm_only`: the
 /// coarse-embed timings only.
-fn r2(dir: &Path, wasm_only: bool, glb: &dyn Fn(&str, &Scene, &[Point3])) {
+fn r2(dir: &Path, wasm_only: bool, skip_coarse: bool, glb: &dyn Fn(&str, &Scene, &[Point3])) {
     let pon = poncho(dir, 32, 160);
     let coarse = poncho(dir, 16, 96);
     let base5 = bench_opts(&pon.cloth, 5);
@@ -685,7 +692,7 @@ fn r2(dir: &Path, wasm_only: bool, glb: &dyn Fn(&str, &Scene, &[Point3])) {
         }, 480, true, false),
     ];
     for (name, tw, frames, stop, layer) in coarse_v {
-        if wasm_only && stop {
+        if skip_coarse || (wasm_only && stop) {
             continue;
         }
         let mut o = co.clone();
@@ -715,6 +722,14 @@ fn r2(dir: &Path, wasm_only: bool, glb: &dyn Fn(&str, &Scene, &[Point3])) {
     // counts as plain iterations.
     let fine_v: Vec<(&str, Tweak)> = vec![
         ("p_iter3", |o| o.solver_iterations = 3),
+        ("p_iter4_cheb0.5", |o| {
+            o.solver_iterations = 4;
+            o.chebyshev_rho = 0.5
+        }),
+        ("p_iter4_cheb0.7", |o| {
+            o.solver_iterations = 4;
+            o.chebyshev_rho = 0.7
+        }),
         ("p_iter3_cheb0.9", |o| {
             o.solver_iterations = 3;
             o.chebyshev_rho = 0.9
