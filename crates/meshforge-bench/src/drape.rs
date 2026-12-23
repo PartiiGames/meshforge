@@ -52,7 +52,7 @@ pub fn gen(name: &str, p: &Value) -> Option<Result<Input, String>> {
                 .filter(|a| a.len() == 3)
                 .ok_or("box: size [x, y, z] missing")?;
             let s: Vec<f64> = s.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
-            if s.iter().any(|&x| !(x > 0.0)) {
+            if s.iter().any(|&x| x.is_nan() || x <= 0.0) {
                 return Err("box: every size must be > 0".into());
             }
             let c = center(p);
