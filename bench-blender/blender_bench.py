@@ -281,6 +281,72 @@ def param_dir():
     return os.environ.get("MESHFORGE_PARAM_DIR") or os.path.join(REPO_ROOT, ".cache", "param-subset")
 
 
+def ensure_param_subset(man):
+    """Fetches the parameterization subset (bench-blender/fetch_param_subset.py,
+    sha256-pinned, untimed) when a file `man` lists is missing or wrong, the
+    same rule as meshforge-bench; raises when it cannot."""
+    d = param_dir()
+
+    def ok(f):
+        path = os.path.join(d, os.path.basename(f["member"]))
+        return os.path.exists(path) and sha256_file(path) == f["sha256"]
+
+    if all(ok(f) for f in man["files"]):
+        return
+    script = os.path.join(REPO_ROOT, "bench-blender", "fetch_param_subset.py")
+    print("param_set: fetching the parameterization subset into %s (untimed)" % d, file=sys.stderr)
+    # The system python3 first (its CA certificates), else Blender's own.
+    for py in ("python3", sys.executable):
+        try:
+            r = subprocess.run([py, "-I", script, "--dir", d])
+        except OSError:
+            continue
+        if r.returncode == 0 and all(ok(f) for f in man["files"]):
+            return
+        raise RuntimeError("param_set: %s failed (exit %s); the UV parity rows need its files in %s"
+                           % (script, r.returncode, d))
+    raise RuntimeError("param_set: no python to run %s" % script)
+
+
+# Set by main(): the cases file and the case being run (bench_inputs_dir).
+CASES_PATH = None
+CURRENT_CASE = None
+_INPUT_DIRS = {}
+
+
+def bench_inputs_dir():
+    """The directory of the input files meshforge-bench writes (weights_body,
+    textured and animated GLBs, hair-card strands): $MESHFORGE_BENCH_INPUTS
+    when set (bench_lib.sh), else the one `meshforge-bench --ensure-inputs`
+    makes for the current case ($MESHFORGE_BENCH, else
+    <repo>/target/release/meshforge-bench). Raises with the reason when
+    neither works: a missing input is an error, never a skip."""
+    d = os.environ.get("MESHFORGE_BENCH_INPUTS")
+    if d:
+        return d
+    if CURRENT_CASE in _INPUT_DIRS:
+        return _INPUT_DIRS[CURRENT_CASE]
+    mb = os.environ.get("MESHFORGE_BENCH") or os.path.join(REPO_ROOT, "target", "release", "meshforge-bench")
+    if not os.access(mb, os.X_OK):
+        raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set and %s is not built "
+                           "(cargo build --release -p meshforge-bench), so the input files cannot be made" % mb)
+    cmd = [mb, "--cases", os.path.abspath(CASES_PATH), "--case", CURRENT_CASE, "--ensure-inputs"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    got = [ln.split(" ", 1)[1] for ln in r.stdout.splitlines() if ln.startswith("INPUTS_DIR ")]
+    if r.returncode != 0 or not got:
+        raise RuntimeError("%s failed (exit %s): %s" % (" ".join(cmd), r.returncode, (r.stderr or r.stdout)[-400:]))
+    _INPUT_DIRS[CURRENT_CASE] = got[0]
+    return got[0]
+
+
+def bench_input_file(name):
+    """bench_inputs_dir()/name; raises when the file is missing."""
+    path = os.path.join(bench_inputs_dir(), name)
+    if not os.path.exists(path):
+        raise RuntimeError("%s not found (meshforge-bench --write-inputs or --ensure-inputs)" % path)
+    return path
+
+
 _PARAM_SETS = {}
 
 
@@ -296,6 +362,7 @@ def load_param_set(manifest, pins=None, udim_tiles=None, **_):
     if key in _PARAM_SETS:
         return _PARAM_SETS[key]
     man = json.load(open(os.path.join(REPO_ROOT, manifest)))
+    ensure_param_subset(man)
     pos, sizes, corners, tex, tid, cscale = [], [], [], [], [], []
     for f in man["files"]:
         path = os.path.join(param_dir(), os.path.basename(f["member"]))
@@ -1870,12 +1937,7 @@ class GltfRoundtrip:
     impl = "bpy.ops.import_scene.gltf + bpy.ops.export_scene.gltf (GLB)"
 
     def __init__(self, base, case):
-        d = os.environ.get("MESHFORGE_BENCH_INPUTS")
-        if not d:
-            raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
-        self.path = os.path.join(d, case["name"] + ".glb")
-        if not os.path.exists(self.path):
-            raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % self.path)
+        self.path = bench_input_file(case["name"] + ".glb")
         self.sha = sha256_file(self.path)
         self.tmpdir = tempfile.mkdtemp(prefix="meshforge-bench-")
         self.out = os.path.join(self.tmpdir, "out.glb")
@@ -1978,13 +2040,7 @@ def gen_anim_glb(around, rings, length=4.0, radius=0.25, **_):
 
 
 def anim_input(case):
-    d = os.environ.get("MESHFORGE_BENCH_INPUTS")
-    if not d:
-        raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
-    path = os.path.join(d, case["name"] + ".glb")
-    if not os.path.exists(path):
-        raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
-    return path
+    return bench_input_file(case["name"] + ".glb")
 
 
 ANIM_DATA = ("objects", "meshes", "armatures", "actions", "materials", "images",
@@ -2869,12 +2925,8 @@ class HairCardsBake:
     channels = 1
 
     def __init__(self, base, case):
-        d = os.environ.get("MESHFORGE_BENCH_INPUTS")
-        if not d:
-            raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
-        path = os.path.join(d, case["name"] + ".glb")
-        if not os.path.exists(path):
-            raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
+        d = bench_inputs_dir()
+        path = bench_input_file(case["name"] + ".glb")
         self.sha = sha256_file(path)
         p = case["op_params"]
         size = p.get("size", [1024, 512])
@@ -3793,7 +3845,9 @@ def merge_out(path, header, case_result):
 
 
 def main():
+    global CASES_PATH, CURRENT_CASE
     args = script_args()
+    CASES_PATH = args.cases
 
     if args.machine_out:
         with open(args.machine_out, "w") as f:
@@ -3852,6 +3906,7 @@ def main():
             print("SKIP %s (planned)" % name)
             continue
         bpy.ops.wm.read_factory_settings(use_empty=True)
+        CURRENT_CASE = name
         if args.mem_pass:
             try:
                 if args.mem_setup:

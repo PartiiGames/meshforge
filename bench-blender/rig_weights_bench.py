@@ -5,7 +5,8 @@
 # blender_bench.py, which merges OPS and GENERATORS into its own tables.
 #
 # Input: `weights_body_<tier>.mfw`, written once per run by
-# `meshforge-bench --write-inputs` into $MESHFORGE_BENCH_INPUTS (format in
+# `meshforge-bench --write-inputs` into $MESHFORGE_BENCH_INPUTS, or made on
+# demand by `meshforge-bench --ensure-inputs` (blender_bench.bench_inputs_dir; format in
 # crates/meshforge-bench/src/rig_weights.rs): the CC0 MakeHuman body with
 # its base layer (shorts and top) as one mesh, auto-weighted, every weight
 # scaled by a fixed factor so the sums are off 1. Numbers only: never
@@ -26,13 +27,7 @@ import __main__ as bb  # blender_bench.py, run as the script
 
 
 def _input_path(params):
-    d = os.environ.get("MESHFORGE_BENCH_INPUTS")
-    if not d:
-        raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
-    path = os.path.join(d, "weights_body_%s_s%d.mfw" % (params.get("tier", "full"), int(params.get("subdivide", 0))))
-    if not os.path.exists(path):
-        raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
-    return path
+    return bb.bench_input_file("weights_body_%s_s%d.mfw" % (params.get("tier", "full"), int(params.get("subdivide", 0))))
 
 
 def read_input(params):

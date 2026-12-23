@@ -38,6 +38,7 @@ mod anim;
 mod cloth;
 mod hair;
 mod hair_cards;
+mod inputs;
 mod bake;
 mod edit;
 mod normals;
@@ -67,10 +68,14 @@ struct Args {
     /// directory and exits (run once before both sides; README "Textured
     /// glTF round trip").
     write_inputs: Option<String>,
+    /// Makes the selected cases' inputs (as every run does before its
+    /// cases), prints `INPUTS_DIR <dir>` and exits (blender_bench.py calls
+    /// this when `$MESHFORGE_BENCH_INPUTS` is not set).
+    ensure_inputs: bool,
 }
 
 fn usage() -> &'static str {
-    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]\n       meshforge-bench --cases cases.json [--case NAME]... --write-inputs DIR   (input files of the gltf_roundtrip cases)\n       env MESHFORGE_BENCH_MEM=0 skips the memory pass (one child process per case, see README \"Peak memory\")"
+    "usage: meshforge-bench --cases cases.json --threads T [--repeat R] [--warmup W] [--case NAME]... --out meshforge.json [--mesh-out DIR]\n       meshforge-bench --cases cases.json [--case NAME]... --write-inputs DIR   (input files of the gltf_roundtrip cases)\n       meshforge-bench --cases cases.json [--case NAME]... --ensure-inputs   (make missing inputs, print INPUTS_DIR)\n       env MESHFORGE_BENCH_MEM=0 skips the memory pass (one child process per case, see README \"Peak memory\")"
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -80,6 +85,7 @@ fn parse_args() -> Result<Args, String> {
     let mut mesh_out = None;
     let mut mem_pass = false;
     let mut write_inputs = None;
+    let mut ensure_inputs = false;
     let num = |s: Option<String>, f: &str| -> Result<usize, String> {
         s.ok_or(format!("{f} needs a value"))?
             .parse::<usize>()
@@ -98,12 +104,14 @@ fn parse_args() -> Result<Args, String> {
             "--write-inputs" => {
                 write_inputs = Some(it.next().ok_or("--write-inputs needs a value")?)
             }
+            "--ensure-inputs" => ensure_inputs = true,
             "-h" | "--help" => return Err(usage().to_string()),
             x => return Err(format!("unknown option {x}\n{}", usage())),
         }
     }
     let threads = match (threads, &write_inputs) {
         (None, Some(_)) => 1,
+        (None, None) if ensure_inputs => 1,
         (t, _) => t.ok_or("--threads is required")?,
     };
     if threads == 0 {
@@ -115,7 +123,7 @@ fn parse_args() -> Result<Args, String> {
         repeat,
         warmup,
         case,
-        out: if mem_pass || write_inputs.is_some() {
+        out: if mem_pass || ensure_inputs || write_inputs.is_some() {
             out.unwrap_or_default()
         } else {
             out.ok_or("--out is required")?
@@ -123,6 +131,7 @@ fn parse_args() -> Result<Args, String> {
         mesh_out,
         mem_pass,
         write_inputs,
+        ensure_inputs,
     })
 }
 
@@ -805,6 +814,7 @@ fn mem_child(args: &Args, name: &str) -> Value {
             &args.threads.to_string(),
         ])
         .args(["--case", name, "--mem-pass"])
+        .envs(inputs::prepared().map(|d| (inputs::ENV, d)))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .spawn();
@@ -1523,10 +1533,7 @@ fn dump_case(
 
 /// The input file of a `gltf_roundtrip` case: `$MESHFORGE_BENCH_INPUTS/<case>.glb`.
 pub(crate) fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
-    let dir = std::env::var("MESHFORGE_BENCH_INPUTS").map_err(|_| {
-        "MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first (run_farm.sh does)"
-            .to_string()
-    })?;
+    let dir = inputs::dir()?;
     let p =
         std::path::Path::new(&dir).join(format!("{}.glb", case["name"].as_str().unwrap_or("?")));
     if !p.exists() {
@@ -1798,75 +1805,30 @@ fn main() -> ExitCode {
         }
     };
 
+    let root = REPO_ROOT.get().cloned().unwrap_or_default();
     if let Some(dir) = &args.write_inputs {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            eprintln!("{dir}: {e}");
-            return ExitCode::from(2);
-        }
-        let mut weights_written = std::collections::BTreeSet::new();
-        for c in &selected {
-            if c["input"]["generator"].as_str() == Some("weights_body") {
-                let p = &c["input"]["params"];
-                let file = rig_weights::input_name(p);
-                if weights_written.insert(file) {
-                    let root = REPO_ROOT.get().cloned().unwrap_or_default();
-                    match rig_weights::write_input(&root, std::path::Path::new(dir), p) {
-                        Ok(f) => println!("INPUT {f}"),
-                        Err(e) => {
-                            eprintln!("{}: {e}", c["name"].as_str().unwrap_or("?"));
-                            return ExitCode::from(2);
-                        }
-                    }
-                }
-                continue;
+        return match inputs::write(&selected, std::path::Path::new(dir), &root, &|_| false) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
             }
-            if c["op"].as_str() == Some("hair_cards_bake") {
-                let name = c["name"].as_str().unwrap_or("?");
-                match hair_cards::input_strands(c) {
-                    Ok(None) => {}
-                    Ok(Some(b)) => {
-                        let path = std::path::Path::new(dir).join(format!("{name}.strands"));
-                        if let Err(e) = std::fs::write(&path, &b) {
-                            eprintln!("{}: {e}", path.display());
-                            return ExitCode::from(2);
-                        }
-                        println!("INPUT {name}.strands {} strands", b.len() / 4);
-                    }
-                    Err(e) => {
-                        eprintln!("{name}: {e}");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            let made = if c["op"].as_str() == Some("hair_cards_bake") {
-                hair_cards::input_glb(c)
-            } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
-                meshforge_bench::pbr::pbr_glb(&c["input"]["params"])
-            } else if c["input"]["generator"].as_str() == Some("anim_glb") {
-                anim::anim_glb(&c["input"]["params"])
-            } else {
-                continue;
-            };
-            let name = c["name"].as_str().unwrap_or("?");
-            let path = std::path::Path::new(dir).join(format!("{name}.glb"));
-            match made {
-                Ok(b) => {
-                    if let Err(e) = std::fs::write(&path, &b) {
-                        eprintln!("{}: {e}", path.display());
-                        return ExitCode::from(2);
-                    }
-                    println!(
-                        "INPUT {name} {} bytes sha256 {}",
-                        b.len(),
-                        meshforge_bench::sha256::hex(&b)
-                    );
-                }
-                Err(e) => {
-                    eprintln!("{name}: {e}");
-                    return ExitCode::from(2);
-                }
+        };
+    }
+
+    // Every input the selected cases read, made before the first case
+    // (untimed). The memory-pass children get the directory from the parent.
+    if !(args.mem_pass && std::env::var_os(inputs::ENV).is_some()) {
+        match inputs::ensure(&selected, &root) {
+            Ok(Some(d)) if args.ensure_inputs => println!("INPUTS_DIR {}", d.display()),
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("missing bench input: {e}");
+                return ExitCode::from(2);
             }
         }
+    }
+    if args.ensure_inputs {
         return ExitCode::SUCCESS;
     }
 

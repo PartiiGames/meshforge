@@ -41,7 +41,7 @@ pub struct UvExtras {
 }
 
 /// Where `bench-blender/fetch_param_subset.py` put the subset.
-fn param_dir(root: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn param_dir(root: &std::path::Path) -> std::path::PathBuf {
     match std::env::var_os("MESHFORGE_PARAM_DIR") {
         Some(d) if !d.is_empty() => d.into(),
         _ => root.join(".cache").join("param-subset"),

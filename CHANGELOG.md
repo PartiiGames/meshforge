@@ -13,6 +13,19 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Bench inputs on a fresh clone**: `meshforge-bench` now makes every
+  input the selected rows read before the first case (untimed): the
+  written inputs (`weights_body`, textured and animated GLBs, hair-card
+  strands) into `$MESHFORGE_BENCH_INPUTS` or a per-build folder under
+  `.cache/bench-inputs/`, and the `param_set` subset through
+  `fetch_param_subset.py` (sha256-pinned). `--ensure-inputs` does only that;
+  `blender_bench.py` uses it when `MESHFORGE_BENCH_INPUTS` is not set, and
+  fetches `param_set` itself. A missing input now stops the run with exit 2
+  and the reason. Before, rows such as `uv_lightmap_pack` and the
+  `weights_*_body` rows failed when a script ran the bench without
+  `bench_lib.sh`. Inputs are unchanged (same files, same bytes), so earlier
+  numbers stay comparable.
+
 - **Weld, Smooth and Cast modifiers** (`{"type":"weld","distance":0.001}`,
   `{"type":"smooth","factor":0.5,"repeat":10}`,
   `{"type":"cast","shape":"sphere","factor":1}`), new stack stages that

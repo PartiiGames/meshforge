@@ -183,9 +183,36 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 
 `blender_bench.py` (functions `gen_*`, and `load_param_set`) is the reference implementation.
 
+### Input files on a fresh clone
+
+Every input is made by the bench itself, deterministically, so a fresh clone
+of the public repository runs every row with no preparation (nothing is
+hand-made, nothing hlab-derived; the committed data is synthetic or CC0):
+
+- **Written inputs** (`weights_body`, `pbr_glb`, `anim_glb`, the hair-card
+  rows' GLB and strands): built from code and committed CC0 data
+  (`testdata/cc0/makehuman` for `weights_body`). `bench_lib.sh` writes them
+  with `--write-inputs` and exports `MESHFORGE_BENCH_INPUTS`. Run directly,
+  `meshforge-bench` writes any missing one itself before the first case
+  (untimed): into `$MESHFORGE_BENCH_INPUTS` when set (existing files are
+  left alone), else into `<repo>/.cache/bench-inputs/<build>/`, one folder per
+  build of the binary (its path, size and modification time), so a rebuilt
+  generator never reads a stale file and an A/B pair of binaries never
+  overwrite each other. `meshforge-bench --cases C --case NAME
+  --ensure-inputs` does only that and prints `INPUTS_DIR <dir>`;
+  `blender_bench.py` calls it when `MESHFORGE_BENCH_INPUTS` is not set
+  (`$MESHFORGE_BENCH`, else `target/release/meshforge-bench`).
+- **`param_set`**: when a listed file is missing or its sha256 differs, both
+  sides run `fetch_param_subset.py` (sha256-pinned; CC BY parts, so never
+  committed) before the first case.
+
+A missing input is an error, never a skip: `meshforge-bench` exits 2 before
+any case runs ("missing bench input: ..."), and a Blender case whose input
+cannot be made fails with the reason (non-zero exit).
+
 ### UV parity inputs
 
-The UV parity rows use a subset of the Mesh Parameterization Benchmark (G. Shay, J. Solomon, O. Stein, "A Dataset and Benchmark for Mesh Parameterization", arXiv 2208.01772; https://data.csail.mit.edu/gdp-datasets/parameterization/): 20 parts from its `Obj_Files/Artist_UVs/Uncut/` folder (artist UVs, uncut connectivity), chosen from the assets its `credits.xlsx` lists as CC0 1.0 (8) or CC BY 4.0 (12), manifold and not marked small, across organic, hard-surface and architectural shapes (spot cow, seahorse, chess king, footstool, suitcase, remote holder, city block, ...), and only parts whose artist UVs have no degenerate triangles. The files are never committed: `bench-blender/fetch_param_subset.py` (Python standard library only; `bench_lib.sh` runs it when a selected case needs it) reads just these members out of the 3.1 GB dataset zip with HTTP range requests (about 7 MB), checks each against the sha256 in `param_subset.json` and keeps them in the cache directory. The manifest lists each part's licence, author and source; results published from these rows credit the CC BY authors listed there.
+The UV parity rows use a subset of the Mesh Parameterization Benchmark (G. Shay, J. Solomon, O. Stein, "A Dataset and Benchmark for Mesh Parameterization", arXiv 2208.01772; https://data.csail.mit.edu/gdp-datasets/parameterization/): 20 parts from its `Obj_Files/Artist_UVs/Uncut/` folder (artist UVs, uncut connectivity), chosen from the assets its `credits.xlsx` lists as CC0 1.0 (8) or CC BY 4.0 (12), manifold and not marked small, across organic, hard-surface and architectural shapes (spot cow, seahorse, chess king, footstool, suitcase, remote holder, city block, ...), and only parts whose artist UVs have no degenerate triangles. The files are never committed: `bench-blender/fetch_param_subset.py` (Python standard library only; `bench_lib.sh`, `meshforge-bench` and `blender_bench.py` run it when a selected case needs a missing file) reads just these members out of the 3.1 GB dataset zip with HTTP range requests (about 7 MB), checks each against the sha256 in `param_subset.json` and keeps them in the cache directory. The manifest lists each part's licence, author and source; results published from these rows credit the CC BY authors listed there.
 
 ### Expected output counts
 

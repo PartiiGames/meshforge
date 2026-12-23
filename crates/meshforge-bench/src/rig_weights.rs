@@ -9,7 +9,8 @@
 //! (default options), then every weight scaled by a per-(vertex, slot)
 //! factor in 0.5..1.0 so the sums are no longer 1 (and no weight exceeds 1,
 //! which Blender's vertex groups would clamp).
-//! `--write-inputs` writes it once (`weights_body_<tier>.mfw`, untimed);
+//! `--write-inputs` (or any run, when the file is missing: `inputs.rs`)
+//! writes it once (`weights_body_<tier>_s<n>.mfw`, untimed);
 //! both sides read that file. Numbers only: never rendered.
 
 use crate::{timed, Input, Runner};
@@ -43,11 +44,8 @@ pub fn input_name(p: &Value) -> String {
 }
 
 fn input_path(p: &Value) -> Result<PathBuf, String> {
-    let dir = std::env::var("MESHFORGE_BENCH_INPUTS").map_err(|_| {
-        "MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first (run_farm.sh does)"
-            .to_string()
-    })?;
-    let path = Path::new(&dir).join(input_name(p));
+    let dir = crate::inputs::dir()?;
+    let path = dir.join(input_name(p));
     if !path.exists() {
         return Err(format!(
             "{} not found (meshforge-bench --write-inputs)",
