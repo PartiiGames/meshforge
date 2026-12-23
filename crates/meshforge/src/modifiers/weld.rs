@@ -104,7 +104,7 @@ pub(crate) fn weld_from(
     {
         return Err(v as usize);
     }
-    if !(distance >= 0.0) {
+    if distance.is_nan() || distance < 0.0 {
         return Ok((None, crate::ops::identity_merge(mesh)));
     }
     let rep = match mode {
@@ -126,7 +126,7 @@ pub(crate) fn weld_from(
 /// large.
 fn groups_all(pos: &[Point3], live: &[u32], d: Scalar) -> Vec<u32> {
     let n = live.len();
-    if n < 2 || !(d > 0.0) {
+    if n < 2 || d.is_nan() || d <= 0.0 {
         return (0..n as u32).collect();
     }
     let g = crate::ops::MergeCells::new(pos, live, d);
@@ -360,7 +360,9 @@ mod tests {
             }
         };
         let k: Vec<f32> = (0..21).map(|i| i as f32 * 0.05).collect();
-        let cases: &[(&[f32], Option<&[(u32, u32)]>, f32, &[f32])] = &[
+        // (points, edges (None: a line), distance, Blender's positions)
+        type Case<'a> = (&'a [f32], Option<&'a [(u32, u32)]>, f32, &'a [f32]);
+        let cases: &[Case] = &[
             (&[0.0, 0.1, 0.2, 0.3, 0.4], None, 0.15, &[0.1, 0.35]),
             (&[0.0, 0.1, 0.2, 0.3], None, 0.15, &[0.1, 0.3]),
             (&[0.0, 0.1, 0.15, 0.25], None, 0.12, &[0.0833, 0.25]),
