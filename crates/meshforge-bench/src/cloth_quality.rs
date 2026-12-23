@@ -164,12 +164,16 @@ struct Side {
     /// pass through each other (`ops::fit::poke_through`, summed over the
     /// colliders), and whether every pair was tested.
     body_x: Option<(usize, bool)>,
+    /// With `quality.layers`: the show-through share ([`show_through`]).
+    show: Option<f64>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn side(
     f: &MeshFile,
     input: &MeshFile,
     colliders: &[FitTarget],
+    layer: Option<&FitTarget>,
     pins: &[u32],
     case: &Value,
     reference: Option<&MeshFile>,
@@ -211,6 +215,11 @@ fn side(
         }
         (n, complete)
     });
+    let clearance = case["op_params"]["thickness"].as_f64().unwrap_or(0.005) as f32;
+    let show = match (layer, colliders.first()) {
+        (Some(l), Some(body)) => Some(show_through(&f.pos, &m.to_triangles(), body, l, clearance)),
+        _ => None,
+    };
     // Strain on the input's polygon edges.
     let mut edges: Vec<(u32, u32)> = f
         .faces()
@@ -265,6 +274,7 @@ fn side(
         "max_penetration": depth,
         "self_intersections": si.count,
         "body_crossings": body_x.map(|(n, c)| json!({ "pairs": n, "complete": c })),
+        "show_through": show,
         "strain": { "max": strain.last().copied().unwrap_or(0.0), "p95": p95, "mean": mean, "compression_p95": comp95 },
     });
     let mut dc = None;
@@ -319,6 +329,7 @@ fn side(
         fold: fold_o,
         vs_ref,
         body_x,
+        show,
     })
 }
 
@@ -439,8 +450,9 @@ pub fn cloth_case(
         }
     };
     let (rb, rm) = (read_ref(&bdir)?, read_ref(&mdir)?);
-    let sb = side(b, input, &colliders, &pins, case, rb.as_ref(), samples)?;
-    let sm = side(m, input, &colliders, &pins, case, rm.as_ref(), samples)?;
+    let layer = layer_target(case)?;
+    let sb = side(b, input, &colliders, layer.as_ref(), &pins, case, rb.as_ref(), samples)?;
+    let sm = side(m, input, &colliders, layer.as_ref(), &pins, case, rm.as_ref(), samples)?;
     // Crossing pairs over each side's last frames (`<case>.tail.f32`):
     // the end frame's count alone jumps by 2x while folds slide.
     let (tb, tm) = (tail_crossings(&bdir, name, b)?, tail_crossings(&mdir, name, m)?);
@@ -652,6 +664,10 @@ pub fn cloth_case(
         (Some((a, _)), Some((b, _))) => format!(" · body-x {a} / {b}"),
         _ => String::new(),
     };
+    let show_s = match (sm.show, sb.show) {
+        (Some(a), Some(b)) => format!(" · show-through {:.1}% / {:.1}%", a * 100.0, b * 100.0),
+        _ => String::new(),
+    };
     let rest_s = match (&rm_f, &rb_f) {
         (Some(a), Some(b)) if case["quality"]["at_rest"].as_bool() == Some(true) => {
             let f = |x: &Option<u64>| x.map_or("none".to_string(), |v| v.to_string());
@@ -660,7 +676,7 @@ pub fn cloth_case(
         _ => String::new(),
     };
     let summary = format!(
-        "pen {} / {}{body_s} · self-x {} / {}{tail_s}{rest_s} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        "pen {} / {}{body_s}{show_s} · self-x {} / {}{tail_s}{rest_s} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
         sm.penetrations,
         sb.penetrations,
         sm.self_x,
@@ -685,6 +701,90 @@ pub fn cloth_case(
         },
     });
     Ok((metrics, summary, verdict.to_string(), notes))
+}
+
+/// `quality.layers`: OBJs in the repository (Y up, turned Z up as the
+/// `obj_zup` generator does, `{path, offset}`), joined: the layer under the
+/// garment (the CC0 base layer), for [`show_through`]. Read from the
+/// working directory or the repository root above the running binary
+/// (`<repo>/target/release/bench-quality`).
+fn layer_target(case: &Value) -> Result<Option<FitTarget>, String> {
+    let Some(list) = case["quality"]["layers"].as_array() else { return Ok(None) };
+    let exe_root = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent()?.parent()?.parent().map(Path::to_path_buf));
+    let (mut pos, mut corners, mut offsets) = (Vec::new(), Vec::new(), vec![0u32]);
+    for l in list {
+        let path = l["path"].as_str().ok_or("quality.layers: path missing")?;
+        let o: [f64; 3] = std::array::from_fn(|i| l["offset"][i].as_f64().unwrap_or(0.0));
+        let full = [Some(std::path::PathBuf::from(path)), exe_root.as_ref().map(|r| r.join(path))]
+            .into_iter()
+            .flatten()
+            .find(|p| p.exists())
+            .ok_or(format!("quality.layers: {path} not found"))?;
+        let text = std::fs::read_to_string(&full).map_err(|e| format!("{}: {e}", full.display()))?;
+        let base = pos.len() as u32;
+        for line in text.lines() {
+            let mut it = line.split_whitespace();
+            match it.next() {
+                Some("v") => {
+                    let v: Vec<f64> = it.take(3).filter_map(|x| x.parse().ok()).collect();
+                    if v.len() != 3 {
+                        return Err(format!("{path}: short vertex line"));
+                    }
+                    pos.push([(v[0] + o[0]) as f32, (-v[2] + o[1]) as f32, (v[1] + o[2]) as f32]);
+                }
+                Some("f") => {
+                    let n = (pos.len() as u32 - base) as i64;
+                    for w in it {
+                        let i: i64 = w.split('/').next().unwrap_or("").parse().map_err(|_| format!("{path}: bad face"))?;
+                        corners.push(base + (if i < 0 { n + i } else { i - 1 }) as u32);
+                    }
+                    offsets.push(corners.len() as u32);
+                }
+                _ => {}
+            }
+        }
+    }
+    let (m, _) = Mesh::from_flat_polygons(&pos, &corners, &offsets).map_err(|e| e.to_string())?;
+    Ok(FitTarget::new(&m))
+}
+
+/// The share of the garment's area where the layer under it would show
+/// through or lies closer than `clearance`: per garment triangle (area
+/// weighted), its centroid's signed distance to the body against the
+/// layer's there (the layer's closest point to the body point under the
+/// centroid, when that is within 1.5 cm: the layer covers the body there)
+/// plus the clearance, or against the clearance alone where no layer
+/// covers the body. Bench-blender/README.md "Drape rows".
+pub fn show_through(pos: &[Point3], tris: &[[u32; 3]], body: &FitTarget, layer: &FitTarget, clearance: f32) -> f64 {
+    let sub = |a: Point3, b: Point3| -> [f64; 3] { std::array::from_fn(|k| a[k] as f64 - b[k] as f64) };
+    let len = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let (mut all, mut show) = (0f64, 0f64);
+    for t in tris {
+        let (p0, p1, p2) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
+        let (u, v) = (sub(p1, p0), sub(p2, p0));
+        let area = 0.5 * len([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]);
+        let c: Point3 = std::array::from_fn(|k| (p0[k] + p1[k] + p2[k]) / 3.0);
+        let Some((sc, under)) = body.signed_distance(c) else { continue };
+        let mut thr = clearance;
+        if let Some(q) = layer.nearest(under.point) {
+            if len(sub(q.point, under.point)) < 0.015 {
+                if let Some((sq, _)) = body.signed_distance(q.point) {
+                    thr = sq.max(0.0) + clearance;
+                }
+            }
+        }
+        all += area;
+        if sc < thr {
+            show += area;
+        }
+    }
+    if all > 0.0 {
+        show / all
+    } else {
+        0.0
+    }
 }
 
 /// Crossing face pairs over the last frames of a run.
@@ -797,6 +897,7 @@ mod verdict_tests {
             fold: None,
             vs_ref,
             body_x: None,
+            show: None,
         }
     }
 

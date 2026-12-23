@@ -646,12 +646,13 @@ one-ring.
 
 ## Drape rows (wave 5, S1): a garment or cloth settled onto a body or a prop
 
-Five `op: "cloth"` cases (phase `drape-s1`) measure draping before any drape-specific code: the same solvers and the same calibration as the cloth rows above (Blender's Cloth and Collision modifiers at quality 5, collision quality 2, vertex mass 0.3 kg; ours at 32 substeps with Blender's material in our units), self-collision on on both sides.
+Six `op: "cloth"` cases (phase `drape-s1`, one `drape-s1b`) measure draping before any drape-specific code: the same solvers and the same calibration as the cloth rows above (Blender's Cloth and Collision modifiers at quality 5, collision quality 2, vertex mass 0.3 kg; ours at 32 substeps with Blender's material in our units), self-collision on on both sides.
 
 | case | cloth | collider | what it tests |
 |---|---|---|---|
 | `cloth_drape_body_poncho_5k` | `annulus` 32 x 160 (5,280 vertices), neck hole 12 cm, 55 cm out, 3 cm above the shoulders | the CC0 MakeHuman body (`obj_zup` of `body_game.obj`, 15k triangles), an invisible collider | a garment on a body: shoulders, arms in A-pose (cloth caught between arm and torso), 4 s |
 | `cloth_drape_body_poncho_5k_cq5` | the same | the same | the same at Blender collision quality 5 (ours: friction calibrated for it); at quality 2 Blender's poncho slid off the body |
+| `cloth_drape_body_poncho_5k_cq5_layer` | the same | the body plus its CC0 base layer (`top.obj`, `shorts.obj`) as two more colliders | the cq5 row with the layer under the garment a collider too (phase `drape-s1b`): show-through on both sides when neither solver can sink the poncho into the layer |
 | `cloth_drape_robot_cape_4k` | `grid` 64 (4,225 vertices), 80 cm, front row pinned just behind the head | a synthetic robot of six separate `box` colliders (torso, head, arms, legs) | a cape falling from horizontal onto a hard-edged back, 5 s |
 | `cloth_drape_table_square_10k` | `grid` 100 (10,201 vertices), 1.4 m | a square 90 cm table: top and four legs, separate `box` colliders | corner folds on a box edge, 4 s |
 | `cloth_drape_pinch_gap_2k6` | `grid` 50 (2,601 vertices), 50 cm | two square bars turned 45° whose ridges leave a 4 mm gap at the bottom of the V (under two collision distances) | hard pose (thighs touching, abstracted): cloth caught between two surfaces must neither explode nor hang; reports what is left, 4 s |
@@ -659,6 +660,7 @@ Five `op: "cloth"` cases (phase `drape-s1`) measure draping before any drape-spe
 **Quality keys** (`cloth_quality.rs`, on top of the cloth rows' checks):
 - `quality.body_crossings`: each side's cloth/collider triangle pairs that pass through each other (`ops::fit::poke_through`, summed over the colliders). Judged: ours more than Blender's is worse.
 - `quality.at_rest`: each side's rest frame (the same rms-speed rule as the cloth rows). Judged: ours not at rest within the run is worse.
+- `quality.layers` (`[{path, offset}]`, OBJs in the repository turned Z up like `obj_zup`): the layer under the garment, the CC0 base layer on the poncho rows. Reported (not judged), the same on both sides: the **show-through** share, the garment's area (per triangle, at its centroid) that lies closer to the body than the layer there plus the clearance (`op_params.thickness`), or closer than the clearance where no layer covers the body (the layer covers a body point when its closest point is within 1.5 cm). On the rows whose colliders are the bare body only, the drawn layer can show through a garment that has no body crossing; `cloth_drape_body_poncho_5k_cq5_layer` makes the layer a collider on both sides.
 
 The strain gate is the cloth rows' gate, unchanged (p95 strain no worse than Blender's or under 1 %). Hausdorff to Blender's rest shape is reported, not judged.
 
