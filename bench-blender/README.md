@@ -651,6 +651,7 @@ Four `op: "cloth"` cases (phase `drape-s1`) measure draping before any drape-spe
 | case | cloth | collider | what it tests |
 |---|---|---|---|
 | `cloth_drape_body_poncho_5k` | `annulus` 32 x 160 (5,280 vertices), neck hole 12 cm, 55 cm out, 3 cm above the shoulders | the CC0 MakeHuman body (`obj_zup` of `body_game.obj`, 15k triangles), an invisible collider | a garment on a body: shoulders, arms in A-pose (cloth caught between arm and torso), 4 s |
+| `cloth_drape_body_poncho_5k_cq5` | the same | the same | the same at Blender collision quality 5 (ours: friction calibrated for it); at quality 2 Blender's poncho slid off the body |
 | `cloth_drape_robot_cape_4k` | `grid` 64 (4,225 vertices), 80 cm, front row pinned just behind the head | a synthetic robot of six separate `box` colliders (torso, head, arms, legs) | a cape falling from horizontal onto a hard-edged back, 5 s |
 | `cloth_drape_table_square_10k` | `grid` 100 (10,201 vertices), 1.4 m | a square 90 cm table: top and four legs, separate `box` colliders | corner folds on a box edge, 4 s |
 | `cloth_drape_pinch_gap_2k6` | `grid` 50 (2,601 vertices), 50 cm | two square bars turned 45° whose ridges leave a 4 mm gap at the bottom of the V (under two collision distances) | hard pose (thighs touching, abstracted): cloth caught between two surfaces must neither explode nor hang; reports what is left, 4 s |

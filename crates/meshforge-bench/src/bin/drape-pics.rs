@@ -91,13 +91,12 @@ fn run() -> Result<(), String> {
     let cols = case["op_params"]["colliders"].as_array().cloned().unwrap_or_default();
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     // Materials: 0 stand-in grey, 1 cloth, 2 base layer.
-    let mat = |n: &str, c: [f32; 3]| {
-        let mut m = Material::default();
-        m.name = n.into();
-        m.base_color = [c[0], c[1], c[2], 1.0];
-        m.metallic = 0.0;
-        m.roughness = 0.8;
-        m
+    let mat = |n: &str, c: [f32; 3]| Material {
+        name: n.into(),
+        base_color: [c[0], c[1], c[2], 1.0],
+        metallic: 0.0,
+        roughness: 0.8,
+        ..Default::default()
     };
     let opts = ExportOptions {
         materials: vec![
