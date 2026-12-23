@@ -1351,9 +1351,11 @@ fn self_exclusion_and_untangle_refusals_say_what_to_drop() {
 
 /// `edge_contact` through `cloth_simulate`: a coarse cloth (25 cm quads)
 /// dropped on a cube turned 45° so that a sharp edge points up between two
-/// rows of its vertices. Without it the edge passes between the vertices
-/// and the cloth rests on the faces below the edge; with it the cloth is
-/// caught on the edge. Off is the default, bit for bit.
+/// rows of its vertices. Six frames after it lands: without it the edge
+/// passes between the vertices and they rest on the faces below the edge
+/// (0.23 m); with it the cloth is caught on the edge (0.354 m). Later the
+/// cloth, balanced on a knife edge, slides off either way, so the test
+/// stops early. Off is the default, bit for bit.
 #[test]
 fn edge_contact_through_the_command() {
     let sim = |extra: Value| {
@@ -1362,7 +1364,7 @@ fn edge_contact_through_the_command() {
         ok(&mut s, json!({"op":"transform","object":"box","target":"object","rotate_deg":[45,0,0]}));
         table_cloth(&mut s, 4, 0.45);
         ok(&mut s, json!({"op":"transform","object":"cloth","target":"object","translate":[0,0,0.125]}));
-        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","colliders":["box"],"frames":24,"until_rest":false});
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","colliders":["box"],"frames":6,"until_rest":false});
         for (k, v) in extra.as_object().unwrap() {
             cmd[k] = v.clone();
         }
@@ -1373,6 +1375,7 @@ fn edge_contact_through_the_command() {
     let (plain, off, on) = (sim(json!({})), sim(json!({"edge_contact":false})), sim(json!({"edge_contact":true})));
     assert_eq!(plain, off);
     // The edge is at 0.25 x sqrt(2) = 0.354.
-    assert!(top(&off) < 0.3, "without edge contact the cloth falls past the edge: {}", top(&off));
-    assert!(top(&on) > 0.35, "with edge contact the cloth stays on the edge: {}", top(&on));
+    let (t_off, t_on) = (top(&off), top(&on));
+    assert!(t_off < 0.28, "without edge contact the cloth falls past the edge: {t_off}");
+    assert!(t_on > 0.31 && t_on > t_off + 0.05, "with edge contact the cloth stays on the edge: {t_on} (off {t_off})");
 }
