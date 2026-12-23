@@ -935,8 +935,18 @@ pub fn stl_triangles_checked(meshes: &[&Mesh]) -> Result<usize, StlError> {
 ///
 /// Same bytes as [`export_stl_to`], collected in memory.
 pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
-    let views: Vec<MeshView> = meshes.iter().map(|m| MeshView::of(m)).collect();
-    export_stl_views(&views, z_up)
+    let n = stl_triangles_checked(meshes)?;
+    let mut out = Vec::with_capacity(stl_size(n));
+    // Writing to a Vec fails only on a triangle count mismatch.
+    write_stl(meshes, z_up, n, &mut out).map_err(|e| {
+        e.get_ref()
+            .and_then(|x| x.downcast_ref::<StlError>())
+            .cloned()
+            .unwrap_or_else(|| StlError::InvalidMesh {
+                message: e.to_string(),
+            })
+    })?;
+    Ok(out)
 }
 
 /// [`export_stl`] of mesh views (e.g. an evaluated modifier stack's
@@ -947,7 +957,7 @@ pub fn export_stl_views(meshes: &[MeshView], z_up: bool) -> Result<Vec<u8>, StlE
     let n = stl_triangles_checked(&tops)?;
     let mut out = Vec::with_capacity(stl_size(n));
     // Writing to a Vec fails only on a triangle count mismatch.
-    write_stl(meshes, z_up, n, &mut out).map_err(|e| {
+    write_stl_views(meshes, z_up, n, &mut out).map_err(|e| {
         e.get_ref()
             .and_then(|x| x.downcast_ref::<StlError>())
             .cloned()
@@ -969,10 +979,13 @@ pub fn export_stl_views(meshes: &[MeshView], z_up: bool) -> Result<Vec<u8>, StlE
 pub fn export_stl_to<W: std::io::Write>(
     meshes: &[&Mesh],
     z_up: bool,
-    w: W,
+    mut w: W,
 ) -> std::io::Result<usize> {
-    let views: Vec<MeshView> = meshes.iter().map(|m| MeshView::of(m)).collect();
-    export_stl_views_to(&views, z_up, w)
+    let n = stl_triangles_checked(meshes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    write_stl(meshes, z_up, n, &mut w)?;
+    w.flush()?;
+    Ok(stl_size(n))
 }
 
 /// [`export_stl_to`] of mesh views: the same bytes as [`export_stl_views`].
@@ -984,7 +997,7 @@ pub fn export_stl_views_to<W: std::io::Write>(
     let tops: Vec<&Mesh> = meshes.iter().map(|v| v.topology()).collect();
     let n = stl_triangles_checked(&tops)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    write_stl(meshes, z_up, n, &mut w)?;
+    write_stl_views(meshes, z_up, n, &mut w)?;
     w.flush()?;
     Ok(stl_size(n))
 }
@@ -992,6 +1005,71 @@ pub fn export_stl_views_to<W: std::io::Write>(
 /// Writes the header for `n` triangles and every face's triangles, in face
 /// slot order (the order of [`Mesh::to_triangles`]).
 fn write_stl<W: std::io::Write>(
+    meshes: &[&Mesh],
+    z_up: bool,
+    n: usize,
+    w: &mut W,
+) -> std::io::Result<()> {
+    // Just under 1 MiB of records: few write calls (each costs a system
+    // call; expensive in sandboxed VMs), small fixed memory.
+    const CHUNK: usize = 50 * 20971;
+    let mut header = [b' '; 84];
+    let h = b"meshforge binary STL";
+    header[..h.len()].copy_from_slice(h);
+    header[80..].copy_from_slice(&(n as u32).to_le_bytes());
+    w.write_all(&header)?;
+    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK.min(50 * n));
+    let mut tris = Vec::new();
+    let mut scratch = Vec::new();
+    let conv = |p: Point3| if z_up { [p[0], -p[2], p[1]] } else { p };
+    let mut written = 0usize;
+    for m in meshes {
+        let pos = &m.pos;
+        for f in m.faces() {
+            tris.clear();
+            m.triangulate_face_into(f, &mut tris, &mut scratch);
+            for t in &tris {
+                let [a, b, c] = t.map(|h| conv(pos[m.he[h.index()].from as usize]));
+                let nrm = cross(sub(b, a), sub(c, a));
+                let l2 = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
+                let nrm = if l2 > 0.0 && l2.is_finite() {
+                    normalize(nrm)
+                } else {
+                    [0.0; 3]
+                };
+                let mut rec = [0u8; 50];
+                for (k, x) in [nrm, a, b, c].iter().flatten().enumerate() {
+                    rec[4 * k..4 * k + 4].copy_from_slice(&x.to_le_bytes());
+                }
+                buf.extend_from_slice(&rec);
+                if buf.len() + 50 > CHUNK {
+                    w.write_all(&buf)?;
+                    written += buf.len();
+                    buf.clear();
+                }
+            }
+        }
+    }
+    w.write_all(&buf)?;
+    written += buf.len();
+    if written != 50 * n {
+        // Never leave a file whose header disagrees with its records
+        // unreported (cannot happen after `stl_triangles_checked`).
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            StlError::InvalidMesh {
+                message: format!(
+                    "wrote {} triangles but the header says {n}",
+                    written / 50
+                ),
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// [`write_stl`] of mesh views (the same records, read through the views).
+fn write_stl_views<W: std::io::Write>(
     meshes: &[MeshView],
     z_up: bool,
     n: usize,
@@ -1123,7 +1201,7 @@ mod tests {
     fn triangle_count_mismatch_is_an_error() {
         let cube = Mesh::cube(1.0);
         let mut out = Vec::new();
-        let e = write_stl(&[MeshView::of(&cube)], false, 13, &mut out).unwrap_err();
+        let e = write_stl(&[&cube], false, 13, &mut out).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
         let inner = e.get_ref().and_then(|x| x.downcast_ref::<StlError>()).unwrap();
         assert!(matches!(inner, StlError::InvalidMesh { .. }), "{inner}");

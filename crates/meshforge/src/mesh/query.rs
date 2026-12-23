@@ -9,13 +9,23 @@ impl Mesh {
     /// Robust for non-planar and concave polygons. Computed relative to the
     /// face's first vertex, so small faces far from the origin keep their
     /// precision.
-    #[inline]
     pub fn face_newell(&self, f: FaceId) -> Vec3 {
-        self.face_newell_at(&self.pos, f)
+        let o = self.pos[self.he[self.f_he[f.index()] as usize].from as usize];
+        let mut n = [0.0; 3];
+        for h in self.face_halfedges(f) {
+            let a = sub(self.pos[self.he[h.index()].from as usize], o);
+            let b = sub(self.pos[self.he[h.index() ^ 1].from as usize], o);
+            n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+            n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+            n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        n
     }
 
     /// [`face_newell`](Self::face_newell) with positions `pos` (one per
-    /// vertex slot) in place of the mesh's own.
+    /// vertex slot) in place of the mesh's own: the same arithmetic in the
+    /// same order (the plain method keeps its own copy so its code is
+    /// unchanged).
     pub(crate) fn face_newell_at(&self, pos: &[Point3], f: FaceId) -> Vec3 {
         let o = pos[self.he[self.f_he[f.index()] as usize].from as usize];
         let mut n = [0.0; 3];
@@ -51,13 +61,38 @@ impl Mesh {
     }
 
     /// Unit normals of all faces, indexed by face slot (zero for deleted slots).
-    #[inline]
     pub fn face_normals(&self) -> Vec<Vec3> {
-        self.face_normals_at(&self.pos)
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            (0..self.f_he.len())
+                .into_par_iter()
+                .map(|f| {
+                    if self.f_he[f] == DEAD {
+                        [0.0; 3]
+                    } else {
+                        self.face_normal(FaceId(f as u32))
+                    }
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            (0..self.f_he.len())
+                .map(|f| {
+                    if self.f_he[f] == DEAD {
+                        [0.0; 3]
+                    } else {
+                        self.face_normal(FaceId(f as u32))
+                    }
+                })
+                .collect()
+        }
     }
 
     /// [`face_normals`](Self::face_normals) with positions `pos` (one per
-    /// vertex slot) in place of the mesh's own.
+    /// vertex slot) in place of the mesh's own: the same arithmetic (the
+    /// plain method keeps its own copy so its code is unchanged).
     pub(crate) fn face_normals_at(&self, pos: &[Point3]) -> Vec<Vec3> {
         #[cfg(feature = "rayon")]
         {
@@ -305,9 +340,32 @@ impl Mesh {
     }
 
     /// The triangles of face `f` as [`triangulate`](Self::triangulate)
-    /// gives them, appended to `out`, with positions `pos` (one per vertex
-    /// slot; the mesh's own for `&self.pos`).
+    /// gives them, appended to `out` (the STL writer for meshes).
+    pub(crate) fn triangulate_face_into(
+        &self,
+        f: FaceId,
+        out: &mut Vec<[HalfEdgeId; 3]>,
+        scratch: &mut Vec<u32>,
+    ) {
+        self.triangulate_face_body(f, &self.pos, out, scratch)
+    }
+
+    /// [`triangulate_face_into`](Self::triangulate_face_into) with positions
+    /// `pos` (one per vertex slot) in place of the mesh's own.
     pub(crate) fn triangulate_face_into_at(
+        &self,
+        f: FaceId,
+        pos: &[Point3],
+        out: &mut Vec<[HalfEdgeId; 3]>,
+        scratch: &mut Vec<u32>,
+    ) {
+        self.triangulate_face_body(f, pos, out, scratch)
+    }
+
+    /// The body of both, inlined into each, so the plain one stays a
+    /// function of its own over the mesh's positions, as on main.
+    #[inline(always)]
+    fn triangulate_face_body(
         &self,
         f: FaceId,
         pos: &[Point3],
