@@ -70,6 +70,7 @@ pub(super) struct ClothArgs {
     pub friction: Option<f32>,
     pub self_collision: Option<bool>,
     pub self_exclusion: Option<ClothSelfExclusion>,
+    pub edge_contact: Option<bool>,
     pub gravity: Option<[f32; 3]>,
     pub fps: Option<f32>,
     pub substeps: Option<u32>,
@@ -299,6 +300,9 @@ impl Session {
                 ClothSelfExclusion::Rings => crate::ops::cloth::SelfExclusion::Rings,
                 ClothSelfExclusion::Rest => crate::ops::cloth::SelfExclusion::Rest,
             };
+        }
+        if let Some(x) = a.edge_contact {
+            o.edge_contact = x;
         }
         if let Some(g) = a.gravity {
             o.gravity = g;
@@ -556,6 +560,7 @@ impl Session {
             check_crossings,
             untangle,
             self_exclusion,
+            edge_contact,
             target_object,
             ..
         } = cmd
@@ -671,7 +676,7 @@ impl Session {
         let mut cross_bytes = 0u64;
         // The work of each extra, for the refusal to name the largest.
         let base_work = work;
-        let (mut chk_work, mut rest_work, mut unt_work) = (0u64, 0u64, 0u64);
+        let (mut chk_work, mut rest_work, mut unt_work, mut edge_work) = (0u64, 0u64, 0u64, 0u64);
         let cloth_tris = self.object(object).map_or(0, |o| {
             o.mesh.faces().map(|f| o.mesh.face_vertices(f).count().saturating_sub(2) as u64).sum::<u64>()
         });
@@ -691,6 +696,17 @@ impl Session {
             work = work.saturating_add(rest_work);
             cross_bytes = cross_bytes.saturating_add(self_rest_bytes(verts));
         }
+        // Collider feature contact: its points and candidates (memory, by
+        // collider triangle) and a cloth-triangle pass a substep (work).
+        let edge_b = if edge_contact.unwrap_or(false) {
+            let w = crate::ops::cloth::budget::edge_contact_work(cloth_tris, frames, substeps);
+            work = work.saturating_add(w);
+            edge_work = w;
+            crate::ops::cloth::budget::edge_contact_bytes(tris)
+        } else {
+            0
+        };
+        cross_bytes = cross_bytes.saturating_add(edge_b);
         if untangle.unwrap_or(false) {
             use crate::ops::cloth::budget::untangle_bytes;
             unt_work = crate::ops::cloth::UntangleOptions::default().work(verts, cloth_tris);
@@ -705,7 +721,9 @@ impl Session {
                 let rest_sel = if self_collision && *self_exclusion == Some(ClothSelfExclusion::Rest) { crate::ops::cloth::budget::self_rest_bytes(verts) } else { 0 };
                 let unt = if untangle.unwrap_or(false) { crate::ops::cloth::budget::untangle_bytes(verts, cloth_tris) } else { 0 };
                 let chk = if check_crossings.unwrap_or(false) { crate::ops::cloth::budget::crossing_bytes(cloth_tris).saturating_add(CROSSING_COMPARE_BYTES) } else { 0 };
-                let cross_field = if rest_sel > unt.max(chk) {
+                let cross_field = if edge_b > rest_sel.max(unt).max(chk) {
+                    "edge_contact"
+                } else if rest_sel > unt.max(chk) {
                     "self_exclusion"
                 } else if unt > chk {
                     "untangle"
@@ -726,7 +744,7 @@ impl Session {
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
-        let (field, hint) = work_refusal(verts, names.len(), frames, substeps, base_work, [chk_work, rest_work, unt_work]);
+        let (field, hint) = work_refusal(verts, names.len(), frames, substeps, base_work, [chk_work, rest_work, unt_work, edge_work]);
         Err(union_note(CommandError::BudgetExceeded {
             op: cmd.op_name().into(),
             estimated_faces: work,
@@ -1436,11 +1454,12 @@ pub(super) fn approx_size(b: u64) -> String {
 /// check_crossings, self_exclusion rest and untangle (0 when off): the
 /// field is the largest of them when it is more than the run's own work
 /// (`base`), else frames; the hint names every extra that is on.
-pub(super) fn work_refusal(verts: u64, colliders: usize, frames: u64, substeps: u64, base: u64, extras: [u64; 3]) -> (&'static str, String) {
-    const NAMES: [(&str, &str, &str); 3] = [
+pub(super) fn work_refusal(verts: u64, colliders: usize, frames: u64, substeps: u64, base: u64, extras: [u64; 4]) -> (&'static str, String) {
+    const NAMES: [(&str, &str, &str); 4] = [
         ("check_crossings", "the crossing check", "leave check_crossings off"),
         ("self_exclusion", "self_exclusion rest", "use self_exclusion rings"),
         ("untangle", "untangle", "leave untangle off"),
+        ("edge_contact", "edge_contact", "leave edge_contact off"),
     ];
     let mut field = "frames";
     let mut top = base;
@@ -1453,7 +1472,7 @@ pub(super) fn work_refusal(verts: u64, colliders: usize, frames: u64, substeps: 
     let mut hint = format!(
         "{verts} vertices x {colliders} collider(s) x {frames} frames x {substeps} substeps is too much work for one call (substeps here counts solver_iterations, and each shape-matching level is one more pass)"
     );
-    let on: Vec<usize> = (0..3).filter(|&i| extras[i] > 0).collect();
+    let on: Vec<usize> = (0..4).filter(|&i| extras[i] > 0).collect();
     if !on.is_empty() {
         let parts: Vec<String> = on.iter().map(|&i| format!("{} adds {} of it (the run itself {base})", NAMES[i].1, extras[i])).collect();
         hint.push_str(&format!("; {}", parts.join(", ")));

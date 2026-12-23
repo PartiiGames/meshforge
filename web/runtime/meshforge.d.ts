@@ -376,6 +376,12 @@ declare module "meshforge" {
      * where more are in reach a layer can still pass through). CPU only.
      */
     selfExclusion?: 'rings' | 'rest';
+    /**
+     * Collider feature contact (default false): sharp collider edges, open
+     * borders and corners are kept off the cloth's triangles, so they cannot
+     * pass between its vertices. Static colliders only. CPU only.
+     */
+    edgeContact?: boolean;
     attachments?: boolean;
     attachmentSlack?: number;
     /** Constraint iterations per substep (1..64). Default 1; more holds stiff cloth at fewer substeps. CPU only. */
@@ -2650,6 +2656,8 @@ declare module "meshforge" {
     self_collision?: boolean;
     /** Which pairs self-collision leaves out: rings (triangles within four links of a vertex, the default; a crease folding one to three edges onto itself can pass through) or rest (only triangles nearer than the contact distance at rest along the cloth, so creases are held apart; at most 64 candidate triangles a vertex, the nearest, so where more are in reach a layer can still pass through). rest is slower and charged to the call's work and memory budgets. Default "rings". */
     self_exclusion?: "rings" | "rest";
+    /** Collider feature contact (opt-in): sharp collider edges, open borders (a thin layer's hem) and corners are kept off the cloth's triangles, so they cannot pass between its vertices. Static colliders only. Default false. */
+    edge_contact?: boolean;
     /** Gravity (m/s²). Default [0,-9.81,0]. */
     gravity?: Vec3;
     /** Frames per second. Default 24. Range >= 0.001, <= 10000. */

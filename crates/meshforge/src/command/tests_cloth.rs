@@ -298,6 +298,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             friction: None,
             self_collision: None,
             self_exclusion: None,
+            edge_contact: None,
             gravity: None,
             fps: None,
             substeps: None,
@@ -1249,10 +1250,11 @@ fn an_untangle_too_big_for_the_work_budget_is_named() {
     }
     // The pure rule: frames while the run itself is the larger part.
     use super::cloth_cmd::work_refusal;
-    assert_eq!(work_refusal(10, 0, 1, 32, 100, [0, 0, 0]).0, "frames");
-    assert_eq!(work_refusal(10, 0, 1, 32, 100, [0, 0, 99]).0, "frames");
-    assert_eq!(work_refusal(10, 0, 1, 32, 100, [101, 0, 200]).0, "untangle");
-    assert_eq!(work_refusal(10, 0, 1, 32, 100, [300, 0, 200]).0, "check_crossings");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [0, 0, 0, 0]).0, "frames");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [0, 0, 99, 0]).0, "frames");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [101, 0, 200, 0]).0, "untangle");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [300, 0, 200, 0]).0, "check_crossings");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [0, 0, 200, 300]).0, "edge_contact");
 }
 
 /// A strip folded over itself, as OBJ text: the lower layer flat at y = 0
@@ -1345,4 +1347,32 @@ fn self_exclusion_and_untangle_refusals_say_what_to_drop() {
     let (f, h) = extra_refusal(1000, 600 * mib, None, 0, 3 * mib, 2000, "untangle");
     assert_eq!(f, "untangle");
     assert!(h.ends_with("decimate the cloth, or leave untangle off"), "{h}");
+}
+
+/// `edge_contact` through `cloth_simulate`: a coarse cloth (25 cm quads)
+/// dropped on a cube turned 45° so that a sharp edge points up between two
+/// rows of its vertices. Without it the edge passes between the vertices
+/// and the cloth rests on the faces below the edge; with it the cloth is
+/// caught on the edge. Off is the default, bit for bit.
+#[test]
+fn edge_contact_through_the_command() {
+    let sim = |extra: Value| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box","size":0.5}));
+        ok(&mut s, json!({"op":"transform","object":"box","target":"object","rotate_deg":[45,0,0]}));
+        table_cloth(&mut s, 4, 0.45);
+        ok(&mut s, json!({"op":"transform","object":"cloth","target":"object","translate":[0,0,0.125]}));
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","colliders":["box"],"frames":24,"until_rest":false});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        ok(&mut s, cmd);
+        positions(&s, "cloth")
+    };
+    let top = |p: &[[f32; 3]]| p.iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max);
+    let (plain, off, on) = (sim(json!({})), sim(json!({"edge_contact":false})), sim(json!({"edge_contact":true})));
+    assert_eq!(plain, off);
+    // The edge is at 0.25 x sqrt(2) = 0.354.
+    assert!(top(&off) < 0.3, "without edge contact the cloth falls past the edge: {}", top(&off));
+    assert!(top(&on) > 0.35, "with edge contact the cloth stays on the edge: {}", top(&on));
 }

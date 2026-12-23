@@ -125,6 +125,69 @@ fn lerp(a: Point3, b: Point3, t: f32) -> Point3 {
 }
 
 impl ClothCollider {
+    /// Appends this collider's feature points to `out` (see
+    /// `feature.rs`): every edge with one triangle, more than two, or two
+    /// whose faces meet at more than `sharp_deg`, sampled at most
+    /// `spacing` apart (both ends; at most `max_samples` an edge), each
+    /// vertex once. Nothing for a collider that can move.
+    pub(super) fn feature_points(&self, spacing: f32, max_samples: usize, sharp_deg: f32, out: &mut Vec<Point3>) {
+        if self.motion.is_some() || self.tris.is_empty() {
+            return;
+        }
+        // Corner positions by triangle, from the BVH's leaf order.
+        let (verts, ids) = self.bvh.leaf_triangles();
+        let mut corner = vec![[[0.0f32; 3]; 3]; self.tris.len()];
+        for (leaf, &t) in ids.iter().enumerate() {
+            corner[t as usize] = verts[leaf];
+        }
+        // Edges (low vertex, high vertex, triangle, corner of the low end).
+        let mut edges: Vec<(u32, u32, u32, u8)> = Vec::with_capacity(self.tris.len() * 3);
+        for (t, tv) in self.tris.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (tv[k], tv[(k + 1) % 3]);
+                if a == b {
+                    continue;
+                }
+                let (lo, ka) = if a < b { (a, k) } else { (b, (k + 1) % 3) };
+                edges.push((lo, a.max(b), t as u32, ka as u8));
+            }
+        }
+        edges.sort_unstable();
+        let cos_sharp = libm::cosf(sharp_deg.to_radians());
+        let n_verts = self.tris.iter().flatten().map(|&v| v as usize + 1).max().unwrap_or(0);
+        let mut seen = vec![false; n_verts];
+        let mut i = 0;
+        while i < edges.len() {
+            let mut j = i + 1;
+            while j < edges.len() && (edges[j].0, edges[j].1) == (edges[i].0, edges[i].1) {
+                j += 1;
+            }
+            let feature = match j - i {
+                2 => dot(self.face_n[edges[i].2 as usize], self.face_n[edges[i + 1].2 as usize]) < cos_sharp,
+                _ => true,
+            };
+            if feature {
+                let (lo, hi, t, k) = edges[i];
+                let tv = self.tris[t as usize];
+                let pa = corner[t as usize][k as usize];
+                let kb = (0..3).find(|&m| tv[m] == hi).unwrap_or(0);
+                let pb = corner[t as usize][kb];
+                for (v, p) in [(lo, pa), (hi, pb)] {
+                    if !seen[v as usize] {
+                        seen[v as usize] = true;
+                        out.push(p);
+                    }
+                }
+                let len = length(sub(pb, pa));
+                let n = if spacing > 0.0 { ((len / spacing).ceil() as usize).clamp(1, max_samples.max(2) - 1) } else { 1 };
+                for s in 1..n {
+                    out.push(lerp(pa, pb, s as f32 / n as f32));
+                }
+            }
+            i = j;
+        }
+    }
+
     /// Prepares the live faces of `m` (triangulated). `None` if it has no
     /// faces.
     pub fn new(m: &Mesh) -> Option<ClothCollider> {

@@ -12,7 +12,7 @@
 //!   it had never been saved (for loops: save at a cycle's start, try a
 //!   cycle, go back).
 
-use super::{selfcol, strain_of, ClothError, ClothSim, EdgeStrain, SimMotion, Stiff};
+use super::{feature, selfcol, strain_of, ClothError, ClothSim, EdgeStrain, SimMotion, Stiff};
 use crate::math::{length, sub, Point3, Vec3};
 use crate::mesh::Mesh;
 use crate::MAX_COORDINATE;
@@ -161,6 +161,7 @@ pub struct ClothState {
     max_speed: f32,
     peak_speed: f32,
     selfc: Option<selfcol::SelfCollision>,
+    feat: Option<Box<feature::FeatureContact>>,
     stiff: Option<Box<Stiff>>,
     motion: Option<Box<SimMotion>>,
     /// Build fingerprint and options of the sim it came from, checked on
@@ -229,6 +230,9 @@ impl ClothSim {
         if let Some(s) = self.selfc.as_mut() {
             s.forget();
         }
+        if let Some(f) = self.feat.as_mut() {
+            f.forget();
+        }
         if let Some(st) = self.stiff.as_mut() {
             // Contact weights and the shape-matching rotations as in a new
             // sim; the rest of `Stiff` (multipliers, Chebyshev iterates,
@@ -265,6 +269,7 @@ impl ClothSim {
             max_speed: self.max_speed,
             peak_speed: self.peak_speed,
             selfc: self.selfc.clone(),
+            feat: self.feat.clone(),
             stiff: self.stiff.clone(),
             motion: self.motion.clone(),
             topo: self.topo,
@@ -300,6 +305,7 @@ impl ClothSim {
         self.max_speed = s.max_speed;
         self.peak_speed = s.peak_speed;
         self.selfc.clone_from(&s.selfc);
+        self.feat.clone_from(&s.feat);
         self.stiff.clone_from(&s.stiff);
         self.motion.clone_from(&s.motion);
         Ok(())

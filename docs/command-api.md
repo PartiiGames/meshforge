@@ -4086,6 +4086,21 @@ pair left out by the cap also loses its side history, so a crossing made
 while it is out can be held as its side at the next build. With
 `self_collision` off, `self_exclusion` does nothing (a warning says so).
 
+`edge_contact: true` (opt-in, static colliders only) adds collider
+feature contact: the vertex contact keeps the cloth's vertices off the
+colliders, but a sharp collider edge (a table's rim, a box's corner, the
+ridge between two bars) or the open border of a thin collider (a base
+layer's hem or neckline) can pass between the cloth's vertices, through
+its triangles. With it, every collider edge with one triangle, more than
+two, or two whose faces meet at more than 30° is sampled into points (at
+most half the cloth's mean rest edge apart, at most 4 points per collider
+triangle), and each point is kept `thickness` off the cloth's triangles on
+the side it is on (the triangle's corners move, weighted by barycentric
+weight and inverse mass; no friction of its own). Its points and
+candidate lists are charged to the memory budget by collider triangle,
+and a pass over the cloth's triangles a substep to the work budget. Off,
+the run is the same, bit for bit.
+
 `untangle: true` untangles the cloth after the run where it has passed
 through itself (`meshforge::ops::cloth::ClothSim::untangle`): in rounds,
 the crossing triangle pairs are found, each piercing edge's nearer end is

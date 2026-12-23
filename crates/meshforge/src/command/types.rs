@@ -2265,6 +2265,10 @@ pub enum Command {
         /// creases held apart, slower).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         self_exclusion: Option<ClothSelfExclusion>,
+        /// Collider feature contact (default false, opt-in): sharp
+        /// collider edges and open borders kept off the cloth's triangles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge_contact: Option<bool>,
         /// Gravity (m/s², default `[0, -9.81, 0]`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gravity: Option<[f32; 3]>,

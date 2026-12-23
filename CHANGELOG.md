@@ -13,6 +13,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Collider edge contact** (opt-in, `ClothOptions::edge_contact`;
+  `cloth_simulate` `edge_contact`; the browser cloth engine's
+  `edge_contact` option): sharp collider edges (faces meeting at more than
+  30°), open borders and non-manifold edges are sampled into points kept
+  `thickness` off the cloth's triangles, so a table's rim, a box's corner
+  or a thin layer's hem no longer passes between a coarse cloth's
+  vertices. Static colliders only, CPU only, no friction of its own;
+  charged to the cloth budgets. Off (the default) the simulation is the
+  same, bit for bit, and every pinned hash with it. Four drape rows run it
+  (`*_edge`, phase `drape-s2`; bench-blender/README.md, "Drape rows").
 - **Drape rows in the Blender bench** (bench only; the library is
   unchanged and every pinned hash with it): five `cloth` cases of phase
   `drape-s1`. A ring poncho on the CC0 MakeHuman body (at Blender collision quality 2 and 5), a cape on a

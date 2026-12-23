@@ -58,6 +58,7 @@
 pub mod budget;
 mod collide;
 mod crossings;
+mod feature;
 pub mod presets;
 #[cfg(feature = "modifiers")]
 mod look;
@@ -249,6 +250,16 @@ pub struct ClothOptions {
     /// [`ClothTarget`]). [`ClothReport::target_distance`] says how close
     /// it came. CPU only.
     pub target: Option<ClothTarget>,
+    /// Collider feature contact (default off, opt-in): sharp collider
+    /// edges (faces meeting at more than 30°), open borders and
+    /// non-manifold edges are sampled into points (at most half the
+    /// cloth's mean rest edge apart), and each is kept `thickness` off the
+    /// cloth's triangles on the side it is on, so a table's rim, a box's
+    /// corner or a thin layer's hem cannot pass between the cloth's
+    /// vertices. Static colliders only (a moving collider's features are
+    /// not contacts); no friction of its own; CPU only. With it off the
+    /// simulation is the same, bit for bit.
+    pub edge_contact: bool,
 }
 
 /// Which vertex-triangle pairs self-collision leaves out
@@ -317,6 +328,7 @@ impl Default for ClothOptions {
             chebyshev_rho: 0.0,
             bend_links: 0.0,
             target: None,
+            edge_contact: false,
         }
     }
 }
@@ -684,6 +696,8 @@ pub struct ClothSim {
     selfc: Option<selfcol::SelfCollision>,
     /// The opt-in stiff-cloth solver parts (`None`: off).
     stiff: Option<Box<Stiff>>,
+    /// Collider feature contact, when on (see `feature`).
+    feat: Option<Box<feature::FeatureContact>>,
     /// Fingerprint of the cloth's build (slots, masses, pins, edges and
     /// constraints with their rest values), so [`ClothSim::restore`] refuses
     /// a state of another cloth with the same counts.
@@ -1327,6 +1341,12 @@ impl ClothSim {
         // Shape matching and bend links keep the start shape, or the rest's.
         let shape_x = geo.as_ref().and_then(|g| g.shape).unwrap_or(&x);
         let stiff = Self::build_stiff(opts, shape_x, &w, &area_v, &tris, &bend, &iso, h);
+        // Feature contact: margin and spacing from the mean rest edge.
+        let feat = opts.edge_contact.then(|| {
+            let mean = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).sum::<f32>()
+                / edges.iter().filter(|e| e.2 > 0.0).count().max(1) as f32;
+            Box::new(feature::FeatureContact::new(&tris, mean, opts.thickness))
+        });
         let selfc = if opts.self_collision {
             // The contact size follows the unscaled lengths: a length scale
             // on one region must not resize contacts across the cloth (and
@@ -1455,6 +1475,7 @@ impl ClothSim {
             plane_reach: Vec::new(),
             selfc,
             stiff,
+            feat,
             topo,
             target,
         })
@@ -1677,6 +1698,7 @@ impl ClothSim {
             + self.motion.as_ref().map_or(0, |m| m.memory_bytes())
             + self.stiff.as_ref().map_or(0, |s| s.memory_bytes())
             + self.target.as_ref().map_or(0, |t| t.memory_bytes())
+            + self.feat.as_ref().map_or(0, |f| f.memory_bytes())
     }
 
     /// Simulates one frame against `colliders`.
@@ -1958,6 +1980,10 @@ impl ClothSim {
             return;
         }
         self.collide(colliders);
+        if let Some(f) = self.feat.as_deref_mut() {
+            let refs: Vec<&ClothCollider> = colliders.iter().map(Borrow::borrow).collect();
+            f.solve(&mut self.x, &self.prev, &self.w, &self.free, &refs);
+        }
         // [shape matching] One more stretch sweep after the contact pass,
         // then the attachment limits and a contact pass to the collider's
         // surface: contact pushes the touching vertices out by a fixed
@@ -3046,6 +3072,8 @@ fn solve_iso_lam(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, lam: &mut [Vec3]
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_feature;
 #[cfg(test)]
 mod tests_moving;
 #[cfg(test)]

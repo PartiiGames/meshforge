@@ -106,6 +106,7 @@ const SOLVER_KEYS = {
   gravity: 'gravity',
   selfCollision: 'self_collision',
   selfExclusion: 'self_exclusion',
+  edgeContact: 'edge_contact',
   attachments: 'attachments',
   attachmentSlack: 'attachment_slack',
   solverIterations: 'solver_iterations',

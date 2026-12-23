@@ -60,6 +60,26 @@ pub const CLOTH_SELF_REST_BYTES_PER_VERTEX: u64 = 2048;
 /// cap.
 pub const CLOTH_SELF_REST_WORK: u64 = 5;
 
+/// The heap [`super::ClothOptions::edge_contact`] adds per collider
+/// triangle: at most 4 feature points (12 bytes, 4 in the grid), each with
+/// at most 8 candidate triangles (12 bytes) in the list and the build's
+/// search (16 bytes): 4 x (16 + 8 x 28) = 960, as an upper bound.
+pub const CLOTH_EDGE_BYTES_PER_COLLIDER_TRI: u64 = 960;
+
+/// The heap [`super::ClothOptions::edge_contact`] adds for `tris` collider
+/// triangles. Saturating.
+pub fn edge_contact_bytes(tris: u64) -> u64 {
+    tris.saturating_mul(CLOTH_EDGE_BYTES_PER_COLLIDER_TRI)
+}
+
+/// The work [`super::ClothOptions::edge_contact`] adds to [`estimate_work`]:
+/// its candidates solved every substep and its lists rebuilt over the
+/// cloth's triangles, charged as one cloth-triangle pass per substep.
+/// Saturating.
+pub fn edge_contact_work(cloth_tris: u64, frames: u64, substeps: u64) -> u64 {
+    cloth_tris.saturating_mul(frames).saturating_mul(substeps)
+}
+
 /// The heap [`super::SelfExclusion::Rest`] adds to [`estimate_bytes`]'s
 /// cloth bytes for `verts` vertices ([`CLOTH_SELF_REST_BYTES_PER_VERTEX`]
 /// each). Saturating.

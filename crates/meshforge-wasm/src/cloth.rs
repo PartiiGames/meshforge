@@ -44,7 +44,7 @@ pub const PRESETS: [&str; 10] =
 const MAX_COLLIDERS: usize = 16;
 
 /// Option keys [`ClothEngine::new`] accepts (snake_case JSON).
-const OPTION_KEYS: [&str; 22] = [
+const OPTION_KEYS: [&str; 23] = [
     "preset",
     "density",
     "stretch",
@@ -59,6 +59,7 @@ const OPTION_KEYS: [&str; 22] = [
     "gravity",
     "self_collision",
     "self_exclusion",
+    "edge_contact",
     "attachments",
     "attachment_slack",
     "solver_iterations",
@@ -237,6 +238,7 @@ fn parse_options(json: &str) -> Result<Parsed, String> {
                     _ => return Err(msg(k, format!("must be \"rings\" or \"rest\", got {val}"))),
                 }
             }
+            "edge_contact" => opts.edge_contact = flag(val, k)?,
             "attachments" => opts.attachments = flag(val, k)?,
             "gravity" => {
                 let a = val.as_array().filter(|a| a.len() == 3).ok_or_else(|| msg(k, "must be [x, y, z]"))?;
@@ -397,7 +399,9 @@ impl ClothEngine {
     /// (`"rings"`, the default, or `"rest"`: creases held apart, at most
     /// 64 candidate triangles a vertex, the nearest, so on a mesh with more
     /// in reach a layer can still pass through; see
-    /// `meshforge::ops::cloth::SelfExclusion`), `attachments`,
+    /// `meshforge::ops::cloth::SelfExclusion`), `edge_contact` (sharp
+    /// collider edges and open borders kept off the cloth's triangles;
+    /// static colliders only), `attachments`,
     /// `attachment_slack`, `solver_iterations`, `shape_stiffness`,
     /// `shape_radius`, `shape_levels`, `bend_scale`, `stretch_scale`), a
     /// preset first and the other fields over it. `shape_stiffness` is one
