@@ -38,8 +38,9 @@
 //!   `a = -0.5` and `a = -0.71` (fitted to Blender's output); both pass
 //!   through the moved points.
 
-use crate::math::Vec3;
-use crate::{Mesh, VertId};
+use super::moved::{split, Topo};
+use crate::math::{Point3, Vec3};
+use crate::Mesh;
 
 /// Largest points per lattice axis.
 pub const MAX_LATTICE_RESOLUTION: u32 = 64;
@@ -299,9 +300,28 @@ pub(crate) fn deform_with(
     p: &LatticeParams,
     sparse_max: usize,
 ) -> Result<LatticeReport, String> {
+    let (t, pos) = split(mesh);
+    let rep = lattice_pos(t, pos, p, sparse_max)?;
+    if rep.moved {
+        super::deform::strip_shading(mesh);
+    }
+    Ok(rep)
+}
+
+/// [`deform_with`] on positions `pos` over topology `t`; stored normals
+/// are the caller's (strip them when `moved`).
+pub(crate) fn lattice_pos(
+    t: Topo<'_>,
+    pos: &mut [Point3],
+    p: &LatticeParams,
+    sparse_max: usize,
+) -> Result<LatticeReport, String> {
     p.validate().map_err(|(f, r)| format!("{f}: {r}"))?;
     let mut rep = LatticeReport::default();
-    let Some(bb) = mesh.bounding_box() else {
+    // The live vertices' bounding box (Mesh::bounding_box).
+    let alive = t.alive();
+    let live_pos = pos.iter().zip(&alive).filter(|x| *x.1).map(|x| *x.0);
+    let Some(bb) = crate::math::Aabb::from_points(live_pos) else {
         rep.warnings
             .push("the mesh has no vertices; nothing to deform".into());
         return Ok(rep);
@@ -350,9 +370,6 @@ pub(crate) fn deform_with(
             (n[a] - 1) as f64 / 2.0
         }
     };
-    let alive: Vec<bool> = (0..mesh.vertex_slots())
-        .map(|i| mesh.is_vertex_alive(VertId(i as u32)))
-        .collect();
     // The moved points in index order. With few of them, each vertex sums
     // over these only: the same nonzero terms in the same order as the
     // dense window loop below (the skipped terms are exact zeros), so both
@@ -367,7 +384,7 @@ pub(crate) fn deform_with(
     let weight_at =
         |w: &[(usize, f64); 4], i: usize| w.iter().find(|e| e.0 == i && e.1 != 0.0).map(|e| e.1);
     let (disp, moved) = (&disp, &moved);
-    crate::ops::util::fill_chunks(mesh.positions_mut(), 1024, |ci, chunk| {
+    crate::ops::util::fill_chunks(pos, 1024, |ci, chunk| {
         for (j, pt) in chunk.iter_mut().enumerate() {
             if !alive[ci * 1024 + j] {
                 continue;
@@ -420,7 +437,6 @@ pub(crate) fn deform_with(
             }
         }
     });
-    super::deform::strip_shading(mesh);
     rep.moved = true;
     Ok(rep)
 }

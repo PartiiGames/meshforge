@@ -150,6 +150,14 @@ pub struct WrapReport {
     feature = "decimate"
 ))]
 pub use imp::shrinkwrap_to;
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+pub(crate) use imp::{shrinkwrap_pos, wrap_needs_normals};
 
 #[cfg(any(
     feature = "cloth",
@@ -171,6 +179,7 @@ mod imp {
     use super::*;
     use crate::math::{add, dot, length, normalize, scale, sub, Point3};
     use crate::mesh::Mesh;
+    use crate::modifiers::moved::{split, Topo};
     use crate::strands::kdtree::{KdTree, Nearest};
     use super::target::WrapTarget;
 
@@ -251,17 +260,48 @@ mod imp {
     /// Topology, layers and skin weights are kept. Vertices stay where
     /// `target` has no faces (or, for `nearest_vertex`, no vertices).
     pub fn shrinkwrap_to(mesh: &mut Mesh, target: &Mesh, o: &WrapOptions) -> WrapReport {
-        let mut rep = WrapReport::default();
-        let n = mesh.vertex_slots();
-        let alive: Vec<bool> = (0..n)
-            .map(|v| mesh.is_vertex_alive(crate::VertId(v as u32)))
-            .collect();
-        let pos = mesh.positions();
-        let places: Vec<Place> = match o.method {
+        let m: &Mesh = mesh;
+        let places = places(Topo::of(m), m.positions(), target, o, || m.vertex_normals());
+        let (t, pos) = split(mesh);
+        write_places(t, pos, places)
+    }
+
+    /// True if `o` moves vertices along their vertex normals (project
+    /// without an axis), which [`shrinkwrap_pos`] cannot compute.
+    pub(crate) fn wrap_needs_normals(o: &WrapOptions) -> bool {
+        o.method == WrapMethod::Project && o.axis.is_none()
+    }
+
+    /// [`shrinkwrap_to`] on positions `pos` over topology `t`, for options
+    /// that do not need vertex normals ([`wrap_needs_normals`] false).
+    pub(crate) fn shrinkwrap_pos(
+        t: Topo<'_>,
+        pos: &mut [Point3],
+        target: &Mesh,
+        o: &WrapOptions,
+    ) -> WrapReport {
+        assert!(!wrap_needs_normals(o), "shrinkwrap_pos needs no vertex normals");
+        let places = places(t, pos, target, o, Vec::new);
+        write_places(t, pos, places)
+    }
+
+    /// Where each vertex slot goes (`None`: the target has nothing to wrap
+    /// onto). `normals` gives the input's vertex normals, read only for
+    /// [`wrap_needs_normals`] options.
+    fn places(
+        t: Topo<'_>,
+        pos: &[Point3],
+        target: &Mesh,
+        o: &WrapOptions,
+        normals: impl FnOnce() -> Vec<Vec3>,
+    ) -> Option<Vec<Place>> {
+        let n = t.v_he.len();
+        let alive = t.alive();
+        Some(match o.method {
             WrapMethod::NearestVertex => {
                 let pts: Vec<Point3> = target.vertices().map(|v| target.position(v)).collect();
                 if pts.is_empty() {
-                    return rep;
+                    return None;
                 }
                 let ids: Vec<u32> = (0..pts.len() as u32).collect();
                 let tree = KdTree::new(&pts, &ids);
@@ -280,9 +320,7 @@ mod imp {
                 })
             }
             WrapMethod::Nearest => {
-                let Some(t) = WrapTarget::new(target) else {
-                    return rep;
-                };
+                let t = WrapTarget::new(target)?;
                 // Runs of neighbouring vertices: each search starts bounded
                 // by the distance to the previous vertex's triangle, which
                 // prunes most of the tree. The bound is a little above
@@ -312,11 +350,9 @@ mod imp {
                 })
             }
             WrapMethod::Project => {
-                let Some(t) = WrapTarget::new(target) else {
-                    return rep;
-                };
+                let t = WrapTarget::new(target)?;
                 let normals = if o.axis.is_none() {
-                    mesh.vertex_normals()
+                    normals()
                 } else {
                     Vec::new()
                 };
@@ -363,10 +399,17 @@ mod imp {
                     snap(p, h, n_out, || t.smooth_normal(tri, bary), o)
                 })
             }
+        })
+    }
+
+    /// Moves the vertices to their `places` and counts them.
+    fn write_places(t: Topo<'_>, pos: &mut [Point3], places: Option<Vec<Place>>) -> WrapReport {
+        let mut rep = WrapReport::default();
+        let Some(places) = places else {
+            return rep;
         };
-        let pos = mesh.positions_mut();
         for (v, pl) in places.into_iter().enumerate() {
-            if !alive[v] {
+            if t.v_he[v] == crate::mesh::DEAD {
                 continue;
             }
             match pl {

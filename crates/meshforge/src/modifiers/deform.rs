@@ -48,8 +48,9 @@
 
 use super::stack::ModAxis;
 use crate::attr::{AttrDomain, NORMAL, TANGENT};
-use crate::math::Vec3;
-use crate::{Mesh, VertId};
+use super::moved::{split, Topo};
+use crate::math::{Point3, Vec3};
+use crate::Mesh;
 
 /// Which simple deformation to apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -450,19 +451,27 @@ impl DeformSpace {
     }
 }
 
-/// Live vertex slots, in slot order.
-fn live(mesh: &Mesh) -> Vec<bool> {
-    (0..mesh.vertex_slots())
-        .map(|i| mesh.is_vertex_alive(VertId(i as u32)))
-        .collect()
-}
-
 /// Applies a simple deform (see the module docs) in place. Stored normals
 /// and tangents are removed when vertices move.
 pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformReport, String> {
+    let (t, pos) = split(mesh);
+    let rep = simple_deform_pos(t, pos, p)?;
+    if rep.moved {
+        strip_shading(mesh);
+    }
+    Ok(rep)
+}
+
+/// [`simple_deform`] on positions `pos` over topology `t`; stored normals
+/// are the caller's (strip them when `moved`).
+pub(crate) fn simple_deform_pos(
+    t: Topo<'_>,
+    pos: &mut [Point3],
+    p: &SimpleDeformParams,
+) -> Result<DeformReport, String> {
     p.validate().map_err(|(f, r)| format!("{f}: {r}"))?;
     let mut rep = DeformReport::default();
-    if mesh.num_vertices() == 0 {
+    if t.live == 0 {
         rep.warnings
             .push("the mesh has no vertices; nothing to deform".into());
         return Ok(rep);
@@ -474,7 +483,7 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
         rotated: p.origin_rotate_deg != [0.0; 3],
         fr: frame(p.mode, p.axis),
     };
-    let alive = live(mesh);
+    let alive = t.alive();
     // The limit coordinate's range over the live vertices.
     let lc = if p.mode == SimpleDeformMode::Bend {
         0
@@ -482,7 +491,7 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
         2
     };
     let (mut lo0, mut hi0) = (f64::INFINITY, f64::NEG_INFINITY);
-    for (i, &q) in mesh.positions().iter().enumerate() {
+    for (i, &q) in pos.iter().enumerate() {
         if alive[i] {
             let c = sp.local_to_frame(sp.local(q))[lc];
             lo0 = lo0.min(c);
@@ -562,7 +571,7 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
             }
         }
     };
-    crate::ops::util::fill_chunks(mesh.positions_mut(), 1024, |ci, chunk| {
+    crate::ops::util::fill_chunks(pos, 1024, |ci, chunk| {
         for (j, pt) in chunk.iter_mut().enumerate() {
             if !alive[ci * 1024 + j] {
                 continue;
@@ -577,7 +586,6 @@ pub fn simple_deform(mesh: &mut Mesh, p: &SimpleDeformParams) -> Result<DeformRe
             *pt = sp.world(q2);
         }
     });
-    strip_shading(mesh);
     rep.moved = true;
     Ok(rep)
 }
@@ -634,39 +642,66 @@ fn wave_life(w: &WaveParams) -> f64 {
 /// Applies a wave (see the module docs) in place. Stored normals and
 /// tangents are removed when vertices move.
 pub fn wave(mesh: &mut Mesh, w: &WaveParams) -> Result<DeformReport, String> {
+    // Vertex normals only when the wave moves vertices along them.
+    let normals = match wave_check(w, mesh.num_vertices())? {
+        None if w.along_normals => Some(crate::ops::vertex_normals(mesh)),
+        _ => None,
+    };
+    let (t, pos) = split(mesh);
+    let rep = wave_pos(t, pos, w, normals.as_deref())?;
+    if rep.moved {
+        strip_shading(mesh);
+    }
+    Ok(rep)
+}
+
+/// The wave's checks before it moves anything: an error, `Some(warning)`
+/// when nothing moves, `None` when it runs.
+fn wave_check(w: &WaveParams, live: usize) -> Result<Option<String>, String> {
     w.validate().map_err(|(f, r)| format!("{f}: {r}"))?;
-    let mut rep = DeformReport::default();
-    if mesh.num_vertices() == 0 {
-        rep.warnings
-            .push("the mesh has no vertices; nothing to deform".into());
-        return Ok(rep);
+    if live == 0 {
+        return Ok(Some("the mesh has no vertices; nothing to deform".into()));
     }
     if w.along_normals && w.normal_axes.is_empty() {
-        rep.warnings
-            .push("normal_axes is empty; nothing to deform".into());
-        return Ok(rep);
+        return Ok(Some("normal_axes is empty; nothing to deform".into()));
     }
     let life = wave_life(w);
     if life == 0.0 || w.height == 0.0 || w.narrowness == 0.0 {
-        rep.warnings.push(if life == 0.0 {
+        return Ok(Some(if life == 0.0 {
             "the wave has died out at this time; nothing moves".into()
         } else if w.height == 0.0 {
             "height is 0; nothing moves".into()
         } else {
             // exp(-(0 p)²) - exp(-(0 width)²) is 0 everywhere.
             "narrowness is 0, which makes the wave flat; nothing moves".into()
-        });
+        }));
+    }
+    Ok(None)
+}
+
+/// [`wave`] on positions `pos` over topology `t`. `normals` are the input's
+/// vertex normals, given exactly when `w.along_normals` (the caller
+/// computes them from the same positions); stored normals are the
+/// caller's (strip them when `moved`).
+pub(crate) fn wave_pos(
+    t: Topo<'_>,
+    pos: &mut [Point3],
+    w: &WaveParams,
+    normals: Option<&[Vec3]>,
+) -> Result<DeformReport, String> {
+    let mut rep = DeformReport::default();
+    if let Some(warning) = wave_check(w, t.live)? {
+        rep.warnings.push(warning);
         return Ok(rep);
     }
-    let alive = live(mesh);
-    let normals = w.along_normals.then(|| crate::ops::vertex_normals(mesh));
+    let life = wave_life(w);
+    let alive = t.alive();
     let mut mask = [0.0f64; 3];
     for a in &w.normal_axes {
         mask[axis_index(*a)] = 1.0;
     }
     let (sx, sy) = (w.start[0] as f64, w.start[1] as f64);
-    let normals = normals.as_deref();
-    crate::ops::util::fill_chunks(mesh.positions_mut(), 1024, |ci, chunk| {
+    crate::ops::util::fill_chunks(pos, 1024, |ci, chunk| {
         for (j, pt) in chunk.iter_mut().enumerate() {
             let i = ci * 1024 + j;
             if !alive[i] {
@@ -695,7 +730,6 @@ pub fn wave(mesh: &mut Mesh, w: &WaveParams) -> Result<DeformReport, String> {
             }
         }
     });
-    strip_shading(mesh);
     rep.moved = true;
     Ok(rep)
 }

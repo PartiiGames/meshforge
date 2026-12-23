@@ -35,6 +35,7 @@ pub(super) fn object_bytes(o: &SessionObject) -> usize {
             .iter()
             .map(|m| approx_mesh_bytes(m) + 64)
             .sum::<usize>()
+        + o.modifiers.cached_extra_bytes()
         + o.selection.ids.len() * 4
         + o.modifiers.entries().len() * 128
         + o.name.len()

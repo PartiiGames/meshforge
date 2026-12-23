@@ -12,7 +12,8 @@
 //! no per-vertex ring walks) and one spare position buffer, because a
 //! modifier smooths every vertex.
 
-use crate::math::Scalar;
+use super::moved::{split, Topo};
+use crate::math::{Point3, Scalar};
 use crate::mesh::{Mesh, DEAD};
 
 /// Smooths every vertex of `mesh` (see the module docs) and returns how
@@ -24,6 +25,19 @@ use crate::mesh::{Mesh, DEAD};
 /// -10..10 and `repeat` to 1000 and fails on a non-finite result; callers
 /// of this function check their own.
 pub fn smooth(mesh: &mut Mesh, factor: Scalar, repeat: u32, axes: [bool; 3]) -> usize {
+    let (t, pos) = split(mesh);
+    smooth_pos(t, pos, factor, repeat, axes)
+}
+
+/// [`smooth`] on positions `pos` over topology `t`.
+pub(crate) fn smooth_pos(
+    t: Topo<'_>,
+    pos: &mut Vec<Point3>,
+    factor: Scalar,
+    repeat: u32,
+    axes: [bool; 3],
+) -> usize {
+    let mesh = t;
     let nv = mesh.v_he.len();
     let ne = mesh.he.len() / 2;
     // Edge neighbours as CSR, in edge id order.
@@ -60,18 +74,18 @@ pub fn smooth(mesh: &mut Mesh, factor: Scalar, repeat: u32, axes: [bool; 3]) -> 
     }
     drop(at);
     let f = 0.5 * factor;
-    let mut buf = mesh.pos.clone();
+    let mut buf = pos.clone();
     for _ in 0..repeat {
-        let pos = &mesh.pos;
+        let cur = &*pos;
         crate::ops::util::fill(&mut buf, |v| {
-            let p = pos[v];
+            let p = cur[v];
             let (a, b) = (off[v] as usize, off[v + 1] as usize);
             if a == b {
                 return p;
             }
             let mut s = [0.0 as Scalar; 3];
             for &w in &nb[a..b] {
-                let q = pos[w as usize];
+                let q = cur[w as usize];
                 s[0] += q[0];
                 s[1] += q[1];
                 s[2] += q[2];
@@ -85,7 +99,7 @@ pub fn smooth(mesh: &mut Mesh, factor: Scalar, repeat: u32, axes: [bool; 3]) -> 
             }
             q
         });
-        std::mem::swap(&mut mesh.pos, &mut buf);
+        std::mem::swap(pos, &mut buf);
     }
     movable
 }
