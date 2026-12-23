@@ -122,7 +122,12 @@ fn check(st: &ModifierStack, base: &Mesh) {
     }
     let a = st.evaluate(base);
     let b = st.evaluate(base);
-    assert!(Arc::ptr_eq(&a.mesh, &b.mesh), "a cached result is returned as is");
+    // (With no enabled stage `evaluate` returns a fresh copy of the base,
+    // as it always has.)
+    assert!(
+        !st.has_enabled() || Arc::ptr_eq(&a.mesh, &b.mesh),
+        "a cached result is returned as is"
+    );
     assert!(b.stages.iter().all(|s| s.cached || !s.enabled));
     // From a cold cache too, through the view first and through
     // `evaluate` first.
