@@ -950,7 +950,8 @@ are kept. As in Blender's Shrinkwrap modifier:</p>
 hits on faces' <code>front</code> or <code>back</code> sides with <code>cull</code> (a culled first hit
 blocks the ray; <code>invert_cull</code> swaps the side for the backward ray) and
 rays longer than <code>limit</code>; vertices whose rays miss stay, with a warning.
-A vertex already on the target (within 1e-6 of its size) stays.
+A vertex already on the target (within 1e-6 of the larger of its size
+and its largest coordinate) stays.
 <code>nearest_vertex</code> snaps to the closest target vertex.</li>
 <li><code>offset</code> is kept along the line from the surface point back to the
 vertex, as <code>snap</code> says: <code>on_surface</code> towards the vertex's original

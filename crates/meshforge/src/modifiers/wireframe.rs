@@ -11,8 +11,8 @@
 //! - every face corner gets one vertex inside its face: `v + n_v·h·o` plus
 //!   an inset of length `h` towards the face's interior, perpendicular to
 //!   the corner's two edges (with `even_thickness`, the point at distance
-//!   `h` from both edges, but at most [`MAX_EVEN_INSET`]` · h` from the
-//!   corner on corners sharper than about 11.5 degrees; otherwise `h`
+//!   `h` from both edges, but at most [`MAX_EVEN_INSET`] times `h` from
+//!   the corner on corners sharper than about 11.5 degrees; otherwise `h`
 //!   along the corner's bisector);
 //! - every face edge `a → b` with corner vertices `c_a`, `c_b` gives two
 //!   quads, `[c_a, c_b, bottom_b, bottom_a]` and `[c_b, c_a, top_a, top_b]`,
@@ -24,14 +24,15 @@
 //!   length of its edges.
 //!
 //! Faces: `2 × corners + 2 × boundary edges` (with `boundary`), plus the
-//! input faces when `replace_original` is off. Loose vertices and edges
-//! (no face) are dropped. Zero-area faces still make their struts (flat
-//! ones: their corner vertices sit on the vertex), so the count holds. On a closed mesh every edge
+//! input faces when `replace_original` is off. On a closed mesh every edge
 //! has two corners on each side, so that is 4 quads per edge. Vertices:
 //! `2 × vertices + corners (+ boundary corners)`, plus the input's when it
-//! is kept. Vertex layers and skin weights follow each new vertex's input
-//! vertex; corner layers (UVs) are read from the source face at each new
-//! vertex's position; face layers (materials) from the source face.
+//! is kept. Loose vertices and edges (no face) are dropped. Zero-area faces
+//! still make their struts (flat ones: their corner vertices sit on the
+//! vertex), so the counts hold. Vertex layers and skin weights follow each
+//! new vertex's input vertex; corner layers (UVs) are read from the source
+//! face at each new vertex's position; face layers (materials) from the
+//! source face.
 
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Vec3};
 use crate::mesh::Mesh;
@@ -170,7 +171,9 @@ fn inset(n: Vec3, d_in: Vec3, d_out: Vec3, even: bool) -> Vec3 {
             return u;
         }
     }
-    // A hairpin corner (the edges fold back): the first edge's side.
+    // An exact fold-back (d_out = -d_in, so p2 = -p1 and s = 0; or a
+    // zero-area face, where p1 = p2 = 0): no bisector exists, so the inset
+    // goes to the first edge's side at length 1 (or nowhere).
     p1
 }
 

@@ -79,9 +79,16 @@ impl WrapTarget {
             *n = normalize(*n);
         }
         let bvh = Bvh::new(&pos, &tris);
+        // The on-surface tolerance: 1e-6 of the target's size, or of its
+        // largest coordinate when it sits far from the origin (f32
+        // rounding grows with the coordinates, not with the size).
         let diag = crate::math::Aabb::from_points(pos.iter().copied())
             .map_or(1.0, |b| crate::math::length(b.size()));
-        let eps = 1e-6 * diag.max(1e-30);
+        let far = pos
+            .iter()
+            .flat_map(|p| p.iter())
+            .fold(0.0f32, |m, &c| m.max(c.abs()));
+        let eps = 1e-6 * diag.max(far).max(1e-30);
         Some(WrapTarget {
             eps,
             pos,
@@ -160,12 +167,14 @@ impl WrapTarget {
     }
 
     /// The first surface hit along the ray `o + t·d` (`d` unit) with
-    /// `-eps <= t < t_max` (a hit within `eps` of `o` counts as `o` itself,
-    /// at `t = 0`; `eps` is 1e-6 of the target's size), as (point, triangle, barycentrics, pseudo-normal,
-    /// t), or `None` if it misses or the first hit is culled: `cull_front`
-    /// refuses a hit on a face's front side (its normal against the ray),
-    /// `cull_back` one on its back side. A culled hit blocks the ray (the
-    /// faces behind it are not tried), as Blender's shrinkwrap modifier does.
+    /// `-eps < t < t_max`, as (point, triangle, barycentrics,
+    /// pseudo-normal, t), or `None` if it misses or the first hit is
+    /// culled. A hit with `|t| <= eps` is `o` itself, at `t = 0` (`eps`:
+    /// 1e-6 of the larger of the target's size and its largest
+    /// coordinate). `cull_front` refuses a hit on a face's front side (its
+    /// normal against the ray), `cull_back` one on its back side. A culled
+    /// hit blocks the ray (the faces behind it are not tried), as Blender's
+    /// shrinkwrap modifier does.
     pub(super) fn ray_first(
         &self,
         o: Point3,

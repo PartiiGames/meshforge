@@ -10,6 +10,9 @@
 //!   `cull` refuses hits on the faces' front or back sides (a culled first
 //!   hit blocks the ray; `invert_cull` swaps the sides for the backward
 //!   ray), `limit` > 0 caps the distance. Vertices whose rays miss stay.
+//!   A vertex already on the target (within 1e-6 of the larger of the
+//!   target's size and its largest coordinate) hits it at distance 0 and
+//!   stays, in either direction.
 //! - `nearest_vertex`: the closest target vertex.
 //!
 //! `offset` is applied along the *projection line*, the line from the
