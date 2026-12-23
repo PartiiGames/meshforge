@@ -13,6 +13,18 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Drape rows in the Blender bench** (bench only; the library is
+  unchanged and every pinned hash with it): four `cloth` cases of phase
+  `drape-s1`. A ring poncho on the CC0 MakeHuman body, a cape on a
+  synthetic box robot, a square cloth on a table, and a hard pose (cloth
+  caught in a 4 mm gap between two surfaces). New input generators
+  `annulus`, `box` and `obj_zup` on both sides. `bench-quality` gets two
+  opt-in judged checks: cloth/collider crossing pairs
+  (`quality.body_crossings`) and at rest within the run
+  (`quality.at_rest`). The new `drape-pics` binary writes each side's
+  rest result as a GLB for `meshforge preview` (bodies only as a grey
+  stand-in wearing the CC0 base layer). See bench-blender/README.md,
+  "Drape rows".
 - **Bench inputs on a fresh clone**: `meshforge-bench` now makes every
   input the selected rows read before the first case (untimed): the
   written inputs (`weights_body`, textured and animated GLBs, hair-card

@@ -22,7 +22,7 @@
 //! different stiffness models settle into different folds.
 
 use meshforge::ops::decimate::quality::{compare, QualityOptions};
-use meshforge::ops::fit::FitTarget;
+use meshforge::ops::fit::{poke_through, FitTarget, PokeOptions};
 use meshforge::ops::self_intersections;
 use meshforge::{Mesh, Point3};
 use meshforge_bench::meshfile::MeshFile;
@@ -160,6 +160,10 @@ struct Side {
     /// Hausdorff distance to its own converged run (fraction of the
     /// bounding diagonal), when there is one.
     vs_ref: Option<f64>,
+    /// With `quality.body_crossings`: cloth/collider triangle pairs that
+    /// pass through each other (`ops::fit::poke_through`, summed over the
+    /// colliders), and whether every pair was tested.
+    body_x: Option<(usize, bool)>,
 }
 
 fn side(
@@ -197,6 +201,16 @@ fn side(
     }
     let m = mesh_of(f)?;
     let si = self_intersections(&m, usize::MAX);
+    let body_x = (case["quality"]["body_crossings"].as_bool() == Some(true)).then(|| {
+        let mut n = 0usize;
+        let mut complete = true;
+        for c in colliders {
+            let r = poke_through(&m, c, &PokeOptions::default());
+            n += r.crossings;
+            complete &= r.complete;
+        }
+        (n, complete)
+    });
     // Strain on the input's polygon edges.
     let mut edges: Vec<(u32, u32)> = f
         .faces()
@@ -250,6 +264,7 @@ fn side(
         "penetrations": pen,
         "max_penetration": depth,
         "self_intersections": si.count,
+        "body_crossings": body_x.map(|(n, c)| json!({ "pairs": n, "complete": c })),
         "strain": { "max": strain.last().copied().unwrap_or(0.0), "p95": p95, "mean": mean, "compression_p95": comp95 },
     });
     let mut dc = None;
@@ -303,6 +318,7 @@ fn side(
         nodes: nodes_o,
         fold: fold_o,
         vs_ref,
+        body_x,
     })
 }
 
@@ -462,6 +478,14 @@ pub fn cloth_case(
             sm.self_x, sb.self_x
         ));
     }
+    if let (Some((a, ca)), Some((b, cb))) = (sm.body_x, sb.body_x) {
+        if a > b {
+            worse.push(format!("cloth/collider crossing pairs {a} vs Blender's {b}"));
+        }
+        if !ca || !cb {
+            notes.push("cloth/collider crossing count hit its test cap: a lower bound".into());
+        }
+    }
     if sm.comp95 > sb.comp95.max(0.01) {
         worse.push(format!(
             "p95 compression {:.2}% vs Blender's {:.2}% (a rim that compresses instead of folding)",
@@ -520,6 +544,29 @@ pub fn cloth_case(
                 _ => "Blender",
             }
         )),
+    }
+    // At rest within the run (`quality.at_rest`): each side's own rest
+    // frame (rms speed of the free vertices under `rest_speed` for
+    // REST_FRAMES frames, the same rule on both sides). Ours not at rest is
+    // worse, whatever Blender's.
+    let rest_of = |who: &str| -> Option<Option<u64>> {
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{who}.json"))).ok()?).ok()?;
+        let c = j["cases"].as_array()?.iter().find(|c| c["name"].as_str() == Some(name))?;
+        Some(c["extra"]["rest_frame"].as_u64())
+    };
+    let (rm_f, rb_f) = (rest_of("meshforge"), rest_of("blender"));
+    if case["quality"]["at_rest"].as_bool() == Some(true) {
+        match rm_f {
+            Some(Some(_)) => {}
+            Some(None) => worse.push(format!(
+                "not at rest within the run (Blender's: {})",
+                match rb_f {
+                    Some(Some(f)) => format!("at rest from frame {f}"),
+                    _ => "not at rest either".into(),
+                }
+            )),
+            None => worse.push("no rest-frame record for ours (at rest not judged)".into()),
+        }
     }
     // Shape checks a case opts into: Hausdorff to Blender's result, and
     // the Cusick drape coefficient's difference.
@@ -601,8 +648,19 @@ pub fn cloth_case(
         (Some(a), Some(b)) => format!(" (last {}: mean {:.1} / {:.1})", a.frames, a.mean, b.mean),
         _ => String::new(),
     };
+    let body_s = match (sm.body_x, sb.body_x) {
+        (Some((a, _)), Some((b, _))) => format!(" · body-x {a} / {b}"),
+        _ => String::new(),
+    };
+    let rest_s = match (&rm_f, &rb_f) {
+        (Some(a), Some(b)) if case["quality"]["at_rest"].as_bool() == Some(true) => {
+            let f = |x: &Option<u64>| x.map_or("none".to_string(), |v| v.to_string());
+            format!(" · rest frame {} / {}", f(a), f(b))
+        }
+        _ => String::new(),
+    };
     let summary = format!(
-        "pen {} / {} · self-x {} / {}{tail_s} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        "pen {} / {}{body_s} · self-x {} / {}{tail_s}{rest_s} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
         sm.penetrations,
         sb.penetrations,
         sm.self_x,
@@ -618,6 +676,7 @@ pub fn cloth_case(
         "meshforge": sm.json,
         "blender": sb.json,
         "last_frame_rms_speed": { "meshforge": vm, "blender": vb },
+        "rest_frame": { "meshforge": rm_f.flatten(), "blender": rb_f.flatten() },
         "self_intersections_tail": { "meshforge": tm.as_ref().map(Tail::json), "blender": tb.as_ref().map(Tail::json) },
         "sag_of_span": { "meshforge": sag_m, "blender": sag_b },
         "shape_vs_blender": {
@@ -737,6 +796,7 @@ mod verdict_tests {
             nodes: None,
             fold: None,
             vs_ref,
+            body_x: None,
         }
     }
 

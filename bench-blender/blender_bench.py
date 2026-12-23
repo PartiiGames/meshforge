@@ -228,6 +228,54 @@ def gen_obj_file(path):
     return np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners)
 
 
+def gen_annulus(rings, segments, r_in=0.1, r_out=0.5, center=(0.0, 0.0, 0.0)):
+    """Drape rows: a flat ring (a poncho with its neck hole) in the plane
+    z = center.z, facing +z. Ring k = 0..R at radius r_in + (r_out - r_in)
+    k / R holds s vertices k s + j at angle 2 pi j / s; quads [k j, k+1 j,
+    k+1 j+1, k j+1] (j + 1 wraps). Mirrors meshforge-bench drape.rs."""
+    R, s = int(rings), int(segments)
+    if R < 1 or s < 3 or not (0.0 < r_in < r_out):
+        raise ValueError("annulus: rings >= 1, segments >= 3, 0 < r_in < r_out")
+    cx, cy, cz = center
+    pos = []
+    for k in range(R + 1):
+        r = r_in + (r_out - r_in) * k / R
+        for j in range(s):
+            ph = 2.0 * math.pi * j / s
+            pos.append([cx + r * math.cos(ph), cy + r * math.sin(ph), cz])
+    corners = []
+    for k in range(R):
+        for j in range(s):
+            corners += [k * s + j, (k + 1) * s + j, (k + 1) * s + (j + 1) % s, k * s + (j + 1) % s]
+    return np.asarray(pos, dtype=float), np.full(R * s, 4), np.asarray(corners)
+
+
+def gen_box(size, n=1, center=(0.0, 0.0, 0.0), rotate_y_deg=0.0):
+    """Drape rows: gen_cube(n, 2) scaled by size / 2 per axis, turned about
+    +Y by rotate_y_deg (x' = x cos + z sin, z' = -x sin + z cos), moved to
+    center (meshforge-bench drape.rs)."""
+    if len(size) != 3 or min(size) <= 0.0:
+        raise ValueError("box: size [x, y, z], every one > 0")
+    pos, sizes, corners = gen_cube(n, 2.0)
+    l = np.asarray(pos, dtype=float) * np.asarray(size, dtype=float) / 2.0
+    a = math.radians(rotate_y_deg)
+    sn, cs = math.sin(a), math.cos(a)
+    r = np.stack([l[:, 0] * cs + l[:, 2] * sn, l[:, 1], -l[:, 0] * sn + l[:, 2] * cs], axis=1)
+    return r + np.asarray(center, dtype=float), sizes, corners
+
+
+def gen_obj_zup(path, offset=(0.0, 0.0, 0.0)):
+    """Drape rows: a repository OBJ (Y up, like the CC0 body) turned Z up,
+    (x, y, z) -> (x, -z, y), then moved by offset (meshforge-bench drape.rs).
+    Used as a collider only; never rendered here."""
+    pos, sizes, corners = gen_obj_file(path)
+    out = np.empty_like(pos)
+    out[:, 0] = pos[:, 0] + offset[0]
+    out[:, 1] = -pos[:, 2] + offset[1]
+    out[:, 2] = pos[:, 1] + offset[2]
+    return out, sizes, corners
+
+
 def scene_dir():
     """Where bench-blender/fetch_scene.py + scene_export.py put the scene
     OBJs (the same rule as meshforge-bench)."""
@@ -552,6 +600,9 @@ def gen_room(n, pad=0.1):
 GENERATORS = {
     "param_set": gen_param_set,
     "obj_file": gen_obj_file,
+    "obj_zup": lambda **k: gen_obj_zup(**k),
+    "annulus": lambda **k: gen_annulus(**k),
+    "box": lambda **k: gen_box(**k),
     "scene": gen_scene,
     "grid": gen_grid,
     "grid_split": gen_grid_split,

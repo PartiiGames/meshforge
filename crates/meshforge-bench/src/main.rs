@@ -36,6 +36,7 @@ mod alloc;
 mod anim;
 
 mod cloth;
+mod drape;
 mod hair;
 mod hair_cards;
 mod inputs;
@@ -568,6 +569,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         return r;
     }
     if let Some(r) = mod_weld::gen(gen, &p) {
+        return r;
+    }
+    if let Some(r) = drape::gen(gen, &p) {
         return r;
     }
     match gen {

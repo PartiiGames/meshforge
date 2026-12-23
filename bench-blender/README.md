@@ -178,6 +178,9 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 - **`obj_file`** `{path}`: a mesh file in the repository, path relative to the repository root (the parent of `bench-blender/`): `v` lines are the vertices in order, `f` lines the polygons with their corners in order (only the vertex index of `v/vt/vn` is used; negative indices count back from the last vertex). Nothing else in the file is read.
 - **`cylinder`** `{segments s, radius r, height h, center}` (part of the above): along z; bottom ring vertex `j` at `center + (r cos φ, r sin φ, -h/2)`, `φ = 2πj/s`, then the top ring at `+h/2`; faces: s side quads `[b_j, b_j+1, t_j+1, t_j]`, the bottom cap `[b_s-1, ..., b_0]`, the top cap `[t_0, ..., t_s-1]`.
 - **`disc`** `{rings R, segments s, radius, center}` (cloth cases): in the plane z = center.z, facing +z. Vertex 0 at the centre; ring `k = 1..R` holds `s` vertices `1 + (k-1)*s + j` at radius `radius*k/R`, angle `φ = 2πj/s`. Faces: `s` centre triangles `[0, ring1[j], ring1[j+1]]`, then for `k = 1..R-1` the quads `[ring_k[j], ring_k+1[j], ring_k+1[j+1], ring_k[j+1]]` (j+1 wraps). V = 1 + Rs, E = 2Rs, F = Rs.
+- **`annulus`** `{rings R, segments s, r_in, r_out, center}` (drape rows): a flat ring in the plane z = center.z, facing +z. Ring `k = 0..R` at radius `r_in + (r_out - r_in)·k/R` holds `s` vertices `k·s + j` at angle `φ = 2πj/s`; faces: quads `[k_j, k+1_j, k+1_j+1, k_j+1]` (`j+1` wraps). V = (R+1)s, F = Rs.
+- **`box`** `{n, size: [x, y, z], center, rotate_y_deg}` (drape rows): `cube {n, size: 2}`, each coordinate times `size/2` on its axis, turned about +Y by `rotate_y_deg` (default 0: `x' = x cos θ + z sin θ`, `z' = -x sin θ + z cos θ`), then moved to `center`.
+- **`obj_zup`** `{path, offset}` (drape rows): `obj_file`, turned from Y up to Z up, `(x, y, z) → (x, -z, y)` (the file's front, +Z, becomes -Y), then moved by `offset`; read in f64 and rounded to f32 once.
 
 - **`param_set`** `{manifest, pins?}` (UV parity cases): every file of the manifest (`bench-blender/param_subset.json`) in its order, read from `$MESHFORGE_PARAM_DIR` (default `<repo>/.cache/param-subset`), concatenated into one mesh: each file's vertices follow the previous file's (indices offset), faces in file order with the vertex index of each `v/vt` corner. Also, per corner, the artist UV: the `vt` it names, `(u, v)` as float32, times a per-part power of two `2^e` with `e = round(0.5·log2(A3 / Auv))` (`A3`, `Auv`: the part's 3D and UV area over fan triangles of its faces, in double precision), so parts whose artists used different UV scales get about one texel density; the product is exact in float32 (Blender's UV layer as is; stored v down as `1 - v` in float32, in the result files and in meshforge's `uv0`). Seams: the interior edges (used once in each direction) whose two faces name different `vt` indices at either end. `udim_tiles: n`: islands (faces joined across interior non-seam edges, numbered by their first face) are moved, one float32 translation each (v up), so island `k`'s corner mean sits at the centre of tile `k % n` (the translation is computed in double precision from the mean; the two sides may round its last bit differently). `pins: "seam_vertices"`: every corner of a vertex on a seam or on an open boundary edge is pinned. See "UV parity inputs".
 
@@ -640,6 +643,25 @@ the Cusick row 23-74 ms across rounds) the rows were 28.4 / 49.5 / 68.8 /
 pairing (closed results are numbered directly), the look computes the
 vertex normals once, and vertex normals of subdivided meshes gather each
 one-ring.
+
+## Drape rows (wave 5, S1): a garment or cloth settled onto a body or a prop
+
+Four `op: "cloth"` cases (phase `drape-s1`) measure draping before any drape-specific code: the same solvers and the same calibration as the cloth rows above (Blender's Cloth and Collision modifiers at quality 5, collision quality 2, vertex mass 0.3 kg; ours at 32 substeps with Blender's material in our units), self-collision on on both sides.
+
+| case | cloth | collider | what it tests |
+|---|---|---|---|
+| `cloth_drape_body_poncho_5k` | `annulus` 32 x 160 (5,280 vertices), neck hole 12 cm, 55 cm out, 3 cm above the shoulders | the CC0 MakeHuman body (`obj_zup` of `body_game.obj`, 15k triangles), an invisible collider | a garment on a body: shoulders, arms in A-pose (cloth caught between arm and torso), 4 s |
+| `cloth_drape_robot_cape_4k` | `grid` 64 (4,225 vertices), 80 cm, front row pinned just behind the head | a synthetic robot of six separate `box` colliders (torso, head, arms, legs) | a cape falling from horizontal onto a hard-edged back, 5 s |
+| `cloth_drape_table_square_10k` | `grid` 100 (10,201 vertices), 1.4 m | a square 90 cm table: top and four legs, separate `box` colliders | corner folds on a box edge, 4 s |
+| `cloth_drape_pinch_gap_2k6` | `grid` 50 (2,601 vertices), 50 cm | two square bars turned 45° whose ridges leave a 4 mm gap at the bottom of the V (under two collision distances) | hard pose (thighs touching, abstracted): cloth caught between two surfaces must neither explode nor hang; reports what is left, 4 s |
+
+**Quality keys** (`cloth_quality.rs`, on top of the cloth rows' checks):
+- `quality.body_crossings`: each side's cloth/collider triangle pairs that pass through each other (`ops::fit::poke_through`, summed over the colliders). Judged: ours more than Blender's is worse.
+- `quality.at_rest`: each side's rest frame (the same rms-speed rule as the cloth rows). Judged: ours not at rest within the run is worse.
+
+The strain gate is the cloth rows' gate, unchanged (p95 strain no worse than Blender's or under 1 %). Hausdorff to Blender's rest shape is reported, not judged.
+
+**Pictures:** `drape-pics` (meshforge-bench) writes each side's rest result with its colliders as a GLB (turned back to Y up) for `meshforge preview --views front,side,back --style beauty`. The CC0 body is drawn as a plain grey stand-in and always wears its base layer (`shorts.obj`, `top.obj`). Any other body is not drawn. Boxes and tables are drawn grey.
 
 ## Hair (parity wave): generate and interpolate strands
 
