@@ -15,14 +15,19 @@
 
 use super::util::fill;
 use crate::attr::{AttrData, AttrDomain, NORMAL};
-use crate::math::{cross, dot, normalize, sub, Vec3};
+use crate::math::{cross, dot, normalize, sub, Point3, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
 
 /// Unit face normals by face slot (zero for deleted or degenerate faces).
 pub fn face_normals(mesh: &Mesh) -> Vec<Vec3> {
+    face_normals_at(mesh, &mesh.pos)
+}
+
+/// [`face_normals`] with positions `pos` (one per vertex slot) in place of
+/// the mesh's own.
+fn face_normals_at(mesh: &Mesh, pos: &[Point3]) -> Vec<Vec3> {
     let mut out = vec![[0.0f32; 3]; mesh.f_he.len()];
     let he = &mesh.he;
-    let pos = &mesh.pos;
     fill(&mut out, |f| {
         let h0 = mesh.f_he[f];
         if h0 == DEAD {
@@ -38,7 +43,7 @@ pub fn face_normals(mesh: &Mesh) -> Vec<Vec3> {
         } else if he[h3 as usize].next == h0 {
             cross(sub(p(h2), p(h0)), sub(p(h3), p(h1)))
         } else {
-            mesh.face_newell(crate::FaceId(f as u32))
+            mesh.face_newell_at(pos, crate::FaceId(f as u32))
         };
         normalize(n)
     });
@@ -47,6 +52,14 @@ pub fn face_normals(mesh: &Mesh) -> Vec<Vec3> {
 
 /// Angle-weighted vertex normals by vertex slot (zero for isolated/deleted).
 pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
+    vertex_normals_at(mesh, &mesh.pos)
+}
+
+/// [`vertex_normals`] with positions `pos` (one per vertex slot) in place
+/// of the mesh's own: the same bits as `vertex_normals` of a mesh with
+/// `mesh`'s topology and these positions.
+pub(crate) fn vertex_normals_at(mesh: &Mesh, pos: &[Point3]) -> Vec<Vec3> {
+    assert_eq!(pos.len(), mesh.pos.len(), "vertex_normals_at: one position per vertex slot");
     let nch = mesh.f_he.len().div_ceil(CHUNK_FACES).max(1);
     let nv = mesh.v_he.len();
     // When most faces reach across more vertices than a chunk owns (a
@@ -55,17 +68,17 @@ pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
     // stray path; gathering each vertex's one-ring is cheaper there. A few
     // far faces (a torus's wrap-around row) stay on the chunked kernel.
     if nch > 1 && face_spans(mesh, nv / nch).1 > 0.25 {
-        return vertex_normals_gather(mesh);
+        return vertex_normals_gather(mesh, pos);
     }
-    vertex_normals_chunked(mesh, nch, None)
+    vertex_normals_chunked(mesh, pos, nch, None)
 }
 
 /// Vertex normals by a gather over each one-ring with the face normals
 /// computed once: the same sums as [`ring_normal`], bit for bit.
-fn vertex_normals_gather(mesh: &Mesh) -> Vec<Vec3> {
-    let fnorm = face_normals(mesh);
+fn vertex_normals_gather(mesh: &Mesh, pos: &[Point3]) -> Vec<Vec3> {
+    let fnorm = face_normals_at(mesh, pos);
     let mut out = vec![[0.0f32; 3]; mesh.v_he.len()];
-    fill(&mut out, |v| ring_normal_with(mesh, &fnorm, v as u32));
+    fill(&mut out, |v| ring_normal_with(mesh, pos, &fnorm, v as u32));
     out
 }
 
@@ -121,7 +134,12 @@ struct ChunkOut {
 
 /// [`vertex_normals`] with `nch` chunks and the window length `kw` (`None`:
 /// estimated from the mesh).
-pub(crate) fn vertex_normals_chunked(mesh: &Mesh, nch: usize, kw: Option<usize>) -> Vec<Vec3> {
+pub(crate) fn vertex_normals_chunked(
+    mesh: &Mesh,
+    pos: &[Point3],
+    nch: usize,
+    kw: Option<usize>,
+) -> Vec<Vec3> {
     let nv = mesh.v_he.len();
     let nf = mesh.f_he.len();
     let mut out = vec![[0.0f32; 3]; nv];
@@ -151,7 +169,7 @@ pub(crate) fn vertex_normals_chunked(mesh: &Mesh, nch: usize, kw: Option<usize>)
             win: &mut scratch[..kw],
         };
         let mut strays = Vec::new();
-        let used = chunk(mesh, fr(c), fr(c + 1), &mut d, &mut strays);
+        let used = chunk(mesh, pos, fr(c), fr(c + 1), &mut d, &mut strays);
         let win = d.win[..used].to_vec();
         d.win[..used].fill([0.0; 3]);
         let p = kw.min(d.o.len());
@@ -205,7 +223,7 @@ pub(crate) fn vertex_normals_chunked(mesh: &Mesh, nch: usize, kw: Option<usize>)
         redo.sort_unstable();
         redo.dedup();
         for v in redo {
-            o[v as usize - lo] = ring_normal(mesh, v);
+            o[v as usize - lo] = ring_normal(mesh, pos, v);
         }
     };
     #[cfg(feature = "rayon")]
@@ -290,8 +308,14 @@ fn normalize_all(o: &mut [Vec3]) {
 }
 
 /// Faces `f0..f1` of one chunk into `d`; returns the window entries used.
-fn chunk(mesh: &Mesh, f0: usize, f1: usize, d: &mut Dest, strays: &mut Strays) -> usize {
-    let pos = &mesh.pos[..];
+fn chunk(
+    mesh: &Mesh,
+    pos: &[Point3],
+    f0: usize,
+    f1: usize,
+    d: &mut Dest,
+    strays: &mut Strays,
+) -> usize {
     let mut w = [0.0f32; 3 * SLOTS];
     let mut used = 0usize;
     let mut ngons: Vec<u32> = Vec::new();
@@ -572,10 +596,10 @@ fn ngon_weights(pos: &[Vec3], c: &[u32], mut f: impl FnMut(u32, Vec3)) {
 
 /// Angle-weighted normal of vertex `v` from a walk around its one-ring,
 /// with the face normals and corner angles of the block kernels.
-fn ring_normal(mesh: &Mesh, v: u32) -> Vec3 {
-    ring_sum(mesh, v, |f| {
+fn ring_normal(mesh: &Mesh, pos: &[Point3], v: u32) -> Vec3 {
+    ring_sum(mesh, pos, v, |f| {
         let he = &mesh.he;
-        let p = |h: u32| mesh.pos[he[h as usize].from as usize];
+        let p = |h: u32| pos[he[h as usize].from as usize];
         let s0 = mesh.f_he[f as usize];
         let s1 = he[s0 as usize].next;
         let s2 = he[s1 as usize].next;
@@ -585,7 +609,7 @@ fn ring_normal(mesh: &Mesh, v: u32) -> Vec3 {
         } else if he[s3 as usize].next == s0 {
             cross(sub(p(s2), p(s0)), sub(p(s3), p(s1)))
         } else {
-            mesh.face_newell(crate::FaceId(f))
+            mesh.face_newell_at(pos, crate::FaceId(f))
         };
         normalize(n)
     })
@@ -593,16 +617,15 @@ fn ring_normal(mesh: &Mesh, v: u32) -> Vec3 {
 
 /// [`ring_normal`] with the unit face normals given ([`face_normals`]
 /// computes them with the same formulas).
-fn ring_normal_with(mesh: &Mesh, fnorm: &[Vec3], v: u32) -> Vec3 {
-    ring_sum(mesh, v, |f| fnorm[f as usize])
+fn ring_normal_with(mesh: &Mesh, pos: &[Point3], fnorm: &[Vec3], v: u32) -> Vec3 {
+    ring_sum(mesh, pos, v, |f| fnorm[f as usize])
 }
 
 /// The angle-weighted sum around `v`'s one-ring, normalised, with the unit
 /// normal of face `f` from `face_n(f)`.
 #[inline(always)]
-fn ring_sum(mesh: &Mesh, v: u32, face_n: impl Fn(u32) -> Vec3) -> Vec3 {
+fn ring_sum(mesh: &Mesh, pos: &[Point3], v: u32, face_n: impl Fn(u32) -> Vec3) -> Vec3 {
     let he = &mesh.he;
-    let pos = &mesh.pos;
     let h0 = mesh.v_he[v as usize];
     if h0 >= DEAD {
         return [0.0; 3];
@@ -1380,7 +1403,7 @@ mod tests {
             let nf = m.f_he.len();
             for nch in [2, 3, 7, nf.max(1)] {
                 for kw in [Some(1), Some(4), None] {
-                    let n = vertex_normals_chunked(&m, nch, kw);
+                    let n = vertex_normals_chunked(&m, &m.pos, nch, kw);
                     let (e, _) = max_err(&m, &n);
                     assert!(e < 2e-6, "{name}: {nch} chunks, window {kw:?}: {e}");
                     for v in 0..m.v_he.len() {
@@ -1421,9 +1444,9 @@ mod tests {
         let (e, _) = max_err(&m, &n);
         assert!(e < 2e-6, "{e}");
         for v in 0..nv as u32 {
-            assert_eq!(n[v as usize], ring_normal(&m, v));
+            assert_eq!(n[v as usize], ring_normal(&m, &m.pos, v));
         }
-        let c = vertex_normals_chunked(&m, nch, None);
+        let c = vertex_normals_chunked(&m, &m.pos, nch, None);
         let worst = (0..nv)
             .map(|v| 1.0 - dot(n[v], c[v]))
             .fold(0.0f32, f32::max);

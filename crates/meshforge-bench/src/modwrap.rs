@@ -3,7 +3,7 @@
 //! its own generator spec). The Blender side is
 //! `bench-blender/modwrap_bench.py`.
 
-use crate::{gen_input, timed, Runner};
+use crate::{gen_input, Runner};
 use meshforge::modifiers::{
     AxisArg, CullFace, ModAxis, ModifierKind, ModifierStack, Operand, SnapMode, WrapMethod,
 };
@@ -91,28 +91,27 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
             _ => None,
         };
         let offset = num(p, "offset", 0.0);
+        let view = crate::deform::eval_view_mode(p)?;
         let what = if target.is_some() {
-            "meshforge::modifiers::ModifierStack::evaluate: one shrinkwrap stage, its target set with set_operand; fresh stack, no cache"
+            "meshforge::modifiers::ModifierStack: one shrinkwrap stage, its target set with set_operand (timed); fresh stack, no cache"
         } else {
-            "meshforge::modifiers::ModifierStack::evaluate: one wireframe stage; fresh stack, no cache"
+            "meshforge::modifiers::ModifierStack: one wireframe stage; fresh stack, no cache"
         };
         Ok((
-            what.into(),
+            format!("{what}; {}", crate::deform::eval_timed(view)),
             Box::new(move |m: Mesh| {
                 let mut st = ModifierStack::new();
                 st.push(k.clone());
                 let input = target.as_ref().map(|_| m.clone());
-                let (t, ev) = timed(|| {
+                let (t, stages, out) = crate::deform::timed_eval(&st, &m, view, || {
                     if let Some(t) = &target {
                         st.set_operand("target", Operand::Mesh(t.clone()));
                     }
-                    st.evaluate(&m)
                 });
-                if let Some(e) = ev.stages.iter().find_map(|s| s.error.as_ref()) {
+                if let Some(e) = stages.iter().find_map(|s| s.error.as_ref()) {
                     return Err(format!("stage failed: {e}"));
                 }
-                let warnings: Vec<&String> = ev.stages.iter().flat_map(|s| &s.warnings).collect();
-                let out: Mesh = Arc::try_unwrap(ev.mesh).unwrap_or_else(|a| (*a).clone());
+                let warnings: Vec<&String> = stages.iter().flat_map(|s| &s.warnings).collect();
                 let closed = out.boundary_loops().is_empty() && out.validate().is_ok();
                 let mut extra = json!({
                     "warnings": warnings,

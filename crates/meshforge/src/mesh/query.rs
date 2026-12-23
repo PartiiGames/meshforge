@@ -22,6 +22,23 @@ impl Mesh {
         n
     }
 
+    /// [`face_newell`](Self::face_newell) with positions `pos` (one per
+    /// vertex slot) in place of the mesh's own: the same arithmetic in the
+    /// same order (the plain method keeps its own copy so its code is
+    /// unchanged).
+    pub(crate) fn face_newell_at(&self, pos: &[Point3], f: FaceId) -> Vec3 {
+        let o = pos[self.he[self.f_he[f.index()] as usize].from as usize];
+        let mut n = [0.0; 3];
+        for h in self.face_halfedges(f) {
+            let a = sub(pos[self.he[h.index()].from as usize], o);
+            let b = sub(pos[self.he[h.index() ^ 1].from as usize], o);
+            n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+            n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+            n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        n
+    }
+
     /// Unit normal of face `f` (zero for degenerate faces).
     pub fn face_normal(&self, f: FaceId) -> Vec3 {
         normalize(self.face_newell(f))
@@ -67,6 +84,38 @@ impl Mesh {
                         [0.0; 3]
                     } else {
                         self.face_normal(FaceId(f as u32))
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// [`face_normals`](Self::face_normals) with positions `pos` (one per
+    /// vertex slot) in place of the mesh's own: the same arithmetic (the
+    /// plain method keeps its own copy so its code is unchanged).
+    pub(crate) fn face_normals_at(&self, pos: &[Point3]) -> Vec<Vec3> {
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            (0..self.f_he.len())
+                .into_par_iter()
+                .map(|f| {
+                    if self.f_he[f] == DEAD {
+                        [0.0; 3]
+                    } else {
+                        normalize(self.face_newell_at(pos, FaceId(f as u32)))
+                    }
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            (0..self.f_he.len())
+                .map(|f| {
+                    if self.f_he[f] == DEAD {
+                        [0.0; 3]
+                    } else {
+                        normalize(self.face_newell_at(pos, FaceId(f as u32)))
                     }
                 })
                 .collect()
@@ -162,12 +211,19 @@ impl Mesh {
     /// Triangles are passed through, quads are split along the diagonal that
     /// keeps both halves facing the face normal (shorter one if both do),
     /// larger polygons are ear-clipped in their best-fit plane.
+    #[inline]
     pub fn triangulate(&self) -> Vec<[HalfEdgeId; 3]> {
+        self.triangulate_at(&self.pos)
+    }
+
+    /// [`triangulate`](Self::triangulate) with positions `pos` (one per
+    /// vertex slot) in place of the mesh's own.
+    pub(crate) fn triangulate_at(&self, pos: &[Point3]) -> Vec<[HalfEdgeId; 3]> {
         let mut out = Vec::with_capacity(self.num_faces() * 2);
         let mut scratch = Vec::new();
         for f in 0..self.f_he.len() {
             if self.f_he[f] != DEAD {
-                self.triangulate_face_into(FaceId(f as u32), &mut out, &mut scratch);
+                self.triangulate_face_into_at(FaceId(f as u32), pos, &mut out, &mut scratch);
             }
         }
         out
@@ -283,9 +339,36 @@ impl Mesh {
             .collect()
     }
 
+    /// The triangles of face `f` as [`triangulate`](Self::triangulate)
+    /// gives them, appended to `out` (the STL writer for meshes).
     pub(crate) fn triangulate_face_into(
         &self,
         f: FaceId,
+        out: &mut Vec<[HalfEdgeId; 3]>,
+        scratch: &mut Vec<u32>,
+    ) {
+        self.triangulate_face_body(f, &self.pos, out, scratch)
+    }
+
+    /// [`triangulate_face_into`](Self::triangulate_face_into) with positions
+    /// `pos` (one per vertex slot) in place of the mesh's own.
+    pub(crate) fn triangulate_face_into_at(
+        &self,
+        f: FaceId,
+        pos: &[Point3],
+        out: &mut Vec<[HalfEdgeId; 3]>,
+        scratch: &mut Vec<u32>,
+    ) {
+        self.triangulate_face_body(f, pos, out, scratch)
+    }
+
+    /// The body of both, inlined into each, so the plain one stays a
+    /// function of its own over the mesh's positions, as on main.
+    #[inline(always)]
+    fn triangulate_face_body(
+        &self,
+        f: FaceId,
+        pos: &[Point3],
         out: &mut Vec<[HalfEdgeId; 3]>,
         scratch: &mut Vec<u32>,
     ) {
@@ -298,10 +381,10 @@ impl Mesh {
             out.push([id(h0), id(h1), id(h2)]);
             return;
         }
-        let p = |h: u32| self.pos[self.he[h as usize].from as usize];
+        let p = |h: u32| pos[self.he[h as usize].from as usize];
         if self.he[h3 as usize].next == h0 {
             let (p0, p1, p2, p3) = (p(h0), p(h1), p(h2), p(h3));
-            let n = self.face_newell(f);
+            let n = self.face_newell_at(pos, f);
             let ok = |a: Point3, b: Point3, c: Point3| dot(cross(sub(b, a), sub(c, a)), n) > 0.0;
             let a_ok = ok(p0, p1, p2) && ok(p0, p2, p3);
             let b_ok = ok(p1, p2, p3) && ok(p1, p3, p0);
@@ -322,7 +405,7 @@ impl Mesh {
         // n-gon: ear clipping in the plane of the Newell normal.
         scratch.clear();
         scratch.extend(self.face_halfedges(f).map(|h| h.0));
-        let n = self.face_newell(f);
+        let n = self.face_newell_at(pos, f);
         let ax = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
             0
         } else if n[1].abs() >= n[2].abs() {

@@ -25,6 +25,30 @@ For game code written against rc.1, the short upgrade guide is
   rest result as a GLB for `meshforge preview` (bodies only as a grey
   stand-in wearing the CC0 base layer). See bench-blender/README.md,
   "Drape rows".
+
+- **Read an evaluated modifier stack without building it**
+  (`ModifierStack::evaluate_view`, `evaluate_view_until`,
+  `EvaluationView`, `MeshView`): when the last stages only move vertices,
+  the view is their positions over the shared topology of the last stage
+  that changed it (or the base), with `mesh_view()` for counts, bounds,
+  face and vertex normals and triangles, and `to_mesh()` / `into_mesh()`
+  for the same mesh `evaluate` returns. The view borrows the stack and the
+  base, so neither can be edited while it lives. `evaluate` and
+  `Evaluation` are unchanged. New `io::stl::export_stl_views` /
+  `export_stl_views_to` and `command::preview_buffers_view` write the same
+  bytes from a view as from the built mesh. The session uses the view for
+  `export_stl` (API and CLI), the preview buffers (`mesh_buffers` in the
+  wasm bindings), `query` counts, bbox, stats and `closed`, the reply
+  summary and the stack report; `export_glb` builds the evaluated mesh once
+  instead of copying it out of the cache. The wave along normals and the
+  shrinkwrap projecting along vertex normals now also run on positions
+  (their vertex normals computed from the input's topology and positions,
+  the same bits). Outputs, exports and every determinism pin are unchanged.
+  The bench's one-stage modifier rows now time `evaluate_view` (Blender's
+  rows time the evaluated depsgraph without `to_mesh()`); `"result":
+  "mesh"` in `op_params` or `MESHFORGE_EVAL_RESULT=mesh` times `evaluate`
+  as before.
+
 - **Bench inputs on a fresh clone**: `meshforge-bench` now makes every
   input the selected rows read before the first case (untimed): the
   written inputs (`weights_body`, textured and animated GLBs, hair-card

@@ -662,10 +662,12 @@ impl Session {
 /// from export (`set_visibility`), and `posed: true` when the object has a
 /// pose (`query` `bbox` gives the posed box under `pose`).
 fn summary_entry(o: &SessionObject) -> Value {
-    let ev = o.evaluated();
+    // Topology counts only: the evaluated stack read in place.
+    let view = o.evaluated_view();
+    let ev = view.topology();
     let mut m = Map::new();
     m.insert("name".into(), json!(o.name));
-    m.insert("tris".into(), json!(mesh_tris(&ev)));
+    m.insert("tris".into(), json!(mesh_tris(ev)));
     m.insert("shells".into(), json!(ev.shell_ids().1));
     m.insert("boundary_loops".into(), json!(ev.boundary_loops().len()));
     if let (Some(b), _) = object_bboxes(o) {

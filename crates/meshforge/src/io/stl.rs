@@ -25,7 +25,7 @@
 
 use crate::hash::FxBuild;
 use crate::math::{cross, normalize, sub, Point3};
-use crate::mesh::{BuildError, Mesh};
+use crate::mesh::{BuildError, Mesh, MeshView};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -949,6 +949,25 @@ pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
     Ok(out)
 }
 
+/// [`export_stl`] of mesh views (e.g. an evaluated modifier stack's
+/// `EvaluationView::mesh_view`): the same bytes as `export_stl` of the
+/// meshes the views stand for ([`MeshView::to_mesh`]).
+pub fn export_stl_views(meshes: &[MeshView], z_up: bool) -> Result<Vec<u8>, StlError> {
+    let tops: Vec<&Mesh> = meshes.iter().map(|v| v.topology()).collect();
+    let n = stl_triangles_checked(&tops)?;
+    let mut out = Vec::with_capacity(stl_size(n));
+    // Writing to a Vec fails only on a triangle count mismatch.
+    write_stl_views(meshes, z_up, n, &mut out).map_err(|e| {
+        e.get_ref()
+            .and_then(|x| x.downcast_ref::<StlError>())
+            .cloned()
+            .unwrap_or_else(|| StlError::InvalidMesh {
+                message: e.to_string(),
+            })
+    })?;
+    Ok(out)
+}
+
 /// [`export_stl`] streamed to `w`: faces are triangulated one at a time and
 /// records are written in 1 MiB chunks, so memory stays small and constant
 /// whatever the mesh size (`w` need not be buffered). Returns the bytes
@@ -965,6 +984,20 @@ pub fn export_stl_to<W: std::io::Write>(
     let n = stl_triangles_checked(meshes)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     write_stl(meshes, z_up, n, &mut w)?;
+    w.flush()?;
+    Ok(stl_size(n))
+}
+
+/// [`export_stl_to`] of mesh views: the same bytes as [`export_stl_views`].
+pub fn export_stl_views_to<W: std::io::Write>(
+    meshes: &[MeshView],
+    z_up: bool,
+    mut w: W,
+) -> std::io::Result<usize> {
+    let tops: Vec<&Mesh> = meshes.iter().map(|v| v.topology()).collect();
+    let n = stl_triangles_checked(&tops)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    write_stl_views(meshes, z_up, n, &mut w)?;
     w.flush()?;
     Ok(stl_size(n))
 }
@@ -995,6 +1028,71 @@ fn write_stl<W: std::io::Write>(
         for f in m.faces() {
             tris.clear();
             m.triangulate_face_into(f, &mut tris, &mut scratch);
+            for t in &tris {
+                let [a, b, c] = t.map(|h| conv(pos[m.he[h.index()].from as usize]));
+                let nrm = cross(sub(b, a), sub(c, a));
+                let l2 = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
+                let nrm = if l2 > 0.0 && l2.is_finite() {
+                    normalize(nrm)
+                } else {
+                    [0.0; 3]
+                };
+                let mut rec = [0u8; 50];
+                for (k, x) in [nrm, a, b, c].iter().flatten().enumerate() {
+                    rec[4 * k..4 * k + 4].copy_from_slice(&x.to_le_bytes());
+                }
+                buf.extend_from_slice(&rec);
+                if buf.len() + 50 > CHUNK {
+                    w.write_all(&buf)?;
+                    written += buf.len();
+                    buf.clear();
+                }
+            }
+        }
+    }
+    w.write_all(&buf)?;
+    written += buf.len();
+    if written != 50 * n {
+        // Never leave a file whose header disagrees with its records
+        // unreported (cannot happen after `stl_triangles_checked`).
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            StlError::InvalidMesh {
+                message: format!(
+                    "wrote {} triangles but the header says {n}",
+                    written / 50
+                ),
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// [`write_stl`] of mesh views (the same records, read through the views).
+fn write_stl_views<W: std::io::Write>(
+    meshes: &[MeshView],
+    z_up: bool,
+    n: usize,
+    w: &mut W,
+) -> std::io::Result<()> {
+    // Just under 1 MiB of records: few write calls (each costs a system
+    // call; expensive in sandboxed VMs), small fixed memory.
+    const CHUNK: usize = 50 * 20971;
+    let mut header = [b' '; 84];
+    let h = b"meshforge binary STL";
+    header[..h.len()].copy_from_slice(h);
+    header[80..].copy_from_slice(&(n as u32).to_le_bytes());
+    w.write_all(&header)?;
+    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK.min(50 * n));
+    let mut tris = Vec::new();
+    let mut scratch = Vec::new();
+    let conv = |p: Point3| if z_up { [p[0], -p[2], p[1]] } else { p };
+    let mut written = 0usize;
+    for v in meshes {
+        let (m, pos) = (v.topology(), v.positions());
+        for f in m.faces() {
+            tris.clear();
+            m.triangulate_face_into_at(f, pos, &mut tris, &mut scratch);
             for t in &tris {
                 let [a, b, c] = t.map(|h| conv(pos[m.he[h.index()].from as usize]));
                 let nrm = cross(sub(b, a), sub(c, a));

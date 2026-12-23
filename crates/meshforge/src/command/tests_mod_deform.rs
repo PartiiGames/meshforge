@@ -188,3 +188,51 @@ fn a_wave_time_change_recomputes_only_its_stage() {
         .evaluate(&s.object("g").unwrap().mesh);
     assert!(ev.stages[0].cached, "the bend stage comes from the cache");
 }
+
+/// Export, preview buffers and stats read the evaluated stack in place
+/// (`evaluate_view`): the same bytes whether the stack's cache holds the
+/// built result or not, and the same as writing the built mesh.
+#[test]
+fn exports_from_the_view_match_the_built_mesh() {
+    let mut s = Session::new();
+    bar(&mut s, "a");
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"b","radius":0.5}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":90}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"wave","height":0.05,"width":0.3,"along_normals":true}}),
+    );
+    let cold = |s: &Session| s.object("a").unwrap().modifiers.clear_cache();
+    let exports = |s: &mut Session| {
+        let stl = ok(s, json!({"op":"export_stl","reply":"full"}));
+        let glb = ok(s, json!({"op":"export_glb","reply":"full"}));
+        let q = ok(s, json!({"op":"query","object":"a","include":["modifiers","counts","bbox","volume"]}));
+        (stl, glb, q)
+    };
+    cold(&s);
+    let first = exports(&mut s);
+    cold(&s);
+    let pv: Vec<_> = [false, true]
+        .iter()
+        .map(|&flat| s.preview_buffers("a", flat).unwrap())
+        .collect();
+    // The built mesh, now in the cache.
+    let built = s.object("a").unwrap().evaluated();
+    let again = exports(&mut s);
+    assert_eq!(first.0, again.0, "stl");
+    assert_eq!(first.1, again.1, "glb");
+    assert_eq!(first.2, again.2, "query");
+    for (k, flat) in [false, true].into_iter().enumerate() {
+        assert!(pv[k] == preview_buffers(&built, flat), "preview flat {flat}");
+        assert!(s.preview_buffers("a", flat).unwrap() == pv[k]);
+    }
+    let stl = base64::decode(first.0["stl_base64"].as_str().unwrap()).unwrap();
+    let b = s.object("b").unwrap().mesh.clone();
+    assert_eq!(stl, crate::io::stl::export_stl(&[&built, &b], false).unwrap());
+}

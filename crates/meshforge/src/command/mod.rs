@@ -155,7 +155,7 @@ pub use budget::{
 };
 pub use hair_cmd::{HairKind, HairObject};
 pub use pose_cmd::ObjectPose;
-pub use preview::{preview_buffers, PreviewBuffers};
+pub use preview::{preview_buffers, preview_buffers_view, PreviewBuffers};
 pub use reply::{
     ReplyMode, BRIEF_MAX_ITEMS, BRIEF_MAX_LINES, BRIEF_MAX_OBJECTS, BRIEF_MAX_POINTS, GLB_ELIDED,
     TRUNCATED_HINT,
@@ -300,13 +300,21 @@ impl SessionObject {
         self.modifiers.evaluate(&self.mesh).mesh
     }
 
+    /// The modifier stack evaluated on the mesh, read in place
+    /// ([`ModifierStack::evaluate_view`]): the same result as
+    /// [`evaluated`](Self::evaluated) without building it as a mesh of its
+    /// own. Borrows the object, so it cannot outlive or see an edit of it.
+    pub fn evaluated_view(&self) -> crate::modifiers::EvaluationView<'_> {
+        self.modifiers.evaluate_view(&self.mesh)
+    }
+
     /// Stack report: definition, per-stage results and evaluated counts.
     pub fn modifiers_info(&self) -> ModifiersInfo {
-        let ev = self.modifiers.evaluate(&self.mesh);
+        let ev = self.evaluated_view();
         ModifiersInfo {
             stack: self.modifiers.entries().to_vec(),
+            evaluated: counts(ev.topology()),
             stages: ev.stages,
-            evaluated: counts(&ev.mesh),
         }
     }
 }
@@ -610,11 +618,17 @@ fn mesh_tris(m: &Mesh) -> usize {
 
 /// Triangles, vertices, faces and bounding box of a mesh.
 fn mesh_stats(m: &Mesh) -> Stats {
+    view_stats(&crate::MeshView::of(m))
+}
+
+/// [`mesh_stats`] of a mesh view.
+fn view_stats(v: &crate::MeshView<'_>) -> Stats {
+    let m = v.topology();
     Stats {
         tris: mesh_tris(m),
         vertices: m.num_vertices(),
         faces: Some(m.num_faces()),
-        bbox: m.bounding_box().map(bbox_info),
+        bbox: v.bounding_box().map(bbox_info),
         ..Default::default()
     }
 }
@@ -627,7 +641,7 @@ fn object_bboxes(o: &SessionObject) -> (Option<BBox>, Option<BBox>) {
     if o.modifiers.is_empty() {
         (cage, None)
     } else {
-        (o.evaluated().bounding_box().map(bbox_info), cage)
+        (o.evaluated_view().bounding_box().map(bbox_info), cage)
     }
 }
 
@@ -644,7 +658,7 @@ fn object_stats(o: &SessionObject) -> Stats {
         cage_vertices: Some(cage.vertices),
         cage_faces: cage.faces,
         cage_bbox: cage.bbox,
-        ..mesh_stats(&o.evaluated())
+        ..view_stats(&o.evaluated_view().mesh_view())
     }
 }
 
@@ -653,12 +667,13 @@ fn evaluated_counts(o: &SessionObject) -> Option<EvaluatedCounts> {
     if o.modifiers.is_empty() {
         return None;
     }
-    let ev = o.evaluated();
+    let ev = o.evaluated_view();
+    let ev = ev.topology();
     Some(EvaluatedCounts {
         vertices: ev.num_vertices(),
         edges: ev.num_edges(),
         faces: ev.num_faces(),
-        triangles: mesh_tris(&ev),
+        triangles: mesh_tris(ev),
     })
 }
 
@@ -895,7 +910,12 @@ impl Session {
     /// its pose applied (see [`preview_buffers`] and
     /// [`Session::display_mesh`]). Face ids index the evaluated mesh.
     pub fn preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
-        self.display_mesh(name).map(|m| preview_buffers(&m, flat))
+        let o = self.object(name)?;
+        Some(match self.posed_of(o) {
+            Some(m) => preview_buffers(&m, flat),
+            // The evaluated stack read in place: no mesh built for it.
+            None => preview_buffers_view(o.evaluated_view().mesh_view(), flat),
+        })
     }
 
     /// Render buffers for object `name`'s own mesh (the cage edit commands
@@ -5103,7 +5123,7 @@ impl Session {
                     q.closed = Some(closed);
                 }
                 QueryItem::Closed => {
-                    q.closed = Some(o.evaluated().boundary_loops().is_empty());
+                    q.closed = Some(o.evaluated_view().topology().boundary_loops().is_empty());
                 }
                 QueryItem::Objects => unreachable!("handled above"),
             }

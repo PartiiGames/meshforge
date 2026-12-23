@@ -157,7 +157,7 @@ pub use imp::shrinkwrap_to;
     feature = "boolean",
     feature = "decimate"
 ))]
-pub(crate) use imp::{shrinkwrap_pos, wrap_needs_normals};
+pub(crate) use imp::shrinkwrap_pos;
 
 #[cfg(any(
     feature = "cloth",
@@ -266,28 +266,25 @@ mod imp {
         write_places(t, pos, places)
     }
 
-    /// True if `o` moves vertices along their vertex normals (project
-    /// without an axis), which [`shrinkwrap_pos`] cannot compute.
-    pub(crate) fn wrap_needs_normals(o: &WrapOptions) -> bool {
-        o.method == WrapMethod::Project && o.axis.is_none()
-    }
-
-    /// [`shrinkwrap_to`] on positions `pos` over topology `t`, for options
-    /// that do not need vertex normals ([`wrap_needs_normals`] false).
+    /// [`shrinkwrap_to`] on positions `pos` over topology `t`. `normals`
+    /// gives the vertex normals of the input positions it is handed (the
+    /// mesh with topology `t` and those positions); it is called only when
+    /// the options project along vertex normals (project without an axis).
     pub(crate) fn shrinkwrap_pos(
         t: Topo<'_>,
         pos: &mut [Point3],
         target: &Mesh,
         o: &WrapOptions,
+        normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
     ) -> WrapReport {
-        assert!(!wrap_needs_normals(o), "shrinkwrap_pos needs no vertex normals");
-        let places = places(t, pos, target, o, Vec::new);
+        let input: &[Point3] = pos;
+        let places = places(t, input, target, o, || normals(input));
         write_places(t, pos, places)
     }
 
     /// Where each vertex slot goes (`None`: the target has nothing to wrap
     /// onto). `normals` gives the input's vertex normals, read only for
-    /// [`wrap_needs_normals`] options.
+    /// options that project along vertex normals (project without an axis).
     fn places(
         t: Topo<'_>,
         pos: &[Point3],

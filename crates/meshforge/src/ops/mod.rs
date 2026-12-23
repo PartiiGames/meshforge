@@ -152,6 +152,7 @@ pub(crate) use merge::close_pairs as merge_close_pairs;
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};
+pub(crate) use normals::vertex_normals_at;
 pub use revolve::{
     predict_revolve_faces, revolve, RevolveAxis, RevolveOptions, ShapeError, ShapeOutput,
     MAX_PROFILE_POINTS,

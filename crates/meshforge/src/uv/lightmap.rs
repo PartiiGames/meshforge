@@ -204,7 +204,7 @@ fn faces_pack(
             corners.clear();
             corners.extend(mesh.face_halfedges(f));
             tri.clear();
-            mesh.triangulate_face_into(f, &mut tri, &mut scratch);
+            mesh.triangulate_face_into_at(f, &mesh.pos, &mut tri, &mut scratch);
             // Through the stored f32 (v down) and back, as `finish` does,
             // so the count matches what `measure` reads.
             let at = |h: crate::handles::HalfEdgeId| -> V2 {

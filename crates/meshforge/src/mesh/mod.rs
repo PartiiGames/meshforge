@@ -18,10 +18,12 @@ mod query;
 mod seam;
 mod sharp;
 mod validate;
+mod view;
 
 pub use build::{BuildError, BuildReport};
 pub use edit::{Remap, TopologyError};
 pub use validate::ValidationError;
+pub use view::MeshView;
 
 use crate::attr::{AttrData, AttrDomain, AttrKind, AttrLayers};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};

@@ -868,25 +868,27 @@ fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
     }
     let shown: Vec<&meshforge::command::SessionObject> =
         session.objects().iter().filter(|o| !o.hidden).map(|o| &**o).collect();
-    let evaluated: Vec<Option<std::sync::Arc<meshforge::Mesh>>> = shown
+    // The evaluated stacks read in place (no mesh built for them).
+    let evaluated: Vec<Option<meshforge::modifiers::EvaluationView>> = shown
         .iter()
-        .map(|o| (!o.modifiers.is_empty()).then(|| o.evaluated()))
+        .map(|o| (!o.modifiers.is_empty()).then(|| o.evaluated_view()))
         .collect();
-    let meshes: Vec<&meshforge::Mesh> = shown
+    let meshes: Vec<meshforge::MeshView> = shown
         .iter()
         .zip(&evaluated)
-        .map(|(o, e)| e.as_deref().unwrap_or(&o.mesh))
+        .map(|(o, e)| e.as_ref().map_or(meshforge::MeshView::of(&o.mesh), |v| v.mesh_view()))
         .collect();
+    let tops: Vec<&meshforge::Mesh> = meshes.iter().map(|v| v.topology()).collect();
     // Refuse before the output file is created (or truncated); same wording
     // as the API path's error.
-    let n = meshforge::io::stl::stl_triangles_checked(&meshes).map_err(|e| {
+    let n = meshforge::io::stl::stl_triangles_checked(&tops).map_err(|e| {
         let fix = match e {
             meshforge::io::stl::StlError::TooLarge { .. } => "export fewer objects or decimate them",
             _ => "validate the objects (query with include [\"validate\"]) and rebuild the bad one",
         };
         CliError::command("export", format!("cannot write output: export failed: {e}; {fix}")).hint(fix)
     })?;
-    let nbytes = write_file_with(path, |f| meshforge::io::stl::export_stl_to(&meshes, false, f))?;
+    let nbytes = write_file_with(path, |f| meshforge::io::stl::export_stl_views_to(&meshes, false, f))?;
     let mut bbox: Option<meshforge::Aabb> = None;
     let mut vertices = 0;
     for m in &meshes {

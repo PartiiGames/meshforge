@@ -2,11 +2,10 @@
 //! fresh stack, evaluated (no cache). The generator mirrors
 //! `gen_grid_split_noisy` in `bench-blender/mod_weld_bench.py`.
 
-use crate::{f, gen_grid_split, timed, u, Input, Runner};
+use crate::{f, gen_grid_split, u, Input, Runner};
 use meshforge::modifiers::{CastShape, ModAxis, ModifierKind, ModifierStack, WeldMode};
 use meshforge::Mesh;
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 /// Generators of this module (`None`: not ours).
 pub fn gen(name: &str, p: &Value) -> Option<Result<Input, String>> {
@@ -74,26 +73,30 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
     if let Err(e) = kind.validate() {
         return Some(Err(format!("{}: {}", e.field, e.reason)));
     }
+    let view = match crate::deform::eval_view_mode(p) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
     Some(Ok((
         format!(
-            "meshforge::modifiers::ModifierStack::evaluate with one {} stage (fresh stack, no cache; includes the stack's content hash of the input{})",
+            "meshforge::modifiers::ModifierStack with one {} stage (fresh stack, no cache; includes the stack's content hash of the input{}); {}",
             op.trim_start_matches("mod_"),
             if op == "mod_weld" {
                 "; the weld builds its output straight from the input, no copy"
             } else {
-                " and the copy of the input the stage moves"
-            }
+                " and the copy of the input's positions the stage moves"
+            },
+            crate::deform::eval_timed(view)
         ),
         Box::new(move |m: Mesh| {
             let mut st = ModifierStack::new();
             st.push(kind.clone());
-            let (t, ev) = timed(|| st.evaluate(&m));
-            let s = &ev.stages[0];
+            let (t, stages, out) = crate::deform::timed_eval(&st, &m, view, || ());
+            let s = &stages[0];
             if let Some(e) = &s.error {
                 return Err(format!("stage failed: {e}"));
             }
             let warnings = s.warnings.clone();
-            let out: Mesh = Arc::try_unwrap(ev.mesh).unwrap_or_else(|a| (*a).clone());
             Ok((t, out, json!({ "warnings": warnings })))
         }) as Runner,
     )))

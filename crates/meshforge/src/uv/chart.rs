@@ -45,7 +45,7 @@ impl<'a> Ctx<'a> {
                 let before = out.len();
                 let f = FaceId::new(f as u32);
                 if mesh.is_face_alive(f) {
-                    mesh.triangulate_face_into(f, &mut out, &mut scratch);
+                    mesh.triangulate_face_into_at(f, &mesh.pos, &mut out, &mut scratch);
                 }
                 counts.push((out.len() - before) as u32);
             }
