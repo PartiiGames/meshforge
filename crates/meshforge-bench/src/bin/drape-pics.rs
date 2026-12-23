@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const CC0_DIR: &str = "testdata/cc0/makehuman/";
+/// The CC0 base layer drawn on the body (and skipped when it is a collider itself).
+const LAYERS: [&str; 2] = ["shorts.obj", "top.obj"];
 
 fn arg(args: &[String], k: &str) -> Option<String> {
     args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned())
@@ -112,17 +114,23 @@ fn run() -> Result<(), String> {
         let mut scene = Scene::from_mesh("cloth", with_material(file_mesh(&cloth)?, 1));
         // Colliders as dumped by meshforge (the same inputs on both sides).
         let cd = meshes.join("meshforge");
+        let mut layer_drawn = false;
         for (k, c) in cols.iter().enumerate() {
             let gen = c["generator"].as_str().unwrap_or("");
             let path = c["params"]["path"].as_str().unwrap_or("");
             if gen == "obj_zup" || gen == "obj_file" {
-                if gen == "obj_zup" && path.starts_with(CC0_DIR) {
+                // The base layer as a collider is drawn once, with the body.
+                let is_layer = LAYERS.iter().any(|l| path.ends_with(l));
+                if gen == "obj_zup" && path.starts_with(CC0_DIR) && !is_layer {
                     let o: [f64; 3] = std::array::from_fn(|i| c["params"]["offset"][i].as_f64().unwrap_or(0.0));
                     let f = MeshFile::read(&cd.join(format!("{name}.collider{k}.mfbq"))).map_err(|e| e.to_string())?;
                     scene.add_object(&format!("stand-in {k}"), with_material(file_mesh(&f)?, 0), None);
-                    for layer in ["shorts.obj", "top.obj"] {
-                        let m = obj_mesh(&repo.join(CC0_DIR).join(layer), o)?;
-                        scene.add_object(layer, with_material(m, 2), None);
+                    if !layer_drawn {
+                        for layer in LAYERS {
+                            let m = obj_mesh(&repo.join(CC0_DIR).join(layer), o)?;
+                            scene.add_object(layer, with_material(m, 2), None);
+                        }
+                        layer_drawn = true;
                     }
                 }
                 // Any other body: not drawn (the cloth alone).

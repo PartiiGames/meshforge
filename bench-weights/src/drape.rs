@@ -1,4 +1,8 @@
-//! Drape lab (`--drape [all|wasm|r2|r2wasm] [--out DIR]`, wave 5 S1b): the drape rows'
+//! Drape lab (`--drape MODE [skip-coarse] [--out DIR]`, wave 5 S1b/S1c). Modes: `all`
+//! (S1b round 1: one change at a time), `wasm` (its timing pair), `r2` /
+//! `r2wasm` (round 2: coarse proxies, convergence aids, rest; `skip-coarse`
+//! leaves its coarse rows out), `s1c` / `s1cwasm` (the plan together, see
+//! `drape/s1c.rs`). The drape rows'
 //! poncho and cape, built and calibrated exactly as meshforge-bench builds
 //! them (bench-blender/cases.json `cloth_drape_*`, `cloth.rs`
 //! `blender_material`), run with one setting changed at a time, from public
@@ -27,6 +31,8 @@ use meshforge::ops::fit::{poke_through, FitTarget, PokeOptions};
 use meshforge::{Mesh, Point3};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+mod s1c;
 
 const T: f32 = 0.005; // the rows' collision distance
 
@@ -61,9 +67,20 @@ fn zup(dir: &Path, name: &str) -> Mesh {
 }
 
 fn annulus(rings: u32, s: u32, r0: f64, r1: f64, c: [f64; 3]) -> Mesh {
+    annulus_radii(&uniform_radii(rings, r0, r1), s, c)
+}
+
+/// `rings + 1` evenly spaced radii from `r0` to `r1`.
+fn uniform_radii(rings: u32, r0: f64, r1: f64) -> Vec<f64> {
+    (0..=rings).map(|k| r0 + (r1 - r0) * k as f64 / rings as f64).collect()
+}
+
+/// An annulus of quads with the given ring radii (inner first) and `s`
+/// segments; vertex `k * s + j` is ring `k`, angle `j`.
+fn annulus_radii(radii: &[f64], s: u32, c: [f64; 3]) -> Mesh {
+    let rings = radii.len() as u32 - 1;
     let mut pos = Vec::new();
-    for k in 0..=rings {
-        let r = r0 + (r1 - r0) * k as f64 / rings as f64;
+    for &r in radii {
         for j in 0..s {
             let ph = 2.0 * std::f64::consts::PI * j as f64 / s as f64;
             pos.push([(c[0] + r * ph.cos()) as f32, (c[1] + r * ph.sin()) as f32, c[2] as f32]);
@@ -297,24 +314,44 @@ fn metrics(sc: &Scene, pos: &[Point3]) -> String {
     let m = &sc.cloth;
     let rest = m.positions();
     // Strain on the input's edges.
-    let mut st: Vec<f64> = m
+    let signed: Vec<f64> = m
         .edges()
         .map(|e| {
             let (a, b) = m.edge_vertices(e);
             let (a, b) = (a.index(), b.index());
             let l0 = len(sub(rest[a], rest[b]));
-            (len(sub(pos[a], pos[b])) / l0 - 1.0).abs()
+            len(sub(pos[a], pos[b])) / l0 - 1.0
         })
         .collect();
-    st.sort_by(f64::total_cmp);
-    let p95 = st[(st.len() - 1) * 95 / 100];
-    let smax = *st.last().unwrap();
-    let mut out = format!("\"p95_strain\":{p95:.4},\"max_strain\":{smax:.4}");
+    let q95 = |mut v: Vec<f64>| -> (f64, f64) {
+        v.sort_by(f64::total_cmp);
+        (v[(v.len() - 1) * 95 / 100], *v.last().unwrap())
+    };
+    let (p95, smax) = q95(signed.iter().map(|x| x.abs()).collect());
+    // Stretch (longer than rest) and compression (shorter), over all edges.
+    let (p95s, maxs) = q95(signed.iter().map(|x| x.max(0.0)).collect());
+    let (p95c, maxc) = q95(signed.iter().map(|x| (-x).max(0.0)).collect());
+    let mut out = format!(
+        "\"p95_strain\":{p95:.4},\"max_strain\":{smax:.4},\"p95_stretch\":{p95s:.4},\"max_stretch\":{maxs:.4},\"p95_compression\":{p95c:.4},\"max_compression\":{maxc:.4}"
+    );
     if sc.ring > 0 {
         let r = sc.ring;
         let per = |p: &[Point3]| (0..r).map(|j| len(sub(p[(j + 1) % r], p[j]))).sum::<f64>();
         let z = pos[..r].iter().map(|q| q[2] as f64).sum::<f64>() / r as f64;
         out += &format!(",\"neck_stretch\":{:.4},\"neck_z\":{z:.4}", per(pos) / per(rest) - 1.0);
+        // The ring's horizontal radius about its own centre (the neckline's
+        // width as seen from above).
+        let (cx, cy) = (
+            pos[..r].iter().map(|q| q[0] as f64).sum::<f64>() / r as f64,
+            pos[..r].iter().map(|q| q[1] as f64).sum::<f64>() / r as f64,
+        );
+        let rad: Vec<f64> = pos[..r].iter().map(|q| (q[0] as f64 - cx).hypot(q[1] as f64 - cy)).collect();
+        out += &format!(
+            ",\"neck_radius\":{:.4},\"neck_radius_min\":{:.4},\"neck_radius_max\":{:.4}",
+            rad.iter().sum::<f64>() / r as f64,
+            rad.iter().cloned().fold(f64::INFINITY, f64::min),
+            rad.iter().cloned().fold(0.0, f64::max)
+        );
     }
     let cm = with_pos(m, pos);
     if let Some(body) = &sc.body {
@@ -396,21 +433,33 @@ fn layer_offsets(sc: &Scene) -> String {
     )
 }
 
+/// `null` or the value (JSON).
+fn opt<T: std::fmt::Display>(o: Option<T>) -> String {
+    o.map_or_else(|| "null".to_string(), |x| x.to_string())
+}
+
+/// Non-finite numbers (an exploded run's metrics) as JSON `null`.
+fn finite_json(s: String) -> String {
+    s.replace(":-inf", ":null").replace(":inf", ":null").replace(":NaN", ":null")
+}
+
 fn print(name: &str, sc: &Scene, r: &Run, extra: &str) {
     let o96 = if r.at96.is_empty() { String::new() } else { format!(",\"at96\":{{{}}}", metrics(sc, &r.at96)) };
-    println!(
-        "DRAPE {{\"variant\":\"{name}\",\"verts\":{},\"frames\":{},\"ms\":{:.0},\"ms_per_frame\":{:.1},\"rest_max\":{:?},\"ms_rest_max\":{:?},\"rest_rms\":{:?},\"last_max_speed\":{:.4},\"unstable\":{:?},\"end\":{{{}}}{o96}{extra}}}",
+    let per_frame = if r.frames == 0 { None } else { Some(format!("{:.1}", r.ms / r.frames as f64)) };
+    let line = format!(
+        "DRAPE {{\"variant\":\"{name}\",\"verts\":{},\"frames\":{},\"ms\":{:.0},\"ms_per_frame\":{},\"rest_max\":{},\"ms_rest_max\":{},\"rest_rms\":{},\"last_max_speed\":{:.4},\"unstable\":{},\"end\":{{{}}}{o96}{extra}}}",
         sc.cloth.vertex_slots(),
         r.frames,
         r.ms,
-        r.ms / r.frames as f64,
-        r.rest_max,
-        r.ms_rest_max.map(|x| x.round()),
-        r.rest_rms,
+        opt(per_frame),
+        opt(r.rest_max),
+        opt(r.ms_rest_max.map(|x| x.round())),
+        opt(r.rest_rms),
         r.last_max,
-        r.unstable,
+        opt(r.unstable),
         metrics(sc, &r.pos),
     );
+    println!("{}", finite_json(line));
 }
 
 /// Y-up GLB: cloth (material 1), the body as a grey stand-in (0) with the
@@ -510,6 +559,15 @@ pub fn run_cli(args: &[String]) {
         std::fs::create_dir_all(o).expect("out dir");
     }
     let only_wasm = args.iter().any(|a| a == "wasm");
+    if args.iter().any(|a| a == "s1c" || a == "s1cwasm") {
+        let glb = |name: &str, sc: &Scene, p: &[Point3]| {
+            if let Some(o) = &out {
+                write_glb(o, name, sc, p);
+            }
+        };
+        s1c::run_all(&dir, args.iter().any(|a| a == "s1cwasm"), &glb);
+        return;
+    }
     if args.iter().any(|a| a == "r2" || a == "r2wasm") {
         let glb = |name: &str, sc: &Scene, p: &[Point3]| {
             if let Some(o) = &out {
