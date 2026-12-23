@@ -1849,7 +1849,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "cloth_simulate",
-        summary: "Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.",
+        summary: "Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.",
         fields: &[
             Field::req("object", "string", "The cloth: a sheet (create_primitive grid) or a garment; quads or triangles."),
             Field::opt("colliders", "string[]", "Objects the cloth collides with (closed meshes or surfaces facing the cloth); their meshes as shown are used (modifiers applied, posed if posed)."),
