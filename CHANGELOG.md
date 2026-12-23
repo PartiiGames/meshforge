@@ -49,7 +49,6 @@ For game code written against rc.1, the short upgrade guide is
   "mesh"` in `op_params` or `MESHFORGE_EVAL_RESULT=mesh` times `evaluate`
   as before.
 
-
 - **Drape show-through** (bench only; the library is unchanged): the
   opt-in `quality.layers` key reports, the same on both sides, the share
   of the garment's area where the layer under it (the CC0 base layer on
