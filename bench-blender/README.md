@@ -646,7 +646,7 @@ one-ring.
 
 ## Drape rows (wave 5, S1): a garment or cloth settled onto a body or a prop
 
-Four `op: "cloth"` cases (phase `drape-s1`) measure draping before any drape-specific code: the same solvers and the same calibration as the cloth rows above (Blender's Cloth and Collision modifiers at quality 5, collision quality 2, vertex mass 0.3 kg; ours at 32 substeps with Blender's material in our units), self-collision on on both sides.
+Five `op: "cloth"` cases (phase `drape-s1`) measure draping before any drape-specific code: the same solvers and the same calibration as the cloth rows above (Blender's Cloth and Collision modifiers at quality 5, collision quality 2, vertex mass 0.3 kg; ours at 32 substeps with Blender's material in our units), self-collision on on both sides.
 
 | case | cloth | collider | what it tests |
 |---|---|---|---|

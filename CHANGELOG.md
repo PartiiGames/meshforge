@@ -14,8 +14,8 @@ For game code written against rc.1, the short upgrade guide is
 ## [Unreleased]
 
 - **Drape rows in the Blender bench** (bench only; the library is
-  unchanged and every pinned hash with it): four `cloth` cases of phase
-  `drape-s1`. A ring poncho on the CC0 MakeHuman body, a cape on a
+  unchanged and every pinned hash with it): five `cloth` cases of phase
+  `drape-s1`. A ring poncho on the CC0 MakeHuman body (at Blender collision quality 2 and 5), a cape on a
   synthetic box robot, a square cloth on a table, and a hard pose (cloth
   caught in a 4 mm gap between two surfaces). New input generators
   `annulus`, `box` and `obj_zup` on both sides. `bench-quality` gets two
