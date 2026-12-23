@@ -12,7 +12,8 @@
 //! the rest frame and the time to rest.
 
 use crate::{f, gen_input, timed, Runner};
-use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothSim};
+use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothSim, SelfExclusion};
+use meshforge::ops::fit::FitTarget;
 use meshforge::{Mesh, Point3};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -333,11 +334,127 @@ pub fn rest_frame(speeds: &[f64], eps: f64) -> Option<usize> {
     None
 }
 
-pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Runner), String>> {
+/// The drape plan of wave 5 S1c (`op_params.meshforge.plan`, the poncho
+/// row `cloth_drape_body_poncho_5k_cq5_plan`): a coarse proxy annulus
+/// simulated instead of the case's fine one, and the fine one placed on it
+/// at the end (bilinear in the proxy quad holding each fine rest point, then
+/// pushed out of the first collider to the clearance). The proxy runs at
+/// `substeps`, `damping` x `damping_scale`, self-collision with
+/// [`SelfExclusion::Rest`] and the clearance as its thickness: the base
+/// layer's p95 offset from the body (`clearance_from`: meshes as in
+/// `colliders`, measured against the first collider), at least the case's
+/// thickness. Bench code only: the library's defaults are unchanged.
+/// `{"proxy": {"rings": R, "segments": S}, "substeps": 64, "damping_scale":
+/// 4, "clearance_from": [...]}`; the case input must be an `annulus`, with
+/// no pins.
+struct Plan {
+    rings: u32,
+    segs: u32,
+    r0: f64,
+    r1: f64,
+    c: [f64; 3],
+    clearance: f32,
+    body: FitTarget,
+    proxy: Mesh,
+    opts: ClothOptions,
+}
+
+/// The case's plan, if it has one.
+fn plan_of(p: &Value, input: &Value) -> Result<Option<Plan>, String> {
+    let Some(pl) = p.get("meshforge").and_then(|m| m.get("plan")) else {
+        return Ok(None);
+    };
+    if input["generator"].as_str() != Some("annulus") {
+        return Err("meshforge.plan: the input must be an annulus".into());
+    }
+    if p.get("pins").is_some() {
+        return Err("meshforge.plan: pins are not supported".into());
+    }
+    let ip = &input["params"];
+    let u = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).map(|x| x as u32).ok_or(format!("meshforge.plan: {k} missing"));
+    let (rings, segs) = (u(&pl["proxy"], "rings")?, u(&pl["proxy"], "segments")?);
+    let (r0, r1) = (f(ip, "r_in", 0.1), f(ip, "r_out", 0.5));
+    let c = crate::center(ip);
+    let proxy_in = json!({"rings": rings, "segments": segs, "r_in": r0, "r_out": r1, "center": [c[0], c[1], c[2]]});
+    let proxy = crate::drape::gen("annulus", &proxy_in).ok_or("annulus generator")??.mesh()?;
+    let cols = colliders(p)?;
+    let body = cols.first().and_then(FitTarget::new).ok_or("meshforge.plan: needs a body (first collider)")?;
+    let layers = colliders(&json!({"colliders": pl.get("clearance_from").cloned().unwrap_or(json!([]))}))?;
+    let mut d: Vec<f32> = layers
+        .iter()
+        .flat_map(|l| l.positions().iter().filter_map(|&q| body.signed_distance(q).map(|x| x.0)).collect::<Vec<_>>())
+        .collect();
+    d.sort_by(f32::total_cmp);
+    let mut opts = options(p)?;
+    let p95 = if d.is_empty() { 0.0 } else { d[(d.len() - 1) * 95 / 100] };
+    let clearance = p95.max(opts.thickness);
+    blender_material(p, &proxy, &mut opts);
+    opts.substeps = f(pl, "substeps", 64.0) as u32;
+    opts.damping *= f(pl, "damping_scale", 4.0) as f32;
+    opts.self_exclusion = SelfExclusion::Rest;
+    opts.thickness = clearance;
+    opts.validate().map_err(|e| e.to_string())?;
+    Ok(Some(Plan { rings, segs, r0, r1, c, clearance, body, proxy, opts }))
+}
+
+impl Plan {
+    /// The fine mesh's positions on the proxy's `cpos` (`rest`: the fine
+    /// rest positions); returns them and how many were pushed out.
+    fn follow(&self, rest: &[Point3], cpos: &[Point3]) -> (Vec<Point3>, usize) {
+        let (cs, n) = (self.segs, self.rings);
+        let v = |k: u32, j: u32| (k * cs + (j % cs)) as usize;
+        let tau = 2.0 * std::f64::consts::PI;
+        let mut out: Vec<Point3> = rest
+            .iter()
+            .map(|&q| {
+                let (x, y) = (q[0] as f64 - self.c[0], q[1] as f64 - self.c[1]);
+                let mut ph = y.atan2(x);
+                if ph < 0.0 {
+                    ph += tau;
+                }
+                let rr = ((x.hypot(y) - self.r0) / (self.r1 - self.r0) * n as f64).clamp(0.0, n as f64);
+                let k = (rr.floor() as u32).min(n - 1);
+                let t = rr - k as f64;
+                let jf = ph / tau * cs as f64;
+                let j = (jf.floor() as u32) % cs;
+                let s = jf - jf.floor();
+                let c = [cpos[v(k, j)], cpos[v(k + 1, j)], cpos[v(k + 1, j + 1)], cpos[v(k, j + 1)]];
+                let w = [(1.0 - t) * (1.0 - s), t * (1.0 - s), t * s, (1.0 - t) * s];
+                std::array::from_fn(|a| (0..4).map(|i| w[i] * c[i][a] as f64).sum::<f64>() as f32)
+            })
+            .collect();
+        let mut pushed = 0;
+        for q in out.iter_mut() {
+            if let Some((sd, sp)) = self.body.signed_distance(*q) {
+                if sd < self.clearance {
+                    *q = std::array::from_fn(|k| q[k] + sp.normal[k] * (self.clearance - sd));
+                    pushed += 1;
+                }
+            }
+        }
+        (out, pushed)
+    }
+}
+
+/// The plan's run (untimed callers): the proxy simulated `frames` frames
+/// against `refs`; `each(frame, proxy positions)` after every frame.
+fn plan_run(pl: &Plan, frames: usize, refs: &[&ClothCollider], mut each: impl FnMut(usize, &[Point3])) -> Result<(), String> {
+    let mut sim = ClothSim::new(&pl.proxy, &[], &pl.opts).map_err(|e| e.to_string())?;
+    for fr in 0..frames {
+        sim.step_frame(refs).map_err(|e| e.to_string())?;
+        each(fr, sim.positions());
+    }
+    Ok(())
+}
+
+pub fn prepare(op: &str, p: &Value, input: &Value) -> Option<Result<(String, Runner), String>> {
     if op != "cloth" {
         return None;
     }
     Some((|| {
+        if let Some(pl) = plan_of(p, input)? {
+            return plan_runner(p, pl);
+        }
         let opts = options(p)?;
         let cols = colliders(p)?;
         let frames = f(p, "frames", 48.0) as usize;
@@ -419,6 +536,94 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
     })())
 }
 
+/// The timed runner of a plan case: building the colliders and the proxy's
+/// simulation, every proxy frame, and the follow at the end.
+fn plan_runner(p: &Value, pl: Plan) -> Result<(String, Runner), String> {
+    let cols = colliders(p)?;
+    let frames = f(p, "frames", 48.0) as usize;
+    let rest_eps = f(p, "rest_speed", 0.01);
+    let impl_name = format!(
+        "meshforge::ops::cloth::ClothSim drape plan (proxy {} vertices, {} substeps/frame, follow)",
+        pl.proxy.vertex_slots(),
+        pl.opts.substeps
+    );
+    let runner: Runner = Box::new(move |mut m: Mesh| {
+        let opts = pl.opts.clone();
+        let rest = m.positions().to_vec();
+        let mut frame_ms = Vec::with_capacity(frames);
+        let mut speeds = Vec::with_capacity(frames);
+        let (mut setup_ms, mut follow_ms, mut pushed) = (0.0, 0.0, 0usize);
+        let pinned = vec![false; pl.proxy.vertex_slots()];
+        let (t, r) = timed(|| -> Result<(ClothSim, Vec<ClothCollider>, Vec<Point3>), String> {
+            let t0 = Instant::now();
+            let cs: Vec<ClothCollider> = cols
+                .iter()
+                .map(|c| ClothCollider::new(c).ok_or("collider has no faces"))
+                .collect::<Result<_, _>>()?;
+            let mut sim = ClothSim::new(&pl.proxy, &[], &opts).map_err(|e| e.to_string())?;
+            let refs: Vec<&ClothCollider> = cs.iter().collect();
+            setup_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut last = sim.positions().to_vec();
+            for _ in 0..frames {
+                let tf = Instant::now();
+                sim.step_frame(&refs).map_err(|e| e.to_string())?;
+                frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
+                let cur = sim.positions();
+                speeds.push(rms_speed(&last, cur, &pinned, opts.fps as f64));
+                last.copy_from_slice(cur);
+            }
+            let tf = Instant::now();
+            let (fine, n) = pl.follow(&rest, sim.positions());
+            follow_ms = tf.elapsed().as_secs_f64() * 1000.0;
+            pushed = n;
+            Ok((sim, cs, fine))
+        });
+        let (sim, cs, fine) = r?;
+        m.positions_mut().copy_from_slice(&fine);
+        let refs: Vec<&ClothCollider> = cs.iter().collect();
+        let rep = sim.report(&refs);
+        let rest_f = rest_frame(&speeds, rest_eps);
+        let secs = frames as f64 / opts.fps as f64;
+        let (ns, nb, na, nc) = sim.constraint_counts();
+        let extra = json!({
+            "frames": frames,
+            "sim_seconds": secs,
+            "ms_per_sim_s": t / secs,
+            "setup_ms": setup_ms,
+            "frame_ms": frame_ms,
+            "rms_speed": speeds,
+            "rest_frame": rest_f,
+            "ms_to_rest": rest_f.map(|r| setup_ms + frame_ms[..r].iter().sum::<f64>()),
+            "plan": {
+                "proxy_vertices": pl.proxy.vertex_slots(),
+                "clearance_m": pl.clearance,
+                "follow_ms": follow_ms,
+                "pushed_out": pushed,
+                "note": "frame_ms, rms_speed and rest_frame are the proxy's; the result is the fine mesh placed on it",
+            },
+            "substeps": opts.substeps,
+            "bend": opts.bend,
+            "stretch": opts.stretch,
+            "shear": opts.shear,
+            "friction": opts.friction,
+            "damping": opts.damping,
+            "self_collision": opts.self_collision,
+            "self_exclusion": "rest",
+            "self_radius": sim.self_collision_radius(),
+            "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
+            "self_report": {
+                "max_strain": rep.max_strain,
+                "p95_strain": rep.p95_strain,
+                "penetrations": rep.penetrations,
+                "max_penetration": rep.max_penetration,
+                "pins_moved": rep.pins_moved,
+            },
+        });
+        Ok((t, m, extra))
+    });
+    Ok((impl_name, runner))
+}
+
 /// With `quality.converged`, the same case at 4x our substeps (untimed):
 /// bench-quality measures our timed result against it.
 pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
@@ -426,6 +631,9 @@ pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
         return Ok(None);
     }
     let p = &case["op_params"];
+    if plan_of(p, &case["input"])?.is_some() {
+        return Err("quality.converged: not supported with meshforge.plan".into());
+    }
     let mut opts = options(p)?;
     blender_material(p, input, &mut opts);
     opts.substeps = (opts.substeps * 4).min(meshforge::ops::cloth::MAX_SUBSTEPS);
@@ -453,6 +661,23 @@ pub const TAIL_FRAMES: usize = 24;
 /// untimed re-run (the solver is deterministic, so it is the same run).
 pub fn tail(case: &Value, input: &Mesh) -> Result<Vec<Vec<Point3>>, String> {
     let p = &case["op_params"];
+    if let Some(pl) = plan_of(p, &case["input"])? {
+        let meshes = colliders(p)?;
+        let cs: Vec<ClothCollider> = meshes
+            .iter()
+            .map(|c| ClothCollider::new(c).ok_or("collider has no faces"))
+            .collect::<Result<_, _>>()?;
+        let refs: Vec<&ClothCollider> = cs.iter().collect();
+        let frames = f(p, "frames", 48.0) as usize;
+        let rest = input.positions().to_vec();
+        let mut out = Vec::new();
+        plan_run(&pl, frames, &refs, |fr, cpos| {
+            if fr + TAIL_FRAMES >= frames {
+                out.push(pl.follow(&rest, cpos).0);
+            }
+        })?;
+        return Ok(out);
+    }
     let mut opts = options(p)?;
     blender_material(p, input, &mut opts);
     let pins = pins(p, input.positions())?;
@@ -507,6 +732,32 @@ mod tests {
         sim.run(30, false, &[]).unwrap();
         assert_eq!(t.last().unwrap(), &sim.positions().to_vec());
         assert_ne!(t[0], t[TAIL_FRAMES - 1], "the frames move");
+    }
+
+    /// The plan's follow on an undisturbed proxy puts the fine annulus
+    /// back on its rest positions (nothing near a body to push out of), and
+    /// a case without a plan has none; a plan on a non-annulus input is
+    /// refused.
+    #[test]
+    fn plan_follow_is_the_identity_on_the_rest_proxy() {
+        let input = json!({"generator": "annulus", "params": {"rings": 8, "segments": 40, "r_in": 0.1, "r_out": 0.5, "center": [0.0, 0.0, 1.0]}});
+        let far_box = json!({"generator": "box", "params": {"size": [0.1, 0.1, 0.1], "center": [5.0, 5.0, 5.0]}});
+        let p = json!({"colliders": [far_box], "meshforge": {"plan": {"proxy": {"rings": 4, "segments": 20}}}});
+        let pl = plan_of(&p, &input).unwrap().unwrap();
+        assert_eq!(pl.proxy.vertex_slots(), 5 * 20);
+        assert_eq!(pl.opts.substeps, 64);
+        let fine = crate::drape::gen("annulus", &input["params"]).unwrap().unwrap().mesh().unwrap();
+        let (out, pushed) = pl.follow(fine.positions(), pl.proxy.positions());
+        assert_eq!(pushed, 0);
+        for (a, b) in out.iter().zip(fine.positions()) {
+            // Bilinear in a polar cell: the radius is exact, the angle
+            // is a chord (within (1 - cos(pi / 20)) of the radius).
+            let d = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+            assert!(d < 0.5 * (1.0 - (std::f32::consts::PI / 20.0).cos()) + 1e-5, "{a:?} {b:?}");
+        }
+        assert!(plan_of(&json!({"colliders": []}), &input).unwrap().is_none());
+        let grid = json!({"generator": "grid", "params": {"n": 4}});
+        assert!(plan_of(&p, &grid).is_err());
     }
 
     fn quad() -> Mesh {

@@ -461,6 +461,22 @@
       "expect": { "verts": 5280, "edges": 10400, "faces": 5120 }
     },
     {
+      "name": "cloth_drape_body_poncho_5k_cq5_plan",
+      "status": "active",
+      "phase": "drape-s1c",
+      "warmup": 0,
+      "repeat": 2,
+      "input": { "generator": "annulus", "params": { "rings": 32, "segments": 160, "r_in": 0.12, "r_out": 0.55, "center": [0.0, -0.055, 0.605] } },
+      "op": "cloth",
+      "op_params": { "frames": 96, "colliders": [{ "generator": "obj_zup", "params": { "path": "testdata/cc0/makehuman/body_game.obj" } }],
+                     "fps": 24.0, "gravity": [0.0, 0.0, -9.81], "density": 0.15, "thickness": 0.005, "rest_speed": 0.01,
+                     "meshforge": { "plan": { "proxy": { "rings": 16, "segments": 96 }, "substeps": 64, "damping_scale": 4,
+                                              "clearance_from": [{ "generator": "obj_zup", "params": { "path": "testdata/cc0/makehuman/top.obj" } }, { "generator": "obj_zup", "params": { "path": "testdata/cc0/makehuman/shorts.obj" } }] } },
+                     "blender": { "quality": 5, "collision_quality": 5, "vertex_mass": 0.3 } },
+      "quality": { "body_crossings": true, "at_rest": true, "layers": [{ "path": "testdata/cc0/makehuman/top.obj" }, { "path": "testdata/cc0/makehuman/shorts.obj" }], "note": "drape S1c: the cq5 poncho row (Blender's side is the same scene) with our drape plan: a 1.6k proxy (16 rings x 96) simulated at 64 substeps, damping x4, self-collision with rest exclusion and the base layer's p95 offset from the body as clearance, and the 5.3k poncho placed on it at the end (meshforge-bench cloth.rs Plan)" },
+      "expect": { "verts": 5280, "edges": 10400, "faces": 5120 }
+    },
+    {
       "name": "cloth_drape_robot_cape_4k",
       "status": "active",
       "phase": "drape-s1",

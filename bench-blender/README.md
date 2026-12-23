@@ -646,16 +646,23 @@ one-ring.
 
 ## Drape rows (wave 5, S1): a garment or cloth settled onto a body or a prop
 
-Six `op: "cloth"` cases (phase `drape-s1`, one `drape-s1b`) measure draping before any drape-specific code: the same solvers and the same calibration as the cloth rows above (Blender's Cloth and Collision modifiers at quality 5, collision quality 2, vertex mass 0.3 kg; ours at 32 substeps with Blender's material in our units), self-collision on on both sides.
+Seven `op: "cloth"` cases (phase `drape-s1`, one `drape-s1b`, one `drape-s1c`) measure draping, all but the last before any drape-specific code: the same solvers and the same calibration as the cloth rows above (Blender's Cloth and Collision modifiers at quality 5, collision quality 2, vertex mass 0.3 kg; ours at 32 substeps with Blender's material in our units), self-collision on on both sides.
 
 | case | cloth | collider | what it tests |
 |---|---|---|---|
 | `cloth_drape_body_poncho_5k` | `annulus` 32 x 160 (5,280 vertices), neck hole 12 cm, 55 cm out, 3 cm above the shoulders | the CC0 MakeHuman body (`obj_zup` of `body_game.obj`, 15k triangles), an invisible collider | a garment on a body: shoulders, arms in A-pose (cloth caught between arm and torso), 4 s |
 | `cloth_drape_body_poncho_5k_cq5` | the same | the same | the same at Blender collision quality 5 (ours: friction calibrated for it); at quality 2 Blender's poncho slid off the body |
 | `cloth_drape_body_poncho_5k_cq5_layer` | the same | the body plus its CC0 base layer (`top.obj`, `shorts.obj`) as two more colliders | the cq5 row with the layer under the garment a collider too (phase `drape-s1b`): show-through on both sides when neither solver can sink the poncho into the layer |
+| `cloth_drape_body_poncho_5k_cq5_plan` | the same | the body only (Blender: the same scene as the cq5 row) | ours with the drape plan (phase `drape-s1c`, `op_params.meshforge.plan`, bench code: meshforge-bench `cloth.rs` `Plan`; no library default changes): below |
 | `cloth_drape_robot_cape_4k` | `grid` 64 (4,225 vertices), 80 cm, front row pinned just behind the head | a synthetic robot of six separate `box` colliders (torso, head, arms, legs) | a cape falling from horizontal onto a hard-edged back, 5 s |
 | `cloth_drape_table_square_10k` | `grid` 100 (10,201 vertices), 1.4 m | a square 90 cm table: top and four legs, separate `box` colliders | corner folds on a box edge, 4 s |
 | `cloth_drape_pinch_gap_2k6` | `grid` 50 (2,601 vertices), 50 cm | two square bars turned 45° whose ridges leave a 4 mm gap at the bottom of the V (under two collision distances) | hard pose (thighs touching, abstracted): cloth caught between two surfaces must neither explode nor hang; reports what is left, 4 s |
+
+**The drape plan row** (`cloth_drape_body_poncho_5k_cq5_plan`, wave 5 S1c). Ours does not simulate the 5.3k poncho. It simulates a 1.6k proxy annulus (16 rings x 96 segments) at 64 substeps, damping x4, self-collision with rest exclusion, and a clearance as its thickness. The clearance is the CC0 base layer's p95 offset from the body (about 13 mm; `clearance_from`). At the end it places the 5.3k poncho on the proxy: bilinear in the proxy quad holding each fine rest point, then pushed out of the body to the clearance. Timed: everything, the follow included. `frame_ms`, `rms_speed` and `rest_frame` are the proxy's (`extra.plan` says so). In the lab (bench-weights `--drape s1c`, one boat VM, one thread, `8678d409`) this takes 12.0 s native and 12.6 s wasm to rest at frame 84. It leaves 0 body crossings, 0 self-crossings, 0.4-0.5 % show-through, and p95 compression 7.8 %: the fine mesh lies on the chords of the flat proxy quads, so it is shorter than its rest. Twelve frames of relax on the fine mesh (about 6 s more, for a background pass) bring compression to 0.06 %. The fine mesh with the same settings takes 123 s and slides off one shoulder.
+
+What is not yet Blender's equal (measured with the lab and Blender's GLB, `8678d409`):
+- **The neckline's width.** Ours sits at 11.5 cm radius, about its 12 cm rest circle, with its length almost unchanged (+4 %). Blender's is 7.7 cm and 50 % longer in 3D: it buckles into vertical waves and gathers at the neck. The height matches (0.558 against 0.562 m). A proxy finer only at the neck (11.8 cm) and the neck ring held to its rest length (11.5 cm) did not change it.
+- **A cape on box edges.** A coarse proxy's quads (25 mm on the robot cape) straddle the boxes' edges: the 1.1k proxy has 68 body crossings, and the follow's push-out leaves 4. Vertex contact cannot catch an edge between vertices.
 
 **Quality keys** (`cloth_quality.rs`, on top of the cloth rows' checks):
 - `quality.body_crossings`: each side's cloth/collider triangle pairs that pass through each other (`ops::fit::poke_through`, summed over the colliders). Judged: ours more than Blender's is worse.

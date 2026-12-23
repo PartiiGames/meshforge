@@ -32,6 +32,13 @@ For game code written against rc.1, the short upgrade guide is
   row `cloth_drape_body_poncho_5k_cq5_layer` (phase `drape-s1b`) makes the
   base layer a collider as well as the body. The `bench-weights --drape`
   lab runs the poncho and cape one setting at a time (native and wasm).
+- **Drape plan row** (bench only; the library is unchanged): the case
+  `cloth_drape_body_poncho_5k_cq5_plan` (phase `drape-s1c`) runs our
+  side as a 1.6k proxy at 64 substeps with rest exclusion and the base
+  layer's p95 offset as clearance, and places the 5.3k poncho on it at the
+  end (`op_params.meshforge.plan`); Blender's side is the cq5 scene. The
+  bench README says what is not yet Blender's equal: the neckline's width
+  and a coarse proxy on box edges. `bench-weights --drape s1c` is the lab.
 - **Bench inputs on a fresh clone**: `meshforge-bench` now makes every
   input the selected rows read before the first case (untimed): the
   written inputs (`weights_body`, textured and animated GLBs, hair-card
