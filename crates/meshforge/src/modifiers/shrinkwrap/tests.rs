@@ -472,7 +472,18 @@ fn rays_through_diagonals_and_vertices_match_blender() {
     let fan_f: Vec<[u32; 3]> = (0..6).map(|k| [0, 1 + k, 1 + (k + 1) % 6]).collect();
     let fan_r: Vec<&[u32]> = fan_f.iter().map(|f| &f[..]).collect();
     let fan = Mesh::from_polygons(&fan_v, &fan_r).unwrap();
-    down(FAN_RAYS_IN, &fan, FAN_RAYS, "fan");
+    // The probe's last ray went through the middle of a rim edge, which the
+    // 6-decimal rounding of the data moves off the edge: use the probed
+    // vertex rays, plus rays through the middle of every spoke (shared
+    // edges; a straight drop, as every probed ray was).
+    let mut rays = FAN_RAYS_IN[..7].to_vec();
+    let mut want = FAN_RAYS[..7].to_vec();
+    for k in 1..7 {
+        let q = [fan_v[k][0] / 2.0, fan_v[k][1] / 2.0];
+        rays.push([q[0], q[1], 1.0]);
+        want.push([q[0], q[1], 0.0]);
+    }
+    down(&rays, &fan, &want, "fan");
 }
 
 #[test]

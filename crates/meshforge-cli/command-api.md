@@ -1053,6 +1053,9 @@ edges, material offset and vertex groups.
   {"op":"create_primitive","kind":"cube","name":"trellis","size":1,"center":[2,0,0]},
   {"op":"add_modifier","object":"trellis","modifier":{"type":"subdivide","levels":1}},
   {"op":"add_modifier","object":"trellis","modifier":{"type":"wireframe","thickness":0.04}}
+]
+```
+
 The three **deform modifiers** move vertices and keep the mesh's
 topology and ids (stored normals are dropped and recomputed). They follow
 Blender's Simple Deform, Lattice and Wave modifiers, measured against
