@@ -148,7 +148,7 @@ pub fn join_meshes(parts: &[&Mesh]) -> Result<Mesh, JoinError> {
             }
         }
     }
-    out.weights = weights;
+    out.weights = weights.map(Into::into);
     Ok(out)
 }
 

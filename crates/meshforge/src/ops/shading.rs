@@ -1128,7 +1128,7 @@ fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
     out.vattrs = gather(&m.vattrs, &vsrc);
     out.cattrs = gather(&m.cattrs, &csrc);
     out.fattrs = gather(&m.fattrs, &fsrc);
-    out.weights = m.weights.as_ref().map(|w| w.gather(&vsrc));
+    out.weights = m.weights.as_ref().map(|w| w.gather(&vsrc).into());
     out.discard_attr(AttrDomain::Vertex, NORMAL);
     out.discard_attr(AttrDomain::Corner, TANGENT);
     out.discard_attr(AttrDomain::Vertex, TANGENT);

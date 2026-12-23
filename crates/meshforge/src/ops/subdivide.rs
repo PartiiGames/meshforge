@@ -603,7 +603,7 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
         vattrs,
         cattrs,
         fattrs,
-        weights,
+        weights: weights.map(Into::into),
         seams: seams.into(),
         sharp: sharp.into(),
     };

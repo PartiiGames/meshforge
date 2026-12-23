@@ -488,7 +488,7 @@ fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
         vattrs: rep(&n0.vattrs, Some(&vrest)),
         cattrs: rep(&n0.cattrs, None),
         fattrs: rep(&n0.fattrs, None),
-        weights,
+        weights: weights.map(Into::into),
         seams: if n0.seams.is_empty() {
             Default::default()
         } else {

@@ -661,7 +661,7 @@ fn collapse_impl(
     out.vattrs = gather(&m.vattrs, &vsrc);
     out.cattrs = gather(&m.cattrs, &csrc);
     out.fattrs = gather(&m.fattrs, &fsrc);
-    out.weights = m.weights.as_ref().map(|w| w.gather(&vsrc));
+    out.weights = m.weights.as_ref().map(|w| w.gather(&vsrc).into());
     if out.validate().is_err()
         || !out.boundary_loops().is_empty()
         || degenerate_count(&out) >= before

@@ -468,7 +468,7 @@ impl Mesh {
         self.cattrs.gather(&hsrc);
         self.fattrs.gather(&fsrc);
         if let Some(w) = &mut self.weights {
-            *w = w.gather(&vsrc);
+            *w = w.gather(&vsrc).into();
         }
         if !self.seams.is_empty() {
             let seams: Vec<bool> = hsrc

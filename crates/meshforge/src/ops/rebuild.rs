@@ -203,7 +203,7 @@ pub(crate) fn rebuild(src: &Mesh, soup: &Soup) -> (Mesh, BuildReport) {
             };
             debug_assert!(r.is_ok());
         }
-        out.weights = Some(nw);
+        out.weights = Some(nw.into());
     }
     if src.has_seams() {
         let ne = out.halfedge_slots() / 2;

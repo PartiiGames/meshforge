@@ -171,7 +171,7 @@ pub fn merge_vertices_by_distance(
     out.vattrs = gather(&mesh.vattrs, &vsrc);
     out.cattrs = gather(&mesh.cattrs, &csrc);
     out.fattrs = gather(&mesh.fattrs, &fsrc);
-    out.weights = mesh.weights.as_ref().map(|w| w.gather(&vsrc));
+    out.weights = mesh.weights.as_ref().map(|w| w.gather(&vsrc).into());
 
     // Old slot -> new vertex. Builder copies (fan splits) keep the first one.
     let mut first_copy = vec![NONE; root_slot.len()];

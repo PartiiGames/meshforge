@@ -262,7 +262,7 @@ impl<'m> Out<'m> {
                     _ => out.push(&[]).ok(),
                 };
             }
-            nm.weights = Some(out);
+            nm.weights = Some(out.into());
         }
         // Face layers.
         nm.fattrs = map_layers(&m.fattrs, nfo, |f| {

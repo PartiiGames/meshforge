@@ -29,7 +29,7 @@ pub use edit::{Remap, TopologyError};
 pub use validate::ValidationError;
 
 use crate::attr::{AttrData, AttrDomain, AttrKind, AttrLayers};
-use crate::cow::CowVec;
+use crate::cow::{CowBox, CowVec};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::math::Point3;
 use crate::skin::SkinWeights;
@@ -67,7 +67,8 @@ pub struct Mesh {
     pub(crate) vattrs: AttrLayers,
     pub(crate) cattrs: AttrLayers,
     pub(crate) fattrs: AttrLayers,
-    pub(crate) weights: Option<SkinWeights>,
+    /// Copy-on-write as a whole: one check per access, none per vertex.
+    pub(crate) weights: Option<CowBox<SkinWeights>>,
     /// Marked UV seams, one flag per edge slot (`mesh/seam.rs`). Empty
     /// when the mesh has no seams; shorter than the edge slots when edges
     /// were added after the last mark (the rest are not seams).
@@ -152,7 +153,7 @@ impl Mesh {
             }
         }
         if let Some(w) = &mut self.weights {
-            w.unshare();
+            w.make_mut();
         }
     }
     /// True if any slot is a tombstone (i.e. [`Mesh::compact`] would renumber).
@@ -310,7 +311,7 @@ impl Mesh {
     pub fn face_halfedges(&self, f: FaceId) -> LoopIter<'_> {
         let h = self.f_he[f.index()];
         LoopIter {
-            mesh: self,
+            he: &self.he,
             start: h,
             cur: h,
             done: false,
@@ -319,7 +320,7 @@ impl Mesh {
     /// Half-edges of the loop through `h` (a face or a boundary loop).
     pub fn loop_halfedges(&self, h: HalfEdgeId) -> LoopIter<'_> {
         LoopIter {
-            mesh: self,
+            he: &self.he,
             start: h.0,
             cur: h.0,
             done: false,
@@ -327,7 +328,8 @@ impl Mesh {
     }
     /// Vertices of face `f` in loop order.
     pub fn face_vertices(&self, f: FaceId) -> impl Iterator<Item = VertId> + '_ {
-        self.face_halfedges(f).map(move |h| self.from_vertex(h))
+        let he: &[HalfEdge] = &self.he;
+        self.face_halfedges(f).map(move |h| VertId(he[h.index()].from))
     }
     /// Number of vertices (= edges) of face `f`.
     pub fn face_degree(&self, f: FaceId) -> usize {
@@ -339,7 +341,7 @@ impl Mesh {
     pub fn vertex_outgoing(&self, v: VertId) -> RingIter<'_> {
         let h = self.v_he[v.index()];
         RingIter {
-            mesh: self,
+            he: &self.he,
             start: h,
             cur: h,
             done: h >= DEAD,
@@ -347,11 +349,16 @@ impl Mesh {
     }
     /// One-ring neighbour vertices of `v`.
     pub fn vertex_neighbors(&self, v: VertId) -> impl Iterator<Item = VertId> + '_ {
-        self.vertex_outgoing(v).map(move |h| self.to_vertex(h))
+        let he: &[HalfEdge] = &self.he;
+        self.vertex_outgoing(v).map(move |h| VertId(he[h.index() ^ 1].from))
     }
     /// Faces around `v` (each incident face corner once).
     pub fn vertex_faces(&self, v: VertId) -> impl Iterator<Item = FaceId> + '_ {
-        self.vertex_outgoing(v).filter_map(move |h| self.face(h))
+        let he: &[HalfEdge] = &self.he;
+        self.vertex_outgoing(v).filter_map(move |h| {
+            let f = he[h.index()].face;
+            (f != NONE).then_some(FaceId(f))
+        })
     }
     /// Number of edges incident to `v`.
     pub fn valence(&self, v: VertId) -> usize {
@@ -359,7 +366,8 @@ impl Mesh {
     }
     /// The half-edge from `a` to `b`, if such an edge exists.
     pub fn find_halfedge(&self, a: VertId, b: VertId) -> Option<HalfEdgeId> {
-        self.vertex_outgoing(a).find(|&h| self.to_vertex(h) == b)
+        let he: &[HalfEdge] = &self.he;
+        self.vertex_outgoing(a).find(|&h| he[h.index() ^ 1].from == b.0)
     }
 
     // ----- attributes ---------------------------------------------------
@@ -433,29 +441,31 @@ impl Mesh {
 
     /// Skin weights (one entry per vertex slot), if the mesh is skinned.
     pub fn skin_weights(&self) -> Option<&SkinWeights> {
-        self.weights.as_ref()
+        self.weights.as_deref()
     }
     /// Mutable skin weights.
     pub fn skin_weights_mut(&mut self) -> Option<&mut SkinWeights> {
-        self.weights.as_mut()
+        self.weights.as_deref_mut()
     }
     /// Sets skin weights; fails (returning them) if `w.len() != vertex_slots()`.
     pub fn set_skin_weights(&mut self, w: SkinWeights) -> Result<(), SkinWeights> {
         if w.len() != self.v_he.len() {
             return Err(w);
         }
-        self.weights = Some(w);
+        self.weights = Some(CowBox::new(w));
         Ok(())
     }
     /// Removes skin weights.
     pub fn clear_skin_weights(&mut self) -> Option<SkinWeights> {
-        self.weights.take()
+        self.weights.take().map(CowBox::into_inner)
     }
 }
 
 /// Iterator over a half-edge loop (`next` pointers).
 pub struct LoopIter<'a> {
-    mesh: &'a Mesh,
+    // The half-edge slice, taken once per walk (no copy-on-write check per
+    // step).
+    he: &'a [HalfEdge],
     start: u32,
     cur: u32,
     done: bool,
@@ -469,7 +479,7 @@ impl Iterator for LoopIter<'_> {
             return None;
         }
         let h = self.cur;
-        self.cur = self.mesh.he[h as usize].next;
+        self.cur = self.he[h as usize].next;
         if self.cur == self.start {
             self.done = true;
         }
@@ -479,7 +489,9 @@ impl Iterator for LoopIter<'_> {
 
 /// Iterator over the outgoing half-edges of a vertex.
 pub struct RingIter<'a> {
-    mesh: &'a Mesh,
+    // The half-edge slice, taken once per walk (no copy-on-write check per
+    // step).
+    he: &'a [HalfEdge],
     start: u32,
     cur: u32,
     done: bool,
@@ -493,7 +505,7 @@ impl Iterator for RingIter<'_> {
             return None;
         }
         let h = self.cur;
-        self.cur = self.mesh.he[(h ^ 1) as usize].next;
+        self.cur = self.he[(h ^ 1) as usize].next;
         if self.cur == self.start {
             self.done = true;
         }
