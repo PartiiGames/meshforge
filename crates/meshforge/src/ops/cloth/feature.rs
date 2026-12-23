@@ -26,15 +26,21 @@
 //!   grid of the points; the list is rebuilt once a cloth vertex has moved
 //!   more than `margin / 2` since the last build, so no contact closer
 //!   than `thickness` is missing. A pair keeps the side of the triangle its
-//!   point was on when first found; a new pair takes the side it is on.
-//!   At most [`MAX_CANDIDATES_PER_POINT`] triangles a point (the nearest).
-//! - **Resolve.** After the vertex contact pass, a point closer than
-//!   `thickness` to the inside of a candidate triangle on its side moves
-//!   the triangle away; a push is at most `thickness + margin`; a point
-//!   already more than `thickness` past the plane when the substep began
-//!   is not a contact (it crossed earlier; it is never thrown across).
-//!   Outside the triangle's prism the recorded side follows the point.
-//!   No friction (the vertex contact's friction still acts).
+//!   point was on when first found; a new pair takes the side it was on at
+//!   the substep's start (the positions before this substep's prediction,
+//!   so a point the prediction carried past is not recorded on the wrong
+//!   side), and none while it is within [`AMBIGUOUS_FRACTION`] of
+//!   `thickness` of the plane (decided at a later substep). At most
+//!   [`MAX_CANDIDATES_PER_POINT`] triangles a point (the nearest).
+//! - **Resolve.** Before self-collision and the vertex contact pass (so
+//!   both have the last word: a push cannot leave a vertex inside a
+//!   collider or a layer crossed), a point closer than `thickness` to the
+//!   inside of a candidate triangle on its side moves the triangle away by
+//!   at most [`PUSH_FRACTION`] of `thickness` a substep; a point already
+//!   more than `thickness` past the plane when the substep began is not a
+//!   contact (it crossed earlier; it is never thrown across). Outside the
+//!   triangle's prism the recorded side follows the point. No friction
+//!   (the vertex contact's friction still acts).
 //!
 //! **Determinism.** Points, candidates and contacts are in a fixed order
 //! (by point, then triangle) and resolved one by one: the same bits for
@@ -58,6 +64,16 @@ pub(super) const MAX_EDGE_SAMPLES: usize = 33;
 pub(super) const MAX_POINTS_PER_TRI: usize = 4;
 /// Most candidate triangles one point keeps (the nearest).
 pub(super) const MAX_CANDIDATES_PER_POINT: usize = 8;
+/// Most one contact moves its triangle in one substep, as a fraction of
+/// `thickness`: a deeper overlap is resolved over several substeps, so
+/// contacts that disagree (two ridges pushing one triangle from both
+/// sides) cannot throw the cloth (a push of `thickness + margin` a substep
+/// did: about 11 m/s on the pinch row).
+pub(super) const PUSH_FRACTION: f32 = 0.25;
+/// A pair whose point is nearer than this fraction of `thickness` to the
+/// triangle's plane at the substep's start has no side yet: it is not a
+/// contact until the point is clearly on one side.
+pub(super) const AMBIGUOUS_FRACTION: f32 = 0.25;
 
 /// The feature contact's state (see the module docs).
 #[derive(Clone, Debug)]
@@ -162,8 +178,9 @@ impl FeatureContact {
         self.forget();
     }
 
-    /// Rebuilds the candidate list from `x`, keeping recorded sides.
-    fn build(&mut self, x: &[Point3]) {
+    /// Rebuilds the candidate list from `x`, keeping recorded sides; a new
+    /// pair's side comes from `prev` (0: not yet decided).
+    fn build(&mut self, x: &[Point3], prev: &[Point3]) {
         let reach = self.radius + self.margin;
         let inv = 1.0 / self.cell;
         let mut found: Vec<(u32, u32, f32)> = Vec::new();
@@ -214,20 +231,38 @@ impl FeatureContact {
             cand[start..].sort_unstable_by_key(|c| c.1);
             i = j;
         }
-        // Sides: kept from the old list, else the side the point is on now.
+        // Sides: kept from the old list, else the side the point was on at
+        // the substep's start, when clearly on one.
         for c in &mut cand {
             if let Ok(k) = self.cand.binary_search_by(|o| (o.0, o.1).cmp(&(c.0, c.1))) {
                 c.2 = self.cand[k].2;
             }
             if c.2 == 0.0 {
-                let q = self.tris[c.1 as usize].map(|v| x[v as usize]);
-                let n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
-                c.2 = if dot(sub(self.pts[c.0 as usize], q[0]), n) >= 0.0 { 1.0 } else { -1.0 };
+                c.2 = self.side_at(c.0, c.1, prev);
             }
         }
         self.cand = cand;
         self.built.clear();
         self.built.extend_from_slice(x);
+    }
+
+    /// The side of triangle `t` point `p` is on at positions `x`: 1 or -1,
+    /// or 0 within [`AMBIGUOUS_FRACTION`] of the radius of its plane.
+    fn side_at(&self, p: u32, t: u32, x: &[Point3]) -> f32 {
+        let q = self.tris[t as usize].map(|v| x[v as usize]);
+        let n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+        let nl = length(n);
+        if !(nl > 0.0) {
+            return 0.0;
+        }
+        let d = dot(sub(self.pts[p as usize], q[0]), n) / nl;
+        if d >= AMBIGUOUS_FRACTION * self.radius {
+            1.0
+        } else if d <= -AMBIGUOUS_FRACTION * self.radius {
+            -1.0
+        } else {
+            0.0
+        }
     }
 
     /// Whether some cloth vertex moved more than `margin / 2` since the
@@ -243,7 +278,8 @@ impl FeatureContact {
         })
     }
 
-    /// Resolves the contacts (after the vertex contact pass).
+    /// Resolves the contacts (before self-collision and the vertex contact
+    /// pass).
     pub(super) fn solve(
         &mut self,
         x: &mut [Point3],
@@ -258,13 +294,19 @@ impl FeatureContact {
             return;
         }
         if self.stale(x, free) {
-            self.build(x);
+            self.build(x, prev);
         }
         let r = self.radius;
-        let cap = r + self.margin;
+        let cap = PUSH_FRACTION * r;
         let mut contacts = 0u32;
-        for c in &mut self.cand {
-            let (p, t, recorded) = *c;
+        for i in 0..self.cand.len() {
+            if self.cand[i].2 == 0.0 {
+                self.cand[i].2 = self.side_at(self.cand[i].0, self.cand[i].1, prev);
+                if self.cand[i].2 == 0.0 {
+                    continue;
+                }
+            }
+            let (p, t, recorded) = self.cand[i];
             let side = if recorded > 0.0 { 1.0 } else { -1.0 };
             let tv = self.tris[t as usize];
             let q = tv.map(|v| x[v as usize]);
@@ -285,7 +327,7 @@ impl FeatureContact {
                 // Outside the prism the point may pass the plane round an
                 // edge without crossing the triangle: follow it.
                 if d < 0.0 {
-                    c.2 = -recorded;
+                    self.cand[i].2 = -recorded;
                 }
                 continue;
             }

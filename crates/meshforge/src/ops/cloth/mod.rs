@@ -1968,6 +1968,15 @@ impl ClothSim {
             );
         }
         self.limit_attachments();
+        // Collider feature contact first, so self-collision and the vertex
+        // contact pass have the last word (a feature's push cannot leave a
+        // vertex inside a collider or two layers crossed).
+        if let Some(f) = self.feat.as_deref_mut() {
+            if !colliders.is_empty() {
+                let refs: Vec<&ClothCollider> = colliders.iter().map(Borrow::borrow).collect();
+                f.solve(&mut self.x, &self.prev, &self.w, &self.free, &refs);
+            }
+        }
         if let Some(sc) = &mut self.selfc {
             sc.solve(&mut self.x, &self.prev, &self.w, &self.free, self.opts.friction);
         }
@@ -1980,10 +1989,6 @@ impl ClothSim {
             return;
         }
         self.collide(colliders);
-        if let Some(f) = self.feat.as_deref_mut() {
-            let refs: Vec<&ClothCollider> = colliders.iter().map(Borrow::borrow).collect();
-            f.solve(&mut self.x, &self.prev, &self.w, &self.free, &refs);
-        }
         // [shape matching] One more stretch sweep after the contact pass,
         // then the attachment limits and a contact pass to the collider's
         // surface: contact pushes the touching vertices out by a fixed
