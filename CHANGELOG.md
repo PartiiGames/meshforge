@@ -48,6 +48,48 @@ For game code written against rc.1, the short upgrade guide is
   - Not offered: vertex groups, weld's only-loose-edges, cast's
     control-object rotation and scale, and the Laplacian and Corrective
     Smooth modifiers.
+- **Shrinkwrap and wireframe modifiers.** `{"type":"shrinkwrap","target":"body","offset":0.01}`
+  moves every vertex onto another object's surface, read live after that
+  object's own modifiers, as Blender's Shrinkwrap modifier: `mode`
+  `nearest` (closest surface point), `project` (rays along `axis` or the
+  vertex normal, `positive` / `negative`, `cull`, `invert_cull`, `limit`)
+  or `nearest_vertex`, and `snap` `on_surface`, `inside`, `outside`,
+  `outside_surface` or `above_surface` for where `offset` goes. The target
+  is bound like a live boolean's operand (cycles refused, renames follow,
+  delete warns, hidden targets still read, undo). `{"type":"wireframe"}`
+  turns face edges into four-sided struts as Blender's Wireframe modifier
+  (`thickness` 0.02, `offset`, `even_thickness`, `relative_thickness`,
+  `replace_original`, `boundary`); it makes exactly 2 faces per face
+  corner (+2 per boundary edge with `boundary`, + the input's faces when
+  kept), which is also its face-budget estimate. Library:
+  `modifiers::wireframe`, `modifiers::shrinkwrap_to`. Board rows
+  `shrinkwrap_nearest_sphere`, `shrinkwrap_project_sphere`,
+  `wireframe_grid_64`, `wireframe_cube_32`.
+  Message change for booleans too: the cycle refusal and the cycle stage
+  error now say "through its (own) boolean or shrinkwrap modifiers" (was
+  "boolean modifiers"); error codes and fields are unchanged.
+- **Deform modifiers: `simple_deform`, `lattice`, `wave`** (like Blender's
+  Simple Deform, Lattice and Wave; also usable once with `apply_modifier`).
+  `simple_deform` twists, bends, tapers or stretches along `axis` in the
+  frame of `origin` and `origin_rotate_deg` (Blender's origin object),
+  with `limits` and, for taper and stretch, `lock`. `lattice` is a
+  free-form deformation by `resolution` points per axis (2..=64) spanning
+  `bounds_min`..`bounds_max` (default: the input's bounding box), moved
+  with `points: [{index:[i,j,k], offset|position}]`, with B-spline
+  (default), linear, Catmull-Rom or cardinal blending and `strength`.
+  `wave` raises travelling crests along +Z or the normals at frame
+  `time` (height, width, narrowness, speed, start, falloff, lifetime,
+  cyclic). All three keep the topology and ids. Checked vertex by vertex
+  against headless Blender 5.0.1 on 46 fixtures
+  (`testdata/blender/deform_fixtures.json`, from
+  `bench-blender/deform_fixtures.py`). Library: `modifiers::simple_deform`,
+  `modifiers::lattice_deform`, `modifiers::wave`, and
+  `ModifierKind::{SimpleDeform, Lattice, Wave}`. Board rows
+  `deform_twist_bar`, `deform_bend_bar`, `deform_lattice_sphere`,
+  `deform_wave_grid`. The schema gains the `int[3]` and `lattice_point[]`
+  types.
+  The stage cache key hashes meshes in parallel pieces (faster for every
+  modifier stack; the key is only compared in memory).
 - **Boolean work cap bounds the intersection pass.** `BooleanOptions::max_faces`
   (the `boolean` command's `max_faces`, and the modifier stack's work cap
   of 16 x `max_faces`, at least 65,536 triangles) used to be checked only

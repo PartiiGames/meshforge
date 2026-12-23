@@ -101,11 +101,15 @@ mod tests_edit_b;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
+mod tests_mod_wrap;
+#[cfg(test)]
 mod tests_modifiers;
 #[cfg(all(test, feature = "boolean"))]
 mod tests_mod_boolean;
 #[cfg(test)]
 mod tests_mod_weld;
+#[cfg(test)]
+mod tests_mod_deform;
 #[cfg(test)]
 mod tests_visibility;
 #[cfg(test)]
@@ -3170,13 +3174,10 @@ impl Session {
                     let mut st = self.objects[idx].modifiers.entries().to_vec();
                     // An entry that keeps its operand (a new mode, or
                     // enabling it) is not checked again.
-                    let same_with = match (&st[index].kind, &m.kind) {
-                        (
-                            crate::modifiers::ModifierKind::Boolean { with: a, .. },
-                            crate::modifiers::ModifierKind::Boolean { with: b, .. },
-                        ) => a == b,
-                        _ => false,
-                    };
+                    let same_with = matches!(
+                        (st[index].kind.operand_name(), m.kind.operand_name()),
+                        (Some(a), Some(b)) if a == b
+                    );
                     st[index] = m.clone();
                     let key = if partial { "set" } else { "modifier" };
                     self.check_boolean_entries(idx, &st, &|k| k == index && !same_with, &|k| {
@@ -3242,11 +3243,11 @@ impl Session {
                     // not checked again (a stack read back with query can
                     // always be set again).
                     let old = self.objects[idx].modifiers.operand_names();
-                    let fresh = |k: usize| match &modifiers[k].kind {
-                        crate::modifiers::ModifierKind::Boolean { with, .. } => {
-                            !old.contains(&with.as_str())
-                        }
-                        _ => false,
+                    let fresh = |k: usize| {
+                        modifiers[k]
+                            .kind
+                            .operand_name()
+                            .is_some_and(|w| !old.contains(&w))
                     };
                     self.check_boolean_entries(idx, &modifiers, &fresh, &|k| {
                         format!("modifiers[{k}]")

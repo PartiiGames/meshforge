@@ -203,6 +203,25 @@ fn geometry(b: &MeshFile, m: &MeshFile, samples: usize) -> Result<Geo, String> {
             .map(|(x, y)| (0..3).map(|k| (x[k] - y[k]).abs()).fold(0f32, f32::max))
             .fold(0f32, f32::max) as f64
     });
+    // Same vertex order: per-vertex distances as % of Blender's bounding-box
+    // diagonal (max, mean).
+    let vertex_dist_pct = (b.pos.len() == m.pos.len() && same_topology && !b.pos.is_empty()).then(|| {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in &b.pos {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k] as f64);
+                hi[k] = hi[k].max(p[k] as f64);
+            }
+        }
+        let diag = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt().max(1e-300);
+        let (mut max, mut sum) = (0f64, 0f64);
+        for (x, y) in b.pos.iter().zip(&m.pos) {
+            let d = (0..3).map(|k| (x[k] as f64 - y[k] as f64).powi(2)).sum::<f64>().sqrt();
+            max = max.max(d);
+            sum += d;
+        }
+        json!({ "max": r(max / diag * 100.0), "mean": r(sum / b.pos.len() as f64 / diag * 100.0) })
+    });
     let json = json!({
         "counts": {
             "blender": { "verts": b.pos.len(), "edges": tb.edges, "faces": b.sizes.len() },
@@ -213,6 +232,7 @@ fn geometry(b: &MeshFile, m: &MeshFile, samples: usize) -> Result<Geo, String> {
         "volume": vol.map(|(vb, vm, rel)| json!({ "blender": vb, "meshforge": vm, "rel_diff": r(rel) })),
         "same_vertex_order_and_faces": same_topology,
         "max_vertex_delta": max_vertex_delta,
+        "vertex_dist_pct": vertex_dist_pct,
     });
     Ok(Geo {
         q,
@@ -2292,8 +2312,10 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                 notes.insert(
                     0,
                     format!(
-                        "identical faces and vertex order; max vertex difference {:.1e}",
-                        g.json["max_vertex_delta"].as_f64().unwrap_or(f64::NAN)
+                        "identical faces and vertex order; max vertex difference {:.1e}; per-vertex distance max {} % / mean {} % of the diagonal",
+                        g.json["max_vertex_delta"].as_f64().unwrap_or(f64::NAN),
+                        g.json["vertex_dist_pct"]["max"],
+                        g.json["vertex_dist_pct"]["mean"]
                     ),
                 );
             }

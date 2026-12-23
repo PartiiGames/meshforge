@@ -42,7 +42,9 @@ mod bake;
 mod edit;
 mod normals;
 mod edit_b;
+mod modwrap;
 mod modstack;
+mod deform;
 mod rig_weights;
 mod mod_weld;
 mod shapes;
@@ -550,6 +552,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
     if let Some(r) = modstack::gen(gen, &p) {
         return r;
     }
+    if let Some(r) = deform::gen(gen, &p) {
+        return r;
+    }
     if let Some(r) = rig_weights::gen(gen, &p) {
         return r;
     }
@@ -860,6 +865,12 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = modstack::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = modwrap::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = deform::prepare(op, &p) {
         return r;
     }
     if let Some(r) = rig_weights::prepare(op, case, &p) {

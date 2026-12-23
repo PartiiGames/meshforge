@@ -54,9 +54,10 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Booleans | union, difference, intersection (exact, watertight) | works |
 | Shapes | sweep, pipe, revolve (lathe), loft, helix, thread, 3D text (TTF) | works |
 | Curves | Bezier / NURBS curves with bevel and extrude; text on curve | missing |
-| Modifiers | stack: subdivide, mirror, bevel, array, solidify, live boolean (union, difference, intersection with another object's evaluated mesh, by name; operand edits re-evaluate; renames follow; cycles refused) | works |
+| Modifiers | stack: subdivide, mirror, bevel, array, solidify, wireframe (thickness, offset, even, relative, replace original, boundary), live boolean (union, difference, intersection with another object's evaluated mesh, by name; operand edits re-evaluate; renames follow; cycles refused), live shrinkwrap (nearest surface point, project along an axis or normal with cull and limit, nearest vertex; on surface / inside / outside / outside surface / above surface) | works |
+| Modifiers | deform: simple deform (twist, bend, taper, stretch; limits, origin point and rotation, locks), lattice (2..=64 points per axis; B-spline, linear, Catmull-Rom, cardinal; points by offset or position), wave (time, speed, start, falloff, lifetime, along normals); vertex positions within float rounding of headless Blender's | works (no vertex groups, no lattice object of its own: the lattice lives in the modifier; wave has no texture) |
 | Modifiers | weld (all, connected; seams and sharp edges kept), smooth (factor, repeat, axes), cast (sphere, cylinder, cuboid; factor, radius, size, size from radius, axes, centre), as Blender's, positions matched against Blender 5.0.1. Gaps: vertex groups, weld's only-loose-edges, cast's control-object rotation and scale, Laplacian Smooth and Corrective Smooth | works |
-| Modifiers | lattice, simple deform (bend/twist/taper), curve deform, wave, wireframe, skin, remesh, live decimate/shrinkwrap | missing |
+| Modifiers | curve deform, skin, remesh, live decimate; shrinkwrap's target normal project, wireframe's crease and material offset | missing |
 | Normals | shade smooth/flat, auto-smooth by angle, mark/clear sharp (from seams, by angle), weighted normals, recalculate outside/inside, flip, custom normals (direction, transfer from a mesh) with glTF export | works (auto smooth is static, not a live modifier) |
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |

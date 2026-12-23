@@ -61,7 +61,7 @@ pub mod brush;
 pub mod generate;
 pub mod groom;
 pub mod interpolate;
-mod kdtree;
+pub(crate) mod kdtree;
 pub mod metrics;
 pub mod surface;
 pub mod texmap;

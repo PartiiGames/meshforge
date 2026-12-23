@@ -216,6 +216,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("int[]", "array of non-negative integer ids"),
     ("number[]", "array of numbers"),
     ("int[2]", "array of 2 non-negative integer ids"),
+    ("int[3]", "array of 3 non-negative integers, e.g. [i, j, k]"),
     ("string[]", "array of strings"),
     ("string | string[]", "a string, or an array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
@@ -241,6 +242,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "cloth_region[]",
         "array of cloth regions {select: selector, bend_scale?: number, stretch_scale?: number}",
+    ),
+    (
+        "lattice_point[]",
+        "array of moved lattice points {index: [i, j, k], offset: [x, y, z] | position: [x, y, z]}",
     ),
     (
         "cloth_target_region[]",
@@ -373,6 +378,15 @@ pub const CLOTH_REGION_FIELDS: &[Field] = &[
     Field::opt("bend_scale", "number", "Multiplier of bend on the region.").def("1").range(0.0, 1e6),
     Field::opt("stretch_scale", "number", "Multiplier of stretch and shear on the region.").def("1").range(0.0, 1e6),
     Field::opt("shape_stiffness", "number", "Shape-matching stiffness on the region (1/s²; 0 = none), replacing the cloth's shape_stiffness there.").range(0.0, 1e9),
+];
+
+/// The keys of one moved point of the `lattice` modifier (the
+/// `lattice_point[]` type; the GBNF `lattice-point` rule lists them in
+/// this order).
+pub const LATTICE_POINT_FIELDS: &[Field] = &[
+    Field::req("index", "int[3]", "[i, j, k]: the point, each index below the resolution on its axis."),
+    Field::opt("offset", "number[3]", "Move it by this much from its rest position. Give offset or position."),
+    Field::opt("position", "number[3]", "Move it to this point (mesh space). Give offset or position."),
 ];
 
 /// The keys of one target region of `cloth_simulate` (the
@@ -2772,6 +2786,115 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         ],
         example: r#"{"type":"cast","shape":"sphere","factor":1}"#,
     },
+    ModifierSpec {
+        ty: "shrinkwrap",
+        summary: "Moves every vertex onto another object's surface (its evaluated mesh, read live like a boolean's operand); topology kept. offset is kept along the line from the surface point to the vertex, as snap says.",
+        fields: &[
+            Field::req("target", "string", "The object to wrap onto (not this one; no cycles). Renaming it updates this."),
+            Field::opt("mode", "string", "nearest: closest surface point; project: a ray along axis (or the vertex normal); nearest_vertex: closest target vertex.")
+                .def("\"nearest\"")
+                .enums(&["nearest", "project", "nearest_vertex"]),
+            Field::opt("snap", "string", "on_surface: offset towards the vertex; outside_surface: towards the outside; above_surface: along the target's smooth normal; inside / outside: only vertices outside / inside (or nearer than offset) move. Not for nearest_vertex.")
+                .def("\"on_surface\"")
+                .enums(&["on_surface", "inside", "outside", "outside_surface", "above_surface"]),
+            Field::opt("offset", "number", "Distance kept from the target.").def("0"),
+            Field::opt("axis", "string | number[3]", "project: ray direction, a name or a vector (default: each vertex's normal).")
+                .enums(&["x", "y", "z"]),
+            Field::opt("positive", "bool", "project: cast along the direction.").def("true"),
+            Field::opt("negative", "bool", "project: cast against it (both: the nearer hit).").def("false"),
+            Field::opt("cull", "string", "project: ignore hits on faces' front or back sides (a culled first hit blocks the ray).")
+                .def("\"off\"")
+                .enums(&["off", "front", "back"]),
+            Field::opt("invert_cull", "bool", "project: swap the culled side for the negative ray.").def("false"),
+            Field::opt("limit", "number", "project: longest ray (0: no limit). Vertices whose rays miss stay.")
+                .def("0")
+                .at_least(0.0),
+        ],
+        example: r#"{"type":"shrinkwrap","target":"body","offset":0.01}"#,
+    },
+    ModifierSpec {
+        ty: "wireframe",
+        summary: "Struts along every face edge: 4-sided tubes (2 quads per face corner, plus 2 per boundary edge with boundary).",
+        fields: &[
+            Field::opt("thickness", "number", "Strut thickness.").def("0.02").positive(),
+            Field::opt("offset", "number", "Placement: 0 centred on the surface, 1 outside, -1 inside.")
+                .def("0")
+                .range(-1.0, 1.0),
+            Field::opt("even_thickness", "bool", "Keep the strut width at sharp corners.").def("true"),
+            Field::opt("relative_thickness", "bool", "Thickness times the mean edge length at each vertex.").def("false"),
+            Field::opt("replace_original", "bool", "Drop the input faces (false: keep them too).").def("true"),
+            Field::opt("boundary", "bool", "Close the struts along open borders.").def("false"),
+        ],
+        example: r#"{"type":"wireframe","thickness":0.02}"#,
+    },
+    ModifierSpec {
+        ty: "simple_deform",
+        summary: "Twist, bend, taper or stretch along an axis (Blender's Simple Deform), in the frame of origin and origin_rotate_deg (Blender's origin object).",
+        fields: &[
+            Field::req("mode", "string", "twist and bend take angle_deg; taper and stretch take factor.")
+                .enums(&["twist", "bend", "taper", "stretch"]),
+            Field::opt("angle_deg", "number", "Twist, bend: the angle over the limited range.")
+                .def("45")
+                .range(-36000.0, 36000.0),
+            Field::opt("factor", "number", "Taper, stretch: the amount.")
+                .def("0.785398")
+                .range(-1e6, 1e6),
+            Field::opt("axis", "string", "Deform axis in the origin's frame.")
+                .def("\"x\"")
+                .enums(&["x", "y", "z"]),
+            Field::opt("limits", "number[2]", "[lower, upper] in 0..=1: the part of the mesh's extent that deforms; the rest follows rigidly.")
+                .def("[0,1]"),
+            Field::opt("origin", "number[3]", "The deform's origin; the amount grows with the distance from it.")
+                .def("[0,0,0]"),
+            Field::opt("origin_rotate_deg", "number[3]", "The origin frame's rotation, Euler degrees X then Y then Z.")
+                .def("[0,0,0]"),
+            Field::opt("lock", "string[]", "Taper, stretch: axes whose coordinate stays.")
+                .def("[]")
+                .enums(&["x", "y", "z"]),
+        ],
+        example: r#"{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":90}"#,
+    },
+    ModifierSpec {
+        ty: "lattice",
+        summary: "Free-form deform by a lattice of control points over bounds_min..bounds_max (default: the input's box); move points with points.",
+        fields: &[
+            Field::opt("resolution", "int[3]", "Points per axis [u, v, w], each 2..=64.")
+                .def("[2,2,2]"),
+            Field::opt("interpolation", "string", "How points blend (bspline is smooth and does not reach moved points).")
+                .def("\"bspline\"")
+                .enums(&["bspline", "linear", "catmull_rom", "cardinal"]),
+            Field::opt("bounds_min", "number[3]", "Lattice corner with the least coordinates. Default: the input's bounding box."),
+            Field::opt("bounds_max", "number[3]", "Lattice corner with the greatest coordinates. Default: the input's bounding box."),
+            Field::opt("points", "lattice_point[]", "The moved points, each {index:[i,j,k], offset:[x,y,z]} or {index, position:[x,y,z]}; the rest stay at rest.")
+                .def("[]"),
+            Field::opt("strength", "number", "Scales the displacement.").def("1"),
+        ],
+        example: r#"{"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,2],"offset":[0,0,0.3]}]}"#,
+    },
+    ModifierSpec {
+        ty: "wave",
+        summary: "A travelling wave along +Z (or the normals) from start, at frame time (Blender's Wave).",
+        fields: &[
+            Field::opt("height", "number", "Crest height.").def("0.5"),
+            Field::opt("width", "number", "Distance between crests.").def("1.5").positive(),
+            Field::opt("narrowness", "number", "Higher: narrower crests.").def("1.5").at_least(0.0),
+            Field::opt("speed", "number", "Distance per frame (negative: towards start).").def("0.25"),
+            Field::opt("time", "number", "The frame to show.").def("0"),
+            Field::opt("time_offset", "number", "The frame the wave starts at.").def("0"),
+            Field::opt("lifetime", "number", "Frames it lives (0: forever).").def("0").at_least(0.0),
+            Field::opt("damping_time", "number", "Frames it takes to fade after its lifetime.").def("10").at_least(0.0),
+            Field::opt("falloff_radius", "number", "Nothing moves beyond this distance from start (0: no falloff).").def("0").at_least(0.0),
+            Field::opt("start", "number[2]", "Start [x, y].").def("[0,0]"),
+            Field::opt("motion_x", "bool", "Travel along X (with motion_y: in circles).").def("true"),
+            Field::opt("motion_y", "bool", "Travel along Y.").def("true"),
+            Field::opt("cyclic", "bool", "Repeat the wave behind its front.").def("true"),
+            Field::opt("along_normals", "bool", "Displace along the vertex normals instead of +Z.").def("false"),
+            Field::opt("normal_axes", "string[]", "With along_normals: the normal components used.")
+                .def("[\"x\",\"y\",\"z\"]")
+                .enums(&["x", "y", "z"]),
+        ],
+        example: r#"{"type":"wave","height":0.1,"width":0.5,"narrowness":4,"time":10}"#,
+    },
 ];
 
 /// The modifier object schema (`"modifier"` / `"modifier[]"` field types).
@@ -3107,7 +3230,7 @@ fn nested<'a>(
             Some(Value::Array(a))
                 if matches!(
                     f.ty,
-                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]"
+                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]"
                 ) =>
             {
                 let el = match f.ty {
@@ -3118,6 +3241,7 @@ fn nested<'a>(
                     "motion_key[]" => MOTION_KEY_FIELDS,
                     "cloth_region[]" => CLOTH_REGION_FIELDS,
                     "cloth_target_region[]" => CLOTH_TARGET_REGION_FIELDS,
+                    "lattice_point[]" => LATTICE_POINT_FIELDS,
                     _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
@@ -3243,13 +3367,14 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[3|4][]" => arr(v, None, &|x: &Value| arr(x, None, &num)),
         "int[]" => arr(v, None, &int),
         "int[2]" => arr(v, Some(2), &int),
+        "int[3]" => arr(v, Some(3), &int),
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
         "string | string[]" => v.is_string() || arr(v, None, &|x: &Value| x.is_string()),
         "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" => {
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]" => {
             arr(v, None, &|x: &Value| x.is_object())
         }
         "joint rotations" => v
@@ -3414,6 +3539,7 @@ mod tests {
             "number[]" => json!([0.5, 0.5]),
             "int[]" => json!([0]),
             "int[2]" => json!([0, 1]),
+            "int[3]" => json!([0, 1, 0]),
             "string[]" => json!(["x"]),
             "string | string[]" => json!("*"),
             "int[2][]" => json!([[0, 1]]),
@@ -3430,6 +3556,7 @@ mod tests {
             "motion_key[]" => json!([{"frame": 0}, {"frame": 4, "rotate": [0.0, 10.0, 0.0]}]),
             "cloth_region[]" => json!([{"select": {"tag": "front"}, "bend_scale": 20.0, "stretch_scale": 4.0}]),
             "cloth_target_region[]" => json!([{"select": {"tag": "front"}, "weight": 0.5}]),
+            "lattice_point[]" => json!([{"index": [1, 0, 1], "offset": [0.0, 0.2, 0.0]}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),
@@ -3684,7 +3811,9 @@ mod tests {
                     .unwrap_or_else(|e| panic!("modifier {ty}.{}: {e}", f.name));
                 for &val in f.enum_values {
                     let mut v = min.clone();
-                    v[f.name] = json!(val);
+                    // A list of names (lock, normal_axes) takes each as a
+                    // one-element list.
+                    v[f.name] = if f.ty.ends_with("[]") { json!([val]) } else { json!(val) };
                     serde_json::from_value::<ModifierEntry>(v)
                         .unwrap_or_else(|e| panic!("modifier {ty}.{} = {val}: {e}", f.name));
                 }

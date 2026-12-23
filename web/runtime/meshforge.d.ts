@@ -3897,6 +3897,126 @@ declare module "meshforge" {
     /** The cylinder's axis. Default "y". */
     cylinder_axis?: "x" | "y" | "z";
   }
+  /** Moves every vertex onto another object's surface (its evaluated mesh, read live like a boolean's operand); topology kept. offset is kept along the line from the surface point to the vertex, as snap says. */
+  export interface ShrinkwrapModifier {
+    type: "shrinkwrap";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** The object to wrap onto (not this one; no cycles). Renaming it updates this. */
+    target: string;
+    /** nearest: closest surface point; project: a ray along axis (or the vertex normal); nearest_vertex: closest target vertex. Default "nearest". */
+    mode?: "nearest" | "project" | "nearest_vertex";
+    /** on_surface: offset towards the vertex; outside_surface: towards the outside; above_surface: along the target's smooth normal; inside / outside: only vertices outside / inside (or nearer than offset) move. Not for nearest_vertex. Default "on_surface". */
+    snap?: "on_surface" | "inside" | "outside" | "outside_surface" | "above_surface";
+    /** Distance kept from the target. Default 0. */
+    offset?: number;
+    /** project: ray direction, a name or a vector (default: each vertex's normal). */
+    axis?: "x" | "y" | "z" | Vec3;
+    /** project: cast along the direction. Default true. */
+    positive?: boolean;
+    /** project: cast against it (both: the nearer hit). Default false. */
+    negative?: boolean;
+    /** project: ignore hits on faces' front or back sides (a culled first hit blocks the ray). Default "off". */
+    cull?: "off" | "front" | "back";
+    /** project: swap the culled side for the negative ray. Default false. */
+    invert_cull?: boolean;
+    /** project: longest ray (0: no limit). Vertices whose rays miss stay. Default 0. Range >= 0. */
+    limit?: number;
+  }
+  /** Struts along every face edge: 4-sided tubes (2 quads per face corner, plus 2 per boundary edge with boundary). */
+  export interface WireframeModifier {
+    type: "wireframe";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Strut thickness. Default 0.02. Range > 0. */
+    thickness?: number;
+    /** Placement: 0 centred on the surface, 1 outside, -1 inside. Default 0. Range >= -1, <= 1. */
+    offset?: number;
+    /** Keep the strut width at sharp corners. Default true. */
+    even_thickness?: boolean;
+    /** Thickness times the mean edge length at each vertex. Default false. */
+    relative_thickness?: boolean;
+    /** Drop the input faces (false: keep them too). Default true. */
+    replace_original?: boolean;
+    /** Close the struts along open borders. Default false. */
+    boundary?: boolean;
+  }
+  /** Twist, bend, taper or stretch along an axis (Blender's Simple Deform), in the frame of origin and origin_rotate_deg (Blender's origin object). */
+  export interface SimpleDeformModifier {
+    type: "simple_deform";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** twist and bend take angle_deg; taper and stretch take factor. */
+    mode: "twist" | "bend" | "taper" | "stretch";
+    /** Twist, bend: the angle over the limited range. Default 45. Range >= -36000, <= 36000. */
+    angle_deg?: number;
+    /** Taper, stretch: the amount. Default 0.785398. Range >= -1000000, <= 1000000. */
+    factor?: number;
+    /** Deform axis in the origin's frame. Default "x". */
+    axis?: "x" | "y" | "z";
+    /** [lower, upper] in 0..=1: the part of the mesh's extent that deforms; the rest follows rigidly. Default [0,1]. */
+    limits?: [number, number];
+    /** The deform's origin; the amount grows with the distance from it. Default [0,0,0]. */
+    origin?: Vec3;
+    /** The origin frame's rotation, Euler degrees X then Y then Z. Default [0,0,0]. */
+    origin_rotate_deg?: Vec3;
+    /** Taper, stretch: axes whose coordinate stays. Default []. */
+    lock?: Array<"x" | "y" | "z">;
+  }
+  /** Free-form deform by a lattice of control points over bounds_min..bounds_max (default: the input's box); move points with points. */
+  export interface LatticeModifier {
+    type: "lattice";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Points per axis [u, v, w], each 2..=64. Default [2,2,2]. */
+    resolution?: [number, number, number];
+    /** How points blend (bspline is smooth and does not reach moved points). Default "bspline". */
+    interpolation?: "bspline" | "linear" | "catmull_rom" | "cardinal";
+    /** Lattice corner with the least coordinates. Default: the input's bounding box. */
+    bounds_min?: Vec3;
+    /** Lattice corner with the greatest coordinates. Default: the input's bounding box. */
+    bounds_max?: Vec3;
+    /** The moved points, each {index:[i,j,k], offset:[x,y,z]} or {index, position:[x,y,z]}; the rest stay at rest. Default []. */
+    points?: Array<{ index: [number, number, number]; offset?: Vec3; position?: Vec3 }>;
+    /** Scales the displacement. Default 1. */
+    strength?: number;
+  }
+  /** A travelling wave along +Z (or the normals) from start, at frame time (Blender's Wave). */
+  export interface WaveModifier {
+    type: "wave";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Crest height. Default 0.5. */
+    height?: number;
+    /** Distance between crests. Default 1.5. Range > 0. */
+    width?: number;
+    /** Higher: narrower crests. Default 1.5. Range >= 0. */
+    narrowness?: number;
+    /** Distance per frame (negative: towards start). Default 0.25. */
+    speed?: number;
+    /** The frame to show. Default 0. */
+    time?: number;
+    /** The frame the wave starts at. Default 0. */
+    time_offset?: number;
+    /** Frames it lives (0: forever). Default 0. Range >= 0. */
+    lifetime?: number;
+    /** Frames it takes to fade after its lifetime. Default 10. Range >= 0. */
+    damping_time?: number;
+    /** Nothing moves beyond this distance from start (0: no falloff). Default 0. Range >= 0. */
+    falloff_radius?: number;
+    /** Start [x, y]. Default [0,0]. */
+    start?: [number, number];
+    /** Travel along X (with motion_y: in circles). Default true. */
+    motion_x?: boolean;
+    /** Travel along Y. Default true. */
+    motion_y?: boolean;
+    /** Repeat the wave behind its front. Default true. */
+    cyclic?: boolean;
+    /** Displace along the vertex normals instead of +Z. Default false. */
+    along_normals?: boolean;
+    /** With along_normals: the normal components used. Default ["x","y","z"]. */
+    normal_axes?: Array<"x" | "y" | "z">;
+  }
   /** A modifier object (see add_modifier). */
   export type Modifier =
     | SubdivideModifier
@@ -3909,7 +4029,12 @@ declare module "meshforge" {
     | BooleanModifier
     | WeldModifier
     | SmoothModifier
-    | CastModifier;
+    | CastModifier
+    | ShrinkwrapModifier
+    | WireframeModifier
+    | SimpleDeformModifier
+    | LatticeModifier
+    | WaveModifier;
   /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */
   export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };
   /** The value of select's "select": exactly one key plus that key's options. */

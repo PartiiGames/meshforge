@@ -525,7 +525,7 @@ fn non_finite_smooth_fails_and_a_weld_after_it_runs() {
     st.push(weld(1e-3, WeldMode::Connected));
     let ev = st.evaluate(&g);
     let e = ev.stages[0].error.as_deref().expect("smooth fails");
-    assert!(e.contains("non-finite"), "{e}");
+    assert!(e.contains("NonFinitePosition"), "{e}");
     assert!(
         ev.stages[1].error.is_none() && ev.stages[2].error.is_none(),
         "{:?}",
@@ -538,7 +538,7 @@ fn non_finite_smooth_fails_and_a_weld_after_it_runs() {
         &g,
     );
     assert!(
-        info.error.as_deref().unwrap().contains("non-finite"),
+        info.error.as_deref().unwrap().contains("NonFinitePosition"),
         "{info:?}"
     );
     assert_eq!(positions(&m), bp::SMOOTH_IN);

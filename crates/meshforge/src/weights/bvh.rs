@@ -273,7 +273,7 @@ impl Bvh {
     /// `(t_min, t_max)`. With `dir = target − origin` and `t_max = 1`, this is a
     /// segment test.
     pub fn intersect_any(&self, origin: Point3, dir: Vec3, t_min: f32, t_max: f32) -> bool {
-        self.traverse_ray(origin, dir, t_min, t_max, true).is_some()
+        self.traverse_ray::<false>(origin, dir, t_min, t_max, true).is_some()
     }
 
     /// The nearest hit with `t` in `(t_min, t_max)`.
@@ -284,10 +284,26 @@ impl Bvh {
         t_min: f32,
         t_max: f32,
     ) -> Option<RayHit> {
-        self.traverse_ray(origin, dir, t_min, t_max, false)
+        self.traverse_ray::<false>(origin, dir, t_min, t_max, false)
     }
 
-    fn traverse_ray(
+    /// [`intersect_closest`](Self::intersect_closest) with box tests
+    /// widened by a few ulps and the triangle test in `f64`, so a ray
+    /// through an edge (where two axis-aligned faces meet, say, far from
+    /// the ray's origin) is not lost to rounding. Used by the shrinkwrap
+    /// modifier, which must hit every edge of its target.
+    #[cfg(feature = "modifiers")]
+    pub(crate) fn intersect_closest_padded(
+        &self,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<RayHit> {
+        self.traverse_ray::<true>(origin, dir, t_min, t_max, false)
+    }
+
+    fn traverse_ray<const PAD: bool>(
         &self,
         o: Point3,
         d: Vec3,
@@ -304,13 +320,18 @@ impl Bvh {
         let mut stack = [0u32; 64];
         let mut sp = 0usize;
         let mut ni = 0u32;
-        slab(&self.nodes[0], o, inv, t_min, t_far)?;
+        slab::<PAD>(&self.nodes[0], o, inv, t_min, t_far)?;
         loop {
             let node = &self.nodes[ni as usize];
             if node.count > 0 {
                 let s = node.first as usize;
                 for i in s..s + node.count as usize {
-                    if let Some((t, u, v)) = ray_tri(o, d, &self.verts[i], t_min, t_far) {
+                    let h = if PAD {
+                        ray_tri_f64(o, d, &self.verts[i], t_min, t_far)
+                    } else {
+                        ray_tri(o, d, &self.verts[i], t_min, t_far)
+                    };
+                    if let Some((t, u, v)) = h {
                         let hit = RayHit {
                             t,
                             tri: self.tri_id[i],
@@ -325,8 +346,8 @@ impl Bvh {
                 }
             } else {
                 let (l, r) = (node.first, node.first + 1);
-                let tl = slab(&self.nodes[l as usize], o, inv, t_min, t_far);
-                let tr = slab(&self.nodes[r as usize], o, inv, t_min, t_far);
+                let tl = slab::<PAD>(&self.nodes[l as usize], o, inv, t_min, t_far);
+                let tr = slab::<PAD>(&self.nodes[r as usize], o, inv, t_min, t_far);
                 match (tl, tr) {
                     (Some(a), Some(b)) => {
                         let (near, far) = if a <= b { (l, r) } else { (r, l) };
@@ -355,7 +376,7 @@ impl Bvh {
                 }
                 sp -= 1;
                 let c = stack[sp];
-                if slab(&self.nodes[c as usize], o, inv, t_min, t_far).is_some() {
+                if slab::<PAD>(&self.nodes[c as usize], o, inv, t_min, t_far).is_some() {
                     ni = c;
                     break;
                 }
@@ -829,13 +850,18 @@ fn place(t: Sub, at: usize, nodes: &mut Vec<Node>) {
 
 /// Entry distance of the ray into the node box, if it overlaps `(t_min, t_max)`.
 #[inline]
-fn slab(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
+fn slab<const PAD: bool>(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
     let mut t0 = t_min;
     let mut t1 = t_max;
     for k in 0..3 {
         if inv[k].is_infinite() {
             // Ray parallel to this slab: inside it or never (avoids 0 · inf).
-            if o[k] < n.min[k] || o[k] > n.max[k] {
+            let e = if PAD {
+                1e-6 * (o[k].abs() + n.min[k].abs().max(n.max[k].abs()))
+            } else {
+                0.0
+            };
+            if o[k] < n.min[k] - e || o[k] > n.max[k] + e {
                 return None;
             }
             continue;
@@ -845,6 +871,10 @@ fn slab(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
         t0 = t0.max(lo);
         t1 = t1.min(hi);
+    }
+    if PAD {
+        // A few ulps of the larger end: rounding in the products above.
+        t1 += 4e-6 * t0.abs().max(t1.abs()).max(1e-6);
     }
     if t0 <= t1 {
         Some(t0)
@@ -867,6 +897,48 @@ fn box_dist2(n: &Node, p: Point3) -> f32 {
         d2 += d * d;
     }
     d2
+}
+
+/// [`ray_tri`] in `f64`: far from small triangles the `f32` barycentrics
+/// lose more than the edge tolerance, so a ray through a shared edge could
+/// miss both triangles.
+fn ray_tri_f64(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Option<(f32, f32, f32)> {
+    let f = |p: Point3| [p[0] as f64, p[1] as f64, p[2] as f64];
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let (o, d, v0) = (f(o), f(d), f(v[0]));
+    let e1 = sub(f(v[1]), v0);
+    let e2 = sub(f(v[2]), v0);
+    let pv = cross(d, e2);
+    let det = dot(e1, pv);
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tv = sub(o, v0);
+    const TOL: f64 = 1e-9;
+    let u = dot(tv, pv) * inv;
+    if !(-TOL..=1.0 + TOL).contains(&u) {
+        return None;
+    }
+    let qv = cross(tv, e1);
+    let w = dot(d, qv) * inv;
+    if w < -TOL || u + w > 1.0 + TOL {
+        return None;
+    }
+    let t = dot(e2, qv) * inv;
+    if t > t_min as f64 && t < t_max as f64 {
+        Some((t as f32, u as f32, w as f32))
+    } else {
+        None
+    }
 }
 
 /// Möller–Trumbore, two-sided, with a tiny edge tolerance. Returns `(t, u, v)` with the hit at
@@ -971,6 +1043,15 @@ pub(super) fn closest_on_tri(p: Point3, v: &[Point3; 3]) -> (Point3, [f32; 3]) {
 #[inline]
 fn lerp(a: Point3, d: Vec3, t: f32) -> Point3 {
     [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t]
+}
+
+/// Squared distance from `p` to the triangle `v`, exactly as
+/// [`Bvh::closest_point_f64`] measures each triangle.
+#[cfg(feature = "modifiers")]
+pub(crate) fn dist2_to_tri_f64(p: Point3, v: &[Point3; 3]) -> f32 {
+    let (q, _) = closest_on_tri_f64_pt(p, v);
+    let dq = sub(q, p);
+    dot(dq, dq)
 }
 
 /// [`closest_on_tri`] computed in `f64` (see [`Bvh::closest_point_f64`]).

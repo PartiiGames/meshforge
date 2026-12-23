@@ -1,13 +1,14 @@
-//! Boolean modifier operands in a session: each `boolean` modifier names
-//! another object (`with`) and reads that object's evaluated mesh (its own
-//! modifiers included). The session binds the names after every command
+//! Modifier operands in a session: each `boolean` modifier names another
+//! object (`with`), each `shrinkwrap` modifier one (`target`), and reads
+//! that object's evaluated mesh (its own modifiers included). The session binds the names after every command
 //! (and after undo/redo), operands before the objects that use them, so a
 //! moved or edited operand shows in the host's evaluated mesh at once and
 //! nothing is baked into the host's cage.
 //!
 //! Rules:
-//! - `add_modifier`, `set_modifier` and `set_modifiers` refuse a boolean
-//!   entry they add (or whose `with` they change) when `with` is the object
+//! - `add_modifier`, `set_modifier` and `set_modifiers` refuse a boolean or
+//!   shrinkwrap entry they add (or whose `with` / `target` they change)
+//!   when it names the object
 //!   itself, names no object, names a hair object, or would close a cycle
 //!   (`a` uses `b` and `b` uses `a`, at any depth; disabled entries count
 //!   too, so enabling one never makes a cycle). Entries already in the
@@ -237,7 +238,7 @@ impl Session {
                 Some(j) if Self::operand_reaches(edges, j, i) => Candidate::Fixed(
                     2,
                     format!(
-                        "operand '{name}' uses '{}' through its own boolean modifiers (a cycle); the stage passed its input through",
+                        "operand '{name}' uses '{}' through its own boolean or shrinkwrap modifiers (a cycle); the stage passed its input through",
                         host.name
                     ),
                 ),
@@ -412,7 +413,7 @@ impl Session {
         if !entries
             .iter()
             .enumerate()
-            .any(|(k, e)| fresh(k) && matches!(e.kind, ModifierKind::Boolean { .. }))
+            .any(|(k, e)| fresh(k) && e.kind.operand_name().is_some())
         {
             return Ok(());
         }
@@ -434,27 +435,40 @@ impl Session {
         };
         let mut mine = Vec::new();
         for (k, e) in entries.iter().enumerate() {
-            let ModifierKind::Boolean { with, .. } = &e.kind else {
+            let (Some(with), Some(key)) = (e.kind.operand_name(), e.kind.operand_field()) else {
                 continue;
             };
             if !fresh(k) {
                 continue;
             }
-            let f = format!("{}.with", field(k));
+            let boolean = matches!(e.kind, ModifierKind::Boolean { .. });
+            let f = format!("{}.{key}", field(k));
             if with == me {
                 return Err(CommandError::invalid_with(
                     &f,
-                    format!("'{me}' cannot be its own boolean operand"),
+                    if boolean {
+                        format!("'{me}' cannot be its own boolean operand")
+                    } else {
+                        format!("'{me}' cannot be its own shrinkwrap target")
+                    },
                     others(),
-                    "make the cutter a separate object (create_primitive or duplicate), then name it in with",
+                    if boolean {
+                        "make the cutter a separate object (create_primitive or duplicate), then name it in with"
+                    } else {
+                        "name the object to wrap onto (another object), e.g. the body under a garment"
+                    },
                 ));
             }
-            let Some(&j) = index.get(with.as_str()) else {
+            let Some(&j) = index.get(with) else {
                 return Err(CommandError::invalid_with(
                     &f,
                     format!("no object named '{with}'"),
                     others(),
-                    "create the operand object first, then add the modifier",
+                    if boolean {
+                        "create the operand object first, then add the modifier"
+                    } else {
+                        "create or import the target object first, then add the modifier"
+                    },
                 ));
             };
             if self.objects[j].hair.is_some() {
@@ -462,7 +476,11 @@ impl Session {
                     &f,
                     format!("'{with}' is a hair object (strands, no faces)"),
                     others(),
-                    "a boolean operand must be a closed mesh",
+                    if boolean {
+                        "a boolean operand must be a closed mesh"
+                    } else {
+                        "a shrinkwrap target must be a mesh object"
+                    },
                 ));
             }
             mine.push((j, f));
@@ -471,17 +489,14 @@ impl Session {
         // may close a cycle through them).
         edges[idx] = entries
             .iter()
-            .filter_map(|e| match &e.kind {
-                ModifierKind::Boolean { with, .. } => index.get(with.as_str()).copied(),
-                _ => None,
-            })
+            .filter_map(|e| e.kind.operand_name().and_then(|w| index.get(w).copied()))
             .collect();
         for (j, f) in &mine {
             if Self::operand_reaches(&edges, *j, idx) {
                 return Err(CommandError::invalid_with(
                     f,
                     format!(
-                        "'{}' already uses '{me}' through its boolean modifiers, so this would be a cycle",
+                        "'{}' already uses '{me}' through its boolean or shrinkwrap modifiers, so this would be a cycle",
                         self.objects[*j].name
                     ),
                     others(),
@@ -501,7 +516,7 @@ impl Session {
             }
             self.save_modifiers(tx, i);
             for e in self.obj_mut(i).modifiers.entries_mut() {
-                if let ModifierKind::Boolean { with, .. } = &mut e.kind {
+                if let Some(with) = e.kind.operand_name_mut() {
                     if with == from {
                         *with = to.to_string();
                     }
@@ -515,10 +530,12 @@ impl Session {
         let mut out = Vec::new();
         for o in &self.objects {
             for (i, e) in o.modifiers.entries().iter().enumerate() {
-                if matches!(&e.kind, ModifierKind::Boolean { with, .. } if with == name) {
+                if e.kind.operand_name() == Some(name) {
                     out.push(format!(
-                        "'{}' modifier {i} (boolean) used '{name}'; it now passes its input through (remove_modifier, or set_modifier with another operand)",
-                        o.name
+                        "'{}' modifier {i} ({}) used '{name}'; it now passes its input through (remove_modifier, or set_modifier with another {})",
+                        o.name,
+                        crate::modifiers::Modifier::type_name(&e.kind),
+                        if matches!(e.kind, ModifierKind::Boolean { .. }) { "operand" } else { "target" }
                     ));
                 }
             }

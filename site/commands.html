@@ -868,6 +868,11 @@ optional <code>"enabled"</code> (default true):</p>
 <tr><td><code>array</code></td><td><code>count</code>; linear <code>offset</code> ([1,0,0]) or radial <code>axis</code>, <code>angle_deg</code> (360), <code>center</code> ([0,0,0]), <code>rotate_copies</code> (true); grid <code>count2</code>+<code>offset2</code>, <code>count3</code>+<code>offset3</code>; <code>merge_distance</code> (0)</td></tr>
 <tr><td><code>solidify</code></td><td><code>thickness</code>; <code>offset</code> (-1), <code>even_thickness</code> (false), <code>fill_rim</code> (true)</td></tr>
 <tr><td><code>boolean</code></td><td><code>with</code> (another object), <code>mode</code> (<code>union</code>, <code>difference</code>, <code>intersection</code>)</td></tr>
+<tr><td><code>shrinkwrap</code></td><td><code>target</code> (another object); <code>mode</code> (<code>nearest</code>, <code>project</code>, <code>nearest_vertex</code>), <code>snap</code> (<code>on_surface</code>), <code>offset</code> (0); project only: <code>axis</code> (each vertex's normal), <code>positive</code> (true), <code>negative</code> (false), <code>cull</code> (<code>off</code>), <code>invert_cull</code> (false), <code>limit</code> (0: none)</td></tr>
+<tr><td><code>wireframe</code></td><td><code>thickness</code> (0.02); <code>offset</code> (0), <code>even_thickness</code> (true), <code>relative_thickness</code> (false), <code>replace_original</code> (true), <code>boundary</code> (false)</td></tr>
+<tr><td><code>simple_deform</code></td><td><code>mode</code> (<code>twist</code>, <code>bend</code>, <code>taper</code>, <code>stretch</code>); <code>angle_deg</code> (45; twist, bend) or <code>factor</code> (0.785398; taper, stretch), <code>axis</code> (<code>x</code>), <code>limits</code> ([0,1]), <code>origin</code> ([0,0,0]), <code>origin_rotate_deg</code> ([0,0,0]), <code>lock</code> ([]; taper, stretch)</td></tr>
+<tr><td><code>lattice</code></td><td><code>resolution</code> ([2,2,2], 2..=64 each), <code>interpolation</code> (<code>bspline</code>; <code>linear</code>, <code>catmull_rom</code>, <code>cardinal</code>), <code>bounds_min</code>/<code>bounds_max</code> (the input's bounding box), <code>points</code> ([] of <code>{index:[i,j,k], offset:[x,y,z]}</code> or <code>{index, position:[x,y,z]}</code>), <code>strength</code> (1)</td></tr>
+<tr><td><code>wave</code></td><td><code>height</code> (0.5), <code>width</code> (1.5), <code>narrowness</code> (1.5), <code>speed</code> (0.25), <code>time</code> (0, a frame), <code>time_offset</code> (0), <code>lifetime</code> (0 = forever), <code>damping_time</code> (10), <code>falloff_radius</code> (0 = none), <code>start</code> ([0,0]), <code>motion_x</code>/<code>motion_y</code> (true), <code>cyclic</code> (true), <code>along_normals</code> (false), <code>normal_axes</code> (["x","y","z"])</td></tr>
 <tr><td><code>weld</code></td><td><code>distance</code> (0.001), <code>mode</code> (<code>all</code>, or <code>connected</code>: only along edges)</td></tr>
 <tr><td><code>smooth</code></td><td><code>factor</code> (0.5, -10 to 10), <code>repeat</code> (1, up to 1000), <code>axes</code> (<code>"xyz"</code>)</td></tr>
 <tr><td><code>cast</code></td><td><code>shape</code> (<code>sphere</code>, <code>cylinder</code>, <code>cuboid</code>), <code>factor</code> (0.5, -10 to 10), <code>radius</code> (0: every vertex), <code>size</code> (0: automatic), <code>size_from_radius</code> (true), <code>axes</code> (<code>"xyz"</code>), <code>center</code> ([0,0,0]), <code>cylinder_axis</code> (<code>y</code>)</td></tr>
@@ -976,6 +981,112 @@ the <code>boolean</code> command.</li>
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
   {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
   {"op":"set_visibility","object":"bore","hidden":true}
+]</code></pre>
+<p>A <code>shrinkwrap</code> modifier moves every vertex onto another object's surface,
+the <code>target</code>, read live like a boolean's operand (after its own modifiers,
+in bind pose): the same refusals (itself, a missing or hair object, a
+cycle through boolean or shrinkwrap modifiers; the error names
+<code>modifier.target</code>), renames, delete warnings and hidden targets apply,
+and the stage limit holds its object to <code>max_faces</code> too. Topology and ids
+are kept. As in Blender's Shrinkwrap modifier:</p>
+<ul>
+<li><code>mode</code>: <code>nearest</code> takes the closest point of the target's surface;
+<code>project</code> casts a ray from each vertex along <code>axis</code> (<code>"x"</code>, <code>"y"</code>,
+<code>"z"</code> or a vector; without it, the vertex's own normal), forwards with
+<code>positive</code>, backwards with <code>negative</code> (both: the nearer hit), ignoring
+hits on faces' <code>front</code> or <code>back</code> sides with <code>cull</code> (a culled first hit
+blocks the ray; <code>invert_cull</code> swaps the side for the backward ray) and
+rays longer than <code>limit</code>; vertices whose rays miss stay, with a warning.
+A vertex already on the target (within 1e-6 of the larger of its size
+and its largest coordinate) stays.
+<code>nearest_vertex</code> snaps to the closest target vertex.</li>
+<li><code>offset</code> is kept along the line from the surface point back to the
+vertex, as <code>snap</code> says: <code>on_surface</code> towards the vertex's original
+position (a vertex already on the surface gets none), <code>outside_surface</code>
+towards the target's outside, <code>above_surface</code> along the target's smooth
+normal; <code>inside</code> leaves vertices at least <code>offset</code> inside the target and
+moves the rest to <code>offset</code> inside, <code>outside</code> the same outside. Inside and
+outside come from the target's face orientation, so the target should
+be closed and consistently wound for those two. <code>nearest_vertex</code> has no
+<code>snap</code> (its offset is always towards the original position), and the
+project-only fields are refused with other modes.</li>
+<li>Not supported: Blender's Target Normal Project mode, the projection's
+temporary subdivision levels and auxiliary target, and vertex groups.</li>
+</ul>
+<p>A <code>wireframe</code> modifier turns every face edge into a thin four-sided strut,
+as Blender's Wireframe modifier: each vertex gets two shell vertices on its
+normal (<code>thickness</code> apart; <code>offset</code> in [-1, 1] puts the struts inside, -1,
+centred, 0, or outside, 1), each face corner one vertex inset into its face
+(with <code>even_thickness</code> at distance <code>thickness / 2</code> from both corner edges,
+but at most 5 x <code>thickness</code> from the corner on corners sharper than about
+11.5 degrees; else along the corner's bisector), and each face edge two quads, so an
+edge between two faces becomes a closed tube. <code>boundary</code> closes the struts
+along open borders; <code>relative_thickness</code> scales the thickness at each
+vertex by the mean length of its edges; <code>replace_original</code> false keeps the
+input faces too. The result has exactly <code>2 x face corners</code> faces, plus
+<code>2 x boundary edges</code> with <code>boundary</code>, plus the input's faces when they are
+kept (4 per edge on a closed mesh), and that is the face budget's estimate.
+Vertex layers follow each new vertex's input vertex, UVs are read from the
+source face, materials come from the source face. Not supported: crease
+edges, material offset and vertex groups.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"uv_sphere","name":"core_ball","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"wrap_tube","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"wrap_tube","modifier":{"type":"shrinkwrap","target":"core_ball","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"trellis","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"wireframe","thickness":0.04}}
+]</code></pre>
+<p>The three <strong>deform modifiers</strong> move vertices and keep the mesh's
+topology and ids (stored normals are dropped and recomputed). They follow
+Blender's Simple Deform, Lattice and Wave modifiers, measured against
+headless Blender 5.0.1 to within float rounding:</p>
+<ul>
+<li><code>simple_deform</code> works in the frame of <code>origin</code> and <code>origin_rotate_deg</code>
+(the location and XYZ Euler rotation of Blender's origin object; the
+mesh's own frame when absent). <code>twist</code> turns about <code>axis</code> by <code>angle_deg</code>
+across the mesh's extent along it; <code>bend</code> bends the mesh around <code>axis</code>
+(<code>x</code> bends the z extent towards +y, <code>y</code> bends z towards +x, <code>z</code> bends x
+towards +y) by <code>angle_deg</code>; <code>taper</code> scales across <code>axis</code> by
+<code>1 + factor * t / range</code>; <code>stretch</code> stretches along it by
+<code>1 + factor / range</code> and squashes across it. <code>t</code> is the coordinate
+along the axis measured from the origin (so the origin's position
+matters), clamped to the limited range; <code>range</code> is that range's
+length (<code>upper - lower</code> limit times the extent), and the angle too is
+spread over it. <code>limits</code> (fractions of the extent, lower &lt;= upper)
+bound the part that deforms; the rest follows rigidly. <code>lock</code> keeps taper's or
+stretch's coordinates on the named axes. A mesh with no extent within
+the limits, or an angle or factor of 0, warns and passes through.</li>
+<li><code>lattice</code> spans <code>bounds_min</code>..<code>bounds_max</code> (default: the stage input's
+bounding box, so it follows earlier modifiers) with
+<code>resolution</code> points per axis, point <code>[i,j,k]</code> resting at
+<code>min + (max - min) * [i/(u-1), j/(v-1), k/(w-1)]</code>. Each entry of
+<code>points</code> moves one point by <code>offset</code>, or to <code>position</code>; the rest stay.
+Every vertex moves by the weighted sum of the points' moves, so an
+unmoved lattice changes nothing. <code>bspline</code> (Blender's default) smooths
+and does not reach a moved point exactly; <code>linear</code>, <code>catmull_rom</code> and
+<code>cardinal</code> pass through them. Points past the lattice's ends count as
+the end point (Blender's rule too), so vertices outside the bounds move
+with the nearest end layer. On an axis with no extent (a flat
+mesh's default bounds) the mesh sits at the lattice's middle layer and
+every layer rests there (in Blender: a lattice of any thickness centred
+on the flat mesh).</li>
+<li><code>wave</code> lifts vertices along +Z (or along their normals with
+<code>along_normals</code>, masked to <code>normal_axes</code>) by
+<code>height * (exp(-(narrowness p)^2) - exp(-(narrowness width)^2))</code>, where
+<code>p</code> is the distance from <code>start</code> (circular with both motions, signed
+along one axis with one) minus <code>speed * (time - time_offset)</code>; only
+<code>|p| &lt; width</code> moves, or with <code>cyclic</code> every crest behind the front, one
+every <code>2 * width</code>. <code>falloff_radius</code> fades it to 0 at that distance;
+after <code>lifetime</code> frames it fades over <code>damping_time</code> frames. <code>time</code> is
+the frame (Blender reads the scene's frame); set it to animate.</li>
+</ul>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"bar","size":[0.4,0.4,3]},
+  {"op":"subdivide","object":"bar","levels":3},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":180}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,2],"offset":[0.4,0,0.2]}]}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"wave","height":0.05,"width":0.3,"narrowness":4,"time":12,"along_normals":true}}
 ]</code></pre>
 <p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
 to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:

@@ -260,6 +260,58 @@ fn modifiers_weld_hash() -> u64 {
     h
 }
 
+/// The deform modifiers (lattice B-spline and Catmull-Rom, wave along the
+/// normals; twist with a turned origin, bend with limits, taper with a
+/// lock, stretch, a one-axis wave) on an ico sphere and a subdivided bar:
+/// FNV-1a 64 over the evaluated positions as f32 bits. libm and IEEE
+/// operations only.
+fn modifiers_deform_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"s","subdivisions":3},{"op":"set_modifiers","object":"s","modifiers":[{"type":"lattice","resolution":[4,3,5],"points":[{"index":[1,1,4],"offset":[0,0,0.4]},{"index":[3,0,0],"position":[1.3,-1.2,-1.1]}]},{"type":"lattice","resolution":[3,3,3],"interpolation":"catmull_rom","bounds_min":[-0.8,-0.8,-0.8],"bounds_max":[0.8,0.8,0.8],"points":[{"index":[1,1,1],"offset":[0.1,0.2,0]}]},{"type":"wave","time":6,"width":0.6,"narrowness":3,"height":0.1,"along_normals":true}]},{"op":"create_primitive","kind":"cube","name":"b","size":[0.4,0.4,3]},{"op":"subdivide","object":"b","levels":2},{"op":"set_modifiers","object":"b","modifiers":[{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":120,"origin":[0.1,0,0.2],"origin_rotate_deg":[10,20,30]},{"type":"simple_deform","mode":"bend","axis":"x","angle_deg":80,"limits":[0.1,0.9]},{"type":"simple_deform","mode":"taper","axis":"z","factor":0.4,"lock":["y"]},{"type":"simple_deform","mode":"stretch","axis":"y","factor":-0.3},{"type":"wave","time":3.5,"motion_y":false,"cyclic":false,"start":[0.2,0],"height":0.05,"width":0.5}]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["s", "b"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none() && st.warnings.is_empty()),
+            "{name}: {:?}",
+            info.stages
+        );
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
+/// Live shrinkwrap modifiers (nearest with outside_surface after a
+/// subdivide; project along -z with above_surface, then a relative
+/// wireframe) onto an ico sphere moved after they were added, and a
+/// wireframe after a subdivide: FNV-1a 64 over the evaluated positions as
+/// f32 bits.
+fn modifiers_wrap_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"ball","subdivisions":3},{"op":"create_primitive","kind":"cube","name":"cage","size":1.6},{"op":"set_modifiers","object":"cage","modifiers":[{"type":"subdivide","levels":2},{"type":"shrinkwrap","target":"ball","offset":0.02,"snap":"outside_surface"}]},{"op":"create_primitive","kind":"grid","name":"sheet","nx":8,"ny":8,"size_x":0.5,"size_y":0.5,"center":[0,0,1]},{"op":"add_modifier","object":"sheet","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","axis":"z","negative":true,"offset":0.01,"snap":"above_surface"}},{"op":"add_modifier","object":"sheet","modifier":{"type":"wireframe","thickness":0.02,"boundary":true,"relative_thickness":true}},{"op":"create_primitive","kind":"cube","name":"frame","center":[3,0,0]},{"op":"set_modifiers","object":"frame","modifiers":[{"type":"subdivide","levels":1},{"type":"wireframe","thickness":0.05,"offset":0.3}]},{"op":"transform","object":"ball","target":"object","translate":[0.05,0,-0.02]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["cage", "sheet", "frame"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none() && st.warnings.is_empty()),
+            "{name}: {:?}",
+            info.stages
+        );
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -576,6 +628,8 @@ pub fn run() {
     println!("    (\"edit/wave2\", 0x{:016x}),", edit_wave2_hash());
     println!("    (\"modifiers/boolean\", 0x{:016x}),", modifiers_boolean_hash());
     println!("    (\"modifiers/weld\", 0x{:016x}),", modifiers_weld_hash());
+    println!("    (\"modifiers/deform\", 0x{:016x}),", modifiers_deform_hash());
+    println!("    (\"modifiers/wrap\", 0x{:016x}),", modifiers_wrap_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

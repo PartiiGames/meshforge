@@ -1855,6 +1855,11 @@ optional `"enabled"` (default true):
 | `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]), `rotate_copies` (true); grid `count2`+`offset2`, `count3`+`offset3`; `merge_distance` (0) |
 | `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
 | `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
+| `shrinkwrap` | `target` (another object); `mode` (`nearest`, `project`, `nearest_vertex`), `snap` (`on_surface`), `offset` (0); project only: `axis` (each vertex's normal), `positive` (true), `negative` (false), `cull` (`off`), `invert_cull` (false), `limit` (0: none) |
+| `wireframe` | `thickness` (0.02); `offset` (0), `even_thickness` (true), `relative_thickness` (false), `replace_original` (true), `boundary` (false) |
+| `simple_deform` | `mode` (`twist`, `bend`, `taper`, `stretch`); `angle_deg` (45; twist, bend) or `factor` (0.785398; taper, stretch), `axis` (`x`), `limits` ([0,1]), `origin` ([0,0,0]), `origin_rotate_deg` ([0,0,0]), `lock` ([]; taper, stretch) |
+| `lattice` | `resolution` ([2,2,2], 2..=64 each), `interpolation` (`bspline`; `linear`, `catmull_rom`, `cardinal`), `bounds_min`/`bounds_max` (the input's bounding box), `points` ([] of `{index:[i,j,k], offset:[x,y,z]}` or `{index, position:[x,y,z]}`), `strength` (1) |
+| `wave` | `height` (0.5), `width` (1.5), `narrowness` (1.5), `speed` (0.25), `time` (0, a frame), `time_offset` (0), `lifetime` (0 = forever), `damping_time` (10), `falloff_radius` (0 = none), `start` ([0,0]), `motion_x`/`motion_y` (true), `cyclic` (true), `along_normals` (false), `normal_axes` (["x","y","z"]) |
 | `weld` | `distance` (0.001), `mode` (`all`, or `connected`: only along edges) |
 | `smooth` | `factor` (0.5, -10 to 10), `repeat` (1, up to 1000), `axes` (`"xyz"`) |
 | `cast` | `shape` (`sphere`, `cylinder`, `cuboid`), `factor` (0.5, -10 to 10), `radius` (0: every vertex), `size` (0: automatic), `size_from_radius` (true), `axes` (`"xyz"`), `center` ([0,0,0]), `cylinder_axis` (`y`) |
@@ -1962,6 +1967,119 @@ the result's ids are new. Rules:
   {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
   {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]},
   {"op":"set_visibility","object":"bore","hidden":true}
+]
+```
+
+A `shrinkwrap` modifier moves every vertex onto another object's surface,
+the `target`, read live like a boolean's operand (after its own modifiers,
+in bind pose): the same refusals (itself, a missing or hair object, a
+cycle through boolean or shrinkwrap modifiers; the error names
+`modifier.target`), renames, delete warnings and hidden targets apply,
+and the stage limit holds its object to `max_faces` too. Topology and ids
+are kept. As in Blender's Shrinkwrap modifier:
+
+- `mode`: `nearest` takes the closest point of the target's surface;
+  `project` casts a ray from each vertex along `axis` (`"x"`, `"y"`,
+  `"z"` or a vector; without it, the vertex's own normal), forwards with
+  `positive`, backwards with `negative` (both: the nearer hit), ignoring
+  hits on faces' `front` or `back` sides with `cull` (a culled first hit
+  blocks the ray; `invert_cull` swaps the side for the backward ray) and
+  rays longer than `limit`; vertices whose rays miss stay, with a warning.
+  A vertex already on the target (within 1e-6 of the larger of its size
+  and its largest coordinate) stays.
+  `nearest_vertex` snaps to the closest target vertex.
+- `offset` is kept along the line from the surface point back to the
+  vertex, as `snap` says: `on_surface` towards the vertex's original
+  position (a vertex already on the surface gets none), `outside_surface`
+  towards the target's outside, `above_surface` along the target's smooth
+  normal; `inside` leaves vertices at least `offset` inside the target and
+  moves the rest to `offset` inside, `outside` the same outside. Inside and
+  outside come from the target's face orientation, so the target should
+  be closed and consistently wound for those two. `nearest_vertex` has no
+  `snap` (its offset is always towards the original position), and the
+  project-only fields are refused with other modes.
+- Not supported: Blender's Target Normal Project mode, the projection's
+  temporary subdivision levels and auxiliary target, and vertex groups.
+
+A `wireframe` modifier turns every face edge into a thin four-sided strut,
+as Blender's Wireframe modifier: each vertex gets two shell vertices on its
+normal (`thickness` apart; `offset` in [-1, 1] puts the struts inside, -1,
+centred, 0, or outside, 1), each face corner one vertex inset into its face
+(with `even_thickness` at distance `thickness / 2` from both corner edges,
+but at most 5 x `thickness` from the corner on corners sharper than about
+11.5 degrees; else along the corner's bisector), and each face edge two quads, so an
+edge between two faces becomes a closed tube. `boundary` closes the struts
+along open borders; `relative_thickness` scales the thickness at each
+vertex by the mean length of its edges; `replace_original` false keeps the
+input faces too. The result has exactly `2 x face corners` faces, plus
+`2 x boundary edges` with `boundary`, plus the input's faces when they are
+kept (4 per edge on a closed mesh), and that is the face budget's estimate.
+Vertex layers follow each new vertex's input vertex, UVs are read from the
+source face, materials come from the source face. Not supported: crease
+edges, material offset and vertex groups.
+
+```json
+[
+  {"op":"create_primitive","kind":"uv_sphere","name":"core_ball","radius":0.5},
+  {"op":"create_primitive","kind":"cylinder","name":"wrap_tube","radius":0.7,"height":0.6,"capped":false},
+  {"op":"add_modifier","object":"wrap_tube","modifier":{"type":"shrinkwrap","target":"core_ball","offset":0.01}},
+  {"op":"create_primitive","kind":"cube","name":"trellis","size":1,"center":[2,0,0]},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"subdivide","levels":1}},
+  {"op":"add_modifier","object":"trellis","modifier":{"type":"wireframe","thickness":0.04}}
+]
+```
+
+The three **deform modifiers** move vertices and keep the mesh's
+topology and ids (stored normals are dropped and recomputed). They follow
+Blender's Simple Deform, Lattice and Wave modifiers, measured against
+headless Blender 5.0.1 to within float rounding:
+
+- `simple_deform` works in the frame of `origin` and `origin_rotate_deg`
+  (the location and XYZ Euler rotation of Blender's origin object; the
+  mesh's own frame when absent). `twist` turns about `axis` by `angle_deg`
+  across the mesh's extent along it; `bend` bends the mesh around `axis`
+  (`x` bends the z extent towards +y, `y` bends z towards +x, `z` bends x
+  towards +y) by `angle_deg`; `taper` scales across `axis` by
+  `1 + factor * t / range`; `stretch` stretches along it by
+  `1 + factor / range` and squashes across it. `t` is the coordinate
+  along the axis measured from the origin (so the origin's position
+  matters), clamped to the limited range; `range` is that range's
+  length (`upper - lower` limit times the extent), and the angle too is
+  spread over it. `limits` (fractions of the extent, lower <= upper)
+  bound the part that deforms; the rest follows rigidly. `lock` keeps taper's or
+  stretch's coordinates on the named axes. A mesh with no extent within
+  the limits, or an angle or factor of 0, warns and passes through.
+- `lattice` spans `bounds_min`..`bounds_max` (default: the stage input's
+  bounding box, so it follows earlier modifiers) with
+  `resolution` points per axis, point `[i,j,k]` resting at
+  `min + (max - min) * [i/(u-1), j/(v-1), k/(w-1)]`. Each entry of
+  `points` moves one point by `offset`, or to `position`; the rest stay.
+  Every vertex moves by the weighted sum of the points' moves, so an
+  unmoved lattice changes nothing. `bspline` (Blender's default) smooths
+  and does not reach a moved point exactly; `linear`, `catmull_rom` and
+  `cardinal` pass through them. Points past the lattice's ends count as
+  the end point (Blender's rule too), so vertices outside the bounds move
+  with the nearest end layer. On an axis with no extent (a flat
+  mesh's default bounds) the mesh sits at the lattice's middle layer and
+  every layer rests there (in Blender: a lattice of any thickness centred
+  on the flat mesh).
+- `wave` lifts vertices along +Z (or along their normals with
+  `along_normals`, masked to `normal_axes`) by
+  `height * (exp(-(narrowness p)^2) - exp(-(narrowness width)^2))`, where
+  `p` is the distance from `start` (circular with both motions, signed
+  along one axis with one) minus `speed * (time - time_offset)`; only
+  `|p| < width` moves, or with `cyclic` every crest behind the front, one
+  every `2 * width`. `falloff_radius` fades it to 0 at that distance;
+  after `lifetime` frames it fades over `damping_time` frames. `time` is
+  the frame (Blender reads the scene's frame); set it to animate.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"bar","size":[0.4,0.4,3]},
+  {"op":"subdivide","object":"bar","levels":3},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"simple_deform","mode":"twist","axis":"z","angle_deg":180}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,2],"offset":[0.4,0,0.2]}]}},
+  {"op":"add_modifier","object":"bar","modifier":{"type":"wave","height":0.05,"width":0.3,"narrowness":4,"time":12,"along_normals":true}}
 ]
 ```
 

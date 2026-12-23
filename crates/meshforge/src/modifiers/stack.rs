@@ -20,11 +20,13 @@
 //! each name to that object's evaluated mesh after every command) sets it
 //! again when the operand changes. The operand's content is part of the
 //! stage's cache key, so a changed operand recomputes the boolean stage and
-//! the stages after it.
+//! the stages after it. [`ModifierKind::Shrinkwrap`] reads its `target`
+//! the same way.
 
 use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
 use super::weld::weld_from;
 use super::{cast, smooth, CastOptions, CastShape, WeldMode};
+use super::{CullFace, SnapMode, WireframeOptions, WrapMethod, WrapOptions};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
 use crate::hash::FxHasher;
 use crate::math::{add, Vec3};
@@ -150,6 +152,10 @@ fn default_weld_distance() -> f32 {
 #[cfg(feature = "command")]
 fn default_half() -> f32 {
     0.5
+}
+#[cfg(feature = "command")]
+fn default_wire_thickness() -> f32 {
+    0.02
 }
 
 /// Which boolean a [`ModifierKind::Boolean`] computes.
@@ -417,6 +423,90 @@ pub enum ModifierKind {
         )]
         cylinder_axis: Option<ModAxis>,
     },
+    /// Moves every vertex onto another object's surface, the target (by
+    /// name, like a boolean's operand; see [`ModifierStack::set_operand`]
+    /// and [`super::shrinkwrap_to`]). Topology is kept.
+    Shrinkwrap {
+        /// The target's name (in a session: another object; its evaluated
+        /// mesh, modifiers included).
+        target: String,
+        /// `nearest` (default), `project` or `nearest_vertex`.
+        #[cfg_attr(feature = "command", serde(default))]
+        mode: WrapMethod,
+        /// How the offset is applied (default `on_surface`; not for
+        /// `nearest_vertex`).
+        #[cfg_attr(feature = "command", serde(default))]
+        snap: SnapMode,
+        /// Distance kept from the target (default 0).
+        #[cfg_attr(feature = "command", serde(default))]
+        offset: f32,
+        /// Project: ray direction (default: each vertex's normal).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        axis: Option<AxisArg>,
+        /// Project: cast along the direction (default true).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        positive: Option<bool>,
+        /// Project: cast against the direction (default false).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        negative: Option<bool>,
+        /// Project: face sides to ignore (default `off`).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        cull: Option<CullFace>,
+        /// Project: swap the culled side for the backward ray (default false).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        invert_cull: Option<bool>,
+        /// Project: longest ray (default 0: no limit).
+        #[cfg_attr(
+            feature = "command",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        limit: Option<f32>,
+    },
+    /// Struts along every face edge (see [`super::wireframe`]).
+    Wireframe {
+        /// Strut thickness (> 0; default 0.02).
+        #[cfg_attr(feature = "command", serde(default = "default_wire_thickness"))]
+        thickness: f32,
+        /// Placement in [-1, 1]: 0 centred (default), 1 outside, -1 inside.
+        #[cfg_attr(feature = "command", serde(default))]
+        offset: f32,
+        /// Keep the strut width at sharp corners (default true).
+        #[cfg_attr(feature = "command", serde(default = "default_true"))]
+        even_thickness: bool,
+        /// Thickness times the mean edge length at each vertex (default false).
+        #[cfg_attr(feature = "command", serde(default))]
+        relative_thickness: bool,
+        /// Drop the input faces (default true) or keep them.
+        #[cfg_attr(feature = "command", serde(default = "default_true"))]
+        replace_original: bool,
+        /// Close the struts along open borders (default false).
+        #[cfg_attr(feature = "command", serde(default))]
+        boundary: bool,
+    },
+    /// Twist, bend, taper or stretch along an axis (Blender's Simple
+    /// Deform; see [`super::deform`]).
+    SimpleDeform(super::SimpleDeformParams),
+    /// Free-form deformation by a lattice of control points (Blender's
+    /// Lattice; see [`super::lattice`]).
+    Lattice(super::LatticeParams),
+    /// A sine-like wave over the surface (Blender's Wave; see
+    /// [`super::deform`]).
+    Wave(super::WaveParams),
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -486,6 +576,58 @@ fn factor_ok(factor: f32) -> Result<(), ModifierParamError> {
     } else {
         Err(bad("factor", "must be a number in -10..=10"))
     }
+}
+
+/// Checks a stage's output. The deform kinds (simple_deform, lattice,
+/// wave), shrinkwrap, smooth and cast only move vertices of their input (a
+/// validated stage or the session's mesh) and drop whole attribute layers,
+/// so the one invariant they can break is a finite position (a smooth
+/// factor outside 0..2 over many passes, a cast with a huge size): they
+/// skip the full topology walk, which costs more than the move itself.
+/// Every other kind is validated in full.
+fn check_stage(kind: &ModifierKind, m: &Mesh) -> Result<(), Vec<crate::mesh::ValidationError>> {
+    match kind {
+        ModifierKind::SimpleDeform(_)
+        | ModifierKind::Lattice(_)
+        | ModifierKind::Wave(_)
+        | ModifierKind::Shrinkwrap { .. }
+        | ModifierKind::Smooth { .. }
+        | ModifierKind::Cast { .. } => {
+            let bad: Vec<_> = m
+                .v_he
+                .iter()
+                .zip(&m.pos)
+                .enumerate()
+                .filter(|(_, (&h, p))| h != crate::mesh::DEAD && !p.iter().all(|c| c.is_finite()))
+                .take(64)
+                .map(|(v, _)| crate::mesh::ValidationError::NonFinitePosition(v as u32))
+                .collect();
+            if bad.is_empty() {
+                Ok(())
+            } else {
+                Err(bad)
+            }
+        }
+        _ => m.validate(),
+    }
+}
+
+/// The static field name of a lattice parameter error (`points[3].index`
+/// reports as `points`, with the full path in the reason).
+fn lattice_field(f: &str) -> &'static str {
+    const FIELDS: [&str; 6] = [
+        "resolution",
+        "interpolation",
+        "bounds_min",
+        "bounds_max",
+        "points",
+        "strength",
+    ];
+    FIELDS
+        .iter()
+        .find(|&&x| f == x || f.starts_with(&format!("{x}[")))
+        .copied()
+        .unwrap_or("points")
 }
 
 fn finite3(field: &'static str, v: Vec3) -> Result<(), ModifierParamError> {
@@ -589,6 +731,21 @@ impl ModifierKind {
             ModifierKind::Cast { .. } => {
                 self.cast_options()?;
             }
+            ModifierKind::Shrinkwrap { target, .. } => {
+                if target.trim().is_empty() {
+                    return Err(bad("target", "must name the target object"));
+                }
+                self.wrap_options()?;
+            }
+            ModifierKind::Wireframe { .. } => {
+                self.wireframe_options()?;
+            }
+            ModifierKind::SimpleDeform(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Wave(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Lattice(p) => p.validate().map_err(|(f, r)| ModifierParamError {
+                field: lattice_field(&f),
+                reason: if lattice_field(&f) == f { r } else { format!("{f}: {r}") },
+            })?,
             ModifierKind::Custom(_) => {}
         }
         Ok(())
@@ -631,6 +788,139 @@ impl ModifierKind {
                 ModAxis::Y => 1,
                 ModAxis::Z => 2,
             },
+        })
+    }
+
+    /// The object this modifier reads (a boolean's `with`, a shrinkwrap's
+    /// `target`), `None` for the others.
+    pub fn operand_name(&self) -> Option<&str> {
+        match self {
+            ModifierKind::Boolean { with, .. } => Some(with),
+            ModifierKind::Shrinkwrap { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// The operand name's field (`"with"` or `"target"`).
+    pub fn operand_field(&self) -> Option<&'static str> {
+        match self {
+            ModifierKind::Boolean { .. } => Some("with"),
+            ModifierKind::Shrinkwrap { .. } => Some("target"),
+            _ => None,
+        }
+    }
+
+    /// Mutable [`operand_name`](Self::operand_name) (renames).
+    pub fn operand_name_mut(&mut self) -> Option<&mut String> {
+        match self {
+            ModifierKind::Boolean { with, .. } => Some(with),
+            ModifierKind::Shrinkwrap { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// The wrap options of a `Shrinkwrap` modifier (checked; the target is
+    /// not).
+    pub fn wrap_options(&self) -> Result<WrapOptions, ModifierParamError> {
+        let ModifierKind::Shrinkwrap {
+            mode,
+            snap,
+            offset,
+            axis,
+            positive,
+            negative,
+            cull,
+            invert_cull,
+            limit,
+            ..
+        } = *self
+        else {
+            return Err(bad("type", "not a shrinkwrap modifier"));
+        };
+        if !(offset.is_finite() && offset.abs() <= crate::MAX_COORDINATE) {
+            return Err(bad("offset", "must be a finite number in -1e9..=1e9"));
+        }
+        if mode != WrapMethod::Project {
+            for (field, given) in [
+                ("axis", axis.is_some()),
+                ("positive", positive.is_some()),
+                ("negative", negative.is_some()),
+                ("cull", cull.is_some()),
+                ("invert_cull", invert_cull.is_some()),
+                ("limit", limit.is_some()),
+            ] {
+                if given {
+                    return Err(bad(field, "only applies to \"mode\":\"project\""));
+                }
+            }
+        }
+        if mode == WrapMethod::NearestVertex && snap != SnapMode::OnSurface {
+            return Err(bad(
+                "snap",
+                "nearest_vertex has no snap modes (its offset is always towards the original position)",
+            ));
+        }
+        let axis = match axis {
+            Some(a) => {
+                let v = a.vector();
+                finite3("axis", v)?;
+                if v.iter().all(|&c| c == 0.0) {
+                    return Err(bad("axis", "must not be the zero vector"));
+                }
+                Some(v)
+            }
+            None => None,
+        };
+        let (positive, negative) = (positive.unwrap_or(true), negative.unwrap_or(false));
+        if !positive && !negative {
+            return Err(bad(
+                "positive",
+                "positive and negative are both false, so no ray is cast; set one true",
+            ));
+        }
+        let limit = limit.unwrap_or(0.0);
+        if !(limit.is_finite() && limit >= 0.0) {
+            return Err(bad("limit", "must be a finite number >= 0 (0: no limit)"));
+        }
+        Ok(WrapOptions {
+            method: mode,
+            snap,
+            offset,
+            axis,
+            positive,
+            negative,
+            cull: cull.unwrap_or_default(),
+            invert_cull: invert_cull.unwrap_or(false),
+            limit,
+        })
+    }
+
+    /// The options of a `Wireframe` modifier (checked).
+    pub fn wireframe_options(&self) -> Result<WireframeOptions, ModifierParamError> {
+        let ModifierKind::Wireframe {
+            thickness,
+            offset,
+            even_thickness,
+            relative_thickness,
+            replace_original,
+            boundary,
+        } = *self
+        else {
+            return Err(bad("type", "not a wireframe modifier"));
+        };
+        if !(thickness.is_finite() && thickness > 0.0 && thickness <= crate::MAX_COORDINATE) {
+            return Err(bad("thickness", "must be a finite number > 0"));
+        }
+        if !(offset.is_finite() && (-1.0..=1.0).contains(&offset)) {
+            return Err(bad("offset", "must be in [-1, 1]"));
+        }
+        Ok(WireframeOptions {
+            thickness,
+            offset,
+            even_thickness,
+            relative_thickness,
+            replace_original,
+            boundary,
         })
     }
 
@@ -884,6 +1174,11 @@ impl Modifier for ModifierKind {
             ModifierKind::Weld { .. } => "weld",
             ModifierKind::Smooth { .. } => "smooth",
             ModifierKind::Cast { .. } => "cast",
+            ModifierKind::Shrinkwrap { .. } => "shrinkwrap",
+            ModifierKind::Wireframe { .. } => "wireframe",
+            ModifierKind::SimpleDeform(_) => "simple_deform",
+            ModifierKind::Lattice(_) => "lattice",
+            ModifierKind::Wave(_) => "wave",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -895,6 +1190,44 @@ impl Modifier for ModifierKind {
                 h.write(c.type_name().as_bytes());
                 h.write_u64(c.cache_key());
             }
+            // A lattice can carry up to 64³ points: hash them directly
+            // instead of formatting them (bit patterns, so equal keys mean
+            // equal parameters, as with the Debug strings below).
+            ModifierKind::Lattice(p) => {
+                h.write(b"lattice\xff");
+                p.resolution.iter().for_each(|&x| h.write_u32(x));
+                h.write(format!("{:?}", p.interpolation).as_bytes());
+                h.write_u32(p.strength.to_bits());
+                for b in [p.bounds_min, p.bounds_max] {
+                    match b {
+                        Some(v) => v.iter().for_each(|c| h.write_u32(c.to_bits())),
+                        None => h.write_u8(0xfe),
+                    }
+                }
+                h.write_usize(p.points.len());
+                for q in &p.points {
+                    q.index.iter().for_each(|&x| h.write_u32(x));
+                    for v in [q.offset, q.position] {
+                        match v {
+                            Some(v) => {
+                                h.write_u8(1);
+                                v.iter().for_each(|c| h.write_u32(c.to_bits()));
+                            }
+                            None => h.write_u8(0),
+                        }
+                    }
+                }
+            }
+            // The resolved options, so an omitted field and its default
+            // (positive None and Some(true), say) share a key.
+            ModifierKind::Shrinkwrap { target, .. } => match self.wrap_options() {
+                Ok(o) => {
+                    h.write(b"shrinkwrap\xff");
+                    h.write(target.as_bytes());
+                    h.write(format!("{o:?}").as_bytes());
+                }
+                Err(_) => h.write(format!("{self:?}").as_bytes()),
+            },
             // Debug output of f32 is the shortest exact round trip, so equal
             // strings mean equal parameters.
             _ => h.write(format!("{self:?}").as_bytes()),
@@ -915,6 +1248,9 @@ impl Modifier for ModifierKind {
             | ModifierKind::Weld { .. }
             | ModifierKind::Smooth { .. }
             | ModifierKind::Cast { .. } => Some(f),
+            | ModifierKind::SimpleDeform(_)
+            | ModifierKind::Lattice(_)
+            | ModifierKind::Wave(_) => Some(f),
             ModifierKind::Bevel {
                 segments,
                 angle_deg,
@@ -936,6 +1272,17 @@ impl Modifier for ModifierKind {
             }
             // Depends on the operand: see `predict_boolean_faces`.
             ModifierKind::Boolean { .. } => None,
+            // Moves vertices only.
+            ModifierKind::Shrinkwrap { .. } => Some(f),
+            ModifierKind::Wireframe {
+                boundary,
+                replace_original,
+                ..
+            } => Some(super::predict_wireframe_faces(
+                mesh,
+                *boundary,
+                *replace_original,
+            )),
             ModifierKind::Custom(c) => c.predict_faces(mesh),
         }
     }
@@ -1105,13 +1452,6 @@ impl Modifier for ModifierKind {
             } => {
                 let axes = axes_mask(axes.as_deref()).map_err(|e| e.reason)?;
                 let movable = smooth(mesh, *factor, *repeat, axes);
-                // Factors outside 0..2 grow every pass; many passes can
-                // overflow. Such a result is an error, never a mesh.
-                if let Some(v) = first_non_finite(mesh) {
-                    return Err(format!(
-                        "factor {factor} over {repeat} passes moved vertex {v} to a non-finite position"
-                    ));
-                }
                 if movable == 0 || *repeat == 0 || *factor == 0.0 {
                     out.warnings.push(
                         if *repeat == 0 || *factor == 0.0 {
@@ -1128,12 +1468,6 @@ impl Modifier for ModifierKind {
             ModifierKind::Cast { .. } => {
                 let o = self.cast_options().map_err(|e| e.reason)?;
                 let r = cast(mesh, &o);
-                if let Some(v) = first_non_finite(mesh) {
-                    return Err(format!(
-                        "the cast moved vertex {v} to a non-finite position (size {}, factor {})",
-                        r.size, o.factor
-                    ));
-                }
                 if o.factor == 0.0 {
                     out.warnings.push("factor is 0; nothing to cast".into());
                 } else if r.moved == 0 {
@@ -1144,6 +1478,31 @@ impl Modifier for ModifierKind {
                 } else {
                     strip_normals(mesh);
                 }
+            }
+            ModifierKind::Shrinkwrap { target, .. } => {
+                return Err(format!(
+                    "target: a shrinkwrap modifier reads its target '{target}' from its stack; evaluate it in a ModifierStack after set_operand"
+                ))
+            }
+            ModifierKind::Wireframe { .. } => {
+                let o = self.wireframe_options().map_err(|e| e.reason)?;
+                if mesh.num_faces() == 0 {
+                    out.warnings
+                        .push("the mesh has no faces; nothing to turn into struts".into());
+                    return Ok(out);
+                }
+                super::wireframe(mesh, &o).map_err(|e| e.to_string())?;
+                strip_normals(mesh);
+                out.renumbered = true;
+            }
+            ModifierKind::SimpleDeform(p) => {
+                out.warnings = super::simple_deform(mesh, p)?.warnings;
+            }
+            ModifierKind::Lattice(p) => {
+                out.warnings = super::lattice_deform(mesh, p)?.warnings;
+            }
+            ModifierKind::Wave(p) => {
+                out.warnings = super::wave(mesh, p)?.warnings;
             }
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
@@ -1335,21 +1694,92 @@ fn weld_none_warning(distance: f32, mode: WeldMode) -> String {
     }
 }
 
-/// The first live vertex with a NaN or infinite coordinate. Smooth and cast
-/// stages skip the whole-mesh validation (they keep the topology), so this
-/// O(n) scan is their only check, and the weld relies on finite input.
-fn first_non_finite(mesh: &Mesh) -> Option<usize> {
-    (0..mesh.v_he.len())
-        .find(|&v| mesh.v_he[v] != crate::mesh::DEAD && mesh.pos[v].iter().any(|c| !c.is_finite()))
-}
-
 fn non_finite_input(v: usize) -> String {
     format!("vertex {v} of the input has a non-finite position; nothing welded")
 }
 
-/// True for stages that only move vertices (ids and topology kept).
-fn moves_only(k: &ModifierKind) -> bool {
-    matches!(k, ModifierKind::Smooth { .. } | ModifierKind::Cast { .. })
+/// Runs a shrinkwrap stage onto `operand`, its target.
+fn apply_shrinkwrap(
+    mesh: &mut Mesh,
+    kind: &ModifierKind,
+    operand: &Operand,
+) -> Result<ModifierOutput, String> {
+    let o = kind
+        .wrap_options()
+        .map_err(|e| format!("{}: {}", e.field, e.reason))?;
+    let t = match operand {
+        Operand::Mesh(t) => t,
+        Operand::Unavailable(why) => return Err(format!("target: {why}")),
+    };
+    let name = kind.operand_name().unwrap_or("");
+    let mut out = ModifierOutput::default();
+    let empty = if o.method == WrapMethod::NearestVertex {
+        t.num_vertices() == 0
+    } else {
+        t.num_faces() == 0
+    };
+    if empty {
+        out.warnings.push(format!(
+            "target '{name}' has no {}; nothing moved",
+            if o.method == WrapMethod::NearestVertex {
+                "vertices"
+            } else {
+                "faces"
+            }
+        ));
+        return Ok(out);
+    }
+    wrap_meshes(mesh, t, &o, name, &mut out)?;
+    Ok(out)
+}
+
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+fn wrap_meshes(
+    mesh: &mut Mesh,
+    t: &Mesh,
+    o: &WrapOptions,
+    name: &str,
+    out: &mut ModifierOutput,
+) -> Result<(), String> {
+    let r = super::shrinkwrap_to(mesh, t, o);
+    if r.moved > 0 {
+        strip_normals(mesh);
+    }
+    let live = mesh.num_vertices();
+    if r.missed > 0 && r.missed == live {
+        out.warnings.push(format!(
+            "no vertex's ray hits target '{name}', so nothing moved (check axis, positive/negative, cull and limit)"
+        ));
+    } else if r.missed > 0 {
+        out.warnings.push(format!(
+            "{} of {live} vertices' rays miss target '{name}' and stayed where they were",
+            r.missed
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+)))]
+fn wrap_meshes(
+    _mesh: &mut Mesh,
+    _t: &Mesh,
+    _o: &WrapOptions,
+    _name: &str,
+    _out: &mut ModifierOutput,
+) -> Result<(), String> {
+    Err("shrinkwrap modifiers need one of meshforge's `cloth`, `command`, `weights`, `boolean` or `decimate` features (for the closest-point queries)".into())
 }
 
 /// One entry of a stack.
@@ -1501,36 +1931,38 @@ impl std::fmt::Debug for ModifierStack {
 }
 
 /// Content hash of a mesh: topology, positions, layers and skin weights.
+///
+/// The bulk arrays go through [`hash_items`] (four interleaved lanes per
+/// fixed-size piece, pieces hashed in parallel with `rayon` and combined in
+/// order), so the value is the same with and without `rayon` and on wasm.
+/// Only equality matters (it keys the stage cache and operand changes);
+/// the value itself is never stored or shown.
 pub fn mesh_content_hash(m: &Mesh) -> u64 {
     let mut h = FxHasher::default();
-    h.write_usize(m.v_he.len());
-    for &x in &m.v_he {
-        h.write_u32(x);
-    }
-    for p in &m.pos {
-        for c in p {
-            h.write_u32(c.to_bits());
-        }
-    }
-    h.write_usize(m.he.len());
-    for e in &m.he {
-        h.write_u32(e.from);
-        h.write_u32(e.next);
-        h.write_u32(e.face);
-    }
-    for &x in &m.f_he {
-        h.write_u32(x);
-    }
+    hash_items(&mut h, &m.v_he, |&x| [x as u64]);
+    hash_items(&mut h, &m.pos, |p| {
+        [
+            p[0].to_bits() as u64 | (p[1].to_bits() as u64) << 32,
+            p[2].to_bits() as u64,
+        ]
+    });
+    hash_items(&mut h, &m.he, |e| {
+        [e.from as u64 | (e.next as u64) << 32, e.face as u64]
+    });
+    hash_items(&mut h, &m.f_he, |&x| [x as u64]);
     for layers in [&m.vattrs, &m.cattrs, &m.fattrs] {
         for (name, d) in &layers.layers {
             h.write(name.as_bytes());
             h.write_u8(0xff);
+            let b = |x: &f32| x.to_bits() as u64;
             match d {
-                AttrData::F32(v) => v.iter().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::I32(v) => v.iter().for_each(|x| h.write_i32(*x)),
-                AttrData::Vec2(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::Vec3(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
-                AttrData::Vec4(v) => v.iter().flatten().for_each(|x| h.write_u32(x.to_bits())),
+                AttrData::F32(v) => hash_items(&mut h, v, |x| [b(x)]),
+                AttrData::I32(v) => hash_items(&mut h, v, |&x| [x as u32 as u64]),
+                AttrData::Vec2(v) => hash_items(&mut h, v, |x| [b(&x[0]) | b(&x[1]) << 32]),
+                AttrData::Vec3(v) => hash_items(&mut h, v, |x| [b(&x[0]) | b(&x[1]) << 32, b(&x[2])]),
+                AttrData::Vec4(v) => hash_items(&mut h, v, |x| {
+                    [b(&x[0]) | b(&x[1]) << 32, b(&x[2]) | b(&x[3]) << 32]
+                }),
             }
         }
         h.write_u8(0xfe);
@@ -1553,6 +1985,56 @@ pub fn mesh_content_hash(m: &Mesh) -> u64 {
         }
     }
     h.finish()
+}
+
+/// Items per piece of [`hash_items`] (fixed, so the value does not depend
+/// on the thread count).
+const HASH_PIECE: usize = 1 << 14;
+
+/// Feeds `items` into `h`: their count, then one hash per piece of
+/// [`HASH_PIECE`] items. Within a piece, four FxHash lanes take every
+/// fourth item's words, so the multiplies overlap instead of forming one
+/// serial chain.
+fn hash_items<T: Sync, const M: usize>(
+    h: &mut FxHasher,
+    items: &[T],
+    words: impl Fn(&T) -> [u64; M] + Sync,
+) {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let piece = |c: &[T]| -> u64 {
+        let mut l: [u64; 4] = [1, 2, 3, 4];
+        let mut quads = c.chunks_exact(4);
+        for q in &mut quads {
+            for w in 0..M {
+                for k in 0..4 {
+                    l[k] = (l[k].rotate_left(5) ^ words(&q[k])[w]).wrapping_mul(K);
+                }
+            }
+        }
+        for t in quads.remainder() {
+            for x in words(t) {
+                l[0] = (l[0].rotate_left(5) ^ x).wrapping_mul(K);
+            }
+        }
+        let mut f = FxHasher::default();
+        l.iter().for_each(|&x| f.write_u64(x));
+        f.finish()
+    };
+    h.write_usize(items.len());
+    #[cfg(feature = "rayon")]
+    let pieces: Vec<u64> = {
+        use rayon::prelude::*;
+        if items.len() > HASH_PIECE {
+            items.par_chunks(HASH_PIECE).map(piece).collect()
+        } else {
+            items.chunks(HASH_PIECE).map(piece).collect()
+        }
+    };
+    #[cfg(not(feature = "rayon"))]
+    let pieces: Vec<u64> = items.chunks(HASH_PIECE).map(piece).collect();
+    for p in pieces {
+        h.write_u64(p);
+    }
 }
 
 fn operand_key(o: &Operand) -> u64 {
@@ -1588,13 +2070,13 @@ impl ModifierStack {
         }
     }
 
-    /// The operand names of the boolean entries (enabled or not), each once,
-    /// in stack order.
+    /// The operand names of the boolean and shrinkwrap entries (enabled or
+    /// not), each once, in stack order.
     pub fn operand_names(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for e in &self.entries {
-            if let ModifierKind::Boolean { with, .. } = &e.kind {
-                if !out.contains(&with.as_str()) {
+            if let Some(with) = e.kind.operand_name() {
+                if !out.contains(&with) {
                     out.push(with);
                 }
             }
@@ -1602,11 +2084,9 @@ impl ModifierStack {
         out
     }
 
-    /// True if any entry is a boolean (it then reads an operand).
+    /// True if any entry reads an operand (a boolean or a shrinkwrap).
     pub fn has_operands(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|e| matches!(e.kind, ModifierKind::Boolean { .. }))
+        self.entries.iter().any(|e| e.kind.operand_name().is_some())
     }
 
     /// Sets what operand `name` stands for. Takes `&self`: bindings are
@@ -1764,6 +2244,9 @@ impl ModifierStack {
                     .map_err(|e| format!("{}: {}", e.field, e.reason))?;
                 apply_boolean(m, with, *mode, &self.operand(with).0, limit.map(boolean_work_cap))?
             }
+            ModifierKind::Shrinkwrap { target, .. } => {
+                apply_shrinkwrap(m, kind, &self.operand(target).0)?
+            }
             k => k.apply(m)?,
         };
         match limit {
@@ -1896,7 +2379,7 @@ impl ModifierStack {
                 continue;
             }
             key = chain(key, e.kind.cache_key());
-            if let ModifierKind::Boolean { with, .. } = &e.kind {
+            if let Some(with) = e.kind.operand_name() {
                 key = chain(key, self.operand(with).1);
             }
             let hit = cache.iter().find(|c| c.key == key).cloned();
@@ -1915,10 +2398,7 @@ impl ModifierStack {
                         }
                     };
                     let (mesh, out) = match r {
-                        // Smooth and cast only move vertices: the topology
-                        // is the input's, already valid.
-                        Ok((Some(m), o)) if moves_only(&e.kind) => (Arc::new(m), Ok(o)),
-                        Ok((Some(m), o)) => match m.validate() {
+                        Ok((Some(m), o)) => match check_stage(&e.kind, &m) {
                             Ok(()) => (Arc::new(m), Ok(o)),
                             Err(errs) => (
                                 pass(),
@@ -1972,7 +2452,7 @@ impl ModifierStack {
         let e = self.entries.get(index).ok_or("no such modifier")?;
         let mut m = base.clone();
         let out = self.apply_kind(&e.kind, &mut m)?;
-        m.validate()
+        check_stage(&e.kind, &m)
             .map_err(|errs| format!("left an invalid mesh: {:?}", &errs[..errs.len().min(4)]))?;
         *base = m;
         self.entries.remove(index);
@@ -1998,3 +2478,47 @@ mod tests_boolean;
 mod blender_probe;
 #[cfg(test)]
 mod tests_weld;
+
+#[cfg(test)]
+mod deform_check_tests {
+    use super::*;
+
+    #[test]
+    fn deform_stages_still_refuse_non_finite_positions() {
+        let mut m = crate::Mesh::cube(1.0);
+        let kind = ModifierKind::Wave(super::super::WaveParams::default());
+        assert!(check_stage(&kind, &m).is_ok());
+        m.pos[3][1] = f32::NAN;
+        let errs = check_stage(&kind, &m).unwrap_err();
+        assert!(matches!(errs[..], [crate::mesh::ValidationError::NonFinitePosition(3)]));
+        // The full check finds the same.
+        assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn content_hash_sees_every_change_across_pieces() {
+        // Over 16k vertices and half-edges, so the arrays span pieces.
+        let m = Mesh::grid(140, 140, 1.0, 1.0);
+        assert!(m.v_he.len() > HASH_PIECE && m.he.len() > 4 * HASH_PIECE);
+        let h0 = mesh_content_hash(&m);
+        assert_eq!(h0, mesh_content_hash(&m.clone()));
+        let last = m.pos.len() - 1;
+        for (v, c) in [(0, 0), (HASH_PIECE, 1), (last, 2), (last - 1, 2)] {
+            let mut n = m.clone();
+            n.pos[v][c] = f32::from_bits(n.pos[v][c].to_bits() ^ 1);
+            assert_ne!(mesh_content_hash(&n), h0, "vertex {v} axis {c}");
+        }
+        let mut n = m.clone();
+        n.pos.swap(5, HASH_PIECE + 5);
+        assert_ne!(mesh_content_hash(&n), h0, "swapped positions");
+        let mut n = m.clone();
+        let e = n.he.len() - 3;
+        n.he[e].face ^= 1;
+        assert_ne!(mesh_content_hash(&n), h0, "half-edge face");
+        #[cfg(feature = "rayon")]
+        {
+            let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+            assert_eq!(one.install(|| mesh_content_hash(&m)), h0, "same with one thread");
+        }
+    }
+}
