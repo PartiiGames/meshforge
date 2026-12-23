@@ -416,6 +416,11 @@ fn print(name: &str, sc: &Scene, r: &Run, extra: &str) {
 /// Y-up GLB: cloth (material 1), the body as a grey stand-in (0) with the
 /// base layer (2), or the colliders grey (0).
 fn write_glb(out: &Path, name: &str, sc: &Scene, pos: &[Point3]) {
+    // An unstable run's positions are not a picture (and exceed the importer's range).
+    if pos.iter().flatten().any(|x| !x.is_finite() || x.abs() > 1.0e3) {
+        println!("SKIP_GLB {name}: positions out of range (unstable run)");
+        return;
+    }
     use meshforge::attr::{AttrDomain, AttrKind, MATERIAL};
     use meshforge::io::gltf::{export_glb_with, ExportOptions, Material};
     let yup = |m: &Mesh, p: Option<&[Point3]>, k: i32| -> Mesh {
