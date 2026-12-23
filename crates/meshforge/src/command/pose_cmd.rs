@@ -112,7 +112,7 @@ impl Session {
     /// pose transform. `None` when that is just the evaluated mesh (no
     /// active shape keys, no pose), or when the pose poses joints the
     /// object cannot show (not skinned) and nothing else changes it.
-    fn posed_of(&self, o: &SessionObject) -> Option<Mesh> {
+    pub(super) fn posed_of(&self, o: &SessionObject) -> Option<Mesh> {
         let keyed = crate::shape_keys::is_active(&o.mesh, &o.shape_keys);
         let pose = o.pose.as_ref();
         if pose.is_none_or(|p| p.is_empty()) && !keyed {

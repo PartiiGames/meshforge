@@ -62,6 +62,57 @@ pub fn gen(name: &str, p: &Value) -> Option<Result<Input, String>> {
     })
 }
 
+/// What a one-stage modifier row times: `true` (the default, `"view"`)
+/// times `ModifierStack::evaluate_view`, the stack evaluated to a result
+/// that can be read (positions over the shared topology), as Blender's row
+/// times the evaluated depsgraph without `to_mesh()`; `false` (`"mesh"`)
+/// times `ModifierStack::evaluate`, which also builds the result as a mesh
+/// of its own (the rows before eval-view). From `op_params.result`, else
+/// the `MESHFORGE_EVAL_RESULT` environment variable.
+pub fn eval_view_mode(p: &Value) -> Result<bool, String> {
+    let env = std::env::var("MESHFORGE_EVAL_RESULT").ok();
+    match p.get("result").and_then(Value::as_str).or(env.as_deref()) {
+        None | Some("view") => Ok(true),
+        Some("mesh") => Ok(false),
+        Some(x) => Err(format!("op_params.result / MESHFORGE_EVAL_RESULT: '{x}', expected view or mesh")),
+    }
+}
+
+/// The impl string's words for what [`eval_view_mode`] times.
+pub fn eval_timed(view: bool) -> &'static str {
+    if view {
+        "timed: ModifierStack::evaluate_view (stack evaluated to a readable result: positions over the shared topology; the untimed to_mesh() builds the output mesh)"
+    } else {
+        "timed: ModifierStack::evaluate (stack evaluated and its result built as a mesh of its own)"
+    }
+}
+
+/// Evaluates `st` on `m` under `timed` (the view or the mesh path, see
+/// [`eval_view_mode`]); the time, the stage reports and the result mesh
+/// (built after the clock in the view path).
+pub fn timed_eval(
+    st: &ModifierStack,
+    m: &Mesh,
+    view: bool,
+    before: impl FnOnce(),
+) -> (f64, Vec<meshforge::modifiers::StageInfo>, Mesh) {
+    if view {
+        let (t, ev) = timed(|| {
+            before();
+            st.evaluate_view(m)
+        });
+        let out = ev.to_mesh();
+        (t, ev.stages, out)
+    } else {
+        let (t, ev) = timed(|| {
+            before();
+            st.evaluate(m)
+        });
+        let out: Mesh = Arc::try_unwrap(ev.mesh).unwrap_or_else(|a| (*a).clone());
+        (t, ev.stages, out)
+    }
+}
+
 /// Ops of this module (`None`: not ours).
 pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> {
     if op != "deform_modifier" {
@@ -78,20 +129,23 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
         }
         kind.validate()
             .map_err(|e| format!("op_params.modifier.{}: {}", e.field, e.reason))?;
+        let view = eval_view_mode(p)?;
         Ok((
-            "meshforge::modifiers::ModifierStack::evaluate of one deform modifier (simple_deform, lattice or wave; positions only, topology kept); fresh stack, no cache".into(),
+            format!(
+                "meshforge::modifiers::ModifierStack of one deform modifier (simple_deform, lattice or wave; positions only, topology kept); fresh stack, no cache; {}",
+                eval_timed(view)
+            ),
             Box::new(move |m: Mesh| {
                 let mut st = ModifierStack::new();
                 st.push(kind.clone());
-                let (t, ev) = timed(|| st.evaluate(&m));
-                let s = &ev.stages[0];
+                let (t, stages, out) = timed_eval(&st, &m, view, || ());
+                let s = &stages[0];
                 if let Some(e) = &s.error {
                     return Err(format!("stage failed: {e}"));
                 }
                 if !s.warnings.is_empty() {
                     return Err(format!("stage warned: {:?}", s.warnings));
                 }
-                let out: Mesh = Arc::try_unwrap(ev.mesh).unwrap_or_else(|a| (*a).clone());
                 // Untimed breakdown of the stack's evaluation (median of 5
                 // each): the base mesh's content hash (the cache key), the
                 // copy of the base mesh, and the deform itself in place.

@@ -1501,17 +1501,18 @@ impl Modifier for ModifierKind {
 
 impl ModifierKind {
     /// True if this stage only moves vertices and runs on positions alone
-    /// ([`StageMesh`]): simple_deform, lattice, smooth, cast, a wave that
-    /// does not move along vertex normals and a shrinkwrap that does not
-    /// project along them. Those two read the input's vertex normals, so
-    /// they take the whole-mesh path like every other kind.
+    /// ([`StageMesh`]): simple_deform, lattice, wave, smooth, cast and a
+    /// shrinkwrap with valid options. A wave along normals and a shrinkwrap
+    /// projecting along them read the input's vertex normals, computed from
+    /// its topology and positions (`ops::vertex_normals_at`, the same bits
+    /// as the input mesh's `vertex_normals`).
     fn moves_positions_only(&self) -> bool {
         match self {
             ModifierKind::SimpleDeform(_)
             | ModifierKind::Lattice(_)
+            | ModifierKind::Wave(_)
             | ModifierKind::Smooth { .. }
             | ModifierKind::Cast { .. } => true,
-            ModifierKind::Wave(p) => !p.along_normals,
             ModifierKind::Shrinkwrap { .. } => wrap_on_positions(self),
             _ => false,
         }
@@ -1831,10 +1832,11 @@ fn shrinkwrap_on_positions(
     t: Topo<'_>,
     pos: &mut [Point3],
     operand: &Operand,
+    normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
 ) -> Result<(ModifierOutput, bool), String> {
     let mut strip = false;
     let out = shrinkwrap_stage(kind, operand, |target, o, name, out| {
-        let r = super::shrinkwrap::shrinkwrap_pos(t, pos, target, o);
+        let r = super::shrinkwrap::shrinkwrap_pos(t, pos, target, o, normals);
         strip = wrap_report(&r, t.live, name, out);
         Ok(())
     })?;
@@ -1853,12 +1855,13 @@ fn shrinkwrap_on_positions(
     _t: Topo<'_>,
     _pos: &mut [Point3],
     _operand: &Operand,
+    _normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
 ) -> Result<(ModifierOutput, bool), String> {
     Err("shrinkwrap modifiers need one of meshforge's `cloth`, `command`, `weights`, `boolean` or `decimate` features (for the closest-point queries)".into())
 }
 
 /// True if a shrinkwrap stage can run on positions alone: the wrap is
-/// built in, the options are valid and it needs no vertex normals.
+/// built in and the options are valid.
 #[cfg(any(
     feature = "cloth",
     feature = "weights",
@@ -1867,8 +1870,7 @@ fn shrinkwrap_on_positions(
     feature = "decimate"
 ))]
 fn wrap_on_positions(kind: &ModifierKind) -> bool {
-    kind.wrap_options()
-        .is_ok_and(|o| !super::shrinkwrap::wrap_needs_normals(&o))
+    kind.wrap_options().is_ok()
 }
 
 #[cfg(not(any(
@@ -2022,6 +2024,93 @@ pub struct Evaluation {
     pub mesh: Arc<Mesh>,
     /// One report per entry, in stack order.
     pub stages: Vec<StageInfo>,
+}
+
+/// Result of [`ModifierStack::evaluate_view`]: the stage reports and the
+/// evaluated result, read without building it as a mesh of its own.
+///
+/// # How long it lives
+/// The view borrows the stack and the base mesh it was evaluated from
+/// (lifetime `'a`), so neither can be edited while it lives: the borrow
+/// checker refuses `entries_mut`, `push`, `apply_all` or any `&mut` use of
+/// the base until the view is dropped. It holds its own share of the
+/// result's buffers, so clearing or refilling the stack's cache does not
+/// change it. References it hands out (`topology()`, `positions()`,
+/// [`mesh_view`](Self::mesh_view)) borrow the view: drop them with it, and
+/// call [`to_mesh`](Self::to_mesh) / [`into_mesh`](Self::into_mesh) for a
+/// mesh that outlives it.
+#[derive(Clone, Debug)]
+pub struct EvaluationView<'a> {
+    base: &'a Mesh,
+    result: StageMesh,
+    /// One report per entry, in stack order (as [`Evaluation::stages`]).
+    pub stages: Vec<StageInfo>,
+    _stack: core::marker::PhantomData<&'a ModifierStack>,
+}
+
+impl<'a> EvaluationView<'a> {
+    /// The result's topology, positions and counts, read in place.
+    pub fn mesh_view(&self) -> crate::mesh::MeshView<'_> {
+        crate::mesh::MeshView::new(self.topology(), self.positions())
+            .expect("a stage's positions have one entry per vertex slot")
+    }
+
+    /// The mesh whose topology, layers and skin weights the result has
+    /// (the last stage that changed topology, or the base). Its positions
+    /// are the result's only when [`as_mesh`](Self::as_mesh) is `Some`; and
+    /// when [`shading_dropped`](Self::shading_dropped), its stored normals
+    /// and tangents are not the result's.
+    pub fn topology(&self) -> &Mesh {
+        self.result.topo(self.base)
+    }
+
+    /// The result's positions, by vertex slot.
+    pub fn positions(&self) -> &[Point3] {
+        self.result.positions(self.base)
+    }
+
+    /// True if the result has no stored normals and tangents where
+    /// [`topology`](Self::topology) has them: a stage moved the vertices
+    /// and dropped the first `NORMAL` and `TANGENT` layer of the vertex and
+    /// corner domains (as the modifiers do on a mesh).
+    pub fn shading_dropped(&self) -> bool {
+        self.result.strip
+    }
+
+    /// The result itself when it is a whole mesh already (no stage moved
+    /// vertices after the last one that changed topology).
+    pub fn as_mesh(&self) -> Option<&Mesh> {
+        self.result.is_whole().then(|| self.topology())
+    }
+
+    /// Live vertices of the result.
+    pub fn num_vertices(&self) -> usize {
+        self.topology().num_vertices()
+    }
+
+    /// Live faces of the result.
+    pub fn num_faces(&self) -> usize {
+        self.topology().num_faces()
+    }
+
+    /// The result's bounding box ([`Mesh::bounding_box`]).
+    pub fn bounding_box(&self) -> Option<crate::math::Aabb> {
+        self.mesh_view().bounding_box()
+    }
+
+    /// The result as a mesh of its own: the same mesh
+    /// [`ModifierStack::evaluate`] returns (equal, with the same content
+    /// hash). Does not touch the stack's cache.
+    pub fn to_mesh(&self) -> Mesh {
+        self.result.to_mesh(self.base)
+    }
+
+    /// [`to_mesh`](Self::to_mesh), taking the view's buffers when no one
+    /// else holds them.
+    pub fn into_mesh(self) -> Mesh {
+        let m = self.result.into_arc(self.base);
+        Arc::try_unwrap(m).unwrap_or_else(|m| (*m).clone())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2410,14 +2499,27 @@ impl ModifierStack {
         }
         let t = Topo::of(topo);
         let mut pos = super::moved::copy(input.positions(base));
+        // The input's vertex normals, for the kinds that read them: the
+        // input's topology with the positions they are handed (the input's).
+        let normals = |p: &[Point3]| crate::ops::vertex_normals_at(topo, p);
         let r = match kind {
             ModifierKind::Shrinkwrap { target, .. } => {
-                shrinkwrap_on_positions(kind, t, &mut pos, &self.operand(target).0)
+                shrinkwrap_on_positions(kind, t, &mut pos, &self.operand(target).0, normals)
             }
             k => k
                 .validate()
                 .map_err(|e| format!("{}: {}", e.field, e.reason))
-                .and_then(|()| k.move_body(t, &mut pos)),
+                .and_then(|()| match k {
+                    ModifierKind::Wave(p) if p.along_normals => {
+                        let r = super::deform::wave_pos_with(t, &mut pos, p, normals)?;
+                        let out = ModifierOutput {
+                            warnings: r.warnings,
+                            ..ModifierOutput::default()
+                        };
+                        Ok((out, r.moved))
+                    }
+                    k => k.move_body(t, &mut pos),
+                }),
         };
         Some(r.map(|(out, strip)| {
             let s = StageMesh {
@@ -2571,12 +2673,64 @@ impl ModifierStack {
 
     /// Evaluates the first `n` entries only.
     pub fn evaluate_until(&self, base: &Mesh, n: usize) -> Evaluation {
+        let (result, stages) = self.run(base, n, true);
+        let mesh = match result {
+            Some(StageMesh {
+                over: Some(m),
+                pos: None,
+                strip: false,
+            }) => m,
+            _ => Arc::new(base.clone()),
+        };
+        Evaluation { mesh, stages }
+    }
+
+    /// Evaluates the stack on `base` like [`evaluate`](Self::evaluate) (same
+    /// stages, same cache), without building the result as a mesh of its
+    /// own: when the last stages only move vertices, the result is their
+    /// positions over the mesh of the last stage that changed topology (or
+    /// `base`), read through [`EvaluationView`]. For callers that only read
+    /// the result (export, preview buffers, bounds, counts);
+    /// [`EvaluationView::to_mesh`] builds the same mesh `evaluate` returns.
+    ///
+    /// The view borrows `self` and `base`: neither can change while it
+    /// lives (no edit of the stack's entries, no edit of `base`), so the
+    /// view always shows the evaluation it came from. A later `evaluate` of
+    /// this stack may put the built result in the cache; a view taken
+    /// before stays valid and equal.
+    pub fn evaluate_view<'a>(&'a self, base: &'a Mesh) -> EvaluationView<'a> {
+        self.evaluate_view_until(base, self.entries.len())
+    }
+
+    /// [`evaluate_view`](Self::evaluate_view) of the first `n` entries only.
+    pub fn evaluate_view_until<'a>(&'a self, base: &'a Mesh, n: usize) -> EvaluationView<'a> {
+        let (result, stages) = self.run(base, n, false);
+        EvaluationView {
+            base,
+            result: result.unwrap_or_default(),
+            stages,
+            _stack: core::marker::PhantomData,
+        }
+    }
+
+    /// The evaluation of the first `n` entries: the result (`None`: no
+    /// enabled stage, the result is `base`) and the stage reports. With
+    /// `build`, a result that is not a whole mesh is built once and kept
+    /// as the last stage's cache entry (what [`evaluate`](Self::evaluate)
+    /// returns); without, it stays as the stage left it.
+    fn run(&self, base: &Mesh, n: usize, build: bool) -> (Option<StageMesh>, Vec<StageInfo>) {
         let n = n.min(self.entries.len());
         let mut cache = match self.cache.lock() {
             Ok(c) => c,
             Err(p) => p.into_inner(),
         };
-        let mut key = mesh_content_hash(base);
+        // The chained keys start from the base's content hash; with no
+        // enabled stage no key is needed (the result is the base).
+        let mut key = if self.entries[..n].iter().any(|e| e.enabled) {
+            mesh_content_hash(base)
+        } else {
+            0
+        };
         if let Some(l) = self.face_limit() {
             key = chain(key, 0x6c69_6d69_7400_0000 ^ l as u64);
         }
@@ -2663,14 +2817,8 @@ impl ModifierStack {
             cur = Some(c.mesh.clone());
             keep.push(c);
         }
-        let mesh = match cur {
-            None => Arc::new(base.clone()),
-            Some(StageMesh {
-                over: Some(m),
-                pos: None,
-                strip: false,
-            }) => m,
-            Some(s) => {
+        let result = match cur {
+            Some(s) if build && !(s.over.is_some() && s.is_whole()) => {
                 // The result needs a mesh of its own: build it once and keep
                 // it as the last stage's entry (`cur` is that entry's), so
                 // the next evaluation returns it as is.
@@ -2678,8 +2826,9 @@ impl ModifierStack {
                 let last = keep.last_mut().expect("the last stage is kept");
                 let m = std::mem::take(&mut last.mesh).into_arc(base);
                 last.mesh = StageMesh::full(m.clone());
-                m
+                Some(StageMesh::full(m))
             }
+            r => r,
         };
         // Keep this evaluation's stages, plus older ones up to a small cap
         // (so toggling back and forth stays cheap).
@@ -2692,7 +2841,7 @@ impl ModifierStack {
             }
         }
         *cache = keep;
-        Evaluation { mesh, stages }
+        (result, stages)
     }
 
     /// Applies entry `index` alone to `base` (like applying a modifier in

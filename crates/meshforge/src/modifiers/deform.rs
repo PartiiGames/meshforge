@@ -655,6 +655,23 @@ pub fn wave(mesh: &mut Mesh, w: &WaveParams) -> Result<DeformReport, String> {
     Ok(rep)
 }
 
+/// [`wave`] on positions `pos` over topology `t`: `normals` gives the
+/// vertex normals of the input positions it is handed, called exactly when
+/// [`wave`] computes them (the wave moves along normals and will move
+/// vertices). Stored normals are the caller's (strip them when `moved`).
+pub(crate) fn wave_pos_with(
+    t: Topo<'_>,
+    pos: &mut [Point3],
+    w: &WaveParams,
+    normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+) -> Result<DeformReport, String> {
+    let normals = match wave_check(w, t.live)? {
+        None if w.along_normals => Some(normals(pos)),
+        _ => None,
+    };
+    wave_pos(t, pos, w, normals.as_deref())
+}
+
 /// The wave's checks before it moves anything: an error, `Some(warning)`
 /// when nothing moves, `None` when it runs.
 fn wave_check(w: &WaveParams, live: usize) -> Result<Option<String>, String> {

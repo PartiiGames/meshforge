@@ -54,7 +54,7 @@ pub use solidify::{
 };
 pub use stack::{
     array_options, is_limit_refusal, mesh_content_hash, predict_boolean_faces, ArrayExtra, AxisArg,
-    BooleanModifierMode, Evaluation, ModAxis, Modifier, ModifierEntry, ModifierKind,
+    BooleanModifierMode, Evaluation, EvaluationView, ModAxis, Modifier, ModifierEntry, ModifierKind,
     ModifierOutput, ModifierParamError, ModifierStack, Operand, StageInfo,
 };
 pub use wireframe::{

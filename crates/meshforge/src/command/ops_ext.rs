@@ -415,7 +415,9 @@ impl Session {
                 None => None,
             };
             let mut mesh = if apply_modifiers {
-                std::sync::Arc::unwrap_or_clone(o.evaluated())
+                // Built once from the stack's stages, not copied out of the
+                // cache (the same mesh as `evaluated()`).
+                o.evaluated_view().into_mesh()
             } else {
                 o.mesh.clone()
             };
@@ -633,21 +635,34 @@ impl Session {
                 ));
             }
         }
-        let meshes: Vec<std::sync::Arc<Mesh>> = idxs
+        // What each object writes: its posed mesh, its evaluated stack read
+        // in place (no mesh built for it), or its cage.
+        enum Src<'a> {
+            Posed(Box<Mesh>),
+            Evaluated(crate::modifiers::EvaluationView<'a>),
+            Cage(&'a Mesh),
+        }
+        let srcs: Vec<Src> = idxs
             .iter()
             .map(|&i| {
                 let o = &self.objects[i];
-                if posed {
-                    self.display_of(o)
-                } else if apply_modifiers {
-                    o.evaluated()
-                } else {
-                    std::sync::Arc::new(o.mesh.clone())
+                let shown = if posed { self.posed_of(o) } else { None };
+                match shown {
+                    Some(m) => Src::Posed(Box::new(m)),
+                    None if apply_modifiers => Src::Evaluated(o.evaluated_view()),
+                    None => Src::Cage(&o.mesh),
                 }
             })
             .collect();
-        let refs: Vec<&Mesh> = meshes.iter().map(|m| &**m).collect();
-        let stl = crate::io::stl::export_stl(&refs, z_up).map_err(|e| CommandError::Export {
+        let refs: Vec<crate::MeshView> = srcs
+            .iter()
+            .map(|s| match s {
+                Src::Posed(m) => crate::MeshView::of(m),
+                Src::Evaluated(v) => v.mesh_view(),
+                Src::Cage(m) => crate::MeshView::of(m),
+            })
+            .collect();
+        let stl = crate::io::stl::export_stl_views(&refs, z_up).map_err(|e| CommandError::Export {
             reason: format!("{e}; export fewer objects or decimate them"),
         })?;
         let tris = (stl.len() - 84) / 50;

@@ -25,7 +25,7 @@
 
 use crate::hash::FxBuild;
 use crate::math::{cross, normalize, sub, Point3};
-use crate::mesh::{BuildError, Mesh};
+use crate::mesh::{BuildError, Mesh, MeshView};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -935,7 +935,16 @@ pub fn stl_triangles_checked(meshes: &[&Mesh]) -> Result<usize, StlError> {
 ///
 /// Same bytes as [`export_stl_to`], collected in memory.
 pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
-    let n = stl_triangles_checked(meshes)?;
+    let views: Vec<MeshView> = meshes.iter().map(|m| MeshView::of(m)).collect();
+    export_stl_views(&views, z_up)
+}
+
+/// [`export_stl`] of mesh views (e.g. an evaluated modifier stack's
+/// `EvaluationView::mesh_view`): the same bytes as `export_stl` of the
+/// meshes the views stand for ([`MeshView::to_mesh`]).
+pub fn export_stl_views(meshes: &[MeshView], z_up: bool) -> Result<Vec<u8>, StlError> {
+    let tops: Vec<&Mesh> = meshes.iter().map(|v| v.topology()).collect();
+    let n = stl_triangles_checked(&tops)?;
     let mut out = Vec::with_capacity(stl_size(n));
     // Writing to a Vec fails only on a triangle count mismatch.
     write_stl(meshes, z_up, n, &mut out).map_err(|e| {
@@ -960,9 +969,20 @@ pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
 pub fn export_stl_to<W: std::io::Write>(
     meshes: &[&Mesh],
     z_up: bool,
+    w: W,
+) -> std::io::Result<usize> {
+    let views: Vec<MeshView> = meshes.iter().map(|m| MeshView::of(m)).collect();
+    export_stl_views_to(&views, z_up, w)
+}
+
+/// [`export_stl_to`] of mesh views: the same bytes as [`export_stl_views`].
+pub fn export_stl_views_to<W: std::io::Write>(
+    meshes: &[MeshView],
+    z_up: bool,
     mut w: W,
 ) -> std::io::Result<usize> {
-    let n = stl_triangles_checked(meshes)
+    let tops: Vec<&Mesh> = meshes.iter().map(|v| v.topology()).collect();
+    let n = stl_triangles_checked(&tops)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     write_stl(meshes, z_up, n, &mut w)?;
     w.flush()?;
@@ -972,7 +992,7 @@ pub fn export_stl_to<W: std::io::Write>(
 /// Writes the header for `n` triangles and every face's triangles, in face
 /// slot order (the order of [`Mesh::to_triangles`]).
 fn write_stl<W: std::io::Write>(
-    meshes: &[&Mesh],
+    meshes: &[MeshView],
     z_up: bool,
     n: usize,
     w: &mut W,
@@ -990,11 +1010,11 @@ fn write_stl<W: std::io::Write>(
     let mut scratch = Vec::new();
     let conv = |p: Point3| if z_up { [p[0], -p[2], p[1]] } else { p };
     let mut written = 0usize;
-    for m in meshes {
-        let pos = &m.pos;
+    for v in meshes {
+        let (m, pos) = (v.topology(), v.positions());
         for f in m.faces() {
             tris.clear();
-            m.triangulate_face_into(f, &mut tris, &mut scratch);
+            m.triangulate_face_into_at(f, pos, &mut tris, &mut scratch);
             for t in &tris {
                 let [a, b, c] = t.map(|h| conv(pos[m.he[h.index()].from as usize]));
                 let nrm = cross(sub(b, a), sub(c, a));
@@ -1103,7 +1123,7 @@ mod tests {
     fn triangle_count_mismatch_is_an_error() {
         let cube = Mesh::cube(1.0);
         let mut out = Vec::new();
-        let e = write_stl(&[&cube], false, 13, &mut out).unwrap_err();
+        let e = write_stl(&[MeshView::of(&cube)], false, 13, &mut out).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
         let inner = e.get_ref().and_then(|x| x.downcast_ref::<StlError>()).unwrap();
         assert!(matches!(inner, StlError::InvalidMesh { .. }), "{inner}");

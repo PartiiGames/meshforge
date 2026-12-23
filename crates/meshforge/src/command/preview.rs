@@ -2,7 +2,7 @@
 //! straight from the half-edge mesh without JSON.
 
 use crate::attr::{AttrDomain, UV0};
-use crate::Mesh;
+use crate::{Mesh, MeshView};
 
 /// Triangle buffers for one object.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,14 +27,22 @@ pub struct PreviewBuffers {
 /// * `flat = false`: one render vertex per vertex slot with angle-weighted
 ///   smooth normals (deleted slots stay as unused entries). No UVs.
 pub fn preview_buffers(mesh: &Mesh, flat: bool) -> PreviewBuffers {
-    let tris = mesh.triangulate();
+    preview_buffers_view(MeshView::of(mesh), flat)
+}
+
+/// [`preview_buffers`] of a mesh view (e.g. an evaluated modifier stack's
+/// [`crate::modifiers::EvaluationView::mesh_view`]): the same buffers as
+/// `preview_buffers` of the mesh the view stands for, built without it.
+pub fn preview_buffers_view(view: MeshView<'_>, flat: bool) -> PreviewBuffers {
+    let mesh = view.topology();
+    let tris = view.triangulate();
     let tri_faces: Vec<u32> = tris
         .iter()
         .map(|t| mesh.face(t[0]).map_or(u32::MAX, |f| f.raw()))
         .collect();
-    let pos = mesh.positions();
+    let pos = view.positions();
     if flat {
-        let fnorm = mesh.face_normals();
+        let fnorm = view.face_normals();
         let uv = mesh.attr(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2());
         let n = tris.len() * 3;
         let mut positions = Vec::with_capacity(n * 3);
@@ -58,7 +66,7 @@ pub fn preview_buffers(mesh: &Mesh, flat: bool) -> PreviewBuffers {
             tri_faces,
         }
     } else {
-        let vn = mesh.vertex_normals();
+        let vn = view.vertex_normals();
         PreviewBuffers {
             positions: pos.iter().flatten().copied().collect(),
             normals: vn.iter().flatten().copied().collect(),
