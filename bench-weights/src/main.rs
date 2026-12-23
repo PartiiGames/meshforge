@@ -55,6 +55,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 mod crease;
+mod drape;
 mod det;
 
 struct Counting;
@@ -758,6 +759,10 @@ fn main() {
             "--dump-weights" => dump_weights = true,
             "--det-hash" => {
                 det::run();
+                return;
+            }
+            "--drape" => {
+                drape::run_cli(&args.collect::<Vec<_>>());
                 return;
             }
             "--crease" => {

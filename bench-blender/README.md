@@ -659,6 +659,7 @@ Five `op: "cloth"` cases (phase `drape-s1`) measure draping before any drape-spe
 **Quality keys** (`cloth_quality.rs`, on top of the cloth rows' checks):
 - `quality.body_crossings`: each side's cloth/collider triangle pairs that pass through each other (`ops::fit::poke_through`, summed over the colliders). Judged: ours more than Blender's is worse.
 - `quality.at_rest`: each side's rest frame (the same rms-speed rule as the cloth rows). Judged: ours not at rest within the run is worse.
+- `quality.layers` (`[{path, offset}]`, OBJs in the repository turned Z up like `obj_zup`): the layer under the garment, the CC0 base layer on the poncho rows. Reported (not judged), the same on both sides: the **show-through** share, the garment's area (per triangle, at its centroid) that lies closer to the body than the layer there plus the clearance (`op_params.thickness`), or closer than the clearance where no layer covers the body (the layer covers a body point when its closest point is within 1.5 cm). The solvers collide with the bare body only, so the drawn layer can show through a garment that has no body crossing.
 
 The strain gate is the cloth rows' gate, unchanged (p95 strain no worse than Blender's or under 1 %). Hausdorff to Blender's rest shape is reported, not judged.
 
