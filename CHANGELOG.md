@@ -25,6 +25,13 @@ For game code written against rc.1, the short upgrade guide is
   rest result as a GLB for `meshforge preview` (bodies only as a grey
   stand-in wearing the CC0 base layer). See bench-blender/README.md,
   "Drape rows".
+- **Drape show-through** (bench only; the library is unchanged): the
+  opt-in `quality.layers` key reports, the same on both sides, the share
+  of the garment's area where the layer under it (the CC0 base layer on
+  the poncho rows) shows through or lies closer than the clearance. A new
+  row `cloth_drape_body_poncho_5k_cq5_layer` (phase `drape-s1b`) makes the
+  base layer a collider as well as the body. The `bench-weights --drape`
+  lab runs the poncho and cape one setting at a time (native and wasm).
 - **Bench inputs on a fresh clone**: `meshforge-bench` now makes every
   input the selected rows read before the first case (untimed): the
   written inputs (`weights_body`, textured and animated GLBs, hair-card

@@ -1,4 +1,4 @@
-//! Drape lab (`--drape [all|wasm] [--out DIR]`, wave 5 S1b): the drape rows'
+//! Drape lab (`--drape [all|wasm|r2|r2wasm] [--out DIR]`, wave 5 S1b): the drape rows'
 //! poncho and cape, built and calibrated exactly as meshforge-bench builds
 //! them (bench-blender/cases.json `cloth_drape_*`, `cloth.rs`
 //! `blender_material`), run with one setting changed at a time, from public
@@ -20,7 +20,7 @@
 //! wearing the CC0 base layer (`shorts.obj`, `top.obj`).
 
 use meshforge::ops::cloth::{
-    crossings_triangles_capped, ClothCollider, ClothOptions, ClothSim, SelfExclusion, UntangleOptions,
+    crossings_triangles_capped, ClothCollider, ClothOptions, ClothRest, ClothSim, SelfExclusion, UntangleOptions,
     CROSSING_MAX_TESTS,
 };
 use meshforge::ops::fit::{poke_through, FitTarget, PokeOptions};
@@ -209,10 +209,22 @@ struct Run {
 /// Runs up to `frames` frames (stops `stop_extra` frames after the max-speed
 /// rest frame when `stop` is set).
 fn run(sc: &Scene, o: &ClothOptions, frames: usize, stop: bool) -> Run {
+    run_from(sc, o, frames, stop, None)
+}
+
+/// [`run`] from a warm start: `warm` positions (by vertex slot), at rest in
+/// the flat pattern (`ClothRest::from_positions`), zero velocity.
+fn run_from(sc: &Scene, o: &ClothOptions, frames: usize, stop: bool, warm: Option<&[Point3]>) -> Run {
     let t0 = Instant::now();
     let cs: Vec<ClothCollider> = sc.cols.iter().map(|c| ClothCollider::new(c).unwrap()).collect();
     let refs: Vec<&ClothCollider> = cs.iter().collect();
-    let mut sim = ClothSim::new(&sc.cloth, &sc.pins, o).expect("sim");
+    let mut sim = match warm {
+        None => ClothSim::new(&sc.cloth, &sc.pins, o).expect("sim"),
+        Some(w) => {
+            let rest = ClothRest::from_positions(sc.cloth.positions().to_vec());
+            ClothSim::with_rest(&with_pos(&sc.cloth, w), &rest, &sc.pins, o).expect("sim warm")
+        }
+    };
     let mut pinned = vec![false; sc.cloth.vertex_slots()];
     for &p in &sc.pins {
         pinned[p as usize] = true;
@@ -437,6 +449,12 @@ fn write_glb(out: &Path, name: &str, sc: &Scene, pos: &[Point3]) {
 /// its (radius, angle) in the coarse polar grid, bilinear on the deformed
 /// coarse quad, then pushed out of the body to the clearance.
 fn embed(fine: &Scene, cpos: &[Point3], (cr, cs): (u32, u32)) -> (Vec<Point3>, usize) {
+    embed_out(fine, cpos, (cr, cs), &[])
+}
+
+/// [`embed`], then also pushed out of each `extra` surface (outward faces)
+/// to the clearance.
+fn embed_out(fine: &Scene, cpos: &[Point3], (cr, cs): (u32, u32), extra: &[&FitTarget]) -> (Vec<Point3>, usize) {
     let (r0, r1) = (0.12f64, 0.55f64);
     let rest = fine.cloth.positions();
     let mut out = Vec::with_capacity(rest.len());
@@ -457,7 +475,7 @@ fn embed(fine: &Scene, cpos: &[Point3], (cr, cs): (u32, u32)) -> (Vec<Point3>, u
         out.push(std::array::from_fn(|k| (0..4).map(|i| w[i] * q[i][k] as f64).sum::<f64>() as f32));
     }
     let mut pushed = 0;
-    if let Some(b) = &fine.body {
+    for b in fine.body.iter().chain(extra.iter().copied()) {
         for q in out.iter_mut() {
             if let Some((s, sp)) = b.signed_distance(*q) {
                 if s < T {
@@ -480,6 +498,15 @@ pub fn run_cli(args: &[String]) {
         std::fs::create_dir_all(o).expect("out dir");
     }
     let only_wasm = args.iter().any(|a| a == "wasm");
+    if args.iter().any(|a| a == "r2" || a == "r2wasm") {
+        let glb = |name: &str, sc: &Scene, p: &[Point3]| {
+            if let Some(o) = &out {
+                write_glb(o, name, sc, p);
+            }
+        };
+        r2(&dir, args.iter().any(|a| a == "r2wasm"), &glb);
+        return;
+    }
     let pon = poncho(&dir, 32, 160);
     println!("{}", layer_offsets(&pon));
     let glb = |name: &str, sc: &Scene, p: &[Point3]| {
@@ -609,5 +636,159 @@ pub fn run_cli(args: &[String]) {
         o.damping *= d;
         let r = run(&pon, &o, 480, true);
         print(name, &pon, &r, "");
+    }
+}
+
+/// The layer (top + shorts) as an outward-facing collider mesh.
+fn layer_mesh(sc: &Scene) -> Mesh {
+    sc.layer.as_ref().expect("layer").0.clone()
+}
+
+/// Wave 5 S1b round 2: the coarse poncho converged (64 and 128 substeps)
+/// with the fine one embedded; two convergence aids on the fine poncho
+/// (Chebyshev, Wang 2015; a coarse-to-fine warm start, after Müller 2008
+/// "Hierarchical Position Based Dynamics"); rest for the converged runs
+/// (damping x4, up to 20 s, max-speed rule); and show-through with the base
+/// layer as a collider or clearance from its offset. `wasm_only`: the
+/// coarse-embed timings only.
+fn r2(dir: &Path, wasm_only: bool, glb: &dyn Fn(&str, &Scene, &[Point3])) {
+    let pon = poncho(dir, 32, 160);
+    let coarse = poncho(dir, 16, 96);
+    let base5 = bench_opts(&pon.cloth, 5);
+    let co = bench_opts(&coarse.cloth, 5);
+    let lt = pon.layer.as_ref().map(|(_, t)| t).expect("layer");
+    // Coarse runs, one change at a time from the coarse base, each with
+    // the fine poncho embedded (pushed out of the body; with the layer as
+    // collider also out of the layer).
+    type Tweak = fn(&mut ClothOptions);
+    let coarse_v: Vec<(&str, Tweak, usize, bool, bool)> = vec![
+        ("c1k6_sub32_96f", |_| {}, 96, false, false),
+        ("c1k6_sub64_96f", |o| o.substeps = 64, 96, false, false),
+        ("c1k6_sub128_96f", |o| o.substeps = 128, 96, false, false),
+        ("c1k6_iter4_96f", |o| o.solver_iterations = 4, 96, false, false),
+        ("c1k6_sub64_damp4_rest", |o| {
+            o.substeps = 64;
+            o.damping *= 4.0
+        }, 480, true, false),
+        ("c1k6_sub128_damp4_rest", |o| {
+            o.substeps = 128;
+            o.damping *= 4.0
+        }, 480, true, false),
+        ("c1k6_sub64_damp4_layer_rest", |o| {
+            o.substeps = 64;
+            o.damping *= 4.0
+        }, 480, true, true),
+        ("c1k6_sub64_damp4_thick12_rest", |o| {
+            o.substeps = 64;
+            o.damping *= 4.0;
+            o.thickness = 0.012
+        }, 480, true, false),
+    ];
+    for (name, tw, frames, stop, layer) in coarse_v {
+        if wasm_only && stop {
+            continue;
+        }
+        let mut o = co.clone();
+        tw(&mut o);
+        let mut sc = poncho(dir, 16, 96);
+        let mut fine = poncho(dir, 32, 160);
+        if layer {
+            sc.cols.push(layer_mesh(&sc));
+            fine.cols.push(layer_mesh(&fine));
+        }
+        let r = run(&sc, &o, frames, stop);
+        print(name, &sc, &r, "");
+        glb(name, &sc, &r.pos);
+        let t = Instant::now();
+        let extra: Vec<&FitTarget> = if layer { vec![lt] } else { vec![] };
+        let (fp, pushed) = embed_out(&fine, &r.pos, (16, 96), &extra);
+        let ms_embed = t.elapsed().as_secs_f64() * 1000.0;
+        let fake = Run { pos: fp.clone(), ms: r.ms + ms_embed, frames: r.frames, rest_max: r.rest_max, ..Default::default() };
+        let en = format!("{name}_embed5k");
+        print(&en, &fine, &fake, &format!(",\"ms_embed\":{ms_embed:.1},\"pushed_out\":{pushed}"));
+        glb(&en, &fine, &fp);
+    }
+    if wasm_only {
+        return;
+    }
+    // Fine poncho, 240 frames: Chebyshev (Wang 2015) at the same iteration
+    // counts as plain iterations.
+    let fine_v: Vec<(&str, Tweak)> = vec![
+        ("p_iter3", |o| o.solver_iterations = 3),
+        ("p_iter3_cheb0.9", |o| {
+            o.solver_iterations = 3;
+            o.chebyshev_rho = 0.9
+        }),
+        ("p_iter4_cheb0.9", |o| {
+            o.solver_iterations = 4;
+            o.chebyshev_rho = 0.9
+        }),
+        ("p_iter4_cheb0.97", |o| {
+            o.solver_iterations = 4;
+            o.chebyshev_rho = 0.97
+        }),
+    ];
+    for (name, tw) in fine_v {
+        let mut o = base5.clone();
+        tw(&mut o);
+        let r = run(&pon, &o, 240, false);
+        print(name, &pon, &r, "");
+        glb(name, &pon, &r.pos);
+    }
+    // Coarse-to-fine warm start: the coarse poncho at 64 substeps for 96
+    // frames, embedded, then the fine poncho from there at its rest (flat)
+    // with the base settings for 240 frames (state at 96 reported too).
+    {
+        let mut o = co.clone();
+        o.substeps = 64;
+        let rc = run(&coarse, &o, 96, false);
+        let (fp, _) = embed(&pon, &rc.pos, (16, 96));
+        for (name, sub) in [("p_warm_from_c1k6_sub64_base", 32u32), ("p_warm_from_c1k6_sub64_sub64", 64)] {
+            let mut of = base5.clone();
+            of.substeps = sub;
+            let r = run_from(&pon, &of, 240, false, Some(&fp));
+            print(name, &pon, &r, &format!(",\"ms_coarse\":{:.0}", rc.ms));
+            glb(name, &pon, &r.pos);
+        }
+    }
+    // Rest for the converged fine runs: damping x4, up to 20 s, stop at
+    // rest by the max-speed rule.
+    let rest_v: Vec<(&str, Tweak)> = vec![
+        ("p_sub128_damp4_rest", |o| {
+            o.substeps = 128;
+            o.damping *= 4.0
+        }),
+        ("p_iter4_damp4_rest", |o| {
+            o.solver_iterations = 4;
+            o.damping *= 4.0
+        }),
+        ("p_iter4_cheb0.9_damp4_rest", |o| {
+            o.solver_iterations = 4;
+            o.chebyshev_rho = 0.9;
+            o.damping *= 4.0
+        }),
+        ("p_iter4_damp4_thick12_rest", |o| {
+            o.solver_iterations = 4;
+            o.damping *= 4.0;
+            o.thickness = 0.012
+        }),
+    ];
+    for (name, tw) in rest_v {
+        let mut o = base5.clone();
+        tw(&mut o);
+        let r = run(&pon, &o, 480, true);
+        print(name, &pon, &r, "");
+        glb(name, &pon, &r.pos);
+    }
+    // Converged + the layer as a collider.
+    {
+        let mut sc = poncho(dir, 32, 160);
+        sc.cols.push(layer_mesh(&sc));
+        let mut o = base5.clone();
+        o.solver_iterations = 4;
+        o.damping *= 4.0;
+        let r = run(&sc, &o, 480, true);
+        print("p_iter4_damp4_layer_rest", &sc, &r, "");
+        glb("p_iter4_damp4_layer_rest", &pon, &r.pos);
     }
 }
