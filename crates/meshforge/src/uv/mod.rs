@@ -318,7 +318,7 @@ pub fn set_pins(
         }
     }
     if !pin && num_pinned(mesh, layer) == 0 {
-        mesh.remove_attr(AttrDomain::Corner, &name);
+        mesh.discard_attr(AttrDomain::Corner, &name);
     }
     changed
 }

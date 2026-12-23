@@ -298,6 +298,18 @@ impl AttrLayers {
         let i = self.layers.iter().position(|(n, _)| n == name)?;
         Some(self.layers.remove(i).1.into_inner())
     }
+    /// Removes layer `name`, dropping it: a layer still shared with a
+    /// clone is released, never copied (`remove` must copy it to return
+    /// it). True if it was there.
+    pub(crate) fn discard(&mut self, name: &str) -> bool {
+        match self.layers.iter().position(|(n, _)| n == name) {
+            Some(i) => {
+                self.layers.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
     pub(crate) fn push_default(&mut self) {
         for (_, d) in &mut self.layers {
             let n = d.len();

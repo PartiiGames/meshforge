@@ -717,10 +717,10 @@ fn flip_all(mesh: &mut Mesh) -> Result<(), String> {
 
 /// Removes stored normals and the tangents that belong to them.
 fn strip_normals(m: &mut Mesh) {
-    m.remove_attr(AttrDomain::Corner, NORMAL);
-    m.remove_attr(AttrDomain::Vertex, NORMAL);
-    m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
-    m.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
+    m.discard_attr(AttrDomain::Corner, NORMAL);
+    m.discard_attr(AttrDomain::Vertex, NORMAL);
+    m.discard_attr(AttrDomain::Corner, crate::attr::TANGENT);
+    m.discard_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 fn euler_xyz_deg(r: Vec3) -> [Vec3; 3] {
@@ -917,8 +917,8 @@ impl Modifier for ModifierKind {
                 if r.merged_vertices > 0 {
                     // Welded vertices no longer match the per-corner
                     // tangent frames baked for the old topology.
-                    mesh.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
-                    mesh.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
+                    mesh.discard_attr(AttrDomain::Corner, crate::attr::TANGENT);
+                    mesh.discard_attr(AttrDomain::Vertex, crate::attr::TANGENT);
                 }
             }
             ModifierKind::Transform {

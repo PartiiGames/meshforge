@@ -413,6 +413,13 @@ impl Mesh {
         self.layers_mut(d).insert(name, data);
         Ok(())
     }
+    /// Removes layer `name` and drops it, without copying a layer that is
+    /// still shared with a clone. True if it was there. Use this where the
+    /// removed data is not needed; [`Mesh::remove_attr`] must copy a shared
+    /// layer to return it.
+    pub(crate) fn discard_attr(&mut self, d: AttrDomain, name: &str) -> bool {
+        self.layers_mut(d).discard(name)
+    }
     /// Removes layer `name`.
     pub fn remove_attr(&mut self, d: AttrDomain, name: &str) -> Option<AttrData> {
         self.layers_mut(d).remove(name)

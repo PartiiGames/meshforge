@@ -633,7 +633,7 @@ fn ring_sum(mesh: &Mesh, v: u32, face_n: impl Fn(u32) -> Vec3) -> Vec3 {
 /// (replacing it if present).
 pub fn recompute_normals(mesh: &mut Mesh) {
     let n = vertex_normals(mesh);
-    let _ = mesh.remove_attr(AttrDomain::Vertex, NORMAL);
+    mesh.discard_attr(AttrDomain::Vertex, NORMAL);
     mesh.set_attr(AttrDomain::Vertex, NORMAL, AttrData::Vec3(n))
         .expect("one normal per vertex slot");
 }

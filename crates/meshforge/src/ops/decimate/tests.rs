@@ -474,7 +474,7 @@ fn seams_off_lets_seams_move() {
 /// sphere, one far from it.
 fn sphere_with_cards() -> (Mesh, usize) {
     let mut s = Mesh::uv_sphere(1.0, 32, 16);
-    s.remove_attr(AttrDomain::Corner, "uv0");
+    s.discard_attr(AttrDomain::Corner, "uv0");
     let mut pos: Vec<Point3> = s.positions().to_vec();
     let mut idx: Vec<u32> = s
         .triangulate()

@@ -59,6 +59,12 @@ impl<T: Clone> CowVec<T> {
             CowVec::Shared(_) => unreachable!("unshared above"),
         }
     }
+    // Panic safety: the only step that can fail is the copy (`(*a).clone()`
+    // when the Arc is still shared). Allocation failure aborts the process
+    // (Rust's default `handle_alloc_error`), and `T: Clone` here is plain
+    // data (u32, HalfEdge, bool, Span, Influence) whose clone cannot panic.
+    // Even if it did unwind, `self` is already a valid empty `Own` vector
+    // and the Arc is dropped normally, so no state is left half-built.
     #[cold]
     #[inline(never)]
     fn unshare_slow(&mut self) {
@@ -161,7 +167,13 @@ impl<'a, T: Clone> IntoIterator for &'a mut CowVec<T> {
 pub(crate) enum CowBox<T> {
     Own(T),
     Shared(Arc<T>),
-    /// Only inside `share` and `make_mut`, never observed.
+    /// Only inside `share` and `make_mut`, never observed. Panic safety:
+    /// `share` cannot fail between setting and replacing it except on
+    /// allocation failure (`Arc::new`), which aborts. `make_mut` can fail
+    /// only in the copy of a still-shared layer (`AttrData::clone`: an
+    /// allocation, which aborts; it never panics), so no unwinding path
+    /// leaves `Moving` behind. If one ever did, every accessor stops at
+    /// `unreachable!` rather than reading torn data.
     Moving,
 }
 
@@ -281,6 +293,104 @@ mod tests {
         assert_eq!(d.as_ptr(), p);
         assert_eq!(d.into_vec(), vec![7, 2, 3]);
         assert_eq!(b.into_vec(), vec![1, 2, 3]);
+    }
+
+    use crate::attr::{AttrData, AttrDomain, AttrKind, NORMAL, UV0};
+    use crate::skin::{Influence, SkinWeights};
+    use crate::Mesh;
+
+    fn shared_cube() -> Mesh {
+        let mut m = Mesh::cube(2.0);
+        m.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
+        m.add_attr(AttrDomain::Vertex, NORMAL, AttrKind::Vec3);
+        let mut w = SkinWeights::new(m.vertex_slots());
+        for v in 0..m.vertex_slots() {
+            let infl = [
+                Influence { bone: 0, weight: 0.3 },
+                Influence { bone: 1, weight: 0.5 },
+            ];
+            w.set(v, &infl).unwrap();
+        }
+        m.set_skin_weights(w).unwrap();
+        let e = m.edges().next().unwrap();
+        m.set_sharp(e, true);
+        m.share();
+        m
+    }
+
+    fn layer_ptr(m: &Mesh, d: AttrDomain, n: &str) -> *const AttrData {
+        m.attr(d, n).unwrap()
+    }
+
+    #[test]
+    fn sharp_writes_stay_on_their_side() {
+        let base = shared_cube();
+        let snap = base.clone();
+        let mut c = base.clone();
+        assert!(CowVec::ptr_eq(&c.sharp, &base.sharp));
+        let es: Vec<_> = c.edges().take(3).collect();
+        c.set_sharp(es[0], false);
+        c.set_sharp(es[2], true);
+        assert_eq!(base, snap);
+        assert!(base.is_sharp(es[0]) && !base.is_sharp(es[2]));
+        assert!(!c.is_sharp(es[0]) && c.is_sharp(es[2]));
+        // And the other way: writing the original leaves the clone alone.
+        let mut b2 = base.clone();
+        let c2 = b2.clone();
+        b2.set_sharp(es[1], true);
+        assert!(!c2.is_sharp(es[1]));
+    }
+
+    #[test]
+    fn weight_edits_on_a_clone_leave_the_original() {
+        let base = shared_cube();
+        let snap = base.clone();
+        let mut c = base.clone();
+        let r = crate::skin_edit::normalize_weights(&mut c, None, &[]).unwrap();
+        assert!(r.changed > 0);
+        let sum = |m: &Mesh, v: usize| -> f32 {
+            m.skin_weights().unwrap().get(v).iter().map(|i| i.weight).sum()
+        };
+        assert!((sum(&c, 0) - 1.0).abs() < 1e-6);
+        assert!((sum(&base, 0) - 0.8).abs() < 1e-6);
+        assert_eq!(base, snap);
+        // Unchanged layers and connectivity are still shared.
+        assert!(CowVec::ptr_eq(&c.he, &base.he));
+        assert_eq!(
+            layer_ptr(&c, AttrDomain::Corner, UV0),
+            layer_ptr(&base, AttrDomain::Corner, UV0)
+        );
+    }
+
+    #[test]
+    fn layer_add_and_remove_on_a_clone_leave_the_original() {
+        let base = shared_cube();
+        let snap = base.clone();
+        let uv = layer_ptr(&base, AttrDomain::Corner, UV0);
+        let mut c = base.clone();
+        // A new layer on the clone only.
+        c.add_attr(AttrDomain::Face, "w", AttrKind::F32);
+        // Dropping a shared layer releases it without a copy.
+        assert!(c.discard_attr(AttrDomain::Vertex, NORMAL));
+        assert!(!c.discard_attr(AttrDomain::Vertex, NORMAL));
+        // Removing one returns a copy; the original keeps its own.
+        let got = c.remove_attr(AttrDomain::Corner, UV0).unwrap();
+        assert_eq!(&got, base.attr(AttrDomain::Corner, UV0).unwrap());
+        assert!(c.attr(AttrDomain::Face, "w").is_some());
+        assert!(c.attr(AttrDomain::Vertex, NORMAL).is_none());
+        assert!(base.attr(AttrDomain::Face, "w").is_none());
+        assert!(base.attr(AttrDomain::Vertex, NORMAL).is_some());
+        assert_eq!(layer_ptr(&base, AttrDomain::Corner, UV0), uv);
+        assert_eq!(base, snap);
+        // A write to a layer the clone still shares copies that layer only.
+        let mut d = base.clone();
+        d.add_vertex([9.0, 9.0, 9.0]);
+        assert_eq!(base, snap);
+        assert_eq!(d.vertex_slots(), base.vertex_slots() + 1);
+        assert_eq!(
+            d.attr(AttrDomain::Vertex, NORMAL).unwrap().len(),
+            base.vertex_slots() + 1
+        );
     }
 
     #[test]

@@ -57,7 +57,7 @@ fn check(m: &Mesh, layer: &str) -> UvMetrics {
 #[test]
 fn sphere_unwraps_cleanly() {
     let mut m = Mesh::uv_sphere(1.0, 32, 16);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     let r = unwrap(&mut m, &UnwrapOptions::default()).unwrap();
     let met = check(&m, "uv0");
     assert_eq!(r.flipped, 0);
@@ -494,7 +494,7 @@ fn project_opts() -> UnwrapOptions {
 #[test]
 fn project_sphere_bounded_stretch() {
     let mut m = Mesh::uv_sphere(1.0, 64, 32);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     let r = unwrap(&mut m, &project_opts()).unwrap();
     let met = check(&m, "uv0");
     assert_eq!(r.charts, met.charts);

@@ -659,7 +659,7 @@ fn fur_shells_and_fins() {
     assert!(with_fins.mean_iou >= shells_only.mean_iou - 1e-6);
     assert!(with_fins.mean_iou > 0.7, "{with_fins:?}");
     // Box projection without uv0 works too.
-    ball.remove_attr(crate::attr::AttrDomain::Corner, crate::attr::UV0);
+    ball.discard_attr(crate::attr::AttrDomain::Corner, crate::attr::UV0);
     assert!(fur::shells(&ball, &o).is_ok());
     // Options are checked.
     for bad in [

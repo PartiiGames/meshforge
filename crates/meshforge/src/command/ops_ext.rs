@@ -1213,7 +1213,7 @@ impl Session {
             })
             .collect();
         for n in stray {
-            mesh.remove_attr(AttrDomain::Vertex, &n);
+            mesh.discard_attr(AttrDomain::Vertex, &n);
         }
         let names: Vec<String> = keys.iter().map(|k| k.name.clone()).collect();
         for k in keys.iter_mut() {

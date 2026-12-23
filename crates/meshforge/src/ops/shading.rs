@@ -177,7 +177,7 @@ pub fn auto_hard_edges(m: &Mesh, angle_deg: f32) -> Vec<EdgeId> {
 
 /// Removes shading state: the [`SHARP_FACE`] layer and every sharp flag.
 pub fn clear_shading(m: &mut Mesh) {
-    m.remove_attr(AttrDomain::Face, SHARP_FACE);
+    m.discard_attr(AttrDomain::Face, SHARP_FACE);
     m.clear_sharp();
 }
 
@@ -601,9 +601,9 @@ pub fn set_custom_normals(
             }
         }
     }
-    m.remove_attr(AttrDomain::Vertex, NORMAL);
-    m.remove_attr(AttrDomain::Corner, TANGENT);
-    m.remove_attr(AttrDomain::Vertex, TANGENT);
+    m.discard_attr(AttrDomain::Vertex, NORMAL);
+    m.discard_attr(AttrDomain::Corner, TANGENT);
+    m.discard_attr(AttrDomain::Vertex, TANGENT);
     m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(base))
         .unwrap_or_else(|_| unreachable!("one value per half-edge slot"));
     ensure_shading(m);
@@ -920,9 +920,9 @@ fn flip_all_in_place(m: &mut Mesh) {
             }
         }
     }
-    m.remove_attr(AttrDomain::Vertex, NORMAL);
-    m.remove_attr(AttrDomain::Corner, TANGENT);
-    m.remove_attr(AttrDomain::Vertex, TANGENT);
+    m.discard_attr(AttrDomain::Vertex, NORMAL);
+    m.discard_attr(AttrDomain::Corner, TANGENT);
+    m.discard_attr(AttrDomain::Vertex, TANGENT);
 }
 
 /// Makes the winding of `faces` (`None` = every face) consistent and points
@@ -1129,9 +1129,9 @@ fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
     out.cattrs = gather(&m.cattrs, &csrc);
     out.fattrs = gather(&m.fattrs, &fsrc);
     out.weights = m.weights.as_ref().map(|w| w.gather(&vsrc));
-    out.remove_attr(AttrDomain::Vertex, NORMAL);
-    out.remove_attr(AttrDomain::Corner, TANGENT);
-    out.remove_attr(AttrDomain::Vertex, TANGENT);
+    out.discard_attr(AttrDomain::Vertex, NORMAL);
+    out.discard_attr(AttrDomain::Corner, TANGENT);
+    out.discard_attr(AttrDomain::Vertex, TANGENT);
     let flipped_corner: Vec<bool> = (0..out.he.len())
         .map(|h| {
             let x = out.he[h];

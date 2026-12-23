@@ -189,8 +189,8 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
     // Normals and tangents of the thin surface would be carried (and be
     // wrong) on the slab.
     for d in [AttrDomain::Corner, AttrDomain::Vertex] {
-        m.remove_attr(d, NORMAL);
-        m.remove_attr(d, TANGENT);
+        m.discard_attr(d, NORMAL);
+        m.discard_attr(d, TANGENT);
     }
     if m.has_garbage() {
         m.compact();

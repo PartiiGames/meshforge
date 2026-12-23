@@ -92,7 +92,7 @@ fn layer_mut(m: &mut Mesh) -> &mut [i32] {
     if layer(m).is_none() {
         let n = m.face_slots();
         // A non-integer layer of that name (from an import) is replaced.
-        m.remove_attr(AttrDomain::Face, TAG_LAYER);
+        m.discard_attr(AttrDomain::Face, TAG_LAYER);
         let _ = m.set_attr(AttrDomain::Face, TAG_LAYER, AttrData::I32(vec![0; n]));
     }
     m.attr_mut(AttrDomain::Face, TAG_LAYER)
@@ -186,7 +186,7 @@ pub(crate) fn set(m: &mut Mesh, faces: &[u32], name: &str, on: bool) -> usize {
         if !on {
             return 0;
         }
-        m.remove_attr(AttrDomain::Face, &key);
+        m.discard_attr(AttrDomain::Face, &key);
         let n = m.face_slots();
         let _ = m.set_attr(AttrDomain::Face, &key, AttrData::I32(vec![0; n]));
     }
@@ -205,7 +205,7 @@ pub(crate) fn set(m: &mut Mesh, faces: &[u32], name: &str, on: bool) -> usize {
     if !on {
         let l = user_layer(m, name).expect("made above");
         if !m.faces().any(|f| l[f.index()] != 0) {
-            m.remove_attr(AttrDomain::Face, &key);
+            m.discard_attr(AttrDomain::Face, &key);
         }
     }
     changed
@@ -489,7 +489,7 @@ pub(crate) fn apply(m: &mut Mesh, rule: TagRule, new_faces: &[u32], selected: &[
 pub(crate) fn mark_cutter(m: &mut Mesh, mode: BooleanMode) {
     if mode != BooleanMode::Union {
         for n in user_names(m) {
-            m.remove_attr(AttrDomain::Face, &format!("{USER_TAG_PREFIX}{n}"));
+            m.discard_attr(AttrDomain::Face, &format!("{USER_TAG_PREFIX}{n}"));
         }
     }
     let faces: Vec<u32> = m.faces().map(|f| f.raw()).collect();

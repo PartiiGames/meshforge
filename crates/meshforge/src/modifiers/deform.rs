@@ -348,8 +348,8 @@ pub struct DeformReport {
 /// Removes stored normals and tangents (stale once positions move).
 pub(crate) fn strip_shading(m: &mut Mesh) {
     for d in [AttrDomain::Corner, AttrDomain::Vertex] {
-        m.remove_attr(d, NORMAL);
-        m.remove_attr(d, TANGENT);
+        m.discard_attr(d, NORMAL);
+        m.discard_attr(d, TANGENT);
     }
 }
 

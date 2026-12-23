@@ -14,7 +14,7 @@ fn seams_opts() -> UnwrapOptions {
 /// A cylinder side (open tube) with one marked vertical seam.
 fn tube() -> (Mesh, Vec<EdgeId>) {
     let mut m = Mesh::cylinder(1.0, 2.0, 24, false);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     let e = m
         .edges()
         .find(|&e| {
@@ -205,7 +205,7 @@ fn pinned_charts_keep_pins_exactly() {
 #[test]
 fn one_pin_moves_the_chart_onto_it() {
     let mut m = Mesh::cube(1.0);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     let all: Vec<EdgeId> = m.edges().collect();
     for e in all {
         m.set_seam(e, true);
@@ -230,7 +230,7 @@ fn relax_reduces_stretch_and_keeps_pins() {
     // Planar projection of a sphere stretches the steep faces; relax must
     // lower stretch without flips and keep pinned corners exactly.
     let mut m = Mesh::uv_sphere(1.0, 32, 16);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     unwrap(
         &mut m,
         &UnwrapOptions {
@@ -421,7 +421,7 @@ fn lightmap_pack_keeps_padding_and_leaves_uv0() {
 fn stitch_joins_islands_exactly() {
     // A grid cut down the middle into two islands, then stitched back.
     let mut m = Mesh::grid(6, 4, 3.0, 2.0);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     let cut: Vec<EdgeId> = m
         .edges()
         .filter(|&e| {
@@ -489,7 +489,7 @@ fn stitch_joins_islands_exactly() {
 /// two interior edges of the face at the origin's lower left.
 fn grid_four_islands() -> (Mesh, FaceId, Vec<EdgeId>) {
     let mut m = Mesh::grid(2, 2, 2.0, 2.0);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     let inner: Vec<EdgeId> = m.edges().filter(|&e| !m.is_boundary_edge(e)).collect();
     for &e in &inner {
         m.set_seam(e, true);
@@ -922,7 +922,7 @@ fn stitch_of_many_islands_is_fast_and_closes_all() {
     // 50 x 50 one-face islands (2,500), every interior edge stitched: the
     // union-find keeps this near linear (it was quadratic: ~2 s release).
     let mut m = Mesh::grid(50, 50, 5.0, 5.0);
-    m.remove_attr(AttrDomain::Corner, "uv0");
+    m.discard_attr(AttrDomain::Corner, "uv0");
     let inner: Vec<EdgeId> = m.edges().filter(|&e| !m.is_boundary_edge(e)).collect();
     for &e in &inner {
         m.set_seam(e, true);

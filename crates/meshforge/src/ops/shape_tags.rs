@@ -68,7 +68,7 @@ pub fn write_face_tags(m: &mut Mesh, tags: &[&'static str]) -> Vec<TagRange> {
         last = Some((t, b));
         l[i] = b;
     }
-    m.remove_attr(AttrDomain::Face, TAG_LAYER);
+    m.discard_attr(AttrDomain::Face, TAG_LAYER);
     let _ = m.set_attr(AttrDomain::Face, TAG_LAYER, AttrData::I32(l));
     let mut out: Vec<TagRange> = Vec::new();
     for (i, t) in tags.iter().enumerate() {

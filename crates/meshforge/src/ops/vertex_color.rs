@@ -137,8 +137,8 @@ fn ensure_corner_layer(m: &mut Mesh) {
         }
     };
     if let Some(c) = rebuilt {
-        m.remove_attr(AttrDomain::Vertex, COLOR0);
-        m.remove_attr(AttrDomain::Corner, COLOR0);
+        m.discard_attr(AttrDomain::Vertex, COLOR0);
+        m.discard_attr(AttrDomain::Corner, COLOR0);
         // `c` has one value per corner slot, so this cannot fail.
         let _ = m.set_attr(AttrDomain::Corner, COLOR0, AttrData::Vec4(c));
     }
@@ -194,8 +194,8 @@ pub fn paint_vertex_colors(m: &mut Mesh, region: PaintRegion<'_>, fill: &ColorFi
 /// Removes the `color0` layer (corner and vertex). Returns true if there
 /// was one.
 pub fn clear_vertex_colors(m: &mut Mesh) -> bool {
-    let a = m.remove_attr(AttrDomain::Corner, COLOR0).is_some();
-    let b = m.remove_attr(AttrDomain::Vertex, COLOR0).is_some();
+    let a = m.discard_attr(AttrDomain::Corner, COLOR0);
+    let b = m.discard_attr(AttrDomain::Vertex, COLOR0);
     a || b
 }
 

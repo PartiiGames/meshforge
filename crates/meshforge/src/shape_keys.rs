@@ -89,7 +89,7 @@ pub fn set_offsets(mesh: &mut Mesh, name: &str, d: Vec<[f32; 3]>) -> bool {
 
 /// Removes key `name`'s offsets layer.
 pub fn remove_offsets(mesh: &mut Mesh, name: &str) {
-    mesh.remove_attr(AttrDomain::Vertex, &layer_name(name));
+    mesh.discard_attr(AttrDomain::Vertex, &layer_name(name));
 }
 
 /// Renames key `from`'s layer to `to` (the layer moves to the end of the

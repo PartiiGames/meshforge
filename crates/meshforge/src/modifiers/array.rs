@@ -637,7 +637,7 @@ fn rotate_normals(nm: &mut Mesh, xf: &[Rigid], nv: usize, live_faces: usize, nf:
             }
         }
     }
-    nm.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
+    nm.discard_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 #[cfg(test)]

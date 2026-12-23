@@ -492,8 +492,8 @@ impl Session {
                     || m.attr(AttrDomain::Vertex, NORMAL).is_some();
                 // Removed here (not only by the edit's strip afterwards) so
                 // the reply's shading says so.
-                m.remove_attr(AttrDomain::Corner, NORMAL);
-                m.remove_attr(AttrDomain::Vertex, NORMAL);
+                m.discard_attr(AttrDomain::Corner, NORMAL);
+                m.discard_attr(AttrDomain::Vertex, NORMAL);
                 Ok(OpOutcome {
                     warnings: if had {
                         Vec::new()

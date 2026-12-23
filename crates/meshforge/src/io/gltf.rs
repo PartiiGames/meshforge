@@ -3129,7 +3129,7 @@ mod tests {
     #[test]
     fn normals_modes_materials_and_estimates() {
         let mut cube = Mesh::cube(1.0);
-        cube.remove_attr(AttrDomain::Corner, attr::UV0);
+        cube.discard_attr(AttrDomain::Corner, attr::UV0);
         cube.add_attr(AttrDomain::Face, attr::MATERIAL, crate::attr::AttrKind::I32)
             .as_i32_mut()
             .unwrap()

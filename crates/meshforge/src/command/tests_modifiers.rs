@@ -979,6 +979,14 @@ fn shared_meshes_edit_undo_after_position_stage() {
     );
     // The edit took the arrays back; the old stage output is untouched.
     assert_eq!(crate::modifiers::mesh_content_hash(&ev), ev_before);
+    // So is the undo snapshot: the pre-edit object, whose connectivity is
+    // still the very array the stage shares.
+    let snap = match s.undo.back().map(|e| &e.items[..]) {
+        Some([Saved::Object { state: Some(o), .. }]) => o.clone(),
+        other => panic!("expected one whole-object undo item, got {}", other.map_or(0, |x| x.len())),
+    };
+    assert_eq!(crate::modifiers::mesh_content_hash(&snap.mesh), before);
+    assert!(CowVec::ptr_eq(&snap.mesh.he, &ev.he));
     let o = s.object("a").unwrap();
     let mut fresh = o.mesh.clone();
     fresh.unshare();

@@ -524,7 +524,7 @@ fn harden_normals(m: &mut Mesh, origin: &[u32], nf: usize) {
             };
         }
     }
-    m.remove_attr(AttrDomain::Vertex, NORMAL);
+    m.discard_attr(AttrDomain::Vertex, NORMAL);
     m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3);
     m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(out))
         .expect("corner normal layer length");
