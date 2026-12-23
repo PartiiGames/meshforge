@@ -223,6 +223,11 @@ struct Run {
     last_max: f64,
     /// The frame the solver refused as unstable (the run stops there).
     unstable: Option<usize>,
+    /// A derived row (a fine mesh placed from a proxy run, or an untangle
+    /// of a run): `frames`, `rest_max`, `ms_rest_max` and `unstable` are the
+    /// source run's, `ms` is not frames' time alone, so no `ms_per_frame`
+    /// is printed.
+    follow: bool,
 }
 
 /// Runs up to `frames` frames (stops `stop_extra` frames after the max-speed
@@ -420,15 +425,16 @@ fn layer_offsets(sc: &Scene) -> String {
     let (Some(b), Some((l, _))) = (&sc.body, &sc.layer) else { return String::new() };
     let mut d: Vec<f32> = l.positions().iter().filter_map(|&p| b.signed_distance(p).map(|x| x.0)).collect();
     d.sort_by(f32::total_cmp);
-    let q = |f: f64| d[((d.len() - 1) as f64 * f) as usize] * 1000.0;
+    // Integer ranks, as s1c's layer_p95 takes its p95 (the same rank).
+    let q = |pct: usize| d[(d.len() - 1) * pct / 100] * 1000.0;
     format!(
         "LAYER {{\"verts\":{},\"offset_mm\":{{\"min\":{:.2},\"p05\":{:.2},\"median\":{:.2},\"p95\":{:.2},\"max\":{:.2}}},\"inside_body\":{}}}",
         d.len(),
-        q(0.0),
-        q(0.05),
-        q(0.5),
-        q(0.95),
-        q(1.0),
+        q(0),
+        q(5),
+        q(50),
+        q(95),
+        q(100),
         d.iter().filter(|&&x| x < 0.0).count()
     )
 }
@@ -445,7 +451,7 @@ fn finite_json(s: String) -> String {
 
 fn print(name: &str, sc: &Scene, r: &Run, extra: &str) {
     let o96 = if r.at96.is_empty() { String::new() } else { format!(",\"at96\":{{{}}}", metrics(sc, &r.at96)) };
-    let per_frame = if r.frames == 0 { None } else { Some(format!("{:.1}", r.ms / r.frames as f64)) };
+    let per_frame = if r.frames == 0 || r.follow { None } else { Some(format!("{:.1}", r.ms / r.frames as f64)) };
     let line = format!(
         "DRAPE {{\"variant\":\"{name}\",\"verts\":{},\"frames\":{},\"ms\":{:.0},\"ms_per_frame\":{},\"rest_max\":{},\"ms_rest_max\":{},\"rest_rms\":{},\"last_max_speed\":{:.4},\"unstable\":{},\"end\":{{{}}}{o96}{extra}}}",
         sc.cloth.vertex_slots(),
@@ -598,7 +604,7 @@ pub fn run_cli(args: &[String]) {
     let ms_embed = t.elapsed().as_secs_f64() * 1000.0;
     print("poncho1k6_cq5_96f", &coarse, &rc, "");
     glb("poncho1k6_cq5_96f", &coarse, &rc.pos);
-    let fake = Run { pos: fine_pos.clone(), ms: rc.ms + ms_embed, frames: rc.frames, ..Default::default() };
+    let fake = Run { pos: fine_pos.clone(), ms: rc.ms + ms_embed, frames: rc.frames, rest_max: rc.rest_max, ms_rest_max: rc.ms_rest_max, unstable: rc.unstable, follow: true, ..Default::default() };
     print(
         "poncho5k_from_1k6_embed",
         &pon,
@@ -641,7 +647,7 @@ pub fn run_cli(args: &[String]) {
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             match u {
                 Ok(u) => {
-                    let fake = Run { pos: x.clone(), ms, frames: r.frames, ..Default::default() };
+                    let fake = Run { pos: x.clone(), ms, frames: r.frames, unstable: r.unstable, follow: true, ..Default::default() };
                     print(
                         "p_base_cq5_untangled",
                         &pon,
@@ -773,7 +779,7 @@ fn r2(dir: &Path, wasm_only: bool, skip_coarse: bool, glb: &dyn Fn(&str, &Scene,
         let extra: Vec<&FitTarget> = if layer { vec![lt] } else { vec![] };
         let (fp, pushed) = embed_out(&fine, &r.pos, (16, 96), &extra);
         let ms_embed = t.elapsed().as_secs_f64() * 1000.0;
-        let fake = Run { pos: fp.clone(), ms: r.ms + ms_embed, frames: r.frames, rest_max: r.rest_max, ..Default::default() };
+        let fake = Run { pos: fp.clone(), ms: r.ms + ms_embed, frames: r.frames, rest_max: r.rest_max, ms_rest_max: r.ms_rest_max, unstable: r.unstable, follow: true, ..Default::default() };
         let en = format!("{name}_embed5k");
         print(&en, &fine, &fake, &format!(",\"ms_embed\":{ms_embed:.1},\"pushed_out\":{pushed}"));
         glb(&en, &fine, &fp);
