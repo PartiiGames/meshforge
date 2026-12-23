@@ -3896,6 +3896,7 @@ declare module "meshforge" {
     replace_original?: boolean;
     /** Close the struts along open borders. Default false. */
     boundary?: boolean;
+  }
   /** Twist, bend, taper or stretch along an axis (Blender's Simple Deform), in the frame of origin and origin_rotate_deg (Blender's origin object). */
   export interface SimpleDeformModifier {
     type: "simple_deform";
