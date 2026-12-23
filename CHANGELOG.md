@@ -13,6 +13,18 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Move-only modifier stages no longer copy the whole mesh.** A stage that
+  only moves vertices (simple_deform, lattice, smooth, cast, a wave that
+  does not move along vertex normals and a shrinkwrap that does not project
+  along them) now writes a new positions buffer over its input's mesh; a
+  later stage that changes topology, or the evaluation's result, builds the
+  mesh once (its large arrays copied in parallel with `rayon`). Results,
+  warnings, errors and every determinism pin are unchanged. A chain of
+  three such stages on a 102k-vertex bar evaluates in about 3 ms instead of
+  10 ms and no longer holds a whole mesh per stage in the cache.
+  `ModifierStack::cached_meshes` now lists only the stages that hold a mesh
+  of their own. `Mesh` and the edit ops are untouched.
+
 - **Weld, Smooth and Cast modifiers** (`{"type":"weld","distance":0.001}`,
   `{"type":"smooth","factor":0.5,"repeat":10}`,
   `{"type":"cast","shape":"sphere","factor":1}`), new stack stages that

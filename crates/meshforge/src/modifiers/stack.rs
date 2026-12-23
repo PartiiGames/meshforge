@@ -2,7 +2,11 @@
 //! evaluated on top of a base mesh, with per-stage caching.
 //!
 //! [`ModifierStack::evaluate`] runs the enabled modifiers in order on a copy
-//! of the base mesh. Each stage's result is cached under a key chained from
+//! of the base mesh. A stage that only moves vertices (simple deform,
+//! lattice, smooth, cast, a wave or shrinkwrap that does not read vertex
+//! normals) writes a new positions buffer over its input's mesh instead of
+//! copying the whole mesh; a later stage that changes topology, or the
+//! evaluation's result, builds the mesh once. Each stage's result is cached under a key chained from
 //! the base mesh's content hash and the parameters of every enabled stage up
 //! to it, so after an edit only the stages from the first changed one on are
 //! recomputed (changing modifier 3 of 5 reuses stages 1-2; editing the base
