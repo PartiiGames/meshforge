@@ -443,16 +443,20 @@ fn project_onto_a_copy_of_itself_stays() {
 #[test]
 fn on_surface_points_stay_far_from_the_origin() {
     // Edge midpoints of a sphere moved far from the origin lie on it only
-    // to f32 rounding of the large coordinates; projecting them backwards
-    // must still hit the surface at distance 0 and leave them.
+    // to f32 rounding of the large coordinates. The host is each face's
+    // polygon of edge midpoints (unshared, so every host vertex has its
+    // face's normal): projecting backwards along it must hit the surface at
+    // distance 0 and leave every vertex.
     for shift in [0.0f32, 50.0, 500.0, -3000.0] {
         let mut t = Mesh::uv_sphere(1.0, 24, 12);
         for p in t.positions_mut() {
             p[0] += shift;
         }
         let mut mids = Vec::new();
+        let mut faces = Vec::new();
         for f in t.faces() {
             let vs: Vec<Point3> = t.face_vertices(f).map(|v| t.position(v)).collect();
+            let first = mids.len() as u32;
             for k in 0..vs.len() {
                 let (a, b) = (vs[k], vs[(k + 1) % vs.len()]);
                 mids.push([
@@ -461,19 +465,21 @@ fn on_surface_points_stay_far_from_the_origin() {
                     (a[2] + b[2]) / 2.0,
                 ]);
             }
+            faces.push((first..mids.len() as u32).collect::<Vec<u32>>());
         }
-        for axis in [[1.0, 2.0, 3.0], [0.0, 0.0, 1.0], [-1.0, 0.5, 0.0]] {
-            let mut m = points(&mids);
+        let host = Mesh::from_polygons(&mids, &faces).unwrap();
+        for offset in [0.0, 0.05] {
+            let mut m = host.clone();
             let o = WrapOptions {
                 method: WrapMethod::Project,
-                axis: Some(axis),
                 positive: false,
                 negative: true,
+                offset,
                 ..Default::default()
             };
             let r = shrinkwrap_to(&mut m, &t, &o);
-            assert_eq!((r.moved, r.missed), (0, 0), "shift {shift}, axis {axis:?}");
-            assert_eq!(m.positions(), &mids[..], "shift {shift}, axis {axis:?}");
+            assert_eq!((r.moved, r.missed), (0, 0), "shift {shift}, {o:?}");
+            assert_eq!(m.positions(), host.positions(), "shift {shift}, {o:?}");
         }
     }
 }
