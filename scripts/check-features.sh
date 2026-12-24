@@ -9,6 +9,7 @@
 #   scripts/check-features.sh          # the matrix (clippy + wasm32 check)
 #   scripts/check-features.sh --test   # also `cargo test --lib` per combination
 #   scripts/check-features.sh --list   # print "lane<TAB>step" for every step, run nothing
+#   scripts/check-features.sh --test --list   # the same, with the test steps (either order)
 #
 # Lanes: CHECK_FEATURES_LANE=i/N runs only lane i of N (1-based), so N
 # processes with separate CARGO_TARGET_DIRs can share the matrix. Every
@@ -16,7 +17,10 @@
 # lane: the gpu combinations and cloth-gpu all to lane N (wgpu is checked
 # once per lane), the rest to the least-loaded lane in list order, weighted
 # by step count. The union of all lanes is the full matrix; with --list the
-# assignment can be checked without building anything.
+# assignment can be checked without building anything. Every lane of one
+# matrix must use the same --test flag: --test changes the step weights, so
+# lanes run with and without it would split the combinations differently.
+# A lane that gets no steps (N larger than the number of groups) fails.
 #
 # Run it after adding a feature or a cfg; CI-style, exits non-zero on the
 # first failure and prints a summary.
@@ -25,14 +29,26 @@ cd "$(dirname "$0")/.."
 
 RUN_TESTS=0
 LIST=0
-[ "${1:-}" = "--test" ] && RUN_TESTS=1
-[ "${1:-}" = "--list" ] && LIST=1
+for arg in "$@"; do
+  case "$arg" in
+    --test) RUN_TESTS=1 ;;
+    --list) LIST=1 ;;
+    *)
+      echo "check-features: unknown argument '$arg' (expected --test and/or --list)" >&2
+      exit 2
+      ;;
+  esac
+done
 
 LANE_SPEC=${CHECK_FEATURES_LANE:-1/1}
-LANE=${LANE_SPEC%%/*}
-LANES=${LANE_SPEC#*/}
-if ! [[ "$LANE" =~ ^[1-9][0-9]*$ && "$LANES" =~ ^[1-9][0-9]*$ ]] || [ "$LANE" -gt "$LANES" ]; then
-  echo "CHECK_FEATURES_LANE must be i/N with 1 <= i <= N (got $LANE_SPEC)" >&2
+if ! [[ "$LANE_SPEC" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+  echo "CHECK_FEATURES_LANE must be i/N with 1 <= i <= N (got '$LANE_SPEC')" >&2
+  exit 2
+fi
+LANE=${BASH_REMATCH[1]}
+LANES=${BASH_REMATCH[2]}
+if [ "$LANE" -gt "$LANES" ]; then
+  echo "CHECK_FEATURES_LANE must be i/N with 1 <= i <= N (got '$LANE_SPEC')" >&2
   exit 2
 fi
 
@@ -103,9 +119,11 @@ assign_group() {
 }
 
 PASSED=()
+MINE=0 # steps assigned to this lane
 step() {
   local what=$1
   shift
+  [ "$GROUP_LANE" = "$LANE" ] && MINE=$((MINE + 1))
   if [ "$LIST" = 1 ]; then
     printf '%s\t%s\n' "$GROUP_LANE" "$what"
     return
@@ -155,6 +173,10 @@ done
 assign_group 0 "$(group_weight "" threads)"
 step "meshforge-wasm native clippy [threads]" cargo clippy -p meshforge-wasm --no-default-features --features threads --all-targets -- -D warnings
 
+if [ "$MINE" = 0 ]; then
+  echo "check-features: lane $LANE/$LANES has no steps (more lanes than groups)" >&2
+  exit 1
+fi
 [ "$LIST" = 1 ] && exit 0
 echo
 echo "check-features: ${#PASSED[@]} steps passed (lane $LANE/$LANES)"
