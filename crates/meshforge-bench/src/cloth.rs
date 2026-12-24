@@ -599,7 +599,7 @@ fn plan_runner(p: &Value, pl: Plan) -> Result<(String, Runner), String> {
                 "clearance_m": pl.clearance,
                 "follow_ms": follow_ms,
                 "pushed_out": pushed,
-                "note": "frame_ms, rms_speed and rest_frame are the proxy's; the result is the fine mesh placed on it",
+                "note": "frame_ms, rms_speed, rest_frame, self_report (so p95_strain) and constraints are the proxy's; the result is the fine mesh placed on it",
             },
             "substeps": opts.substeps,
             "bend": opts.bend,
