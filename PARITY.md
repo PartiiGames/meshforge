@@ -37,7 +37,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with static meshes, self-collision (`cloth_simulate`, XPBD; hanging, sphere, Cusick and table-cloth rows on the board) | partial |
 | Cloth | Animated and deforming colliders (skinned or keyed), pins bound to a moving surface | partial: per-frame poses, linear within a frame; no per-frame cache output from the command |
-| Cloth | Garment drape on a character | partial: bench drape plan (coarse proxy + follow, rest exclusion, layer clearance; `cloth_drape_body_poncho_5k_cq5_plan`), no library API yet; the neckline does not gather like Blender's (11.5 vs 7.7 cm radius), and coarse proxies miss box edges |
+| Cloth | Garment drape on a character | partial: bench drape plan (coarse proxy + follow, rest exclusion, layer clearance; `cloth_drape_body_poncho_5k_cq5_plan`), no library API yet. Not Blender's equal: compression is worse (p95 7.72 % vs 2.09 %, from the follow; the relax that fixes it is not in the row); show-through is not like for like (ours keeps a 13 mm clearance from the base layer; Blender with the layer as a collider gets 0.5 %); the neckline is wide and does not gather like Blender's (11.5 vs 7.7 cm radius); coarse proxies miss box edges |
 
 ## Everything else
 
