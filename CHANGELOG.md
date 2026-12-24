@@ -57,6 +57,18 @@ For game code written against rc.1, the short upgrade guide is
   base layer a collider as well as the body. The `bench-weights --drape`
   lab runs the poncho and cape one setting at a time (native and wasm).
 
+- **Drape plan row** (bench only; the library is unchanged): the case
+  `cloth_drape_body_poncho_5k_cq5_plan` (phase `drape-s1c`) runs our
+  side as a 1.6k proxy at 64 substeps with rest exclusion and the base
+  layer's p95 offset as clearance, and places the 5.3k poncho on it at the
+  end (`op_params.meshforge.plan`); Blender's side is the cq5 scene. Not
+  yet Blender's equal: compression is worse (p95 7.72 % vs 2.09 %, from
+  the follow; the relax that fixes it is not in the row); show-through is
+  not like for like (ours keeps a 13 mm clearance from the base layer;
+  Blender with the layer as a collider gets 0.5 %); the neckline is wide
+  and does not gather like Blender's (11.5 vs 7.7 cm radius); coarse
+  proxies miss box edges. `bench-weights --drape s1c` is the lab.
+
 - **Bench inputs on a fresh clone**: `meshforge-bench` now makes every
   input the selected rows read before the first case (untimed): the
   written inputs (`weights_body`, textured and animated GLBs, hair-card

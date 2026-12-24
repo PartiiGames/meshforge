@@ -186,7 +186,7 @@ pub(super) fn run_all(dir: &Path, wasm_only: bool, glb: &dyn Fn(&str, &Scene, &[
             (k, j)
         }, Some(cs));
         let name = format!("{tag}_follow5k");
-        let fake = Run { pos: fp.clone(), ms: r.ms + ms, frames: r.frames, rest_max: r.rest_max, ..Default::default() };
+        let fake = Run { pos: fp.clone(), ms: r.ms + ms, frames: r.frames, rest_max: r.rest_max, ms_rest_max: r.ms_rest_max, unstable: r.unstable, follow: true, ..Default::default() };
         print(
             &name,
             &fine,
@@ -217,7 +217,7 @@ pub(super) fn run_all(dir: &Path, wasm_only: bool, glb: &dyn Fn(&str, &Scene, &[
             let (i, j, _, _) = grid_cell(p, 32, 0.8, [0.0, -0.51, 1.43]);
             (i, j)
         }, None);
-        let fake = Run { pos: cp.clone(), ms: rc.ms + ms, frames: rc.frames, rest_max: rc.rest_max, ..Default::default() };
+        let fake = Run { pos: cp.clone(), ms: rc.ms + ms, frames: rc.frames, rest_max: rc.rest_max, ms_rest_max: rc.ms_rest_max, unstable: rc.unstable, follow: true, ..Default::default() };
         print("s1c_cape_proxy1k1_follow4k", &cfine, &fake, &format!(",\"ms_follow\":{ms:.1},\"pushed_out\":{pushed}{split}"));
         glb("s1c_cape_proxy1k1_follow4k", &cfine, &cp);
     }
