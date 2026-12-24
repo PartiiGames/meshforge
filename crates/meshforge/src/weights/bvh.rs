@@ -96,13 +96,23 @@ impl Bvh {
     /// Builds a BVH over the triangles `tris` of `positions`. Triangles with an
     /// out-of-range index are skipped.
     pub fn new(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh {
+        Self::new_par(positions, tris, PAR_MIN)
+    }
+
+    /// [`Bvh::new`], splitting ranges of at least `par_min` triangles in
+    /// parallel (with `rayon`) instead of the default threshold: the same
+    /// tree whatever `par_min` is, so a caller that builds a mid-sized tree
+    /// on the clock (the shrinkwrap modifier's target) can spread it.
+    pub(crate) fn new_par(positions: &[Point3], tris: &[[u32; 3]], par_min: usize) -> Bvh {
         let n = positions.len();
+        #[cfg(not(feature = "rayon"))]
+        let _ = par_min;
         #[cfg(feature = "rayon")]
-        if tris.len() >= PAR_MIN {
+        if tris.len() >= par_min {
             use rayon::prelude::*;
             if tris.par_iter().all(|t| t.iter().all(|&v| (v as usize) < n)) {
                 let verts = tris.par_iter().map(|t| t.map(|v| positions[v as usize])).collect();
-                return Self::build(verts, (0..tris.len() as u32).collect());
+                return Self::build_with(verts, (0..tris.len() as u32).collect(), par_min, PAR_SCAN);
             }
         }
         let mut verts = Vec::with_capacity(tris.len());
@@ -303,7 +313,103 @@ impl Bvh {
         self.traverse_ray::<true>(origin, dir, t_min, t_max, false)
     }
 
+    /// The ray walk: near child first, the far one on a stack. Each stack
+    /// entry keeps the slab entry `t0` and the smallest slab exit `h` its
+    /// box gave when it was pushed (neither depends on the best hit so
+    /// far), so popping it re-tests [`slab_pass`] against the current best
+    /// without reading the node again: the same test, so the same walk and
+    /// the same hit as testing the box afresh ([`Bvh::traverse_ray_ref`]).
     fn traverse_ray<const PAD: bool>(
+        &self,
+        o: Point3,
+        d: Vec3,
+        t_min: f32,
+        t_max: f32,
+        any: bool,
+    ) -> Option<RayHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv = d.map(|x| 1.0 / x);
+        let mut best: Option<RayHit> = None;
+        let mut t_far = t_max;
+        let mut stack = [(0u32, 0f32, 0f32); 64];
+        let mut sp = 0usize;
+        let mut ni = 0u32;
+        let root = slab_parts::<PAD>(&self.nodes[0], o, inv, t_min)?;
+        if !slab_pass::<PAD>(root, t_far) {
+            return None;
+        }
+        loop {
+            let node = &self.nodes[ni as usize];
+            if node.count > 0 {
+                let s = node.first as usize;
+                for i in s..s + node.count as usize {
+                    let h = if PAD {
+                        ray_tri_f64(o, d, &self.verts[i], t_min, t_far)
+                    } else {
+                        ray_tri(o, d, &self.verts[i], t_min, t_far)
+                    };
+                    if let Some((t, u, v)) = h {
+                        let hit = RayHit {
+                            t,
+                            tri: self.tri_id[i],
+                            bary: [1.0 - u - v, u, v],
+                        };
+                        if any {
+                            return Some(hit);
+                        }
+                        t_far = t;
+                        best = Some(hit);
+                    }
+                }
+            } else {
+                let (l, r) = (node.first, node.first + 1);
+                let pl = slab_parts::<PAD>(&self.nodes[l as usize], o, inv, t_min)
+                    .filter(|&p| slab_pass::<PAD>(p, t_far));
+                let pr = slab_parts::<PAD>(&self.nodes[r as usize], o, inv, t_min)
+                    .filter(|&p| slab_pass::<PAD>(p, t_far));
+                match (pl, pr) {
+                    (Some(a), Some(b)) => {
+                        let (near, far, fp) = if a.0 <= b.0 { (l, r, b) } else { (r, l, a) };
+                        if sp < stack.len() {
+                            stack[sp] = (far, fp.0, fp.1);
+                            sp += 1;
+                        }
+                        ni = near;
+                        continue;
+                    }
+                    (Some(_), None) => {
+                        ni = l;
+                        continue;
+                    }
+                    (None, Some(_)) => {
+                        ni = r;
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+            }
+            // Pop, skipping nodes now beyond the best hit.
+            loop {
+                if sp == 0 {
+                    return best;
+                }
+                sp -= 1;
+                let (c, t0, h) = stack[sp];
+                if slab_pass::<PAD>((t0, h), t_far) {
+                    ni = c;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The ray walk as it was before [`Bvh::traverse_ray`] kept the slab
+    /// values on its stack (every box tested afresh with [`slab`]): the
+    /// reference the tests hold it to, hit for hit.
+    #[cfg(test)]
+    pub(crate) fn traverse_ray_ref<const PAD: bool>(
         &self,
         o: Point3,
         d: Vec3,
@@ -327,7 +433,7 @@ impl Bvh {
                 let s = node.first as usize;
                 for i in s..s + node.count as usize {
                     let h = if PAD {
-                        ray_tri_f64(o, d, &self.verts[i], t_min, t_far)
+                        ray_tri_f64_ref(o, d, &self.verts[i], t_min, t_far)
                     } else {
                         ray_tri(o, d, &self.verts[i], t_min, t_far)
                     };
@@ -848,7 +954,9 @@ fn place(t: Sub, at: usize, nodes: &mut Vec<Node>) {
     }
 }
 
-/// Entry distance of the ray into the node box, if it overlaps `(t_min, t_max)`.
+/// Entry distance of the ray into the node box, if it overlaps `(t_min, t_max)`
+/// (the walk before [`slab_parts`]; kept for [`Bvh::traverse_ray_ref`]).
+#[cfg(test)]
 #[inline]
 fn slab<const PAD: bool>(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
     let mut t0 = t_min;
@@ -883,6 +991,47 @@ fn slab<const PAD: bool>(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32)
     }
 }
 
+/// The parts of [`slab`] that do not depend on the ray's far end: the
+/// entry distance `t0` (from `t_min`) and the smallest exit `h` over the
+/// axes (`INFINITY` when every axis is parallel), or `None` when the ray
+/// runs parallel to a slab outside it. `slab(n, o, inv, t_min, t_max)` is
+/// `slab_parts(..).filter(|&p| slab_pass(p, t_max)).map(|p| p.0)`: the
+/// same minimums in another grouping (`min` is exact), so the same test.
+#[inline]
+fn slab_parts<const PAD: bool>(n: &Node, o: Point3, inv: Vec3, t_min: f32) -> Option<(f32, f32)> {
+    let mut t0 = t_min;
+    let mut h = f32::INFINITY;
+    for k in 0..3 {
+        if inv[k].is_infinite() {
+            let e = if PAD {
+                1e-6 * (o[k].abs() + n.min[k].abs().max(n.max[k].abs()))
+            } else {
+                0.0
+            };
+            if o[k] < n.min[k] - e || o[k] > n.max[k] + e {
+                return None;
+            }
+            continue;
+        }
+        let a = (n.min[k] - o[k]) * inv[k];
+        let b = (n.max[k] - o[k]) * inv[k];
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        t0 = t0.max(lo);
+        h = h.min(hi);
+    }
+    Some((t0, h))
+}
+
+/// The overlap test of `slab` on [`slab_parts`] with far end `t_max`.
+#[inline]
+fn slab_pass<const PAD: bool>((t0, h): (f32, f32), t_max: f32) -> bool {
+    let mut t1 = t_max.min(h);
+    if PAD {
+        t1 += 4e-6 * t0.abs().max(t1.abs()).max(1e-6);
+    }
+    t0 <= t1
+}
+
 #[inline]
 fn box_dist2(n: &Node, p: Point3) -> f32 {
     let mut d2 = 0.0;
@@ -902,7 +1051,70 @@ fn box_dist2(n: &Node, p: Point3) -> f32 {
 /// [`ray_tri`] in `f64`: far from small triangles the `f32` barycentrics
 /// lose more than the edge tolerance, so a ray through a shared edge could
 /// miss both triangles.
+///
+/// Before dividing by the determinant it refuses the rays whose `u`, `w`
+/// or `u + w` is clearly outside (by twice the tolerance, measured against
+/// the determinant): the division's rounding (a few units of 1e-16) is far
+/// below that margin, so each of them fails the exact test after the
+/// division too. Every other ray takes the exact test unchanged, so the
+/// result is the same bits as without the early reject.
+#[inline]
 fn ray_tri_f64(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Option<(f32, f32, f32)> {
+    let f = |p: Point3| [p[0] as f64, p[1] as f64, p[2] as f64];
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let (o, d, v0) = (f(o), f(d), f(v[0]));
+    let e1 = sub(f(v[1]), v0);
+    let e2 = sub(f(v[2]), v0);
+    let pv = cross(d, e2);
+    let det = dot(e1, pv);
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let tv = sub(o, v0);
+    const TOL: f64 = 1e-9;
+    let uu = dot(tv, pv);
+    let qv = cross(tv, e1);
+    let ww = dot(d, qv);
+    // The early reject, in the determinant's sign (negation is exact). Only
+    // for a determinant whose margins neither underflow nor overflow.
+    let a = det.abs();
+    if a > 1e-150 && a < 1e150 {
+        let (su, sw) = if det > 0.0 { (uu, ww) } else { (-uu, -ww) };
+        let lo = -2.0 * TOL * a;
+        let hi = (1.0 + 2.0 * TOL) * a;
+        if su < lo || su > hi || sw < lo || su + sw > hi {
+            return None;
+        }
+    }
+    let inv = 1.0 / det;
+    let u = uu * inv;
+    if !(-TOL..=1.0 + TOL).contains(&u) {
+        return None;
+    }
+    let w = ww * inv;
+    if w < -TOL || u + w > 1.0 + TOL {
+        return None;
+    }
+    let t = dot(e2, qv) * inv;
+    if t > t_min as f64 && t < t_max as f64 {
+        Some((t as f32, u as f32, w as f32))
+    } else {
+        None
+    }
+}
+
+/// [`ray_tri_f64`] before its reject ahead of the division: the reference
+/// the tests hold it to.
+#[cfg(test)]
+fn ray_tri_f64_ref(o: Point3, d: Vec3, v: &[Point3; 3], t_min: f32, t_max: f32) -> Option<(f32, f32, f32)> {
     let f = |p: Point3| [p[0] as f64, p[1] as f64, p[2] as f64];
     let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -1234,6 +1446,122 @@ mod tests {
             (s % 100_000) as f32 / 25_000.0 - 2.0
         };
         (0..n).map(|_| [r(), r(), r()]).collect()
+    }
+
+    /// A cube of `n` x `n` quads per side (two triangles each), side 1.2,
+    /// with grid coordinates that rays along the axes hit on edges and
+    /// corners (the shrinkwrap bench's target shape).
+    fn grid_cube(n: usize) -> (Vec<Point3>, Vec<[u32; 3]>) {
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for axis in 0..3 {
+            for side in [-0.6f32, 0.6] {
+                let b = pos.len() as u32;
+                for j in 0..=n {
+                    for i in 0..=n {
+                        let (u, v) = (-0.6 + 1.2 * i as f32 / n as f32, -0.6 + 1.2 * j as f32 / n as f32);
+                        let mut p = [0.0; 3];
+                        p[axis] = side;
+                        p[(axis + 1) % 3] = u;
+                        p[(axis + 2) % 3] = v;
+                        pos.push(p);
+                    }
+                }
+                let w = (n + 1) as u32;
+                for j in 0..n as u32 {
+                    for i in 0..n as u32 {
+                        let a = b + j * w + i;
+                        tris.push([a, a + 1, a + w + 1]);
+                        tris.push([a, a + w + 1, a + w]);
+                    }
+                }
+            }
+        }
+        (pos, tris)
+    }
+
+    /// Rays of every kind the walks see: random segments, sphere points
+    /// cast at the centre (the shrinkwrap bench), and axis rays aimed at
+    /// grid vertices, edge midpoints and the cube's edges and corners.
+    fn rays(pos: &[Point3]) -> Vec<(Point3, Vec3)> {
+        let mut out = Vec::new();
+        let pts = points(2000);
+        for w in pts.chunks_exact(2) {
+            out.push((w[0], sub(w[1], w[0])));
+        }
+        let s = Mesh::uv_sphere(1.0, 64, 32);
+        for v in s.vertices() {
+            let p = s.position(v);
+            let l = crate::math::length(p);
+            out.push((p, [-p[0] / l, -p[1] / l, -p[2] / l]));
+            out.push((p, [p[0] / l, p[1] / l, p[2] / l]));
+        }
+        for (i, &p) in pos.iter().enumerate().step_by(3) {
+            for k in 0..3 {
+                let mut o = p;
+                o[k] += if i % 2 == 0 { 1.5 } else { -1.5 };
+                let mut d = [0.0; 3];
+                d[k] = if i % 2 == 0 { -1.0 } else { 1.0 };
+                out.push((o, d));
+                // Halfway to the next grid point: an edge or a diagonal.
+                let mut o2 = o;
+                o2[(k + 1) % 3] += 0.0375;
+                out.push((o2, d));
+                o2[(k + 2) % 3] += 0.0375;
+                out.push((o2, d));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ray_walk_matches_the_reference_walk_bit_for_bit() {
+        let bits = |h: Option<RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
+        for (pos, tris) in [sphere(), grid_cube(32), grid_cube(3)] {
+            let bvh = Bvh::new(&pos, &tris);
+            let rays = rays(&pos);
+            let (mut hits, mut n) = (0usize, 0usize);
+            for &(o, d) in &rays {
+                for (t_min, t_max) in [(0.0, f32::INFINITY), (-1e-6, f32::INFINITY), (0.0, 1.0), (1e-5, 0.5)] {
+                    for any in [false, true] {
+                        let a = bvh.traverse_ray::<false>(o, d, t_min, t_max, any);
+                        let b = bvh.traverse_ray_ref::<false>(o, d, t_min, t_max, any);
+                        assert_eq!(bits(a), bits(b), "f32 walk o {o:?} d {d:?} {t_min} {t_max} {any}");
+                        let a = bvh.traverse_ray::<true>(o, d, t_min, t_max, any);
+                        let b = bvh.traverse_ray_ref::<true>(o, d, t_min, t_max, any);
+                        assert_eq!(bits(a), bits(b), "padded walk o {o:?} d {d:?} {t_min} {t_max} {any}");
+                        hits += a.is_some() as usize;
+                        n += 1;
+                    }
+                }
+            }
+            // The rays hit and miss (both paths are exercised).
+            assert!(hits > n / 4 && hits < n, "{hits} of {n}");
+        }
+    }
+
+    #[test]
+    fn early_reject_triangle_test_matches_the_reference() {
+        let (pos, tris) = grid_cube(4);
+        let pts = points(4000);
+        let mut tri_sets: Vec<[Point3; 3]> = tris.iter().map(|t| t.map(|v| pos[v as usize])).collect();
+        // Thin, tiny, huge and degenerate triangles.
+        tri_sets.push([[0.0; 3], [1.0, 0.0, 0.0], [2.0, 1e-7, 0.0]]);
+        tri_sets.push([[0.0; 3], [1e-30, 0.0, 0.0], [0.0, 1e-30, 0.0]]);
+        tri_sets.push([[-1e20, -1e20, 0.0], [1e20, -1e20, 0.0], [0.0, 1e20, 0.0]]);
+        tri_sets.push([[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+        let bits = |h: Option<(f32, f32, f32)>| h.map(|(a, b, c)| [a, b, c].map(f32::to_bits));
+        let mut hits = 0;
+        for w in pts.chunks_exact(2) {
+            for v in &tri_sets {
+                for (o, d) in [(w[0], sub(w[1], w[0])), (w[0], sub(v[0], w[0])), (w[0], sub(v[1], w[0]))] {
+                    let a = ray_tri_f64(o, d, v, -1e-6, f32::INFINITY);
+                    let b = ray_tri_f64_ref(o, d, v, -1e-6, f32::INFINITY);
+                    assert_eq!(bits(a), bits(b), "o {o:?} d {d:?} tri {v:?}");
+                    hits += a.is_some() as usize;
+                }
+            }
+        }
+        assert!(hits > 1000, "{hits}");
     }
 
     #[test]

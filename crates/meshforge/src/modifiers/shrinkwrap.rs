@@ -189,12 +189,12 @@ mod imp {
     type Place = Result<Point3, bool>;
 
     /// The snap rule for a vertex at `p` whose surface point is `h`, with
-    /// outward normal `n_out` there (`smooth`: the smooth normal, for
-    /// `above_surface`).
+    /// outward normal `n_out()` there (`smooth`: the smooth normal, for
+    /// `above_surface`). Each is read only by the modes that need it.
     fn snap(
         p: Point3,
         h: Point3,
-        n_out: Vec3,
+        n_out: impl FnOnce() -> Vec3,
         smooth: impl FnOnce() -> Vec3,
         o: &WrapOptions,
     ) -> Place {
@@ -207,28 +207,33 @@ mod imp {
         } else {
             [0.0; 3]
         };
-        let outside = len == 0.0 || dot(d, n_out) >= 0.0;
         // The line oriented towards the outside (the normal when p is on
-        // the surface).
-        let out_line = if len == 0.0 {
-            n_out
-        } else if outside {
-            line
-        } else {
-            scale(line, -1.0)
+        // the surface), and p's signed distance (negative inside).
+        let side = || {
+            let n_out = n_out();
+            let outside = len == 0.0 || dot(d, n_out) >= 0.0;
+            let out_line = if len == 0.0 {
+                n_out
+            } else if outside {
+                line
+            } else {
+                scale(line, -1.0)
+            };
+            (out_line, if outside { len } else { -len })
         };
-        let signed = if outside { len } else { -len };
         Ok(match o.snap {
             SnapMode::OnSurface => add(h, scale(line, off)),
-            SnapMode::OutsideSurface => add(h, scale(out_line, off)),
+            SnapMode::OutsideSurface => add(h, scale(side().0, off)),
             SnapMode::AboveSurface => add(h, scale(smooth(), off)),
             SnapMode::Inside => {
+                let (out_line, signed) = side();
                 if signed <= -off {
                     return Err(false);
                 }
                 add(h, scale(out_line, -off))
             }
             SnapMode::Outside => {
+                let (out_line, signed) = side();
                 if signed >= off {
                     return Err(false);
                 }
@@ -339,7 +344,7 @@ mod imp {
                         *slot = match hit {
                             Some((h, tri, bary, n_out)) => {
                                 prev = Some(tri);
-                                snap(p, h, n_out, || t.smooth_normal(tri, bary), o)
+                                snap(p, h, || n_out, || t.smooth_normal(tri, bary), o)
                             }
                             None => Err(true),
                         };
@@ -387,13 +392,19 @@ mod imp {
                         None
                     };
                     let hit = match (fwd, bwd) {
-                        (Some(f), Some(b)) => Some(if b.4 < f.4 { b } else { f }),
+                        (Some(f), Some(b)) => Some(if b.3 < f.3 { b } else { f }),
                         (f, b) => f.or(b),
                     };
-                    let Some((h, tri, bary, n_out, _)) = hit else {
+                    let Some((h, tri, bary, _)) = hit else {
                         return Err(true);
                     };
-                    snap(p, h, n_out, || t.smooth_normal(tri, bary), o)
+                    snap(
+                        p,
+                        h,
+                        || t.pseudo_normal(tri, bary),
+                        || t.smooth_normal(tri, bary),
+                        o,
+                    )
                 })
             }
         })

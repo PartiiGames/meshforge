@@ -483,20 +483,43 @@ pub(crate) fn simple_deform_pos(
         rotated: p.origin_rotate_deg != [0.0; 3],
         fr: frame(p.mode, p.axis),
     };
-    let alive = t.alive();
-    // The limit coordinate's range over the live vertices.
+    let alive = |v: usize| t.v_he[v] != crate::mesh::DEAD;
+    // The limit coordinate's range over the live vertices, in runs (in
+    // parallel with rayon). `min` and `max` skip NaNs and are exact, so
+    // the runs give the extremes of the whole. Only the sign of a zero
+    // extreme could depend on the grouping: then one serial pass over all
+    // of them, in order, gives it as before.
     let lc = if p.mode == SimpleDeformMode::Bend {
         0
     } else {
         2
     };
-    let (mut lo0, mut hi0) = (f64::INFINITY, f64::NEG_INFINITY);
-    for (i, &q) in pos.iter().enumerate() {
-        if alive[i] {
-            let c = sp.local_to_frame(sp.local(q))[lc];
-            lo0 = lo0.min(c);
-            hi0 = hi0.max(c);
+    let extremes = |r: core::ops::Range<usize>| {
+        let (mut lo0, mut hi0) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in r {
+            if alive(i) {
+                let c = sp.local_to_frame(sp.local(pos[i]))[lc];
+                lo0 = lo0.min(c);
+                hi0 = hi0.max(c);
+            }
         }
+        (lo0, hi0)
+    };
+    const RUN: usize = 8192;
+    let runs = pos.len().div_ceil(RUN);
+    let run = |i: usize| extremes(i * RUN..((i + 1) * RUN).min(pos.len()));
+    #[cfg(feature = "rayon")]
+    let parts: Vec<(f64, f64)> = {
+        use rayon::prelude::*;
+        (0..runs).into_par_iter().map(run).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let parts: Vec<(f64, f64)> = (0..runs).map(run).collect();
+    let (mut lo0, mut hi0) = parts
+        .into_iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| (a.min(c), b.max(d)));
+    if lo0 == 0.0 || hi0 == 0.0 {
+        (lo0, hi0) = extremes(0..pos.len());
     }
     let ext = hi0 - lo0;
     let lo = lo0 + p.limits[0] as f64 * ext;
@@ -528,12 +551,35 @@ pub(crate) fn simple_deform_pos(
     // to cancellation (r = 1/k is huge); a cancellation-free form takes
     // over. Larger bends keep the radius form (the pinned bits).
     let small_bend = (k * lo).abs().max((k * hi).abs()) < 1e-3;
-    let f = |q: [f64; 3]| -> [f64; 3] {
+    // The trigonometry of an angle `th` (twist and bend): libm calls are
+    // most of a vertex's cost, and vertices in rows (a ring of a bar, a
+    // row of a grid) share their angle, so each chunk keeps the last
+    // angle's values and reuses them while the angle's bits repeat. The
+    // values are the ones the calls give, so the bits are the same.
+    let trig = |th: f64| -> [f64; 5] {
+        let (s, c) = libm::sincos(th);
+        if mode == SimpleDeformMode::Bend && small_bend {
+            [s, c, libm::sin(0.5 * th), sinc(th), sinc(0.5 * th)]
+        } else {
+            [s, c, 0.0, 0.0, 0.0]
+        }
+    };
+    let f = |q: [f64; 3], memo: &mut Option<(u64, [f64; 5])>| -> [f64; 3] {
+        let mut at = |th: f64| -> [f64; 5] {
+            match memo {
+                Some((b, v)) if *b == th.to_bits() => *v,
+                _ => {
+                    let v = trig(th);
+                    *memo = Some((th.to_bits(), v));
+                    v
+                }
+            }
+        };
         let [x, y, z] = q;
         match mode {
             SimpleDeformMode::Twist => {
                 let t = z.clamp(lo, hi);
-                let (s, c) = libm::sincos(k * t);
+                let [s, c, ..] = at(k * t);
                 [x * c - y * s, x * s + y * c, z]
             }
             SimpleDeformMode::Bend if small_bend => {
@@ -543,20 +589,15 @@ pub(crate) fn simple_deform_pos(
                 // the radius is huge (a tiny angle).
                 let t = x.clamp(lo, hi);
                 let th = k * t;
-                let (s, c) = libm::sincos(th);
-                let sh = libm::sin(0.5 * th);
+                let [s, c, sh, sc, sch] = at(th);
                 let e = x - t;
-                [
-                    t * sinc(th) - y * s + e * c,
-                    t * sh * sinc(0.5 * th) + y * c + e * s,
-                    z,
-                ]
+                [t * sc - y * s + e * c, t * sh * sch + y * c + e * s, z]
             }
             SimpleDeformMode::Bend => {
                 let t = x.clamp(lo, hi);
                 let r = 1.0 / k;
                 let th = k * t;
-                let (s, c) = libm::sincos(th);
+                let [s, c, ..] = at(th);
                 let e = x - t;
                 [(r - y) * s + e * c, r - (r - y) * c + e * s, z]
             }
@@ -572,12 +613,13 @@ pub(crate) fn simple_deform_pos(
         }
     };
     crate::ops::util::fill_chunks(pos, 1024, |ci, chunk| {
+        let mut memo = None;
         for (j, pt) in chunk.iter_mut().enumerate() {
-            if !alive[ci * 1024 + j] {
+            if !alive(ci * 1024 + j) {
                 continue;
             }
             let q = sp.local(*pt);
-            let mut q2 = sp.frame_to_local(f(sp.local_to_frame(q)));
+            let mut q2 = sp.frame_to_local(f(sp.local_to_frame(q), &mut memo));
             for a in 0..3 {
                 if locked[a] {
                     q2[a] = q[a];

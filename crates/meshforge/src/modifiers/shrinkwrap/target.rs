@@ -78,7 +78,9 @@ impl WrapTarget {
         for n in &mut vert_pn {
             *n = normalize(*n);
         }
-        let bvh = Bvh::new(&pos, &tris);
+        // Built on the clock of every evaluation: spread it over the
+        // threads (the same tree at any threshold).
+        let bvh = Bvh::new_par(&pos, &tris, 2048);
         // The on-surface tolerance: 1e-6 of the target's size, or of its
         // largest coordinate when it sits far from the origin (f32
         // rounding grows with the coordinates, not with the size).
@@ -105,7 +107,7 @@ impl WrapTarget {
     /// (`tri`, `bary`) lies on: the face normal inside a triangle, the sum
     /// of its triangles' normals on an edge, the angle-weighted normal at a
     /// vertex (Bærentzen and Aanæs' pseudo-normals).
-    fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
+    pub(super) fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
         let t = self.tris[tri as usize];
         let mut fz = self.face_n[tri as usize];
         if fz == [0.0; 3] {
@@ -167,8 +169,8 @@ impl WrapTarget {
     }
 
     /// The first surface hit along the ray `o + t·d` (`d` unit) with
-    /// `-eps < t < t_max`, as (point, triangle, barycentrics,
-    /// pseudo-normal, t), or `None` if it misses or the first hit is
+    /// `-eps < t < t_max`, as (point, triangle, barycentrics, t; the
+    /// side's normal there is [`WrapTarget::pseudo_normal`]), or `None` if it misses or the first hit is
     /// culled. A hit with `|t| <= eps` is `o` itself, at `t = 0` (`eps`:
     /// 1e-6 of the larger of the target's size and its largest
     /// coordinate). `cull_front` refuses a hit on a face's front side (its
@@ -182,7 +184,7 @@ impl WrapTarget {
         t_max: f32,
         cull_front: bool,
         cull_back: bool,
-    ) -> Option<(Point3, u32, [f32; 3], Vec3, f32)> {
+    ) -> Option<(Point3, u32, [f32; 3], f32)> {
         // A vertex on the surface (within rounding) hits it at t = 0 in
         // either direction, so it stays instead of being cast through.
         let eps = self.eps;
@@ -196,7 +198,7 @@ impl WrapTarget {
         } else {
             (add(o, scale(d, h.t)), h.t)
         };
-        Some((point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary), t))
+        Some((point, h.tri, h.bary, t))
     }
 
     /// The smooth normal at barycentrics `bary` of triangle `tri`: the
