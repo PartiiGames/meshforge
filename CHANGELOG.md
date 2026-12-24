@@ -13,6 +13,11 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Drape plan relax** (bench only; the library is unchanged): the drape
+  plan's `relax_frames` (default 0, the plan row bit for bit) runs the
+  fine poncho itself that many frames after the follow, timed in the row.
+  A new row `cloth_drape_body_poncho_5k_cq5_plan_relax` (phase
+  `drape-relax`) runs it with 12.
 - **Drape rows in the Blender bench** (bench only; the library is
   unchanged and every pinned hash with it): five `cloth` cases of phase
   `drape-s1`. A ring poncho on the CC0 MakeHuman body (at Blender collision quality 2 and 5), a cape on a

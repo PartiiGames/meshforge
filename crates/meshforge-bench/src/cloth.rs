@@ -12,7 +12,7 @@
 //! the rest frame and the time to rest.
 
 use crate::{f, gen_input, timed, Runner};
-use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothSim, SelfExclusion};
+use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothRest, ClothSim, SelfExclusion};
 use meshforge::ops::fit::FitTarget;
 use meshforge::{Mesh, Point3};
 use serde_json::{json, Value};
@@ -345,8 +345,12 @@ pub fn rest_frame(speeds: &[f64], eps: f64) -> Option<usize> {
 /// `colliders`, measured against the first collider), at least the case's
 /// thickness. Bench code only: the library's defaults are unchanged.
 /// `{"proxy": {"rings": R, "segments": S}, "substeps": 64, "damping_scale":
-/// 4, "clearance_from": [...]}`; the case input must be an `annulus`, with
-/// no pins.
+/// 4, "clearance_from": [...], "relax_frames": 0}`; the case input must be
+/// an `annulus`, with no pins. `relax_frames` > 0: after the follow, the
+/// fine mesh itself runs that many frames from the followed positions
+/// (rest: its own rest shape; the plan's options calibrated on the fine
+/// mesh), timed inside the row, to take out the follow's compression; 0
+/// (the default) is the row without it, bit for bit.
 struct Plan {
     rings: u32,
     segs: u32,
@@ -357,6 +361,9 @@ struct Plan {
     body: FitTarget,
     proxy: Mesh,
     opts: ClothOptions,
+    relax_frames: usize,
+    /// The plan's options for the fine mesh (only with `relax_frames`).
+    fine_opts: Option<ClothOptions>,
 }
 
 /// The case's plan, if it has one.
@@ -385,16 +392,28 @@ fn plan_of(p: &Value, input: &Value) -> Result<Option<Plan>, String> {
         .flat_map(|l| l.positions().iter().filter_map(|&q| body.signed_distance(q).map(|x| x.0)).collect::<Vec<_>>())
         .collect();
     d.sort_by(f32::total_cmp);
-    let mut opts = options(p)?;
+    let base = options(p)?;
     let p95 = if d.is_empty() { 0.0 } else { d[(d.len() - 1) * 95 / 100] };
-    let clearance = p95.max(opts.thickness);
-    blender_material(p, &proxy, &mut opts);
-    opts.substeps = f(pl, "substeps", 64.0) as u32;
-    opts.damping *= f(pl, "damping_scale", 4.0) as f32;
-    opts.self_exclusion = SelfExclusion::Rest;
-    opts.thickness = clearance;
-    opts.validate().map_err(|e| e.to_string())?;
-    Ok(Some(Plan { rings, segs, r0, r1, c, clearance, body, proxy, opts }))
+    let clearance = p95.max(base.thickness);
+    let planned = |m: &Mesh| -> Result<ClothOptions, String> {
+        let mut o = base.clone();
+        blender_material(p, m, &mut o);
+        o.substeps = f(pl, "substeps", 64.0) as u32;
+        o.damping *= f(pl, "damping_scale", 4.0) as f32;
+        o.self_exclusion = SelfExclusion::Rest;
+        o.thickness = clearance;
+        o.validate().map_err(|e| e.to_string())?;
+        Ok(o)
+    };
+    let opts = planned(&proxy)?;
+    let relax_frames = pl.get("relax_frames").map_or(Ok(0), |v| v.as_u64().filter(|&x| x <= 240).ok_or("meshforge.plan.relax_frames: an integer 0..=240"))? as usize;
+    let fine_opts = if relax_frames > 0 {
+        let fine = crate::drape::gen("annulus", ip).ok_or("annulus generator")??.mesh()?;
+        Some(planned(&fine)?)
+    } else {
+        None
+    };
+    Ok(Some(Plan { rings, segs, r0, r1, c, clearance, body, proxy, opts, relax_frames, fine_opts }))
 }
 
 impl Plan {
@@ -552,7 +571,7 @@ fn plan_runner(p: &Value, pl: Plan) -> Result<(String, Runner), String> {
         let rest = m.positions().to_vec();
         let mut frame_ms = Vec::with_capacity(frames);
         let mut speeds = Vec::with_capacity(frames);
-        let (mut setup_ms, mut follow_ms, mut pushed) = (0.0, 0.0, 0usize);
+        let (mut setup_ms, mut follow_ms, mut pushed, mut relax_ms) = (0.0, 0.0, 0usize, 0.0);
         let pinned = vec![false; pl.proxy.vertex_slots()];
         let (t, r) = timed(|| -> Result<(ClothSim, Vec<ClothCollider>, Vec<Point3>), String> {
             let t0 = Instant::now();
@@ -573,9 +592,27 @@ fn plan_runner(p: &Value, pl: Plan) -> Result<(String, Runner), String> {
                 last.copy_from_slice(cur);
             }
             let tf = Instant::now();
-            let (fine, n) = pl.follow(&rest, sim.positions());
+            let (mut fine, n) = pl.follow(&rest, sim.positions());
             follow_ms = tf.elapsed().as_secs_f64() * 1000.0;
             pushed = n;
+            if let Some(fo) = &pl.fine_opts {
+                let tr = Instant::now();
+                let mut start = m.clone();
+                start.positions_mut().copy_from_slice(&fine);
+                let mut fs = ClothSim::with_rest(&start, &ClothRest::from_positions(rest.clone()), &[], fo).map_err(|e| e.to_string())?;
+                let fine_pinned = vec![false; rest.len()];
+                let mut last = fine.clone();
+                for _ in 0..pl.relax_frames {
+                    let tf = Instant::now();
+                    fs.step_frame(&refs).map_err(|e| e.to_string())?;
+                    frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
+                    let cur = fs.positions();
+                    speeds.push(rms_speed(&last, cur, &fine_pinned, fo.fps as f64));
+                    last.copy_from_slice(cur);
+                }
+                fine.copy_from_slice(fs.positions());
+                relax_ms = tr.elapsed().as_secs_f64() * 1000.0;
+            }
             Ok((sim, cs, fine))
         });
         let (sim, cs, fine) = r?;
@@ -585,7 +622,7 @@ fn plan_runner(p: &Value, pl: Plan) -> Result<(String, Runner), String> {
         let rest_f = rest_frame(&speeds, rest_eps);
         let secs = frames as f64 / opts.fps as f64;
         let (ns, nb, na, nc) = sim.constraint_counts();
-        let extra = json!({
+        let mut extra = json!({
             "frames": frames,
             "sim_seconds": secs,
             "ms_per_sim_s": t / secs,
@@ -619,6 +656,11 @@ fn plan_runner(p: &Value, pl: Plan) -> Result<(String, Runner), String> {
                 "pins_moved": rep.pins_moved,
             },
         });
+        if pl.relax_frames > 0 {
+            extra["plan"]["relax_frames"] = json!(pl.relax_frames);
+            extra["plan"]["relax_ms"] = json!(relax_ms);
+            extra["plan"]["note"] = json!("frame_ms and rms_speed: the proxy's frames, then the fine mesh's relax_frames; rest_frame over both; self_report (so p95_strain) and constraints are the proxy's; the result is the fine mesh placed on the proxy, then relaxed");
+        }
         Ok((t, m, extra))
     });
     Ok((impl_name, runner))
@@ -671,11 +713,27 @@ pub fn tail(case: &Value, input: &Mesh) -> Result<Vec<Vec<Point3>>, String> {
         let frames = f(p, "frames", 48.0) as usize;
         let rest = input.positions().to_vec();
         let mut out = Vec::new();
+        let mut last = Vec::new();
+        let total = frames + pl.relax_frames;
         plan_run(&pl, frames, &refs, |fr, cpos| {
-            if fr + TAIL_FRAMES >= frames {
+            if fr + TAIL_FRAMES >= total {
                 out.push(pl.follow(&rest, cpos).0);
             }
+            if fr + 1 == frames {
+                last = cpos.to_vec();
+            }
         })?;
+        if let Some(fo) = &pl.fine_opts {
+            let mut start = input.clone();
+            start.positions_mut().copy_from_slice(&pl.follow(&rest, &last).0);
+            let mut fs = ClothSim::with_rest(&start, &ClothRest::from_positions(rest.clone()), &[], fo).map_err(|e| e.to_string())?;
+            for fr in 0..pl.relax_frames {
+                fs.step_frame(&refs).map_err(|e| e.to_string())?;
+                if frames + fr + TAIL_FRAMES >= total {
+                    out.push(fs.positions().to_vec());
+                }
+            }
+        }
         return Ok(out);
     }
     let mut opts = options(p)?;
@@ -758,6 +816,53 @@ mod tests {
         assert!(plan_of(&json!({"colliders": []}), &input).unwrap().is_none());
         let grid = json!({"generator": "grid", "params": {"n": 4}});
         assert!(plan_of(&p, &grid).is_err());
+    }
+
+    /// `relax_frames` 0 is the row without it, bit for bit (mesh and
+    /// extra); more frames change the result, stay finite, append their
+    /// speeds, and the tail re-run still ends on the timed result.
+    #[test]
+    fn plan_relax_zero_is_the_plain_row_and_tail_matches() {
+        let input = json!({"generator": "annulus", "params": {"rings": 4, "segments": 24, "r_in": 0.1, "r_out": 0.3, "center": [0.0, 0.0, 1.0]}});
+        let far_box = json!({"generator": "box", "params": {"size": [0.2, 0.2, 0.2], "center": [0.0, 0.0, 0.5]}});
+        let case = |relax: Option<u64>| {
+            let mut plan = json!({"proxy": {"rings": 2, "segments": 12}, "substeps": 8});
+            if let Some(n) = relax {
+                plan["relax_frames"] = json!(n);
+            }
+            json!({"input": input, "op_params": {"frames": 3, "colliders": [far_box], "gravity": [0.0, 0.0, -9.81], "meshforge": {"plan": plan}}})
+        };
+        let fine = crate::drape::gen("annulus", &input["params"]).unwrap().unwrap().mesh().unwrap();
+        let run = |c: &Value| {
+            let (_, runner) = prepare("cloth", &c["op_params"], &c["input"]).unwrap().unwrap();
+            let (_, m, extra) = runner(fine.clone()).unwrap();
+            (m.positions().to_vec(), extra)
+        };
+        let (plain, ep) = run(&case(None));
+        let (zero, ez) = run(&case(Some(0)));
+        assert_eq!(plain, zero);
+        let strip = |mut e: Value| {
+            for k in ["setup_ms", "frame_ms", "ms_per_sim_s", "ms_to_rest"] {
+                e[k] = Value::Null;
+            }
+            e["plan"]["follow_ms"] = Value::Null;
+            e
+        };
+        let (ep, ez) = (strip(ep), strip(ez));
+        assert_eq!(ep, ez);
+        assert!(ep["plan"].get("relax_frames").is_none());
+        let c2 = case(Some(2));
+        let (relaxed, e2) = run(&c2);
+        assert_ne!(relaxed, plain);
+        assert!(relaxed.iter().all(|q| q.iter().all(|x| x.is_finite())));
+        assert_eq!(e2["rms_speed"].as_array().unwrap().len(), 5);
+        assert_eq!(e2["plan"]["relax_frames"], 2);
+        let t = tail(&c2, &fine).unwrap();
+        assert_eq!(t.len(), 5);
+        assert_eq!(t.last().unwrap(), &relaxed);
+        assert_eq!(tail(&case(None), &fine).unwrap().last().unwrap(), &plain);
+        // Out of range is refused.
+        assert!(plan_of(&case(Some(241))["op_params"], &input).is_err());
     }
 
     fn quad() -> Mesh {
