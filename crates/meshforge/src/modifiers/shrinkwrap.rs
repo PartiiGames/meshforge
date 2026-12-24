@@ -242,33 +242,66 @@ mod imp {
         })
     }
 
-    /// `f(range, out)` over fixed runs of `RUN` slots of an `n`-slot
-    /// output (in parallel with rayon; the runs do not depend on it).
-    fn chunked(n: usize, f: impl Fn(core::ops::Range<usize>, &mut [Place]) + Sync + Send) -> Vec<Place> {
+    /// Runs `f(v, p, prev)` for every live slot `v` at position `p`, in
+    /// fixed runs of `RUN` slots (in parallel with rayon; the runs do not
+    /// depend on it), writes each `Ok` place over the slot and counts what
+    /// happened. `prev` is state that lasts through one run (nearest keeps
+    /// the last triangle in it). Each slot reads only its own input, so
+    /// writing in place gives what a separate output would.
+    fn write_runs(
+        t: Topo<'_>,
+        pos: &mut [Point3],
+        f: impl Fn(usize, Point3, &mut Option<u32>) -> Place + Sync + Send,
+    ) -> WrapReport {
         const RUN: usize = 256;
-        let mut out: Vec<Place> = vec![Err(false); n];
+        let run = |i: usize, c: &mut [Point3]| {
+            let mut rep = WrapReport::default();
+            let mut prev = None;
+            for (j, p) in c.iter_mut().enumerate() {
+                let v = i * RUN + j;
+                if t.v_he[v] == crate::mesh::DEAD {
+                    continue;
+                }
+                match f(v, *p, &mut prev) {
+                    Ok(q) => {
+                        if q != *p {
+                            *p = q;
+                            rep.moved += 1;
+                        }
+                    }
+                    Err(true) => rep.missed += 1,
+                    Err(false) => rep.kept += 1,
+                }
+            }
+            rep
+        };
+        let sum = |a: WrapReport, b: WrapReport| WrapReport {
+            moved: a.moved + b.moved,
+            missed: a.missed + b.missed,
+            kept: a.kept + b.kept,
+        };
         #[cfg(feature = "rayon")]
         {
             use rayon::prelude::*;
-            out.par_chunks_mut(RUN)
+            pos.par_chunks_mut(RUN)
                 .enumerate()
-                .for_each(|(i, c)| f(i * RUN..i * RUN + c.len(), c));
+                .map(|(i, c)| run(i, c))
+                .reduce(WrapReport::default, sum)
         }
         #[cfg(not(feature = "rayon"))]
-        for (i, c) in out.chunks_mut(RUN).enumerate() {
-            f(i * RUN..i * RUN + c.len(), c);
-        }
-        out
+        pos.chunks_mut(RUN)
+            .enumerate()
+            .map(|(i, c)| run(i, c))
+            .fold(WrapReport::default(), sum)
     }
 
     /// Moves every vertex of `mesh` onto `target` (see the module docs).
     /// Topology, layers and skin weights are kept. Vertices stay where
     /// `target` has no faces (or, for `nearest_vertex`, no vertices).
     pub fn shrinkwrap_to(mesh: &mut Mesh, target: &Mesh, o: &WrapOptions) -> WrapReport {
-        let m: &Mesh = mesh;
-        let places = places(Topo::of(m), m.positions(), target, o, || m.vertex_normals());
+        let normals = along_normals(o).then(|| mesh.vertex_normals());
         let (t, pos) = split(mesh);
-        write_places(t, pos, places)
+        wrap(t, pos, target, o, |_| normals.unwrap_or_default())
     }
 
     /// [`shrinkwrap_to`] on positions `pos` over topology `t`. `normals`
@@ -282,79 +315,76 @@ mod imp {
         o: &WrapOptions,
         normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
     ) -> WrapReport {
-        let input: &[Point3] = pos;
-        let places = places(t, input, target, o, || normals(input));
-        write_places(t, pos, places)
+        wrap(t, pos, target, o, normals)
     }
 
-    /// Where each vertex slot goes (`None`: the target has nothing to wrap
-    /// onto). `normals` gives the input's vertex normals, read only for
-    /// options that project along vertex normals (project without an axis).
-    fn places(
+    /// The options project along the vertex normals (project, no axis).
+    fn along_normals(o: &WrapOptions) -> bool {
+        o.method == WrapMethod::Project && o.axis.is_none()
+    }
+
+    /// Moves each live slot of `pos` to its place on `target` and counts
+    /// them (nothing moves when the target has nothing to wrap onto).
+    /// `normals` gives the input's vertex normals; it is called, before any
+    /// slot moves, only when the options project along vertex normals.
+    fn wrap(
         t: Topo<'_>,
-        pos: &[Point3],
+        pos: &mut [Point3],
         target: &Mesh,
         o: &WrapOptions,
-        normals: impl FnOnce() -> Vec<Vec3>,
-    ) -> Option<Vec<Place>> {
-        let n = t.v_he.len();
-        let alive = t.alive();
-        Some(match o.method {
+        normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+    ) -> WrapReport {
+        match o.method {
             WrapMethod::NearestVertex => {
                 let pts: Vec<Point3> = target.vertices().map(|v| target.position(v)).collect();
                 if pts.is_empty() {
-                    return None;
+                    return WrapReport::default();
                 }
                 let ids: Vec<u32> = (0..pts.len() as u32).collect();
                 let tree = KdTree::new(&pts, &ids);
-                crate::ops::util::collect(n, |v| {
-                    if !alive[v] {
-                        return Err(false);
-                    }
+                write_runs(t, pos, |_, p, _| {
                     let mut nb = Nearest::default();
-                    tree.nearest(pos[v], 1, &mut nb);
+                    tree.nearest(p, 1, &mut nb);
                     let Some(&(_, i)) = nb.first() else {
                         return Err(true);
                     };
                     let q = pts[i as usize];
-                    let line = normalize(sub(pos[v], q));
+                    let line = normalize(sub(p, q));
                     Ok(add(q, scale(line, o.offset)))
                 })
             }
             WrapMethod::Nearest => {
-                let t = WrapTarget::new(target)?;
+                let Some(t2) = WrapTarget::new(target, true) else {
+                    return WrapReport::default();
+                };
                 // Runs of neighbouring vertices: each search starts bounded
                 // by the distance to the previous vertex's triangle, which
                 // prunes most of the tree. The bound is a little above
                 // that distance, so the search finds the same point as an
                 // unbounded one; runs are fixed, so threads do not matter.
-                chunked(n, |range, out| {
-                    let mut prev: Option<u32> = None;
-                    for (v, slot) in range.zip(out.iter_mut()) {
-                        if !alive[v] {
-                            *slot = Err(false);
-                            continue;
+                write_runs(t, pos, |_, p, prev| {
+                    let bound = prev.map_or(f32::INFINITY, |tri| {
+                        let d2 = t2.dist2_to(p, tri);
+                        d2 * (1.0 + 1e-4) + 1e-12
+                    });
+                    let hit = t2.nearest(p, bound).or_else(|| t2.nearest(p, f32::INFINITY));
+                    match hit {
+                        Some((h, tri, bary, n_out)) => {
+                            *prev = Some(tri);
+                            snap(p, h, || n_out, || t2.smooth_normal(tri, bary), o)
                         }
-                        let p = pos[v];
-                        let bound = prev.map_or(f32::INFINITY, |tri| {
-                            let d2 = t.dist2_to(p, tri);
-                            d2 * (1.0 + 1e-4) + 1e-12
-                        });
-                        let hit = t.nearest(p, bound).or_else(|| t.nearest(p, f32::INFINITY));
-                        *slot = match hit {
-                            Some((h, tri, bary, n_out)) => {
-                                prev = Some(tri);
-                                snap(p, h, || n_out, || t.smooth_normal(tri, bary), o)
-                            }
-                            None => Err(true),
-                        };
+                        None => Err(true),
                     }
                 })
             }
             WrapMethod::Project => {
-                let t = WrapTarget::new(target)?;
+                // On the surface, no snap mode reads a normal of the
+                // target: its side tables are not built.
+                let Some(t2) = WrapTarget::new(target, o.snap != SnapMode::OnSurface) else {
+                    return WrapReport::default();
+                };
                 let normals = if o.axis.is_none() {
-                    normals()
+                    normals(pos)
                 } else {
                     Vec::new()
                 };
@@ -372,22 +402,18 @@ mod imp {
                 } else {
                     (front, back)
                 };
-                crate::ops::util::collect(n, |v| {
-                    if !alive[v] {
-                        return Err(false);
-                    }
+                write_runs(t, pos, |v, p, _| {
                     let d = axis.unwrap_or_else(|| normals[v]);
                     if d == [0.0; 3] {
                         return Err(true);
                     }
-                    let p = pos[v];
                     let fwd = if o.positive {
-                        t.ray_first(p, d, t_max, front, back)
+                        t2.ray_first(p, d, t_max, front, back)
                     } else {
                         None
                     };
                     let bwd = if o.negative {
-                        t.ray_first(p, scale(d, -1.0), t_max, nfront, nback)
+                        t2.ray_first(p, scale(d, -1.0), t_max, nfront, nback)
                     } else {
                         None
                     };
@@ -401,37 +427,13 @@ mod imp {
                     snap(
                         p,
                         h,
-                        || t.pseudo_normal(tri, bary),
-                        || t.smooth_normal(tri, bary),
+                        || t2.pseudo_normal(tri, bary),
+                        || t2.smooth_normal(tri, bary),
                         o,
                     )
                 })
             }
-        })
-    }
-
-    /// Moves the vertices to their `places` and counts them.
-    fn write_places(t: Topo<'_>, pos: &mut [Point3], places: Option<Vec<Place>>) -> WrapReport {
-        let mut rep = WrapReport::default();
-        let Some(places) = places else {
-            return rep;
-        };
-        for (v, pl) in places.into_iter().enumerate() {
-            if t.v_he[v] == crate::mesh::DEAD {
-                continue;
-            }
-            match pl {
-                Ok(q) => {
-                    if q != pos[v] {
-                        pos[v] = q;
-                        rep.moved += 1;
-                    }
-                }
-                Err(true) => rep.missed += 1,
-                Err(false) => rep.kept += 1,
-            }
         }
-        rep
     }
 }
 

@@ -640,8 +640,11 @@ fn profile_bench_rows() {
     out.push(("vertex normals", med(&mut || {
         std::hint::black_box(sphere.vertex_normals());
     })));
-    out.push(("WrapTarget::new", med(&mut || {
-        std::hint::black_box(super::target::WrapTarget::new(&cube));
+    out.push(("WrapTarget::new (side normals)", med(&mut || {
+        std::hint::black_box(super::target::WrapTarget::new(&cube, true));
+    })));
+    out.push(("WrapTarget::new (no side normals)", med(&mut || {
+        std::hint::black_box(super::target::WrapTarget::new(&cube, false));
     })));
     let tm = cube.to_tri_mesh();
     let tris: Vec<[u32; 3]> = tm.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
@@ -654,22 +657,10 @@ fn profile_bench_rows() {
     let bvh = crate::weights::bvh::Bvh::new(&tm.positions, &tris);
     let nr = sphere.vertex_normals();
     let ps = sphere.positions().to_vec();
-    let rays = |new: bool| {
-        crate::ops::util::collect(ps.len(), |v| {
-            let d = crate::math::scale(nr[v], -1.0);
-            if new {
-                bvh.intersect_closest_padded(ps[v], d, -1e-6, f32::INFINITY)
-            } else {
-                bvh.traverse_ray_ref::<true>(ps[v], d, -1e-6, f32::INFINITY, false)
-            }
-        })
-    };
-    assert_eq!(rays(true), rays(false));
-    out.push(("rays: reference walk", med(&mut || {
-        std::hint::black_box(rays(false));
-    })));
-    out.push(("rays: new walk", med(&mut || {
-        std::hint::black_box(rays(true));
+    out.push(("rays (BVH walk only)", med(&mut || {
+        std::hint::black_box(crate::ops::util::collect(ps.len(), |v| {
+            bvh.intersect_closest_padded(ps[v], crate::math::scale(nr[v], -1.0), -1e-6, f32::INFINITY)
+        }));
     })));
     let o = WrapOptions {
         method: WrapMethod::Project,
@@ -678,6 +669,27 @@ fn profile_bench_rows() {
         negative: true,
         ..WrapOptions::default()
     };
+    let wt = super::target::WrapTarget::new(&cube, false).unwrap();
+    out.push(("ray_first collect (prebuilt target)", med(&mut || {
+        std::hint::black_box(crate::ops::util::collect(ps.len(), |v| {
+            wt.ray_first(ps[v], crate::math::scale(nr[v], -1.0), f32::INFINITY, false, false)
+        }));
+    })));
+    out.push(("ray_first collect, serial", med(&mut || {
+        std::hint::black_box((0..ps.len()).map(|v| {
+            wt.ray_first(ps[v], crate::math::scale(nr[v], -1.0), f32::INFINITY, false, false)
+        }).collect::<Vec<_>>());
+    })));
+    out.push(("rays (BVH walk only), serial", med(&mut || {
+        std::hint::black_box((0..ps.len()).map(|v| {
+            bvh.intersect_closest_padded(ps[v], crate::math::scale(nr[v], -1.0), -1e-6, f32::INFINITY)
+        }).collect::<Vec<_>>());
+    })));
+    out.push(("shrinkwrap_to, axis -z (no normals)", med(&mut || {
+        let mut m = sphere.clone();
+        let o = WrapOptions { axis: Some([0.0, 0.0, 1.0]), ..o };
+        std::hint::black_box(shrinkwrap_to(&mut m, &cube, &o));
+    })));
     out.push(("shrinkwrap_to (whole)", med(&mut || {
         let mut m = sphere.clone();
         std::hint::black_box(shrinkwrap_to(&mut m, &cube, &o));
