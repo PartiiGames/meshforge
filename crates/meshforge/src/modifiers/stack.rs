@@ -607,6 +607,16 @@ fn finite_positions(
     v_he: &[u32],
     pos: &[Point3],
 ) -> Result<(), Vec<crate::mesh::ValidationError>> {
+    // The usual case first, in one branch-free pass: no coordinate of any
+    // slot (live or dead) has the all-ones exponent of an infinity or NaN.
+    const EXP: u32 = 0x7f80_0000;
+    if !pos
+        .iter()
+        .flatten()
+        .fold(false, |any, c| any | (c.to_bits() & EXP == EXP))
+    {
+        return Ok(());
+    }
     let bad: Vec<_> = v_he
         .iter()
         .zip(pos)

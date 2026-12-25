@@ -25,9 +25,61 @@ pub(super) struct WrapTarget {
 /// Barycentrics at most this small put a point on an edge or a vertex.
 const ZERO: f32 = 1e-5;
 
+/// The triangles around each vertex (CSR `start`, `ring`, in triangle
+/// order) and the angle-weighted vertex normals. Each vertex sums its
+/// triangles' weighted normals in triangle order, the order of one pass
+/// over the triangles, so the sums are the same bits; the vertices run in
+/// parallel with rayon.
+fn side_tables(pos: &[Point3], tris: &[[u32; 3]], face_n: &[Vec3]) -> (Vec<u32>, Vec<u32>, Vec<Vec3>) {
+    let mut start = vec![0u32; pos.len() + 1];
+    for t in tris {
+        for &v in t {
+            start[v as usize + 1] += 1;
+        }
+    }
+    for i in 0..pos.len() {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut ring = vec![0u32; tris.len() * 3];
+    for (ti, t) in tris.iter().enumerate() {
+        for &v in t {
+            ring[fill[v as usize] as usize] = ti as u32;
+            fill[v as usize] += 1;
+        }
+    }
+    let vert_pn = crate::ops::util::collect(pos.len(), |v| {
+        let mut n = [0.0f32; 3];
+        let r = &ring[start[v] as usize..start[v + 1] as usize];
+        let mut i = 0;
+        while i < r.len() {
+            // A triangle listed j times here has v at j corners: one
+            // weighted normal per corner, in corner order.
+            let ti = r[i] as usize;
+            let t = tris[ti];
+            for k in 0..3 {
+                if t[k] as usize != v {
+                    continue;
+                }
+                let p = pos[v];
+                let e1 = normalize(sub(pos[t[(k + 1) % 3] as usize], p));
+                let e2 = normalize(sub(pos[t[(k + 2) % 3] as usize], p));
+                let w = libm::acosf(dot(e1, e2).clamp(-1.0, 1.0));
+                n = add(n, scale(face_n[ti], w));
+                i += 1;
+            }
+        }
+        normalize(n)
+    });
+    (start, ring, vert_pn)
+}
+
 impl WrapTarget {
-    /// `None` if `m` has no faces.
-    pub(super) fn new(m: &Mesh) -> Option<WrapTarget> {
+    /// `None` if `m` has no faces. Without `side_normals` the tables that
+    /// [`WrapTarget::pseudo_normal`] and [`WrapTarget::smooth_normal`] read
+    /// are not built, and neither may be called (a projection whose snap
+    /// mode reads no normal: `on_surface`).
+    pub(super) fn new(m: &Mesh, side_normals: bool) -> Option<WrapTarget> {
         let mut map = vec![u32::MAX; m.vertex_slots()];
         let mut pos = Vec::with_capacity(m.num_vertices());
         for v in m.vertices() {
@@ -46,39 +98,16 @@ impl WrapTarget {
             let [a, b, c] = tris[i].map(|v| pos[v as usize]);
             normalize(cross(sub(b, a), sub(c, a)))
         });
-        let mut start = vec![0u32; pos.len() + 1];
-        for t in &tris {
-            for &v in t {
-                start[v as usize + 1] += 1;
-            }
-        }
-        for i in 0..pos.len() {
-            start[i + 1] += start[i];
-        }
-        let mut fill = start.clone();
-        let mut ring = vec![0u32; tris.len() * 3];
-        for (ti, t) in tris.iter().enumerate() {
-            for &v in t {
-                ring[fill[v as usize] as usize] = ti as u32;
-                fill[v as usize] += 1;
-            }
-        }
-        // Angle-weighted vertex normals, summed in triangle order.
-        let mut vert_pn = vec![[0.0f32; 3]; pos.len()];
-        for (ti, t) in tris.iter().enumerate() {
-            for k in 0..3 {
-                let p = pos[t[k] as usize];
-                let e1 = normalize(sub(pos[t[(k + 1) % 3] as usize], p));
-                let e2 = normalize(sub(pos[t[(k + 2) % 3] as usize], p));
-                let w = libm::acosf(dot(e1, e2).clamp(-1.0, 1.0));
-                let v = t[k] as usize;
-                vert_pn[v] = add(vert_pn[v], scale(face_n[ti], w));
-            }
-        }
-        for n in &mut vert_pn {
-            *n = normalize(*n);
-        }
-        let bvh = Bvh::new(&pos, &tris);
+        // The side normals (the triangles around each vertex and their
+        // angle-weighted sums), for the snap modes that read them.
+        let (start, ring, vert_pn) = if side_normals {
+            side_tables(&pos, &tris, &face_n)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+        // Built on the clock of every evaluation: spread it over the
+        // threads (the same tree at any threshold).
+        let bvh = Bvh::new_par(&pos, &tris, 2048);
         // The on-surface tolerance: 1e-6 of the target's size, or of its
         // largest coordinate when it sits far from the origin (f32
         // rounding grows with the coordinates, not with the size).
@@ -105,7 +134,7 @@ impl WrapTarget {
     /// (`tri`, `bary`) lies on: the face normal inside a triangle, the sum
     /// of its triangles' normals on an edge, the angle-weighted normal at a
     /// vertex (Bærentzen and Aanæs' pseudo-normals).
-    fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
+    pub(super) fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
         let t = self.tris[tri as usize];
         let mut fz = self.face_n[tri as usize];
         if fz == [0.0; 3] {
@@ -167,8 +196,8 @@ impl WrapTarget {
     }
 
     /// The first surface hit along the ray `o + t·d` (`d` unit) with
-    /// `-eps < t < t_max`, as (point, triangle, barycentrics,
-    /// pseudo-normal, t), or `None` if it misses or the first hit is
+    /// `-eps < t < t_max`, as (point, triangle, barycentrics, t; the
+    /// side's normal there is [`WrapTarget::pseudo_normal`]), or `None` if it misses or the first hit is
     /// culled. A hit with `|t| <= eps` is `o` itself, at `t = 0` (`eps`:
     /// 1e-6 of the larger of the target's size and its largest
     /// coordinate). `cull_front` refuses a hit on a face's front side (its
@@ -182,21 +211,23 @@ impl WrapTarget {
         t_max: f32,
         cull_front: bool,
         cull_back: bool,
-    ) -> Option<(Point3, u32, [f32; 3], Vec3, f32)> {
+    ) -> Option<(Point3, u32, [f32; 3], f32)> {
         // A vertex on the surface (within rounding) hits it at t = 0 in
         // either direction, so it stays instead of being cast through.
         let eps = self.eps;
         let h = self.bvh.intersect_closest_padded(o, d, -eps, t_max)?;
-        let front = dot(self.face_n[h.tri as usize], d) < 0.0;
-        if (front && cull_front) || (!front && cull_back) {
-            return None;
+        if cull_front || cull_back {
+            let front = dot(self.face_n[h.tri as usize], d) < 0.0;
+            if (front && cull_front) || (!front && cull_back) {
+                return None;
+            }
         }
         let (point, t) = if h.t.abs() <= eps {
             (o, 0.0)
         } else {
             (add(o, scale(d, h.t)), h.t)
         };
-        Some((point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary), t))
+        Some((point, h.tri, h.bary, t))
     }
 
     /// The smooth normal at barycentrics `bary` of triangle `tri`: the
@@ -214,5 +245,47 @@ impl WrapTarget {
         } else {
             n
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`side_tables`]' normals against one serial pass over the triangles
+    /// (the build before the per-vertex gather), bit for bit, on a sphere,
+    /// a fan with repeated corners and a vertex no triangle uses.
+    #[test]
+    fn side_normals_are_the_one_pass_sums() {
+        let s = Mesh::uv_sphere(1.0, 40, 20).to_tri_mesh();
+        let mut pos = s.positions.clone();
+        let mut tris: Vec<[u32; 3]> = s.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let b = pos.len() as u32;
+        pos.extend([[3.0, 0.0, 0.0], [4.0, 0.0, 0.0], [3.0, 1.0, 0.0], [3.0, 0.0, 1.0], [9.0, 9.0, 9.0]]);
+        tris.extend([[b, b + 1, b + 2], [b, b, b + 3], [b + 1, b + 3, b + 1], [b, b + 2, b + 3]]);
+        let face_n: Vec<Vec3> = tris
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| pos[v as usize]);
+                normalize(cross(sub(b, a), sub(c, a)))
+            })
+            .collect();
+        let mut want = vec![[0.0f32; 3]; pos.len()];
+        for (ti, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                let p = pos[t[k] as usize];
+                let e1 = normalize(sub(pos[t[(k + 1) % 3] as usize], p));
+                let e2 = normalize(sub(pos[t[(k + 2) % 3] as usize], p));
+                let w = libm::acosf(dot(e1, e2).clamp(-1.0, 1.0));
+                let v = t[k] as usize;
+                want[v] = add(want[v], scale(face_n[ti], w));
+            }
+        }
+        for n in &mut want {
+            *n = normalize(*n);
+        }
+        let (_, _, got) = side_tables(&pos, &tris, &face_n);
+        let bits = |v: &[Vec3]| v.iter().map(|n| n.map(f32::to_bits)).collect::<Vec<_>>();
+        assert_eq!(bits(&got), bits(&want));
     }
 }

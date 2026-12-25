@@ -96,13 +96,23 @@ impl Bvh {
     /// Builds a BVH over the triangles `tris` of `positions`. Triangles with an
     /// out-of-range index are skipped.
     pub fn new(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh {
+        Self::new_par(positions, tris, PAR_MIN)
+    }
+
+    /// [`Bvh::new`], splitting ranges of at least `par_min` triangles in
+    /// parallel (with `rayon`) instead of the default threshold: the same
+    /// tree whatever `par_min` is, so a caller that builds a mid-sized tree
+    /// on the clock (the shrinkwrap modifier's target) can spread it.
+    pub(crate) fn new_par(positions: &[Point3], tris: &[[u32; 3]], par_min: usize) -> Bvh {
         let n = positions.len();
+        #[cfg(not(feature = "rayon"))]
+        let _ = par_min;
         #[cfg(feature = "rayon")]
-        if tris.len() >= PAR_MIN {
+        if tris.len() >= par_min {
             use rayon::prelude::*;
             if tris.par_iter().all(|t| t.iter().all(|&v| (v as usize) < n)) {
                 let verts = tris.par_iter().map(|t| t.map(|v| positions[v as usize])).collect();
-                return Self::build(verts, (0..tris.len() as u32).collect());
+                return Self::build_with(verts, (0..tris.len() as u32).collect(), par_min, PAR_SCAN);
             }
         }
         let mut verts = Vec::with_capacity(tris.len());
@@ -1305,6 +1315,22 @@ mod tests {
             .unwrap();
         assert!((h.t - 1.0).abs() < 0.02);
         assert!(!bvh.intersect_any([0.0; 3], [0.0, 0.0, 0.5], 0.0, 1.0));
+    }
+
+    #[test]
+    fn new_par_is_the_tree_of_new() {
+        let (pos, tris) = sphere();
+        let (a, b) = (Bvh::new(&pos, &tris), Bvh::new_par(&pos, &tris, 16));
+        let vbits = |v: &[[Point3; 3]]| -> Vec<[[u32; 3]; 3]> {
+            v.iter().map(|t| t.map(|p| p.map(f32::to_bits))).collect()
+        };
+        assert_eq!(a.tri_id, b.tri_id);
+        assert_eq!(vbits(&a.verts), vbits(&b.verts));
+        assert_eq!(a.nodes.len(), b.nodes.len());
+        let nbits = |n: &Node| (n.min.map(f32::to_bits), n.max.map(f32::to_bits), n.first, n.count);
+        for (x, y) in a.nodes.iter().zip(&b.nodes) {
+            assert_eq!(nbits(x), nbits(y));
+        }
     }
 
     #[test]

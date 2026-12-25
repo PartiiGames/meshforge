@@ -583,3 +583,170 @@ fn inside_and_outside_beside_a_zero_area_face() {
     let (q, r) = run([0.0, -0.5, 0.5], SnapMode::Inside);
     assert_eq!((q, r.kept), ([0.0, -0.5, 0.5], 1));
 }
+
+/// Phase times of the shrinkwrap_project_sphere and deform_bend_bar bench
+/// rows (their inputs rebuilt here), for the perf track: run with
+/// `--release --features rayon -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn profile_bench_rows() {
+    use std::time::Instant;
+    let med = |f: &mut dyn FnMut()| {
+        let mut v: Vec<f64> = (0..15)
+            .map(|_| {
+                let t = Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v[7]
+    };
+    let sphere = Mesh::uv_sphere(1.0, 448, 224);
+    let cube = {
+        let n = 32usize;
+        let (mut p, mut f) = (Vec::new(), Vec::<Vec<u32>>::new());
+        for axis in 0..3 {
+            for side in [-0.6f32, 0.6] {
+                let b = p.len() as u32;
+                for j in 0..=n {
+                    for i in 0..=n {
+                        let mut q = [0.0; 3];
+                        q[axis] = side;
+                        q[(axis + 1) % 3] = -0.6 + 1.2 * i as f32 / n as f32;
+                        q[(axis + 2) % 3] = -0.6 + 1.2 * j as f32 / n as f32;
+                        p.push(q);
+                    }
+                }
+                let w = (n + 1) as u32;
+                for j in 0..n as u32 {
+                    for i in 0..n as u32 {
+                        let a = b + j * w + i;
+                        f.push(if side > 0.0 { vec![a, a + 1, a + w + 1, a + w] } else { vec![a, a + w, a + w + 1, a + 1] });
+                    }
+                }
+            }
+        }
+        // Unwelded sides are fine for timing the rays.
+        Mesh::from_polygons(&p, &f).unwrap()
+    };
+    let mut out = Vec::new();
+    out.push(("hash sphere", med(&mut || {
+        std::hint::black_box(crate::modifiers::mesh_content_hash(&sphere));
+    })));
+    out.push(("copy positions", med(&mut || {
+        std::hint::black_box(crate::modifiers::moved::copy(sphere.positions()));
+    })));
+    out.push(("vertex normals", med(&mut || {
+        std::hint::black_box(sphere.vertex_normals());
+    })));
+    out.push(("WrapTarget::new (side normals)", med(&mut || {
+        std::hint::black_box(super::target::WrapTarget::new(&cube, true));
+    })));
+    out.push(("WrapTarget::new (no side normals)", med(&mut || {
+        std::hint::black_box(super::target::WrapTarget::new(&cube, false));
+    })));
+    let tm = cube.to_tri_mesh();
+    let tris: Vec<[u32; 3]> = tm.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    out.push(("Bvh::new (serial)", med(&mut || {
+        std::hint::black_box(crate::weights::bvh::Bvh::new(&tm.positions, &tris));
+    })));
+    out.push(("Bvh::new_par 2048", med(&mut || {
+        std::hint::black_box(crate::weights::bvh::Bvh::new_par(&tm.positions, &tris, 2048));
+    })));
+    let bvh = crate::weights::bvh::Bvh::new(&tm.positions, &tris);
+    let nr = sphere.vertex_normals();
+    let ps = sphere.positions().to_vec();
+    out.push(("rays (BVH walk only)", med(&mut || {
+        std::hint::black_box(crate::ops::util::collect(ps.len(), |v| {
+            bvh.intersect_closest_padded(ps[v], crate::math::scale(nr[v], -1.0), -1e-6, f32::INFINITY)
+        }));
+    })));
+    let o = WrapOptions {
+        method: WrapMethod::Project,
+        offset: 0.01,
+        positive: false,
+        negative: true,
+        ..WrapOptions::default()
+    };
+    let wt = super::target::WrapTarget::new(&cube, false).unwrap();
+    out.push(("ray_first collect (prebuilt target)", med(&mut || {
+        std::hint::black_box(crate::ops::util::collect(ps.len(), |v| {
+            wt.ray_first(ps[v], crate::math::scale(nr[v], -1.0), f32::INFINITY, false, false)
+        }));
+    })));
+    out.push(("ray_first collect, serial", med(&mut || {
+        std::hint::black_box((0..ps.len()).map(|v| {
+            wt.ray_first(ps[v], crate::math::scale(nr[v], -1.0), f32::INFINITY, false, false)
+        }).collect::<Vec<_>>());
+    })));
+    out.push(("rays (BVH walk only), serial", med(&mut || {
+        std::hint::black_box((0..ps.len()).map(|v| {
+            bvh.intersect_closest_padded(ps[v], crate::math::scale(nr[v], -1.0), -1e-6, f32::INFINITY)
+        }).collect::<Vec<_>>());
+    })));
+    out.push(("shrinkwrap_to, axis -z (no normals)", med(&mut || {
+        let mut m = sphere.clone();
+        let o = WrapOptions { axis: Some([0.0, 0.0, 1.0]), ..o };
+        std::hint::black_box(shrinkwrap_to(&mut m, &cube, &o));
+    })));
+    out.push(("shrinkwrap_to (whole)", med(&mut || {
+        let mut m = sphere.clone();
+        std::hint::black_box(shrinkwrap_to(&mut m, &cube, &o));
+    })));
+    out.push(("  sphere clone (in the line above)", med(&mut || {
+        std::hint::black_box(sphere.clone());
+    })));
+    // deform_bend_bar's input: 64 vertices a ring, 1601 rings.
+    let bar = |scramble: bool| {
+        let (m, r) = (16usize, 1600usize);
+        let s = 4 * m;
+        let nv = s * (r + 1);
+        let perm = |i: usize| if scramble { i * 7919 % nv } else { i };
+        let mut p = vec![[0.0f32; 3]; nv];
+        for k in 0..=r {
+            for i in 0..s {
+                let (side, j) = (i / m, (i % m) as f32 / m as f32);
+                let h = 0.25f32;
+                let q = match side {
+                    0 => [-h + 2.0 * h * j, -h],
+                    1 => [h, -h + 2.0 * h * j],
+                    2 => [h - 2.0 * h * j, h],
+                    _ => [-h, h - 2.0 * h * j],
+                };
+                p[perm(k * s + i)] = [q[0], q[1], -2.0 + 4.0 * k as f32 / r as f32];
+            }
+        }
+        let mut f: Vec<Vec<u32>> = Vec::new();
+        for k in 0..r {
+            for i in 0..s {
+                let a = k * s + i;
+                let b = k * s + (i + 1) % s;
+                f.push([a, b, b + s, a + s].map(|x| perm(x) as u32).to_vec());
+            }
+        }
+        Mesh::from_polygons(&p, &f).unwrap()
+    };
+    let bp = crate::modifiers::deform::SimpleDeformParams {
+        angle_deg: Some(90.0),
+        axis: crate::modifiers::ModAxis::X,
+        ..crate::modifiers::deform::SimpleDeformParams::new(crate::modifiers::deform::SimpleDeformMode::Bend)
+    };
+    for (name, scr) in [("bend bar (rings in order)", false), ("bend bar (scrambled: no shared angles)", true)] {
+        let b = bar(scr);
+        out.push((name, med(&mut || {
+            let mut m = b.clone();
+            std::hint::black_box(crate::modifiers::deform::simple_deform(&mut m, &bp).unwrap());
+        })));
+    }
+    let b = bar(false);
+    out.push(("  bar clone (in the lines above)", med(&mut || {
+        std::hint::black_box(b.clone());
+    })));
+    out.push(("hash bar", med(&mut || {
+        std::hint::black_box(crate::modifiers::mesh_content_hash(&b));
+    })));
+    for (k, v) in out {
+        eprintln!("PROFILE {k:<40} {v:9.3} ms");
+    }
+}

@@ -860,3 +860,64 @@ fn a_flat_wave_warns() {
     );
     assert_eq!(m.positions(), Mesh::grid(4, 4, 2.0, 2.0).positions());
 }
+
+/// A bar along z like [`bar`] with `rings` rings of 4 vertices, scrambled
+/// by `perm` (vertex `i` of the plain bar is vertex `perm(i)`).
+fn bar_scrambled(rings: u32, perm: impl Fn(u32) -> u32) -> Mesh {
+    let ring = [[-0.2f32, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]];
+    let n = 4 * (rings + 1);
+    let mut p = vec![[0.0f32; 3]; n as usize];
+    for k in 0..=rings {
+        for (i, q) in ring.iter().enumerate() {
+            p[perm(k * 4 + i as u32) as usize] = [q[0], q[1], 2.0 * k as f32 / rings as f32];
+        }
+    }
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for k in 0..rings {
+        for i in 0..4u32 {
+            let a = k * 4 + i;
+            let b = k * 4 + (i + 1) % 4;
+            f.push([a, b, b + 4, a + 4].map(&perm).to_vec());
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn shared_angles_give_the_bits_of_angles_alone() {
+    // A bar's rings share their twist and bend angles, so a chunk reuses
+    // the trigonometry of the vertex before; scrambled, no two neighbours
+    // share one. Each vertex must land on the same bits either way, in
+    // every mode, the tiny-bend form included, across several runs of the
+    // range scan (over 8192 vertices).
+    for rings in [8u32, 2600] {
+        let n = 4 * (rings + 1);
+        let perm = move |i: u32| (i as u64 * 7919 % n as u64) as u32;
+        assert_ne!(n % 7919, 0);
+        let (plain, mixed) = (bar_scrambled(rings, |i| i), bar_scrambled(rings, perm));
+        let cases = [
+            sd(SimpleDeformMode::Twist, ModAxis::Z),
+            sd(SimpleDeformMode::Bend, ModAxis::X),
+            SimpleDeformParams {
+                angle_deg: Some(1e-6),
+                ..sd(SimpleDeformMode::Bend, ModAxis::X)
+            },
+            SimpleDeformParams {
+                limits: [0.2, 0.7],
+                origin_rotate_deg: [5.0, 0.0, 10.0],
+                ..sd(SimpleDeformMode::Bend, ModAxis::Y)
+            },
+            sd(SimpleDeformMode::Taper, ModAxis::Z),
+            sd(SimpleDeformMode::Stretch, ModAxis::Z),
+        ];
+        for o in &cases {
+            let (mut a, mut b) = (plain.clone(), mixed.clone());
+            simple_deform(&mut a, o).unwrap();
+            simple_deform(&mut b, o).unwrap();
+            for i in 0..n {
+                let (pa, pb) = (a.positions()[i as usize], b.positions()[perm(i) as usize]);
+                assert_eq!(pa.map(f32::to_bits), pb.map(f32::to_bits), "{o:?} vertex {i}");
+            }
+        }
+    }
+}

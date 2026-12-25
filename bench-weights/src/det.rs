@@ -312,6 +312,100 @@ fn modifiers_wrap_hash() -> u64 {
     h
 }
 
+/// Shrinkwrap projections along the vertex normals onto a target of 5,120
+/// triangles (a radius-1 ico sphere at 5 subdivisions, moved off centre: over the
+/// 2,048 at which its BVH builds in parallel): on_surface (no side tables
+/// built), inside, outside and a culled outside_surface, from spheres
+/// around and within it. FNV-1a 64 over the evaluated positions as f32
+/// bits.
+fn modifiers_wrap_project_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"ball","radius":1,"subdivisions":5},{"op":"transform","object":"ball","target":"object","translate":[0.05,0,-0.02]},{"op":"create_primitive","kind":"uv_sphere","name":"on","radius":1.5,"segments":48,"rings":24},{"op":"add_modifier","object":"on","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":false,"negative":true,"offset":0.01,"snap":"on_surface"}},{"op":"create_primitive","kind":"uv_sphere","name":"in","radius":1.3,"segments":32,"rings":16},{"op":"add_modifier","object":"in","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":true,"negative":true,"offset":0.05,"snap":"inside"}},{"op":"create_primitive","kind":"uv_sphere","name":"out","radius":0.6,"segments":32,"rings":16},{"op":"add_modifier","object":"out","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":true,"negative":false,"offset":0.05,"snap":"outside"}},{"op":"create_primitive","kind":"uv_sphere","name":"cull","radius":1.4,"segments":24,"rings":12},{"op":"add_modifier","object":"cull","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":false,"negative":true,"cull":"back","offset":0.02,"snap":"outside_surface"}}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["on", "in", "out", "cull"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none()),
+            "{name}: {:?}",
+            info.stages
+        );
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
+/// Simple deforms on a bar of 64 vertices a ring and 201 rings (12,864
+/// vertices: the limit range is scanned in more than one run) whose limit
+/// coordinate (z) starts at exactly -0.0: twist, bend about x with limits,
+/// taper and stretch, each on a fresh copy. FNV-1a 64 over the positions
+/// as f32 bits.
+fn modifiers_deform_zero_hash() -> u64 {
+    use meshforge::modifiers::{simple_deform, ModAxis, SimpleDeformMode, SimpleDeformParams};
+    let (s, r) = (64usize, 200usize);
+    let mut p = Vec::new();
+    for k in 0..=r {
+        let z = if k == 0 { -0.0f32 } else { 2.0 * k as f32 / r as f32 };
+        for i in 0..s {
+            let a = core::f32::consts::TAU * i as f32 / s as f32;
+            p.push([0.25 * libm_free_cos(a), 0.25 * libm_free_sin(a), z]);
+        }
+    }
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for k in 0..r {
+        for i in 0..s {
+            let a = (k * s + i) as u32;
+            let b = (k * s + (i + 1) % s) as u32;
+            f.push(vec![a, b, b + s as u32, a + s as u32]);
+        }
+    }
+    let bar = meshforge::Mesh::from_polygons(&p, &f).unwrap();
+    assert_eq!(bar.positions()[0][2].to_bits(), (-0.0f32).to_bits());
+    let cases = [
+        SimpleDeformParams {
+            axis: ModAxis::Z,
+            ..SimpleDeformParams::new(SimpleDeformMode::Twist)
+        },
+        SimpleDeformParams {
+            axis: ModAxis::X,
+            limits: [0.0, 0.7],
+            ..SimpleDeformParams::new(SimpleDeformMode::Bend)
+        },
+        SimpleDeformParams {
+            axis: ModAxis::Z,
+            ..SimpleDeformParams::new(SimpleDeformMode::Taper)
+        },
+        SimpleDeformParams {
+            axis: ModAxis::Z,
+            ..SimpleDeformParams::new(SimpleDeformMode::Stretch)
+        },
+    ];
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for c in &cases {
+        let mut m = bar.clone();
+        simple_deform(&mut m, c).unwrap();
+        for q in m.positions() {
+            for x in q {
+                fnv(&mut h, &x.to_bits().to_le_bytes());
+            }
+        }
+    }
+    h
+}
+
+/// Cross-section coordinates without platform trig: a fixed polynomial of `a`
+/// (the bar only needs distinct, repeatable points).
+fn libm_free_cos(a: f32) -> f32 {
+    1.0 - a * a / 2.0 + a * a * a * a / 24.0
+}
+fn libm_free_sin(a: f32) -> f32 {
+    a - a * a * a / 6.0
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -630,6 +724,8 @@ pub fn run() {
     println!("    (\"modifiers/weld\", 0x{:016x}),", modifiers_weld_hash());
     println!("    (\"modifiers/deform\", 0x{:016x}),", modifiers_deform_hash());
     println!("    (\"modifiers/wrap\", 0x{:016x}),", modifiers_wrap_hash());
+    println!("    (\"modifiers/wrap_project\", 0x{:016x}),", modifiers_wrap_project_hash());
+    println!("    (\"modifiers/deform_zero\", 0x{:016x}),", modifiers_deform_zero_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;
