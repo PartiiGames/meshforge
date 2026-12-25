@@ -1321,10 +1321,15 @@ mod tests {
     fn new_par_is_the_tree_of_new() {
         let (pos, tris) = sphere();
         let (a, b) = (Bvh::new(&pos, &tris), Bvh::new_par(&pos, &tris, 16));
-        assert_eq!((a.tri_id, a.verts), (b.tri_id, b.verts));
+        let vbits = |v: &[[Point3; 3]]| -> Vec<[[u32; 3]; 3]> {
+            v.iter().map(|t| t.map(|p| p.map(f32::to_bits))).collect()
+        };
+        assert_eq!(a.tri_id, b.tri_id);
+        assert_eq!(vbits(&a.verts), vbits(&b.verts));
         assert_eq!(a.nodes.len(), b.nodes.len());
+        let nbits = |n: &Node| (n.min.map(f32::to_bits), n.max.map(f32::to_bits), n.first, n.count);
         for (x, y) in a.nodes.iter().zip(&b.nodes) {
-            assert_eq!((x.min, x.max, x.first, x.count), (y.min, y.max, y.first, y.count));
+            assert_eq!(nbits(x), nbits(y));
         }
     }
 
