@@ -13,6 +13,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Faster simple-deform bend and twist, and shrinkwrap project**
+  (output bit-identical; every existing pinned hash unchanged): bend and
+  twist reuse each ring's sine and cosine and scan their range in
+  parallel; the shrinkwrap target builds its BVH in parallel (same tree
+  at any thread count), builds vertex normal tables only for the snap
+  modes that read them, and writes results in place. Against headless
+  Blender 5.0.1 on the same VM: bend 0.87x -> 1.43x, twist 0.78x ->
+  1.27x, shrinkwrap project 0.76x -> 0.96x (still slower), and project
+  now peaks at 4.9 vs Blender's 8.1 MiB. Two new determinism pins
+  (`modifiers/wrap_project`, `modifiers/deform_zero`) cover the new paths.
 - **Drape rows in the Blender bench** (bench only; the library is
   unchanged and every pinned hash with it): five `cloth` cases of phase
   `drape-s1`. A ring poncho on the CC0 MakeHuman body (at Blender collision quality 2 and 5), a cape on a
