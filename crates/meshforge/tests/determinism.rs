@@ -347,17 +347,29 @@ fn modifiers_wrap_hash() -> u64 {
 }
 
 /// Shrinkwrap projections along the vertex normals onto a target of 5,120
-/// triangles (an ico sphere at 4 subdivisions, moved off centre: over the
+/// triangles (a radius-1 ico sphere at 5 subdivisions, moved off centre: over the
 /// 2,048 at which its BVH builds in parallel): on_surface (no side tables
 /// built), inside, outside and a culled outside_surface, from spheres
 /// around and within it. FNV-1a 64 over the evaluated positions as f32
 /// bits.
 #[cfg(feature = "command")]
 fn modifiers_wrap_project_hash() -> u64 {
-    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"ball","subdivisions":4},{"op":"transform","object":"ball","target":"object","translate":[0.05,0,-0.02]},{"op":"create_primitive","kind":"uv_sphere","name":"on","radius":1.5,"segments":48,"rings":24},{"op":"add_modifier","object":"on","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":false,"negative":true,"offset":0.01,"snap":"on_surface"}},{"op":"create_primitive","kind":"uv_sphere","name":"in","radius":1.3,"segments":32,"rings":16},{"op":"add_modifier","object":"in","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":true,"negative":true,"offset":0.05,"snap":"inside"}},{"op":"create_primitive","kind":"uv_sphere","name":"out","radius":0.6,"segments":32,"rings":16},{"op":"add_modifier","object":"out","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":true,"negative":false,"offset":0.05,"snap":"outside"}},{"op":"create_primitive","kind":"uv_sphere","name":"cull","radius":1.4,"segments":24,"rings":12},{"op":"add_modifier","object":"cull","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":false,"negative":true,"cull":"back","offset":0.02,"snap":"outside_surface"}}]"#;
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"ball","radius":1,"subdivisions":5},{"op":"transform","object":"ball","target":"object","translate":[0.05,0,-0.02]},{"op":"create_primitive","kind":"uv_sphere","name":"on","radius":1.5,"segments":48,"rings":24},{"op":"add_modifier","object":"on","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":false,"negative":true,"offset":0.01,"snap":"on_surface"}},{"op":"create_primitive","kind":"uv_sphere","name":"in","radius":1.3,"segments":32,"rings":16},{"op":"add_modifier","object":"in","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":true,"negative":true,"offset":0.05,"snap":"inside"}},{"op":"create_primitive","kind":"uv_sphere","name":"out","radius":0.6,"segments":32,"rings":16},{"op":"add_modifier","object":"out","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":true,"negative":false,"offset":0.05,"snap":"outside"}},{"op":"create_primitive","kind":"uv_sphere","name":"cull","radius":1.4,"segments":24,"rings":12},{"op":"add_modifier","object":"cull","modifier":{"type":"shrinkwrap","target":"ball","mode":"project","positive":false,"negative":true,"cull":"back","offset":0.02,"snap":"outside_surface"}}]"#;
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(batch);
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    // The target must stay over the parallel BVH threshold (2,048).
+    assert!(s.object("ball").unwrap().mesh.num_faces() >= 2048);
+    // "out" (radius 0.6, inside the radius-1 target) must really be
+    // projected outwards onto it, not left where it was.
+    let far = s
+        .preview_buffers("out", false)
+        .unwrap()
+        .positions
+        .chunks(3)
+        .map(|p| ((p[0] - 0.05).powi(2) + p[1].powi(2) + (p[2] + 0.02).powi(2)).sqrt())
+        .fold(0.0f32, f32::max);
+    assert!(far > 0.9, "out: the projection moved nothing ({far})");
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for name in ["on", "in", "out", "cull"] {
         let o = s.object(name).unwrap();
@@ -433,7 +445,7 @@ fn modifiers_deform_zero_hash() -> u64 {
     h
 }
 
-/// A ring's coordinates without platform trig: a fixed polynomial of `a`
+/// Cross-section coordinates without platform trig: a fixed polynomial of `a`
 /// (the bar only needs distinct, repeatable points).
 #[cfg(feature = "modifiers")]
 fn libm_free_cos(a: f32) -> f32 {
@@ -1116,7 +1128,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // c0c225d measured equal, with rayon and without (boat run r4); wasm32
     // (bench-weights --det-hash under node) measured equal on main and
     // perf-wrap 4ac5baa (boat run r7).
-    ("modifiers/wrap_project", 0x3549127625633c87, 0x3549127625633c87),
+    ("modifiers/wrap_project", 0, 0),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
 ];
 
