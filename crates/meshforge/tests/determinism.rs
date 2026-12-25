@@ -1124,11 +1124,12 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Projections along vertex normals onto a 5,120-triangle target
     // (on_surface, inside, outside, culled outside_surface) and simple
     // deforms of a bar whose limit coordinate starts at -0.0 (perf-wrap
-    // review). Native: main 40b19c3f (with only this file) and perf-wrap
-    // c0c225d measured equal, with rayon and without (boat run r4); wasm32
-    // (bench-weights --det-hash under node) measured equal on main and
-    // perf-wrap 4ac5baa (boat run r7).
-    ("modifiers/wrap_project", 0, 0),
+    // review). deform_zero: main 40b19c3f (with only this file) and
+    // perf-wrap c0c225d measured equal, native with rayon and without (boat
+    // run r4), wasm32 on main and 4ac5baa (r7). wrap_project (radius-1
+    // target at 5 subdivisions, 115452e): perf-wrap measured equal native
+    // with rayon, without, and wasm32, and main with rayon (r8).
+    ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
 ];
 
