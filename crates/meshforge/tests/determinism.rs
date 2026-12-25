@@ -1112,9 +1112,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Projections along vertex normals onto a 5,120-triangle target
     // (on_surface, inside, outside, culled outside_surface) and simple
     // deforms of a bar whose limit coordinate starts at -0.0 (perf-wrap
-    // review). PINNED AFTER r4: 0 = not checked yet.
-    ("modifiers/wrap_project", 0, 0),
-    ("modifiers/deform_zero", 0, 0),
+    // review). Native: main 40b19c3f (with only this file) and perf-wrap
+    // c0c225d measured equal, with rayon and without (boat run r4). wasm32
+    // not measured yet (0: unchecked there).
+    ("modifiers/wrap_project", 0x3549127625633c87, 0),
+    ("modifiers/deform_zero", 0x2443e7413547fe58, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
