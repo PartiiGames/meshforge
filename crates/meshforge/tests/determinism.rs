@@ -1113,10 +1113,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // (on_surface, inside, outside, culled outside_surface) and simple
     // deforms of a bar whose limit coordinate starts at -0.0 (perf-wrap
     // review). Native: main 40b19c3f (with only this file) and perf-wrap
-    // c0c225d measured equal, with rayon and without (boat run r4). wasm32
-    // not measured yet (0: unchecked there).
-    ("modifiers/wrap_project", 0x3549127625633c87, 0),
-    ("modifiers/deform_zero", 0x2443e7413547fe58, 0),
+    // c0c225d measured equal, with rayon and without (boat run r4); wasm32
+    // (bench-weights --det-hash under node) measured equal on main and
+    // perf-wrap 4ac5baa (boat run r7).
+    ("modifiers/wrap_project", 0x3549127625633c87, 0x3549127625633c87),
+    ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
 ];
 
 fn expected(name: &str) -> Option<u64> {
