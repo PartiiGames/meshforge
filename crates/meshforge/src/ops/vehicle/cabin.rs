@@ -14,7 +14,7 @@ const LEVELS: [P2; 8] = [
     [0.48, -0.016],
     [0.875, 0.0],
     [0.94, 0.014],
-    [0.98, 0.046],
+    [0.97, 0.046],
     [1.0, 0.100],
 ];
 
@@ -201,7 +201,7 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         |x, z, w, _| {
             let a = (x / w.max(1e-3)).clamp(0.0, 1.0);
             let (z1, z0) = (s.roof_z[1] - 0.16, s.roof_z[0] + 0.16);
-            let e = ((z1 - z).min(z - z0) / 0.45).clamp(0.0, 1.0);
+            let e = ((z1 - z).min(z - z0) / 0.60).clamp(0.0, 1.0);
             edge + crown * (1.0 - a * a) * (e * (2.0 - e))
         },
         [0.0; 2],

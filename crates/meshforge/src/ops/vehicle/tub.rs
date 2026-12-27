@@ -41,8 +41,8 @@ pub(super) const fn trim(tag: &'static str, color: P3) -> Look {
 /// the headlight to the top of the tail light. At the tail, row 4 to 5 is
 /// the ledge on top of the bumper.
 const ROWS: [[f32; 4]; 12] = [
-    [0.0, 0.085, 0.13, 0.12],
-    [0.035, 0.030, 0.050, 0.055],
+    [0.0, 0.085, 0.13, 0.095],
+    [0.035, 0.030, 0.050, 0.030],
     [0.15, 0.002, 0.0, 0.004],
     [0.33, 0.014, 0.004, 0.0],
     [0.50, 0.017, 0.016, 0.0],
@@ -595,10 +595,8 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], to
     let half = (r * r - (yc - y0) * (yc - y0)).max(1e-4).sqrt();
     // Angle from straight up, positive to the front.
     let a0 = libm::atan2f(half, y0 - yc);
-    let skin = |z: f32, y: f32| -> P3 {
+    let skin = |z: f32, y: f32, flare: f32| -> P3 {
         let v = (y - l.sill(z)) / (l.shoulder.at(z) - l.sill(z));
-        let d = ((z - zc) * (z - zc) + (y - yc) * (y - yc)).sqrt() - r;
-        let flare = 0.022 * (1.0 - smooth(0.0, 0.075, d));
         [l.width(z) - side_in(v) + flare, y, z]
     };
     // Rings: the arch's edge, its lip, where the lip runs out.
@@ -625,6 +623,9 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], to
                 let e = b.pos[edge[k] as usize];
                 let room = ((e[2] - zc) * (e[2] - zc) + (e[1] - yc) * (e[1] - yc)).sqrt() - r;
                 let rr = r + o.min(share * room.max(0.0));
+                // The lip; gone at the last ring, so the crease above it
+                // runs on undisturbed.
+                let flare = [1.0, 0.42, 0.0][q] * 0.022 * (room / 0.06).clamp(0.5, 1.0);
                 let (z, y) = if k == 0 || k == n - 1 {
                     // Along the sill.
                     let h = half + o * r / half.max(0.5 * r);
@@ -632,7 +633,7 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], to
                 } else {
                     (zc + s * rr, (yc + c * rr).max(y0 + 1e-3))
                 };
-                b.vert(skin(z, y))
+                b.vert(skin(z, y, flare))
             })
             .collect();
         rings.push(ring);

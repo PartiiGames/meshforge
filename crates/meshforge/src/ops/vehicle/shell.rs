@@ -258,6 +258,12 @@ impl Shell {
         for v in keys {
             let mut p = add(self.pos[v as usize], norm(n[&v]), -depth);
             if let Some(s) = side.get(&v) {
+                // On the middle plane the mirror image's edge counts too.
+                let s = &if self.pos[v as usize][0] == 0.0 {
+                    [0.0, 2.0 * s[1], 2.0 * s[2]]
+                } else {
+                    *s
+                };
                 // Mitred: the outline moves by `narrow` on every side.
                 let l = dot(*s, *s).max(0.5);
                 p = add(p, *s, 2.0 * narrow / l);
