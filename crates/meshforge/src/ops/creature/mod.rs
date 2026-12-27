@@ -84,6 +84,8 @@ struct Lens {
     c: Vec3,
     gain: f32,
     r: [f32; 2],
+    /// Left eye centre and radius: its lids get some more.
+    eye: (Vec3, f32),
 }
 
 impl Lens {
@@ -92,14 +94,21 @@ impl Lens {
         // the legs a handful of triangles.
         let s = l.head.s;
         let gain = (gain * 1.2 / s).clamp(1.0, gain);
-        Lens { c: l.head.to_body([0.0, 0.03, 0.17]), gain, r: [0.24 * s, 0.24 * s + 0.50] }
+        Lens { c: l.head.to_body([0.0, 0.03, 0.17]), gain, r: [0.24 * s, 0.24 * s + 0.50], eye: (l.eye.0, l.eye.1) }
     }
     fn apply(&self, p: Vec3) -> Vec3 {
         let d = sub(p, self.c);
         let r = dot(d, d).sqrt();
         let t = ((r - self.r[0]) / (self.r[1] - self.r[0])).clamp(0.0, 1.0);
         let f = 1.0 - t * t * (3.0 - 2.0 * t);
-        add(self.c, scale(d, 1.0 + (self.gain - 1.0) * f))
+        let mut out = add(self.c, scale(d, 1.0 + (self.gain - 1.0) * f));
+        for sx in [1.0f32, -1.0] {
+            let d = sub(p, [self.eye.0[0] * sx, self.eye.0[1], self.eye.0[2]]);
+            let r = dot(d, d).sqrt() / self.eye.1;
+            let t = ((r - 1.3) / 2.2).clamp(0.0, 1.0);
+            out = add(out, scale(d, 0.45 * (1.0 - t * t * (3.0 - 2.0 * t))));
+        }
+        out
     }
 }
 

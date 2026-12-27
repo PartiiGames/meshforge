@@ -259,7 +259,8 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     }
 
     // Darker along the back, lighter below.
-    k = scale(k, 0.94 + 0.10 * step(0.9, 0.1, t) * torso + 0.05 * on_head);
+    let back = if l.species == Species::Dog { 0.86 } else { 0.94 };
+    k = scale(k, back + (1.04 - back) * step(0.95, 0.25, t).max(leg) * torso + (0.99 - back) * on_head);
 
     // Mane and hair tail.
     let mut strand = 0.22;
@@ -326,7 +327,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             let line = if l.species == Species::Dog {
                 // Hangs a little at the lip, turns up at the corner.
                 let f = fz.clamp(0.0, 1.0);
-                let y = -0.050 + 0.030 * (1.0 - f) * (1.0 - f) - 0.045 * f * (1.0 - f);
+                let y = -0.043 + 0.034 * (1.0 - f) * (1.0 - f) - 0.045 * f * (1.0 - f) - 0.013 * step(0.0, 0.030, h[0].abs());
                 step(0.0042, 0.0018, (h[1] - y).abs()) * step(-0.02, 0.06, fz) * step(-0.8, -0.5, hn[1])
             } else {
                 step(w, w * 0.4, (a - b).abs()) * step(-0.05, 0.12, fz) * step(0.030, 0.015, a.min(b))
@@ -345,7 +346,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
                 k = mix(k, scale(dark, 0.75), line * 0.9);
             }
             if matches!(l.species, Species::Dog | Species::Fox) {
-                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1] + if l.parts.lids { 0.035 } else { 0.0 }) * step(-0.054, -0.048, h[1]);
+                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1] + if l.parts.lids { 0.035 } else { 0.0 }) * step(-0.047, -0.041, h[1]);
                 k = mix(k, scale(dark, 0.75), split * 0.8);
             }
         }
@@ -376,9 +377,11 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let d = dot(d, d).sqrt() / r;
         if l.parts.lids {
             // A thin dark rim along the edge of the lids, soft shade above.
-            let edge = prim(l.parts.eye);
             if d < 1.6 {
-                k = mix(k, scale(dark, 0.6), step(0.0036, 0.0010, edge) * 0.94);
+                let (c, r, [ax, ay]) = l.lid;
+                let e = sub([p[0] * sx, p[1], p[2]], c);
+                let (u, v) = (dot(e, ax) / r[0], dot(e, ay) / r[1]);
+                k = mix(k, scale(dark, 0.6), step(1.13, 1.05, (u * u + v * v).sqrt()) * 0.94);
                 k = scale(k, 1.0 - 0.16 * step(1.5, 1.2, d));
             }
         } else {

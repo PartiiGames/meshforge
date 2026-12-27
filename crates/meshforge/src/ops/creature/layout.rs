@@ -403,8 +403,7 @@ pub(super) struct Parts {
     /// The same for the mane and the forelock.
     pub mane: Option<(usize, usize)>,
     pub muzzle: usize,
-    /// The opening cut for the eye; `lids` if it is lid-shaped.
-    pub eye: usize,
+    /// The eye has shaped lids.
     pub lids: bool,
     /// Shoulder and thigh muscle, front and hind leg.
     pub masses: [usize; 2],
@@ -452,6 +451,8 @@ pub(super) struct Layout {
     pub head: Frame,
     /// Left eye: centre (body units), radius, unit gaze.
     pub eye: (Vec3, f32, Vec3),
+    /// Lid opening: centre, half width and height, its two axes.
+    pub lid: (Vec3, [f32; 2], [Vec3; 2]),
     pub ear_shape: EarShape,
     /// Metres per body unit.
     pub unit: f32,
@@ -671,7 +672,6 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     } else {
         ax
     };
-    let opening = prims.len();
     prims.push(
         Prim::blob_axes(
             add(ecb, add(scale(gaze, er * 0.95 * hs), scale(gy, drop * er * hs))),
@@ -681,6 +681,11 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             true,
         )
         .cut(),
+    );
+    let lid = (
+        add(ecb, add(scale(gaze, er * 0.95 * hs), scale(gy, drop * er * hs))),
+        [open[0] * er * hs, open[1] * er * hs],
+        [ax[0], ax[1]],
     );
     let eye = (add(ecb, scale(gaze, -er * 0.10 * hs)), er * 1.10 * hs, gaze);
 
@@ -696,8 +701,8 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             EarShape::Floppy => (
                 vec![
                     ([b[0] - 0.026, b[1] - 0.010, b[2]], 0.50, 1.2),
-                    ([b[0] + 0.002, b[1] + 0.004, b[2] + 0.002], 0.72, 1.15),
-                    ([b[0] + 0.022, b[1] - 0.12 * el, b[2] + 0.006], 0.88, 1.05),
+                    ([b[0] + 0.000, b[1] + 0.000, b[2] + 0.002], 0.66, 1.15),
+                    ([b[0] + 0.019, b[1] - 0.16 * el, b[2] + 0.006], 0.82, 1.05),
                     ([b[0] + 0.032, b[1] - 0.38 * el, b[2] + 0.013], 1.0, 1.0),
                     ([b[0] + 0.033, b[1] - 0.70 * el, b[2] + 0.024], 0.84, 0.98),
                     ([b[0] + 0.026, b[1] - 0.98 * el, b[2] + 0.036], 0.34, 0.90),
@@ -895,10 +900,11 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     Layout {
         species: spec.species,
         field: Field { prims },
-        parts: Parts { masses: [2, 3], limbs: [4, 5], nose, ear, tail, mane, muzzle, eye: opening, lids: h.lids, feet },
+        parts: Parts { masses: [2, 3], limbs: [4, 5], nose, ear, tail, mane, muzzle, lids: h.lids, feet },
         joints,
         head,
         eye,
+        lid,
         ear_shape: shape,
         unit: spec.height.unwrap_or(t.height) / withers,
         withers,
