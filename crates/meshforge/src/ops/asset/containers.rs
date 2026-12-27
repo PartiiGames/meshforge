@@ -114,19 +114,17 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 ((f + 0.0275) * h).min(0.99 * h),
             );
             let (ra, rb) = (radius(y0 / h), radius(y1 / h));
-            b.lathe(
-                &[
-                    [ra + 0.028, y0],
-                    [rb + 0.028, y1],
-                    [0.5 * (ra + rb) - 0.04, 0.5 * (y0 + y1)],
-                ],
-                n,
-                true,
-                0.0,
-                0.0,
-                sx,
-                sz,
-            );
+            let mut band = vec![
+                [ra + 0.028, y0],
+                [rb + 0.028, y1],
+                [0.5 * (ra + rb) - 0.04, 0.5 * (y0 + y1)],
+            ];
+            if seg >= 32 && hoops <= 4 {
+                // A chamfer that catches the light.
+                band[1][1] -= 0.18 * (y1 - y0);
+                band.insert(2, [rb + 0.012, y1]);
+            }
+            b.lathe(&band, n, true, 0.0, 0.0, sx, sz);
         }
         b.fill_box_since(vm, fm, [w, h, d]);
         return Ok(());

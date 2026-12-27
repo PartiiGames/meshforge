@@ -61,12 +61,14 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     let (vm, fm) = (b.mark(), b.face_mark());
     // Built 1 wide and deep, 1.8 high, then scaled.
     b.bevel = 0.02;
+    // Heights at which the bars and the panes begin, in the foot.
+    let (bar, pane) = if b.far { (0.08, 0.09) } else { (0.13, 0.14) };
     let sq = |y: f32, k: f32| ([0.0, y, 0.0], [k, k]);
     b.part(&["frame"], METAL);
     if b.far {
         // Their cut corners are part of the outline.
-        b.post_cut(&[sq(0.0, 0.5), sq(0.07, 0.5), sq(0.16, 0.42)], false);
-        let roof = [sq(1.02, 0.45), sq(1.1, 0.5), sq(1.26, 0.22), sq(1.44, 0.23)];
+        b.post_cut(&[sq(0.0, 0.5), sq(0.08, 0.5), sq(0.1, 0.43)], false);
+        let roof = [sq(1.02, 0.45), sq(1.1, 0.5), sq(1.27, 0.2), sq(1.44, 0.25)];
         b.post_cut(&roof, false);
     } else {
         b.post(&[sq(0.0, 0.5), sq(0.07, 0.5), sq(0.1, 0.44), sq(0.16, 0.42)]);
@@ -84,7 +86,7 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (x, z) = (0.36 * x, 0.36 * z);
         b.post(&[
-            ([x, 0.13, z], [0.045, 0.045]),
+            ([x, bar, z], [0.045, 0.045]),
             ([x, 1.04, z], [0.045, 0.045]),
         ]);
     }
@@ -96,15 +98,15 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     }
     b.part(&["panes"], LANTERN_GLASS);
     let bevel = std::mem::take(&mut b.bevel);
-    b.cuboid([-0.35, 0.14, -0.35], [0.35, 1.03, 0.35]);
+    b.cuboid([-0.35, pane, -0.35], [0.35, 1.03, 0.35]);
     b.bevel = bevel;
     if b.far {
         b.part(&["candle"], CANVAS);
-        let wax = [[0.14, 0.15], [0.14, 0.52]];
+        let wax = [[0.14, 0.095], [0.14, 0.52]];
         b.lathe(&wax, 5, false, 0.0, 0.0, 1.0, 1.0);
         b.part(&["flame"], FLAME);
-        let flame = [[0.04, 0.51], [0.105, 0.63], [0.01, 0.9]];
-        b.lathe(&flame, 4, false, 0.0, 0.0, 1.0, 1.0);
+        let flame = [[0.05, 0.51], [0.115, 0.64], [0.02, 0.9]];
+        b.lathe(&flame, 5, false, 0.0, 0.0, 1.0, 1.0);
         b.part(&["handle"], METAL);
         let ring = arc([0.0, 1.45, 0.0], [0.24, 0.32], -0.25, PI + 0.25, 6);
         b.tube(&ring, &[0.034; 7], 3, [0.0, 0.0, 1.0]);

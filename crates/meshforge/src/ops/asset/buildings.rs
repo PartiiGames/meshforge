@@ -328,10 +328,10 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     // The room between the walls and the edge of the size.
     let out = o;
     if door && b.far {
-        let (w, l) = (0.57 * dw, 0.44 * dw);
+        let (w, l) = (0.62 * dw, 0.42 * dw);
         b.framed(
-            [-w, w, 0.0, 1.03 * dh],
-            [-l, l, 0.0, 0.965 * dh],
+            [-w, w, 0.0, 1.06 * dh],
+            [-l, l, 0.0, 0.94 * dh],
             [hz - 0.1 * dp, hz + 1.4 * dp],
             &["door"],
             [WOOD_DARK, WOOD],

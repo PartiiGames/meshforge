@@ -2570,6 +2570,14 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `market_stall` | [2.2, 2.3, 1.7], counter at +Z | `seed` (0) | `posts`, `counter`, `awning`, `goods` (wood, wood_dark, canvas, canvas_red, fruit, greens) |
 | `well` | [1.6, 2.2, 1.5] | `seed` (0), `segments` (32) | `stones`, `water`, `posts`, `windlass`, `bucket`, `roof` (stone, water, wood, wood_dark, metal, rope, roof) |
 
+`"far":true` builds the version to draw at a distance: the same outline,
+size, colours, materials and tags from at most about a quarter of the
+triangles (a barrel 684 instead of 3,288). It is built simply, not cut
+down: flat boards, fewer steps around, and small parts such as rivets,
+straps and hinges left out. `potion_bottle`, `sword`, `axe`, `staircase`,
+`bridge`, `tree`, `rock` and `boat` have none (an error names `far`):
+`decimate` them. `meshforge make` writes a far version of every kind.
+
 House: without `size`'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
 top and the floors share the walls. Windows too wide for their wall are

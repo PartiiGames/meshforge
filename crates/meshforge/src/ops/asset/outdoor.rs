@@ -83,9 +83,9 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     for &x in &xs {
         let at = |y: f32, k: f32| ([x, y, 0.0], [0.5 * k * pw, k * hz]);
         if b.far {
-            let mut post = vec![at(0.0, 0.95), at(h - 0.6 * cap, 0.95), at(h, 0.12)];
+            let mut post = vec![at(0.0, 1.0), at(h - 0.6 * cap, 1.0), at(h, 0.12)];
             if !pointed {
-                post = vec![at(0.0, 0.92), at(h, 0.92)];
+                post = vec![at(0.0, 1.0), at(h, 1.0)];
             }
             b.post(&post);
             continue;
@@ -187,7 +187,7 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             [0.42, 0.09],
             [0.3, 0.145],
         ];
-        turned(b, &base, seg.min(8));
+        turned(b, &base, if seg < 32 { seg.min(8) } else { 12 });
         b.part(&["pole"], METAL);
         let pole = [
             [0.24, 0.14],

@@ -1610,19 +1610,9 @@ mod tests {
         ("fence", "panels 32", &["triangles"]),
         ("potion_bottle", "segments 128", &["triangles"]),
         ("shield", "segments 128", &["triangles"]),
-        // Stretched to cubes of 10 m to 10 km: the simplified boards lose
-        // their shape.
-        ("barrel", "size 10", &["far_triangles"]),
-        ("crate", "size 100", &["far_triangles"]),
-        ("crate", "size 1000", &["far_triangles"]),
-        ("house", "size 1000", &["far_triangles"]),
-        ("house", "size 10000", &["far_triangles"]),
-        ("lamp_post", "size 10000", &["far_triangles"]),
-        ("lantern", "size 1000", &["far_triangles"]),
+        // Stretched to cubes of 1 or 10 km: what is simplified loses its
+        // shape.
         ("staircase", "size 10000", &["far_triangles"]),
-        ("treasure_chest", "size 100", &["far_triangles"]),
-        ("treasure_chest", "size 1000", &["far_triangles"]),
-        ("treasure_chest", "size 10000", &["far_triangles"]),
         ("tree", "size 1000", &["far_triangles"]),
         ("tree", "size 10000", &["far_triangles"]),
     ];
@@ -1877,12 +1867,13 @@ mod tests {
     /// outline's pixels that differ, and the most a cell's mean colour does
     /// (of 255).
     fn look_apart(a: &[Vec<[f32; 3]>], b: &[Vec<[f32; 3]>]) -> (f32, f32) {
-        let apart =
-            |p: [f32; 3], q: [f32; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt();
+        let apart = |p: [f32; 3], q: [f32; 3]| {
+            ((0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>() / 3.0).sqrt()
+        };
         let (mut outline, mut colour) = (0.0f32, 0.0f32);
         for (a, b) in a.iter().zip(b) {
             let ground = a[0];
-            let on = |p: &[f32; 3]| apart(*p, ground) > 4.0;
+            let on = |p: &[f32; 3]| apart(*p, ground) > 2.0;
             let area = a.iter().filter(|p| on(p)).count();
             let differ = a.iter().zip(b).filter(|(p, q)| on(p) != on(q)).count();
             outline = outline.max(differ as f32 / area as f32);

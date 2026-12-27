@@ -530,8 +530,17 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 [0.87, z1 - 0.2 * bt],
             ];
             let square = [[0.87, -hz], [1.0, -hz], [0.99, z1], [0.88, z1]];
+            // Its chamfer catches the light, where there is room for it.
+            let caught = [
+                [0.87, -hz],
+                [1.0, -hz],
+                [1.0, z1 - 0.3 * bt],
+                [0.975, z1],
+                [0.88, z1],
+            ];
+            let simple = if seg < 32 { &square[..] } else { &caught[..] };
             b.lathe(
-                if b.far { &square[..] } else { &band[..] },
+                if b.far { simple } else { &band[..] },
                 if b.far { seg.min(16) } else { seg },
                 true,
                 0.0,
@@ -629,10 +638,16 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     b.part(&["boss"], METAL);
     let m = b.mark();
     if b.far {
-        let dome = [[1.3, 0.0], [1.3, 0.36], [0.92, 0.6], [0.2, 1.0]];
+        let dome = [
+            [1.3, 0.0],
+            [1.3, 0.38],
+            [0.97, 0.44],
+            [0.68, 0.84],
+            [0.18, 1.0],
+        ];
         b.lathe(
             &dome.map(|q| [q[0] * rb, z0 + q[1] * l]),
-            (seg / 3).clamp(6, 10),
+            (seg / 4).clamp(6, 8),
             false,
             0.0,
             0.0,

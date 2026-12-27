@@ -383,11 +383,14 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | memory | 2 GB resident (measured on Linux only) |
 
 It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
-of the triangles, or 300 when a quarter is less (UVs, materials and skin
-kept, and the same checks of shape passed; there parts touch when they are
-within 1% of the model's size, and a part or the model may be moved by up
-to 2% of it to touch or to stand on the ground); `NAME.png`, four textured views; and `NAME.json`, the result, which
+of the triangles, or 300 when a quarter is less; `NAME.png`, four textured views; and `NAME.json`, the result, which
 is also printed.
+
+The far version of most kinds is built simply (`"far":true` of `asset`),
+that of the other kinds and of commands is the model simplified: UVs,
+materials and skin are kept, and the same checks of shape pass; there parts
+touch when they are within 1% of the model's size, and a part or the model
+may be moved by up to 2% of it to touch or to stand on the ground.
 
 Each failed check's `fix` says what is wrong. When it also gives commands
 or a field to change, `make` has built that, the check passes with it and no other check

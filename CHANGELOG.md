@@ -52,7 +52,11 @@ For game code written against rc.1, the short upgrade guide is
     before this squeezed it to 2 m.
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
-  - New determinism pins `asset/kinds`, `asset/narrow_tree` and
+  - `"far":true` builds a simple version for a distance: the same outline,
+    size, colours and materials from about a quarter of the triangles. 13
+    kinds have one (chair, table, stool, barrel, crate, house, fence, lamp
+    post, shield, treasure chest, lantern, market stall, well).
+  - New determinism pins `asset/kinds`, `asset/narrow_tree`, `asset/far` and
     `asset/textures`; no existing pin changed.
 - **`meshforge preview` draws textures** (both styles, sessions and model
   files): base colour maps with their UV transform, wrap modes and filter,
@@ -75,6 +79,10 @@ For game code written against rc.1, the short upgrade guide is
   limited (faces, image pixels, bake samples, 60 seconds, 2 GB). The
   repairs a failed check suggests were tried first: the check passes with
   them.
+  - The far version of a kind is the simple one the generator builds, where
+    it has one: a simplified house, crate, barrel or chest lost its windows
+    or tore its boards and hoops. A test compares every kind's two versions
+    from eight sides at 64 pixels.
   - A far version that simplifying left with a sliver turned round, a part
     hanging or a corner in the ground is repaired, where nothing moves by
     more than 2% of the model's size.
