@@ -1264,8 +1264,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // the prop maps: native with rayon, without, and wasm32 measured equal
     // (lindii-props, boat run n1).
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
-    // Vehicles (see `vehicle_hash`): pin to be measured.
-    ("asset/vehicle", 0x0, 0x0),
+    // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
+    // measured equal (lindii-vehicle, boat run r4).
+    ("asset/vehicle", 0x806c429bd736ff36, 0x806c429bd736ff36),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 
