@@ -279,6 +279,8 @@ Cases with `"phase": "edit-c"`; Blender side `bench-blender/edit_c_bench.py`, ou
 | `dissolve_border_verts_grid` | grid n = 512 | `ops::dissolve_verts` on every vertex with i, j multiples of 3, the border's included | `bpy.ops.mesh.dissolve_verts(use_face_split=False, use_boundary_tear=False)` | |
 | `limited_dissolve_delimit_grid` | grid n = 256, a seam every 32 columns, a material per 64 rows | `ops::limited_dissolve_with`, 5 degrees, seam and material | `bpy.ops.mesh.dissolve_limited(5°, delimit NORMAL, SEAM, MATERIAL)` | 32 faces each |
 
+Knife counts differ on purpose: `knife` puts a line that passes within 5 millionths of the mesh's size (1.41e-5 here) of a vertex or an edge on it, where Blender's Intersect keeps a sliver. The zigzag passes 14 grid vertices at 1.35e-5: 28 fewer vertices, 42 fewer edges and 14 fewer faces than Blender. The circle passes such points too (3 fewer vertices, 5 fewer edges, 2 fewer faces). The surfaces are the same.
+
 ### Reference surfaces
 
 Two tools that sample a shape differently (ring phase, cap construction) never "match" vertex for vertex, so every 0.3.0 case except `stl_export` also has a **reference**: `meshforge-bench --mesh-out` writes `<case>.reference.mfbq` (untimed), and `bench-quality` measures both results against it with the same `compare` as above (two-sided sampled Hausdorff and mean distance in % of the reference's bounding-box diagonal, normal deviation, faces facing away, volume error when closed). References are built in `shapes.rs` in f64 by code that does not call the op under test:
