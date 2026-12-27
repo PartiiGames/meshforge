@@ -291,8 +291,8 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         let (s, co) = sincos(turn + 2.399_963 * i as f32);
         let q = (1.0 - y * y).sqrt();
         let d = [q * s, y, q * co];
-        let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * rng.range(0.74, 0.96));
-        let tilt = 0.75;
+        let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * rng.range(0.66, 0.9));
+        let tilt = 0.4;
         let n = norm([0, 1, 2].map(|k| d[k] + rng.range(-tilt, tilt)));
         let up = norm([rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)]);
         let up = if (up[0] * n[0] + up[1] * n[1] + up[2] * n[2]).abs() > 0.95 {
@@ -300,7 +300,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         } else {
             up
         };
-        let h = 0.55 * r[0] * rng.range(0.85, 1.15);
+        let h = 0.86 * r[0] * rng.range(0.88, 1.12);
         let (m, f0) = (b.mark(), b.face_mark());
         b.card(at, n, up, [h, h], LEAF, heart);
         b.tone_since(f0, rng.range(0.82, 1.0));
@@ -359,9 +359,11 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         rng.range(0.165, 0.19),
     ];
     let heart = [tip[0], top - 0.03, tip[2]];
-    clump(b, rng, [tip[0], top + 0.14, tip[2]], main_r, 48, heart);
+    clump(b, rng, [tip[0], top + 0.14, tip[2]], main_r, 15, heart);
+    // The same number of cards in all, whatever the number of crowns.
+    let each = (18 / (k - 1).max(1)).max(3);
     for (c, r) in side {
-        clump(b, rng, c, [r, 0.9 * r, r], 26, heart);
+        clump(b, rng, c, [r, 0.9 * r, r], each, heart);
     }
     leaves_from
 }
@@ -397,37 +399,49 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         }
         leafy(b, rng, f0, heart);
         b.shade_since(m, |_| 0.42);
-        // Drooping sprays in three rows, stems at the trunk.
+        // Skirts of drooping sprays in three rows: each a ruffled cone,
+        // one spray to a side, its cut-out tips the ragged rim.
         for row in 0..3 {
             let g = row as f32 / 3.0;
             let (rr, yb) = (r * (1.0 - 0.5 * g), y0 + g * (y1 - y0) * 0.7);
-            let n = if j + 1 == k { 7 } else { 10 };
+            let n = if j + 1 == k { 7 } else { 9 };
+            let apex = [o[0], yb + 0.62 * rr + 0.02, o[2]];
+            let mut pts: Vec<P3> = (0..n)
+                .map(|i| {
+                    let (s, c) = sincos(turn + TAU * (i as f32 + 1.5 * g) / n as f32);
+                    let k = rr * rng.range(0.98, 1.2);
+                    [o[0] + k * s, yb - rr * rng.range(0.05, 0.3), o[2] + k * c]
+                })
+                .collect();
+            pts.push(apex);
+            pts.push([apex[0], apex[1] - 0.16 * rr, apex[2]]);
+            let mut faces: Vec<[u32; 3]> = Vec::new();
             for i in 0..n {
-                let (s, c) = sincos(turn + TAU * (i as f32 + 1.5 * g + rng.range(-0.15, 0.15)) / n as f32);
-                let len = rr * rng.range(0.9, 1.08);
-                let drop = 0.5 * len + 0.02;
-                let root = [o[0] + 0.04 * len * s, yb + drop, o[2] + 0.04 * len * c];
-                let tip = [o[0] + len * s, yb - 0.12 * len, o[2] + len * c];
-                let up = dir(root, tip);
-                // Across the stem, tilted a little: the spray lies along the cone.
-                let side = norm([c + 0.001, rng.range(-0.25, 0.25), -s]);
-                let nn = norm(super::build::cross(side, up));
-                let nn = if nn[1] < 0.0 { nn.map(|x| -x) } else { nn };
-                let mid = [0, 1, 2].map(|k| 0.5 * (root[k] + tip[k]));
-                let half = 0.5
-                    * ((tip[0] - root[0]) * (tip[0] - root[0])
-                        + (tip[1] - root[1]) * (tip[1] - root[1])
-                        + (tip[2] - root[2]) * (tip[2] - root[2]))
-                        .sqrt();
-                let (m, f0) = (b.mark(), b.face_mark());
-                b.card(mid, nn, up, [0.66 * half.max(0.05), half], PINE, heart);
-                b.tone_since(f0, rng.range(0.8, 1.0));
-                // Bright tips, dark at the trunk.
-                b.shade_since(m, |q| {
-                    let d = ((q[0] - o[0]) * (q[0] - o[0]) + (q[2] - o[2]) * (q[2] - o[2])).sqrt();
-                    0.55 + 0.45 * d / rr
-                });
+                let i1 = (i + 1) % n;
+                faces.push([n, i, i1]);
+                faces.push([n + 1, i1, i]);
             }
+            let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
+            let (m, f0) = (b.mark(), b.face_mark());
+            b.solid(&pts, &refs);
+            // The stem at the trunk, the spray's sides on the cone's edges.
+            b.uv_by_vertex(f0, |f, v| {
+                let side = (v + n as usize - (f / 2) - m) % n as usize;
+                if v >= m + n as usize {
+                    [0.5 * (PINE[0] + PINE[2]), PINE[3] - 0.03]
+                } else if side == 0 {
+                    [PINE[0], PINE[1]]
+                } else {
+                    [PINE[2], PINE[1]]
+                }
+            });
+            b.lit_from(f0, heart);
+            b.tone_since(f0, rng.range(0.85, 1.0));
+            // Bright tips, dark at the trunk.
+            b.shade_since(m, |q| {
+                let d = ((q[0] - o[0]) * (q[0] - o[0]) + (q[2] - o[2]) * (q[2] - o[2])).sqrt();
+                0.5 + 0.5 * d / rr
+            });
         }
     }
     leaves_from

@@ -418,7 +418,7 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
                 a(i as f32 + 1.0) - 0.008,
                 0.47,
                 r1,
-                y(j as f32) + 0.003 * j as f32,
+                (y(j as f32) - 0.005).max(0.0),
                 y(j as f32 + 1.0),
                 0.016,
             );
@@ -428,15 +428,15 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     for i in 0..9 {
         let a = |k: f32| TAU * k / 9.0;
         let f0 = b.face_mark();
-        block(b, a(i as f32) + 0.007, a(i as f32 + 1.0) - 0.007, 0.43, 0.73, 0.683, 0.78, 0.016);
+        block(b, a(i as f32) + 0.007, a(i as f32 + 1.0) - 0.007, 0.43, 0.73, 0.674, 0.78, 0.016);
         b.tone_since(f0, rng.range(0.85, 1.0));
     }
     b.part(&["water"], WATER);
-    b.lathe(&[[0.468, 0.3], [0.468, 0.42]], seg, false, 0.0, 0.0, 1.0, 1.0);
+    b.lathe(&[[0.482, 0.3], [0.482, 0.42]], seg, false, 0.0, 0.0, 1.0, 1.0);
     b.part(&["posts"], WOOD_DARK);
     let px = 0.56;
     for x in [-px, px] {
-        b.post(&[([x, 0.76, 0.0], [0.055, 0.055]), ([x, 1.98, 0.0], [0.05, 0.05])]);
+        b.post(&[([x, 0.76, 0.0], [0.055, 0.055]), ([x, 2.065, 0.0], [0.05, 0.05])]);
         // Braces up to the roof's edges.
         for s in [-1.0f32, 1.0] {
             b.beam([x, 1.5, 0.03 * s], [x, 1.76, 0.36 * s], [1.0, 0.0, 0.0], 0.025, 0.025);

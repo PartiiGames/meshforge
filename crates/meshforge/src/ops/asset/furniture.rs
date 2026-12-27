@@ -267,6 +267,14 @@ pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                     [x(i + if i < 2.0 { 0.99 } else { 1.0 }), h, hz],
                 );
             }
+            // Two cleats under the boards hold them together.
+            for s in [-1.0f32, 1.0] {
+                let z = s * 0.55 * hz;
+                b.cuboid(
+                    [-0.8 * hx, h - 1.9 * st, z - 0.45 * st],
+                    [0.8 * hx, h - 0.9 * st, z + 0.45 * st],
+                );
+            }
         }
     }
     // Leg centres on an ellipse well inside the seat (a rect seat's four
@@ -297,12 +305,15 @@ pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         })
         .collect();
     b.part(&["legs"], WOOD);
-    for c in &centres {
-        // Splayed out a little: the foot leans away from the seat's centre.
-        let (fx, fz) = (
+    let foot = |c: &[f32; 2]| {
+        [
             (1.12 * c[0]).clamp(-hx + 0.35 * lt, hx - 0.35 * lt),
             (1.12 * c[1]).clamp(-hz + 0.35 * lt, hz - 0.35 * lt),
-        );
+        ]
+    };
+    for c in &centres {
+        // Splayed out a little: the foot leans away from the seat's centre.
+        let [fx, fz] = foot(c);
         b.post(&[
             ([fx, 0.0, fz], [0.34 * lt, 0.34 * lt]),
             ([c[0], h - 0.5 * st, c[1]], [0.5 * lt, 0.5 * lt]),
@@ -312,7 +323,6 @@ pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         b.part(&["rungs"], WOOD);
         let rt = 0.3 * lt;
         for i in 0..n as usize {
-            let (a, c) = (centres[i], centres[(i + 1) % n as usize]);
             // Rungs sharing a leg sit at different heights (an odd count
             // gives the last one a third height).
             let level = if n % 2 == 1 && i + 1 == n as usize {
@@ -321,6 +331,12 @@ pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 (i % 2) as f32
             };
             let y = 0.3 * h + level * 2.5 * rt;
+            // The legs' centres at that height.
+            let at = |c: &[f32; 2]| {
+                let (f, t) = (foot(c), y / (h - 0.5 * st));
+                [f[0] + (c[0] - f[0]) * t, f[1] + (c[1] - f[1]) * t]
+            };
+            let (a, c) = (at(&centres[i]), at(&centres[(i + 1) % n as usize]));
             // Ends a quarter leg inside each leg's centre, so two rungs
             // meeting at a leg never share a corner.
             let (dx, dz) = (c[0] - a[0], c[1] - a[1]);

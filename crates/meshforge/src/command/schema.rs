@@ -1267,7 +1267,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("seat_height", "number", "chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height."),
             Field::opt("back", "bool", "chair: backrest; false makes a stool whose height is the seat.").def("true"),
             Field::opt("arms", "bool", "chair: armrests (needs back).").def("false"),
-            Field::opt("shape", "string", "table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone (or pine): a pine; palm: a palm). Defaults: table rect, stool round, shield round, tree round.").enums(&["rect", "round", "heater", "cone", "palm"]),
+            Field::opt("shape", "string", "table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone (or pine): a pine; palm: a palm). Defaults: table rect, stool round, shield round, tree round.").enums(&["rect", "round", "heater", "cone", "pine", "palm"]),
             Field::opt("apron", "bool", "table: rails under a rect top.").def("true"),
             Field::opt("hoops", "int", "barrel: metal hoops.").def("4").range(0.0, 8.0),
             Field::opt("bulge", "number", "barrel: middle radius / end radius - 1.").def("0.15").range(0.0, 0.5),

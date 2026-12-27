@@ -527,10 +527,26 @@ impl Builder {
             for (k, &v) in self.faces[f].iter().enumerate() {
                 let i = v as usize - v0;
                 let (s, a) = ((i / n) as f32 / m as f32, (i % n) as f32 / (n - 1) as f32);
+                if f >= self.faces.len() - 2 {
+                    // The ends show an empty corner of the picture.
+                    let q = [0.01 + 0.02 * a, 0.01 + 0.02 * (2.0 * a - 1.0).abs()];
+                    self.uvs[f][k] = [rect[0] + q[0], rect[1] + q[1]];
+                    continue;
+                }
                 self.uvs[f][k] = [
                     rect[0] + (rect[2] - rect[0]) * s,
                     rect[1] + (rect[3] - rect[1]) * a,
                 ];
+            }
+        }
+    }
+
+    /// Replaces the UVs of the faces since `mark` by `uv(face, vertex)`,
+    /// faces counted from `mark`, vertices as in [`Builder::mark`].
+    pub(crate) fn uv_by_vertex(&mut self, mark: usize, uv: impl Fn(usize, usize) -> [f32; 2]) {
+        for f in mark..self.faces.len() {
+            for (k, &v) in self.faces[f].iter().enumerate() {
+                self.uvs[f][k] = uv(f - mark, v as usize);
             }
         }
     }

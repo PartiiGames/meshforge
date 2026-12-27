@@ -386,13 +386,6 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
-fn fnv(h: &mut u64, bytes: &[u8]) {
-    for b in bytes {
-        *h ^= u64::from(*b);
-        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-}
-
 /// Every asset kind (and tree shape) with its defaults, texture-ready:
 /// positions and corner colours.
 fn asset_kinds_hash() -> u64 {

@@ -184,7 +184,7 @@ mod tests {
             for (map, w, h, png) in &maps {
                 bytes += png.len();
                 let r = crate::io::png::decode(png).unwrap();
-                assert_eq!((r.width as u32, r.height as u32), (*w, *h), "{name} {map}");
+                assert_eq!((r.width, r.height), (*w, *h), "{name} {map}");
             }
             assert!(bytes < 180_000, "{name}: {bytes} bytes");
             assert_eq!(maps, prop_maps(name, &all).unwrap(), "{name}: deterministic");

@@ -360,22 +360,19 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         let c = [x - 0.5 * tt * nrm[0], y - 0.5 * tt * nrm[1], 0.0];
         b.obox(c, [t, nrm, [0.0, 0.0, 1.0]], [0.425 * s, 0.5 * tt, z_post]);
     }
-    // Beams under the posts' line, one segment per interval: alternate
-    // segments are a little narrower, so joints never share a vertex.
+    // A beam under each side, bent with the deck: the planks sink into it.
     b.part(&["beams"], WOOD_DARK);
-    let under = |x: f32| curve(x) - tt - 0.5 * bh;
+    let m = if arch == 0.0 { 1 } else { (4 * ni).min(24) };
     for z in [-z_post, z_post] {
-        for j in 0..ni {
-            let (xa, xb) = (x_post(j), x_post(j + 1));
-            let hw = if j % 2 == 0 { 0.3 * pw } else { 0.26 * pw };
-            b.beam(
-                [xa, under(xa), z],
-                [xb, under(xb), z],
-                [0.0, 1.0, 0.0],
-                0.5 * bh,
-                hw,
-            );
-        }
+        let secs: Vec<Vec<[f32; 3]>> = (0..=m)
+            .map(|i| {
+                let x = x_post(0) + (x_post(ni) - x_post(0)) * i as f32 / m as f32;
+                let (y1, hw) = (curve(x) - 0.65 * tt, 0.3 * pw);
+                let y0 = curve(x) - tt - bh;
+                vec![[x, y0, z - hw], [x, y1, z - hw], [x, y1, z + hw], [x, y0, z + hw]]
+            })
+            .collect();
+        b.loft(&secs);
     }
     b.part(&["posts"], WOOD_DARK);
     for z in [-z_post, z_post] {

@@ -337,6 +337,12 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     let f0 = b.face_mark();
     b.cuboid([-0.16 * lk, yl - 1.5 * lk, hz - mt], [0.16 * lk, yl - 0.9 * lk, hz - 0.01 * mt]);
     b.tone_since(f0, 0.12);
+    // Hinges: a leaf on the body and one on the lid, meeting at the hinge
+    // line, so the lid hangs on them at any angle.
+    b.part(&["bands"], METAL);
+    for x in [-0.8 * band_x, 0.8 * band_x] {
+        b.cuboid([x - 0.5 * bw, yl - 2.6 * mt, -hz], [x + 0.5 * bw, yl + 0.9 * mt, -hz + 1.5 * mt]);
+    }
     // The lid: boards on a half ellipse from the front edge over to the
     // hinge, end panels, and arched bands over the boards.
     let lid = b.mark();
@@ -377,6 +383,12 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
         b.prism_x(&arc(-0.8 * t, 14), None, a.min(c), a.max(c));
     }
     b.part(&["lid", "bands"], METAL);
+    for x in [-0.8 * band_x, 0.8 * band_x] {
+        b.cuboid(
+            [x - 0.45 * bw, yl - 0.7 * mt, -hz + 0.05 * mt],
+            [x + 0.45 * bw, yl + 2.6 * mt, -hz + 1.35 * mt],
+        );
+    }
     let ends = hx - 0.5 * bw;
     for x in [-ends, -band_x, band_x, ends] {
         let m = 14;

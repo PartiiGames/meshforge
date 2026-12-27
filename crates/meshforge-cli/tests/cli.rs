@@ -2488,7 +2488,7 @@ fn ops_short_is_the_default() {
         "segments?: int = 32 (barrel,table,stool,lamp_post,potion_bottle,sword,shield,well)",
         "hoops?: int = 4 (barrel)",
         "windows?: int = 2 (house)",
-        "shape?: rect|round|heater|cone|palm (table,stool,shield,tree)",
+        "shape?: rect|round|heater|cone|pine|palm (table,stool,shield,tree)",
         "panels?: int = 3 (fence)",
         "steps?: int (staircase)",
         "seed?: int = 0 (tree,rock,market_stall,well)",
