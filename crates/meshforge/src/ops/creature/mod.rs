@@ -165,16 +165,17 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let eye_tris = 2 * 2 * around * (along - 1);
     let opts = DecimateOptions { hausdorff_guard: false, ..Default::default() };
     decimate(&mut m, DecimateTarget::Triangles(NEAR_TRIANGLES - eye_tris), &opts).map_err(|e| bad("simplify", e))?;
-    let mut rest = match m.attr(AttrDomain::Vertex, "rest") {
+    let rest = match m.attr(AttrDomain::Vertex, "rest") {
         Some(AttrData::Vec3(v)) => v.clone(),
         _ => return Err(bad("simplify", "lost the positions")),
     };
-    rest = map_n(rest.len(), |i| l.field.project(rest[i], 2, NORMAL_STEP));
+    let raw = rest;
+    let mut rest = map_n(raw.len(), |i| l.field.project(raw[i], 2, NORMAL_STEP));
     let skin_n = rest.len();
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
     let mut nrm: Vec<Vec3> = map_n(skin_n, |i| l.field.normal(rest[i], NORMAL_STEP));
-    settle(&mut rest, &mut nrm, &tris);
+    settle(&mut rest, &mut nrm, &tris, Some(&raw));
     let mut ao: Vec<f32> = map_n(skin_n, |i| coat::openness(&l, rest[i], nrm[i]));
     let mut pos = rest;
 
@@ -268,16 +269,19 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
 }
 
 /// In a tight crease a triangle can end up turned against the shading of
-/// its own corners. Pulls the corners of such triangles towards their
-/// neighbours and shades them from the triangles around them. What is left
+/// its own corners. Puts the corners of such triangles back to `raw` (where
+/// they were before they were moved onto the exact surface), then pulls
+/// them towards their neighbours, and at last shades them from the triangles around them. What is left
 /// (both sides of a thin blade share all their corners, so no one normal
 /// fits) is shaded flat by [`corner_normals`].
-fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]]) {
+fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]], raw: Option<&[Vec3]>) {
     let face = |pos: &[Vec3], t: &[u32; 3]| {
         let [a, b, c] = t.map(|i| pos[i as usize]);
         crate::math::cross(sub(b, a), sub(c, a))
     };
-    for round in 0..10 {
+    // Rounds that move corners only, against the surface's own normals.
+    const MOVE: usize = 8;
+    for round in 0..MOVE + 6 {
         let mut hit = vec![false; pos.len()];
         for t in tris {
             let n = t.iter().fold([0.0; 3], |s, &i| add(s, nrm[i as usize]));
@@ -290,7 +294,7 @@ fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]]) {
         if !hit.contains(&true) {
             return;
         }
-        if round >= 6 {
+        if round >= 4 {
             // Stubborn: loosen the skin around it too.
             let was = hit.clone();
             for t in tris {
@@ -308,12 +312,21 @@ fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]]) {
                 }
             }
         }
-        if round > 0 {
+        if let (0 | 1, Some(raw)) = (round, raw) {
+            for i in 0..pos.len() {
+                if hit[i] {
+                    pos[i] = raw[i];
+                }
+            }
+        } else {
             for i in 0..pos.len() {
                 if hit[i] && sum[i].1 > 0.0 {
                     pos[i] = add(scale(pos[i], 0.6), scale(sum[i].0, 0.4 / sum[i].1));
                 }
             }
+        }
+        if round < MOVE {
+            continue;
         }
         let mut around = vec![[0.0f32; 3]; pos.len()];
         for t in tris {
@@ -346,7 +359,7 @@ fn shade_far(l: &Layout, far: &mut Mesh) {
         }
     });
     let mut p = p;
-    settle(&mut p, &mut n, &far.to_triangles());
+    settle(&mut p, &mut n, &far.to_triangles(), None);
     for (d, p) in far.positions_mut().iter_mut().zip(&p) {
         *d = scale(*p, u);
     }
@@ -473,6 +486,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             }
         })
         .collect();
+    let hand: Vec<bool> = l.joints.iter().map(|j| ["wrist.", "fore_toes.", "ankle.", "hind_toes."].iter().any(|h| j.role.starts_with(h))).collect();
     let trunk: Vec<usize> = (0..l.joints.len())
         .filter(|&i| l.joints[i].role == "pelvis" || l.joints[i].role.starts_with("spine."))
         .collect();
@@ -502,7 +516,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
                 let i = limb_no as usize - 1;
                 // Chest skin beside the leg stays with the chest, also where
                 // a deep chest hangs below the elbow.
-                let near = if low { step(0.040, 0.004, limb[i]) * step(-0.005, 0.030, chest - limb[i]) } else { step(0.075, 0.005, mass[i]) };
+                let near = if low { step(0.040, 0.004, limb[i]) * if hand[j] { step(0.010, 0.060, chest - limb[i]) } else { step(-0.005, 0.030, chest - limb[i]) } } else { step(0.075, 0.005, mass[i]) };
                 near * step(-0.02, 0.02, p[0] * side)
             };
             let x = if limb_no == 0 {
@@ -545,7 +559,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             near[t[k] as usize].push(t[(k + 1) % 3]);
         }
     }
-    for _ in 0..2 {
+    for _ in 0..3 {
         let was = border.clone();
         for t in tris.chunks_exact(3) {
             if t.iter().any(|&i| was[i as usize]) {
@@ -554,7 +568,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
         }
     }
     // More passes where weights were moved: that border is the sharpest.
-    for pass in 0..18 {
+    for pass in 0..40 {
         w = map_n(w.len(), |v| {
             if near[v].is_empty() || (pass >= 3 && !border[v]) {
                 return w[v].clone();
