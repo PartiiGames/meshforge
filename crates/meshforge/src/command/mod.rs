@@ -76,7 +76,7 @@ mod weights_cmd;
 mod tests;
 #[cfg(test)]
 mod tests_anim;
-#[cfg(test)]
+#[cfg(all(test, feature = "decimate", feature = "uv", feature = "weights"))]
 mod tests_animal;
 #[cfg(test)]
 mod tests_asset;
@@ -4776,6 +4776,11 @@ impl Session {
                 "transform: identity (no translation, rotation or scale); nothing moved"
                     .to_string(),
             );
+        } else if let (Some(c), true) = (&o.creature, verts.len() == m.num_vertices()) {
+            warnings.push(format!(
+                "transform: '{object}' is an animal, and only its mesh moved: its skeleton, clips, far version ('{}'), height_m and walk_speed_mps stay as they were built, so its walk will look wrong. For another size run animal with \"height\" (metres at the withers); to stand it elsewhere, move the exported model in your scene",
+                c.far_object
+            ));
         }
         if s.iter().filter(|&&x| x < 0.0).count() % 2 == 1 {
             warnings.push("transform: an odd number of negative scale factors mirrors the geometry and turns its faces inside out".to_string());

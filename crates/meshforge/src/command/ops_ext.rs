@@ -466,7 +466,13 @@ impl Session {
             scene_objs.push((o.name.clone(), keys));
         }
         if animations && !self.actions.is_empty() {
-            let (actions, skipped) = self.scene_actions(&skel_map, &scene_objs);
+            let (mut actions, skipped) = self.scene_actions(&skel_map, &scene_objs);
+            let written: Vec<&str> = scene_objs.iter().map(|o| o.0.as_str()).collect();
+            for (from, to) in self.clip_names_in_file(&written) {
+                if let Some(a) = actions.iter_mut().find(|a| a.name == from) {
+                    a.name = to;
+                }
+            }
             if skipped > 0 {
                 warnings.push(format!(
                     "{skipped} action channel(s) drive objects, skeletons or shape keys that are not exported and were left out"
