@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.5.0.</strong> Features marked "since 0.5.0" are new in 0.5.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.6.0.</strong> Features marked "since 0.6.0" are new in 0.6.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#quickstart">Quickstart</a></li>
 <li class="l2"><a href="#output-and-exit-codes">Output and exit codes</a></li>
@@ -284,7 +284,7 @@ Y green, Z blue), tiled into one PNG (2×2 for four views). Views: <code>front</
 (camera on +Z), <code>back</code>, <code>side</code>/<code>right</code> (+X), <code>left</code>, <code>iso</code>/<code>three-quarter</code>,
 <code>top</code> (+Y), <code>bottom</code>. Faces are drawn in their <strong>material colour</strong>
 (<code>set_material</code> base colour, times the lighting); faces without a material
-stay grey. <strong>Textures</strong> are drawn in both styles, as a game would: the base
+stay grey. <strong>Textures</strong> (since 0.6.0) are drawn in both styles, as a game would: the base
 colour map (UV set, <code>KHR_texture_transform</code>, repeat / clamp / mirror,
 nearest or smooth) times the material's colour and the vertex colours, with
 mipmaps and up to 8× anisotropic filtering, so a tiling texture does not
@@ -380,7 +380,7 @@ An object without the layer fails with <code>no_uv_layer</code> and a <code>uv_u
 hint.</p>
 <h3 id="make">make</h3>
 <pre><code>meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)</code></pre>
-<p>One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
+<p>(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
 command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>, or any
 commands, <code>{"commands":[...]}</code>. Both take three optional keys:</p>
 <ul>
@@ -409,6 +409,9 @@ user, or in a container, that can reach nothing it should not.</p>
 <tr><td>time</td><td>60 seconds; <code>--max-seconds N</code> changes it (once the files are written and fixes are being tried: exit 3, files kept)</td></tr>
 <tr><td>memory</td><td>2 GB resident (measured on Linux only)</td></tr>
 </tbody></table></div>
+<p><code>make</code> has not been checked in the WebAssembly (WASI) build of the CLI, the
+one <code>npx meshforge</code> runs. It starts a thread, so it probably does not work
+there: use a native binary.</p>
 <p>It writes <code>NAME.glb</code>; <code>NAME_far.glb</code>, the same model with at most a quarter
 of the triangles, or 300 when a quarter is less (UVs, materials and skin
 kept, and the same checks of shape passed; there parts touch when they are
@@ -448,7 +451,7 @@ far version loses its shape when simplified that far.</li>
 <pre><code>meshforge check FILE [--budget prop|vehicle|animal] [--max-triangles N] [--max-bytes N]
                 [--max-texture N] [--max-materials N] [--text]
 meshforge check --schema            # JSON Schema of the result</code></pre>
-<p>Is the model ready for a game? Takes what <code>info</code> takes. Exit 0: every check
+<p>(since 0.6.0) Is the model ready for a game? Takes what <code>info</code> takes. Exit 0: every check
 passed; 3: one failed; 1: the file cannot be read; 2: usage error.</p>
 <p><code>check</code> has no time limit yet (<code>make</code> has): a file built to be slow can keep
 it busy for a long time. Do not run it unattended on files from strangers

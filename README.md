@@ -40,26 +40,28 @@ assert!(reply.contains(r#""ok":true"#));
 
 Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), the [command API](docs/command-api.md), and the [browser runtime](docs/partii-runtime.md) (three.js, workers, budgets).
 
-## What is in 0.5.0
+## What is in 0.6.0
 
 | Stable | |
 |---|---|
 | Command API | JSON in, JSON out; selection by direction, box, topology or tag; undo/redo; named checkpoints; face budgets; errors with a `hint`; brief replies (rounded, news only) by default in the CLI (`--full` for everything); `query` of area, volume and closedness |
 | Tags and selectors | built-in face tags on everything generated (`top`, `front`, `side`, `cap`, ...), user tags (`tag` / `untag`), `{"tag":...}` selector, edge selectors (`border`, `between`, `vertical`, `horizontal`, `boundary`, `sharper_than_deg`) |
-| Edit ops | extrude, inset, loop cut, bevel (edges and vertices), Catmull-Clark subdivide, mirror, merge by distance, displace, transform, join, duplicate, rename; `array` (linear, radial, grids) |
+| Edit ops | extrude, inset, loop cut, bevel (edges and vertices), Catmull-Clark subdivide, mirror, merge by distance, displace, transform, join, duplicate, rename; `array` (linear, radial, grids); `bisect`, `bridge`, `fill`, `grid_fill`, `dissolve`, `limited_dissolve`, `smooth`, `separate`, `triangulate`, `tris_to_quads`, `symmetrize`, `convex_hull`, `spin`, `screw` |
+| Shading | smooth, flat or by angle (`shade_*`), sharp edges, weighted and custom normals, `recalculate_normals`, `flip_normals` |
+| Shape keys and animation | `shape_key_*`, `keyframe`, `sample_action`; morph targets and animations in glTF, in and out |
 | Placement and fit | `place` (rest on a surface, no corner floating), `align`, `check_contacts` (contact graph; fails a build on floating parts); `shrinkwrap`, `snap_to_surface`, `check_poke_through` |
-| Cloth | `cloth_simulate`: fabric presets calibrated against Blender's, pins, static and moving colliders (skinned or rigid), opt-in self-collision, a rendered `look` (thickness, subdivision, smooth shading) exported per frame as glTF morph targets |
+| Cloth | `cloth_simulate`: fabric presets calibrated against Blender's, pins, static and moving colliders (skinned or rigid), opt-in self-collision, a rendered `look` (thickness, subdivision, smooth shading) exported per frame as glTF morph targets; stiff presets for hats, rest shapes, target surfaces, `untangle`; `garment` (T-shirts and caps sewn from patterns, a dress form); `meshforge.cloth()` streams frames in the browser |
 | Materials and bakes | PBR texture maps on materials (`set_material`, `load_image`), vertex colours (`paint_vertex_colors`), procedural textures (`generate_texture`, ten presets, triplanar), bakes: ambient occlusion, normal and height (high to low), curvature, thickness, lightmaps; optional edge-aware denoise |
 | Hair | strands on any mesh (`hair_generate`, `hair_interpolate`), grooming (trim, smooth, straighten, clump, frizz, curl, comb), brushes (`hair_stroke`), texture groom maps, game hair cards (`hair_cards`) and fur shells and fins (`hair_fur`) |
 | Assets | `asset`: a whole prop in one call (16 kinds: chair, table, barrel, crate, house, tree, rock, sword, ...), closed parts with UVs, materials and part tags |
-| Shapes | primitives; `sweep`, `pipe` / `tube`, `revolve` / `lathe`, `loft`; `helix`, `thread`; `create_text` (3D text in a built-in font, or a TrueType font via `load_font`; CFF fonts are refused) |
+| Shapes | primitives (`ico_sphere` and `circle` too); `sweep`, `pipe` / `tube`, `revolve` / `lathe`, `loft`; `helix`, `thread`; `create_text` (3D text in a built-in font, or a TrueType font via `load_font`; CFF fonts are refused) |
 | Booleans | union, difference, intersection; exact predicates, watertight output |
 | Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify, wireframe, live boolean, live shrinkwrap, simple deform, lattice, wave, weld, smooth, cast |
 | UVs | unwrap (LSCM + ARAP charts, or fast planar projection; `quality` standard or high) and packing; seams and pins (`mark_seam`, `uv_pin`), `uv_relax`, `uv_stitch`, `uv_align`, texel density (`uv_texel`), UDIM packing (`uv_udim`), lightmap UVs (`uv_lightmap`) |
 | Decimate | quadric edge collapse with UV seams, normals, colours and skin weights carried across |
 | Files | glTF 2.0 import and export (.glb, .gltf), STL import (binary, ASCII) and export (binary), OBJ import, `EXT_meshopt_compression` decoding |
 | Rigging | `create_skeleton`, `auto_weights` (local by default: weights stay near their bone; `profile:"hlab"` for the 0.3 behaviour), `transfer_weights` and `pose` (bend a rigged object; preview `--pose`, `--skeleton`, `--weights`) as JSON commands (native and wasm); weight editing (`weights_normalize`, `weights_limit`, `weights_clean`, `weights_smooth`, `vertex_group_*`: Blender's vertex-group tools, and rigging a prop to one joint by hand); `auto_weights` (bone heat; `AutoWeightsOptions::for_correctives_runtime()` for runtimes that apply corrective shapes), `transfer_weights` (robust weight inpainting) |
-| CLI | `apply`, session files, `preview` (4-view PNG; `--style beauty` for showing a model), `info`, `validate`, `ops` (an index; `ops NAME` short: fields, defaults, an example; several names: signatures; `--long` in full, `--all` for everything; also as JSON Schema or a GBNF grammar: `--format json-schema\|gbnf`), `weights`, `transfer` |
+| CLI | `apply`, session files, `make` (one recipe to a finished model, a far version, a picture and a check), `check` (is a model ready for a game?), `preview` (4-view PNG with textures; `--style beauty` for showing a model), `info`, `validate`, `ops` (an index; `ops NAME` short: fields, defaults, an example; several names: signatures; `--long` in full, `--all` for everything; also as JSON Schema or a GBNF grammar: `--format json-schema\|gbnf`), `weights`, `transfer` |
 | wasm | `meshforge-wasm` (wasm-bindgen) and the ES-module runtime in `web/runtime/` |
 
 **Experimental** (may change without a major version): the `face` and `hair` cargo features of the `meshforge` crate (face refinement, hair cards and their metrics), the hidden `meshforge face-corner-metrics` and `hair-*` subcommands (cargo feature `experimental` of `meshforge-cli`, on by default), and garment fitting. They are not part of the stable API.

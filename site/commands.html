@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.5.0.</strong> Features marked "since 0.5.0" are new in 0.5.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.6.0.</strong> Features marked "since 0.6.0" are new in 0.6.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#how-it-works">How it works</a></li>
 <li class="l3"><a href="#conventions">Conventions</a></li>
@@ -435,7 +435,7 @@ parameter the kind does not take is an error. Face counts: cube 6, grid
 nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
 segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
 ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).</p>
-<p><code>ico_sphere</code> (<code>radius</code> 0.5, <code>subdivisions</code> 2, 1..=10; 1 is the
+<p>Since 0.6.0: <code>ico_sphere</code> (<code>radius</code> 0.5, <code>subdivisions</code> 2, 1..=10; 1 is the
 icosahedron, each step splits every triangle in four and pushes the new
 vertices onto the sphere; poles on Y) and <code>circle</code> (<code>radius</code> 0.5,
 <code>segments</code> 32 vertices, in XZ facing +Y; <code>fill</code> <code>ngon</code> (one polygon,
@@ -471,7 +471,7 @@ it was made: <code>restore</code> brings that name back.</p>
 a viewer redraws the object under its new name); brief:
 <code>{"op":"rename_object","object":"column","ok":true,"new":["column"],"deleted":["pillar"]}</code>.</p>
 <h3 id="set_visibility">set_visibility</h3>
-<p>Hides an object from export, or shows it again: the per-object switch
+<p>(since 0.6.0) Hides an object from export, or shows it again: the per-object switch
 Blender calls render visibility. <code>"hidden":true</code> leaves the object out of
 <code>export_glb</code> and <code>export_stl</code> (unless they pass <code>"include_hidden":true</code>);
 <code>"hidden":false</code> shows it again. Nothing else changes: a hidden object
@@ -631,7 +631,7 @@ Each level multiplies the face count by about 4.</p>
 else to the current selection's vertices, else applies to all vertices.</p>
 <pre><code>{"op":"merge_by_distance","object":"box","distance":0.0001}</code></pre>
 <h3 id="smooth">smooth</h3>
-<p>Moves vertices towards the mean of their neighbours (like Blender's
+<p>(since 0.6.0) Moves vertices towards the mean of their neighbours (like Blender's
 Smooth Vertices): <code>vertices</code>, or the vertices of <code>faces</code>, else the
 selection's vertices, else all. <code>factor</code> (0.5, 0..=1) is the share of the
 way per pass, <code>repeat</code> (1, up to 1000) the passes; <code>axes</code> (<code>"xyz"</code>) names
@@ -644,7 +644,7 @@ follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
 <code>moved_vertices</code>; warns when nothing moved or the volume could not be kept.</p>
 <pre><code>{"op":"smooth","object":"pebble","factor":0.5,"repeat":10,"taubin":true}</code></pre>
 <h3 id="separate">separate</h3>
-<p>Moves faces into new objects (Blender's Separate). <code>by</code>: <code>selected</code>
+<p>(since 0.6.0) Moves faces into new objects (Blender's Separate). <code>by</code>: <code>selected</code>
 (default; <code>faces</code> or the face selection become one new object), <code>loose</code>
 (every connected part but the first, in face order, becomes its own
 object) or <code>material</code> (every material but the lowest index; faces without
@@ -660,7 +660,7 @@ anything changes.</p>
 <pre><code>{"op":"separate","object":"tyre","by":"loose"}</code></pre>
 <pre><code>{"op":"separate","object":"disc","faces":[0,1],"name":"slice"}</code></pre>
 <h3 id="triangulate">triangulate</h3>
-<p>Splits faces with more than three corners into triangles: <code>faces</code>, else
+<p>(since 0.6.0) Splits faces with more than three corners into triangles: <code>faces</code>, else
 the face selection, else all. <code>quad_method</code>: <code>beauty</code> (default: the
 diagonal giving the larger smallest angle), <code>fixed</code> (corner 0 to 2),
 <code>fixed_alternate</code> (1 to 3), <code>shortest_diagonal</code>, <code>longest_diagonal</code>.
@@ -677,7 +677,7 @@ about 8000 corners) it fails with
 anything changes.</p>
 <pre><code>{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}</code></pre>
 <h3 id="tris_to_quads">tris_to_quads</h3>
-<p>Joins pairs of neighbouring triangles into quads, flattest and squarest
+<p>(since 0.6.0) Joins pairs of neighbouring triangles into quads, flattest and squarest
 pairs first (Blender's Tris to Quads): <code>faces</code>, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 <code>face_threshold_deg</code> (40) and every corner of the quad is within
@@ -688,7 +688,7 @@ sharp edges, flat next to smooth faces, hard edges of stored normals), different
 when nothing joined.</p>
 <pre><code>{"op":"tris_to_quads","object":"post","face_threshold_deg":20}</code></pre>
 <h3 id="symmetrize">symmetrize</h3>
-<p>Cuts the object at the plane normal to <code>axis</code> (<code>x</code>) at <code>offset</code> (0),
+<p>(since 0.6.0) Cuts the object at the plane normal to <code>axis</code> (<code>x</code>) at <code>offset</code> (0),
 drops one half and replaces it with a mirror copy of the other, welded at
 the plane (Blender's Symmetrize). <code>keep</code>: <code>negative</code> (default, copies -X
 onto +X as Blender does) or <code>positive</code>. Faces crossing the plane are cut,
@@ -699,7 +699,7 @@ are not swapped). Fails (field <code>keep</code>) when no face reaches into the
 kept half.</p>
 <pre><code>{"op":"symmetrize","object":"pebble","axis":"x","keep":"positive"}</code></pre>
 <h3 id="convex_hull">convex_hull</h3>
-<p>The exact convex hull (Quickhull with exact orientation tests, so no
+<p>(since 0.6.0) The exact convex hull (Quickhull with exact orientation tests, so no
 point is left outside) of <code>vertices</code>, the vertices of <code>faces</code>, the
 selection's vertices, or all. With <code>name</code> the hull goes into a new object
 and the source stays; otherwise it replaces the faces made only of the
@@ -713,7 +713,7 @@ is not welded to the faces that stay (they can cross it). The result's
 faces, interior_points}</code> (<code>triangles</code> before joining, <code>faces</code> after).</p>
 <pre><code>{"op":"convex_hull","object":"tyre","name":"tyre_collider"}</code></pre>
 <h3 id="spin">spin</h3>
-<p>Sweeps faces around an axis (Blender's Spin): <code>faces</code>, else the face
+<p>(since 0.6.0) Sweeps faces around an axis (Blender's Spin): <code>faces</code>, else the face
 selection, else all. <code>axis</code> ([0,1,0]) through <code>center</code> ([0,0,0]),
 <code>angle_deg</code> (360; the sign turns the other way, right hand about <code>axis</code>:
 the opposite of Blender's Spin, so Blender's <code>angle</code> is our <code>-angle_deg</code>),
@@ -725,7 +725,7 @@ first (<code>merge</code>, true). Vertices on the axis are not copied, so a prof
 touching the axis closes like a lathe.</p>
 <pre><code>{"op":"spin","object":"slice","axis":[1,0,0],"center":[0,0,-2],"angle_deg":180,"steps":16}</code></pre>
 <h3 id="screw">screw</h3>
-<p><code>spin</code> that also moves <code>offset</code> along the axis per turn (Blender's
+<p>(since 0.6.0) <code>spin</code> that also moves <code>offset</code> along the axis per turn (Blender's
 Screw): <code>turns</code> (1; negative turns the other way) with <code>steps</code> (12) per
 turn, at most 4096 steps in all. Springs, threads and spiral stairs.</p>
 <pre><code>{"op":"create_primitive","kind":"circle","name":"coil","radius":0.1,"segments":12}</code></pre>
@@ -856,7 +856,9 @@ and <code>export_glb</code> show the evaluated result; edit commands (<code>extr
 (each stage is cached). A modifier that fails is skipped (its input passes
 through) and the result says why in <code>warnings</code> and <code>modifiers.stages</code>.</p>
 <p>A modifier is a JSON object with a <code>"type"</code> and its parameters, plus
-optional <code>"enabled"</code> (default true):</p>
+optional <code>"enabled"</code> (default true). Since 0.6.0: <code>boolean</code>, <code>shrinkwrap</code>,
+<code>wireframe</code>, <code>simple_deform</code>, <code>lattice</code>, <code>wave</code>, <code>weld</code>, <code>smooth</code> and
+<code>cast</code>.</p>
 <div class="table"><table>
 <thead><tr><th>type</th><th>parameters (defaults)</th></tr></thead>
 <tbody>
@@ -1550,7 +1552,7 @@ WebP / KTX2 one (<code>EXT_texture_webp</code>, <code>KHR_texture_basisu</code>)
 image, the file's own fallback, so a re-export writes only that; WebP- or
 KTX2-only textures are kept as they are. AVIF-only textures
 (<code>EXT_texture_avif</code>) are dropped with a warning.</p>
-<p>Morph targets come in as shape keys (names from the mesh's
+<p>Since 0.6.0, morph targets come in as shape keys (names from the mesh's
 <code>extras.targetNames</code>, values from the node's or mesh's <code>weights</code>; the
 settings meshforge writes in <code>extras.meshforge_shape_keys</code>, a muted key's
 value among them, are restored),
@@ -1579,7 +1581,7 @@ cages instead). Hidden objects (<code>set_visibility</code>) are left out unless
 them with a warning; naming only hidden objects (or a default export of
 a session whose objects are all hidden) is an <code>invalid_argument</code>.</p>
 <pre><code>{"op":"export_glb","objects":["box"]}</code></pre>
-<p>Options: <code>normals</code> <code>object</code> (default: each object's shading, see "Shading
+<p>Options: <code>normals</code> <code>object</code> (since 0.6.0; the default: each object's shading, see "Shading
 and normals"; an object never shaded writes <code>auto</code>), <code>auto</code> (hard edges
 sharper than <code>angle_deg</code>, default 30), <code>flat</code> (faceted), <code>smooth</code>, or
 <code>keep</code> (normals stored by an unedited import). <code>auto</code> and <code>smooth</code> also
@@ -1608,7 +1610,7 @@ clip's rotation after that scale, so viewers show the pose only
 approximately.</p>
 <p>Skin weights are written 4 per vertex (<code>JOINTS_0</code>/<code>WEIGHTS_0</code>, what
 three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
-to 1, and the result warns. <code>"max_influences":8</code> writes up to 8
+to 1, and the result warns. <code>"max_influences":8</code> (since 0.6.0) writes up to 8
 (<code>JOINTS_1</code>/<code>WEIGHTS_1</code> too); other values are <code>invalid_argument</code>.
 Either way an unweighted vertex binds fully to joint 0 (glTF needs each
 vertex's weights to sum to 1). Only objects with a skeleton that has
@@ -1616,7 +1618,7 @@ joints get weights, so only they count toward the warning. It counts
 raw entries: export does not merge a joint listed twice on a vertex (from
 an imported file), so such a vertex can lose a real influence to the trim
 and is warned; any weight edit merges the repeats first.</p>
-<p>Shape keys are written as morph targets (<code>POSITION</code> and, unless
+<p>Since 0.6.0, shape keys are written as morph targets (<code>POSITION</code> and, unless
 <code>"morph_normals":false</code>, <code>NORMAL</code> offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
 default <code>weights</code>; names in <code>extras.targetNames</code>). With modifiers applied,
@@ -2161,7 +2163,7 @@ on a shield, ...); <code>hoops</code>, <code>bulge</code>,
 <code>steps</code>, <code>arch</code>, <code>crowns</code> or <code>pieces</code> out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (<code>panels</code>, <code>pickets</code>).</p>
 <h3 id="garment">garment</h3>
-<p>A garment sewn from a pattern, as a new object. <code>kind</code>:</p>
+<p>(since 0.6.0) A garment sewn from a pattern, as a new object. <code>kind</code>:</p>
 <ul>
 <li><code>tshirt</code>: a crew-neck T-shirt. Front and back panels and two set-in
 sleeves are drawn as smooth 2D outlines (lines and cubic curves: a round
@@ -3072,7 +3074,7 @@ Errors: <code>invalid_argument</code> with a hint: field <code>object</code> (no
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), <code>reset</code> (with rotations or merge).</p>
 <h3 id="weights_normalize-weights_limit-weights_clean-weights_smooth">weights_normalize / weights_limit / weights_clean / weights_smooth</h3>
-<p>Weight editing: Blender's vertex-group tools for a skinned object's
+<p>(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after <code>auto_weights</code>, <code>transfer_weights</code>, an import, or weights
 assigned by hand). A <strong>group</strong> is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -3131,7 +3133,7 @@ influence holding the sum, on every vertex of the object, not only the
 chosen ones. On a weight layer, <code>weights_clean</code> ignores <code>keep_single</code> and
 <code>normalize</code> (warned).</p>
 <h3 id="vertex_group_add-vertex_group_rename-vertex_group_remove-vertex_group_assign-vertex_group_remove_from">vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from</h3>
-<p>Vertex groups by hand. Every joint of the skeleton an object is bound to
+<p>(since 0.6.0) Vertex groups by hand. Every joint of the skeleton an object is bound to
 is a group already: <code>vertex_group_assign</code> sets its weight on vertices
 (<code>weight</code>, default 1; <code>mode</code> <code>replace</code> (default), <code>add</code>, at most 1, or
 <code>subtract</code>, where 0 takes the vertex out of the group). With <code>skeleton</code>,
@@ -3174,7 +3176,7 @@ neither or both of <code>group</code> and <code>all</code>; on an object with no
 such layer: pass <code>skeleton</code>), <code>to</code> (taken), <code>skeleton</code> (no such skeleton,
 or the object is bound to another one), <code>weight</code> (outside 0..=1).</p>
 <h3 id="shape_key_add-shape_key_set-shape_key_apply-shape_key_remove-shape_key_mirror">shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror</h3>
-<p>Shape keys (morph targets, blend shapes) store other shapes of an object's
+<p>(since 0.6.0) Shape keys (morph targets, blend shapes) store other shapes of an object's
 vertices as offsets from its mesh (the basis). The preview, <code>query</code>,
 <code>pose</code> and export show the blend: basis + each key's value x (key - its
 <code>relative_to</code> key, default the basis), before the modifier stack. Keys are
@@ -3220,7 +3222,7 @@ max_offset, moved_vertices}], blend_max_offset}</code> (plus <code>mirrored</cod
 <code>unmatched</code> from <code>shape_key_mirror</code>). Each command is one undo step.
 Hair objects have no shape keys.</p>
 <h3 id="keyframe-sample_action-delete_action">keyframe / sample_action / delete_action</h3>
-<p>An action is a named clip of channels, each one property keyed over time:
+<p>(since 0.6.0) An action is a named clip of channels, each one property keyed over time:
 a joint's <code>translation</code>, <code>rotation</code> (quaternion) or <code>scale</code>, an object's
 transform, or a shape key's weight. <code>keyframe</code> keys them at <code>time</code>
 seconds (or <code>frame</code> / the action's <code>fps</code>, default 24) and makes the
@@ -3264,6 +3266,11 @@ It runs <code>frames</code> frames (default 120: 5 s at 24 fps) or, with <code>u
 (the default), stops once the cloth is at rest (the root-mean-square speed
 of its free vertices below 0.01 m/s for three frames in a row). Calling it
 again continues from the shape it left.</p>
+<p>Since 0.6.0: the presets <code>twill</code>, <code>twill_structured</code> and <code>felt</code>, stiff
+shapes (<code>shape_*</code>, <code>solver_iterations</code>), <code>regions</code>, rest shapes
+(<code>rest_from_pattern</code>, <code>rest_object</code>, <code>rest_bend</code>, <code>seam_bend_deg</code>,
+<code>bend_model_from</code>), <code>target_object</code> and its settings, <code>union_colliders</code>,
+<code>self_exclusion</code>, <code>untangle</code>, <code>check_crossings</code> and <code>worst_edges</code>.</p>
 <p>The solver is extended position-based dynamics (XPBD, with many small
 substeps): every edge resists stretching, every quad's two diagonals
 resist shear, every pair of triangles sharing an edge resists bending. The
@@ -3489,9 +3496,7 @@ ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
 1e-3) drops 3.6 mm at <code>shape_stiffness</code> 1e5 and 2.6 mm at 1e7, against
 98 mm without; the sag does not keep falling as the stiffness grows (the
 stretch and bending passes set it). <code>regions[].shape_stiffness</code> sets it
-per part; <code>shape_radius</code> below one mean edge is raised to it; an
-explicit <code>shape_radius</code> of 4 mean edges gives the cluster sizes of
-earlier releases. With shape matching, touching cloth rests between half
+per part; <code>shape_radius</code> below one mean edge is raised to it. With shape matching, touching cloth rests between half
 and the whole <code>thickness</code> from a collider (a stretch sweep and a contact
 pass to half the thickness follow each substep's contact pass, so the
 strain where it touches does not grow on finer meshes); with
@@ -4016,7 +4021,7 @@ the PNG's own header (IHDR, which must be its first chunk; <code>load_image</cod
 refuses a PNG where it is not) before any image data is inflated.
 Without the <code>png</code> feature the maps answer <code>unsupported_op</code>.</p>
 <h3 id="bisect">bisect</h3>
-<p>Cuts the whole object along a plane, like Blender's Bisect. <code>normal</code>
+<p>(since 0.6.0) Cuts the whole object along a plane, like Blender's Bisect. <code>normal</code>
 (required, non-zero) points to the "outer" side; <code>point</code> (default the
 origin) is any point on the plane. Every edge whose ends lie on opposite
 sides is split where it crosses (UVs, colours and skin weights are
@@ -4035,7 +4040,7 @@ to split, and cut loops that could not be filled.
 Errors: <code>invalid_argument</code> for a zero or non-finite <code>normal</code>, a <code>point</code>
 outside ±1e9, or a <code>threshold</code> outside 0..=1e9.</p>
 <h3 id="bridge">bridge</h3>
-<p>Joins two open boundary loops with a band of faces, like Blender's Bridge
+<p>(since 0.6.0) Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (<code>"loops":[a, b]</code>), or leave
 it out when the object has exactly two open loops. With <code>faces</code> (or, when
 neither is given and the object does not have exactly two open loops, the
@@ -4073,7 +4078,7 @@ a region touching an open edge, ringing a hole or touching itself) and
 <code>cuts</code> (above 64, or with loops of different sizes); <code>face_not_found</code>
 for a face id that is not alive.</p>
 <h3 id="fill">fill</h3>
-<p>Closes open boundary loops with faces, like Blender's Make Face (one
+<p>(since 0.6.0) Closes open boundary loops with faces, like Blender's Make Face (one
 n-gon per loop, the default) or Fill (<code>"mode":"triangles"</code>, with <code>beauty</code>,
 default true, flipping diagonals towards even triangles), or with a fan
 of triangles around a new vertex at the mean of each loop
@@ -4111,7 +4116,7 @@ corners take the mean of the loop's.</p>
 <p>Warnings: no open loops (nothing changed); loops that could not be
 filled. Errors: <code>invalid_argument</code> for a vertex not on an open loop.</p>
 <h3 id="grid_fill">grid_fill</h3>
-<p>Fills one open loop with a grid of quads, like Blender's Grid Fill. The
+<p>(since 0.6.0) Fills one open loop with a grid of quads, like Blender's Grid Fill. The
 loop needs an even number of vertices <code>n</code>; it is split into four sides of
 <code>span</code>, <code>n/2 - span</code>, <code>span</code> and <code>n/2 - span</code> edges, starting <code>offset</code>
 vertices along the loop, and the inside is a smooth (Coons) patch between
@@ -4126,7 +4131,7 @@ inside it).</p>
 <code>span</code> of 0 or at least half the loop, and for <code>loop_vertex</code> (not on an
 open loop, or missing while the object has several loops).</p>
 <h3 id="dissolve">dissolve</h3>
-<p>Removes edges or vertices and merges the faces around them, like
+<p>(since 0.6.0) Removes edges or vertices and merges the faces around them, like
 Blender's Dissolve Faces / Edges / Vertices. Give one of:</p>
 <ul>
 <li><code>faces</code> (default: the face selection): every connected group of them
@@ -4157,7 +4162,7 @@ with a warning.</p>
 <p>Errors: <code>invalid_argument</code> for more than one of faces, edges, vertices
 or an empty list; <code>edge_not_found</code> for a pair that is not an edge.</p>
 <h3 id="limited_dissolve">limited_dissolve</h3>
-<p>Merges neighbouring faces that are flat to within <code>angle_deg</code> (default 5)
+<p>(since 0.6.0) Merges neighbouring faces that are flat to within <code>angle_deg</code> (default 5)
 and removes two-edge vertices that lie within that angle of a straight
 line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
