@@ -74,7 +74,7 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         )
     };
     let (lf, lr) = (0.23f32, 0.24f32);
-    let grid: Vec<Vec<P3>> = levels
+    let mut grid: Vec<Vec<P3>> = levels
         .iter()
         .map(|&[t, _]| {
             let half = lerp(s.belt_half, s.roof_half, t);
@@ -118,6 +118,17 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
                 .collect()
         })
         .collect();
+
+    // The inset may not pull a corner past the side's first or last column:
+    // the roof would fold over itself there.
+    for g in &mut grid {
+        for i in (nq - corner..=nq).rev() {
+            g[i][2] = g[i][2].max(g[i + 1][2] + 0.012);
+        }
+        for i in nq + ns..=nq + ns + corner {
+            g[i][2] = g[i][2].min(g[i - 1][2] - 0.012);
+        }
+    }
 
     let ids: Vec<Vec<u32>> = grid.iter().map(|g| b.verts(g)).collect();
     let nl = levels.len();
