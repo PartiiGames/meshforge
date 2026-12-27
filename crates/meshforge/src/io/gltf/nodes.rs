@@ -242,6 +242,17 @@ fn light_index(n: &Value) -> Option<usize> {
     n.pointer("/extensions/KHR_lights_punctual/light").and_then(Value::as_u64).map(|x| x as usize)
 }
 
+/// `q` normalized; one that already is to rounding keeps its bits, so a
+/// file read back gives the numbers it was written from.
+fn unit(q: [f32; 4]) -> [f32; 4] {
+    let l: f32 = q.iter().map(|x| x * x).sum();
+    if (l - 1.0).abs() < 1e-6 {
+        q
+    } else {
+        crate::anim::quat_normalize(q)
+    }
+}
+
 fn instancing(n: &Value) -> Option<&Value> {
     n.pointer("/extensions/EXT_mesh_gpu_instancing/attributes")
 }
@@ -457,7 +468,7 @@ impl Ctx<'_> {
         Ok((0..n)
             .map(|i| Trs {
                 translation: std::array::from_fn(|k| at(&t, i * 3 + k, 0.0)),
-                rotation: crate::anim::quat_normalize(std::array::from_fn(|k| {
+                rotation: unit(std::array::from_fn(|k| {
                     at(&r, i * 4 + k, if k == 3 { 1.0 } else { 0.0 })
                 })),
                 scale: std::array::from_fn(|k| at(&s, i * 3 + k, 1.0)),
@@ -523,7 +534,7 @@ impl Ctx<'_> {
             let mut items = Vec::with_capacity(cs.len());
             for &c in &cs {
                 let t = match Self::trs(&nodes[c]) {
-                    Some(t) => t,
+                    Some(t) => Trs { rotation: unit(t.rotation), ..t },
                     None => match Self::local(&nodes[c]).decompose() {
                         (t, err) if err <= SHEAR_TOLERANCE => t,
                         _ => break,
