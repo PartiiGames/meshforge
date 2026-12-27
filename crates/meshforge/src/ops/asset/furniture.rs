@@ -1,5 +1,6 @@
 //! Chair and table.
 
+use super::containers::WOOD_DARK;
 use super::build::{dir, sincos};
 use super::{
     err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder, DEF_SEGMENTS,
