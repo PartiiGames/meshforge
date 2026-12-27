@@ -1552,6 +1552,7 @@ mod tests {
         "sweep.tight_turns",
         "pipe.tight_turns",
         "hair_stroke.brush",
+        "bridge.interpolation",
     ];
 
     /// Every field of every op that could name a file is refused in a
