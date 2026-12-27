@@ -215,6 +215,9 @@ def grid_sets(case):
     if rule == "verts_every":
         k = int(p["every"])
         return "verts", [j * (n + 1) + i for j in range(k, n, k) for i in range(k, n, k)]
+    if rule == "verts_every_border":
+        k = int(p["every"])
+        return "verts", [j * (n + 1) + i for j in range(0, n + 1, k) for i in range(0, n + 1, k)]
     raise ValueError("unknown rule %r" % rule)
 
 

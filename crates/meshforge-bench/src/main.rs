@@ -37,6 +37,7 @@ mod anim;
 
 mod cloth;
 mod drape;
+mod edit_c;
 mod hair;
 mod hair_cards;
 mod inputs;
@@ -559,6 +560,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
     if let Some(r) = edit_b::gen(gen, &p) {
         return r;
     }
+    if let Some(r) = edit_c::gen(gen, &p) {
+        return r;
+    }
     if let Some(r) = modstack::gen(gen, &p) {
         return r;
     }
@@ -876,6 +880,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = edit_b::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = edit_c::prepare(op, &p, input) {
         return r;
     }
     if let Some(r) = modstack::prepare(op, &p) {

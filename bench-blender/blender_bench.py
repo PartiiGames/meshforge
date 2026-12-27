@@ -3560,6 +3560,12 @@ import edit_b_bench  # noqa: E402
 OPS.update(edit_b_bench.OPS)
 GENERATORS.update(edit_b_bench.GENERATORS)
 
+# Wave-6 edit rows (bench-blender/edit_c_bench.py).
+import edit_c_bench  # noqa: E402
+
+OPS.update(edit_c_bench.OPS)
+GENERATORS.update(edit_c_bench.GENERATORS)
+
 # Modifier-stack rows (bench-blender/modstack_bench.py).
 import modstack_bench  # noqa: E402
 
