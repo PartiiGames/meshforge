@@ -176,6 +176,7 @@ impl Affine {
     /// A frame every scene operation can work with: finite, within the
     /// coordinate range, and neither flat nor scaled so far that its
     /// inverse, or its `f32` form in a file, breaks down.
+    #[cfg(any(feature = "command", feature = "gltf"))]
     pub(crate) fn is_usable(&self) -> bool {
         let near = self.t.iter().all(|x| x.abs() <= crate::MAX_COORDINATE as f64);
         let sized = (0..3).all(|j| {
@@ -186,6 +187,7 @@ impl Affine {
     }
 
     /// A rotation, one positive scale for all axes and a translation.
+    #[cfg(any(feature = "command", feature = "gltf"))]
     pub(crate) fn is_even(&self) -> bool {
         let col = |j: usize| -> [f64; 3] { std::array::from_fn(|i| self.m[i][j]) };
         let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();

@@ -50,6 +50,7 @@ use std::fmt;
 mod anim;
 mod nodes;
 mod tex;
+#[cfg(feature = "command")]
 pub(crate) use anim::rest_to_node;
 pub use anim::SHAPE_KEYS_EXTRA;
 pub use nodes::{

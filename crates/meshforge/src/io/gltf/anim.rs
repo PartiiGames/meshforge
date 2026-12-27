@@ -151,6 +151,7 @@ fn map_curve(curve: &Curve, f: ValueMap<'_>) -> Curve {
 
 /// Transform keys relative to a node's rest transform `rest` (one scale for
 /// all axes, or no rotation keys) as the node's own.
+#[cfg(feature = "command")]
 pub(crate) fn rest_to_node(path: Path, rest: &crate::anim::Trs, curve: &Curve) -> Curve {
     let lb = (rest.translation, rest.rotation, rest.scale);
     map_curve(curve, &|v, tan, o| pose_to_node(path, &lb, v, tan, o))
