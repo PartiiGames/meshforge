@@ -328,7 +328,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         } else {
             up
         };
-        let h = 0.68 * r[0] * rng.range(0.88, 1.12);
+        let h = 0.76 * r[0] * rng.range(0.88, 1.12);
         let f0 = b.face_mark();
         b.card(at, n, up, [h, h], LEAF, heart);
         b.tone_since(f0, rng.range(0.82, 1.0));
@@ -395,7 +395,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         ([tip[0], 0.64, tip[2]], [0.23, 0.3, 0.23], 40)
     } else {
         let h = 1.12 * r;
-        ([tip[0], 0.98 - h, tip[2]], [r, h, r], 22)
+        ([tip[0], 0.98 - h, tip[2]], [r, h, r], 16)
     };
     // Lit mostly as balls of their own, a little as one crown.
     let heart = |c: P3| {
@@ -403,7 +403,8 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         [0, 1, 2].map(|k| 0.6 * c[k] + 0.4 * mid[k])
     };
     // About the same number of cards in all, whatever the number of clumps.
-    let each = (51 / (k - 1).max(1)).max(7);
+    // A card keeps four triangles in a far version of 300: no more of them.
+    let each = 36 / (k - 1).max(1);
     let side = side.into_iter().map(|(c, r)| (c, r, each));
     for (c, r, cards) in std::iter::once(main).chain(side) {
         clump(b, rng, c, r, cards, heart(c));
