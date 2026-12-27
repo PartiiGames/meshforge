@@ -3,9 +3,9 @@
   "title": "meshforge check / make result",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "files"],
+  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "creature", "files"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "ok": {"type": "boolean", "description": "Every check passed (exit 0); false: exit 3."},
     "name": {"type": "string"},
     "budget": {"enum": ["prop", "vehicle", "animal", "custom"], "description": "custom: a limit was given by hand."},
@@ -40,16 +40,61 @@
       }
     },
     "warnings": {"type": "array", "items": {"type": "string"}},
+    "creature": {
+      "type": ["object", "null"],
+      "description": "make: for a model with one animal, what creature.json holds. Else null.",
+      "additionalProperties": false,
+      "required": ["file", "bytes", "roles_version", "species", "spec_version", "seed", "roles", "triangles", "materials", "texture_px", "height_m", "clips", "walk_speed_mps", "far", "sources"],
+      "properties": {
+        "file": {"type": "string", "description": "The .glb it is about, in the same folder."},
+        "bytes": {"type": "integer"},
+        "roles_version": {"type": "string"},
+        "species": {"type": "string"},
+        "spec_version": {"type": "integer"},
+        "seed": {"type": "integer"},
+        "roles": {"type": "object", "description": "Joint role to node name, e.g. \"ankle.L\": \"ankle.L\"."},
+        "triangles": {"type": "integer"},
+        "materials": {"type": "integer"},
+        "texture_px": {"type": "integer"},
+        "height_m": {"type": "number", "description": "At the withers."},
+        "clips": {"type": "array", "items": {"type": "string"}, "description": "As the file names them, idle first."},
+        "walk_speed_mps": {"type": "number", "description": "Move it at this speed and its feet do not slide."},
+        "far": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "triangles", "bytes"],
+          "properties": {
+            "file": {"type": "string"},
+            "triangles": {"type": "integer"},
+            "bytes": {"type": "integer"}
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["what", "from", "licence"],
+            "properties": {
+              "what": {"type": "string"},
+              "from": {"type": "string"},
+              "licence": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
     "files": {
       "type": ["object", "null"],
       "description": "make: what was written. null for check.",
       "additionalProperties": false,
-      "required": ["glb", "far_glb", "png", "json"],
+      "required": ["glb", "far_glb", "png", "json", "creature"],
       "properties": {
         "glb": {"type": "string"},
         "far_glb": {"type": "string"},
         "png": {"type": "string"},
-        "json": {"type": "string"}
+        "json": {"type": "string"},
+        "creature": {"type": ["string", "null"], "description": "creature.json, for an animal; else null."}
       }
     }
   }

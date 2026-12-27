@@ -113,11 +113,6 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`. `export_stl` with a `path` works the same
   way, reporting `stl_path` and `stl_bytes`.
-* A GLB written with exactly one visible `animal` in it gets two files
-  beside it, listed in `also_wrote`: `<file>_far.glb` (the far version) and
-  `creature.json` (joint roles, triangles, bytes, height, clips, walk speed,
-  sources). A `creature.json` that describes another GLB is left alone;
-  `<file>.creature.json` is written instead.
 * `{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}` reads the
   font file and sends its bytes as `data`, so `create_text` can use
   `"font":"sign"` (a session file logs the bytes, so replays need no file).
@@ -358,8 +353,9 @@ meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (s
 ```
 
 (since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
-command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`, or any
-commands, `{"commands":[...]}`. Both take three optional keys:
+command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `dog`,
+or `animal` with a `species`, with the fields of the `animal` command,
+`{"kind":"dog","leg_length":0.3}`; or any commands, `{"commands":[...]}`. Both take three optional keys:
 
 * `name`: the file name (letters, digits, `-`, `_`; others become `_`).
   Default: the kind, or `model`. A name with no letter a-z or digit, or
@@ -371,7 +367,7 @@ commands, `{"commands":[...]}`. Both take three optional keys:
 A recipe names no file: `load_image` and `load_font` take base64 `data` only
 (`path` and `uri` are refused, code `file_access`, and so is an imported
 file whose images are outside it), and `export_glb` / `export_stl` commands
-are skipped with a warning. The only files written are the four below. This
+are skipped with a warning. The only files written are those below. This
 is not a sandbox: to run recipes written by strangers, also run `make` as a
 user, or in a container, that can reach nothing it should not.
 
@@ -381,7 +377,7 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | what | at most |
 |---|---|
 | faces | 200,000 per object, 400,000 in all (`set_limits` is refused) |
-| images it makes (`generate_texture`, `bake_*`, `hair_fur`) | 33,554,432 pixels in all: two of 4096 x 4096 |
+| images it makes (`generate_texture`, `bake_*`, `hair_fur`, an `animal`'s coat) | 33,554,432 pixels in all: two of 4096 x 4096 |
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
 | time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
@@ -395,7 +391,14 @@ It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
 of the triangles, or 300 when a quarter is less (UVs, materials and skin
 kept, and the same checks of shape passed; there parts touch when they are
 within 1% of the model's size); `NAME.png`, four textured views; and `NAME.json`, the result, which
-is also printed.
+is also printed. For an animal the far version is the one it brings along
+(`NAME_far`), unless the recipe has more commands than that one.
+
+A model with one animal in it also gets `creature.json`: joint roles, clips,
+height, walk speed, and the triangles and bytes of both GLBs. The result's
+`creature` holds the same. The file name is always `creature.json`, so give
+each animal a folder of its own. With several animals in one model there is
+none, and a warning says so.
 
 Each failed check's `fix` says what is wrong. When it also gives commands
 or a field to change, `make` has built that, the check passes with it and no other check
@@ -405,12 +408,12 @@ recipe to send instead, the same model as `commands` with the repair added.
 It is words only when nothing `make` tried works, when it would take more
 than 12 commands, when simplifying would visibly bend the shapes, or when
 new UVs would move an image that is already on the object. Fixes are tried
-after the four files are written, for at most 20 seconds. If a trial fails
+after the files are written, for at most 20 seconds. If a trial fails
 or goes over a limit above, the files stay, the exit code is still 3 and
 the fixes are words.
 
-Every kind passes every check as it comes. Our tests also change one thing
-at a time: each field to both ends of its range and halfway, each side to
+Every kind passes every check as it comes. For the `asset` kinds our tests
+also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:
 
 * a barrel of more than 92 `segments` and a potion bottle of more than 113:
@@ -473,9 +476,9 @@ does:
   "title": "meshforge check / make result",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "files"],
+  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "creature", "files"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "ok": {"type": "boolean", "description": "Every check passed (exit 0); false: exit 3."},
     "name": {"type": "string"},
     "budget": {"enum": ["prop", "vehicle", "animal", "custom"], "description": "custom: a limit was given by hand."},
@@ -510,16 +513,61 @@ does:
       }
     },
     "warnings": {"type": "array", "items": {"type": "string"}},
+    "creature": {
+      "type": ["object", "null"],
+      "description": "make: for a model with one animal, what creature.json holds. Else null.",
+      "additionalProperties": false,
+      "required": ["file", "bytes", "roles_version", "species", "spec_version", "seed", "roles", "triangles", "materials", "texture_px", "height_m", "clips", "walk_speed_mps", "far", "sources"],
+      "properties": {
+        "file": {"type": "string", "description": "The .glb it is about, in the same folder."},
+        "bytes": {"type": "integer"},
+        "roles_version": {"type": "string"},
+        "species": {"type": "string"},
+        "spec_version": {"type": "integer"},
+        "seed": {"type": "integer"},
+        "roles": {"type": "object", "description": "Joint role to node name, e.g. \"ankle.L\": \"ankle.L\"."},
+        "triangles": {"type": "integer"},
+        "materials": {"type": "integer"},
+        "texture_px": {"type": "integer"},
+        "height_m": {"type": "number", "description": "At the withers."},
+        "clips": {"type": "array", "items": {"type": "string"}, "description": "As the file names them, idle first."},
+        "walk_speed_mps": {"type": "number", "description": "Move it at this speed and its feet do not slide."},
+        "far": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "triangles", "bytes"],
+          "properties": {
+            "file": {"type": "string"},
+            "triangles": {"type": "integer"},
+            "bytes": {"type": "integer"}
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["what", "from", "licence"],
+            "properties": {
+              "what": {"type": "string"},
+              "from": {"type": "string"},
+              "licence": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
     "files": {
       "type": ["object", "null"],
       "description": "make: what was written. null for check.",
       "additionalProperties": false,
-      "required": ["glb", "far_glb", "png", "json"],
+      "required": ["glb", "far_glb", "png", "json", "creature"],
       "properties": {
         "glb": {"type": "string"},
         "far_glb": {"type": "string"},
         "png": {"type": "string"},
-        "json": {"type": "string"}
+        "json": {"type": "string"},
+        "creature": {"type": ["string", "null"], "description": "creature.json, for an animal; else null."}
       }
     }
   }
@@ -531,7 +579,7 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
 <!-- make-pass -->
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "name": "barrel",
   "budget": "prop",
@@ -557,7 +605,8 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
     {"id": "far_triangles", "ok": true, "value": 430, "limit": 431, "fix": null}
   ],
   "warnings": [],
-  "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json"}
+  "creature": null,
+  "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json", "creature": null}
 }
 ```
 
@@ -567,7 +616,7 @@ A fail (exit 3), a lamp post with a moth in the air beside it,
 <!-- make-fail -->
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": false,
   "name": "lamp",
   "budget": "prop",
@@ -593,7 +642,8 @@ A fail (exit 3), a lamp post with a moth in the air beside it,
     {"id": "far_triangles", "ok": true, "value": 300, "limit": 300, "fix": null}
   ],
   "warnings": [],
-  "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json"}
+  "creature": null,
+  "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json", "creature": null}
 }
 ```
 

@@ -551,24 +551,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                         )
                     })?;
                     write_file(&p, &bytes)?;
-                    let beside = if kind == "glb" {
-                        let only = cmds.get(i).and_then(|c| c["objects"].as_array()).map(|l| {
-                            l.iter().filter_map(|o| o.as_str().map(str::to_string)).collect::<Vec<_>>()
-                        });
-                        crate::creature::write_beside(&mut session, &p, only.as_deref(), bytes.len())?
-                    } else {
-                        Vec::new()
-                    };
                     if let Some(m) = r.as_object_mut() {
                         m.remove(b64_key);
                         m.insert(bytes_key.into(), json!(bytes.len()));
                         m.insert(path_key.into(), json!(p));
-                        if !beside.is_empty() {
-                            m.insert("also_wrote".into(), json!(beside));
-                        }
                     }
                     written.push(p);
-                    written.extend(beside);
                 }
                 Some(p) => {
                     if let Some(m) = r.as_object_mut() {
@@ -665,15 +653,6 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             };
             extra.insert(pk.into(), json!(path));
             extra.insert(bk.into(), json!(nbytes));
-            if pk == "glb_path" {
-                let beside = crate::creature::write_beside(&mut session, path, None, nbytes)?;
-                for p in &beside {
-                    eprintln!("wrote {p}");
-                }
-                if !beside.is_empty() {
-                    extra.insert("also_wrote".into(), json!(beside));
-                }
-            }
             extra.insert("triangles".into(), stats["tris"].clone());
             extra.insert("vertices".into(), stats["vertices"].clone());
             extra.insert("bbox".into(), stats["bbox"].clone());
@@ -861,9 +840,18 @@ fn session_stats(session: &mut Session, cage: bool) -> CliResult<Value> {
 /// Exports every visible session object through the API's `export_glb` (default
 /// normals). Returns the bytes and the export's `stats`.
 pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
-    let reply: Value =
-        serde_json::from_str(&session.apply_json(r#"{"op":"export_glb","reply":"full"}"#))
-            .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
+    export_with(session, r#"{"op":"export_glb","reply":"full"}"#)
+}
+
+/// One object as a binary glTF, hidden or not.
+pub fn export_object(session: &mut Session, name: &str) -> CliResult<Vec<u8>> {
+    let c = json!({"op":"export_glb","objects":[name],"include_hidden":true,"reply":"full"});
+    Ok(export_with(session, &c.to_string())?.0)
+}
+
+fn export_with(session: &mut Session, command: &str) -> CliResult<(Vec<u8>, Value)> {
+    let reply: Value = serde_json::from_str(&session.apply_json(command))
+        .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
     if reply["ok"] != json!(true) {
         let msg = reply["error"]["message"]
             .as_str()

@@ -3469,41 +3469,37 @@ fn apply_out_skips_hidden_objects() {
     }
 }
 
-/// An exported animal gets its far version and `creature.json` beside it;
-/// a `creature.json` about another file is left alone.
+/// `apply` writes the file it is asked for and nothing beside it, and the
+/// clips of a file with one animal are `idle` and `walk`; the far version is
+/// one more export.
 #[test]
-fn animal_writes_far_glb_and_creature_json() {
+fn apply_writes_an_animal_and_nothing_beside_it() {
     let d = tmpdir("animal");
-    let read = |f: &str| -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap()
+    std::fs::write(d.join("keep_far.glb"), "mine").unwrap();
+    let batch = r#"[{"op":"animal","name":"rex"},{"op":"animal","name":"bo"},
+        {"op":"export_glb","objects":["rex"],"path":"rex.glb"},
+        {"op":"export_glb","objects":["bo"],"path":"keep.glb"},
+        {"op":"export_glb","objects":["bo_far"],"include_hidden":true,"path":"bo_lod.glb"}]"#;
+    std::fs::write(d.join("dogs.json"), batch).unwrap();
+    let r = run_in(&d, &["apply", "dogs.json", "-o", "both.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(!r.stdout.contains("also_wrote"), "{}", r.stdout);
+    let mut files: Vec<String> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["bo_lod.glb", "both.glb", "dogs.json", "keep.glb", "keep_far.glb", "rex.glb"]);
+    assert_eq!(std::fs::read(d.join("keep_far.glb")).unwrap(), b"mine");
+    let clips = |f: &str| -> Vec<String> {
+        let b = std::fs::read(d.join(f)).unwrap();
+        let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        let g: serde_json::Value = serde_json::from_slice(&b[20..20 + n]).unwrap();
+        let list = g["animations"].as_array().unwrap().iter();
+        list.map(|a| a["name"].as_str().unwrap().to_string()).collect()
     };
-    std::fs::write(d.join("dog.json"), r#"{"op":"animal","species":"dog"}"#).unwrap();
-    let r = run_in(&d, &["apply", "dog.json", "-o", "dog.glb"], None);
-    assert_eq!(r.code, 0, "{}", r.stderr);
-    let c = read("creature.json");
-    let size = |f: &str| std::fs::metadata(d.join(f)).unwrap().len();
-    assert_eq!(c["roles_version"], "1.0");
-    assert_eq!(c["file"], "dog.glb");
-    assert_eq!(c["bytes"], size("dog.glb"));
-    assert_eq!(c["far"]["file"], "dog_far.glb");
-    assert_eq!(c["far"]["bytes"], size("dog_far.glb"));
-    assert!(size("dog.glb") <= 2 << 20);
-    assert!(c["triangles"].as_u64().unwrap() <= 10_000);
-    assert!(c["far"]["triangles"].as_u64().unwrap() <= 2_500);
-    assert_eq!(c["materials"], 1);
-    assert_eq!(c["texture_px"], 1024);
-    assert_eq!(c["roles"]["ankle.L"], "ankle.L");
-    assert!(c["sources"].as_array().is_some_and(|s| !s.is_empty()));
-
-    let r = run_in(&d, &["apply", "dog.json", "-o", "dog2.glb"], None);
-    assert_eq!(r.code, 0, "{}", r.stderr);
-    assert_eq!(read("creature.json")["file"], "dog.glb");
-    assert_eq!(read("dog2.creature.json")["file"], "dog2.glb");
-
-    // Not an animal: nothing beside it.
-    let e = tmpdir("animal_none");
-    std::fs::write(e.join("c.json"), r#"{"op":"asset","kind":"crate"}"#).unwrap();
-    let r = run_in(&e, &["apply", "c.json", "-o", "c.glb"], None);
-    assert_eq!(r.code, 0, "{}", r.stderr);
-    assert!(!e.join("creature.json").exists() && !e.join("c_far.glb").exists());
+    for f in ["rex.glb", "keep.glb", "bo_lod.glb"] {
+        assert_eq!(clips(f), ["idle", "walk"], "{f}");
+    }
+    assert_eq!(clips("both.glb"), ["idle", "walk", "idle.1", "walk.1"]);
 }

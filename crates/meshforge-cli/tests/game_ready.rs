@@ -534,6 +534,81 @@ fn make_writes_four_files_and_the_same_json() {
     }
 }
 
+/// The time limit is for a release build.
+const SLOW: [&str; 2] = ["--max-seconds", "3600"];
+
+/// An animal passes as it comes, with its own far version and creature.json,
+/// which holds what the result does.
+#[test]
+fn make_builds_a_dog_and_its_creature_json() {
+    let d = tmp("dog");
+    let make =
+        |recipe: &str, out: &str| mf(&d, &[&["make", recipe, "-o", out][..], &SLOW[..]].concat());
+    let r = make(
+        r##"{"kind":"dog","name":"rex","leg_length":0.3,"coat":"#3b2a22"}"##,
+        "out",
+    );
+    let j = r.json();
+    assert_eq!(r.code, 0, "{j}");
+    valid(&j, r.code);
+    assert_eq!(j["budget"], "animal");
+    let mut all = named("rex");
+    all.insert(0, "creature.json".into());
+    assert_eq!(files(&d.join("out")), all);
+    assert_eq!(j["files"]["creature"], "out/creature.json");
+    let read = |f: &str| std::fs::read(d.join("out").join(f)).unwrap();
+    let c: Value = serde_json::from_slice(&read("creature.json")).unwrap();
+    assert_eq!(c, j["creature"]);
+    assert_eq!(
+        (&c["file"], &c["species"], &c["roles_version"]),
+        (&json!("rex.glb"), &json!("dog"), &json!("1.0"))
+    );
+    assert_eq!(c["bytes"], read("rex.glb").len());
+    assert_eq!(c["far"]["file"], "rex_far.glb");
+    assert_eq!(c["far"]["bytes"], read("rex_far.glb").len());
+    assert_eq!(c["clips"], json!(["idle", "walk"]));
+    assert!(c["walk_speed_mps"].as_f64().unwrap() > 0.0);
+    // Each role's joint is a node of both files, with its role.
+    for f in ["rex.glb", "rex_far.glb"] {
+        let b = read(f);
+        let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        let g: Value = serde_json::from_slice(&b[20..20 + n]).unwrap();
+        for (role, node) in c["roles"].as_object().unwrap() {
+            let mut nodes = g["nodes"].as_array().unwrap().iter();
+            assert!(
+                nodes.any(|n| n["name"] == *node && n["extras"]["role"] == json!(role)),
+                "{f}: {role}"
+            );
+        }
+        let clips = g["animations"].as_array().unwrap().iter();
+        assert_eq!(
+            clips.map(|a| a["name"].clone()).collect::<Vec<_>>(),
+            ["idle", "walk"],
+            "{f}"
+        );
+    }
+    // The far version is the animal's own: what the op's NAME_far exports.
+    let own = r##"[{"op":"animal","species":"dog","name":"rex","leg_length":0.3,"coat":"#3b2a22"},
+        {"op":"export_glb","objects":["rex_far"],"include_hidden":true,"path":"own.glb"}]"##;
+    let r = mf(&d, &["apply", "-e", own]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    assert!(std::fs::read(d.join("own.glb")).unwrap() == read("rex_far.glb"));
+
+    // By species; the kinds not on offer work too.
+    for (recipe, out) in [
+        (r#"{"kind":"animal","species":"cat","seed":4}"#, "animal"),
+        (r#"{"kind":"fox"}"#, "fox"),
+    ] {
+        let r = make(recipe, out);
+        assert_eq!(r.code, 0, "{recipe}: {}", r.out);
+        valid(&r.json(), 0);
+    }
+    // A prop has no creature.json.
+    let r = make(r#"{"kind":"crate"}"#, "crate");
+    assert_eq!(r.json()["files"]["creature"], Value::Null);
+    assert_eq!(files(&d.join("crate")), named("crate"));
+}
+
 #[test]
 fn make_exits_3_and_keeps_the_files_when_a_check_fails() {
     let d = tmp("make3");

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub const SCHEMA: &str = include_str!("check_schema.json");
-pub const SCHEMA_VERSION: u64 = 1;
+pub const SCHEMA_VERSION: u64 = 2;
 /// Exit code of a model that was read (or made) and failed a check.
 pub const EXIT_FAILED: u8 = 3;
 
@@ -901,6 +901,7 @@ fn examine_touching(
         "failed": failed,
         "checks": c.list,
         "warnings": warnings,
+        "creature": null,
         "files": null,
     });
     Ok((reply, c.repairs))

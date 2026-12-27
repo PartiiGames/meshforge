@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fields ('meshforge ops asset' lists kinds and fields), or {\"commands\":[...]} ('meshforge ops' lists them); both take \"name\", \"budget\" and \"seed\"";
+const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fields ('meshforge ops asset' lists kinds and fields; for {\"kind\":\"dog\"} or {\"kind\":\"animal\"}, 'meshforge ops animal'), or {\"commands\":[...]} ('meshforge ops' lists them); both take \"name\", \"budget\" and \"seed\"";
 
 fn bad(m: impl Into<String>) -> CliError {
     CliError::command("recipe", m).hint(RECIPE_HINT)
@@ -77,16 +77,56 @@ struct Kind {
     kind: &'static str,
     op: &'static str,
     budget: &'static str,
+    /// A field of the op this kind stands for, and its value.
+    sets: Option<(&'static str, &'static str)>,
+    /// Named in hints and docs. The others work, but are not good enough
+    /// yet to be offered.
+    listed: bool,
+}
+
+/// An `animal` of one species.
+const fn species(kind: &'static str, listed: bool) -> Kind {
+    Kind {
+        kind,
+        op: "animal",
+        budget: "animal",
+        sets: Some(("species", kind)),
+        listed,
+    }
 }
 
 /// One line per kind made by another op than `asset`. The kind's other
 /// fields go to the op as they are.
-const KINDS: &[Kind] = &[];
+const KINDS: &[Kind] = &[
+    Kind {
+        kind: "animal",
+        op: "animal",
+        budget: "animal",
+        sets: None,
+        listed: true,
+    },
+    species("dog", true),
+    species("cat", false),
+    species("fox", false),
+];
+
+/// The kinds on offer besides the assets, for a hint.
+fn listed_kinds() -> String {
+    let names = KINDS.iter().filter(|k| k.listed);
+    let names: Vec<String> = names.map(|k| format!("\"{}\"", k.kind)).collect();
+    names.join(", ")
+}
 
 /// The command `kind` starts as, and its default budget.
 fn route(kind: &str, table: &[Kind]) -> (Value, &'static str) {
     match table.iter().find(|k| k.kind == kind) {
-        Some(k) => (json!({"op": k.op}), k.budget),
+        Some(k) => {
+            let mut c = json!({"op": k.op});
+            if let Some((field, value)) = k.sets {
+                c[field] = json!(value);
+            }
+            (c, k.budget)
+        }
         None => (json!({"op": "asset", "kind": kind}), "prop"),
     }
 }
@@ -140,6 +180,8 @@ fn texture_work(c: &Value, objects: u64) -> (u64, u64) {
             let s = size(c["recipe"]["size"].as_u64().unwrap_or(1024));
             (s.saturating_mul(s), 0)
         }
+        // The coat, always this size.
+        "animal" => (1024 * 1024, 0),
         "hair_fur" => {
             let s = c["texture"]["size"].as_u64().unwrap_or(256);
             (s.saturating_mul(s), 0)
@@ -344,6 +386,15 @@ fn parse(v: Value) -> CliResult<Recipe> {
             if let Some(c) = c.as_object_mut() {
                 o.remove("op");
                 o.remove("kind");
+                // {"kind":"dog","species":"cat"}
+                if let Some((k, _)) = o.iter().find(|(k, v)| c.get(*k).is_some_and(|x| x != *v)) {
+                    let mut e = bad(format!(
+                        "kind \"{kind}\" already sets \"{k}\" to {}: leave \"{k}\" out",
+                        c[k]
+                    ));
+                    e.fields.insert("field".into(), json!(k));
+                    return Err(e);
+                }
                 c.extend(o);
             }
             Ok(Recipe {
@@ -452,14 +503,20 @@ fn build(r: &mut Recipe, warnings: &mut Vec<Value>) -> CliResult<Session> {
         if let Some(i) = index.get(at).filter(|_| !reply["failed_index"].is_null()) {
             reply["failed_index"] = json!(i);
         }
+        let no_such_kind = reply["error"]["field"] == json!("kind");
         let sent = Value::Array(r.sent.clone());
         let mut e = run::api_failure(reply, &sent, r.kind, &HintCtx::default(), false);
         if r.kind {
             // One command the caller never wrote: no index, and the way out.
             e.body = Box::default();
             let h = e.hint.take().unwrap_or_default();
+            let more = if no_such_kind {
+                format!(" make also takes the kinds {}.", listed_kinds())
+            } else {
+                String::new()
+            };
             e.hint = Some(format!(
-                "{h} ('kind' and its fields go at the top of the recipe). For anything without a kind, send {{\"commands\":[...]}}"
+                "{h} ('kind' and its fields go at the top of the recipe).{more} For anything without a kind, send {{\"commands\":[...]}}"
             ));
         } else if let Some(i) = e.body.get("failed_index").cloned() {
             e.body.insert(
@@ -501,10 +558,29 @@ fn triangles(s: &Session) -> Vec<(String, u64)> {
 const FAR_FLOOR: u64 = 300;
 
 /// The far version of `glb`: a quarter of its triangles, UVs, materials and
-/// skin kept. If no attempt gets there whole, the one closest to it.
-fn far_version(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Vec<u8>, Far)> {
+/// skin kept. `built`: one the model's own op made, taken when it is small
+/// enough and whole. If no attempt gets there whole, the one closest to it.
+fn far_version(
+    glb: &[u8],
+    built: Option<Vec<u8>>,
+    name: &str,
+    budget: &Budget,
+) -> CliResult<(Vec<u8>, Far)> {
     let counts = triangles(&import(glb, name)?);
     let total: u64 = counts.iter().map(|c| c.1).sum();
+    if let Some(bytes) = built {
+        let far = Far {
+            triangles: triangles(&import(&bytes, name)?).iter().map(|c| c.1).sum(),
+            // Built before the model's last triangle was counted: a quarter
+            // of 9,599 may be 2,400.
+            target: total.div_ceil(4).max(FAR_FLOOR).min(total),
+            bytes: bytes.len() as u64,
+            broken: check::broken_shape(&bytes, name, budget)?,
+        };
+        if far.triangles <= far.target && far.broken.is_empty() {
+            return Ok((bytes, far));
+        }
+    }
     let target = (total / 4).max(FAR_FLOOR).min(total);
     let mut best: Option<(Vec<u8>, Far)> = None;
     // First with every UV seam kept in place, then letting seams move.
@@ -651,6 +727,63 @@ fn visible(s: &Session) -> Vec<String> {
     shown.map(|o| o.name.clone()).collect()
 }
 
+/// The far version an animal brings along, if the recipe is that animal and
+/// nothing more: a later command would have changed only the near one.
+fn animal_far(r: &Recipe, session: &mut Session) -> CliResult<Option<Vec<u8>>> {
+    let shown = visible(session);
+    let ([_], [one]) = (&r.commands[..], &shown[..]) else {
+        return Ok(None);
+    };
+    let Some(report) = session.creature_report(one, &[one.as_str()]) else {
+        return Ok(None);
+    };
+    match report["far_object"].as_str() {
+        Some(far) if session.object(far).is_some() => Ok(Some(run::export_object(session, far)?)),
+        _ => Ok(None),
+    }
+}
+
+/// What `creature.json` says about the one animal in the model; null, with
+/// a warning, when there are several.
+fn creature(
+    r: &Recipe,
+    session: &Session,
+    bytes: usize,
+    far: &Far,
+    warnings: &mut Vec<Value>,
+) -> CliResult<Value> {
+    let shown = visible(session);
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let reports = shown
+        .iter()
+        .filter_map(|n| session.creature_report(n, &shown));
+    let mut reports: Vec<Value> = reports.collect();
+    if reports.len() > 1 {
+        warnings.push(json!(format!(
+            "the model holds {} animals, and creature.json describes one: it was not written; make each animal on its own",
+            reports.len()
+        )));
+        return Ok(Value::Null);
+    }
+    let Some(mut c) = reports.pop() else {
+        return Ok(Value::Null);
+    };
+    if r.name.eq_ignore_ascii_case("creature") {
+        let mut e = bad("an animal cannot be named 'creature': creature.json is a file of its own");
+        e.fields.insert("field".into(), json!("name"));
+        return Err(e);
+    }
+    if let Some(c) = c.as_object_mut() {
+        c.remove("far_object");
+    }
+    c["file"] = json!(format!("{}.glb", r.name));
+    c["bytes"] = json!(bytes);
+    c["far"] = json!({
+        "file": format!("{}_far.glb", r.name), "triangles": far.triangles, "bytes": far.bytes,
+    });
+    Ok(c)
+}
+
 /// Builds and checks a recipe. `r` keeps the commands as they ran.
 fn assemble(r: &mut Recipe) -> CliResult<Made> {
     let mut warnings = Vec::new();
@@ -663,7 +796,9 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
         [one] => one.clone(),
         _ => r.name.clone(),
     };
-    let (far_glb, far) = far_version(&glb, &object, &r.budget)?;
+    let built = animal_far(r, &mut session)?;
+    let (far_glb, far) = far_version(&glb, built, &object, &r.budget)?;
+    let creature = creature(r, &session, glb.len(), &far, &mut warnings)?;
     let (mut reply, repairs) = check::examine(
         &glb,
         glb.len() as u64,
@@ -673,6 +808,7 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
         Some(&session),
     )?;
     reply["name"] = json!(r.name);
+    reply["creature"] = creature;
     if let Some(w) = reply["warnings"].as_array_mut() {
         warnings.append(w);
         *w = warnings;
@@ -805,7 +941,8 @@ fn field_fix(c: &Value, passes: &dyn Fn(&[Value]) -> bool) -> Option<String> {
     let own = || {
         spec.fields
             .iter()
-            .filter(|f| f.name != "seed" && f.name != "kind")
+            // Another kind or species is another model, not a repair.
+            .filter(|f| !["seed", "kind", "species"].contains(&f.name))
     };
     // Counts: the highest that passes, of the field that loses the least.
     let mut best: Option<(f64, String)> = None;
@@ -1046,25 +1183,33 @@ fn make_in(
     m.reply["files"] = json!({
         "glb": show(path(".glb")), "far_glb": show(path("_far.glb")),
         "png": show(path(".png")), "json": show(path(".json")),
+        "creature": null,
+    });
+    // Of a fixed name, as game code looks for it beside the model.
+    let creature = m.reply["creature"].is_object().then(|| {
+        let p = dir.join("creature.json");
+        m.reply["files"]["creature"] = json!(show(p.clone()));
+        (p, format!("{:#}\n", m.reply["creature"]).into_bytes())
     });
     let json_file = |j: &Value| (path(".json"), format!("{j}\n").into_bytes());
     let mut j = m.reply.clone();
     let ok = failed(&j).is_empty();
     if !ok {
         if let Some(w) = j["warnings"].as_array_mut() {
-            w.push(json!("the fixes are words only: trying them failed or took too long"));
+            w.push(json!(
+                "the fixes are words only: trying them failed or took too long"
+            ));
         }
     }
     watch.writing();
-    write_all(
-        dir,
-        &[
-            (path(".glb"), std::mem::take(&mut m.glb)),
-            (path("_far.glb"), std::mem::take(&mut m.far_glb)),
-            (path(".png"), png.bytes),
-            json_file(&j),
-        ],
-    )?;
+    let mut files = vec![
+        (path(".glb"), std::mem::take(&mut m.glb)),
+        (path("_far.glb"), std::mem::take(&mut m.far_glb)),
+        (path(".png"), png.bytes),
+        json_file(&j),
+    ];
+    files.extend(creature);
+    write_all(dir, &files)?;
     if ok {
         return Ok(check::finish(j));
     }
@@ -1143,6 +1288,8 @@ mod tests {
             kind: "animal",
             op: "animal",
             budget: "animal",
+            sets: None,
+            listed: true,
         }];
         assert_eq!(route("animal", &table), (json!({"op":"animal"}), "animal"));
         assert_eq!(
@@ -1152,7 +1299,95 @@ mod tests {
         for k in KINDS {
             assert!(schema::op_spec(k.op).is_some(), "{}", k.op);
             assert!(Budget::named(k.budget).is_some(), "{}", k.budget);
+            if let Some((field, value)) = k.sets {
+                let op = schema::op_spec(k.op).unwrap();
+                let f = op.fields.iter().find(|f| f.name == field).unwrap();
+                assert!(f.enum_values.contains(&value), "{field} {value}");
+            }
+            // Only what is good enough is offered.
+            for text in [RECIPE_HINT.to_string(), listed_kinds()] {
+                let named = text.contains(&format!("\"{}\"", k.kind));
+                assert_eq!(named, k.listed, "{}: {text}", k.kind);
+            }
         }
+        for (kind, species) in [("dog", "dog"), ("cat", "cat"), ("fox", "fox")] {
+            let (c, budget) = route(kind, KINDS);
+            assert_eq!((c["species"].as_str(), budget), (Some(species), "animal"));
+        }
+        let r = parse(json!({"kind":"dog","leg_length":0.2,"name":"Rex"})).unwrap();
+        assert_eq!(
+            r.commands,
+            [json!({"op":"animal","species":"dog","name":"Rex","leg_length":0.2})]
+        );
+        assert_eq!(r.budget.triangles, 10_000);
+        assert!(parse(json!({"kind":"dog","species":"dog"})).is_ok());
+        let e = parse(json!({"kind":"dog","species":"cat"})).err().unwrap();
+        assert_eq!(e.fields["field"], "species");
+        let mut r = parse(json!({"kind":"dragon"})).unwrap();
+        let e = assemble(&mut r).err().unwrap();
+        let hint = e.hint.unwrap_or_default();
+        assert!(
+            hint.contains("\"dog\"") && !hint.contains("\"cat\""),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn an_animals_coat_is_counted_and_its_species_kept() {
+        assert_eq!(texture_work(&json!({"op":"animal"}), 1), (1 << 20, 0));
+        let herd = vec![json!({"op":"animal"}); 33];
+        let e = refuse_work(&herd, &(0..33).collect::<Vec<_>>()).unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), &e.body["failed_index"]),
+            ("too_much_work", &json!(32))
+        );
+        // Whatever a fix tries, a dog stays a dog.
+        let c = json!({"op":"animal","species":"dog","name":"rex"});
+        let tried = std::cell::RefCell::new(Vec::new());
+        let fix = field_fix(&c, &|c| {
+            tried.borrow_mut().push(c[0].clone());
+            false
+        });
+        assert_eq!(fix, None);
+        let tried = tried.into_inner();
+        assert!(
+            !tried.is_empty() && tried.iter().all(|c| c["species"] == "dog"),
+            "{tried:?}"
+        );
+    }
+
+    /// `creature` says what the files hold, whatever else the recipe does.
+    #[test]
+    fn an_animal_reports_what_it_wrote() {
+        // More than the animal: the far version is made from all of it.
+        let mut r = parse(json!({"name":"pet","budget":"animal","commands":[
+            {"op":"animal","name":"rex"},
+            {"op":"set_material","object":"rex","name":"rex_coat","roughness":0.9}]}))
+        .unwrap();
+        let mut warnings = Vec::new();
+        let mut s = build(&mut r, &mut warnings).unwrap();
+        assert!(animal_far(&r, &mut s).unwrap().is_none());
+        let m = assemble(&mut r).unwrap();
+        let c = &m.reply["creature"];
+        assert_eq!(
+            (&c["file"], &c["far"]["file"]),
+            (&json!("pet.glb"), &json!("pet_far.glb"))
+        );
+        assert_eq!(c["bytes"], m.glb.len());
+        assert_eq!(c["far"]["bytes"], m.far_glb.len());
+        assert_eq!(c["far"]["triangles"], m.reply["far"]["triangles"]);
+        assert_eq!(c["clips"], json!(["idle", "walk"]));
+
+        let mut r =
+            parse(json!({"commands":[{"op":"animal"},{"op":"animal","species":"fox"}]})).unwrap();
+        let m = assemble(&mut r).unwrap();
+        assert!(m.reply["creature"].is_null());
+        let w = m.reply["warnings"].to_string();
+        assert!(w.contains("2 animals"), "{w}");
+
+        let mut r = parse(json!({"kind":"dog","name":"Creature"})).unwrap();
+        let e = assemble(&mut r).err().unwrap();
+        assert_eq!(e.fields["field"], "name");
     }
 
     /// Fields whose words speak of files or paths but that name none
