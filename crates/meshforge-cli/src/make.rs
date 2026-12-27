@@ -1028,7 +1028,7 @@ impl Watch {
         });
         Watch(shared)
     }
-
+    #[allow(deprecated)] // newer Rust renames fetch_update to try_update; our minimum, 1.85, lacks that
     fn enter(&self, state: u8) {
         let set = |old: u8| (old != STOPPED).then_some(state);
         let s = &self.0.state;
@@ -2206,13 +2206,16 @@ mod tests {
             "time" => |_| loop {
                 std::thread::sleep(Duration::from_secs(1));
             },
-            _ => |_| {
+            // Only Linux measures memory: elsewhere nothing would stop this.
+            #[cfg(target_os = "linux")]
+            "memory" => |_| {
                 let mut all = Vec::new();
                 loop {
                     all.push(vec![1u8; 32 << 20]);
                     std::thread::sleep(Duration::from_millis(20));
                 }
             },
+            _ => panic!("{how}: not a trial"),
         };
         let trials = Duration::from_secs(if how == "time" { 1 } else { 60 });
         let watch = Watch::start(Limits {
@@ -2230,7 +2233,12 @@ mod tests {
 
     #[test]
     fn a_bad_trial_keeps_the_model() {
-        for how in ["panic", "time", "memory"] {
+        for how in [
+            "panic",
+            "time",
+            #[cfg(target_os = "linux")]
+            "memory",
+        ] {
             let d = std::env::temp_dir().join(format!("meshforge-{how}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
             let o = std::process::Command::new(std::env::current_exe().unwrap())

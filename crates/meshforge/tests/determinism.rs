@@ -1286,7 +1286,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Every `asset` kind (positions, colours, UVs, normals, face materials,
     // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds), the
     // [2, 4, 2] tree and the prop maps: native with rayon, without, and wasm32 measured equal
-    // (lindii-props, boat run f1).
+    // (lindii-props, boat run f1); the versions for a distance (run far5).
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x0, 0x0),

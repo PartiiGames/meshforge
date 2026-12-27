@@ -6,9 +6,9 @@ declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.5.0". */
+    /** The release (the folder in the URL), e.g. "0.6.0". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.5.0". */
+    /** The meshforge crate version inside it, e.g. "0.6.0". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -274,7 +274,7 @@ declare module "meshforge" {
     others?: { collider: number; error: MeshforgeError }[];
   }
 
-  /** The release version, e.g. "0.5.0" (null in a source checkout). */
+  /** The release version, e.g. "0.6.0" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from `src`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */
@@ -1322,7 +1322,7 @@ declare module "meshforge" {
     /** Inset each face on its own instead of the faces as one region. Default false. */
     individual?: boolean;
   }
-  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); deterministic on every platform.
+  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); the same seed gives the same shape on every run.
    *  @example {"noise":{"amplitude":0.08,"frequency":2,"octaves":3,"seed":7},"object":"rock","op":"displace"} */
   export interface DisplaceCommand {
     op: "displace";

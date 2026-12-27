@@ -244,7 +244,7 @@ Y green, Z blue), tiled into one PNG (2×2 for four views). Views: `front`
 (camera on +Z), `back`, `side`/`right` (+X), `left`, `iso`/`three-quarter`,
 `top` (+Y), `bottom`. Faces are drawn in their **material colour**
 (`set_material` base colour, times the lighting); faces without a material
-stay grey. **Textures** are drawn in both styles, as a game would: the base
+stay grey. **Textures** (since 0.6.0) are drawn in both styles, as a game would: the base
 colour map (UV set, `KHR_texture_transform`, repeat / clamp / mirror,
 nearest or smooth) times the material's colour and the vertex colours, with
 mipmaps and up to 8× anisotropic filtering, so a tiling texture does not
@@ -352,7 +352,7 @@ hint.
 meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)
 ```
 
-One recipe in, one finished model out. The recipe is a kind of the `asset`
+(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
 command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`, or any
 commands, `{"commands":[...]}`. Both take three optional keys:
 
@@ -379,8 +379,12 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | images it makes (`generate_texture`, `bake_*`, `hair_fur`) | 33,554,432 pixels in all: two of 4096 x 4096 |
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
-| time | 60 seconds; `--max-seconds N` changes it |
+| time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
 | memory | 2 GB resident (measured on Linux only) |
+
+`make` has not been checked in the WebAssembly (WASI) build of the CLI, the
+one `npx meshforge` runs. It starts a thread, so it probably does not work
+there: use a native binary.
 
 It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
 of the triangles, or 300 when a quarter is less; `NAME.png`, four textured views; and `NAME.json`, the result, which
@@ -432,7 +436,7 @@ meshforge check FILE [--budget prop|vehicle|animal] [--max-triangles N] [--max-b
 meshforge check --schema            # JSON Schema of the result
 ```
 
-Is the model ready for a game? Takes what `info` takes. Exit 0: every check
+(since 0.6.0) Is the model ready for a game? Takes what `info` takes. Exit 0: every check
 passed; 3: one failed; 1: the file cannot be read; 2: usage error.
 
 `check` has no time limit yet (`make` has): a file built to be slow can keep
