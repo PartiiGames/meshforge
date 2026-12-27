@@ -530,6 +530,14 @@ fn far_versions_are_the_same_prop_for_a_quarter() {
         for m in &b.materials {
             assert!(a.materials.contains(m), "{kind:?}: {}", m.name);
         }
+        // The house's only metal is on small parts of the door.
+        let left_out: &[&str] = match kind {
+            AssetKind::House => &["metal"],
+            _ => &[],
+        };
+        let gone = a.materials.iter().filter(|m| !b.materials.contains(m));
+        let gone: Vec<&str> = gone.map(|m| m.name).collect();
+        assert_eq!(gone, left_out, "{kind:?}");
     }
 }
 

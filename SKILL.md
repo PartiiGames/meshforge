@@ -12,7 +12,7 @@ JSON-command modelling kernel. More: AGENTS.md; any op's fields:
 
 1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
    below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
-   picture, check result.
+   picture, check result. `make` makes the far version by itself: no `far`.
 2. Look at the PNG. Wrong? Edit the recipe, redo.
 3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
    Any file: `meshforge check F.glb`.

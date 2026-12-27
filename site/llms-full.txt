@@ -254,7 +254,7 @@ JSON-command modelling kernel. More: AGENTS.md; any op's fields:
 
 1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
    below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
-   picture, check result.
+   picture, check result. `make` makes the far version by itself: no `far`.
 2. Look at the PNG. Wrong? Edit the recipe, redo.
 3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
    Any file: `meshforge check F.glb`.
@@ -699,7 +699,9 @@ The far version of most kinds is built simply (`"far":true` of `asset`),
 that of the other kinds and of commands is the model simplified: UVs,
 materials and skin are kept, and the same checks of shape pass; there parts
 touch when they are within 1% of the model's size, and a part or the model
-may be moved by up to 2% of it to touch or to stand on the ground.
+may be moved by up to 2% of it to touch or to stand on the ground (the size
+is the diagonal of the bounding box). A check that the model itself fails is
+not repaired in the far version, so the two keep matching.
 A model simplified this way keeps its nodes: every object, empty, camera and
 light has the same name, parent, place and animation in both files, so a
 wheel turns about the same point. Objects that share a mesh share the
@@ -4120,10 +4122,11 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `well` | [1.6, 2.2, 1.5] | `seed` (0), `segments` (32) | `stones`, `water`, `posts`, `windlass`, `bucket`, `roof` (stone, water, wood, wood_dark, metal, rope, roof) |
 
 `"far":true` (since 0.7.0) builds the version to draw at a distance: the same outline,
-size, colours, materials and tags from at most about a quarter of the
-triangles (a barrel 796 instead of 3,288). It is built simply, not cut
-down: flat boards, fewer steps around, and small parts such as rivets,
-straps and hinges left out. `potion_bottle`, `sword`, `axe`, `rock`,
+size, colours and tags from at most about a quarter of the triangles (a
+barrel 796 instead of 3,288). It is built simply, not cut down: flat boards,
+fewer steps around, and small parts such as rivets, straps and hinges left
+out, with their material if nothing else has it (a house's `metal`). It adds
+no material. `potion_bottle`, `sword`, `axe`, `rock`,
 `boat` and every `tree` but the palm have none (an error names `far`):
 `decimate` them. `meshforge make` writes a far version of every kind.
 

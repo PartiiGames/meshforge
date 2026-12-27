@@ -123,7 +123,8 @@ For game code written against rc.1, the short upgrade guide is
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
   - `"far":true` builds a simple version for a distance: the same outline,
-    size, colours and materials from about a quarter of the triangles. 15
+    size and colours from about a quarter of the triangles; small parts, and
+    a material only they have (a house's `metal`), are left out. 15
     kinds and the palm have one (chair, table, stool, barrel, crate, house,
     fence, lamp post, staircase, bridge, shield, treasure chest, lantern,
     market stall, well).
@@ -136,7 +137,10 @@ For game code written against rc.1, the short upgrade guide is
     from eight sides at 64 pixels.
   - A far version that simplifying left with a sliver turned round, a part
     hanging or a corner in the ground is repaired, where nothing moves by
-    more than 2% of the model's size.
+    more than 2% of the model's size (its bounding box's diagonal). What the
+    model has too stays: a room seen from inside, a lamp hung in the air.
+  - New public fields: `PartIssue::faces` and `PartReport::cavities` (of
+    `Session::part_report`).
 
 ## [0.6.0] - 2026-12-27
 

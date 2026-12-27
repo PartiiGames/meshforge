@@ -2911,10 +2911,11 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `well` | [1.6, 2.2, 1.5] | `seed` (0), `segments` (32) | `stones`, `water`, `posts`, `windlass`, `bucket`, `roof` (stone, water, wood, wood_dark, metal, rope, roof) |
 
 `"far":true` (since 0.7.0) builds the version to draw at a distance: the same outline,
-size, colours, materials and tags from at most about a quarter of the
-triangles (a barrel 796 instead of 3,288). It is built simply, not cut
-down: flat boards, fewer steps around, and small parts such as rivets,
-straps and hinges left out. `potion_bottle`, `sword`, `axe`, `rock`,
+size, colours and tags from at most about a quarter of the triangles (a
+barrel 796 instead of 3,288). It is built simply, not cut down: flat boards,
+fewer steps around, and small parts such as rivets, straps and hinges left
+out, with their material if nothing else has it (a house's `metal`). It adds
+no material. `potion_bottle`, `sword`, `axe`, `rock`,
 `boat` and every `tree` but the palm have none (an error names `far`):
 `decimate` them. `meshforge make` writes a far version of every kind.
 

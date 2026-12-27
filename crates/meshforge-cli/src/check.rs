@@ -88,26 +88,40 @@ const SHAPE: [&str; 7] = [
     "finite",
 ];
 
-/// The checks of [`SHAPE`] that a far version fails: (id, its fix); and the
-/// commands that may repair them. None of those moves a part, or the model,
-/// further than is seen from afar.
-pub fn broken_shape(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Broken, Vec<Value>)> {
-    let (reply, repairs) =
-        examine_as(FAR_READING, glb, glb.len() as u64, name, budget, None, None)?;
+/// What the model itself has, which its far version may have too.
+#[derive(Default)]
+pub struct Near {
+    /// The checks it fails.
+    pub fails: Vec<String>,
+    /// Shells that face inwards on purpose.
+    pub cavities: Vec<PartIssue>,
+}
+
+/// The checks of [`SHAPE`] that a far version fails and the model passes:
+/// (id, its fix); and the commands that may repair them. What the model has
+/// too stays as it is, or the two would no longer match. No command moves a
+/// part, or the model, further than is seen from afar. They are for the
+/// file's own faces: import it first.
+pub fn broken_shape(
+    glb: &[u8],
+    name: &str,
+    budget: &Budget,
+    model: &Near,
+) -> CliResult<(Broken, Vec<Value>)> {
+    let bytes = glb.len() as u64;
+    let e = examine_as(FAR_READING, glb, bytes, name, budget, None, &model.cavities)?;
+    let (reply, repairs, size) = (e.reply, e.repairs, e.size);
     let list = reply["checks"].as_array().into_iter().flatten();
     let broken: Broken = list
-        .clone()
         .filter(|c| c["ok"] == json!(false))
         .filter_map(|c| Some((c["id"].as_str()?, c["fix"].as_str()?)))
-        .filter(|(id, _)| SHAPE.contains(id))
+        .filter(|(id, _)| SHAPE.contains(id) && !model.fails.iter().any(|n| n == id))
         .map(|(id, fix)| (id.to_string(), fix.to_string()))
         .collect();
-    // The ground check allows 0.5% of the size (at least 5 mm).
-    let limit = |id: &str| list.clone().find(|c| c["id"] == id)?["limit"].as_f64();
-    let far = FAR_MOVE / 0.005 * limit("ground").unwrap_or(0.0);
     let near = |c: &Value| {
         let by = c["translate"].as_array().into_iter().flatten();
-        by.filter_map(Value::as_f64).all(|x| x.abs() <= far)
+        let by: f64 = by.filter_map(Value::as_f64).map(|x| x * x).sum();
+        by.sqrt() <= FAR_MOVE * f64::from(size)
     };
     let mut commands = Vec::new();
     for id in ["inside_out", "floating", "ground"] {
@@ -121,6 +135,39 @@ pub fn broken_shape(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Broke
         }
     }
     Ok((broken, commands))
+}
+
+/// Turns the inside-out parts round, only their own faces: a cavity in the
+/// same object stays as it is. A part inside another that is turned may be
+/// its cavity, so it waits for the next look; one of the model's `cavities`,
+/// which simplifying made stick out, is never turned.
+fn turn_parts(parts: &[PartIssue], cavities: &[PartIssue]) -> Vec<Value> {
+    let within = |a: &PartIssue, b: &PartIssue| {
+        a.object == b.object
+            && (0..3).all(|k| {
+                let gap = 0.5 * (b.size[k] - a.size[k]);
+                gap > 0.0 && (a.center[k] - b.center[k]).abs() <= gap
+            })
+    };
+    // About the same box: corners within a tenth of its size.
+    let same = |a: &PartIssue, b: &PartIssue| {
+        let far = 0.1 * b.size.iter().map(|x| x * x).sum::<f32>().sqrt();
+        a.object == b.object
+            && (0..3).all(|k| {
+                (a.center[k] - b.center[k]).abs() + 0.5 * (a.size[k] - b.size[k]).abs() <= far
+            })
+    };
+    let turn: Vec<&PartIssue> = parts
+        .iter()
+        .filter(|a| !parts.iter().any(|b| within(a, b)))
+        .filter(|a| !cavities.iter().any(|b| same(a, b)))
+        .collect();
+    turn.chunk_by(|a, b| a.object == b.object)
+        .map(|run| {
+            let faces: Vec<u32> = run.iter().flat_map(|p| p.faces.iter().copied()).collect();
+            json!({"op": "recalculate_normals", "object": run[0].object, "faces": faces})
+        })
+        .collect()
 }
 
 fn r4(x: f32) -> f64 {
@@ -501,7 +548,7 @@ const FAR_READING: Reading = Reading {
 const MAX_DRAWN_FACES: u64 = 20_000_000;
 
 /// Most that repairing a far version may move something, as a share of the
-/// model's size.
+/// model's size (its bounding box's diagonal).
 const FAR_MOVE: f64 = 0.02;
 
 /// Checks one binary glTF. `disk`: what it takes on disk. `file_name`
@@ -514,14 +561,49 @@ pub fn examine(
     disk: u64,
     file_name: &str,
     budget: &Budget,
-    far: Option<&Far>,
     source: Option<&Session>,
-) -> CliResult<(Value, Repairs)> {
+) -> CliResult<Examined> {
     let reading = Reading {
         touch: TOUCH,
         own: source.is_some(),
     };
-    examine_as(reading, glb, disk, file_name, budget, far, source)
+    examine_as(reading, glb, disk, file_name, budget, source, &[])
+}
+
+/// What [`examine`] found.
+pub struct Examined {
+    pub reply: Value,
+    pub repairs: Repairs,
+    /// The model's size: its bounding box's diagonal.
+    size: f32,
+    /// Closed parts that face inwards inside a bigger one.
+    pub cavities: Vec<PartIssue>,
+}
+
+/// Adds the far version to a check result. `far.broken`: only what the model
+/// itself passes.
+pub fn add_far(reply: &mut Value, far: &Far) {
+    let lost: Vec<&str> = far.broken.iter().map(|x| x.1.as_str()).collect();
+    let ok = far.triangles <= far.target && lost.is_empty();
+    let fix = if ok {
+        Value::Null
+    } else if lost.is_empty() {
+        json!("the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified")
+    } else {
+        json!(format!("made this simple, the far version breaks: {}. Build the model from fewer or thicker parts", lost.join("; ")))
+    };
+    for c in reply["checks"].as_array_mut().into_iter().flatten() {
+        if c["id"] == json!("far_triangles") {
+            *c = json!({"id": "far_triangles", "ok": ok, "value": far.triangles, "limit": far.target, "fix": fix});
+        }
+    }
+    reply["far"] = json!({"triangles": far.triangles, "target": far.target, "bytes": far.bytes});
+    if !ok {
+        reply["ok"] = json!(false);
+        if let Some(f) = reply["failed"].as_array_mut() {
+            f.push(json!("far_triangles"));
+        }
+    }
 }
 
 fn examine_as(
@@ -530,9 +612,9 @@ fn examine_as(
     disk: u64,
     file_name: &str,
     budget: &Budget,
-    far: Option<&Far>,
     source: Option<&Session>,
-) -> CliResult<(Value, Repairs)> {
+    cavities: &[PartIssue],
+) -> CliResult<Examined> {
     let file = ModelFile {
         path: file_name.to_string(),
         format: Format::Glb,
@@ -899,7 +981,11 @@ fn examine_as(
         Some(i) => c.most("inside_out", i.len() as u64, 0, || {
             (
                 format!("faces point inwards: {}. Turn them", places(i)),
-                per_object(i, |o| json!({"op": "recalculate_normals", "object": o})),
+                if touch == FAR_TOUCH {
+                    turn_parts(i, cavities)
+                } else {
+                    per_object(i, |o| json!({"op": "recalculate_normals", "object": o}))
+                },
             )
         }),
         None => {
@@ -959,31 +1045,8 @@ fn examine_as(
             c.skip("skin_influences");
         }
     }
-    match far {
-        Some(f) => {
-            // What it breaks that the model itself does not.
-            let lost: Vec<&str> = f
-                .broken
-                .iter()
-                .filter(|(id, _)| {
-                    c.list
-                        .iter()
-                        .any(|x| x["id"] == json!(id) && x["ok"] == json!(true))
-                })
-                .map(|x| x.1.as_str())
-                .collect();
-            let ok = f.triangles <= f.target && lost.is_empty();
-            c.add("far_triangles", ok, json!(f.triangles), json!(f.target), || {
-                let t = if lost.is_empty() {
-                    "the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified".to_string()
-                } else {
-                    format!("made this simple, the far version breaks: {}. Build the model from fewer or thicker parts", lost.join("; "))
-                };
-                (t, vec![])
-            })
-        }
-        None => c.skip("far_triangles"),
-    }
+    // `make` fills it in ([`add_far`]).
+    c.skip("far_triangles");
 
     let failed: Vec<Value> = c
         .list
@@ -998,13 +1061,18 @@ fn examine_as(
         "budget": budget.name,
         "triangles": triangles,
         "bytes": disk,
-        "far": far.map(|f| json!({"triangles": f.triangles, "target": f.target, "bytes": f.bytes})),
+        "far": null,
         "failed": failed,
         "checks": c.list,
         "warnings": warnings,
         "files": null,
     });
-    Ok((reply, c.repairs))
+    Ok(Examined {
+        reply,
+        repairs: c.repairs,
+        size,
+        cavities: r.cavities,
+    })
 }
 
 /// A result for people.
@@ -1091,7 +1159,9 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
             }
         }
     };
-    let (mut reply, repairs) = examine(&glb, disk, &name, budget, None, None)?;
+    let Examined {
+        mut reply, repairs, ..
+    } = examine(&glb, disk, &name, budget, None)?;
     // Runs a fix on the file as `apply --in` would, and checks the result.
     let after = |fix: &[Value]| -> Option<Value> {
         let file = ModelFile {
@@ -1108,7 +1178,7 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
         }
         let glb = run::export_glb(&mut s).ok()?.0;
         let n = glb.len() as u64;
-        Some(examine(&glb, n, &name, budget, None, None).ok()?.0)
+        Some(examine(&glb, n, &name, budget, None).ok()?.reply)
     };
     offer(&mut reply, &repairs, &after);
     Ok(finish(reply))

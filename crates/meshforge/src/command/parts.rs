@@ -36,6 +36,8 @@ pub struct PartIssue {
     pub edges: usize,
     /// Open: it has no hole, only faces wound against their neighbours.
     pub flipped: bool,
+    /// Its faces in the object's mesh (with modifiers: in the result).
+    pub faces: Vec<u32>,
 }
 
 /// Parts that touch each other, but nothing that stands.
@@ -70,6 +72,8 @@ pub struct PartReport {
     /// closed part of its object is not one). `None`: too many parts to
     /// compare.
     pub inside_out: Option<Vec<PartIssue>>,
+    /// Those cavities. Empty when there are too many parts to compare.
+    pub cavities: Vec<PartIssue>,
 }
 
 struct Part {
@@ -78,6 +82,7 @@ struct Part {
     open: usize,
     /// Edges with one face only.
     holes: usize,
+    faces: Vec<u32>,
 }
 
 fn root(p: &mut [u32], mut x: u32) -> u32 {
@@ -93,9 +98,15 @@ fn join(p: &mut [u32], a: u32, b: u32) {
     p[a.max(b) as usize] = a.min(b);
 }
 
-/// The parts of one surface: `tris` over `pos`, `sheet[t]`: triangle `t`
-/// may have open edges (a leaf card).
-fn split(object: usize, pos: &[Point3], tris: &[[u32; 3]], sheet: &[bool], out: &mut Vec<Part>) {
+/// The parts of one surface: `tris` over `pos`, `of[t]`: the face triangle
+/// `t` is from, and whether it may have open edges (a leaf card).
+fn split(
+    object: usize,
+    pos: &[Point3],
+    tris: &[[u32; 3]],
+    of: &[(u32, bool)],
+    out: &mut Vec<Part>,
+) {
     // Weld by position, so seams and cut edges do not count as borders.
     let mut at: HashMap<[u32; 3], u32> = HashMap::with_capacity(pos.len());
     let weld: Vec<u32> = pos
@@ -103,9 +114,9 @@ fn split(object: usize, pos: &[Point3], tris: &[[u32; 3]], sheet: &[bool], out: 
         .enumerate()
         .map(|(i, p)| *at.entry(p.map(|x| (x + 0.0).to_bits())).or_insert(i as u32))
         .collect();
-    let keep: Vec<([u32; 3], bool)> = tris
+    let keep: Vec<([u32; 3], (u32, bool))> = tris
         .iter()
-        .zip(sheet)
+        .zip(of)
         .filter(|(t, _)| {
             t.iter()
                 .all(|&v| pos[v as usize].iter().all(|x| x.is_finite()))
@@ -131,7 +142,7 @@ fn split(object: usize, pos: &[Point3], tris: &[[u32; 3]], sheet: &[bool], out: 
         if run.iter().map(|e| e.2).sum::<i32>() != 0 {
             unbalanced.push((
                 run[0].3,
-                run.iter().any(|e| !keep[e.3 as usize].1),
+                run.iter().any(|e| !keep[e.3 as usize].1 .1),
                 run.len() == 1,
             ));
         }
@@ -175,12 +186,16 @@ fn split(object: usize, pos: &[Point3], tris: &[[u32; 3]], sheet: &[bool], out: 
         for v in used {
             local[v as usize] = u32::MAX;
         }
+        // The triangles of a face follow each other.
+        let mut faces: Vec<u32> = m.iter().map(|&t| keep[t as usize].1 .0).collect();
+        faces.dedup();
         if let Some(geo) = Geo::from_parts(p, ts, all == 0) {
             out.push(Part {
                 object,
                 geo,
                 open: bad,
                 holes,
+                faces,
             });
         }
     }
@@ -225,17 +240,18 @@ impl Session {
                 .iter()
                 .map(|t| t.map(|h| m.from_vertex(h).raw()))
                 .collect();
-            let sheet: Vec<bool> = ht
+            let of: Vec<(u32, bool)> = ht
                 .iter()
                 .map(|t| {
-                    open_ok(
-                        m.face(t[0])
-                            .and_then(|f| layer?.get(f.index()).copied())
+                    let f = m.face(t[0]);
+                    let ok = open_ok(
+                        f.and_then(|f| layer?.get(f.index()).copied())
                             .and_then(|k| usize::try_from(k).ok()),
-                    )
+                    );
+                    (f.map_or(u32::MAX, |f| f.raw()), ok)
                 })
                 .collect();
-            split(i, m.positions(), &tris, &sheet, &mut parts);
+            split(i, m.positions(), &tris, &of, &mut parts);
         }
         let issue = |p: &Part, edges: usize| {
             let b = &p.geo.bbox;
@@ -246,6 +262,7 @@ impl Session {
                 size: b.size(),
                 edges,
                 flipped: edges > 0 && p.holes == 0,
+                faces: p.faces.clone(),
             }
         };
         let lowest = parts
@@ -262,8 +279,13 @@ impl Session {
             .filter(|p| p.open > 0)
             .map(|p| issue(p, p.open))
             .collect();
-        out.inside_out =
-            inside_out(&parts).map(|v| v.into_iter().map(|i| issue(&parts[i], 0)).collect());
+        let list = |v: Vec<usize>| -> Vec<PartIssue> {
+            v.into_iter().map(|i| issue(&parts[i], 0)).collect()
+        };
+        if let Some((turned, cavities)) = inside_out(&parts) {
+            out.inside_out = Some(list(turned));
+            out.cavities = list(cavities);
+        }
         if parts.len() <= MAX_PARTS {
             let groups = floating(&parts, tolerance, lowest);
             out.floating = Some(
@@ -289,8 +311,8 @@ impl Session {
 }
 
 /// Closed parts wound inwards that are not a cavity of a bigger part of
-/// their object. `None`: too many to compare.
-fn inside_out(parts: &[Part]) -> Option<Vec<usize>> {
+/// their object, and those that are. `None`: too many to compare.
+fn inside_out(parts: &[Part]) -> Option<(Vec<usize>, Vec<usize>)> {
     let volume: Vec<f64> = parts
         .iter()
         .map(|p| if p.geo.closed { volume6(&p.geo) } else { 0.0 })
@@ -304,7 +326,7 @@ fn inside_out(parts: &[Part]) -> Option<Vec<usize>> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let mut pairs = 0;
-    let mut out = Vec::new();
+    let (mut out, mut cavities) = (Vec::new(), Vec::new());
     for (i, p) in parts.iter().enumerate() {
         let d = p.geo.diag();
         if !p.geo.closed || volume[i] >= -1e-7 * d * d * d {
@@ -331,11 +353,13 @@ fn inside_out(parts: &[Part]) -> Option<Vec<usize>> {
                 }
             }
         }
-        if !cavity {
+        if cavity {
+            cavities.push(i);
+        } else {
             out.push(i);
         }
     }
-    Some(out)
+    Some((out, cavities))
 }
 
 /// The objects wholly in group `g`, and whether boxes around its parts hold

@@ -6,7 +6,7 @@
 //! A recipe may be written by a model from a stranger's words, so it names
 //! no file: nothing in it is read from or written to disk (`refuse_files`).
 
-use crate::check::{self, failed, Budget, Far, Repairs};
+use crate::check::{self, failed, Budget, Examined, Far, Near, Repairs};
 use crate::error::{CliError, CliResult};
 use crate::hints::HintCtx;
 use crate::load::{self, Format, ModelFile};
@@ -353,7 +353,9 @@ fn parse(v: Value) -> CliResult<Recipe> {
                 .ok_or_else(|| bad("\"kind\" must be a string"))?
                 .to_string();
             let name = file_name(name.as_deref().unwrap_or(&kind))?;
-            if o.get("far").is_some_and(|f| *f != json!(false)) {
+            if o.remove("far")
+                .is_some_and(|f| !f.is_null() && f != json!(false))
+            {
                 return Err(bad(
                     "leave out \"far\": make writes the far version beside the model",
                 ));
@@ -570,11 +572,49 @@ fn triangles(s: &Session) -> u64 {
     stored(s).iter().map(|m| m.triangles * m.copies).sum()
 }
 
+fn is_set(o: &SessionObject) -> bool {
+    matches!(o.content(), ObjectContent::Linked { items: Some(_), .. })
+}
+
 fn link(o: &SessionObject) -> Option<*const SharedMesh> {
     match o.content() {
         ObjectContent::Linked { shared, .. } => Some(Arc::as_ptr(shared)),
         _ => None,
     }
+}
+
+/// [`import`], where an edit of a shared mesh changes all its copies.
+fn import_linked(glb: &[u8], name: &str) -> CliResult<Session> {
+    let mut s = import(glb, name)?;
+    for m in stored(&s).iter().filter(|m| m.shared.is_some()) {
+        must(
+            &mut s,
+            json!({"op": "set_linked_edit", "object": m.object, "on_edit": "all"}),
+        )?;
+    }
+    Ok(s)
+}
+
+/// Repairs for a session that is not the file they were found in, so its
+/// faces have other numbers: the whole object is turned outwards, or nothing
+/// when the model has a cavity there.
+fn whole_objects(commands: Vec<Value>, model: &Near) -> Vec<Value> {
+    let hollow = |c: &Value| {
+        model
+            .cavities
+            .iter()
+            .any(|p| c["object"] == json!(p.object))
+    };
+    commands
+        .into_iter()
+        .filter(|c| c.get("faces").is_none() || !hollow(c))
+        .map(|mut c| {
+            if let Some(c) = c.as_object_mut() {
+                c.remove("faces");
+            }
+            c
+        })
+        .collect()
 }
 
 /// Repairs of a far version for a model with a node tree: its nodes stay
@@ -587,9 +627,20 @@ fn keep_nodes(s: &Session, commands: Vec<Value>) -> Vec<Value> {
     }
     let mut out = Vec::new();
     let mut moves: Vec<(String, [f64; 3])> = Vec::new();
+    let mut turned: Vec<*const SharedMesh> = Vec::new();
     for c in commands {
         let name = c["object"].as_str().unwrap_or_default().to_string();
         if c["op"] != json!("transform") {
+            // Turning faces: once for all copies, and a set cannot be edited.
+            let o = s
+                .object(&name)
+                .filter(|_| c["op"] == json!("recalculate_normals"));
+            if let Some(l) = o.and_then(link) {
+                if o.is_some_and(is_set) || turned.contains(&l) {
+                    continue;
+                }
+                turned.push(l);
+            }
             out.push(c);
             continue;
         }
@@ -640,11 +691,8 @@ fn keep_nodes(s: &Session, commands: Vec<Value>) -> Vec<Value> {
                 }
                 _ => false,
             };
-            let set = |u: &SessionObject| {
-                matches!(u.content(), ObjectContent::Linked { items: Some(_), .. })
-            };
             let mut users = s.objects().iter().filter(|u| link(u) == Some(l));
-            if users.any(|u| set(u) || !same(u)) {
+            if users.any(|u| is_set(u) || !same(u)) {
                 continue;
             }
         }
@@ -660,43 +708,47 @@ const FAR_FLOOR: u64 = 300;
 
 /// The version for a distance that a ready-made kind builds itself, if it
 /// has one and the recipe is nothing but that kind.
-fn built_far(r: &Recipe) -> CliResult<Option<Vec<u8>>> {
+fn built_far(r: &Recipe) -> Option<Vec<u8>> {
     let [c] = &r.commands[..] else {
-        return Ok(None);
+        return None;
     };
     let has = |k: &AssetKind| c["kind"] == json!(k.name()) && k.fields().contains(&"far");
     if c["op"] != json!("asset") || !AssetKind::ALL.iter().any(has) {
-        return Ok(None);
+        return None;
     }
     let mut c = c.clone();
     c["far"] = json!(true);
     let mut s = Session::new();
-    if run::apply_reply(&mut s, &c)?["ok"] != json!(true) {
-        return Ok(None);
+    if run::apply_reply(&mut s, &c).ok()?["ok"] != json!(true) {
+        return None;
     }
-    Ok(Some(run::export_glb(&mut s)?.0))
+    Some(run::export_glb(&mut s).ok()?.0)
 }
 
 /// The far version of `glb`: a quarter of its triangles, UVs, materials and
 /// skin kept. `built` is one that was built simply: it is taken as it is, or
-/// simplified further when it has too many. If no attempt gets there whole,
-/// the one closest to it. `live`: see [`simplify`].
+/// simplified further when it has too many; if that fails, `glb` is
+/// simplified. If no attempt gets there whole, the one closest to it.
+/// `model`: what `glb` itself has.
+/// `live`: see [`simplify`].
 fn far_version(
     glb: &[u8],
     built: Option<&[u8]>,
-    mut live: Option<&mut Session>,
+    live: Option<&mut Session>,
     name: &str,
     budget: &Budget,
+    model: &Near,
 ) -> CliResult<(Vec<u8>, Far)> {
     let near = triangles(&import(glb, name)?);
     let target = (near / 4).max(FAR_FLOOR).min(near);
     let mut best: Option<(Vec<u8>, Far)> = None;
-    for from in built.into_iter().chain([glb]) {
-        let live = live.as_deref_mut().filter(|_| built.is_none());
-        if simplify(from, live, name, target, budget, &mut best)? {
-            break;
+    if let Some(b) = built {
+        // An error leaves the other way to make one.
+        if let Ok(true) = simplify(b, None, name, target, budget, model, &mut best) {
+            return Ok(best.expect("this attempt"));
         }
     }
+    simplify(glb, live, name, target, budget, model, &mut best)?;
     Ok(best.expect("some attempt"))
 }
 
@@ -765,6 +817,7 @@ fn simplify(
     name: &str,
     target: u64,
     budget: &Budget,
+    model: &Near,
     best: &mut Option<(Vec<u8>, Far)>,
 ) -> CliResult<bool> {
     let total = triangles(&import(glb, name)?);
@@ -822,7 +875,12 @@ fn simplify(
         // Two rounds, as one repair can uncover another.
         for round in 0..3 {
             let bytes = run::export_glb(s)?.0;
-            let (broken, repairs) = check::broken_shape(&bytes, name, budget)?;
+            let (broken, repairs) = check::broken_shape(&bytes, name, budget, model)?;
+            let repairs = if is_live {
+                whole_objects(repairs, model)
+            } else {
+                repairs
+            };
             let repairs = keep_nodes(s, repairs);
             let far = Far {
                 // Hair is only counted as the file has it.
@@ -836,6 +894,12 @@ fn simplify(
                 broken,
             };
             let done = far.triangles <= target && far.broken.is_empty();
+            let last = done || round == 2 || repairs.is_empty();
+            // The repairs name faces of the file. A live session has more than
+            // the file: see `whole_objects`.
+            if !last && !is_live {
+                *s = import_linked(&bytes, name)?;
+            }
             let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
             if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
                 *best = Some((bytes, far));
@@ -843,7 +907,7 @@ fn simplify(
             if done {
                 return Ok(true);
             }
-            if round == 2 || repairs.is_empty() {
+            if last {
                 break;
             }
             for c in &repairs {
@@ -965,14 +1029,24 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
         [one] => one.clone(),
         _ => r.name.clone(),
     };
-    let built = built_far(r)?;
+    let Examined {
+        mut reply,
+        repairs,
+        cavities,
+        ..
+    } = check::examine(&glb, glb.len() as u64, &object, &r.budget, Some(&session))?;
+    let model = Near {
+        fails: failed(&reply),
+        cavities,
+    };
+    let built = built_far(r);
     // The far version is made from the file, unless that loses motion.
     let live = loses_motion(&glb, &object)?;
     if live {
         must(&mut session, json!({"op": "checkpoint", "name": START}))?;
     }
     let from = live.then_some(&mut session);
-    let (far_glb, far) = far_version(&glb, built.as_deref(), from, &object, &r.budget)?;
+    let (far_glb, far) = far_version(&glb, built.as_deref(), from, &object, &r.budget, &model)?;
     if live {
         must(&mut session, json!({"op": "restore", "name": START}))?;
         must(
@@ -980,14 +1054,7 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
             json!({"op": "drop_checkpoint", "name": START}),
         )?;
     }
-    let (mut reply, repairs) = check::examine(
-        &glb,
-        glb.len() as u64,
-        &object,
-        &r.budget,
-        Some(&far),
-        Some(&session),
-    )?;
+    check::add_far(&mut reply, &far);
     reply["name"] = json!(r.name);
     if let Some(w) = reply["warnings"].as_array_mut() {
         warnings.append(w);
@@ -1439,6 +1506,7 @@ mod tests {
             (json!({"kind":"barrel","budget":"big"}), "budget 'big'"),
             (json!({"kind":"barrel","budget":{"tris":5}}), "no 'tris'"),
             (json!({"kind":"tree","seed":-1}), "seed"),
+            (json!({"kind":"barrel","far":true}), "leave out \"far\""),
         ] {
             let e = parse(r.clone())
                 .err()
@@ -1447,6 +1515,7 @@ mod tests {
         }
         for r in [
             json!({"kind":"barrel","commands":null}),
+            json!({"kind":"barrel","far":null}),
             json!({"kind":null,"commands":[]}),
         ] {
             assert!(parse(r.clone()).is_ok(), "{r}");
@@ -1961,6 +2030,44 @@ mod tests {
                 assert!(close(at(glb, "spare"), [0.6, 0.3, 0.0]), "{what}");
             }
         }
+    }
+
+    /// Repairs that turn faces: once for a shared mesh, whose copies stay
+    /// linked; a set is left alone; and only the file's faces have numbers.
+    #[test]
+    fn repairs_of_faces_keep_the_links() {
+        let mut c = cart(true);
+        c.push(json!({"op":"flip_normals","object":"wheel"}));
+        let glb = glb_of(json!(c));
+        let budget = check::Budget::named("vehicle").unwrap();
+        let (broken, repairs) = check::broken_shape(&glb, "m", &budget, &Near::default()).unwrap();
+        assert!(broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
+        assert_eq!(repairs.len(), 4, "one per copy: {repairs:?}");
+        let mut s = import_linked(&glb, "m").unwrap();
+        let kept = keep_nodes(&s, repairs.clone());
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(run::apply_reply(&mut s, &kept[0]).unwrap()["ok"], true);
+        let linked = s.objects().iter().filter(|o| link(o).is_some()).count();
+        assert_eq!(linked, 4);
+        let out = run::export_glb(&mut s).unwrap().0;
+        let (broken, _) = check::broken_shape(&out, "m", &budget, &Near::default()).unwrap();
+        assert!(!broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
+
+        let whole = whole_objects(repairs.clone(), &Near::default());
+        assert!(whole.len() == 4 && whole.iter().all(|c| c.get("faces").is_none()));
+        let hollow = Near {
+            fails: vec![],
+            cavities: vec![meshforge::command::PartIssue {
+                object: "w2".into(),
+                triangles: 1,
+                center: [0.0; 3],
+                size: [1.0; 3],
+                edges: 0,
+                flipped: false,
+                faces: vec![0],
+            }],
+        };
+        assert_eq!(whole_objects(repairs, &hollow).len(), 3);
     }
 
     /// A hidden copy is in neither file, and its parent stays.
@@ -2487,11 +2594,158 @@ mod tests {
         // And the test sees what it is for: these far versions are broken.
         for kind in ["house", "crate", "barrel", "treasure_chest", "well"] {
             let (r, m) = made(json!({ "kind": kind })).unwrap();
-            let far = far_version(&m.glb, None, None, kind, &r.budget).unwrap().0;
+            let far = far_version(&m.glb, None, None, kind, &r.budget, &Near::default())
+                .unwrap()
+                .0;
             let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));
             println!("{kind}, simplified: outline {outline:.3}, colour {colour:.1}");
             assert!(colour > FAR_LOOK.1, "{kind}: {outline:.3} {colour:.1}");
         }
+        // The palm loses its fronds: the outline tells.
+        let (r, m) = made(json!({"kind":"tree","shape":"palm","name":"palm"})).unwrap();
+        let far = far_version(&m.glb, None, None, "palm", &r.budget, &Near::default())
+            .unwrap()
+            .0;
+        let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));
+        println!("palm, simplified: outline {outline:.3}, colour {colour:.1}");
+        assert!(outline > FAR_LOOK.0, "palm: {outline:.3} {colour:.1}");
+    }
+
+    /// (lowest y, signed volume times six) of a model.
+    fn lowest_and_volume(glb: &[u8]) -> (f32, f64) {
+        let s = import(glb, "m").unwrap();
+        let (mut low, mut volume) = (f32::MAX, 0.0);
+        for o in s.objects() {
+            low = low.min(o.mesh.bounding_box().unwrap().min[1]);
+            for t in o.mesh.triangulate() {
+                let [a, b, c] = t.map(|h| o.mesh.position(o.mesh.from_vertex(h)).map(f64::from));
+                volume += a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            }
+        }
+        (low, volume)
+    }
+
+    /// What the model has too is not repaired in its far version.
+    #[test]
+    fn a_far_version_keeps_what_the_model_has() {
+        // A room seen from inside, few and many triangles.
+        for levels in [1, 4] {
+            let room = json!({"commands":[
+                {"op":"create_primitive","kind":"cube","name":"sky","size":10,"center":[0,5,0]},
+                {"op":"subdivide","object":"sky","levels":levels},
+                {"op":"flip_normals","object":"sky"},
+                {"op":"set_material","object":"sky","name":"blue","color":[0.2,0.4,0.9]}]});
+            let (_, m) = made(room).unwrap();
+            assert!(failed(&m.reply).contains(&"inside_out".to_string()));
+            let (near, far) = (lowest_and_volume(&m.glb).1, lowest_and_volume(&m.far_glb).1);
+            assert!(near < -100.0 && far < -100.0, "{near} {far}");
+        }
+        // Hung 1.5 cm up on purpose.
+        let (_, m) = made(json!({"kind":"lantern","center":[0,0.015,0]})).unwrap();
+        assert!(failed(&m.reply).contains(&"ground".to_string()));
+        let (near, far) = (lowest_and_volume(&m.glb).0, lowest_and_volume(&m.far_glb).0);
+        assert!((near - 0.015).abs() < 1e-4, "{near}");
+        assert!((far - near).abs() < 1e-3, "{near} {far}");
+    }
+
+    fn glb_of(commands: Value) -> Vec<u8> {
+        let mut s = Session::new();
+        let r = run::apply_reply(&mut s, &commands).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        run::export_glb(&mut s).unwrap().0
+    }
+
+    /// One part is turned round; the cavity in the same object stays.
+    #[test]
+    fn a_far_repair_turns_only_the_broken_part() {
+        let glb = glb_of(json!([
+            block("a", json!(2), json!([0, 1, 0])),
+            block("hollow", json!(1), json!([0, 1, 0])),
+            {"op":"flip_normals","object":"hollow"},
+            block("chip", json!(0.5), json!([1.25, 0.25, 0])),
+            {"op":"flip_normals","object":"chip"},
+            {"op":"join","objects":["a","hollow","chip"]},
+        ]));
+        let budget = check::Budget::named("prop").unwrap();
+        let (broken, repairs) = check::broken_shape(&glb, "a", &budget, &Near::default()).unwrap();
+        let ids: Vec<&str> = broken.iter().map(|b| b.0.as_str()).collect();
+        assert!(ids.contains(&"inside_out"), "{broken:?}");
+        let mut s = import(&glb, "a").unwrap();
+        for c in &repairs {
+            assert_eq!(run::apply_reply(&mut s, c).unwrap()["ok"], true, "{c}");
+        }
+        let (_, v) = lowest_and_volume(&run::export_glb(&mut s).unwrap().0);
+        assert!((v / 6.0 - (8.0 - 1.0 + 0.125)).abs() < 1e-3, "{}", v / 6.0);
+        // The model has it too: not reported, not repaired.
+        let near = Near {
+            fails: vec!["inside_out".into()],
+            cavities: vec![],
+        };
+        let (broken, repairs) = check::broken_shape(&glb, "a", &budget, &near).unwrap();
+        assert!(!broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
+        assert!(repairs.is_empty(), "{repairs:?}");
+        // The model's cavity, now sticking out of its shell, is not turned.
+        let hollow = |x: f64, chip: bool| {
+            let mut c = vec![
+                block("a", json!(2), json!([0, 1, 0])),
+                block("hollow", json!(1), json!([x, 1, 0])),
+                json!({"op":"flip_normals","object":"hollow"}),
+                block("chip", json!(0.5), json!([1.25, 0.25, 0])),
+            ];
+            if chip {
+                c.push(json!({"op":"flip_normals","object":"chip"}));
+            }
+            c.push(json!({"op":"join","objects":["a","hollow","chip"]}));
+            glb_of(json!(c))
+        };
+        let near = hollow(0.45, false);
+        let near = check::examine(&near, 0, "a", &budget, None).unwrap();
+        assert_eq!(near.cavities.len(), 1);
+        let near = Near {
+            fails: failed(&near.reply),
+            cavities: near.cavities,
+        };
+        let glb = hollow(0.55, true);
+        let (_, repairs) = check::broken_shape(&glb, "a", &budget, &near).unwrap();
+        assert_eq!(repairs.len(), 1, "{repairs:?}");
+        assert_eq!(repairs[0]["faces"].as_array().unwrap().len(), 12);
+    }
+
+    /// A repair moves nothing by more than 2% of the model's size, however
+    /// small it is.
+    #[test]
+    fn a_far_repair_moves_a_small_model_little() {
+        let budget = check::Budget::named("prop").unwrap();
+        for (size, moved) in [(1.0, true), (0.1, false)] {
+            // 1 cm above the ground.
+            let glb = glb_of(json!([block(
+                "a",
+                json!(size),
+                json!([0, 0.5 * size + 0.01, 0])
+            )]));
+            let (broken, repairs) =
+                check::broken_shape(&glb, "a", &budget, &Near::default()).unwrap();
+            assert!(broken.iter().any(|b| b.0 == "ground"), "{size}: {broken:?}");
+            assert_eq!(!repairs.is_empty(), moved, "{size}: {repairs:?}");
+        }
+    }
+
+    /// When the built far version cannot be read or simplified, the model is.
+    #[test]
+    fn a_failed_built_far_version_is_replaced() {
+        let (r, m) = made(json!({"kind":"stool"})).unwrap();
+        let (_, far) = far_version(
+            &m.glb,
+            Some(b"no glb"),
+            None,
+            "stool",
+            &r.budget,
+            &Near::default(),
+        )
+        .unwrap();
+        assert!(far.triangles > 0 && far.triangles <= far.target);
     }
 
     /// The commands a fix says to run.
