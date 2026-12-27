@@ -613,16 +613,39 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], to
             }
         })
         .collect();
+    // How far the block reaches from the hub in a direction: its edge is
+    // straight between two vertices, nearer than either of them.
+    let rim: Vec<P2> = edge
+        .iter()
+        .map(|&v| b.pos[v as usize])
+        .map(|p| [p[2] - zc, p[1] - yc])
+        .collect();
+    let reach = |s: f32, c: f32| {
+        rim.windows(2)
+            .filter_map(|w| {
+                let (p, q) = (w[0], w[1]);
+                let (d0, d1) = (p[0] * c - p[1] * s, q[0] * c - q[1] * s);
+                if d0 * d1 > 0.0 || d0 == d1 {
+                    return None;
+                }
+                let t = d0 / (d0 - d1);
+                let along = lerp(p[0], q[0], t) * s + lerp(p[1], q[1], t) * c;
+                (along > 0.0).then_some(along)
+            })
+            .fold(f32::MAX, f32::min)
+    };
     let mut rings: Vec<Vec<u32>> = Vec::new();
     for (q, &o) in outs.iter().enumerate() {
         // Never past the block's edge, which is near over the arch.
         let share = [0.0, 0.35, 0.7][q];
+        let most = [0.0, 0.42, 0.85][q];
         let ring = (0..n)
             .map(|k| {
                 let (s, c) = super::shell::sincos(ang[k]);
                 let e = b.pos[edge[k] as usize];
                 let room = ((e[2] - zc) * (e[2] - zc) + (e[1] - yc) * (e[1] - yc)).sqrt() - r;
-                let rr = r + o.min(share * room.max(0.0));
+                let line = reach(s, c) - r;
+                let rr = r + o.min(share * room.max(0.0)).min(most * line.max(0.0));
                 // The lip; gone at the last ring, so the crease above it
                 // runs on undisturbed.
                 let flare = [1.0, 0.42, 0.0][q] * 0.022 * (room / 0.06).clamp(0.5, 1.0);
