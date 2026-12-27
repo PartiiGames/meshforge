@@ -19,6 +19,7 @@
 //! the single integration point for them.
 
 mod anim_cmd;
+mod animal_cmd;
 mod asset_cmd;
 mod bake_cmd;
 mod budget;
@@ -74,6 +75,8 @@ mod weights_cmd;
 mod tests;
 #[cfg(test)]
 mod tests_anim;
+#[cfg(test)]
+mod tests_animal;
 #[cfg(test)]
 mod tests_asset;
 #[cfg(test)]
@@ -254,6 +257,8 @@ pub struct SessionObject {
     /// Shape keys in order (their offsets are vertex layers of `mesh`, see
     /// [`crate::shape_keys`]).
     pub(crate) shape_keys: Vec<crate::shape_keys::ShapeKey>,
+    /// `animal` objects: what `creature.json` says about them.
+    pub(crate) creature: Option<Arc<animal_cmd::CreatureInfo>>,
     /// Hidden from export (`set_visibility`): `export_glb` and
     /// `export_stl` leave the object out unless asked to include hidden
     /// objects. It stays a boolean operand and its stack still evaluates.
@@ -1887,6 +1892,7 @@ impl Session {
             pose: None,
             hair: None,
             shape_keys: Vec::new(),
+            creature: None,
             hidden: false,
             gen: Gen::fresh(),
         }));
@@ -1916,6 +1922,7 @@ impl Session {
             pose: None,
             hair: None,
             shape_keys: Vec::new(),
+            creature: None,
             hidden: false,
             gen: Gen::fresh(),
         }));
@@ -2851,6 +2858,7 @@ impl Session {
                 name,
                 caps,
             } => self.loft_cmd(tx, op, &sections, name, caps),
+            c @ Command::Animal { .. } => self.animal_cmd(tx, op, &c),
             c @ Command::Asset { .. } => self.asset_cmd(tx, op, &c),
             c @ Command::Garment { .. } => self.garment_cmd(tx, op, &c),
             #[cfg(not(feature = "boolean"))]
@@ -5202,6 +5210,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::CreatePrimitive { name, .. }
         | Command::Revolve { name, .. }
         | Command::Loft { name, .. }
+        | Command::Animal { name, .. }
         | Command::Asset { name, .. }
         | Command::Garment { name, .. } => name.as_deref(),
         Command::DeleteObject { object }

@@ -1470,6 +1470,80 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caps: Option<bool>,
     },
+    /// Builds a four-legged animal: one smooth skinned body with eyes, a
+    /// baked coat texture, a skeleton named by joint role, weights, `idle`
+    /// and `walk` clips, and a hidden far version (see
+    /// [`crate::ops::creature`]). Numbers out of range are clamped and
+    /// named in `warnings`; unknown names and bad colours are errors.
+    Animal {
+        /// Object name. Default: the species, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Spec version this was written for (1, default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u32>,
+        /// `dog` (default), `cat`, `horse` or `fox`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        species: Option<String>,
+        /// Drives every random choice (coat pattern; default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Height at the withers, metres, 0.08..=3 (default per species).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
+        /// Shape dial 0..=1, 0.5 = average: leg length.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leg_length: Option<f32>,
+        /// Shape dial: body length.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_length: Option<f32>,
+        /// Shape dial: how round the body is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        girth: Option<f32>,
+        /// Shape dial: chest depth.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chest_depth: Option<f32>,
+        /// Shape dial: neck length.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        neck_length: Option<f32>,
+        /// Shape dial: muzzle length.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        muzzle_length: Option<f32>,
+        /// Part scale, 1 = unchanged, 0.6..=1.6: head.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head_size: Option<f32>,
+        /// Part scale, 0.7..=1.5: eyes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        eye_size: Option<f32>,
+        /// Part scale, 0.5..=1.8: ears.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ear_size: Option<f32>,
+        /// Part scale, 0.3..=1.8: tail.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail_length: Option<f32>,
+        /// `pointed`, `round` or `floppy` (default per species).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ear_shape: Option<String>,
+        /// Amount 0..=1, 0 = none: tail curling up (default per species).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail_curl: Option<f32>,
+        /// Main coat colour, `#rrggbb` (default per species).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coat: Option<String>,
+        /// Second coat colour, `#rrggbb`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coat2: Option<String>,
+        /// `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes` or
+        /// `socks`, in the second colour (default per species).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+        /// Amount 0..=1, 0 = none: pattern strength (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern_amount: Option<f32>,
+        /// Iris colour, `#rrggbb`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        eye_color: Option<String>,
+    },
     /// Builds a whole game prop from a few parameters (chair, table,
     /// stool, barrel, crate, house, fence, lamp post, staircase, bridge,
     /// potion bottle, sword, axe, shield, tree, rock). Closed parts on
@@ -4735,6 +4809,7 @@ impl Command {
             Command::Pipe { .. } => "pipe",
             Command::Revolve { .. } => "revolve",
             Command::Loft { .. } => "loft",
+            Command::Animal { .. } => "animal",
             Command::Asset { .. } => "asset",
             Command::Garment { .. } => "garment",
             Command::CreateText { .. } => "create_text",
@@ -6843,6 +6918,9 @@ pub struct CommandResult {
     /// `generate_texture`: the maps made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture: Option<super::texgen_cmd::TextureInfo>,
+    /// `animal`: what was built.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creature: Option<super::animal_cmd::CreatureInfo>,
     /// `create_skeleton`, and `auto_weights` with inline joints: the new skeleton.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<SkeletonInfo>,

@@ -546,12 +546,24 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                         )
                     })?;
                     write_file(&p, &bytes)?;
+                    let beside = if kind == "glb" {
+                        let only = cmds.get(i).and_then(|c| c["objects"].as_array()).map(|l| {
+                            l.iter().filter_map(|o| o.as_str().map(str::to_string)).collect::<Vec<_>>()
+                        });
+                        crate::creature::write_beside(&mut session, &p, only.as_deref(), bytes.len())?
+                    } else {
+                        Vec::new()
+                    };
                     if let Some(m) = r.as_object_mut() {
                         m.remove(b64_key);
                         m.insert(bytes_key.into(), json!(bytes.len()));
                         m.insert(path_key.into(), json!(p));
+                        if !beside.is_empty() {
+                            m.insert("also_wrote".into(), json!(beside));
+                        }
                     }
                     written.push(p);
+                    written.extend(beside);
                 }
                 Some(p) => {
                     if let Some(m) = r.as_object_mut() {
@@ -648,6 +660,15 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             };
             extra.insert(pk.into(), json!(path));
             extra.insert(bk.into(), json!(nbytes));
+            if pk == "glb_path" {
+                let beside = crate::creature::write_beside(&mut session, path, None, nbytes)?;
+                for p in &beside {
+                    eprintln!("wrote {p}");
+                }
+                if !beside.is_empty() {
+                    extra.insert("also_wrote".into(), json!(beside));
+                }
+            }
             extra.insert("triangles".into(), stats["tris"].clone());
             extra.insert("vertices".into(), stats["vertices"].clone());
             extra.insert("bbox".into(), stats["bbox"].clone());

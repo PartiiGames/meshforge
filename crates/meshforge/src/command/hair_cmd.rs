@@ -327,6 +327,7 @@ impl Session {
             pose: None,
             hair: Some(Arc::new(hair)),
             shape_keys: Vec::new(),
+            creature: None,
             hidden: false,
             gen: super::Gen::fresh(),
         }));

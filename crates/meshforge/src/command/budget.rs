@@ -505,6 +505,12 @@ impl Session {
                         .hint("use fewer sections or fewer points per section"),
                 )
             }
+            // Near and far version, always about the same size.
+            Command::Animal { .. } => Some(
+                Prediction::new_object(10_000)
+                    .field("species")
+                    .hint("raise max_faces with set_limits"),
+            ),
             c @ Command::Asset { .. } => {
                 let (kind, p) = super::asset_cmd::params_of(c)?;
                 let f = crate::ops::predict_asset_faces(kind, &p)?;
@@ -1264,6 +1270,7 @@ impl Session {
             | Command::Pipe { .. }
             | Command::Revolve { .. }
             | Command::Loft { .. }
+            | Command::Animal { .. }
             | Command::Asset { .. }
             | Command::Garment { .. }
             | Command::Duplicate { .. }

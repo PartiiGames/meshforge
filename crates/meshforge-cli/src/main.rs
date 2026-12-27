@@ -13,6 +13,7 @@ mod alloc;
 mod apidoc;
 mod b64;
 mod commands;
+mod creature;
 mod error;
 #[cfg(feature = "experimental")]
 mod face;

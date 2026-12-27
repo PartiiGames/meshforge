@@ -174,7 +174,7 @@ impl AnimalSpec {
         let mut notes = Vec::new();
         if s.version != ANIMAL_SPEC_VERSION {
             return Err(err(
-                "animal.version",
+                "version",
                 format!("this build does not read version {}", s.version),
                 format!("{ANIMAL_SPEC_VERSION}"),
                 format!("use \"version\":{ANIMAL_SPEC_VERSION} or leave it out"),
@@ -183,7 +183,7 @@ impl AnimalSpec {
         let mut clamp = |name: &str, v: &mut f32, lo: f32, hi: f32| -> Result<(), ShapeError> {
             if !v.is_finite() {
                 return Err(err(
-                    &format!("animal.{name}"),
+                    &format!("{name}"),
                     "must be a finite number",
                     format!("{lo}..{hi}"),
                     "drop it for the average",
@@ -191,7 +191,7 @@ impl AnimalSpec {
             }
             let c = v.clamp(lo, hi);
             if c != *v {
-                notes.push(format!("animal.{name} {v} is outside {lo}..{hi}: used {c}"));
+                notes.push(format!("{name} {v} is outside {lo}..{hi}: used {c}"));
                 *v = c;
             }
             Ok(())

@@ -1,0 +1,271 @@
+//! `animal`: a four-legged animal, ready to play (see
+//! [`crate::ops::creature`]): the skinned body, its coat material and
+//! image, the skeleton, the clips, and a hidden far version.
+
+use super::types::{Command, CommandError, CommandResult};
+use super::{Saved, Session};
+use serde::Serialize;
+
+/// What an animal is made of: the facts `creature.json` holds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CreatureInfo {
+    /// Version of the joint-role list the skeleton follows.
+    pub roles_version: String,
+    /// Species.
+    pub species: String,
+    /// Version of the `animal` fields it was made from.
+    pub spec_version: u32,
+    /// Seed.
+    pub seed: u32,
+    /// The skeleton's name.
+    pub skeleton: String,
+    /// Name of the hidden far version.
+    pub far_object: String,
+    /// Triangles when built.
+    pub triangles: usize,
+    /// Triangles of the far version when built.
+    pub far_triangles: usize,
+    /// Materials.
+    pub materials: usize,
+    /// Texture width and height.
+    pub texture_px: u32,
+    /// Height at the withers, metres.
+    pub height_m: f32,
+    /// Clip names, `idle` first.
+    pub clips: Vec<String>,
+    /// Speed at which the walk's feet stay put, metres per second.
+    pub walk_speed_mps: f32,
+}
+
+impl Session {
+    #[cfg(not(all(feature = "decimate", feature = "uv", feature = "weights")))]
+    pub(super) fn animal_cmd(
+        &mut self,
+        _tx: &mut Vec<Saved>,
+        _op: &str,
+        _cmd: &Command,
+    ) -> Result<CommandResult, CommandError> {
+        Err(CommandError::unsupported("animal", "decimate, uv and weights"))
+    }
+
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+    pub(super) fn animal_cmd(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        cmd: &Command,
+    ) -> Result<CommandResult, CommandError> {
+        use super::texture_cmd::SessionImage;
+        use super::types::{MaterialInfo, SkeletonInfo, TextureSlot};
+        use crate::attr::{AttrData, AttrDomain, MATERIAL};
+        use crate::io::gltf::Image;
+        use crate::ops::creature::{self, Species, ROLES_VERSION, TEXTURE_PX};
+
+        let spec = spec_of(cmd)?;
+        let Command::Animal { name, .. } = cmd else {
+            unreachable!("animal_cmd takes an animal command")
+        };
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(n)?;
+                n.clone()
+            }
+            None => self.unique_name(spec.species.name()),
+        };
+        let far_name = self.unique_name(&format!("{name}_far"));
+        self.check_new_name(&far_name)?;
+        let unique = |base: String, taken: &dyn Fn(&str) -> bool| {
+            let mut n = base.clone();
+            let mut k = 1;
+            while taken(&n) {
+                n = format!("{base}.{k}");
+                k += 1;
+            }
+            n
+        };
+        let skel = unique(format!("{name}_rig"), &|n| self.find_skeleton(n).is_some());
+        let coat = unique(format!("{name}_coat"), &|n| {
+            self.materials.iter().any(|m| m.name == n)
+        });
+
+        let out = creature::animal(&spec)?;
+        // An undone animal leaves its image behind: the same bytes under
+        // the same name are reused, others get a new name.
+        let image = unique(coat.clone(), &|n| {
+            self.images
+                .iter()
+                .any(|i| i.name == n && i.image.data.as_deref() != Some(&out.texture_png[..]))
+        });
+        if !self.images.iter().any(|i| i.name == image) {
+            use super::texture_cmd::{MAX_IMAGES, MAX_TOTAL_IMAGE_BYTES};
+            if self.images.len() >= MAX_IMAGES
+                || self.total_image_bytes() + out.texture_png.len() > MAX_TOTAL_IMAGE_BYTES
+            {
+                return Err(CommandError::invalid_with(
+                    "species",
+                    "the coat texture does not fit in the session's image limits",
+                    format!("{MAX_IMAGES} images, {} MB in all", MAX_TOTAL_IMAGE_BYTES >> 20),
+                    "start a new session for more animals",
+                ));
+            }
+            self.images.push(SessionImage {
+                name: image.clone(),
+                image: Image::embedded(&image, out.texture_png),
+                width: TEXTURE_PX,
+                height: TEXTURE_PX,
+            });
+        }
+        let mut warnings = out.warnings;
+        self.materials_snapshot(tx);
+        let mat = self.materials.len();
+        self.materials.push(MaterialInfo {
+            name: coat,
+            index: mat,
+            color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 0.75,
+            base_color_texture: Some(TextureSlot {
+                image,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let joints = out.skeleton.len();
+        self.add_skeleton(tx, &skel, out.skeleton);
+        let clips = self.add_imported_actions(tx, out.actions, &[skel.clone()], &[], &mut warnings);
+        let info = CreatureInfo {
+            roles_version: ROLES_VERSION.into(),
+            species: Species::name(spec.species).into(),
+            spec_version: spec.version,
+            seed: spec.seed,
+            skeleton: skel.clone(),
+            far_object: far_name.clone(),
+            triangles: out.mesh.num_faces(),
+            far_triangles: out.far.num_faces(),
+            materials: 1,
+            texture_px: TEXTURE_PX,
+            height_m: out.height,
+            clips,
+            walk_speed_mps: out.walk_speed,
+        };
+        let mut at = 0;
+        for (n, mut mesh, far) in [(&name, out.mesh, false), (&far_name, out.far, true)] {
+            let layer = vec![mat as i32; mesh.face_slots()];
+            let _ = mesh.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(layer));
+            self.insert_object(tx, n.clone(), mesh, Some(skel.clone()));
+            let i = self.objects.len() - 1;
+            let o = self.obj_mut(i);
+            o.hidden = far;
+            if !far {
+                at = i;
+                o.creature = Some(std::sync::Arc::new(info.clone()));
+            }
+        }
+        let mut res = self.base_result(op, at);
+        res.created_objects = vec![name.clone(), far_name.clone()];
+        res.changed_objects = vec![name, far_name];
+        res.skeleton = Some(SkeletonInfo {
+            name: skel,
+            joints,
+            tips: Vec::new(),
+        });
+        res.creature = Some(info);
+        res.warnings = warnings;
+        Ok(res)
+    }
+
+    /// `creature.json` for the animal `object`: the report the joint-role
+    /// page describes, without the file names and sizes (the writer of the
+    /// files knows those). `None` if it is not an animal, or its skeleton
+    /// is gone.
+    pub fn creature_report(&self, object: &str) -> Option<serde_json::Value> {
+        let o = self.object(object)?;
+        let c = o.creature.as_ref()?;
+        let sk = self.skeleton(o.skeleton.as_deref()?)?;
+        let roles: serde_json::Map<String, serde_json::Value> = sk
+            .bones
+            .iter()
+            .filter_map(|b| Some((b.role.clone()?, b.name.clone().into())))
+            .collect();
+        Some(serde_json::json!({
+            "roles_version": c.roles_version,
+            "species": c.species,
+            "spec_version": c.spec_version,
+            "seed": c.seed,
+            "roles": roles,
+            "triangles": o.mesh.to_triangles().len(),
+            "materials": c.materials,
+            "texture_px": c.texture_px,
+            "height_m": c.height_m,
+            "clips": c.clips,
+            "walk_speed_mps": c.walk_speed_mps,
+            "far_object": c.far_object,
+            "sources": [
+                { "what": "shape, proportions, texture, weights and clips", "from": "generated by meshforge from its own numbers; no scans, photos or imported models", "licence": "MIT OR Apache-2.0" },
+                { "what": "joint roles", "from": "Joint roles for four-legged animals 1.0 (humanoid-lab and modelii)", "licence": "facts, no licence" }
+            ],
+        }))
+    }
+}
+
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+fn spec_of(cmd: &Command) -> Result<crate::ops::creature::AnimalSpec, CommandError> {
+    use crate::ops::creature::{parse_hex_color, AnimalSpec, CoatPattern, EarShape, Species};
+    let Command::Animal {
+        name: _,
+        version,
+        species,
+        seed,
+        height,
+        leg_length,
+        body_length,
+        girth,
+        chest_depth,
+        neck_length,
+        muzzle_length,
+        head_size,
+        eye_size,
+        ear_size,
+        tail_length,
+        ear_shape,
+        tail_curl,
+        coat,
+        coat2,
+        pattern,
+        pattern_amount,
+        eye_color,
+    } = cmd
+    else {
+        unreachable!("spec_of takes an animal command")
+    };
+    let species = species.as_deref().map_or(Ok(Species::Dog), |s| Species::parse("species", s))?;
+    let color = |f: &str, c: &Option<String>| c.as_deref().map(|c| parse_hex_color(f, c)).transpose();
+    let mut s = AnimalSpec::new(species);
+    s.version = version.unwrap_or(s.version);
+    s.seed = seed.unwrap_or(0);
+    s.height = *height;
+    for (to, v) in [
+        (&mut s.leg_length, leg_length),
+        (&mut s.body_length, body_length),
+        (&mut s.girth, girth),
+        (&mut s.chest_depth, chest_depth),
+        (&mut s.neck_length, neck_length),
+        (&mut s.muzzle_length, muzzle_length),
+        (&mut s.head_size, head_size),
+        (&mut s.eye_size, eye_size),
+        (&mut s.ear_size, ear_size),
+        (&mut s.tail_length, tail_length),
+        (&mut s.pattern_amount, pattern_amount),
+    ] {
+        if let Some(v) = v {
+            *to = *v;
+        }
+    }
+    s.ear_shape = ear_shape.as_deref().map(|e| EarShape::parse("ear_shape", e)).transpose()?;
+    s.tail_curl = *tail_curl;
+    s.coat = color("coat", coat)?;
+    s.coat2 = color("coat2", coat2)?;
+    s.pattern = pattern.as_deref().map(|p| CoatPattern::parse("pattern", p)).transpose()?;
+    s.eye_color = color("eye_color", eye_color)?;
+    Ok(s)
+}
