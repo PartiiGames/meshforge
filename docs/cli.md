@@ -395,10 +395,14 @@ is also printed. For an animal the far version is the one it brings along
 (`NAME_far`), unless the recipe has more commands than that one.
 
 A model with one animal in it also gets `creature.json`: joint roles, clips,
-height, walk speed, and the triangles and bytes of both GLBs. The result's
+height, walk speed (null when the recipe deleted the walk), materials,
+texture size, and the triangles and bytes of both GLBs. Sizes and clips are
+those of the written files, with everything else in the model. The result's
 `creature` holds the same. The file name is always `creature.json`, so give
 each animal a folder of its own. With several animals in one model there is
-none, and a warning says so.
+none, and a warning says so. A `creature.json` left by an earlier animal of
+the same `name` is not deleted when something else takes its place: a
+warning names it.
 
 Each failed check's `fix` says what is wrong. When it also gives commands
 or a field to change, `make` has built that, the check passes with it and no other check
@@ -406,7 +410,9 @@ gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
 change (`lower "panels" to 10 or fewer`) or, when no field helps, a whole
 recipe to send instead, the same model as `commands` with the repair added.
 It is words only when nothing `make` tried works, when it would take more
-than 12 commands, when simplifying would visibly bend the shapes, or when
+than 12 commands, for an `animal` over its budget (its triangles and
+texture have one size: raise the budget, or send the recipe it gives for a
+simpler one), when simplifying would visibly bend the shapes, or when
 new UVs would move an image that is already on the object. Fixes are tried
 after the files are written, for at most 20 seconds. If a trial fails
 or goes over a limit above, the files stay, the exit code is still 3 and
@@ -528,10 +534,10 @@ does:
         "roles": {"type": "object", "description": "Joint role to node name, e.g. \"ankle.L\": \"ankle.L\"."},
         "triangles": {"type": "integer"},
         "materials": {"type": "integer"},
-        "texture_px": {"type": "integer"},
+        "texture_px": {"type": ["integer", "null"], "description": "Longest side of the largest image; null: no image."},
         "height_m": {"type": "number", "description": "At the withers."},
-        "clips": {"type": "array", "items": {"type": "string"}, "description": "As the file names them, idle first."},
-        "walk_speed_mps": {"type": "number", "description": "Move it at this speed and its feet do not slide."},
+        "clips": {"type": "array", "items": {"type": "string"}, "description": "The clips in the file that move its skeleton, as the file names them."},
+        "walk_speed_mps": {"type": ["number", "null"], "description": "Move it at this speed and its feet do not slide; null: its walk clip is gone."},
         "far": {
           "type": "object",
           "additionalProperties": false,

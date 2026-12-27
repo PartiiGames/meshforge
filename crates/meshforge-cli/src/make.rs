@@ -743,12 +743,41 @@ fn animal_far(r: &Recipe, session: &mut Session) -> CliResult<Option<Vec<u8>>> {
     }
 }
 
+/// The clips of a GLB that move the skeleton with all of `joints`, by name,
+/// in the file's order.
+fn clips_in(glb: &[u8], joints: &[&Value]) -> Vec<Value> {
+    let json = || {
+        let n = u32::from_le_bytes(glb.get(12..16)?.try_into().ok()?) as usize;
+        serde_json::from_slice::<Value>(glb.get(20..)?.get(..n)?).ok()
+    };
+    let g = json().unwrap_or_default();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let name = |i: &Value| Some(&g["nodes"][i.as_u64()? as usize]["name"]);
+    let mut own: Vec<Value> = Vec::new();
+    for skin in list(&g["skins"]) {
+        let nodes = list(&skin["joints"]);
+        let has = |j: &&Value| nodes.iter().any(|n| name(n) == Some(*j));
+        if joints.iter().all(has) {
+            own.extend(nodes);
+        }
+    }
+    let moves = |a: &Value| {
+        let c = list(&a["channels"]);
+        c.iter().any(|c| own.contains(&c["target"]["node"]))
+    };
+    let clips = list(&g["animations"]);
+    let clips = clips.iter().filter(|a| moves(a));
+    clips.map(|a| a["name"].clone()).collect()
+}
+
 /// What `creature.json` says about the one animal in the model; null, with
-/// a warning, when there are several.
+/// a warning, when there are several. The sizes are those of the exported
+/// file: `glb`, and `reply`, its check.
 fn creature(
     r: &Recipe,
     session: &Session,
-    bytes: usize,
+    glb: &[u8],
+    reply: &Value,
     far: &Far,
     warnings: &mut Vec<Value>,
 ) -> CliResult<Value> {
@@ -773,11 +802,26 @@ fn creature(
         e.fields.insert("field".into(), json!("name"));
         return Err(e);
     }
+    let joints: Vec<&Value> = c["roles"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|x| x.1)
+        .collect();
+    let clips = clips_in(glb, &joints);
+    if !clips.contains(&c["walk_clip"]) {
+        c["walk_speed_mps"] = Value::Null;
+    }
     if let Some(c) = c.as_object_mut() {
         c.remove("far_object");
+        c.remove("walk_clip");
     }
+    c["clips"] = json!(clips);
     c["file"] = json!(format!("{}.glb", r.name));
-    c["bytes"] = json!(bytes);
+    c["bytes"] = reply["bytes"].clone();
+    c["triangles"] = reply["triangles"].clone();
+    c["materials"] = check_of(reply, "material_count")["value"].clone();
+    c["texture_px"] = check_of(reply, "texture_size")["value"].clone();
     c["far"] = json!({
         "file": format!("{}_far.glb", r.name), "triangles": far.triangles, "bytes": far.bytes,
     });
@@ -798,7 +842,6 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
     };
     let built = animal_far(r, &mut session)?;
     let (far_glb, far) = far_version(&glb, built, &object, &r.budget)?;
-    let creature = creature(r, &session, glb.len(), &far, &mut warnings)?;
     let (mut reply, repairs) = check::examine(
         &glb,
         glb.len() as u64,
@@ -807,8 +850,9 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
         Some(&far),
         Some(&session),
     )?;
-    reply["name"] = json!(r.name);
+    let creature = creature(r, &session, &glb, &reply, &far, &mut warnings)?;
     reply["creature"] = creature;
+    reply["name"] = json!(r.name);
     if let Some(w) = reply["warnings"].as_array_mut() {
         warnings.append(w);
         *w = warnings;
@@ -883,12 +927,17 @@ fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
             .is_some_and(|a| check::better(&was, &a, goal))
     };
     // One change for all of them if there is one, else one each.
-    let all = field_fix(&r.commands[0], &|c| passes(c, &before));
+    let all = field_fix(&r.commands[0], &before, &|c| passes(c, &before));
     for id in &before {
         let goal = std::slice::from_ref(id);
         let fix = all
             .clone()
-            .or_else(|| field_fix(&r.commands[0], &|c| passes(c, goal)))
+            .or_else(|| {
+                // With one goal, `all` was this.
+                let more = before.len() > 1;
+                more.then(|| field_fix(&r.commands[0], goal, &|c| passes(c, goal)))?
+            })
+            .or_else(|| animal_fix(r, m, id, tries))
             .or_else(|| {
                 let commands = m
                     .repairs
@@ -911,17 +960,66 @@ fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
     }
 }
 
-fn words_of(reply: &Value, id: &str) -> String {
+/// What to do about an animal over its budget. Its mesh and coat have one
+/// size whatever the fields say, so: more budget, or, for triangles, the
+/// animal simplified by a command, if it comes out whole.
+fn animal_fix(r: &Recipe, m: &Made, id: &str, tries: &Tries) -> Option<String> {
+    if r.commands[0]["op"] != "animal" {
+        return None;
+    }
+    let (key, what) = match id {
+        "triangles" => ("triangles", "triangles"),
+        "file_size" => ("bytes", "bytes"),
+        "texture_size" => ("texture", "pixels on the coat's side"),
+        "material_count" => ("materials", "material(s)"),
+        _ => return None,
+    };
+    let c = check_of(&m.reply, id);
+    let (value, limit) = (c["value"].as_u64()?, c["limit"].as_u64()?);
+    let words = format!(
+        "this animal has {value} {what}, and no field changes that enough: leave \"budget\" out, or raise its \"{key}\" to {value} or more"
+    );
+    // Simpler than its far version it is no longer much of an animal.
+    let goal = limit * 95 / 100;
+    let shown = visible(&m.session);
+    let ("triangles", [one], true) = (id, &shown[..], goal * 4 >= value) else {
+        return Some(words);
+    };
+    let simpler = json!({"op": "decimate", "object": one, "triangles": goal, "keep_shells": true});
+    let commands = [&r.commands[..], &[simpler]].concat();
+    let whole = tries.check(r, &commands).is_some_and(|a| {
+        let same = |k: &str| a["creature"][k] == m.reply["creature"][k];
+        check::better(&m.reply, &a, &[id.to_string()])
+            && ["roles", "clips", "walk_speed_mps"].into_iter().all(same)
+    });
+    if !whole {
+        return Some(words);
+    }
+    // In full: without a kind, what is left out is a prop's.
+    let b = &r.budget;
+    let mut budget = json!({"triangles": b.triangles, "bytes": b.bytes, "texture": b.texture});
+    if let Some(n) = b.materials {
+        budget["materials"] = json!(n);
+    }
+    let recipe = json!({"name": r.name, "budget": budget, "commands": commands});
+    Some(format!("{words}; or, for a simpler animal within this budget with the same skeleton and clips, send the model as commands: {recipe}"))
+}
+
+/// The entry of the check `id` in a result; null if it has none.
+fn check_of<'a>(reply: &'a Value, id: &str) -> &'a Value {
+    static NONE: Value = Value::Null;
     let mut c = reply["checks"].as_array().into_iter().flatten();
-    let c = c.find(|c| c["id"] == json!(id));
-    c.and_then(|c| c["fix"].as_str())
-        .unwrap_or_default()
-        .to_string()
+    c.find(|c| c["id"] == json!(id)).unwrap_or(&NONE)
+}
+
+fn words_of(reply: &Value, id: &str) -> String {
+    let fix = check_of(reply, id)["fix"].as_str();
+    fix.unwrap_or_default().to_string()
 }
 
 /// The change to one field of the command `c` that makes `passes` true and
-/// takes the least away.
-fn field_fix(c: &Value, passes: &dyn Fn(&[Value]) -> bool) -> Option<String> {
+/// takes the least away. `goal`: the checks to repair.
+fn field_fix(c: &Value, goal: &[String], passes: &dyn Fn(&[Value]) -> bool) -> Option<String> {
     let spec = schema::op_spec(c["op"].as_str()?)?;
     let with = |k: &str, v: Value| {
         let mut c = c.clone();
@@ -938,11 +1036,16 @@ fn field_fix(c: &Value, passes: &dyn Fn(&[Value]) -> bool) -> Option<String> {
             return Some(format!("set \"center\" to {on_ground}"));
         }
     }
+    // No field of an animal changes its triangles, texture size or
+    // materials. A plainer coat can be a smaller image.
+    let (animal, bytes_only) = (c["op"] == "animal", goal == ["file_size"]);
+    let helps = move |f: &&schema::Field| !animal || (bytes_only && f.name == "pattern");
     let own = || {
         spec.fields
             .iter()
             // Another kind or species is another model, not a repair.
             .filter(|f| !["seed", "kind", "species"].contains(&f.name))
+            .filter(helps)
     };
     // Counts: the highest that passes, of the field that loses the least.
     let mut best: Option<(f64, String)> = None;
@@ -1157,6 +1260,26 @@ pub fn make(recipe: &str, dir: &str, seconds: u64) -> CliResult<(Out, u8)> {
     })
 }
 
+/// The warning for a `creature.json` in `dir` that an earlier animal called
+/// `name` left: this model takes the place of its .glb. It is not ours to
+/// delete. One that names another .glb still holds.
+fn stale_creature(dir: &Path, name: &str) -> Option<String> {
+    let p = dir.join("creature.json");
+    let size = std::fs::symlink_metadata(&p).ok()?.len();
+    // Ours are a few kilobytes.
+    let small = p.is_file() && size < 1 << 20;
+    let old = small.then(|| std::fs::read(&p).ok()).flatten();
+    let old: Option<Value> = old.and_then(|b| serde_json::from_slice(&b).ok());
+    let about = old.as_ref().and_then(|v| v["file"].as_str());
+    if about.is_some_and(|f| f != format!("{name}.glb")) {
+        return None;
+    }
+    Some(format!(
+        "'{}' was there before and was left alone, but it does not describe this model: delete it, or write to another folder",
+        p.display()
+    ))
+}
+
 /// `build` makes the models that fixes are tried on.
 fn make_in(
     recipe: Value,
@@ -1191,6 +1314,13 @@ fn make_in(
         m.reply["files"]["creature"] = json!(show(p.clone()));
         (p, format!("{:#}\n", m.reply["creature"]).into_bytes())
     });
+    if creature.is_none() {
+        if let Some(old) = stale_creature(dir, &r.name) {
+            if let Some(w) = m.reply["warnings"].as_array_mut() {
+                w.push(json!(old));
+            }
+        }
+    }
     let json_file = |j: &Value| (path(".json"), format!("{j}\n").into_bytes());
     let mut j = m.reply.clone();
     let ok = failed(&j).is_empty();
@@ -1341,19 +1471,140 @@ mod tests {
             (e.code.as_str(), &e.body["failed_index"]),
             ("too_much_work", &json!(32))
         );
-        // Whatever a fix tries, a dog stays a dog.
+        // Whatever a fix tries, a dog stays a dog, and only what can help
+        // is tried.
         let c = json!({"op":"animal","species":"dog","name":"rex"});
-        let tried = std::cell::RefCell::new(Vec::new());
-        let fix = field_fix(&c, &|c| {
-            tried.borrow_mut().push(c[0].clone());
-            false
-        });
-        assert_eq!(fix, None);
-        let tried = tried.into_inner();
+        let tried = |goal: &[&str]| {
+            let goal: Vec<String> = goal.iter().map(|g| g.to_string()).collect();
+            let tried = std::cell::RefCell::new(Vec::new());
+            let fix = field_fix(&c, &goal, &|c| {
+                tried.borrow_mut().push(c[0].clone());
+                false
+            });
+            assert_eq!(fix, None);
+            tried.into_inner()
+        };
+        assert_eq!(tried(&["triangles"]), Vec::<Value>::new());
+        assert_eq!(tried(&["triangles", "file_size"]), Vec::<Value>::new());
+        assert_eq!(tried(&["texture_size"]), Vec::<Value>::new());
+        let coats = tried(&["file_size"]);
+        assert!(!coats.is_empty());
+        for mut t in coats {
+            assert!(t["pattern"].is_string(), "{t}");
+            t.as_object_mut().unwrap().remove("pattern");
+            assert_eq!(t, c);
+        }
+    }
+
+    /// An animal over its budget is told so in words, without trying fields
+    /// that cannot help; a simpler one is offered only if it comes out whole.
+    #[test]
+    fn an_animal_over_budget_gets_a_quick_fix() {
+        use std::sync::atomic::AtomicUsize;
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+        fn counted(r: &mut Recipe) -> CliResult<Made> {
+            BUILDS.fetch_add(1, Ordering::SeqCst);
+            assemble(r)
+        }
+        // What it says, and how many builds that took.
+        let fix = |budget: Value, id: &str| {
+            let mut r = parse(json!({"kind":"dog","name":"rex","budget":budget})).unwrap();
+            let mut m = assemble(&mut r).unwrap();
+            assert_eq!(failed(&m.reply), [id], "{}", m.reply);
+            BUILDS.store(0, Ordering::SeqCst);
+            let hour = Duration::from_secs(3600);
+            fixes(&r, &mut m, &Tries::new(Duration::ZERO, hour, counted));
+            let value = check_of(&m.reply, id)["value"].to_string();
+            (words_of(&m.reply, id), value, BUILDS.load(Ordering::SeqCst))
+        };
+        let (says, value, builds) = fix(json!({"triangles":5000}), "triangles");
+        assert_eq!(builds, 1, "{says}");
         assert!(
-            !tried.is_empty() && tried.iter().all(|c| c["species"] == "dog"),
-            "{tried:?}"
+            says.contains(&format!("raise its \"triangles\" to {value} or more")),
+            "{says}"
         );
+        let (_, recipe) = says.split_once("as commands: ").expect(&says);
+        let mut r = parse(serde_json::from_str(recipe).unwrap()).unwrap();
+        let m = assemble(&mut r).unwrap();
+        assert_eq!(failed(&m.reply), Vec::<String>::new(), "{}", m.reply);
+        assert_eq!(m.reply["creature"]["clips"], json!(["idle", "walk"]));
+
+        for (budget, id, key) in [
+            (json!({"triangles":1000}), "triangles", "triangles"),
+            (json!({"texture":512}), "texture_size", "texture"),
+        ] {
+            let (says, value, builds) = fix(budget, id);
+            assert_eq!(builds, 0, "{says}");
+            let raise = format!("raise its \"{key}\" to {value} or more");
+            assert!(
+                says.contains(&raise) && !says.contains("commands"),
+                "{says}"
+            );
+        }
+    }
+
+    /// `creature` holds what the exported file does, not what was built.
+    #[test]
+    fn creature_facts_come_from_the_file() {
+        let made = |more: Value| {
+            let mut c = vec![json!({"op":"animal","name":"rex"})];
+            c.extend(more.as_array().unwrap().iter().cloned());
+            let mut r = parse(json!({"name":"pet","budget":"animal","commands":c})).unwrap();
+            assemble(&mut r).unwrap()
+        };
+        let plain = made(json!([])).reply["creature"].clone();
+        assert_eq!(
+            (&plain["materials"], &plain["texture_px"]),
+            (&json!(1), &json!(1024))
+        );
+
+        // A saddle with a material and a spin of its own, and no walk.
+        let m = made(json!([
+            {"op":"create_primitive","kind":"cube","name":"saddle"},
+            {"op":"set_material","object":"saddle","name":"leather","color":[0.4,0.2,0.1,1]},
+            {"op":"keyframe","action":"spin","object":"saddle","frame":0,"transform":{"translation":[0,0,0]}},
+            {"op":"keyframe","action":"spin","object":"saddle","frame":24,"transform":{"translation":[0,1,0]}},
+            {"op":"delete_action","action":"walk"}]));
+        let c = &m.reply["creature"];
+        assert_eq!(c["materials"], 2);
+        assert_eq!(
+            c["triangles"].as_u64().unwrap(),
+            plain["triangles"].as_u64().unwrap() + 12
+        );
+        assert_eq!(c["bytes"], m.glb.len());
+        assert_eq!(
+            (&c["clips"], &c["walk_speed_mps"]),
+            (&json!(["idle"]), &Value::Null)
+        );
+        assert!(c.get("walk_clip").is_none() && c.get("far_object").is_none());
+
+        // A clip made later is one of its clips.
+        let m = made(json!([
+            {"op":"keyframe","action":"nod","skeleton":"rex_rig","frame":0,"joints":{"head":{"euler":[0,0,0]}}},
+            {"op":"keyframe","action":"nod","skeleton":"rex_rig","frame":12,"joints":{"head":{"euler":[20,0,0]}}}]));
+        let c = &m.reply["creature"];
+        assert_eq!(c["clips"], json!(["idle", "walk", "nod"]));
+        assert!(c["walk_speed_mps"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn an_old_creature_json_is_named_and_kept() {
+        let d = std::env::temp_dir().join(format!("meshforge-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("creature.json");
+        assert_eq!(stale_creature(&d, "rex"), None);
+        for (text, stale) in [
+            (r#"{"file":"rex.glb"}"#, true),
+            ("not JSON", true),
+            (r#"{"file":"bo.glb"}"#, false),
+        ] {
+            std::fs::write(&p, text).unwrap();
+            let w = stale_creature(&d, "rex");
+            assert_eq!(w.is_some(), stale, "{text}");
+            assert!(w.is_none_or(|w| w.contains(&*p.to_string_lossy())));
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// `creature` says what the files hold, whatever else the recipe does.

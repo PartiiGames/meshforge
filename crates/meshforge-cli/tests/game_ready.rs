@@ -603,10 +603,26 @@ fn make_builds_a_dog_and_its_creature_json() {
         assert_eq!(r.code, 0, "{recipe}: {}", r.out);
         valid(&r.json(), 0);
     }
-    // A prop has no creature.json.
+    // A prop has no creature.json, and nothing to say about one.
     let r = make(r#"{"kind":"crate"}"#, "crate");
     assert_eq!(r.json()["files"]["creature"], Value::Null);
+    assert!(!r.json()["warnings"].to_string().contains("creature.json"));
     assert_eq!(files(&d.join("crate")), named("crate"));
+    // In the place of the dog, the dog's is left, and named.
+    let old = read("creature.json");
+    let r = make(r#"{"kind":"crate","name":"rex"}"#, "out");
+    let j = r.json();
+    assert_eq!((r.code, &j["files"]["creature"]), (0, &Value::Null), "{j}");
+    let w = j["warnings"].to_string();
+    assert!(w.contains("out/creature.json"), "{w}");
+    assert!(read("creature.json") == old);
+    let written: Value = serde_json::from_slice(&read("rex.json")).unwrap();
+    assert_eq!(written["warnings"], j["warnings"]);
+    // The result keeps to the schema without a walk, too.
+    let recipe = r#"{"name":"stay","budget":"animal","commands":[{"op":"animal","name":"stay"},{"op":"delete_action","action":"walk"}]}"#;
+    let j = make(recipe, "stay").json();
+    valid(&j, 0);
+    assert_eq!(j["creature"]["walk_speed_mps"], Value::Null);
 }
 
 #[test]

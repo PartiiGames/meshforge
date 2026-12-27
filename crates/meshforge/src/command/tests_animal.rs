@@ -151,9 +151,9 @@ fn animal_clips_are_idle_and_walk_in_a_file_of_its_own() {
     }
     assert_eq!(clips_of(&mut s, json!(["bo", "bo_far"])), ["idle", "walk"]);
     assert_eq!(clips_of(&mut s, json!(["rex", "bo"])), ["idle", "walk", "idle.1", "walk.1"]);
-    let clips = |file: &[&str]| s.creature_report("bo", file).unwrap()["clips"].clone();
-    assert_eq!(clips(&["bo"]), json!(["idle", "walk"]));
-    assert_eq!(clips(&["rex", "bo"]), json!(["idle.1", "walk.1"]));
+    let walk = |file: &[&str]| s.creature_report("bo", file).unwrap()["walk_clip"].clone();
+    assert_eq!(walk(&["bo"]), "walk");
+    assert_eq!(walk(&["rex", "bo"]), "walk.1");
 }
 
 /// A name another clip of the file has is not taken from it, and files

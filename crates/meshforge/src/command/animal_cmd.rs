@@ -223,10 +223,13 @@ impl Session {
     }
 
     /// `creature.json` for the animal `object`: the report the joint-role
-    /// page describes, without the file names and sizes (the writer of the
-    /// files knows those). `file`: every object written to the same file,
-    /// which decides the clips' names there. `None` if `object` is not an
-    /// animal, or its skeleton is gone.
+    /// page describes, without what depends on the files: names, sizes,
+    /// triangles, materials, texture and clips. The writer of the files
+    /// reads those from them, as later commands can change them all.
+    /// `file`: every object written to the same file. `walk_clip` is the
+    /// name the walk has there, if it still exists; `walk_speed_mps` holds
+    /// only if it does. `None` if `object` is not an animal, or its skeleton
+    /// is gone.
     pub fn creature_report(&self, object: &str, file: &[&str]) -> Option<serde_json::Value> {
         let o = self.object(object)?;
         let c = o.creature.as_ref()?;
@@ -238,18 +241,15 @@ impl Session {
             .collect();
         let names = self.clip_names_in_file(file);
         let in_file = |c: &String| names.iter().find(|n| n.0 == *c).map_or(c, |n| &n.1).clone();
-        let clips: Vec<String> = c.clips.iter().map(in_file).collect();
+        let walk = c.clips.get(1).map(in_file);
         Some(serde_json::json!({
             "roles_version": c.roles_version,
             "species": c.species,
             "spec_version": c.spec_version,
             "seed": c.seed,
             "roles": roles,
-            "triangles": o.mesh.to_triangles().len(),
-            "materials": c.materials,
-            "texture_px": c.texture_px,
             "height_m": c.height_m,
-            "clips": clips,
+            "walk_clip": walk,
             "walk_speed_mps": c.walk_speed_mps,
             "far_object": c.far_object,
             "sources": [

@@ -55,10 +55,10 @@
         "roles": {"type": "object", "description": "Joint role to node name, e.g. \"ankle.L\": \"ankle.L\"."},
         "triangles": {"type": "integer"},
         "materials": {"type": "integer"},
-        "texture_px": {"type": "integer"},
+        "texture_px": {"type": ["integer", "null"], "description": "Longest side of the largest image; null: no image."},
         "height_m": {"type": "number", "description": "At the withers."},
-        "clips": {"type": "array", "items": {"type": "string"}, "description": "As the file names them, idle first."},
-        "walk_speed_mps": {"type": "number", "description": "Move it at this speed and its feet do not slide."},
+        "clips": {"type": "array", "items": {"type": "string"}, "description": "The clips in the file that move its skeleton, as the file names them."},
+        "walk_speed_mps": {"type": ["number", "null"], "description": "Move it at this speed and its feet do not slide; null: its walk clip is gone."},
         "far": {
           "type": "object",
           "additionalProperties": false,
