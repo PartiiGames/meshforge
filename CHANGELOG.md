@@ -27,9 +27,11 @@ For game code written against rc.1, the short upgrade guide is
   faces (`ends`: trimmed back, extended to the outline, or kept with
   `join` and a helper edge), visible faces only or the whole mesh. A piece
   of the line that is half hidden is cut whole or not at all, by its
-  middle. Lines over 1,048,576 pieces or 262,144 self-crossings are
-  refused (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`) before the object
-  is touched. Fuzz target `knife`.
+  middle. Lines over 1,048,576 pieces or 262,144 self-crossings
+  (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`), and ones that take over a
+  fixed number of steps to join in one face (over about 10,000 separate
+  outlines, fewer with loose ends to join), are
+  refused with the object as it was. Fuzz target `knife`.
 - **Bridge**: open edge chains (`chains`), curved bands (`interpolation`
   path or surface with `smoothness`), `profile`, `merge`, and cuts between
   loops of different sizes. `ops::BridgeOptions` has new fields (use

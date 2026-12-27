@@ -95,9 +95,11 @@ fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut Diss
         let gi = gi as u32;
         // Outline half-edges: in the region, twin outside it.
         let mut outline: Vec<u32> = Vec::new();
+        let mut open = false;
         for &f in fs {
             for h in mesh.face_halfedges(FaceId(f)) {
                 let t = mesh.he[h.index() ^ 1].face;
+                open |= t == NONE;
                 if t == NONE || t as usize >= nf || in_region[t as usize] != gi {
                     outline.push(h.0);
                 }
@@ -124,10 +126,13 @@ fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut Diss
             continue;
         }
         let mut verts: Vec<VertId> = Vec::with_capacity(outline.len());
-        let mut order: Vec<u32> = Vec::with_capacity(outline.len());
+        // The outline in order, where some of it is made anew.
+        let mut order: Vec<u32> = Vec::new();
         let mut h = outline[0];
         loop {
-            order.push(h);
+            if open {
+                order.push(h);
+            }
             verts.push(VertId(mesh.he[h as usize].from));
             let to = mesh.he[h as usize ^ 1].from;
             match next_of.get(&to) {
@@ -147,7 +152,7 @@ fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut Diss
             continue;
         }
         let root = *root;
-        let marks: Vec<(bool, bool)> = if mesh.has_seams() || mesh.has_sharp() {
+        let marks: Vec<(bool, bool)> = if open && (mesh.has_seams() || mesh.has_sharp()) {
             let id = |h: u32| EdgeId(h >> 1);
             order
                 .iter()
@@ -166,7 +171,10 @@ fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut Diss
                 for (_, d) in &mut mesh.fattrs.layers {
                     d.copy_value(root as usize, nf.index());
                 }
-                let hs: Vec<u32> = mesh.face_halfedges(nf).map(|h| h.0).collect();
+                let hs: Vec<u32> = match open {
+                    true => mesh.face_halfedges(nf).map(|h| h.0).collect(),
+                    false => Vec::new(),
+                };
                 for (i, (h, &s)) in hs.into_iter().zip(&order).enumerate() {
                     if h == s {
                         continue;

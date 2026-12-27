@@ -8,6 +8,7 @@ use super::super::poly2::{
 };
 use super::super::util::collect;
 use super::arrange::{edge_point, split_segments, Frame};
+use super::index::Cells;
 use super::{along_edge, rounding, End, KnifeError, Piece, SharedWork, Work, MAX_KNIFE_POINTS};
 use crate::handles::FaceId;
 use crate::math::{dot, length, normalize, Point3, Vec3};
@@ -80,10 +81,7 @@ pub(super) struct Outline {
     pts: Vec<P2>,
     segs: Vec<(u32, u32)>,
     pub(super) closed: bool,
-    lo: P2,
-    hi: P2,
-    cell: f64,
-    g: usize,
+    cells: Cells,
     /// Per cell: the range of `ids` with its segments.
     start: Vec<u32>,
     ids: Vec<u32>,
@@ -187,107 +185,44 @@ impl Outline {
     }
 
     fn new(pts: Vec<P2>, segs: Vec<(u32, u32)>, closed: bool, pad: f64) -> Outline {
-        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for s in &segs {
-            for p in [pts[s.0 as usize], pts[s.1 as usize]] {
-                for k in 0..2 {
-                    lo[k] = lo[k].min(p[k] - pad);
-                    hi[k] = hi[k].max(p[k] + pad);
-                }
-            }
-        }
-        let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-        let mut o = Outline {
-            pts,
-            segs,
-            closed,
-            lo,
-            hi,
-            cell: 1.0,
-            g: 1,
-            start: Vec::new(),
-            ids: Vec::new(),
+        let at = |k: usize| {
+            let s: (u32, u32) = segs[k];
+            (pts[s.0 as usize], pts[s.1 as usize])
         };
-        // As many cells as segments, or fewer when they are long: at most
-        // about 64 entries per segment.
-        let most = 64 * o.segs.len() as u64 + 4096;
-        let mut g = ((o.segs.len() as f64).sqrt().ceil() as usize).clamp(1, 256);
-        if !(ext > 0.0 && ext.is_finite()) {
-            g = 1;
-        }
-        let start = loop {
-            o.g = g;
-            o.cell = if g > 1 { ext / g as f64 } else { 1.0 };
-            let mut start = vec![0u32; g * g + 1];
-            let mut n = 0u64;
-            for k in 0..o.segs.len() {
-                o.walk(k, pad, |c| {
-                    start[c + 1] += 1;
-                    n += 1;
-                });
-                if n > most && g > 1 {
-                    break;
-                }
-            }
-            if n <= most || g == 1 {
-                break start;
-            }
-            g = g.div_ceil(2);
-        };
-        let mut start = start;
+        let (cells, mut start) = Cells::fit(segs.len(), at, pad);
+        let g = cells.g;
         for c in 0..g * g {
             start[c + 1] += start[c];
         }
-        let mut at = start.clone();
+        let mut next = start.clone();
         let mut ids = vec![0u32; start[g * g] as usize];
-        for k in 0..o.segs.len() {
-            o.walk(k, pad, |c| {
-                ids[at[c] as usize] = k as u32;
-                at[c] += 1;
+        for k in 0..segs.len() {
+            let (a, b) = at(k);
+            cells.walk(a, b, pad, |c| {
+                ids[next[c] as usize] = k as u32;
+                next[c] += 1;
             });
         }
-        o.start = start;
-        o.ids = ids;
-        o
-    }
-
-    /// Calls `f` once with every cell segment `k` comes within `pad` of
-    /// (and a few around them).
-    fn walk(&self, k: usize, pad: f64, mut f: impl FnMut(usize)) {
-        let (a, b) = self.seg(k);
-        // Past any rounding of the coordinates and of the cell bounds.
-        let size = (self.lo.iter().chain(&self.hi)).fold(0.0f64, |s, x| s.max(x.abs()));
-        let pad = pad + 1e-6 * self.cell + 1e-12 * size;
-        let row = |y: f64| self.slot(y, 1);
-        let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
-        let d = sub2(b, a);
-        for y in row(lo - pad)..=row(hi + pad) {
-            // The part of the segment in this row, by its x.
-            let (mut x0, mut x1) = (a[0].min(b[0]), a[0].max(b[0]));
-            if d[1] != 0.0 && hi > lo {
-                let at = |h: f64| a[0] + ((h - a[1]) / d[1]).clamp(0.0, 1.0) * d[0];
-                let bottom = self.lo[1] + y as f64 * self.cell - pad;
-                let (p, q) = (at(bottom), at(bottom + self.cell + 2.0 * pad));
-                // (The end rows reach on outwards.)
-                if y > 0 && y + 1 < self.g {
-                    (x0, x1) = (p.min(q), p.max(q));
-                }
-            }
-            for x in self.slot(x0 - pad, 0)..=self.slot(x1 + pad, 0) {
-                f(y * self.g + x);
-            }
+        Outline {
+            pts,
+            segs,
+            closed,
+            cells,
+            start,
+            ids,
         }
     }
 
-    /// The column (`k` 0) or row (1) of a coordinate, the outer ones
-    /// reaching on outwards.
-    fn slot(&self, x: f64, k: usize) -> usize {
-        (((x - self.lo[k]) / self.cell).max(0.0) as usize).min(self.g - 1)
+    /// The outline of a polygon.
+    pub(super) fn of_polygon(poly: &[P2]) -> Outline {
+        let n = poly.len() as u32;
+        let segs = (0..n).map(|i| (i, (i + 1) % n)).collect();
+        Outline::new(poly.to_vec(), segs, true, 0.0)
     }
 
     /// Entries in one row of the grid on average: what an inside test costs.
     pub(super) fn row_len(&self) -> u64 {
-        (self.ids.len() / self.g + 1) as u64
+        (self.ids.len() / self.cells.g + 1) as u64
     }
 
     /// Entries in the grid.
@@ -302,36 +237,39 @@ impl Outline {
     }
 
     /// Cells the box touches: `[x0, y0, x1, y1]`.
-    fn cells(&self, lo: P2, hi: P2) -> Option<[usize; 4]> {
-        if !(lo[0] <= self.hi[0]
-            && lo[1] <= self.hi[1]
-            && hi[0] >= self.lo[0]
-            && hi[1] >= self.lo[1])
+    fn reach(&self, lo: P2, hi: P2) -> Option<[usize; 4]> {
+        if !(lo[0] <= self.cells.hi[0]
+            && lo[1] <= self.cells.hi[1]
+            && hi[0] >= self.cells.lo[0]
+            && hi[1] >= self.cells.lo[1])
         {
             return None;
         }
-        let c = |x: f64, k: usize| self.slot(x, k);
+        let c = |x: f64, k: usize| self.cells.slot(x, k);
         Some([c(lo[0], 0), c(lo[1], 1), c(hi[0], 0), c(hi[1], 1)])
     }
 
-    /// Segments that may touch the box, ascending, into `out`.
-    fn near(&self, lo: P2, hi: P2, out: &mut Vec<u32>) {
+    /// Segments that may touch the box, ascending, into `out`; returns how
+    /// many entries were looked at.
+    fn near(&self, lo: P2, hi: P2, out: &mut Vec<u32>) -> usize {
         out.clear();
-        let Some([x0, y0, x1, y1]) = self.cells(lo, hi) else {
-            return;
+        let Some([x0, y0, x1, y1]) = self.reach(lo, hi) else {
+            return 0;
         };
         for y in y0..=y1 {
             for x in x0..=x1 {
-                let c = y * self.g + x;
+                let c = y * self.cells.g + x;
                 out.extend_from_slice(
                     &self.ids[self.start[c] as usize..self.start[c + 1] as usize],
                 );
             }
         }
+        let all = out.len();
         if x1 > x0 || y1 > y0 {
             out.sort_unstable();
             out.dedup();
         }
+        all
     }
 
     /// How often the outline goes round `q` (the segments' directions
@@ -341,18 +279,18 @@ impl Outline {
     }
 
     /// Even-odd inside test.
-    fn inside(&self, q: P2) -> bool {
+    pub(super) fn inside(&self, q: P2) -> bool {
         self.rays(q, |_, _| 1) % 2 == 1
     }
 
     /// Sums `f` over the segments a ray from `q` to +x crosses.
     fn rays(&self, q: P2, f: impl Fn(u32, bool) -> i32) -> i32 {
-        let Some([x0, y0, _, _]) = self.cells(q, q) else {
+        let Some([x0, y0, _, _]) = self.reach(q, q) else {
             return 0;
         };
         let mut n = 0;
-        for x in x0..self.g {
-            let c = y0 * self.g + x;
+        for x in x0..self.cells.g {
+            let c = y0 * self.cells.g + x;
             for &k in &self.ids[self.start[c] as usize..self.start[c + 1] as usize] {
                 let (a, b) = self.seg(k as usize);
                 if (a[1] > q[1]) == (b[1] > q[1]) {
@@ -361,7 +299,7 @@ impl Outline {
                 let at = a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
                 // A segment lies in several cells: count it where it
                 // crosses the ray's height.
-                if at > q[0] && self.slot(at, 0) == x {
+                if at > q[0] && self.cells.slot(at, 0) == x {
                     n += f(k, b[1] > a[1]);
                 }
             }
@@ -410,7 +348,7 @@ fn seen(mesh: &Mesh, view: &View, line: &Outline, f: u32, pad: f64) -> Option<[P
             hi[k] = hi[k].max(p[k] + pad);
         }
     }
-    line.cells(lo, hi).map(|_| [lo, hi])
+    line.reach(lo, hi).map(|_| [lo, hi])
 }
 
 /// `None` once `work` is used up.
@@ -428,8 +366,11 @@ fn face_pieces(
     let Some([lo, hi]) = seen(mesh, view, line, f, thr) else {
         return Some(());
     };
+    work.add(0, 0).then_some(())?;
     let mut near = Vec::new();
-    line.near(lo, hi, &mut near);
+    // (Gathering and sorting them costs a few steps each.)
+    let looked = line.near(lo, hi, &mut near);
+    work.add(8 * looked as u64, 0).then_some(())?;
     if near.is_empty() {
         return Some(());
     }
@@ -462,7 +403,7 @@ fn face_pieces(
         let sl = len2(sub2(q1, q0));
         hits.clear();
         let before = out.len();
-        work.add(4 * n as u64, 0).then_some(())?;
+        work.add(16 * n as u64, 0).then_some(())?;
         for i in 0..n {
             let (s, d) = nearest_on_seg(q0, q1, poly[i]);
             on[i] = d <= thr;
@@ -517,7 +458,7 @@ fn face_pieces(
             _ => false,
         };
         hits.dedup_by(|b, a| same(a, b));
-        work.add((hits.len() * n) as u64, 0).then_some(())?;
+        work.add(2 * (hits.len() * n) as u64, 0).then_some(())?;
         for w in hits.windows(2) {
             let m = lerp2(q0, q1, 0.5 * (w[0].0 + w[1].0));
             let along = along_edge(mesh, &hs, w[0].1, w[1].1);
@@ -579,7 +520,7 @@ fn edge_on_pieces(
         }
         hits.clear();
         let before = out.len();
-        work.add(2 * n as u64, 0).then_some(())?;
+        work.add(8 * n as u64, 0).then_some(())?;
         let on: Vec<bool> = (0..n)
             .map(|i| nearest_on_seg(q0, q1, poly[i]).1 <= thr)
             .collect();
@@ -600,7 +541,7 @@ fn edge_on_pieces(
             }
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        work.add((hits.len() * n) as u64, 0).then_some(())?;
+        work.add(2 * (hits.len() * n) as u64, 0).then_some(())?;
         for x in hits.windows(2) {
             let m = lerp2(x[0].2, x[1].2, 0.5);
             let along = along_edge(mesh, hs, x[0].1, x[1].1);

@@ -1132,8 +1132,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // under node) measured equal.
     ("edit/wave6", 0xd16f65a192032095, 0xd16f65a192032095),
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
-    // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
-    // without rayon.
+    // dissolve; corners on an open border keep their values): native with
+    // rayon and wasm32 (bench-weights --det-hash under node, boat
+    // bx_vuqnewbz at cc00a537) measured equal.
     ("edit/ops", 0x782114c95016d62c, 0x782114c95016d62c),
     // Live boolean modifiers (bevel, boolean with an arrayed operand,
     // subdivide; union, mirror, subdivide), operands moved after adding:

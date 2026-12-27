@@ -4112,7 +4112,9 @@ faces keep their material.</p>
 not be cut. Errors: <code>invalid_argument</code> for <code>points</code> (fewer than 2, 3 when
 closed, over 65536, a way over the surface that runs into an open
 border, or a line crossing faces over 1,048,576 or itself over 262,144
-times), <code>direction</code> (zero), <code>through</code> without <code>direction</code>, <code>threshold</code>.</p>
+times; also over about 10,000 separate outlines in one face, fewer if they
+are tangled or have loose ends to join: the steps a cut may take are limited,
+to a few seconds, and counted, so the same cut is refused everywhere), <code>direction</code> (zero), <code>through</code> without <code>direction</code>, <code>threshold</code>.</p>
 <h3 id="knife_project">knife_project</h3>
 <p>Cuts an object along another object's outline seen along <code>direction</code>,
 like Blender's Knife Project: an open cutter's border edges, a closed

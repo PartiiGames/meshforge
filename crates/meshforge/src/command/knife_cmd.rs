@@ -23,7 +23,7 @@ fn knife_error(op: &str, e: KnifeError) -> CommandError {
         KnifeError::TooComplex => CommandError::invalid_with(
             if op == "knife" { "points" } else { "cutter" },
             KnifeError::TooComplex.to_string(),
-            format!("at most {MAX_KNIFE_PIECES} pieces and {MAX_KNIFE_CROSSINGS} self-crossings"),
+            format!("at most {MAX_KNIFE_PIECES} pieces and {MAX_KNIFE_CROSSINGS} self-crossings, and in one face about 10,000 separate outlines (fewer if they are tangled or have loose ends to join)"),
             "use a simpler line, or cut it in several steps",
         ),
         KnifeError::PointCount(n) => CommandError::invalid_with(
@@ -129,8 +129,9 @@ impl Session {
         }
     }
 
-    /// Runs a cut, holding its real face count to the budget (the
-    /// prediction for a line over the surface is only a lower bound).
+    /// Runs a cut, holding the real face counts of the object and of the
+    /// session to their limits (a short line over the surface is not
+    /// predicted at all).
     fn knife_run(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -139,25 +140,37 @@ impl Session {
         cut: impl FnOnce(&mut Mesh) -> Result<KnifeResult, KnifeError>,
     ) -> Result<CommandResult, CommandError> {
         let limit = self.max_faces();
+        let before = self.objects[idx].mesh.num_faces() as u64;
+        let (total, max_total) = (self.total_faces(), self.max_total_faces());
         self.run_edit(tx, op, idx, |m| {
             let r = cut(m).map_err(|e| knife_error(op, e))?;
             let n = m.num_faces() as u64;
-            if n > limit && r.split_faces > 0 {
+            let (over, total) = (n > limit, (total + n).saturating_sub(before));
+            if (over || total > max_total) && r.split_faces > 0 {
                 return Err(CommandError::BudgetExceeded {
                     op: op.into(),
-                    estimated_faces: n,
-                    limit,
-                    limit_kind: None,
+                    estimated_faces: if over { n } else { total },
+                    limit: if over { limit } else { max_total },
+                    limit_kind: Some(if over { "object" } else { "total" }.into()),
                     field: Some(if op == "knife" { "points" } else { "cutter" }.into()),
-                    hint: "cut a smaller mesh (decimate first), or raise max_faces with set_limits"
+                    hint: if over {
+                        "cut a smaller mesh (decimate first), or raise max_faces with set_limits"
+                    } else {
+                        "delete or decimate objects you no longer need, or raise max_total_faces with set_limits"
+                    }
                         .into(),
                 });
             }
             let mut warnings = Vec::new();
             if r.trimmed > 0 {
                 warnings.push(format!(
-                    "{op}: {} end(s) of the line inside a face were trimmed back to its last crossing (a face cannot hold a loose edge); ends: \"extend\" carries them on to the face's outline, \"join\" keeps them",
-                    r.trimmed
+                    "{op}: {} end(s) of the line inside a face were trimmed back to its last crossing (a face cannot hold a loose edge){}",
+                    r.trimmed,
+                    if op == "knife" {
+                        "; ends: \"extend\" carries them on to the face's outline, \"join\" keeps them"
+                    } else {
+                        ""
+                    }
                 ));
             }
             if r.skipped > 0 {

@@ -32,6 +32,7 @@
 //! stay valid.
 
 mod arrange;
+mod index;
 mod project;
 mod surface;
 
@@ -51,8 +52,8 @@ pub const MAX_KNIFE_PIECES: usize = 1 << 20;
 /// Most times a line may cross itself (within the faces it cuts).
 pub const MAX_KNIFE_CROSSINGS: usize = 1 << 18;
 
-/// Most elementary steps one stage of a cut may take: a few seconds on one
-/// core, far beyond any drawn line.
+/// Most elementary steps one stage of a cut may take (following the line,
+/// joining its parts): a few seconds on one core, far beyond any drawn line.
 const MAX_STEPS: u64 = 1 << 30;
 
 /// What happens to a line that ends inside a face.
@@ -141,8 +142,9 @@ pub enum KnifeError {
     /// The cutter has no outline seen from this direction.
     NoOutline,
     /// The line crosses faces or itself too often (see
-    /// [`MAX_KNIFE_PIECES`] and [`MAX_KNIFE_CROSSINGS`]), or finding out
-    /// where takes too long.
+    /// [`MAX_KNIFE_PIECES`] and [`MAX_KNIFE_CROSSINGS`]), or a stage of the
+    /// cut takes over 2^30 steps (counted, not timed: the same on every
+    /// machine), as over about 10,000 separate outlines in one face do.
     TooComplex,
 }
 
@@ -165,7 +167,7 @@ impl fmt::Display for KnifeError {
             }
             KnifeError::TooComplex => write!(
                 f,
-                "the line crosses the faces or itself too often (over {MAX_KNIFE_PIECES} pieces or {MAX_KNIFE_CROSSINGS} self-crossings, or too many in one face)"
+                "the line crosses the faces or itself too often (over {MAX_KNIFE_PIECES} pieces or {MAX_KNIFE_CROSSINGS} self-crossings), or has too many separate parts or loose ends in one face to join"
             ),
         }
     }
@@ -226,12 +228,6 @@ impl Work {
         Work {
             steps: MAX_STEPS,
             crossings: MAX_KNIFE_CROSSINGS as u64,
-        }
-    }
-    fn unlimited() -> Work {
-        Work {
-            steps: u64::MAX,
-            crossings: u64::MAX,
         }
     }
     /// Takes `n` steps, or refuses.
@@ -399,7 +395,10 @@ pub fn predict_knife_faces(
         }
         Err(cutter) => project::Outline::from_mesh(&view, cutter, thr).ok()?,
     };
-    let pieces = project::pieces(mesh, &view, &line, None, thr).ok()?;
+    // Which ends are loose, and so carried on, depends on what is hidden.
+    let visible = !opts.through && opts.ends == KnifeEnds::Extend;
+    let hidden = visible.then(|| project::Hidden::new(mesh, &view));
+    let pieces = project::pieces(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
     arrange::count_faces(mesh, pieces, thr, opts.ends).ok()
 }
 

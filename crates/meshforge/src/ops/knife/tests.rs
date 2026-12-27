@@ -874,6 +874,177 @@ fn limits_and_predictions() {
     }
 }
 
+/// A small cut in a face with very many corners that are near but behind a
+/// slot, and many separate outlines in one wall, are cut fast.
+#[test]
+fn helpers_past_many_nodes() {
+    // A wall with a slot 0.01 wide, its right side 25,000 points.
+    let mut p: Vec<Point3> = vec![[-10.0, -1.0, 0.0], [10.0, -1.0, 0.0], [10.0, 10.0, 0.0]];
+    p.extend((0..25_000).map(|i| [0.01, 10.0 - 10.0 * i as f32 / 24_999.0, 0.0]));
+    p.extend([[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 10.0, 0.0]]);
+    let face: Vec<u32> = (0..p.len() as u32).collect();
+    let mut m = Mesh::from_polygons(&p, &[face]).unwrap();
+    let area = 0.5 * m.face_newell(FaceId(0))[2];
+    let ring: Vec<Point3> = circle(16, 0.2)
+        .iter()
+        .map(|q| [q[0] - 0.5, q[1] + 5.0, 0.0])
+        .collect();
+    let o = KnifeProjectOptions {
+        closed: true,
+        through: true,
+        ..DOWN
+    };
+    let t = std::time::Instant::now();
+    let r = knife_project(&mut m, &ring, &o).unwrap();
+    println!("LIMIT slot: {:?}", t.elapsed());
+    assert_eq!((m.num_faces(), r.inside.len(), r.skipped), (3, 1, 0));
+    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+    m.validate().unwrap();
+    let now: f32 = m.faces().map(|f| 0.5 * m.face_newell(f)[2]).sum();
+    assert!((now - area).abs() < 1e-2, "{now} {area}");
+
+    let mut m = grid(1);
+    let t = std::time::Instant::now();
+    let r = knife_project_mesh(&mut m, &windows(100), &DOWN).unwrap();
+    println!("LIMIT windows: {:?}", t.elapsed());
+    assert_eq!((r.inside.len(), r.skipped, r.trimmed), (10_000, 0, 0));
+    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+    upright(&m, 4.0, "windows");
+
+    let p = star(201, 100, 0.8);
+    let mut m = grid(256);
+    let r = knife_project(&mut m, &p, &DOWN).unwrap();
+    // (In the middle crossings are closer together than the threshold.)
+    assert!(r.skipped * 1000 < m.num_faces(), "{}", r.skipped);
+    upright(&m, 4.0, "star over many faces");
+}
+
+/// Many points on one straight line within one face are no work.
+#[test]
+fn dense_straight_lines() {
+    for k in 0..2 {
+        let p: Vec<Point3> = (0..60_000)
+            .map(|i| {
+                let mut q = [0.1, 0.1, 0.0];
+                q[k] = -1.5 + 3.0 * i as f32 / 59_999.0;
+                q
+            })
+            .collect();
+        let mut m = grid(1);
+        let t = std::time::Instant::now();
+        knife_project(
+            &mut m,
+            &p,
+            &KnifeProjectOptions {
+                closed: false,
+                ..DOWN
+            },
+        )
+        .unwrap();
+        println!("LIMIT straight {k}: {:?}", t.elapsed());
+        assert_eq!(m.num_faces(), 2);
+        assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+        upright(&m, 4.0, "straight");
+    }
+}
+
+/// Whatever the limit, a cut works as without one or leaves the mesh as it
+/// was, edges split before the refusal included.
+#[test]
+fn a_refusal_halfway_changes_nothing() {
+    let line = |n: u32, k: u32| (star(n, k, 0.83), KnifeEnds::Trim);
+    for (p, ends) in [line(5, 2), line(31, 15), (star(9, 4, 0.7), KnifeEnds::Join)] {
+        let m = grid(12);
+        let (view, thr) = view_of(&m, &DOWN).unwrap();
+        let o = project::Outline::from_points(&view, &p, ends == KnifeEnds::Trim, thr);
+        let pieces = project::pieces(&m, &view, &o, None, thr).unwrap();
+        let mut whole = m.clone();
+        arrange::apply(&mut whole, &pieces, thr, ends).unwrap();
+        let (mut refused, mut cut) = (0, 0);
+        for steps in (0..25).map(|k| 1u64 << k) {
+            for crossings in [3, 1 << 18] {
+                let mut x = m.clone();
+                let work = Work { steps, crossings };
+                match arrange::apply_with(&mut x, &pieces, thr, ends, work) {
+                    Ok(_) => {
+                        assert!(x == whole, "{steps} {crossings}");
+                        cut += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(e, KnifeError::TooComplex);
+                        assert!(x == m, "{steps} {crossings}: changed");
+                        refused += 1;
+                    }
+                }
+            }
+        }
+        assert!(refused > 5 && cut > 0, "{refused} refused, {cut} cut");
+    }
+}
+
+/// A line that runs under something: its ends there are loose for a cut of
+/// the visible side, and so carried on.
+#[test]
+fn hidden_ends_carried_on_are_predicted() {
+    let mut m = grid(1);
+    let mut roof = Mesh::grid(1, 1, 0.5, 0.5);
+    for p in roof.positions_mut() {
+        p[2] = 1.0;
+    }
+    m = crate::ops::join_meshes(&[&m, &roof]).unwrap();
+    // Zigzag in and out under the roof: every way out is an end.
+    let p: Vec<Point3> = (0..40)
+        .map(|i| {
+            let y = -0.2 + 0.01 * i as f32;
+            [if i % 4 < 2 { 0.0 } else { 0.6 }, y, 0.0]
+        })
+        .collect();
+    let o = KnifeProjectOptions {
+        ends: KnifeEnds::Extend,
+        closed: false,
+        ..DOWN
+    };
+    let most = predict_knife_faces(&m, Ok(&p), &o).unwrap();
+    knife_project(&mut m, &p, &o).unwrap();
+    m.validate().unwrap();
+    assert!(m.num_faces() as u64 <= most, "{} > {most}", m.num_faces());
+}
+
+/// Work that comes to nothing is counted as well: hopeless cuts are refused
+/// in seconds.
+#[test]
+fn refusals_do_not_take_long() {
+    let quick = |what: &str, cut: &mut dyn FnMut()| {
+        let t = std::time::Instant::now();
+        cut();
+        println!("LIMIT {what}: {:?}", t.elapsed());
+        assert!(t.elapsed().as_secs() < 20, "{what}: {:?}", t.elapsed());
+    };
+    // 20,000 sheets on top of each other, a long line through all.
+    let (mut pos, mut fs) = (Vec::new(), Vec::new());
+    for k in 0..20_000u32 {
+        for q in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
+            pos.push([q[0], q[1], k as f32 * 1e-3]);
+        }
+        fs.push(vec![4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 3]);
+    }
+    let mut m = Mesh::from_polygons(&pos, &fs).unwrap();
+    let o = KnifeProjectOptions {
+        through: true,
+        ..DOWN
+    };
+    quick("sheets", &mut || {
+        let r = knife_project(&mut m, &circle(65_536, 0.8), &o);
+        assert_eq!(r, Err(KnifeError::TooComplex));
+    });
+    // A face with 20,000 corners and a line of 60,000 points over it.
+    let rim = circle(20_000, 1.0);
+    let mut m = Mesh::from_polygons(&rim, &[(0..20_000).collect::<Vec<u32>>()]).unwrap();
+    quick("large face", &mut || {
+        let _ = knife_surface(&mut m, &star(60_001, 3, 0.8), &KnifeOptions::default());
+    });
+}
+
 /// How long lines near the limits take (run by hand).
 #[test]
 #[ignore = "a timing print"]
@@ -910,7 +1081,7 @@ fn limits_timing() {
             println!("LIMIT grid {g} {what}: {:?} {r:?}", t.elapsed());
         }
     }
-    for k in [30u32, 100] {
+    for k in [30u32, 100, 125] {
         let c = windows(k);
         let mut m = grid(1);
         let t = std::time::Instant::now();
@@ -944,9 +1115,82 @@ fn many_outlines_in_one_face() {
     assert_eq!((r.inside.len(), r.skipped, r.trimmed), (400, 0, 0));
 }
 
+/// UVs that are a linear function of the position, seen from `c`.
+fn plan(p: Point3, c: Point3) -> [f64; 2] {
+    let d: [f64; 3] = std::array::from_fn(|k| p[k] as f64 - c[k] as f64);
+    [d[0] + 0.3 * d[2], d[1] - 0.2 * d[2]]
+}
+
+/// Puts [`plan`] on every corner. Returns whether all faces are flat.
+fn lay_out(m: &mut Mesh, c: Point3) -> bool {
+    let uv: Vec<[f32; 2]> = (0..m.halfedge_slots() as u32)
+        .map(HalfEdgeId::new)
+        .map(|h| match m.is_halfedge_alive(h) {
+            true => plan(m.position(m.from_vertex(h)), c).map(|x| x as f32),
+            false => [0.0; 2],
+        })
+        .collect();
+    m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
+        .unwrap();
+    let size = m
+        .bounding_box()
+        .map_or(0.0, |b| crate::math::length(b.size()));
+    let flat = |f: FaceId| {
+        let n = crate::math::normalize(m.face_newell(f));
+        let p: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
+        p.iter().all(|&q| {
+            let d = crate::math::dot(n, crate::math::sub(q, p[0]));
+            d.abs() <= 1e-6 * size
+        })
+    };
+    m.faces().all(flat)
+}
+
+/// After a cut of flat faces: every corner's UVs are still those of its
+/// position and, with `area`, the faces cover what they did (one that is
+/// turned over or overlaps adds to the sum), both to a few f32 steps.
+fn kept(before: &Mesh, after: &Mesh, c: Point3, area: bool, what: &str) {
+    let b = before.bounding_box().unwrap();
+    let far = (b.min.iter().chain(&b.max)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
+    let size = crate::math::length(b.size()) as f64;
+    let tol = 8.0 * far * f32::EPSILON as f64 + 1e-5 * size;
+    let uv = after
+        .attr(AttrDomain::Corner, UV0)
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    let sums = |m: &Mesh| {
+        m.faces().fold((0.0f64, 0.0f64), |(s, round), f| {
+            let p: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
+            let r: f64 = (0..p.len())
+                .map(|i| crate::math::length(crate::math::sub(p[i], p[(i + 1) % p.len()])) as f64)
+                .sum();
+            let a = 0.5 * crate::math::length(m.face_newell(f)) as f64;
+            (s + a, round + r)
+        })
+    };
+    for f in after.faces() {
+        for h in after.face_halfedges(f) {
+            let p = after.position(after.from_vertex(h));
+            let (u, q) = (uv[h.index()], plan(p, c));
+            assert!(
+                (0..2).all(|k| (u[k] as f64 - q[k]).abs() <= tol),
+                "{what}: {f:?} at {p:?} has UV {u:?}, not {q:?}"
+            );
+        }
+    }
+    let ((a, _), (z, round)) = (sums(before), sums(after));
+    assert!(
+        !area || (z - a).abs() <= tol * round,
+        "{what}: area {a} -> {z}, more than {} off",
+        tol * round
+    );
+}
+
 /// Short lines on small shapes, near and far from the origin, coarse and
 /// fine thresholds, all kinds of ends: a cut ends, leaves a valid mesh (a
-/// refused one the same mesh) and no more faces than predicted. More rounds
+/// refused one the same mesh) with the UVs and the area it had, and no more
+/// faces than predicted. More rounds
 /// with `KNIFE_ROUNDS`.
 #[test]
 fn random_small_cuts_end_and_stay_within_the_prediction() {
@@ -976,6 +1220,8 @@ fn random_small_cuts_end_and_stay_within_the_prediction() {
             p[0] += far;
             p[1] -= 0.5 * far;
         }
+        let from = m.bounding_box().unwrap().center();
+        let planar = lay_out(&mut m, from);
         for _ in 0..1 + rnd(3) {
             let Some(b) = m.bounding_box() else { break };
             let (c, d) = (b.center(), b.size());
@@ -1014,6 +1260,10 @@ fn random_small_cuts_end_and_stay_within_the_prediction() {
                 Err(_) => assert_eq!(m, before, "{what}"),
                 Ok(_) => {
                     m.validate().unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    if planar {
+                        // (A wide threshold moves the line, and slivers with it.)
+                        kept(&before, &m, from, o.threshold.is_none(), &what);
+                    }
                     let f = m.num_faces() as u64;
                     assert!(most.is_some_and(|x| f <= x), "{what}: {f} faces, {most:?}");
                 }

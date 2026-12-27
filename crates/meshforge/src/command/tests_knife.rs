@@ -206,6 +206,28 @@ fn self_crossing_lines_are_refused_early() {
     }
 }
 
+/// A line too short to be predicted is held to the session's limit by what
+/// it did, and undone.
+#[test]
+fn a_short_line_keeps_to_the_session_limit() {
+    let mut s = Session::new();
+    for name in ["g", "other"] {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"grid","name":name,"nx":40,"ny":40}),
+        );
+    }
+    let cut = json!({"op":"knife","object":"g","points":[[-0.9,-0.9,0],[0.9,0.87,0]]});
+    // (Which way the grid lies does not matter: the points go to it.)
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":3210}));
+    let e = err(&mut s, cut.clone(), "points");
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "total", "{e}");
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":4000}));
+    ok(&mut s, cut);
+    assert!(s.total_faces() > 3210);
+}
+
 /// The error names the field `knife_project` has.
 #[test]
 fn a_cutter_with_too_long_an_outline() {

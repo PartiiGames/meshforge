@@ -5019,7 +5019,9 @@ Result: `edges` along the line (new and existing), `new_vertices`,
 not be cut. Errors: `invalid_argument` for `points` (fewer than 2, 3 when
 closed, over 65536, a way over the surface that runs into an open
 border, or a line crossing faces over 1,048,576 or itself over 262,144
-times), `direction` (zero), `through` without `direction`, `threshold`.
+times; also over about 10,000 separate outlines in one face, fewer if they
+are tangled or have loose ends to join: the steps a cut may take are limited,
+to a few seconds, and counted, so the same cut is refused everywhere), `direction` (zero), `through` without `direction`, `threshold`.
 
 ### knife_project
 

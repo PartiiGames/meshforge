@@ -2,26 +2,95 @@
 //! small primitives and on ones with merged, concave faces, moved up to far
 //! from the origin, with arbitrary points, ends and thresholds. Checks after
 //! every cut: the mesh validates and is NaN-free, a closed mesh stays
-//! closed, a refused cut changes nothing, no flat mesh's face turns over,
-//! its area stays, and the prediction the budget uses is an upper bound.
+//! closed, a refused cut changes nothing, corners keep the UVs of where
+//! they are, no face turns over or overlaps another (the area stays), and
+//! the prediction the budget uses is an upper bound.
 #![no_main]
 
 mod common;
 
 use common::{any_primitive, check_mesh, closed_primitive, is_closed, subset, transform, Bytes};
 use libfuzzer_sys::fuzz_target;
+use meshforge::attr::{AttrData, AttrDomain, UV0};
+use meshforge::math::Point3;
 use meshforge::ops::{
     dissolve_faces, knife_project, knife_project_mesh, knife_surface, predict_knife_faces,
     predict_knife_surface_faces, KnifeEnds, KnifeOptions, KnifeProjectOptions,
 };
-use meshforge::{FaceId, Mesh};
+use meshforge::{FaceId, HalfEdgeId, Mesh};
 
-/// Sum of the faces' areas along +Z, and the least of them.
-fn areas(m: &Mesh) -> (f64, f64) {
-    m.faces().fold((0.0, f64::INFINITY), |(s, lo), f| {
-        let z = 0.5 * m.face_newell(f)[2] as f64;
-        (s + z, lo.min(z))
-    })
+/// UVs that are a linear function of the position, seen from `c`.
+fn plan(p: Point3, c: Point3) -> [f64; 2] {
+    let d: [f64; 3] = std::array::from_fn(|k| p[k] as f64 - c[k] as f64);
+    [d[0] + 0.3 * d[2], d[1] - 0.2 * d[2]]
+}
+
+/// Puts [`plan`] on every corner. Returns whether all faces are flat.
+fn lay_out(m: &mut Mesh, c: Point3) -> bool {
+    let uv: Vec<[f32; 2]> = (0..m.halfedge_slots() as u32)
+        .map(HalfEdgeId::new)
+        .map(|h| match m.is_halfedge_alive(h) {
+            true => plan(m.position(m.from_vertex(h)), c).map(|x| x as f32),
+            false => [0.0; 2],
+        })
+        .collect();
+    m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
+        .unwrap();
+    let size = m
+        .bounding_box()
+        .map_or(0.0, |b| meshforge::math::length(b.size()));
+    let flat = |f: FaceId| {
+        let n = meshforge::math::normalize(m.face_newell(f));
+        let p: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
+        p.iter().all(|&q| {
+            let d = meshforge::math::dot(n, meshforge::math::sub(q, p[0]));
+            d.abs() <= 1e-6 * size
+        })
+    };
+    m.faces().all(flat)
+}
+
+/// After a cut of flat faces: every corner's UVs are still those of its
+/// position and, with `area`, the faces cover what they did (one that is
+/// turned over or overlaps adds to the sum), both to a few f32 steps.
+fn kept(before: &Mesh, after: &Mesh, c: Point3, area: bool, what: &str) {
+    let b = before.bounding_box().unwrap();
+    let far = (b.min.iter().chain(&b.max)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
+    let size = meshforge::math::length(b.size()) as f64;
+    let tol = 8.0 * far * f32::EPSILON as f64 + 1e-5 * size;
+    let uv = after
+        .attr(AttrDomain::Corner, UV0)
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    let sums = |m: &Mesh| {
+        m.faces().fold((0.0f64, 0.0f64), |(s, round), f| {
+            let p: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
+            let r: f64 = (0..p.len())
+                .map(|i| {
+                    meshforge::math::length(meshforge::math::sub(p[i], p[(i + 1) % p.len()])) as f64
+                })
+                .sum();
+            let a = 0.5 * meshforge::math::length(m.face_newell(f)) as f64;
+            (s + a, round + r)
+        })
+    };
+    for f in after.faces() {
+        for h in after.face_halfedges(f) {
+            let p = after.position(after.from_vertex(h));
+            let (u, q) = (uv[h.index()], plan(p, c));
+            assert!(
+                (0..2).all(|k| (u[k] as f64 - q[k]).abs() <= tol),
+                "{what}: {f:?} at {p:?} has UV {u:?}, not {q:?}"
+            );
+        }
+    }
+    let ((a, _), (z, round)) = (sums(before), sums(after));
+    assert!(
+        !area || (z - a).abs() <= tol * round,
+        "{what}: area {a} -> {z}, more than {} off",
+        tol * round
+    );
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -50,6 +119,10 @@ fuzz_target!(|data: &[u8]| {
         p[1] -= 0.5 * far;
     }
     check_mesh(&m, "input");
+    let Some(from) = m.bounding_box().map(|b| b.center()) else {
+        return;
+    };
+    let planar = lay_out(&mut m, from);
     for step in 0..1 + b.below(3) {
         let Some(bb) = m
             .bounding_box()
@@ -121,14 +194,9 @@ fuzz_target!(|data: &[u8]| {
                     "{what}: {} > {most}",
                     m.num_faces()
                 );
-                // (A wide threshold moves the line, and with it slivers.)
-                if flat && threshold.is_none() {
-                    let ((a, _), (z, lo)) = (areas(&before), areas(&m));
-                    let tol = 1e-3 + 1e-5 * far as f64;
-                    assert!(
-                        lo > -tol && (z - a).abs() < 4.0 * tol,
-                        "{what}: {a} -> {z}, least {lo}"
-                    );
+                if planar {
+                    // (A wide threshold moves the line, and slivers with it.)
+                    kept(&before, &m, from, threshold.is_none(), &what);
                 }
             }
         }

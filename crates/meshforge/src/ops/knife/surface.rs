@@ -86,12 +86,14 @@ pub(super) fn pieces(
         .map(|t| t.map(|h| mesh.he[h.index()].from))
         .collect();
     let bvh = Bvh::new(mesh.positions(), &ids);
+    let mut work = Work::new();
     let mut locs: Vec<Loc> = Vec::with_capacity(points.len());
     for (i, &p) in points.iter().enumerate() {
         let hit = bvh
             .closest_point_f64(p, f32::INFINITY)
             .ok_or(KnifeError::NoFaces)?;
         let face = mesh.he[tris[hit.tri as usize][0].index()].face;
+        work.step(16 * mesh.face_degree(FaceId(face)))?;
         locs.push(locate(
             mesh,
             face,
@@ -103,7 +105,6 @@ pub(super) fn pieces(
     drop(bvh);
     let mut out = Vec::new();
     let n = locs.len();
-    let mut work = Work::new();
     for i in 0..if closed { n } else { n - 1 } {
         walk(mesh, &locs[i], &locs[(i + 1) % n], thr, &mut work, &mut out)?
             .ok_or(KnifeError::OffSurface(i))?;
@@ -176,6 +177,7 @@ fn walk(
         faces_at(mesh, l, &mut fs);
         let mut s = [0.0; 3];
         for &f in &fs {
+            work.step(4 * mesh.face_degree(FaceId(f)))?;
             let m = normal(mesh, f);
             s = [s[0] + m[0], s[1] + m[1], s[2] + m[2]];
         }
@@ -204,7 +206,7 @@ fn walk(
             if f == last {
                 continue;
             }
-            work.step(mesh.face_degree(FaceId(f)))?;
+            work.step(32 * mesh.face_degree(FaceId(f)))?;
             let goal = goal.contains(&f).then_some(q);
             let Some(s) = step(mesh, f, &at, p.pos, plane, goal, thr) else {
                 continue;
