@@ -505,6 +505,56 @@ fn loose_branches_and_stubs() {
     }
 }
 
+/// Corners a little more than the threshold off a grid line: the short way
+/// from there to the line is a cut like any other, so the line stays closed.
+#[test]
+fn corners_beside_edges_leave_no_gap() {
+    let thr = 8f64.sqrt() * 5e-6;
+    let mut rng = 7u32;
+    let mut next = || {
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (rng >> 8) as f64 / (1u32 << 24) as f64
+    };
+    for round in 0..60 {
+        let n = 12;
+        let p: Vec<Point3> = (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 + 0.6 * next()) / n as f64;
+                let r = 0.5 + 0.3 * next();
+                let mut q = [r * a.cos(), r * a.sin()];
+                // Beside a line of the 16 x 16 grid, on either side.
+                let k = usize::from(next() < 0.5);
+                let off = thr * (1.05 + 2.0 * next()) * if next() < 0.5 { -1.0 } else { 1.0 };
+                q[k] = (q[k] * 8.0).round() / 8.0 + off;
+                [q[0] as f32, q[1] as f32, 0.0]
+            })
+            .collect();
+        for over in [false, true] {
+            let mut m = grid(16);
+            let r = if over {
+                let o = KnifeOptions {
+                    closed: true,
+                    ..Default::default()
+                };
+                knife_surface(&mut m, &p, &o).unwrap()
+            } else {
+                knife_project(&mut m, &p, &DOWN).unwrap()
+            };
+            sound(&m, 4.0);
+            assert_eq!((r.trimmed, r.skipped), (0, 0), "{round} {over}");
+            let mut deg = std::collections::HashMap::new();
+            for e in &r.cut_edges {
+                let h = e.halfedge(0);
+                *deg.entry(m.from_vertex(h)).or_insert(0) += 1;
+                *deg.entry(m.to_vertex(h)).or_insert(0) += 1;
+            }
+            assert!(deg.values().all(|&d| d > 1), "{round} {over}: a gap");
+            let (a, b) = (area_of(&m, &r.inside), polygon_area(&p).abs());
+            assert!((a - b).abs() < 1e-3, "{round} {over}: {a} {b}");
+        }
+    }
+}
+
 /// Random polylines over random surfaces: always valid, the surface's area
 /// and shape kept.
 #[test]

@@ -130,10 +130,12 @@ fn merge_regions(
             continue;
         }
         let mut verts: Vec<VertId> = Vec::with_capacity(outline.len());
-        let mut order: Vec<u32> = Vec::with_capacity(outline.len());
+        let mut order: Vec<u32> = Vec::new();
         let mut h = outline[0];
         loop {
-            order.push(h);
+            if keep_border {
+                order.push(h);
+            }
             verts.push(VertId(mesh.he[h as usize].from));
             let to = mesh.he[h as usize ^ 1].from;
             match next_of.get(&to) {

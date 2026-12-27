@@ -8,7 +8,7 @@ use super::super::poly2::{
 };
 use super::super::util::collect;
 use super::arrange::{edge_point, split_segments, Frame};
-use super::{End, KnifeError, Piece, MAX_KNIFE_POINTS};
+use super::{along_edge, End, KnifeError, Piece, MAX_KNIFE_POINTS};
 use crate::handles::FaceId;
 use crate::math::{dot, length, normalize, Point3, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -462,7 +462,7 @@ fn face_pieces(
         hits.dedup_by(|b, a| same(a, b));
         for w in hits.windows(2) {
             let m = lerp2(q0, q1, 0.5 * (w[0].0 + w[1].0));
-            let along = outline_dist(m) <= thr;
+            let along = along_edge(mesh, &hs, w[0].1, w[1].1);
             if !along && !point_in_polygon(&poly, m) {
                 continue;
             }
@@ -539,7 +539,7 @@ fn edge_on_pieces(
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         for x in hits.windows(2) {
             let m = lerp2(x[0].2, x[1].2, 0.5);
-            let along = (0..n).any(|i| nearest_on_seg(own[i], own[(i + 1) % n], m).1 <= thr);
+            let along = along_edge(mesh, hs, x[0].1, x[1].1);
             if along || point_in_polygon(&own, m) {
                 out.push(Piece {
                     face: f,

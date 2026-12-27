@@ -178,6 +178,18 @@ struct Piece {
     along: bool,
 }
 
+/// Whether the straight way from `a` to `b` is part of one of the edges
+/// `hs`: both ends are on it. (A short way near an edge is not enough: it
+/// may lead from inside the face to the edge.)
+fn along_edge(mesh: &Mesh, hs: &[u32], a: End, b: End) -> bool {
+    let on = |h: u32, x: End| match x {
+        End::Vert(v) => mesh.he[h as usize].from == v || mesh.he[h as usize ^ 1].from == v,
+        End::Edge { e, .. } => e == h >> 1,
+        End::Inside { .. } => false,
+    };
+    hs.iter().any(|&h| on(h, a) && on(h, b))
+}
+
 /// The snapping distance: `given`, else from the mesh's size.
 fn threshold(mesh: &Mesh, given: Option<Scalar>) -> Result<f64, KnifeError> {
     match given {

@@ -1,8 +1,8 @@
 //! Lines over the surface: from point to point, face by face.
 
-use super::super::poly2::{lerp2, nearest_on_seg, point_in_polygon, P2};
+use super::super::poly2::{lerp2, point_in_polygon, P2};
 use super::arrange::{edge_point, Frame};
-use super::{End, KnifeError, Piece};
+use super::{along_edge, End, KnifeError, Piece};
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::Point3;
 use crate::mesh::{Mesh, NONE};
@@ -291,11 +291,10 @@ fn step(
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     let here = vdot(vsub(at.pos, o), dir);
     let from = frame.p(at.pos);
-    let on_outline = |m: P2| (0..n).any(|i| nearest_on_seg(poly[i], poly[(i + 1) % n], m).1 <= thr);
     // Straight to `to`: does the way lie in the face, and along its edge?
-    let way = |to: V| -> Option<bool> {
-        let m = lerp2(from, frame.p(to), 0.5);
-        if on_outline(m) {
+    let way = |to: &Loc| -> Option<bool> {
+        let m = lerp2(from, frame.p(to.pos), 0.5);
+        if along_edge(mesh, &hs, at.end, to.end) {
             Some(true)
         } else {
             point_in_polygon(&poly, m).then_some(false)
@@ -307,7 +306,7 @@ fn step(
     if let Some(g) = goal {
         let there = vdot(vsub(g.pos, o), dir);
         if there > here - thr && next.is_none_or(|x| there <= x.0 + thr) {
-            if let Some(along) = way(g.pos) {
+            if let Some(along) = way(g) {
                 return Some(Step {
                     to: *g,
                     along,
@@ -318,7 +317,7 @@ fn step(
         }
     }
     let next = next?;
-    let along = way(next.1.pos)?;
+    let along = way(&next.1)?;
     Some(Step {
         to: next.1,
         along,
