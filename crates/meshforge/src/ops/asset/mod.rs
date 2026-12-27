@@ -33,6 +33,8 @@ mod props;
 use crate::mesh::Mesh;
 use crate::ops::ShapeError;
 pub(crate) use build::Builder;
+#[cfg(all(feature = "command", feature = "texgen"))]
+pub(crate) use nature::LEAVES;
 
 /// What to build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +296,10 @@ pub struct AssetParams {
     /// for the alpha-tested atlas of [`crate::texture::foliage`]. The
     /// `asset` command sets it unless `textures` is false.
     pub textured: bool,
+    /// Tree, with `textured`: solid crowns and fronds instead of cut-out
+    /// leaf cards, for a `leaves` material without that atlas (default
+    /// false).
+    pub solid_leaves: bool,
 }
 
 impl AssetParams {
@@ -492,6 +498,7 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
     b.weld = 2.5e-6 * big + 6e-8 * far;
     b.bevel = 0.02 * size[0].min(size[2]).min(big / 4.0).max(0.02 * big);
     b.textured = p.textured;
+    b.cards = p.textured && !p.solid_leaves;
     match kind {
         AssetKind::Chair => furniture::chair(&mut b, p)?,
         AssetKind::Table => furniture::table(&mut b, p)?,

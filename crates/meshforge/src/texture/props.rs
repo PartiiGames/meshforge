@@ -4,7 +4,7 @@
 //! atlas.
 
 use super::{linear_to_srgb, presets, Recipe, TexError};
-use crate::io::png_encode::encode_indexed;
+use crate::io::png_encode::{chunk, encode_indexed};
 
 /// Linear grey the mean of a neutral map sits at: the material's colour
 /// divided by this is the factor that gives that colour on average.
@@ -17,6 +17,34 @@ fn q8(x: f32) -> u8 {
     (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
+/// Length of the `IEND` chunk every PNG ends with.
+const IEND: usize = 12;
+
+fn fnv(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// The `tEXt` chunk that marks a map as ours: what it is and a hash of the
+/// file before the chunk.
+fn mark(body: &[u8], name: &str, map: &str) -> Vec<u8> {
+    let text = format!("meshforge\0asset {name} {map} {:016x}", fnv(body));
+    let mut out = Vec::new();
+    chunk(&mut out, b"tEXt", text.as_bytes());
+    out
+}
+
+/// Whether `png` is, byte for byte, a map [`prop_maps`] made for `name` and
+/// `map` (checked by its mark, so nothing is generated).
+pub fn is_prop_map(png: &[u8], name: &str, map: &str) -> bool {
+    let len = mark(&[], name, map).len() + IEND;
+    png.len() > len && {
+        let (body, end) = png.split_at(png.len() - len);
+        end[..len - IEND] == mark(body, name, map)[..]
+    }
+}
+
 fn png(w: u32, h: u32, px: &[[u8; 4]], colors: usize) -> Result<Vec<u8>, TexError> {
     let (palette, index) = quantize(px, colors);
     encode_indexed(w, h, &palette, &index).map_err(|e| TexError(e.0))
@@ -24,8 +52,19 @@ fn png(w: u32, h: u32, px: &[[u8; 4]], colors: usize) -> Result<Vec<u8>, TexErro
 
 /// The maps of preset `name` (or `foliage`) named in `want`, at the
 /// preset's own size, encoded as palette PNGs: a neutral `base_color`,
-/// `normal` (when the preset has one) and `orm`.
+/// `normal` (when the preset has one) and `orm`. Each carries a mark that
+/// [`is_prop_map`] knows it by.
 pub fn prop_maps(name: &str, want: &[&str]) -> Result<Vec<PropMap>, TexError> {
+    let mut maps = plain_maps(name, want)?;
+    for (map, .., png) in &mut maps {
+        let at = png.len() - IEND;
+        let mark = mark(&png[..at], name, map);
+        png.splice(at..at, mark);
+    }
+    Ok(maps)
+}
+
+fn plain_maps(name: &str, want: &[&str]) -> Result<Vec<PropMap>, TexError> {
     if name == "foliage" {
         let n = 512;
         return Ok(vec![(
@@ -210,6 +249,13 @@ mod tests {
                 bytes += png.len();
                 let r = crate::io::png::decode(png).unwrap();
                 assert_eq!((r.width, r.height), (*w, *h), "{name} {map}");
+                assert!(is_prop_map(png, name, map), "{name} {map}");
+                assert!(!is_prop_map(png, name, "other"));
+                assert!(!is_prop_map(png, "other", map));
+                let mut edited = png.clone();
+                edited[png.len() / 2] ^= 1;
+                assert!(!is_prop_map(&edited, name, map));
+                assert!(!is_prop_map(&png[..40], name, map));
             }
             assert!(bytes < 180_000, "{name}: {bytes} bytes");
             assert_eq!(

@@ -516,3 +516,153 @@ fn leaves_are_cut_out_by_alpha() {
         "one atlas for every tree"
     );
 }
+
+/// Faces of the crown of tree `name`: how many are leaf cards' (a card has
+/// a flat four-cornered back; the solid crown is all triangles).
+#[cfg(feature = "texgen")]
+fn cards(s: &Session, name: &str) -> usize {
+    let o = s.object(name).unwrap();
+    let mat = s.materials().iter().position(|m| m.name == "leaves");
+    let layer = o.mesh.attr(AttrDomain::Face, crate::attr::MATERIAL);
+    let layer = layer.unwrap().as_i32().unwrap();
+    o.mesh
+        .faces()
+        .filter(|&f| layer[f.index()] == mat.unwrap() as i32)
+        .filter(|&f| o.mesh.face_halfedges(f).count() == 4)
+        .count()
+}
+
+/// A tree's crown suits the `leaves` material it really gets: cards only
+/// for the cut-out atlas, whatever came first.
+#[cfg(feature = "texgen")]
+#[test]
+fn tree_crowns_suit_the_leaves_material() {
+    let tree = |s: &mut Session, name: &str, textures: bool| {
+        ok(
+            s,
+            json!({"op":"asset","kind":"tree","name":name,"textures":textures}),
+        )
+    };
+    let warned = |r: &Value| r["warnings"].to_string().contains("'leaves' is reused");
+    // Flat first: the second one keeps solid crowns, and says so.
+    let mut s = Session::new();
+    assert!(!warned(&tree(&mut s, "a", false)));
+    assert!(warned(&tree(&mut s, "b", true)));
+    assert_eq!((cards(&s, "a"), cards(&s, "b")), (0, 0));
+    // Textured first: the second one gets cards.
+    let mut s = Session::new();
+    assert!(!warned(&tree(&mut s, "a", true)));
+    assert!(warned(&tree(&mut s, "b", false)));
+    assert!(cards(&s, "a") > 0 && cards(&s, "a") == cards(&s, "b"));
+    // Recoloured leaves are still cut out.
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"a","name":"leaves","color":[0.6,0.3,0.05]}),
+    );
+    assert!(!warned(&tree(&mut s, "c", true)));
+    assert!(cards(&s, "c") > 0);
+    // Made opaque, they are not.
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"a","name":"leaves","alpha_mode":"opaque"}),
+    );
+    assert!(warned(&tree(&mut s, "d", true)));
+    assert_eq!(cards(&s, "d"), 0);
+    // A user's own material, also one cut out by another picture.
+    for alpha in ["opaque", "mask"] {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":"box"}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"generate_texture","name":"mine","preset":"grass"}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"set_material","object":"box","name":"leaves","color":[1,0,0],
+                "alpha_mode":alpha,"base_color_texture":{"image":"mine_base_color"}}),
+        );
+        let before = s.materials()[0].clone();
+        assert!(warned(&tree(&mut s, "a", true)), "{alpha}");
+        assert_eq!(cards(&s, "a"), 0, "{alpha}");
+        assert_eq!(s.materials()[0], before, "used as it is");
+    }
+    // Palms and pines follow the same rule.
+    for shape in ["cone", "palm"] {
+        let mut s = Session::new();
+        tree(&mut s, "a", false);
+        ok(
+            &mut s,
+            json!({"op":"asset","kind":"tree","name":"b","shape":shape}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"asset","kind":"tree","name":"c","shape":shape,"textures":false}),
+        );
+        let n = |k: &str| s.object(k).unwrap().mesh.num_faces();
+        assert_eq!(n("b"), n("c"), "{shape}");
+    }
+}
+
+/// With no room for the atlas the tree is flat and solid, not green squares.
+#[cfg(feature = "texgen")]
+#[test]
+fn a_full_session_gets_solid_trees() {
+    use super::texture_cmd::MAX_IMAGES;
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"generate_texture","name":"one","preset":"grass"}),
+    );
+    let mut k = 0;
+    while s.images.len() < MAX_IMAGES {
+        let mut i = s.images[0].clone();
+        i.name = format!("fill{k}");
+        i.image.name.clone_from(&i.name);
+        s.images.push(i);
+        k += 1;
+    }
+    let r = ok(&mut s, json!({"op":"asset","kind":"tree"}));
+    assert!(r["warnings"].to_string().contains("image limits"), "{r}");
+    assert_eq!(s.images.len(), MAX_IMAGES);
+    let leaves = s.materials().iter().find(|m| m.name == "leaves").unwrap();
+    assert!(leaves.base_color_texture.is_none() && leaves.alpha_mode.is_none());
+    assert_eq!(cards(&s, "tree"), 0);
+    // Room for one image: the atlas goes first.
+    s.images.pop();
+    let mut t = Session::new();
+    t.images = s.images.clone();
+    ok(&mut t, json!({"op":"asset","kind":"tree"}));
+    assert!(cards(&t, "tree") > 0);
+}
+
+/// An image that has an asset map's name but shows something else is left
+/// alone; the asset's own gets the next free name.
+#[cfg(feature = "texgen")]
+#[test]
+fn a_foreign_image_with_an_asset_name_is_not_used() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"generate_texture","name":"asset_foliage","preset":"grass"}),
+    );
+    let name = "asset_foliage_base_color";
+    let mine = s.image(name).unwrap().data.clone();
+    ok(&mut s, json!({"op":"asset","kind":"tree"}));
+    assert_eq!(s.image(name).unwrap().data, mine);
+    let slot = |s: &Session| {
+        let m = s.materials().iter().find(|m| m.name == "leaves").unwrap();
+        m.base_color_texture.as_ref().unwrap().image.clone()
+    };
+    assert_eq!(slot(&s), "asset_foliage_base_color_2");
+    assert!(cards(&s, "tree") > 0);
+    // The next tree shares it.
+    let n = s.images.len();
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"tree","center":[4,0,0]}),
+    );
+    assert_eq!(s.images.len(), n);
+}

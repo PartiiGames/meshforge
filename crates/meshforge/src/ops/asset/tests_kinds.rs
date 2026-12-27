@@ -101,7 +101,7 @@ fn new_kinds_parts_and_tags() {
         names(Bridge),
         (37, vec!["planks", "beams", "posts", "handrails"])
     );
-    assert_eq!(names(Tree), (8, vec!["trunk", "branches", "leaves"]));
+    assert_eq!(names(Tree), (9, vec!["trunk", "branches", "leaves"]));
     assert_eq!(names(Rock), (1, vec!["rocks"]));
     let with = |k: AssetKind, p: AssetParams| asset(k, &p).unwrap().shells;
     assert_eq!(
@@ -566,6 +566,62 @@ fn new_kinds_stay_small() {
     }
 }
 
+/// Every mix of house fields stays inside a prop's 5,000 triangles.
+#[test]
+fn houses_stay_under_the_prop_budget() {
+    use RoofStyle::*;
+    let mut over = Vec::new();
+    for floors in 1..=4 {
+        for windows in 0..=8 {
+            for roof in [Gable, Hip, Flat] {
+                for w in [6.0, 14.0, 24.0] {
+                    let p = AssetParams {
+                        floors: Some(floors),
+                        windows: Some(windows),
+                        roof: Some(roof),
+                        size: Some([w, 3.0 + 2.7 * floors as f32, 5.0]),
+                        textured: true,
+                        ..AssetParams::default()
+                    };
+                    // Too many windows for the wall is an error, not a house.
+                    let Ok(o) = asset(AssetKind::House, &p) else {
+                        continue;
+                    };
+                    let m = &o.mesh;
+                    let t: usize = m.faces().map(|f| m.face_halfedges(f).count() - 2).sum();
+                    if t > 5000 {
+                        over.push((floors, windows, roof, w, t));
+                    }
+                }
+            }
+        }
+    }
+    assert!(over.is_empty(), "{over:?}");
+}
+
+/// The flat look keeps the material names and colours from before textures.
+#[test]
+fn the_flat_look_keeps_its_materials() {
+    let mats = |k| {
+        let o = asset(k, &AssetParams::default()).unwrap();
+        o.materials
+            .iter()
+            .map(|m| (m.name, m.color, m.emissive))
+            .collect::<Vec<_>>()
+    };
+    let bottle = mats(AssetKind::PotionBottle);
+    assert!(bottle.contains(&("bottle_glass", [0.75, 0.9, 0.95, 0.35], None)));
+    let glow = Some([0.25, 0.02, 0.3]);
+    assert!(bottle.contains(&("potion", [0.6, 0.08, 0.7, 1.0], glow)));
+    let glow = Some([1.0, 0.75, 0.4]);
+    assert!(mats(AssetKind::LampPost).contains(&("lamp_light", [1.0, 0.85, 0.55, 1.0], glow)));
+    for k in [AssetKind::Sword, AssetKind::Axe] {
+        let m = mats(k);
+        assert!(m.iter().any(|x| x.0 == "metal") && m.iter().all(|x| x.0 != "steel"));
+    }
+    assert!(mats(AssetKind::House).iter().all(|m| m.0 != "brick"));
+}
+
 #[test]
 fn tree_and_rock_parts_follow_their_fields() {
     use AssetKind::*;
@@ -584,7 +640,7 @@ fn tree_and_rock_parts_follow_their_fields() {
     );
     let one = o(Tree, &|p| p.crowns = Some(1));
     assert_eq!((one.shells, one.tags.clone()), (2, vec!["trunk", "leaves"]));
-    assert_eq!(o(Tree, &|p| p.crowns = Some(8)).shells, 16);
+    assert_eq!(o(Tree, &|p| p.crowns = Some(8)).shells, 17);
     assert_eq!(o(Rock, &|p| p.pieces = Some(5)).shells, 5);
     // The seed changes the shape, not the parts or the size.
     let a = o(Tree, &|p| p.seed = Some(1));

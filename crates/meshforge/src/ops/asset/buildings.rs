@@ -398,8 +398,14 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             win_w = nw;
         }
         let hw = 0.5 * win_w;
-        // A big house keeps its windows plain: they are small on it.
-        let full = windows * floors <= 4;
+        // The more windows, the smaller each is on the house, and the
+        // plainer.
+        let detail = match windows * floors {
+            0..=4 if room > 3.4 * hw => Window::Shutters,
+            0..=6 => Window::Plain,
+            7..=16 => Window::Sharp,
+            _ => Window::Simple,
+        };
         for floor in 0..floors {
             let y0 = floor as f32 * fh + sill;
             for front in [true, false] {
@@ -413,7 +419,7 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 };
                 let s = if front { 1.0 } else { -1.0 };
                 for x in xs {
-                    window(b, [x, y0, z], s, [hw, win_h], dp, full && room > 3.4 * hw);
+                    window(b, [x, y0, z], s, [hw, win_h], dp, detail);
                 }
             }
         }
@@ -426,7 +432,8 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             RoofStyle::Flat => eave,
             _ => eave - rt,
         };
-        b.part(&["chimney"], BRICK);
+        let brick = if b.textured { BRICK } else { STONE };
+        b.part(&["chimney"], brick);
         let bevel = std::mem::take(&mut b.bevel);
         let neck = top - 0.32 * chim_extra;
         b.cuboid(
@@ -450,17 +457,43 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     Ok(())
 }
 
-/// A window on a wall facing `s` along z: glass, a frame, glazing bars
-/// (`full`: a deep sill and open shutters too). `at` is the middle of its
+/// How much of a window is modelled.
+#[derive(Clone, Copy, PartialEq)]
+enum Window {
+    /// A chamfered frame, glazing bars, a deep sill and open shutters.
+    Shutters,
+    /// The same without the shutters.
+    Plain,
+    /// Its boards' edges sharp.
+    Sharp,
+    /// Glass on a board, one bar and a sill.
+    Simple,
+}
+
+/// A window on a wall facing `s` along z. `at` is the middle of its
 /// lower edge on the wall, `[hw, wh]` its half width and height.
-fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, full: bool) {
+fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, detail: Window) {
+    let full = detail == Window::Shutters;
     let [x, y, z] = at;
     let slab = |b: &mut Builder, x0: f32, x1: f32, y0: f32, y1: f32, out: f32| {
         let (a, c) = (z - s * dp, z + s * out * dp);
         b.cuboid([x0, y0, a.min(c)], [x1, y1, a.max(c)]);
     };
-    b.part(&["windows"], GLASS);
+    let t = 0.13 * hw;
     let bevel = std::mem::take(&mut b.bevel);
+    if detail == Window::Simple {
+        b.part(&["windows"], WOOD_DARK);
+        let (e, m) = (hw + 0.4 * t, 0.5 * t);
+        slab(b, x - e, x + e, y, y + wh + 0.8 * t, 0.45);
+        slab(b, x - m, x + m, y + 0.02 * wh, y + 0.98 * wh, 0.95);
+        slab(b, x - hw - t, x + hw + t, y - 0.8 * t, y + 0.5 * t, 1.3);
+        b.part(&["windows"], GLASS);
+        let g = hw - 0.6 * t;
+        slab(b, x - g, x + g, y + 0.06 * wh, y + wh - 0.6 * t, 0.7);
+        b.bevel = bevel;
+        return;
+    }
+    b.part(&["windows"], GLASS);
     slab(
         b,
         x - 0.95 * hw,
@@ -470,7 +503,6 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, fu
         0.25,
     );
     b.part(&["windows"], WOOD_DARK);
-    let t = 0.13 * hw;
     let m = 0.4 * t;
     slab(b, x - m, x + m, y + 0.02 * wh, y + 0.98 * wh, 0.7);
     slab(
@@ -481,7 +513,9 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, fu
         y + 0.55 * wh + m,
         0.65,
     );
-    b.bevel = bevel;
+    if detail != Window::Sharp {
+        b.bevel = bevel;
+    }
     for q in [-1.0f32, 1.0] {
         let (a, c) = (x + q * (hw + 0.4 * t), x + q * (hw - 0.6 * t));
         slab(b, a.min(c), a.max(c), y + 0.01 * wh, y + 0.99 * wh, 1.1);
@@ -502,9 +536,9 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, fu
         y + 0.5 * t,
         if full { 2.0 } else { 1.3 },
     );
+    b.bevel = 0.0;
     if full {
         // Shutters, folded back against the wall.
-        let bevel = std::mem::take(&mut b.bevel);
         b.part(&["windows"], WOOD);
         for q in [-1.0f32, 1.0] {
             for i in 0..2 {
@@ -517,6 +551,6 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, fu
                 slab(b, a.min(c), a.max(c), y + v * wh, y + (v + 0.09) * wh, 0.9);
             }
         }
-        b.bevel = bevel;
     }
+    b.bevel = bevel;
 }

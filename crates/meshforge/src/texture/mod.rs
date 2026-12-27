@@ -30,7 +30,7 @@ mod patterns;
 pub mod png;
 pub mod presets;
 mod props;
-pub use props::{prop_maps, quantize, PropMap, NEUTRAL};
+pub use props::{is_prop_map, prop_maps, quantize, PropMap, NEUTRAL};
 mod recipe;
 mod surface;
 pub use surface::{generate_triplanar, Surface, SurfaceOptions, SurfaceTextures};

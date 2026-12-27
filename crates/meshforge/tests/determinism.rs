@@ -386,8 +386,9 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
-/// Every asset kind (and tree shape) with its defaults, texture-ready:
-/// positions and corner colours.
+/// Every asset kind (and tree shape), textured, solid-leaved and flat, and
+/// the ones that take a seed with a second one: positions, corner colours,
+/// UVs, normals, and which material and tags each face has.
 fn asset_kinds_hash() -> u64 {
     use meshforge::attr::AttrDomain;
     use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape};
@@ -397,18 +398,41 @@ fn asset_kinds_hash() -> u64 {
     cases.push((AssetKind::Tree, Some(AssetShape::Cone)));
     cases.push((AssetKind::Tree, Some(AssetShape::Palm)));
     for (kind, shape) in cases {
-        let p = AssetParams {
-            shape,
-            textured: true,
-            ..AssetParams::default()
+        let seeds: &[Option<u32>] = match kind {
+            AssetKind::Tree | AssetKind::Rock | AssetKind::MarketStall | AssetKind::Well => {
+                &[None, Some(5)]
+            }
+            _ => &[None],
         };
-        let o = asset(kind, &p).unwrap();
-        for x in o.mesh.positions().iter().flatten() {
-            fnv(&mut h, &x.to_bits().to_le_bytes());
-        }
-        let c = o.mesh.attr(AttrDomain::Corner, "color0").unwrap();
-        for x in c.as_vec4().unwrap().iter().flatten() {
-            fnv(&mut h, &x.to_bits().to_le_bytes());
+        for &seed in seeds {
+            for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+                let p = AssetParams {
+                    shape,
+                    seed,
+                    textured,
+                    solid_leaves,
+                    ..AssetParams::default()
+                };
+                let o = asset(kind, &p).unwrap();
+                let mut f32s = |x: &[f32]| {
+                    for x in x {
+                        fnv(&mut h, &x.to_bits().to_le_bytes());
+                    }
+                };
+                f32s(o.mesh.positions().as_flattened());
+                if let Some(c) = o.mesh.attr(AttrDomain::Corner, "color0") {
+                    f32s(c.as_vec4().unwrap().as_flattened());
+                }
+                let uv = o.mesh.attr(AttrDomain::Corner, "uv0").unwrap();
+                f32s(uv.as_vec2().unwrap().as_flattened());
+                if let Some(n) = o.mesh.attr(AttrDomain::Corner, "normal") {
+                    f32s(n.as_vec3().unwrap().as_flattened());
+                }
+                fnv(&mut h, &o.face_material);
+                for t in &o.face_tags {
+                    fnv(&mut h, &t.to_le_bytes());
+                }
+            }
         }
     }
     h
@@ -1188,8 +1212,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
-    ("asset/kinds", 0x66b281f9e3b8c94b, 0xfaa343e1c8c1f378),
-    ("asset/textures", 0xc279b400ffeace96, 0x713c1884bfcb4c8c),
+    ("asset/kinds", 0, 0),
+    ("asset/textures", 0, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {

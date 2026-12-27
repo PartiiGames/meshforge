@@ -178,7 +178,17 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         (seg / 2).max(6),
     );
     // A six-sided lantern: panes leaning out, bars on their edges.
-    b.part(&["lamp"], LAMP_LIGHT);
+    // The flat look has no shading to show its shape: a brighter colour.
+    let light = if b.textured {
+        LAMP_LIGHT
+    } else {
+        AssetMaterial {
+            color: [1.0, 0.85, 0.55, 1.0],
+            emissive: Some([1.0, 0.75, 0.4]),
+            ..LAMP_LIGHT
+        }
+    };
+    b.part(&["lamp"], light);
     turned(b, &[[0.4, 0.786], [0.6, 0.905]], 6);
     b.part(&["lamp"], METAL);
     let k = 0.045 * sx.min(sz);

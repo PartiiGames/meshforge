@@ -5,7 +5,7 @@
     {"name": "rid", "layers": [{"pattern": {"type": "noise", "scale": 4, "detail": 5, "roughness": 0.55, "fractal": "ridged"}, "levels": [0.2, 1.6]}]},
     {"name": "chips", "layers": [{"pattern": {"type": "voronoi", "scale": 5, "feature": "cell", "randomness": 1.0}}]},
     {"name": "cracks", "layers": [{"pattern": {"type": "voronoi", "scale": 3, "feature": "edge", "randomness": 1.0}, "levels": [0, 0.045]}]},
-    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "n"}}, {"pattern": {"type": "field", "name": "rid"}, "opacity": 0.35}, {"pattern": {"type": "field", "name": "chips"}, "opacity": 0.3}, {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.45}]}
+    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "n"}}, {"pattern": {"type": "field", "name": "rid"}, "opacity": 0.35}, {"pattern": {"type": "field", "name": "chips"}, "opacity": 0.3}, {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.1}]}
   ],
   "base_color": [
     {"field": "h", "ramp": [{"pos": 0, "color": "#585450"}, {"pos": 0.45, "color": "#98928c"}, {"pos": 1, "color": "#cec9c1"}]}

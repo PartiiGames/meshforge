@@ -338,7 +338,9 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     let band_x = 0.52 * hx;
     for (y0, y1) in [(0.0, bw), (yl - bw, yl - 0.004 * h)] {
         for s in [-1.0f32, 1.0] {
-            let (a, c) = (s * hz, s * (hz - 1.6 * mt));
+            // The hinges lie on the upper band at the back.
+            let z = if s < 0.0 && y0 > 0.0 { hz - 0.07 * mt } else { hz };
+            let (a, c) = (s * z, s * (hz - 1.6 * mt));
             b.cuboid([-hx, y0, a.min(c)], [hx, y1, a.max(c)]);
             let (a, c) = (s * (hx - 0.04 * mt), s * (hx - 1.6 * mt));
             b.cuboid(

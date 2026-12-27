@@ -887,7 +887,6 @@ mod tests {
     /// Too costly at an extreme, and nothing else: (kind, change, checks).
     const COSTLY: &[(&str, &str, &[&str])] = &[
         ("fence", "panels 32", &["triangles"]),
-        ("house", "floors 4", &["triangles"]),
         ("potion_bottle", "segments 128", &["triangles"]),
         ("shield", "segments 128", &["triangles"]),
     ];

@@ -104,6 +104,8 @@ pub mod triangulate;
 pub(crate) mod util;
 mod vertex_color;
 
+#[cfg(all(feature = "command", feature = "texgen"))]
+pub(crate) use asset::LEAVES as ASSET_LEAVES;
 pub use asset::{
     asset, predict_asset_faces, AssetKind, AssetMaterial, AssetOutput, AssetParams, AssetShape,
     RoofStyle,

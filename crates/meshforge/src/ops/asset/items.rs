@@ -23,6 +23,16 @@ const POTION: AssetMaterial = AssetMaterial {
     roughness: 0.2,
     emissive: Some([0.05, 0.002, 0.07]),
 };
+/// [`BOTTLE_GLASS`] and [`POTION`] in the flat look.
+const BOTTLE_GLASS_FLAT: AssetMaterial = AssetMaterial {
+    color: [0.75, 0.9, 0.95, 0.35],
+    ..BOTTLE_GLASS
+};
+const POTION_FLAT: AssetMaterial = AssetMaterial {
+    color: [0.6, 0.08, 0.7, 1.0],
+    emissive: Some([0.25, 0.02, 0.3]),
+    ..POTION
+};
 const STEEL: AssetMaterial = AssetMaterial {
     name: "steel",
     color: [0.62, 0.64, 0.67, 1.0],
@@ -83,7 +93,9 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         .chain(NECK.iter())
         .map(|q| [q[0], q[1] * h])
         .collect();
-    b.part(&["bottle"], BOTTLE_GLASS);
+    let look = |b: &Builder, t, flat| if b.textured { t } else { flat };
+    let mat = look(b, BOTTLE_GLASS, BOTTLE_GLASS_FLAT);
+    b.part(&["bottle"], mat);
     b.lathe(&prof, seg, false, 0.0, 0.0, sx, sz);
     if fill > 0.0 {
         // The body, a little smaller and raised off the bottom, cut at
@@ -105,7 +117,8 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
                 break;
             }
         }
-        b.part(&["liquid"], POTION);
+        let mat = look(b, POTION, POTION_FLAT);
+        b.part(&["liquid"], mat);
         let m = b.mark();
         b.lathe(&liq, seg, false, 0.0, 0.0, sx, sz);
         // Deeper towards the bottom.
@@ -286,7 +299,8 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         faces.push(vec![30 + i, 30 + j, 40]);
     }
     let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
-    b.part(&["blade"], STEEL);
+    let edge = if b.textured { STEEL } else { METAL };
+    b.part(&["blade"], edge);
     let f0 = b.face_mark();
     b.solid(&pts, &refs);
     // Ground lengthwise: the scratches run along the blade.
@@ -326,7 +340,8 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
         section(0.84, 0.36 * t),
     ]);
     b.box_uvs(f0..b.face_mark());
-    b.part(&["head"], STEEL);
+    let edge = if b.textured { STEEL } else { METAL };
+    b.part(&["head"], edge);
     let f0 = b.face_mark();
     b.loft(&[
         section(0.8, 0.3 * t),
@@ -397,7 +412,8 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         .collect();
     b.loft(&wrap);
     // A steel wedge spreads the handle in the eye.
-    b.part(&["head"], STEEL);
+    let edge = if b.textured { STEEL } else { METAL };
+    b.part(&["head"], edge);
     b.cuboid(
         [xh - 0.24 * t, h - 0.2 * he, -0.16 * hzh],
         [xh + 0.24 * t, h, 0.16 * hzh],

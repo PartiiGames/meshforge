@@ -74,6 +74,8 @@ pub(crate) struct Builder {
     pub(crate) min_half: f32,
     /// Textured look: tones and shading as vertex colours, leaf cards.
     pub(crate) textured: bool,
+    /// Foliage as cards for the cut-out leaf atlas.
+    pub(crate) cards: bool,
     shell_start: usize,
     shells: usize,
     pub(crate) warnings: Vec<String>,
@@ -470,7 +472,19 @@ impl Builder {
             let (off, _) = self.board();
             let f0 = self.faces.len();
             self.loft(&[lift(y0, 0.0), lift(y1 - c * rx.min(rz), 0.0), lift(y1, c)]);
+            // On the rim the grain runs around the edge.
+            let rim = self.uvs[f0..].to_vec();
             self.grain_uvs(f0, [1.0, 0.0, 0.0], off);
+            for (f, uv) in (f0..self.faces.len()).zip(rim) {
+                let pts: Vec<P3> = self.faces[f]
+                    .iter()
+                    .map(|&i| self.pos[i as usize])
+                    .collect();
+                let n = newell(&pts);
+                if n[1].abs() < 0.5 * len3(n) {
+                    self.uvs[f] = uv.iter().map(|q| [q[1], q[0]]).collect();
+                }
+            }
         }
     }
 
@@ -548,17 +562,18 @@ impl Builder {
         self.end_shell();
     }
 
-    /// UVs of a frond: a [`Builder::loft`] of `m + 1` sections of `n`
-    /// points begun at vertex `v0` and face `f0`, showing `rect` with `u`
-    /// along it and `v` across.
-    pub(crate) fn frond_uvs(&mut self, f0: usize, v0: usize, n: usize, m: usize, rect: [f32; 4]) {
+    /// UVs of a frond: a [`Builder::loft`] of `m + 1` sections of four
+    /// points (side, top of the rib, other side, its underside) begun at
+    /// vertex `v0` and face `f0`, showing `rect` with `u` along it and `v`
+    /// across.
+    pub(crate) fn frond_uvs(&mut self, f0: usize, v0: usize, m: usize, rect: [f32; 4]) {
         for f in f0..self.faces.len() {
             for (k, &v) in self.faces[f].iter().enumerate() {
                 let i = v as usize - v0;
-                let (s, a) = ((i / n) as f32 / m as f32, (i % n) as f32 / (n - 1) as f32);
+                let (s, a) = ((i / 4) as f32 / m as f32, [0.0, 0.5, 1.0, 0.5][i % 4]);
                 if f >= self.faces.len() - 2 {
                     // The ends show an empty corner of the picture.
-                    let q = [0.01 + 0.02 * a, 0.01 + 0.02 * (2.0 * a - 1.0).abs()];
+                    let q = [0.01 + 0.02 * a, 0.01 + 0.01 * (i % 4) as f32];
                     self.uvs[f][k] = [rect[0] + q[0], rect[1] + q[1]];
                     continue;
                 }
