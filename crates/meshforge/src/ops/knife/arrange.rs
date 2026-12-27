@@ -410,9 +410,10 @@ pub(super) fn split_segments(
                     let (a, b) = (pts[s.0 as usize], pts[s.1 as usize]);
                     let (r, d) = nearest_on_seg(a, b, pts[n as usize]);
                     if d <= eps {
+                        // Counted beside an end too: the two may cross there.
                         touch = true;
+                        work.crossing()?;
                         if r > 0.0 && r < 1.0 {
-                            work.crossing()?;
                             on[k].push((r, n));
                         }
                     }

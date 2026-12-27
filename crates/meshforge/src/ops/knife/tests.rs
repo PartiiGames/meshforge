@@ -951,7 +951,8 @@ fn many_outlines_in_one_face() {
 #[test]
 fn random_small_cuts_end_and_stay_within_the_prediction() {
     let rounds = std::env::var("KNIFE_ROUNDS").map_or(3000, |x| x.parse().unwrap());
-    for round in 0..rounds {
+    // 20,944: two pieces crossing right beside their ends.
+    for round in (0..rounds).chain([20_944]) {
         let mut seed = 0x9e37_79b9u32.wrapping_mul(round + 1) | 1;
         let mut rnd = move |n: u32| {
             seed ^= seed << 13;
