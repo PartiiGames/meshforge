@@ -101,7 +101,7 @@ pub(super) fn eye_color(l: &Layout, c: &Coat, p: Vec3) -> Rgb {
     let pupil = match l.species {
         Species::Cat => ((x / 0.20) * (x / 0.20) + (y / 0.60) * (y / 0.60)).sqrt(),
         Species::Horse => ((x / 0.60) * (x / 0.60) + (y / 0.38) * (y / 0.38)).sqrt(),
-        _ => rad / 0.46,
+        _ => rad / 0.55,
     };
     let iris_r = if l.species == Species::Cat { 0.92 } else { 0.84 };
     // Lighter towards the bottom of the iris, as light falls through it.
@@ -232,7 +232,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     if l.species == Species::Cat && c.pattern == CoatPattern::Stripes {
         let pale = mix(c.c1, [1.0, 0.95, 0.88], 0.72);
         let b = step(0.22, 0.05, t) * step(0.2, -0.3, n[1]) * torso * (1.0 - leg);
-        let chin = step(0.018, 0.000, h[1]) * step(0.15, 0.20, h[2]) * on_head;
+        let chin = step(0.030, 0.012, h[1] + 0.25 * h[0].abs()) * step(0.15, 0.20, h[2]) * on_head;
         let paws = step(l.wrist_y * 0.60, l.wrist_y * 0.45, p[1]);
         k = mix(k, pale, b.max(chin).max(0.7 * front).max(paws));
     }
@@ -289,6 +289,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
                 let inner = step(0.55, 0.88, open) * on;
                 let pink = mix([0.80, 0.55, 0.48], scale(c.c1, 0.9), 0.35);
                 k = mix(k, pink, inner * 0.85);
+                strand *= 1.0 - 0.8 * inner;
                 if l.species == Species::Fox {
                     k = mix(k, dark, step(0.0, -0.4, open) * on * 0.9);
                 }
@@ -300,8 +301,20 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             let (a, b) = (prim(l.parts.muzzle), prim(l.parts.muzzle - 1));
             let w = 0.0050;
             let line = step(w, w * 0.4, (a - b).abs()) * step(-0.05, 0.12, fz) * step(0.030, 0.015, a.min(b));
-            k = mix(k, scale(dark, 0.75), line * 0.9);
-            if l.foot == Foot::Paw {
+            if l.species == Species::Cat {
+                // Two small curves under the nose, ends up.
+                let x = h[0].abs();
+                let nose = l.head.to_head(l.field.prims[l.parts.nose].center());
+                let y0 = nose[1] - 0.030;
+                let u = (x - 0.017) / 0.017;
+                let y = y0 - 0.007 * (1.0 - u * u);
+                let mouth = step(0.0032, 0.0014, (h[1] - y).abs()) * step(0.040, 0.034, x);
+                let split = step(0.0030, 0.0014, x) * step(y0 - 0.002, y0 + 0.001, h[1]) * step(nose[1], nose[1] - 0.004, h[1]);
+                k = mix(k, scale(dark, 0.9), mouth.max(split) * 0.85 * step(0.10, 0.18, h[2]));
+            } else {
+                k = mix(k, scale(dark, 0.75), line * 0.9);
+            }
+            if matches!(l.species, Species::Dog | Species::Fox) {
                 let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1]) * step(-0.045, -0.030, h[1]);
                 k = mix(k, scale(dark, 0.75), split * 0.8);
             }

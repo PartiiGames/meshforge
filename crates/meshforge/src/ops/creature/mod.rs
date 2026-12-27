@@ -384,7 +384,10 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
     let mut w: Vec<Vec<f32>> = map_n(heat.len(), |v| {
         let p = scale(pos[v], u);
         let d = |i: usize| l.field.prims[i].eval(p);
-        let limb = [d(l.parts.limbs[0]), d(l.parts.limbs[1])];
+        let (f0, f1) = l.parts.feet;
+        let fm = (f0 + f1) / 2;
+        let foot = |r: std::ops::Range<usize>| if p[1] < 0.2 { r.map(d).fold(f32::MAX, f32::min) } else { f32::MAX };
+        let limb = [d(l.parts.limbs[0]).min(foot(f0..fm)), d(l.parts.limbs[1]).min(foot(fm..f1))];
         let mass = [d(l.parts.masses[0]).min(limb[0]), d(l.parts.masses[1]).min(limb[1])];
         let mut row = vec![0.0f32; nj];
         let mut lost = 0.0;

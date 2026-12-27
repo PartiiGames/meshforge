@@ -606,7 +606,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     };
     prims.push(snout(h.jaw, 0.030));
     let muzzle = prims.len();
-    prims.push(snout(h.muzzle, 0.012));
+    prims.push(snout(h.muzzle, if spec.species == Species::Cat { 0.040 } else { 0.012 }));
     prims.push(blob(h.brow.0, h.brow.1, 0.035, true));
     let nose = prims.len();
     let nc = [h.nose.0[0], h.nose.0[1], stretch(h.nose.0[2])];
@@ -626,8 +626,8 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     prims.push(Prim::blob_axes(ecb, scale([er * 1.30, er * 1.18, er * 0.92], hs), ax, 0.030 * hs, true));
     prims.push(
         Prim::blob_axes(
-            add(ecb, scale(gaze, er * 0.95 * hs)),
-            scale([er * 1.02, er * 0.88, er * 0.95], hs),
+            add(ecb, add(scale(gaze, er * 0.95 * hs), scale(gy, -0.05 * er * hs))),
+            scale([er * 1.02, er * 0.84, er * 0.95], hs),
             ax,
             0.006 * hs,
             true,
