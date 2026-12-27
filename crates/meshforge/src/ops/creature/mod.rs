@@ -593,7 +593,7 @@ fn limit_slope(w: &mut [Vec<f32>], tris: &[u32], len: &[[f32; 3]]) {
             [0, 1, 2].map(|k| {
                 let (a, b) = (tris[3 * i + k] as usize, tris[3 * i + (k + 1) % 3] as usize);
                 let d = 0.5 * w[a].iter().zip(&w[b]).map(|(x, y)| (x - y).abs()).sum::<f32>();
-                let most = 0.08 + 5.0 * len[i][k];
+                let most = 0.06 + 3.0 * len[i][k];
                 if d > most { 1.0 - most / d } else { 0.0 }
             })
         });
