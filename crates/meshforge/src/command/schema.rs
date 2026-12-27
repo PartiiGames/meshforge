@@ -1025,7 +1025,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "displace",
-        summary: "Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); deterministic on every platform.",
+        summary: "Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); the same seed gives the same shape on every run.",
         fields: &[
             OBJECT,
             Field::req("noise", "object", "Noise settings ({} for all defaults).").children(&[

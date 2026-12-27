@@ -69,9 +69,9 @@ main{overflow-wrap:break-word}
 <li><b>61x</b><span>less memory at start-up: 4.5 MB against 274.8 MB</span></li>
 <li><b>1.62x</b><span>less memory per operation on average; less on 26 of 36</span></li>
 </ul>
-<p>Slower than Blender: <code>uv_unwrap_pack_high</code> (0.66x), three of the small <code>uv_unwrap</code> rows (0.93x each) and <code>decimate_10pct_guard</code> (0.99x). Ten rows use more memory than Blender: the eight UV unwrap and UV project rows (<code>uv_unwrap_pack</code>, <code>uv_unwrap_pack_high</code>, the four small <code>uv_unwrap</code> rows, <code>uv_project_pack</code>, <code>uv_project_body</code>), <code>sweep_pipe_knot</code> (0.82x) and <code>decimate_10pct_guard</code> (0.995x). Every row, slow ones included, is on the <a href="https://github.com/PartiiGames/meshforge#benchmarks-against-blender">full board</a> (<a href="https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-568f752/board.md">numbers</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-568f752/footprint.md">footprint</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/bench-blender/README.md">method</a>).</p>
+<p>Slower than Blender: <code>uv_unwrap_pack_high</code> (0.66x), three of the small <code>uv_unwrap</code> rows (0.93x each) and <code>decimate_10pct_guard</code> (0.99x). UV unwrapping speed varies a lot between machines: the <a href="https://github.com/PartiiGames/meshforge#board-note">note</a> gives the range. Ten rows use more memory than Blender: the eight UV unwrap and UV project rows (<code>uv_unwrap_pack</code>, <code>uv_unwrap_pack_high</code>, the four small <code>uv_unwrap</code> rows, <code>uv_project_pack</code>, <code>uv_project_body</code>), <code>sweep_pipe_knot</code> (0.82x) and <code>decimate_10pct_guard</code> (0.995x). Every row, slow ones included, is on the <a href="https://github.com/PartiiGames/meshforge#benchmarks-against-blender">full board</a> (<a href="https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-568f752/board.md">numbers</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-568f752/footprint.md">footprint</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/bench-blender/README.md">method</a>).</p>
 <p><a href="img/board.png"><img src="img/board.png" width="1920" height="1060" loading="lazy" alt="Bar chart: meshforge against headless Blender 5.0.1, speed-up and peak memory per operation; rows where meshforge is slower or uses more memory are orange"></a></p>
-<p><strong>Measured on main (568f752); 0.5.0 includes these changes (0.4.0 is slower on some rows).</strong></p>
+<p><strong>Measured on main (568f752); 0.5.0 and later include these changes (0.4.0 is slower on some rows).</strong></p>
 <p>A newer board measured at d298a96c on smaller VMs (4 vCPU instead of 16) covers 81 cases instead of 37, so it is not a like-for-like comparison with this one; it is in the <a href="https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-d298a96/board.md">repository</a> with every slower and unmeasured row listed. The headline here stays on the 568f752 board until both commits are measured on the same VMs.</p>
 <p class="small">Board: meshforge at commit 568f752 against headless Blender 5.0.1 (<code>blender -b</code>), on two boat.dev xlarge VMs (16 vCPU, AMD EPYC), 4 threads on each side, Blender and meshforge back to back on the same VM for every row, 4 paired rounds per VM, median of 8. Memory per operation is each op's own peak, measured in a fresh process. Footprint: meshforge at 568f752 (version 0.4.0 on main) against Blender 5.0.1 on x86_64 Linux, median of 3 runs; memory is max RSS. Synthetic and CC0 inputs only.</p>
 </section>
@@ -115,25 +115,26 @@ meshforge preview crate.glb -o crate.png --style beauty</code></pre>
 <h2>What it does</h2>
 <div class="table"><table>
 <tbody>
-<tr><th>Edit ops</th><td>extrude, inset, loop cut, bevel (edges and vertices), Catmull-Clark subdivide, mirror, merge by distance, displace, transform, join, duplicate; linear, radial and grid arrays</td></tr>
+<tr><th>Edit ops</th><td>extrude, inset, loop cut, bevel (edges and vertices), Catmull-Clark subdivide, mirror, merge by distance, displace, transform, join, duplicate; linear, radial and grid arrays; bisect, bridge, fill, dissolve, smooth, separate, triangulate, symmetrize, convex hull, spin, screw</td></tr>
 <tr><th>Shapes</th><td>primitives; sweep, pipe, revolve (lathe), loft; helix and thread; 3D text in a built-in font or a TrueType font</td></tr>
 <tr><th>Booleans</th><td>union, difference, intersection with exact predicates; watertight output</td></tr>
-<tr><th>Modifiers</th><td>a non-destructive stack: subdivide, mirror, bevel, array, solidify</td></tr>
+<tr><th>Modifiers</th><td>a non-destructive stack: subdivide, mirror, bevel, array, solidify, wireframe, boolean, shrinkwrap, simple deform, lattice, wave, weld, smooth, cast</td></tr>
 <tr><th>UVs</th><td>unwrap (LSCM and ARAP charts, or fast planar projection) and packing</td></tr>
 <tr><th>Decimate</th><td>quadric edge collapse that carries UV seams, normals, colours and skin weights</td></tr>
 <tr><th>Rigging</th><td>skeletons, automatic skin weights (bone heat), weight transfer, posing</td></tr>
 <tr><th>Placement and fit</th><td>rest objects on surfaces, align, check contacts and floating parts; shrinkwrap, snap to surface, poke-through checks</td></tr>
 <tr><th>Session</th><td>undo and redo, named checkpoints, face budgets, tags and selectors, area, volume and closedness queries</td></tr>
 <tr><th>Files</th><td>glTF 2.0 in and out (.glb, .gltf), STL in and out, OBJ in, meshopt-compressed glTF in</td></tr>
-<tr><th>Preview</th><td>a CPU renderer that writes four views to one PNG</td></tr>
+<tr><th>Preview</th><td>a CPU renderer that writes four textured views to one PNG</td></tr>
+<tr><th>Finished models</th><td><code>make</code> turns one JSON recipe (16 ready-made kinds, or your own commands) into a model, a far version, a picture and a check; <code>check</code> tells if a model is ready for a game</td></tr>
 <tr><th>Experimental</th><td><span class="exp">may change</span> garment fitting, face refinement, hair cards and their metrics</td></tr>
 </tbody></table></div>
-<p>Details per release: <a href="https://github.com/PartiiGames/meshforge/blob/main/README.md#what-is-in-050">what is in 0.5.0</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/CHANGELOG.md">changelog</a>.</p>
+<p>Details per release: <a href="https://github.com/PartiiGames/meshforge/blob/main/README.md#what-is-in-060">what is in 0.6.0</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/CHANGELOG.md">changelog</a>.</p>
 </section>
 
 <section id="browser">
 <h2>In the browser</h2>
-<p>The same JSON commands run as WebAssembly, on the CPU, with no GPU needed: <a href="https://github.com/PartiiGames/meshforge/tree/main/crates/meshforge-wasm"><code>meshforge-wasm</code></a> (wasm-bindgen; <code>cargo add meshforge-wasm</code>) and an ES-module runtime with workers and three.js buffers in <a href="https://github.com/PartiiGames/meshforge/tree/main/web/runtime"><code>web/runtime</code></a>. The main wasm module is 3.02 MB, 0.97 MB gzipped. A batch that works in the CLI runs unchanged in a browser tab. Guide: <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/partii-runtime.md">browser and node runtime</a>.</p>
+<p>The same JSON commands run as WebAssembly, on the CPU, with no GPU needed: <a href="https://github.com/PartiiGames/meshforge/tree/main/crates/meshforge-wasm"><code>meshforge-wasm</code></a> (wasm-bindgen; <code>cargo add meshforge-wasm</code>) and an ES-module runtime with workers and three.js buffers in <a href="https://github.com/PartiiGames/meshforge/tree/main/web/runtime"><code>web/runtime</code></a>. The main wasm module is about 5.9 MB, 2.1 MB gzipped. A batch that works in the CLI runs unchanged in a browser tab. Guide: <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/partii-runtime.md">browser and node runtime</a>.</p>
 </section>
 
 <section id="licence">

@@ -10,7 +10,7 @@ meshforge info crate.glb --text
 meshforge ops --text                          # every op name; add OP names for their fields (short; --long: in full)
 ```
 
-Subcommands: `apply` (run JSON commands; `--session file.mfs` keeps state between calls), `preview` (CPU-rendered PNG contact sheet), `info`, `validate`, `ops`, `weights` (automatic skin weights), `transfer` (weight transfer). `apply`, `info`, `validate` and `ops` print one JSON object on stdout; exit codes are 0 ok, 1 command error, 2 usage error.
+Subcommands: `apply` (run JSON commands; `--session file.mfs` keeps state between calls), `preview` (CPU-rendered PNG contact sheet, textures included), `make` (one JSON recipe to a finished model with a far version, a picture and a check), `check` (is a model ready for a game?), `info`, `validate`, `ops`, `weights` (automatic skin weights), `transfer` (weight transfer). `apply`, `info`, `validate` and `ops` print one JSON object on stdout; exit codes are 0 ok, 1 command error, 2 usage error, and 3 from `make` and `check` when a check failed.
 
 Cargo features: `parallel` (default; multithreaded kernels via rayon) and `experimental` (default; hidden `face-corner-metrics` and `hair-*` subcommands of one character pipeline, not part of the stable CLI). `cargo install meshforge-cli --no-default-features` gives a single-threaded build without them.
 
