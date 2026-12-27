@@ -1688,9 +1688,10 @@ fn run_case(
         }
         res["times_ms"] = json!(times);
         res["extra"] = extra;
-        if repeat > 0 && case["phase"] == "edit-c" {
-            let x = edit_c::through_json(&op, &op_params(case), input, &base, warmup, repeat)?;
-            res["json"] = x;
+        if repeat > 0 && (case["phase"] == "edit-c" || edit_c::BOARD_OPS.contains(&op.as_str())) {
+            let (p, x) = (op_params(case), gen.uv_extras.as_ref());
+            res["json"] =
+                edit_c::through_json(&op, &p, input, &base, x, &out, warmup, repeat)?;
         }
         Ok(())
     })();

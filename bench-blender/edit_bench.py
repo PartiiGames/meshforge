@@ -108,32 +108,7 @@ class Bisect(_EditModeOp):
             raise RuntimeError("mesh.bisect returned %r" % (r,))
 
 
-class ZeroOnAPatch:
-    """The zero-effect call of an operator that needs something to work on:
-    the same call on a small separate part (`patch`) added to the mesh,
-    only that part selected (both untimed)."""
-
-    zero_what = "the same call on a separate patch of 4 quads in the same mesh"
-
-    def patch(self, bm):
-        """A 2 x 2 quad patch off the surface; selects what `run` works on."""
-        v = [bm.verts.new((9.0 + 0.1 * (k % 3), 9.0 + 0.1 * (k // 3), 0.0)) for k in range(9)]
-        for a in (0, 1, 3, 4):
-            bm.faces.new((v[a], v[a + 1], v[a + 4], v[a + 3])).select_set(True)
-
-    def prepare_zero(self, i):
-        self.prepare(i)
-        bpy.ops.mesh.select_all(action="DESELECT")
-        bm = bmesh.from_edit_mesh(self.obj.data)
-        self.patch(bm)
-        bmesh.update_edit_mesh(self.obj.data)
-
-    def zero(self):
-        self.run()
-
-    def finish_zero(self):
-        bpy.ops.object.mode_set(mode="OBJECT")
-        bb.remove_object(self.obj)
+ZeroOnAPatch = bb.ZeroOnAPatch
 
 
 class _BoundaryOp(_EditModeOp):

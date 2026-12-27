@@ -747,6 +747,50 @@ def write_bm(path, bm):
 #                  writes the result mesh (write_meshfile) for bench-quality
 # --------------------------------------------------------------------------
 
+class ZeroOnAPatch:
+    """The zero-effect call of an operator that needs something to work on:
+    the same call on a small separate part (`patch`) added to the mesh,
+    only that part selected (both untimed)."""
+
+    zero_what = "the same call on a separate patch of 4 quads in the same mesh"
+    zero_result = None
+    zero_touched = None
+
+    def patch(self, bm):
+        """A 2 x 2 quad patch off the surface; selects what `run` works on."""
+        v = [bm.verts.new((9.0 + 0.1 * (k % 3), 9.0 + 0.1 * (k // 3), 0.0)) for k in range(9)]
+        for a in (0, 1, 3, 4):
+            f = bm.faces.new((v[a], v[a + 1], v[a + 4], v[a + 3]))
+            f.select_set(True)
+            for layer in bm.loops.layers.uv.values():
+                for c in f.loops:
+                    c[layer].uv = (c.vert.co.x - 8.8, c.vert.co.y - 8.8)
+
+    def prepare_zero(self, i):
+        self.prepare(i)
+        bpy.ops.mesh.select_all(action="DESELECT")
+        me = self.obj.data
+        bm = bmesh.from_edit_mesh(me)
+        self.patch(bm)
+        bmesh.update_edit_mesh(me)
+
+    def zero(self):
+        self.zero_result = self.run()
+
+    def finish_zero(self):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        remove_object(self.obj)
+
+
+def active_uvs(me, loops):
+    """The first `loops` corners' UVs of the active layer (zeros without)."""
+    if me.uv_layers.active is None:
+        return np.zeros(loops * 2, dtype=np.float32)
+    uv = np.empty(len(me.loops) * 2, dtype=np.float32)
+    me.uv_layers.active.data.foreach_get("uv", uv)
+    return uv[:loops * 2]
+
+
 class ExtrudeFaces:
     impl = ("bmesh.ops.extrude_face_region + bmesh.ops.delete(original faces) + bmesh.ops.translate"
             " (what Extrude Faces Along Normals does, via bmesh)")
@@ -789,7 +833,7 @@ class ExtrudeFaces:
         return c, {}
 
 
-class ExtrudeFacesEditMode:
+class ExtrudeFacesEditMode(ZeroOnAPatch):
     impl = "bpy.ops.mesh.extrude_region_shrink_fatten (edit mode)"
 
     def __init__(self, base, case):
@@ -809,7 +853,7 @@ class ExtrudeFacesEditMode:
         bmesh.update_edit_mesh(self.obj.data)
 
     def run(self):
-        bpy.ops.mesh.extrude_region_shrink_fatten(
+        return bpy.ops.mesh.extrude_region_shrink_fatten(
             TRANSFORM_OT_shrink_fatten={"value": self.inner.dist, "use_even_offset": False})
 
     def dump(self, path):
@@ -934,6 +978,19 @@ class MergeByDistance:
     def run(self):
         bmesh.ops.remove_doubles(self.bm, verts=self.bm.verts, dist=self.dist)
 
+    zero_what = "the same call given only the 9 vertices of a separate patch in the same mesh (none merge)"
+
+    def prepare_zero(self, i):
+        self.prepare(i)
+        self.few = [self.bm.verts.new((9.0 + 0.1 * (k % 3), 9.0 + 0.1 * (k // 3), 0.0)) for k in range(9)]
+
+    def zero(self):
+        bmesh.ops.remove_doubles(self.bm, verts=self.few, dist=self.dist)
+
+    def finish_zero(self):
+        self.few = None
+        self.bm.free()
+
     def dump(self, path):
         write_bm(path, self.bm)
 
@@ -1026,7 +1083,7 @@ class GltfExport:
             pass
 
 
-class UvSmartProject:
+class UvSmartProject(ZeroOnAPatch):
     """uv_unwrap_pack, default impl: Smart UV Project (charts, flattening by
     projection and packing in one operator)."""
     impl = "bpy.ops.uv.smart_project (angle_limit 66 deg, margin_method FRACTION) in edit mode"
@@ -1046,7 +1103,7 @@ class UvSmartProject:
         return {k: v for k, v in kw.items() if k in props}
 
     def _smart(self):
-        bpy.ops.uv.smart_project(**self._filtered(
+        return bpy.ops.uv.smart_project(**self._filtered(
             bpy.ops.uv.smart_project, angle_limit=math.radians(self.angle_limit), margin_method="FRACTION",
             island_margin=self.margin, area_weight=self.area_weight, correct_aspect=True,
             scale_to_bounds=False))
@@ -1058,7 +1115,22 @@ class UvSmartProject:
         bpy.ops.mesh.select_all(action="SELECT")
 
     def run(self):
-        self._smart()
+        return self._smart()
+
+    def prepare_zero(self, i):
+        super().prepare_zero(i)
+        me = self.obj.data
+        bpy.ops.object.mode_set(mode="OBJECT")
+        self.own = len(self.base.loops)
+        self.before = active_uvs(me, self.own)
+        # (No uv.select_all here: it selects the mesh's own faces again.)
+        bpy.ops.object.mode_set(mode="EDIT")
+
+    def finish_zero(self):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        moved = active_uvs(self.obj.data, self.own) != self.before
+        self.zero_touched = int(moved.any() and moved.reshape(-1, 2).any(axis=1).sum())
+        remove_object(self.obj)
 
     def dump(self, path):
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -1142,7 +1214,7 @@ class UvSeamsUnwrap(UvSmartProject):
                                                 if case["input"]["params"].get("pins") else ""))
 
     def run(self):
-        bpy.ops.uv.unwrap(**self._filtered(bpy.ops.uv.unwrap, method=self.method, fill_holes=True,
+        return bpy.ops.uv.unwrap(**self._filtered(bpy.ops.uv.unwrap, method=self.method, fill_holes=True,
                                            correct_aspect=True, margin_method="FRACTION",
                                            margin=self.margin, iterations=self.iterations))
 
@@ -1163,7 +1235,7 @@ class UvMinimizeStretch(UvSmartProject):
         bpy.ops.uv.select_all(action="SELECT")
 
     def run(self):
-        bpy.ops.uv.minimize_stretch(**self._filtered(bpy.ops.uv.minimize_stretch, fill_holes=True,
+        return bpy.ops.uv.minimize_stretch(**self._filtered(bpy.ops.uv.minimize_stretch, fill_holes=True,
                                                      blend=0.0, iterations=self.iterations))
 
 
@@ -1182,10 +1254,15 @@ class UvLightmapPack(UvSmartProject):
         self.impl = ("bpy.ops.uv.lightmap_pack(PREF_CONTEXT='ALL_FACES', PREF_PACK_IN_ONE, "
                      "PREF_BOX_DIV=%d, PREF_MARGIN_DIV=%g) in edit mode" % (self.box_div, self.margin_div))
 
-    def run(self):
-        bpy.ops.uv.lightmap_pack(**self._filtered(
-            bpy.ops.uv.lightmap_pack, PREF_CONTEXT="ALL_FACES", PREF_PACK_IN_ONE=True,
+    def run(self, context="ALL_FACES"):
+        return bpy.ops.uv.lightmap_pack(**self._filtered(
+            bpy.ops.uv.lightmap_pack, PREF_CONTEXT=context, PREF_PACK_IN_ONE=True,
             PREF_NEW_UVLAYER=False, PREF_BOX_DIV=self.box_div, PREF_MARGIN_DIV=self.margin_div))
+
+    zero_what = "the same call with PREF_CONTEXT='SEL_FACES' (it packs ALL_FACES whatever is selected) on a separate patch of 4 quads"
+
+    def zero(self):
+        self.zero_result = self.run("SEL_FACES")
 
 
 class UvAlignRotation(UvSmartProject):
@@ -1203,7 +1280,7 @@ class UvAlignRotation(UvSmartProject):
         bpy.ops.uv.select_all(action="SELECT")
 
     def run(self):
-        bpy.ops.uv.align_rotation(**self._filtered(bpy.ops.uv.align_rotation, method="AUTO"))
+        return bpy.ops.uv.align_rotation(**self._filtered(bpy.ops.uv.align_rotation, method="AUTO"))
 
 
 class UvAverageIslandsScale(UvSmartProject):
@@ -1220,7 +1297,7 @@ class UvAverageIslandsScale(UvSmartProject):
         bpy.ops.uv.select_all(action="SELECT")
 
     def run(self):
-        bpy.ops.uv.average_islands_scale()
+        return bpy.ops.uv.average_islands_scale()
 
 
 class UvPackUdim(UvSmartProject):
@@ -1240,7 +1317,7 @@ class UvPackUdim(UvSmartProject):
         bpy.ops.uv.select_all(action="SELECT")
 
     def run(self):
-        bpy.ops.uv.pack_islands(**self._filtered(
+        return bpy.ops.uv.pack_islands(**self._filtered(
             bpy.ops.uv.pack_islands, udim_source="CLOSEST_UDIM", rotate=True, scale=True,
             margin_method="FRACTION", margin=self.margin))
 
@@ -3789,6 +3866,12 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     res.update(summarize(times))
     if zeros:
         res["zero_effect"] = {"what": op.zero_what, "median_ms": statistics.median(zeros), "times_ms": zeros}
+        # What the operator returned, and how many of the mesh's own corners
+        # got other UVs (UV operators; must be 0).
+        if getattr(op, "zero_result", None):
+            res["zero_effect"]["result"] = sorted(op.zero_result)[0]
+        if getattr(op, "zero_touched", None) is not None:
+            res["zero_effect"]["own_corners_changed"] = op.zero_touched
     if case.get("count_tolerance"):
         res["count_tolerance"] = case["count_tolerance"]
     exp = case.get("expect")

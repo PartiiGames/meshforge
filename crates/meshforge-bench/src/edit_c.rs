@@ -4,6 +4,7 @@
 //! generator, the element picks and the outlines mirror the ones in
 //! `bench-blender/edit_c_bench.py`.
 
+use crate::uvparity::UvExtras;
 use crate::{f, timed, u, Input, Runner};
 use meshforge::attr::{AttrData, AttrDomain, MATERIAL, UV0};
 use meshforge::ops::{
@@ -419,20 +420,35 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
 }
 
 /// The mesh as OBJ text in base64 (positions survive exactly).
-fn obj_base64(m: &Mesh) -> String {
+fn obj_base64(m: &Mesh, planar: bool) -> String {
     use std::fmt::Write;
     let mut t = String::new();
     for v in m.vertices() {
         let p = m.position(v);
         let _ = writeln!(t, "v {:?} {:?} {:?}", p[0], p[1], p[2]);
-        let _ = writeln!(t, "vt {:?} {:?}", p[0], p[1]);
-    }
-    for f in m.faces() {
-        t.push('f');
-        for v in m.face_vertices(f) {
-            let _ = write!(t, " {0}/{0}", v.raw() + 1);
+        if planar {
+            let _ = writeln!(t, "vt {:?} {:?}", p[0], p[1]);
         }
-        t.push('\n');
+    }
+    let uv = uvs(m, UV0);
+    let mut corner = 0;
+    for f in m.faces() {
+        let mut line = String::from("f");
+        for h in m.face_halfedges(f) {
+            let v = m.from_vertex(h).raw() + 1;
+            let _ = if planar {
+                write!(line, " {v}/{v}")
+            } else if let Some(uv) = uv {
+                // (OBJ is v up, the layer v down.)
+                let [x, y] = uv[h.index()];
+                let _ = writeln!(t, "vt {x:?} {:?}", 1.0 - y);
+                corner += 1;
+                write!(line, " {v}/{corner}")
+            } else {
+                write!(line, " {v}")
+            };
+        }
+        let _ = writeln!(t, "{line}");
     }
     const C: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(t.len() * 4 / 3 + 4);
@@ -451,11 +467,59 @@ fn obj_base64(m: &Mesh) -> String {
 
 /// The JSON commands that set case `op` up on object "m" and the ones that
 /// do it.
-fn as_commands(op: &str, p: &Value, q: &Value, m: &Mesh) -> Result<[Vec<Value>; 2], String> {
+fn as_commands(
+    op: &str,
+    p: &Value,
+    q: &Value,
+    m: &Mesh,
+    extras: Option<&UvExtras>,
+) -> Result<[Vec<Value>; 2], String> {
     let n = u(q, "n").unwrap_or(0);
     let factor = f(p, "factor", 0.5);
     let mut setup = Vec::new();
+    if let Some(x) = extras.filter(|_| op != "uv_lightmap_pack") {
+        setup.push(json!({"op": "mark_seam", "object": "m", "edges": x.seams}));
+        if !x.pin_vertices.is_empty() {
+            setup.push(json!({"op": "uv_pin", "object": "m", "vertices": x.pin_vertices}));
+        }
+    }
     let run = match op {
+        "extrude_faces" => {
+            let s = &p["face_set"];
+            let (i0, i1) = (u(s, "i_min")?, u(s, "i_max")?);
+            let fs: Vec<u32> = (u(s, "j_min")?..u(s, "j_max")?)
+                .flat_map(|j| (i0..i1).map(move |i| j * n + i))
+                .collect();
+            vec![json!({"op": "extrude", "object": "m", "faces": fs, "distance": p["distance"]})]
+        }
+        "merge_by_distance" => {
+            vec![json!({"op": "merge_by_distance", "object": "m", "distance": p["distance"]})]
+        }
+        "uv_unwrap_pack" => vec![json!({
+            "op": "uv_unwrap", "object": "m", "margin": p["margin"],
+            "quality": p["quality"].as_str().unwrap_or("standard"),
+        })],
+        "uv_project_pack" => vec![json!({
+            "op": "uv_unwrap", "object": "m", "method": "project", "margin": p["margin"],
+            "angle_limit_deg": p["angle_limit_deg"], "area_weight": p["area_weight"],
+        })],
+        "uv_seams_unwrap" | "uv_pin_reunwrap" => vec![json!({
+            "op": "uv_unwrap", "object": "m", "method": "seams", "margin": p["margin"],
+            "quality": p["quality"].as_str().unwrap_or("standard"),
+            "flatten": if p["method"] == "minimum_stretch" { "isometric" } else { "conformal" },
+        })],
+        "uv_relax" => {
+            vec![json!({"op": "uv_relax", "object": "m", "iterations": p["iterations"]})]
+        }
+        "uv_lightmap_pack" => vec![json!({
+            "op": "uv_lightmap", "object": "m", "islands": p["islands"],
+            "resolution": p["resolution"], "padding": p["padding"],
+        })],
+        "uv_align_rotation" => vec![json!({"op": "uv_align", "object": "m"})],
+        "uv_texel_equalise" => vec![json!({"op": "uv_texel", "object": "m", "mode": "equalize"})],
+        "uv_udim_pack" => vec![json!({
+            "op": "uv_udim", "object": "m", "assign": "keep", "margin": p["margin"],
+        })],
         "edge_slide" => {
             let k = u(p, "every")?;
             let minus = p["minus_x_columns"]
@@ -567,11 +631,17 @@ fn as_commands(op: &str, p: &Value, q: &Value, m: &Mesh) -> Result<[Vec<Value>; 
 
 /// The case through `Session::apply_json`, as an agent sends it: JSON
 /// parsing, the budget check, the undo state and the reply are all timed.
+///
+/// `library`: what the library call left; `output_differs` says how far the
+/// command's result is from it (0: the same).
+#[allow(clippy::too_many_arguments)]
 pub fn through_json(
     op: &str,
     p: &Value,
     input: &Value,
     base: &Mesh,
+    extras: Option<&UvExtras>,
+    library: &Mesh,
     warmup: usize,
     repeat: usize,
 ) -> Result<Value, String> {
@@ -588,20 +658,25 @@ pub fn through_json(
         }
     };
     let q = input.get("params").cloned().unwrap_or(json!({}));
-    let [setup, run] = as_commands(op, p, &q, base)?;
+    let [setup, run] = as_commands(op, p, &q, base, extras)?;
     let mut s = Session::new();
     send(
         &mut s,
         r#"{"op":"set_limits","max_faces":2000000,"max_total_faces":8000000}"#,
     )?;
-    let import = json!({"op": "import_obj", "name": "m", "data": obj_base64(base)});
+    let import = json!({"op": "import_obj", "name": "m", "data": obj_base64(base, extras.is_none() && !BOARD_OPS.contains(&op))});
     send(&mut s, &import.to_string())?;
     for c in &setup {
         send(&mut s, &c.to_string())?;
     }
+    let got = &s.object("m").ok_or("object lost")?.mesh;
+    if got.num_faces() != base.num_faces() || !got.vertices().eq(base.vertices()) {
+        return Err("the command's input is not the case's".into());
+    }
     let run: Vec<String> = run.iter().map(Value::to_string).collect();
     let mut times = Vec::new();
     let mut counts = Value::Null;
+    let mut differs = Value::Null;
     for i in 0..warmup + repeat {
         let (t, r) = timed(|| run.iter().try_for_each(|c| send(&mut s, c)));
         r?;
@@ -610,6 +685,9 @@ pub fn through_json(
         }
         let m = &s.object("m").ok_or("object lost")?.mesh;
         counts = json!({"verts": m.num_vertices(), "edges": m.num_edges(), "faces": m.num_faces()});
+        if i == 0 {
+            differs = difference(m, library);
+        }
         for _ in &run {
             send(&mut s, r#"{"op":"undo"}"#)?;
         }
@@ -622,5 +700,55 @@ pub fn through_json(
         "times_ms": times,
         "command_bytes": bytes,
         "output_counts": counts,
+        "output_differs": differs,
     }))
 }
+
+fn uvs<'a>(m: &'a Mesh, layer: &str) -> Option<&'a [[f32; 2]]> {
+    match m.attr(AttrDomain::Corner, layer) {
+        Some(AttrData::Vec2(d)) => Some(d),
+        _ => None,
+    }
+}
+
+/// The largest difference of a position and of a `uv0` / `uv1` value between
+/// two meshes with the same ids; null where they can't be compared.
+fn difference(a: &Mesh, b: &Mesh) -> Value {
+    let far = |x: &[f32], y: &[f32]| {
+        x.iter()
+            .zip(y)
+            .fold(0.0f32, |m, (p, q)| m.max((p - q).abs()))
+    };
+    if !a.vertices().eq(b.vertices()) || !a.faces().eq(b.faces()) {
+        return Value::Null;
+    }
+    let pos = a
+        .vertices()
+        .fold(0.0f32, |m, v| m.max(far(&a.position(v), &b.position(v))));
+    let uv = |layer: &str| {
+        let (x, y) = (uvs(a, layer)?, uvs(b, layer)?);
+        a.faces()
+            .flat_map(|f| a.face_halfedges(f).zip(b.face_halfedges(f)))
+            .try_fold(0.0f32, |m, (h, k)| {
+                (a.from_vertex(h) == b.from_vertex(k))
+                    .then(|| m.max(far(&x[h.index()], &y[k.index()])))
+            })
+    };
+    json!({"position": pos, "uv0": uv("uv0"), "uv1": uv("uv1")})
+}
+
+/// Board ops that are also timed as JSON commands: where Blender's side is
+/// an edit-mode operator, and the weld.
+pub const BOARD_OPS: &[&str] = &[
+    "extrude_faces",
+    "merge_by_distance",
+    "uv_unwrap_pack",
+    "uv_project_pack",
+    "uv_seams_unwrap",
+    "uv_pin_reunwrap",
+    "uv_relax",
+    "uv_lightmap_pack",
+    "uv_align_rotation",
+    "uv_texel_equalise",
+    "uv_udim_pack",
+];
