@@ -3,7 +3,7 @@
 //! too and takes its colours from the vertices.
 
 use super::layout::{at, Lay, Rect, ATLAS};
-use super::shell::{smooth, P2};
+use super::shell::{lerp, smooth, P2};
 
 /// Half the boot lid's width.
 const LID: f32 = 0.60;
@@ -63,6 +63,17 @@ impl Canvas {
     }
 }
 
+/// Rounds the corner `b` between `a` and `c` (a parabola).
+fn corner(a: P2, b: P2, c: P2) -> [P2; 6] {
+    std::array::from_fn(|i| {
+        let t = i as f32 / 5.0;
+        [0, 1].map(|k| {
+            let (u, v) = (lerp(a[k], b[k], t), lerp(b[k], c[k], t));
+            lerp(u, v, t)
+        })
+    })
+}
+
 /// A smooth line through points (Catmull-Rom).
 fn bend(p: &[P2]) -> Vec<P2> {
     let n = p.len();
@@ -94,26 +105,43 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
         let line = l.sill(l.nose()) + 0.052;
         c.shade(r, 0.975, |p| (l.front_px([0.0, line, 0.0])[1] - at::FRONT[1]) - (p[1] - r[1]));
     }
-    // A dark insert between the exhausts.
-    let m = l.rear_px([0.0, l.s.floor + 0.10, 0.0]);
-    let insert = |p| rounded(p, m, [0.70 * k, 0.115 * k], 0.05 * k);
-    c.shade(at::REAR, 0.975, insert);
+    // A dark insert around the exhausts; its ends slope down to the foot.
     let px = |x: f32, y: f32| l.rear_px([x, y, 0.0]);
+    let foot = l.sill(l.nose()) + 0.02;
+    let (o, p, q) = (px(0.0, 0.0)[0], px(0.58, foot + 0.165), px(0.74, foot));
+    c.shade(at::REAR, 0.975, |g| {
+        // Below its top and inside its sloping end.
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let n = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        let end = ((g[0] - p[0]) * d[1] - (g[1] - p[1]) * d[0]) / n;
+        (p[1] - g[1]).max(end).max(o - 4.0 - g[0])
+    });
+    // The boot lid, down to the bumper's ledge.
     let w = LID;
-    c.seam(at::REAR, &[px(w, 0.95), px(w, 0.80), px(w - 0.02, 0.56), px(w - 0.06, 0.545), px(0.0, 0.545)], false, 0.005 * k);
+    let y = lerp(l.sill(l.nose()), l.shoulder.at(-l.nose()), 0.60);
+    let mut lid = vec![px(w, 0.95), px(w, y + 0.05)];
+    lid.extend(corner([w, y + 0.05], [w, y], [w - 0.05, y]).map(|p| px(p[0], p[1])));
+    lid.push(px(0.0, y));
+    c.seam(at::REAR, &lid, false, 0.005 * k);
+    // The bonnet ends at the grille: its line meets the headlights.
+    let [a, e] = super::tub::bonnet_corner(l);
+    c.seam(at::FRONT, &[l.front_px(a), l.front_px(e)], false, 0.005 * k);
     // Headlight: a dark bowl, three lenses, a bright line under them.
     let r = at::HEAD;
     c.paint(r, |p| {
         let q = [(p[0] - r[0]) / r[2], (p[1] - r[1]) / r[3]];
         let mut v = 0.20 + 0.12 * q[1];
-        for (i, x) in [0.30, 0.56, 0.80].into_iter().enumerate() {
-            let h = [0.095, 0.24];
-            let e = rounded(q, [x, 0.42], h, 0.05) * 60.0;
-            let dot = ((q[0] - x) * (q[0] - x) * 5.0 + (q[1] - 0.42) * (q[1] - 0.42)).sqrt();
+        for (i, x) in [0.28, 0.60].into_iter().enumerate() {
+            let h = [0.12, 0.25];
+            let e = rounded(q, [x, 0.36], h, 0.10) * 60.0;
+            let dot = ((q[0] - x) * (q[0] - x) * 5.0 + (q[1] - 0.36) * (q[1] - 0.36)).sqrt();
             let lens = 0.72 + 0.28 * (1.0 - smooth(0.05, 0.2, dot)) - 0.06 * i as f32;
             v += (lens - v) * (0.5 - e).clamp(0.0, 1.0);
         }
-        let strip = rounded(q, [0.5, 0.86], [0.47, 0.085], 0.03) * 60.0;
+        // Along the bottom and up the outer side.
+        let strip = rounded(q, [0.5, 0.88], [0.47, 0.065], 0.03)
+            .min(rounded(q, [0.93, 0.56], [0.04, 0.38], 0.03))
+            * 60.0;
         v += (1.0 - v) * (0.5 - strip).clamp(0.0, 1.0);
         [v, v, (v * 1.03).min(1.0)]
     });
@@ -128,8 +156,15 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
         for (a, b) in v.iter_mut().zip([1.0, 0.16, 0.12]) {
             *a += (b - *a) * hot;
         }
-        let w = (0.5 - rounded(q, [0.27, 0.5], [0.09, 0.14], 0.04) * 60.0).clamp(0.0, 1.0);
+        let w = (0.5 - rounded(q, [0.5, 0.62], [0.24, 0.055], 0.03) * 60.0).clamp(0.0, 1.0);
         v.map(|a| a + (0.85 - a) * w)
+    });
+    let r = at::LENS;
+    c.paint(r, |p| {
+        let q = [p[0] - r[0] - 0.5 * r[2], p[1] - r[1] - 0.5 * r[3]];
+        let d = (q[0] * q[0] + q[1] * q[1]).sqrt() / 13.0;
+        let v = 1.0 - 0.72 * smooth(0.62, 0.72, d);
+        [v, v, (v * 1.03).min(1.0)]
     });
     let r = at::PLATE;
     c.paint(r, |p| {
@@ -200,25 +235,22 @@ fn side(c: &mut Canvas, l: &Lay) {
     for (i, w) in s.doors.windows(2).enumerate() {
         let (a, e) = (w[0], w[1]);
         let last = i + 2 == s.doors.len();
-        let mut p: Vec<P2> = vec![
-            [a - 0.02, top(a)],
-            [a, 0.62],
-            [a, low + 0.05],
-            [a - 0.05, low],
-        ];
+        let r = 0.075;
+        let mut p: Vec<P2> = vec![[a - 0.02, top(a)], [a, 0.62]];
+        p.extend(corner([a, low + r], [a, low], [a - r, low]));
         // The last door's rear edge follows the arch.
         let rear = s.axle[1] + l.arch_r + 0.075;
         if last && e < rear {
-            p.push([rear + 0.015, low]);
+            let q = [rear + 0.012, low];
+            p.extend(corner([q[0] + r, low], q, [q[0] - 0.012, low + 0.6 * r]));
             for k in 0..=6 {
                 let q = arch(1, 1.62 - 0.2 * k as f32);
-                if q[0] > e && q[1] > low {
+                if q[0] > e && q[1] > low + 0.6 * r {
                     p.push(q);
                 }
             }
         } else {
-            p.push([e + 0.04, low]);
-            p.push([e, low + 0.05]);
+            p.extend(corner([e + r, low], [e, low], [e, low + r]));
             p.push([e, 0.62]);
         }
         p.push([e - 0.02, top(e)]);
@@ -246,16 +278,16 @@ fn top(c: &mut Canvas, l: &Lay) {
     let r = at::TOP;
     let s = &l.s;
     let px = |x: f32, z: f32| l.top_px(x, z);
-    // Bonnet: a line along the wings to the nose; boot lid.
+    // Bonnet: a line along the wings to the inner end of the headlight;
+    // boot lid.
     let nose = l.nose();
     let w = s.belt_half - 0.02;
+    let end = super::tub::bonnet_corner(l)[0];
     let q = [
         px(w + 0.01, s.belt_z[1] - 0.25),
-        px(w - 0.02, s.axle[0]),
-        px(w - 0.10, nose - 0.48),
-        px(w - 0.20, nose - 0.36),
-        px(0.25, nose - 0.31),
-        px(0.0, nose - 0.30),
+        px(w - 0.01, s.axle[0] - 0.05),
+        px(lerp(w, end[0], 0.45), end[2] - 0.27),
+        px(end[0], end[2]),
     ];
     c.seam(r, &bend(&q), false, 0.75);
     let q = [

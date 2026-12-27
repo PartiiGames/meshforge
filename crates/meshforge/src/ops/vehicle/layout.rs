@@ -33,7 +33,9 @@ pub(super) mod at {
         [608.0, 880.0, 160.0, 144.0],
         [772.0, 880.0, 160.0, 144.0],
     ];
-    pub const GLASS: Rect = [936.0, 880.0, 88.0, 144.0];
+    pub const GLASS: Rect = [936.0, 880.0, 88.0, 96.0];
+    /// A headlight's lens.
+    pub const LENS: Rect = [936.0, 980.0, 88.0, 44.0];
 }
 
 /// One style's numbers, metres. `z` runs forward, `y` up from the ground.
@@ -60,10 +62,14 @@ pub(super) struct Style {
     /// Its half widths at the belt and at the roof.
     pub belt_half: f32,
     pub roof_half: f32,
-    /// Side window posts as shares of the side: start and end of the
-    /// glass, and `(centre, half width)` of the posts between.
-    pub glass: P2,
-    pub posts: Vec<P2>,
+    /// The side glass along the side, `(share, bottom, top)`, bottom and
+    /// top as shares of the height from belt to roof edge: one outline over
+    /// all panes. Every entry is a column of the near version.
+    pub glass: Vec<P3>,
+    /// Entries of `glass` the far version keeps.
+    pub glass_far: Vec<usize>,
+    /// Posts between the panes: the entry of `glass` each starts at.
+    pub posts: Vec<usize>,
     /// Front edges of the doors and the last door's rear edge, `z`.
     pub doors: Vec<f32>,
 }
@@ -99,8 +105,21 @@ pub(super) fn car() -> Style {
         roof_z: [-1.02, 0.10],
         belt_half: 0.785,
         roof_half: 0.60,
-        glass: [0.07, 0.845],
-        posts: vec![[0.42, 0.022], [0.725, 0.010]],
+        glass: vec![
+            [0.045, 0.06, 0.70],
+            [0.085, 0.05, 0.84],
+            [0.16, 0.05, 0.880],
+            [0.390, 0.05, 0.890],
+            [0.434, 0.05, 0.890],
+            [0.575, 0.05, 0.875],
+            [0.700, 0.05, 0.825],
+            [0.720, 0.05, 0.812],
+            [0.80, 0.05, 0.700],
+            [0.865, 0.06, 0.520],
+            [0.905, 0.09, 0.330],
+        ],
+        glass_far: vec![0, 2, 3, 4, 7, 10],
+        posts: vec![3, 6],
         doors: vec![0.86, -0.16, -1.08],
     }
 }

@@ -35,19 +35,24 @@ pub(super) const fn trim(tag: &'static str, color: P3) -> Look {
 
 /// Rows: share of the height, and how far the skin lies inside the widest
 /// line on the side, at the nose and at the tail.
+///
+/// The side bulges a little over the sill, runs in, and comes out again
+/// under one crease (row 8) that passes over both arches, from the top of
+/// the headlight to the top of the tail light. At the tail, row 4 to 5 is
+/// the ledge on top of the bumper.
 const ROWS: [[f32; 4]; 12] = [
     [0.0, 0.085, 0.13, 0.12],
     [0.035, 0.030, 0.050, 0.055],
-    [0.15, 0.012, 0.0, 0.004],
-    [0.33, 0.014, 0.004, 0.0],
-    [0.45, 0.014, 0.012, 0.002],
-    [0.58, 0.010, 0.036, 0.040],
-    [0.735, 0.0, 0.052, 0.046],
-    [0.765, 0.004, 0.060, 0.044],
-    [0.90, 0.030, 0.090, 0.050],
-    [0.96, 0.050, 0.116, 0.056],
-    [0.985, 0.072, 0.142, 0.074],
-    [1.0, 0.105, 0.178, 0.115],
+    [0.15, 0.002, 0.0, 0.004],
+    [0.33, 0.015, 0.004, 0.0],
+    [0.50, 0.018, 0.016, 0.0],
+    [0.58, 0.018, 0.036, 0.046],
+    [0.74, 0.017, 0.054, 0.050],
+    [0.86, 0.015, 0.078, 0.050],
+    [0.90, 0.0, 0.090, 0.044],
+    [0.96, 0.034, 0.116, 0.056],
+    [0.985, 0.060, 0.142, 0.074],
+    [1.0, 0.100, 0.178, 0.115],
 ];
 /// Row at the top of the wheel blocks.
 const TOP: usize = 8;
@@ -327,50 +332,62 @@ pub(super) fn cap(
     }
 }
 
+/// The skin at column `i` of a row of [`ROWS`].
+fn point(l: &Lay, c: &Cols, i: usize, row: usize) -> P3 {
+    let [v, ins @ ..] = ROWS[row];
+    let n = c.plan.len();
+    let tail = i > n / 2;
+    // The openings of nose and tail narrow downwards.
+    let k = if tail { n - 1 - i } else { i };
+    let lean = 0.55 * (0.72 - v).clamp(-0.1, 0.5);
+    let (mut p, o) = (c.plan[i], c.out[i]);
+    if !l.far && k > 0 && k < c.nose {
+        let j = if tail { i + 1 } else { i - 1 };
+        let f = lean * if k + 4 >= c.nose { 1.0 } else { 0.5 };
+        p = [lerp(p[0], c.plan[j][0], f), lerp(p[1], c.plan[j][1], f)];
+    }
+    let (x, zc) = if k <= c.nose {
+        // Nose and tail shrink towards their root: unlike a line moved
+        // inwards, their corners never fold.
+        let root = c.plan[if tail { n - 1 - c.nose } else { c.nose }];
+        let deep = l.nose() - root[1].abs();
+        let e = if tail { ins[2] } else { ins[1] };
+        (
+            p[0] * (root[0] - ins[0]) / root[0],
+            root[1] + (p[1] - root[1]) * (1.0 - e / deep),
+        )
+    } else {
+        (p[0] - o[0] * ins[0], p[1])
+    };
+    let y = lerp(l.sill(p[1]), l.shoulder.at(zc), v);
+    [if i == 0 || i == n - 1 { 0.0 } else { x }, y, zc]
+}
+
+/// The upper corners between grille and headlight: at the top of the nose
+/// and at the headlight. The bonnet's shut line passes through both.
+pub(super) fn bonnet_corner(l: &Lay) -> [P3; 2] {
+    let near = Lay {
+        far: false,
+        ..l.clone()
+    };
+    let c = cols(&near);
+    [11, 8].map(|r| point(&near, &c, c.nose - 3, r))
+}
+
 pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
     let (v0, f0) = (b.pos.len(), b.faces.len());
     let c = cols(l);
     let n = c.plan.len();
     let rear = n - 1 - c.nose;
-    let far_rows: &[usize] = &[0, 2, 4, 6, 8, 11];
+    let far_rows: &[usize] = &[0, 2, 5, 7, 8, 11];
     let all: Vec<usize> = (0..ROWS.len()).collect();
     let rows: &[usize] = if l.far { far_rows } else { &all };
     let top = rows.iter().position(|&r| r == TOP).unwrap_or(0);
 
     // The skin.
-    let point = |i: usize, v: f32, ins: [f32; 3]| -> P3 {
-        let tail = i > n / 2;
-        // The openings of nose and tail narrow downwards.
-        let k = if tail { n - 1 - i } else { i };
-        let lean = 0.55 * (0.72 - v).clamp(-0.1, 0.5);
-        let (mut p, o) = (c.plan[i], c.out[i]);
-        if !l.far && k > 0 && k < c.nose {
-            let j = if tail { i + 1 } else { i - 1 };
-            let f = lean * if k + 4 >= c.nose { 1.0 } else { 0.5 };
-            p = [lerp(p[0], c.plan[j][0], f), lerp(p[1], c.plan[j][1], f)];
-        }
-        let (x, zc) = if k <= c.nose {
-            // Nose and tail shrink towards their root: unlike a line moved
-            // inwards, their corners never fold.
-            let root = c.plan[if tail { n - 1 - c.nose } else { c.nose }];
-            let deep = l.nose() - root[1].abs();
-            let e = if tail { ins[2] } else { ins[1] };
-            (
-                p[0] * (root[0] - ins[0]) / root[0],
-                root[1] + (p[1] - root[1]) * (1.0 - e / deep),
-            )
-        } else {
-            (p[0] - o[0] * ins[0], p[1])
-        };
-        let y = lerp(l.sill(p[1]), l.shoulder.at(zc), v);
-        [if i == 0 || i == n - 1 { 0.0 } else { x }, y, zc]
-    };
     let grid: Vec<Vec<P3>> = rows
         .iter()
-        .map(|&r| {
-            let r = ROWS[r];
-            (0..n).map(|i| point(i, r[0], [r[1], r[2], r[3]])).collect()
-        })
+        .map(|&r| (0..n).map(|i| point(l, &c, i, r)).collect())
         .collect();
     let in_wheel = |i: usize| c.wheel.iter().any(|w| i > w[0] && i < w[1]);
     let ids: Vec<Vec<u32>> = grid
@@ -537,28 +554,29 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
         uv: Uv::Given,
     };
     let m = c.nose;
-    let k = l.n(1, 0);
-    let grille = pick(b, [4, 6], [0, m - 3 + k - 1], Some(at::VENT));
     let vent = given(Mat::Trim, "grille", [0.07, 0.07, 0.075]);
-    b.recess(&grille, 0.045, 0.014, vent, trim("grille", CHROME));
+    // Grille and headlights stand side by side, right under the bonnet.
     if l.far {
         // Painted on, so the front reads the same as up close.
-        for f in pick(b, [4, 6], [0, m - 2], Some(at::VENT)) {
+        for f in pick(b, [5, 7], [0, m - 2], Some(at::VENT)) {
             b.faces[f].look = vent;
         }
+    } else {
+        let grille = pick(b, [5, 7], [0, m - 3], Some(at::VENT));
+        b.recess(&grille, 0.045, 0.014, vent, trim("grille", CHROME));
+        let intake = pick(b, [2, 3], [0, m - 3], Some(at::VENT));
+        b.recess(&intake, 0.05, 0.010, vent, trim("grille", BLACK));
+        let side = pick(b, [2, 3], [m - 2, m], Some(at::VENT));
+        b.recess(&side, 0.035, 0.016, vent, trim("grille", BLACK));
     }
-    let intake = pick(b, [2, 3], [0, m - 3], Some(at::VENT));
-    b.recess(&intake, 0.05, 0.010, vent, trim("grille", BLACK));
-    if !l.far {
-        let side = pick(b, [2, 4], [m - 2, m], Some(at::VENT));
-        b.recess(&side, 0.035, 0.022, vent, trim("grille", BLACK));
-    }
-    let head = pick(b, [6, 8], [m - 3, m], Some(at::HEAD));
+    let k = l.n(1, 0);
+    let head = pick(b, [5, 8], [m - l.n(3, 2), m], Some(at::HEAD));
     let lamp = given(Mat::Lights, "headlights", WHITE);
-    b.recess(&head, 0.010, 0.006, lamp, trim("headlights", BLACK));
-    let tail = pick(b, [l.n(5, 4), 8], [n - 1 - m, n - 1 - m + 3 + k], Some(at::TAIL));
+    let deep = l.n(1, 0) as f32 * 0.022 + 0.008;
+    b.recess(&head, deep, 0.010, lamp, trim("headlights", BLACK));
+    let tail = pick(b, [5, 8], [n - 1 - m, n - 1 - m + 3 + k], Some(at::TAIL));
     let lamp = given(Mat::Lights, "taillights", WHITE);
-    b.recess(&tail, 0.010, 0.006, lamp, trim("taillights", BLACK));
+    b.recess(&tail, 0.5 * deep + 0.004, 0.008, lamp, trim("taillights", BLACK));
 }
 
 /// The block of the side around wheel `w`, with its arch and well. Returns
