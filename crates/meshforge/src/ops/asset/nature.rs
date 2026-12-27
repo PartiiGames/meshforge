@@ -300,7 +300,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         ]
     });
     b.lit_from(f0, heart);
-    b.shade_since(m, |_| 0.5);
+    b.shade_since(m, |_| 0.6);
     let turn = rng.range(0.0, TAU);
     for i in 0..cards {
         // A sunflower spiral covers the clump evenly.
@@ -312,7 +312,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         // the clump's outline shows its face, never its thin edge.
         let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
         let side = [d[2] / flat, 0.0, -d[0] / flat];
-        let (st, ct) = sincos(rng.range(0.65, 0.95) * if i % 2 == 0 { 1.0 } else { -1.0 });
+        let (st, ct) = sincos(rng.range(0.5, 0.8) * if i % 2 == 0 { 1.0 } else { -1.0 });
         let n = norm([0, 1, 2].map(|k| ct * d[k] + st * side[k]));
         let deep = 0.84 - 0.16 * y.abs();
         let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * deep * rng.range(0.94, 1.06));
@@ -328,7 +328,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         } else {
             up
         };
-        let h = 0.6 * r[0] * rng.range(0.88, 1.12);
+        let h = 0.68 * r[0] * rng.range(0.88, 1.12);
         let f0 = b.face_mark();
         b.card(at, n, up, [h, h], LEAF, heart);
         b.tone_since(f0, rng.range(0.82, 1.0));
@@ -346,8 +346,8 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let w = t * (1.0 - t) * 4.0;
         [lean[0] * t + bend[0] * w, y, lean[1] * t + bend[1] * w]
     };
-    let ys = [0.0, 0.03, 0.07, 0.12, 0.26, 0.45, top];
-    let r = [0.056, 0.052, 0.047, 0.043, 0.038, 0.03, 0.014];
+    let ys = [0.0, 0.03, 0.07, 0.12, 0.22, 0.4, top];
+    let r = [0.06, 0.056, 0.051, 0.047, 0.042, 0.032, 0.014];
     trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
     let tip = on(top);
     // Side clumps around the main ones, each on a branch, at different
@@ -360,9 +360,9 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.25, 0.25);
-        let d = rng.range(0.115, 0.135);
+        let d = rng.range(0.12, 0.14);
         let (s, c) = sincos(a);
-        let y = 0.47 + 0.17 * step(i) + rng.range(-0.01, 0.01);
+        let y = 0.44 + 0.2 * step(i) + rng.range(-0.01, 0.01);
         let c = [tip[0] + d * s, y, tip[2] + d * c];
         let r = (0.162 - 0.004 * k as f32) * rng.range(0.92, 1.08);
         side.push((c, [r, 0.92 * r, r]));
@@ -370,7 +370,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     if !side.is_empty() {
         b.part(&["branches"], BARK);
         for (i, &(c, _)) in side.iter().enumerate() {
-            let y = 0.19 + 0.08 * i as f32 / side.len() as f32;
+            let y = 0.16 + 0.07 * i as f32 / side.len() as f32;
             let from = on(y);
             // Out, then up into the crown, ending at its heart.
             let mid = [
@@ -394,13 +394,13 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         vec![([tip[0], 0.64, tip[2]], [0.23, 0.3, 0.23], 40)]
     } else {
         let (s, c) = sincos(turn + 0.5);
-        let r = rng.range(0.118, 0.13);
+        let r = rng.range(0.15, 0.162);
         vec![
-            ([tip[0], 0.69, tip[2]], [0.165, 0.17, 0.165], 16),
+            ([tip[0], 0.64, tip[2]], [0.19, 0.18, 0.19], 18),
             (
                 [tip[0] + 0.045 * s, 0.98 - r, tip[2] + 0.045 * c],
                 [r, r, r],
-                12,
+                15,
             ),
         ]
     };
@@ -416,7 +416,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         clump(b, rng, c, r, cards, heart(c));
     }
     if b.cards {
-        b.shade_since(m, |q| 0.72 + 0.34 * (q[1] - 0.35) / 0.6);
+        b.shade_since(m, |q| 0.72 + 0.34 * (q[1] - 0.3) / 0.65);
     }
     leaves_from
 }
