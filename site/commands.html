@@ -598,7 +598,7 @@ area; use 0.001 to flatten).</p>
 <pre><code>{"op":"transform","object":"box","translate":[0,0.5,0]}</code></pre>
 <pre><code>{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}</code></pre>
 <pre><code>{"op":"transform","object":"box","faces":[3],"scale":0.5}</code></pre>
-<p><code>proportional</code> (Blender's Proportional Editing) takes the vertices around
+<p><code>proportional</code> (since 0.7.0; Blender's Proportional Editing) takes the vertices around
 along: <code>{"radius":r}</code> (default 1) with <code>falloff</code> <code>smooth</code> (default), <code>sphere</code>, <code>root</code>,
 <code>inverse_square</code>, <code>sharp</code>, <code>linear</code> or <code>constant</code>. A vertex at distance
 <code>d &lt; r</code> from the nearest chosen vertex gets the falloff at <code>1 - d/r</code> as its
@@ -4064,7 +4064,7 @@ warns about that.
 Errors: <code>invalid_argument</code> for a zero or non-finite <code>normal</code>, a <code>point</code>
 outside ±1e9, or a <code>threshold</code> outside 0..=1e9.</p>
 <h3 id="edge_slide">edge_slide</h3>
-<p>Slides edges along the edges beside them without changing the topology,
+<p>(since 0.7.0) Slides edges along the edges beside them without changing the topology,
 like Blender's Edge Slide. <code>edges</code> (vertex-id pairs; default the
 selection's edges, for a face selection its border) form chains or closed
 loops, at most two edges at a vertex. <code>factor</code> 1 takes the chain onto the
@@ -4086,7 +4086,7 @@ keeps its integer layers.</p>
 at a vertex), <code>factor</code> (outside ±1000), <code>toward</code> (zero) and <code>flipped</code>
 without <code>even</code>; <code>edge_not_found</code>.</p>
 <h3 id="vertex_slide">vertex_slide</h3>
-<p>Slides vertices along one of their edges, like Blender's Vertex Slide.
+<p>(since 0.7.0) Slides vertices along one of their edges, like Blender's Vertex Slide.
 Either <code>vertices</code> (default the selection's) with <code>toward</code>: each takes its
 edge pointing most that way; or <code>edges</code> as <code>[vertex, end]</code> pairs. <code>factor</code>
 0.5 goes half way to the edge's other end. <code>even</code> moves every vertex the
@@ -4117,7 +4117,7 @@ arc length into triangles (quads between cut rings). The band is selected. Its c
 values) of the faces beside the loops, edge by edge, so each side of a UV
 seam keeps its own; corners on cut rings interpolate between the two
 loops'.</p>
-<p><code>chains</code> joins two open runs of border edges instead of whole loops, each
+<p>(since 0.7.0) <code>chains</code> joins two open runs of border edges instead of whole loops, each
 given by its two end vertices (the shorter way round), or by more of its
 vertices in order to say which way. <code>interpolation</code> shapes the cut rings:
 <code>linear</code> (default) is straight, <code>path</code> leaves each loop along its axis (an
@@ -4246,7 +4246,7 @@ line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
 faces. Open boundary edges are never dissolved (Blender's "All
 Boundaries" off); straight two-edge vertices go wherever they are, on
-open boundaries too. Layers are kept as <code>dissolve</code> keeps them. <code>delimit</code>
+open boundaries too. Layers are kept as <code>dissolve</code> keeps them. (Since 0.7.0) <code>delimit</code>
 lists borders to keep: <code>material</code>, <code>seam</code>, <code>sharp</code> (sharp edges and the
 borders of flat-shaded faces), <code>uv</code> (where UVs or colours differ between
 the two sides); a straight vertex where such a border ends, or where a UV

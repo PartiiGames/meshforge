@@ -1726,7 +1726,7 @@ area; use 0.001 to flatten).
 {"op":"transform","object":"box","faces":[3],"scale":0.5}
 ```
 
-`proportional` (Blender's Proportional Editing) takes the vertices around
+`proportional` (since 0.7.0; Blender's Proportional Editing) takes the vertices around
 along: `{"radius":r}` (default 1) with `falloff` `smooth` (default), `sphere`, `root`,
 `inverse_square`, `sharp`, `linear` or `constant`. A vertex at distance
 `d < r` from the nearest chosen vertex gets the falloff at `1 - d/r` as its
@@ -6148,7 +6148,7 @@ outside ±1e9, or a `threshold` outside 0..=1e9.
 
 ### edge_slide
 
-Slides edges along the edges beside them without changing the topology,
+(since 0.7.0) Slides edges along the edges beside them without changing the topology,
 like Blender's Edge Slide. `edges` (vertex-id pairs; default the
 selection's edges, for a face selection its border) form chains or closed
 loops, at most two edges at a vertex. `factor` 1 takes the chain onto the
@@ -6176,7 +6176,7 @@ without `even`; `edge_not_found`.
 
 ### vertex_slide
 
-Slides vertices along one of their edges, like Blender's Vertex Slide.
+(since 0.7.0) Slides vertices along one of their edges, like Blender's Vertex Slide.
 Either `vertices` (default the selection's) with `toward`: each takes its
 edge pointing most that way; or `edges` as `[vertex, end]` pairs. `factor`
 0.5 goes half way to the edge's other end. `even` moves every vertex the
@@ -6214,7 +6214,7 @@ values) of the faces beside the loops, edge by edge, so each side of a UV
 seam keeps its own; corners on cut rings interpolate between the two
 loops'.
 
-`chains` joins two open runs of border edges instead of whole loops, each
+(since 0.7.0) `chains` joins two open runs of border edges instead of whole loops, each
 given by its two end vertices (the shorter way round), or by more of its
 vertices in order to say which way. `interpolation` shapes the cut rings:
 `linear` (default) is straight, `path` leaves each loop along its axis (an
@@ -6382,7 +6382,7 @@ line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
 faces. Open boundary edges are never dissolved (Blender's "All
 Boundaries" off); straight two-edge vertices go wherever they are, on
-open boundaries too. Layers are kept as `dissolve` keeps them. `delimit`
+open boundaries too. Layers are kept as `dissolve` keeps them. (Since 0.7.0) `delimit`
 lists borders to keep: `material`, `seam`, `sharp` (sharp edges and the
 borders of flat-shaded faces), `uv` (where UVs or colours differ between
 the two sides); a straight vertex where such a border ends, or where a UV
