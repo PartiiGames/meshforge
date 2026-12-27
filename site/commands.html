@@ -128,6 +128,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#pipe">pipe</a></li>
 <li class="l3"><a href="#revolve">revolve</a></li>
 <li class="l3"><a href="#loft">loft</a></li>
+<li class="l3"><a href="#animal">animal</a></li>
 <li class="l3"><a href="#asset">asset</a></li>
 <li class="l3"><a href="#garment">garment</a></li>
 <li class="l3"><a href="#create_text">create_text</a></li>
@@ -2085,6 +2086,49 @@ points, a repeated point, or no area (<code>sections[k].points</code>); a scale 
 (<code>sections[k]</code>); sections that enclose no volume (<code>sections</code>). A key of
 the wrong shape is a <code>parse</code> error naming it (<code>sections[2].offset</code>: offset
 takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows a correct section.</p>
+<h3 id="animal">animal</h3>
+<p>A four-legged animal in one call, ready to play: a dog, cat, horse or fox
+standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
+body with eyes, one material with one 1024 px coat texture, a skeleton, and
+the clips <code>idle</code> and <code>walk</code>. At most 8,000 triangles; a far version with a
+quarter of them is made too.</p>
+<div class="table"><table>
+<thead><tr><th>Field</th><th>Kind</th><th>Range</th><th>Default</th></tr></thead>
+<tbody>
+<tr><td><code>species</code></td><td><code>dog</code>, <code>cat</code>, <code>horse</code>, <code>fox</code></td><td></td><td><code>dog</code></td></tr>
+<tr><td><code>height</code></td><td>metres at the withers</td><td>0.08 to 3</td><td>dog 0.55, cat 0.28, horse 1.55, fox 0.38</td></tr>
+<tr><td><code>leg_length</code>, <code>body_length</code>, <code>girth</code>, <code>chest_depth</code>, <code>neck_length</code>, <code>muzzle_length</code></td><td>shape dial, 0.5 = average</td><td>0 to 1</td><td>0.5</td></tr>
+<tr><td><code>head_size</code></td><td>scale, 1 = unchanged</td><td>0.6 to 1.6</td><td>1</td></tr>
+<tr><td><code>eye_size</code></td><td>scale</td><td>0.7 to 1.5</td><td>1</td></tr>
+<tr><td><code>ear_size</code></td><td>scale</td><td>0.5 to 1.8</td><td>1</td></tr>
+<tr><td><code>tail_length</code></td><td>scale</td><td>0.3 to 1.8</td><td>1</td></tr>
+<tr><td><code>tail_curl</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>per species</td></tr>
+<tr><td><code>ear_shape</code></td><td><code>pointed</code>, <code>round</code>, <code>floppy</code></td><td></td><td>per species</td></tr>
+<tr><td><code>coat</code>, <code>coat2</code>, <code>eye_color</code></td><td><code>#rrggbb</code></td><td></td><td>per species</td></tr>
+<tr><td><code>pattern</code></td><td><code>solid</code>, <code>belly</code>, <code>saddle</code>, <code>patches</code>, <code>spots</code>, <code>stripes</code>, <code>socks</code>, in <code>coat2</code></td><td></td><td>dog and fox <code>belly</code>, cat <code>stripes</code>, horse <code>socks</code></td></tr>
+<tr><td><code>pattern_amount</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>1</td></tr>
+<tr><td><code>seed</code></td><td>picks the pattern's variation</td><td>0 to 4294967295</td><td>0</td></tr>
+<tr><td><code>version</code></td><td>version of these fields</td><td>1</td><td>1</td></tr>
+</tbody></table></div>
+<p>A number out of range is moved to the nearest end and named in <code>warnings</code>.
+Unknown fields and names, bad colours and another <code>version</code> are errors, with
+the allowed values in <code>expected</code>. The same meshforge build, fields and seed
+give the same bytes; a later release may draw the same fields differently.</p>
+<p>It makes four things: the object <code>name</code> (default: the species), the hidden
+object <code>&lt;name&gt;_far</code> with a quarter of the triangles (same coat and skeleton,
+so it moves too), the skeleton <code>&lt;name&gt;_rig</code>, and the material <code>&lt;name&gt;_coat</code>.
+The reply's <code>creature</code> holds the triangle counts, the clip names and
+<code>walk_speed_mps</code>: move the animal at that speed (times the clip's playback
+rate) and its feet do not slide.</p>
+<p>Joints are named by what they do (<code>pelvis</code>, <code>spine.1</code>, <code>head</code>, <code>elbow.L</code>,
+<code>ankle.R</code>...; <code>.L</code> is the animal's own left, +x), following "joint roles for
+four-legged animals" 1.0. The role is also written to each glTF joint node as
+<code>extras.role</code> and read back on import, so a renamed joint keeps it.</p>
+<p>The CLI writes two files beside an exported GLB that holds exactly one
+animal: <code>&lt;file&gt;.far.glb</code>, and <code>creature.json</code> with the joint roles, triangle
+counts, sizes in bytes, height, clips, walk speed and sources (see
+<a href="cli.html">cli.md</a>).</p>
+<pre><code>{"op":"animal","species":"dog","leg_length":0.3,"ear_shape":"pointed","coat":"#3b2a22"}</code></pre>
 <h3 id="asset">asset</h3>
 <p>Builds a whole game prop in one call from a few parameters: <code>chair</code>,
 <code>table</code>, <code>stool</code>, <code>barrel</code>, <code>crate</code>, <code>house</code>, <code>fence</code>, <code>lamp_post</code>,

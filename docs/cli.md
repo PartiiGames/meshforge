@@ -111,6 +111,11 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`. `export_stl` with a `path` works the same
   way, reporting `stl_path` and `stl_bytes`.
+* A GLB written with exactly one visible `animal` in it gets two files
+  beside it, listed in `also_wrote`: `<file>.far.glb` (the far version) and
+  `creature.json` (joint roles, triangles, bytes, height, clips, walk speed,
+  sources). A `creature.json` that describes another GLB is left alone;
+  `<file>.creature.json` is written instead.
 * `{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}` reads the
   font file and sends its bytes as `data`, so `create_text` can use
   `"font":"sign"` (a session file logs the bytes, so replays need no file).

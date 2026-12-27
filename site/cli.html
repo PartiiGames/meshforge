@@ -167,6 +167,11 @@ is the cages'.</li>
 <code>glb_path</code>, <code>glb_bytes</code> and the export's <code>stats</code>. An <code>export_glb</code> without <code>path</code> has its base64
 elided unless <code>--keep-base64</code>. <code>export_stl</code> with a <code>path</code> works the same
 way, reporting <code>stl_path</code> and <code>stl_bytes</code>.</li>
+<li>A GLB written with exactly one visible <code>animal</code> in it gets two files
+beside it, listed in <code>also_wrote</code>: <code>&lt;file&gt;.far.glb</code> (the far version) and
+<code>creature.json</code> (joint roles, triangles, bytes, height, clips, walk speed,
+sources). A <code>creature.json</code> that describes another GLB is left alone;
+<code>&lt;file&gt;.creature.json</code> is written instead.</li>
 <li><code>{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}</code> reads the
 font file and sends its bytes as <code>data</code>, so <code>create_text</code> can use
 <code>"font":"sign"</code> (a session file logs the bytes, so replays need no file).</li>

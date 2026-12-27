@@ -237,6 +237,9 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             sock.max(blaze)
         }
     };
+    // Hanging ears keep the main colour.
+    let floppy = near_head && l.ear_shape == EarShape::Floppy && c.pattern != CoatPattern::Spots;
+    let m = if floppy { m * step(0.002, 0.008, prim(l.parts.ear)) } else { m };
     let mut k = mix(c.c1, c.c2, m * c.amount);
     // Cats of any pattern are paler around the mouth and on the chest.
     if l.species == Species::Cat && c.pattern == CoatPattern::Stripes {
@@ -296,7 +299,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         if ear < 0.006 {
             let on = step(0.006, 0.002, ear);
             if l.ear_shape == EarShape::Floppy {
-                k = scale(k, 1.0 - 0.22 * on);
+                k = scale(k, 1.0 - 0.28 * on);
             } else {
                 let open = dot(hn, normalize([0.42 * sx, 0.0, 0.90]));
                 let inner = step(0.55, 0.88, open) * on;

@@ -13,6 +13,17 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **`animal`: a four-legged animal in one call** (`ops::creature`): dog,
+  cat, horse or fox with shape dials, ear shapes, coat colours and seven
+  patterns. One smooth skinned body (at most 8,000 triangles) with one
+  1024 px coat texture, a skeleton named by joint role, weights, `idle` and
+  `walk` clips whose planted feet do not slide at `walk_speed_mps`, and a
+  hidden far version with a quarter of the triangles. The CLI writes the far
+  GLB and `creature.json` beside the exported file. New determinism pin
+  `ops/animal`.
+- **Joint roles in glTF**: `Bone::role` is written to joint nodes as
+  `extras.role` and read back. Files without roles are unchanged. (Rust: `Bone` has a new
+  public field, `role`; add `role: None` to struct literals.)
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

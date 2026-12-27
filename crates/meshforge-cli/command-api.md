@@ -2524,6 +2524,57 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
+### animal
+
+A four-legged animal in one call, ready to play: a dog, cat, horse or fox
+standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
+body with eyes, one material with one 1024 px coat texture, a skeleton, and
+the clips `idle` and `walk`. At most 8,000 triangles; a far version with a
+quarter of them is made too.
+
+| Field | Kind | Range | Default |
+|---|---|---|---|
+| `species` | `dog`, `cat`, `horse`, `fox` | | `dog` |
+| `height` | metres at the withers | 0.08 to 3 | dog 0.55, cat 0.28, horse 1.55, fox 0.38 |
+| `leg_length`, `body_length`, `girth`, `chest_depth`, `neck_length`, `muzzle_length` | shape dial, 0.5 = average | 0 to 1 | 0.5 |
+| `head_size` | scale, 1 = unchanged | 0.6 to 1.6 | 1 |
+| `eye_size` | scale | 0.7 to 1.5 | 1 |
+| `ear_size` | scale | 0.5 to 1.8 | 1 |
+| `tail_length` | scale | 0.3 to 1.8 | 1 |
+| `tail_curl` | amount, 0 = none | 0 to 1 | per species |
+| `ear_shape` | `pointed`, `round`, `floppy` | | per species |
+| `coat`, `coat2`, `eye_color` | `#rrggbb` | | per species |
+| `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly`, cat `stripes`, horse `socks` |
+| `pattern_amount` | amount, 0 = none | 0 to 1 | 1 |
+| `seed` | picks the pattern's variation | 0 to 4294967295 | 0 |
+| `version` | version of these fields | 1 | 1 |
+
+A number out of range is moved to the nearest end and named in `warnings`.
+Unknown fields and names, bad colours and another `version` are errors, with
+the allowed values in `expected`. The same meshforge build, fields and seed
+give the same bytes; a later release may draw the same fields differently.
+
+It makes four things: the object `name` (default: the species), the hidden
+object `<name>_far` with a quarter of the triangles (same coat and skeleton,
+so it moves too), the skeleton `<name>_rig`, and the material `<name>_coat`.
+The reply's `creature` holds the triangle counts, the clip names and
+`walk_speed_mps`: move the animal at that speed (times the clip's playback
+rate) and its feet do not slide.
+
+Joints are named by what they do (`pelvis`, `spine.1`, `head`, `elbow.L`,
+`ankle.R`...; `.L` is the animal's own left, +x), following "joint roles for
+four-legged animals" 1.0. The role is also written to each glTF joint node as
+`extras.role` and read back on import, so a renamed joint keeps it.
+
+The CLI writes two files beside an exported GLB that holds exactly one
+animal: `<file>.far.glb`, and `creature.json` with the joint roles, triangle
+counts, sizes in bytes, height, clips, walk speed and sources (see
+[cli.md](cli.md)).
+
+```json
+{"op":"animal","species":"dog","leg_length":0.3,"ear_shape":"pointed","coat":"#3b2a22"}
+```
+
 ### asset
 
 Builds a whole game prop in one call from a few parameters: `chair`,
