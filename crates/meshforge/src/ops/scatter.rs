@@ -5,8 +5,10 @@
 //! triangle), and with a minimum distance thinned like Poisson-disk
 //! sampling. [`scatter`] turns each point into a [`Trs`]: +Y towards the
 //! surface normal, a random spin, tilt and scale. Every random number is a
-//! hash of the seed and the copy's index, so results do not depend on
-//! threads or platform.
+//! hash of the seed and the copy's index, so results never depend on
+//! threads. They are the same bits on every platform when the surface
+//! carries its own `normal` layer; computed smooth normals (used otherwise)
+//! can differ in the last bit between native and wasm32.
 
 use crate::anim::Trs;
 use crate::mesh::Mesh;

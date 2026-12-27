@@ -3305,7 +3305,10 @@ Changes `on_edit` for every object that shares `object`'s mesh.
 Scatters copies of `objects` over the surface of `on`: points spread at
 random by area (`count` in all, or `density` per square unit), or no closer
 than `min_distance` (Poisson-disk style; alone, it fills the surface). The
-same `seed` gives the same copies, bit for bit, on every platform.
+same `seed` gives the same copies, bit for bit, whatever the thread count.
+On a surface with custom normals that holds across platforms too; without
+them, a copy's rotation can differ in the last bit between native and wasm32
+(as the computed smooth normals do).
 
 * **Where:** `faces`, `tag` or `selected` limit the surface; `vertex_group`
   (a vertex float layer, or a bone's weights) scales the density per vertex.

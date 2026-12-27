@@ -2564,7 +2564,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "scatter",
-        summary: "Scatters copies of objects over a surface (like Blender's Distribute Points on Faces + Instance on Points): random by area, or Poisson-disk with min_distance; seeded, the same on every platform. The result is an object of instances whose mesh is stored once (one per source, name/source, with several), or one real mesh. Copies stand on their source's origin with +Y up (see set_origin). Returns instances, the number of copies.",
+        summary: "Scatters copies of objects over a surface (like Blender's Distribute Points on Faces + Instance on Points): random by area, or Poisson-disk with min_distance; seeded and deterministic. The result is an object of instances whose mesh is stored once (one per source, name/source, with several), or one real mesh. Copies stand on their source's origin with +Y up (see set_origin). Returns instances, the number of copies.",
         fields: &[
             Field::req("objects", "string | string[]", "Object(s) to copy; with several, each point picks one."),
             Field::req("on", "string", "Surface object."),

@@ -392,7 +392,20 @@ fn modifiers_wrap_project_hash() -> u64 {
 fn scene_scatter_hash() -> u64 {
     use meshforge::ops::scatter::{scatter, ScatterOptions};
     use meshforge::scene_graph::{replicate, Affine};
-    let ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    let mut ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    // Its own normals: computed smooth ones differ between native and wasm32
+    // in the last bit (the angle weights use the platform's atan2).
+    let mut n = Vec::new();
+    for h in 0..2 * ball.num_edges() as u32 {
+        let v = ball.from_vertex(meshforge::HalfEdgeId::new(h));
+        n.push(ball.position(v).map(|x| x / 2.0));
+    }
+    ball.set_attr(
+        meshforge::attr::AttrDomain::Corner,
+        meshforge::attr::NORMAL,
+        meshforge::attr::AttrData::Vec3(n),
+    )
+    .unwrap();
     let rock = meshforge::Mesh::ico_sphere(0.1, 1);
     let place = meshforge::strands::DistributeOptions {
         density: 60.0,

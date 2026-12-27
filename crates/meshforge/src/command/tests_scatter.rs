@@ -33,7 +33,7 @@ fn bx(s: &mut Session, name: &str, size: [f32; 3], center: [f32; 3]) {
 }
 
 fn ground(s: &mut Session) {
-    ok(s, json!({"op":"create_primitive","kind":"plane","name":"ground","size":[10,10]}));
+    ok(s, json!({"op":"create_primitive","kind":"grid","name":"ground","nx":1,"ny":1,"size_x":10,"size_y":10}));
     bx(s, "rock", [0.2, 0.2, 0.2], [0.0, 0.1, 0.0]);
 }
 

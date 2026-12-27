@@ -1969,7 +1969,10 @@ mesh of their own; instances become one mesh with every copy.</p>
 <p>Scatters copies of <code>objects</code> over the surface of <code>on</code>: points spread at
 random by area (<code>count</code> in all, or <code>density</code> per square unit), or no closer
 than <code>min_distance</code> (Poisson-disk style; alone, it fills the surface). The
-same <code>seed</code> gives the same copies, bit for bit, on every platform.</p>
+same <code>seed</code> gives the same copies, bit for bit, whatever the thread count.
+On a surface with custom normals that holds across platforms too; without
+them, a copy's rotation can differ in the last bit between native and wasm32
+(as the computed smooth normals do).</p>
 <ul>
 <li><strong>Where:</strong> <code>faces</code>, <code>tag</code> or <code>selected</code> limit the surface; <code>vertex_group</code>
 (a vertex float layer, or a bone's weights) scales the density per vertex.</li>

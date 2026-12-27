@@ -125,7 +125,7 @@ fn edits_of_some_vertices_leave_children() {
     ok(&mut s, json!({"op":"parent","objects":"b","to":"a"}));
     ok(&mut s, json!({"op":"transform","object":"a","faces":[0],"translate":[0,1,0]}));
     near3(center(&s, "b"), [2.0, 0.0, 0.0]);
-    ok(&mut s, json!({"op":"place","object":"a","on":"b"}));
+    ok(&mut s, json!({"op":"place","object":"a","on":"b","at":[2,0]}));
     // b is a child of a: a moved onto it, so b moved as well.
     assert!(center(&s, "b")[1] > 0.5 || center(&s, "b")[0] != 2.0, "{:?}", center(&s, "b"));
 }
@@ -238,7 +238,7 @@ fn linked_objects_in_other_commands() {
     ok(&mut s, json!({"op":"duplicate","object":"a","name":"b","linked":true,"translate":[0,5,0]}));
     // Reads leave the link alone; a selection stays on its object.
     ok(&mut s, json!({"op":"query","object":"b","include":["counts","faces","validate","volume"]}));
-    ok(&mut s, json!({"op":"select","object":"b","all":true,"domain":"faces"}));
+    ok(&mut s, json!({"op":"select","object":"b","select":{"faces":[0,1]}}));
     assert_eq!(node(&mut s, "b")["users"], 2);
     assert!(s.object("a").unwrap().selection.is_empty());
     // A rigid placement keeps it too.

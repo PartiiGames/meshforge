@@ -23,7 +23,7 @@ For game code written against rc.1, the short upgrade guide is
   stored once, written once in glTF. `on_edit` (`all` or `single_user`,
   `set_linked_edit`) says what an edit does; `make_single_user` unlinks.
 - **Scatter.** `scatter` spreads copies over a surface, at random by area or
-  Poisson-disk, seeded and bit-identical on every platform, with density from
+  Poisson-disk, seeded and deterministic (see its docs for wasm32), with density from
   vertex groups, tags or a selection, and align, spin, tilt and scale ranges.
   Instances by default (plain glTF nodes, or `"instancing":"gpu"` for
   `EXT_mesh_gpu_instancing`), or one real mesh.

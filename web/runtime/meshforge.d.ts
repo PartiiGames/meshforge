@@ -3703,7 +3703,7 @@ declare module "meshforge" {
     /** all: every object sharing the mesh changes; single_user: the edited one gets a mesh of its own. */
     on_edit: "all" | "single_user";
   }
-  /** Scatters copies of objects over a surface (like Blender's Distribute Points on Faces + Instance on Points): random by area, or Poisson-disk with min_distance; seeded, the same on every platform. The result is an object of instances whose mesh is stored once (one per source, name/source, with several), or one real mesh. Copies stand on their source's origin with +Y up (see set_origin). Returns instances, the number of copies.
+  /** Scatters copies of objects over a surface (like Blender's Distribute Points on Faces + Instance on Points): random by area, or Poisson-disk with min_distance; seeded and deterministic. The result is an object of instances whose mesh is stored once (one per source, name/source, with several), or one real mesh. Copies stand on their source's origin with +Y up (see set_origin). Returns instances, the number of copies.
    *  @example {"density":4,"min_distance":0.3,"name":"plants","objects":["rock","bush"],"on":"ground","op":"scatter","scale":[0.7,1.2]} */
   export interface ScatterCommand {
     op: "scatter";
