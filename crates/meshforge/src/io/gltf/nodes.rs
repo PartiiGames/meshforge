@@ -18,8 +18,8 @@ pub(super) const INSTANCING: &str = "EXT_mesh_gpu_instancing";
 pub const TREE_EXTRA: &str = "meshforge_tree";
 /// `node.extras.meshforge_collections`: the collections a node is in.
 pub const COLLECTIONS_EXTRA: &str = "meshforge_collections";
-/// `node.extras.meshforge_instances: 1` marks a node whose children are the
-/// copies of one instance set.
+/// `node.extras.meshforge_instances: "rocks"` marks a node whose children
+/// `rocks.0`, `rocks.1`, ... are the copies of one instance set.
 pub const INSTANCES_EXTRA: &str = "meshforge_instances";
 
 /// How [`NodeContent::Instances`] are written.
@@ -119,7 +119,9 @@ pub(super) fn write_tree(
                     out.used.push(INSTANCING);
                     out.required.push(INSTANCING);
                 } else {
-                    extras.insert(INSTANCES_EXTRA.into(), json!(1));
+                    // The copies' name, which tells them from other children
+                    // also when a tool renames the set's node.
+                    extras.insert(INSTANCES_EXTRA.into(), json!(n.name));
                     let first = base + tree.nodes.len() + copies.len();
                     for (k, x) in items.iter().enumerate() {
                         let mut c = json!({ "name": format!("{}.{k}", n.name), "mesh": m });
@@ -469,25 +471,82 @@ impl Ctx<'_> {
     /// Animated instance sets written as a node with one child per copy:
     /// (node, object), where the copies are all that shows the object.
     pub(super) fn moving_sets(&self, sharing: &Sharing, moving: &[bool]) -> Vec<(usize, usize)> {
-        let nodes = arr(self.doc, "nodes");
+        let mut kids: Vec<Vec<usize>> = vec![Vec::new(); moving.len()];
+        for (i, p) in parents(self.doc).into_iter().enumerate() {
+            if let Some(p) = p {
+                kids[p].push(i);
+            }
+        }
         let mut shown = std::collections::HashMap::new();
         for o in sharing.node_object.iter().flatten() {
             *shown.entry(*o).or_insert(0usize) += 1;
         }
-        let set = |i: usize| -> Option<(usize, usize)> {
-            let flagged = nodes[i].pointer(&format!("/extras/{INSTANCES_EXTRA}")).is_some();
-            if !(flagged && moving[i]) || nodes[i].get("mesh").is_some() {
-                return None;
+        let (sets, _) = self.copy_sets(sharing, &kids, &joints(self.doc));
+        sets.into_iter()
+            .enumerate()
+            .filter_map(|(i, set)| set.map(|(o, items)| (i, o, items.len())))
+            .filter(|&(i, o, copies)| moving[i] && shown.get(&o) == Some(&copies))
+            .map(|(i, o, _)| (i, o))
+            .collect()
+    }
+
+    /// Instance sets written as a node with one child per copy: per node, the
+    /// object and its copies; and which nodes are such copies.
+    #[allow(clippy::type_complexity)]
+    fn copy_sets(
+        &self,
+        sharing: &Sharing,
+        kids: &[Vec<usize>],
+        joint: &[bool],
+    ) -> (Vec<Option<(usize, Vec<Trs>)>>, Vec<bool>) {
+        let nodes = arr(self.doc, "nodes");
+        let nn = nodes.len();
+        let skinned = |i: usize| nodes[i].get("skin").is_some() && sharing.node_object[i].is_some();
+        let mut sets: Vec<Option<(usize, Vec<Trs>)>> = vec![None; nn];
+        let mut copy = vec![false; nn];
+        for i in 0..nn {
+            let Some(flag) = nodes[i].pointer(&format!("/extras/{INSTANCES_EXTRA}")) else { continue };
+            if nodes[i].get("mesh").is_some() || joint[i] {
+                continue;
             }
-            let held: Vec<usize> = arr(&nodes[i], "children")
+            // Other children (objects parented to the set) stay nodes.
+            let prefix = format!("{}.", flag.as_str().or(nodes[i].get("name").and_then(Value::as_str)).unwrap_or(""));
+            let cs: Vec<usize> = kids[i]
                 .iter()
-                .filter_map(|c| *sharing.node_object.get(c.as_u64()? as usize)?)
+                .copied()
+                .filter(|&c| {
+                    kids[c].is_empty()
+                        && !skinned(c)
+                        && instancing(&nodes[c]).is_none()
+                        && nodes[c].get("extras").is_none()
+                        && nodes[c]
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .and_then(|n| n.strip_prefix(&prefix))
+                            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+                })
                 .collect();
-            let o = *held.first()?;
-            let copies = held.iter().filter(|&&x| x == o).count();
-            (shown.get(&o) == Some(&copies)).then_some((i, o))
-        };
-        (0..nodes.len()).filter_map(set).collect()
+            let Some(o) = cs.first().and_then(|&c| sharing.node_object[c]) else { continue };
+            if cs.iter().any(|&c| sharing.node_object[c] != Some(o)) || cs.len() > MAX_INSTANCES {
+                continue;
+            }
+            let mut items = Vec::with_capacity(cs.len());
+            for &c in &cs {
+                let t = match Self::trs(&nodes[c]) {
+                    Some(t) => Trs { rotation: unit(t.rotation), ..t },
+                    None => match Self::local(&nodes[c]).decompose() {
+                        (t, err) if err <= SHEAR_TOLERANCE => t,
+                        _ => break,
+                    },
+                };
+                items.push(t);
+            }
+            if items.len() == cs.len() {
+                cs.iter().for_each(|&c| copy[c] = true);
+                sets[i] = Some((o, items));
+            }
+        }
+        (sets, copy)
     }
 
     /// Whether the transform channels of mesh node `n` can be read relative
@@ -596,51 +655,7 @@ impl Ctx<'_> {
             warnings.push(format!("{} node(s) are their own ancestors and were left out", nn - order.len()));
         }
         let skinned = |i: usize| nodes[i].get("skin").is_some() && sharing.node_object[i].is_some();
-        // Copies of an instance set written as nodes.
-        let mut sets: Vec<Option<(usize, Vec<Trs>)>> = vec![None; nn];
-        let mut copy = vec![false; nn];
-        for &i in &order {
-            let flagged = nodes[i].pointer(&format!("/extras/{INSTANCES_EXTRA}")).is_some();
-            if !flagged || nodes[i].get("mesh").is_some() || joint[i] {
-                continue;
-            }
-            // Other children (objects parented to the set) stay nodes.
-            let prefix = format!("{}.", nodes[i].get("name").and_then(Value::as_str).unwrap_or(""));
-            let cs: Vec<usize> = kids[i]
-                .iter()
-                .copied()
-                .filter(|&c| {
-                    kids[c].is_empty()
-                        && !skinned(c)
-                        && instancing(&nodes[c]).is_none()
-                        && nodes[c].get("extras").is_none()
-                        && nodes[c]
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .and_then(|n| n.strip_prefix(&prefix))
-                            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-                })
-                .collect();
-            let Some(o) = cs.first().and_then(|&c| sharing.node_object[c]) else { continue };
-            if cs.iter().any(|&c| sharing.node_object[c] != Some(o)) || cs.len() > MAX_INSTANCES {
-                continue;
-            }
-            let mut items = Vec::with_capacity(cs.len());
-            for &c in &cs {
-                let t = match Self::trs(&nodes[c]) {
-                    Some(t) => Trs { rotation: unit(t.rotation), ..t },
-                    None => match Self::local(&nodes[c]).decompose() {
-                        (t, err) if err <= SHEAR_TOLERANCE => t,
-                        _ => break,
-                    },
-                };
-                items.push(t);
-            }
-            if items.len() == cs.len() {
-                cs.iter().for_each(|&c| copy[c] = true);
-                sets[i] = Some((o, items));
-            }
-        }
+        let (mut sets, copy) = self.copy_sets(sharing, &kids, &joint);
         // Plain nodes stay unless they only carry a skeleton.
         let mut content = vec![false; nn];
         let mut bones = vec![false; nn];

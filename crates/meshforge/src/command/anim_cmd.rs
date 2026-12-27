@@ -1404,8 +1404,9 @@ impl Session {
 
     /// Removes the transform and shape-key channels of the objects a command
     /// deleted, so that a new object of the same name does not get them.
-    /// Undo brings them back with the object.
-    pub(super) fn drop_keys(&mut self, tx: &mut Vec<Saved>, r: &mut CommandResult) {
+    /// `remade`: an object replaced by a new one of its name. Undo brings the
+    /// keys back with the object.
+    pub(super) fn drop_keys(&mut self, tx: &mut Vec<Saved>, r: &mut CommandResult, remade: Option<String>) {
         if self.actions.is_empty() {
             return;
         }
@@ -1415,6 +1416,7 @@ impl Session {
                 Saved::Object { name, state: Some(_), .. } if self.find(name).is_none() => Some(name.clone()),
                 _ => None,
             })
+            .chain(remade)
             .collect();
         let of_gone = |c: &NamedChannel| match &c.target {
             NamedTarget::Object(o) | NamedTarget::ShapeKey { object: o, .. } => gone.contains(o),
@@ -1431,7 +1433,7 @@ impl Session {
         tx.push(Saved::Actions(std::mem::replace(&mut self.actions, actions)));
         let names: Vec<String> = gone.into_iter().collect();
         r.warnings.push(format!(
-            "the transform and shape-key keys of {} ({n} channel(s)) were removed with it; undo brings them back",
+            "the transform and shape-key keys of {} ({n} channel(s)) were removed with the object; undo brings them back",
             super::scene_cmd::quoted(&names)
         ));
     }

@@ -410,15 +410,20 @@ impl Session {
                 ));
             }
         }
-        // Linked copies that get a mesh of their own, before any is built.
+        // Linked copies and animated sets that get a mesh of their own,
+        // before any is built.
         let own: u64 = idxs
             .iter()
             .enumerate()
-            .filter(|&(at, &i)| {
-                matches!(self.objects[i].shared(), Some((_, None)))
-                    && !tree.as_ref().is_some_and(|t| t.node[at].is_some_and(|k| t.links(k)))
+            .filter_map(|(at, &i)| {
+                let (mesh, items) = self.objects[i].shared()?;
+                let place = tree.as_ref().and_then(|t| Some((t, t.node[at]?)));
+                let own = match items {
+                    None => !place.is_some_and(|(t, k)| t.links(k)),
+                    Some(_) => place.is_some_and(|(t, k)| t.moved[k]),
+                };
+                own.then_some(mesh.mesh.num_faces() as u64)
             })
-            .map(|(_, &i)| self.objects[i].world_faces())
             .fold(0, u64::saturating_add);
         if own > self.max_total_faces() {
             return Err(super::scene_cmd::copies_over(op, "objects", own, self.max_total_faces(), true));

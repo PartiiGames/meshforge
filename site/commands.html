@@ -1675,7 +1675,8 @@ as roots in place (an animated linked copy or scatter set with a mesh of its
 own; the copies of a set that was stretched lose their shear, with a
 warning). Linked
 copies that need a mesh of their own (that, or a shear no node can hold)
-count against <code>max_total_faces</code>. Scatter instances are one node per copy, or with
+and animated sets (one mesh each, not one per copy) count against
+<code>max_total_faces</code>: over it the export is refused. Scatter instances are one node per copy, or with
 <code>"instancing":"gpu"</code> one node with an <code>EXT_mesh_gpu_instancing</code> table (much
 smaller; the viewer must support it); over 65536 copies need <code>gpu</code>. Otherwise the file is flat, as always.</p>
 <p>Hair objects export as <code>LINES</code> primitives (see <code>hair_generate</code>); the
@@ -1896,7 +1897,8 @@ parent and collections.</p>
 <p>Merges two or more <code>objects</code> into one object <code>name</code> (default: the first
 one's name). The parts stay separate shells (nothing is welded) and keep
 their materials, UVs and other attributes. The sources are removed unless
-<code>keep_sources</code> is true. The result is hidden (<code>set_visibility</code>) only when
+<code>keep_sources</code> is true. Keys of a source go with it (undo restores them);
+those of the first one stay when the result has its name. The result is hidden (<code>set_visibility</code>) only when
 every source is.</p>
 <pre><code>{"op":"join","objects":["crate","crate2"],"name":"crates"}</code></pre>
 <p>Result: <code>created_objects</code> <code>["crates"]</code>, <code>deleted_objects</code> (the sources),

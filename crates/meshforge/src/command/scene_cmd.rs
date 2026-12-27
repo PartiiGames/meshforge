@@ -684,12 +684,14 @@ impl Session {
             moves.iter().any(|(n, _)| *n == l.name)
                 || self.object(&l.name).is_none_or(|o| o.mesh == l.plain.mesh)
         });
+        let mut split = Vec::new();
         for l in same {
-            self.settle_link(tx, r, l, true, &mut edited)?;
+            self.settle_link(tx, r, l, true, &mut edited, &mut split)?;
         }
         for l in changed {
-            self.settle_link(tx, r, l, false, &mut edited)?;
+            self.settle_link(tx, r, l, false, &mut edited, &mut split)?;
         }
+        self.split_off(r, split)?;
         if moves.is_empty() && self.objects.iter().all(|o| o.node.is_none()) {
             return Ok(());
         }
@@ -734,6 +736,7 @@ impl Session {
     }
 
     /// Decides what a command did to one lifted object.
+    #[allow(clippy::too_many_arguments)]
     fn settle_link(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -741,6 +744,7 @@ impl Session {
         l: &Lifted,
         same: bool,
         edited: &mut Vec<(*const SharedMesh, String)>,
+        split: &mut Vec<String>,
     ) -> Result<(), CommandError> {
         // Undo goes back to the link, not to the plain copy.
         for s in tx.iter_mut() {
@@ -817,7 +821,8 @@ impl Session {
         };
         if let Some(what) = own {
             if on_edit == LinkedEdit::SingleUser && items.is_none() {
-                return self.split_off(r, &l.name);
+                split.push(l.name.clone());
+                return Ok(());
             }
             return Err(CommandError::invalid_with(
                 "object",
@@ -836,7 +841,8 @@ impl Session {
                 ));
             }
             if on_edit == LinkedEdit::SingleUser {
-                return self.split_off(r, &l.name);
+                split.push(l.name.clone());
+                return Ok(());
             }
             return self.edit_shared(tx, r, i, l, &shared, edited);
         }
@@ -848,9 +854,13 @@ impl Session {
         Ok(())
     }
 
-    /// Object `name` keeps the plain mesh a command gave it, and with that a
-    /// mesh of its own; refused when it takes the session over its budget.
-    fn split_off(&self, r: &mut CommandResult, name: &str) -> Result<(), CommandError> {
+    /// Objects `split` keep the plain meshes a command gave them, and with
+    /// that meshes of their own; refused when they take the session over its
+    /// budget. Called once every other link is back, so nothing counts twice.
+    fn split_off(&self, r: &mut CommandResult, split: Vec<String>) -> Result<(), CommandError> {
+        if split.is_empty() {
+            return Ok(());
+        }
         let (total, limit) = (self.total_faces(), self.max_total_faces());
         if total > limit && total > self.faces_before {
             return Err(CommandError::BudgetExceeded {
@@ -859,10 +869,12 @@ impl Session {
                 limit,
                 limit_kind: Some("total".into()),
                 field: Some("object".into()),
-                hint: format!("'{name}' shares its mesh and would get one of its own: set_linked_edit with \"all\" changes every copy at once, or raise max_total_faces with set_limits"),
+                hint: format!("{} would get a mesh of its own instead of a shared one: set_linked_edit with \"all\" changes every copy at once, or raise max_total_faces with set_limits", quoted(&split)),
             });
         }
-        r.warnings.push(format!("'{name}' now has a mesh of its own (it was linked)"));
+        for name in split {
+            r.warnings.push(format!("'{name}' now has a mesh of its own (it was linked)"));
+        }
         Ok(())
     }
 

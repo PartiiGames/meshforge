@@ -42,8 +42,9 @@ For game code written against rc.1, the short upgrade guide is
   warning.
 - `transform` on a skinned mesh warns that its skeleton stays behind, which it
   did silently in 0.5.0 (`set_transform` moves both).
-- Deleting an object deletes its transform and shape-key keys; undo restores
-  them.
+- Deleting an object deletes its transform and shape-key keys, and so does
+  `join` for its sources (the first one's stay when the result has its name);
+  undo restores them.
 - For library users: `command::ObjectPose` has new fields, one of them
   private: build it with `..Default::default()`.
 - Slower than Blender 5.0.1 on the same VM (bench-blender/README.md, phase

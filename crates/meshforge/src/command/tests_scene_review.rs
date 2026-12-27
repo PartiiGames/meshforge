@@ -840,6 +840,8 @@ fn splitting_off_an_imported_copy_is_within_the_budget() {
     let mut s = Session::new();
     ok(&mut s, json!({"op":"import_gltf","data":wheels()}));
     ok(&mut s, json!({"op":"set_limits","max_total_faces":20}));
+    let was = shared_ptr(&s, "w1");
+    let mats = (s.object("w1").unwrap().shared().unwrap().0.mesh.clone(), s.materials.len());
     for cmd in [
         json!({"op":"set_material","object":"w1","name":"red","color":[1,0,0,1]}),
         json!({"op":"add_modifier","object":"w1","modifier":{"type":"mirror","axis":"x"}}),
@@ -847,6 +849,8 @@ fn splitting_off_an_imported_copy_is_within_the_budget() {
         let e = err(&mut s, cmd);
         assert_eq!(e["code"], "budget_exceeded", "{e}");
         assert_eq!(e["limit_kind"], "total", "{e}");
+        assert_eq!(shared_ptr(&s, "w1"), was, "still linked");
+        assert!((&s.object("w1").unwrap().shared().unwrap().0.mesh, s.materials.len()) == (&mats.0, mats.1));
     }
     let e = err(&mut s, json!({"op":"set_material","object":"w1","name":"red","color":[1,0,0,1]}));
     assert_eq!(e["estimated_faces"], 24, "{e}");
@@ -971,4 +975,102 @@ fn moving_a_skinned_mesh_alone_says_so() {
     let r = ok(&mut s, json!({"op":"transform","object":"leg","target":"object","translate":[1,0,0]}));
     let w = r["warnings"].to_string();
     assert!(w.contains("set_transform") && w.contains("'rig'"), "{r}");
+}
+
+/// An object parented to an animated set takes no part in its motion's
+/// import, and a set renamed by another tool is still one.
+#[test]
+fn a_sets_motion_comes_back_on_the_set() {
+    for (how, n, rename) in [("nodes", 5, false), ("nodes", 5, true), ("nodes", 1, false), ("gpu", 5, false)] {
+        let mut s = rocks(n);
+        bx(&mut s, "lamp", [0.5; 3], [2.0, 1.0, 0.0]);
+        ok(&mut s, json!({"op":"set_parent","objects":"lamp","parent":"rocks"}));
+        key(&mut s, "rocks", "spin", false);
+        let was = shown(&mut s, "rocks", "spin", 1.0);
+        let r = ok(&mut s, json!({"op":"export_glb","instancing":how}));
+        let mut data = r["glb_base64"].as_str().unwrap().to_string();
+        if rename {
+            let glb = base64::decode(&data).unwrap();
+            let end = 20 + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+            let mut doc: Value = serde_json::from_slice(&glb[20..end]).unwrap();
+            let nodes = doc["nodes"].as_array_mut().unwrap();
+            nodes.iter_mut().find(|n| n["name"] == "rocks").unwrap()["name"] = json!("stones");
+            data = pack(&doc, &glb[end + 8..]);
+        }
+        let mut t = Session::new();
+        let i = ok(&mut t, json!({"op":"import_gltf","data":data}));
+        assert!(!i["warnings"].to_string().contains("channel"), "{how} {n}: {i}");
+        let set = if rename { "stones" } else { "rocks" };
+        let items = t.object(set).unwrap().shared().map(|x| x.1.map(|x| x.len()));
+        assert_eq!(items, Some(Some(n)), "{how}");
+        let lamp = t.display_mesh("lamp").unwrap().positions().to_vec();
+        same_cloud(&was, &shown(&mut t, set, "spin", 1.0), 1e-4);
+        assert_eq!(lamp, t.display_mesh("lamp").unwrap().positions(), "{how}: the lamp has no keys");
+    }
+}
+
+#[test]
+fn animated_sets_meshes_count_against_the_budget() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"ground","nx":1,"ny":1,"size_x":10,"size_y":10}));
+    ok(&mut s, json!({"op":"transform","object":"ground","target":"object","rotate_deg":[-90,0,0]}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"rock","nx":440,"ny":440}));
+    ok(&mut s, json!({"op":"scatter","objects":"rock","on":"ground","name":"set","count":1,"seed":1}));
+    for k in 0..300 {
+        let name = format!("s{k}");
+        ok(&mut s, json!({"op":"duplicate","object":"set","name":name,"linked":true}));
+        ok(&mut s, json!({"op":"keyframe","action":"spin","object":name,"time":0,"transform":{"euler":[0,90,0]}}));
+    }
+    let e = err(&mut s, json!({"op":"export_glb"}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["estimated_faces"], 300 * 193_600, "{e}");
+}
+
+#[test]
+fn a_join_under_another_sources_name_starts_without_keys() {
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    bx(&mut s, "b", [1.0; 3], [3.0, 0.0, 0.0]);
+    key(&mut s, "a", "one", false);
+    key(&mut s, "b", "two", false);
+    let r = ok(&mut s, json!({"op":"join","objects":["a","b"],"name":"b"}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'a'") && w.contains("'b'") && w.contains("keys"), "{r}");
+    assert!(s.actions.iter().all(|a| a.channels.is_empty()));
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.actions.iter().all(|a| a.channels.len() == 1));
+    // Under the first one's name it stands where that one's keys act.
+    ok(&mut s, json!({"op":"join","objects":["a","b"],"name":"a"}));
+    let left: Vec<_> = s.actions.iter().map(|a| (a.name.as_str(), a.channels.len())).collect();
+    assert_eq!(left, [("one", 1), ("two", 0)]);
+}
+
+#[test]
+fn deleting_an_object_leaves_the_rest_of_its_action() {
+    let mut s = leg();
+    let kick = s.actions[0].channels.len();
+    for n in ["a", "b"] {
+        bx(&mut s, n, [1.0; 3], [3.0, 0.0, 0.0]);
+        key(&mut s, n, "kick", false);
+    }
+    let (leg1, b1) = (shown(&mut s, "leg", "kick", 1.0), shown(&mut s, "b", "kick", 1.0));
+    ok(&mut s, json!({"op":"delete_object","object":"a"}));
+    assert_eq!(s.actions[0].channels.len(), kick + 1);
+    assert_eq!(shown(&mut s, "leg", "kick", 1.0), leg1);
+    assert_eq!(shown(&mut s, "b", "kick", 1.0), b1);
+}
+
+#[test]
+fn two_split_copies_count_once_each() {
+    let mut s = Session::new();
+    bx(&mut s, "c0", [1.0; 3], [0.0; 3]);
+    for (n, how) in [("c1", "single_user"), ("c2", "all")] {
+        ok(&mut s, json!({"op":"duplicate","object":"c0","name":n,"linked":true,"on_edit":how}));
+    }
+    // One mesh for c0 and c2, one of its own for c1: 12 faces.
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":12}));
+    ok(&mut s, json!({"op":"uv_texel","objects":["c1","c2"],"mode":"set","density":300}));
+    assert!(s.object("c1").unwrap().shared().is_none());
+    assert_eq!(shared_ptr(&s, "c0"), shared_ptr(&s, "c2"));
+    assert_eq!(s.total_faces(), 12);
 }

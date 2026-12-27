@@ -1223,11 +1223,20 @@ impl Session {
                 }
                 let mut tx = Vec::new();
                 let op = cmd.op_name();
+                // A join named like a source other than the first: a new
+                // object at the first one's place, not where that name's
+                // keys act.
+                let remade = match &cmd {
+                    Command::Join { objects, name: Some(n), .. } if objects.iter().skip(1).any(|o| o == n) => {
+                        Some(n.clone())
+                    }
+                    _ => None,
+                };
                 // Boolean modifier operands are rebound before the
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     self.settle_scene(&mut tx, &mut r, &lifted)?;
-                    self.drop_keys(&mut tx, &mut r);
+                    self.drop_keys(&mut tx, &mut r, remade);
                     if !left_out.is_empty() {
                         // Said once, and with the real reason.
                         r.warnings.retain(|w| {

@@ -2841,7 +2841,8 @@ as roots in place (an animated linked copy or scatter set with a mesh of its
 own; the copies of a set that was stretched lose their shear, with a
 warning). Linked
 copies that need a mesh of their own (that, or a shear no node can hold)
-count against `max_total_faces`. Scatter instances are one node per copy, or with
+and animated sets (one mesh each, not one per copy) count against
+`max_total_faces`: over it the export is refused. Scatter instances are one node per copy, or with
 `"instancing":"gpu"` one node with an `EXT_mesh_gpu_instancing` table (much
 smaller; the viewer must support it); over 65536 copies need `gpu`. Otherwise the file is flat, as always.
 
@@ -3181,7 +3182,8 @@ parent and collections.
 Merges two or more `objects` into one object `name` (default: the first
 one's name). The parts stay separate shells (nothing is welded) and keep
 their materials, UVs and other attributes. The sources are removed unless
-`keep_sources` is true. The result is hidden (`set_visibility`) only when
+`keep_sources` is true. Keys of a source go with it (undo restores them);
+those of the first one stay when the result has its name. The result is hidden (`set_visibility`) only when
 every source is.
 
 ```json
