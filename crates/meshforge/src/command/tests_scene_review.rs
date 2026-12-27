@@ -678,16 +678,22 @@ fn every_whole_move_carries_object_keys() {
     }
 }
 
-/// An object no scene command touched: `transform` moves its vertices under
-/// the keys, as in 0.5.0.
+/// `transform` of a whole object takes its keys along, also of one that no
+/// scene command has touched.
 #[test]
-fn a_root_mesh_moves_under_its_keys() {
+fn transform_always_carries_the_keys() {
     let mut s = Session::new();
     bx(&mut s, "cube", [1.0; 3], [0.0; 3]);
     key(&mut s, "cube", "spin", false);
     ok(&mut s, json!({"op":"transform","object":"cube","target":"object","translate":[3,0,0]}));
-    same_cloud(&[mean(&shown(&mut s, "cube", "spin", 1.0))], &[[0.0, 0.0, -3.0]], 1e-5);
     assert!(s.object("cube").unwrap().node().is_none());
+    let now = shown(&mut s, "cube", "spin", 0.4);
+    same_cloud(&[mean(&now)], &[[3.0, 0.0, 0.0]], 1e-5);
+    same_cloud(&now, &shown(&mut reread(&mut s, None), "cube", "spin", 0.4), 1e-5);
+    // The same after a scene command.
+    ok(&mut s, json!({"op":"collection","name":"c","objects":"cube"}));
+    ok(&mut s, json!({"op":"transform","object":"cube","target":"object","translate":[3,0,0]}));
+    same_cloud(&[mean(&shown(&mut s, "cube", "spin", 1.0))], &[[6.0, 0.0, 0.0]], 1e-5);
 }
 
 /// Wheels that share a mesh and turn on their own, as other tools write
@@ -760,12 +766,114 @@ fn an_animated_set_is_shown_and_written_in_place() {
     key(&mut s, "rocks", "spin", false);
     let was = shown(&mut s, "rocks", "spin", 1.0);
     assert_eq!(was.len(), 40);
-    let was0 = shown(&mut s, "rocks", "spin", 0.0);
     ok(&mut s, json!({"op":"set_transform","object":"rocks","translate":[4,1,0],"rotate_deg":[10,20,30],"scale":2}));
     let a = super::scene_cmd::trs_affine([4.0, 1.0, 0.0], [10.0, 20.0, 30.0], [2.0; 3]);
     same_cloud(&moved(&was, &a), &shown(&mut s, "rocks", "spin", 1.0), 1e-4);
-    let r = reread(&mut s, None);
-    same_cloud(&moved(&was0, &a), r.display_mesh("rocks").unwrap().positions(), 1e-4);
+    // The file keeps the set, its place and its motion, both ways.
+    for how in ["nodes", "gpu"] {
+        let r = ok(&mut s, json!({"op":"export_glb","instancing":how}));
+        assert!(!r["warnings"].to_string().contains("left out"), "{how}: {r}");
+        let mut t = Session::new();
+        // A name taken already: the set gets another.
+        bx(&mut t, "rocks", [1.0; 3], [0.0; 3]);
+        let i = ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"]}));
+        assert!(!i["warnings"].to_string().contains("channel"), "{how}: {i}");
+        let set = t.objects().iter().find(|o| matches!(o.shared(), Some((_, Some(_))))).unwrap().name.clone();
+        same_cloud(&moved(&was, &a), &shown(&mut t, &set, "spin", 1.0), 1e-4);
+    }
+}
+
+#[test]
+fn a_stretched_animated_set_says_what_the_file_loses() {
+    let mut s = rocks(5);
+    ok(&mut s, json!({"op":"set_transform","object":"rocks","scale":[3,1,1]}));
+    // As it stands, the node holds the stretch.
+    let r = ok(&mut s, json!({"op":"export_glb"}));
+    assert!(!r["warnings"].to_string().contains("sheared"), "{r}");
+    key(&mut s, "rocks", "spin", false);
+    let r = ok(&mut s, json!({"op":"export_glb"}));
+    assert!(r["warnings"].to_string().contains("'rocks' is sheared"), "{r}");
+}
+
+/// A cube that turns in place at x = 3, as a file.
+fn turning_file() -> String {
+    let mut s = turning([0.0; 3], false);
+    ok(&mut s, json!({"op":"set_transform","object":"cube","translate":[3,0,0]}));
+    ok(&mut s, json!({"op":"export_glb","objects":["cube"]}))["glb_base64"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_new_object_does_not_get_a_deleted_ones_keys() {
+    let data = turning_file();
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"import_gltf","data":data}));
+    ok(&mut s, json!({"op":"set_transform","object":"cube","translate":[20,0,0],"rotate_deg":[0,0,90]}));
+    let before = shown(&mut s, "cube", "spin", 0.5);
+    let r = ok(&mut s, json!({"op":"delete_object","object":"cube"}));
+    assert!(r["warnings"].to_string().contains("keys"), "{r}");
+    // Undo brings the object back with its motion.
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(shown(&mut s, "cube", "spin", 0.5), before);
+    ok(&mut s, json!({"op":"delete_object","object":"cube"}));
+    let r = ok(&mut s, json!({"op":"import_gltf","data":data}));
+    let action = r["action"]["name"].as_str().unwrap().to_string();
+    for t in [0.3, 1.0] {
+        same_cloud(&[mean(&shown(&mut s, "cube", &action, t))], &[[3.0, 0.0, 0.0]], 1e-4);
+    }
+    ok(&mut s, json!({"op":"set_transform","object":"cube","translate":[0,5,0]}));
+    let mut r = reread(&mut s, None);
+    for t in [0.0, 0.3, 1.0] {
+        let p = shown(&mut s, "cube", &action, t);
+        same_cloud(&[mean(&p)], &[[0.0, 5.0, 0.0]], 1e-4);
+        same_cloud(&p, &shown(&mut r, "cube", &action, t), 1e-4);
+    }
+    // New keys on a new object act about the scene origin.
+    ok(&mut s, json!({"op":"delete_object","object":"cube"}));
+    bx(&mut s, "cube", [1.0; 3], [2.0, 0.0, 0.0]);
+    let r = ok(&mut s, json!({"op":"keyframe","action":"new","object":"cube","time":0,"transform":{"euler":[0,90,0]}}));
+    assert!(!r["warnings"].to_string().contains("they act about"), "{r}");
+    same_cloud(&[mean(&shown(&mut s, "cube", "new", 0.0))], &[[0.0, 0.0, -2.0]], 1e-4);
+}
+
+#[test]
+fn splitting_off_an_imported_copy_is_within_the_budget() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"import_gltf","data":wheels()}));
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":20}));
+    for cmd in [
+        json!({"op":"set_material","object":"w1","name":"red","color":[1,0,0,1]}),
+        json!({"op":"add_modifier","object":"w1","modifier":{"type":"mirror","axis":"x"}}),
+    ] {
+        let e = err(&mut s, cmd);
+        assert_eq!(e["code"], "budget_exceeded", "{e}");
+        assert_eq!(e["limit_kind"], "total", "{e}");
+    }
+    let e = err(&mut s, json!({"op":"set_material","object":"w1","name":"red","color":[1,0,0,1]}));
+    assert_eq!(e["estimated_faces"], 24, "{e}");
+    // All at once stays within it, and so does a read.
+    ok(&mut s, json!({"op":"set_linked_edit","object":"w1","on_edit":"all"}));
+    ok(&mut s, json!({"op":"set_material","object":"w1","name":"red","color":[1,0,0,1]}));
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":24}));
+    ok(&mut s, json!({"op":"set_linked_edit","object":"w1","on_edit":"single_user"}));
+    ok(&mut s, json!({"op":"set_material","object":"w1","name":"blue","color":[0,0,1,1]}));
+}
+
+#[cfg(all(feature = "bake", feature = "uv"))]
+#[test]
+fn a_left_out_copy_gets_no_lightmap() {
+    let mut s = Session::new();
+    bx(&mut s, "c0", [1.0; 3], [0.0; 3]);
+    ok(&mut s, json!({"op":"uv_lightmap","object":"c0"}));
+    ok(&mut s, json!({"op":"duplicate","object":"c0","name":"c1","linked":true,"translate":[3,0,0]}));
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":8}));
+    let sun = json!([{"type":"sun","direction":[0,-1,0]}]);
+    let r = ok(&mut s, json!({"op":"bake_lightmap","size":16,"samples":2,"lights":sun}));
+    assert!(r["warnings"].to_string().contains("'c1' is a linked copy"), "{r}");
+    let images = ok(&mut s, json!({"op":"query"})).to_string();
+    assert!(!r.to_string().contains("c1_lightmap") && !images.contains("c1_lightmap"), "{r}");
+    assert!(r.to_string().contains("c0_lightmap"), "{r}");
+    let e = err(&mut s, json!({"op":"bake_lightmap","objects":["c0","c1"],"size":16,"samples":2,"lights":sun}));
+    assert!(e["code"] == "budget_exceeded" && e.to_string().contains("'c1'"), "{e}");
 }
 
 #[test]
@@ -791,6 +899,9 @@ fn an_uneven_move_of_turning_keys_is_refused() {
     let a = super::scene_cmd::trs_affine([0.0, 0.0, 4.0], [0.0; 3], [2.0, 1.0, 1.0]);
     let now = shown(&mut s, "cube", "slide", 1.3);
     same_cloud(&moved(&was, &a), &now, 1e-4);
+    // Turns added now act about where it was moved to.
+    ok(&mut s, json!({"op":"keyframe","action":"turn","object":"cube","time":0,"transform":{"euler":[0,90,0]}}));
+    same_cloud(&[mean(&shown(&mut s, "cube", "turn", 0.0))], &[[0.0, 0.0, 4.0]], 1e-4);
     same_cloud(&now, &shown(&mut reread(&mut s, None), "cube", "slide", 1.3), 1e-4);
 }
 
