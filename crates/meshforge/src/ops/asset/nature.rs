@@ -315,7 +315,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         let (st, ct) = sincos(rng.range(0.5, 0.8) * if i % 2 == 0 { 1.0 } else { -1.0 });
         let n = norm([0, 1, 2].map(|k| ct * d[k] + st * side[k]));
         let deep = 0.84 - 0.16 * y.abs();
-        let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * deep * rng.range(0.94, 1.06));
+        let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * deep * rng.range(0.9, 1.12));
         // Leaves point up and outward.
         let lean = rng.range(-0.7, 0.7);
         let up = norm([
@@ -351,7 +351,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
     let tip = on(top);
     // Side clumps around the top one, each on a branch, at different
-    // heights: they touch, with sky between them further out.
+    // heights: grown into each other, but each a clear clump.
     let step = |i: u32| {
         let x = 0.618_034 * i as f32;
         x - x.floor()
@@ -360,12 +360,12 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.25, 0.25);
-        let d = rng.range(0.145, 0.165);
+        let d = rng.range(0.135, 0.155);
         let (s, c) = sincos(a);
-        let y = 0.47 + 0.15 * step(i) + rng.range(-0.01, 0.01);
+        let y = 0.47 + 0.19 * step(i) + rng.range(-0.01, 0.01);
         let c = [tip[0] + d * s, y, tip[2] + d * c];
         let r = (0.166 - 0.006 * k as f32) * rng.range(0.92, 1.08);
-        side.push((c, [r, 0.8 * r, r]));
+        side.push((c, [r, 0.88 * r, r]));
     }
     if !side.is_empty() {
         b.part(&["branches"], BARK);
@@ -390,17 +390,17 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     b.part(&["leaves"], LEAVES);
     let m = b.mark();
     // The top clump, broader where the others are few.
-    let r = 0.15 + 0.06 / k as f32;
+    let r = 0.153 + 0.06 / k as f32;
     let main = if k == 1 {
         ([tip[0], 0.64, tip[2]], [0.23, 0.3, 0.23], 40)
     } else {
-        let h = 0.86 * r;
+        let h = 1.12 * r;
         ([tip[0], 0.98 - h, tip[2]], [r, h, r], 22)
     };
     // Lit mostly as balls of their own, a little as one crown.
     let heart = |c: P3| {
         let mid = [tip[0], 0.5, tip[2]];
-        [0, 1, 2].map(|k| 0.75 * c[k] + 0.25 * mid[k])
+        [0, 1, 2].map(|k| 0.6 * c[k] + 0.4 * mid[k])
     };
     // About the same number of cards in all, whatever the number of clumps.
     let each = (51 / (k - 1).max(1)).max(7);
