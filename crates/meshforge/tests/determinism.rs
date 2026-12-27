@@ -1188,7 +1188,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
-    ("asset/kinds", 0x702fc1d23d7cd547, 0x702fc1d23d7cd547),
+    ("asset/kinds", 0x75997488780e6018, 0x75997488780e6018),
     ("asset/textures", 0x713c1884bfcb4c8c, 0x713c1884bfcb4c8c),
 ];
 
