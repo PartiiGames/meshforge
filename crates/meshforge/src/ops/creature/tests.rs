@@ -1,6 +1,7 @@
 use super::*;
 use crate::anim::{Path, Target, Trs};
 use crate::math::{cross, length, Mat4};
+use crate::ops::creature_ranges::{DIAL, EAR_SIZE, EYE_SIZE, HEAD_SIZE, HEIGHT, TAIL_LENGTH};
 use crate::skin::skin_positions;
 
 /// The build with a small texture: same shape, faster.
@@ -9,19 +10,22 @@ fn quick(s: &AnimalSpec) -> AnimalOutput {
 }
 
 type Dial = (&'static str, fn(&mut AnimalSpec, f32), f32, f32);
+const fn dial(name: &'static str, set: fn(&mut AnimalSpec, f32), r: (f64, f64)) -> Dial {
+    (name, set, r.0 as f32, r.1 as f32)
+}
 const DIALS: [Dial; 12] = [
-    ("leg_length", |s, v| s.leg_length = v, 0.0, 1.0),
-    ("body_length", |s, v| s.body_length = v, 0.0, 1.0),
-    ("girth", |s, v| s.girth = v, 0.0, 1.0),
-    ("chest_depth", |s, v| s.chest_depth = v, 0.0, 1.0),
-    ("neck_length", |s, v| s.neck_length = v, 0.0, 1.0),
-    ("muzzle_length", |s, v| s.muzzle_length = v, 0.0, 1.0),
-    ("head_size", |s, v| s.head_size = v, 0.6, 1.6),
-    ("eye_size", |s, v| s.eye_size = v, 0.7, 1.5),
-    ("ear_size", |s, v| s.ear_size = v, 0.5, 1.8),
-    ("tail_length", |s, v| s.tail_length = v, 0.3, 1.8),
-    ("tail_curl", |s, v| s.tail_curl = Some(v), 0.0, 1.0),
-    ("height", |s, v| s.height = Some(v), 0.08, 3.0),
+    dial("leg_length", |s, v| s.leg_length = v, DIAL),
+    dial("body_length", |s, v| s.body_length = v, DIAL),
+    dial("girth", |s, v| s.girth = v, DIAL),
+    dial("chest_depth", |s, v| s.chest_depth = v, DIAL),
+    dial("neck_length", |s, v| s.neck_length = v, DIAL),
+    dial("muzzle_length", |s, v| s.muzzle_length = v, DIAL),
+    dial("head_size", |s, v| s.head_size = v, HEAD_SIZE),
+    dial("eye_size", |s, v| s.eye_size = v, EYE_SIZE),
+    dial("ear_size", |s, v| s.ear_size = v, EAR_SIZE),
+    dial("tail_length", |s, v| s.tail_length = v, TAIL_LENGTH),
+    dial("tail_curl", |s, v| s.tail_curl = Some(v), DIAL),
+    dial("height", |s, v| s.height = Some(v), HEIGHT),
 ];
 
 /// Everything wrong with one mesh, as text (empty = fine).
@@ -220,11 +224,14 @@ fn walk_faults(o: &AnimalOutput) -> Vec<String> {
     }
     let n = 128;
     let frames: Vec<_> = (0..n).map(|i| pose(o, "walk", secs * i as f32 / n as f32)).collect();
-    let dt = secs / n as f32;
+    // The ground covered in one frame.
+    let step = o.walk_speed * secs / n as f32;
     for (role, off) in [("hind_toes.L", 0.0f32), ("fore_toes.L", 0.25), ("hind_toes.R", 0.5), ("fore_toes.R", 0.75)] {
         let j = o.skeleton.find_role(role).expect("toe joint") as usize;
         let rest = o.skeleton.bones[j].bind[13];
         let (mut lift, mut slide) = (0.0f32, 0.0f32);
+        // How far the planted foot has slid on the ground since it came down.
+        let mut drift = [(f32::MAX, f32::MIN); 2];
         for i in 0..n {
             let u = i as f32 / n as f32 - off;
             let u = u - u.floor();
@@ -233,10 +240,16 @@ fn walk_faults(o: &AnimalOutput) -> Vec<String> {
             }
             let (a, b) = (frames[i].1[j], frames[(i + 1) % n].1[j]);
             lift = lift.max((a[1] - rest).abs());
-            slide = slide.max(((b[2] - a[2]) + o.walk_speed * dt).abs()).max((b[0] - a[0]).abs());
+            slide = slide.max(((b[2] - a[2]) + step).abs()).max((b[0] - a[0]).abs());
+            for (d, v) in drift.iter_mut().zip([a[0], a[2] + o.walk_speed * secs * u]) {
+                *d = (d.0.min(v), d.1.max(v));
+            }
         }
-        if lift > 0.006 * o.height || slide > 0.004 * o.height {
-            bad.push(format!("{role}: planted foot lifts {lift}, slides {slide} per frame"));
+        // A tenth of a frame's step, and a twentieth of the whole step.
+        let drift = drift.iter().map(|d| d.1 - d.0).fold(0.0, f32::max);
+        let whole = o.walk_speed * secs * 0.56;
+        if lift > 0.006 * o.height || slide > 0.1 * step || drift > 0.05 * whole {
+            bad.push(format!("{role}: planted foot lifts {lift}, slides {slide} of {step} per frame, {drift} of {whole} in all"));
         }
     }
     let rest = o.mesh.positions();
@@ -401,6 +414,35 @@ fn roles_are_complete_and_placed() {
     assert!(at("hip.L")[0] > 0.0 && at("hip.R")[0] < 0.0 && at("head")[2] > at("pelvis")[2]);
     assert!(at("knee.L")[2] > at("hip.L")[2] && at("ankle.L")[2] < at("knee.L")[2]);
     assert!(at("elbow.L")[2] < at("shoulder.L")[2]);
+}
+
+/// A walk whose feet cannot get to their place, and a skin or far version
+/// that stays over its triangles, are said, not kept quiet.
+#[test]
+fn misses_are_warned_about() {
+    let mut l = layout::layout(&AnimalSpec::new(Species::Dog));
+    let sound = gait::clips(&l);
+    assert!(sound.short < gait::REACHED, "{}", sound.short);
+    assert_eq!(feet_miss(sound.short, l.unit), None);
+    // A knee far below the ankle: however short the step, the leg cannot
+    // fold up enough.
+    let at = |l: &Layout, r: &str| l.joints.iter().position(|j| j.role == r).expect("joint");
+    let (hip, knee, ankle) = (at(&l, "hip.L"), at(&l, "knee.L"), at(&l, "ankle.L"));
+    let (h, a) = (l.joints[hip].pos, l.joints[ankle].pos);
+    l.joints[knee].pos = add(h, scale(sub(a, h), 1.5));
+    let broken = gait::clips(&l);
+    assert!(broken.short >= gait::REACHED, "{}", broken.short);
+    let w = feet_miss(broken.short, l.unit).expect("a warning");
+    assert!(w.contains("feet miss") && w.contains("leg_length"), "{w}");
+    assert!(feet_miss(f32::NAN, 1.0).is_some());
+
+    assert_eq!(too_many("its far version", FAR_TRIANGLES, FAR_TRIANGLES), None);
+    let w = too_many("its far version", FAR_TRIANGLES + 1, FAR_TRIANGLES).expect("a warning");
+    assert!(w.contains("its far version has 2401 triangles") && w.contains("2400"), "{w}");
+    // The ordinary animals miss nothing.
+    for &sp in Species::ALL {
+        assert_eq!(quick(&AnimalSpec::new(sp)).warnings, Vec::<String>::new(), "{}", sp.name());
+    }
 }
 
 #[test]

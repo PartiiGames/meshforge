@@ -22,6 +22,7 @@
 //! invocation. `cargo test -p meshforge schema` says what is missing.
 
 use super::types::*;
+use crate::ops::creature_ranges as animal;
 use serde_json::{json, Map, Value};
 
 /// A numeric range a field must lie in (checked by the op, not the parser).
@@ -1256,29 +1257,29 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "animal",
-        summary: "A four-legged animal in one call, facing +z, standing on y = 0: one smooth skinned body with eyes, one 1024 px coat texture, a skeleton named by joint role (extras.role), clips idle and walk (made to move at creature.walk_speed_mps), and <name>_far (hidden, a quarter of the triangles, same texture and skeleton). Dials are 0..1 (0.5 = average); numbers out of range are clamped and named in warnings. The CLI writes creature.json and the far GLB beside the exported GLB.",
+        summary: "A four-legged animal in one call, facing +z, standing on y = 0: one smooth skinned body with eyes, one 1024 px coat texture, a skeleton named by joint role (extras.role), clips idle and walk (made to move at creature.walk_speed_mps), and <name>_far (hidden, a quarter of the triangles, same texture and skeleton). Dials are 0..1 (0.5 = average); numbers out of range are clamped and named in warnings.",
         fields: &[
             Field::opt("name", "string", "Object name. Default: the species, made unique."),
             Field::opt("version", "int", "Spec version.").def("1"),
             Field::opt("species", "string", "Which animal.").enums(&["dog", "cat", "fox"]).def("\"dog\""),
             Field::opt("seed", "int", "Picks the coat pattern's variation.").def("0").range(0.0, 4294967295.0),
-            Field::opt("height", "number", "Height at the withers, metres. Default: dog 0.55, cat 0.28, fox 0.38."),
-            Field::opt("leg_length", "number", "Dial, 0.5 = average.").def("0.5"),
-            Field::opt("body_length", "number", "Dial, 0.5 = average.").def("0.5"),
-            Field::opt("girth", "number", "Dial, 0.5 = average.").def("0.5"),
-            Field::opt("chest_depth", "number", "Dial, 0.5 = average.").def("0.5"),
-            Field::opt("neck_length", "number", "Dial, 0.5 = average.").def("0.5"),
-            Field::opt("muzzle_length", "number", "Dial, 0.5 = average.").def("0.5"),
-            Field::opt("head_size", "number", "Scale, 1 = unchanged.").def("1"),
-            Field::opt("eye_size", "number", "Scale, 1 = unchanged.").def("1"),
-            Field::opt("ear_size", "number", "Scale, 1 = unchanged.").def("1"),
-            Field::opt("tail_length", "number", "Scale, 1 = unchanged.").def("1"),
+            Field::opt("height", "number", "Height at the withers, metres. Default: dog 0.55, cat 0.28, fox 0.38.").range(animal::HEIGHT.0, animal::HEIGHT.1),
+            Field::opt("leg_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("body_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("girth", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("chest_depth", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("neck_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("muzzle_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("head_size", "number", "Scale, 1 = unchanged.").def("1").range(animal::HEAD_SIZE.0, animal::HEAD_SIZE.1),
+            Field::opt("eye_size", "number", "Scale, 1 = unchanged.").def("1").range(animal::EYE_SIZE.0, animal::EYE_SIZE.1),
+            Field::opt("ear_size", "number", "Scale, 1 = unchanged.").def("1").range(animal::EAR_SIZE.0, animal::EAR_SIZE.1),
+            Field::opt("tail_length", "number", "Scale, 1 = unchanged.").def("1").range(animal::TAIL_LENGTH.0, animal::TAIL_LENGTH.1),
             Field::opt("ear_shape", "string", "Default per species.").enums(&["pointed", "round", "floppy"]),
-            Field::opt("tail_curl", "number", "Amount, 0 = none. Default per species."),
+            Field::opt("tail_curl", "number", "Amount, 0 = none. Default per species.").range(animal::DIAL.0, animal::DIAL.1),
             Field::opt("coat", "string", "Main colour, #rrggbb. Default per species."),
             Field::opt("coat2", "string", "Pattern colour, #rrggbb. Default per species."),
             Field::opt("pattern", "string", "Coat pattern in coat2. Default: dog and fox belly, cat stripes.").enums(&["solid", "belly", "saddle", "patches", "spots", "stripes", "socks"]),
-            Field::opt("pattern_amount", "number", "Amount, 0 = none.").def("1"),
+            Field::opt("pattern_amount", "number", "Amount, 0 = none.").def("1").range(animal::DIAL.0, animal::DIAL.1),
             Field::opt("eye_color", "string", "Iris, #rrggbb."),
         ],
         example: r##"{"op":"animal","species":"dog","leg_length":0.3,"ear_shape":"pointed","coat":"#3b2a22"}"##,

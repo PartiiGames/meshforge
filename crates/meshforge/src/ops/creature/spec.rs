@@ -10,6 +10,7 @@
 //! non-finite numbers are errors.
 
 use crate::ops::asset::err;
+use crate::ops::creature_ranges::{DIAL, EAR_SIZE, EYE_SIZE, HEAD_SIZE, HEIGHT, TAIL_LENGTH};
 use crate::ops::ShapeError;
 
 /// The version of [`AnimalSpec`] this build reads.
@@ -214,7 +215,8 @@ impl AnimalSpec {
                 format!("use \"version\":{ANIMAL_SPEC_VERSION} or leave it out"),
             ));
         }
-        let mut clamp = |name: &str, v: &mut f32, lo: f32, hi: f32| -> Result<(), ShapeError> {
+        let mut clamp = |name: &str, v: &mut f32, range: (f64, f64)| -> Result<(), ShapeError> {
+            let (lo, hi) = (range.0 as f32, range.1 as f32);
             if !v.is_finite() {
                 return Err(err(
                     name,
@@ -231,22 +233,22 @@ impl AnimalSpec {
             Ok(())
         };
         if let Some(h) = &mut s.height {
-            clamp("height", h, 0.08, 3.0)?;
+            clamp("height", h, HEIGHT)?;
         }
-        clamp("leg_length", &mut s.leg_length, 0.0, 1.0)?;
-        clamp("body_length", &mut s.body_length, 0.0, 1.0)?;
-        clamp("girth", &mut s.girth, 0.0, 1.0)?;
-        clamp("chest_depth", &mut s.chest_depth, 0.0, 1.0)?;
-        clamp("neck_length", &mut s.neck_length, 0.0, 1.0)?;
-        clamp("muzzle_length", &mut s.muzzle_length, 0.0, 1.0)?;
-        clamp("head_size", &mut s.head_size, 0.6, 1.6)?;
-        clamp("ear_size", &mut s.ear_size, 0.5, 1.8)?;
-        clamp("tail_length", &mut s.tail_length, 0.3, 1.8)?;
-        clamp("eye_size", &mut s.eye_size, 0.7, 1.5)?;
+        clamp("leg_length", &mut s.leg_length, DIAL)?;
+        clamp("body_length", &mut s.body_length, DIAL)?;
+        clamp("girth", &mut s.girth, DIAL)?;
+        clamp("chest_depth", &mut s.chest_depth, DIAL)?;
+        clamp("neck_length", &mut s.neck_length, DIAL)?;
+        clamp("muzzle_length", &mut s.muzzle_length, DIAL)?;
+        clamp("head_size", &mut s.head_size, HEAD_SIZE)?;
+        clamp("ear_size", &mut s.ear_size, EAR_SIZE)?;
+        clamp("tail_length", &mut s.tail_length, TAIL_LENGTH)?;
+        clamp("eye_size", &mut s.eye_size, EYE_SIZE)?;
         if let Some(c) = &mut s.tail_curl {
-            clamp("tail_curl", c, 0.0, 1.0)?;
+            clamp("tail_curl", c, DIAL)?;
         }
-        clamp("pattern_amount", &mut s.pattern_amount, 0.0, 1.0)?;
+        clamp("pattern_amount", &mut s.pattern_amount, DIAL)?;
         Ok((s, notes))
     }
 }

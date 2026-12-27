@@ -138,7 +138,13 @@ impl Rig<'_> {
 pub(super) struct Clips {
     pub actions: Vec<Action>,
     pub walk_speed: f32,
+    /// How far, at worst, a leg falls short of where its foot should be,
+    /// body units. Under [`REACHED`] in a sound walk.
+    pub short: f32,
 }
+
+/// A foot this close to its place, in body units, is there.
+pub(super) const REACHED: f32 = 1e-4;
 
 /// Share of the cycle a foot is on the ground.
 const DUTY: f32 = 0.62;
@@ -152,7 +158,7 @@ pub(super) fn clips(l: &Layout) -> Clips {
     loop {
         let r = walk_poses(&rig, k);
         walk = r;
-        if walk.1 < 1e-4 || k < 0.2 {
+        if walk.1 < REACHED || k < 0.2 {
             break;
         }
         k *= 0.92;
@@ -161,6 +167,7 @@ pub(super) fn clips(l: &Layout) -> Clips {
     Clips {
         actions: vec![action(&rig, "idle", &idle_poses(&rig), 4.0), action(&rig, "walk", &walk.0, secs)],
         walk_speed: speed,
+        short: walk.1,
     }
 }
 

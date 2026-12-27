@@ -61,6 +61,11 @@ mod corner_normals;
 pub mod decimate;
 #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
 pub mod creature;
+#[cfg(any(
+    feature = "command",
+    all(feature = "decimate", feature = "uv", feature = "weights")
+))]
+pub(crate) mod creature_ranges;
 mod displace;
 mod dissolve;
 mod extrude;

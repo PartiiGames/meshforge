@@ -386,7 +386,7 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
-/// Four animals, one per species, with dials off their defaults: positions,
+/// One animal of each species, with dials off their defaults: positions,
 /// normals and UVs, weights and both clips' keys as bits, and the texture
 /// PNG's bytes. FNV-1a 64.
 #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]

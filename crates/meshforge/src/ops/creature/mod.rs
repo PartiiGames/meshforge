@@ -160,7 +160,7 @@ pub fn animal(spec: &AnimalSpec) -> Result<AnimalOutput, ShapeError> {
 }
 
 fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
-    let (spec, warnings) = spec.validated()?;
+    let (spec, mut warnings) = spec.validated()?;
     let l = layout::layout(&spec);
     let coat = coat::coat(&spec);
 
@@ -188,6 +188,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let skin_n = rest.len();
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
+    warnings.extend(too_many("the animal", skin_tris + eye_tris + lid_tris, NEAR_TRIANGLES));
     let mut nrm: Vec<Vec3> = map_n(skin_n, |i| l.field.normal(rest[i], NORMAL_STEP));
     settle(&mut rest, &mut nrm, &tris, Some(&raw), |_, p| l.field.normal(p, NORMAL_STEP));
     untangle(&mut rest, &mut nrm, &tris, &raw, &l.field);
@@ -291,10 +292,12 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     far.set_attr(AttrDomain::Vertex, "own", AttrData::Vec3(own)).map_err(|_| bad("far version", "vertex count"))?;
     let far_opts = DecimateOptions { hausdorff_guard: false, preserve_seams: false, max_influences: 4, ..Default::default() };
     decimate(&mut far, DecimateTarget::Triangles(FAR_TRIANGLES), &far_opts).map_err(|e| bad("far version", e))?;
+    warnings.extend(too_many("its far version", far.num_faces(), FAR_TRIANGLES));
     corner_normals(&mut mesh, &nrm);
     shade_far(&l, &mut far);
 
     let g = gait::clips(&l);
+    warnings.extend(feet_miss(g.short, l.unit));
     Ok(AnimalOutput {
         mesh,
         far,
@@ -304,6 +307,20 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
         walk_speed: g.walk_speed,
         height: l.unit * l.withers,
         warnings,
+    })
+}
+
+/// The warning when simplifying stopped above `most` triangles.
+fn too_many(what: &str, got: usize, most: usize) -> Option<String> {
+    (got > most).then(|| format!("{what} has {got} triangles, more than the {most} it should have: it could not be simplified further; move the dials towards 0.5"))
+}
+
+/// The warning when the legs cannot reach where the walk puts the feet:
+/// `short` body units of `unit` metres.
+fn feet_miss(short: f32, unit: f32) -> Option<String> {
+    let there = short < gait::REACHED; // false for NaN too
+    (!there).then(|| {
+        format!("the walk's feet miss their place by up to {:.3} m and will slide or float: move leg_length and height towards their defaults", short * unit)
     })
 }
 
