@@ -798,20 +798,32 @@ impl Session {
         a: &Affine,
         movers: &[String],
     ) {
-        let mut stack = self.children(name);
+        if self.children(name).is_empty() {
+            return;
+        }
+        // Built once: a scene may hold thousands of objects.
+        let mut kids: std::collections::HashMap<String, Vec<usize>> = Default::default();
+        for (i, o) in self.objects.iter().enumerate() {
+            if let Some(p) = o.node().and_then(|n| n.parent.clone()) {
+                kids.entry(p).or_default().push(i);
+            }
+        }
+        let movers: std::collections::HashSet<&str> = movers.iter().map(String::as_str).collect();
+        let mut listed: std::collections::HashSet<String> = r.changed_objects.iter().cloned().collect();
+        let mut stack = kids.remove(name).unwrap_or_default();
         while let Some(i) = stack.pop() {
             let n = self.objects[i].name.clone();
-            if movers.contains(&n) {
+            if movers.contains(n.as_str()) {
                 continue;
             }
-            stack.extend(self.children(&n));
+            stack.extend(kids.remove(&n).unwrap_or_default());
             if self.objects[i].skeleton.is_some() {
                 r.warnings.push(format!(
                     "'{n}' is skinned: its mesh moved with its parent, its skeleton did not"
                 ));
             }
             self.move_one(tx, i, a);
-            if !r.changed_objects.contains(&n) {
+            if listed.insert(n.clone()) {
                 r.changed_objects.push(n);
             }
         }
@@ -820,8 +832,11 @@ impl Session {
     /// Moves one object (its mesh and its frame), not its children.
     fn move_one(&mut self, tx: &mut Vec<Saved>, i: usize, a: &Affine) {
         if matches!(self.objects[i].content(), ObjectContent::Mesh) {
-            let name = self.objects[i].name.clone();
-            self.save_object(tx, &name);
+            tx.push(Saved::Object {
+                name: self.objects[i].name.clone(),
+                index: i,
+                state: Some(Arc::clone(&self.objects[i])),
+            });
             let o = self.obj_mut(i);
             transform_mesh(&mut o.mesh, a);
             if let Some(n) = &mut o.node {
