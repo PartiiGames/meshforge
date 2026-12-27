@@ -577,7 +577,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
         }
     }
     // More passes where weights were moved: that border is the sharpest.
-    for pass in 0..40 {
+    for pass in 0..20 {
         w = map_n(w.len(), |v| {
             if near[v].is_empty() || (pass >= 3 && !border[v]) {
                 return w[v].clone();
@@ -594,16 +594,24 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
     }
     w.iter()
         .map(|row| {
+            // Four bones at most. Dropping the rest outright makes neighbours
+            // that drop different bones jump apart, so everyone gives up as
+            // much as the fifth has: that fades to nothing where the fifth
+            // and the fourth trade places.
+            let mut top = row.clone();
+            top.sort_by(|a, b| b.total_cmp(a));
+            let fifth = if top[0] > top[4] { top[4] } else { 0.0 };
             let mut inf: Vec<Influence> = row
                 .iter()
                 .enumerate()
-                .filter(|(_, &x)| x > 0.0)
-                .map(|(j, &x)| Influence { bone: j as u16, weight: x })
+                .filter(|(_, &x)| x > fifth)
+                .map(|(j, &x)| Influence { bone: j as u16, weight: x - fifth })
                 .collect();
             let n = crate::skin::prune_top_k(&mut inf, 4);
             inf.truncate(n);
             // Specks cost a slot and move nothing.
-            inf.retain(|i| i.weight >= 0.01);
+            let sum: f32 = inf.iter().map(|i| i.weight).sum();
+            inf.retain(|i| i.weight >= 0.004 * sum);
             let sum: f32 = inf.iter().map(|i| i.weight).sum();
             inf.iter_mut().for_each(|i| i.weight /= sum);
             inf
