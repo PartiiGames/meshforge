@@ -111,7 +111,7 @@ pub fn fill_holes(
     let style = FillStyle {
         triangles,
         beauty,
-        split_taken: false,
+        cut: false,
     };
     let mut res = FillResult::default();
     let groups = match super::fill_groups::groups(mesh, &ls) {

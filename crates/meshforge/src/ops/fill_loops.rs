@@ -351,7 +351,7 @@ fn separate_loops(
 /// their corner layers from the faces around ([`CornerSources`]).
 pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Vec3) -> FillOutcome {
     let style = FillStyle {
-        split_taken: true,
+        cut: true,
         ..Default::default()
     };
     fill_loops_with(mesh, loops, fill_normal, style)
@@ -365,10 +365,12 @@ pub(crate) struct FillStyle {
     /// Flip triangle diagonals towards a Delaunay triangulation (largest
     /// smallest angle), never across the loops.
     pub beauty: bool,
-    /// Where the mesh already has an edge the triangles need (it has faces
-    /// in the plane), give the triangles' edge a middle vertex; else such
-    /// an outline is left unfilled. Adds up to two triangles per edge.
-    pub split_taken: bool,
+    /// The loops are a plane's cut through the mesh, so a flat cap without
+    /// folds must fit them: triangles that fold back over others leave the
+    /// outline unfilled, and where the mesh already has an edge the
+    /// triangles need (it has faces in the plane), theirs gets a middle
+    /// vertex (up to two more triangles per edge).
+    pub cut: bool,
 }
 
 /// [`fill_loops`] with a [`FillStyle`].
@@ -448,7 +450,8 @@ pub(crate) fn fill_loops_with(
             }
             continue;
         }
-        // Outline with holes, or touching itself: exact ear clipping on an integer grid.
+        // Outline with holes, or touching itself: exact ear clipping on an
+        // integer grid.
         let all = std::iter::once(o).chain(owned[k].iter().copied());
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for i in all.clone() {
@@ -492,24 +495,30 @@ pub(crate) fn fill_loops_with(
             .saturating_mul(64)
             .clamp(FILL_WORK, MAX_NGON_HOLES_WORK);
         let mut work = Work::new(allowance);
-        let (mut tris, forced) = geom::triangulate(&outer, &hs, &mut work);
-        // Loops rejoined at a vertex must triangulate cleanly: a forced ear
-        // would leave a folded cap nobody is told about.
-        if work.over() || tris.len() + 2 < n || (separated.is_some() && forced > 0) {
+        let (mut tris, _) = geom::triangulate(&outer, &hs, &mut work);
+        if work.over() || tris.len() + 2 < n {
             out.unfilled += 1 + owned[k].len();
             continue;
         }
-        if style.beauty {
+        if style.beauty || style.cut {
             let mut at: std::collections::HashMap<u32, [f64; 2]> = std::collections::HashMap::new();
+            let mut err = 0.0f64;
             for i in std::iter::once(o).chain(owned[k].iter().copied()) {
+                err = err.max(point_error(mesh, &loops[i]));
                 for (p, &x) in pts[i].iter().zip(&loops[i]) {
                     at.insert(x.raw(), *p);
                 }
             }
-            beautify(&mut tris, &|v| at[&v]);
+            if style.beauty {
+                beautify(&mut tris, &|v| at[&v]);
+            }
+            if style.cut && tris.iter().any(|t| turns_back(t.map(|v| at[&v]), err)) {
+                out.unfilled += 1 + owned[k].len();
+                continue;
+            }
         }
         let faces = add_triangles(mesh, &corners, &tris, &[]).or_else(|| {
-            if !style.split_taken || forced > 0 {
+            if !style.cut {
                 return None;
             }
             let (tris, mids) = split_taken_edges(mesh, &tris);
@@ -533,6 +542,19 @@ pub(crate) fn fill_loops_with(
         }
     }
     out
+}
+
+/// Does the triangle turn clockwise by more than moving its corners by
+/// `err` each explains? In a triangulation such a triangle lies on top of
+/// others: the cap folds.
+fn turns_back(t: [[f64; 2]; 3], err: f64) -> bool {
+    let around: f64 = (0..3)
+        .map(|k| {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            (b[0] - a[0]).abs() + (b[1] - a[1]).abs()
+        })
+        .sum();
+    area2(&t) < -2.0 * around * err
 }
 
 /// Middle vertices of cap edges: `(vertex, the edge's ends)`.

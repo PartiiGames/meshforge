@@ -544,24 +544,33 @@ fn halves_fault(m0: &Mesh, pt: Point3, n: Vec3, threshold: f32) -> Option<String
             ra.unsplit_faces, rb.unsplit_faces
         ));
     }
-    // Every cap face faces along the plane's normal: flipped or folded
-    // ones would add more area than the cap has.
-    for (m, r) in [(&a, &ra), (&b, &rb)] {
-        let (mut sum, mut along, mut far) = (0.0f64, 0.0f64, 0.0f64);
+    // Every cap triangle faces along the cap's direction: one that turns
+    // back lies on top of others.
+    for (m, r, dir) in [(&a, &ra, -1.0), (&b, &rb, 1.0)] {
+        let (mut back, mut back_ngon, mut far) = (0.0f64, 0.0f64, 0.0f64);
         for &f in &r.fill_faces {
-            let q = m.face_newell(f).map(|x| x as f64);
-            sum += (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
-            along += q[0] * n[0] as f64 + q[1] * n[1] as f64 + q[2] * n[2] as f64;
-            for v in m.face_vertices(f) {
-                far = m.position(v).iter().fold(far, |x, y| x.max(y.abs() as f64));
+            let mut tris = Vec::new();
+            m.triangulate_face_into(f, &mut tris, &mut Vec::new());
+            for t in &tris {
+                let p = t.map(|h| m.position(m.from_vertex(h)));
+                let q = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+                let along = dir * dot(q, n) as f64;
+                if tris.len() == 1 {
+                    back += (-along).max(0.0);
+                } else {
+                    back_ngon += (-along).max(0.0);
+                }
+                far = p.iter().flatten().fold(far, |x, y| x.max(y.abs() as f64));
             }
         }
         // Rounding: f32 steps at this distance, along the cap's size.
-        let size = m0
-            .bounding_box()
-            .map_or(0.0, |b| length(sub(b.max, b.min)) as f64);
-        if sum - along.abs() > 1e-3 * sum + 64.0 * f32::EPSILON as f64 * far * size {
-            return Some(format!("cap folds: area {sum:.3e}, along {along:.3e}"));
+        let size = m0.bounding_box().map_or(0.0, |b| length(sub(b.max, b.min)) as f64);
+        let err = 64.0 * f32::EPSILON as f64 * far * size;
+        if back > err {
+            return Some(format!("cap folds: {back:.3e} turned back"));
+        }
+        if back_ngon > err {
+            return Some(format!("n-gon folds as triangles: {back_ngon:.3e} turned back"));
         }
     }
     let off = (volume(&a) + volume(&b) - full).abs() / full.abs();
