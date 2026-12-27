@@ -389,7 +389,7 @@ fn modifiers_wrap_project_hash() -> u64 {
 /// Four animals, one per species, with dials off their defaults: positions,
 /// normals and UVs, weights and both clips' keys as bits, and the texture
 /// PNG's bytes. FNV-1a 64.
-#[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
 fn animal_hash() -> u64 {
     use meshforge::ops::creature::{animal, AnimalSpec, CoatPattern, Species};
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -907,7 +907,8 @@ fn cases() -> Vec<Case> {
         name: "modifiers/deform_zero".to_string(),
         run: Box::new(modifiers_deform_zero_hash),
     });
-    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+    // Without `png` the texture file is stored uncompressed: other bytes.
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
     v.push(Case {
         name: "ops/animal".to_string(),
         run: Box::new(animal_hash),
