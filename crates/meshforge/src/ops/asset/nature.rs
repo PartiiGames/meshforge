@@ -220,7 +220,7 @@ fn leafy(b: &mut Builder, rng: &mut Rng, f0: usize, heart: P3) {
 /// The trunk: level rings along `path`, flared into root lobes at the
 /// ground.
 fn trunk(b: &mut Builder, path: &[P3], r: &[f32], flare: f32, turn: f32) {
-    let n = 10;
+    let n = if b.far { 6 } else { 10 };
     let secs: Vec<Vec<P3>> = path
         .iter()
         .zip(r)
@@ -260,6 +260,14 @@ pub(crate) fn tree(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             "a tree is round, cone or palm",
             "tree shape: round (leafy, the default), cone (pine) or palm",
             "use \"shape\":\"round\", \"cone\" or \"palm\"",
+        ));
+    }
+    if p.far && shape != AssetShape::Palm {
+        return Err(err(
+            "far",
+            "of the trees only the palm has a far version",
+            "far with \"shape\":\"palm\"",
+            "drop \"far\" and use decimate: leaf cards simplify well",
         ));
     }
     let k = p.crowns.unwrap_or(4);
@@ -831,6 +839,10 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             rad.push(0.94 * r);
         }
     }
+    if b.far {
+        path = [0.0, 0.035, 0.4, top].map(on).to_vec();
+        rad = vec![0.036, 0.03, 0.0235, 0.019];
+    }
     trunk(b, &path, &rad, 0.6, 0.0);
     let bark_to = b.face_mark();
     let tip = on(top);
@@ -844,11 +856,15 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let (s, c) = sincos(turn + TAU * (i as f32 + rng.range(-0.2, 0.2)) / n as f32);
         let len = reach * rng.range(0.94, 1.06);
         let rise = rise * rng.range(0.9, 1.1);
-        let m = 6;
-        let (cards, wide) = (b.cards, 0.088);
-        let secs: Vec<Vec<P3>> = (0..=m)
-            .map(|j| {
-                let t = j as f32 / m as f32;
+        let (cards, wide, far) = (b.cards, 0.088, b.far);
+        let along: Vec<f32> = match (far, n) {
+            (false, _) => (0..=6).map(|j| j as f32 / 6.0).collect(),
+            (true, 0..=11) => vec![0.0, 0.35, 0.75, 1.0],
+            (true, _) => vec![0.0, 0.45, 1.0],
+        };
+        let secs: Vec<Vec<P3>> = along
+            .iter()
+            .map(|&t| {
                 let d = 0.006 + len * t;
                 let y = tip[1] - 0.008 + rise * 2.4 * t - (rise * 1.4 + fall) * t * t;
                 let w = if cards {
@@ -859,24 +875,35 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                 };
                 // The tip comes to a point.
                 let t3 = t * t * t;
-                let w = w * (1.0 - 0.85 * t3 * t3);
+                let w = if far && cards {
+                    // The picture has the point.
+                    w * (1.0 - 0.3 * t3)
+                } else {
+                    w * (1.0 - 0.85 * t3 * t3)
+                };
                 let o = [tip[0] + d * s, y, tip[2] + d * c];
                 // Folded down along the rib, flat at both ends.
                 let fold = 1.3 * t * (1.0 - t) * w;
                 let e = 0.03 * w + 0.0015;
-                [
+                let mut ring = [
                     [o[0] + w * c, o[1] - fold, o[2] - w * s],
                     [o[0], o[1] + e, o[2]],
                     [o[0] - w * c, o[1] - fold, o[2] + w * s],
                     [o[0], o[1] - e, o[2]],
                 ]
-                .to_vec()
+                .to_vec();
+                if far {
+                    // Flat below: no underside of the rib.
+                    ring.truncate(3);
+                }
+                ring
             })
             .collect();
         let (v0, f0) = (b.mark(), b.face_mark());
         b.loft(&secs);
         if cards {
-            b.frond_uvs(f0, v0, m, PALM);
+            let across = [0.0, 0.5, 1.0, 0.5];
+            b.frond_uvs(f0, v0, &along, &across[..if far { 3 } else { 4 }], PALM);
             b.tone_since(f0, rng.range(0.82, 1.0));
             b.lit_from(f0, [tip[0], tip[1] - 0.35, tip[2]]);
         }

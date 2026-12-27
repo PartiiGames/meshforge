@@ -1835,6 +1835,31 @@ mod tests {
         });
     }
 
+    /// `glb` without shine and bumps, whose glints come and go with a turn.
+    fn matte(glb: &[u8]) -> Vec<u8> {
+        let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let mut j: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+        for m in j["materials"].as_array_mut().unwrap() {
+            let m = m.as_object_mut().unwrap();
+            m.remove("normalTexture");
+            let p = m.entry("pbrMetallicRoughness").or_insert(json!({}));
+            let p = p.as_object_mut().unwrap();
+            p.remove("metallicRoughnessTexture");
+            p.insert("metallicFactor".into(), json!(0));
+            p.insert("roughnessFactor".into(), json!(1));
+        }
+        let mut text = j.to_string().into_bytes();
+        text.resize(text.len().next_multiple_of(4), b' ');
+        let mut out = glb[..8].to_vec();
+        let size = 20 + text.len() + glb.len() - 20 - n;
+        out.extend((size as u32).to_le_bytes());
+        out.extend((text.len() as u32).to_le_bytes());
+        out.extend(&glb[16..20]);
+        out.extend(text);
+        out.extend(&glb[20 + n..]);
+        out
+    }
+
     /// The model from eight sides, small, as a far version is seen.
     fn shots(glb: &[u8]) -> Vec<Vec<[f32; 3]>> {
         let opts = RenderOptions {
@@ -1844,7 +1869,7 @@ mod tests {
             style: Style::Beauty,
             ..RenderOptions::default_preview()
         };
-        let mut s = import(glb, "m").unwrap();
+        let mut s = import(&matte(glb), "m").unwrap();
         let turn = json!({"op":"transform","object":"m","target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
         (0..8)
             .map(|_| {
@@ -1861,7 +1886,7 @@ mod tests {
 
     const FAR_PIXELS: usize = 64;
     /// Side of a cell whose mean colours are compared, pixels.
-    const FAR_CELL: usize = 8;
+    const FAR_CELL: usize = 4;
 
     /// How far `b` looks from `a`, the worst of the sides: the share of the
     /// outline's pixels that differ, and the most a cell's mean colour does
@@ -1897,10 +1922,9 @@ mod tests {
 
     /// Most that a far version may look apart ([`look_apart`]). Simplified
     /// instead of built, the house, the crate and the barrel visibly break:
-    /// their colours are 21 to 126 apart, those of the kinds that simplify
-    /// well up to 13. Thin parts move the outline of the good ones by up to
-    /// 13%.
-    const FAR_LOOK: (f32, f32) = (0.15, 16.0);
+    /// their colours are 34 to 132 apart, those of whole far versions up to
+    /// 26. Thin parts move the outline of whole ones by up to 13%.
+    const FAR_LOOK: (f32, f32) = (0.15, 29.0);
 
     /// Seen small from eight sides, every far version looks like its model.
     #[test]
@@ -1911,6 +1935,9 @@ mod tests {
             .collect();
         cases.extend([
             json!({"kind":"barrel","hoops":8}),
+            json!({"kind":"bridge","rails":false}),
+            json!({"kind":"fence","pickets":8}),
+            json!({"kind":"tree","shape":"palm"}),
             json!({"kind":"chair","arms":true}),
             json!({"kind":"crate","size":[1,1,1]}),
             json!({"kind":"fence","panels":16}),

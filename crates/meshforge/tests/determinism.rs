@@ -473,12 +473,17 @@ fn asset_far_hash() -> u64 {
         ..AssetParams::default()
     };
     let kinds = AssetKind::ALL.into_iter();
-    let kinds = kinds.filter(|k| k.fields().contains(&"far"));
+    let kinds = kinds.filter(|k| k.fields().contains(&"far") && *k != AssetKind::Tree);
     let mut cases: Vec<(AssetKind, AssetParams)> = kinds.map(|k| (k, far.clone())).collect();
     let mut add = |k: AssetKind, p: AssetParams| cases.push((k, p));
     for shape in [Some(AssetShape::Rect), Some(AssetShape::Heater)] {
         add(AssetKind::Shield, AssetParams { shape, ..far.clone() });
     }
+    for crowns in [None, Some(8)] {
+        let shape = Some(AssetShape::Palm);
+        add(AssetKind::Tree, AssetParams { shape, crowns, ..far.clone() });
+    }
+    add(AssetKind::Bridge, AssetParams { arch: Some(0.0), ..far.clone() });
     let round = Some(AssetShape::Round);
     add(AssetKind::Table, AssetParams { shape: round, ..far.clone() });
     add(AssetKind::Fence, AssetParams { panels: Some(9), ..far.clone() });

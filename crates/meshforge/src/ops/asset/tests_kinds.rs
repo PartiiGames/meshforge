@@ -402,11 +402,16 @@ fn sweep_sizes_and_parameters() {
             })
             .collect();
         if k.fields().contains(&"far") {
-            more.extend(
-                more.clone()
-                    .into_iter()
-                    .map(|p| AssetParams { far: true, ..p }),
-            );
+            let own = |p: &&AssetParams| *k != Tree || p.shape == Some(AssetShape::Palm);
+            let far: Vec<AssetParams> = more
+                .iter()
+                .filter(own)
+                .map(|p| AssetParams {
+                    far: true,
+                    ..p.clone()
+                })
+                .collect();
+            more.extend(far);
         }
         ps.extend(more);
     }
@@ -490,6 +495,11 @@ fn far_versions_are_the_same_prop_for_a_quarter() {
         let p = AssetParams {
             textured: true,
             ..AssetParams::default()
+        };
+        // Of the trees only the palm has one.
+        let p = AssetParams {
+            shape: (kind == AssetKind::Tree).then_some(AssetShape::Palm),
+            ..p
         };
         let far = AssetParams {
             far: true,

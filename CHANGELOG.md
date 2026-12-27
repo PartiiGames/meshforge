@@ -53,9 +53,10 @@ For game code written against rc.1, the short upgrade guide is
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
   - `"far":true` builds a simple version for a distance: the same outline,
-    size, colours and materials from about a quarter of the triangles. 13
-    kinds have one (chair, table, stool, barrel, crate, house, fence, lamp
-    post, shield, treasure chest, lantern, market stall, well).
+    size, colours and materials from about a quarter of the triangles. 14
+    kinds and the palm have one (chair, table, stool, barrel, crate, house,
+    fence, lamp post, bridge, shield, treasure chest, lantern, market stall,
+    well).
   - New determinism pins `asset/kinds`, `asset/narrow_tree`, `asset/far` and
     `asset/textures`; no existing pin changed.
 - **`meshforge preview` draws textures** (both styles, sessions and model

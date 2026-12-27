@@ -68,7 +68,7 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     if b.far {
         // Their cut corners are part of the outline.
         b.post_cut(&[sq(0.0, 0.5), sq(0.08, 0.5), sq(0.1, 0.43)], false);
-        let roof = [sq(1.02, 0.45), sq(1.1, 0.5), sq(1.27, 0.2), sq(1.44, 0.25)];
+        let roof = [sq(1.02, 0.45), sq(1.1, 0.5), sq(1.28, 0.23), sq(1.44, 0.23)];
         b.post_cut(&roof, false);
     } else {
         b.post(&[sq(0.0, 0.5), sq(0.07, 0.5), sq(0.1, 0.44), sq(0.16, 0.42)]);

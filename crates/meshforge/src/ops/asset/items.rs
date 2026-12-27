@@ -638,6 +638,7 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     b.part(&["boss"], METAL);
     let m = b.mark();
     if b.far {
+        let f0 = b.face_mark();
         let dome = [
             [1.3, 0.0],
             [1.3, 0.38],
@@ -655,6 +656,8 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             1.0,
         );
         face_front(b, m, yc);
+        // Lit as the round dome it stands for.
+        b.lit_from(f0, [0.0, yc, hz - 1.2 * rb]);
         return Ok(());
     }
     b.lathe(

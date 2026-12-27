@@ -642,18 +642,25 @@ impl Builder {
         self.end_shell();
     }
 
-    /// UVs of a frond: a [`Builder::loft`] of `m + 1` sections of four
-    /// points (side, top of the rib, other side, its underside) begun at
-    /// vertex `v0` and face `f0`, showing `rect` with `u` along it and `v`
-    /// across.
-    pub(crate) fn frond_uvs(&mut self, f0: usize, v0: usize, m: usize, rect: [f32; 4]) {
+    /// UVs of a frond: a [`Builder::loft`] begun at vertex `v0` and face
+    /// `f0`, showing `rect` with `u` along it (`along` per section) and `v`
+    /// across (`across` per point of a section).
+    pub(crate) fn frond_uvs(
+        &mut self,
+        f0: usize,
+        v0: usize,
+        along: &[f32],
+        across: &[f32],
+        rect: [f32; 4],
+    ) {
+        let n = across.len();
         for f in f0..self.faces.len() {
             for (k, &v) in self.faces[f].iter().enumerate() {
                 let i = v as usize - v0;
-                let (s, a) = ((i / 4) as f32 / m as f32, [0.0, 0.5, 1.0, 0.5][i % 4]);
+                let (s, a) = (along[i / n], across[i % n]);
                 if f >= self.faces.len() - 2 {
                     // The ends show an empty corner of the picture.
-                    let q = [0.01 + 0.02 * a, 0.01 + 0.01 * (i % 4) as f32];
+                    let q = [0.01 + 0.02 * a, 0.01 + 0.01 * (i % n) as f32];
                     self.uvs[f][k] = [rect[0] + q[0], rect[1] + q[1]];
                     continue;
                 }

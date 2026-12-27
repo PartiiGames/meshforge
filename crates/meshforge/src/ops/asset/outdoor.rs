@@ -70,11 +70,8 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let quarter = quarter.max(300);
     let pointed = 20 * (n + 1) + 24 + 16 * n * k <= quarter;
     let k = if b.far {
-        let mut k = k;
-        while k > 1 && 12 * (n + 1) + 24 + 12 * n * k > quarter {
-            k = k.div_ceil(2);
-        }
-        k
+        let room = quarter.saturating_sub(12 * (n + 1) + 24) / (12 * n);
+        k.min(room.max(1))
     } else {
         k
     };
@@ -452,11 +449,28 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     // plank's middle, where their top reaches a little into the plank.
     b.part(&["beams"], WOOD_DARK);
     let mut xs = vec![x_post(0)];
-    if arch > 0.0 {
+    if b.far && arch > 0.0 {
+        // Few bends, but no gap under the planks.
+        let least: u32 = if arch > 0.5 { 6 } else { 4 };
+        let m = ni * least.div_ceil(ni);
+        xs.extend((1..m).map(|i| x_post(0) + i as f32 * (w - pw) / m as f32));
+    } else if arch > 0.0 {
         xs.extend((0..np).map(|i| -hx + pw + (i as f32 + 0.5) * s));
     }
     xs.push(x_post(ni));
     for z in [-z_post, z_post] {
+        if b.far {
+            // Three-sided, its flat top up in the planks.
+            let secs: Vec<Vec<[f32; 3]>> = xs
+                .iter()
+                .map(|&x| {
+                    let (y, hw) = (curve(x) - 0.2 * tt, 0.4 * pw);
+                    vec![[x, y, z - hw], [x, y, z + hw], [x, y - bh, z]]
+                })
+                .collect();
+            b.loft(&secs);
+            continue;
+        }
         let top = |x: f32| curve(x) - 0.7 * tt;
         let pts: Vec<[f32; 3]> = xs
             .iter()
@@ -514,6 +528,30 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             }
         };
         for z in [-z_post, z_post] {
+            if b.far {
+                // One bent rail through the posts.
+                let ends = [0, ni].map(|j| x_post(j) + if j == 0 { 0.25 } else { -0.25 } * pw);
+                let bends = (1..ni).filter(|_| arch > 0.0).map(x_post);
+                let xs: Vec<f32> = [ends[0]]
+                    .into_iter()
+                    .chain(bends)
+                    .chain([ends[1]])
+                    .collect();
+                let secs: Vec<Vec<[f32; 3]>> = xs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| {
+                        let end = i == 0 || i + 1 == xs.len();
+                        let y = if end { end_top } else { curve(x) + rail_h } - rt;
+                        [[1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0f32]]
+                            .iter()
+                            .map(|q| [x, y + 0.9 * rt * q[1], z + rt * q[0]])
+                            .collect()
+                    })
+                    .collect();
+                b.loft(&secs);
+                continue;
+            }
             for j in 0..ni {
                 let (xa, xb) = (x_post(j) + 0.25 * pw, x_post(j + 1) - 0.25 * pw);
                 // Heights on the line between the two post tops.

@@ -153,8 +153,8 @@ impl AssetKind {
             AssetKind::Shield => &["shape", "segments", "far"],
             AssetKind::Stool => &["shape", "legs", "rungs", "segments", "far"],
             AssetKind::Staircase => &["steps", "rails"],
-            AssetKind::Bridge => &["rails", "arch"],
-            AssetKind::Tree => &["shape", "crowns", "seed"],
+            AssetKind::Bridge => &["rails", "arch", "far"],
+            AssetKind::Tree => &["shape", "crowns", "seed", "far"],
             AssetKind::Rock => &["pieces", "seed"],
             AssetKind::TreasureChest => &["open", "far"],
             AssetKind::Lantern => &["far"],
@@ -296,7 +296,8 @@ pub struct AssetParams {
     /// Build the version for a distance (default false): the same outline,
     /// size, colours and materials from about a quarter of the triangles.
     /// The kinds that take it are built simply (flat boards, fewer steps
-    /// around, small parts left out); the others look right decimated.
+    /// around, small parts left out; of the trees only the palm); the others
+    /// look right decimated.
     pub far: bool,
     /// Build for the textured look (default false): board tones and painted
     /// shading as vertex colours (`color0`), and tree foliage as leaf cards

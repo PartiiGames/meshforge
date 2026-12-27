@@ -100,7 +100,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             if f < sides {
                 board_tone((f % n as usize) as f32)
             } else {
-                0.76 * BOARDS_TONE
+                0.64 * BOARDS_TONE
             }
         });
         b.dress(f0 + sides + 1, &["body", "lid"], WOOD);
