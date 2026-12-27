@@ -21,11 +21,14 @@ For game code written against rc.1, the short upgrade guide is
   while the best hit is unchanged; the target is built beside the input's
   vertex normals, without face normals a projection on the surface with
   no culling never reads; the nearest search measures both children's
-  boxes in one pass. Against headless Blender 5.0.1 on the same VM (5
-  paired rounds each): project 0.76x -> 1.24x (23.5 -> 15.8 ms; Blender
-  18.0 / 19.6 ms) and nearest 1.15x -> 1.29x (67.9 -> 60.9 ms), both
-  winning 5 of 5 rounds; project peaks at 5.0 vs Blender's 7.7 MiB (the
-  box pairs add 0.4 MiB).
+  boxes in one pass. Against headless Blender 5.0.1 on one VM (5 paired
+  rounds each side, Blender's 10 samples pooled): project 0.81x -> 1.21x
+  (23.5 -> 15.8 ms; Blender 19.1 ms) and nearest 1.16x -> 1.29x (67.9 ->
+  60.9 ms; Blender 78.8 ms), the branch winning 5 of 5 rounds on both.
+  Ratios vary by machine: the entry below measured 0.96x for the same
+  main code on another VM. Peak memory: project 5.0 vs Blender's 7.7 MiB
+  (the box pairs add 0.4 MiB); nearest 4.5 vs Blender's 4.0 MiB, higher
+  than Blender's and unchanged by this work.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in
