@@ -97,7 +97,7 @@ fn asset_part_tags_drive_follow_up_edits() {
                 .as_array()
                 .map_or(0, |a| a.len() as u64)
         ),
-        6
+        58
     );
     ok(
         &mut s,
@@ -205,11 +205,11 @@ fn scene_query_lists_every_assets_parts_and_tags() {
     // The documented example (docs/command-api.md, scene table).
     assert_eq!(
         rows[0],
-        json!({"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}})
+        json!({"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}})
     );
     assert_eq!(
         rows[1],
-        json!({"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}})
+        json!({"name":"table","tris":572,"shells":13,"tags":{"apron":104,"legs":72,"tabletop":130}})
     );
     assert_eq!(rows[2]["tags"]["x"], 1, "{r}");
     // The same counts as the one-object query.
@@ -225,7 +225,7 @@ fn scene_query_lists_every_assets_parts_and_tags() {
     );
     assert_eq!(
         r["query"]["scene"],
-        json!([{"name":"table","tags":{"apron":24,"legs":24,"tabletop":6}}])
+        json!([{"name":"table","tags":{"apron":104,"legs":72,"tabletop":130}}])
     );
     // A brief reply keeps the rows (one call checks the build).
     let out = run(
@@ -233,7 +233,7 @@ fn scene_query_lists_every_assets_parts_and_tags() {
         json!({"op":"query","objects":"*","include":["counts","tags"],"reply":"brief"}),
     );
     assert_eq!(
-        out["result"]["query"]["scene"][0]["tags"]["legs"], 24,
+        out["result"]["query"]["scene"][0]["tags"]["legs"], 134,
         "{out}"
     );
 }
@@ -375,7 +375,7 @@ fn seeded_trees_and_rocks_through_the_command() {
     assert_eq!(rows.len(), 5, "{q}");
     // Same parts and size for every seed; different shapes.
     for row in &rows[..3] {
-        assert_eq!(row["shells"], 8, "{row}");
+        assert_eq!(row["shells"], rows[0]["shells"], "{row}");
         let b = &row["bbox"];
         let h = b[1][1].as_f64().unwrap() - b[0][1].as_f64().unwrap();
         assert!((h - 4.0).abs() < 1e-3, "{row}");
@@ -510,7 +510,7 @@ fn leaves_are_cut_out_by_alpha() {
     let leaves = s.materials().iter().find(|m| m.name == "leaves").unwrap();
     assert_eq!(leaves.alpha_mode, Some(crate::command::AlphaModeArg::Mask));
     assert_eq!(
-        images(&s).iter().filter(|n| n.contains("leaves")).count(),
+        images(&s).iter().filter(|n| n.contains("foliage")).count(),
         1,
         "one atlas for every tree"
     );

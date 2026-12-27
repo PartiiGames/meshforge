@@ -487,6 +487,8 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
     let big = size[0].max(size[1]).max(size[2]);
     let far = p.center.iter().fold(0.0f32, |a, c| a.max(c.abs()));
     b.min_feature = 4e-6 * (big + far);
+    // Three steps of f32 at the asset's place.
+    b.min_half = 1.8e-7 * far;
     b.bevel = 0.02 * size[0].min(size[2]).min(big / 4.0).max(0.02 * big);
     b.textured = p.textured;
     match kind {

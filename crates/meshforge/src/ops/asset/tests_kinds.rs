@@ -84,19 +84,19 @@ fn new_kinds_parts_and_tags() {
     };
     use AssetKind::*;
     assert_eq!(names(Fence), (22, vec!["posts", "rails", "pickets"]));
-    assert_eq!(names(LampPost), (4, vec!["base", "pole", "lamp", "lamp_cap"]));
-    assert_eq!(names(PotionBottle), (3, vec!["bottle", "liquid", "cork"]));
+    assert_eq!(names(LampPost), (11, vec!["base", "pole", "lamp", "lamp_cap"]));
+    assert_eq!(names(PotionBottle), (4, vec!["bottle", "liquid", "cork"]));
     assert_eq!(names(Sword), (4, vec!["pommel", "grip", "guard", "blade"]));
-    assert_eq!(names(Axe), (2, vec!["handle", "head"]));
-    assert_eq!(names(Shield), (3, vec!["board", "rim", "boss"]));
-    assert_eq!(names(Stool), (7, vec!["seat", "legs", "rungs"]));
+    assert_eq!(names(Axe), (4, vec!["handle", "head"]));
+    assert_eq!(names(Shield), (7, vec!["board", "rim", "boss"]));
+    assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(
         names(Staircase),
-        (20, vec!["treads", "stringers", "posts", "handrails"])
+        (30, vec!["treads", "stringers", "posts", "handrails"])
     );
     assert_eq!(
         names(Bridge),
-        (31, vec!["planks", "beams", "posts", "handrails"])
+        (43, vec!["planks", "beams", "posts", "handrails"])
     );
     assert_eq!(names(Tree), (8, vec!["trunk", "branches", "leaves"]));
     assert_eq!(names(Rock), (1, vec!["rocks"]));
@@ -120,9 +120,9 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        2
+        3
     );
-    for (shape, n) in [(AssetShape::Heater, 2), (AssetShape::Rect, 2)] {
+    for (shape, n) in [(AssetShape::Heater, 6), (AssetShape::Rect, 7)] {
         assert_eq!(
             with(
                 Shield,
@@ -143,7 +143,7 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        5
+        7
     );
     assert_eq!(
         with(
@@ -165,7 +165,7 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        17 + 4 + 4
+        17 + 8 + 4
     );
 }
 
@@ -426,9 +426,10 @@ fn sweep_sizes_and_parameters() {
                     let r = std::panic::catch_unwind(|| {
                         let o = match asset(*k, &p) {
                             Ok(o) => o,
-                            // Too many fence parts for the length is an
+                            // Too many fence parts for the length, or house
+                            // windows for the wall, is an
                             // error that names the count.
-                            Err(e) if ["panels", "pickets"].contains(&e.field.as_str()) => {
+                            Err(e) if ["panels", "pickets", "windows"].contains(&e.field.as_str()) => {
                                 assert!(!e.hint.is_empty());
                                 return;
                             }

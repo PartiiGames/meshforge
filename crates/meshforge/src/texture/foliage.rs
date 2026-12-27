@@ -177,9 +177,10 @@ pub fn foliage(n: u32) -> Vec<Px> {
                 let a = h * (1.05 - 0.6 * t) + r.range(-0.05, 0.05);
                 let (s, co) = sincos(a);
                 // Long in the middle, short at both ends.
-                let len = (0.3 + 0.85 * t.sqrt() * (1.0 - t)).min(0.52) * r.range(0.92, 1.0);
-                let len = len.min(0.47 / s.abs().max(0.2));
-                c.leaf([0.02 + 0.84 * t, 0.5], [co, s], len, 0.024, r.range(0.74, 1.0), 0.5 * r.unit());
+                let len = (0.2 + 1.1 * t.sqrt() * (1.0 - t)).min(0.52) * r.range(0.92, 1.0);
+                let x = 0.02 + 0.84 * t;
+                let len = len.min(0.47 / s.abs().max(0.2)).min((0.985 - x) / co);
+                c.leaf([x, 0.5], [co, s], len, 0.024, r.range(0.74, 1.0), 0.5 * r.unit());
             }
         }
         c.leaf([0.0, 0.5], [1.0, 0.0], 0.98, 0.012, 1.0, 1.0);

@@ -133,34 +133,34 @@ fn part_counts_and_tags() {
     let d = AssetParams::default();
     assert_eq!(
         names(AssetKind::Chair, &d),
-        (6, vec!["seat", "legs", "backrest"])
+        (21, vec!["seat", "legs", "backrest"])
     );
     assert_eq!(
         names(AssetKind::Table, &d),
-        (9, vec!["tabletop", "legs", "apron"])
+        (13, vec!["tabletop", "legs", "apron"])
     );
     assert_eq!(
         names(AssetKind::Barrel, &d),
-        (5, vec!["body", "lid", "hoops"])
+        (34, vec!["body", "lid", "hoops"])
     );
     assert_eq!(
         names(AssetKind::Crate, &d),
-        (17, vec!["body", "frame", "braces"])
+        (41, vec!["body", "frame", "braces"])
     );
     assert_eq!(
         names(AssetKind::House, &d),
-        (8, vec!["walls", "roof", "door", "windows", "chimney"])
+        (92, vec!["walls", "roof", "door", "windows", "chimney"])
     );
     let arms = AssetParams {
         arms: Some(true),
         ..d.clone()
     };
-    assert_eq!(names(AssetKind::Chair, &arms).0, 10);
+    assert_eq!(names(AssetKind::Chair, &arms).0, 25);
     let stool = AssetParams {
         back: Some(false),
         ..d.clone()
     };
-    assert_eq!(names(AssetKind::Chair, &stool), (5, vec!["seat", "legs"]));
+    assert_eq!(names(AssetKind::Chair, &stool), (15, vec!["seat", "legs"]));
 }
 
 #[test]

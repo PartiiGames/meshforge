@@ -388,7 +388,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let r = 0.24 * (1.0 - 0.72 * f) * rng.range(0.92, 1.0);
         let turn = rng.range(0.0, TAU);
         let (m, f0) = (b.mark(), b.face_mark());
-        let core = if b.textured { 0.62 } else { 1.0 };
+        let core = if b.textured { 0.5 } else { 1.0 };
         cone(b, rng, core * r, y0 + (1.0 - core) * 0.1, y1, 9, turn);
         let o = on(y0);
         b.map_from(m, |q| [q[0] + o[0], q[1], q[2] + o[2]]);
@@ -397,13 +397,13 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         }
         leafy(b, rng, f0, heart);
         b.shade_since(m, |_| 0.42);
-        // Drooping sprays in two rows, stems at the trunk.
-        for row in 0..2 {
-            let g = 0.5 * row as f32;
-            let (rr, yb) = (r * (1.0 - 0.45 * g), y0 + g * (y1 - y0) * 0.75);
+        // Drooping sprays in three rows, stems at the trunk.
+        for row in 0..3 {
+            let g = row as f32 / 3.0;
+            let (rr, yb) = (r * (1.0 - 0.5 * g), y0 + g * (y1 - y0) * 0.7);
             let n = if j + 1 == k { 7 } else { 10 };
             for i in 0..n {
-                let (s, c) = sincos(turn + TAU * (i as f32 + g + rng.range(-0.15, 0.15)) / n as f32);
+                let (s, c) = sincos(turn + TAU * (i as f32 + 1.5 * g + rng.range(-0.15, 0.15)) / n as f32);
                 let len = rr * rng.range(0.9, 1.08);
                 let drop = 0.5 * len + 0.02;
                 let root = [o[0] + 0.04 * len * s, yb + drop, o[2] + 0.04 * len * c];

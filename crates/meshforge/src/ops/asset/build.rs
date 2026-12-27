@@ -67,6 +67,9 @@ pub(crate) struct Builder {
     pub(crate) bevel: f32,
     /// Offsets smaller than this would round away at the asset's place.
     pub(crate) min_feature: f32,
+    /// Boxes and posts are at least this thick from their middle (thin
+    /// ones far from the origin would round flat).
+    pub(crate) min_half: f32,
     /// Textured look: tones and shading as vertex colours, leaf cards.
     pub(crate) textured: bool,
     shell_start: usize,
@@ -230,6 +233,7 @@ impl Builder {
     /// its edges chamfered by up to `bevel` (sharp when that would round
     /// away). Wood runs its grain along the longest axis.
     pub(crate) fn obox(&mut self, c: P3, axes: [P3; 3], h: P3) {
+        let h = h.map(|x| x.max(self.min_half));
         let lo = h[0].min(h[1]).min(h[2]);
         let ch = self.bevel.min(0.25 * lo);
         let sharp = ch <= self.min_feature.max(2e-5 * h[0].max(h[1]).max(h[2]));
@@ -360,9 +364,18 @@ impl Builder {
     /// A post with level ends through `at` (centre and half widths x, z),
     /// bottom to top, its long edges chamfered.
     pub(crate) fn post(&mut self, at: &[(P3, [f32; 2])]) {
+        let thin = at.iter().fold(f32::MAX, |a, q| a.min(q.1[0]).min(q.1[1]));
+        let sharp = 0.2 * thin.max(self.min_half) <= self.min_feature;
         let secs: Vec<Vec<P3>> = at
             .iter()
             .map(|&(p, h)| {
+                let h = h.map(|x| x.max(self.min_half));
+                if sharp {
+                    return [[1.0f32, -1.0f32], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]]
+                        .iter()
+                        .map(|d| [p[0] + d[0] * h[0], p[1], p[2] + d[1] * h[1]])
+                        .collect();
+                }
                 let k = 0.28 * h[0].min(h[1]);
                 [[1.0f32, 0.0f32], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
                     .iter()

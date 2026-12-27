@@ -85,7 +85,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         let a1 = if k + 1 == n { TAU + edge(0) } else { edge(k + 1) } - 0.004;
         let c = 0.09 * (a1 - a0);
         let jit = 1.0 + 0.012 * wob(k, 0.754_878);
-        let rows = 7;
+        let rows = 5;
         let secs: Vec<Vec<[f32; 3]>> = (0..=rows)
             .map(|i| {
                 let t = i as f32 / rows as f32;
@@ -155,11 +155,13 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 let (s, c) = sincos(0.6 + 2.1 * i as f32 + 0.07 * s);
                 let r = 0.5 * (ra + rb) + ht;
                 let k = 0.02 * sx.min(sz).min(h);
+                let bevel = std::mem::take(&mut b.bevel);
                 b.obox(
                     [r * s * sx, f * h, r * c * sz],
                     [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]],
                     [k, k, k],
                 );
+                b.bevel = bevel;
             }
         }
     }
@@ -273,6 +275,8 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     let mt = 0.03 * lo; // metal thickness, proud of the boards
     let yl = CHEST_HINGE * h; // where the lid starts
     let (bx, bz) = (hx - mt, hz - mt);
+    // The order the tags are listed in.
+    b.part(&["body", "lid", "bands", "lock"], WOOD);
     b.part(&["body"], WOOD);
     let rows = 3;
     for i in 0..rows {

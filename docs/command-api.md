@@ -1734,7 +1734,7 @@ Result for a 2 m cube and an open grid:
 {"op":"query","objects":"*","include":["counts","tags"]}
 ```
 
-Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}`.
+Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}},{"name":"table","tris":572,"shells":13,"tags":{"apron":104,"legs":72,"tabletop":130}}]}`.
 
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}

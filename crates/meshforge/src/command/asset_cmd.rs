@@ -235,7 +235,7 @@ fn look(material: &str) -> Option<Look> {
         "cork" => l("rock", [0.12, 0.12], None, false, 0.8),
         "canvas" | "canvas_red" => l("plaster", [0.6, 0.6], None, false, 0.9),
         "rope" => l("wood_grain", [0.1, 0.05], None, false, 0.8),
-        "bark" => l("bark", [0.7, 0.55], Some(1.0), false, 0.6),
+        "bark" => l("bark", [1.5, 0.34], Some(1.0), false, 0.6),
         "leaves" => l("foliage", [1.0, 1.0], None, false, 0.9),
         _ => None,
     }
