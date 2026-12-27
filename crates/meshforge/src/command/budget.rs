@@ -507,9 +507,12 @@ impl Session {
             }
             c @ Command::Asset { .. } => {
                 let (kind, mut p) = super::asset_cmd::params_of(c)?;
-                // A session's cut-out `leaves` gives cards (more faces) even
-                // with `textures` off.
-                p.textured |= kind == crate::ops::AssetKind::Tree;
+                // The crown it will really get: leaf cards have more faces.
+                if kind == crate::ops::AssetKind::Tree {
+                    let cards = self.tree_gets_cards(p.textured);
+                    p.textured |= cards;
+                    p.solid_leaves = !cards;
+                }
                 let f = crate::ops::predict_asset_faces(kind, &p)?;
                 let (field, hint) = match kind {
                     crate::ops::AssetKind::Barrel => ("segments", "lower segments or hoops"),

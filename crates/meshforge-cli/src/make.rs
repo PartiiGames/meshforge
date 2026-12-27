@@ -891,6 +891,117 @@ mod tests {
         ("shield", "segments 128", &["triangles"]),
     ];
 
+    /// The values to try for `asset`'s field `f`: both ends and halfway, every
+    /// name, both ways of a switch (`height`: the default asset's).
+    fn ends(f: &schema::Field, height: f64) -> Vec<Value> {
+        match (f.name, f.range) {
+            ("kind" | "name" | "size" | "center", _) => vec![],
+            ("rotate_deg", _) => vec![json!(-37), json!(180)],
+            // Its range is a share of the height.
+            ("seat_height", _) => vec![json!(0.15 * height), json!(0.85 * height)],
+            (_, Some(r)) => {
+                let (lo, hi) = (r.min.unwrap(), r.max.unwrap());
+                if f.ty == "int" {
+                    vec![
+                        json!(lo as u64),
+                        json!((lo + hi) as u64 / 2),
+                        json!(hi as u64),
+                    ]
+                } else {
+                    vec![json!(lo), json!(0.5 * (lo + hi)), json!(hi)]
+                }
+            }
+            _ if f.ty == "bool" => vec![json!(false), json!(true)],
+            _ if !f.enum_values.is_empty() => f.enum_values.iter().map(|v| json!(v)).collect(),
+            _ => panic!("asset.{}: say here which values to try", f.name),
+        }
+    }
+
+    /// Runs `one` on every case, in parallel; panics with all it returns.
+    fn all_pass<T: Sync>(cases: &[T], one: impl Fn(&T, &mut Vec<String>) + Sync) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut out = Vec::new();
+            while let Some(c) = cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                one(c, &mut out);
+            }
+            out
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(2, usize::from)
+            .min(8);
+        let mut bad: Vec<String> = std::thread::scope(|s| {
+            let t: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+            t.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        bad.sort();
+        assert!(
+            bad.is_empty(),
+            "{} of {} cases:\n{}",
+            bad.len(),
+            cases.len(),
+            bad.join("\n")
+        );
+    }
+
+    /// Every kind with every pair of its fields, each at both ends and
+    /// halfway: every check passes but triangles, file size and the far
+    /// version's triangles, which only the kinds here may miss, with a fix
+    /// that names the field to lower.
+    #[test]
+    fn every_kind_passes_with_every_pair_of_fields() {
+        const MAY_COST: &[&str] = &["fence", "potion_bottle", "shield", "barrel"];
+        let spec = schema::op_spec("asset").unwrap();
+        let mut cases: Vec<(&str, Value)> = Vec::new();
+        for kind in meshforge::ops::AssetKind::ALL {
+            let height = (f64::from(kind.default_size()[1]) * 1e4).round() / 1e4;
+            let fields: Vec<_> = kind
+                .fields()
+                .iter()
+                .map(|n| spec.fields.iter().find(|f| f.name == *n).unwrap())
+                .collect();
+            for (i, a) in fields.iter().enumerate() {
+                for b in &fields[i + 1..] {
+                    for x in ends(a, height) {
+                        for y in ends(b, height) {
+                            let mut r = json!({"kind": kind.name()});
+                            r[a.name] = x.clone();
+                            r[b.name] = y;
+                            cases.push((kind.name(), r));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases.len() > 300, "{}", cases.len());
+        all_pass(&cases, |(kind, recipe), out| {
+            let mut r = parse(recipe.clone()).unwrap();
+            let mut m = match assemble(&mut r) {
+                Ok(m) => m,
+                // Another kind's shape, or two that exclude each other.
+                Err(e) => {
+                    let field = e.fields.get("field").and_then(Value::as_str);
+                    if !field.is_some_and(|f| recipe.get(f).is_some()) {
+                        out.push(format!("{recipe}: {}", e.message));
+                    }
+                    return;
+                }
+            };
+            let f = failed(&m.reply);
+            if f.is_empty() {
+                return;
+            }
+            kind_fixes(&r, &mut m);
+            for id in &f {
+                let cost = ["triangles", "file_size", "far_triangles"].contains(&id.as_str());
+                let fix = fix(&m, id);
+                if !(cost && MAY_COST.contains(kind) && fix.starts_with("lower \"")) {
+                    out.push(format!("{recipe}: {id}: {fix}"));
+                }
+            }
+        });
+    }
+
     /// Every kind, as it comes and with each field at both ends and halfway, passes
     /// every check; only the cost may fail, where COSTLY says so.
     #[test]
@@ -910,30 +1021,7 @@ mod tests {
             let b = one.objects()[0].mesh.bounding_box().unwrap();
             let size = b.size().map(f64::from);
             for f in spec.fields {
-                let ends: Vec<Value> = match (f.name, f.range) {
-                    ("kind" | "name" | "size" | "center", _) => vec![],
-                    ("rotate_deg", _) => vec![json!(-37), json!(180)],
-                    // Its range is a share of the height.
-                    ("seat_height", _) => vec![json!(0.15 * size[1]), json!(0.85 * size[1])],
-                    (_, Some(r)) => {
-                        let (lo, hi) = (r.min.unwrap(), r.max.unwrap());
-                        if f.ty == "int" {
-                            vec![
-                                json!(lo as u64),
-                                json!((lo + hi) as u64 / 2),
-                                json!(hi as u64),
-                            ]
-                        } else {
-                            vec![json!(lo), json!(0.5 * (lo + hi)), json!(hi)]
-                        }
-                    }
-                    _ if f.ty == "bool" => vec![json!(false), json!(true)],
-                    _ if !f.enum_values.is_empty() => {
-                        f.enum_values.iter().map(|v| json!(v)).collect()
-                    }
-                    _ => panic!("asset.{}: say here which values to try", f.name),
-                };
-                for v in ends {
+                for v in ends(f, size[1]) {
                     add(format!("{} {v}", f.name), f.name, v);
                 }
             }
@@ -952,62 +1040,39 @@ mod tests {
                 add(format!("size {v}"), "size", json!([v, v, v]));
             }
         }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let work = || {
-            let mut out = Vec::new();
-            loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((kind, what, recipe)) = cases.get(i) else {
-                    return out;
-                };
-                let mut r = parse(recipe.clone()).unwrap();
-                match assemble(&mut r) {
-                    Ok(mut m) => {
-                        let f = failed(&m.reply);
-                        let cost = COSTLY.iter().find(|c| (c.0, c.1) == (*kind, what));
-                        if cost.map_or(&[][..], |c| c.2) != f {
-                            let why: Vec<String> = f.iter().map(|id| fix(&m, id)).collect();
-                            let why = why.join(" | ").chars().take(300).collect::<String>();
-                            out.push(format!("{kind}, {what}: {f:?} {why}"));
-                        }
-                        // The fix names a field and a value that passes.
-                        if cost.is_some() {
-                            kind_fixes(&r, &mut m);
-                            for id in &f {
-                                let fix = fix(&m, id);
-                                let ok = fix.starts_with("lower \"")
-                                    && made(follow(recipe, &fix))
-                                        .is_ok_and(|x| failed(&x.1.reply).is_empty());
-                                if !ok {
-                                    out.push(format!("{kind}, {what}: bad fix for {id}: {fix}"));
-                                }
+        all_pass(&cases, |(kind, what, recipe), out| {
+            let mut r = parse(recipe.clone()).unwrap();
+            match assemble(&mut r) {
+                Ok(mut m) => {
+                    let f = failed(&m.reply);
+                    let cost = COSTLY.iter().find(|c| (c.0, c.1) == (*kind, what));
+                    if cost.map_or(&[][..], |c| c.2) != f {
+                        let why: Vec<String> = f.iter().map(|id| fix(&m, id)).collect();
+                        let why = why.join(" | ").chars().take(300).collect::<String>();
+                        out.push(format!("{kind}, {what}: {f:?} {why}"));
+                    }
+                    // The fix names a field and a value that passes.
+                    if cost.is_some() {
+                        kind_fixes(&r, &mut m);
+                        for id in &f {
+                            let fix = fix(&m, id);
+                            let ok = fix.starts_with("lower \"")
+                                && made(follow(recipe, &fix))
+                                    .is_ok_and(|x| failed(&x.1.reply).is_empty());
+                            if !ok {
+                                out.push(format!("{kind}, {what}: bad fix for {id}: {fix}"));
                             }
                         }
                     }
-                    // Another kind's field, or value.
-                    Err(e) => {
-                        let field = e.fields.get("field").and_then(Value::as_str);
-                        if !field.is_some_and(|f| what.starts_with(f)) || what.starts_with("size") {
-                            out.push(format!("{kind}, {what}: {}", e.message));
-                        }
+                }
+                // Another kind's field, or value.
+                Err(e) => {
+                    let field = e.fields.get("field").and_then(Value::as_str);
+                    if !field.is_some_and(|f| what.starts_with(f)) || what.starts_with("size") {
+                        out.push(format!("{kind}, {what}: {}", e.message));
                     }
                 }
             }
-        };
-        let threads = std::thread::available_parallelism()
-            .map_or(2, usize::from)
-            .min(8);
-        let mut bad: Vec<String> = std::thread::scope(|s| {
-            let t: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
-            t.into_iter().flat_map(|t| t.join().unwrap()).collect()
         });
-        bad.sort();
-        assert!(
-            bad.is_empty(),
-            "{} of {} cases:\n{}",
-            bad.len(),
-            cases.len(),
-            bad.join("\n")
-        );
     }
 }

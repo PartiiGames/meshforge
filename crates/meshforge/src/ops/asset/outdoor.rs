@@ -58,8 +58,9 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         ));
     }
     let xs: Vec<f32> = (0..=n).map(|i| -hx + 0.5 * pw + i as f32 * pitch).collect();
-    // A long run keeps its boards sharp: they are small on it.
-    if n * k > 160 {
+    // A long run keeps its boards sharp: they are small on it, and chamfers
+    // would cost about 20 (10 + k) triangles a panel, past a prop's 5,000.
+    if n * (10 + k) > 240 {
         b.bevel = 0.0;
     }
     b.part(&["posts"], WOOD_DARK);

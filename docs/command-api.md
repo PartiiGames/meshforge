@@ -2073,7 +2073,9 @@ factors, so a textured material usually keeps `color` white.
 the tangent frame mapped from -1..1 to 0..1, B the strength; brushed metal,
 hair flow) takes the same keys, with `anisotropy_strength` (0..1; default
 1 with a map, else 0) and `anisotropy_rotation` (radians from the tangent).
-`clear_textures` removes maps (`["normal"]`). `emissive` `[r,g,b]` and
+`clear_textures` removes maps (`["normal"]`). A textured `asset` looks darker
+than its `color`, and its `leaves` need their picture: see "Textures" under
+`asset`. `emissive` `[r,g,b]` and
 `emissive_strength` make it glow; `alpha_mode` `mask` with `alpha_cutoff`
 cuts out leaves and fences, `blend` blends; `double_sided` draws both
 sides. Values you leave out keep their current value.
@@ -2617,17 +2619,22 @@ leaves. They are session images named `asset_<preset>_<map>`, made once and
 used by every later asset; a GLB holds each one once. The pictures are
 neutral, so the material's `color` tints them: `set_material` with a new
 `color` recolours a textured prop. The pictures' mean is 0.65 (linear), and
-vertex colours add a little tone and shading (0.7 to 1), so the prop looks
-darker than the colour you give: divide it by 0.65 to get it back (channels
-stop at 1, so nothing gets lighter than a light grey). For an exact or a
-white colour drop the picture too: `"color":[1,1,1],
-"clear_textures":["base_color"]`; the soft shading stays. With no shading at
-all: build with `"textures":false`. An image that has an `asset_...` name but
+vertex colours add tone and shading: about 0.75 to 1 on open faces, 0.47 to
+0.55 at the lowest edges, and darker in the deepest corners (inside a crate
+or a chest, under a crown). So the prop looks darker than the colour you
+give: divide it by 0.65 to get it back (channels stop at 1, so nothing gets
+lighter than a light grey). For an exact or a white colour drop the picture
+too: `"color":[1,1,1],"clear_textures":["base_color"]`; the shading stays.
+Not for `leaves`: its picture also cuts the leaves out, and without it a
+crown is solid squares. For leaves of an exact colour, and for no shading at
+all, build with `"textures":false` in a session that has no such material
+yet. An image that has an `asset_...` name but
 shows something else is left alone: the asset's own is then called
 `asset_..._2`.
 `"textures":false` gives flat colours: no images and no vertex colours. It
 applies to the materials this call creates; a material that exists is
-reused as it is.
+reused as it is. One exception: a tree that reuses the cut-out `leaves` gets
+its leaf cards, and with them the vertex colours of a textured tree.
 
 ```json
 {"op":"asset","kind":"chair","seat_height":0.45}

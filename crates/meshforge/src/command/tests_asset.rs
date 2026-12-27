@@ -666,3 +666,44 @@ fn a_foreign_image_with_an_asset_name_is_not_used() {
     );
     assert_eq!(s.images.len(), n);
 }
+
+/// The face budget counts the crown a tree will really get.
+#[cfg(feature = "texgen")]
+#[test]
+fn a_flat_tree_is_budgeted_without_leaf_cards() {
+    let tree = |textures: bool| json!({"op":"asset","kind":"tree","textures":textures});
+    let limit = json!({"op":"set_limits","max_faces":500});
+    let mut s = Session::new();
+    ok(&mut s, limit.clone());
+    ok(&mut s, tree(false));
+    // The session's flat `leaves` keeps the next one solid too.
+    ok(&mut s, tree(true));
+    let mut s = Session::new();
+    ok(&mut s, limit.clone());
+    let r: Value = serde_json::from_str(&s.apply_json(&tree(true).to_string())).unwrap();
+    assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+    // The cut-out `leaves` gives cards whatever `textures` says.
+    let mut s = Session::new();
+    ok(&mut s, tree(true));
+    ok(&mut s, limit);
+    let r: Value = serde_json::from_str(&s.apply_json(&tree(false).to_string())).unwrap();
+    assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+}
+
+/// A tree's materials come in its parts' order, each at its own index.
+#[test]
+fn tree_materials_keep_their_order() {
+    for textures in [true, false] {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"asset","kind":"tree","textures":textures}),
+        );
+        let names: Vec<_> = s
+            .materials()
+            .iter()
+            .map(|m| (m.index, m.name.as_str()))
+            .collect();
+        assert_eq!(names, [(0, "bark"), (1, "leaves")]);
+    }
+}

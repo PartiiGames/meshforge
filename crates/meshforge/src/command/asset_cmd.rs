@@ -174,8 +174,17 @@ impl Session {
             }
             None => self.unique_name(kind.name()),
         };
-        // Session materials: reuse by name, else add the asset's.
+        // Session materials: reuse by name, else add the asset's, in its
+        // parts' order (a tree's `leaves` was looked up first).
         self.materials_snapshot(tx);
+        for m in &out.materials {
+            self.asset_material(m, textured, &mut new);
+        }
+        let order = |x: &MaterialInfo| out.materials.iter().position(|m| m.name == x.name);
+        new.materials.sort_by_key(order);
+        for (i, m) in new.materials.iter_mut().enumerate() {
+            m.index = self.materials.len() + i;
+        }
         let mat_ids: Vec<i32> = out
             .materials
             .iter()
@@ -207,6 +216,20 @@ impl Session {
         res.warnings = out.warnings;
         res.warnings.append(&mut warnings);
         Ok(res)
+    }
+}
+
+impl Session {
+    /// Whether a tree built now gets leaf cards: the session's `leaves`
+    /// decides, else `textured`, which is what the call asks for (a session
+    /// with no room for the atlas gets solid leaves all the same: fewer
+    /// faces).
+    pub(super) fn tree_gets_cards(&self, textured: bool) -> bool {
+        #[cfg(feature = "texgen")]
+        if let Some(m) = self.materials.iter().find(|m| m.name == ops::ASSET_LEAVES.name) {
+            return self.is_leaf_atlas(m);
+        }
+        textured
     }
 }
 
