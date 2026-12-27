@@ -583,6 +583,46 @@ fn weigh(
     Ok(w)
 }
 
+/// A short edge between two very different weight rows tears long when the
+/// joints move apart. Pulls such rows together until no edge changes more
+/// than its length allows.
+fn limit_slope(w: &mut [Vec<f32>], tris: &[u32], len: &[[f32; 3]]) {
+    for _ in 0..60 {
+        // Every inner edge comes up twice, once per triangle: harmless.
+        let steep = map_n(len.len(), |i| {
+            [0, 1, 2].map(|k| {
+                let (a, b) = (tris[3 * i + k] as usize, tris[3 * i + (k + 1) % 3] as usize);
+                let d = 0.5 * w[a].iter().zip(&w[b]).map(|(x, y)| (x - y).abs()).sum::<f32>();
+                let most = 0.08 + 5.0 * len[i][k];
+                if d > most { 1.0 - most / d } else { 0.0 }
+            })
+        });
+        let mut pull: Vec<Option<(Vec<f32>, f32)>> = vec![None; w.len()];
+        for (i, s) in steep.iter().enumerate() {
+            for (k, &e) in s.iter().enumerate().filter(|(_, &e)| e > 0.0) {
+                let (a, b) = (tris[3 * i + k] as usize, tris[3 * i + (k + 1) % 3] as usize);
+                for (v, o) in [(a, b), (b, a)] {
+                    let (sum, n) = pull[v].get_or_insert_with(|| (vec![0.0; w[v].len()], 0.0));
+                    for ((s, x), y) in sum.iter_mut().zip(&w[v]).zip(&w[o]) {
+                        *s += 0.5 * e * (y - x);
+                    }
+                    *n += 1.0;
+                }
+            }
+        }
+        if pull.iter().all(Option::is_none) {
+            return;
+        }
+        for (row, p) in w.iter_mut().zip(pull) {
+            if let Some((sum, n)) = p {
+                for (x, s) in row.iter_mut().zip(sum) {
+                    *x += s / n;
+                }
+            }
+        }
+    }
+}
+
 /// Heat gives the belly between two legs to the legs, which then drag it
 /// along. Leg joints keep only skin on or next to their own limb; the rest
 /// goes to the spine beside it. A few smoothing passes hide the border.
@@ -705,6 +745,16 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             row
         });
     }
+    let len: Vec<[f32; 3]> = tris
+        .chunks_exact(3)
+        .map(|t| {
+            [0, 1, 2].map(|k| {
+                let d = sub(pos[t[k] as usize], pos[t[(k + 1) % 3] as usize]);
+                dot(d, d).sqrt() * u
+            })
+        })
+        .collect();
+    limit_slope(&mut w, tris, &len);
     w.iter()
         .map(|row| {
             // Four bones at most. Dropping the rest outright makes neighbours

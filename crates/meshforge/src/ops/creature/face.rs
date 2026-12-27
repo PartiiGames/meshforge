@@ -108,7 +108,8 @@ pub(super) fn lids(l: &Layout, f: &Face) -> Lids {
             let h = match j {
                 0 => ball(x, y, 0.93),
                 1 => ball(x, y, 1.0 + 0.40 * (lid - 1.0)),
-                2 => ball(x, y, 1.0 + 0.85 * (lid - 1.0)),
+                // Up to the skin where the head rises beside the eye.
+                2 => ball(x, y, 1.0 + 0.85 * (lid - 1.0)).max(height(x, y) - 0.04),
                 7 => height(x, y) - 0.40,
                 _ => height(x, y),
             };
@@ -125,7 +126,7 @@ pub(super) fn lids(l: &Layout, f: &Face) -> Lids {
                 0 => inward,
                 1 => normalize(add(scale(g, 0.7), scale(inward, 0.7))),
                 2 => normalize(add(skin.normal(p, 0.0045), scale(inward, 0.35))),
-                7 => scale(g, -1.0),
+                7 => normalize(sub(scale(inward, -1.0), scale(g, 0.3))),
                 _ => skin.normal(p, 0.0045),
             };
             if j >= 2 {

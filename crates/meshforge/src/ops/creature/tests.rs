@@ -103,7 +103,12 @@ fn lid_faults(s: &AnimalSpec) -> Vec<String> {
         _ => bad.push("lids are not closed".into()),
     }
     let p = |i: u32| d.pos[i as usize];
-    let turned: Vec<_> = d.tris.iter().enumerate().filter(|(_, t)| {
+    // Rows 1 to 5 are seen; the way back under the skin is not.
+    let volume: f32 = d.tris.iter().map(|t| dot(sub(p(t[0]), f.eye.0), cross(sub(p(t[1]), f.eye.0), sub(p(t[2]), f.eye.0)))).sum();
+    if volume <= 0.0 {
+        bad.push("lids are inside out".into());
+    }
+    let turned: Vec<_> = d.tris.iter().enumerate().filter(|(i, _)| (1..=5).contains(&(i / 48))).filter(|(_, t)| {
         let c = cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])));
         dot(c, t.iter().fold([0.0; 3], |a, &i| add(a, d.nrm[i as usize]))) <= 0.0
     }).map(|(i, _)| i / 48).collect();
