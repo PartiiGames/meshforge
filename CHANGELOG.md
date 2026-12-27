@@ -42,6 +42,11 @@ For game code written against rc.1, the short upgrade guide is
   `"select":{"tag":"hoops"}`, and no hint has `...` or `N` inside a command.
 - New in the library: `Session::part_report` (connected parts: floating,
   open, inside out) and `Session::image`.
+- **Docs correction**: generated textures, bakes, lightmaps and cloth are the
+  same on every run and thread count of the same build, not on every machine
+  as the command reference said: between platforms (x86-64, wasm32, ARM) the
+  last bits can differ. Smooth normals in exported GLBs can also differ in
+  the last bits between native and wasm32.
 
 - **Faster shrinkwrap project and nearest** (output bit-identical; every
   pinned hash unchanged): the projection's BVH walk tests both children

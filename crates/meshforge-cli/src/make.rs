@@ -1050,7 +1050,7 @@ fn make_in(
     let ok = failed(&j).is_empty();
     if !ok {
         if let Some(w) = j["warnings"].as_array_mut() {
-            w.push(json!("the fixes are words only: trying them took too long"));
+            w.push(json!("the fixes are words only: trying them failed or took too long"));
         }
     }
     watch.writing();

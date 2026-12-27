@@ -388,17 +388,28 @@ kept, and the same checks of shape passed; there parts touch when they are
 within 1% of the model's size); `NAME.png`, four textured views; and `NAME.json`, the result, which
 is also printed.
 
-Each failed check's `fix` says what is wrong. When it also gives something
-to do, `make` has built that, the check passes with it and no other check
+Each failed check's `fix` says what is wrong. When it also gives commands
+or a field to change, `make` has built that, the check passes with it and no other check
 gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
 change (`lower "panels" to 10 or fewer`) or, when no field helps, a whole
 recipe to send instead, the same model as `commands` with the repair added.
-When nothing it tried works, or the model takes too long to build again, it
-is words only.
-Every kind passes every check as it comes, at any size and with any one
-field changed, except: a barrel of more than 92 `segments` and a potion
-bottle of more than 113 are over the triangle budget, and a fence of more
-than 10 `panels` (boxes only) cannot reach its far version's target.
+It is words only when nothing `make` tried works, when it would take more
+than 12 commands, when simplifying would visibly bend the shapes, or when
+new UVs would move an image that is already on the object. Fixes are tried
+after the four files are written, for at most 20 seconds. If a trial fails
+or goes over a limit above, the files stay, the exit code is still 3 and
+the fixes are words.
+
+Every kind passes every check as it comes. Our tests also change one thing
+at a time: each field to both ends of its range and halfway, each side to
+half and double, and all sides to 1 cm up to 10 km. These fail:
+
+* a barrel of more than 92 `segments` and a potion bottle of more than 113:
+  over the triangle budget;
+* a fence of 11 or more `panels`: it is made of boxes only, so its far
+  version cannot reach the target;
+* a bridge 10 km on every side and a staircase 100 m on every side: the
+  far version loses its shape when simplified that far.
 
 | exit | meaning |
 |---|---|
@@ -417,6 +428,10 @@ meshforge check --schema            # JSON Schema of the result
 
 Is the model ready for a game? Takes what `info` takes. Exit 0: every check
 passed; 3: one failed; 1: the file cannot be read; 2: usage error.
+
+`check` has no time limit yet (`make` has): a file built to be slow can keep
+it busy for a long time. Do not run it unattended on files from strangers
+without a time and memory limit of your own around it.
 
 | budget | triangles | bytes | texture side | materials |
 |---|---|---|---|---|

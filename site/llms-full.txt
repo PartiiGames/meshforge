@@ -689,17 +689,28 @@ kept, and the same checks of shape passed; there parts touch when they are
 within 1% of the model's size); `NAME.png`, four textured views; and `NAME.json`, the result, which
 is also printed.
 
-Each failed check's `fix` says what is wrong. When it also gives something
-to do, `make` has built that, the check passes with it and no other check
+Each failed check's `fix` says what is wrong. When it also gives commands
+or a field to change, `make` has built that, the check passes with it and no other check
 gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
 change (`lower "panels" to 10 or fewer`) or, when no field helps, a whole
 recipe to send instead, the same model as `commands` with the repair added.
-When nothing it tried works, or the model takes too long to build again, it
-is words only.
-Every kind passes every check as it comes, at any size and with any one
-field changed, except: a barrel of more than 92 `segments` and a potion
-bottle of more than 113 are over the triangle budget, and a fence of more
-than 10 `panels` (boxes only) cannot reach its far version's target.
+It is words only when nothing `make` tried works, when it would take more
+than 12 commands, when simplifying would visibly bend the shapes, or when
+new UVs would move an image that is already on the object. Fixes are tried
+after the four files are written, for at most 20 seconds. If a trial fails
+or goes over a limit above, the files stay, the exit code is still 3 and
+the fixes are words.
+
+Every kind passes every check as it comes. Our tests also change one thing
+at a time: each field to both ends of its range and halfway, each side to
+half and double, and all sides to 1 cm up to 10 km. These fail:
+
+* a barrel of more than 92 `segments` and a potion bottle of more than 113:
+  over the triangle budget;
+* a fence of 11 or more `panels`: it is made of boxes only, so its far
+  version cannot reach the target;
+* a bridge 10 km on every side and a staircase 100 m on every side: the
+  far version loses its shape when simplified that far.
 
 | exit | meaning |
 |---|---|
@@ -718,6 +729,10 @@ meshforge check --schema            # JSON Schema of the result
 
 Is the model ready for a game? Takes what `info` takes. Exit 0: every check
 passed; 3: one failed; 1: the file cannot be read; 2: usage error.
+
+`check` has no time limit yet (`make` has): a file built to be slow can keep
+it busy for a long time. Do not run it unattended on files from strangers
+without a time and memory limit of your own around it.
 
 | budget | triangles | bytes | texture side | materials |
 |---|---|---|---|---|
@@ -4209,8 +4224,9 @@ image.
 ### generate_texture
 
 Procedural PBR textures, made in the session: seeded and deterministic
-(same recipe and seed, same texels on every machine and thread count),
-seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
+(the same recipe and seed give the same texels on every run and thread
+count of the same build; between platforms (x86-64, wasm32, ARM) the last
+bits can differ), seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
 `brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble`)
 or a `recipe` (below), optionally `size` (1..=4096 texels, presets 1024),
 `seed` and `tileable`. The maps are stored as PNG images like
@@ -4331,7 +4347,8 @@ The image is stored as `image` (default `<object>_ao`; an image of that
 name is replaced) for `set_material`'s `occlusion_texture`, and
 `export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
 resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
-gives the same bytes on every machine and thread count. `denoise`
+gives the same bytes on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ. `denoise`
 (0..=8 passes, default 0 = off) runs an edge-aware filter over the
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
@@ -4466,7 +4483,9 @@ the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
 (watts). `samples` (default 64) points per texel (spread over its area, each with direct light and one indirect path), `size` (default 512)
 texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
-the brightest texel. The same `seed` gives the same images on every machine.
+the brightest texel. The same `seed` gives the same images on every run and thread count of
+the same build; between platforms (x86-64, wasm32, ARM) the last bits can
+differ.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
 as `bake_ao`'s over each lightmap, with the same correction (local, per
 channel, at most 2x; the same sparse-firefly limit): on the bench room
@@ -5213,7 +5232,8 @@ a stiff drape's exact shape matters more than speed. Weld duplicate vertices fir
 checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
-The result is the same on every machine and thread count, native or wasm.
+The result is the same on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ.
 `self_collision` (default false, opt-in) keeps every vertex
 `min(thickness, 0.4 x mean edge)` from the cloth's triangles that are
 not within four links of it, with `friction` against them (where a few

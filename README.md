@@ -80,6 +80,8 @@ Every active case of the harness (81 in `bench-blender/cases.json`), meshforge a
 | d298a96c, the 37 cases of 568f752 | 37 | 35 | 5.97x | 27 of 36 | 1.85x |
 | [568f752](bench-results/blender-568f752/board.md) (xlarge VMs) | 37 | 32 | 5.05x | 26 of 36 | 1.62x |
 
+<a id="board-note"></a>Note: Blender's edit-mode operators carry a fixed cost for the whole mesh. In later tests of other operations (slide, proportional move, two bridge cases), a call that changes nothing took Blender about as long as the real edit. Some rows here, such as extrude and several UV operations, may include the same cost; we have not measured it for them yet. The ratios are what a headless Blender user waits, not a comparison of the algorithms alone. A few very small cases (cube subdivide, small arrays) mostly measure fixed overhead.
+
 Earlier boards: [568f752](bench-results/blender-568f752/board.md) (5.05x, 37 cases, two xlarge VMs), [f2b8bc4](bench-results/blender-f2b8bc4/board.md) (3.32x, 6 rounds on two slower VM hosts, before the allocator change; [regression check](bench-results/blender-f2b8bc4/regression-a82648b.md)) and [a82648b](bench-results/blender-a82648b/board.md) (5.98x, 32 cases, one VM). Boat hosts differ; the board pairs both sides on one VM per row so host speed mostly cancels, but not entirely: on slow hosts freed-page faults cost meshforge more than Blender (whose jemalloc keeps freed pages), which the CLI's allocator setting now addresses (see "Allocator" in [bench-blender/README.md](bench-blender/README.md)).
 
 The table below is from earlier single runs on quiet farm nodes, with the quality measure of each row.
