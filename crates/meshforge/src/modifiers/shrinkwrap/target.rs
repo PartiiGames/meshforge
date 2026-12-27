@@ -202,7 +202,7 @@ impl WrapTarget {
         p: Point3,
         max_dist2: f32,
     ) -> Option<(Point3, u32, [f32; 3], Vec3)> {
-        let h = self.bvh.closest_point_f64(p, max_dist2)?;
+        let h = self.bvh.closest_point_f64_pairs(&self.pairs, p, max_dist2)?;
         Some((h.point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary)))
     }
 

@@ -881,6 +881,33 @@ impl Bvh {
     /// by `ops::decimate::quality` and the bench comparator; the weights code
     /// keeps the `f32` [`Bvh::closest_point`] so its output does not change.
     pub fn closest_point_f64(&self, p: Point3, max_dist2: f32) -> Option<PointHit> {
+        self.closest_f64_walk::<false>(None, p, max_dist2)
+    }
+
+    /// [`closest_point_f64`](Self::closest_point_f64), the same bits, with
+    /// both children of a node measured in one pass over `pairs`
+    /// ([`pair_boxes`](Self::pair_boxes) of this tree; the same selects as
+    /// `box_dist2`, lane by lane).
+    #[cfg(feature = "modifiers")]
+    pub(crate) fn closest_point_f64_pairs(&self, pairs: &PairBoxes, p: Point3, max_dist2: f32) -> Option<PointHit> {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if pairs.w.len() == self.nodes.len() {
+            return self.closest_f64_walk::<true>(Some(pairs), p, max_dist2);
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let _ = pairs;
+        self.closest_point_f64(p, max_dist2)
+    }
+
+    /// The walk of [`closest_point_f64`](Self::closest_point_f64); `PAIR`
+    /// measures a node's children with `pairs` (given) in one pass.
+    #[allow(unused_variables)]
+    fn closest_f64_walk<const PAIR: bool>(
+        &self,
+        pairs: Option<&PairBoxes>,
+        p: Point3,
+        max_dist2: f32,
+    ) -> Option<PointHit> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -914,8 +941,13 @@ impl Bvh {
                 }
             } else {
                 let (l, r) = (node.first, node.first + 1);
-                let dl = box_dist2(&self.nodes[l as usize], p);
-                let dr = box_dist2(&self.nodes[r as usize], p);
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                let (dl, dr) = match pairs {
+                    Some(pw) if PAIR => pair_box_dist2(&pw.w[ni as usize], p),
+                    _ => (box_dist2(&self.nodes[l as usize], p), box_dist2(&self.nodes[r as usize], p)),
+                };
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+                let (dl, dr) = (box_dist2(&self.nodes[l as usize], p), box_dist2(&self.nodes[r as usize], p));
                 // Push the far child first so the near one is popped next.
                 let (near, dn, far, df) = if dl <= dr {
                     (l, dl, r, dr)
@@ -1235,7 +1267,7 @@ fn slab_pad_finite(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Op
 /// The child boxes of each node (by node index) for the paired box test:
 /// lane form `[left.min[k], right.min[k], left.max[k], right.max[k]]` per
 /// axis `k`, zero for leaves ([`Bvh::pair_boxes`]).
-#[cfg(feature = "modifiers")]
+#[cfg_attr(not(feature = "modifiers"), allow(dead_code))]
 pub(crate) struct PairBoxes {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     w: Vec<PairNode>,
@@ -1255,7 +1287,7 @@ impl PairBoxes {
     }
 }
 
-#[cfg(all(feature = "modifiers", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
 struct PairNode {
@@ -1310,6 +1342,27 @@ impl PairRay {
         }
         (ok[0].then_some(t0[0]), ok[1].then_some(t0[1]))
     }
+}
+
+/// [`box_dist2`] of a node's two children at once (`p.lanes`, see
+/// [`PairBoxes`]): the same selects and sums, lane by lane.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(not(feature = "modifiers"), allow(dead_code))]
+#[inline(always)]
+fn pair_box_dist2(n: &PairNode, p: Point3) -> (f32, f32) {
+    let mut d2 = [0.0f32; 2];
+    for k in 0..3 {
+        let b = &n.lanes[k];
+        // [min - p (left, right), p - max (left, right)]
+        let x = [b[0] - p[k], b[1] - p[k], p[k] - b[2], p[k] - b[3]];
+        for j in 0..2 {
+            let (lo, hi) = (x[j], x[j + 2]);
+            let d = if lo > 0.0 { lo } else { 0.0 };
+            let d = if hi > d { hi } else { d };
+            d2[j] += d * d;
+        }
+    }
+    (d2[0], d2[1])
 }
 
 /// A ray in `f64` for [`ray_tri4_f64`].
@@ -1899,6 +1952,28 @@ mod tests {
             check(&bvh, w[0], d, -1e-6, f32::INFINITY);
             check(&sb, w[0], d, -1e-6, f32::INFINITY);
             check(&sb, w[0], d, 0.0, 0.5);
+        }
+    }
+
+    /// The paired closest-point walk gives the bits of the one-box walk,
+    /// for points inside, outside and on a sphere, with distance caps, and
+    /// for points with a NaN or an infinite coordinate.
+    #[cfg(feature = "modifiers")]
+    #[test]
+    fn paired_closest_is_the_reference_walk() {
+        let (pos, tris) = sphere();
+        let bvh = Bvh::new(&pos, &tris);
+        let pairs = bvh.pair_boxes();
+        let hb = |h: Option<PointHit>| {
+            h.map(|h| (h.tri, h.point.map(f32::to_bits), h.bary.map(f32::to_bits), h.dist2.to_bits()))
+        };
+        let mut qs = points(600);
+        qs.extend(pos.iter().copied());
+        qs.extend([[f32::NAN, 0.0, 0.0], [0.0, f32::INFINITY, 0.0], [0.0, 0.0, -f32::INFINITY], [-0.0, 0.0, 0.0]]);
+        for p in qs {
+            for cap in [f32::INFINITY, 0.25, 1e-4, 0.0] {
+                assert_eq!(hb(bvh.closest_point_f64_pairs(&pairs, p, cap)), hb(bvh.closest_point_f64(p, cap)), "{p:?} {cap}");
+            }
         }
     }
 
