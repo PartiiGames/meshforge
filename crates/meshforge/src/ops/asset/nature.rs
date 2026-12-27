@@ -321,12 +321,12 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         b.card(at, n, up, [h, h], LEAF, heart);
         b.tone_since(f0, rng.range(0.82, 1.0));
         // Lit tops, dark undersides: depth without any light.
-        b.shade_since(m, |q| 0.80 + 0.32 * (q[1] - c[1]) / r[1]);
+        b.shade_since(m, |q| 0.7 + 0.4 * (q[1] - c[1]) / r[1]);
     }
 }
 
 fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
-    let top = 0.62;
+    let top = 0.76;
     let lean = [rng.range(-0.035, 0.035), rng.range(-0.035, 0.035)];
     let bend = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
     let on = |y: f32| {
@@ -334,24 +334,29 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let w = t * (1.0 - t) * 4.0;
         [lean[0] * t + bend[0] * w, y, lean[1] * t + bend[1] * w]
     };
-    let ys = [0.0, 0.03, 0.08, 0.14, 0.3, 0.46, top];
+    let ys = [0.0, 0.03, 0.08, 0.14, 0.32, 0.54, top];
     let r = [0.05, 0.047, 0.043, 0.039, 0.034, 0.027, 0.016];
     trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
     let tip = on(top);
     // Side crowns around the main one, each on a branch.
+    // No two at one height: the clumps stay apart, with sky between them.
+    let step = |i: u32| {
+        let x = 0.618_034 * i as f32;
+        x - x.floor()
+    };
     let mut side = Vec::new();
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
-        let d = rng.range(0.12, 0.145);
+        let d = rng.range(0.15, 0.17);
         let (s, c) = sincos(a);
-        let c = [tip[0] + d * s, rng.range(0.52, 0.6), tip[2] + d * c];
-        side.push((c, rng.range(0.125, 0.15)));
+        let c = [tip[0] + d * s, rng.range(0.56, 0.58) + 0.16 * step(i), tip[2] + d * c];
+        side.push((c, (0.152 - 0.005 * k as f32) * rng.range(0.94, 1.06)));
     }
     if !side.is_empty() {
         b.part(&["branches"], BARK);
         for (i, &(c, _)) in side.iter().enumerate() {
-            let y = 0.25 + 0.1 * i as f32 / side.len() as f32;
+            let y = 0.28 + 0.12 * i as f32 / side.len() as f32;
             let from = on(y);
             // Out, then up into the crown, ending at its heart.
             let mid = [
@@ -369,17 +374,21 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     }
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
+    // The top one is as big as the others, or bigger where they are few.
+    let r = 0.125 + 0.12 / k as f32;
     let main_r = [
-        rng.range(0.18, 0.2),
-        rng.range(0.22, 0.25),
-        rng.range(0.18, 0.2),
+        r * rng.range(0.96, 1.06),
+        r * rng.range(0.92, 1.0),
+        r * rng.range(0.96, 1.06),
     ];
-    let heart = [tip[0], top - 0.03, tip[2]];
-    clump(b, rng, [tip[0], top + 0.11, tip[2]], main_r, 22, heart);
+    let c = [tip[0], 0.98 - main_r[1], tip[2]];
+    // Each clump is lit as a ball of its own.
+    let heart = |c: P3| [c[0], c[1] - 0.05, c[2]];
+    clump(b, rng, c, main_r, if k == 1 { 52 } else { 16 }, heart(c));
     // The same number of cards in all, whatever the number of crowns.
-    let each = (30 / (k - 1).max(1)).max(3);
+    let each = (36 / (k - 1).max(1)).max(4);
     for (c, r) in side {
-        clump(b, rng, c, [r, 0.9 * r, r], each, heart);
+        clump(b, rng, c, [r, 0.86 * r, r], each, heart(c));
     }
     leaves_from
 }
@@ -504,7 +513,7 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let (s, c) = sincos(turn + TAU * (i as f32 + rng.range(-0.2, 0.2)) / n as f32);
         let len = rng.range(0.27, 0.31) * if high { 0.88 } else { 1.0 };
         let rise = if high {
-            rng.range(0.095, 0.12)
+            rng.range(0.13, 0.16)
         } else {
             rng.range(0.06, 0.09)
         };
@@ -523,10 +532,12 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                     wide * (0.12 + 3.2 * t * (1.0 - t)).min(0.75) * (1.0 - 0.6 * t)
                 };
                 let o = [tip[0] + d * s, y, tip[2] + d * c];
+                // Cupped at the heart of the crown, folded down further out.
+                let fold = -0.45 + 1.3 * (1.0 - 3.0 * t).max(0.0);
                 [
-                    [o[0] + w * c, o[1] - 0.45 * w, o[2] - w * s],
+                    [o[0] + w * c, o[1] + fold * w, o[2] - w * s],
                     o,
-                    [o[0] - w * c, o[1] - 0.45 * w, o[2] + w * s],
+                    [o[0] - w * c, o[1] + fold * w, o[2] + w * s],
                 ]
                 .to_vec()
             })

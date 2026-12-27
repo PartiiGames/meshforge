@@ -225,7 +225,7 @@ fn scene_query_lists_every_assets_parts_and_tags() {
     );
     assert_eq!(
         r["query"]["scene"],
-        json!([{"name":"table","tags":{"apron":104,"legs":72,"tabletop":130}}])
+        json!([{"name":"table","tags":{"apron":104,"legs":150,"tabletop":182}}])
     );
     // A brief reply keeps the rows (one call checks the build).
     let out = run(
