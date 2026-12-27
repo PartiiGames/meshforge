@@ -1767,7 +1767,8 @@ object per mesh node, in place. A flat file (every mesh node a root, or
 under its skeleton, and none animated away from the origin) reads the same
 either way. A node scaled to nothing is flattened with a warning. Flattening
 reads an instanced mesh once and warns. Unless flattened, each instance
-counts as one face against `max_total_faces`. A file may hold at most 1048576 instances; an instance table without data is refused.
+counts as one face against `max_total_faces`. A file may hold at most
+1048576 instances; an instance table without data is refused.
 
 ```json
 {"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}

@@ -755,6 +755,20 @@ fn a_linked_copy_carries_its_keys() {
 }
 
 #[test]
+fn an_animated_set_is_shown_and_written_in_place() {
+    let mut s = rocks(5);
+    key(&mut s, "rocks", "spin", false);
+    let was = shown(&mut s, "rocks", "spin", 1.0);
+    assert_eq!(was.len(), 40);
+    let was0 = shown(&mut s, "rocks", "spin", 0.0);
+    ok(&mut s, json!({"op":"set_transform","object":"rocks","translate":[4,1,0],"rotate_deg":[10,20,30],"scale":2}));
+    let a = super::scene_cmd::trs_affine([4.0, 1.0, 0.0], [10.0, 20.0, 30.0], [2.0; 3]);
+    same_cloud(&moved(&was, &a), &shown(&mut s, "rocks", "spin", 1.0), 1e-4);
+    let r = reread(&mut s, None);
+    same_cloud(&moved(&was0, &a), r.display_mesh("rocks").unwrap().positions(), 1e-4);
+}
+
+#[test]
 fn an_uneven_move_of_turning_keys_is_refused() {
     let mut s = turning([0.0; 3], false);
     for cmd in [
@@ -806,7 +820,7 @@ fn an_edit_of_one_imported_wheel_changes_that_one() {
     assert!(!r["changed_objects"].to_string().contains("w0"), "{r}");
     assert_eq!(node(&mut s, "w0")["users"], 3);
     // A modifier as well.
-    ok(&mut s, json!({"op":"add_modifier","object":"w2","modifier":{"type":"mirror"}}));
+    ok(&mut s, json!({"op":"add_modifier","object":"w2","modifier":{"type":"mirror","axis":"x"}}));
     assert_eq!(faces(&s), [12, 36, 12, 12]);
     assert_eq!(node(&mut s, "w0")["users"], 2);
     // A copy the user links to one of them follows it; the file's do not.
