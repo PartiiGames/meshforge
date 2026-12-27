@@ -279,6 +279,27 @@ Cases with `"phase": "edit-c"`; Blender side `bench-blender/edit_c_bench.py`, ou
 | `dissolve_border_verts_grid` | grid n = 512 | `ops::dissolve_verts` on every vertex with i, j multiples of 3, the border's included | `bpy.ops.mesh.dissolve_verts(use_face_split=False, use_boundary_tear=False)` | |
 | `limited_dissolve_delimit_grid` | grid n = 256, a seam every 32 columns, a material per 64 rows | `ops::limited_dissolve_with`, 5 degrees, seam and material | `bpy.ops.mesh.dissolve_limited(5°, delimit NORMAL, SEAM, MATERIAL)` | 32 faces each |
 
+**What a Blender call costs before its own work.** An edit-mode operator also refreshes the whole edit mesh. So each of these cases times a second Blender call as well, `zero_effect` in `blender.json`: the same operator on the same mesh with nothing, or next to nothing, to do (factor 0, a one-face patch, the knife's wall moved aside; `zero_effect.what` says which). Our side is timed a second time as the JSON command (`json` in `meshforge.json`: parsing, budget check, undo and reply included). `edit_c_table.py DIR` prints them side by side. **Nothing is subtracted**: a zero-effect call may still do part of the operator's own work (proportional editing measures its distances, a slide sets up its edges).
+
+Medians of 3 paired rounds, one 4-CPU AMD EPYC VM, 4 threads, 1-minute load 0.92 at the start and 1.14 at the end, commit cc00a537:
+
+| case | ours ms | ours through JSON ms | Blender ms | Blender zero-effect call ms | Blender / ours | Blender / ours through JSON |
+|---|---|---|---|---|---|---|
+| `edge_slide_terrain` | 25.85 | 50.16 | 705.3 | 599.3 | 27.3x | 14.1x |
+| `vertex_slide_terrain` | 3.62 | 10.83 | 133.9 | 116.7 | 37.0x | 12.4x |
+| `proportional_move_terrain` | 1.07 | 6.98 | 103.7 | 113.3 | 96.6x | 14.9x |
+| `proportional_connected_terrain` | 20.42 | 27.18 | 250.9 | 259.9 | 12.3x | 9.2x |
+| `proportional_connected_grid` | 29.14 | 34.27 | 229.4 | 236.5 | 7.9x | 6.7x |
+| `knife_zigzag_grid` | 15.56 | 28.37 | 96.5 | 25.0 | 6.2x | 3.4x |
+| `knife_project_circle` | 17.27 | 26.24 | 33.0 | 18.5 | 1.9x | 1.3x |
+| `bridge_chains_band` | 0.70 | 5.37 | 89.6 | 85.8 | 128.2x | 16.7x |
+| `bridge_elbow` | 8.12 | 34.37 | 59.3 | 13.6 | 7.3x | 1.7x |
+| `bridge_merge_band` | 0.54 | 3.25 | 57.7 | 57.7 | 106.5x | 17.7x |
+| `dissolve_border_verts_grid` | 28.50 | 37.50 | 194.7 | 99.0 | 6.8x | 5.2x |
+| `limited_dissolve_delimit_grid` | 11.35 | 12.05 | 309.2 | 21.1 | 27.2x | 25.7x |
+
+Where the zero-effect call costs about as much as the edit (both slides, all proportional rows, `bridge_chains_band`, `bridge_merge_band`), the ratio compares our edit with Blender's fixed cost, not with its algorithm. Those rows and the two knife rows (a stand-in operator) are not for headlines.
+
 Knife counts differ on purpose: `knife` puts a line that passes within 5 millionths of the mesh's size (1.41e-5 here) of a vertex or an edge on it, where Blender's Intersect keeps a sliver. The zigzag passes 14 grid vertices at 1.35e-5: 28 fewer vertices, 42 fewer edges and 14 fewer faces than Blender. The circle passes such points too (3 fewer vertices, 5 fewer edges, 2 fewer faces). The surfaces are the same.
 
 ### Reference surfaces
