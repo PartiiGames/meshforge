@@ -13,8 +13,6 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
-Since 0.7.0.
-
 - **`animal`: a four-legged animal in one call** (`ops::creature`): a dog
   with shape dials, ear shapes, coat colours and seven
   patterns. One smooth skinned body (at most 9,600 triangles) with one
@@ -27,7 +25,8 @@ Since 0.7.0.
   determinism pin `ops/animal`.
 - **`meshforge make '{"kind":"dog"}'`** (or `"animal"`): the animal, its own
   far version, a picture, the check result with the `animal` budget, and
-  `creature.json` (joint roles, clips, sizes, walk speed). The result of
+  `creature.json` (joint roles, clips, sizes, walk speed, as the written files
+  have them). The result of
   `make` and `check` has two new keys, `creature` and `files.creature` (null
   for anything else), so its `schema_version` is now 2.
 - **Joint roles in glTF**: `Bone::role` is written to joint nodes as
