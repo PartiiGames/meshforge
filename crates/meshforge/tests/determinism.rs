@@ -1265,7 +1265,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // (lindii-props, boat run n1).
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
-    // measured equal (lindii-vehicle, boat run r8).
+    // measured equal (lindii-vehicle, boat run r9).
     ("asset/vehicle", 0x6daa73711a1e564e, 0x6daa73711a1e564e),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];

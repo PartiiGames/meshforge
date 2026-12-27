@@ -176,7 +176,7 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     tip(b, end - 0.030, 0.046, chrome("exhaust"));
     tip(b, end - 0.0325, 0.036, trim("exhaust", BLACK));
     // Reflectors in the bumper's dark strip.
-    let (p, n) = t.at(t.col_at(0.60, 3.3, true), 3.3);
+    let (p, n) = t.at(t.col_at(0.53, 3.3, true), 3.3);
     let u = norm(cross(Y, n));
     b.block(p, [u, cross(n, u), n], [0.115, 0.013, 0.007], 0.0, trim("reflectors", REFLECTOR));
     // Two lenses in each headlight.
