@@ -235,22 +235,22 @@ fn side(c: &mut Canvas, l: &Lay) {
     for (i, w) in s.doors.windows(2).enumerate() {
         let (a, e) = (w[0], w[1]);
         let last = i + 2 == s.doors.len();
-        let r = 0.075;
+        let bend = 0.075;
         let mut p: Vec<P2> = vec![[a - 0.02, top(a)], [a, 0.62]];
-        p.extend(corner([a, low + r], [a, low], [a - r, low]));
+        p.extend(corner([a, low + bend], [a, low], [a - bend, low]));
         // The last door's rear edge follows the arch.
         let rear = s.axle[1] + l.arch_r + 0.075;
         if last && e < rear {
             let q = [rear + 0.012, low];
-            p.extend(corner([q[0] + r, low], q, [q[0] - 0.012, low + 0.6 * r]));
+            p.extend(corner([q[0] + bend, low], q, [q[0] - 0.012, low + 0.6 * bend]));
             for k in 0..=6 {
                 let q = arch(1, 1.62 - 0.2 * k as f32);
-                if q[0] > e && q[1] > low + 0.6 * r {
+                if q[0] > e && q[1] > low + 0.6 * bend {
                     p.push(q);
                 }
             }
         } else {
-            p.extend(corner([e + r, low], [e, low], [e, low + r]));
+            p.extend(corner([e + bend, low], [e, low], [e, low + bend]));
             p.push([e, 0.62]);
         }
         p.push([e - 0.02, top(e)]);
