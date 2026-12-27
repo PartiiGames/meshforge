@@ -327,8 +327,10 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             let line = if l.species == Species::Dog {
                 // Hangs a little at the lip, turns up at the corner.
                 let f = fz.clamp(0.0, 1.0);
-                let y = -0.043 + 0.034 * (1.0 - f) * (1.0 - f) - 0.045 * f * (1.0 - f) - 0.013 * step(0.0, 0.030, h[0].abs());
-                step(0.0042, 0.0018, (h[1] - y).abs()) * step(-0.02, 0.06, fz) * step(-0.8, -0.5, hn[1])
+                // From the front: two soft curves that end turned up.
+                let a = (h[0].abs() / 0.046).min(1.0);
+                let y = -0.047 + 0.036 * (1.0 - f) * (1.0 - f) - 0.022 * f * (1.0 - f) - 0.040 * a * (1.0 - a) + 0.009 * a * a;
+                step(0.0040, 0.0017, (h[1] - y).abs()) * step(-0.02, 0.06, fz) * step(-0.8, -0.5, hn[1])
             } else {
                 step(w, w * 0.4, (a - b).abs()) * step(-0.05, 0.12, fz) * step(0.030, 0.015, a.min(b))
             };
@@ -346,7 +348,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
                 k = mix(k, scale(dark, 0.75), line * 0.9);
             }
             if matches!(l.species, Species::Dog | Species::Fox) {
-                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1] + if l.parts.lids { 0.035 } else { 0.0 }) * step(-0.047, -0.041, h[1]);
+                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1] + if l.parts.lids { 0.035 } else { 0.0 }) * step(-0.050, -0.045, h[1]);
                 k = mix(k, scale(dark, 0.75), split * 0.8);
             }
         }
