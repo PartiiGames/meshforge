@@ -6116,6 +6116,10 @@ it, so a plane through existing vertices splits nothing there.
 Warnings: a plane that misses the object (nothing changed), `fill`
 without exactly one cleared side (nothing filled), faces too far from flat
 to split, and cut loops that could not be filled.
+Known limits: `bisect` with `fill` can leave a cut loop open when the plane
+passes exactly through existing vertices or lies on flat faces; the reply
+warns when it does. In rare cases the cap can overlap itself, and nothing
+warns about that.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
@@ -6404,7 +6408,7 @@ maps on materials (`set_material` textures, `load_image`), vertex colours
 whole props in one call (`asset`). What can break a 0.4.0 game:
 
 * **`uv_unwrap` default layouts changed:** the default `quality`,
-  `standard`, is faster and cuts charts differently, so UVs made with the
+  `standard`, is faster than `high` and cuts charts differently, so UVs made with the
   default differ from 0.4.0. `quality: "high"` gives the 0.4.0 layout.
   That is not always the 0.3.1 layout, because 0.4.0 changed the packer: in
   our check a cylinder kept its 0.3.1 layout and a torus did not. If a

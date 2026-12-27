@@ -4037,6 +4037,10 @@ it, so a plane through existing vertices splits nothing there.</p>
 <p>Warnings: a plane that misses the object (nothing changed), <code>fill</code>
 without exactly one cleared side (nothing filled), faces too far from flat
 to split, and cut loops that could not be filled.
+Known limits: <code>bisect</code> with <code>fill</code> can leave a cut loop open when the plane
+passes exactly through existing vertices or lies on flat faces; the reply
+warns when it does. In rare cases the cap can overlap itself, and nothing
+warns about that.
 Errors: <code>invalid_argument</code> for a zero or non-finite <code>normal</code>, a <code>point</code>
 outside ±1e9, or a <code>threshold</code> outside 0..=1e9.</p>
 <h3 id="bridge">bridge</h3>

@@ -59,8 +59,10 @@ is against earlier states of the main branch: these features are new since
   CLI, which `npx meshforge` runs, and probably does not work there, because
   it starts a thread. For a model of several objects `make` offers
   `decimate` as a fix only if every object simplifies well, so it sometimes
-  gives words where a command would do. `bisect` with `fill` can rarely
-  leave part of the cut open; the reply warns.
+  gives words where a command would do. `bisect` with `fill` can leave a
+  cut loop open when the plane passes exactly through existing vertices or
+  lies on flat faces; the reply warns when it does. In rare cases the cap can
+  overlap itself, and nothing warns about that.
 - **Changed (breaking for exhaustive matches and struct literals), the rest
   of the list**: `Command` has 42 new variants; `ModifierKind`,
   `ExportNormals`, `NormalsArg`, `PrimitiveKind` and `QueryItem` have new

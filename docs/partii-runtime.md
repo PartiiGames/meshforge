@@ -64,7 +64,7 @@ maps on materials (`set_material` textures, `load_image`), vertex colours
 whole props in one call (`asset`). What can break a 0.4.0 game:
 
 * **`uv_unwrap` default layouts changed:** the default `quality`,
-  `standard`, is faster and cuts charts differently, so UVs made with the
+  `standard`, is faster than `high` and cuts charts differently, so UVs made with the
   default differ from 0.4.0. `quality: "high"` gives the 0.4.0 layout.
   That is not always the 0.3.1 layout, because 0.4.0 changed the packer: in
   our check a cylinder kept its 0.3.1 layout and a torus did not. If a
