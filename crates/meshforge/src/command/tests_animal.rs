@@ -111,7 +111,7 @@ fn animal_refuses_silly_inputs_and_leaves_nothing() {
     }
     // A taken name.
     let mut s = Session::new();
-    run(&mut s, json!({"op":"create_primitive","kind":"box","name":"rex"}));
+    run(&mut s, json!({"op":"create_primitive","kind":"cube","name":"rex"}));
     assert_eq!(run(&mut s, json!({"op":"animal","name":"rex"}))["ok"], false);
     assert_eq!(s.objects().len(), 1);
 }

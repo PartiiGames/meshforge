@@ -288,6 +288,15 @@ fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]]) {
         if !hit.contains(&true) {
             return;
         }
+        if round >= 6 {
+            // Stubborn: loosen the skin around it too.
+            let was = hit.clone();
+            for t in tris {
+                if t.iter().any(|&i| was[i as usize]) {
+                    t.iter().for_each(|&i| hit[i as usize] = true);
+                }
+            }
+        }
         let mut sum = vec![([0.0f32; 3], 0.0f32); pos.len()];
         for t in tris {
             for k in 0..3 {
@@ -451,7 +460,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
     let tail: Vec<usize> = (0..l.joints.len()).filter(|&i| l.joints[i].role.starts_with("tail.")).collect();
     let nj = l.joints.len();
     let u = 1.0 / l.unit;
-    let mut w: Vec<Vec<f32>> = map_n(heat.len(), |v| {
+    let cut: Vec<(Vec<f32>, bool)> = map_n(heat.len(), |v| {
         let p = scale(pos[v], u);
         let d = |i: usize| l.field.prims[i].eval(p);
         let (f0, f1) = l.parts.feet;
@@ -505,17 +514,27 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             row[trunk[i - 1]] += lost * (1.0 - f);
             row[trunk[i]] += lost * f;
         }
-        row
+        (row, lost + hair > 0.02)
     });
+    let (mut w, mut border): (Vec<Vec<f32>>, Vec<bool>) = cut.into_iter().unzip();
     let mut near: Vec<Vec<u32>> = vec![Vec::new(); heat.len()];
     for t in tris.chunks_exact(3) {
         for k in 0..3 {
             near[t[k] as usize].push(t[(k + 1) % 3]);
         }
     }
-    for _ in 0..5 {
+    for _ in 0..2 {
+        let was = border.clone();
+        for t in tris.chunks_exact(3) {
+            if t.iter().any(|&i| was[i as usize]) {
+                t.iter().for_each(|&i| border[i as usize] = true);
+            }
+        }
+    }
+    // More passes where weights were moved: that border is the sharpest.
+    for pass in 0..14 {
         w = map_n(w.len(), |v| {
-            if near[v].is_empty() {
+            if near[v].is_empty() || (pass >= 3 && !border[v]) {
                 return w[v].clone();
             }
             let k = 0.5 / near[v].len() as f32;
