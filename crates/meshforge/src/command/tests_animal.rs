@@ -349,6 +349,41 @@ fn a_duplicated_animal_is_a_second_one() {
     assert_eq!((s.objects().len(), s.skeletons.len(), s.actions.len()), (2, 1, 2));
 }
 
+/// Transform keys of a placed animal act about its own origin, and a
+/// duplicate's about the duplicate's, also when it is moved again.
+#[test]
+fn a_placed_animals_keys_go_with_each_copy() {
+    use crate::scene_graph::Affine;
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    let place = super::scene_cmd::trs_affine([1.0, 0.0, 2.0], [0.0, 30.0, 0.0], [2.0; 3]);
+    ok(&mut s, json!({"op":"set_transform","object":"rex","translate":[1,0,2],"rotate_deg":[0,30,0],"scale":2}));
+    for (t, a) in [(0, 0), (1, 90)] {
+        let r = ok(&mut s, json!({"op":"keyframe","action":"spin","object":"rex","time":t,"transform":{"euler":[0,a,0]}}));
+        assert!(!r["warnings"].to_string().contains("act about"), "{r}");
+    }
+    let shown = |s: &mut Session, o: &str, clip: &str| {
+        ok(s, json!({"op":"sample_action","action":clip,"time":1}));
+        let p = s.display_mesh(o).unwrap().positions().to_vec();
+        ok(s, json!({"op":"undo"}));
+        p
+    };
+    let to = |p: &[crate::math::Point3], a: &Affine| p.iter().map(|&p| a.point(p)).collect::<Vec<_>>();
+    let rest = s.object("rex").unwrap().mesh.positions().to_vec();
+    let turn = super::scene_cmd::trs_affine([0.0; 3], [0.0, 90.0, 0.0], [1.0; 3]);
+    let about = place.mul(&turn).mul(&place.inverse().unwrap());
+    let rex = shown(&mut s, "rex", "spin");
+    assert!(gap(&rex, &to(&rest, &about)) < 2e-4);
+
+    ok(&mut s, json!({"op":"duplicate","object":"rex","name":"bo","translate":[5,0,0]}));
+    let by = Affine::translation([5.0, 0.0, 0.0]);
+    assert!(gap(&shown(&mut s, "bo", "spin.1"), &to(&rex, &by)) < 2e-4);
+    ok(&mut s, json!({"op":"set_transform","object":"bo","translate":[6,1,-3]}));
+    let by = Affine::translation([5.0, 1.0, -5.0]);
+    assert!(gap(&shown(&mut s, "bo", "spin.1"), &to(&rex, &by)) < 2e-4);
+    assert!(gap(&shown(&mut s, "rex", "spin"), &rex) < 1e-6);
+}
+
 /// The far version has its animal's place in the scene and follows a new
 /// name of either.
 #[test]

@@ -718,6 +718,7 @@ fn command_json_roundtrip() {
             rotate_deg: Some([0.0, 90.0, 0.0]),
             scale: Some(ScaleArg::PerAxis([1.0, 2.0, 1.0])),
             pivot: Some(Pivot::Named(PivotKind::BboxCenter)),
+            proportional: None,
         },
         Command::Transform {
             object: "p".into(),
@@ -728,6 +729,7 @@ fn command_json_roundtrip() {
             rotate_deg: None,
             scale: Some(ScaleArg::Uniform(2.0)),
             pivot: Some(Pivot::Point([1.0, 0.0, 0.0])),
+            proportional: None,
         },
         Command::DeleteFaces {
             object: "p".into(),

@@ -229,6 +229,8 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "grid_fill",
             "dissolve",
             "limited_dissolve",
+            "edge_slide",
+            "vertex_slide",
             "smooth",
             "separate",
             "triangulate",

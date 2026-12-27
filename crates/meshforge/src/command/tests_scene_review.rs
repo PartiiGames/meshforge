@@ -1113,3 +1113,43 @@ fn two_split_copies_count_once_each() {
     assert_eq!(shared_ptr(&s, "c0"), shared_ptr(&s, "c2"));
     assert_eq!(s.total_faces(), 12);
 }
+
+/// A first key acts about the object's own origin and axes, wherever it was
+/// put before; the file has its node there.
+#[test]
+fn a_placed_object_is_keyed_in_its_own_frame() {
+    let at = [0.6f32, 0.3, 0.7];
+    // Turning keys on top of the last two would shear a node.
+    for scale in [json!(1), json!(2), json!([1, 2, 3]), json!([-1, 1, 1])] {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"add_empty","name":"hub","translate":[0.5,0.3,0.7]}));
+        bx(&mut s, "wheel", [0.2, 0.4, 0.6], [5.0, 0.0, 0.0]);
+        ok(&mut s, json!({"op":"set_origin","object":"wheel","to":"bbox_center"}));
+        // Its own Y axis is the scene's Z.
+        ok(&mut s, json!({"op":"set_transform","object":"wheel","translate":at,"rotate_deg":[90,0,0],"scale":scale}));
+        ok(&mut s, json!({"op":"parent","objects":"wheel","to":"hub"}));
+        for (t, a) in [(0, 0), (1, 90)] {
+            let r = ok(&mut s, json!({"op":"keyframe","action":"roll","object":"wheel","time":t,"transform":{"euler":[0,a,0]}}));
+            assert!(!r["warnings"].to_string().contains("act about"), "{scale}: {r}");
+        }
+        let rest = shown(&mut s, "wheel", "roll", 0.0);
+        let mut r = reread(&mut s, None);
+        let o = r.object("wheel").unwrap().frame().t;
+        assert!((0..3).all(|k| (o[k] - f64::from(at[k])).abs() < 1e-5), "{scale}: {o:?}");
+        for t in [0.0f32, 0.3, 1.0] {
+            // The same turn about the same point, made in the scene.
+            let mut a = super::scene_cmd::trs_affine([0.0; 3], [0.0, 0.0, 90.0 * t], [1.0; 3]);
+            let (c, x) = (at.map(f64::from), a.vector(at.map(f64::from)));
+            a.t = std::array::from_fn(|k| c[k] - x[k]);
+            let p = shown(&mut s, "wheel", "roll", t);
+            same_cloud(&p, &moved(&rest, &a), 1e-4);
+            same_cloud(&p, &shown(&mut r, "wheel", "roll", t), 1e-4);
+        }
+    }
+    // Nothing of its own: the scene's origin, as in 0.6.0.
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    ok(&mut s, json!({"op":"transform","object":"a","target":"object","translate":[2,0,0]}));
+    ok(&mut s, json!({"op":"keyframe","action":"turn","object":"a","time":0,"transform":{"euler":[0,90,0]}}));
+    same_cloud(&[mean(&shown(&mut s, "a", "turn", 0.0))], &[[0.0, 0.0, -2.0]], 1e-4);
+}

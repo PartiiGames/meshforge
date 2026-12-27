@@ -209,6 +209,29 @@ fn edit_wave2_hash() -> u64 {
     h
 }
 
+/// The wave-6 edit commands (edit-c): proportional `transform` (straight and
+/// connected distance), `edge_slide` (plain, even), `vertex_slide`,
+/// `bridge` with chains, a curve and a profile, border
+/// vertices dissolved and `limited_dissolve` with delimits, on grids. FNV-1a
+/// 64 over the objects' flat preview buffers (positions, UVs, indices).
+fn edit_wave6_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"grid","name":"g","nx":12,"ny":12,"size_x":2,"size_y":2},{"op":"transform","object":"g","vertices":[84],"translate":[0.05,0.02,0.6],"rotate_deg":[10,20,30],"scale":[1.2,1.1,1],"proportional":{"radius":0.8,"falloff":"smooth"}},{"op":"transform","object":"g","vertices":[30,31],"translate":[0,0,-0.3],"proportional":{"radius":0.5,"falloff":"sphere","connected":true}},{"op":"edge_slide","object":"g","edges":[[4,17],[17,30],[30,43],[43,56],[56,69]],"factor":0.4},{"op":"edge_slide","object":"g","edges":[[121,122],[122,123],[123,124]],"factor":-0.6,"even":true},{"op":"vertex_slide","object":"g","edges":[[60,61],[88,101]],"factor":0.3},{"op":"dissolve","object":"g","vertices":[1,2,6,168]},{"op":"create_primitive","kind":"grid","name":"b","nx":6,"ny":2,"size_x":6,"size_y":2},{"op":"bridge","object":"b","chains":[[0,14],[6,20]],"cuts":4,"interpolation":"surface","profile":0.3,"profile_shape":"sphere"},{"op":"create_primitive","kind":"grid","name":"d","nx":6,"ny":6},{"op":"mark_seam","object":"d","edges":[[2,9],[9,16],[16,23],[23,30],[30,37],[37,44]]},{"op":"limited_dissolve","object":"d","delimit":["seam","material","uv","sharp"]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["g", "b", "d"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 /// Live boolean modifiers (operands by name, with their own modifiers,
 /// moved after the modifier was added) on cubes and an ico sphere:
 /// FNV-1a 64 over the evaluated positions as f32 bits.
@@ -770,6 +793,7 @@ pub fn run() {
     println!("    (\"shading/normals\", 0x{:016x}),", shading_normals_hash());
     println!("    (\"shading/hard\", 0x{:016x}),", shading_hard_hash());
     println!("    (\"edit/wave2\", 0x{:016x}),", edit_wave2_hash());
+    println!("    (\"edit/wave6\", 0x{:016x}),", edit_wave6_hash());
     println!("    (\"modifiers/boolean\", 0x{:016x}),", modifiers_boolean_hash());
     println!("    (\"modifiers/weld\", 0x{:016x}),", modifiers_weld_hash());
     println!("    (\"modifiers/deform\", 0x{:016x}),", modifiers_deform_hash());

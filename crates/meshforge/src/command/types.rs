@@ -226,6 +226,9 @@ pub enum Command {
         /// Pivot for scale and rotation (default `centroid` of the moved vertices).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pivot: Option<Pivot>,
+        /// Take the vertices around along, less the further away they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proportional: Option<Proportional>,
     },
     /// Bevels edges (or, with `affect: "vertices"`, vertices): replaces
     /// them with `segments`-step rounded or chamfered strips and corner
@@ -3128,12 +3131,41 @@ pub enum Command {
         /// (a tunnel, a handle). Give loops or faces, not both.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
-        /// Rings added between the loops (default 0; equal loops only).
+        /// Two open runs of border edges instead of whole loops, each given
+        /// by its vertices in order: its two ends, or more to say which way
+        /// round (between two given ones it takes the shorter way).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chains: Option<[Vec<u32>; 2]>,
+        /// Rings added between the loops (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cuts: Option<u32>,
-        /// Extra rotation of the pairing in vertices (default 0).
+        /// Extra rotation of the pairing in vertices (default 0; whole
+        /// loops with equal counts only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         twist: Option<i32>,
+        /// The path of the cut rings (default `linear`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<BridgeInterpolation>,
+        /// How far path and surface curves swing out (default 1: circular
+        /// arcs where they fit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smoothness: Option<f32>,
+        /// Bulges the cut rings (above 0) or pinches them, as a share of
+        /// their size (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<f32>,
+        /// The shape of `profile` from the loops to the middle (default
+        /// `smooth`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_shape: Option<FalloffShape>,
+        /// Weld the two loops (equal counts) instead of adding faces
+        /// (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        merge: bool,
+        /// Where merged vertices go: 0 the first loop, 1 the second
+        /// (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_at: Option<f32>,
     },
     /// Closes open boundary loops with faces (Blender's Fill / Make Face).
     Fill {
@@ -3178,6 +3210,64 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertices: Option<Vec<u32>>,
     },
+    /// Slides edge chains or loops along the edges beside them (Blender's
+    /// Edge Slide).
+    EdgeSlide {
+        /// Object name.
+        object: String,
+        /// Edges as vertex-id pairs forming chains or loops; the first
+        /// pair's direction sets the sides. Default: the selection's edges
+        /// (a face selection's border).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// How far: 1 onto the neighbour loop on the positive side, -1 onto
+        /// the other.
+        factor: f32,
+        /// Keep one distance to the positive neighbour loop, taking its
+        /// shape (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        even: bool,
+        /// With even: follow the negative neighbour loop (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
+        /// Stop at the neighbours (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clamp: Option<bool>,
+        /// The positive side is the one towards this direction (default:
+        /// left of the first edge, seen from outside).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        toward: Option<[f32; 3]>,
+        /// Keep UVs, colours, weights and shape keys in place on the
+        /// surface (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        correct_uv: Option<bool>,
+    },
+    /// Slides vertices along one of their edges (Blender's Vertex Slide).
+    VertexSlide {
+        /// Object name.
+        object: String,
+        /// Vertices to slide with `toward` (default: the selection's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Instead of vertices and toward: `[vertex, end]` pairs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Each vertex takes its edge pointing most this way.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        toward: Option<[f32; 3]>,
+        /// How far along the edge: 1 is its other end.
+        factor: f32,
+        /// Move all the same distance: `factor` times the first vertex's
+        /// edge (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        even: bool,
+        /// Stay on the edges (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clamp: Option<bool>,
+        /// As in `edge_slide` (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        correct_uv: Option<bool>,
+    },
     /// Merges faces that meet at less than an angle and removes straight
     /// two-edge vertices (Blender's Limited Dissolve).
     LimitedDissolve {
@@ -3186,6 +3276,9 @@ pub enum Command {
         /// Angle limit in degrees (default 5).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle_deg: Option<f32>,
+        /// Borders to keep (default none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delimit: Option<Vec<DissolveDelimit>>,
     },
     /// Shades faces smooth (Blender's Shade Smooth): clears their flat
     /// flag and drops custom normals. `faces`, or `target: "selection"`;
@@ -4308,6 +4401,46 @@ pub enum HairCardsAlpha {
     Coverage,
 }
 
+/// The path of `bridge`'s cut rings ([`crate::ops::BridgeCurve`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeInterpolation {
+    /// Straight lines.
+    #[default]
+    Linear,
+    /// Curves leaving each loop along its axis (elbows).
+    Path,
+    /// Curves going on in the direction of the faces beside the loops.
+    Surface,
+}
+
+impl From<BridgeInterpolation> for crate::ops::BridgeCurve {
+    fn from(b: BridgeInterpolation) -> Self {
+        match b {
+            BridgeInterpolation::Linear => crate::ops::BridgeCurve::Linear,
+            BridgeInterpolation::Path => crate::ops::BridgeCurve::Path,
+            BridgeInterpolation::Surface => crate::ops::BridgeCurve::Surface,
+        }
+    }
+}
+
+/// A border `limited_dissolve` keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DissolveDelimit {
+    /// Between faces wound against each other: these never share an edge
+    /// here, so this always holds.
+    Normal,
+    /// Between materials.
+    Material,
+    /// Marked UV seams.
+    Seam,
+    /// Sharp edges and the borders of flat-shaded faces.
+    Sharp,
+    /// UV island borders (and colour borders).
+    Uv,
+}
+
 /// How `fill` closes a loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5051,6 +5184,8 @@ pub const ALL_OPS: &[&str] = &[
     "grid_fill",
     "dissolve",
     "limited_dissolve",
+    "edge_slide",
+    "vertex_slide",
     "shade_smooth",
     "shade_flat",
     "shade_auto_smooth",
@@ -5176,6 +5311,8 @@ impl Command {
             Command::GridFill { .. } => "grid_fill",
             Command::Dissolve { .. } => "dissolve",
             Command::LimitedDissolve { .. } => "limited_dissolve",
+            Command::EdgeSlide { .. } => "edge_slide",
+            Command::VertexSlide { .. } => "vertex_slide",
             Command::ShapeKeyAdd { .. } => "shape_key_add",
             Command::ShapeKeySet { .. } => "shape_key_set",
             Command::ShapeKeyApply { .. } => "shape_key_apply",
@@ -6046,6 +6183,59 @@ pub enum PivotKind {
     BboxCenter,
     /// World origin.
     Origin,
+}
+
+/// `transform`'s proportional editing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proportional {
+    /// Distance from the moved vertices at which the influence reaches 0
+    /// (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    /// Shape of the influence (default `smooth`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub falloff: Option<FalloffShape>,
+    /// Measure along the surface and leave unconnected parts alone
+    /// (default false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connected: bool,
+}
+
+/// A falloff shape ([`crate::ops::Falloff`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FalloffShape {
+    /// Smooth step.
+    #[default]
+    Smooth,
+    /// Quarter circle.
+    Sphere,
+    /// Square root.
+    Root,
+    /// `t (2 - t)`.
+    InverseSquare,
+    /// Square.
+    Sharp,
+    /// Straight line.
+    Linear,
+    /// Full influence inside the radius.
+    Constant,
+}
+
+impl From<FalloffShape> for crate::ops::Falloff {
+    fn from(f: FalloffShape) -> Self {
+        use crate::ops::Falloff as F;
+        match f {
+            FalloffShape::Smooth => F::Smooth,
+            FalloffShape::Sphere => F::Sphere,
+            FalloffShape::Root => F::Root,
+            FalloffShape::InverseSquare => F::InverseSquare,
+            FalloffShape::Sharp => F::Sharp,
+            FalloffShape::Linear => F::Linear,
+            FalloffShape::Constant => F::Constant,
+        }
+    }
 }
 
 /// What `bevel` acts on.

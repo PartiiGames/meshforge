@@ -304,7 +304,22 @@ fn parent(o: &meshforge::command::SessionObject) -> Option<&str> {
     o.node()?.parent.as_deref()
 }
 
-/// What a floating group is, and the commands that move it until it touches.
+/// Whether an object above `o` in `s` is one of those that are moved: `o`
+/// follows it.
+fn follows(s: &Session, o: &str, moved: &dyn Fn(&str) -> bool) -> bool {
+    let up = |n: &str| s.object(n).and_then(parent);
+    let mut at = up(o);
+    while let Some(p) = at {
+        if moved(p) {
+            return true;
+        }
+        at = up(p);
+    }
+    false
+}
+
+/// What a floating group is, and the commands that move it until it touches
+/// in session `s`.
 fn move_group(g: &FloatingGroup, s: &Session) -> (String, Vec<Value>) {
     let mut t = g.parts.first().map(place).unwrap_or_default();
     if g.parts.len() > 1 {
@@ -318,21 +333,11 @@ fn move_group(g: &FloatingGroup, s: &Session) -> (String, Vec<Value>) {
     };
     let offset = offset.map(r4);
     // What is under another object of the group follows that one.
-    let follows = |o: &String| {
-        let up = |n: &str| s.object(n).and_then(|o| parent(o));
-        let mut at = up(o);
-        while let Some(p) = at {
-            if g.whole.iter().any(|w| w == p) {
-                return true;
-            }
-            at = up(p);
-        }
-        false
-    };
+    let whole = |n: &str| g.whole.iter().any(|w| w == n);
     let mut out: Vec<Value> = g
         .whole
         .iter()
-        .filter(|o| !follows(o))
+        .filter(|o| !follows(s, o, &whole))
         .map(|o| json!({"op": "transform", "object": o, "target": "object", "translate": offset}))
         .collect();
     let mut picked: Vec<&str> = Vec::new();
@@ -661,6 +666,9 @@ fn examine_as(
         let all: usize = s.objects().iter().map(|o| count(&o.mesh)).sum();
         triangles = triangles.max(all as u64);
     }
+    // The commands of a fix run here. The file has keyed and skinned objects
+    // without their parents.
+    let runs_in = source.unwrap_or(&s);
     // Every object down by the same share, with a little to spare; words
     // when that would change how it looks.
     let simplify = |share: f64| -> Fix {
@@ -859,7 +867,7 @@ fn examine_as(
                 "triangles without a material (in {}): give them one",
                 names(&bare_objects)
             ),
-            paint_bare(source.unwrap_or(&s)),
+            paint_bare(runs_in),
         )
     });
     let n_mats = used.iter().filter(|&&u| u).count() as u64;
@@ -899,7 +907,7 @@ fn examine_as(
     match &r.floating {
         Some(f) => c.most("floating", f.len() as u64, 0, || {
             let groups: Vec<(String, Vec<Value>)> =
-                f.iter().take(3).map(|g| move_group(g, &s)).collect();
+                f.iter().take(3).map(|g| move_group(g, runs_in)).collect();
             let mut t: Vec<&str> = groups.iter().map(|g| g.0.as_str()).collect();
             let more = format!("and {} more groups of parts", f.len().saturating_sub(3));
             if f.len() > 3 {
@@ -937,10 +945,10 @@ fn examine_as(
             let up = [0.0, r4(-r.lowest), 0.0];
             (
                 format!("the lowest point is at y = {}: move every object by {up:?}", r4(r.lowest)),
-                // What has a parent follows it.
+                // What is under something that is moved follows it.
                 s.objects()
                     .iter()
-                    .filter(|o| parent(o).is_none())
+                    .filter(|o| !follows(runs_in, &o.name, &|n| s.object(n).is_some()))
                     .map(|o| json!({"op": "transform", "object": o.name, "target": "object", "translate": up}))
                     .collect(),
             )

@@ -84,6 +84,17 @@ struct Kind {
     listed: bool,
 }
 
+/// The kind named like its op and its budget.
+const fn of_op(name: &'static str) -> Kind {
+    Kind {
+        kind: name,
+        op: name,
+        budget: name,
+        sets: None,
+        listed: true,
+    }
+}
+
 /// An `animal` of one species.
 const fn species(kind: &'static str, listed: bool) -> Kind {
     Kind {
@@ -98,13 +109,7 @@ const fn species(kind: &'static str, listed: bool) -> Kind {
 /// One line per kind made by another op than `asset`. The kind's other
 /// fields go to the op as they are.
 const KINDS: &[Kind] = &[
-    Kind {
-        kind: "animal",
-        op: "animal",
-        budget: "animal",
-        sets: None,
-        listed: true,
-    },
+    of_op("animal"),
     species("dog", true),
     species("cat", false),
     species("fox", false),
@@ -652,28 +657,6 @@ fn import_linked(glb: &[u8], name: &str) -> CliResult<Session> {
     Ok(s)
 }
 
-/// Repairs for a session that is not the file they were found in, so its
-/// faces have other numbers: the whole object is turned outwards, or nothing
-/// when the model has a cavity there.
-fn whole_objects(commands: Vec<Value>, model: &Near) -> Vec<Value> {
-    let hollow = |c: &Value| {
-        model
-            .cavities
-            .iter()
-            .any(|p| c["object"] == json!(p.object))
-    };
-    commands
-        .into_iter()
-        .filter(|c| c.get("faces").is_none() || !hollow(c))
-        .map(|mut c| {
-            if let Some(c) = c.as_object_mut() {
-                c.remove("faces");
-            }
-            c
-        })
-        .collect()
-}
-
 /// Repairs of a far version for a model with a node tree: its nodes stay
 /// where the model has them, so what moves an object moves the mesh under
 /// its node instead, and that of everything below it. A shared mesh moves
@@ -787,11 +770,9 @@ fn built_far(r: &Recipe) -> Option<Vec<u8>> {
 /// simplified further when it has too many; if that fails, `glb` is
 /// simplified. If no attempt gets there whole, the one closest to it.
 /// `model`: what `glb` itself has.
-/// `live`: see [`simplify`].
 fn far_version(
     glb: &[u8],
     built: Option<&[u8]>,
-    live: Option<&mut Session>,
     name: &str,
     budget: &Budget,
     model: &Near,
@@ -801,16 +782,13 @@ fn far_version(
     let mut best: Option<(Vec<u8>, Far)> = None;
     if let Some(b) = built {
         // An error leaves the other way to make one.
-        if let Ok(true) = simplify(b, None, name, target, budget, model, &mut best) {
+        if let Ok(true) = simplify(b, name, target, budget, model, &mut best) {
             return Ok(best.expect("this attempt"));
         }
     }
-    simplify(glb, live, name, target, budget, model, &mut best)?;
+    simplify(glb, name, target, budget, model, &mut best)?;
     Ok(best.expect("some attempt"))
 }
-
-/// Name of the checkpoint a live session is simplified from.
-const START: &str = "make: the model";
 
 /// Runs `c`, which cannot fail on a model that was built.
 fn must(s: &mut Session, c: Value) -> CliResult<()> {
@@ -826,51 +804,10 @@ fn must(s: &mut Session, c: Value) -> CliResult<()> {
     })
 }
 
-/// Back to the checkpoint, with every modifier baked in, as in the file.
-fn start_again(s: &mut Session) -> CliResult<()> {
-    must(s, json!({"op": "restore", "name": START}))?;
-    let with: Vec<String> = s
-        .objects()
-        .iter()
-        .filter(|o| !o.hidden && !o.modifiers.is_empty())
-        .map(|o| o.name.clone())
-        .collect();
-    for o in with {
-        must(s, json!({"op": "apply_modifier", "object": o, "all": true}))?;
-    }
-    Ok(())
-}
-
-/// Animation channels of a GLB.
-fn channels(glb: &[u8]) -> usize {
-    let file = ModelFile {
-        path: String::new(),
-        format: Format::Glb,
-        bytes: glb.to_vec(),
-    };
-    let doc = load::gltf_doc(&file).unwrap_or_default();
-    let all = doc["animations"].as_array().into_iter().flatten();
-    all.map(|a| a["channels"].as_array().map_or(0, Vec::len))
-        .sum()
-}
-
-/// Whether reading `glb` in loses motion: that of an empty, or of what is
-/// under something that moves.
-fn loses_motion(glb: &[u8], name: &str) -> CliResult<bool> {
-    let n = channels(glb);
-    if n == 0 {
-        return Ok(false);
-    }
-    let mut s = import(glb, name)?;
-    Ok(channels(&run::export_glb(&mut s)?.0) != n)
-}
-
 /// Simplifies `glb` to `target` triangles, keeping the best attempt so far
-/// in `best`. True: it got there whole. `live`: the session `glb` came from,
-/// with the checkpoint [`START`]; simplified in place of the file.
+/// in `best`. True: it got there whole.
 fn simplify(
     glb: &[u8],
-    mut live: Option<&mut Session>,
     name: &str,
     target: u64,
     budget: &Budget,
@@ -880,21 +817,10 @@ fn simplify(
     let total = triangles(&import(glb, name)?);
     // First with every UV seam kept in place, then letting seams move.
     for keep_seams in [true, false] {
-        let is_live = live.is_some();
-        let mut read;
-        let s: &mut Session = match live.as_deref_mut() {
-            Some(l) => {
-                start_again(l)?;
-                l
-            }
-            None => {
-                read = import(glb, name)?;
-                &mut read
-            }
-        };
+        let mut s = import(glb, name)?;
         // What one object cannot give up, the ones after it must: smallest
         // first, each with its share of what is left.
-        let mut order = stored(s);
+        let mut order = stored(&s);
         order.sort_by_key(|m| m.triangles * m.copies);
         let (mut left, mut tris_left) = (target, total);
         for m in &order {
@@ -906,13 +832,13 @@ fn simplify(
             if m.shared.is_some() {
                 // One mesh for all its copies, as in the model.
                 run::apply_reply(
-                    s,
+                    &mut s,
                     &json!({"op": "set_linked_edit", "object": o, "on_edit": "all"}),
                 )?;
             }
             if goal < m.triangles && !m.set {
                 let c = json!({"op": "decimate", "object": o, "triangles": goal.max(1), "preserve_seams": keep_seams});
-                let r = run::apply_reply(s, &c)?;
+                let r = run::apply_reply(&mut s, &c)?;
                 if r["ok"] != json!(true) {
                     return Err(CliError::command(
                         "far_version",
@@ -931,31 +857,20 @@ fn simplify(
         // push a corner into the ground: repaired where that is not seen.
         // Two rounds, as one repair can uncover another.
         for round in 0..3 {
-            let bytes = run::export_glb(s)?.0;
+            let bytes = run::export_glb(&mut s)?.0;
             let (broken, repairs) = check::broken_shape(&bytes, name, budget, model)?;
-            let repairs = if is_live {
-                whole_objects(repairs, model)
-            } else {
-                repairs
-            };
-            let repairs = keep_nodes(s, repairs);
+            let repairs = keep_nodes(&s, repairs);
             let far = Far {
-                // Hair is only counted as the file has it.
-                triangles: if is_live {
-                    triangles(&import(&bytes, name)?)
-                } else {
-                    triangles(s)
-                },
+                triangles: triangles(&s),
                 target,
                 bytes: bytes.len() as u64,
                 broken,
             };
             let done = far.triangles <= target && far.broken.is_empty();
             let last = done || round == 2 || repairs.is_empty();
-            // The repairs name faces of the file. A live session has more than
-            // the file: see `whole_objects`.
-            if !last && !is_live {
-                *s = import_linked(&bytes, name)?;
+            if !last {
+                // The repairs name faces of the file.
+                s = import_linked(&bytes, name)?;
             }
             let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
             if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
@@ -968,7 +883,7 @@ fn simplify(
                 break;
             }
             for c in &repairs {
-                if run::apply_reply(s, c)?["ok"] != json!(true) {
+                if run::apply_reply(&mut s, c)?["ok"] != json!(true) {
                     break;
                 }
             }
@@ -1072,6 +987,9 @@ fn visible(s: &Session) -> Vec<String> {
         .filter(|o| !o.hidden && !o.is_node_only());
     shown.map(|o| o.name.clone()).collect()
 }
+
+/// Name of the checkpoint a session goes back to after [`animal_far`].
+const START: &str = "make: the model";
 
 /// The far version an animal brings along, as a file with the nodes of the
 /// animal's own; none if the recipe does more than make, move and trim that
@@ -1232,30 +1150,6 @@ fn as_built(
     Ok(whole.then_some((bytes, far)))
 }
 
-/// The far version of any other model: from the kind's simple one, or
-/// simplified.
-fn simple_far(
-    r: &Recipe,
-    session: &mut Session,
-    glb: &[u8],
-    object: &str,
-    model: &Near,
-) -> CliResult<(Vec<u8>, Far)> {
-    let built = built_far(r);
-    // The far version is made from the file, unless that loses motion.
-    let live = loses_motion(glb, object)?;
-    if live {
-        must(session, json!({"op": "checkpoint", "name": START}))?;
-    }
-    let from = live.then_some(&mut *session);
-    let made = far_version(glb, built.as_deref(), from, object, &r.budget, model)?;
-    if live {
-        must(session, json!({"op": "restore", "name": START}))?;
-        must(session, json!({"op": "drop_checkpoint", "name": START}))?;
-    }
-    Ok(made)
-}
-
 /// Builds and checks a recipe. `r` keeps the commands as they ran.
 fn assemble(r: &mut Recipe) -> CliResult<Made> {
     let mut warnings = Vec::new();
@@ -1286,7 +1180,10 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
     };
     let (far_glb, far) = match own {
         Some(own) => own,
-        None => simple_far(r, &mut session, &glb, &object, &model)?,
+        None => {
+            let built = built_far(r);
+            far_version(&glb, built.as_deref(), &object, &r.budget, &model)?
+        }
     };
     check::add_far(&mut reply, &far);
     let creature = creature(r, &session, &glb, &reply, &far, &mut warnings)?;
@@ -2092,6 +1989,7 @@ mod tests {
         "sweep.tight_turns",
         "pipe.tight_turns",
         "hair_stroke.brush",
+        "bridge.interpolation",
     ];
 
     /// Every field of every op that could name a file is refused in a
@@ -2568,12 +2466,14 @@ mod tests {
             assert!(m.reply["ok"] == json!(true), "{what}: {}", m.reply);
             for glb in [&m.glb, &m.far_glb] {
                 assert!(close(at(glb, "spare"), [0.6, 0.3, 0.0]), "{what}");
+                // Placed first and keyed afterwards.
+                assert!(close(at(glb, "wheel"), [0.6, 0.3, 0.7]), "{what}");
             }
         }
     }
 
     /// Repairs that turn faces: once for a shared mesh, whose copies stay
-    /// linked; a set is left alone; and only the file's faces have numbers.
+    /// linked.
     #[test]
     fn repairs_of_faces_keep_the_links() {
         let mut c = cart(true);
@@ -2584,7 +2484,7 @@ mod tests {
         assert!(broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
         assert_eq!(repairs.len(), 4, "one per copy: {repairs:?}");
         let mut s = import_linked(&glb, "m").unwrap();
-        let kept = keep_nodes(&s, repairs.clone());
+        let kept = keep_nodes(&s, repairs);
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(run::apply_reply(&mut s, &kept[0]).unwrap()["ok"], true);
         let linked = s.objects().iter().filter(|o| link(o).is_some()).count();
@@ -2592,22 +2492,6 @@ mod tests {
         let out = run::export_glb(&mut s).unwrap().0;
         let (broken, _) = check::broken_shape(&out, "m", &budget, &Near::default()).unwrap();
         assert!(!broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
-
-        let whole = whole_objects(repairs.clone(), &Near::default());
-        assert!(whole.len() == 4 && whole.iter().all(|c| c.get("faces").is_none()));
-        let hollow = Near {
-            fails: vec![],
-            cavities: vec![meshforge::command::PartIssue {
-                object: "w2".into(),
-                triangles: 1,
-                center: [0.0; 3],
-                size: [1.0; 3],
-                edges: 0,
-                flipped: false,
-                faces: vec![0],
-            }],
-        };
-        assert_eq!(whole_objects(repairs, &hollow).len(), 3);
     }
 
     /// A hidden copy is in neither file, and its parent stays.
@@ -2638,6 +2522,33 @@ mod tests {
             let (_, m) = made(json!({"budget":"vehicle","commands":all})).unwrap();
             assert!(m.reply["ok"] == json!(true), "{}", m.reply);
             same_nodes(&m, "raised");
+        }
+    }
+
+    /// A keyed wheel is written without its parent, but follows it in the
+    /// session the fix runs in: it is not moved twice.
+    #[test]
+    fn a_ground_fix_moves_a_keyed_wheel_once() {
+        for linked in [false, true] {
+            let mut c = cart(linked);
+            for (t, a) in [(0, 0), (1, 90)] {
+                c.push(json!({"op":"keyframe","action":"roll","object":"w2","time":t,"transform":{"euler":[a,0,0]}}));
+            }
+            c.push(json!({"op":"set_transform","object":"body","translate":[0,-0.05,0]}));
+            let (r, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
+            assert_eq!(failed(&m.reply), ["ground"], "{}", m.reply);
+            let f = run_of(&fix(&m, "ground"));
+            let all = [&r.commands[..], &f].concat();
+            let (_, n) = made(json!({"budget":"vehicle","commands":all})).unwrap();
+            assert!(n.reply["ok"] == json!(true), "{}", n.reply);
+            same_nodes(&n, "raised");
+            for name in ["body", "hub", "wheel", "w2", "w3", "w4"] {
+                let (a, b) = (at(&m.glb, name), at(&n.glb, name));
+                assert!(
+                    close([a[0], a[1] + 0.05, a[2]], b),
+                    "{name}: {a:?} {b:?}; {f:?}"
+                );
+            }
         }
     }
 
@@ -3134,7 +3045,7 @@ mod tests {
         // And the test sees what it is for: these far versions are broken.
         for kind in ["house", "crate", "barrel", "treasure_chest", "well"] {
             let (r, m) = made(json!({ "kind": kind })).unwrap();
-            let far = far_version(&m.glb, None, None, kind, &r.budget, &Near::default())
+            let far = far_version(&m.glb, None, kind, &r.budget, &Near::default())
                 .unwrap()
                 .0;
             let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));
@@ -3143,7 +3054,7 @@ mod tests {
         }
         // The palm loses its fronds: the outline tells.
         let (r, m) = made(json!({"kind":"tree","shape":"palm","name":"palm"})).unwrap();
-        let far = far_version(&m.glb, None, None, "palm", &r.budget, &Near::default())
+        let far = far_version(&m.glb, None, "palm", &r.budget, &Near::default())
             .unwrap()
             .0;
         let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));
@@ -3279,7 +3190,6 @@ mod tests {
         let (_, far) = far_version(
             &m.glb,
             Some(b"no glb"),
-            None,
             "stool",
             &r.budget,
             &Near::default(),

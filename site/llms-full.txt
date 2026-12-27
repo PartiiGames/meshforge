@@ -1819,7 +1819,32 @@ A whole object that is skinned takes its skeleton along (since 0.7.0; see
 "set_transform"), so its poses and actions play in the new place. To edit
 the mesh alone, transform its `vertices`.
 
-Result adds `moved_vertices`.
+`proportional` (since 0.7.0; Blender's Proportional Editing) takes the vertices around
+along: `{"radius":r}` (default 1) with `falloff` `smooth` (default), `sphere`, `root`,
+`inverse_square`, `sharp`, `linear` or `constant`. A vertex at distance
+`d < r` from the nearest chosen vertex gets the falloff at `1 - d/r` as its
+share of the scale, the angle and the translation. The distance is a
+straight line; with `"connected":true` it runs along the surface, so parts
+that are near but not joined stay (the way over the faces, not along the
+edges: on flat ground both distances agree). The radius, like `translate`
+and `pivot`, is in scene space, whatever transform or parent the object
+has. A whole object moves as without `proportional`, with a warning.
+
+Each angle of `rotate_deg` is taken times that share, as given, and the
+turns follow each other X, Y, Z as always: with 270 degrees a vertex of
+share 0.5 turns 135 the same way round. A full turn is not nothing: with
+360 the chosen vertices end where they were, but one of share 0.5 has
+turned 180.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"dune","nx":12,"ny":12,"size_x":4,"size_y":4},
+  {"op":"transform","object":"dune","vertices":[84],"translate":[0,0,0.6],"proportional":{"radius":1.5}}
+]
+```
+
+Result adds `moved_vertices`. Errors: `invalid_argument` for a
+`proportional.radius` that is not above 0.
 
 ### extrude
 
@@ -5734,13 +5759,20 @@ Joint keys are in pose space, as `pose` uses them: in the joint's bind
 frame, on top of its bind (identity = bind pose). Each joint entry and
 `transform` take `translation`, `rotation` (`[x, y, z, w]`) or `euler`
 (degrees, X then Y then Z) and `scale`; parts left out are not keyed.
-`object` keys its shape keys and transform (a transform on top of its
-mesh, about the scene origin), and its skeleton's joints when `skeleton` is
-not given. When the whole object is then moved (`transform` with target
-`object`, `set_transform`, `place`, with its parent, ...), its keys move with
-it and act about the place that moved along; so do keys added later (with a
-warning that says where), and keys read by `import_gltf` act about the
-object's own origin.
+`object` keys its shape keys and transform, and its skeleton's joints when
+`skeleton` is not given.
+
+Transform keys are on top of the mesh, in the object's own frame: they turn
+it about its origin (`set_origin`) and along its axes, wherever it was placed
+before the first key; identity is where it stands. The frame has the object's
+scale too, so a `translation` counts in its units. With uneven scale, or a
+mirror, it has only the origin and the axes, and a `translation` counts in
+scene units. An object without a transform of its own (see "Scene graph";
+a mesh nobody parented or gave a `set_transform` or `set_origin`) uses the
+scene's: its keys turn it about 0, 0, 0. All transform keys of an object
+share the frame of the first one. It moves with the object (`transform` with
+target `object`, `set_transform`, `place`, with its parent, ...), but not
+with a later `set_origin`; a key added where the two differ warns.
 `interpolation` (`linear`, `step` or `cubic`, a smooth spline with
 automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
 an existing channel with another one is refused. Rotations slerp the
@@ -6704,6 +6736,56 @@ warns about that.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
+### edge_slide
+
+(since 0.7.0) Slides edges along the edges beside them without changing the topology,
+like Blender's Edge Slide. `edges` (vertex-id pairs; default the
+selection's edges, for a face selection its border) form chains or closed
+loops, at most two edges at a vertex. `factor` 1 takes the chain onto the
+neighbour loop on the positive side, -1 onto the one on the other side,
+0.5 half way. The positive side is the one towards `toward`; without it,
+left of the first edge seen from outside. `even` keeps one distance to
+the positive neighbour (`flipped`: the negative one), so the chain takes
+that loop's shape. `clamp` (default true) stops at the neighbours.
+UVs, colours, skin weights and shape keys stay where they are on the
+surface (`correct_uv`, default true), on each side of a UV seam by itself.
+Colours stay in the range of the corners they come from, and a vertex
+keeps its integer layers. `toward` is a direction in scene space, whatever
+transform or parent the object has.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"panel","nx":4,"ny":4,"size_x":4,"size_y":4},
+  {"op":"edge_slide","object":"panel","edges":[[2,7],[7,12],[12,17],[17,22]],"factor":0.5,"toward":[1,0,0]}
+]
+```
+
+Result adds `moved_vertices`. Warnings: vertices with no face on that side
+(they stay). Errors: `invalid_argument` for `edges` (none, or more than two
+at a vertex), `factor` (outside ±1000), `toward` (zero) and `flipped`
+without `even`; `edge_not_found`.
+
+### vertex_slide
+
+(since 0.7.0) Slides vertices along one of their edges, like Blender's Vertex Slide.
+Either `vertices` (default the selection's) with `toward`: each takes its
+edge pointing most that way; or `edges` as `[vertex, end]` pairs. `factor`
+0.5 goes half way to the edge's other end. `even` moves every vertex the
+same distance (`factor` times the first one's edge length); `clamp` and
+`correct_uv` as in `edge_slide`. An end that slides too does not matter:
+every vertex goes along its edge as it was.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"wedge"},
+  {"op":"vertex_slide","object":"wedge","edges":[[2,0],[6,4]],"factor":0.3}
+]
+```
+
+Result adds `moved_vertices`. Errors: `invalid_argument` for `vertices` or
+`toward` (missing, or given with `edges`), `edges` (a vertex with two
+ends) and `factor`; `edge_not_found`.
+
 ### bridge
 
 (since 0.6.0) Joins two open boundary loops with a band of faces, like Blender's Bridge
@@ -6717,12 +6799,23 @@ Loops does with faces selected (a tunnel through a box, a handle). The band is o
 like the faces beside the first loop, so a tube cut in two closes again
 with outward normals. Loops with the same vertex count get quads, paired at
 the rotation with the least summed distance (`twist` shifts it); `cuts`
-adds that many rings between them, by straight interpolation. Loops of
-different sizes are zipped by arc length into quads and triangles (no
-cuts). The band is selected. Its corners take the UVs (and other corner
+adds that many rings between them. Loops of different sizes are zipped by
+arc length into triangles (quads between cut rings). The band is selected. Its corners take the UVs (and other corner
 values) of the faces beside the loops, edge by edge, so each side of a UV
 seam keeps its own; corners on cut rings interpolate between the two
 loops'.
+
+(since 0.7.0) `chains` joins two open runs of border edges instead of whole loops, each
+given by its two end vertices (the shorter way round), or by more of its
+vertices in order to say which way. `interpolation` shapes the cut rings:
+`linear` (default) is straight, `path` leaves each loop along its axis (an
+elbow between two pipe ends), `surface` goes on in the direction of the
+faces beside the loops; `smoothness` (default 1: circular arcs where they
+fit) sets how far they swing. `profile` grows the rings by that share of
+their size in the middle (0.5: half as big again; below 0 pinches them),
+rising as `profile_shape` says (the falloffs of `transform`'s
+`proportional`). `"merge":true` welds the two loops (equal vertex counts)
+instead, at `merge_at` (default 0.5: half way; 0 the first, 1 the second).
 
 ```json
 [
@@ -6747,12 +6840,21 @@ loops'.
 ]
 ```
 
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"belt","nx":6,"ny":2,"size_x":6,"size_y":2},
+  {"op":"bridge","object":"belt","chains":[[0,14],[6,20]],"cuts":6,"interpolation":"surface"}
+]
+```
+
 Errors: `invalid_argument` for `loops` (a vertex not on an open loop, both
 on one loop, or neither loops nor a face selection while the object has
 other than two open loops), `faces` (given with `loops`; not two regions;
 a region touching an open edge, ringing a hole or touching itself) and
-`cuts` (above 64, or with loops of different sizes); `face_not_found`
-for a face id that is not alive.
+`cuts` (above 64, or with `merge`), `chains` (fewer than two vertices, not
+on one border, out of order or a whole loop; with `twist`), `merge` (loops
+of different sizes), `merge_at`, `smoothness` and `profile`;
+`face_not_found` for a face id that is not alive.
 
 ### fill
 
@@ -6832,7 +6934,8 @@ Blender's Dissolve Faces / Edges / Vertices. Give one of:
 * `edges` (vertex-id pairs): the faces on both sides of each edge merge.
 * `vertices` (default when the selection is vertices): the faces around
   each vertex merge into one face without it; a vertex with only two
-  edges is taken out of its faces' outlines instead (its edges join).
+  edges is taken out of its faces' outlines instead (its edges join). On
+  an open border the border then runs straight past it.
 
 What happens to the layers: a merged face keeps the corners of the
 outline it is made of, so UVs, corner colours and custom normals stay as
@@ -6845,8 +6948,8 @@ theirs (shape-key offsets included). Where a two-edge vertex goes, its
 two edges join into one, which is a marked UV seam (a sharp edge) when
 both were; sharp edges that remain stay sharp. Merged faces are selected. A group
 whose outline is not a single
-loop (a ring around a hole) and boundary vertices are left as they were,
-with a warning.
+loop (a ring around a hole) and vertices where separate groups of faces
+touch are left as they were, with a warning.
 
 ```json
 [
@@ -6870,7 +6973,12 @@ line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
 faces. Open boundary edges are never dissolved (Blender's "All
 Boundaries" off); straight two-edge vertices go wherever they are, on
-open boundaries too. Layers are kept as `dissolve` keeps them.
+open boundaries too. Layers are kept as `dissolve` keeps them. (Since 0.7.0) `delimit`
+lists borders to keep: `material`, `seam`, `sharp` (sharp edges and the
+borders of flat-shaded faces), `uv` (where UVs or colours differ between
+the two sides); a straight vertex where such a border ends, or where a UV
+border bends, stays too. `normal` is accepted and always holds: faces
+that share an edge here always agree on their outside.
 
 ```json
 [
@@ -6879,7 +6987,16 @@ open boundaries too. Layers are kept as `dissolve` keeps them.
 ]
 ```
 
-Errors: `invalid_argument` for an `angle_deg` outside 0..=180.
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"mosaic","nx":4,"ny":4,"size_x":2,"size_y":2},
+  {"op":"mark_seam","object":"mosaic","edges":[[2,7],[7,12],[12,17],[17,22]]},
+  {"op":"limited_dissolve","object":"mosaic","delimit":["seam","material"]}
+]
+```
+
+Errors: `invalid_argument` for an `angle_deg` outside 0..=180; `bad_json`
+for an unknown `delimit` name.
 
 ## Batches
 

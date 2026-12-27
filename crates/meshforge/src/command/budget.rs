@@ -983,6 +983,23 @@ impl Session {
             }
             // Dissolving only merges faces.
             Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
+            // Merging adds no faces.
+            Command::Bridge { merge: true, .. } => None,
+            Command::Bridge {
+                object,
+                chains: Some([a, b]),
+                cuts,
+                ..
+            } => {
+                let m = mesh(object)?;
+                // (A chain the command will refuse needs no budget.)
+                let len = |c: &[u32]| {
+                    super::edit_fill::chain_through(m, object, c).ok().map(|c| c.len())
+                };
+                let add = crate::ops::predict_bridge_faces(len(a)?, len(b)?, cuts.unwrap_or(0));
+                let f = (m.num_faces() as u64).saturating_add(add);
+                Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
+            }
             Command::Bridge {
                 object,
                 faces: Some(fs),
@@ -1161,6 +1178,8 @@ impl Session {
             | Command::MergeByDistance { .. }
             | Command::DeleteFaces { .. }
             | Command::Transform { .. }
+            | Command::EdgeSlide { .. }
+            | Command::VertexSlide { .. }
             | Command::Select { .. }
             | Command::Query { .. }
             | Command::ExportGlb { .. }

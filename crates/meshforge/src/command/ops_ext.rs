@@ -1222,6 +1222,7 @@ impl Session {
                 rotate_deg,
                 scl,
                 pivot,
+                None,
             )?
         } else {
             if pivot.is_some() {
