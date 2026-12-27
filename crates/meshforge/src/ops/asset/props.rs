@@ -296,8 +296,8 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
         ]);
         // Rafter and a brace.
         b.beam(
-            [x, yb - 0.03, zb - 0.02],
-            [x, yf - 0.02, zf + 0.03],
+            [x, yb - 0.045, zb - 0.02],
+            [x, yf - 0.035, zf + 0.03],
             [0.0, 1.0, 0.0],
             0.035,
             0.03,
@@ -310,8 +310,8 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
             0.022,
         );
     }
-    b.cuboid([-hx, yb - 0.05, zb - 0.03], [hx, yb + 0.037, zb + 0.03]);
-    b.cuboid([-hx, yf - 0.06, zf - 0.03], [hx, yf + 0.026, zf + 0.03]);
+    b.cuboid([-hx, yb - 0.05, zb - 0.03], [hx, yb + 0.03, zb + 0.03]);
+    b.cuboid([-hx, yf - 0.06, zf - 0.03], [hx, yf + 0.0185, zf + 0.03]);
     b.part(&["counter"], WOOD);
     let (y, z0, z1) = (0.86, -0.12, 0.6);
     for i in 0..4 {
