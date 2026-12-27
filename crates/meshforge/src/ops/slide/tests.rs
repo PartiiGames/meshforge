@@ -344,3 +344,61 @@ fn vertex_slide_even_clamp_and_weights() {
     assert_eq!(r, Err(SlideError::TwoTargets(VertId(4))));
     assert_eq!(m, base);
 }
+
+/// Labels are not blended or handed on: a slid vertex keeps its own.
+#[test]
+fn integer_vertex_layers_stay() {
+    let mut m = grid(4, 3, false, |i, _| i as f32);
+    let ids: Vec<i32> = (0..m.vertex_slots() as i32).collect();
+    m.set_attr(AttrDomain::Vertex, "group", AttrData::I32(ids.clone()))
+        .unwrap();
+    let o = EdgeSlideOptions {
+        factor: 0.8,
+        toward: X,
+        ..Default::default()
+    };
+    slide(&mut m, &COL, o);
+    vertex_slide(
+        &mut m,
+        &[(VertId(6), VertId(1))],
+        &VertexSlideOptions {
+            factor: 0.9,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let got = m.attr(AttrDomain::Vertex, "group").unwrap();
+    assert_eq!(got.as_i32().unwrap(), &ids[..]);
+}
+
+/// Colours go on straight past a corner like UVs do, but not out of the
+/// range the face's corners span.
+#[test]
+fn colours_stay_in_range() {
+    let mut m = grid(4, 3, false, |i, _| i as f32);
+    let col: Vec<[f32; 4]> = (0..m.halfedge_slots() as u32)
+        .map(|h| {
+            let f = m.face(HalfEdgeId(h)).map_or(0, |f| f.0);
+            // Another colour ramp in every face: seams everywhere.
+            let x = m.position(m.from_vertex(HalfEdgeId(h)))[0] as u32;
+            if (x + f) % 2 == 0 {
+                [1.0, 0.0, 0.0, 1.0]
+            } else {
+                [0.0, 1.0, 0.5, 1.0]
+            }
+        })
+        .collect();
+    m.set_attr(AttrDomain::Corner, crate::attr::COLOR0, AttrData::Vec4(col))
+        .unwrap();
+    let o = EdgeSlideOptions {
+        factor: 0.6,
+        toward: X,
+        ..Default::default()
+    };
+    slide(&mut m, &COL, o);
+    uvs_stay(&m);
+    let c = m.attr(AttrDomain::Corner, crate::attr::COLOR0).unwrap();
+    for x in c.as_vec4().unwrap().iter().flatten() {
+        assert!((0.0..=1.0).contains(x), "{x}");
+    }
+}

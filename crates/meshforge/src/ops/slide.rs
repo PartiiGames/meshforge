@@ -588,7 +588,8 @@ type Recipe = [(u32, f64); 3];
 /// Writes the values the moved vertices and their corners get (see the
 /// module docs), all read from the shape and layers before the moves.
 fn carry_values(mesh: &mut Mesh, moves: &[Move]) {
-    // Corner layers.
+    // Corner layers. UVs go on straight where the move leaves the corner's
+    // face; colours and other values stay in the range they come from.
     let mut layers = std::mem::take(&mut mesh.cattrs.layers);
     let mut recipes: Vec<(u32, Recipe)> = Vec::new();
     for (name, data) in &mut layers {
@@ -600,19 +601,29 @@ fn carry_values(mesh: &mut Mesh, moves: &[Move]) {
             corner_recipes(mesh, data, mv, &mut recipes);
         }
         macro_rules! vecs {
-            ($d:ident, $n:literal) => {{
+            ($d:ident, $n:literal, $inside:literal) => {{
                 let new: Vec<[f32; $n]> = recipes
                     .iter()
                     .map(|(_, r)| {
                         let mut c = [0.0f64; $n];
+                        let (mut lo, mut hi) = ([f32::INFINITY; $n], [f32::NEG_INFINITY; $n]);
                         for &(s, w) in r {
                             if w != 0.0 {
                                 for k in 0..$n {
-                                    c[k] += w * $d[s as usize][k] as f64;
+                                    let x = $d[s as usize][k];
+                                    c[k] += w * x as f64;
+                                    lo[k] = lo[k].min(x);
+                                    hi[k] = hi[k].max(x);
                                 }
                             }
                         }
-                        c.map(|x| x as f32)
+                        let mut c = c.map(|x| x as f32);
+                        if $inside {
+                            for k in 0..$n {
+                                c[k] = c[k].max(lo[k]).min(hi[k]);
+                            }
+                        }
+                        c
                     })
                     .collect();
                 for ((h, _), x) in recipes.iter().zip(new) {
@@ -625,17 +636,23 @@ fn carry_values(mesh: &mut Mesh, moves: &[Move]) {
                 let new: Vec<f32> = recipes
                     .iter()
                     .map(|(_, r)| {
-                        let s: f64 = r.iter().map(|&(s, w)| w * d[s as usize] as f64).sum();
-                        s as f32
+                        let used = || r.iter().filter(|x| x.1 != 0.0);
+                        let s: f64 = used().map(|&(s, w)| w * d[s as usize] as f64).sum();
+                        let of = |f: fn(f32, f32) -> f32, a: f32| {
+                            used().fold(a, |a, x| f(a, d[x.0 as usize]))
+                        };
+                        (s as f32)
+                            .max(of(f32::min, f32::INFINITY))
+                            .min(of(f32::max, f32::NEG_INFINITY))
                     })
                     .collect();
                 for ((h, _), x) in recipes.iter().zip(new) {
                     d[*h as usize] = x;
                 }
             }
-            AttrData::Vec2(d) => vecs!(d, 2),
-            AttrData::Vec3(d) => vecs!(d, 3),
-            AttrData::Vec4(d) => vecs!(d, 4),
+            AttrData::Vec2(d) => vecs!(d, 2, false),
+            AttrData::Vec3(d) => vecs!(d, 3, true),
+            AttrData::Vec4(d) => vecs!(d, 4, true),
             AttrData::I32(_) => {}
         }
     }
@@ -673,7 +690,7 @@ fn carry_values(mesh: &mut Mesh, moves: &[Move]) {
         .vattrs
         .layers
         .iter()
-        .filter(|(n, _)| n == NORMAL || n == TANGENT)
+        .filter(|(n, d)| n == NORMAL || n == TANGENT || matches!(d, AttrData::I32(_)))
         .cloned()
         .collect();
     let m = moves.len();
