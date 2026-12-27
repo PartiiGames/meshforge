@@ -174,11 +174,15 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
                     let (t, r) = timed(|| command(&mut s, c));
                     r?;
                     let last = s.objects().last().ok_or("no objects")?;
-                    let mut x = json!({ "objects": s.objects().len(), "last_at": last.frame().t });
-                    if !linked {
-                        // Where its first vertex is: the mesh moved too.
-                        x["last_vertex"] = json!(last.mesh.positions()[0]);
-                    }
+                    // Where the last one ended up: its origin, or for a mesh
+                    // of its own the mean of its vertices.
+                    let at = if linked {
+                        last.frame().t
+                    } else {
+                        let p = last.mesh.positions();
+                        std::array::from_fn(|k| p.iter().map(|v| v[k] as f64).sum::<f64>() / p.len() as f64)
+                    };
+                    let x = json!({ "objects": s.objects().len(), "last_at": at });
                     Ok((t, m, x))
                 }),
             ))

@@ -1995,7 +1995,7 @@ fn checked_for(op: &str) -> &'static str {
             "both .stl read back: triangles, positions, winding and facet normals vs input; welded closedness; size"
         }
         "scatter" => "copies (or faces) of both, closest pair against the asked minimum distance",
-        "hierarchy_move" => "object counts of both, and where the last object and its first vertex ended up",
+        "hierarchy_move" => "object counts of both, and where the last object ended up",
         "gltf_tree_export" => "node, mesh and root counts of both",
         "hair_generate" => {
             "strands of both: root distance to the surface, root-density evenness (CV), spacing, length vs target"
@@ -3539,19 +3539,17 @@ fn scene_case(case: &Value, dir: &Path) -> Result<Value, String> {
     if parts.is_empty() {
         return Err(format!("{name}: nothing to compare"));
     }
-    // Where the last object, and its first vertex, ended up.
-    for key in ["last_at", "last_vertex"] {
-        let p = |v: &Value| v[key].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect::<Vec<_>>());
-        let (x, y) = match (p(&m), p(&b)) {
-            (None, None) => continue,
-            (Some(x), Some(y)) if x.len() == 3 && y.len() == 3 => (x, y),
-            _ => return Err(format!("{name}: only one side has {key}")),
-        };
-        let d = (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f64>().sqrt();
-        // f32 rounding on coordinates of a few hundred.
-        let within = d <= 1e-3;
-        ok &= within;
-        parts.push(format!("{key} {d:.1e} apart"));
+    // Where the last object ended up.
+    let p = |v: &Value| v["last_at"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect::<Vec<_>>());
+    match (p(&m), p(&b)) {
+        (None, None) => {}
+        (Some(x), Some(y)) if x.len() == 3 && y.len() == 3 => {
+            let d = (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f64>().sqrt();
+            // f32 rounding on coordinates of a few hundred.
+            ok &= d <= 1e-3;
+            parts.push(format!("last object {d:.1e} apart"));
+        }
+        _ => return Err(format!("{name}: only one side has last_at")),
     }
     if let Some(r) = case["op_params"]["min_distance"].as_f64() {
         let (x, y) = (m["min_spacing"].as_f64().unwrap_or(0.0), b["min_spacing"].as_f64().unwrap_or(0.0));

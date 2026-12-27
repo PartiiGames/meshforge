@@ -15,6 +15,7 @@ import tempfile
 
 import bpy
 import numpy as np
+from mathutils import Vector
 
 import __main__ as bb  # blender_bench.py, run as the script
 
@@ -184,10 +185,11 @@ class HierarchyMove:
     def finish(self):
         o = self.made[-1]
         t = o.matrix_world.translation
-        x = {"objects": len(self.made), "last_at": [t.x, t.y, t.z]}
-        if o.data is not self.base:
-            x["last_vertex"] = list(o.matrix_world @ o.data.vertices[0].co)
-        return bb.mesh_counts(self.base), x
+        if o.data is not self.base:  # its own mesh: the mean of its vertices
+            co = np.empty(len(o.data.vertices) * 3, dtype=np.float32)
+            o.data.vertices.foreach_get("co", co)
+            t = o.matrix_world @ Vector(co.reshape(-1, 3).astype(np.float64).mean(axis=0))
+        return bb.mesh_counts(self.base), {"objects": len(self.made), "last_at": [t.x, t.y, t.z]}
 
     def close(self):
         _drop(self.made, self.base)
