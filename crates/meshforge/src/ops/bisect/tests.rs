@@ -513,3 +513,40 @@ fn fill_leaves_a_cut_loop_that_runs_into_an_old_hole_open() {
     assert_eq!(r.fill_faces.len(), 1);
     assert!(closed(&m));
 }
+
+/// Cuts `m0` with the filled plane both ways and says what is wrong with
+/// the two halves (`None`: both valid, closed, every loop filled, and their
+/// volumes add up to the whole).
+fn halves_fault(m0: &Mesh, pt: Point3, n: Vec3, threshold: f32) -> Option<String> {
+    let full = volume(m0);
+    let (mut a, mut b) = (m0.clone(), m0.clone());
+    let o = |inner, outer| BisectOptions {
+        threshold,
+        ..opts(true, inner, outer)
+    };
+    let ra = bisect(&mut a, pt, n, &o(true, false)).unwrap();
+    let rb = bisect(&mut b, pt, n, &o(false, true)).unwrap();
+    let (ua, ub) = (ra.unfilled_loops, rb.unfilled_loops);
+    if a.validate().is_err() || b.validate().is_err() {
+        return Some("invalid mesh".into());
+    }
+    if ua + ub > 0 {
+        return Some(format!("unfilled {ua}+{ub}"));
+    }
+    if !closed(&a) || !closed(&b) {
+        return Some(format!(
+            "open, unsplit {}+{}",
+            ra.unsplit_faces, rb.unsplit_faces
+        ));
+    }
+    let off = (volume(&a) + volume(&b) - full).abs() / full.abs();
+    (off > 1e-3).then(|| format!("volume off by {off:.2e}"))
+}
+
+#[test]
+fn torus_cut_with_unfilled_loops_is_closed() {
+    // Found by `random_planes_keep_meshes_valid_and_volume`.
+    let m = Mesh::torus(1.0, 0.4, 20, 10);
+    let n = normalize([-0.21727008, 0.75950265, 0.09412519]);
+    assert_eq!(halves_fault(&m, scale(n, 0.10348985), n, 1e-4), None);
+}
