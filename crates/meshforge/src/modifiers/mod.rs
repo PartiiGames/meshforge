@@ -3,14 +3,16 @@
 //! [`array`], [`solidify`], [`wireframe`] and the deforms ([`deform`]:
 //! simple deform and wave; [`lattice`]) are plain mesh ops (also usable
 //! directly), as are [`shrinkwrap_to`] (the shrinkwrap modifier's wrap),
-//! [`weld()`], [`smooth()`] and [`cast()`]; the modifier stack lives in
-//! [`stack`].
+//! [`weld()`], [`smooth()`] and [`cast()`]; the stages that rebuild their
+//! input (voxel remesh, decimate, skin) call [`crate::ops`]. The modifier
+//! stack lives in [`stack`].
 
 mod array;
 mod cast;
 pub mod deform;
 pub mod lattice;
 mod moved;
+pub(crate) mod remesh;
 mod shrinkwrap;
 mod smooth;
 mod solidify;
@@ -46,6 +48,7 @@ pub use weld::{weld, WeldMode};
 pub use deform::{
     simple_deform, wave, DeformReport, SimpleDeformMode, SimpleDeformParams, WaveParams,
 };
+pub use remesh::{DecimateParams, RemeshParams};
 pub use lattice::{
     lattice_deform, LatticeInterpolation, LatticeParams, LatticePoint, MAX_LATTICE_RESOLUTION,
 };

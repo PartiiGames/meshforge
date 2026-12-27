@@ -512,6 +512,15 @@ pub enum ModifierKind {
     /// A sine-like wave over the surface (Blender's Wave; see
     /// [`super::deform`]).
     Wave(super::WaveParams),
+    /// Rebuilds the input as an even grid of quads (Blender's Remesh in
+    /// Voxel mode; see [`crate::ops::voxel_remesh`]).
+    Remesh(super::RemeshParams),
+    /// Simplifies by edge collapse (Blender's Decimate in Collapse mode;
+    /// see [`crate::ops::decimate`]). Needs the `decimate` feature.
+    Decimate(super::DecimateParams),
+    /// Adds square tubes around a skeleton of points and edges to the
+    /// input (Blender's Skin; see [`crate::ops::skin_mesh`]).
+    Skin(ops::SkinParams),
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -771,6 +780,9 @@ impl ModifierKind {
                 field: lattice_field(&f),
                 reason: if lattice_field(&f) == f { r } else { format!("{f}: {r}") },
             })?,
+            ModifierKind::Remesh(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Decimate(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Skin(p) => p.validate().map_err(|e| bad(e.field, e.reason))?,
             ModifierKind::Custom(_) => {}
         }
         Ok(())
@@ -1204,6 +1216,9 @@ impl Modifier for ModifierKind {
             ModifierKind::SimpleDeform(_) => "simple_deform",
             ModifierKind::Lattice(_) => "lattice",
             ModifierKind::Wave(_) => "wave",
+            ModifierKind::Remesh(_) => "remesh",
+            ModifierKind::Decimate(_) => "decimate",
+            ModifierKind::Skin(_) => "skin",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -1308,6 +1323,12 @@ impl Modifier for ModifierKind {
                 *boundary,
                 *replace_original,
             )),
+            // An estimate: the stage checks its real count itself.
+            ModifierKind::Remesh(p) => {
+                Some(ops::predict_voxel_faces(mesh, p.voxel_size).min(usize::MAX as u64) as usize)
+            }
+            ModifierKind::Decimate(p) => Some(p.predict_faces(mesh)),
+            ModifierKind::Skin(p) => Some(f.saturating_add(super::remesh::skin_faces(p))),
             ModifierKind::Custom(c) => c.predict_faces(mesh),
         }
     }
@@ -1503,6 +1524,15 @@ impl Modifier for ModifierKind {
             ModifierKind::Wave(p) => {
                 out.warnings = super::wave(mesh, p)?.warnings;
             }
+            ModifierKind::Remesh(p) => {
+                let (m, o) = super::remesh::remesh_stage(p, mesh, None)?;
+                if let Some(m) = m {
+                    *mesh = m;
+                }
+                return Ok(o);
+            }
+            ModifierKind::Decimate(p) => return super::remesh::decimate_stage(p, mesh),
+            ModifierKind::Skin(p) => return super::remesh::skin_stage(p, mesh),
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
         Ok(out)
@@ -1764,7 +1794,7 @@ fn apply_boolean_meshes(
 }
 
 /// The refusal of a stage over the face limit.
-fn over_limit(faces: usize, limit: usize) -> String {
+pub(super) fn over_limit(faces: usize, limit: usize) -> String {
     format!(
         "{LIMIT_PREFIX} {faces} faces, over max_faces {limit}; it passed its input through (lower this modifier's count/levels/segments or its operand's detail, or raise max_faces with set_limits)"
     )
@@ -2451,16 +2481,19 @@ impl ModifierStack {
             })
     }
 
-    /// Applies `kind` to `m`, reading its operand when it is a boolean.
-    /// A weld stage builds its result from its input without copying it
-    /// first (the copy would be a third of its memory peak): `None` for
-    /// other kinds; `Ok((None, _))` when nothing welds (the input stands).
+    /// A weld or remesh stage builds its result from its input without
+    /// copying it first (the copy would be a third of a weld's memory
+    /// peak): `None` for other kinds; `Ok((None, _))` when nothing changes
+    /// (the input stands).
     #[allow(clippy::type_complexity)]
     fn weld_stage(
         &self,
         kind: &ModifierKind,
         input: &Mesh,
     ) -> Option<Result<(Option<Mesh>, ModifierOutput), String>> {
+        if let ModifierKind::Remesh(p) = kind {
+            return Some(super::remesh::remesh_stage(p, input, self.face_limit()));
+        }
         let ModifierKind::Weld { distance, mode } = kind else {
             return None;
         };
@@ -2546,8 +2579,18 @@ impl ModifierStack {
         }))
     }
 
+    /// Applies `kind` to `m`, reading its operand when it has one.
     fn apply_kind(&self, kind: &ModifierKind, m: &mut Mesh) -> Result<ModifierOutput, String> {
         let limit = self.face_limit();
+        if let ModifierKind::Remesh(p) = kind {
+            // Its face estimate counts walls that vanish, so it checks the
+            // limit itself.
+            let (r, o) = super::remesh::remesh_stage(p, m, limit)?;
+            if let Some(r) = r {
+                *m = r;
+            }
+            return Ok(o);
+        }
         let over = over_limit;
         if let Some(limit) = limit {
             // The stage's real input, so the prediction is exact for
@@ -2789,7 +2832,7 @@ impl ModifierStack {
                         None => {
                             // The stage's result: a new mesh, or None when
                             // its input stands.
-                            let welds = matches!(e.kind, ModifierKind::Weld { .. });
+                            let welds = matches!(e.kind, ModifierKind::Weld { .. } | ModifierKind::Remesh(_));
                             let welded = if welds && !input.is_whole() {
                                 self.weld_stage(&e.kind, &input.to_mesh(base))
                             } else {

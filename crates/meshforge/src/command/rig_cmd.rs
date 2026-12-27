@@ -451,7 +451,7 @@ impl Session {
     }
 
     /// Adds a skeleton (undoable). `name` is checked by the caller.
-    fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
+    pub(super) fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
         tx.push(Saved::Skeleton {
             name: name.into(),
             index: self.skeletons.len(),
@@ -463,7 +463,7 @@ impl Session {
         });
     }
 
-    fn check_new_skeleton(&self, field: &str, name: &str) -> Result<(), CommandError> {
+    pub(super) fn check_new_skeleton(&self, field: &str, name: &str) -> Result<(), CommandError> {
         if name.trim().is_empty() {
             return Err(CommandError::invalid(field, "must not be empty"));
         }
