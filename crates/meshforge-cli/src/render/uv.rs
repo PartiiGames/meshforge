@@ -172,6 +172,7 @@ pub fn render_uv(
             back_faces_visible: 0,
             back_face_pixels: 0,
             back_faces_by_tile: Vec::new(),
+            warnings: Vec::new(),
         },
         report,
     ))

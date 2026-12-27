@@ -32,6 +32,33 @@ For game code written against rc.1, the short upgrade guide is
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
   - New determinism pins `asset/kinds` and `asset/textures`; no existing
     pin changed.
+- **`meshforge preview` draws textures** (both styles, sessions and model
+  files): base colour maps with their UV transform, wrap modes and filter,
+  times the material and vertex colour, with alpha cut-outs and blending.
+  `--style beauty` also uses the normal, roughness/metallic, occlusion and
+  emissive maps, and a material's metallic and roughness factors. Mipmaps
+  and anisotropic filtering keep tiling textures from shimmering when
+  small. PNG, JPEG and WebP; a texture that cannot be read is named in
+  `warnings`, never drawn as silent grey. Faces of double-sided materials
+  no longer count as visible back faces.
+- **`meshforge check FILE --budget prop|vehicle|animal`**: is a model ready
+  for a game? One JSON answer with a fixed list of checks (triangles, file
+  and texture size, UVs, materials, floating parts, ground, holes,
+  inside-out parts, NaN, skin weights), each with its value, limit and fix.
+  Exit 3 when a check fails. `check --schema` prints the JSON Schema.
+- **`meshforge make RECIPE -o DIR`**: from `{"kind":"barrel"}` or
+  `{"commands":[...]}` to a GLB, a far version with a quarter of the
+  triangles, a textured picture and the check result, in one call; nothing
+  is written when it fails. A recipe cannot read or write a file. For a
+  kind, a failed check's fix names the field to change, tried first.
+- **`asset` bridge**: an arched deck's planks now rest on its beams (one
+  curved beam a side; they hovered over straight ones), and very large
+  bridges stand on their end posts.
+- **Every command a hint suggests now parses.** A selector wrapped in
+  `faces` (`"faces":{"tag":"hoops"}`) is answered with the form that works,
+  `"select":{"tag":"hoops"}`, and no hint has `...` or `N` inside a command.
+- New in the library: `Session::part_report` (connected parts: floating,
+  open, inside out) and `Session::image`.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

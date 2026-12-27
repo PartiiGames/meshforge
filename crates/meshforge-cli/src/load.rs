@@ -122,6 +122,25 @@ fn inline_external(path: &str, bytes: &[u8]) -> CliResult<Vec<u8>> {
     })
 }
 
+/// Bytes a `.gltf` takes with the buffers and images it names.
+pub fn size_on_disk(path: &str) -> u64 {
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    let mut n = size(Path::new(path));
+    let doc: Value = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null);
+    let dir = Path::new(path).parent().unwrap_or(Path::new("."));
+    for key in ["buffers", "images"] {
+        for b in doc[key].as_array().into_iter().flatten() {
+            if let Some(uri) = b["uri"].as_str().filter(|u| !u.starts_with("data:")) {
+                n += size(&dir.join(percent_decode(uri)));
+            }
+        }
+    }
+    n
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());

@@ -30,7 +30,8 @@ impl HintEnv for JsEnv {
         } else {
             ("maxFaces", "max_faces")
         };
-        format!("raise the limit ({limit}) with meshforge.session({{ {opt}: N }}), or s.apply({{\"op\":\"set_limits\",\"{key}\":N}}) before this command")
+        let more = limit.saturating_mul(2).max(1);
+        format!("raise the limit ({limit}) with meshforge.session({{ {opt}: N }}), or s.apply({{\"op\":\"set_limits\",\"{key}\":{more}}}) before this command")
     }
 }
 

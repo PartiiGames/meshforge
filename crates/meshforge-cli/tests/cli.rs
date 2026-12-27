@@ -2789,7 +2789,7 @@ fn ops_on_a_primitive_name_points_to_create_primitive() {
         assert!(r.stderr.contains("unknown op 'torus'"), "{}", r.stderr);
         assert!(
             r.stderr
-                .contains(r#"{"op":"create_primitive","kind":"torus",...}"#),
+                .contains(r#"{"op":"create_primitive","kind":"torus"}"#),
             "{args:?}: {}",
             r.stderr
         );

@@ -485,6 +485,12 @@ impl Session {
         self.images.iter().position(|i| i.name == name)
     }
 
+    /// The loaded image `name` (what a material's texture maps refer to):
+    /// its bytes, or its URI when it is external.
+    pub fn image(&self, name: &str) -> Option<&gltf::Image> {
+        self.image_index(name).map(|i| &self.images[i].image)
+    }
+
     pub(super) fn image_names(&self) -> Vec<String> {
         self.images.iter().map(|i| i.name.clone()).collect()
     }

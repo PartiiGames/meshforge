@@ -439,7 +439,7 @@ pub fn primitive_kind_of(name: &str) -> Option<&'static str> {
 }
 
 /// When `name` (an unknown op) is a primitive: `'torus' is a shape kind,
-/// not an op: use {"op":"create_primitive","kind":"torus",...}`, with the
+/// not an op: use {"op":"create_primitive","kind":"torus"}`, with the
 /// other keys of `cmd` (if given) carried over.
 pub fn primitive_instead(name: &str, cmd: Option<&Value>) -> Option<String> {
     let kind = primitive_kind_of(name)?;
@@ -452,9 +452,6 @@ pub fn primitive_instead(name: &str, cmd: Option<&Value>) -> Option<String> {
                 .collect()
         })
         .unwrap_or_default();
-    if rest.is_empty() {
-        fixed.push_str(",...");
-    }
     for (k, v) in rest {
         fixed.push_str(&format!(",{}:{v}", js(k)));
     }
@@ -494,14 +491,27 @@ fn selector_moved_in(cmd: Option<&Value>, key: &str) -> Option<String> {
             .iter()
             .any(|s| s.key == k || s.options.iter().any(|o| o.name == k))
             && !spec.fields.iter().any(|f| f.name == k);
+        // `"faces":{"tag":"hoops"}`: a selector wrapped in the wrong key; what
+        // is inside is the selector.
+        let wrapped = v
+            .as_object()
+            .filter(|o| !o.is_empty() && o.keys().all(|k| keys.iter().any(|s| s.key == k)));
         if k != "op" && stray {
-            inner.insert(k.clone(), v.clone());
+            match wrapped {
+                Some(o) => inner.extend(o.clone()),
+                None => {
+                    inner.insert(k.clone(), v.clone());
+                }
+            }
         } else if k != "select" {
             fixed.insert(k.clone(), v.clone());
         }
     }
     fixed.insert("select".into(), Value::Object(inner));
-    Some(Value::Object(fixed).to_string())
+    // Never suggest a command that fails the same way.
+    let fixed = Value::Object(fixed);
+    serde_json::from_value::<super::Command>(fixed.clone()).ok()?;
+    Some(fixed.to_string())
 }
 
 /// The command that failed and the message prefix for it. `cmds` is what
@@ -751,7 +761,7 @@ mod tests {
         assert_eq!(r["error"]["field"], "op", "{r}");
         let h = r["error"]["hint"].as_str().unwrap();
         assert!(
-            h.starts_with("'torus' is a shape kind of create_primitive, not an op: use {\"op\":\"create_primitive\",\"kind\":\"torus\",...}"),
+            h.starts_with("'torus' is a shape kind of create_primitive, not an op: use {\"op\":\"create_primitive\",\"kind\":\"torus\"}"),
             "{h}"
         );
         assert!(h.ends_with("(more: ops(create_primitive))"), "{h}");
