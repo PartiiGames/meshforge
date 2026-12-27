@@ -10,5 +10,7 @@
     {"field": "t", "ramp": [{"pos": 0, "color": "#6b6766"}, {"pos": 0.5, "color": "#9e9ea1"}, {"pos": 1, "color": "#c4c5cb"}]}
   ],
   "roughness": {"field": "t", "ramp": [[0, 0.62], [1, 0.34]]},
-  "metallic": {"value": 0.9}
+  "metallic": {"value": 0.9},
+  "height": {"field": "ham", "depth": 0.006},
+  "normal": {}
 }

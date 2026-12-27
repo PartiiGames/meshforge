@@ -67,6 +67,8 @@ pub(crate) struct Builder {
     pub(crate) bevel: f32,
     /// Offsets smaller than this would round away at the asset's place.
     pub(crate) min_feature: f32,
+    /// Corners of two parts closer than this count as one.
+    pub(crate) weld: f32,
     /// Boxes and posts are at least this thick from their middle (thin
     /// ones far from the origin would round flat).
     pub(crate) min_half: f32,
@@ -233,7 +235,7 @@ impl Builder {
     /// its edges chamfered by up to `bevel` (sharp when that would round
     /// away). Wood runs its grain along the longest axis.
     pub(crate) fn obox(&mut self, c: P3, axes: [P3; 3], h: P3) {
-        let h = h.map(|x| x.max(self.min_half));
+        let h = h.map(|x| x.abs().max(self.min_half));
         let lo = h[0].min(h[1]).min(h[2]);
         let ch = self.bevel.min(0.25 * lo);
         let sharp = ch <= self.min_feature.max(2e-5 * h[0].max(h[1]).max(h[2]));
@@ -771,7 +773,7 @@ impl Builder {
     }
 
     /// Moves corners of different parts that would weld together (closer
-    /// than the finest feature) apart: the later part's corner goes a
+    /// than `weld`) apart: the later part's corner goes a
     /// little towards its own middle.
     pub(crate) fn separate(&mut self) {
         // Shell of every vertex: shells own runs of vertices, in order.
@@ -789,8 +791,8 @@ impl Builder {
             }
             count[s as usize] += 1.0;
         }
-        let cell = self.min_feature as f64;
-        for _ in 0..6 {
+        let cell = self.weld as f64;
+        for round in 0..8 {
             let key = |p: P3| p.map(|x| (x as f64 / cell).floor() as i64);
             let mut at: std::collections::HashMap<[i64; 3], u32> =
                 std::collections::HashMap::with_capacity(self.pos.len());
@@ -806,7 +808,7 @@ impl Builder {
                     let m = mid[s as usize].map(|x| x / count[s as usize]);
                     let d = [0, 1, 2].map(|k| m[k] - p[k] as f64);
                     let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                    let t = (3.0 * cell / l.max(1e-30)).min(0.02);
+                    let t = (3.0 * cell / l.max(1e-30)).min(0.02 * f64::from(1 << round.min(4)));
                     self.pos[v] = [0, 1, 2].map(|k| (p[k] as f64 + t * d[k]) as f32);
                     moved = true;
                 }

@@ -8,5 +8,7 @@
     {"field": "d", "ramp": [{"pos": 0, "color": "#7193aa"}, {"pos": 1, "color": "#cbe7f9"}]}
   ],
   "roughness": {"value": 0.08},
-  "metallic": {"value": 0}
+  "metallic": {"value": 0},
+  "height": {"field": "s", "depth": 0.002},
+  "normal": {}
 }

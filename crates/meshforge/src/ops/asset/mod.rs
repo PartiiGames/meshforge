@@ -489,6 +489,7 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
     b.min_feature = 4e-6 * (big + far);
     // Three steps of f32 at the asset's place.
     b.min_half = 1.8e-7 * far;
+    b.weld = 4e-6 * big + 1.5e-7 * far;
     b.bevel = 0.02 * size[0].min(size[2]).min(big / 4.0).max(0.02 * big);
     b.textured = p.textured;
     match kind {

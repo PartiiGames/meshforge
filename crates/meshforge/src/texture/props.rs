@@ -22,15 +22,18 @@ fn png(w: u32, h: u32, px: &[[u8; 4]], colors: usize) -> Result<Vec<u8>, TexErro
     encode_indexed(w, h, &palette, &index).map_err(|e| TexError(e.0))
 }
 
-/// The maps of preset `name` (or `foliage`) at the preset's own size,
-/// encoded as palette PNGs: a neutral `base_color`, `normal` when the preset
-/// has one, and `orm`.
-pub fn prop_maps(name: &str) -> Result<Vec<PropMap>, TexError> {
+/// The maps of preset `name` (or `foliage`) named in `want`, at the
+/// preset's own size, encoded as palette PNGs: a neutral `base_color`,
+/// `normal` (when the preset has one) and `orm`.
+pub fn prop_maps(name: &str, want: &[&str]) -> Result<Vec<PropMap>, TexError> {
     if name == "foliage" {
         let n = 512;
         return Ok(vec![("base_color", n, n, png(n, n, &super::foliage(n), 96)?)]);
     }
-    let r: Recipe = presets::get(name)?;
+    let mut r: Recipe = presets::get(name)?;
+    if !want.contains(&"normal") {
+        r.normal = None;
+    }
     let t = super::generate(&r)?;
     let (w, h) = (t.base_color.width, t.base_color.height);
     let n = (w * h) as usize;
@@ -50,7 +53,10 @@ pub fn prop_maps(name: &str) -> Result<Vec<PropMap>, TexError> {
             [c(0), c(1), c(2), 255]
         })
         .collect();
-    let mut out = vec![("base_color", w, h, png(w, h, &base, 64)?)];
+    let mut out = Vec::new();
+    if want.contains(&"base_color") {
+        out.push(("base_color", w, h, png(w, h, &base, 64)?));
+    }
     if let Some(nm) = &t.normal {
         let px: Vec<[u8; 4]> = nm
             .data
@@ -58,6 +64,9 @@ pub fn prop_maps(name: &str) -> Result<Vec<PropMap>, TexError> {
             .map(|p| [q8(p[0] * 0.5 + 0.5), q8(p[1] * 0.5 + 0.5), q8(p[2] * 0.5 + 0.5), 255])
             .collect();
         out.push(("normal", w, h, png(w, h, &px, 160)?));
+    }
+    if !want.contains(&"orm") {
+        return Ok(out);
     }
     let orm: Vec<[u8; 4]> = (0..n)
         .map(|i| [255, q8(t.roughness.data[i]), q8(t.metallic.data[i]), 255])
@@ -169,7 +178,8 @@ mod tests {
             "bark", "foliage",
         ];
         for name in used {
-            let maps = prop_maps(name).unwrap();
+            let all = ["base_color", "normal", "orm"];
+            let maps = prop_maps(name, &all).unwrap();
             let mut bytes = 0;
             for (map, w, h, png) in &maps {
                 bytes += png.len();
@@ -177,7 +187,7 @@ mod tests {
                 assert_eq!((r.width as u32, r.height as u32), (*w, *h), "{name} {map}");
             }
             assert!(bytes < 180_000, "{name}: {bytes} bytes");
-            assert_eq!(maps, prop_maps(name).unwrap(), "{name}: deterministic");
+            assert_eq!(maps, prop_maps(name, &all).unwrap(), "{name}: deterministic");
         }
     }
 }

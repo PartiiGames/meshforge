@@ -264,7 +264,7 @@ impl Session {
             maps.push("orm");
         }
         if maps.iter().any(|x| self.image_index(&name(x)).is_none()) {
-            let made = match texture::prop_maps(look.preset) {
+            let made = match texture::prop_maps(look.preset, &maps) {
                 Ok(x) => x,
                 Err(e) => return Some(format!("asset: material '{}' stays flat: {}", m.name, e.0)),
             };

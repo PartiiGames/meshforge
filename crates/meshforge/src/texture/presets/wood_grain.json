@@ -12,5 +12,7 @@
     {"color": "#664124", "mask": "pores", "opacity": 0.55}
   ],
   "roughness": {"value": 0.75},
-  "metallic": {"value": 0}
+  "metallic": {"value": 0},
+  "height": {"field": "g", "depth": 0.006},
+  "normal": {}
 }
