@@ -348,10 +348,10 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
-        let d = rng.range(0.15, 0.17);
+        let d = rng.range(0.14, 0.16);
         let (s, c) = sincos(a);
         let c = [tip[0] + d * s, rng.range(0.56, 0.58) + 0.16 * step(i), tip[2] + d * c];
-        side.push((c, (0.152 - 0.005 * k as f32) * rng.range(0.94, 1.06)));
+        side.push((c, (0.172 - 0.006 * k as f32) * rng.range(0.94, 1.06)));
     }
     if !side.is_empty() {
         b.part(&["branches"], BARK);
@@ -375,10 +375,10 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
     // The top one is as big as the others, or bigger where they are few.
-    let r = 0.125 + 0.12 / k as f32;
+    let r = 0.14 + 0.12 / k as f32;
     let main_r = [
         r * rng.range(0.96, 1.06),
-        r * rng.range(0.92, 1.0),
+        r * rng.range(0.86, 0.94),
         r * rng.range(0.96, 1.06),
     ];
     let c = [tip[0], 0.98 - main_r[1], tip[2]];
@@ -388,7 +388,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     // The same number of cards in all, whatever the number of crowns.
     let each = (36 / (k - 1).max(1)).max(4);
     for (c, r) in side {
-        clump(b, rng, c, [r, 0.86 * r, r], each, heart(c));
+        clump(b, rng, c, [r, 0.74 * r, r], each, heart(c));
     }
     leaves_from
 }
@@ -533,7 +533,7 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                 };
                 let o = [tip[0] + d * s, y, tip[2] + d * c];
                 // Cupped at the heart of the crown, folded down further out.
-                let fold = -0.45 + 1.3 * (1.0 - 3.0 * t).max(0.0);
+                let fold = -0.28 + 1.0 * (1.0 - 3.0 * t).max(0.0);
                 [
                     [o[0] + w * c, o[1] + fold * w, o[2] - w * s],
                     o,
