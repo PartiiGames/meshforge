@@ -140,6 +140,10 @@ fn eyeball(c: Vec3, r: f32, g: Vec3, around: usize, along: usize) -> (Vec<Vec3>,
 /// assert!(dog.skeleton.find("ankle.L").is_some());
 /// ```
 pub fn animal(spec: &AnimalSpec) -> Result<AnimalOutput, ShapeError> {
+    build(spec, TEXTURE_PX)
+}
+
+fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let (spec, warnings) = spec.validated()?;
     let l = layout::layout(&spec);
     let coat = coat::coat(&spec);
@@ -220,8 +224,8 @@ pub fn animal(spec: &AnimalSpec) -> Result<AnimalOutput, ShapeError> {
             out
         })
         .collect();
-    let px = coat::bake(&l, &coat, &corners, skin_tris, TEXTURE_PX as usize);
-    let texture_png = encode(TEXTURE_PX, TEXTURE_PX, PngColor::Rgb, &px).map_err(|e| bad("texture", e))?;
+    let image = coat::bake(&l, &coat, &corners, skin_tris, px as usize);
+    let texture_png = encode(px, px, PngColor::Rgb, &image).map_err(|e| bad("texture", e))?;
 
     // Skeleton and weights.
     let mut skeleton = Skeleton::new();

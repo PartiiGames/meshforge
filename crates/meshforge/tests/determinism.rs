@@ -386,6 +386,58 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
+/// Four animals, one per species, with dials off their defaults: positions,
+/// normals and UVs, weights and both clips' keys as bits, and the texture
+/// PNG's bytes. FNV-1a 64.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+fn animal_hash() -> u64 {
+    use meshforge::ops::creature::{animal, AnimalSpec, CoatPattern, Species};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |b: &[u8]| {
+        for &x in b {
+            h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    let pats = [CoatPattern::Patches, CoatPattern::Spots, CoatPattern::Socks, CoatPattern::Belly];
+    for (i, &sp) in Species::ALL.iter().enumerate() {
+        let mut s = AnimalSpec::new(sp);
+        s.seed = 7 + i as u32;
+        s.pattern = Some(pats[i]);
+        s.leg_length = 0.2 + 0.2 * i as f32;
+        s.girth = 0.9 - 0.2 * i as f32;
+        let o = animal(&s).unwrap();
+        for m in [&o.mesh, &o.far] {
+            for p in m.positions().iter().flatten() {
+                eat(&p.to_bits().to_le_bytes());
+            }
+            for (name, w) in [("normal", 3), ("uv0", 2)] {
+                let a = m.attr(meshforge::AttrDomain::Corner, name).unwrap();
+                let v: Vec<f32> = if w == 3 {
+                    a.as_vec3().unwrap().concat()
+                } else {
+                    a.as_vec2().unwrap().concat()
+                };
+                for x in v {
+                    eat(&x.to_bits().to_le_bytes());
+                }
+            }
+            for (_, inf) in m.skin_weights().unwrap().iter() {
+                for k in inf {
+                    eat(&k.bone.to_le_bytes());
+                    eat(&k.weight.to_bits().to_le_bytes());
+                }
+            }
+        }
+        for c in o.actions.iter().flat_map(|a| &a.channels) {
+            for x in c.curve.times.iter().chain(&c.curve.values) {
+                eat(&x.to_bits().to_le_bytes());
+            }
+        }
+        eat(&o.texture_png);
+    }
+    h
+}
+
 /// Simple deforms on a bar of 64 vertices a ring and 201 rings (12,864
 /// vertices: the limit range is scanned in more than one run) whose limit
 /// coordinate (z) starts at exactly -0.0: twist, bend about x with limits,
@@ -855,6 +907,11 @@ fn cases() -> Vec<Case> {
         name: "modifiers/deform_zero".to_string(),
         run: Box::new(modifiers_deform_zero_hash),
     });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+    v.push(Case {
+        name: "ops/animal".to_string(),
+        run: Box::new(animal_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -1131,6 +1188,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
+    // One animal per species.
+    ("ops/animal", 0, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
