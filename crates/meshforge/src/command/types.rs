@@ -1484,7 +1484,7 @@ pub enum Command {
         version: Option<u32>,
         /// `dog` (default), `cat` or `fox`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        species: Option<String>,
+        species: Option<AnimalSpeciesArg>,
         /// Drives every random choice (coat pattern; default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
@@ -1523,7 +1523,7 @@ pub enum Command {
         tail_length: Option<f32>,
         /// `pointed`, `round` or `floppy` (default per species).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ear_shape: Option<String>,
+        ear_shape: Option<EarShapeArg>,
         /// Amount 0..=1, 0 = none: tail curling up (default per species).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tail_curl: Option<f32>,
@@ -1536,7 +1536,7 @@ pub enum Command {
         /// `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes` or
         /// `socks`, in the second colour (default per species).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pattern: Option<String>,
+        pattern: Option<CoatPatternArg>,
         /// Amount 0..=1, 0 = none: pattern strength (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern_amount: Option<f32>,
@@ -4669,6 +4669,7 @@ pub const ALL_OPS: &[&str] = &[
     "pipe",
     "revolve",
     "loft",
+    "animal",
     "asset",
     "garment",
     "create_text",
@@ -5373,6 +5374,50 @@ pub struct CapSeamInfo {
     pub flat_b: f32,
     /// Length on the cap.
     pub sewn: f32,
+}
+
+/// `animal` species.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimalSpeciesArg {
+    /// A medium, short-haired dog.
+    Dog,
+    /// A house cat.
+    Cat,
+    /// A fox with a bushy tail.
+    Fox,
+}
+
+/// `animal` ear shapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EarShapeArg {
+    /// Upright, pointed.
+    Pointed,
+    /// Upright, round tipped.
+    Round,
+    /// Hanging beside the cheek.
+    Floppy,
+}
+
+/// `animal` coat patterns, in the second colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoatPatternArg {
+    /// One colour.
+    Solid,
+    /// Pale belly, chest, muzzle and paws.
+    Belly,
+    /// Dark back.
+    Saddle,
+    /// Large irregular patches.
+    Patches,
+    /// Small spots.
+    Spots,
+    /// Stripes across back and legs.
+    Stripes,
+    /// Coloured lower legs.
+    Socks,
 }
 
 /// `asset` kinds.
@@ -7211,6 +7256,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
     ("generate_texture", "texgen"),
+    ("animal", "decimate, uv and weights"),
 ];
 
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
@@ -7234,6 +7280,7 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "weights"),
     cfg!(feature = "weights"),
     cfg!(feature = "texgen"),
+    cfg!(all(feature = "decimate", feature = "uv", feature = "weights")),
 ];
 
 /// The cargo feature `op` needs if this build was compiled without it

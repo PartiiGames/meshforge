@@ -262,6 +262,7 @@ impl Session {
 
 #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
 pub(super) fn spec_of(cmd: &Command) -> Result<crate::ops::creature::AnimalSpec, CommandError> {
+    use super::types::{AnimalSpeciesArg, CoatPatternArg, EarShapeArg};
     use crate::ops::creature::{parse_hex_color, AnimalSpec, CoatPattern, EarShape, Species};
     let Command::Animal {
         name: _,
@@ -290,7 +291,11 @@ pub(super) fn spec_of(cmd: &Command) -> Result<crate::ops::creature::AnimalSpec,
     else {
         unreachable!("spec_of takes an animal command")
     };
-    let species = species.as_deref().map_or(Ok(Species::Dog), |s| Species::parse("species", s))?;
+    let species = match species {
+        None | Some(AnimalSpeciesArg::Dog) => Species::Dog,
+        Some(AnimalSpeciesArg::Cat) => Species::Cat,
+        Some(AnimalSpeciesArg::Fox) => Species::Fox,
+    };
     let color = |f: &str, c: &Option<String>| c.as_deref().map(|c| parse_hex_color(f, c)).transpose();
     let mut s = AnimalSpec::new(species);
     s.version = version.unwrap_or(s.version);
@@ -313,11 +318,23 @@ pub(super) fn spec_of(cmd: &Command) -> Result<crate::ops::creature::AnimalSpec,
             *to = *v;
         }
     }
-    s.ear_shape = ear_shape.as_deref().map(|e| EarShape::parse("ear_shape", e)).transpose()?;
+    s.ear_shape = ear_shape.map(|e| match e {
+        EarShapeArg::Pointed => EarShape::Pointed,
+        EarShapeArg::Round => EarShape::Round,
+        EarShapeArg::Floppy => EarShape::Floppy,
+    });
     s.tail_curl = *tail_curl;
     s.coat = color("coat", coat)?;
     s.coat2 = color("coat2", coat2)?;
-    s.pattern = pattern.as_deref().map(|p| CoatPattern::parse("pattern", p)).transpose()?;
+    s.pattern = pattern.map(|p| match p {
+        CoatPatternArg::Solid => CoatPattern::Solid,
+        CoatPatternArg::Belly => CoatPattern::Belly,
+        CoatPatternArg::Saddle => CoatPattern::Saddle,
+        CoatPatternArg::Patches => CoatPattern::Patches,
+        CoatPatternArg::Spots => CoatPattern::Spots,
+        CoatPatternArg::Stripes => CoatPattern::Stripes,
+        CoatPatternArg::Socks => CoatPattern::Socks,
+    });
     s.eye_color = color("eye_color", eye_color)?;
     Ok(s)
 }
