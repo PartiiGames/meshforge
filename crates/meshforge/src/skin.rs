@@ -372,6 +372,9 @@ pub struct Bone {
     /// World-space (model-space) bind matrix: bone space -> model space in the
     /// bind pose. The glTF inverse bind matrix is its inverse.
     pub bind: Mat4,
+    /// What the joint does (`knee.L`), whatever it is called: the glTF
+    /// node's `extras.role`. `None` when nothing says so.
+    pub role: Option<String>,
 }
 
 /// Errors from skeleton validation.
@@ -429,6 +432,7 @@ impl Skeleton {
                 name: root_name.to_string(),
                 parent: None,
                 bind: MAT4_IDENTITY,
+                role: None,
             }],
         }
     }
@@ -456,6 +460,7 @@ impl Skeleton {
             name: name.to_string(),
             parent,
             bind,
+            role: None,
         });
         Ok(idx as u16)
     }
@@ -475,6 +480,14 @@ impl Skeleton {
         self.bones
             .iter()
             .position(|b| b.name == name)
+            .map(|i| i as u16)
+    }
+
+    /// Index of the first bone with role `role`.
+    pub fn find_role(&self, role: &str) -> Option<u16> {
+        self.bones
+            .iter()
+            .position(|b| b.role.as_deref() == Some(role))
             .map(|i| i as u16)
     }
 

@@ -672,6 +672,9 @@ fn build_document(
                 .local_bind(i)
                 .ok_or_else(|| GltfError::Invalid(format!("bone {i} bind not invertible")))?;
             let mut n = json!({ "name": b.name });
+            if let Some(role) = &b.role {
+                n["extras"] = json!({ ROLE_EXTRA: role });
+            }
             let posed = opts
                 .pose_clip
                 .as_ref()
@@ -1244,6 +1247,10 @@ fn build_document(
     }
     Ok((doc, bin.data, stats))
 }
+
+/// A joint's role ([`Bone::role`](crate::skin::Bone::role)): the joint
+/// node's `extras.role`, written and read back.
+const ROLE_EXTRA: &str = "role";
 
 /// glTF has no UV seams: meshforge writes an object's marked seams as
 /// `mesh.extras.meshforge_seams`, a flat list of glTF vertex index pairs
@@ -2163,10 +2170,16 @@ impl<'a> Ctx<'a> {
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("joint{k}"));
+                let role = nodes[node]
+                    .get("extras")
+                    .and_then(|x| x.get(ROLE_EXTRA))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 sk.bones.push(crate::skin::Bone {
                     name,
                     parent: par,
                     bind,
+                    role,
                 });
             }
             joint_maps.push(map);

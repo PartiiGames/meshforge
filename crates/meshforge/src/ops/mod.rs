@@ -59,6 +59,8 @@ pub mod cloth;
 mod corner_normals;
 #[cfg(feature = "decimate")]
 pub mod decimate;
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+pub mod creature;
 mod displace;
 mod dissolve;
 mod extrude;
