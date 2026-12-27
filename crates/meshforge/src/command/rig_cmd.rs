@@ -451,7 +451,7 @@ impl Session {
     }
 
     /// Adds a skeleton (undoable). `name` is checked by the caller.
-    fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
+    pub(super) fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
         tx.push(Saved::Skeleton {
             name: name.into(),
             index: self.skeletons.len(),
