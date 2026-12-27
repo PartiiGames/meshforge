@@ -278,7 +278,7 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
                 apply(s, vec![json!({"op":"undo","steps":undo})])?;
                 let mut extra = json!({
                     "joints": s.skeleton("rig").map_or(0, |k| k.len()),
-                    "constraints": s.object("m").and_then(|o| o.pose.as_ref()).map_or(0, |p| p.constraints.len()),
+                    "constraints": s.object("m").and_then(|o| o.pose()).map_or(0, |p| p.constraints.len()),
                     "frames": last + 1,
                     "keys": out["result"]["action"]["keys"],
                     "warnings": out["result"]["warnings"],

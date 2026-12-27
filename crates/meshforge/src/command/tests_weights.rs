@@ -1059,7 +1059,7 @@ fn adjust_levels_inverts_and_quantizes() {
     }
     assert!(r["weights"]["added"].as_u64().unwrap() > 0, "{r}");
     ok(&mut s, json!({"op":"undo"}));
-    ok(&mut s, json!({"op":"weights_adjust","object":"bar","steps":2,"normalize":true}));
+    ok(&mut s, json!({"op":"weights_adjust","object":"bar","steps":2}));
     assert!(on(&s, 1).iter().all(|x| [0.0, 0.5, 1.0].contains(&x.1)));
     // A layer: a mask inverted.
     ok(&mut s, json!({"op":"vertex_group_add","object":"bar","group":"mask"}));

@@ -1112,7 +1112,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // (constraints): native with and without rayon and wasm32 agree.
     ("rig/constraints", 0xd6829a8ee3b1ee9b, 0xd6829a8ee3b1ee9b),
     // Weight levels, quantize and mirror (constraints): the same.
-    ("rig/weights_mirror", 0, 0),
+    ("rig/weights_mirror", 0xa91919d1adbc4b22, 0xa91919d1adbc4b22),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.
