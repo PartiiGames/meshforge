@@ -1143,13 +1143,23 @@ fn expected(name: &str) -> Option<u64> {
 fn weights_bit_identical_across_runs_and_threads() {
     let print = std::env::var_os("MESHFORGE_PRINT_HASHES").is_some();
     // MESHFORGE_DET_CASES=a,b: only the cases whose names start with one
-    // of these (slow emulated targets); unset runs every case.
+    // of these (slow emulated targets); unset runs every case. Every name
+    // must match a case, and a filtered run prints a SKIP line, which the
+    // merge gate refuses.
     let only: Option<Vec<String>> = std::env::var("MESHFORGE_DET_CASES")
         .ok()
-        .map(|v| v.split(',').map(str::to_string).collect());
+        .map(|v| v.split(',').map(|n| n.trim().to_string()).collect());
+    let all = cases();
+    let total = all.len();
+    for n in only.iter().flatten() {
+        assert!(
+            !n.is_empty() && all.iter().any(|c| c.name.starts_with(n.as_str())),
+            "MESHFORGE_DET_CASES: '{n}' matches no case"
+        );
+    }
     let mut mismatched = Vec::new();
     let mut ran = 0;
-    for c in cases() {
+    for c in all {
         if only.as_ref().is_some_and(|o| !o.iter().any(|p| c.name.starts_with(p.as_str()))) {
             continue;
         }
@@ -1175,7 +1185,9 @@ fn weights_bit_identical_across_runs_and_threads() {
             }
         }
     }
-    assert!(ran > 0, "MESHFORGE_DET_CASES matched no case");
+    if only.is_some() {
+        eprintln!("\nSKIP determinism: ran {ran} of {total} cases (MESHFORGE_DET_CASES)");
+    }
     assert!(
         mismatched.is_empty(),
         "weights changed (if deliberate, update EXPECTED):\n{}",

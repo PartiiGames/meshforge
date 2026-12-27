@@ -26,7 +26,7 @@ For game code written against rc.1, the short upgrade guide is
   (23.5 -> 15.8 ms; Blender 19.1 ms) and nearest 1.16x -> 1.29x (67.9 ->
   60.9 ms; Blender 78.8 ms), the branch winning 5 of 5 rounds on both.
   Ratios vary by machine: the entry below measured 0.96x for the same
-  main code on another VM. Peak memory: project 5.0 vs Blender's 7.7 MiB
+  main code on another VM. Peak memory: project 5.0 vs Blender's 8.4 MiB
   (the box pairs add 0.4 MiB); nearest 4.5 vs Blender's 4.0 MiB, higher
   than Blender's and unchanged by this work.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
