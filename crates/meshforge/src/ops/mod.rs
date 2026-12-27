@@ -162,8 +162,10 @@ pub use join::{join_meshes, JoinError};
     feature = "decimate"
 ))]
 pub use knife::{
-    knife_project, knife_project_mesh, knife_surface, predict_knife_faces, KnifeEnds, KnifeError,
-    KnifeOptions, KnifeProjectOptions, KnifeResult, MAX_KNIFE_POINTS,
+    knife_project, knife_project_mesh, knife_surface, predict_knife_faces,
+    predict_knife_surface_faces, KnifeEnds, KnifeError,
+    KnifeOptions, KnifeProjectOptions, KnifeResult, MAX_KNIFE_CROSSINGS,
+    MAX_KNIFE_PIECES, MAX_KNIFE_POINTS,
 };
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};
 #[cfg(feature = "command")]

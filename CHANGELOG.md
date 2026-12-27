@@ -24,7 +24,12 @@ For game code written against rc.1, the short upgrade guide is
   `ops::{knife_surface, knife_project, knife_project_mesh}`): cut faces
   along a line over the surface or projected along a direction, or along
   another object's outline; through vertices, along edges, ending inside
-  faces (trimmed or extended), visible faces only or the whole mesh.
+  faces (`ends`: trimmed back, extended to the outline, or kept with
+  `join` and a helper edge), visible faces only or the whole mesh. A piece
+  of the line that is half hidden is cut whole or not at all, by its
+  middle. Lines over 1,048,576 pieces or 262,144 self-crossings are
+  refused (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`) before the object
+  is touched. Fuzz target `knife`.
 - **Bridge**: open edge chains (`chains`), curved bands (`interpolation`
   path or surface with `smoothness`), `profile`, `merge`, and cuts between
   loops of different sizes. `ops::BridgeOptions` has new fields (use
@@ -34,6 +39,13 @@ For game code written against rc.1, the short upgrade guide is
   three or more edges (it skipped them), and `limited_dissolve` takes
   `delimit` (normal, material, seam, sharp, uv;
   `ops::limited_dissolve_with`).
+- **Changed output: dissolving at an open border keeps UVs** (`dissolve`
+  with faces, edges or vertices, `limited_dissolve` and their `ops`): where
+  the outline of a merged face ran along an open border, its corners there
+  came back with UV (0, 0) and all other corner values zeroed, and border
+  seams and sharp marks were lost. They now keep what they had, as the
+  docs always said. Topology, positions and faces away from open borders
+  are unchanged. The pin `edit/ops` moved for this.
 
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and

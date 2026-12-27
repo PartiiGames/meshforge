@@ -4054,7 +4054,9 @@ left of the first edge seen from outside. <code>even</code> keeps one distance t
 the positive neighbour (<code>flipped</code>: the negative one), so the chain takes
 that loop's shape. <code>clamp</code> (default true) stops at the neighbours.
 UVs, colours, skin weights and shape keys stay where they are on the
-surface (<code>correct_uv</code>, default true), on each side of a UV seam by itself.</p>
+surface (<code>correct_uv</code>, default true), on each side of a UV seam by itself.
+Colours stay in the range of the corners they come from, and a vertex
+keeps its integer layers.</p>
 <pre><code>[
   {"op":"create_primitive","kind":"grid","name":"panel","nx":4,"ny":4,"size_x":4,"size_y":4},
   {"op":"edge_slide","object":"panel","edges":[[2,7],[7,12],[12,17],[17,22]],"factor":0.5,"toward":[1,0,0]}
@@ -4086,7 +4088,12 @@ over the faces. With <code>direction</code> the line is projected as if drawn in
 view, onto the visible faces, or with <code>"through":true</code> onto every layer.
 Crossed edges are split and crossed faces divided; the line may pass
 through vertices, run along edges, turn inside faces and cross itself
-(<code>threshold</code>: how close counts as on; default 5 millionths of the size).
+(<code>threshold</code>: how close counts as on; default 5 millionths of the size, more
+far from the origin, where coordinates are coarser).
+Without <code>through</code>, each straight piece of the line within a face is cut
+whole or not at all, by whether its middle is hidden: a cut does not stop
+where something in front begins. The faces inside are selected the same
+way, by one point in each. Subdivide first where that is too coarse.
 An end inside a face is trimmed back to the last crossing; with
 <code>"ends":"extend"</code> it is carried straight on to the face's outline, and
 with <code>"join"</code> it stays where it is, joined to the outline by a helper edge.
@@ -4103,13 +4110,14 @@ faces keep their material.</p>
 <p>Result: <code>edges</code> along the line (new and existing), <code>new_vertices</code>,
 <code>new_faces</code>. Warnings: nothing cut, loose ends trimmed, faces that could
 not be cut. Errors: <code>invalid_argument</code> for <code>points</code> (fewer than 2, 3 when
-closed, over 65536, or a way over the surface that runs into an open
-border), <code>direction</code> (zero), <code>through</code> without <code>direction</code>, <code>threshold</code>.</p>
+closed, over 65536, a way over the surface that runs into an open
+border, or a line crossing faces over 1,048,576 or itself over 262,144
+times), <code>direction</code> (zero), <code>through</code> without <code>direction</code>, <code>threshold</code>.</p>
 <h3 id="knife_project">knife_project</h3>
 <p>Cuts an object along another object's outline seen along <code>direction</code>,
 like Blender's Knife Project: an open cutter's border edges, a closed
 one's silhouette. <code>through</code> cuts every layer instead of only the visible
-one. The faces inside the outline are selected (ready to extrude, tag or
+one (piece by piece, as in <code>knife</code>). The faces inside the outline are selected (ready to extrude, tag or
 delete) and the cutter stays.</p>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"door","size":[1,2,0.1]},
@@ -4118,8 +4126,8 @@ delete) and the cutter stays.</p>
   {"op":"knife_project","object":"door","cutter":"window","direction":[0,0,-1],"through":true}
 ]</code></pre>
 <p>Result as for <code>knife</code>. Errors: <code>object_not_found</code>; <code>invalid_argument</code> for
-<code>cutter</code> (the object itself, or nothing to see from there), <code>direction</code>
-and <code>threshold</code>.</p>
+<code>cutter</code> (the object itself, nothing to see from there, or an outline over
+65536 edges or as complex as <code>knife</code> refuses), <code>direction</code> and <code>threshold</code>.</p>
 <h3 id="bridge">bridge</h3>
 <p>Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (<code>"loops":[a, b]</code>), or leave

@@ -5870,6 +5870,8 @@ the positive neighbour (`flipped`: the negative one), so the chain takes
 that loop's shape. `clamp` (default true) stops at the neighbours.
 UVs, colours, skin weights and shape keys stay where they are on the
 surface (`correct_uv`, default true), on each side of a UV seam by itself.
+Colours stay in the range of the corners they come from, and a vertex
+keeps its integer layers.
 
 ```json
 [
@@ -5913,7 +5915,12 @@ over the faces. With `direction` the line is projected as if drawn in that
 view, onto the visible faces, or with `"through":true` onto every layer.
 Crossed edges are split and crossed faces divided; the line may pass
 through vertices, run along edges, turn inside faces and cross itself
-(`threshold`: how close counts as on; default 5 millionths of the size).
+(`threshold`: how close counts as on; default 5 millionths of the size, more
+far from the origin, where coordinates are coarser).
+Without `through`, each straight piece of the line within a face is cut
+whole or not at all, by whether its middle is hidden: a cut does not stop
+where something in front begins. The faces inside are selected the same
+way, by one point in each. Subdivide first where that is too coarse.
 An end inside a face is trimmed back to the last crossing; with
 `"ends":"extend"` it is carried straight on to the face's outline, and
 with `"join"` it stays where it is, joined to the outline by a helper edge.
@@ -5937,15 +5944,16 @@ faces keep their material.
 Result: `edges` along the line (new and existing), `new_vertices`,
 `new_faces`. Warnings: nothing cut, loose ends trimmed, faces that could
 not be cut. Errors: `invalid_argument` for `points` (fewer than 2, 3 when
-closed, over 65536, or a way over the surface that runs into an open
-border), `direction` (zero), `through` without `direction`, `threshold`.
+closed, over 65536, a way over the surface that runs into an open
+border, or a line crossing faces over 1,048,576 or itself over 262,144
+times), `direction` (zero), `through` without `direction`, `threshold`.
 
 ### knife_project
 
 Cuts an object along another object's outline seen along `direction`,
 like Blender's Knife Project: an open cutter's border edges, a closed
 one's silhouette. `through` cuts every layer instead of only the visible
-one. The faces inside the outline are selected (ready to extrude, tag or
+one (piece by piece, as in `knife`). The faces inside the outline are selected (ready to extrude, tag or
 delete) and the cutter stays.
 
 ```json
@@ -5958,8 +5966,8 @@ delete) and the cutter stays.
 ```
 
 Result as for `knife`. Errors: `object_not_found`; `invalid_argument` for
-`cutter` (the object itself, or nothing to see from there), `direction`
-and `threshold`.
+`cutter` (the object itself, nothing to see from there, or an outline over
+65536 edges or as complex as `knife` refuses), `direction` and `threshold`.
 
 ### bridge
 

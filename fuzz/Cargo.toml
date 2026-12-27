@@ -159,3 +159,10 @@ path = "fuzz_targets/cut.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "knife"
+path = "fuzz_targets/knife.rs"
+test = false
+doc = false
+bench = false

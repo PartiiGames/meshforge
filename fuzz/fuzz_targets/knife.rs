@@ -1,0 +1,136 @@
+//! Knife cuts (over the surface, projected, by another mesh's outline) on
+//! small primitives and on ones with merged, concave faces, moved up to far
+//! from the origin, with arbitrary points, ends and thresholds. Checks after
+//! every cut: the mesh validates and is NaN-free, a closed mesh stays
+//! closed, a refused cut changes nothing, no flat mesh's face turns over,
+//! its area stays, and the prediction the budget uses is an upper bound.
+#![no_main]
+
+mod common;
+
+use common::{any_primitive, check_mesh, closed_primitive, is_closed, subset, transform, Bytes};
+use libfuzzer_sys::fuzz_target;
+use meshforge::ops::{
+    dissolve_faces, knife_project, knife_project_mesh, knife_surface, predict_knife_faces,
+    predict_knife_surface_faces, KnifeEnds, KnifeOptions, KnifeProjectOptions,
+};
+use meshforge::{FaceId, Mesh};
+
+/// Sum of the faces' areas along +Z, and the least of them.
+fn areas(m: &Mesh) -> (f64, f64) {
+    m.faces().fold((0.0, f64::INFINITY), |(s, lo), f| {
+        let z = 0.5 * m.face_newell(f)[2] as f64;
+        (s + z, lo.min(z))
+    })
+}
+
+fuzz_target!(|data: &[u8]| {
+    let mut b = Bytes::new(data);
+    // Every other input is a flat grid, where turned-over faces show.
+    let flat = b.bool();
+    let mut m = if flat {
+        Mesh::grid(1 + b.below(6) as u32, 1 + b.below(6) as u32, 2.0, 2.0)
+    } else {
+        any_primitive(&mut b)
+    };
+    if b.bool() {
+        let fs: Vec<FaceId> = m.faces().collect();
+        let some: Vec<FaceId> = subset(&mut b, fs.len())
+            .into_iter()
+            .map(|i| fs[i])
+            .collect();
+        dissolve_faces(&mut m, &some);
+    }
+    if !flat && b.bool() {
+        transform(&mut m, &mut b);
+    }
+    let far = [0.0, 0.0, 100.0, 30_000.0][b.u8() as usize % 4];
+    for p in m.positions_mut() {
+        p[0] += far;
+        p[1] -= 0.5 * far;
+    }
+    check_mesh(&m, "input");
+    for step in 0..1 + b.below(3) {
+        let Some(bb) = m
+            .bounding_box()
+            .filter(|_| (1..4000).contains(&m.num_faces()))
+        else {
+            return;
+        };
+        let (c, s) = (
+            bb.center(),
+            bb.size().iter().fold(1e-3f32, |a, &x| a.max(x)),
+        );
+        let n = 2 + b.below(12);
+        let pts: Vec<[f32; 3]> = (0..n)
+            .map(|_| std::array::from_fn(|k| c[k] + s * b.finite_in(-0.6, 0.6)))
+            .collect();
+        let closed = b.bool();
+        let ends = [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join][b.u8() as usize % 3];
+        let threshold = b.bool().then(|| s * b.finite_in(0.0, 0.01));
+        let dir = if flat {
+            [0.0, 0.0, -1.0]
+        } else {
+            std::array::from_fn(|_| b.finite_in(-1.0, 1.0))
+        };
+        let o = KnifeProjectOptions {
+            direction: dir,
+            through: b.bool(),
+            closed,
+            ends,
+            threshold,
+        };
+        let over = KnifeOptions {
+            closed,
+            ends,
+            threshold,
+        };
+        let kind = b.u8() % 3;
+        let what = format!("step {step} kind {kind} {o:?} {pts:?}");
+        let before = m.clone();
+        let (most, r) = match kind {
+            0 => (
+                predict_knife_surface_faces(&m, &pts, &over),
+                knife_surface(&mut m, &pts, &over),
+            ),
+            1 => (
+                predict_knife_faces(&m, Ok(&pts), &o),
+                knife_project(&mut m, &pts, &o),
+            ),
+            _ => {
+                let mut cutter = closed_primitive(&mut b);
+                for p in cutter.positions_mut() {
+                    for k in 0..3 {
+                        p[k] = c[k] + s * 0.4 * p[k];
+                    }
+                }
+                (
+                    predict_knife_faces(&m, Err(&cutter), &o),
+                    knife_project_mesh(&mut m, &cutter, &o),
+                )
+            }
+        };
+        match r {
+            Err(_) => assert_eq!(m, before, "{what}: a refused cut changed the mesh"),
+            Ok(_) => {
+                check_mesh(&m, &what);
+                assert!(!is_closed(&before) || is_closed(&m), "{what}: opened");
+                let most = most.expect("a cut that works is predicted");
+                assert!(
+                    m.num_faces() as u64 <= most,
+                    "{what}: {} > {most}",
+                    m.num_faces()
+                );
+                // (A wide threshold moves the line, and with it slivers.)
+                if flat && threshold.is_none() {
+                    let ((a, _), (z, lo)) = (areas(&before), areas(&m));
+                    let tol = 1e-3 + 1e-5 * far as f64;
+                    assert!(
+                        lo > -tol && (z - a).abs() < 4.0 * tol,
+                        "{what}: {a} -> {z}, least {lo}"
+                    );
+                }
+            }
+        }
+    }
+});

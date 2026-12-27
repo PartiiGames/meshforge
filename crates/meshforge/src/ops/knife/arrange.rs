@@ -7,7 +7,7 @@ use super::super::poly2::{
     blend_into, blend_vertex, cross2, dot2, len2, lerp2, mean_value, nearest_on_seg,
     point_in_polygon, seg_cross, sub2, P2,
 };
-use super::{End, KnifeEnds, KnifeResult, Piece};
+use super::{End, KnifeEnds, KnifeError, KnifeResult, Piece, Work};
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::{length, normalize};
 use crate::mesh::{Mesh, NONE};
@@ -47,13 +47,50 @@ fn pos64(mesh: &Mesh, v: u32) -> [f64; 3] {
     mesh.pos[v as usize].map(|x| x as f64)
 }
 
-/// Splits `mesh` along `pieces` (`inside` of the result is left empty).
-pub(super) fn apply(mesh: &mut Mesh, pieces: &[Piece], thr: f64, ends: KnifeEnds) -> KnifeResult {
-    let mut res = KnifeResult::default();
+/// Splits `mesh` along `pieces` (`inside` of the result is left empty). A
+/// refused cut leaves the mesh as it was.
+pub(super) fn apply(
+    mesh: &mut Mesh,
+    pieces: &[Piece],
+    thr: f64,
+    ends: KnifeEnds,
+) -> Result<KnifeResult, KnifeError> {
     let mut pieces = pieces.to_vec();
     if ends == KnifeEnds::Extend {
-        extend_ends(mesh, &mut pieces, thr);
+        extend_ends(mesh, &mut pieces, thr, &mut Work::new())?;
     }
+    // Only many pieces in one face can use up the work: then a copy to go
+    // back to is made. A few per face are cut without a limit.
+    let mut order: Vec<u32> = (0..pieces.len() as u32)
+        .filter(|&k| !pieces[k as usize].along)
+        .collect();
+    order.sort_by_key(|&k| pieces[k as usize].face);
+    let heavy = order
+        .chunk_by(|&a, &b| pieces[a as usize].face == pieces[b as usize].face)
+        .any(|c| c.len() > 16);
+    let back = heavy.then(|| mesh.clone());
+    let work = if heavy {
+        Work::new()
+    } else {
+        Work::unlimited()
+    };
+    let r = apply_pieces(mesh, &pieces, &order, thr, ends, work);
+    if let (Err(_), Some(back)) = (&r, back) {
+        *mesh = back;
+    }
+    r
+}
+
+/// [`apply`] for the pieces `order` (sorted by face) and those along edges.
+fn apply_pieces(
+    mesh: &mut Mesh,
+    pieces: &[Piece],
+    order: &[u32],
+    thr: f64,
+    ends: KnifeEnds,
+    mut work: Work,
+) -> Result<KnifeResult, KnifeError> {
+    let mut res = KnifeResult::default();
     // Edge splits, points within the threshold being one.
     let mut cuts: Vec<(u32, f64)> = pieces
         .iter()
@@ -117,34 +154,86 @@ pub(super) fn apply(mesh: &mut Mesh, pieces: &[Piece], thr: f64, ends: KnifeEnds
         }
     };
     // Pieces along edges only mark them.
-    let mut along: Vec<(u32, u32)> = Vec::new();
-    let mut order: Vec<u32> = Vec::new();
-    for (k, p) in pieces.iter().enumerate() {
-        if p.along {
-            if let (Some(a), Some(b)) = (vertex(p.a), vertex(p.b)) {
-                along.push((a, b));
-            }
-        } else {
-            order.push(k as u32);
-        }
-    }
-    order.sort_by_key(|&k| pieces[k as usize].face);
-    let mut i = 0;
-    while i < order.len() {
-        let f = pieces[order[i] as usize].face;
-        let mut own: Vec<Piece> = Vec::new();
-        while i < order.len() && pieces[order[i] as usize].face == f {
-            own.push(pieces[order[i] as usize]);
-            i += 1;
-        }
-        cut_face(mesh, f, &own, &vertex, thr, ends, &mut res);
+    let along: Vec<(u32, u32)> = pieces
+        .iter()
+        .filter(|p| p.along)
+        .filter_map(|p| Some((vertex(p.a)?, vertex(p.b)?)))
+        .collect();
+    for c in order.chunk_by(|&a, &b| pieces[a as usize].face == pieces[b as usize].face) {
+        let own: Vec<Piece> = c.iter().map(|&k| pieces[k as usize]).collect();
+        cut_face(
+            mesh,
+            own[0].face,
+            &own,
+            &vertex,
+            thr,
+            ends,
+            &mut work,
+            &mut res,
+        )?;
     }
     for (a, b) in along {
         mark_run(mesh, a, b, &mut res.cut_edges);
     }
     res.cut_edges.sort_unstable();
     res.cut_edges.dedup();
-    res
+    Ok(res)
+}
+
+/// Where an end lies.
+fn end_point(mesh: &Mesh, x: End) -> [f64; 3] {
+    match x {
+        End::Vert(v) => pos64(mesh, v),
+        End::Edge { e, t } => edge_point(mesh, e, t),
+        End::Inside { pos, .. } => pos,
+    }
+}
+
+/// At most how many faces cutting along `pieces` leaves: each piece, each
+/// crossing of two and each end of one on another adds at most one (a helper
+/// edge is paid for by the corner it starts at).
+pub(super) fn count_faces(
+    mesh: &Mesh,
+    mut pieces: Vec<Piece>,
+    thr: f64,
+    ends: KnifeEnds,
+) -> Result<u64, KnifeError> {
+    let mut work = Work::new();
+    if ends == KnifeEnds::Extend {
+        extend_ends(mesh, &mut pieces, thr, &mut work)?;
+    }
+    pieces.retain(|p| !p.along);
+    pieces.sort_by_key(|p| p.face);
+    let before = work.crossings;
+    for c in pieces.chunk_by(|a, b| a.face == b.face) {
+        let Some(frame) = (c.len() > 1).then(|| Frame::of(mesh, c[0].face)).flatten() else {
+            continue;
+        };
+        // Ends that are one point are one node, as in the cut.
+        let mut ids: HashMap<(u32, u32, u64), u32> = HashMap::new();
+        let mut pts: Vec<P2> = Vec::with_capacity(c.len() + 1);
+        let mut id = |x: End| {
+            let key = match x {
+                End::Vert(v) => (0, v, 0),
+                End::Edge { e, t } => (1, e, t.to_bits()),
+                End::Inside { key, .. } => (2, key, 0),
+            };
+            *ids.entry(key).or_insert_with(|| {
+                pts.push(frame.p(end_point(mesh, x)));
+                pts.len() as u32 - 1
+            })
+        };
+        let segs: Vec<(u32, u32)> = c.iter().map(|p| (id(p.a), id(p.b))).collect();
+        let (lo, hi) = pts.iter().fold((pts[0], pts[0]), |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        });
+        let eps = 2.0 * thr.max(1e-7 * len2(sub2(hi, lo)));
+        split_segments(&mut pts, &segs, eps, &mut work)?;
+    }
+    Ok((mesh.num_faces() + pieces.len()) as u64 + before - work.crossings)
 }
 
 /// Adds the edges from `a` to `b` where they are joined by one edge or by a
@@ -180,10 +269,18 @@ fn mark_run(mesh: &Mesh, a: u32, b: u32, out: &mut Vec<EdgeId>) {
 }
 
 /// Adds a piece from every loose end inside a face straight on to the
-/// face's outline.
-fn extend_ends(mesh: &Mesh, pieces: &mut Vec<Piece>, thr: f64) {
+/// face's outline. An end on another piece (a line back at its first point,
+/// a point given twice) is not loose.
+fn extend_ends(
+    mesh: &Mesh,
+    pieces: &mut Vec<Piece>,
+    thr: f64,
+    work: &mut Work,
+) -> Result<(), KnifeError> {
     let mut uses: HashMap<(u32, u32), u32> = HashMap::new();
-    for p in pieces.iter() {
+    let mut of_face: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (k, p) in pieces.iter().enumerate() {
+        of_face.entry(p.face).or_default().push(k as u32);
         for x in [p.a, p.b] {
             if let End::Inside { key, .. } = x {
                 *uses.entry((p.face, key)).or_default() += 1;
@@ -191,7 +288,7 @@ fn extend_ends(mesh: &Mesh, pieces: &mut Vec<Piece>, thr: f64) {
         }
     }
     let mut add = Vec::new();
-    for p in pieces.iter() {
+    for (k, p) in pieces.iter().enumerate() {
         for (x, y) in [(p.a, p.b), (p.b, p.a)] {
             let End::Inside { key, pos } = x else {
                 continue;
@@ -202,12 +299,16 @@ fn extend_ends(mesh: &Mesh, pieces: &mut Vec<Piece>, thr: f64) {
             let Some(fr) = Frame::of(mesh, p.face) else {
                 continue;
             };
-            let from = match y {
-                End::Vert(v) => pos64(mesh, v),
-                End::Edge { e, t } => edge_point(mesh, e, t),
-                End::Inside { pos, .. } => pos,
-            };
-            let (a, b) = (fr.p(from), fr.p(pos));
+            let (a, b) = (fr.p(end_point(mesh, y)), fr.p(pos));
+            let own = &of_face[&p.face];
+            work.step(own.len() + mesh.face_degree(FaceId(p.face)))?;
+            if own.iter().any(|&o| {
+                let q = pieces[o as usize];
+                let [c, d] = [q.a, q.b].map(|x| fr.p(end_point(mesh, x)));
+                o as usize != k && nearest_on_seg(c, d, b).1 <= thr
+            }) {
+                continue;
+            }
             let d = sub2(b, a);
             let l = len2(d);
             if l <= 0.0 {
@@ -255,6 +356,7 @@ fn extend_ends(mesh: &Mesh, pieces: &mut Vec<Piece>, thr: f64) {
         }
     }
     pieces.extend(add);
+    Ok(())
 }
 
 /// The point at fraction `t` of edge `e`.
@@ -267,7 +369,12 @@ pub(super) fn edge_point(mesh: &Mesh, e: u32, t: f64) -> [f64; 3] {
 /// Splits the segments `segs` (index pairs into `pts`) where they meet:
 /// ends and crossings within `eps` of a segment split it. New crossing
 /// points are appended to `pts`. Returns the parts, each once, sorted.
-pub(super) fn split_segments(pts: &mut Vec<P2>, segs: &[(u32, u32)], eps: f64) -> Vec<(u32, u32)> {
+pub(super) fn split_segments(
+    pts: &mut Vec<P2>,
+    segs: &[(u32, u32)],
+    eps: f64,
+    work: &mut Work,
+) -> Result<Vec<(u32, u32)>, KnifeError> {
     let mut order: Vec<u32> = (0..segs.len() as u32).collect();
     let span = |s: (u32, u32), k: usize| {
         let (a, b) = (pts[s.0 as usize][k], pts[s.1 as usize][k]);
@@ -286,6 +393,7 @@ pub(super) fn split_segments(pts: &mut Vec<P2>, segs: &[(u32, u32)], eps: f64) -
         let i = i as usize;
         for &j in &order[o + 1..] {
             let j = j as usize;
+            work.step(1)?;
             if xs[j].0 > xs[i].1 {
                 break;
             }
@@ -304,6 +412,7 @@ pub(super) fn split_segments(pts: &mut Vec<P2>, segs: &[(u32, u32)], eps: f64) -
                     if d <= eps {
                         touch = true;
                         if r > 0.0 && r < 1.0 {
+                            work.crossing()?;
                             on[k].push((r, n));
                         }
                     }
@@ -316,6 +425,8 @@ pub(super) fn split_segments(pts: &mut Vec<P2>, segs: &[(u32, u32)], eps: f64) -
             let (c, d) = (pts[sj.0 as usize], pts[sj.1 as usize]);
             if let Some((r, s)) = seg_cross(a, b, c, d) {
                 let q = lerp2(a, b, r);
+                work.crossing()?;
+                work.step(on[i].len() + on[j].len())?;
                 // A third segment through the same point uses its vertex.
                 let near = on[i]
                     .iter()
@@ -344,13 +455,19 @@ pub(super) fn split_segments(pts: &mut Vec<P2>, segs: &[(u32, u32)], eps: f64) -
     }
     out.sort_unstable();
     out.dedup();
-    out
+    Ok(out)
 }
 
 /// Makes points within `eps` of each other one (the lowest; the first
 /// `fixed` points never join each other): remaps `segs` and drops the ones
 /// left without length and the doubles.
-fn weld(pts: &[P2], segs: &mut Vec<(u32, u32)>, fixed: usize, eps: f64) {
+fn weld(
+    pts: &[P2],
+    segs: &mut Vec<(u32, u32)>,
+    fixed: usize,
+    eps: f64,
+    work: &mut Work,
+) -> Result<(), KnifeError> {
     let mut order: Vec<u32> = (0..pts.len() as u32).collect();
     order.sort_by(|&a, &b| {
         let (p, q) = (pts[a as usize], pts[b as usize]);
@@ -362,6 +479,7 @@ fn weld(pts: &[P2], segs: &mut Vec<(u32, u32)>, fixed: usize, eps: f64) {
         let p = pts[a as usize];
         for &b in &order[i + 1..] {
             let q = pts[b as usize];
+            work.step(1)?;
             if q[0] - p[0] > eps {
                 break;
             }
@@ -373,7 +491,7 @@ fn weld(pts: &[P2], segs: &mut Vec<(u32, u32)>, fixed: usize, eps: f64) {
         }
     }
     if !any {
-        return;
+        return Ok(());
     }
     // Lower ids are final before higher ones look them up.
     for i in 0..to.len() {
@@ -386,6 +504,7 @@ fn weld(pts: &[P2], segs: &mut Vec<(u32, u32)>, fixed: usize, eps: f64) {
     segs.retain(|s| s.0 != s.1);
     segs.sort_unstable();
     segs.dedup();
+    Ok(())
 }
 
 /// True if direction `d` points into the corner that runs counter-clockwise
@@ -429,7 +548,7 @@ impl Cutter<'_> {
     /// Splits the part of the face that the path (node ids; its ends are
     /// mesh vertices, the rest is new) runs through. Returns the path's
     /// edges, or `None` if it does not fit.
-    fn insert(&mut self, path: &[u32]) -> Option<Vec<EdgeId>> {
+    fn insert(&mut self, path: &[u32], work: &mut Work) -> Result<Option<Vec<EdgeId>>, KnifeError> {
         let (u, w) = (path[0] as usize, path[path.len() - 1] as usize);
         let (vu, vw) = (self.nodes[u].vert, self.nodes[w].vert);
         let mut path = path.to_vec();
@@ -439,7 +558,7 @@ impl Cutter<'_> {
                     |f: Option<FaceId>| f.is_some_and(|f| f.0 == self.f || f.0 >= self.first_new);
                 if own(self.mesh.face(h)) || own(self.mesh.face(h.twin())) {
                     // The outline already runs there.
-                    return Some(vec![h.edge()]);
+                    return Ok(Some(vec![h.edge()]));
                 }
                 // Joined outside this face: a vertex keeps the edges apart.
                 let p = lerp2(self.nodes[u].p, self.nodes[w].p, 0.5);
@@ -461,11 +580,17 @@ impl Cutter<'_> {
             let (n, p) = (m.he[h as usize ^ 1].from, m.he[x.prev as usize].from);
             let o = self.nodes[u].p;
             in_wedge(sub2(self.at[&n], o), d, sub2(self.at[&p], o))
-        })?;
+        });
+        let Some(hu) = hu else { return Ok(None) };
+        // (Splitting the face goes round it as well.)
+        let mut len = 0;
         let hw = m
             .loop_halfedges(crate::handles::HalfEdgeId(hu))
+            .inspect(|_| len += 4)
             .map(|h| h.0)
-            .find(|&h| m.he[h as usize].from == vw)?;
+            .find(|&h| m.he[h as usize].from == vw);
+        work.step(len + (path.len() - 2) * self.vs.len())?;
+        let Some(hw) = hw else { return Ok(None) };
         let (n0, _) = split_face(self.mesh, hu, hw);
         self.split = true;
         let mut cur = n0 ^ 1;
@@ -497,11 +622,12 @@ impl Cutter<'_> {
             cur = c;
             out.push(EdgeId(cur >> 1));
         }
-        Some(out)
+        Ok(Some(out))
     }
 }
 
 /// Splits face `f` along its pieces.
+#[allow(clippy::too_many_arguments)]
 fn cut_face(
     mesh: &mut Mesh,
     f: u32,
@@ -509,11 +635,12 @@ fn cut_face(
     vertex: &dyn Fn(End) -> Option<u32>,
     thr: f64,
     ends: KnifeEnds,
+    work: &mut Work,
     res: &mut KnifeResult,
-) {
+) -> Result<(), KnifeError> {
     let Some(frame) = Frame::of(mesh, f) else {
         res.skipped += pieces.len();
-        return;
+        return Ok(());
     };
     let hs: Vec<u32> = mesh.face_halfedges(FaceId(f)).map(|h| h.0).collect();
     let vs: Vec<u32> = hs.iter().map(|&h| mesh.he[h as usize].from).collect();
@@ -524,7 +651,7 @@ fn cut_face(
         if slot.insert(v, i as u32).is_some() {
             // An outline touching itself.
             res.skipped += pieces.len();
-            return;
+            return Ok(());
         }
     }
     let (mut lo, mut hi) = (poly[0], poly[0]);
@@ -557,9 +684,9 @@ fn cut_face(
             _ => res.skipped += 1,
         }
     }
-    weld(&pts, &mut segs, n, eps);
-    let mut edges = split_segments(&mut pts, &segs, eps);
-    weld(&pts, &mut edges, n, eps);
+    weld(&pts, &mut segs, n, eps, work)?;
+    let mut edges = split_segments(&mut pts, &segs, eps, work)?;
+    weld(&pts, &mut edges, n, eps, work)?;
     pos.resize(pts.len(), None);
     // Parts that are outline edges.
     let next = |i: u32| (i + 1) % n as u32;
@@ -621,7 +748,7 @@ fn cut_face(
     let mut kept = used.iter().map(|&u| !u);
     edges.retain(|_| kept.next().expect("one flag per edge"));
     if edges.is_empty() {
-        return;
+        return Ok(());
     }
     let mut adj = links(&edges);
     let mut used = vec![false; edges.len()];
@@ -658,19 +785,21 @@ fn cut_face(
         while i < done.len() {
             let u = done[i];
             i += 1;
+            work.step(1)?;
             for q in 0..adj[u as usize].len() {
                 let (v, k) = adj[u as usize][q];
                 if used[k as usize] {
                     continue;
                 }
-                let Some((path, along)) = find_path(u, v, k, &adj, &used, &is_done, &mut from)
+                let Some((path, along)) =
+                    find_path(u, v, k, &adj, &used, &is_done, &mut from, work)?
                 else {
                     continue;
                 };
                 for &e in &along {
                     used[e as usize] = true;
                 }
-                match c.insert(&path) {
+                match c.insert(&path, work)? {
                     Some(new) => {
                         // (A path with a helper edge is not all cut line.)
                         for (i, e) in new.iter().enumerate() {
@@ -691,7 +820,8 @@ fn cut_face(
         if progress {
             continue;
         }
-        let Some((a, b)) = helper(&pts, &edges, &used, &adj, &is_done, n, eps, &c.poly) else {
+        let Some((a, b)) = helper(&pts, &edges, &used, &adj, &is_done, n, eps, &c.poly, work)?
+        else {
             if used.iter().any(|u| !u) {
                 res.skipped += 1;
             }
@@ -708,10 +838,12 @@ fn cut_face(
     }
     res.split_faces += c.split as usize;
     res.new_vertices.append(&mut c.new_vertices);
+    Ok(())
 }
 
 /// The shortest way from done node `u` over edge `k` to `v` and on through
 /// new nodes and unused edges to another done node: its nodes and edges.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn find_path(
     u: u32,
     v: u32,
@@ -720,9 +852,10 @@ fn find_path(
     used: &[bool],
     is_done: &[bool],
     from: &mut [u32],
-) -> Option<(Vec<u32>, Vec<u32>)> {
+    work: &mut Work,
+) -> Result<Option<(Vec<u32>, Vec<u32>)>, KnifeError> {
     if is_done[v as usize] {
-        return Some((vec![u, v], vec![k]));
+        return Ok(Some((vec![u, v], vec![k])));
     }
     // Breadth first; `from[x]` is the edge x was reached by.
     let mut queue = vec![v];
@@ -732,6 +865,7 @@ fn find_path(
     'search: while i < queue.len() {
         let x = queue[i];
         i += 1;
+        work.step(adj[x as usize].len())?;
         for &(y, e) in &adj[x as usize] {
             if used[e as usize] || y == u {
                 continue;
@@ -769,7 +903,7 @@ fn find_path(
     for x in queue {
         from[x as usize] = NONE;
     }
-    out
+    Ok(out)
 }
 
 /// An edge joining a part of the line that hangs on the mesh by one node or
@@ -785,7 +919,9 @@ fn helper(
     n: usize,
     eps: f64,
     poly: &[P2],
-) -> Option<(u32, u32)> {
+    work: &mut Work,
+) -> Result<Option<(u32, u32)>, KnifeError> {
+    work.step(pts.len() + edges.len())?;
     let mut seen = vec![false; pts.len()];
     let mut any = false;
     for start in 0..pts.len() {
@@ -833,24 +969,42 @@ fn helper(
             let left = adj[x as usize].iter().filter(|a| !used[a.1 as usize]);
             left.count() == 1
         };
+        let ends: Vec<u32> = (0..pts.len() as u32)
+            .filter(|&b| is_done[b as usize] && b != hook)
+            .collect();
         for pass in 0..3 {
-            let mut best: Option<(f64, u32, u32)> = None;
-            for &a in &part {
-                if pass == 0 && !loose(a) || pass == 1 && hooked(a) {
-                    continue;
-                }
-                for b in (0..pts.len() as u32).filter(|&b| is_done[b as usize] && b != hook) {
-                    let d = sub2(pts[a as usize], pts[b as usize]);
-                    let d = dot2(d, d);
-                    if best.is_none_or(|x| d < x.0) && clear(a, b) {
-                        best = Some((d, a, b));
+            let starts: Vec<u32> = part
+                .iter()
+                .copied()
+                .filter(|&a| !(pass == 0 && !loose(a) || pass == 1 && hooked(a)))
+                .collect();
+            // The nearest pair, then the next nearest, until one is clear.
+            let mut last: Option<(f64, usize)> = None;
+            loop {
+                work.step(starts.len() * ends.len())?;
+                let mut best: Option<(f64, usize)> = None;
+                for (i, &a) in starts.iter().enumerate() {
+                    for (j, &b) in ends.iter().enumerate() {
+                        let d = sub2(pts[a as usize], pts[b as usize]);
+                        let x = (dot2(d, d), i * ends.len() + j);
+                        // (A pair joined already did not help: not again.)
+                        if last.is_none_or(|l| x > l)
+                            && best.is_none_or(|b| x < b)
+                            && !adj[a as usize].iter().any(|y| y.0 == b)
+                        {
+                            best = Some(x);
+                        }
                     }
                 }
-            }
-            if let Some((_, a, b)) = best {
-                return Some((a, b));
+                let Some((_, k)) = best else { break };
+                let (a, b) = (starts[k / ends.len()], ends[k % ends.len()]);
+                work.step(edges.len() + 2 * n)?;
+                if clear(a, b) {
+                    return Ok(Some((a, b)));
+                }
+                last = best;
             }
         }
     }
-    (!any).then_some((NONE, NONE))
+    Ok((!any).then_some((NONE, NONE)))
 }

@@ -7,13 +7,25 @@ use super::{finite3, Saved, Session};
 use crate::mesh::Mesh;
 use crate::ops::{
     knife_project, knife_project_mesh, knife_surface, KnifeError, KnifeOptions,
-    KnifeProjectOptions, KnifeResult, MAX_KNIFE_POINTS,
+    KnifeProjectOptions, KnifeResult, MAX_KNIFE_CROSSINGS, MAX_KNIFE_PIECES, MAX_KNIFE_POINTS,
 };
 
 const DIRECTION_HINT: &str = "the way you look, e.g. [0, -1, 0] from above";
 
-fn knife_error(e: KnifeError) -> CommandError {
+fn knife_error(op: &str, e: KnifeError) -> CommandError {
     match e {
+        KnifeError::PointCount(n) if op == "knife_project" => CommandError::invalid_with(
+            "cutter",
+            format!("has an outline of {n} edges, at most {MAX_KNIFE_POINTS} are cut"),
+            format!("an outline of at most {MAX_KNIFE_POINTS} edges"),
+            "decimate or dissolve the cutter first",
+        ),
+        KnifeError::TooComplex => CommandError::invalid_with(
+            if op == "knife" { "points" } else { "cutter" },
+            KnifeError::TooComplex.to_string(),
+            format!("at most {MAX_KNIFE_PIECES} pieces and {MAX_KNIFE_CROSSINGS} self-crossings"),
+            "use a simpler line, or cut it in several steps",
+        ),
         KnifeError::PointCount(n) => CommandError::invalid_with(
             "points",
             format!("needs 2 to {MAX_KNIFE_POINTS} points (3 if closed), got {n}"),
@@ -128,7 +140,7 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let limit = self.max_faces();
         self.run_edit(tx, op, idx, |m| {
-            let r = cut(m).map_err(knife_error)?;
+            let r = cut(m).map_err(|e| knife_error(op, e))?;
             let n = m.num_faces() as u64;
             if n > limit && r.split_faces > 0 {
                 return Err(CommandError::BudgetExceeded {

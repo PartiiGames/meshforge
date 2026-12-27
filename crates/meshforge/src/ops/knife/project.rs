@@ -8,7 +8,7 @@ use super::super::poly2::{
 };
 use super::super::util::collect;
 use super::arrange::{edge_point, split_segments, Frame};
-use super::{along_edge, End, KnifeError, Piece, MAX_KNIFE_POINTS};
+use super::{along_edge, rounding, End, KnifeError, Piece, SharedWork, Work, MAX_KNIFE_POINTS};
 use crate::handles::FaceId;
 use crate::math::{dot, length, normalize, Point3, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -58,14 +58,14 @@ impl Hidden {
             .iter()
             .map(|t| t.map(|h| mesh.he[h.index()].from))
             .collect();
-        let size = mesh.bounding_box().map_or(1.0, |b| {
+        let near = mesh.bounding_box().map_or(1e-4, |b| {
             let d: Vec3 = std::array::from_fn(|k| b.max[k] - b.min[k]);
-            length(d)
+            (length(d) * 1e-4).max(8.0 * rounding(&b) as f32)
         });
         Hidden {
             bvh: Bvh::new(mesh.positions(), &tris),
             back: view.w.map(|x| -x),
-            near: size * 1e-4,
+            near,
         }
     }
     fn hides(&self, p: [f64; 3]) -> bool {
@@ -160,7 +160,10 @@ impl Outline {
         // Split the outlines where they cross; a part with the cutter on
         // both sides is not outline.
         let whole = Outline::new(pts.clone(), segs.clone(), true, thr);
-        let mut parts = split_segments(&mut pts, &segs, thr);
+        let mut parts = split_segments(&mut pts, &segs, thr, &mut Work::new())?;
+        if (parts.len() as u64).saturating_mul(whole.row_len()) > super::MAX_STEPS {
+            return Err(KnifeError::TooComplex);
+        }
         let keep: Vec<bool> = collect(parts.len(), |i| {
             let (a, b) = (pts[parts[i].0 as usize], pts[parts[i].1 as usize]);
             let d = sub2(b, a);
@@ -193,57 +196,104 @@ impl Outline {
                 }
             }
         }
-        let g = ((segs.len() as f64).sqrt().ceil() as usize).clamp(1, 256);
         let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-        let cell = if ext > 0.0 && ext.is_finite() {
-            ext / g as f64
-        } else {
-            1.0
-        };
         let mut o = Outline {
             pts,
             segs,
             closed,
             lo,
             hi,
-            cell,
-            g,
-            start: vec![0; g * g + 1],
+            cell: 1.0,
+            g: 1,
+            start: Vec::new(),
             ids: Vec::new(),
         };
-        let spans: Vec<Option<[usize; 4]>> = (0..o.segs.len())
-            .map(|k| {
-                let (a, b) = o.seg(k);
-                let l = [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad];
-                let h = [a[0].max(b[0]) + pad, a[1].max(b[1]) + pad];
-                o.cells(l, h)
-            })
-            .collect();
-        let each = |f: &mut dyn FnMut(usize, u32)| {
-            for (k, s) in spans.iter().enumerate() {
-                if let Some([x0, y0, x1, y1]) = *s {
-                    for y in y0..=y1 {
-                        for x in x0..=x1 {
-                            f(y * g + x, k as u32);
-                        }
-                    }
+        // As many cells as segments, or fewer when they are long: at most
+        // about 64 entries per segment.
+        let most = 64 * o.segs.len() as u64 + 4096;
+        let mut g = ((o.segs.len() as f64).sqrt().ceil() as usize).clamp(1, 256);
+        if !(ext > 0.0 && ext.is_finite()) {
+            g = 1;
+        }
+        let start = loop {
+            o.g = g;
+            o.cell = if g > 1 { ext / g as f64 } else { 1.0 };
+            let mut start = vec![0u32; g * g + 1];
+            let mut n = 0u64;
+            for k in 0..o.segs.len() {
+                o.walk(k, pad, |c| {
+                    start[c + 1] += 1;
+                    n += 1;
+                });
+                if n > most && g > 1 {
+                    break;
                 }
             }
+            if n <= most || g == 1 {
+                break start;
+            }
+            g = g.div_ceil(2);
         };
-        let mut start = vec![0u32; g * g + 1];
-        each(&mut |c, _| start[c + 1] += 1);
+        let mut start = start;
         for c in 0..g * g {
             start[c + 1] += start[c];
         }
         let mut at = start.clone();
         let mut ids = vec![0u32; start[g * g] as usize];
-        each(&mut |c, k| {
-            ids[at[c] as usize] = k;
-            at[c] += 1;
-        });
+        for k in 0..o.segs.len() {
+            o.walk(k, pad, |c| {
+                ids[at[c] as usize] = k as u32;
+                at[c] += 1;
+            });
+        }
         o.start = start;
         o.ids = ids;
         o
+    }
+
+    /// Calls `f` once with every cell segment `k` comes within `pad` of
+    /// (and a few around them).
+    fn walk(&self, k: usize, pad: f64, mut f: impl FnMut(usize)) {
+        let (a, b) = self.seg(k);
+        // Past any rounding of the coordinates and of the cell bounds.
+        let size = (self.lo.iter().chain(&self.hi)).fold(0.0f64, |s, x| s.max(x.abs()));
+        let pad = pad + 1e-6 * self.cell + 1e-12 * size;
+        let row = |y: f64| self.slot(y, 1);
+        let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+        let d = sub2(b, a);
+        for y in row(lo - pad)..=row(hi + pad) {
+            // The part of the segment in this row, by its x.
+            let (mut x0, mut x1) = (a[0].min(b[0]), a[0].max(b[0]));
+            if d[1] != 0.0 && hi > lo {
+                let at = |h: f64| a[0] + ((h - a[1]) / d[1]).clamp(0.0, 1.0) * d[0];
+                let bottom = self.lo[1] + y as f64 * self.cell - pad;
+                let (p, q) = (at(bottom), at(bottom + self.cell + 2.0 * pad));
+                // (The end rows reach on outwards.)
+                if y > 0 && y + 1 < self.g {
+                    (x0, x1) = (p.min(q), p.max(q));
+                }
+            }
+            for x in self.slot(x0 - pad, 0)..=self.slot(x1 + pad, 0) {
+                f(y * self.g + x);
+            }
+        }
+    }
+
+    /// The column (`k` 0) or row (1) of a coordinate, the outer ones
+    /// reaching on outwards.
+    fn slot(&self, x: f64, k: usize) -> usize {
+        (((x - self.lo[k]) / self.cell).max(0.0) as usize).min(self.g - 1)
+    }
+
+    /// Entries in one row of the grid on average: what an inside test costs.
+    pub(super) fn row_len(&self) -> u64 {
+        (self.ids.len() / self.g + 1) as u64
+    }
+
+    /// Entries in the grid.
+    #[cfg(test)]
+    pub(super) fn index_len(&self) -> usize {
+        self.ids.len()
     }
 
     fn seg(&self, k: usize) -> (P2, P2) {
@@ -260,8 +310,7 @@ impl Outline {
         {
             return None;
         }
-        let c =
-            |x: f64, k: usize| (((x - self.lo[k]) / self.cell).max(0.0) as usize).min(self.g - 1);
+        let c = |x: f64, k: usize| self.slot(x, k);
         Some([c(lo[0], 0), c(lo[1], 1), c(hi[0], 0), c(hi[1], 1)])
     }
 
@@ -312,8 +361,7 @@ impl Outline {
                 let at = a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
                 // A segment lies in several cells: count it where it
                 // crosses the ray's height.
-                let cx = (((at - self.lo[0]) / self.cell).max(0.0) as usize).min(self.g - 1);
-                if at > q[0] && cx == x {
+                if at > q[0] && self.slot(at, 0) == x {
                     n += f(k, b[1] > a[1]);
                 }
             }
@@ -336,15 +384,20 @@ pub(super) fn pieces(
     line: &Outline,
     hidden: Option<&Hidden>,
     thr: f64,
-) -> Vec<Piece> {
+) -> Result<Vec<Piece>, KnifeError> {
+    let work = SharedWork::default();
     let per_face: Vec<Vec<Piece>> = collect(mesh.f_he.len(), |f| {
         let mut out = Vec::new();
-        if mesh.f_he[f] != DEAD {
-            face_pieces(mesh, view, line, hidden, thr, f as u32, &mut out);
+        // (Over the limit nothing is kept.)
+        if mesh.f_he[f] != DEAD
+            && face_pieces(mesh, view, line, hidden, thr, f as u32, &work, &mut out).is_none()
+        {
+            out = Vec::new();
         }
         out
     });
-    per_face.into_iter().flatten().collect()
+    work.check()?;
+    Ok(per_face.into_iter().flatten().collect())
 }
 
 /// Vertices, 2D outline and its box, or `None` if the box misses `line`.
@@ -360,6 +413,8 @@ fn seen(mesh: &Mesh, view: &View, line: &Outline, f: u32, pad: f64) -> Option<[P
     line.cells(lo, hi).map(|_| [lo, hi])
 }
 
+/// `None` once `work` is used up.
+#[allow(clippy::too_many_arguments)]
 fn face_pieces(
     mesh: &Mesh,
     view: &View,
@@ -367,19 +422,20 @@ fn face_pieces(
     hidden: Option<&Hidden>,
     thr: f64,
     f: u32,
+    work: &SharedWork,
     out: &mut Vec<Piece>,
-) {
+) -> Option<()> {
     let Some([lo, hi]) = seen(mesh, view, line, f, thr) else {
-        return;
+        return Some(());
     };
     let mut near = Vec::new();
     line.near(lo, hi, &mut near);
     if near.is_empty() {
-        return;
+        return Some(());
     }
     let newell = mesh.face_newell(FaceId(f));
     if hidden.is_some() && !view.front(newell) {
-        return;
+        return Some(());
     }
     let hs: Vec<u32> = mesh.face_halfedges(FaceId(f)).map(|h| h.0).collect();
     let n = hs.len();
@@ -387,8 +443,7 @@ fn face_pieces(
     let poly: Vec<P2> = vs.iter().map(|&v| view.p(mesh.pos[v as usize])).collect();
     if area2(&poly).abs() <= 1e-6 * length(newell) as f64 {
         // Seen edge-on: the cut runs through it along the view.
-        edge_on_pieces(mesh, view, line, thr, f, &near, &hs, &vs, &poly, out);
-        return;
+        return edge_on_pieces(mesh, view, line, thr, f, &near, &hs, &vs, &poly, work, out);
     }
     let lift = |q: P2| -> [f64; 3] {
         let w = mean_value(&poly, q);
@@ -406,6 +461,8 @@ fn face_pieces(
         let (q0, q1) = line.seg(k as usize);
         let sl = len2(sub2(q1, q0));
         hits.clear();
+        let before = out.len();
+        work.add(4 * n as u64, 0).then_some(())?;
         for i in 0..n {
             let (s, d) = nearest_on_seg(q0, q1, poly[i]);
             on[i] = d <= thr;
@@ -460,6 +517,7 @@ fn face_pieces(
             _ => false,
         };
         hits.dedup_by(|b, a| same(a, b));
+        work.add((hits.len() * n) as u64, 0).then_some(())?;
         for w in hits.windows(2) {
             let m = lerp2(q0, q1, 0.5 * (w[0].0 + w[1].0));
             let along = along_edge(mesh, &hs, w[0].1, w[1].1);
@@ -476,7 +534,9 @@ fn face_pieces(
                 along,
             });
         }
+        work.add(0, (out.len() - before) as u64).then_some(())?;
     }
+    Some(())
 }
 
 /// Pieces through a face seen edge-on: where the line crosses it, a cut
@@ -492,10 +552,11 @@ fn edge_on_pieces(
     hs: &[u32],
     vs: &[u32],
     poly: &[P2],
+    work: &SharedWork,
     out: &mut Vec<Piece>,
-) {
+) -> Option<()> {
     let Some(frame) = Frame::of(mesh, f) else {
-        return;
+        return Some(());
     };
     let n = hs.len();
     // The line the face is seen as.
@@ -517,6 +578,8 @@ fn edge_on_pieces(
             continue;
         }
         hits.clear();
+        let before = out.len();
+        work.add(2 * n as u64, 0).then_some(())?;
         let on: Vec<bool> = (0..n)
             .map(|i| nearest_on_seg(q0, q1, poly[i]).1 <= thr)
             .collect();
@@ -537,6 +600,7 @@ fn edge_on_pieces(
             }
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        work.add((hits.len() * n) as u64, 0).then_some(())?;
         for x in hits.windows(2) {
             let m = lerp2(x[0].2, x[1].2, 0.5);
             let along = along_edge(mesh, hs, x[0].1, x[1].1);
@@ -549,7 +613,9 @@ fn edge_on_pieces(
                 });
             }
         }
+        work.add(0, (out.len() - before) as u64).then_some(())?;
     }
+    Some(())
 }
 
 /// Faces inside the closed outline, ascending.
@@ -598,27 +664,4 @@ pub(super) fn inside_faces(
         .filter(|&f| is_in[f])
         .map(|f| FaceId(f as u32))
         .collect()
-}
-
-/// How many times the line crosses edges of `mesh`.
-pub(super) fn crossings(mesh: &Mesh, view: &View, line: &Outline) -> u64 {
-    let per: Vec<u32> = collect(mesh.he.len() / 2, |e| {
-        let x = mesh.he[2 * e];
-        if x.from == DEAD {
-            return 0;
-        }
-        let a = view.p(mesh.pos[x.from as usize]);
-        let b = view.p(mesh.pos[mesh.he[2 * e + 1].from as usize]);
-        let lo = [a[0].min(b[0]), a[1].min(b[1])];
-        let hi = [a[0].max(b[0]), a[1].max(b[1])];
-        let mut near = Vec::new();
-        line.near(lo, hi, &mut near);
-        near.iter()
-            .filter(|&&k| {
-                let (c, d) = line.seg(k as usize);
-                seg_cross(a, b, c, d).is_some()
-            })
-            .count() as u32
-    });
-    per.iter().map(|&x| x as u64).sum::<u64>() + line.segs.len() as u64
 }

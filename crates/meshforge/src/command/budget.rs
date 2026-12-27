@@ -945,17 +945,34 @@ impl Session {
                         .hint("bisect a smaller mesh (decimate first), or clear one side"),
                 )
             }
-            // Over the surface only the line's own pieces are known here;
-            // the command checks the real count.
+            // Over the surface: a few points can cross faces but not each
+            // other much, and the command checks the real count, so the way
+            // is only followed here for longer lines.
             Command::Knife {
                 object,
                 points,
+                closed,
                 direction: None,
+                ends,
+                threshold,
                 ..
             } => {
                 let m = mesh(object)?;
-                let f = m.num_faces() as u64 + points.len() as u64;
-                Some(Prediction::grow(m, f).field("points").hint("decimate the object first"))
+                let f = if points.len() < 64 {
+                    m.num_faces() as u64
+                } else {
+                    let o = crate::ops::KnifeOptions {
+                        closed: *closed,
+                        ends: ends.unwrap_or_default().into(),
+                        threshold: *threshold,
+                    };
+                    crate::ops::predict_knife_surface_faces(m, points, &o)?
+                };
+                Some(
+                    Prediction::grow(m, f)
+                        .field("points")
+                        .hint("use a simpler line, or decimate the object first"),
+                )
             }
             Command::Knife {
                 object,
@@ -963,6 +980,7 @@ impl Session {
                 closed,
                 direction: Some(d),
                 through,
+                ends,
                 threshold,
                 ..
             } => {
@@ -971,8 +989,8 @@ impl Session {
                     direction: *d,
                     through: *through,
                     closed: *closed,
+                    ends: ends.unwrap_or_default().into(),
                     threshold: *threshold,
-                    ..Default::default()
                 };
                 let f = crate::ops::predict_knife_faces(m, Ok(points), &o)?;
                 Some(

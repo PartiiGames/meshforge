@@ -175,3 +175,59 @@ fn knife_refusals_and_budget() {
     );
     assert_eq!(e["code"], "budget_exceeded", "{e}");
 }
+
+/// Points of a star polygon {n/k} on the XY plane, where a grid primitive lies.
+fn star(n: u64, k: u64) -> Value {
+    (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * (i * k % n) as f64 / n as f64;
+            json!([0.4 * a.cos(), 0.4 * a.sin(), 0.0])
+        })
+        .collect()
+}
+
+/// Lines that cross themselves far more often than the session may hold
+/// faces are refused before the work, with the object untouched.
+#[test]
+fn self_crossing_lines_are_refused_early() {
+    for direction in [Value::Null, json!([0, 0, -1])] {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"grid","name":"g","nx":1,"ny":1}),
+        );
+        let mut c = json!({"op":"knife","object":"g","points":star(1001, 500),"closed":true});
+        if !direction.is_null() {
+            c["direction"] = direction;
+        }
+        let t = std::time::Instant::now();
+        err(&mut s, c, "points");
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    }
+}
+
+/// The error names the field `knife_project` has.
+#[test]
+fn a_cutter_with_too_long_an_outline() {
+    let mut s = boxed();
+    // 22,000 separate triangles: 66,000 border edges.
+    let pos: Vec<[f32; 3]> = (0..66_000)
+        .map(|i| {
+            [
+                (i / 3) as f32 + (i % 3 == 1) as u8 as f32 * 0.5,
+                (i % 3 == 2) as u8 as f32,
+                0.0,
+            ]
+        })
+        .collect();
+    let fs: Vec<Vec<u32>> = (0..22_000)
+        .map(|t| vec![3 * t, 3 * t + 1, 3 * t + 2])
+        .collect();
+    let m = Mesh::from_polygons(&pos, &fs).unwrap();
+    s.insert_object(&mut Vec::new(), "g".into(), m, None);
+    err(
+        &mut s,
+        json!({"op":"knife_project","object":"b","cutter":"g","direction":[0,0,-1]}),
+        "cutter",
+    );
+}

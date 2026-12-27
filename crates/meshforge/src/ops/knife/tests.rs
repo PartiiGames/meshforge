@@ -586,12 +586,437 @@ fn random_cuts_keep_the_surface() {
             };
             skipped += knife_project(&mut m, &p, &o).unwrap().skipped;
             if cut == 2 {
-                let _ = knife_surface(&mut m, &p, &KnifeOptions::default());
+                let r = knife_surface(&mut m, &p, &KnifeOptions::default());
+                skipped += r
+                    .unwrap_or_else(|e| panic!("round {round}: {e} ({p:?})"))
+                    .skipped;
             }
             m.validate().unwrap();
         }
-        let a: f32 = m.faces().map(|f| 0.5 * m.face_newell(f)[2]).sum();
-        assert!((a - 4.0).abs() < 1e-3, "round {round}: area {a}");
+        upright(&m, 4.0, &format!("round {round}"));
         assert_eq!(skipped, 0, "round {round}");
+    }
+}
+
+/// Every face the right way up by itself (a turned-over one would hide in
+/// the sum), the flat area kept.
+fn upright(m: &Mesh, area: f32, what: &str) {
+    m.validate().unwrap();
+    let mut a = 0.0;
+    for f in m.faces() {
+        let z = 0.5 * m.face_newell(f)[2];
+        // (Slivers thinner than f32 can tell may come out as nothing.)
+        assert!(z > -1e-6, "{what}: {f:?} is turned over: {z}");
+        a += z;
+    }
+    assert!((a - area).abs() < 1e-3, "{what}: area {a} vs {area}");
+}
+
+/// A star polygon {n/k}: every segment crosses 2 (k - 1) others.
+fn star(n: u32, k: u32, r: f64) -> Vec<Point3> {
+    (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * ((i as u64 * k as u64) % n as u64) as f64 / n as f64;
+            [(r * libm::cos(a)) as f32, (r * libm::sin(a)) as f32, 0.0]
+        })
+        .collect()
+}
+
+#[test]
+fn long_segments_do_not_fill_the_index() {
+    let view = project::View::new(DOWN.direction);
+    for (n, k) in [(4001, 2000), (4001, 1000), (4001, 1)] {
+        let o = project::Outline::from_points(&view, &star(n, k, 0.8), true, 1e-5);
+        let len = o.index_len();
+        assert!(len <= 64 * n as usize + 4096, "{{{n}/{k}}}: {len} entries");
+    }
+}
+
+/// An L: three quarters of a grid as one concave face.
+fn ell(n: u32) -> Mesh {
+    let mut m = grid(n);
+    let fs: Vec<FaceId> = m.faces().collect();
+    let mut keep = Vec::new();
+    for f in fs {
+        let (x, y) = m.face_vertices(f).fold((0.0, 0.0), |s, v| {
+            (s.0 + m.position(v)[0], s.1 + m.position(v)[1])
+        });
+        if x > 0.0 && y > 0.0 {
+            m.delete_face(f, true).unwrap();
+        } else {
+            keep.push(f);
+        }
+    }
+    crate::ops::dissolve_faces(&mut m, &keep);
+    assert_eq!(m.num_faces(), 1);
+    m
+}
+
+#[test]
+fn through_a_concave_corner() {
+    // Into the inner corner and on along the edge that starts there.
+    let mut m = ell(2);
+    let p = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+    let r = knife_surface(&mut m, &p, &KnifeOptions::default()).unwrap();
+    upright(&m, 3.0, "surface");
+    assert_eq!((m.num_faces(), r.skipped, r.trimmed), (2, 0, 0));
+    let mut m = ell(2);
+    let o = KnifeProjectOptions {
+        closed: false,
+        ..DOWN
+    };
+    knife_project(&mut m, &p, &o).unwrap();
+    upright(&m, 3.0, "project");
+    assert_eq!(m.num_faces(), 2);
+}
+
+/// Lines through faces with inner corners: random groups of a grid's faces
+/// merged, the grid still whole, so every way over it exists.
+#[test]
+fn random_cuts_through_concave_faces() {
+    let mut seed = 0x1234_5677u32;
+    let mut rnd = move |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % n
+    };
+    for round in 0..200 {
+        let mut m = grid(4);
+        for _ in 0..3 {
+            let fs: Vec<FaceId> = m.faces().collect();
+            let mut at = fs[rnd(fs.len() as u32) as usize];
+            let mut some = vec![at];
+            for _ in 0..4 {
+                let near: Vec<FaceId> = m
+                    .face_halfedges(at)
+                    .filter_map(|h| m.face(h.twin()))
+                    .collect();
+                at = near[rnd(near.len() as u32) as usize];
+                some.push(at);
+            }
+            crate::ops::dissolve_faces(&mut m, &some);
+        }
+        upright(&m, 4.0, "input");
+        // Every other round on a lattice: through corners, along edges.
+        let step = if round % 2 == 0 { 4 } else { 1000 };
+        let p: Vec<Point3> = (0..2 + rnd(4))
+            .map(|_| [0, 1].map(|_| rnd(2 * step + 1) as f32 / step as f32 - 1.0))
+            .map(|q| [q[0], q[1], 0.0])
+            .collect();
+        for over in [false, true] {
+            let mut c = m.clone();
+            let r = if over {
+                knife_surface(&mut c, &p, &KnifeOptions::default())
+            } else {
+                let o = KnifeProjectOptions {
+                    closed: false,
+                    ..DOWN
+                };
+                knife_project(&mut c, &p, &o)
+            };
+            let what = format!("round {round}, over {over}, {p:?}");
+            let r = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+            upright(&c, 4.0, &what);
+            assert_eq!(r.skipped, 0, "{what}");
+        }
+    }
+}
+
+/// A line that returns to its first point, given as that point again (or a
+/// point given twice), has no loose ends there.
+#[test]
+fn extending_a_line_that_closes_itself() {
+    let o = KnifeProjectOptions {
+        closed: false,
+        ends: KnifeEnds::Extend,
+        ..DOWN
+    };
+    let t = [
+        [-0.3, -0.3, 0.0],
+        [0.3, -0.3, 0.0],
+        [0.0, 0.3, 0.0],
+        [-0.3, -0.3, 0.0],
+    ];
+    let mut want = grid(1);
+    knife_project(&mut want, &t[..3], &DOWN).unwrap();
+    let mut m = grid(1);
+    knife_project(&mut m, &t, &o).unwrap();
+    assert_eq!(counts(&m), counts(&want), "project");
+    let s = KnifeOptions {
+        ends: KnifeEnds::Extend,
+        ..Default::default()
+    };
+    let mut m = grid(1);
+    knife_surface(&mut m, &t, &s).unwrap();
+    assert_eq!(counts(&m), counts(&want), "surface");
+    // Twice the same point in the middle of a line.
+    let l = [
+        [-0.3, 0.1, 0.0],
+        [0.1, 0.1, 0.0],
+        [0.1, 0.1, 0.0],
+        [0.3, -0.2, 0.0],
+    ];
+    for over in [false, true] {
+        let mut m = grid(1);
+        if over {
+            knife_surface(&mut m, &l, &s).unwrap();
+        } else {
+            knife_project(&mut m, &l, &o).unwrap();
+        }
+        assert_eq!(m.num_faces(), 2, "over {over}");
+    }
+}
+
+/// Far from the origin the vertices themselves are rounded more coarsely
+/// than 5 millionths of the size: a line from corner to corner still goes
+/// through the ones between.
+#[test]
+fn far_from_the_origin() {
+    for at in [
+        [5000.0f32, 3000.0, 0.0],
+        [70000.0, -20000.0, 0.0],
+        [300.0, -200.0, 90000.0],
+    ] {
+        let mut m = grid(10);
+        for p in m.positions_mut() {
+            for k in 0..3 {
+                p[k] += at[k];
+            }
+        }
+        let p = [m.position(VertId(0)), m.position(VertId(120))];
+        let o = KnifeProjectOptions {
+            closed: false,
+            ..DOWN
+        };
+        let mut a = m.clone();
+        let r = knife_project(&mut a, &p, &o).unwrap();
+        a.validate().unwrap();
+        assert_eq!((r.new_vertices.len(), a.num_faces()), (0, 110), "{at:?}");
+        let r = knife_surface(&mut m, &p, &KnifeOptions::default()).unwrap();
+        m.validate().unwrap();
+        assert_eq!((r.new_vertices.len(), m.num_faces()), (0, 110), "{at:?}");
+    }
+}
+
+/// The limit the docs name: a piece half behind something is cut whole or
+/// not at all, by its middle.
+#[test]
+fn half_hidden_pieces_go_by_their_middle() {
+    for (x, cut) in [(0.2f32, true), (-0.2, false)] {
+        // A floor over [-1, 1], and a roof above it from `x` to 3.
+        let pos = [
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [x, -2.0, 1.0],
+            [3.0, -2.0, 1.0],
+            [3.0, 2.0, 1.0],
+            [x, 2.0, 1.0],
+        ];
+        let mut m = Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3], vec![4, 5, 6, 7]]).unwrap();
+        let o = KnifeProjectOptions {
+            closed: false,
+            ..DOWN
+        };
+        let p = [[-2.0, 0.1, 0.0], [4.0, 0.1, 0.0]];
+        let r = knife_project(&mut m, &p, &o).unwrap();
+        let floor = r.new_vertices.iter().filter(|&&v| m.position(v)[2] == 0.0);
+        assert_eq!(floor.count(), if cut { 2 } else { 0 }, "roof from {x}");
+    }
+}
+
+/// Refused cuts leave the mesh alone, and the prediction (what the command
+/// budget reads) is never below what a cut leaves.
+#[test]
+fn limits_and_predictions() {
+    // {1001/500}: half a million crossings, over the limit.
+    let p = star(1001, 500, 0.8);
+    let mut m = grid(1);
+    let before = m.clone();
+    assert_eq!(
+        knife_project(&mut m, &p, &DOWN),
+        Err(KnifeError::TooComplex)
+    );
+    let over = KnifeOptions {
+        closed: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        knife_surface(&mut m, &p, &over),
+        Err(KnifeError::TooComplex)
+    );
+    assert_eq!(m, before);
+    assert_eq!(predict_knife_faces(&m, Ok(&p), &DOWN), None);
+    for (n, k) in [(5, 2), (31, 15), (60, 7)] {
+        for g in [1, 3] {
+            let p = star(n, k, 0.8);
+            for over in [false, true] {
+                let mut m = grid(g);
+                let o = KnifeOptions {
+                    closed: true,
+                    ..Default::default()
+                };
+                let (most, r) = if over {
+                    let most = predict_knife_surface_faces(&m, &p, &o);
+                    (most, knife_surface(&mut m, &p, &o))
+                } else {
+                    let most = predict_knife_faces(&m, Ok(&p), &DOWN);
+                    (most, knife_project(&mut m, &p, &DOWN))
+                };
+                assert_eq!(r.unwrap().skipped, 0);
+                upright(&m, 4.0, "star");
+                let (f, most) = (m.num_faces() as u64, most.unwrap());
+                assert!(f <= most && most <= 4 * f, "{{{n}/{k}}}: {f}, {most}");
+            }
+        }
+    }
+}
+
+/// How long lines near the limits take (run by hand).
+#[test]
+#[ignore = "a timing print"]
+fn limits_timing() {
+    let hatch: Vec<Point3> = (0..20_000)
+        .map(|i| {
+            let y = -0.9 + 1.8 * (i / 2) as f32 / 10_000.0;
+            [if (i + i / 2) % 2 == 0 { -0.9 } else { 0.9 }, y, 0.0]
+        })
+        .collect();
+    let zigzag: Vec<Point3> = (0..65_536)
+        .map(|i| {
+            [
+                -0.9 + 1.8 * i as f32 / 65_536.0,
+                if i % 2 == 0 { -0.9 } else { 0.9 },
+                0.0,
+            ]
+        })
+        .collect();
+    let lines = [
+        ("star 201", star(201, 100, 0.8)),
+        ("star 401", star(401, 200, 0.8)),
+        ("star 601", star(601, 300, 0.8)),
+        ("star 65535", star(65_535, 32_767, 0.8)),
+        ("circle 65536", circle(65_536, 0.8)),
+        ("hatch", hatch),
+        ("zigzag 65536", zigzag),
+    ];
+    for g in [1, 256] {
+        for (what, p) in &lines {
+            let mut m = grid(g);
+            let t = std::time::Instant::now();
+            let r = knife_project(&mut m, p, &DOWN).map(|r| (m.num_faces(), r.skipped));
+            println!("LIMIT grid {g} {what}: {:?} {r:?}", t.elapsed());
+        }
+    }
+    for k in [30u32, 100] {
+        let c = windows(k);
+        let mut m = grid(1);
+        let t = std::time::Instant::now();
+        let r = knife_project_mesh(&mut m, &c, &DOWN).map(|r| (m.num_faces(), r.skipped));
+        println!("LIMIT islands {}: {:?} {r:?}", k * k, t.elapsed());
+    }
+}
+
+/// `k` x `k` separate squares.
+fn windows(k: u32) -> Mesh {
+    let mut pos = Vec::new();
+    let mut fs = Vec::new();
+    for i in 0..k * k {
+        let (x, y) = ((i % k) as f32, (i / k) as f32);
+        let a = pos.len() as u32;
+        for (u, v) in [(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)] {
+            let s = 1.8 / k as f32;
+            pos.push([(x + u) * s - 0.9, (y + v) * s - 0.9, 0.0]);
+        }
+        fs.push(vec![a, a + 1, a + 2, a + 3]);
+    }
+    Mesh::from_polygons(&pos, &fs).unwrap()
+}
+
+/// Rows of windows cut into one wall.
+#[test]
+fn many_outlines_in_one_face() {
+    let mut m = grid(1);
+    let r = knife_project_mesh(&mut m, &windows(20), &DOWN).unwrap();
+    sound(&m, 4.0);
+    assert_eq!((r.inside.len(), r.skipped, r.trimmed), (400, 0, 0));
+}
+
+/// Short lines on small shapes, near and far from the origin, coarse and
+/// fine thresholds, all kinds of ends: a cut ends, leaves a valid mesh (a
+/// refused one the same mesh) and no more faces than predicted. More rounds
+/// with `KNIFE_ROUNDS`.
+#[test]
+fn random_small_cuts_end_and_stay_within_the_prediction() {
+    let rounds = std::env::var("KNIFE_ROUNDS").map_or(3000, |x| x.parse().unwrap());
+    for round in 0..rounds {
+        let mut seed = 0x9e37_79b9u32.wrapping_mul(round + 1) | 1;
+        let mut rnd = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 4) % n
+        };
+        let flat = rnd(2) == 0;
+        let mut m = match rnd(3) {
+            _ if flat => Mesh::grid(1 + rnd(5), 1 + rnd(5), 2.0, 2.0),
+            0 => Mesh::cube(1.0),
+            1 => Mesh::uv_sphere(1.0, 3 + rnd(9), 2 + rnd(6)),
+            _ => Mesh::cylinder(0.5, 1.0, 3 + rnd(9), rnd(2) == 0),
+        };
+        if rnd(2) == 0 {
+            let fs: Vec<FaceId> = m.faces().filter(|_| rnd(3) > 0).collect();
+            crate::ops::dissolve_faces(&mut m, &fs);
+        }
+        let far = [0.0, 0.0, 100.0, 30_000.0][rnd(4) as usize];
+        for p in m.positions_mut() {
+            p[0] += far;
+            p[1] -= 0.5 * far;
+        }
+        for _ in 0..1 + rnd(3) {
+            let Some(b) = m.bounding_box() else { break };
+            let (c, d) = (b.center(), b.size());
+            let s = d[0].max(d[1]).max(d[2]);
+            let at = |r: u32| (r as f32 / 16.0 - 0.5) * 1.2 * s;
+            let p: Vec<Point3> = (0..2 + rnd(10))
+                .map(|_| [c[0] + at(rnd(17)), c[1] + at(rnd(17)), c[2] + at(rnd(17))])
+                .collect();
+            let o = KnifeProjectOptions {
+                direction: match flat {
+                    true => [0.0, 0.0, -1.0],
+                    false => [1.0, rnd(9) as f32 / 4.0 - 1.0, rnd(9) as f32 / 4.0 - 1.0],
+                },
+                through: rnd(2) == 0,
+                closed: rnd(2) == 0,
+                ends: [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join][rnd(3) as usize],
+                threshold: (rnd(3) == 0).then(|| s * rnd(17) as f32 * 6e-4),
+            };
+            let over = KnifeOptions {
+                closed: o.closed,
+                ends: o.ends,
+                threshold: o.threshold,
+            };
+            let before = m.clone();
+            let (most, r) = if rnd(2) == 0 {
+                let most = predict_knife_surface_faces(&m, &p, &over);
+                (most, knife_surface(&mut m, &p, &over))
+            } else {
+                (
+                    predict_knife_faces(&m, Ok(&p), &o),
+                    knife_project(&mut m, &p, &o),
+                )
+            };
+            let what = format!("round {round} {o:?}");
+            match r {
+                Err(_) => assert_eq!(m, before, "{what}"),
+                Ok(_) => {
+                    m.validate().unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let f = m.num_faces() as u64;
+                    assert!(most.is_some_and(|x| f <= x), "{what}: {f} faces, {most:?}");
+                }
+            }
+        }
     }
 }

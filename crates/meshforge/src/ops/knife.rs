@@ -12,7 +12,9 @@
 //!   outline inside the outline of another part are left out.
 //!
 //! The projected cuts reach the front (turned towards the viewer and not
-//! hidden) or, with `through`, every layer of the mesh.
+//! hidden) or, with `through`, every layer of the mesh. Whether a piece of
+//! the line is hidden is judged by its middle: it is cut whole or not at
+//! all, and a cut does not stop where something in front begins.
 //!
 //! **What a cut does.** The line may cross edges, pass through vertices, run
 //! along edges, turn inside faces, cross itself and close inside one face.
@@ -37,10 +39,21 @@ use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::{Point3, Scalar, Vec3};
 use crate::mesh::Mesh;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Most points a knife line, and most segments a projected outline, may
 /// have.
 pub const MAX_KNIFE_POINTS: usize = 65_536;
+
+/// Most pieces a line may be cut into by the faces it runs over.
+pub const MAX_KNIFE_PIECES: usize = 1 << 20;
+
+/// Most times a line may cross itself (within the faces it cuts).
+pub const MAX_KNIFE_CROSSINGS: usize = 1 << 18;
+
+/// Most elementary steps one stage of a cut may take: a few seconds on one
+/// core, far beyond any drawn line.
+const MAX_STEPS: u64 = 1 << 30;
 
 /// What happens to a line that ends inside a face.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +140,10 @@ pub enum KnifeError {
     OffSurface(usize),
     /// The cutter has no outline seen from this direction.
     NoOutline,
+    /// The line crosses faces or itself too often (see
+    /// [`MAX_KNIFE_PIECES`] and [`MAX_KNIFE_CROSSINGS`]), or finding out
+    /// where takes too long.
+    TooComplex,
 }
 
 impl fmt::Display for KnifeError {
@@ -146,6 +163,10 @@ impl fmt::Display for KnifeError {
             KnifeError::NoOutline => {
                 write!(f, "the cutter has no outline seen from this direction")
             }
+            KnifeError::TooComplex => write!(
+                f,
+                "the line crosses the faces or itself too often (over {MAX_KNIFE_PIECES} pieces or {MAX_KNIFE_CROSSINGS} self-crossings, or too many in one face)"
+            ),
         }
     }
 }
@@ -190,19 +211,87 @@ fn along_edge(mesh: &Mesh, hs: &[u32], a: End, b: End) -> bool {
     hs.iter().any(|&h| on(h, a) && on(h, b))
 }
 
-/// The snapping distance: `given`, else from the mesh's size.
+/// What a cut may still cost. The counts are the same on every machine, so
+/// the same cut is refused everywhere.
+#[derive(Clone, Copy, Debug)]
+struct Work {
+    /// Elementary steps (pair tests, corners looked at).
+    steps: u64,
+    /// Crossings of the line with itself.
+    crossings: u64,
+}
+
+impl Work {
+    fn new() -> Work {
+        Work {
+            steps: MAX_STEPS,
+            crossings: MAX_KNIFE_CROSSINGS as u64,
+        }
+    }
+    fn unlimited() -> Work {
+        Work {
+            steps: u64::MAX,
+            crossings: u64::MAX,
+        }
+    }
+    /// Takes `n` steps, or refuses.
+    fn step(&mut self, n: usize) -> Result<(), KnifeError> {
+        self.steps = self
+            .steps
+            .checked_sub(n as u64)
+            .ok_or(KnifeError::TooComplex)?;
+        Ok(())
+    }
+    fn crossing(&mut self) -> Result<(), KnifeError> {
+        self.crossings = self
+            .crossings
+            .checked_sub(1)
+            .ok_or(KnifeError::TooComplex)?;
+        Ok(())
+    }
+}
+
+/// The same for faces looked at in parallel: which face hits the limit
+/// depends on the threads, whether one does not.
+#[derive(Default)]
+struct SharedWork {
+    steps: AtomicU64,
+    pieces: AtomicU64,
+}
+
+impl SharedWork {
+    /// Adds to the counts; false once either is over its limit.
+    fn add(&self, steps: u64, pieces: u64) -> bool {
+        let s = self.steps.fetch_add(steps, Relaxed).saturating_add(steps);
+        let p = self.pieces.fetch_add(pieces, Relaxed) + pieces;
+        s <= MAX_STEPS && p <= MAX_KNIFE_PIECES as u64
+    }
+    fn check(&self) -> Result<(), KnifeError> {
+        self.add(0, 0).then_some(()).ok_or(KnifeError::TooComplex)
+    }
+}
+
+/// The snapping distance: `given`, else from the mesh's size, and not less
+/// than what its coordinates are rounded to.
 fn threshold(mesh: &Mesh, given: Option<Scalar>) -> Result<f64, KnifeError> {
     match given {
         Some(t) if t.is_finite() && t >= 0.0 => Ok(t as f64),
         Some(_) => Err(KnifeError::NotFinite),
         None => Ok(mesh.bounding_box().map_or(0.0, |b| {
-            (0..3)
+            let size = (0..3)
                 .map(|k| (b.max[k] as f64 - b.min[k] as f64).powi(2))
                 .sum::<f64>()
-                .sqrt()
-                * 5e-6
+                .sqrt();
+            (size * 5e-6).max(4.0 * rounding(&b))
         })),
     }
+}
+
+/// The step between neighbouring f32 numbers as large as the box's farthest
+/// coordinate: positions are no finer than this.
+fn rounding(b: &crate::math::Aabb) -> f64 {
+    let far = (b.max.iter().chain(&b.min)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
+    far * f32::EPSILON as f64
 }
 
 fn check_points(points: &[Point3], closed: bool) -> Result<(), KnifeError> {
@@ -229,7 +318,7 @@ pub fn knife_surface(
         return Err(KnifeError::NoFaces);
     }
     let pieces = surface::pieces(mesh, points, opts.closed, thr)?;
-    let mut res = arrange::apply(mesh, &pieces, thr, opts.ends);
+    let mut res = arrange::apply(mesh, &pieces, thr, opts.ends)?;
     if opts.closed {
         res.inside = surface::smaller_side(mesh, &res.cut_edges);
     }
@@ -245,7 +334,7 @@ pub fn knife_project(
     check_points(points, opts.closed)?;
     let (view, thr) = view_of(mesh, opts)?;
     let line = project::Outline::from_points(&view, points, opts.closed, thr);
-    Ok(cut_outline(mesh, &view, &line, opts, thr))
+    cut_outline(mesh, &view, &line, opts, thr)
 }
 
 /// Cuts along the outline of `cutter` (in the same space as `mesh`)
@@ -257,7 +346,7 @@ pub fn knife_project_mesh(
 ) -> Result<KnifeResult, KnifeError> {
     let (view, thr) = view_of(mesh, opts)?;
     let line = project::Outline::from_mesh(&view, cutter, thr)?;
-    Ok(cut_outline(mesh, &view, &line, opts, thr))
+    cut_outline(mesh, &view, &line, opts, thr)
 }
 
 fn view_of(mesh: &Mesh, opts: &KnifeProjectOptions) -> Result<(project::View, f64), KnifeError> {
@@ -277,18 +366,26 @@ fn cut_outline(
     line: &project::Outline,
     opts: &KnifeProjectOptions,
     thr: f64,
-) -> KnifeResult {
+) -> Result<KnifeResult, KnifeError> {
     let hidden = (!opts.through).then(|| project::Hidden::new(mesh, view));
-    let pieces = project::pieces(mesh, view, line, hidden.as_ref(), thr);
-    let mut res = arrange::apply(mesh, &pieces, thr, opts.ends);
+    let pieces = project::pieces(mesh, view, line, hidden.as_ref(), thr)?;
+    if line.closed {
+        // (Every cut piece leaves at most one more face to look at.)
+        let faces = (mesh.num_faces() + pieces.len()) as u64;
+        if faces.saturating_mul(line.row_len()) > 4 * MAX_STEPS {
+            return Err(KnifeError::TooComplex);
+        }
+    }
+    let mut res = arrange::apply(mesh, &pieces, thr, opts.ends)?;
     if line.closed {
         res.inside = project::inside_faces(mesh, view, line, hidden.as_ref());
     }
-    res
+    Ok(res)
 }
 
-/// About how many faces a projected cut leaves (for the face budget):
-/// today's plus one per edge the line crosses. `None` on bad arguments.
+/// At most how many faces [`knife_project`] (or, given a cutter,
+/// [`knife_project_mesh`]) leaves, self-crossings of the line included; the
+/// faces hidden from the viewer count too. `None` if the cut is refused.
 pub fn predict_knife_faces(
     mesh: &Mesh,
     points: Result<&[Point3], &Mesh>,
@@ -302,7 +399,24 @@ pub fn predict_knife_faces(
         }
         Err(cutter) => project::Outline::from_mesh(&view, cutter, thr).ok()?,
     };
-    Some(mesh.num_faces() as u64 + project::crossings(mesh, &view, &line))
+    let pieces = project::pieces(mesh, &view, &line, None, thr).ok()?;
+    arrange::count_faces(mesh, pieces, thr, opts.ends).ok()
+}
+
+/// At most how many faces [`knife_surface`] leaves. `None` if the cut is
+/// refused.
+pub fn predict_knife_surface_faces(
+    mesh: &Mesh,
+    points: &[Point3],
+    opts: &KnifeOptions,
+) -> Option<u64> {
+    check_points(points, opts.closed).ok()?;
+    let thr = threshold(mesh, opts.threshold).ok()?;
+    if mesh.num_faces() == 0 {
+        return None;
+    }
+    let pieces = surface::pieces(mesh, points, opts.closed, thr).ok()?;
+    arrange::count_faces(mesh, pieces, thr, opts.ends).ok()
 }
 
 #[cfg(test)]

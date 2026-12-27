@@ -2,7 +2,7 @@
 
 use super::super::poly2::{lerp2, point_in_polygon, P2};
 use super::arrange::{edge_point, Frame};
-use super::{along_edge, End, KnifeError, Piece};
+use super::{along_edge, End, KnifeError, Piece, Work, MAX_KNIFE_PIECES};
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::Point3;
 use crate::mesh::{Mesh, NONE};
@@ -103,8 +103,10 @@ pub(super) fn pieces(
     drop(bvh);
     let mut out = Vec::new();
     let n = locs.len();
+    let mut work = Work::new();
     for i in 0..if closed { n } else { n - 1 } {
-        walk(mesh, &locs[i], &locs[(i + 1) % n], thr, &mut out).ok_or(KnifeError::OffSurface(i))?;
+        walk(mesh, &locs[i], &locs[(i + 1) % n], thr, &mut work, &mut out)?
+            .ok_or(KnifeError::OffSurface(i))?;
     }
     Ok(out)
 }
@@ -156,10 +158,17 @@ struct Step {
 
 /// Follows the plane through `p` and `q` that stands on the surface from
 /// `p` to `q`.
-fn walk(mesh: &Mesh, p: &Loc, q: &Loc, thr: f64, out: &mut Vec<Piece>) -> Option<()> {
+fn walk(
+    mesh: &Mesh,
+    p: &Loc,
+    q: &Loc,
+    thr: f64,
+    work: &mut Work,
+    out: &mut Vec<Piece>,
+) -> Result<Option<()>, KnifeError> {
     let span = vsub(q.pos, p.pos);
     if vlen(span) <= thr {
-        return Some(());
+        return Ok(Some(()));
     }
     let mut fs = Vec::new();
     let mut n = [0.0; 3];
@@ -180,7 +189,7 @@ fn walk(mesh: &Mesh, p: &Loc, q: &Loc, thr: f64, out: &mut Vec<Piece>) -> Option
         plane = vcross(dir, normal(mesh, fs[0]));
     }
     if vlen(plane) <= 1e-6 {
-        return None;
+        return Ok(None);
     }
     let plane = unit(plane);
     let mut goal = Vec::new();
@@ -195,6 +204,7 @@ fn walk(mesh: &Mesh, p: &Loc, q: &Loc, thr: f64, out: &mut Vec<Piece>) -> Option
             if f == last {
                 continue;
             }
+            work.step(mesh.face_degree(FaceId(f)))?;
             let goal = goal.contains(&f).then_some(q);
             let Some(s) = step(mesh, f, &at, p.pos, plane, goal, thr) else {
                 continue;
@@ -204,7 +214,12 @@ fn walk(mesh: &Mesh, p: &Loc, q: &Loc, thr: f64, out: &mut Vec<Piece>) -> Option
                 best = Some((d, f, s));
             }
         }
-        let (_, f, s) = best?;
+        let Some((_, f, s)) = best else {
+            return Ok(None);
+        };
+        if out.len() >= MAX_KNIFE_PIECES {
+            return Err(KnifeError::TooComplex);
+        }
         out.push(Piece {
             face: f,
             a: at.end,
@@ -212,13 +227,18 @@ fn walk(mesh: &Mesh, p: &Loc, q: &Loc, thr: f64, out: &mut Vec<Piece>) -> Option
             along: s.along,
         });
         if s.arrived {
-            return Some(());
+            return Ok(Some(()));
         }
         at = s.to;
         heading = s.dir;
-        last = if s.along { NONE } else { f };
+        // (An inner corner may lead on through the same face.)
+        last = match at.end {
+            End::Vert(_) => NONE,
+            _ if s.along => NONE,
+            _ => f,
+        };
     }
-    None
+    Ok(None)
 }
 
 /// From `at`, on through face `f` in `plane` (through `o`) to where the
