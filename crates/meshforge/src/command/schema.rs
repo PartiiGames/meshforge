@@ -1375,7 +1375,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("name", "string", "Image name prefix (1..=64 bytes). Default: the preset name, or texture."),
             Field::opt("preset", "string", "Built-in recipe: wood (planks), wood_grain (one board), stone, rock, brick, masonry, metal, iron, fabric, leather, grass, dirt, bark, leaves, rust, tiles, roof_tiles, marble, plaster or glass. Give preset or recipe."),
             Field::opt("recipe", "recipe", "A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md)."),
-            Field::opt("size", "int", "Texture side in texels. Default: the recipe's (presets: 1024).").range(1.0, 4096.0),
+            Field::opt("size", "int", "Texture side in texels. Default: the recipe's (presets: 1024, the small ones for props 128 to 512).").range(1.0, 4096.0),
             Field::opt("seed", "int", "Seed; same seed, same texels. Default: the recipe's.").range(0.0, 4294967295.0),
             Field::opt("tileable", "bool", "Seamless tiling. Default: the recipe's (presets: true)."),
             Field::opt("object", "string", "Object to give a material using the textures."),

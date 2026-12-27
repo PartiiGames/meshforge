@@ -1,7 +1,7 @@
 //! Seeded low-poly tree and rock. The `seed` picks the variation; the same
 //! seed always builds the same mesh (a small integer hash, plain `f32`).
 
-use super::build::{dir, norm, sincos};
+use super::build::{norm, sincos};
 use super::buildings::STONE;
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder};
 use crate::ops::ShapeError;

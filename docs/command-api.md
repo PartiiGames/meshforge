@@ -2585,11 +2585,13 @@ builds the same mesh on every platform, a different one another shape with
 the same parts, filling the same size. Scatter a forest by giving each tree
 its own `seed` and `center`.
 
-A tree's crown is a dark clump inside a shell of leaf cards: closed lenses
-of six triangles cut out by the texture's alpha (`alpha_mode` mask), with
-normals that light the crown as one round shape. With `textures` false it
-is the bare clump, faceted and opaque, with a fifth to a half of the
-triangles and no alpha test.
+A round tree's crown is a dark leafy clump inside a shell of leaf cards:
+closed lenses of six triangles cut out by the texture's alpha (`alpha_mode`
+mask), with normals that light the crown as one round shape. A pine wears
+three skirts of drooping sprays a tier, cut out the same way. With
+`textures` false both are the bare opaque shapes, with no alpha test (round:
+552 triangles instead of 864; pine: 180 instead of 384). A palm's fronds are
+solid leaves in both looks (1,034).
 
 A treasure chest's lid turns about its hinge line: along x at the back,
 `y` = 0.56 of the height, `z` = -depth / 2 from the base centre. Build it

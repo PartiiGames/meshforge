@@ -1800,21 +1800,21 @@ declare module "meshforge" {
     /** Close both ends with flat polygons. Default true. */
     caps?: boolean;
   }
-  /** A whole prop in one call: closed parts on y = 0 filling size, metre UVs; tree, rock vary with seed. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield faces +z. Part tags (new_tags; {"tag":"legs"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks.
+  /** A whole textured prop in one call: closed parts on y = 0 filling size, metre UVs. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield, chest and stall face +z, boat bow +z. Part tags (new_tags; {"tag":"legs"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves/coconuts, rock rocks, treasure_chest body/lid/bands/lock, lantern frame/panes/candle/flame/handle, boat hull/gunwales/seats/oars, market_stall posts/counter/awning/goods, well stones/water/posts/windlass/bucket/roof.
    *  @example {"kind":"house","op":"asset","size":[6,5.5,5],"windows":2} */
   export interface AssetCommand {
     op: "asset";
     /** What to build. */
-    kind: "chair" | "table" | "stool" | "barrel" | "crate" | "house" | "fence" | "lamp_post" | "staircase" | "bridge" | "potion_bottle" | "sword" | "axe" | "shield" | "tree" | "rock";
+    kind: "chair" | "table" | "stool" | "barrel" | "crate" | "house" | "fence" | "lamp_post" | "staircase" | "bridge" | "potion_bottle" | "sword" | "axe" | "shield" | "tree" | "rock" | "treasure_chest" | "lantern" | "boat" | "market_stall" | "well";
     /** Object name. Default: the kind, made unique. */
     name?: string;
-    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8]. */
+    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8], treasure_chest [0.8,0.55,0.5], lantern [0.2,0.36,0.2], boat [1.3,0.65,3.2], market_stall [2.2,2.3,1.7], well [1.6,2.2,1.5]. */
     size?: Vec3;
     /** Where the base centre goes. Default [0,0,0]. */
     center?: Vec3;
     /** Turn about +Y, degrees. Default 0. */
     rotate_deg?: number;
-    /** barrel, table, stool, lamp_post, potion_bottle, sword, shield: steps around round parts (other kinds have none and reject it). Default 32. Range >= 6, <= 128. */
+    /** barrel, table, stool, lamp_post, potion_bottle, sword, shield, well: steps around round parts (other kinds have none and reject it). Default 32. Range >= 6, <= 128. */
     segments?: number;
     /** chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height. */
     seat_height?: number;
@@ -1822,8 +1822,8 @@ declare module "meshforge" {
     back?: boolean;
     /** chair: armrests (needs back). Default false. */
     arms?: boolean;
-    /** table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone: a pine). Defaults: table rect, stool round, shield round, tree round. */
-    shape?: "rect" | "round" | "heater" | "cone";
+    /** table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone (or pine): a pine; palm: a palm). Defaults: table rect, stool round, shield round, tree round. */
+    shape?: "rect" | "round" | "heater" | "cone" | "pine" | "palm";
     /** table: rails under a rect top. Default true. */
     apron?: boolean;
     /** barrel: metal hoops. Default 4. Range >= 0, <= 8. */
@@ -1860,12 +1860,16 @@ declare module "meshforge" {
     rails?: boolean;
     /** bridge: the deck's rise to the middle as a share of its height (0: flat). Default 0.4. Range >= 0, <= 0.8. */
     arch?: number;
-    /** tree: leaf clusters (round, each but the top one on a branch) or stacked cones (cone). Default 4. Range >= 1, <= 8. */
+    /** tree: leaf clusters (round, each but the top one on a branch) or tiers (cone); a palm has 3 + 2 crowns fronds. Default 4. Range >= 1, <= 8. */
     crowns?: number;
     /** rock: stones (1: a boulder; more: a pile). Default 1. Range >= 1, <= 6. */
     pieces?: number;
-    /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
+    /** tree, rock, market_stall, well: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
+    /** treasure_chest: degrees the lid is turned open (size is the closed chest's). Default 0. Range >= 0, <= 110. */
+    open?: number;
+    /** Textured materials (small images named asset_*, shared by every asset of the session); false: flat colours. Default true. */
+    textures?: boolean;
   }
   /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
@@ -1979,13 +1983,13 @@ declare module "meshforge" {
     /** External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded. */
     uri?: string;
   }
-  /** Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).
+  /** Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble, bark, leather, ...) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).
    *  @example {"object":"box","op":"generate_texture","preset":"wood","seed":3,"size":1024,"uv_scale":[2,2]} */
   export interface GenerateTextureCommand {
     op: "generate_texture";
     /** Image name prefix (1..=64 bytes). Default: the preset name, or texture. */
     name?: string;
-    /** Built-in recipe: wood, stone, brick, metal, fabric, grass, dirt, rust, tiles or marble. Give preset or recipe. */
+    /** Built-in recipe: wood (planks), wood_grain (one board), stone, rock, brick, masonry, metal, iron, fabric, leather, grass, dirt, bark, leaves, rust, tiles, roof_tiles, marble, plaster or glass. Give preset or recipe. */
     preset?: string;
     /** A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md). */
     recipe?: Record<string, unknown>;
