@@ -260,6 +260,42 @@ Cases with `"phase": "parity-edit"` in `cases.json`. The Blender side is `bench-
 
 `uv_sphere_cut {segments, rings, radius, drop_rows}` is `uv_sphere` with whole face rows dropped (row 0 the north fan, row k the quads between rings k and k+1, row rings-1 the south fan), then the unused vertices removed keeping the order of the rest; `gen_uv_sphere_cut` in `edit_bench.py` and `edit.rs` build it the same way.
 
+## Mesh editing, wave 6: slides, proportional, bridge options, delimits
+
+Cases with `"phase": "edit-c"`; Blender side `bench-blender/edit_c_bench.py`, ours `crates/meshforge-bench/src/edit_c.rs`. Same rules as above: selections, seams, materials and UVs are set untimed on both sides and only the edit is timed.
+
+| case | input | meshforge (timed) | Blender (timed) | how the two were matched |
+|---|---|---|---|---|
+| `edge_slide_terrain` | terrain n = 512, planar UVs | `ops::edge_slide` on 128 vertical lines, factor 0.5, one call per side | `bpy.ops.transform.edge_slide(value=0.5, use_clamp, correct_uv)` in a 3D view (the operator needs one to start) | headless Blender takes the -X side for 44 of the lines and +X for the rest (the same ones every run, whatever the view; `minus_x_columns` lists them), ours is told the same sides; `extra.uv_drift_max`: the largest distance of a corner's UV from the planar map |
+| `vertex_slide_terrain` | the same | `ops::vertex_slide`, 16,384 vertices, factor 0.25 | `bpy.ops.transform.vert_slide(value=0.25, use_clamp, correct_uv)` | headless Blender picks the edge towards +X for every one of them (measured), ours is given that edge |
+| `proportional_move_terrain` | terrain n = 512 | `ops::proportional_weights` + `proportional_transform`: the middle vertex, radius 0.7, smooth | `bpy.ops.transform.translate(use_proportional_edit, SMOOTH, proportional_size=0.7)` | same radius and falloff |
+| `proportional_connected_terrain` | the same | the same, connected | `use_proportional_connected` | both measure over the surface, by different methods |
+| `proportional_connected_grid` | grid n = 512 | the same, connected | the same | flat, so the exact answer is known: `extra.flat_err_max` is each side's largest error |
+| `bridge_chains_band` | the input of `bridge_sphere_band` | `ops::bridge_chains` on the y >= 0 half of each loop, 7 cuts | `bpy.ops.mesh.bridge_edge_loops`, 7 cuts, LINEAR, those edges selected | |
+| `bridge_elbow` | `two_tubes`: two 1024-sided pipes at a right angle, bend radius 3 | `ops::bridge_loops`, 64 cuts, path curve, smoothness 1 (loop search timed) | `bridge_edge_loops`, 64 cuts, interpolation PATH, smoothness 1, the two rims at the bend selected untimed | `extra.torus_err_*`: the new vertices' distance from the quarter torus that fits both pipes (the curves differ by design) |
+| `bridge_merge_band` | the input of `bridge_sphere_band` | `ops::bridge_loops`, merge at 0.5 (loop search timed) | `bridge_edge_loops(use_merge, merge_factor=0.5)` | |
+| `dissolve_border_verts_grid` | grid n = 512 | `ops::dissolve_verts` on every vertex with i, j multiples of 3, the border's included | `bpy.ops.mesh.dissolve_verts(use_face_split=False, use_boundary_tear=False)` | |
+| `limited_dissolve_delimit_grid` | grid n = 256, a seam every 32 columns, a material per 64 rows | `ops::limited_dissolve_with`, 5 degrees, seam and material | `bpy.ops.mesh.dissolve_limited(5°, delimit NORMAL, SEAM, MATERIAL)` | 32 faces each |
+
+**What a Blender call costs before its own work.** An edit-mode operator also refreshes the whole edit mesh. So each of these cases times a second Blender call as well, `zero_effect` in `blender.json`: the same operator on the same mesh with nothing, or next to nothing, to do (factor 0, a small separate patch; `zero_effect.what` says which). Our side is timed a second time as the JSON command (`json` in `meshforge.json`: parsing, budget check, undo and reply included). `edit_c_table.py DIR` prints them side by side. **Nothing is subtracted**: a zero-effect call may still do part of the operator's own work (proportional editing measures its distances, a slide sets up its edges).
+
+Medians of 3 paired rounds, one 4-CPU AMD EPYC VM, 4 threads, 1-minute load 0.92 at the start and 1.14 at the end, commit cc00a537:
+
+| case | ours ms | ours through JSON ms | Blender ms | Blender zero-effect call ms | Blender / ours | Blender / ours through JSON |
+|---|---|---|---|---|---|---|
+| `edge_slide_terrain` | 25.85 | 50.16 | 705.3 | 599.3 | 27.3x | 14.1x |
+| `vertex_slide_terrain` | 3.62 | 10.83 | 133.9 | 116.7 | 37.0x | 12.4x |
+| `proportional_move_terrain` | 1.07 | 6.98 | 103.7 | 113.3 | 96.6x | 14.9x |
+| `proportional_connected_terrain` | 20.42 | 27.18 | 250.9 | 259.9 | 12.3x | 9.2x |
+| `proportional_connected_grid` | 29.14 | 34.27 | 229.4 | 236.5 | 7.9x | 6.7x |
+| `bridge_chains_band` | 0.70 | 5.37 | 89.6 | 85.8 | 128.2x | 16.7x |
+| `bridge_elbow` | 8.12 | 34.37 | 59.3 | 13.6 | 7.3x | 1.7x |
+| `bridge_merge_band` | 0.54 | 3.25 | 57.7 | 57.7 | 106.5x | 17.7x |
+| `dissolve_border_verts_grid` | 28.50 | 37.50 | 194.7 | 99.0 | 6.8x | 5.2x |
+| `limited_dissolve_delimit_grid` | 11.35 | 12.05 | 309.2 | 21.1 | 27.2x | 25.7x |
+
+Where the zero-effect call costs about as much as the edit (both slides, all proportional rows, `bridge_chains_band`, `bridge_merge_band`), the ratio compares our edit with Blender's fixed cost, not with its algorithm. Those rows are not for headlines.
+
 ### Reference surfaces
 
 Two tools that sample a shape differently (ring phase, cap construction) never "match" vertex for vertex, so every 0.3.0 case except `stl_export` also has a **reference**: `meshforge-bench --mesh-out` writes `<case>.reference.mfbq` (untimed), and `bench-quality` measures both results against it with the same `compare` as above (two-sided sampled Hausdorff and mean distance in % of the reference's bounding-box diagonal, normal deviation, faces facing away, volume error when closed). References are built in `shapes.rs` in f64 by code that does not call the op under test:

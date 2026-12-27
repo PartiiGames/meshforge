@@ -893,7 +893,7 @@ declare module "meshforge" {
     preserve_seams?: boolean;
   }
   /** Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.
-   *  @example {"object":"box","op":"transform","pivot":"origin","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
+   *  @example {"object":"box","op":"transform","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
   export interface TransformCommand {
     op: "transform";
     /** Object name. */
@@ -912,6 +912,15 @@ declare module "meshforge" {
     scale?: number | Vec3;
     /** Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point. Default "centroid". */
     pivot?: "centroid" | "bbox_center" | "origin" | Vec3;
+    /** Proportional editing: the vertices around come along, less the further away they are. */
+    proportional?: {
+        /** Distance from the moved vertices at which the influence reaches 0 (> 0). Default 1. */
+        radius?: number;
+        /** Shape of the influence. Default "smooth". */
+        falloff?: "smooth" | "sphere" | "root" | "inverse_square" | "sharp" | "linear" | "constant";
+        /** Measure along the surface; parts that are not joined to the moved vertices stay. Default false. */
+        connected?: boolean;
+      };
   }
   /** Rounds or chamfers edges (or cuts off vertices) into strips of segments faces with corner patches. Name the target with exactly one of edges, faces (their region's border), vertices or select; default: the current selection. Selects the new faces.
    *  @example {"object":"chest","op":"bevel","segments":3,"select":{"sharper_than_deg":30},"width":0.05} */
@@ -3269,7 +3278,7 @@ declare module "meshforge" {
     /** Vertices this close to the plane count as on it (not split around). Default 0.0001. Range >= 0, <= 1000000000. */
     threshold?: number;
   }
-  /** Joins two open boundary loops (or the holes left by deleting two face regions, given as faces) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.
+  /** Joins two open boundary loops, the holes left by deleting two face regions (faces), or two open runs of border edges (chains) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first; equal loops get quads paired at the closest rotation, others triangles. cuts adds rings, which interpolation curves and profile bulges; merge welds the loops instead. Selects the band.
    *  @example {"cuts":3,"object":"sleeve","op":"bridge"} */
   export interface BridgeCommand {
     op: "bridge";
@@ -3279,10 +3288,24 @@ declare module "meshforge" {
     loops?: [number, number];
     /** Instead of loops: faces forming two regions, deleted and their holes bridged (a tunnel through a box). */
     faces?: number[];
-    /** Rings added between the loops (equal vertex counts only). Default 0. Range >= 0, <= 64. */
+    /** Instead of loops: two open runs of border edges, each as its two end vertices, or more in order to say which way round. */
+    chains?: [number[], number[]];
+    /** Rings added between the loops. Default 0. Range >= 0, <= 64. */
     cuts?: number;
-    /** Extra rotation of the pairing, in vertices (fixes a twisted band). */
+    /** Extra rotation of the pairing, in vertices (fixes a twisted band; equal loops only). */
     twist?: number;
+    /** Path of the cut rings: straight; path leaves each loop along its axis (an elbow between pipes); surface goes on along the faces beside the loops. Default "linear". */
+    interpolation?: "linear" | "path" | "surface";
+    /** How far path and surface curves swing out (1: circular arcs where they fit, 0: straight). Default 1. Range >= 0, <= 100. */
+    smoothness?: number;
+    /** Grows the cut rings by this share of their size in the middle; below 0 pinches them. Default 0. Range >= -100, <= 100. */
+    profile?: number;
+    /** How profile rises from the loops to the middle. Default "smooth". */
+    profile_shape?: "smooth" | "sphere" | "root" | "inverse_square" | "sharp" | "linear" | "constant";
+    /** Weld the two loops (equal vertex counts) instead of adding faces. Default false. */
+    merge?: boolean;
+    /** With merge: where the welded vertices go, 0 the first loop, 1 the second. Default 0.5. Range >= 0, <= 1. */
+    merge_at?: number;
   }
   /** Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, triangles (beauty: even shapes; loops inside other loops stay holes) or a fan around a new centre vertex. Corners take the UVs of the faces around. Selects the new faces.
    *  @example {"loops":[0],"mode":"triangles","object":"pot","op":"fill"} */
@@ -3310,7 +3333,7 @@ declare module "meshforge" {
     /** Shifts where the first side starts, in vertices. Default 0. */
     offset?: number;
   }
-  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.
+  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines; on an open border the border then runs past it). Selects the merged faces.
    *  @example {"faces":[0,1,2,3],"object":"floor","op":"dissolve"} */
   export interface DissolveCommand {
     op: "dissolve";
@@ -3331,6 +3354,50 @@ declare module "meshforge" {
     object: string;
     /** Faces meeting at less than this merge; vertices within it of a straight line go. Default 5. Range >= 0, <= 180. */
     angle_deg?: number;
+    /** Borders to keep: between materials, seams, sharp edges (and flat-shaded faces), UV islands. normal is accepted and always holds. */
+    delimit?: Array<"normal" | "material" | "seam" | "sharp" | "uv">;
+  }
+  /** Slides an edge loop or chain along the edges beside it without changing the topology (Blender's Edge Slide): factor 0.5 goes half way to the neighbour loop, -0.5 half way to the other. UVs, colours, weights and shape keys stay in place on the surface.
+   *  @example {"edges":[[8,9],[9,10]],"factor":0.4,"object":"arm","op":"edge_slide","toward":[0,1,0]} */
+  export interface EdgeSlideCommand {
+    op: "edge_slide";
+    /** Object name. */
+    object: string;
+    /** Edges as vertex-id pairs, forming chains or loops (at most two at a vertex). Default: the selection's (a face selection's border). */
+    edges?: Array<[number, number]>;
+    /** How far: 1 onto the neighbour loop on the positive side, -1 onto the one on the other side. Range >= -1000, <= 1000. */
+    factor: number;
+    /** The positive side is the one towards this direction. Default: left of the first edge, seen from outside. */
+    toward?: Vec3;
+    /** Keep one distance to the positive neighbour loop, so the chain takes its shape (the first edge's first vertex sets the distance). Default false. */
+    even?: boolean;
+    /** With even: follow the negative neighbour loop. Default false. */
+    flipped?: boolean;
+    /** Stop at the neighbours; false slides past them. Default true. */
+    clamp?: boolean;
+    /** Keep UVs, colours, weights and shape keys where they are on the surface. Default true. */
+    correct_uv?: boolean;
+  }
+  /** Slides vertices along one of their edges (Blender's Vertex Slide). Name the edges with toward (each vertex takes its edge pointing most that way) or as [vertex, end] pairs. UVs and other data stay in place on the surface.
+   *  @example {"factor":0.25,"object":"box","op":"vertex_slide","toward":[0,1,0],"vertices":[2]} */
+  export interface VertexSlideCommand {
+    op: "vertex_slide";
+    /** Object name. */
+    object: string;
+    /** Vertices to slide, with toward (default: the selection's). */
+    vertices?: number[];
+    /** Direction choosing each vertex's edge. */
+    toward?: Vec3;
+    /** Instead of vertices and toward: [vertex, end] pairs. */
+    edges?: Array<[number, number]>;
+    /** How far along the edge: 0.5 half way, 1 its other end. Range >= -1000, <= 1000. */
+    factor: number;
+    /** Move all the same distance: factor times the first vertex's edge length. Default false. */
+    even?: boolean;
+    /** Stay on the edges; false slides past either end. Default true. */
+    clamp?: boolean;
+    /** As in edge_slide. Default true. */
+    correct_uv?: boolean;
   }
   /** Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.
    *  @example {"object":"box","op":"shade_smooth"} */
@@ -3724,6 +3791,8 @@ declare module "meshforge" {
     | GridFillCommand
     | DissolveCommand
     | LimitedDissolveCommand
+    | EdgeSlideCommand
+    | VertexSlideCommand
     | ShadeSmoothCommand
     | ShadeFlatCommand
     | ShadeAutoSmoothCommand

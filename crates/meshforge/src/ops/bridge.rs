@@ -8,7 +8,12 @@
 //! squared distance (plus `twist`; loops over 512 vertices compare 256
 //! pairs spread along the loop per offset); `cuts` adds rings between the loops by
 //! linear interpolation. With unequal counts the two loops are zipped by
-//! their normalised arc length into quads and triangles (no cuts).
+//! their normalised arc length into triangles (quads between cut rings).
+//!
+//! [`bridge_chains`] joins two open runs of boundary edges the same way.
+//! [`BridgeOptions`] also curves the band ([`BridgeCurve`]: an elbow
+//! between two pipe ends, a smooth continuation of both surfaces), bulges or
+//! pinches it (`profile`), or welds the two loops instead (`merge`).
 //!
 //! New faces copy the face layers of the face next to their A edge; new
 //! vertices interpolate vertex layers and skin weights between the paired
@@ -17,7 +22,12 @@
 //! of a UV seam keeps its own); corners on the cut rings interpolate their
 //! column's corners on the two loops.
 
+mod band;
+
+pub use band::bridge_chains;
+
 use super::fill_loops::{inherit_face_layers, CornerSources};
+use super::proportional::Falloff;
 use super::util::{blend_weights, lerp_layers, lerp_value};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{add, length, scale, sub, Scalar};
@@ -27,13 +37,62 @@ use std::fmt;
 /// Most cuts [`bridge_loops`] accepts.
 pub const MAX_BRIDGE_CUTS: u32 = 64;
 
-/// Options of [`bridge_loops`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The path the cut rings take from one loop to the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BridgeCurve {
+    /// Straight lines.
+    #[default]
+    Linear,
+    /// Curves leaving each loop along its axis: between two pipe ends an
+    /// elbow (circular arcs where they fit).
+    Path,
+    /// Curves going on in the direction of the faces beside each vertex.
+    Surface,
+}
+
+/// Options of [`bridge_loops`], [`bridge_faces`] and [`bridge_chains`].
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BridgeOptions {
-    /// Rings of vertices added between the loops (equal counts only).
+    /// Rings of vertices added between the loops.
     pub cuts: u32,
     /// Extra rotation of the pairing, in vertices (equal counts only).
     pub twist: i32,
+    /// The path of the cut rings.
+    pub curve: BridgeCurve,
+    /// Length of the curves' handles (1: circular arcs where they fit, 0:
+    /// straight).
+    pub smoothness: Scalar,
+    /// Scales the cut rings about their centres by `1 + profile * shape`,
+    /// `shape` going from 0 at the loops to 1 in the middle.
+    pub profile: Scalar,
+    /// The shape of `profile`.
+    pub profile_shape: Falloff,
+    /// Weld the loops (equal counts) at this fraction of the way from A to
+    /// B instead of adding a band.
+    pub merge: Option<Scalar>,
+}
+
+impl Default for BridgeOptions {
+    fn default() -> Self {
+        BridgeOptions {
+            cuts: 0,
+            twist: 0,
+            curve: BridgeCurve::Linear,
+            smoothness: 1.0,
+            profile: 0.0,
+            profile_shape: Falloff::Smooth,
+            merge: None,
+        }
+    }
+}
+
+impl BridgeOptions {
+    fn check(&self) -> Result<(), BridgeError> {
+        let ok = self.smoothness.is_finite()
+            && self.profile.is_finite()
+            && self.merge.is_none_or(|m| m.is_finite());
+        ok.then_some(()).ok_or(BridgeError::NotFinite)
+    }
 }
 
 /// What [`bridge_loops`] made.
@@ -45,6 +104,8 @@ pub struct BridgeResult {
     pub new_vertices: Vec<VertId>,
     /// Faces deleted first ([`bridge_faces`]: the two regions).
     pub removed_faces: usize,
+    /// Vertex pairs welded ([`BridgeOptions::merge`]).
+    pub merged: usize,
 }
 
 /// Why [`bridge_loops`] refused (the mesh is unchanged).
@@ -54,8 +115,15 @@ pub enum BridgeError {
     NotBoundary,
     /// Both half-edges are on the same loop.
     SameLoop,
-    /// `cuts` with unequal loop sizes, or more than [`MAX_BRIDGE_CUTS`].
+    /// More cuts than [`MAX_BRIDGE_CUTS`].
     Cuts,
+    /// [`BridgeOptions::merge`] with these different vertex counts.
+    MergeCounts(usize, usize),
+    /// [`bridge_chains`]: the half-edges are not one open run of
+    /// consecutive boundary edges.
+    Chain,
+    /// A number is not finite.
+    NotFinite,
     /// The loops share a vertex, or a band face could not be added.
     Topology,
     /// [`bridge_faces`]: the faces form this many connected regions, not 2.
@@ -71,10 +139,16 @@ impl fmt::Display for BridgeError {
         match self {
             BridgeError::NotBoundary => write!(f, "the edge is not on an open boundary"),
             BridgeError::SameLoop => write!(f, "both edges are on the same boundary loop"),
-            BridgeError::Cuts => write!(
+            BridgeError::Cuts => write!(f, "at most {MAX_BRIDGE_CUTS} cuts"),
+            BridgeError::MergeCounts(a, b) => write!(
                 f,
-                "cuts need loops with the same vertex count and at most {MAX_BRIDGE_CUTS}"
+                "merging needs loops with the same vertex count, not {a} and {b}"
             ),
+            BridgeError::Chain => write!(
+                f,
+                "the edges are not one open run of consecutive boundary edges"
+            ),
+            BridgeError::NotFinite => write!(f, "numbers must be finite"),
             BridgeError::Topology => write!(f, "the loops touch, so no band can join them"),
             BridgeError::Regions(n) => write!(
                 f,
@@ -108,6 +182,50 @@ const EXACT_ROTATION_LOOP: usize = 512;
 /// Pairs a longer loop's rotation search compares (at most).
 const ROTATION_SAMPLES: usize = 256;
 
+/// `l` starting at its `k`-th vertex.
+fn turned(l: &[u32], k: usize) -> Vec<u32> {
+    (0..l.len()).map(|i| l[(i + k) % l.len()]).collect()
+}
+
+/// Best rotation of B against A (equal lengths), plus `twist`: the sum of
+/// squared distances over every pair, or (long loops) over
+/// ROTATION_SAMPLES pairs spread along A, so the search stays
+/// O(n * samples).
+fn best_turn(mesh: &Mesh, la: &[u32], lb: &[u32], twist: i32) -> usize {
+    let n = la.len();
+    let step = if n <= EXACT_ROTATION_LOOP {
+        1
+    } else {
+        n.div_ceil(ROTATION_SAMPLES)
+    };
+    let mut best = (f64::INFINITY, 0usize);
+    for off in 0..n {
+        let mut s = 0.0f64;
+        for i in (0..n).step_by(step) {
+            let d = sub(pos(mesh, la[i]), pos(mesh, lb[(i + off) % n]));
+            s += (d[0] as f64).powi(2) + (d[1] as f64).powi(2) + (d[2] as f64).powi(2);
+            if s >= best.0 {
+                break;
+            }
+        }
+        if s < best.0 {
+            best = (s, off);
+        }
+    }
+    (best.1 as i64 + twist as i64).rem_euclid(n as i64) as usize
+}
+
+/// The vertex of B nearest to A's first.
+fn nearest_start(mesh: &Mesh, la: &[u32], lb: &[u32]) -> usize {
+    (0..lb.len())
+        .min_by(|&i, &j| {
+            length(sub(pos(mesh, lb[i]), pos(mesh, la[0])))
+                .total_cmp(&length(sub(pos(mesh, lb[j]), pos(mesh, la[0]))))
+                .then(i.cmp(&j))
+        })
+        .unwrap_or(0)
+}
+
 /// Joins the boundary loops through boundary half-edges `a` and `b` with a
 /// band of faces (see the module docs).
 pub fn bridge_loops(
@@ -136,8 +254,28 @@ pub fn bridge_loops(
         return Err(BridgeError::Topology);
     }
     let (na, nb) = (la.len(), lb.len());
-    if opts.cuts > MAX_BRIDGE_CUTS || (opts.cuts > 0 && na != nb) {
+    if opts.cuts > MAX_BRIDGE_CUTS {
         return Err(BridgeError::Cuts);
+    }
+    opts.check()?;
+    let curved = opts.cuts > 0 && (opts.curve != BridgeCurve::Linear || opts.profile != 0.0);
+    if curved || opts.merge.is_some() || (opts.cuts > 0 && na != nb) {
+        if let Some(at) = opts.merge {
+            if na != nb {
+                return Err(BridgeError::MergeCounts(na, nb));
+            }
+            let lb = turned(&lb, best_turn(mesh, &la, &lb, opts.twist));
+            return band::merge(mesh, &la, &lb, at);
+        }
+        let (lb, pairs) = if na == nb {
+            let lb = turned(&lb, best_turn(mesh, &la, &lb, opts.twist));
+            (lb, (0..na).map(|i| (i, i)).collect())
+        } else {
+            let lb = turned(&lb, nearest_start(mesh, &la, &lb));
+            let pairs = band::zip(mesh, &la, &lb, true);
+            (lb, pairs)
+        };
+        return band::band(mesh, &la, &lb, &pairs, true, opts);
     }
     // Grow every array once, to size (no doubling of large arrays).
     if na == nb {
@@ -149,31 +287,8 @@ pub fn bridge_loops(
     let mut res = BridgeResult::default();
     let corners = CornerSources::from_loops(mesh, [a, b]);
     let rings: Vec<Vec<u32>> = if na == nb {
-        // Best rotation of B against A: the sum of squared distances over
-        // every pair, or (long loops) over ROTATION_SAMPLES pairs spread
-        // along A, so the search stays O(n * samples).
         let n = na;
-        let step = if n <= EXACT_ROTATION_LOOP {
-            1
-        } else {
-            n.div_ceil(ROTATION_SAMPLES)
-        };
-        let mut best = (f64::INFINITY, 0usize);
-        for off in 0..n {
-            let mut s = 0.0f64;
-            for i in (0..n).step_by(step) {
-                let d = sub(pos(mesh, la[i]), pos(mesh, lb[(i + off) % n]));
-                s += (d[0] as f64).powi(2) + (d[1] as f64).powi(2) + (d[2] as f64).powi(2);
-                if s >= best.0 {
-                    break;
-                }
-            }
-            if s < best.0 {
-                best = (s, off);
-            }
-        }
-        let off = (best.1 as i64 + opts.twist as i64).rem_euclid(n as i64) as usize;
-        let lb: Vec<u32> = (0..n).map(|i| lb[(i + off) % n]).collect();
+        let lb = turned(&lb, best_turn(mesh, &la, &lb, opts.twist));
         let mut rings = vec![la.clone()];
         let k = opts.cuts as usize;
         for c in 1..=k {
@@ -225,14 +340,7 @@ pub fn bridge_loops(
         }
     } else {
         // Zip by normalised arc length; B starts at its vertex nearest a_0.
-        let start = (0..nb)
-            .min_by(|&i, &j| {
-                length(sub(pos(mesh, lb[i]), pos(mesh, la[0])))
-                    .total_cmp(&length(sub(pos(mesh, lb[j]), pos(mesh, la[0]))))
-                    .then(i.cmp(&j))
-            })
-            .unwrap_or(0);
-        let lb: Vec<u32> = (0..nb).map(|i| lb[(i + start) % nb]).collect();
+        let lb = turned(&lb, nearest_start(mesh, &la, &lb));
         let arc = |l: &[u32]| -> Vec<f64> {
             let mut acc = vec![0.0f64];
             let mut s = 0.0;
@@ -450,9 +558,10 @@ pub fn bridge_faces(
     if all.windows(2).any(|w| w[0] == w[1]) {
         return Err(BridgeError::Topology);
     }
-    if opts.cuts > MAX_BRIDGE_CUTS || (opts.cuts > 0 && oa.len() != ob.len()) {
+    if opts.cuts > MAX_BRIDGE_CUTS {
         return Err(BridgeError::Cuts);
     }
+    opts.check()?;
     let (ha, hb) = (oa[0], ob[0]);
     // The region faces as they are (loop, corner half-edges), to put back
     // if the band is refused; their inner vertices go only on success.
@@ -523,12 +632,12 @@ pub fn predict_bridge_faces_regions(mesh: &Mesh, faces: &[FaceId], cuts: u32) ->
 }
 
 /// Faces [`bridge_loops`] adds (for the face budget): `(cuts + 1) * n` for
-/// equal loops of `n`, `na + nb` otherwise.
+/// equal loops of `n`, `(cuts + 1) * (na + nb)` otherwise.
 pub fn predict_bridge_faces(na: usize, nb: usize, cuts: u32) -> u64 {
     if na == nb {
         (na as u64).saturating_mul(cuts as u64 + 1)
     } else {
-        (na + nb) as u64
+        ((na + nb) as u64).saturating_mul(cuts as u64 + 1)
     }
 }
 

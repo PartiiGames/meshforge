@@ -220,6 +220,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("string[]", "array of strings"),
     ("string | string[]", "a string, or an array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
+    ("int[][2]", "two arrays of non-negative integer ids"),
     ("number[2][]", "array of [x, y] points"),
     ("number[3][]", "array of [x, y, z] points"),
     (
@@ -471,6 +472,27 @@ const HAIR_BAKE_FIELDS: &[Field] = &[
     Field::opt("alpha", "string", "union: the cell's cards' strands together, material mask at alpha_cutoff (keeps the silhouette, overstates opacity); coverage: one card's mean coverage, material blend.").def("\"union\"").enums(&["union", "coverage"]),
 ];
 
+const PROPORTIONAL_FIELDS: &[Field] = &[
+    Field::opt("radius", "number", "Distance from the moved vertices at which the influence reaches 0 (> 0).").def("1"),
+    Field::opt("falloff", "string", "Shape of the influence.")
+        .def("\"smooth\"")
+        .enums(&[
+            "smooth",
+            "sphere",
+            "root",
+            "inverse_square",
+            "sharp",
+            "linear",
+            "constant",
+        ]),
+    Field::opt(
+        "connected",
+        "bool",
+        "Measure along the surface; parts that are not joined to the moved vertices stay.",
+    )
+    .def("false"),
+];
+
 const HAIR_FUR_TEXTURE_FIELDS: &[Field] = &[
     Field::opt("size", "int", "Shell texture side in pixels (the fin texture is size x size/2).").def("256").range(16.0, 2048.0),
     Field::opt("density", "number", "Fraction of shell texels holding a hair.").def("0.5").range(0.0, 1.0),
@@ -656,8 +678,9 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pivot", "string | number[3]", "Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point.")
                 .def("\"centroid\"")
                 .enums(&["centroid", "bbox_center", "origin"]),
+            Field::opt("proportional", "object", "Proportional editing: the vertices around come along, less the further away they are.").children(PROPORTIONAL_FIELDS),
         ],
-        example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}"#,
+        example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1]}"#,
     },
     OpSpec {
         op: "bevel",
@@ -2179,13 +2202,20 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "bridge",
-        summary: "Joins two open boundary loops (or the holes left by deleting two face regions, given as faces) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.",
+        summary: "Joins two open boundary loops, the holes left by deleting two face regions (faces), or two open runs of border edges (chains) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first; equal loops get quads paired at the closest rotation, others triangles. cuts adds rings, which interpolation curves and profile bulges; merge welds the loops instead. Selects the band.",
         fields: &[
             OBJECT,
             Field::opt("loops", "int[2]", "A vertex id on each loop; default: the object's two open loops (an error if it has another number)."),
             Field::opt("faces", "int[]", "Instead of loops: faces forming two regions, deleted and their holes bridged (a tunnel through a box)."),
-            Field::opt("cuts", "int", "Rings added between the loops (equal vertex counts only).").def("0").range(0.0, 64.0),
-            Field::opt("twist", "int", "Extra rotation of the pairing, in vertices (fixes a twisted band)."),
+            Field::opt("chains", "int[][2]", "Instead of loops: two open runs of border edges, each as its two end vertices, or more in order to say which way round."),
+            Field::opt("cuts", "int", "Rings added between the loops.").def("0").range(0.0, 64.0),
+            Field::opt("twist", "int", "Extra rotation of the pairing, in vertices (fixes a twisted band; equal loops only)."),
+            Field::opt("interpolation", "string", "Path of the cut rings: straight; path leaves each loop along its axis (an elbow between pipes); surface goes on along the faces beside the loops.").def("\"linear\"").enums(&["linear", "path", "surface"]),
+            Field::opt("smoothness", "number", "How far path and surface curves swing out (1: circular arcs where they fit, 0: straight).").def("1").range(0.0, 100.0),
+            Field::opt("profile", "number", "Grows the cut rings by this share of their size in the middle; below 0 pinches them.").def("0").range(-100.0, 100.0),
+            Field::opt("profile_shape", "string", "How profile rises from the loops to the middle.").def("\"smooth\"").enums(&["smooth", "sphere", "root", "inverse_square", "sharp", "linear", "constant"]),
+            Field::opt("merge", "bool", "Weld the two loops (equal vertex counts) instead of adding faces.").def("false"),
+            Field::opt("merge_at", "number", "With merge: where the welded vertices go, 0 the first loop, 1 the second.").def("0.5").range(0.0, 1.0),
         ],
         example: r#"{"op":"bridge","object":"sleeve","cuts":3}"#,
     },
@@ -2213,7 +2243,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "dissolve",
-        summary: "Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.",
+        summary: "Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines; on an open border the border then runs past it). Selects the merged faces.",
         fields: &[
             OBJECT,
             Field::opt("faces", "int[]", "Face ids; default: the face selection. Give one of faces, edges, vertices."),
@@ -2228,8 +2258,39 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             OBJECT,
             Field::opt("angle_deg", "number", "Faces meeting at less than this merge; vertices within it of a straight line go.").def("5").range(0.0, 180.0),
+            Field::opt("delimit", "string[]", "Borders to keep: between materials, seams, sharp edges (and flat-shaded faces), UV islands. normal is accepted and always holds.").enums(&["normal", "material", "seam", "sharp", "uv"]),
         ],
         example: r#"{"op":"limited_dissolve","object":"rock","angle_deg":5}"#,
+    },
+    OpSpec {
+        op: "edge_slide",
+        summary: "Slides an edge loop or chain along the edges beside it without changing the topology (Blender's Edge Slide): factor 0.5 goes half way to the neighbour loop, -0.5 half way to the other. UVs, colours, weights and shape keys stay in place on the surface.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges as vertex-id pairs, forming chains or loops (at most two at a vertex). Default: the selection's (a face selection's border)."),
+            Field::req("factor", "number", "How far: 1 onto the neighbour loop on the positive side, -1 onto the one on the other side.").range(-1000.0, 1000.0),
+            Field::opt("toward", "number[3]", "The positive side is the one towards this direction. Default: left of the first edge, seen from outside."),
+            Field::opt("even", "bool", "Keep one distance to the positive neighbour loop, so the chain takes its shape (the first edge's first vertex sets the distance).").def("false"),
+            Field::opt("flipped", "bool", "With even: follow the negative neighbour loop.").def("false"),
+            Field::opt("clamp", "bool", "Stop at the neighbours; false slides past them.").def("true"),
+            Field::opt("correct_uv", "bool", "Keep UVs, colours, weights and shape keys where they are on the surface.").def("true"),
+        ],
+        example: r#"{"op":"edge_slide","object":"arm","edges":[[8,9],[9,10]],"factor":0.4,"toward":[0,1,0]}"#,
+    },
+    OpSpec {
+        op: "vertex_slide",
+        summary: "Slides vertices along one of their edges (Blender's Vertex Slide). Name the edges with toward (each vertex takes its edge pointing most that way) or as [vertex, end] pairs. UVs and other data stay in place on the surface.",
+        fields: &[
+            OBJECT,
+            Field::opt("vertices", "int[]", "Vertices to slide, with toward (default: the selection's)."),
+            Field::opt("toward", "number[3]", "Direction choosing each vertex's edge."),
+            Field::opt("edges", "int[2][]", "Instead of vertices and toward: [vertex, end] pairs."),
+            Field::req("factor", "number", "How far along the edge: 0.5 half way, 1 its other end.").range(-1000.0, 1000.0),
+            Field::opt("even", "bool", "Move all the same distance: factor times the first vertex's edge length.").def("false"),
+            Field::opt("clamp", "bool", "Stay on the edges; false slides past either end.").def("true"),
+            Field::opt("correct_uv", "bool", "As in edge_slide.").def("true"),
+        ],
+        example: r#"{"op":"vertex_slide","object":"box","vertices":[2],"toward":[0,1,0],"factor":0.25}"#,
     },
     OpSpec {
         op: "shade_smooth",
@@ -3371,6 +3432,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
         "string | string[]" => v.is_string() || arr(v, None, &|x: &Value| x.is_string()),
         "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
+        "int[][2]" => arr(v, Some(2), &|x: &Value| arr(x, None, &int)),
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
@@ -3543,6 +3605,7 @@ mod tests {
             "string[]" => json!(["x"]),
             "string | string[]" => json!("*"),
             "int[2][]" => json!([[0, 1]]),
+            "int[][2]" => json!([[0, 1], [2, 3]]),
             "number[2][]" => json!([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
             "number[3][]" => json!([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
             "surface_point[]" => json!([{"face": 0, "weights": [0.2, 0.3, 0.5]}]),
