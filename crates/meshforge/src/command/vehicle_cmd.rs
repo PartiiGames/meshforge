@@ -34,7 +34,7 @@ fn bad_color(got: &str) -> CommandError {
         "color",
         format!("'{got}' is not a colour this op knows"),
         "a name, \"#rrggbb\", or linear [r, g, b] with each 0..=1",
-        &format!("names: {}", names.join(", ")),
+        format!("names: {}", names.join(", ")),
     )
 }
 

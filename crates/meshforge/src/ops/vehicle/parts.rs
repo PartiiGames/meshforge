@@ -64,8 +64,8 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     let look = paint("mirrors", Uv::Flat(at::PLAIN, 24.0));
     if l.far {
         // Without its stalk: long enough to reach into the door.
-        let cm = add(add(cm, ax, -0.045), Y, -0.02);
-        b.block(cm, [ax, Y, az], [0.128, 0.05, 0.04], 0.0, look);
+        let cm = add(add(cm, ax, -0.07), Y, -0.025);
+        b.block(cm, [ax, Y, az], [0.155, 0.05, 0.04], 0.0, look);
     } else {
         let rings = [
             pod(-0.095, 0.72, 0.8),

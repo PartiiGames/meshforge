@@ -541,6 +541,12 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
     let grille = pick(b, [4, 6], [0, m - 3 + k - 1], Some(at::VENT));
     let vent = given(Mat::Trim, "grille", [0.07, 0.07, 0.075]);
     b.recess(&grille, 0.045, 0.014, vent, trim("grille", CHROME));
+    if l.far {
+        // Painted on, so the front reads the same as up close.
+        for f in pick(b, [4, 6], [0, m - 2], Some(at::VENT)) {
+            b.faces[f].look = vent;
+        }
+    }
     let intake = pick(b, [2, 3], [0, m - 3], Some(at::VENT));
     b.recess(&intake, 0.05, 0.010, vent, trim("grille", BLACK));
     if !l.far {
@@ -612,13 +618,9 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], to
         rings.push(ring);
     }
     rings.push(edge);
-    for (q, w) in rings.windows(2).enumerate() {
+    for w in rings.windows(2) {
         for k in 0..n - 1 {
-            let look = if q == 0 && !l.far {
-                paint("body", Uv::Side)
-            } else {
-                paint("body", Uv::Side)
-            };
+            let look = paint("body", Uv::Side);
             b.face(&[w[1][k], w[0][k], w[0][k + 1], w[1][k + 1]], look);
         }
     }
