@@ -13,6 +13,15 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **`bisect` with `fill` closes cuts whose loops touch**: a plane through a
+  saddle vertex (a tilted cut through a ring, say) gives loops that meet
+  at that vertex, and they were left open, with a warning. They are now
+  rejoined there and filled; where the kept side only holds together at
+  that point, each part gets its own copy of the vertex. Cuts that only
+  graze the surface, and caps over faces already lying in the plane, close
+  too. A cap that would fold over itself is no longer returned silently:
+  the loop stays open and counts in `unfilled_loops`. Cuts that filled
+  properly before give the same output.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

@@ -4015,15 +4015,20 @@ sides is split where it crosses (UVs, colours and skin weights are
 interpolated), and every face across the plane is split along it.
 <code>clear_inner</code> deletes the part behind the plane (against the normal),
 <code>clear_outer</code> the part in front; with exactly one of them, <code>"fill":true</code>
-closes each cut loop with one face (an annulus, where loops nest, is
-triangulated). Fill faces are tagged <code>cap</code> and selected. Vertices within
+closes each cut loop with one face (an annulus, where loops nest, and a
+loop that touches itself, where the plane passes a saddle, are
+triangulated). Where parts of the kept side touch only at one vertex, each
+part gets its own copy of it, so the result stays closed. Fill faces are tagged <code>cap</code> and selected. Vertices within
 <code>threshold</code> (default 0.0001, Blender's default) of the plane count as on
 it, so a plane through existing vertices splits nothing there.</p>
 <pre><code>{"op":"bisect","object":"vase","point":[0,0.4,0],"normal":[0,1,0],"clear_outer":true,"fill":true}</code></pre>
 <pre><code>{"op":"bisect","object":"box","normal":[0.3,1,0.2]}</code></pre>
 <p>Warnings: a plane that misses the object (nothing changed), <code>fill</code>
-without exactly one cleared side (nothing filled), faces too far from flat
-to split, and cut loops that could not be filled.
+without exactly one cleared side (nothing filled), faces that could not be
+split (too far from flat, or lying in the plane with threshold 0), and cut
+loops that could not be filled without folds. The last two happen mostly
+with threshold 0 and a plane through existing vertices, where rounding
+decides on which side a vertex falls.
 Errors: <code>invalid_argument</code> for a zero or non-finite <code>normal</code>, a <code>point</code>
 outside ±1e9, or a <code>threshold</code> outside 0..=1e9.</p>
 <h3 id="bridge">bridge</h3>

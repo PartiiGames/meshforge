@@ -545,32 +545,58 @@ fn halves_fault(m0: &Mesh, pt: Point3, n: Vec3, threshold: f32) -> Option<String
         ));
     }
     // Every cap triangle faces along the cap's direction: one that turns
-    // back lies on top of others.
-    for (m, r, dir) in [(&a, &ra, -1.0), (&b, &rb, 1.0)] {
-        let (mut back, mut back_ngon, mut far) = (0.0f64, 0.0f64, 0.0f64);
+    // back lies on top of others. Allowed: what f32 rounding (4 steps at
+    // the loop's distance) does to the area inside the loops.
+    let (u, v) = crate::ops::fill_loops::plane_basis(n);
+    let flat = |p: Point3| [dot(p, u) as f64, dot(p, v) as f64];
+    let slack = |m: &Mesh, hs: &[HalfEdgeId]| -> f64 {
+        let (mut around, mut far) = (0.0f64, 0.0f64);
+        for &h in hs {
+            let (a, b) = (m.position(m.from_vertex(h)), m.position(m.to_vertex(h)));
+            let (p, q) = (flat(a), flat(b));
+            around += (p[0] - q[0]).abs() + (p[1] - q[1]).abs();
+            far = a.iter().fold(far, |x, y| x.max(y.abs() as f64));
+        }
+        8.0 * f32::EPSILON as f64 * far * around
+    };
+    for (m, r, inner) in [(&a, &ra, true), (&b, &rb, false)] {
+        let mut open = m0.clone();
+        let cut = BisectOptions {
+            fill: false,
+            ..o(inner, !inner)
+        };
+        bisect(&mut open, pt, n, &cut).unwrap();
+        let mut left: f64 = open.boundary_loops().iter().map(|l| slack(&open, l)).sum();
+        let dir = if inner { -1.0 } else { 1.0 };
+        let mut back_tris = 0.0f64;
         for &f in &r.fill_faces {
             let mut tris = Vec::new();
             m.triangulate_face_into(f, &mut tris, &mut Vec::new());
-            for t in &tris {
-                let p = t.map(|h| m.position(m.from_vertex(h)));
-                let q = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-                let along = dir * dot(q, n) as f64;
-                if tris.len() == 1 {
-                    back += (-along).max(0.0);
-                } else {
-                    back_ngon += (-along).max(0.0);
-                }
-                far = p.iter().flatten().fold(far, |x, y| x.max(y.abs() as f64));
+            let back: f64 = tris
+                .iter()
+                .map(|t| {
+                    let [p, q, w] = t.map(|h| flat(m.position(m.from_vertex(h))));
+                    let a = (q[0] - p[0]) * (w[1] - p[1]) - (q[1] - p[1]) * (w[0] - p[0]);
+                    (-dir * a).max(0.0)
+                })
+                .sum();
+            if tris.len() == 1 {
+                back_tris += back;
+                continue;
+            }
+            let hs: Vec<HalfEdgeId> = m.face_halfedges(f).collect();
+            let err = slack(m, &hs);
+            left -= err;
+            if back > 1.001 * err {
+                return Some(format!(
+                    "n-gon folds as triangles: {back:.3e} turned back, {err:.1e} is rounding"
+                ));
             }
         }
-        // Rounding: f32 steps at this distance, along the cap's size.
-        let size = m0.bounding_box().map_or(0.0, |b| length(sub(b.max, b.min)) as f64);
-        let err = 64.0 * f32::EPSILON as f64 * far * size;
-        if back > err {
-            return Some(format!("cap folds: {back:.3e} turned back"));
-        }
-        if back_ngon > err {
-            return Some(format!("n-gon folds as triangles: {back_ngon:.3e} turned back"));
+        if back_tris > 1.001 * left.max(0.0) + 1e-30 {
+            return Some(format!(
+                "cap folds: {back_tris:.3e} turned back, {left:.1e} is rounding"
+            ));
         }
     }
     let off = (volume(&a) + volume(&b) - full).abs() / full.abs();

@@ -83,13 +83,13 @@ impl Session {
                     }
                     if r.unsplit_faces > 0 {
                         warnings.push(format!(
-                            "bisect: {} face(s) cross the plane but are too far from flat to split; they were left whole (or deleted with a cleared side)",
+                            "bisect: {} face(s) cross the plane but could not be split (too far from flat, or lying in the plane with threshold 0); they were left whole (or deleted with a cleared side)",
                             r.unsplit_faces
                         ));
                     }
                     if r.unfilled_loops > 0 {
                         warnings.push(format!(
-                            "bisect: {} cut loop(s) could not be filled (a loop touching itself, or a hole outside every outline); query validate shows the open boundary",
+                            "bisect: {} cut loop(s) could not be filled without folds (cut edges lie on top of each other within rounding, or a hole lies outside every outline); query validate shows the open boundary, and moving the plane slightly or raising threshold usually helps",
                             r.unfilled_loops
                         ));
                     }

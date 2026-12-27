@@ -440,15 +440,23 @@ pub(crate) fn fill_loops_with(
     outers.extend(slivers);
     for (k, &o) in outers.iter().enumerate() {
         if k >= first_sliver || (owned[k].is_empty() && !style.triangles && !touches(o)) {
-            match mesh.add_face(&loops[o]) {
-                Ok(f) => {
-                    inherit_face_layers(mesh, f);
-                    corners.apply(mesh, f);
-                    out.faces.push(f);
-                }
-                Err(_) => out.unfilled += 1,
+            let Ok(f) = mesh.add_face(&loops[o]) else {
+                out.unfilled += 1;
+                continue;
+            };
+            let err = area2_error(mesh, &loops[o], &pts[o]);
+            if !(style.cut
+                && may_fold(&pts[o], point_error(mesh, &loops[o]))
+                && ngon_folds(mesh, f, &proj, err))
+            {
+                inherit_face_layers(mesh, f);
+                corners.apply(mesh, f);
+                out.faces.push(f);
+                continue;
             }
-            continue;
+            // Cut edges on top of each other: triangles made here may still
+            // fit where those the mesh would make of the n-gon do not.
+            let _ = mesh.delete_face(f, false);
         }
         // Outline with holes, or touching itself: exact ear clipping on an
         // integer grid.
@@ -504,7 +512,7 @@ pub(crate) fn fill_loops_with(
             let mut at: std::collections::HashMap<u32, [f64; 2]> = std::collections::HashMap::new();
             let mut err = 0.0f64;
             for i in std::iter::once(o).chain(owned[k].iter().copied()) {
-                err = err.max(point_error(mesh, &loops[i]));
+                err += area2_error(mesh, &loops[i], &pts[i]);
                 for (p, &x) in pts[i].iter().zip(&loops[i]) {
                     at.insert(x.raw(), *p);
                 }
@@ -512,7 +520,7 @@ pub(crate) fn fill_loops_with(
             if style.beauty {
                 beautify(&mut tris, &|v| at[&v]);
             }
-            if style.cut && tris.iter().any(|t| turns_back(t.map(|v| at[&v]), err)) {
+            if style.cut && turned_back(tris.iter().map(|t| t.map(|v| at[&v]))) > err {
                 out.unfilled += 1 + owned[k].len();
                 continue;
             }
@@ -544,28 +552,65 @@ pub(crate) fn fill_loops_with(
     out
 }
 
-/// Does the triangle turn clockwise by more than moving its corners by
-/// `err` each explains? In a triangulation such a triangle lies on top of
-/// others: the cap folds.
-fn turns_back(t: [[f64; 2]; 3], err: f64) -> bool {
-    let around: f64 = (0..3)
-        .map(|k| {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            (b[0] - a[0]).abs() + (b[1] - a[1]).abs()
-        })
-        .sum();
-    area2(&t) < -2.0 * around * err
+/// Twice the area of the triangles that turn clockwise. In a cap's
+/// triangulation these lie on top of others: the cap folds, if it is more
+/// than the outline's [`area2_error`].
+fn turned_back(tris: impl Iterator<Item = [[f64; 2]; 3]>) -> f64 {
+    tris.map(|t| (-area2(&t)).max(0.0)).sum()
 }
 
-/// Middle vertices of cap edges: `(vertex, the edge's ends)`.
-type Middles = [(u32, [u32; 2])];
+/// Longest concave outline [`may_fold`] always has checked.
+const ALWAYS_CHECKED: usize = 256;
+
+/// Is it worth triangulating this outline to see whether it folds? Not when
+/// it is convex, and (as that takes time growing with the square of its
+/// vertices) not when it is long and no two of its vertices coincide.
+fn may_fold(p: &[[f64; 2]], err: f64) -> bool {
+    let n = p.len();
+    // Convex: always turning left or going straight on, and only once round
+    // (seen from the first vertex, no edge runs backwards).
+    let left_on = |k: usize| {
+        let (a, b, c) = (p[k], p[(k + 1) % n], p[(k + 2) % n]);
+        let turn = area2(&[a, b, c]);
+        let on = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]);
+        turn > 0.0 || (turn == 0.0 && on > 0.0)
+    };
+    if (0..n).all(left_on) && (1..n - 1).all(|k| area2(&[p[0], p[k], p[k + 1]]) >= 0.0) {
+        return false;
+    }
+    if n <= ALWAYS_CHECKED {
+        return true;
+    }
+    let near = 4.0 * err;
+    let mut by_x: Vec<[f64; 2]> = p.to_vec();
+    by_x.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    (0..n).any(|i| {
+        by_x[i + 1..]
+            .iter()
+            .take(16)
+            .take_while(|q| q[0] - by_x[i][0] <= near)
+            .any(|q| (q[1] - by_x[i][1]).abs() <= near)
+    })
+}
+
+/// Do the triangles the mesh makes of n-gon `f` fold, by more than `err`
+/// ([`turned_back`])?
+fn ngon_folds(mesh: &Mesh, f: FaceId, proj: &dyn Fn(Point3) -> [f64; 2], err: f64) -> bool {
+    let mut tris = Vec::new();
+    mesh.triangulate_face_into(f, &mut tris, &mut Vec::new());
+    let at = |h| proj(mesh.position(mesh.from_vertex(h)));
+    turned_back(tris.iter().map(|t| t.map(at))) > err
+}
+
+/// The middle vertex of a cap edge, and the edge's ends.
+type Middle = (u32, [u32; 2]);
 
 /// Adds all of `tris`, or none (`None`).
 fn add_triangles(
     mesh: &mut Mesh,
     corners: &CornerSources,
     tris: &[[u32; 3]],
-    mids: &Middles,
+    mids: &[Middle],
 ) -> Option<Vec<FaceId>> {
     let mut faces = Vec::with_capacity(tris.len());
     for t in tris {
@@ -595,7 +640,7 @@ fn add_triangles(
 
 /// Gives every edge of `tris` that the mesh already has, with a face on
 /// that side, a vertex in its middle, and splits the triangles there.
-fn split_taken_edges(mesh: &mut Mesh, tris: &[[u32; 3]]) -> (Vec<[u32; 3]>, Vec<(u32, [u32; 2])>) {
+fn split_taken_edges(mesh: &mut Mesh, tris: &[[u32; 3]]) -> (Vec<[u32; 3]>, Vec<Middle>) {
     let mut taken: Vec<[u32; 2]> = Vec::new();
     for t in tris {
         for k in 0..3 {
@@ -608,7 +653,7 @@ fn split_taken_edges(mesh: &mut Mesh, tris: &[[u32; 3]]) -> (Vec<[u32; 3]>, Vec<
     }
     taken.sort_unstable();
     taken.dedup();
-    let mids: Vec<(u32, [u32; 2])> = taken
+    let mids: Vec<Middle> = taken
         .iter()
         .map(|&[a, b]| {
             let m = super::util::dup_vertex(mesh, a);

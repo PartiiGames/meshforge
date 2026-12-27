@@ -4894,8 +4894,10 @@ sides is split where it crosses (UVs, colours and skin weights are
 interpolated), and every face across the plane is split along it.
 `clear_inner` deletes the part behind the plane (against the normal),
 `clear_outer` the part in front; with exactly one of them, `"fill":true`
-closes each cut loop with one face (an annulus, where loops nest, is
-triangulated). Fill faces are tagged `cap` and selected. Vertices within
+closes each cut loop with one face (an annulus, where loops nest, and a
+loop that touches itself, where the plane passes a saddle, are
+triangulated). Where parts of the kept side touch only at one vertex, each
+part gets its own copy of it, so the result stays closed. Fill faces are tagged `cap` and selected. Vertices within
 `threshold` (default 0.0001, Blender's default) of the plane count as on
 it, so a plane through existing vertices splits nothing there.
 
@@ -4908,8 +4910,11 @@ it, so a plane through existing vertices splits nothing there.
 ```
 
 Warnings: a plane that misses the object (nothing changed), `fill`
-without exactly one cleared side (nothing filled), faces too far from flat
-to split, and cut loops that could not be filled.
+without exactly one cleared side (nothing filled), faces that could not be
+split (too far from flat, or lying in the plane with threshold 0), and cut
+loops that could not be filled without folds. The last two happen mostly
+with threshold 0 and a plane through existing vertices, where rounding
+decides on which side a vertex falls.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
