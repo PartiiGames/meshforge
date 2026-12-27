@@ -212,7 +212,7 @@ fn walk_poses(rig: &Rig, k: f32) -> (Vec<Pose>, f32) {
                 let u = u - u.floor();
                 let rest = l.joints[ids[3]].pos;
                 let st = foot(u, s, front, hoof, leg_len);
-                let toe = [rest[0] * 0.82, rest[1] + st.toe[1], rest[2] + st.toe[2] + if front { 0.02 } else { 0.0 }];
+                let toe = [rest[0] * 0.88, rest[1] + st.toe[1], rest[2] + st.toe[2] + if front { 0.02 } else { 0.0 }];
                 if front {
                     // The blade swings with the leg, which lengthens the step.
                     let blade = l.joints[ids[0]].parent.expect("scapula");

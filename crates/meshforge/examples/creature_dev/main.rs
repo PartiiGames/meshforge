@@ -100,10 +100,11 @@ fn main() {
             for t in &t { for p in t.p { for i in 0..3 { lo[i] = lo[i].min(p[i]); hi[i] = hi[i].max(p[i]); } } }
             let c = scale(add(lo, hi), 0.5); let r = length(sub(hi, lo)) * 0.5;
             let hj = o.skeleton.find("head").unwrap() as usize; let b = &o.skeleton.bones[hj].bind; let hs = b[13]; let head = [0.0, b[13] + 0.03 * hs, b[14] + 0.12 * hs];
+            let fk = if hs > 1.2 { 1.9 } else { 1.35 };
             let (tg, d, k) = match v {
                 "side" => (c, [1.0, 0.12, 0.0], 4.3), "front" => (c, [0.0, 0.12, 1.0], 3.6), "three" => (c, [0.75, 0.42, 0.85], 4.0),
                 "rear" => (c, [-0.7, 0.45, -0.9], 4.0), "top" => (c, [0.01, 1.0, 0.1], 4.3), "low" => (c, [0.8, 0.02, 0.6], 4.0),
-                "face" => (head, [0.55, 0.15, 1.0], 1.35), "facef" => (head, [0.0, 0.08, 1.0], 1.35), "faces" => (head, [1.0, 0.05, 0.1], 1.7),
+                "face" => (head, [0.55, 0.15, 1.0], fk), "facef" => (head, [0.0, 0.08, 1.0], fk), "faces" => (head, [1.0, 0.05, 0.1], 1.7),
                 "feet" => ([c[0], 0.12 * hi[1], lo[2] + 0.7 * (hi[2] - lo[2])], [0.6, 0.3, 1.0], 1.7), "far" => (c, [0.75, 0.42, 0.85], 17.0), _ => panic!("{v}") };
             sheet.push(shot::shot(&t, &tex, tg, d, k * r, size, true));
         }

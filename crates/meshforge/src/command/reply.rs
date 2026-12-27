@@ -88,6 +88,7 @@ const PAYLOAD: &[&str] = &[
     "material",
     "assigned_faces",
     "tagged_faces",
+    "creature",
     "skeleton",
     "skin",
     "weights",

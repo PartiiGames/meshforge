@@ -72,7 +72,7 @@ pub(super) fn coat(spec: &AnimalSpec) -> Coat {
         Species::Horse => ([0x8a, 0x4f, 0x2a], [0xf2, 0xea, 0xdf], [0x3a, 0x22, 0x14], CoatPattern::Socks),
     };
     let c1 = rgb(spec.coat.unwrap_or(c1));
-    let hair = scale(c1, 0.26);
+    let hair = scale(c1, 0.30);
     Coat {
         c1,
         c2: rgb(spec.coat2.unwrap_or(c2)),
@@ -143,9 +143,14 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
 
     let (lo, hi) = (l.mid[0], l.mid[1]);
     let t = (p[1] - lo) / (hi - lo);
-    let wob = noise(scale(p, 9.0), seed ^ 21) - 0.5;
+    // Uneven borders that follow the hair.
+    let wob = noise(scale(p, 9.0), seed ^ 21) - 0.5 + 0.7 * (noise(scale(q, 60.0), seed ^ 22) - 0.5);
     let torso = 1.0 - on_head;
-    let tail_d = if p[2] < l.tail[0][2] + 0.05 { prim(l.parts.tail) } else { 1.0 };
+    let tail_d = if p[2] < l.tail[0][2] + 0.05 {
+        (l.parts.tail.0..l.parts.tail.1).map(prim).fold(f32::MAX, f32::min)
+    } else {
+        1.0
+    };
     let on_tail = step(0.03, 0.0, tail_d) * step(l.tail[0][2] + 0.01, l.tail[0][2] - 0.04, p[2]);
     let tail_f = if on_tail > 0.0 {
         // Share of the way along the tail.
@@ -192,7 +197,11 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         }
         CoatPattern::Patches => {
             let v = noise(scale(p, 3.6), seed ^ 5) * 0.75 + noise(scale(p, 9.0), seed ^ 6) * 0.25;
-            step(0.515, 0.545, v)
+            // The face gets a mask with a blaze, not a patch edge.
+            let half = 0.020 + 0.45 * (h[2] - 0.10).max(0.0) * step(0.22, 0.12, h[2]) + 0.05 * muzzle;
+            let mask = step(half + 0.012, half - 0.012, h[0].abs() + 0.02 * wob).max(muzzle).max(low_face);
+            let v = v + 0.05 * wob + (0.35 + 0.35 * mask - v) * on_head;
+            step(0.505, 0.555, v)
         }
         CoatPattern::Spots => {
             let g = scale(p, 11.0);
@@ -246,12 +255,15 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     k = scale(k, 0.94 + 0.10 * step(0.9, 0.1, t) * torso + 0.05 * on_head);
 
     // Mane and hair tail.
-    let mut strand = 0.20;
+    let mut strand = 0.22;
     if let Some(mane) = l.parts.mane {
-        let d = prim(mane).min(prim(mane + 1));
+        let d = (mane.0..mane.1).map(prim).fold(f32::MAX, f32::min);
         let others = if tail_d < 0.02 && l.tail[0][2] - 0.01 > p[2] { 1.0 } else { step(0.006, 0.001, d) };
-        k = mix(k, c.hair, others);
-        strand += 0.55 * others;
+        // Streaks down the length of the hair.
+        let down = [p[0] * 60.0, p[1] * 7.0, p[2] * 60.0];
+        let streak = noise(down, seed ^ 31) * 0.6 + noise(scale(down, 2.3), seed ^ 32) * 0.4;
+        k = mix(k, scale(c.hair, 0.55 + 1.1 * streak), others);
+        strand *= 1.0 - 0.5 * others;
     }
     // Hooves.
     if l.foot == Foot::Hoof {
@@ -287,7 +299,11 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             } else {
                 let open = dot(hn, normalize([0.42 * sx, 0.0, 0.90]));
                 let inner = step(0.55, 0.88, open) * on;
-                let pink = mix([0.80, 0.55, 0.48], scale(c.c1, 0.9), 0.35);
+                let pink = if l.species == Species::Fox {
+                    mix(c.c2, [0.80, 0.55, 0.48], 0.25)
+                } else {
+                    mix([0.80, 0.55, 0.48], scale(c.c1, 0.9), 0.35)
+                };
                 k = mix(k, pink, inner * 0.85);
                 strand *= 1.0 - 0.8 * inner;
                 if l.species == Species::Fox {
@@ -345,11 +361,11 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let d = sub(p, [o[0] * sx, o[1], o[2]]);
         let d = dot(d, d).sqrt() / r;
         k = mix(k, scale(dark, 0.6), step(1.38, 1.14, d) * 0.92);
-        if matches!(l.species, Species::Dog | Species::Cat) {
+        if matches!(l.species, Species::Dog | Species::Cat) && matches!(c.pattern, CoatPattern::Belly | CoatPattern::Stripes) {
             // A pale dab over each eye lifts the look.
             let b = sub(h, add(l.head.to_head([o[0] * sx, o[1], o[2]]), [-0.012 * sx, 0.040, 0.0]));
             let b = ((b[0] / 0.020) * (b[0] / 0.020) + (b[1] / 0.012) * (b[1] / 0.012)).sqrt();
-            k = mix(k, mix(c.c1, [1.0, 0.95, 0.86], 0.45), step(1.0, 0.4, b) * 0.6 * on_head);
+            k = mix(k, mix(c.c1, [1.0, 0.95, 0.86], 0.45), step(1.0, 0.2, b) * 0.35 * on_head);
         }
     }
 

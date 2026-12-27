@@ -46,6 +46,9 @@ struct Table {
     /// degrees below the horizontal; curl default.
     tail: ([f32; 2], f32, [f32; 3], f32, f32),
     mane: bool,
+    /// How far apart the legs stand and how wide they are below the elbow,
+    /// times the numbers above.
+    legs: [f32; 2],
 }
 
 /// Head in its own frame: origin at the head joint, +Z along the face.
@@ -75,14 +78,14 @@ const DOG: Table = Table {
     height: 0.55,
     torso: &[
         [-0.505, 0.86, 0.70, 0.065],
-        [-0.44, 0.925, 0.635, 0.118],
-        [-0.31, 0.955, 0.605, 0.142],
-        [-0.12, 0.945, 0.60, 0.137],
-        [0.08, 0.945, 0.53, 0.155],
-        [0.25, 0.975, 0.475, 0.163],
-        [0.38, 0.965, 0.505, 0.148],
-        [0.47, 0.90, 0.575, 0.112],
-        [0.525, 0.82, 0.655, 0.062],
+        [-0.44, 0.930, 0.665, 0.112],
+        [-0.31, 0.962, 0.668, 0.126],
+        [-0.12, 0.940, 0.632, 0.120],
+        [0.08, 0.932, 0.535, 0.154],
+        [0.25, 0.975, 0.455, 0.168],
+        [0.38, 0.965, 0.480, 0.150],
+        [0.475, 0.90, 0.565, 0.114],
+        [0.535, 0.81, 0.655, 0.064],
     ],
     pelvis: [0.86, -0.36],
     spine: &[[0.87, -0.18], [0.86, 0.02], [0.87, 0.22]],
@@ -115,8 +118,8 @@ const DOG: Table = Table {
         [0.103, 0.060, -0.445, 0.038, 0.039],
     ],
     hind_joints: [[0.085, 0.80, -0.37], [0.112, 0.535, -0.27], [0.102, 0.255, -0.475], [0.103, 0.045, -0.43]],
-    fore_mass: ([0.105, 0.735, 0.355], [0.058, 0.170, 0.095], -14.0),
-    hind_mass: ([0.098, 0.700, -0.345], [0.064, 0.170, 0.125], -8.0),
+    fore_mass: ([0.112, 0.735, 0.365], [0.062, 0.165, 0.088], -16.0),
+    hind_mass: ([0.098, 0.705, -0.350], [0.074, 0.180, 0.128], -10.0),
     foot: Foot::Paw,
     foot_size: [0.054, 0.040, 0.070],
     head: Head {
@@ -143,6 +146,7 @@ const DOG: Table = Table {
     },
     tail: ([0.885, -0.475], 0.46, [0.043, 0.035, 0.017], 12.0, 0.32),
     mane: false,
+    legs: [1.18, 1.24],
 };
 
 const CAT: Table = Table {
@@ -216,6 +220,7 @@ const CAT: Table = Table {
     },
     tail: ([0.88, -0.575], 0.85, [0.040, 0.036, 0.026], 5.0, 0.55),
     mane: false,
+    legs: [1.10, 1.14],
 };
 
 const FOX: Table = Table {
@@ -235,9 +240,9 @@ const FOX: Table = Table {
     spine: &[[0.87, -0.19], [0.86, 0.02], [0.87, 0.23]],
     neck: &[
         [0.80, 0.31, 0.118, 0.150],
-        [0.91, 0.43, 0.112, 0.140],
-        [1.02, 0.52, 0.098, 0.120],
-        [1.12, 0.595, 0.090, 0.098],
+        [0.91, 0.43, 0.120, 0.146],
+        [1.02, 0.52, 0.120, 0.134],
+        [1.11, 0.590, 0.118, 0.116],
     ],
     fore: &[
         [0.092, 0.70, 0.395, 0.046, 0.070],
@@ -267,29 +272,30 @@ const FOX: Table = Table {
     foot: Foot::Paw,
     foot_size: [0.040, 0.031, 0.054],
     head: Head {
-        size: 1.08,
+        size: 1.14,
         pitch: 8.0,
-        skull: ([0.0, 0.058, 0.095], [0.132, 0.106, 0.130]),
-        cheek: ([0.080, 0.000, 0.110], [0.062, 0.056, 0.082]),
+        skull: ([0.0, 0.054, 0.095], [0.134, 0.102, 0.130]),
+        cheek: ([0.098, -0.006, 0.092], [0.074, 0.066, 0.088]),
         brow: ([0.044, 0.096, 0.172], [0.036, 0.022, 0.034]),
         muzzle: &[
-            [0.13, 0.028, 0.080, 0.048],
-            [0.20, 0.014, 0.058, 0.041],
-            [0.27, 0.005, 0.042, 0.033],
-            [0.33, 0.004, 0.032, 0.026],
+            [0.13, 0.024, 0.096, 0.058],
+            [0.20, 0.012, 0.070, 0.048],
+            [0.27, 0.005, 0.048, 0.037],
+            [0.33, 0.004, 0.035, 0.028],
         ],
-        jaw: &[[0.09, -0.036, 0.054, 0.032], [0.19, -0.038, 0.038, 0.021], [0.285, -0.028, 0.026, 0.014]],
+        jaw: &[[0.09, -0.040, 0.066, 0.034], [0.19, -0.040, 0.046, 0.023], [0.285, -0.029, 0.029, 0.015]],
         square: 0.1,
         nose: ([0.0, 0.021, 0.355], [0.023, 0.018, 0.017]),
         eye: ([0.061, 0.058, 0.182], 0.0280),
         gaze: 30.0,
-        ear: [0.084, 0.138, 0.065],
-        ear_len: 0.150,
-        ear_width: 0.078,
+        ear: [0.086, 0.130, 0.060],
+        ear_len: 0.132,
+        ear_width: 0.068,
         ear_shape: EarShape::Pointed,
     },
     tail: ([0.88, -0.50], 0.72, [0.046, 0.118, 0.030], 34.0, 0.16),
     mane: false,
+    legs: [1.22, 1.32],
 };
 
 const HORSE: Table = Table {
@@ -309,10 +315,10 @@ const HORSE: Table = Table {
     spine: &[[0.88, -0.19], [0.86, 0.01], [0.87, 0.22]],
     neck: &[
         [0.78, 0.30, 0.105, 0.185],
-        [0.94, 0.44, 0.080, 0.150],
-        [1.11, 0.55, 0.064, 0.115],
-        [1.27, 0.635, 0.058, 0.090],
-        [1.36, 0.685, 0.056, 0.074],
+        [0.94, 0.44, 0.086, 0.158],
+        [1.11, 0.55, 0.074, 0.130],
+        [1.27, 0.635, 0.068, 0.110],
+        [1.36, 0.685, 0.064, 0.094],
     ],
     fore: &[
         [0.095, 0.70, 0.375, 0.050, 0.085],
@@ -366,8 +372,9 @@ const HORSE: Table = Table {
         ear_width: 0.026,
         ear_shape: EarShape::Pointed,
     },
-    tail: ([0.93, -0.52], 0.62, [0.036, 0.062, 0.022], 78.0, 0.0),
+    tail: ([0.93, -0.52], 0.70, [0.034, 0.046, 0.020], 76.0, 0.0),
     mane: true,
+    legs: [1.16, 1.36],
 };
 
 /// Indices of the parts the coat looks at.
@@ -375,8 +382,10 @@ const HORSE: Table = Table {
 pub(super) struct Parts {
     pub nose: usize,
     pub ear: usize,
-    pub tail: usize,
-    pub mane: Option<usize>,
+    /// First and one past the last part of the tail.
+    pub tail: (usize, usize),
+    /// The same for the mane and the forelock.
+    pub mane: Option<(usize, usize)>,
     pub muzzle: usize,
     /// Shoulder and thigh muscle, front and hind leg.
     pub masses: [usize; 2],
@@ -498,7 +507,10 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     };
     let width = 0.5 + 0.5 * girth;
     let limb_w = 0.8 + 0.2 * girth;
-    let place = |p: Vec3| [p[0] * width, my(p[1]), mz(p[2])];
+    let [stance, bulk] = t.legs;
+    let place = |p: Vec3| [p[0] * width * stance, my(p[1]), mz(p[2])];
+    // Full width of the lower leg, none of it in the thigh.
+    let bulk = |y: f32| 1.0 + (bulk - 1.0) * ((0.66 - y) / 0.20).clamp(0.0, 1.0);
 
     let mut prims: Vec<Prim> = Vec::new();
     let x = [1.0, 0.0, 0.0];
@@ -541,14 +553,14 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         let r = [m.1[0] * limb_w * width, m.1[1], m.1[2]];
         Prim::blob(place(m.0), r, m.2.to_radians(), k, true)
     };
-    prims.push(mass(&t.fore_mass, 0.075));
-    prims.push(mass(&t.hind_mass, 0.075));
+    prims.push(mass(&t.fore_mass, 0.050));
+    prims.push(mass(&t.hind_mass, 0.055));
 
     // Legs.
     let limb = |s: &[Limb]| -> Prim {
         let st: Vec<Station> = s
             .iter()
-            .map(|&[lx, y, z, ru, rv]| Station { c: place([lx, y, z]), ru: ru * limb_w, rv: rv * limb_w })
+            .map(|&[lx, y, z, ru, rv]| Station { c: place([lx, y, z]), ru: ru * limb_w * bulk(y), rv: rv * limb_w * (0.6 + 0.4 * bulk(y)) })
             .collect();
         Prim::sweep(&st, x, 0.0, 0.9, 0.055, true)
     };
@@ -559,7 +571,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let feet_from = prims.len();
     for (j, front) in [(&t.fore_joints, true), (&t.hind_joints, false)] {
         let toe = place(j[3]);
-        let f = scale(t.foot_size, if front { 1.0 } else { 0.94 });
+        let f = scale(t.foot_size, if front { 1.08 } else { 1.02 });
         match t.foot {
             Foot::Paw => {
                 prims.push(Prim::blob([toe[0], f[1] * 0.85, toe[2] - 0.002], [f[0] * 0.86, f[1], f[2] * 0.80], 0.0, 0.022, true));
@@ -683,32 +695,59 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         )
     };
     let ear = prims.len();
-    prims.push(Prim::sweep(&ear_st, side, 0.0, 0.8, 0.018 * hs, true));
+    prims.push(Prim::sweep(&ear_st, side, 0.6, 0.8, 0.018 * hs, true));
 
-    // Mane: a crest along the neck and a forelock.
+    // Mane: a crest with locks that fall to both sides, and a forelock.
+    // Uneven lengths give it a ragged edge.
+    const UNEVEN: [f32; 11] = [0.35, 0.90, 0.10, 0.70, 0.45, 1.00, 0.20, 0.80, 0.55, 0.0, 0.65];
     let mane = t.mane.then(|| {
-        let st: Vec<Station> = t
-            .neck
-            .iter()
-            .enumerate()
-            .map(|(i, &n)| {
-                let c = neck_at(n);
-                let (a, b) = (neck_at(t.neck[i.max(1) - 1]), neck_at(t.neck[(i + 1).min(t.neck.len() - 1)]));
-                let d = normalize(sub(b, a));
-                // Across the neck, towards its crest.
-                let up = [0.0, d[2], -d[1]];
-                Station { c: add(c, scale(up, n[3] * 0.96)), ru: 0.027, rv: if i == 0 { 0.020 } else { 0.056 } }
+        let first = prims.len();
+        let m = t.neck.len();
+        let frame = |i: usize| -> (Vec3, Vec3) {
+            let (a, b) = (neck_at(t.neck[i.max(1) - 1]), neck_at(t.neck[(i + 1).min(m - 1)]));
+            let d = normalize(sub(b, a));
+            // Along the neck, and across it towards its crest.
+            (d, [0.0, d[2], -d[1]])
+        };
+        let crest: Vec<Station> = (0..m)
+            .map(|i| {
+                let c = add(neck[i].c, scale(frame(i).1, neck[i].rv * 0.97));
+                Station { c, ru: 0.024, rv: if i == 0 { 0.016 } else { 0.034 } }
             })
             .collect();
-        let i = prims.len();
-        prims.push(Prim::sweep(&st, x, 0.0, 0.8, 0.012, false));
-        let lock = [
-            Station { c: head.to_body([0.0, 0.098, 0.010]), ru: 0.026 * hs, rv: 0.026 * hs },
-            Station { c: head.to_body([0.0, 0.094, 0.075]), ru: 0.026 * hs, rv: 0.018 * hs },
-            Station { c: head.to_body([0.0, 0.074, 0.165]), ru: 0.012 * hs, rv: 0.010 * hs },
-        ];
-        prims.push(Prim::sweep(&lock, x, 0.0, 0.8, 0.010, false));
-        i
+        prims.push(Prim::sweep(&crest, x, 0.0, 0.8, 0.012, false));
+        let n = UNEVEN.len();
+        for (j, u) in UNEVEN.iter().enumerate() {
+            let f = 0.55 + (m as f32 - 1.0 - 0.55) * j as f32 / (n - 1) as f32;
+            let i = (f as usize).min(m - 2);
+            let g = f - i as f32;
+            let lerp = |a: f32, b: f32| a + (b - a) * g;
+            let (a, b) = (&neck[i], &neck[i + 1]);
+            let c: Vec3 = std::array::from_fn(|k| lerp(a.c[k], b.c[k]));
+            let (ru, rv) = (lerp(a.ru, b.ru), lerp(a.rv, b.rv));
+            let (d, up) = frame(if g < 0.5 { i } else { i + 1 });
+            let reach = 1.15 + 0.60 * u;
+            let st: Vec<Station> = [(0.10f32, 0.036, 0.020), (0.40, 0.040, 0.020), (0.75, 0.031, 0.017), (1.0, 0.010, 0.011)]
+                .iter()
+                .map(|&(h, w, th)| {
+                    let (s, co) = (libm::sinf(h * reach), libm::cosf(h * reach));
+                    let out = add([(ru + 0.012) * s, 0.0, 0.0], scale(up, (rv + 0.014) * co));
+                    let drift = scale(d, -(0.030 + 0.045 * u) * h * h);
+                    Station { c: add(c, add(out, drift)), ru: w, rv: th }
+                })
+                .collect();
+            prims.push(Prim::sweep(&st, d, 0.0, 0.8, 0.006, true));
+        }
+        for (lx, l, mirrored) in [(0.0f32, 1.0f32, false), (0.026, 0.72, true)] {
+            let lock = [
+                Station { c: head.to_body([lx * 0.5, 0.100, 0.004]), ru: 0.026 * hs, rv: 0.026 * hs },
+                Station { c: head.to_body([lx, 0.098, 0.070 * l]), ru: 0.024 * hs, rv: 0.018 * hs },
+                Station { c: head.to_body([lx * 1.15, 0.082, 0.125 * l]), ru: 0.018 * hs, rv: 0.014 * hs },
+                Station { c: head.to_body([lx * 0.9, 0.070, 0.180 * l]), ru: 0.009 * hs, rv: 0.010 * hs },
+            ];
+            prims.push(Prim::sweep(&lock, x, 0.0, 0.8, 0.006, mirrored));
+        }
+        (first, prims.len())
     });
 
     // Tail: a chain that turns up by `curl`.
@@ -746,6 +785,27 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         .collect();
     let tail = prims.len();
     prims.push(Prim::sweep(&tail_st, x, 0.0, 0.9, 0.035, false));
+    if t.mane {
+        // Locks fanned around the tail, of uneven length.
+        for (fx, fz, end, mirrored) in [
+            (0.0f32, -0.060f32, 0.98f32, false),
+            (0.0, 0.034, 0.84, false),
+            (0.046, -0.026, 0.90, true),
+            (0.036, 0.020, 0.72, true),
+        ] {
+            let st: Vec<Station> = [(0.10f32, 0.30f32, 0.022), (0.40, 0.80, 0.034), (0.75, 1.0, 0.029), (1.0, 0.95, 0.010)]
+                .iter()
+                .map(|&(f, out, r)| {
+                    let q = f * end * n as f32;
+                    let i = (q as usize).min(n - 1);
+                    let c = add(pts[i], scale(sub(pts[i + 1], pts[i]), q - i as f32));
+                    Station { c: add(c, [fx * out, 0.0, fz * out]), ru: r, rv: r }
+                })
+                .collect();
+            prims.push(Prim::sweep(&st, x, 0.0, 0.8, 0.007, mirrored));
+        }
+    }
+    let tail = (tail, prims.len());
 
     // Joints.
     let mut joints: Vec<Joint> = Vec::new();
