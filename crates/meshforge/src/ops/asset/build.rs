@@ -3,8 +3,8 @@
 //! shell whose faces are turned outward by its signed volume.
 
 use super::{AssetMaterial, AssetOutput};
-use crate::mesh::Mesh;
 use crate::attr::{AttrData, AttrDomain, COLOR0, NORMAL};
+use crate::mesh::Mesh;
 use std::f32::consts::TAU;
 
 type P3 = [f32; 3];
@@ -154,7 +154,10 @@ impl Builder {
     /// (roof tiles run level whatever the pitch).
     pub(crate) fn slope_uvs_since(&mut self, mark: usize) {
         for f in mark..self.faces.len() {
-            let pts: Vec<P3> = self.faces[f].iter().map(|&i| self.pos[i as usize]).collect();
+            let pts: Vec<P3> = self.faces[f]
+                .iter()
+                .map(|&i| self.pos[i as usize])
+                .collect();
             let n = newell(&pts);
             let h = (n[0] * n[0] + n[2] * n[2]).sqrt();
             if h <= 1e-3 * n[1].abs() {
@@ -255,7 +258,9 @@ impl Builder {
         }
         let pts: Vec<P3> = local
             .iter()
-            .map(|q| [0, 1, 2].map(|k| c[k] + axes[0][k] * q[0] + axes[1][k] * q[1] + axes[2][k] * q[2]))
+            .map(|q| {
+                [0, 1, 2].map(|k| c[k] + axes[0][k] * q[0] + axes[1][k] * q[1] + axes[2][k] * q[2])
+            })
             .collect();
         let base = self.verts(&pts);
         let id = |i: usize, k: usize| (i * n + if sharp { 0 } else { k }) as u32;
@@ -316,7 +321,10 @@ impl Builder {
             } else {
                 (g, a)
             };
-            let uv = lp.iter().map(|q| [q[ua] + off[0], q[va] + off[1]]).collect();
+            let uv = lp
+                .iter()
+                .map(|q| [q[ua] + off[0], q[va] + off[1]])
+                .collect();
             self.face_uv(idx, uv);
         }
         self.end_shell();
@@ -330,7 +338,9 @@ impl Builder {
         let (off, _) = self.board();
         let mid = |r: &[P3]| {
             let k = 1.0 / n as f32;
-            r.iter().fold([0.0f32; 3], |a, p| [a[0] + p[0] * k, a[1] + p[1] * k, a[2] + p[2] * k])
+            r.iter().fold([0.0f32; 3], |a, p| {
+                [a[0] + p[0] * k, a[1] + p[1] * k, a[2] + p[2] * k]
+            })
         };
         let mut around = vec![0.0f32; n + 1];
         let widest = sections
@@ -425,14 +435,24 @@ impl Builder {
         for j in 0..boards {
             let at = |k: u32| -1.0 + 2.0 * k as f32 / boards as f32;
             let z0 = if j == 0 { -1.0 } else { at(j) + gap };
-            let z1 = if j + 1 == boards { 1.0 } else { at(j + 1) - gap };
+            let z1 = if j + 1 == boards {
+                1.0
+            } else {
+                at(j + 1) - gap
+            };
             let (a0, a1) = (libm::asinf(z0), libm::asinf(z1));
             let mut ring: Vec<[f32; 2]> = Vec::new();
             let mut left: Vec<[f32; 2]> = Vec::new();
             for i in 0..=m {
                 // The middle board's middle sample is exactly at z = 0.
                 let (s, co) = sincos(a0 + (a1 - a0) * i as f32 / m as f32);
-                let z = if i == 0 { z0 } else if i == m { z1 } else { s };
+                let z = if i == 0 {
+                    z0
+                } else if i == m {
+                    z1
+                } else {
+                    s
+                };
                 if co > 1e-3 {
                     ring.push([co, z]);
                     left.push([-co, z]);
@@ -458,7 +478,10 @@ impl Builder {
     /// shifted by `off` in the texture.
     pub(crate) fn grain_uvs(&mut self, f0: usize, axis: P3, off: [f32; 2]) {
         for f in f0..self.faces.len() {
-            let pts: Vec<P3> = self.faces[f].iter().map(|&i| self.pos[i as usize]).collect();
+            let pts: Vec<P3> = self.faces[f]
+                .iter()
+                .map(|&i| self.pos[i as usize])
+                .collect();
             let n = newell(&pts);
             let across = cross(axis, n);
             // End grain has no direction: any will do.
@@ -508,7 +531,13 @@ impl Builder {
             [0.5 * (rect[0] + rect[2]), 0.5 * (rect[1] + rect[3])],
         ];
         let base = self.verts(&pts);
-        for f in [&[0usize, 1, 4][..], &[1, 2, 4], &[2, 3, 4], &[3, 0, 4], &[3, 2, 1, 0]] {
+        for f in [
+            &[0usize, 1, 4][..],
+            &[1, 2, 4],
+            &[2, 3, 4],
+            &[3, 0, 4],
+            &[3, 2, 1, 0],
+        ] {
             self.face_uv(
                 f.iter().map(|&i| base + i as u32).collect(),
                 f.iter().map(|&i| uv[i]).collect(),
@@ -551,10 +580,22 @@ impl Builder {
         }
     }
 
+    /// Replaces the UVs of the faces since `mark` by `uv(position)`.
+    pub(crate) fn uv_by_position(&mut self, mark: usize, uv: impl Fn(P3) -> [f32; 2]) {
+        for f in mark..self.faces.len() {
+            for (k, &v) in self.faces[f].iter().enumerate() {
+                self.uvs[f][k] = uv(self.pos[v as usize]);
+            }
+        }
+    }
+
     /// Normals pointing away from `heart` for the faces since `f0`.
     pub(crate) fn lit_from(&mut self, f0: usize, heart: P3) {
         for f in f0..self.faces.len() {
-            let n = self.faces[f].iter().map(|&i| dir(heart, self.pos[i as usize])).collect();
+            let n = self.faces[f]
+                .iter()
+                .map(|&i| dir(heart, self.pos[i as usize]))
+                .collect();
             self.normals[f] = Some(n);
         }
     }
@@ -588,9 +629,7 @@ impl Builder {
         let n = profile.len();
         let rmax = profile.iter().map(|p| p[0]).fold(0.0f32, f32::max);
         let (sn, cs): (Vec<f32>, Vec<f32>) = (0..seg)
-            .map(|s| {
-                sincos(TAU * s as f32 / seg as f32)
-            })
+            .map(|s| sincos(TAU * s as f32 / seg as f32))
             .unzip();
         let mut pts = Vec::with_capacity(n * seg);
         for p in profile {
@@ -866,12 +905,19 @@ impl Builder {
     /// `center`.
     pub(crate) fn finish(mut self, rotate_deg: f32, center: P3) -> AssetOutput {
         let mut mesh = Mesh::from_polygons(&self.pos, &self.faces).expect("asset shells are valid");
-        let uvs: Vec<[f32; 2]> = std::mem::take(&mut self.uvs).into_iter().flatten().collect();
+        let uvs: Vec<[f32; 2]> = std::mem::take(&mut self.uvs)
+            .into_iter()
+            .flatten()
+            .collect();
         crate::primitives::assign_uvs(&mut mesh, &uvs);
         // Per corner, in face order like the UVs.
         let corners: Vec<usize> = mesh
             .faces()
-            .flat_map(|f| mesh.face_halfedges(f).map(|h| h.index()).collect::<Vec<_>>())
+            .flat_map(|f| {
+                mesh.face_halfedges(f)
+                    .map(|h| h.index())
+                    .collect::<Vec<_>>()
+            })
             .collect();
         if self.textured {
             // Tones and shading as vertex colours; the lowest part of the
@@ -904,7 +950,8 @@ impl Builder {
             // Foliage brings its own normals; everything else keeps the
             // auto smooth ones it would be exported with.
             crate::ops::ensure_shading(&mut mesh);
-            let mut layer = crate::ops::shaded_corner_normals(&mesh, crate::ops::NormalMode::Smooth);
+            let mut layer =
+                crate::ops::shaded_corner_normals(&mesh, crate::ops::NormalMode::Smooth);
             layer.resize(mesh.halfedge_slots(), [0.0, 1.0, 0.0]);
             let mut at = corners.iter();
             for (ns, idx) in self.normals.iter().zip(&self.faces) {

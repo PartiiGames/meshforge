@@ -54,7 +54,11 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let (hx, hz) = (0.5 * w, 0.5 * d);
     // The back leans: its posts are straight up to the seat and end `rake`
     // further back at the top, where the size ends.
-    let rake = if back { (0.13 * d).min(0.2 * (h - sh)) } else { 0.0 };
+    let rake = if back {
+        (0.13 * d).min(0.2 * (h - sh))
+    } else {
+        0.0
+    };
     let zb = -hz + rake;
     // The seat: boards from front to back, a rail under them all round.
     b.part(&["seat"], WOOD);
@@ -64,8 +68,16 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         // The two middle boards sit a hair lower: a slightly dished seat.
         let low = if i == 1 || i == 2 { 0.06 * st } else { 0.0 };
         b.cuboid(
-            [x(i as f32 + if i == 0 { 0.0 } else { 0.012 }), sh - 0.55 * st - low, zb],
-            [x(i as f32 + if i == 3 { 1.0 } else { 0.988 }), sh - low, hz - low],
+            [
+                x(i as f32 + if i == 0 { 0.0 } else { 0.012 }),
+                sh - 0.55 * st - low,
+                zb,
+            ],
+            [
+                x(i as f32 + if i == 3 { 1.0 } else { 0.988 }),
+                sh - low,
+                hz - low,
+            ],
         );
     }
     let lx = hx - 0.75 * lt;
@@ -76,7 +88,10 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         b.cuboid([-lx, y0, z - rt], [lx, y1, z + rt]);
     }
     for x in [-lx, lx] {
-        b.cuboid([x - 0.9 * rt, y0 + 0.05 * st, zr], [x + 0.9 * rt, y1 - 0.05 * st, zf]);
+        b.cuboid(
+            [x - 0.9 * rt, y0 + 0.05 * st, zr],
+            [x + 0.9 * rt, y1 - 0.05 * st, zf],
+        );
     }
     // Legs taper to the floor; the rear ones run up as back posts.
     b.part(&["legs"], WOOD);
@@ -190,7 +205,10 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 let z = |k: f32| -hz + d * k / n as f32;
                 let first = if i == 0 { 0.0 } else { 0.008 };
                 let last = if i + 1 == n { 1.0 } else { 0.992 };
-                b.cuboid([-hx, h - tt, z(i as f32 + first)], [hx, h, z(i as f32 + last)]);
+                b.cuboid(
+                    [-hx, h - tt, z(i as f32 + first)],
+                    [hx, h, z(i as f32 + last)],
+                );
             }
             (hx - 1.5 * lt, hz - 1.5 * lt)
         }
@@ -294,10 +312,7 @@ pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             let (sn, cs) = sincos(turn + std::f32::consts::TAU * i as f32 / n as f32);
             let (sx, sz) = if k > 0.9 {
                 // Corners: the unit square's, inset by the leg.
-                (
-                    (hx - 0.9 * lt) * sn.signum(),
-                    (hz - 0.9 * lt) * cs.signum(),
-                )
+                ((hx - 0.9 * lt) * sn.signum(), (hz - 0.9 * lt) * cs.signum())
             } else {
                 (k * hx * sn, k * hz * cs)
             };

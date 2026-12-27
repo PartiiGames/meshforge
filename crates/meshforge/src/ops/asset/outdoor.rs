@@ -202,7 +202,13 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     );
     turned(
         b,
-        &[[0.05, 0.97], [0.1, 0.98], [0.11, 0.986], [0.07, 0.995], [0.02, 1.0]],
+        &[
+            [0.05, 0.97],
+            [0.1, 0.98],
+            [0.11, 0.986],
+            [0.07, 0.995],
+            [0.02, 1.0],
+        ],
         8,
     );
     Ok(())
@@ -374,7 +380,12 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             .iter()
             .flat_map(|&x| {
                 let (y, hw) = (top(x), 0.3 * pw);
-                [[x, y, z - hw], [x, y, z + hw], [x, y - bh, z + hw], [x, y - bh, z - hw]]
+                [
+                    [x, y, z - hw],
+                    [x, y, z + hw],
+                    [x, y - bh, z + hw],
+                    [x, y - bh, z - hw],
+                ]
             })
             .collect();
         let end = 4 * (xs.len() as u32 - 1);

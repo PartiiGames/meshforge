@@ -124,7 +124,11 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     // Trim stands this far out of the walls.
     let dp = (0.01 * w.min(d)).min(0.05);
     // A gable roof carries a ridge cap; its slabs end just under it.
-    let rc = if roof == RoofStyle::Gable { 0.35 * rt } else { 0.0 };
+    let rc = if roof == RoofStyle::Gable {
+        0.35 * rt
+    } else {
+        0.0
+    };
     let (ridge_top, ridge) = (ridge, ridge - rc);
     let rh = rh - rc;
 
@@ -186,7 +190,10 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         let y0 = y1 - tw;
         for s in [-1.0f32, 1.0] {
             let (a, c) = (s * (hz + q), s * (hz - tw));
-            b.cuboid([-hx + 0.5 * tw, y0, a.min(c)], [hx - 0.5 * tw, y1, a.max(c)]);
+            b.cuboid(
+                [-hx + 0.5 * tw, y0, a.min(c)],
+                [hx - 0.5 * tw, y1, a.max(c)],
+            );
             let (a, c) = (s * (hx + q), s * (hx - tw));
             b.cuboid(
                 [a.min(c), y0 + 0.03 * tw, -hz + 0.5 * tw],
@@ -250,9 +257,14 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                     let ax = dir(a, c);
                     let up = [0.0, ax[2].abs(), -ax[1] * ax[2].signum()];
                     let side = super::build::cross(ax, up);
-                    let len = ((c[1] - a[1]) * (c[1] - a[1]) + (c[2] - a[2]) * (c[2] - a[2])).sqrt();
+                    let len =
+                        ((c[1] - a[1]) * (c[1] - a[1]) + (c[2] - a[2]) * (c[2] - a[2])).sqrt();
                     let mid = [0, 1, 2].map(|i| 0.5 * (a[i] + c[i]));
-                    b.obox(mid, [ax, up, side], [0.5 * len, 0.45 * rt * k, 0.5 * bt * k]);
+                    b.obox(
+                        mid,
+                        [ax, up, side],
+                        [0.5 * len, 0.45 * rt * k, 0.5 * bt * k],
+                    );
                 }
             }
         }
@@ -326,7 +338,10 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         let fw = 0.07 * dw;
         for s in [-1.0f32, 1.0] {
             let (a, c) = (s * (0.5 * dw + fw), s * 0.43 * dw);
-            b.cuboid([a.min(c), 0.0, hz - dp], [a.max(c), 0.97 * dh, hz + 1.3 * dp]);
+            b.cuboid(
+                [a.min(c), 0.0, hz - dp],
+                [a.max(c), 0.97 * dh, hz + 1.3 * dp],
+            );
         }
         b.cuboid(
             [-0.5 * dw - 2.0 * fw, 0.96 * dh, hz - dp],
@@ -343,7 +358,11 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         let k = 0.028 * dh;
         b.cuboid(
             [0.33 * dw - k, 0.46 * dh, hz],
-            [0.33 * dw + 0.4 * k, 0.46 * dh + 1.6 * k, hz + (1.8 * dp).min(0.9 * out)],
+            [
+                0.33 * dw + 0.4 * k,
+                0.46 * dh + 1.6 * k,
+                hz + (1.8 * dp).min(0.9 * out),
+            ],
         );
         b.part(&["door"], STONE);
         b.cuboid(
@@ -442,18 +461,39 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, fu
     };
     b.part(&["windows"], GLASS);
     let bevel = std::mem::take(&mut b.bevel);
-    slab(b, x - 0.95 * hw, x + 0.95 * hw, y + 0.03 * wh, y + 0.97 * wh, 0.25);
+    slab(
+        b,
+        x - 0.95 * hw,
+        x + 0.95 * hw,
+        y + 0.03 * wh,
+        y + 0.97 * wh,
+        0.25,
+    );
     b.part(&["windows"], WOOD_DARK);
     let t = 0.13 * hw;
     let m = 0.4 * t;
     slab(b, x - m, x + m, y + 0.02 * wh, y + 0.98 * wh, 0.7);
-    slab(b, x - 0.96 * hw, x + 0.96 * hw, y + 0.55 * wh - m, y + 0.55 * wh + m, 0.65);
+    slab(
+        b,
+        x - 0.96 * hw,
+        x + 0.96 * hw,
+        y + 0.55 * wh - m,
+        y + 0.55 * wh + m,
+        0.65,
+    );
     b.bevel = bevel;
     for q in [-1.0f32, 1.0] {
         let (a, c) = (x + q * (hw + 0.4 * t), x + q * (hw - 0.6 * t));
         slab(b, a.min(c), a.max(c), y + 0.01 * wh, y + 0.99 * wh, 1.1);
     }
-    slab(b, x - hw - t, x + hw + t, y + wh - 0.6 * t, y + wh + 0.8 * t, 1.3);
+    slab(
+        b,
+        x - hw - t,
+        x + hw + t,
+        y + wh - 0.6 * t,
+        y + wh + 0.8 * t,
+        1.3,
+    );
     slab(
         b,
         x - hw - t,

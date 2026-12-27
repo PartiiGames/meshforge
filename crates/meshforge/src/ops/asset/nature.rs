@@ -1,8 +1,8 @@
 //! Seeded low-poly tree and rock. The `seed` picks the variation; the same
 //! seed always builds the same mesh (a small integer hash, plain `f32`).
 
-use super::buildings::STONE;
 use super::build::{dir, norm, sincos};
+use super::buildings::STONE;
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder};
 use crate::ops::ShapeError;
 use std::f32::consts::TAU;
@@ -282,7 +282,16 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
     }
     let (m, f0) = (b.mark(), b.face_mark());
     blob(b, rng, c, r.map(|x| 0.8 * x), 1, 0.1, None);
-    leafy(b, rng, f0, heart);
+    // One picture wrapped over the core from its top (its one seamless
+    // skin lets it simplify for a far version).
+    let (w, h) = (SOLID[2] - SOLID[0], SOLID[3] - SOLID[1]);
+    b.uv_by_position(f0, |q| {
+        let d = norm([0, 1, 2].map(|k| (q[k] - c[k]) / r[k]));
+        let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
+        let k = 0.46 * (0.5 - 0.5 * d[1]).max(0.0).sqrt() / flat;
+        [SOLID[0] + w * (0.5 + k * d[0]), SOLID[1] + h * (0.5 + k * d[2])]
+    });
+    b.lit_from(f0, heart);
     b.shade_since(m, |q| 0.42 + 0.2 * (q[1] - c[1]) / r[1]);
     let turn = rng.range(0.0, TAU);
     for i in 0..cards {
@@ -294,13 +303,17 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * rng.range(0.66, 0.9));
         let tilt = 0.4;
         let n = norm([0, 1, 2].map(|k| d[k] + rng.range(-tilt, tilt)));
-        let up = norm([rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)]);
+        let up = norm([
+            rng.range(-1.0, 1.0),
+            rng.range(-1.0, 1.0),
+            rng.range(-1.0, 1.0),
+        ]);
         let up = if (up[0] * n[0] + up[1] * n[1] + up[2] * n[2]).abs() > 0.95 {
             [n[1], n[2], -n[0]]
         } else {
             up
         };
-        let h = 0.86 * r[0] * rng.range(0.88, 1.12);
+        let h = 0.76 * r[0] * rng.range(0.88, 1.12);
         let (m, f0) = (b.mark(), b.face_mark());
         b.card(at, n, up, [h, h], LEAF, heart);
         b.tone_since(f0, rng.range(0.82, 1.0));
@@ -359,9 +372,9 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         rng.range(0.165, 0.19),
     ];
     let heart = [tip[0], top - 0.03, tip[2]];
-    clump(b, rng, [tip[0], top + 0.14, tip[2]], main_r, 15, heart);
+    clump(b, rng, [tip[0], top + 0.14, tip[2]], main_r, 22, heart);
     // The same number of cards in all, whatever the number of crowns.
-    let each = (18 / (k - 1).max(1)).max(3);
+    let each = (30 / (k - 1).max(1)).max(3);
     for (c, r) in side {
         clump(b, rng, c, [r, 0.9 * r, r], each, heart);
     }
@@ -372,7 +385,13 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let lean = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
     let on = |y: f32| [lean[0] * y, y, lean[1] * y];
     let ys = [0.0, 0.03, 0.08, 0.14, 0.45, 0.85];
-    trunk(b, &ys.map(on), &[0.03, 0.029, 0.027, 0.025, 0.02, 0.008], 0.8, rng.range(0.0, TAU));
+    trunk(
+        b,
+        &ys.map(on),
+        &[0.03, 0.029, 0.027, 0.025, 0.02, 0.008],
+        0.8,
+        rng.range(0.0, TAU),
+    );
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
     // Tiers from 0.18 up to the apex at 1.0, each overlapping the next,
@@ -481,7 +500,11 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let high = i % 2 == 1;
         let (s, c) = sincos(turn + TAU * (i as f32 + rng.range(-0.2, 0.2)) / n as f32);
         let len = rng.range(0.27, 0.31) * if high { 0.88 } else { 1.0 };
-        let rise = if high { rng.range(0.13, 0.16) } else { rng.range(0.06, 0.09) };
+        let rise = if high {
+            rng.range(0.13, 0.16)
+        } else {
+            rng.range(0.06, 0.09)
+        };
         let fall = if high { 0.06 } else { 0.15 };
         let m = 6;
         let (textured, wide) = (b.textured, 0.075);
@@ -523,7 +546,15 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     for i in 0..3 {
         let (s, c) = sincos(turn + TAU * i as f32 / 3.0);
         let r = 0.021;
-        blob(b, rng, [tip[0] + 0.028 * s, tip[1] - 0.025, tip[2] + 0.028 * c], [r, r, r], 1, 0.03, None);
+        blob(
+            b,
+            rng,
+            [tip[0] + 0.028 * s, tip[1] - 0.025, tip[2] + 0.028 * c],
+            [r, r, r],
+            1,
+            0.03,
+            None,
+        );
     }
     b.shade_since(m, |_| 0.8);
     bark_to
@@ -589,7 +620,11 @@ fn stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32) {
                 }
             }
             let k = r * k * (1.0 + rng.range(-0.018, 0.018));
-            [c[0] + d[0] * k, (c[1] + d[1] * k).max(floor), c[2] + d[2] * k]
+            [
+                c[0] + d[0] * k,
+                (c[1] + d[1] * k).max(floor),
+                c[2] + d[2] * k,
+            ]
         })
         .collect();
     let faces: Vec<&[u32]> = f.iter().map(|t| t.as_slice()).collect();

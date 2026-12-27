@@ -68,7 +68,11 @@ impl Canvas<'_> {
                 let i = (self.at[1] + y as usize) * self.n + self.at[0] + x as usize;
                 let d = &mut self.px[i];
                 for k in 0..3 {
-                    let under = if d[3] == 0 { c[k] } else { f32::from(d[k]) / 255.0 };
+                    let under = if d[3] == 0 {
+                        c[k]
+                    } else {
+                        f32::from(d[k]) / 255.0
+                    };
                     d[k] = ((under + (c[k] - under) * cover).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 }
                 d[3] = d[3].max((cover * 255.0 + 0.5) as u8);
@@ -134,10 +138,24 @@ pub fn foliage(n: u32) -> Vec<Px> {
                 for h in [-1.0f32, 1.0] {
                     let (s, co) = sincos(a + h * r.range(0.5, 0.75));
                     let k = 0.085 * (1.0 - 0.45 * t);
-                    c.leaf(q, [co, s], k, 0.0095, tone * r.range(0.72, 1.0), r.unit() * 0.4);
+                    c.leaf(
+                        q,
+                        [co, s],
+                        k,
+                        0.0095,
+                        tone * r.range(0.72, 1.0),
+                        r.unit() * 0.4,
+                    );
                 }
             }
-            c.leaf([p[0] + d[0] * len * 0.85, p[1] + d[1] * len * 0.85], d, 0.09, 0.012, tone, 0.6);
+            c.leaf(
+                [p[0] + d[0] * len * 0.85, p[1] + d[1] * len * 0.85],
+                d,
+                0.09,
+                0.012,
+                tone,
+                0.6,
+            );
         };
         let up = -0.25 * TAU;
         let rows = 9;
@@ -164,7 +182,14 @@ pub fn foliage(n: u32) -> Vec<Px> {
             let (s, co) = sincos(r.range(0.0, TAU));
             let p = [r.unit(), r.unit()];
             let tone = 0.5 + 0.5 * i as f32 / 150.0;
-            c.leaf(p, [co, s], r.range(0.15, 0.2), r.range(0.045, 0.058), tone * r.range(0.85, 1.0), r.unit());
+            c.leaf(
+                p,
+                [co, s],
+                r.range(0.15, 0.2),
+                r.range(0.045, 0.058),
+                tone * r.range(0.85, 1.0),
+                r.unit(),
+            );
         }
     });
     // A palm frond: narrow leaflets swept towards the tip.
@@ -180,7 +205,14 @@ pub fn foliage(n: u32) -> Vec<Px> {
                 let len = (0.2 + 1.1 * t.sqrt() * (1.0 - t)).min(0.52) * r.range(0.92, 1.0);
                 let x = 0.02 + 0.84 * t;
                 let len = len.min(0.47 / s.abs().max(0.2)).min((0.985 - x) / co);
-                c.leaf([x, 0.5], [co, s], len, 0.024, r.range(0.74, 1.0), 0.5 * r.unit());
+                c.leaf(
+                    [x, 0.5],
+                    [co, s],
+                    len,
+                    0.024,
+                    r.range(0.74, 1.0),
+                    0.5 * r.unit(),
+                );
             }
         }
         c.leaf([0.0, 0.5], [1.0, 0.0], 0.98, 0.012, 1.0, 1.0);

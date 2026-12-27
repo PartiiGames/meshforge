@@ -28,7 +28,12 @@ fn png(w: u32, h: u32, px: &[[u8; 4]], colors: usize) -> Result<Vec<u8>, TexErro
 pub fn prop_maps(name: &str, want: &[&str]) -> Result<Vec<PropMap>, TexError> {
     if name == "foliage" {
         let n = 512;
-        return Ok(vec![("base_color", n, n, png(n, n, &super::foliage(n), 96)?)]);
+        return Ok(vec![(
+            "base_color",
+            n,
+            n,
+            png(n, n, &super::foliage(n), 96)?,
+        )]);
     }
     let mut r: Recipe = presets::get(name)?;
     if !want.contains(&"normal") {
@@ -61,7 +66,14 @@ pub fn prop_maps(name: &str, want: &[&str]) -> Result<Vec<PropMap>, TexError> {
         let px: Vec<[u8; 4]> = nm
             .data
             .chunks_exact(3)
-            .map(|p| [q8(p[0] * 0.5 + 0.5), q8(p[1] * 0.5 + 0.5), q8(p[2] * 0.5 + 0.5), 255])
+            .map(|p| {
+                [
+                    q8(p[0] * 0.5 + 0.5),
+                    q8(p[1] * 0.5 + 0.5),
+                    q8(p[2] * 0.5 + 0.5),
+                    255,
+                ]
+            })
             .collect();
         out.push(("normal", w, h, png(w, h, &px, 160)?));
     }
@@ -165,7 +177,12 @@ mod tests {
         let worst = many
             .iter()
             .zip(&ix)
-            .map(|(p, &i)| (0..3).map(|k| p[k].abs_diff(pal[i as usize][k])).max().unwrap())
+            .map(|(p, &i)| {
+                (0..3)
+                    .map(|k| p[k].abs_diff(pal[i as usize][k]))
+                    .max()
+                    .unwrap()
+            })
             .max()
             .unwrap();
         assert!(worst < 40, "{worst}");
@@ -174,8 +191,16 @@ mod tests {
     #[test]
     fn prop_maps_are_small_neutral_and_decode() {
         let used = [
-            "wood_grain", "iron", "rock", "masonry", "roof_tiles", "plaster", "glass", "leather",
-            "bark", "foliage",
+            "wood_grain",
+            "iron",
+            "rock",
+            "masonry",
+            "roof_tiles",
+            "plaster",
+            "glass",
+            "leather",
+            "bark",
+            "foliage",
         ];
         for name in used {
             let all = ["base_color", "normal", "orm"];
@@ -187,7 +212,11 @@ mod tests {
                 assert_eq!((r.width, r.height), (*w, *h), "{name} {map}");
             }
             assert!(bytes < 180_000, "{name}: {bytes} bytes");
-            assert_eq!(maps, prop_maps(name, &all).unwrap(), "{name}: deterministic");
+            assert_eq!(
+                maps,
+                prop_maps(name, &all).unwrap(),
+                "{name}: deterministic"
+            );
         }
     }
 }

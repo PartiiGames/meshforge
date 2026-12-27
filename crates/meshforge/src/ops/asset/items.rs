@@ -250,7 +250,11 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         ]
         .iter()
         .map(|q: &[f32; 2]| {
-            let z = if q[1].abs() > 1.5 { g * q[1].signum() } else { bt * q[1] };
+            let z = if q[1].abs() > 1.5 {
+                g * q[1].signum()
+            } else {
+                bt * q[1]
+            };
             [q[0] * bw, y, z]
         })
         .collect()
@@ -267,7 +271,12 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     for i in 0..10u32 {
         let j = (i + 1) % 10;
         for r in 0..3u32 {
-            faces.push(vec![r * 10 + i, r * 10 + j, r * 10 + 10 + j, r * 10 + 10 + i]);
+            faces.push(vec![
+                r * 10 + i,
+                r * 10 + j,
+                r * 10 + 10 + j,
+                r * 10 + 10 + i,
+            ]);
         }
         faces.push(vec![30 + i, 30 + j, 40]);
     }
@@ -311,7 +320,11 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     b.box_uvs(f0..b.face_mark());
     b.part(&["head"], STEEL);
     let f0 = b.face_mark();
-    b.loft(&[section(0.8, 0.3 * t), section(0.86, 0.33 * t), section(1.0, 0.05 * t)]);
+    b.loft(&[
+        section(0.8, 0.3 * t),
+        section(0.86, 0.33 * t),
+        section(1.0, 0.05 * t),
+    ]);
     b.box_uvs(f0..b.face_mark());
 }
 
@@ -356,7 +369,10 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let y = |u: f32| {
         let k = ((u - 0.24) / 0.76).max(0.0);
         let k = k * k * (3.0 - 2.0 * k);
-        (h - 0.95 * he - (hb - 0.95 * he) * k, h - 0.16 * he * (1.0 - k))
+        (
+            h - 0.95 * he - (hb - 0.95 * he) * k,
+            h - 0.16 * he * (1.0 - k),
+        )
     };
     if double {
         head(b, -0.004 * hx, -hx, hz, y);
@@ -366,7 +382,10 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         // The poll, square behind the eye.
         b.part(&["head"], METAL);
         let (y0, y1) = y(0.0);
-        b.cuboid([-hx, y0 + 0.06 * he, -0.9 * hz], [xh + 0.1 * t, y1 - 0.06 * he, 0.9 * hz]);
+        b.cuboid(
+            [-hx, y0 + 0.06 * he, -0.9 * hz],
+            [xh + 0.1 * t, y1 - 0.06 * he, 0.9 * hz],
+        );
     }
     Ok(())
 }
@@ -390,7 +409,14 @@ fn frame(b: &mut Builder, outline: &[[f32; 2]], hx: f32, h: f32, w: f32, z0: f32
         [c[0] + k * (n0[0] + n1[0]), c[1] + k * (n0[1] + n1[1])]
     };
     let ch = (0.25 * w).min(0.3 * (z1 - z0));
-    let sec = [(0.0, z0), (0.0, z1 - ch), (ch, z1), (w - ch, z1), (w, z1 - ch), (w, z0)];
+    let sec = [
+        (0.0, z0),
+        (0.0, z1 - ch),
+        (ch, z1),
+        (w - ch, z1),
+        (w, z1 - ch),
+        (w, z0),
+    ];
     let m = sec.len();
     let mut pts = Vec::with_capacity(n * m);
     for i in 0..n {
@@ -490,7 +516,11 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 let x = |k: f32| -0.94 + 1.88 * k / n as f32;
                 let (a, c) = (x(i as f32 + 0.008), x(i as f32 + 0.992));
                 let mut xs = vec![a];
-                xs.extend([-0.93, -0.8, -0.45, 0.45, 0.8, 0.93].iter().filter(|&&q| q > a + 0.02 && q < c - 0.02));
+                xs.extend(
+                    [-0.93, -0.8, -0.45, 0.45, 0.8, 0.93]
+                        .iter()
+                        .filter(|&&q| q > a + 0.02 && q < c - 0.02),
+                );
                 xs.push(c);
                 // Lower outline at `x`: where the half width is |x|.
                 let low = |x: f32| {
@@ -515,7 +545,15 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             b.part(&["rim"], METAL);
             let mut loop_: Vec<[f32; 2]> = SIDE.iter().map(|q| [-q[0], q[1]]).collect();
             loop_.extend(SIDE.iter().rev().skip(1));
-            frame(b, &loop_, hx, h, (0.09 * hx).min(0.09 * h), -hz, -hz + 1.3 * bt);
+            frame(
+                b,
+                &loop_,
+                hx,
+                h,
+                (0.09 * hx).min(0.09 * h),
+                -hz,
+                -hz + 1.3 * bt,
+            );
         }
         _ => {
             let n = 5;

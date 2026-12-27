@@ -84,7 +84,10 @@ fn new_kinds_parts_and_tags() {
     };
     use AssetKind::*;
     assert_eq!(names(Fence), (22, vec!["posts", "rails", "pickets"]));
-    assert_eq!(names(LampPost), (11, vec!["base", "pole", "lamp", "lamp_cap"]));
+    assert_eq!(
+        names(LampPost),
+        (11, vec!["base", "pole", "lamp", "lamp_cap"])
+    );
     assert_eq!(names(PotionBottle), (4, vec!["bottle", "liquid", "cork"]));
     assert_eq!(names(Sword), (4, vec!["pommel", "grip", "guard", "blade"]));
     assert_eq!(names(Axe), (4, vec!["handle", "head"]));
@@ -353,7 +356,10 @@ fn sweep_sizes_and_parameters() {
         ),
         (Barrel, vec![d.clone(), v(&|p| p.segments = Some(7))]),
         (Crate, vec![d.clone()]),
-        (House, vec![d.clone(), v(&|p| p.roof = Some(RoofStyle::Hip))]),
+        (
+            House,
+            vec![d.clone(), v(&|p| p.roof = Some(RoofStyle::Hip))],
+        ),
         (
             TreasureChest,
             vec![
@@ -429,7 +435,9 @@ fn sweep_sizes_and_parameters() {
                             // Too many fence parts for the length, or house
                             // windows for the wall, is an
                             // error that names the count.
-                            Err(e) if ["panels", "pickets", "windows"].contains(&e.field.as_str()) => {
+                            Err(e)
+                                if ["panels", "pickets", "windows"].contains(&e.field.as_str()) =>
+                            {
                                 assert!(!e.hint.is_empty());
                                 return;
                             }

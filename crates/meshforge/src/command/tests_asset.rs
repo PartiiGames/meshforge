@@ -469,7 +469,11 @@ fn assets_come_textured_and_share_their_images() {
     );
     assert_eq!(images(&s), first);
     // The pictures are small.
-    let bytes: usize = s.images.iter().map(|i| i.image.data.as_ref().unwrap().len()).sum();
+    let bytes: usize = s
+        .images
+        .iter()
+        .map(|i| i.image.data.as_ref().unwrap().len())
+        .sum();
     assert!(bytes < 300_000, "{bytes}");
     // Recolour keeps the picture: the colour tints it.
     ok(
@@ -485,10 +489,7 @@ fn assets_come_textured_and_share_their_images() {
 #[test]
 fn textures_false_gives_flat_colours() {
     let mut s = Session::new();
-    ok(
-        &mut s,
-        json!({"op":"asset","kind":"tree","textures":false}),
-    );
+    ok(&mut s, json!({"op":"asset","kind":"tree","textures":false}));
     assert!(images(&s).is_empty());
     assert!(s.materials().iter().all(|m| m.base_color_texture.is_none()));
     let m = &s.object("tree").unwrap().mesh;

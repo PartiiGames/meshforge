@@ -76,7 +76,10 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     ]);
     for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (x, z) = (0.36 * x, 0.36 * z);
-        b.post(&[([x, 0.13, z], [0.045, 0.045]), ([x, 1.04, z], [0.045, 0.045])]);
+        b.post(&[
+            ([x, 0.13, z], [0.045, 0.045]),
+            ([x, 1.04, z], [0.045, 0.045]),
+        ]);
     }
     // One bar across the middle of each side.
     for s in [-1.0f32, 1.0] {
@@ -89,10 +92,24 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     b.cuboid([-0.35, 0.14, -0.35], [0.35, 1.03, 0.35]);
     b.bevel = bevel;
     b.part(&["candle"], CANVAS);
-    b.lathe(&[[0.14, 0.15], [0.14, 0.5], [0.1, 0.53]], 12, false, 0.0, 0.0, 1.0, 1.0);
+    b.lathe(
+        &[[0.14, 0.15], [0.14, 0.5], [0.1, 0.53]],
+        12,
+        false,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+    );
     b.part(&["flame"], FLAME);
     b.lathe(
-        &[[0.03, 0.51], [0.1, 0.6], [0.09, 0.69], [0.045, 0.8], [0.008, 0.9]],
+        &[
+            [0.03, 0.51],
+            [0.1, 0.6],
+            [0.09, 0.69],
+            [0.045, 0.8],
+            [0.008, 0.9],
+        ],
         10,
         false,
         0.0,
@@ -269,11 +286,29 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
     b.part(&["posts"], WOOD_DARK);
     let (yb, yf) = (2.2, 1.86);
     for x in [-hx, hx] {
-        b.post(&[([x, 0.0, zb], [0.045, 0.045]), ([x, yb, zb], [0.045, 0.045])]);
-        b.post(&[([x, 0.0, zf], [0.045, 0.045]), ([x, yf, zf], [0.045, 0.045])]);
+        b.post(&[
+            ([x, 0.0, zb], [0.045, 0.045]),
+            ([x, yb, zb], [0.045, 0.045]),
+        ]);
+        b.post(&[
+            ([x, 0.0, zf], [0.045, 0.045]),
+            ([x, yf, zf], [0.045, 0.045]),
+        ]);
         // Rafter and a brace.
-        b.beam([x, yb - 0.03, zb - 0.02], [x, yf - 0.02, zf + 0.03], [0.0, 1.0, 0.0], 0.035, 0.03);
-        b.beam([x, yf - 0.36, zf - 0.01], [x, yf + 0.06, zf - 0.34], [0.0, 1.0, 0.0], 0.022, 0.022);
+        b.beam(
+            [x, yb - 0.03, zb - 0.02],
+            [x, yf - 0.02, zf + 0.03],
+            [0.0, 1.0, 0.0],
+            0.035,
+            0.03,
+        );
+        b.beam(
+            [x, yf - 0.36, zf - 0.01],
+            [x, yf + 0.06, zf - 0.34],
+            [0.0, 1.0, 0.0],
+            0.022,
+            0.022,
+        );
     }
     b.cuboid([-hx, yb - 0.1, zb - 0.03], [hx, yb - 0.03, zb + 0.03]);
     b.cuboid([-hx, yf - 0.12, zf - 0.03], [hx, yf - 0.05, zf + 0.03]);
@@ -281,7 +316,10 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
     let (y, z0, z1) = (0.86, -0.12, 0.6);
     for i in 0..4 {
         let z = |k: f32| z0 + (z1 - z0) * k / 4.0;
-        b.cuboid([-1.06, y, z(i as f32 + 0.012)], [1.06, y + 0.045, z(i as f32 + 0.988)]);
+        b.cuboid(
+            [-1.06, y, z(i as f32 + 0.012)],
+            [1.06, y + 0.045, z(i as f32 + 0.988)],
+        );
     }
     // Upright boards down the front, a rail behind them.
     let n = 9;
@@ -402,7 +440,12 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             })
             .collect()
         };
-        b.loft(&[ring(y0, c), ring(y0 + c, 0.0), ring(y1 - c, 0.0), ring(y1, c)]);
+        b.loft(&[
+            ring(y0, c),
+            ring(y0 + c, 0.0),
+            ring(y1 - c, 0.0),
+            ring(y1, c),
+        ]);
     };
     let courses = 4;
     let n = 11;
@@ -428,22 +471,53 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     for i in 0..9 {
         let a = |k: f32| TAU * k / 9.0;
         let f0 = b.face_mark();
-        block(b, a(i as f32) + 0.007, a(i as f32 + 1.0) - 0.007, 0.43, 0.73, 0.674, 0.78, 0.016);
+        block(
+            b,
+            a(i as f32) + 0.007,
+            a(i as f32 + 1.0) - 0.007,
+            0.43,
+            0.73,
+            0.674,
+            0.78,
+            0.016,
+        );
         b.tone_since(f0, rng.range(0.85, 1.0));
     }
     b.part(&["water"], WATER);
-    b.lathe(&[[0.482, 0.3], [0.482, 0.42]], seg, false, 0.0, 0.0, 1.0, 1.0);
+    b.lathe(
+        &[[0.482, 0.3], [0.482, 0.42]],
+        seg,
+        false,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+    );
     b.part(&["posts"], WOOD_DARK);
     let px = 0.56;
     for x in [-px, px] {
-        b.post(&[([x, 0.76, 0.0], [0.055, 0.055]), ([x, 2.065, 0.0], [0.05, 0.05])]);
+        b.post(&[
+            ([x, 0.76, 0.0], [0.055, 0.055]),
+            ([x, 2.065, 0.0], [0.05, 0.05]),
+        ]);
         // Braces up to the roof's edges.
         for s in [-1.0f32, 1.0] {
-            b.beam([x, 1.5, 0.03 * s], [x, 1.76, 0.36 * s], [1.0, 0.0, 0.0], 0.025, 0.025);
+            b.beam(
+                [x, 1.5, 0.03 * s],
+                [x, 1.76, 0.36 * s],
+                [1.0, 0.0, 0.0],
+                0.025,
+                0.025,
+            );
         }
     }
     b.part(&["windlass"], WOOD);
-    b.tube(&[[-px - 0.03, 1.3, 0.0], [px + 0.09, 1.3, 0.0]], &[0.055, 0.055], 10, [0.0, 0.0, 1.0]);
+    b.tube(
+        &[[-px - 0.03, 1.3, 0.0], [px + 0.09, 1.3, 0.0]],
+        &[0.055, 0.055],
+        10,
+        [0.0, 0.0, 1.0],
+    );
     b.part(&["windlass"], METAL);
     let cx = px + 0.1;
     b.tube(
@@ -471,7 +545,12 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let m = b.mark();
     b.lathe(&wound, 10, true, 0.0, 0.0, 1.0, 1.0);
     b.map_from(m, |q| [0.1 - q[1], 1.3 + q[0], q[2]]);
-    b.tube(&[[0.0, 1.3, 0.07], [0.0, 1.12, 0.07]], &[0.011, 0.011], 6, [0.0, 0.0, 1.0]);
+    b.tube(
+        &[[0.0, 1.3, 0.07], [0.0, 1.12, 0.07]],
+        &[0.011, 0.011],
+        6,
+        [0.0, 0.0, 1.0],
+    );
     b.part(&["bucket"], METAL);
     let grip = arc([0.0, 0.99, 0.07], [0.115, 0.14], 0.0, PI, 10);
     b.tube(&grip, &[0.008; 11], 5, [0.0, 0.0, 1.0]);
@@ -488,7 +567,12 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.part(&["bucket"], METAL);
     for (y, r) in [(0.825, 0.1), (0.95, 0.118)] {
         b.lathe(
-            &[[r - 0.01, y], [r + 0.005, y], [r + 0.009, y + 0.025], [r - 0.006, y + 0.025]],
+            &[
+                [r - 0.01, y],
+                [r + 0.005, y],
+                [r + 0.009, y + 0.025],
+                [r - 0.006, y + 0.025],
+            ],
             14,
             true,
             0.0,
@@ -501,15 +585,34 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let f0 = b.face_mark();
     let (rx, rz, ye, yr, t) = (0.8, 0.62, 1.7, 2.17, 0.05);
     b.prism_x(
-        &[[rz, ye - t], [rz, ye], [0.0, yr], [-rz, ye], [-rz, ye - t], [0.0, yr - 1.3 * t]],
+        &[
+            [rz, ye - t],
+            [rz, ye],
+            [0.0, yr],
+            [-rz, ye],
+            [-rz, ye - t],
+            [0.0, yr - 1.3 * t],
+        ],
         Some(&[&[0, 1, 2, 5], &[2, 3, 4, 5]]),
         -rx,
         rx,
     );
     b.slope_uvs_since(f0);
     b.part(&["roof"], WOOD_DARK);
-    b.beam([-0.99 * rx, 2.175, 0.0], [0.99 * rx, 2.175, 0.0], [0.0, 1.0, 0.0], 0.025, 0.04);
-    b.beam([-0.95 * rx, 2.07, 0.0], [0.95 * rx, 2.07, 0.0], [0.0, 1.0, 0.0], 0.035, 0.03);
+    b.beam(
+        [-0.99 * rx, 2.175, 0.0],
+        [0.99 * rx, 2.175, 0.0],
+        [0.0, 1.0, 0.0],
+        0.025,
+        0.04,
+    );
+    b.beam(
+        [-0.95 * rx, 2.07, 0.0],
+        [0.95 * rx, 2.07, 0.0],
+        [0.0, 1.0, 0.0],
+        0.035,
+        0.03,
+    );
     b.fill_box_since(vm, fm, size);
     Ok(())
 }

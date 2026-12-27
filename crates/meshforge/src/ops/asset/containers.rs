@@ -82,7 +82,11 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     for k in 0..n {
         let edge = |k: u32| step * (k as f32 + 0.22 * wob(k, 0.618_034));
         let a0 = edge(k) + 0.004;
-        let a1 = if k + 1 == n { TAU + edge(0) } else { edge(k + 1) } - 0.004;
+        let a1 = if k + 1 == n {
+            TAU + edge(0)
+        } else {
+            edge(k + 1)
+        } - 0.004;
         let c = 0.09 * (a1 - a0);
         let jit = 1.0 + 0.012 * wob(k, 0.754_878);
         let rows = 5;
@@ -124,13 +128,24 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         1.0 - 0.4 * (x * x + z * z) * (x * x + z * z)
     });
     b.part(&["body"], WOOD);
-    b.lathe(&[[rl, 0.4 * sunk * h], [rl, sunk * h]], seg, false, 0.0, 0.0, sx, sz);
+    b.lathe(
+        &[[rl, 0.4 * sunk * h], [rl, sunk * h]],
+        seg,
+        false,
+        0.0,
+        0.0,
+        sx,
+        sz,
+    );
     let fr = hoop_heights(hoops);
     if !fr.is_empty() {
         b.part(&["hoops"], METAL);
         let (ht, hw) = (0.03, 0.055 * h);
         for (i, &f) in fr.iter().enumerate() {
-            let (y0, y1) = ((f * h - 0.5 * hw).max(0.01 * h), (f * h + 0.5 * hw).min(0.99 * h));
+            let (y0, y1) = (
+                (f * h - 0.5 * hw).max(0.01 * h),
+                (f * h + 0.5 * hw).min(0.99 * h),
+            );
             // The band leans with the barrel's side.
             let (ra, rb) = (radius(y0 / h), radius(y1 / h));
             let e = 0.12 * (y1 - y0);
@@ -205,11 +220,21 @@ pub(crate) fn crate_box(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             (a.min(c), a.max(c))
         };
         let (z0, z1) = slab(hz);
-        split(e, h - e, &mut |b, a, c| b.cuboid([-hx + e, a, z0], [hx - e, c, z1]));
+        split(e, h - e, &mut |b, a, c| {
+            b.cuboid([-hx + e, a, z0], [hx - e, c, z1])
+        });
         let (x0, x1) = slab(hx);
-        split(e, h - e, &mut |b, a, c| b.cuboid([x0, a, -hz + e], [x1, c, hz - e]));
-        let (y0, y1) = if s < 0.0 { (ft, ft + ch) } else { (h - ft - ch, h - ft) };
-        split(-hz + e, hz - e, &mut |b, a, c| b.cuboid([-hx + e, y0, a], [hx - e, y1, c]));
+        split(e, h - e, &mut |b, a, c| {
+            b.cuboid([x0, a, -hz + e], [x1, c, hz - e])
+        });
+        let (y0, y1) = if s < 0.0 {
+            (ft, ft + ch)
+        } else {
+            (h - ft - ch, h - ft)
+        };
+        split(-hz + e, hz - e, &mut |b, a, c| {
+            b.cuboid([-hx + e, y0, a], [hx - e, y1, c])
+        });
     }
     b.part(&["frame"], WOOD_DARK);
     // Corner posts, full height.
@@ -290,11 +315,17 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
             let (a, c) = (s * bz, s * (bz - t));
             b.cuboid([-bx, y0, a.min(c)], [bx, y1, a.max(c)]);
             let (a, c) = (s * (bx - 0.02 * t), s * (bx - t));
-            b.cuboid([a.min(c), y0 + 0.02 * t, -bz + 0.9 * t], [a.max(c), y1 - 0.02 * t, bz - 0.9 * t]);
+            b.cuboid(
+                [a.min(c), y0 + 0.02 * t, -bz + 0.9 * t],
+                [a.max(c), y1 - 0.02 * t, bz - 0.9 * t],
+            );
         }
     }
     let f0 = b.face_mark();
-    b.cuboid([-bx + 0.5 * t, 0.5 * mt, -bz + 0.5 * t], [bx - 0.5 * t, mt + t, bz - 0.5 * t]);
+    b.cuboid(
+        [-bx + 0.5 * t, 0.5 * mt, -bz + 0.5 * t],
+        [bx - 0.5 * t, mt + t, bz - 0.5 * t],
+    );
     b.tone_since(f0, 0.55);
     // Bands around the body: bottom and top rims, corner straps and two
     // uprights that meet the lid's.
@@ -318,12 +349,18 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
         let zf = s * (hz - 0.15 * mt);
         let zb = s * (hz - z_in);
         for x in [-band_x, band_x] {
-            b.cuboid([x - 0.45 * bw, u0, zf.min(zb)], [x + 0.45 * bw, u1, zf.max(zb)]);
+            b.cuboid(
+                [x - 0.45 * bw, u0, zf.min(zb)],
+                [x + 0.45 * bw, u1, zf.max(zb)],
+            );
         }
         // Corner straps wrap the corners: one square bar round each.
         for x in [-1.0f32, 1.0] {
             let (a, c) = (x * (hx - 0.1 * mt), x * (hx - bw));
-            b.cuboid([a.min(c), u0, zf.min(s * (hz - bw))], [a.max(c), u1, zf.max(s * (hz - bw))]);
+            b.cuboid(
+                [a.min(c), u0, zf.min(s * (hz - bw))],
+                [a.max(c), u1, zf.max(s * (hz - bw))],
+            );
         }
     }
     // The lock: a plate on the body, its hasp on the lid.
@@ -333,15 +370,27 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
         b.cuboid([-k * lk, y0, hz - z_in], [k * lk, y1, z1]);
     };
     // Everything stays inside the size: the plate is flush with the bands.
-    plate(b, yl - 2.0 * lk, yl - 0.01 * h, 1.0, hz - 0.3 * mt + 0.25 * mt);
+    plate(
+        b,
+        yl - 2.0 * lk,
+        yl - 0.01 * h,
+        1.0,
+        hz - 0.3 * mt + 0.25 * mt,
+    );
     let f0 = b.face_mark();
-    b.cuboid([-0.16 * lk, yl - 1.5 * lk, hz - mt], [0.16 * lk, yl - 0.9 * lk, hz - 0.01 * mt]);
+    b.cuboid(
+        [-0.16 * lk, yl - 1.5 * lk, hz - mt],
+        [0.16 * lk, yl - 0.9 * lk, hz - 0.01 * mt],
+    );
     b.tone_since(f0, 0.12);
     // Hinges: a leaf on the body and one on the lid, meeting at the hinge
     // line, so the lid hangs on them at any angle.
     b.part(&["bands"], METAL);
     for x in [-0.8 * band_x, 0.8 * band_x] {
-        b.cuboid([x - 0.5 * bw, yl - 2.6 * mt, -hz], [x + 0.5 * bw, yl + 0.9 * mt, -hz + 1.5 * mt]);
+        b.cuboid(
+            [x - 0.5 * bw, yl - 2.6 * mt, -hz],
+            [x + 0.5 * bw, yl + 0.9 * mt, -hz + 1.5 * mt],
+        );
     }
     // The lid: boards on a half ellipse from the front edge over to the
     // hinge, end panels, and arched bands over the boards.
@@ -411,7 +460,10 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     }
     b.part(&["lid", "lock"], METAL);
     let z1 = hz - 0.02 * mt;
-    b.cuboid([-0.55 * lk, yl - 0.7 * lk, hz - 0.9 * mt], [0.55 * lk, yl + 0.9 * lk, z1]);
+    b.cuboid(
+        [-0.55 * lk, yl - 0.7 * lk, hz - 0.9 * mt],
+        [0.55 * lk, yl + 0.9 * lk, z1],
+    );
     if open > 0.0 {
         let (s, c) = sincos(open.to_radians());
         let (y0, z0) = (yl, -hz);
