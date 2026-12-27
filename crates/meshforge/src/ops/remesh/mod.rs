@@ -254,18 +254,31 @@ pub fn predict_voxel_faces(mesh: &Mesh, voxel_size: f32) -> u64 {
             s[a] += 0.5 * n[a].abs() as f64;
         }
     }
-    // Node layers per length along each axis.
-    let size = b.size();
-    let per: [f64; 3] = std::array::from_fn(|a| {
-        let len = size[a] as f64;
-        if len > 0.0 {
-            ((len / v).round() + 1.0) / len
-        } else {
-            0.0
-        }
-    });
     // Saturating for absurd sizes; NaN areas give 0.
-    (s[0] * per[1] * per[2] + s[1] * per[0] * per[2] + s[2] * per[0] * per[1]).round() as u64
+    faces_at(s, b.size().map(f64::from), v).round() as u64
+}
+
+/// Faces of a surface with projected areas `s` in a box of `size`, at voxel
+/// size `v`.
+fn faces_at(s: [f64; 3], size: [f64; 3], v: f64) -> f64 {
+    // Node layers per length along each axis.
+    let per = size.map(|l| if l > 0.0 { ((l / v).round() + 1.0) / l } else { 0.0 });
+    s[0] * per[1] * per[2] + s[1] * per[0] * per[2] + s[2] * per[0] * per[1]
+}
+
+/// A voxel size at which `s`, which has `faces` faces at `v`, has at most
+/// `limit`.
+fn size_for(s: &Soup, v: f64, faces: f64, limit: f64) -> f32 {
+    let at = |v: f64| faces_at(s.areas(), s.size, v);
+    let scale = faces / at(v).max(1.0);
+    let mut x = round_up(v, (faces / limit).sqrt());
+    for _ in 0..64 {
+        if at(x as f64) * scale <= limit {
+            break;
+        }
+        x = round_up(x as f64, 1.02);
+    }
+    x
 }
 
 /// A voxel size `grow` times `v`, rounded up to two digits.
@@ -329,7 +342,7 @@ pub fn voxel_remesh(
             return Err(VoxelRemeshError::TooManyFaces {
                 faces: nq as u64,
                 limit,
-                voxel_size: round_up(v as f64, (nq as f64 / limit as f64).sqrt()),
+                voxel_size: size_for(&s, v as f64, nq as f64, limit as f64),
             });
         }
     }
@@ -378,7 +391,7 @@ pub fn voxel_remesh(
 /// Checks the estimated size against the limits.
 fn check_size(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
     let v = opts.voxel_size as f64;
-    let faces: f64 = s.crossings().iter().sum();
+    let faces = faces_at(s.areas(), s.size, v);
     if let Some(limit) = opts.max_faces {
         // The estimate counts walls that vanish; the real count is checked
         // again before the faces are made, so allow some slack here.
@@ -386,7 +399,7 @@ fn check_size(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshErro
             return Err(VoxelRemeshError::TooManyFaces {
                 faces: faces as u64,
                 limit,
-                voxel_size: round_up(v, (faces / limit as f64).sqrt()),
+                voxel_size: size_for(s, v, faces, limit as f64),
             });
         }
     }

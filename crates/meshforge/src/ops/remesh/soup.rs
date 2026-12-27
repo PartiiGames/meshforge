@@ -16,6 +16,8 @@ use std::collections::HashMap;
 pub(super) struct Soup {
     /// Node 0 of the grid.
     pub org: [f64; 3],
+    /// Size of the bounding box.
+    pub size: [f64; 3],
     /// Distance between nodes along each axis (see [`fit`]).
     pub h: [f64; 3],
     pub dims: Dims,
@@ -99,6 +101,7 @@ impl Soup {
         let cap0 = tris.len();
         let mut s = Soup {
             org,
+            size: len,
             h,
             dims: Dims(dims),
             q: Vec::new(),
@@ -239,9 +242,8 @@ impl Soup {
         }
     }
 
-    /// Grid crossings along each axis: the projected areas in voxels. The
-    /// remeshed surface has at most about their sum in faces.
-    pub fn crossings(&self) -> [f64; 3] {
+    /// The surface's projected areas along each axis, in model units.
+    pub fn areas(&self) -> [f64; 3] {
         let mut s = [0f64; 3];
         for t in &self.tris {
             let [a, b, c] = t.map(|v| self.q[v as usize].map(|x| x as f64));
@@ -252,7 +254,8 @@ impl Soup {
                 s[k] += (u[i] * v[j] - u[j] * v[i]).abs();
             }
         }
-        s.map(|x| x * 0.5 / (FRAC as f64 * FRAC as f64))
+        let h = self.h.map(|h| h / FRAC as f64);
+        std::array::from_fn(|k| 0.5 * s[k] * h[(k + 1) % 3] * h[(k + 2) % 3])
     }
 
     /// Lattice position (possibly fractional) to model space.

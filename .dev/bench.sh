@@ -1,4 +1,5 @@
 # Dev-only: Blender probes and the remesh rows (untuned build unless PROF=release).
+QUAD=1
 P=${PROF:-loop}; export BLENDER_CACHE="$HOME/.cache/blender-bench"
 [ -d "$BLENDER_CACHE" ] || bench-blender/run_farm.sh --fetch-only > /tmp/bf.log 2>&1 || { tail -5 /tmp/bf.log; }
 B=$(ls -d $BLENDER_CACHE/blender-*/blender | head -1)
@@ -19,3 +20,30 @@ try:
 except Exception as e: print("QUAL",c,"missing",e)
 P
 done
+if [ -n "$QUAD" ]; then
+cargo build --profile $P -p meshforge-bench --bin quad-proto > /tmp/bq.log 2>&1 || { grep -E '^(error|warning)' -A9 /tmp/bq.log | head -80; exit 1; }
+python3 - <<'P'
+import math
+# A lumpy smooth ball (scan-like density, no poles).
+n=96; v={};vs=[];fs=[]
+def vid(p):
+    k=tuple(round(c*1e6) for c in p)
+    if k not in v:
+        l=math.sqrt(sum(c*c for c in p)); d=[c/l for c in p]
+        r=1+.15*math.sin(3*d[0]+1)*math.cos(4*d[1])+.08*math.sin(5*d[2]+2*d[0])
+        v[k]=len(vs)+1; vs.append([c*r for c in d])
+    return v[k]
+for ax in range(3):
+    for s in(-1,1):
+        for i in range(n):
+            for j in range(n):
+                q=[]
+                for a,b in((0,0),(1,0),(1,1),(0,1)):
+                    p=[0,0,0];p[ax]=s;p[(ax+1)%3]=math.tan(((i+a)*2/n-1)*math.pi/4)*s;p[(ax+2)%3]=math.tan(((j+b)*2/n-1)*math.pi/4); q.append(vid(p))
+                fs.append(q)
+open("/tmp/lumpy.obj","w").write("".join("v %r %r %r\n"%tuple(p) for p in vs)+"".join("f %d %d %d %d\n"%tuple(f) for f in fs))
+P
+for x in "/tmp/lumpy.obj 5000" "testdata/cc0/makehuman/body_game.obj 5000" "testdata/cc0/makehuman/body_game.obj 12000"; do set -- $x
+echo "== $x"; $B -b --factory-startup --python-exit-code 1 --python .dev/qf.py -- $1 $2 /tmp/qf.obj 2>&1 | grep -E 'QFTIME|Error'
+timeout 300 target/$P/quad-proto $1 $2 /tmp/q.mfbq --against /tmp/qf.obj 2>&1 | tail -5
+done; fi
