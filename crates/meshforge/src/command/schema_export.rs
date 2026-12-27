@@ -156,6 +156,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "number" | "int" | "string" | "base64" | "bool" => scalar(ty, f),
         "number[3]" => array(scalar("number", f), Some(3), Some(3)),
         "number[]" => array(scalar("number", &plain), None, None),
+        "number[4]" => array(scalar("number", &plain), Some(4), Some(4)),
         "number[3|4]" => array(scalar("number", f), Some(3), Some(4)),
         "number[3|4][]" => array(type_schema("number[3|4]", f), None, None),
         "int[]" => array(scalar("int", f), None, None),
@@ -382,6 +383,10 @@ const PRIMITIVES: &[(&str, &str)] = &[
         r#""[" ws number ws "," ws number ws "," ws number ws "]""#,
     ),
     (
+        "number4",
+        r#""[" ws number ws "," ws number ws "," ws number ws "," ws number ws "]""#,
+    ),
+    (
         "number34",
         r#""[" ws number ws "," ws number ws "," ws number ( ws "," ws number )? ws "]""#,
     ),
@@ -517,6 +522,7 @@ impl Gbnf {
             "bool" => "bool".into(),
             "number[3]" => "number3".into(),
             "number[]" => "number-list".into(),
+            "number[4]" => "number4".into(),
             "number[3|4]" => "number34".into(),
             "number[3|4][]" => "number34-list".into(),
             "int[]" => "int-list".into(),

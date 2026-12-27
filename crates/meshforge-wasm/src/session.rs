@@ -105,7 +105,8 @@ impl Session {
     /// `"smooth"` or `"keep"`), triangles grouped
     /// by material. `cage`: the object's own mesh instead of its evaluated
     /// modifier stack (and pose). `undefined` if the object does not exist;
-    /// throws on a bad `normals` / `angle_deg`.
+    /// throws on a bad `normals` / `angle_deg`, and for a set of instances
+    /// with more faces together than `max_total_faces`.
     pub fn render_data(
         &self,
         object: &str,
@@ -115,10 +116,13 @@ impl Session {
     ) -> Result<Option<crate::render::RenderData>, JsError> {
         let mode =
             crate::render::parse_normals(normals, angle_deg).map_err(|e| JsError::new(&e))?;
-        Ok(self.inner.object(object).map(|o| {
+        let Some(o) = self.inner.object(object) else {
+            return Ok(None);
+        };
+        Ok(Some({
             let mats = self.inner.materials();
             if cage || (o.modifiers.is_empty() && o.pose().is_none()) {
-                crate::render::render_data(&o.mesh, mats, mode)
+                crate::render::render_data(&*self.world(o)?, mats, mode)
             } else {
                 let m = self
                     .inner
@@ -154,18 +158,25 @@ impl Session {
     /// `undefined` if it does not exist. `flat`: faceted, one render vertex
     /// per triangle corner, with UVs; otherwise smooth, one render vertex per
     /// mesh vertex. With modifiers, `tri_faces` index the evaluated mesh.
-    pub fn mesh_buffers(&self, object: &str, flat: bool) -> Option<MeshBuffers> {
-        self.inner
+    /// Throws for a set of instances with more faces together than
+    /// `max_total_faces`.
+    pub fn mesh_buffers(&self, object: &str, flat: bool) -> Result<Option<MeshBuffers>, JsError> {
+        self.check(object)?;
+        Ok(self
+            .inner
             .preview_buffers(object, flat)
-            .map(|b| MeshBuffers { inner: b })
+            .map(|b| MeshBuffers { inner: b }))
     }
 
     /// Render buffers for `object`'s own mesh (the cage that edits,
-    /// selections and face ids refer to), ignoring modifiers.
-    pub fn cage_buffers(&self, object: &str, flat: bool) -> Option<MeshBuffers> {
-        self.inner
+    /// selections and face ids refer to), ignoring modifiers. Throws like
+    /// `mesh_buffers`.
+    pub fn cage_buffers(&self, object: &str, flat: bool) -> Result<Option<MeshBuffers>, JsError> {
+        self.check(object)?;
+        Ok(self
+            .inner
             .cage_preview_buffers(object, flat)
-            .map(|b| MeshBuffers { inner: b })
+            .map(|b| MeshBuffers { inner: b }))
     }
 
     /// Number of enabled modifiers on `object` (0 if it does not exist):
@@ -194,11 +205,15 @@ impl Session {
     }
 
     /// Positions (`x, y, z` each) of the selected vertices of `object`, or of
-    /// the selected faces' vertices.
-    pub fn selected_vertex_positions(&self, object: &str) -> Vec<f32> {
+    /// the selected faces' vertices. Throws like `mesh_buffers`.
+    pub fn selected_vertex_positions(&self, object: &str) -> Result<Vec<f32>, JsError> {
         let Some(o) = self.inner.object(object) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
+        if o.selection.ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let m = self.world(o)?;
         let ids = match o.selection.domain {
             command::Domain::Vertices => o.selection.ids.clone(),
             command::Domain::Faces => {
@@ -206,7 +221,7 @@ impl Session {
                     .selection
                     .ids
                     .iter()
-                    .flat_map(|&f| o.mesh.face_vertices(meshforge::FaceId::new(f)))
+                    .flat_map(|&f| m.face_vertices(meshforge::FaceId::new(f)))
                     .map(|v| v.raw())
                     .collect();
                 v.sort_unstable();
@@ -214,8 +229,8 @@ impl Session {
                 v
             }
         };
-        let p = o.mesh.positions();
-        ids.iter().flat_map(|&v| p[v as usize]).collect()
+        let p = m.positions();
+        Ok(ids.iter().flat_map(|&v| p[v as usize]).collect())
     }
 
     /// Object names in creation order.
@@ -225,6 +240,19 @@ impl Session {
             .iter()
             .map(|o| o.name.clone())
             .collect()
+    }
+}
+
+impl Session {
+    fn check(&self, object: &str) -> Result<(), JsError> {
+        self.inner
+            .check_copies("preview", &[object])
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    fn world<'a>(&self, o: &'a command::SessionObject) -> Result<std::borrow::Cow<'a, meshforge::Mesh>, JsError> {
+        o.world_mesh("preview", self.inner.max_total_faces())
+            .map_err(|e| JsError::new(&e.to_string()))
     }
 }
 
@@ -276,7 +304,7 @@ mod tests {
         let r = s.apply_json(r#"{"op":"select","object":"t","select":{"tag":"front"}}"#);
         assert!(r.contains(r#""ok":true"#), "{r}");
         assert!(!s.selection("t").is_empty());
-        assert!(s.mesh_buffers("t", true).unwrap().triangle_count() > 0);
+        assert!(s.mesh_buffers("t", true).ok().unwrap().unwrap().triangle_count() > 0);
     }
 
     #[cfg(feature = "ttf")]
@@ -318,12 +346,12 @@ mod tests {
         s.apply_json(r#"{"op":"select","object":"a","select":{"faces_facing":[0,1,0]}}"#);
         assert_eq!(s.selection("a"), vec![3]);
         assert_eq!(s.selection_domain("a"), "faces");
-        assert_eq!(s.selected_vertex_positions("a").len(), 12);
-        let mut b = s.mesh_buffers("a", true).unwrap();
+        assert_eq!(s.selected_vertex_positions("a").ok().unwrap().len(), 12);
+        let mut b = s.mesh_buffers("a", true).ok().unwrap().unwrap();
         assert_eq!(b.triangle_count(), 12);
         assert_eq!(b.positions().len(), 108);
         assert!(b.positions().is_empty());
-        assert!(s.mesh_buffers("zz", true).is_none());
+        assert!(s.mesh_buffers("zz", true).ok().unwrap().is_none());
         assert_eq!(s.object_names(), vec!["a".to_string()]);
     }
 

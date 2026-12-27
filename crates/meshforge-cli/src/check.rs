@@ -8,7 +8,7 @@ use crate::load::{self, Format, ModelFile};
 use crate::render::material::{corner_uvs, decode_image};
 use crate::{run, Out};
 use meshforge::attr::{AttrDomain, MATERIAL};
-use meshforge::command::{AlphaModeArg, FloatingGroup, PartIssue, Session};
+use meshforge::command::{AlphaModeArg, FloatingGroup, ObjectContent, PartIssue, Session};
 use meshforge::io::gltf;
 use meshforge::io::image::{sniff, ImageFormat};
 use meshforge::ops::{decimate, DecimateOptions, DecimateTarget};
@@ -70,9 +70,12 @@ pub struct Far {
     pub triangles: u64,
     pub target: u64,
     pub bytes: u64,
-    /// The checks of shape it fails: (id, what is wrong).
-    pub broken: Vec<(String, String)>,
+    /// The checks of shape it fails.
+    pub broken: Broken,
 }
+
+/// Failed checks: (id, what is wrong).
+pub type Broken = Vec<(String, String)>;
 
 /// The checks a far version must pass as the model does.
 const SHAPE: [&str; 7] = [
@@ -85,16 +88,86 @@ const SHAPE: [&str; 7] = [
     "finite",
 ];
 
-/// The checks of [`SHAPE`] that a far version fails: (id, its fix).
-pub fn broken_shape(glb: &[u8], name: &str, budget: &Budget) -> CliResult<Vec<(String, String)>> {
-    let reply = examine_touching(FAR_TOUCH, glb, glb.len() as u64, name, budget, None, None)?.0;
+/// What the model itself has, which its far version may have too.
+#[derive(Default)]
+pub struct Near {
+    /// The checks it fails.
+    pub fails: Vec<String>,
+    /// Shells that face inwards on purpose.
+    pub cavities: Vec<PartIssue>,
+}
+
+/// The checks of [`SHAPE`] that a far version fails and the model passes:
+/// (id, its fix); and the commands that may repair them. What the model has
+/// too stays as it is, or the two would no longer match. No command moves a
+/// part, or the model, further than is seen from afar. They are for the
+/// file's own faces: import it first.
+pub fn broken_shape(
+    glb: &[u8],
+    name: &str,
+    budget: &Budget,
+    model: &Near,
+) -> CliResult<(Broken, Vec<Value>)> {
+    let bytes = glb.len() as u64;
+    let e = examine_as(FAR_READING, glb, bytes, name, budget, None, &model.cavities)?;
+    let (reply, repairs, size) = (e.reply, e.repairs, e.size);
     let list = reply["checks"].as_array().into_iter().flatten();
-    Ok(list
+    let broken: Broken = list
         .filter(|c| c["ok"] == json!(false))
         .filter_map(|c| Some((c["id"].as_str()?, c["fix"].as_str()?)))
-        .filter(|(id, _)| SHAPE.contains(id))
+        .filter(|(id, _)| SHAPE.contains(id) && !model.fails.iter().any(|n| n == id))
         .map(|(id, fix)| (id.to_string(), fix.to_string()))
-        .collect())
+        .collect();
+    let near = |c: &Value| {
+        let by = c["translate"].as_array().into_iter().flatten();
+        let by: f64 = by.filter_map(Value::as_f64).map(|x| x * x).sum();
+        by.sqrt() <= FAR_MOVE * f64::from(size)
+    };
+    let mut commands = Vec::new();
+    for id in ["inside_out", "floating", "ground"] {
+        if !broken.iter().any(|b| b.0 == id) {
+            continue;
+        }
+        if let Some((_, c)) = repairs.iter().find(|r| r.0 == id) {
+            if c.iter().all(near) {
+                commands.extend(c.iter().cloned());
+            }
+        }
+    }
+    Ok((broken, commands))
+}
+
+/// Turns the inside-out parts round, only their own faces: a cavity in the
+/// same object stays as it is. A part inside another that is turned may be
+/// its cavity, so it waits for the next look; one of the model's `cavities`,
+/// which simplifying made stick out, is never turned.
+fn turn_parts(parts: &[PartIssue], cavities: &[PartIssue]) -> Vec<Value> {
+    let within = |a: &PartIssue, b: &PartIssue| {
+        a.object == b.object
+            && (0..3).all(|k| {
+                let gap = 0.5 * (b.size[k] - a.size[k]);
+                gap > 0.0 && (a.center[k] - b.center[k]).abs() <= gap
+            })
+    };
+    // About the same box: corners within a tenth of its size.
+    let same = |a: &PartIssue, b: &PartIssue| {
+        let far = 0.1 * b.size.iter().map(|x| x * x).sum::<f32>().sqrt();
+        a.object == b.object
+            && (0..3).all(|k| {
+                (a.center[k] - b.center[k]).abs() + 0.5 * (a.size[k] - b.size[k]).abs() <= far
+            })
+    };
+    let turn: Vec<&PartIssue> = parts
+        .iter()
+        .filter(|a| !parts.iter().any(|b| within(a, b)))
+        .filter(|a| !cavities.iter().any(|b| same(a, b)))
+        .collect();
+    turn.chunk_by(|a, b| a.object == b.object)
+        .map(|run| {
+            let faces: Vec<u32> = run.iter().flat_map(|p| p.faces.iter().copied()).collect();
+            json!({"op": "recalculate_normals", "object": run[0].object, "faces": faces})
+        })
+        .collect()
 }
 
 fn r4(x: f32) -> f64 {
@@ -206,9 +279,10 @@ pub fn paint_bare(s: &Session) -> Vec<Value> {
     }
     let mut out = Vec::new();
     for o in s.objects().iter().filter(|o| !o.hidden) {
-        let layer = o.mesh.attr(AttrDomain::Face, MATERIAL);
+        let mesh = o.stored_mesh();
+        let layer = mesh.attr(AttrDomain::Face, MATERIAL);
         let layer = layer.and_then(|a| a.as_i32());
-        let mut bare: Vec<usize> = o.mesh.faces().map(|f| f.index()).collect();
+        let mut bare: Vec<usize> = mesh.faces().map(|f| f.index()).collect();
         let all = bare.len();
         bare.retain(|&f| {
             let k = layer.and_then(|l| usize::try_from(*l.get(f)?).ok());
@@ -226,8 +300,12 @@ pub fn paint_bare(s: &Session) -> Vec<Value> {
     out
 }
 
+fn parent(o: &meshforge::command::SessionObject) -> Option<&str> {
+    o.node()?.parent.as_deref()
+}
+
 /// What a floating group is, and the commands that move it until it touches.
-fn move_group(g: &FloatingGroup) -> (String, Vec<Value>) {
+fn move_group(g: &FloatingGroup, s: &Session) -> (String, Vec<Value>) {
     let mut t = g.parts.first().map(place).unwrap_or_default();
     if g.parts.len() > 1 {
         t.push_str(&format!(" with {} parts on it", g.parts.len() - 1));
@@ -239,9 +317,22 @@ fn move_group(g: &FloatingGroup) -> (String, Vec<Value>) {
         return (t, Vec::new());
     };
     let offset = offset.map(r4);
+    // What is under another object of the group follows that one.
+    let follows = |o: &String| {
+        let up = |n: &str| s.object(n).and_then(|o| parent(o));
+        let mut at = up(o);
+        while let Some(p) = at {
+            if g.whole.iter().any(|w| w == p) {
+                return true;
+            }
+            at = up(p);
+        }
+        false
+    };
     let mut out: Vec<Value> = g
         .whole
         .iter()
+        .filter(|o| !follows(o))
         .map(|o| json!({"op": "transform", "object": o, "target": "object", "translate": offset}))
         .collect();
     let mut picked: Vec<&str> = Vec::new();
@@ -440,6 +531,26 @@ const TOUCH: Touch = (0.003, 0.0005, 0.02);
 /// 1% is not seen.
 const FAR_TOUCH: Touch = (0.01, 0.0005, f32::MAX);
 
+/// How a file is read for its checks.
+struct Reading {
+    touch: Touch,
+    /// `make` wrote it: its objects have the names of its nodes, as in the
+    /// session the fixes run in.
+    own: bool,
+}
+const FAR_READING: Reading = Reading {
+    touch: FAR_TOUCH,
+    own: true,
+};
+
+/// Most faces a model may draw, every linked copy and instance counted: the
+/// checks look at each.
+const MAX_DRAWN_FACES: u64 = 20_000_000;
+
+/// Most that repairing a far version may move something, as a share of the
+/// model's size (its bounding box's diagonal).
+const FAR_MOVE: f64 = 0.02;
+
 /// Checks one binary glTF. `disk`: what it takes on disk. `file_name`
 /// names a single object. The reply's `files` is null (`make` fills it).
 /// The fixes are words; also returns commands that may repair the model
@@ -450,21 +561,60 @@ pub fn examine(
     disk: u64,
     file_name: &str,
     budget: &Budget,
-    far: Option<&Far>,
     source: Option<&Session>,
-) -> CliResult<(Value, Repairs)> {
-    examine_touching(TOUCH, glb, disk, file_name, budget, far, source)
+) -> CliResult<Examined> {
+    let reading = Reading {
+        touch: TOUCH,
+        own: source.is_some(),
+    };
+    examine_as(reading, glb, disk, file_name, budget, source, &[])
 }
 
-fn examine_touching(
-    touch: Touch,
+/// What [`examine`] found.
+pub struct Examined {
+    pub reply: Value,
+    pub repairs: Repairs,
+    /// The model's size: its bounding box's diagonal.
+    size: f32,
+    /// Closed parts that face inwards inside a bigger one.
+    pub cavities: Vec<PartIssue>,
+}
+
+/// Adds the far version to a check result. `far.broken`: only what the model
+/// itself passes.
+pub fn add_far(reply: &mut Value, far: &Far) {
+    let lost: Vec<&str> = far.broken.iter().map(|x| x.1.as_str()).collect();
+    let ok = far.triangles <= far.target && lost.is_empty();
+    let fix = if ok {
+        Value::Null
+    } else if lost.is_empty() {
+        json!("the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified")
+    } else {
+        json!(format!("made this simple, the far version breaks: {}. Build the model from fewer or thicker parts", lost.join("; ")))
+    };
+    for c in reply["checks"].as_array_mut().into_iter().flatten() {
+        if c["id"] == json!("far_triangles") {
+            *c = json!({"id": "far_triangles", "ok": ok, "value": far.triangles, "limit": far.target, "fix": fix});
+        }
+    }
+    reply["far"] = json!({"triangles": far.triangles, "target": far.target, "bytes": far.bytes});
+    if !ok {
+        reply["ok"] = json!(false);
+        if let Some(f) = reply["failed"].as_array_mut() {
+            f.push(json!("far_triangles"));
+        }
+    }
+}
+
+fn examine_as(
+    Reading { touch, own }: Reading,
     glb: &[u8],
     disk: u64,
     file_name: &str,
     budget: &Budget,
-    far: Option<&Far>,
     source: Option<&Session>,
-) -> CliResult<(Value, Repairs)> {
+    cavities: &[PartIssue],
+) -> CliResult<Examined> {
     let file = ModelFile {
         path: file_name.to_string(),
         format: Format::Glb,
@@ -472,20 +622,50 @@ fn examine_touching(
     };
     let mut s = Session::new();
     crate::limits::apply(&mut s, Some(u64::MAX), Some(u64::MAX));
-    let read = load::load_into(&mut s, &file, file_name)?;
+    let read = if own {
+        load::load_own(&mut s, &file, file_name)?
+    } else {
+        load::load_into(&mut s, &file, file_name)?
+    };
     let mut warnings: Vec<Value> = read["warnings"].as_array().cloned().unwrap_or_default();
     let bad_file = |e: gltf::GltfError| CliError::io(format!("cannot read '{file_name}': {e}"));
-    let triangles = gltf::estimate_triangles(glb).map_err(bad_file)?;
+    let mut triangles = gltf::estimate_triangles(glb).map_err(bad_file)?;
     let set = gltf::read_material_set(glb, None).map_err(bad_file)?;
     let mut c = Checks::default();
 
     // Cost.
     let count = |m: &Mesh| -> usize { m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum() };
+    // Linked copies and instances share one mesh, which is stored without
+    // its place: the checks look at each copy where it stands.
+    let linked =
+        |o: &meshforge::command::SessionObject| matches!(o.content(), ObjectContent::Linked { .. });
+    if s.objects().iter().any(|o| linked(o)) {
+        let drawn = s.objects().iter().map(|o| o.world_faces());
+        let drawn = drawn.fold(0, u64::saturating_add);
+        if drawn > MAX_DRAWN_FACES {
+            return Err(CliError::command(
+                "too_much_work",
+                format!("'{file_name}' draws {drawn} faces with its copies, more than the {MAX_DRAWN_FACES} that can be checked"),
+            )
+            .hint("use fewer copies, or a simpler mesh for them"));
+        }
+        let r = run::apply_reply(&mut s, &json!({"op": "make_single_user", "objects": "*"}))?;
+        if r["ok"] != json!(true) {
+            let m = r["error"]["message"].as_str().unwrap_or("");
+            return Err(CliError::command(
+                "check",
+                format!("cannot read the copies in '{file_name}': {m}"),
+            ));
+        }
+        // Instances of one node are in the file once.
+        let all: usize = s.objects().iter().map(|o| count(&o.mesh)).sum();
+        triangles = triangles.max(all as u64);
+    }
     // Every object down by the same share, with a little to spare; words
     // when that would change how it looks.
     let simplify = |share: f64| -> Fix {
         let goal = |m: &Mesh| ((count(m) as f64 * share.clamp(0.0, 1.0) * 0.95) as usize).max(4);
-        let o = s.objects();
+        let o: Vec<_> = s.objects().iter().filter(|o| !o.is_node_only()).collect();
         if o.len() <= MAX_FIX_COMMANDS && o.iter().all(|o| can_simplify(&o.mesh, goal(&o.mesh))) {
             let commands = o
                 .iter()
@@ -718,7 +898,8 @@ fn examine_touching(
     });
     match &r.floating {
         Some(f) => c.most("floating", f.len() as u64, 0, || {
-            let groups: Vec<(String, Vec<Value>)> = f.iter().take(3).map(move_group).collect();
+            let groups: Vec<(String, Vec<Value>)> =
+                f.iter().take(3).map(|g| move_group(g, &s)).collect();
             let mut t: Vec<&str> = groups.iter().map(|g| g.0.as_str()).collect();
             let more = format!("and {} more groups of parts", f.len().saturating_sub(3));
             if f.len() > 3 {
@@ -756,8 +937,10 @@ fn examine_touching(
             let up = [0.0, r4(-r.lowest), 0.0];
             (
                 format!("the lowest point is at y = {}: move every object by {up:?}", r4(r.lowest)),
+                // What has a parent follows it.
                 s.objects()
                     .iter()
+                    .filter(|o| parent(o).is_none())
                     .map(|o| json!({"op": "transform", "object": o.name, "target": "object", "translate": up}))
                     .collect(),
             )
@@ -798,7 +981,11 @@ fn examine_touching(
         Some(i) => c.most("inside_out", i.len() as u64, 0, || {
             (
                 format!("faces point inwards: {}. Turn them", places(i)),
-                per_object(i, |o| json!({"op": "recalculate_normals", "object": o})),
+                if touch == FAR_TOUCH {
+                    turn_parts(i, cavities)
+                } else {
+                    per_object(i, |o| json!({"op": "recalculate_normals", "object": o}))
+                },
             )
         }),
         None => {
@@ -858,31 +1045,8 @@ fn examine_touching(
             c.skip("skin_influences");
         }
     }
-    match far {
-        Some(f) => {
-            // What it breaks that the model itself does not.
-            let lost: Vec<&str> = f
-                .broken
-                .iter()
-                .filter(|(id, _)| {
-                    c.list
-                        .iter()
-                        .any(|x| x["id"] == json!(id) && x["ok"] == json!(true))
-                })
-                .map(|x| x.1.as_str())
-                .collect();
-            let ok = f.triangles <= f.target && lost.is_empty();
-            c.add("far_triangles", ok, json!(f.triangles), json!(f.target), || {
-                let t = if lost.is_empty() {
-                    "the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified".to_string()
-                } else {
-                    format!("made this simple, the far version breaks: {}. Build the model from fewer or thicker parts", lost.join("; "))
-                };
-                (t, vec![])
-            })
-        }
-        None => c.skip("far_triangles"),
-    }
+    // `make` fills it in ([`add_far`]).
+    c.skip("far_triangles");
 
     let failed: Vec<Value> = c
         .list
@@ -897,14 +1061,19 @@ fn examine_touching(
         "budget": budget.name,
         "triangles": triangles,
         "bytes": disk,
-        "far": far.map(|f| json!({"triangles": f.triangles, "target": f.target, "bytes": f.bytes})),
+        "far": null,
         "failed": failed,
         "checks": c.list,
         "warnings": warnings,
         "creature": null,
         "files": null,
     });
-    Ok((reply, c.repairs))
+    Ok(Examined {
+        reply,
+        repairs: c.repairs,
+        size,
+        cavities: r.cavities,
+    })
 }
 
 /// A result for people.
@@ -983,7 +1152,7 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
                 let n = load::size_on_disk(path);
                 (f.bytes, n)
             }
-            Format::Obj | Format::Stl => {
+            Format::Obj | Format::Ply | Format::Stl => {
                 let mut s = Session::new();
                 load::load_into(&mut s, &f, &name)?;
                 let n = f.bytes.len() as u64;
@@ -991,7 +1160,9 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
             }
         }
     };
-    let (mut reply, repairs) = examine(&glb, disk, &name, budget, None, None)?;
+    let Examined {
+        mut reply, repairs, ..
+    } = examine(&glb, disk, &name, budget, None)?;
     // Runs a fix on the file as `apply --in` would, and checks the result.
     let after = |fix: &[Value]| -> Option<Value> {
         let file = ModelFile {
@@ -1008,7 +1179,7 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
         }
         let glb = run::export_glb(&mut s).ok()?.0;
         let n = glb.len() as u64;
-        Some(examine(&glb, n, &name, budget, None, None).ok()?.0)
+        Some(examine(&glb, n, &name, budget, None).ok()?.reply)
     };
     offer(&mut reply, &repairs, &after);
     Ok(finish(reply))

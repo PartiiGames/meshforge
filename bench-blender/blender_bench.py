@@ -3571,6 +3571,11 @@ import modwrap_bench  # noqa: E402
 
 OPS.update(modwrap_bench.OPS)
 
+# Scatter, hierarchy and OBJ / PLY rows (bench-blender/sceneio_bench.py).
+import sceneio_bench  # noqa: E402
+
+OPS.update(sceneio_bench.OPS)
+
 # Deform modifier rows (bench-blender/deform_bench.py).
 import deform_bench  # noqa: E402
 

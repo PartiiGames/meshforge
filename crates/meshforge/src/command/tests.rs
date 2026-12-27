@@ -760,6 +760,7 @@ fn command_json_roundtrip() {
             morph_normals: None,
             max_influences: None,
             include_hidden: None,
+            instancing: None,
         },
         Command::Displace {
             object: "p".into(),
@@ -924,6 +925,7 @@ fn doc_examples_run_in_sequence() {
         let expected = code == "not_implemented"
             || code == "unsupported_op"
             || (op["op"] == "import_gltf" && code == "invalid_argument")
+            || (op["op"] == "import_ply" && code == "invalid_argument")
             || (op["op"] == "load_font" && code == "invalid_argument")
             || (op["op"] == "load_image" && code == "invalid_argument");
         assert!(expected, "{ex} -> {out}");

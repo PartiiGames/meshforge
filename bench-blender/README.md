@@ -2432,3 +2432,42 @@ frame-to-frame move (15 to 19 mm, whatever the gap) is a back-crown
 vertex about 13 cm from the bill while the soft crown settles; cloth
 within 12 mm of the bill moves at most 5.1 mm a frame, the head's own
 motion (5.8 mm); with shape matching the largest move is 4.3 to 4.8 mm.
+
+## Scatter, hierarchy and files (`sceneio_bench.py`, phase `scene-io`)
+
+The Rust side is `crates/meshforge-bench/src/sceneio.rs`. Both sides record what they made in `extra`.
+Rows marked *library* time the Rust functions (no JSON, no session, no undo); the others go through
+`command::Session` as an agent does. Blender's side always runs its operator, node tree or property update.
+
+| case | input | ours | Blender | checked |
+|---|---|---|---|---|
+| `scatter_random` | 100 x 100 grid of 10,000 quads, 10 copies per unit² of a 16 x 8 UV sphere | *library*: `ops::scatter::scatter` | geometry nodes: Distribute Points on Faces (Random), aligned rotation + random spin, random scale, Instance on Points; the evaluated depsgraph | copies: 100,000 expected |
+| `scatter_poisson` | the same, density 40, distance 0.3 | *library*: the same with `min_distance` | the same, Poisson Disk | copies kept, smallest spacing >= 0.3 |
+| `scatter_realize` | the same, 1 per unit² | *library*: + `scene_graph::replicate` | + Realize Instances | faces of the result |
+| `hierarchy_move_linked` | 2,000 objects sharing one 512-face sphere, under 20 empties under one | `set_transform` on the root through a `Session` (JSON parsed, undoable): the root goes from no transform to 0.1 in X and 5 degrees about Z | the same location and rotation from the same start, `view_layer.update()` | objects, final position of the last one |
+| `hierarchy_move_own` | 1,000 objects, each its own mesh | the same; meshforge keeps vertices in scene space, so it moves 482,000 vertices where Blender updates 1,000 matrices | the same | objects, final position of the last one (mean of its vertices) |
+| `gltf_tree_export` | the linked tree | `export_glb` through a `Session` (JSON in, base64 reply), decoded and written | `bpy.ops.export_scene.gltf` | nodes, meshes, roots, bytes |
+| `obj_export`, `ply_export` | UV sphere 512 x 256, smooth normals, no UVs | *library*: normals + `export_obj` / `export_ply` (binary) + write | `bpy.ops.wm.obj_export` / `ply_export` | each file read back with its own side's importer; meshes compared |
+| `ply_import` | the same sphere as a binary PLY both sides write byte for byte (sha256 recorded) | *library*: read + `import_ply` | `bpy.ops.wm.ply_import` | meshes compared |
+
+3MF has no Blender counterpart (no importer or exporter ships with it).
+
+Measured on one boat VM (4 threads, Blender 5.0.1, commit `e9ff1ad5`, 3 rounds with the order
+alternating, median of the round medians; 1-minute load 0.74 at the start, 1.52 at the end; peak extra
+memory of the op; `hierarchy_move_own` from a second VM at `7c42ec2a`):
+
+| case | level | ours ms | Blender ms | speed-up (rounds) | ours MiB | Blender MiB | quality |
+|---|---|---:|---:|---:|---:|---:|---|
+| `scatter_random` | library | 11.7 | 12.2 | tie (0.98x, 0.99x, 3.17x) | 10.6 | 18.2 | match (100,000 copies each) |
+| `scatter_poisson` | library | 87.2 | 257.8 | 2.95x | 32.6 | 30.5 | within tolerance (60,473 / 60,759 copies, closest pair 0.30000 both) |
+| `scatter_realize` | library | 22.6 | 24.4 | tie (0.99x, 1.16x, 0.93x) | 99.5 | 114.7 | within tolerance (1,280,000 / 1,285,888 faces) |
+| `hierarchy_move_linked` | session | 10.5 | 8.5 | **0.81x** | 2.9 | 0.0 | match (last object within 6e-6) |
+| `hierarchy_move_own` | session | 8.1 | 2.8 | **0.35x** (0.33x, 0.34x, 0.38x) | 55.4 | 0.0 | match (last object within 1e-5) |
+| `gltf_tree_export` | session | 27.9 | 427.7 | 15.4x | 4.5 | 96.3 | match (2,021 nodes, 1 mesh) |
+| `obj_export` | library | 62.5 | 61.5 | tie (0.98x, 0.85x, 0.99x) | 40.3 | 24.8 | match |
+| `ply_export` | library | 19.2 | 10.1 | **0.52x** | 22.8 | 15.3 | match |
+| `ply_import` | library | 19.9 | 58.1 | 2.92x | 24.2 | 26.0 | match |
+
+Slower: the two hierarchy rows (every descendant's vertices or undo state change, where Blender updates
+matrices) and `ply_export` (the smooth normals are computed inside our time; Blender may reuse normals it
+cached in an earlier repeat of the same mesh).

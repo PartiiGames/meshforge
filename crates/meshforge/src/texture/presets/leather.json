@@ -1,0 +1,15 @@
+{
+  "size": 256, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "e", "layers": [{"pattern": {"type": "voronoi", "scale": 22, "feature": "edge", "randomness": 1.0}, "levels": [0, 0.16]}]},
+    {"name": "t", "layers": [{"pattern": {"type": "noise", "scale": 4, "detail": 4, "roughness": 0.6}, "levels": [0.25, 0.75]}]},
+    {"name": "c", "layers": [{"pattern": {"type": "field", "name": "e"}, "power": 0.5}, {"pattern": {"type": "field", "name": "t"}, "opacity": 0.5}]}
+  ],
+  "base_color": [
+    {"field": "c", "ramp": [{"pos": 0, "color": "#512f1c"}, {"pos": 0.6, "color": "#925e3e"}, {"pos": 1, "color": "#ad744d"}]}
+  ],
+  "roughness": {"field": "e", "ramp": [[0, 0.85], [1, 0.55]]},
+  "metallic": {"value": 0},
+  "height": {"field": "e", "depth": 0.01},
+  "normal": {}
+}

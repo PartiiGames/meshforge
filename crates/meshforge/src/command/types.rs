@@ -651,6 +651,9 @@ pub enum Command {
         /// Name (single object) or name prefix (`name/node`) for the new objects.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Keep the file's node tree, cameras, lights and shared meshes (default true; a flat file without cameras, lights or instances imports the same either way).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_nodes: Option<bool>,
     },
     /// Imports Wavefront OBJ bytes (base64) as one object.
     ImportObj {
@@ -699,6 +702,9 @@ pub enum Command {
         /// they are left out).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_hidden: Option<bool>,
+        /// Scatter instances as plain `nodes` (default) or `gpu` (`EXT_mesh_gpu_instancing`, smaller; the viewer must support it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instancing: Option<InstancingArg>,
     },
     /// Sets session limits; without fields, reports them. Not recorded in
     /// undo history.
@@ -1163,6 +1169,12 @@ pub enum Command {
         /// Pivot for scale and rotation (default `centroid`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pivot: Option<Pivot>,
+        /// Share the source's mesh instead of copying it (default false): stored once, written once in glTF.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linked: Option<bool>,
+        /// Linked: an edit of one changes `all` (default) or makes that one `single_user`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_edit: Option<LinkedEdit>,
     },
     /// Merges objects into one (shells stay separate; materials, UVs and
     /// other attributes are kept per part).
@@ -1577,8 +1589,8 @@ pub enum Command {
         /// Chair: armrests (default false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arms: Option<bool>,
-        /// Table, stool, shield: outline; tree: round (leafy) or cone
-        /// (pine).
+        /// Table, stool, shield: outline; tree: round (leafy), cone (pine)
+        /// or palm.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape: Option<ShapeArg>,
         /// Table: rails under a rect top (default true).
@@ -1636,15 +1648,24 @@ pub enum Command {
         /// (default 0.4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arch: Option<f32>,
-        /// Tree: leaf clusters or cones, 1..=8 (default 4).
+        /// Tree: leaf clusters or tiers, 1..=8 (default 4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         crowns: Option<u32>,
         /// Rock: stones, 1..=6 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pieces: Option<u32>,
-        /// Tree, rock: variation (default 0).
+        /// Tree, rock, market stall, well: variation (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// Treasure chest: lid angle, degrees, 0..=110 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open: Option<f32>,
+        /// Textured materials (default true); false: flat colours.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        textures: Option<bool>,
+        /// The simple version for a distance (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        far: Option<bool>,
     },
     /// A garment sewn from a pattern around a form (`tshirt`: front,
     /// back and two set-in sleeves with smooth outlines, welded seams,
@@ -3501,6 +3522,307 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         steps: Option<u32>,
     },
+    /// Makes objects children of another: they follow its moves, and
+    /// `export_glb` writes them under its node. Cycles are refused.
+    Parent {
+        /// Child object(s).
+        objects: NameList,
+        /// The parent object (any kind but hair).
+        to: String,
+        /// Children stay where they are (default true); false: their transform is now read in the parent's space, so they move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_world: Option<bool>,
+    },
+    /// Clears objects' parents.
+    Unparent {
+        /// Child object(s).
+        objects: NameList,
+        /// Stay in place (default true); false: the local transform becomes the world one, so they move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_world: Option<bool>,
+    },
+    /// Adds an empty: a named transform without geometry, for grouping and
+    /// pivots.
+    AddEmpty {
+        /// Name (must be new; default `empty`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Position (default 0, 0, 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate: Option<[f32; 3]>,
+        /// Rotation, Euler degrees X then Y then Z.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<[f32; 3]>,
+        /// Scale: one number or per axis.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<ScaleArg>,
+        /// Parent object; the transform is then in the parent's space.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+    },
+    /// Sets an object's transform (moving its geometry and its children).
+    /// Fields left out keep their value.
+    SetTransform {
+        /// Object.
+        object: String,
+        /// Position, in `space`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate: Option<[f32; 3]>,
+        /// Rotation, Euler degrees X then Y then Z.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<[f32; 3]>,
+        /// Scale: one number or per axis.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<ScaleArg>,
+        /// Rotation as a unit quaternion `[x, y, z, w]` (instead of `rotate_deg`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quaternion: Option<[f32; 4]>,
+        /// `local` (relative to the parent, default) or `world`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<TransformSpace>,
+    },
+    /// Moves an object's origin (its pivot and the zero of its transform)
+    /// without moving its geometry or children.
+    SetOrigin {
+        /// Object.
+        object: String,
+        /// A world point, or `centroid`, `bbox_center`, `bottom` (bbox centre at its lowest y), `world` (0, 0, 0).
+        to: OriginArg,
+        /// Also reset the rotation and scale to none (like applying them; default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_axes: Option<bool>,
+    },
+    /// Puts objects in a named collection, or takes them out. An object can
+    /// be in several; a collection exists while it has objects.
+    Collection {
+        /// Collection name.
+        name: String,
+        /// Object(s); `"*"` for all.
+        objects: NameList,
+        /// `add` (default) or `remove`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<CollectionAction>,
+    },
+    /// Gives linked duplicates or scatter instances a mesh of their own.
+    MakeSingleUser {
+        /// Object(s); `"*"` for all.
+        objects: NameList,
+    },
+    /// Sets what an edit of a linked duplicate does, for every object that
+    /// shares its mesh.
+    SetLinkedEdit {
+        /// Any object that shares the mesh.
+        object: String,
+        /// `all` or `single_user`.
+        on_edit: LinkedEdit,
+    },
+    /// Scatters copies of objects over a surface: seeded, the same on every
+    /// platform.
+    Scatter {
+        /// Object(s) to copy; several are picked at random.
+        objects: NameList,
+        /// Surface object.
+        on: String,
+        /// Chance of each object, in order (default equal).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weights: Option<Vec<f32>>,
+        /// Name of the result (default `scatter`, made unique; with several objects `name/object`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// How many copies (with `min_distance`, fewer may remain).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// Copies per square unit of surface (instead of `count`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// No two copies closer than this (Poisson-disk).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_distance: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Only on these faces (default: all).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only on the faces selected on the surface (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Density weight per vertex (0 to 1): a vertex float layer, or a bone of the surface's skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Turn each copy's +Y to the surface normal: 0 none to 1 full (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align_normal: Option<f32>,
+        /// Random turn about the copy's up axis, degrees `[min, max]` (default `[0, 360]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spin_deg: Option<[f32; 2]>,
+        /// Random tilt away from the up axis, degrees `[min, max]` (default none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tilt_deg: Option<[f32; 2]>,
+        /// Random uniform scale `[min, max]` (default `[1, 1]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<[f32; 2]>,
+        /// Moves each copy along its up axis (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// `instances` (default: the mesh stored once) or `mesh` (one real mesh).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<ScatterOutput>,
+    },
+    /// Adds or changes a camera. It looks along its -Z axis.
+    SetCamera {
+        /// Camera name: an existing camera is changed, a new name adds one (default `camera`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// `perspective` (default) or `orthographic`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<CameraProjection>,
+        /// Vertical field of view, degrees (default 50).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fov_deg: Option<f32>,
+        /// Orthographic: height of the view (default 5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f32>,
+        /// Width over height (default: the viewer's; 1.777 for orthographic).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aspect: Option<f32>,
+        /// Near plane (default 0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        near: Option<f32>,
+        /// Far plane (default 1000).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        far: Option<f32>,
+        /// Position in the scene.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate: Option<[f32; 3]>,
+        /// Rotation, Euler degrees X then Y then Z.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<[f32; 3]>,
+        /// Point to look at (instead of `rotate_deg`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look_at: Option<[f32; 3]>,
+    },
+    /// Adds or changes a light (glTF `KHR_lights_punctual`). A sun or spot
+    /// shines along its -Z axis.
+    SetLight {
+        /// Light name: an existing light is changed, a new name adds one (default `light`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// `sun`, `point` (default) or `spot`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<LightKindArg>,
+        /// Linear RGB, 0 to 1 (default white).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[f32; 3]>,
+        /// Sun: lux (default 3). Point, spot: candela (default 100).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        intensity: Option<f32>,
+        /// Distance where a point or spot light ends (default none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<f32>,
+        /// Spot: full cone angle, degrees (default 45).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Spot: soft part of the cone, 0 (hard) to 1 (default 0.15).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blend: Option<f32>,
+        /// Position in the scene.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate: Option<[f32; 3]>,
+        /// Rotation, Euler degrees X then Y then Z.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<[f32; 3]>,
+        /// Point to shine at (instead of `rotate_deg`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look_at: Option<[f32; 3]>,
+    },
+    /// Exports objects as Wavefront OBJ (polygons kept, UVs, normals, face
+    /// groups) with a material library.
+    ExportObj {
+        /// Object names; default all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Write the modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+        /// Normals to write, as for `export_glb` (default `object`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<NormalsArg>,
+        /// Hard-edge angle for `auto`, degrees (default 30).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Write Z-up (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_up: Option<bool>,
+        /// Where the caller should write the file. Echoed in the result; the core never touches the filesystem (the CLI writes it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// Also export hidden objects (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_hidden: Option<bool>,
+    },
+    /// Exports objects as one PLY (polygons kept, normals, UVs, colours).
+    ExportPly {
+        /// Object names; default all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Write the modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+        /// Normals to write, as for `export_glb` (default `object`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<NormalsArg>,
+        /// Hard-edge angle for `auto`, degrees (default 30).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// `binary` (default) or `ascii`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<PlyFormatArg>,
+        /// Write Z-up (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_up: Option<bool>,
+        /// Where the caller should write the file. Echoed in the result; the core never touches the filesystem (the CLI writes it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// Also export hidden objects (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_hidden: Option<bool>,
+    },
+    /// Imports a PLY file (ASCII or binary) as one object, with normals,
+    /// UVs and colours.
+    ImportPly {
+        /// Base64 bytes.
+        data: String,
+        /// Object name (default `ply`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The file is Z-up (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z_up: Option<bool>,
+    },
+    /// Exports objects as a 3MF package for 3D printing: Z-up millimetres,
+    /// one 3MF object per object, base colours.
+    #[serde(rename = "export_3mf")]
+    Export3mf {
+        /// Object names; default all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Write the modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+        /// Millimetres per scene unit (default 1000: 1 unit is 1 metre).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mm_per_unit: Option<f32>,
+        /// Where the caller should write the file. Echoed in the result; the core never touches the filesystem (the CLI writes it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// Also export hidden objects (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_hidden: Option<bool>,
+    },
 }
 
 /// What `separate` splits off.
@@ -4746,6 +5068,21 @@ pub const ALL_OPS: &[&str] = &[
     "convex_hull",
     "spin",
     "screw",
+    "parent",
+    "unparent",
+    "add_empty",
+    "set_transform",
+    "set_origin",
+    "collection",
+    "make_single_user",
+    "set_linked_edit",
+    "scatter",
+    "set_camera",
+    "set_light",
+    "export_obj",
+    "export_ply",
+    "import_ply",
+    "export_3mf",
 ];
 
 impl Command {
@@ -4887,6 +5224,21 @@ impl Command {
             Command::ConvexHull { .. } => "convex_hull",
             Command::Spin { .. } => "spin",
             Command::Screw { .. } => "screw",
+            Command::Parent { .. } => "parent",
+            Command::Unparent { .. } => "unparent",
+            Command::AddEmpty { .. } => "add_empty",
+            Command::SetTransform { .. } => "set_transform",
+            Command::SetOrigin { .. } => "set_origin",
+            Command::Collection { .. } => "collection",
+            Command::MakeSingleUser { .. } => "make_single_user",
+            Command::SetLinkedEdit { .. } => "set_linked_edit",
+            Command::Scatter { .. } => "scatter",
+            Command::SetCamera { .. } => "set_camera",
+            Command::SetLight { .. } => "set_light",
+            Command::ExportObj { .. } => "export_obj",
+            Command::ExportPly { .. } => "export_ply",
+            Command::ImportPly { .. } => "import_ply",
+            Command::Export3mf { .. } => "export_3mf",
         }
     }
 }
@@ -5456,6 +5808,16 @@ pub enum AssetKindArg {
     Tree,
     /// Seeded rock.
     Rock,
+    /// Treasure chest, hinged lid.
+    TreasureChest,
+    /// Hand lantern.
+    Lantern,
+    /// Rowing boat.
+    Boat,
+    /// Market stall.
+    MarketStall,
+    /// Stone well.
+    Well,
 }
 
 /// `asset` outline of a table top, stool seat or shield.
@@ -5468,8 +5830,11 @@ pub enum ShapeArg {
     Round,
     /// Shield: flat top, pointed bottom.
     Heater,
-    /// Tree: a pine.
+    /// Tree: a pine (also `pine`).
+    #[serde(alias = "pine")]
     Cone,
+    /// Tree: a palm.
+    Palm,
 }
 
 /// `asset` house roof style.
@@ -6078,6 +6443,208 @@ impl From<Selector> for SelectorWire {
     }
 }
 
+/// `set_transform` space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformSpace {
+    /// Relative to the parent.
+    #[default]
+    Local,
+    /// Scene space.
+    World,
+}
+
+/// `set_origin` target.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OriginArg {
+    /// A world point.
+    Point([f32; 3]),
+    /// A named point.
+    Named(OriginKind),
+}
+
+/// Named `set_origin` targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginKind {
+    /// Mean of the vertices.
+    Centroid,
+    /// Centre of the bounding box.
+    BboxCenter,
+    /// Centre of the bounding box's bottom.
+    Bottom,
+    /// The world origin.
+    World,
+}
+
+/// `collection` action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionAction {
+    /// Put the objects in.
+    #[default]
+    Add,
+    /// Take them out.
+    Remove,
+}
+
+/// What an edit of a linked duplicate does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkedEdit {
+    /// Every object that shares the mesh changes.
+    #[default]
+    All,
+    /// The edited object gets a mesh of its own.
+    SingleUser,
+}
+
+/// `scatter` output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScatterOutput {
+    /// Transforms of a mesh stored once.
+    #[default]
+    Instances,
+    /// One mesh with every copy in it.
+    Mesh,
+}
+
+/// `set_camera` projection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraProjection {
+    /// Perspective.
+    Perspective,
+    /// Orthographic.
+    Orthographic,
+}
+
+/// `set_light` kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightKindArg {
+    /// Parallel light.
+    Sun,
+    /// All directions from a point.
+    Point,
+    /// A cone.
+    Spot,
+}
+
+/// How `export_glb` writes scatter instances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstancingArg {
+    /// One node per copy.
+    #[default]
+    Nodes,
+    /// `EXT_mesh_gpu_instancing`.
+    Gpu,
+}
+
+/// `export_ply` format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlyFormatArg {
+    /// Little-endian binary.
+    #[default]
+    Binary,
+    /// Text.
+    Ascii,
+}
+
+/// A transform in a reply.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct TrsInfo {
+    /// Position.
+    pub translate: [f32; 3],
+    /// Euler degrees X then Y then Z.
+    pub rotate_deg: [f32; 3],
+    /// Unit quaternion `[x, y, z, w]`.
+    pub quaternion: [f32; 4],
+    /// Scale.
+    pub scale: [f32; 3],
+    /// The transform has shear these numbers leave out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sheared: bool,
+}
+
+/// A camera or light in a reply, in the units its command takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct DeviceInfo {
+    /// Camera projection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection: Option<CameraProjection>,
+    /// Camera: vertical field of view, degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fov_deg: Option<f32>,
+    /// Orthographic camera: view height.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+    /// Camera: width over height.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect: Option<f32>,
+    /// Camera: near plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near: Option<f32>,
+    /// Camera: far plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub far: Option<f32>,
+    /// Light kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<LightKindArg>,
+    /// Light: linear RGB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
+    /// Light: lux (sun) or candela.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f32>,
+    /// Light: reach.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<f32>,
+    /// Spot: full cone angle, degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angle_deg: Option<f32>,
+    /// Spot: soft part of the cone, 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend: Option<f32>,
+}
+
+/// An object's place in the scene (`query` with `include: ["transform"]`,
+/// and what the scene commands report).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NodeInfo {
+    /// `mesh`, `linked`, `instances`, `empty`, `camera`, `light` or `hair`.
+    pub kind: &'static str,
+    /// Parent object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Child objects.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<String>,
+    /// Transform relative to the parent.
+    pub local: TrsInfo,
+    /// Transform in the scene.
+    pub world: TrsInfo,
+    /// Collections it is in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<String>,
+    /// Objects sharing one mesh, this one included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub users: Option<usize>,
+    /// What an edit of the shared mesh does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_edit: Option<LinkedEdit>,
+    /// Copies in a scatter set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<usize>,
+    /// The camera or light.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceInfo>,
+}
+
 /// `"*"`, one object name, or a list of names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -6125,6 +6692,9 @@ pub struct SceneRow {
     /// (an object without tags gets an empty map).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<std::collections::BTreeMap<String, usize>>,
+    /// `transform`: kind, parent, transforms, collections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeInfo>,
 }
 
 /// Items a `query` can report.
@@ -6163,6 +6733,8 @@ pub enum QueryItem {
     Seams,
     /// Shading: flat faces, sharp edges, custom normals, winding conflicts.
     Shading,
+    /// Kind, parent, children, local and world transform, collections.
+    Transform,
 }
 
 // ---------------------------------------------------------------------------
@@ -6659,6 +7231,16 @@ pub struct ObjectSummary {
     /// Hidden from export (`set_visibility`); absent when visible.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// `linked`, `instances`, `empty`, `camera` or `light` (absent for a
+    /// plain mesh).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    /// Parent object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Collections it is in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<String>,
 }
 
 /// One skeleton in an `objects` listing.
@@ -6757,6 +7339,9 @@ pub struct QueryOutput {
     /// (`set_visibility`); absent when visible.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// `transform`: kind, parent, transforms, collections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeInfo>,
 }
 
 /// One named checkpoint.
@@ -7044,6 +7629,25 @@ pub struct CommandResult {
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Scene commands: the object's place in the scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeInfo>,
+    /// `scatter`: copies made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<usize>,
+    /// `export_obj`, `export_ply`, `export_3mf`: size of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_bytes: Option<usize>,
+    /// `export_obj`, `export_ply`, `export_3mf`: the file, base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_base64: Option<String>,
+    /// `export_obj`: the material library, base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtl_base64: Option<String>,
+    /// `export_obj`: the library's file name, as the OBJ's `mtllib` line
+    /// has it; write the library under this name beside the OBJ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtl_name: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

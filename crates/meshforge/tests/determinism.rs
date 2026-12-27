@@ -438,6 +438,191 @@ fn animal_hash() -> u64 {
     h
 }
 
+/// Scatter on a noisy surface: Poisson-disk points with align, tilt, spin
+/// and scale ranges, and the copies as one real mesh. FNV-1a 64 over the
+/// transforms and the mesh's positions as f32 bits.
+fn scene_scatter_hash() -> u64 {
+    use meshforge::ops::scatter::{scatter, ScatterOptions};
+    use meshforge::scene_graph::{replicate, Affine};
+    let mut ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    // Its own normals: computed smooth ones differ between native and wasm32
+    // in the last bit (the angle weights use the platform's acos).
+    let mut n = Vec::new();
+    for h in 0..2 * ball.num_edges() as u32 {
+        let v = ball.from_vertex(meshforge::HalfEdgeId::new(h));
+        n.push(ball.position(v).map(|x| x / 2.0));
+    }
+    ball.set_attr(
+        meshforge::attr::AttrDomain::Corner,
+        meshforge::attr::NORMAL,
+        meshforge::attr::AttrData::Vec3(n),
+    )
+    .unwrap();
+    let rock = meshforge::Mesh::ico_sphere(0.1, 1);
+    let place = meshforge::strands::DistributeOptions {
+        density: 60.0,
+        min_distance: 0.15,
+        seed: 3,
+        ..Default::default()
+    };
+    let o = ScatterOptions {
+        align_normal: 0.7,
+        tilt_deg: [0.0, 20.0],
+        scale: [0.5, 2.0],
+        offset: 0.01,
+        ..Default::default()
+    };
+    let pts = scatter(&ball, &place, &o).unwrap();
+    assert!(pts.len() > 500, "{} copies", pts.len());
+    let xs: Vec<Affine> = pts.iter().map(|p| Affine::from_trs(&p.trs)).collect();
+    let real = replicate(&rock, &xs).unwrap();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in &pts {
+        for x in p.trs.translation.iter().chain(&p.trs.rotation).chain(&p.trs.scale) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    for x in real.positions().iter().flatten() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
+/// Adds an asset: positions, corner colours, UVs, normals, and which
+/// material and tags each face has.
+fn asset_hash(h: &mut u64, o: &meshforge::ops::AssetOutput) {
+    use meshforge::attr::AttrDomain;
+    let mut f32s = |x: &[f32]| {
+        for x in x {
+            fnv(h, &x.to_bits().to_le_bytes());
+        }
+    };
+    f32s(o.mesh.positions().as_flattened());
+    if let Some(c) = o.mesh.attr(AttrDomain::Corner, "color0") {
+        f32s(c.as_vec4().unwrap().as_flattened());
+    }
+    let uv = o.mesh.attr(AttrDomain::Corner, "uv0").unwrap();
+    f32s(uv.as_vec2().unwrap().as_flattened());
+    if let Some(n) = o.mesh.attr(AttrDomain::Corner, "normal") {
+        f32s(n.as_vec3().unwrap().as_flattened());
+    }
+    fnv(h, &o.face_material);
+    for t in &o.face_tags {
+        fnv(h, &t.to_le_bytes());
+    }
+}
+
+/// The tree a narrow box gets, whose crown is built another way: textured,
+/// solid-leaved and flat, two seeds.
+fn asset_narrow_tree_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for seed in [None, Some(5)] {
+        for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+            let p = AssetParams {
+                size: Some([2.0, 4.0, 2.0]),
+                seed,
+                textured,
+                solid_leaves,
+                ..AssetParams::default()
+            };
+            asset_hash(&mut h, &asset(AssetKind::Tree, &p).unwrap());
+        }
+    }
+    h
+}
+
+/// Every asset kind (and tree shape), textured, solid-leaved and flat, and
+/// the ones that take a seed with a second one: positions, corner colours,
+/// UVs, normals, and which material and tags each face has.
+fn asset_kinds_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut cases: Vec<(AssetKind, Option<AssetShape>)> =
+        AssetKind::ALL.iter().map(|&k| (k, None)).collect();
+    cases.push((AssetKind::Tree, Some(AssetShape::Cone)));
+    cases.push((AssetKind::Tree, Some(AssetShape::Palm)));
+    for (kind, shape) in cases {
+        let seeds: &[Option<u32>] = match kind {
+            AssetKind::Tree | AssetKind::Rock | AssetKind::MarketStall | AssetKind::Well => {
+                &[None, Some(5)]
+            }
+            _ => &[None],
+        };
+        for &seed in seeds {
+            for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+                let p = AssetParams {
+                    shape,
+                    seed,
+                    textured,
+                    solid_leaves,
+                    ..AssetParams::default()
+                };
+                asset_hash(&mut h, &asset(kind, &p).unwrap());
+            }
+        }
+    }
+    h
+}
+
+/// The version for a distance of every kind that has one, textured and flat,
+/// and of the shapes that are built another way.
+fn asset_far_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape, RoofStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let far = AssetParams {
+        far: true,
+        ..AssetParams::default()
+    };
+    let kinds = AssetKind::ALL.into_iter();
+    let kinds = kinds.filter(|k| k.fields().contains(&"far") && *k != AssetKind::Tree);
+    let mut cases: Vec<(AssetKind, AssetParams)> = kinds.map(|k| (k, far.clone())).collect();
+    let mut add = |k: AssetKind, p: AssetParams| cases.push((k, p));
+    for shape in [Some(AssetShape::Rect), Some(AssetShape::Heater)] {
+        add(AssetKind::Shield, AssetParams { shape, ..far.clone() });
+    }
+    for crowns in [None, Some(8)] {
+        let shape = Some(AssetShape::Palm);
+        add(AssetKind::Tree, AssetParams { shape, crowns, ..far.clone() });
+    }
+    add(AssetKind::Bridge, AssetParams { arch: Some(0.0), ..far.clone() });
+    let round = Some(AssetShape::Round);
+    add(AssetKind::Table, AssetParams { shape: round, ..far.clone() });
+    add(AssetKind::Fence, AssetParams { panels: Some(9), ..far.clone() });
+    add(AssetKind::TreasureChest, AssetParams { open: Some(80.0), ..far.clone() });
+    for roof in [Some(RoofStyle::Hip), Some(RoofStyle::Flat)] {
+        add(AssetKind::House, AssetParams { roof, windows: Some(6), ..far.clone() });
+    }
+    add(AssetKind::Well, AssetParams { seed: Some(5), ..far.clone() });
+    for (kind, p) in cases {
+        for textured in [true, false] {
+            let p = AssetParams { textured, ..p.clone() };
+            asset_hash(&mut h, &asset(kind, &p).unwrap());
+        }
+    }
+    h
+}
+
+/// The assets' texture files, byte for byte.
+#[cfg(feature = "texgen")]
+fn asset_textures_hash() -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in [
+        "wood_grain", "bark", "roof_tiles", "leather", "glass", "plaster", "iron", "rock",
+        "masonry", "foliage",
+    ] {
+        let maps =
+            meshforge::texture::prop_maps(name, &["base_color", "normal", "orm"]).unwrap();
+        for (map, w, hh, png) in maps {
+            fnv(&mut h, map.as_bytes());
+            fnv(&mut h, &w.to_le_bytes());
+            fnv(&mut h, &hh.to_le_bytes());
+            fnv(&mut h, &png);
+        }
+    }
+    h
+}
+
 /// Simple deforms on a bar of 64 vertices a ring and 201 rings (12,864
 /// vertices: the limit range is scanned in more than one run) whose limit
 /// coordinate (z) starts at exactly -0.0: twist, bend about x with limits,
@@ -913,6 +1098,27 @@ fn cases() -> Vec<Case> {
         name: "ops/animal".to_string(),
         run: Box::new(animal_hash),
     });
+    v.push(Case {
+        name: "scene/scatter".to_string(),
+        run: Box::new(scene_scatter_hash),
+    });
+    v.push(Case {
+        name: "asset/kinds".to_string(),
+        run: Box::new(asset_kinds_hash),
+    });
+    v.push(Case {
+        name: "asset/narrow_tree".to_string(),
+        run: Box::new(asset_narrow_tree_hash),
+    });
+    v.push(Case {
+        name: "asset/far".to_string(),
+        run: Box::new(asset_far_hash),
+    });
+    #[cfg(feature = "texgen")]
+    v.push(Case {
+        name: "asset/textures".to_string(),
+        run: Box::new(asset_textures_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -1192,6 +1398,17 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // One animal per species on offer (dog, cat, fox): skin, far version,
     // texture, weights and clips.
     ("ops/animal", 0x534f4377d026bc26, 0x534f4377d026bc26),
+    // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
+    // copies as one mesh (scene-io track).
+    ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),
+    // Every `asset` kind (positions, colours, UVs, normals, face materials,
+    // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds), the
+    // [2, 4, 2] tree and the prop maps: native with rayon, without, and wasm32 measured equal
+    // (lindii-props, boat run f1); the versions for a distance (run far5).
+    ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
+    ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
+    ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
+    ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 
 fn expected(name: &str) -> Option<u64> {

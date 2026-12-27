@@ -704,6 +704,56 @@ fn anim_sample_hash() -> u64 {
     h
 }
 
+/// Scatter on a noisy surface: Poisson-disk points with align, tilt, spin
+/// and scale ranges, and the copies as one real mesh. FNV-1a 64 over the
+/// transforms and the mesh's positions as f32 bits.
+fn scene_scatter_hash() -> u64 {
+    use meshforge::ops::scatter::{scatter, ScatterOptions};
+    use meshforge::scene_graph::{replicate, Affine};
+    let mut ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    // Its own normals: computed smooth ones differ between native and wasm32
+    // in the last bit (the angle weights use the platform's atan2).
+    let mut n = Vec::new();
+    for h in 0..2 * ball.num_edges() as u32 {
+        let v = ball.from_vertex(meshforge::HalfEdgeId::new(h));
+        n.push(ball.position(v).map(|x| x / 2.0));
+    }
+    ball.set_attr(
+        meshforge::attr::AttrDomain::Corner,
+        meshforge::attr::NORMAL,
+        meshforge::attr::AttrData::Vec3(n),
+    )
+    .unwrap();
+    let rock = meshforge::Mesh::ico_sphere(0.1, 1);
+    let place = meshforge::strands::DistributeOptions {
+        density: 60.0,
+        min_distance: 0.15,
+        seed: 3,
+        ..Default::default()
+    };
+    let o = ScatterOptions {
+        align_normal: 0.7,
+        tilt_deg: [0.0, 20.0],
+        scale: [0.5, 2.0],
+        offset: 0.01,
+        ..Default::default()
+    };
+    let pts = scatter(&ball, &place, &o).unwrap();
+    assert!(pts.len() > 500, "{} copies", pts.len());
+    let xs: Vec<Affine> = pts.iter().map(|p| Affine::from_trs(&p.trs)).collect();
+    let real = replicate(&rock, &xs).unwrap();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in &pts {
+        for x in p.trs.translation.iter().chain(&p.trs.rotation).chain(&p.trs.scale) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    for x in real.positions().iter().flatten() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 pub fn run() {
     // Synthetic, so it runs without testdata/cc0.
     println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
@@ -726,6 +776,7 @@ pub fn run() {
     println!("    (\"modifiers/wrap\", 0x{:016x}),", modifiers_wrap_hash());
     println!("    (\"modifiers/wrap_project\", 0x{:016x}),", modifiers_wrap_project_hash());
     println!("    (\"modifiers/deform_zero\", 0x{:016x}),", modifiers_deform_zero_hash());
+    println!("    (\"scene/scatter\", 0x{:016x}),", scene_scatter_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

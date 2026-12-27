@@ -1,0 +1,15 @@
+{
+  "size": 256, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "p", "layers": [{"pattern": {"type": "noise", "scale": 3, "detail": 5, "roughness": 0.6}, "levels": [0.25, 0.75]}]},
+    {"name": "tr", "layers": [{"pattern": {"type": "noise", "scale": [14, 9], "detail": 4, "roughness": 0.6, "distortion": 0.8}, "levels": [0.25, 0.75]}]},
+    {"name": "t", "layers": [{"pattern": {"type": "field", "name": "p"}}, {"pattern": {"type": "field", "name": "tr"}, "opacity": 0.4}]}
+  ],
+  "base_color": [
+    {"field": "t", "ramp": [{"pos": 0, "color": "#c3b39a"}, {"pos": 0.5, "color": "#e6d7bc"}, {"pos": 1, "color": "#fff3d9"}]}
+  ],
+  "roughness": {"value": 0.92},
+  "metallic": {"value": 0},
+  "height": {"field": "tr", "depth": 0.008},
+  "normal": {}
+}

@@ -107,7 +107,7 @@ and reported as \"glb_path\" instead of base64. Logs go to stderr. A batch stops
 failure (\"failed_index\"); earlier commands stay applied (and are saved to --session).
 Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects loaded with --in
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
-omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
+omits it gets --object, or the session's only mesh. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
 'meshforge ops' lists every command; 'meshforge ops OP' its fields (short; --long: in full)."
     )]
@@ -123,10 +123,10 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Apply in memory and report counts/bbox, but write nothing (no -o, no export paths, no session save).
         #[arg(long)]
         dry_run: bool,
-        /// Input .glb/.gltf/.obj/.stl to load first (repeatable). NAME=path names the object.
+        /// Input .glb/.gltf/.obj/.ply/.stl to load first (repeatable). NAME=path names the object.
         #[arg(long = "in", short = 'i', value_name = "[NAME=]PATH")]
         inputs: Vec<String>,
-        /// After the commands, write every object here (.glb; .obj to keep quads; .stl binary).
+        /// After the commands, write every object here (.glb; .obj or .ply to keep quads; .stl or .3mf to print).
         #[arg(long, short = 'o', value_name = "OUT.glb")]
         out: Option<String>,
         /// Default object for commands that need one and do not name it.

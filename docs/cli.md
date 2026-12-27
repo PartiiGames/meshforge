@@ -93,18 +93,20 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   before `failed_index` returned.)
 * `--in chair.glb` loads a file first, as object `chair` (the file stem);
   `--in seat=chair.glb` names it `seat`. A glTF with several meshes keeps
-  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj` and `.stl`
+  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj`, `.ply` and `.stl`
   (binary or ASCII, through `import_stl` with its defaults: corners welded
   within 1e-5, axes kept) are read.
 * A command that needs `"object"` and leaves it out gets `--object NAME`, or
-  the session's only object if there is exactly one. (Asked from the API's
+  the session's only object if there is exactly one (empties, cameras and
+  lights beside the only mesh do not count). (Asked from the API's
   deserializer, so this works for new ops too.)
 * `-o out.glb` writes every object after the batch (`export_glb` with its
   defaults: `normals` `auto`, hard edges above 30 degrees) and adds
   `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
   hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
   which keeps quads (no skins or materials); `-o out.stl` writes binary STL
-  (`export_stl` with its defaults: evaluated stacks, axes kept). Both report `out_path`,
+  (`export_stl` with its defaults: evaluated stacks, axes kept);
+  `-o out.ply` and `-o out.3mf` run `export_ply` / `export_3mf`. These report `out_path`,
   `out_bytes`, `triangles`, `vertices` and `bbox`. The GLB `bbox` is the
   evaluated modifier stacks (what the file holds); OBJ holds each object's
   own mesh (the cage, modifiers not written; stderr notes it), so its `bbox`
@@ -112,7 +114,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`. `export_stl` with a `path` works the same
-  way, reporting `stl_path` and `stl_bytes`.
+  way, reporting `stl_path` and `stl_bytes`, and so do `export_obj` (its
+  `.mtl` goes beside it, as `mtl_path`), `export_ply` and `export_3mf`
+  (`file_path`, `file_bytes`).
 * `{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}` reads the
   font file and sends its bytes as `data`, so `create_text` can use
   `"font":"sign"` (a session file logs the bytes, so replays need no file).
@@ -366,7 +370,7 @@ or `animal` with a `species`, with the fields of the `animal` command,
 
 A recipe names no file: `load_image` and `load_font` take base64 `data` only
 (`path` and `uri` are refused, code `file_access`, and so is an imported
-file whose images are outside it), and `export_glb` / `export_stl` commands
+file whose images are outside it), and `export_*` commands
 are skipped with a warning. The only files written are those below. This
 is not a sandbox: to run recipes written by strangers, also run `make` as a
 user, or in a container, that can reach nothing it should not.
@@ -376,7 +380,7 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 
 | what | at most |
 |---|---|
-| faces | 200,000 per object, 400,000 in all (`set_limits` is refused) |
+| faces | 200,000 per object, 400,000 in all, every linked copy and instance counted (`set_limits` is refused) |
 | images it makes (`generate_texture`, `bake_*`, `hair_fur`, an `animal`'s coat) | 33,554,432 pixels in all: two of 4096 x 4096 |
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
@@ -388,26 +392,39 @@ one `npx meshforge` runs. It starts a thread, so it probably does not work
 there: use a native binary.
 
 It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
-of the triangles, or 300 when a quarter is less (UVs, materials and skin
-kept, and the same checks of shape passed; there parts touch when they are
-within 1% of the model's size); `NAME.png`, four textured views; and `NAME.json`, the result, which
-is also printed. For an animal the far version is the one it brings along
-(`NAME_far`), unless the recipe has more commands than that one.
+of the triangles, or 300 when a quarter is less; `NAME.png`, four textured views; and `NAME.json`, the result, which
+is also printed.
 
 A model with one animal in it also gets `creature.json`: joint roles, clips,
 height, walk speed (null when the recipe deleted the walk), materials,
 texture size, and the triangles and bytes of both GLBs. Sizes and clips are
-those of the written files, with everything else in the model. The result's
+those of the written files, with everything else in the model; height and
+walk speed follow the animal when it is scaled. The result's
 `creature` holds the same. The file name is always `creature.json`, so give
 each animal a folder of its own. With several animals in one model there is
 none, and a warning says so. A `creature.json` left by an earlier animal of
 the same `name` is not deleted when something else takes its place: a
 warning names it.
 
+The far version of most kinds is built simply (`"far":true` of `asset`),
+an `animal` brings its own (also when the recipe goes on to move it as a
+whole or delete a clip),
+that of the other kinds and of commands is the model simplified: UVs,
+materials and skin are kept, and the same checks of shape pass; there parts
+touch when they are within 1% of the model's size, and a part or the model
+may be moved by up to 2% of it to touch or to stand on the ground (the size
+is the diagonal of the bounding box). A check that the model itself fails is
+not repaired in the far version, so the two keep matching.
+A model simplified this way keeps its nodes: every object, empty, camera and
+light has the same name, parent, place and animation in both files, so a
+wheel turns about the same point. Objects that share a mesh share the
+simpler one. The mesh of a `scatter` set whose source is not in the file is
+not simplified.
+
 Each failed check's `fix` says what is wrong. When it also gives commands
 or a field to change, `make` has built that, the check passes with it and no other check
 gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
-change (`lower "panels" to 10 or fewer`) or, when no field helps, a whole
+change (`lower "panels" to 23 or fewer`) or, when no field helps, a whole
 recipe to send instead, the same model as `commands` with the repair added.
 It is words only when nothing `make` tried works, when it would take more
 than 12 commands, for an `animal` over its budget (its triangles and
@@ -422,12 +439,14 @@ Every kind passes every check as it comes. For the `asset` kinds our tests
 also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:
 
-* a barrel of more than 92 `segments` and a potion bottle of more than 113:
-  over the triangle budget;
-* a fence of 11 or more `panels`: it is made of boxes only, so its far
-  version cannot reach the target;
-* a bridge 10 km on every side and a staircase 100 m on every side: the
-  far version loses its shape when simplified that far.
+* a fence of more than 23 `panels`, a potion bottle of more than 97
+  `segments` and a shield of more than 122: over the triangle budget;
+* a tree made into a cube of 1 km or more: its far version loses its shape
+  when simplified.
+
+A few pairs of extremes fail too, such as a house of 2 floors and 8
+`windows` a side, or a barrel of 8 `hoops` and 67 `segments`; the fix then
+names a value that passes.
 
 | exit | meaning |
 |---|---|
@@ -449,7 +468,9 @@ passed; 3: one failed; 1: the file cannot be read; 2: usage error.
 
 `check` has no time limit yet (`make` has): a file built to be slow can keep
 it busy for a long time. Do not run it unattended on files from strangers
-without a time and memory limit of your own around it.
+without a time and memory limit of your own around it. Linked copies and
+instances count, and are checked, one by one; a model that draws more than
+20,000,000 faces with them is refused (`too_much_work`).
 
 | budget | triangles | bytes | texture side | materials |
 |---|---|---|---|---|
@@ -589,15 +610,15 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
   "ok": true,
   "name": "barrel",
   "budget": "prop",
-  "triangles": 1724,
-  "bytes": 59388,
-  "far": {"triangles": 430, "target": 431, "bytes": 23072},
+  "triangles": 3288,
+  "bytes": 273992,
+  "far": {"triangles": 796, "target": 822, "bytes": 134804},
   "failed": [],
   "checks": [
-    {"id": "triangles", "ok": true, "value": 1724, "limit": 5000, "fix": null},
-    {"id": "file_size", "ok": true, "value": 59388, "limit": 1000000, "fix": null},
-    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "triangles", "ok": true, "value": 3288, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 273992, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 512, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
     {"id": "materials", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
@@ -608,7 +629,7 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
     {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
     {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "far_triangles", "ok": true, "value": 430, "limit": 431, "fix": null}
+    {"id": "far_triangles", "ok": true, "value": 796, "limit": 822, "fix": null}
   ],
   "warnings": [],
   "creature": null,
@@ -626,26 +647,26 @@ A fail (exit 3), a lamp post with a moth in the air beside it,
   "ok": false,
   "name": "lamp",
   "budget": "prop",
-  "triangles": 848,
-  "bytes": 32068,
-  "far": {"triangles": 300, "target": 300, "bytes": 15000},
+  "triangles": 1668,
+  "bytes": 147320,
+  "far": {"triangles": 416, "target": 417, "bytes": 89992},
   "failed": ["materials", "floating"],
   "checks": [
-    {"id": "triangles", "ok": true, "value": 848, "limit": 5000, "fix": null},
-    {"id": "file_size", "ok": true, "value": 32068, "limit": 1000000, "fix": null},
-    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "triangles", "ok": true, "value": 1668, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 147320, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 256, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
     {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15],\"target\":\"object\"}"},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
-    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3423,0.1485,0.0]}"},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3121,0.0975,0.0]}"},
     {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
     {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
     {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "far_triangles", "ok": true, "value": 300, "limit": 300, "fix": null}
+    {"id": "far_triangles", "ok": true, "value": 416, "limit": 417, "fix": null}
   ],
   "warnings": [],
   "creature": null,

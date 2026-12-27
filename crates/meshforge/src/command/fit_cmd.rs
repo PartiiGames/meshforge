@@ -222,6 +222,14 @@ impl Session {
                     .to_string(),
             );
         }
+        // The object's frame and children follow.
+        let mut m = crate::scene_graph::Affine {
+            m: rot.map(|r| r.map(f64::from)),
+            t: [0.0; 3],
+        };
+        let back = m.vector(a.map(f64::from));
+        m.t = std::array::from_fn(|i| dest[i] as f64 - back[i]);
+        self.moves.push((object.clone(), m));
         let keyed = crate::shape_keys::has_offsets(&self.objects[idx].mesh);
         if keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);

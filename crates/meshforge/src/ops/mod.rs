@@ -29,6 +29,7 @@
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
 //! | [`revolve`] | builds a new mesh from a 2D profile (lathe), faces tagged |
+//! | [`scatter::scatter`] | read-only: transforms for copies of a mesh over a surface |
 //! | [`convex_hull`] | builds a new mesh: the exact convex hull of points (Quickhull) |
 //! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
 //! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
@@ -102,6 +103,7 @@ mod smooth;
 mod spin;
 mod symmetrize;
 pub mod revolve;
+pub mod scatter;
 mod self_intersect;
 mod shading;
 pub mod shape_tags;
@@ -111,6 +113,8 @@ pub mod triangulate;
 pub(crate) mod util;
 mod vertex_color;
 
+#[cfg(all(feature = "command", feature = "texgen"))]
+pub(crate) use asset::LEAVES as ASSET_LEAVES;
 pub use asset::{
     asset, predict_asset_faces, AssetKind, AssetMaterial, AssetOutput, AssetParams, AssetShape,
     RoofStyle,

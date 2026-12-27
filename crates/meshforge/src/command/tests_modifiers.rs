@@ -826,6 +826,7 @@ fn bench_bracket(s: &mut Session) {
         shape_keys: Vec::new(),
         creature: None,
         hidden: false,
+        node: None,
         gen: super::Gen::fresh(),
     }));
 }

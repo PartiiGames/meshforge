@@ -6,12 +6,12 @@
 //! A recipe may be written by a model from a stranger's words, so it names
 //! no file: nothing in it is read from or written to disk (`refuse_files`).
 
-use crate::check::{self, failed, Budget, Far, Repairs};
+use crate::check::{self, failed, Budget, Examined, Far, Near, Repairs};
 use crate::error::{CliError, CliResult};
 use crate::hints::HintCtx;
 use crate::load::{self, Format, ModelFile};
 use crate::{render, run, Out};
-use meshforge::command::{schema, Session};
+use meshforge::command::{schema, ObjectContent, Session, SessionObject, SharedMesh};
 use meshforge::io::gltf;
 use meshforge::io::image::sniff;
 use meshforge::ops::AssetKind;
@@ -252,6 +252,20 @@ fn refuse_work(commands: &[Value], index: &[usize]) -> CliResult<()> {
     Ok(())
 }
 
+/// Refuses a model that draws more faces than a recipe may make: linked
+/// copies and instances are stored once, but drawn and checked one by one.
+fn refuse_copies(s: &Session) -> CliResult<()> {
+    let drawn = s.objects().iter().map(|o| o.world_faces());
+    let drawn = drawn.fold(0, u64::saturating_add);
+    if drawn > MAX_ALL_FACES {
+        return Err(too_much(
+            format!("the model draws {drawn} faces with its copies, more than {MAX_ALL_FACES}"),
+            "use fewer copies, or a simpler mesh for them",
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses a model whose images (loaded, imported or made) are too big
 /// together.
 fn refuse_images(glb: &[u8]) -> CliResult<()> {
@@ -381,6 +395,13 @@ fn parse(v: Value) -> CliResult<Recipe> {
                 .ok_or_else(|| bad("\"kind\" must be a string"))?
                 .to_string();
             let name = file_name(name.as_deref().unwrap_or(&kind))?;
+            if o.remove("far")
+                .is_some_and(|f| !f.is_null() && f != json!(false))
+            {
+                return Err(bad(
+                    "leave out \"far\": make writes the far version beside the model",
+                ));
+            }
             let (mut c, default) = route(&kind, KINDS);
             c["name"] = json!(name);
             if let Some(c) = c.as_object_mut() {
@@ -431,21 +452,27 @@ fn parse(v: Value) -> CliResult<Recipe> {
     }
 }
 
+/// Whether `c` only writes a file, which `make` does itself.
+fn is_export(c: &Value) -> bool {
+    c["op"]
+        .as_str()
+        .is_some_and(|op| op.starts_with("export_") && schema::op_spec(op).is_some())
+}
+
 /// Runs the recipe's commands in a new session.
 fn build(r: &mut Recipe, warnings: &mut Vec<Value>) -> CliResult<Session> {
     if r.sent.is_empty() {
         r.sent = r.commands.clone();
     }
-    let export = |c: &Value| matches!(c["op"].as_str(), Some("export_glb" | "export_stl"));
     let index: Vec<usize> = (0..r.commands.len())
-        .filter(|&i| !export(&r.commands[i]))
+        .filter(|&i| !is_export(&r.commands[i]))
         .collect();
     if index.len() < r.commands.len() {
         warnings.push(json!(
             "export commands were skipped: make writes the files itself"
         ));
     }
-    r.commands.retain(|c| !export(c));
+    r.commands.retain(|c| !is_export(c));
     for (c, &i) in r.commands.iter().zip(&index) {
         let op = c.get("op").and_then(Value::as_str).unwrap_or("?");
         refuse_files(i, op, "", c)?;
@@ -539,7 +566,7 @@ fn import(glb: &[u8], name: &str) -> CliResult<Session> {
     let mut s = Session::new();
     // What the recipe made is within its limits; here it is triangles.
     crate::limits::apply(&mut s, Some(u64::MAX), Some(u64::MAX));
-    load::load_into(&mut s, &f, name)?;
+    load::load_own(&mut s, &f, name)?;
     Ok(s)
 }
 
@@ -548,55 +575,344 @@ fn count(m: &meshforge::Mesh) -> u64 {
     n as u64
 }
 
-fn triangles(s: &Session) -> Vec<(String, u64)> {
-    let all = s.objects().iter();
-    all.map(|o| (o.name.clone(), count(&o.mesh))).collect()
+/// A mesh of a session, with everything that draws it.
+struct Stored {
+    /// An object that shows it (one it can be edited through, if any).
+    object: String,
+    /// Its triangles.
+    triangles: u64,
+    /// How many times it is drawn.
+    copies: u64,
+    /// Shared: this is where it is stored.
+    shared: Option<*const SharedMesh>,
+    /// Only sets of instances show it, and those cannot be edited.
+    set: bool,
+}
+
+/// The meshes of a session, a shared one once.
+fn stored(s: &Session) -> Vec<Stored> {
+    let mut out: Vec<Stored> = Vec::new();
+    let shown = s.objects().iter();
+    for o in shown.filter(|o| !o.hidden && !o.is_node_only()) {
+        let (shared, copies, set) = match o.content() {
+            ObjectContent::Linked { shared, items, .. } => (
+                Some(Arc::as_ptr(shared)),
+                items.as_ref().map_or(1, |x| x.len() as u64),
+                items.is_some(),
+            ),
+            _ => (None, 1, false),
+        };
+        let known = out
+            .iter_mut()
+            .find(|m| shared.is_some() && m.shared == shared);
+        if let Some(m) = known {
+            m.copies += copies;
+            if m.set && !set {
+                m.set = false;
+                m.object = o.name.clone();
+            }
+            continue;
+        }
+        out.push(Stored {
+            object: o.name.clone(),
+            triangles: count(o.stored_mesh()),
+            copies,
+            shared,
+            set,
+        });
+    }
+    out
+}
+
+/// Triangles drawn, every copy counted.
+fn triangles(s: &Session) -> u64 {
+    stored(s).iter().map(|m| m.triangles * m.copies).sum()
+}
+
+fn is_set(o: &SessionObject) -> bool {
+    matches!(o.content(), ObjectContent::Linked { items: Some(_), .. })
+}
+
+fn link(o: &SessionObject) -> Option<*const SharedMesh> {
+    match o.content() {
+        ObjectContent::Linked { shared, .. } => Some(Arc::as_ptr(shared)),
+        _ => None,
+    }
+}
+
+/// [`import`], where an edit of a shared mesh changes all its copies.
+fn import_linked(glb: &[u8], name: &str) -> CliResult<Session> {
+    let mut s = import(glb, name)?;
+    for m in stored(&s).iter().filter(|m| m.shared.is_some()) {
+        must(
+            &mut s,
+            json!({"op": "set_linked_edit", "object": m.object, "on_edit": "all"}),
+        )?;
+    }
+    Ok(s)
+}
+
+/// Repairs for a session that is not the file they were found in, so its
+/// faces have other numbers: the whole object is turned outwards, or nothing
+/// when the model has a cavity there.
+fn whole_objects(commands: Vec<Value>, model: &Near) -> Vec<Value> {
+    let hollow = |c: &Value| {
+        model
+            .cavities
+            .iter()
+            .any(|p| c["object"] == json!(p.object))
+    };
+    commands
+        .into_iter()
+        .filter(|c| c.get("faces").is_none() || !hollow(c))
+        .map(|mut c| {
+            if let Some(c) = c.as_object_mut() {
+                c.remove("faces");
+            }
+            c
+        })
+        .collect()
+}
+
+/// Repairs of a far version for a model with a node tree: its nodes stay
+/// where the model has them, so what moves an object moves the mesh under
+/// its node instead, and that of everything below it. A shared mesh moves
+/// once, if that is right for all its copies; else it stays.
+fn keep_nodes(s: &Session, commands: Vec<Value>) -> Vec<Value> {
+    if s.objects().iter().all(|o| o.node().is_none()) {
+        return commands;
+    }
+    let mut out = Vec::new();
+    let mut moves: Vec<(String, [f64; 3])> = Vec::new();
+    let mut turned: Vec<*const SharedMesh> = Vec::new();
+    for c in commands {
+        let name = c["object"].as_str().unwrap_or_default().to_string();
+        if c["op"] != json!("transform") {
+            // Turning faces: once for all copies, and a set cannot be edited.
+            let o = s
+                .object(&name)
+                .filter(|_| c["op"] == json!("recalculate_normals"));
+            if let Some(l) = o.and_then(link) {
+                if o.is_some_and(is_set) || turned.contains(&l) {
+                    continue;
+                }
+                turned.push(l);
+            }
+            out.push(c);
+            continue;
+        }
+        if c["target"] != json!("object") {
+            // Some faces of it: right for one copy only.
+            if s.object(&name).is_some_and(|o| link(o).is_none()) {
+                out.push(c);
+            }
+            continue;
+        }
+        let by = [0, 1, 2].map(|k| c["translate"][k].as_f64().unwrap_or(0.0));
+        let mut below = vec![name];
+        let mut i = 0;
+        while let Some(up) = below.get(i).cloned() {
+            for o in s.objects() {
+                let parent = o.node().and_then(|n| n.parent.as_deref());
+                if parent == Some(&up[..]) && !below.contains(&o.name) {
+                    below.push(o.name.clone());
+                }
+            }
+            i += 1;
+        }
+        for n in below {
+            if !moves.iter().any(|m| m.0 == n) {
+                moves.push((n, by));
+            }
+        }
+    }
+    // The move of object `o` in its own space.
+    let own = |o: &SessionObject| {
+        let by = moves.iter().find(|m| m.0 == o.name)?.1;
+        Some(o.frame().inverse()?.vector(by))
+    };
+    let mut done: Vec<*const SharedMesh> = Vec::new();
+    for (n, by) in &moves {
+        let Some(o) = s.object(n).filter(|o| !o.is_node_only()) else {
+            continue;
+        };
+        if let Some(l) = link(o) {
+            if done.contains(&l) {
+                continue;
+            }
+            done.push(l);
+            let first = own(o);
+            let same = |u: &SessionObject| match (first, own(u)) {
+                (Some(a), Some(b)) => {
+                    (0..3).all(|k| (a[k] - b[k]).abs() <= 1e-6 + 1e-4 * a[k].abs())
+                }
+                _ => false,
+            };
+            let mut users = s.objects().iter().filter(|u| link(u) == Some(l));
+            if users.any(|u| is_set(u) || !same(u)) {
+                continue;
+            }
+        }
+        out.push(json!({"op": "select", "object": n, "select": {"all": true}}));
+        out.push(json!({"op": "transform", "object": n, "target": "selection", "translate": by}));
+    }
+    out
 }
 
 /// No far version is asked to go below this: so few triangles cost nothing
 /// to draw, and taking more only breaks the shape (a box has 12).
 const FAR_FLOOR: u64 = 300;
 
+/// The version for a distance that a ready-made kind builds itself, if it
+/// has one and the recipe is nothing but that kind.
+fn built_far(r: &Recipe) -> Option<Vec<u8>> {
+    let [c] = &r.commands[..] else {
+        return None;
+    };
+    let has = |k: &AssetKind| c["kind"] == json!(k.name()) && k.fields().contains(&"far");
+    if c["op"] != json!("asset") || !AssetKind::ALL.iter().any(has) {
+        return None;
+    }
+    let mut c = c.clone();
+    c["far"] = json!(true);
+    let mut s = Session::new();
+    if run::apply_reply(&mut s, &c).ok()?["ok"] != json!(true) {
+        return None;
+    }
+    Some(run::export_glb(&mut s).ok()?.0)
+}
+
 /// The far version of `glb`: a quarter of its triangles, UVs, materials and
-/// skin kept. `built`: one the model's own op made, taken when it is small
-/// enough and whole. If no attempt gets there whole, the one closest to it.
+/// skin kept. `built` is one that was built simply: it is taken as it is, or
+/// simplified further when it has too many; if that fails, `glb` is
+/// simplified. If no attempt gets there whole, the one closest to it.
+/// `model`: what `glb` itself has.
+/// `live`: see [`simplify`].
 fn far_version(
     glb: &[u8],
-    built: Option<Vec<u8>>,
+    built: Option<&[u8]>,
+    live: Option<&mut Session>,
     name: &str,
     budget: &Budget,
+    model: &Near,
 ) -> CliResult<(Vec<u8>, Far)> {
-    let counts = triangles(&import(glb, name)?);
-    let total: u64 = counts.iter().map(|c| c.1).sum();
-    if let Some(bytes) = built {
-        let far = Far {
-            triangles: triangles(&import(&bytes, name)?).iter().map(|c| c.1).sum(),
-            // Built before the model's last triangle was counted: a quarter
-            // of 9,599 may be 2,400.
-            target: total.div_ceil(4).max(FAR_FLOOR).min(total),
-            bytes: bytes.len() as u64,
-            broken: check::broken_shape(&bytes, name, budget)?,
-        };
-        if far.triangles <= far.target && far.broken.is_empty() {
-            return Ok((bytes, far));
+    let near = triangles(&import(glb, name)?);
+    let target = (near / 4).max(FAR_FLOOR).min(near);
+    let mut best: Option<(Vec<u8>, Far)> = None;
+    if let Some(b) = built {
+        // An error leaves the other way to make one.
+        if let Ok(true) = simplify(b, None, name, target, budget, model, &mut best) {
+            return Ok(best.expect("this attempt"));
         }
     }
-    let target = (total / 4).max(FAR_FLOOR).min(total);
-    let mut best: Option<(Vec<u8>, Far)> = None;
+    simplify(glb, live, name, target, budget, model, &mut best)?;
+    Ok(best.expect("some attempt"))
+}
+
+/// Name of the checkpoint a live session is simplified from.
+const START: &str = "make: the model";
+
+/// Runs `c`, which cannot fail on a model that was built.
+fn must(s: &mut Session, c: Value) -> CliResult<()> {
+    let r = run::apply_reply(s, &c)?;
+    if r["ok"] == json!(true) {
+        return Ok(());
+    }
+    let m = r["error"]["message"].as_str().unwrap_or("");
+    let e = CliError::command("far_version", format!("the far version failed: {m}"));
+    Err(match r["error"]["hint"].as_str() {
+        Some(h) => e.hint(h),
+        None => e,
+    })
+}
+
+/// Back to the checkpoint, with every modifier baked in, as in the file.
+fn start_again(s: &mut Session) -> CliResult<()> {
+    must(s, json!({"op": "restore", "name": START}))?;
+    let with: Vec<String> = s
+        .objects()
+        .iter()
+        .filter(|o| !o.hidden && !o.modifiers.is_empty())
+        .map(|o| o.name.clone())
+        .collect();
+    for o in with {
+        must(s, json!({"op": "apply_modifier", "object": o, "all": true}))?;
+    }
+    Ok(())
+}
+
+/// Animation channels of a GLB.
+fn channels(glb: &[u8]) -> usize {
+    let file = ModelFile {
+        path: String::new(),
+        format: Format::Glb,
+        bytes: glb.to_vec(),
+    };
+    let doc = load::gltf_doc(&file).unwrap_or_default();
+    let all = doc["animations"].as_array().into_iter().flatten();
+    all.map(|a| a["channels"].as_array().map_or(0, Vec::len))
+        .sum()
+}
+
+/// Whether reading `glb` in loses motion: that of an empty, or of what is
+/// under something that moves.
+fn loses_motion(glb: &[u8], name: &str) -> CliResult<bool> {
+    let n = channels(glb);
+    if n == 0 {
+        return Ok(false);
+    }
+    let mut s = import(glb, name)?;
+    Ok(channels(&run::export_glb(&mut s)?.0) != n)
+}
+
+/// Simplifies `glb` to `target` triangles, keeping the best attempt so far
+/// in `best`. True: it got there whole. `live`: the session `glb` came from,
+/// with the checkpoint [`START`]; simplified in place of the file.
+fn simplify(
+    glb: &[u8],
+    mut live: Option<&mut Session>,
+    name: &str,
+    target: u64,
+    budget: &Budget,
+    model: &Near,
+    best: &mut Option<(Vec<u8>, Far)>,
+) -> CliResult<bool> {
+    let total = triangles(&import(glb, name)?);
     // First with every UV seam kept in place, then letting seams move.
     for keep_seams in [true, false] {
-        let mut s = import(glb, name)?;
+        let is_live = live.is_some();
+        let mut read;
+        let s: &mut Session = match live.as_deref_mut() {
+            Some(l) => {
+                start_again(l)?;
+                l
+            }
+            None => {
+                read = import(glb, name)?;
+                &mut read
+            }
+        };
         // What one object cannot give up, the ones after it must: smallest
         // first, each with its share of what is left.
-        let mut order = counts.clone();
-        order.sort_by_key(|c| c.1);
+        let mut order = stored(s);
+        order.sort_by_key(|m| m.triangles * m.copies);
         let (mut left, mut tris_left) = (target, total);
-        for (o, n) in &order {
-            let goal = (left as f64 * *n as f64 / tris_left.max(1) as f64) as u64;
-            tris_left -= n;
-            if goal < *n {
+        for m in &order {
+            let (o, n) = (&m.object, m.triangles * m.copies);
+            let goal = (left as f64 * n as f64 / tris_left.max(1) as f64) as u64;
+            // What each copy may have.
+            let goal = goal / m.copies.max(1);
+            tris_left = tris_left.saturating_sub(n);
+            if m.shared.is_some() {
+                // One mesh for all its copies, as in the model.
+                run::apply_reply(
+                    s,
+                    &json!({"op": "set_linked_edit", "object": o, "on_edit": "all"}),
+                )?;
+            }
+            if goal < m.triangles && !m.set {
                 let c = json!({"op": "decimate", "object": o, "triangles": goal.max(1), "preserve_seams": keep_seams});
-                let r = run::apply_reply(&mut s, &c)?;
+                let r = run::apply_reply(s, &c)?;
                 if r["ok"] != json!(true) {
                     return Err(CliError::command(
                         "far_version",
@@ -608,30 +924,57 @@ fn far_version(
                     .hint("check the object with {\"op\":\"query\",\"include\":[\"validate\"]}"));
                 }
             }
-            let now = s
-                .objects()
-                .iter()
-                .find(|x| x.name == *o)
-                .map_or(0, |x| count(&x.mesh));
-            left = left.saturating_sub(now);
+            let now = s.object(o).map_or(0, |x| count(x.stored_mesh()));
+            left = left.saturating_sub(now * m.copies);
         }
-        let bytes = run::export_glb(&mut s)?.0;
-        let far = Far {
-            triangles: triangles(&s).iter().map(|c| c.1).sum(),
-            target,
-            bytes: bytes.len() as u64,
-            broken: check::broken_shape(&bytes, name, budget)?,
-        };
-        let done = far.triangles <= target && far.broken.is_empty();
-        let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
-        if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
-            best = Some((bytes, far));
-        }
-        if done {
-            break;
+        // Simplifying can turn a sliver round, leave a small part hanging or
+        // push a corner into the ground: repaired where that is not seen.
+        // Two rounds, as one repair can uncover another.
+        for round in 0..3 {
+            let bytes = run::export_glb(s)?.0;
+            let (broken, repairs) = check::broken_shape(&bytes, name, budget, model)?;
+            let repairs = if is_live {
+                whole_objects(repairs, model)
+            } else {
+                repairs
+            };
+            let repairs = keep_nodes(s, repairs);
+            let far = Far {
+                // Hair is only counted as the file has it.
+                triangles: if is_live {
+                    triangles(&import(&bytes, name)?)
+                } else {
+                    triangles(s)
+                },
+                target,
+                bytes: bytes.len() as u64,
+                broken,
+            };
+            let done = far.triangles <= target && far.broken.is_empty();
+            let last = done || round == 2 || repairs.is_empty();
+            // The repairs name faces of the file. A live session has more than
+            // the file: see `whole_objects`.
+            if !last && !is_live {
+                *s = import_linked(&bytes, name)?;
+            }
+            let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
+            if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
+                *best = Some((bytes, far));
+            }
+            if done {
+                return Ok(true);
+            }
+            if last {
+                break;
+            }
+            for c in &repairs {
+                if run::apply_reply(s, c)?["ok"] != json!(true) {
+                    break;
+                }
+            }
         }
     }
-    Ok(best.expect("some attempt"))
+    Ok(false)
 }
 
 /// Writes every file, or changes nothing: new files go to temporary names,
@@ -723,24 +1066,63 @@ struct Made {
 }
 
 fn visible(s: &Session) -> Vec<String> {
-    let shown = s.objects().iter().filter(|o| !o.hidden);
+    let shown = s
+        .objects()
+        .iter()
+        .filter(|o| !o.hidden && !o.is_node_only());
     shown.map(|o| o.name.clone()).collect()
 }
 
-/// The far version an animal brings along, if the recipe is that animal and
-/// nothing more: a later command would have changed only the near one.
+/// The far version an animal brings along, as a file with the nodes of the
+/// animal's own; none if the recipe does more than make, move and trim that
+/// one animal: another command would have changed only the near mesh.
 fn animal_far(r: &Recipe, session: &mut Session) -> CliResult<Option<Vec<u8>>> {
-    let shown = visible(session);
-    let ([_], [one]) = (&r.commands[..], &shown[..]) else {
+    let all: Vec<&str> = session
+        .objects()
+        .iter()
+        .filter(|o| !o.hidden)
+        .map(|o| o.name.as_str())
+        .collect();
+    let [one] = all[..] else {
         return Ok(None);
     };
-    let Some(report) = session.creature_report(one, &[one.as_str()]) else {
-        return Ok(None);
+    let one = one.to_string();
+    // These act on both versions.
+    let both = |c: &Value| match c["op"].as_str() {
+        Some("set_transform" | "place" | "align" | "snap_to_surface" | "delete_action") => true,
+        Some("transform") => {
+            c["target"] == "object" && c["faces"].is_null() && c["vertices"].is_null()
+        }
+        _ => false,
     };
-    match report["far_object"].as_str() {
-        Some(far) if session.object(far).is_some() => Ok(Some(run::export_object(session, far)?)),
-        _ => Ok(None),
+    let more = r.commands.get(1..).unwrap_or_default();
+    if r.commands.first().is_none_or(|c| c["op"] != "animal") || !more.iter().all(both) {
+        return Ok(None);
     }
+    let Some(report) = session.creature_report(&one, &[one.as_str()]) else {
+        return Ok(None);
+    };
+    let Some(far) = report["far_object"].as_str().map(str::to_string) else {
+        return Ok(None);
+    };
+    if session.object(&far).is_none() {
+        return Ok(None);
+    }
+    // Game code finds the same names in both files, so the far version goes
+    // out under the animal's.
+    must(session, json!({"op": "checkpoint", "name": START}))?;
+    let mut named = |from: &str, to: &str| {
+        must(
+            session,
+            json!({"op": "rename_object", "object": from, "name": to}),
+        )
+    };
+    named(&one, "make: the near version")?;
+    named(&far, &one)?;
+    let bytes = run::export_object(session, &one)?;
+    must(session, json!({"op": "restore", "name": START}))?;
+    must(session, json!({"op": "drop_checkpoint", "name": START}))?;
+    Ok(Some(bytes))
 }
 
 /// The clips of a GLB that move the skeleton with all of `joints`, by name,
@@ -828,10 +1210,57 @@ fn creature(
     Ok(c)
 }
 
+/// The far version `bytes` that the model's own op made, untouched, if it
+/// is small enough and keeps its shape.
+fn as_built(
+    bytes: Vec<u8>,
+    glb: &[u8],
+    name: &str,
+    budget: &Budget,
+    model: &Near,
+) -> CliResult<Option<(Vec<u8>, Far)>> {
+    let near = triangles(&import(glb, name)?);
+    let far = Far {
+        triangles: triangles(&import(&bytes, name)?),
+        // Built before the model's last triangle was counted: a quarter of
+        // 9,599 may be 2,400.
+        target: near.div_ceil(4).max(FAR_FLOOR).min(near),
+        bytes: bytes.len() as u64,
+        broken: check::broken_shape(&bytes, name, budget, model)?.0,
+    };
+    let whole = far.triangles <= far.target && far.broken.is_empty();
+    Ok(whole.then_some((bytes, far)))
+}
+
+/// The far version of any other model: from the kind's simple one, or
+/// simplified.
+fn simple_far(
+    r: &Recipe,
+    session: &mut Session,
+    glb: &[u8],
+    object: &str,
+    model: &Near,
+) -> CliResult<(Vec<u8>, Far)> {
+    let built = built_far(r);
+    // The far version is made from the file, unless that loses motion.
+    let live = loses_motion(glb, object)?;
+    if live {
+        must(session, json!({"op": "checkpoint", "name": START}))?;
+    }
+    let from = live.then_some(&mut *session);
+    let made = far_version(glb, built.as_deref(), from, object, &r.budget, model)?;
+    if live {
+        must(session, json!({"op": "restore", "name": START}))?;
+        must(session, json!({"op": "drop_checkpoint", "name": START}))?;
+    }
+    Ok(made)
+}
+
 /// Builds and checks a recipe. `r` keeps the commands as they ran.
 fn assemble(r: &mut Recipe) -> CliResult<Made> {
     let mut warnings = Vec::new();
     let mut session = build(r, &mut warnings)?;
+    refuse_copies(&session)?;
     let glb = run::export_glb(&mut session)?.0;
     refuse_outside_images(&glb)?;
     refuse_images(&glb)?;
@@ -840,16 +1269,26 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
         [one] => one.clone(),
         _ => r.name.clone(),
     };
-    let built = animal_far(r, &mut session)?;
-    let (far_glb, far) = far_version(&glb, built, &object, &r.budget)?;
-    let (mut reply, repairs) = check::examine(
-        &glb,
-        glb.len() as u64,
-        &object,
-        &r.budget,
-        Some(&far),
-        Some(&session),
-    )?;
+    let Examined {
+        mut reply,
+        repairs,
+        cavities,
+        ..
+    } = check::examine(&glb, glb.len() as u64, &object, &r.budget, Some(&session))?;
+    let model = Near {
+        fails: failed(&reply),
+        cavities,
+    };
+    // An animal brings its own, taken as it is when it is whole.
+    let own = match animal_far(r, &mut session)? {
+        Some(bytes) => as_built(bytes, &glb, &object, &r.budget, &model)?,
+        None => None,
+    };
+    let (far_glb, far) = match own {
+        Some(own) => own,
+        None => simple_far(r, &mut session, &glb, &object, &model)?,
+    };
+    check::add_far(&mut reply, &far);
     let creature = creature(r, &session, &glb, &reply, &far, &mut warnings)?;
     reply["creature"] = creature;
     reply["name"] = json!(r.name);
@@ -1044,7 +1483,7 @@ fn field_fix(c: &Value, goal: &[String], passes: &dyn Fn(&[Value]) -> bool) -> O
         spec.fields
             .iter()
             // Another kind or species is another model, not a repair.
-            .filter(|f| !["seed", "kind", "species"].contains(&f.name))
+            .filter(|f| !["seed", "kind", "species", "far"].contains(&f.name))
             .filter(helps)
     };
     // Counts: the highest that passes, of the field that loses the least.
@@ -1360,6 +1799,8 @@ fn make_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::material::decode_image;
+    use crate::render::{render_session, RenderOptions, Style, View};
 
     #[test]
     fn names_are_safe_file_names() {
@@ -1394,6 +1835,7 @@ mod tests {
             (json!({"kind":"barrel","budget":"big"}), "budget 'big'"),
             (json!({"kind":"barrel","budget":{"tris":5}}), "no 'tris'"),
             (json!({"kind":"tree","seed":-1}), "seed"),
+            (json!({"kind":"barrel","far":true}), "leave out \"far\""),
         ] {
             let e = parse(r.clone())
                 .err()
@@ -1402,6 +1844,7 @@ mod tests {
         }
         for r in [
             json!({"kind":"barrel","commands":null}),
+            json!({"kind":"barrel","far":null}),
             json!({"kind":null,"commands":[]}),
         ] {
             assert!(parse(r.clone()).is_ok(), "{r}");
@@ -1756,7 +2199,7 @@ mod tests {
                 "lower \"",
             ),
             (
-                json!({"kind":"barrel","budget":{"bytes":30000}}),
+                json!({"kind":"barrel","budget":{"bytes":250000}}),
                 "file_size",
                 "lower \"",
             ),
@@ -1766,7 +2209,7 @@ mod tests {
                 "set \"center\" to [1,0,3]",
             ),
             (
-                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":78}}),
+                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":300}}),
                 "triangles",
                 "\"commands\":[{\"op\":\"asset\",\"kind\":\"rock\"",
             ),
@@ -1957,6 +2400,314 @@ mod tests {
         );
     }
 
+    /// Every object of a file: name, kind, parent and place.
+    fn nodes(glb: &[u8]) -> Vec<(String, &'static str, Option<String>, [f64; 12])> {
+        let s = import(glb, "m").unwrap();
+        let mut out: Vec<_> = s
+            .objects()
+            .iter()
+            .map(|o| {
+                let (f, mut at) = (o.frame(), [0.0; 12]);
+                at[..9].copy_from_slice(f.m.as_flattened());
+                at[9..].copy_from_slice(&f.t);
+                let parent = o.node().and_then(|n| n.parent.clone());
+                (o.name.clone(), o.content().kind(), parent, at)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Animation channels, by action name.
+    fn motion(glb: &[u8]) -> Vec<(String, usize)> {
+        let file = ModelFile {
+            path: "m.glb".into(),
+            format: Format::Glb,
+            bytes: glb.to_vec(),
+        };
+        let doc = load::gltf_doc(&file).unwrap();
+        let all = doc["animations"].as_array().into_iter().flatten();
+        all.map(|a| {
+            (
+                a["name"].to_string(),
+                a["channels"].as_array().unwrap().len(),
+            )
+        })
+        .collect()
+    }
+
+    /// The far version has the model's nodes, by name, kind, parent and
+    /// place, and its animations.
+    fn same_nodes(m: &Made, what: &str) {
+        let (near, far) = (nodes(&m.glb), nodes(&m.far_glb));
+        assert_eq!(near.len(), far.len(), "{what}: {near:?}\n{far:?}");
+        for (a, b) in near.iter().zip(&far) {
+            assert_eq!((&a.0, a.1, &a.2), (&b.0, b.1, &b.2), "{what}");
+            for (x, y) in a.3.iter().zip(&b.3) {
+                assert!((x - y).abs() < 1e-5, "{what}: {a:?}\n{b:?}");
+            }
+        }
+        assert_eq!(motion(&m.glb), motion(&m.far_glb), "{what}");
+    }
+
+    /// A body on wheels: each wheel under a hub, turning about its own
+    /// centre. `linked`: the wheels share one mesh.
+    fn cart(linked: bool) -> Vec<Value> {
+        let mut c = vec![
+            json!({"op":"create_primitive","kind":"uv_sphere","name":"body","radius":0.5,"segments":32,"rings":16,"center":[0,0.5,0]}),
+            json!({"op":"transform","object":"body","target":"object","scale":[1.2,0.8,2.4]}),
+            red("body"),
+            json!({"op":"create_primitive","kind":"uv_sphere","name":"wheel","radius":0.3,"segments":32,"rings":16,"center":[0.6,0.3,0.7]}),
+            red("wheel"),
+            json!({"op":"set_origin","object":"wheel","to":"bbox_center"}),
+            json!({"op":"add_empty","name":"hub","translate":[0.5,0.3,0.7]}),
+            json!({"op":"parent","objects":"hub","to":"body"}),
+            json!({"op":"parent","objects":"wheel","to":"hub"}),
+        ];
+        for (n, by) in [
+            ("w2", [-1.2, 0.0, 0.0]),
+            ("w3", [0.0, 0.0, -1.4]),
+            ("w4", [-1.2, 0.0, -1.4]),
+        ] {
+            c.push(
+                json!({"op":"duplicate","object":"wheel","name":n,"linked":linked,"translate":by}),
+            );
+        }
+        c
+    }
+
+    fn at(m: &[u8], name: &str) -> [f64; 3] {
+        let all = nodes(m);
+        let n = all
+            .iter()
+            .find(|n| n.0 == name)
+            .unwrap_or_else(|| panic!("{name}: {all:?}"));
+        [n.3[9], n.3[10], n.3[11]]
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn near_and_far_have_the_same_nodes() {
+        for linked in [false, true] {
+            let (_, m) = made(json!({"budget":"vehicle","commands": cart(linked)})).unwrap();
+            let what = format!("linked {linked}");
+            assert!(m.reply["ok"] == json!(true), "{what}: {}", m.reply);
+            assert_eq!(m.reply["triangles"], 5 * 960, "{what}");
+            assert!(m.reply["far"]["triangles"].as_u64() <= Some(1200), "{what}");
+            same_nodes(&m, &what);
+            for glb in [&m.glb, &m.far_glb] {
+                assert!(close(at(glb, "wheel"), [0.6, 0.3, 0.7]), "{what}");
+                assert!(close(at(glb, "w4"), [-0.6, 0.3, -0.7]), "{what}");
+            }
+            // Linked wheels are one mesh in both files.
+            for glb in [&m.glb, &m.far_glb] {
+                let kinds = nodes(glb).iter().filter(|n| n.1 == "linked").count();
+                assert_eq!(kinds, if linked { 4 } else { 0 }, "{what}");
+            }
+            // Read in again and made again: nothing moves.
+            let again = json!([{"op":"import_gltf","data":crate::b64::encode(&m.glb)}]);
+            let (_, n) = made(json!({"budget":"vehicle","commands":again})).unwrap();
+            assert!(n.reply["ok"] == json!(true), "{what}: {}", n.reply);
+            same_nodes(&n, &what);
+            let (a, b) = (nodes(&m.glb), nodes(&n.glb));
+            assert_eq!(a.len(), b.len(), "{what}");
+            for (x, y) in a.iter().zip(&b) {
+                assert_eq!((&x.0, x.1, &x.2), (&y.0, y.1, &y.2), "{what}");
+                assert!(
+                    x.3.iter().zip(&y.3).all(|(p, q)| (p - q).abs() < 1e-5),
+                    "{x:?} {y:?}"
+                );
+            }
+        }
+    }
+
+    /// One mesh under an empty: the empty's name is its own in both.
+    #[test]
+    fn a_lone_wheel_on_a_hub_keeps_its_names() {
+        let c = json!([
+            {"op":"create_primitive","kind":"uv_sphere","name":"wheel","radius":0.3,"segments":32,"rings":16,"center":[0,0.3,0]},
+            red("wheel"),
+            {"op":"set_origin","object":"wheel","to":"bbox_center"},
+            {"op":"add_empty","name":"hub","translate":[0.1,0.3,0]},
+            {"op":"parent","objects":"wheel","to":"hub"},
+        ]);
+        let (_, m) = made(json!({"name":"thing","commands":c})).unwrap();
+        assert!(m.reply["ok"] == json!(true), "{}", m.reply);
+        same_nodes(&m, "one wheel");
+        assert!(close(at(&m.far_glb, "wheel"), [0.0, 0.3, 0.0]));
+        assert!(close(at(&m.far_glb, "hub"), [0.1, 0.3, 0.0]));
+    }
+
+    #[test]
+    fn near_and_far_have_the_same_motion() {
+        for linked in [false, true] {
+            let mut c = cart(linked);
+            // Keyed where it was made, about its own centre, then put in place.
+            c.extend([
+                json!({"op":"create_primitive","kind":"uv_sphere","name":"spare","radius":0.3,"segments":32,"rings":16}),
+                red("spare"),
+                json!({"op":"keyframe","action":"spin","object":"spare","time":0,"transform":{"euler":[0,0,0]}}),
+                json!({"op":"keyframe","action":"spin","object":"spare","time":1,"transform":{"euler":[90,0,0]}}),
+                json!({"op":"set_transform","object":"spare","translate":[0.6,0.3,0]}),
+                json!({"op":"parent","objects":"spare","to":"body"}),
+            ]);
+            // One wheel turns, and the body with the rest on it slides.
+            for (t, a) in [(0, 0), (1, 90)] {
+                c.push(json!({"op":"keyframe","action":"roll","object":"wheel","time":t,"transform":{"euler":[a,0,0]}}));
+                c.push(json!({"op":"keyframe","action":"drive","object":"body","time":t,"transform":{"translation":[0,0,t]}}));
+            }
+            // Shown at another time than the start.
+            c.push(json!({"op":"sample_action","action":"roll","time":0.5}));
+            let (_, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
+            let what = format!("animated, linked {linked}");
+            same_nodes(&m, &what);
+            assert_eq!(motion(&m.glb).len(), 3, "{what}");
+            assert!(m.reply["ok"] == json!(true), "{what}: {}", m.reply);
+            for glb in [&m.glb, &m.far_glb] {
+                assert!(close(at(glb, "spare"), [0.6, 0.3, 0.0]), "{what}");
+            }
+        }
+    }
+
+    /// Repairs that turn faces: once for a shared mesh, whose copies stay
+    /// linked; a set is left alone; and only the file's faces have numbers.
+    #[test]
+    fn repairs_of_faces_keep_the_links() {
+        let mut c = cart(true);
+        c.push(json!({"op":"flip_normals","object":"wheel"}));
+        let glb = glb_of(json!(c));
+        let budget = check::Budget::named("vehicle").unwrap();
+        let (broken, repairs) = check::broken_shape(&glb, "m", &budget, &Near::default()).unwrap();
+        assert!(broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
+        assert_eq!(repairs.len(), 4, "one per copy: {repairs:?}");
+        let mut s = import_linked(&glb, "m").unwrap();
+        let kept = keep_nodes(&s, repairs.clone());
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(run::apply_reply(&mut s, &kept[0]).unwrap()["ok"], true);
+        let linked = s.objects().iter().filter(|o| link(o).is_some()).count();
+        assert_eq!(linked, 4);
+        let out = run::export_glb(&mut s).unwrap().0;
+        let (broken, _) = check::broken_shape(&out, "m", &budget, &Near::default()).unwrap();
+        assert!(!broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
+
+        let whole = whole_objects(repairs.clone(), &Near::default());
+        assert!(whole.len() == 4 && whole.iter().all(|c| c.get("faces").is_none()));
+        let hollow = Near {
+            fails: vec![],
+            cavities: vec![meshforge::command::PartIssue {
+                object: "w2".into(),
+                triangles: 1,
+                center: [0.0; 3],
+                size: [1.0; 3],
+                edges: 0,
+                flipped: false,
+                faces: vec![0],
+            }],
+        };
+        assert_eq!(whole_objects(repairs, &hollow).len(), 3);
+    }
+
+    /// A hidden copy is in neither file, and its parent stays.
+    #[test]
+    fn a_left_out_copy_is_left_out_of_both() {
+        for linked in [false, true] {
+            let mut c = cart(linked);
+            c.push(json!({"op":"set_visibility","object":"w3","hidden":true}));
+            let (_, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
+            same_nodes(&m, "hidden");
+            assert_eq!(m.reply["triangles"], 4 * 960);
+            assert!(nodes(&m.glb).iter().all(|n| n.0 != "w3"));
+            assert!(nodes(&m.far_glb).iter().any(|n| n.0 == "hub"));
+        }
+    }
+
+    /// A fix for a model with parents moves each thing once.
+    #[test]
+    fn a_tree_is_put_on_the_ground_as_one() {
+        for linked in [false, true] {
+            let mut c = cart(linked);
+            c.push(json!({"op":"set_transform","object":"body","translate":[0,1,0]}));
+            let (r, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
+            assert_eq!(failed(&m.reply), ["ground"]);
+            let f = run_of(&fix(&m, "ground"));
+            assert_eq!(f.len(), 1, "{f:?}");
+            let all = [&r.commands[..], &f].concat();
+            let (_, m) = made(json!({"budget":"vehicle","commands":all})).unwrap();
+            assert!(m.reply["ok"] == json!(true), "{}", m.reply);
+            same_nodes(&m, "raised");
+        }
+    }
+
+    #[test]
+    fn instances_are_counted_checked_and_kept() {
+        let ground = json!({"op":"create_primitive","kind":"cube","name":"ground","size":[10,0.2,10],"center":[0,0.1,0]});
+        let scatter = |rock: Value, n: u64| {
+            json!([ground, red("ground"), rock, red("rock"),
+                {"op":"scatter","objects":"rock","on":"ground","name":"rocks","count":n,"seed":1}])
+        };
+        let ball = |seg: u64| json!({"op":"create_primitive","kind":"uv_sphere","name":"rock","radius":0.1,"segments":seg,"rings":seg / 2,"center":[0,0.3,0]});
+        let (_, m) = made(json!({"commands": scatter(ball(12), 20)})).unwrap();
+        same_nodes(&m, "rocks");
+        // The rock itself, 20 copies, and the ground.
+        assert_eq!(m.reply["triangles"], 21 * 12 * 2 * 5 + 12);
+        assert!(nodes(&m.far_glb)
+            .iter()
+            .any(|n| n.0 == "rocks" && n.1 == "instances"));
+        // Stored once, but drawn too often.
+        let mut r = parse(json!({"commands": scatter(ball(64), 1000)})).unwrap();
+        let e = assemble(&mut r).err().unwrap();
+        assert_eq!(
+            (e.exit.code(), &e.code[..]),
+            (1, "too_much_work"),
+            "{}",
+            e.message
+        );
+    }
+
+    /// Every export is skipped and no import takes a file's name.
+    #[test]
+    fn a_recipe_neither_writes_nor_reads_files() {
+        let ops = |start: &str| -> Vec<&'static str> {
+            let all = schema::OPS.iter().map(|o| o.op);
+            all.filter(|o| o.starts_with(start)).collect()
+        };
+        let exports = ops("export_");
+        for op in [
+            "export_glb",
+            "export_stl",
+            "export_obj",
+            "export_ply",
+            "export_3mf",
+        ] {
+            assert!(exports.contains(&op), "{op}");
+        }
+        let mut c: Vec<Value> = exports
+            .iter()
+            .map(|op| json!({"op": op, "path": "stolen"}))
+            .collect();
+        c.push(block("a", json!(0.5), json!([0, 0.25, 0])));
+        let mut r = parse(json!({ "commands": c })).unwrap();
+        let mut w = Vec::new();
+        build(&mut r, &mut w).unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(r.commands.len(), 1);
+        assert!(w[0].as_str().unwrap().contains("skipped"), "{w:?}");
+        let imports = ops("import_");
+        assert!(imports.contains(&"import_ply"));
+        for op in imports {
+            for key in FILE_KEYS {
+                let mut r = parse(json!({"commands": [{"op": op, (*key): "secret.ply"}]})).unwrap();
+                let e = build(&mut r, &mut Vec::new()).err().unwrap();
+                assert_eq!(e.code, "file_access", "{op} {key}: {}", e.message);
+            }
+        }
+        // An export that does not exist is still a mistake.
+        let mut r = parse(json!({"commands": [{"op":"export_fbx"}]})).unwrap();
+        assert!(build(&mut r, &mut Vec::new()).is_err());
+    }
+
     #[test]
     fn a_failed_command_has_the_callers_index() {
         let mut r = parse(json!({"seed": 5, "commands": [
@@ -2024,28 +2775,151 @@ mod tests {
 
     /// Too costly at an extreme, and nothing else: (kind, change, checks).
     const COSTLY: &[(&str, &str, &[&str])] = &[
-        ("barrel", "segments 128", &["triangles"]),
-        // Boxes only: none can go below a third of its triangles.
-        ("fence", "panels 16", &["far_triangles"]),
-        ("fence", "panels 32", &["far_triangles"]),
-        // Cubes of 10 km and 100 m: the simplified posts and side boards
-        // lose their shape.
-        ("bridge", "size 10000", &["far_triangles"]),
-        ("staircase", "size 100", &["far_triangles"]),
+        ("fence", "panels 32", &["triangles"]),
         ("potion_bottle", "segments 128", &["triangles"]),
+        ("shield", "segments 128", &["triangles"]),
+        // Stretched to cubes of 1 or 10 km: simplified, it loses its shape.
+        ("tree", "size 1000", &["far_triangles"]),
+        ("tree", "size 10000", &["far_triangles"]),
     ];
 
     /// Values the kind itself refuses: (kind, change). Fields it does not
     /// take at all are not listed.
     const SKIPPED: &[(&str, &str)] = &[
         ("shield", "shape \"cone\""),
+        ("shield", "shape \"palm\""),
+        ("shield", "shape \"pine\""),
         ("stool", "shape \"cone\""),
         ("stool", "shape \"heater\""),
+        ("stool", "shape \"palm\""),
+        ("stool", "shape \"pine\""),
         ("table", "shape \"cone\""),
         ("table", "shape \"heater\""),
+        ("table", "shape \"palm\""),
+        ("table", "shape \"pine\""),
         ("tree", "shape \"heater\""),
         ("tree", "shape \"rect\""),
     ];
+
+    /// The values to try for `asset`'s field `f`: both ends and halfway, every
+    /// name, both ways of a switch (`height`: the default asset's).
+    fn ends(f: &schema::Field, height: f64) -> Vec<Value> {
+        match (f.name, f.range) {
+            ("kind" | "name" | "size" | "center" | "far", _) => vec![],
+            ("rotate_deg", _) => vec![json!(-37), json!(180)],
+            // Its range is a share of the height.
+            ("seat_height", _) => vec![json!(0.151 * height), json!(0.849 * height)],
+            (_, Some(r)) => {
+                let (lo, hi) = (r.min.unwrap(), r.max.unwrap());
+                if f.ty == "int" {
+                    vec![
+                        json!(lo as u64),
+                        json!((lo + hi) as u64 / 2),
+                        json!(hi as u64),
+                    ]
+                } else {
+                    vec![json!(lo), json!(0.5 * (lo + hi)), json!(hi)]
+                }
+            }
+            _ if f.ty == "bool" => vec![json!(false), json!(true)],
+            _ if !f.enum_values.is_empty() => f.enum_values.iter().map(|v| json!(v)).collect(),
+            _ => panic!("asset.{}: say here which values to try", f.name),
+        }
+    }
+
+    /// Runs `one` on every case, in parallel; panics with all it returns.
+    fn all_pass<T: Sync>(cases: &[T], one: impl Fn(&T, &mut Vec<String>) + Sync) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut out = Vec::new();
+            while let Some(c) = cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                one(c, &mut out);
+            }
+            out
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(2, usize::from)
+            .min(8);
+        let mut bad: Vec<String> = std::thread::scope(|s| {
+            let t: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+            t.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        bad.sort();
+        assert!(
+            bad.is_empty(),
+            "{} of {} cases:\n{}",
+            bad.len(),
+            cases.len(),
+            bad.join("\n")
+        );
+    }
+
+    /// Every kind with every pair of its fields, each at both ends and
+    /// halfway: every check passes but triangles, file size and the far
+    /// version's triangles, which only the kinds here may miss, with a fix
+    /// that names the field to lower.
+    #[test]
+    fn every_kind_passes_with_every_pair_of_fields() {
+        const MAY_COST: &[&str] = &["barrel", "fence", "house", "potion_bottle", "shield"];
+        let spec = schema::op_spec("asset").unwrap();
+        let mut cases: Vec<(&str, Value)> = Vec::new();
+        for kind in meshforge::ops::AssetKind::ALL {
+            let height = (f64::from(kind.default_size()[1]) * 1e4).round() / 1e4;
+            let fields: Vec<_> = kind
+                .fields()
+                .iter()
+                .map(|n| spec.fields.iter().find(|f| f.name == *n).unwrap())
+                .collect();
+            for (i, a) in fields.iter().enumerate() {
+                // And flat, which builds other leaves.
+                for x in ends(a, height) {
+                    let mut r = json!({"kind": kind.name(), "textures": false});
+                    r[a.name] = x;
+                    cases.push((kind.name(), r));
+                }
+                for b in &fields[i + 1..] {
+                    for x in ends(a, height) {
+                        for y in ends(b, height) {
+                            let mut r = json!({"kind": kind.name()});
+                            r[a.name] = x.clone();
+                            r[b.name] = y;
+                            cases.push((kind.name(), r));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases.len() > 300, "{}", cases.len());
+        all_pass(&cases, |(kind, recipe), out| {
+            let mut r = parse(recipe.clone()).unwrap();
+            let mut m = match assemble(&mut r) {
+                Ok(m) => m,
+                // Another kind's shape, or two that exclude each other.
+                Err(e) => {
+                    let field = e.fields.get("field").and_then(Value::as_str);
+                    if !field.is_some_and(|f| recipe.get(f).is_some()) {
+                        out.push(format!("{recipe}: {}", e.message));
+                    }
+                    return;
+                }
+            };
+            let f = failed(&m.reply);
+            if f.is_empty() {
+                return;
+            }
+            fixes(&r, &mut m, &no_hurry());
+            for id in &f {
+                let cost = ["triangles", "file_size", "far_triangles"].contains(&id.as_str());
+                let fix = fix(&m, id);
+                if !(cost
+                    && MAY_COST.contains(kind)
+                    && (fix.starts_with("lower \"") || fix.starts_with("set \"")))
+                {
+                    out.push(format!("{recipe}: {id}: {fix}"));
+                }
+            }
+        });
+    }
 
     /// Every kind, as it comes and with each field at both ends and halfway, passes
     /// every check; only the cost may fail, where COSTLY says so.
@@ -2066,30 +2940,7 @@ mod tests {
             let b = one.objects()[0].mesh.bounding_box().unwrap();
             let size = b.size().map(f64::from);
             for f in spec.fields {
-                let ends: Vec<Value> = match (f.name, f.range) {
-                    ("kind" | "name" | "size" | "center", _) => vec![],
-                    ("rotate_deg", _) => vec![json!(-37), json!(180)],
-                    // Its range is a share of the height.
-                    ("seat_height", _) => vec![json!(0.151 * size[1]), json!(0.849 * size[1])],
-                    (_, Some(r)) => {
-                        let (lo, hi) = (r.min.unwrap(), r.max.unwrap());
-                        if f.ty == "int" {
-                            vec![
-                                json!(lo as u64),
-                                json!((lo + hi) as u64 / 2),
-                                json!(hi as u64),
-                            ]
-                        } else {
-                            vec![json!(lo), json!(0.5 * (lo + hi)), json!(hi)]
-                        }
-                    }
-                    _ if f.ty == "bool" => vec![json!(false), json!(true)],
-                    _ if !f.enum_values.is_empty() => {
-                        f.enum_values.iter().map(|v| json!(v)).collect()
-                    }
-                    _ => panic!("asset.{}: say here which values to try", f.name),
-                };
-                for v in ends {
+                for v in ends(f, size[1]) {
                     add(format!("{} {v}", f.name), f.name, v);
                 }
             }
@@ -2108,67 +2959,333 @@ mod tests {
                 add(format!("size {v}"), "size", json!([v, v, v]));
             }
         }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let work = || {
-            let mut out = Vec::new();
-            loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((kind, what, recipe)) = cases.get(i) else {
-                    return out;
-                };
-                let mut r = parse(recipe.clone()).unwrap();
-                match assemble(&mut r) {
-                    Ok(mut m) => {
-                        let f = failed(&m.reply);
-                        let cost = COSTLY.iter().find(|c| (c.0, c.1) == (*kind, what));
-                        if cost.map_or(&[][..], |c| c.2) != f {
-                            let why: Vec<String> = f.iter().map(|id| fix(&m, id)).collect();
-                            let why = why.join(" | ").chars().take(300).collect::<String>();
-                            out.push(format!("{kind}, {what}: {f:?} {why}"));
-                        }
-                        // The fix names a field and a value that passes.
-                        if cost.is_some() {
-                            fixes(&r, &mut m, &no_hurry());
-                            for id in &f {
-                                let fix = fix(&m, id);
-                                let ok = (fix.starts_with("lower \"") || fix.starts_with("set \""))
-                                    && made(follow(recipe, &fix))
-                                        .is_ok_and(|x| failed(&x.1.reply).is_empty());
-                                if !ok {
-                                    out.push(format!("{kind}, {what}: bad fix for {id}: {fix}"));
-                                }
+        all_pass(&cases, |(kind, what, recipe), out| {
+            let mut r = parse(recipe.clone()).unwrap();
+            match assemble(&mut r) {
+                Ok(mut m) => {
+                    let f = failed(&m.reply);
+                    let cost = COSTLY.iter().find(|c| (c.0, c.1) == (*kind, what));
+                    if cost.map_or(&[][..], |c| c.2) != f {
+                        let why: Vec<String> = f.iter().map(|id| fix(&m, id)).collect();
+                        let why = why.join(" | ").chars().take(300).collect::<String>();
+                        out.push(format!("{kind}, {what}: {f:?} {why}"));
+                    }
+                    // The fix names a field and a value that passes, or
+                    // says that none was found (for a size alone).
+                    if cost.is_some() {
+                        fixes(&r, &mut m, &no_hurry());
+                        for id in &f {
+                            let fix = fix(&m, id);
+                            let ok = (fix.starts_with("lower \"") || fix.starts_with("set \""))
+                                && made(follow(recipe, &fix))
+                                    .is_ok_and(|x| failed(&x.1.reply).is_empty());
+                            let none = what.starts_with("size") && fix.contains("No single field");
+                            if !ok && !none {
+                                out.push(format!("{kind}, {what}: bad fix for {id}: {fix}"));
                             }
                         }
                     }
-                    Err(e) => {
-                        let field = what.split(' ').next().unwrap();
-                        let own = AssetKind::ALL
-                            .iter()
-                            .find(|k| k.name() == *kind)
-                            .is_some_and(|k| k.fields().contains(&field));
-                        let common = ["size", "default", "rotate_deg"].contains(&field);
-                        if (own || common) && !SKIPPED.contains(&(kind, what)) {
-                            out.push(format!("{kind}, {what}: not made: {}", e.message));
-                        }
+                }
+                Err(e) => {
+                    let field = what.split(' ').next().unwrap();
+                    let own = AssetKind::ALL
+                        .iter()
+                        .find(|k| k.name() == *kind)
+                        .is_some_and(|k| k.fields().contains(&field));
+                    let common = ["size", "default", "rotate_deg"].contains(&field);
+                    if (own || common) && !SKIPPED.contains(&(kind, what)) {
+                        out.push(format!("{kind}, {what}: not made: {}", e.message));
                     }
                 }
             }
-        };
-        let threads = std::thread::available_parallelism()
-            .map_or(2, usize::from)
-            .min(8);
-        let mut bad: Vec<String> = std::thread::scope(|s| {
-            let t: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
-            t.into_iter().flat_map(|t| t.join().unwrap()).collect()
         });
-        bad.sort();
-        assert!(
-            bad.is_empty(),
-            "{} of {} cases:\n{}",
-            bad.len(),
-            cases.len(),
-            bad.join("\n")
-        );
+    }
+
+    /// `glb` without shine and bumps, whose glints come and go with a turn.
+    fn matte(glb: &[u8]) -> Vec<u8> {
+        let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let mut j: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+        for m in j["materials"].as_array_mut().unwrap() {
+            let m = m.as_object_mut().unwrap();
+            m.remove("normalTexture");
+            let p = m.entry("pbrMetallicRoughness").or_insert(json!({}));
+            let p = p.as_object_mut().unwrap();
+            p.remove("metallicRoughnessTexture");
+            p.insert("metallicFactor".into(), json!(0));
+            p.insert("roughnessFactor".into(), json!(1));
+        }
+        let mut text = j.to_string().into_bytes();
+        text.resize(text.len().next_multiple_of(4), b' ');
+        let mut out = glb[..8].to_vec();
+        let size = 20 + text.len() + glb.len() - 20 - n;
+        out.extend((size as u32).to_le_bytes());
+        out.extend((text.len() as u32).to_le_bytes());
+        out.extend(&glb[16..20]);
+        out.extend(text);
+        out.extend(&glb[20 + n..]);
+        out
+    }
+
+    /// The model from eight sides, small, as a far version is seen.
+    fn shots(glb: &[u8]) -> Vec<Vec<[f32; 3]>> {
+        let opts = RenderOptions {
+            size: FAR_PIXELS as u32,
+            views: vec![View::ThreeQuarter],
+            labels: false,
+            style: Style::Beauty,
+            ..RenderOptions::default_preview()
+        };
+        let mut s = import(&matte(glb), "m").unwrap();
+        let turn = json!({"op":"transform","object":"m","target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
+        (0..8)
+            .map(|_| {
+                run::apply_reply(&mut s, &turn).unwrap();
+                let png = render_session(&s, &["m".into()], &opts).unwrap();
+                let (_, _, texels) = decode_image(&png.bytes).unwrap();
+                texels
+                    .iter()
+                    .map(|t| [0, 1, 2].map(|k| f32::from(t[k])))
+                    .collect()
+            })
+            .collect()
+    }
+
+    const FAR_PIXELS: usize = 64;
+    /// Side of a cell whose mean colours are compared, pixels.
+    const FAR_CELL: usize = 4;
+
+    /// How far `b` looks from `a`, the worst of the sides: the pixels of
+    /// either outline more than one pixel from the other's, as a share of
+    /// `a`'s, and the most a cell's mean colour differs (of 255).
+    fn look_apart(a: &[Vec<[f32; 3]>], b: &[Vec<[f32; 3]>]) -> (f32, f32) {
+        let apart = |p: [f32; 3], q: [f32; 3]| {
+            ((0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>() / 3.0).sqrt()
+        };
+        let (mut outline, mut colour) = (0.0f32, 0.0f32);
+        for (a, b) in a.iter().zip(b) {
+            let ground = a[0];
+            let on = |p: &[f32; 3]| apart(*p, ground) > 2.0;
+            let area = a.iter().filter(|p| on(p)).count();
+            // The pixels of `s` with none of `t` on them or next to them.
+            let alone = |s: &[[f32; 3]], t: &[[f32; 3]]| {
+                let near = |i: usize| {
+                    let (x, y) = (i % FAR_PIXELS, i / FAR_PIXELS);
+                    let around = |c: usize| c.saturating_sub(1)..(c + 2).min(FAR_PIXELS);
+                    around(y).any(|y| around(x).any(|x| on(&t[y * FAR_PIXELS + x])))
+                };
+                (0..s.len()).filter(|&i| on(&s[i]) && !near(i)).count()
+            };
+            outline = outline.max((alone(a, b) + alone(b, a)) as f32 / area as f32);
+            let cells = FAR_PIXELS / FAR_CELL;
+            let mean = |s: &[[f32; 3]], x: usize, y: usize| {
+                let mut m = [0.0f32; 3];
+                for i in 0..FAR_CELL * FAR_CELL {
+                    let (px, py) = (x * FAR_CELL + i % FAR_CELL, y * FAR_CELL + i / FAR_CELL);
+                    let p = s[py * FAR_PIXELS + px];
+                    m = [0, 1, 2].map(|k| m[k] + p[k] / (FAR_CELL * FAR_CELL) as f32);
+                }
+                m
+            };
+            for c in 0..cells * cells {
+                let (x, y) = (c % cells, c / cells);
+                colour = colour.max(apart(mean(a, x, y), mean(b, x, y)));
+            }
+        }
+        (outline, colour)
+    }
+
+    /// Most that a far version may look apart ([`look_apart`]). Simplified
+    /// instead of built, five kinds visibly break and are 34 to 132 apart in
+    /// colour, and the palm's outline 0.17; whole far versions are up to 30
+    /// and 0.012 apart.
+    const FAR_LOOK: (f32, f32) = (0.03, 31.0);
+
+    /// Seen small from eight sides, every far version looks like its model.
+    #[test]
+    fn far_versions_look_like_their_models() {
+        let mut cases: Vec<Value> = AssetKind::ALL
+            .iter()
+            .map(|k| json!({"kind": k.name()}))
+            .collect();
+        cases.extend([
+            json!({"kind":"barrel","hoops":8}),
+            json!({"kind":"bridge","rails":false}),
+            json!({"kind":"fence","pickets":8}),
+            json!({"kind":"tree","shape":"palm"}),
+            json!({"kind":"chair","arms":true}),
+            json!({"kind":"crate","size":[1,1,1]}),
+            json!({"kind":"fence","panels":16}),
+            json!({"kind":"house","roof":"hip","floors":2}),
+            json!({"kind":"house","roof":"flat","windows":6}),
+            json!({"kind":"shield","shape":"heater"}),
+            json!({"kind":"table","shape":"round"}),
+            json!({"kind":"treasure_chest","open":100}),
+        ]);
+        all_pass(&cases, |recipe, out| {
+            let (_, m) = made(recipe.clone()).unwrap();
+            let (outline, colour) = look_apart(&shots(&m.glb), &shots(&m.far_glb));
+            println!("{recipe}: outline {outline:.3}, colour {colour:.1}");
+            if outline > FAR_LOOK.0 || colour > FAR_LOOK.1 {
+                out.push(format!(
+                    "{recipe}: outline {outline:.3}, colour {colour:.1}"
+                ));
+            }
+        });
+        // And the test sees what it is for: these far versions are broken.
+        for kind in ["house", "crate", "barrel", "treasure_chest", "well"] {
+            let (r, m) = made(json!({ "kind": kind })).unwrap();
+            let far = far_version(&m.glb, None, None, kind, &r.budget, &Near::default())
+                .unwrap()
+                .0;
+            let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));
+            println!("{kind}, simplified: outline {outline:.3}, colour {colour:.1}");
+            assert!(colour > FAR_LOOK.1, "{kind}: {outline:.3} {colour:.1}");
+        }
+        // The palm loses its fronds: the outline tells.
+        let (r, m) = made(json!({"kind":"tree","shape":"palm","name":"palm"})).unwrap();
+        let far = far_version(&m.glb, None, None, "palm", &r.budget, &Near::default())
+            .unwrap()
+            .0;
+        let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));
+        println!("palm, simplified: outline {outline:.3}, colour {colour:.1}");
+        assert!(outline > FAR_LOOK.0, "palm: {outline:.3} {colour:.1}");
+    }
+
+    /// (lowest y, signed volume times six) of a model.
+    fn lowest_and_volume(glb: &[u8]) -> (f32, f64) {
+        let s = import(glb, "m").unwrap();
+        let (mut low, mut volume) = (f32::MAX, 0.0);
+        for o in s.objects() {
+            low = low.min(o.mesh.bounding_box().unwrap().min[1]);
+            for t in o.mesh.triangulate() {
+                let [a, b, c] = t.map(|h| o.mesh.position(o.mesh.from_vertex(h)).map(f64::from));
+                volume += a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            }
+        }
+        (low, volume)
+    }
+
+    /// What the model has too is not repaired in its far version.
+    #[test]
+    fn a_far_version_keeps_what_the_model_has() {
+        // A room seen from inside, few and many triangles.
+        for levels in [1, 4] {
+            let room = json!({"commands":[
+                {"op":"create_primitive","kind":"cube","name":"sky","size":10,"center":[0,5,0]},
+                {"op":"subdivide","object":"sky","levels":levels},
+                {"op":"flip_normals","object":"sky"},
+                {"op":"set_material","object":"sky","name":"blue","color":[0.2,0.4,0.9]}]});
+            let (_, m) = made(room).unwrap();
+            assert!(failed(&m.reply).contains(&"inside_out".to_string()));
+            let (near, far) = (lowest_and_volume(&m.glb).1, lowest_and_volume(&m.far_glb).1);
+            assert!(near < -100.0 && far < -100.0, "{near} {far}");
+        }
+        // Hung 1.5 cm up on purpose.
+        let (_, m) = made(json!({"kind":"lantern","center":[0,0.015,0]})).unwrap();
+        assert!(failed(&m.reply).contains(&"ground".to_string()));
+        let (near, far) = (lowest_and_volume(&m.glb).0, lowest_and_volume(&m.far_glb).0);
+        assert!((near - 0.015).abs() < 1e-4, "{near}");
+        assert!((far - near).abs() < 1e-3, "{near} {far}");
+    }
+
+    fn glb_of(commands: Value) -> Vec<u8> {
+        let mut s = Session::new();
+        let r = run::apply_reply(&mut s, &commands).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        run::export_glb(&mut s).unwrap().0
+    }
+
+    /// One part is turned round; the cavity in the same object stays.
+    #[test]
+    fn a_far_repair_turns_only_the_broken_part() {
+        let glb = glb_of(json!([
+            block("a", json!(2), json!([0, 1, 0])),
+            block("hollow", json!(1), json!([0, 1, 0])),
+            {"op":"flip_normals","object":"hollow"},
+            block("chip", json!(0.5), json!([1.25, 0.25, 0])),
+            {"op":"flip_normals","object":"chip"},
+            {"op":"join","objects":["a","hollow","chip"]},
+        ]));
+        let budget = check::Budget::named("prop").unwrap();
+        let (broken, repairs) = check::broken_shape(&glb, "a", &budget, &Near::default()).unwrap();
+        let ids: Vec<&str> = broken.iter().map(|b| b.0.as_str()).collect();
+        assert!(ids.contains(&"inside_out"), "{broken:?}");
+        let mut s = import(&glb, "a").unwrap();
+        for c in &repairs {
+            assert_eq!(run::apply_reply(&mut s, c).unwrap()["ok"], true, "{c}");
+        }
+        let (_, v) = lowest_and_volume(&run::export_glb(&mut s).unwrap().0);
+        assert!((v / 6.0 - (8.0 - 1.0 + 0.125)).abs() < 1e-3, "{}", v / 6.0);
+        // The model has it too: not reported, not repaired.
+        let near = Near {
+            fails: vec!["inside_out".into()],
+            cavities: vec![],
+        };
+        let (broken, repairs) = check::broken_shape(&glb, "a", &budget, &near).unwrap();
+        assert!(!broken.iter().any(|b| b.0 == "inside_out"), "{broken:?}");
+        assert!(repairs.is_empty(), "{repairs:?}");
+        // The model's cavity, now sticking out of its shell, is not turned.
+        let hollow = |x: f64, chip: bool| {
+            let mut c = vec![
+                block("a", json!(2), json!([0, 1, 0])),
+                block("hollow", json!(1), json!([x, 1, 0])),
+                json!({"op":"flip_normals","object":"hollow"}),
+                block("chip", json!(0.5), json!([1.25, 0.25, 0])),
+            ];
+            if chip {
+                c.push(json!({"op":"flip_normals","object":"chip"}));
+            }
+            c.push(json!({"op":"join","objects":["a","hollow","chip"]}));
+            glb_of(json!(c))
+        };
+        let near = hollow(0.45, false);
+        let near = check::examine(&near, 0, "a", &budget, None).unwrap();
+        assert_eq!(near.cavities.len(), 1);
+        let near = Near {
+            fails: failed(&near.reply),
+            cavities: near.cavities,
+        };
+        let glb = hollow(0.55, true);
+        let (_, repairs) = check::broken_shape(&glb, "a", &budget, &near).unwrap();
+        assert_eq!(repairs.len(), 1, "{repairs:?}");
+        assert_eq!(repairs[0]["faces"].as_array().unwrap().len(), 12);
+    }
+
+    /// A repair moves nothing by more than 2% of the model's size, however
+    /// small it is.
+    #[test]
+    fn a_far_repair_moves_a_small_model_little() {
+        let budget = check::Budget::named("prop").unwrap();
+        for (size, moved) in [(1.0, true), (0.1, false)] {
+            // 1 cm above the ground.
+            let glb = glb_of(json!([block(
+                "a",
+                json!(size),
+                json!([0, 0.5 * size + 0.01, 0])
+            )]));
+            let (broken, repairs) =
+                check::broken_shape(&glb, "a", &budget, &Near::default()).unwrap();
+            assert!(broken.iter().any(|b| b.0 == "ground"), "{size}: {broken:?}");
+            assert_eq!(!repairs.is_empty(), moved, "{size}: {repairs:?}");
+        }
+    }
+
+    /// When the built far version cannot be read or simplified, the model is.
+    #[test]
+    fn a_failed_built_far_version_is_replaced() {
+        let (r, m) = made(json!({"kind":"stool"})).unwrap();
+        let (_, far) = far_version(
+            &m.glb,
+            Some(b"no glb"),
+            None,
+            "stool",
+            &r.budget,
+            &Near::default(),
+        )
+        .unwrap();
+        assert!(far.triangles > 0 && far.triangles <= far.target);
     }
 
     /// The commands a fix says to run.
@@ -2209,6 +3326,48 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    /// A textured kind over a tight budget: a fix that can be followed works
+    /// and never unwraps; one made of commands keeps every image.
+    #[test]
+    fn a_textured_kinds_fix_keeps_its_images() {
+        let cases: Vec<(&str, &str)> = AssetKind::ALL
+            .iter()
+            .flat_map(|k| [(k.name(), "triangles"), (k.name(), "bytes")])
+            .collect();
+        all_pass(&cases, |(kind, what), out| {
+            let images = |m: &Made| {
+                m.glb
+                    .windows(8)
+                    .filter(|w| w == b"\x89PNG\r\n\x1a\n")
+                    .count()
+            };
+            let (_, m) = made(json!({ "kind": kind })).unwrap();
+            assert!(images(&m) > 0, "{kind}");
+            let tight = m.reply[*what].as_u64().unwrap() * 7 / 10;
+            let mut recipe = json!({"kind": kind, "budget": {}});
+            recipe["budget"][*what] = json!(tight);
+            let (_, m) = made(recipe.clone()).unwrap();
+            for id in failed(&m.reply) {
+                let f = fix(&m, &id);
+                if f.contains("uv_unwrap") {
+                    out.push(format!("{kind} {what}: unwraps: {f}"));
+                }
+                let field = f.starts_with("lower \"") || f.starts_with("set \"");
+                if !field && !f.contains("{\"") {
+                    continue;
+                }
+                let next = made(follow(&recipe, &f));
+                if !next.is_ok_and(|n| {
+                    !failed(&n.1.reply).contains(&id)
+                        && !failed(&n.1.reply).contains(&"uvs".to_string())
+                        && (field || images(&n.1) == images(&m))
+                }) {
+                    out.push(format!("{kind} {what}: {id}: does not work: {f}"));
+                }
+            }
+        });
     }
 
     /// Closing a hole in a textured box leaves the image where it was on

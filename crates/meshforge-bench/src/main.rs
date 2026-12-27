@@ -45,6 +45,7 @@ mod edit;
 mod normals;
 mod edit_b;
 mod modwrap;
+mod sceneio;
 mod modstack;
 mod deform;
 mod rig_weights;
@@ -882,6 +883,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = modwrap::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = sceneio::prepare(op, &p) {
         return r;
     }
     if let Some(r) = deform::prepare(op, &p) {

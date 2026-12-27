@@ -20,9 +20,9 @@ For game code written against rc.1, the short upgrade guide is
   `walk` clips whose planted feet do not slide at `walk_speed_mps`, and a
   hidden far version with a quarter of the triangles. `species` also takes
   cat and fox, which do not look as good yet. A file with one animal names
-  its clips `idle` and `walk`, however many the session has. `transform` on
-  an animal warns that only its mesh moves (use `height` for size). New
-  determinism pin `ops/animal`.
+  its clips `idle` and `walk`, however many the session has. Moving, turning
+  or evenly scaling an animal takes its skeleton, clips and far version along;
+  `duplicate` makes a second animal. New determinism pin `ops/animal`.
 - **`meshforge make '{"kind":"dog"}'`** (or `"animal"`): the animal, its own
   far version, a picture, the check result with the `animal` budget, and
   `creature.json` (joint roles, clips, sizes, walk speed, as the written files
@@ -32,6 +32,139 @@ For game code written against rc.1, the short upgrade guide is
 - **Joint roles in glTF**: `Bone::role` is written to joint nodes as
   `extras.role` and read back. Files without roles are unchanged. (Rust: `Bone` has a new
   public field, `role`; add `role: None` to struct literals.)
+- **Scene graph.** `parent` / `unparent` (keeping the world transform or
+  not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
+  `collection`; `query` with `transform` gives local and world transforms.
+  `export_glb` writes the node tree and `import_gltf` keeps it
+  (`"keep_nodes":false` flattens). Sessions without scene commands or
+  actions, and flat files without animations, export and import byte for byte
+  as in 0.6.0. A skeleton moves with
+  its mesh's parent, or the move is refused when something else uses it.
+- **Behaviour change: `import_gltf` keeps the node tree by default.** A file
+  with parents, empties, cameras, lights, shared or instanced meshes now
+  gives those objects too, and shared meshes come in as linked duplicates,
+  stored once. Editing one of those, or giving it a modifier, still changes
+  only that one, as in 0.6.0 (`on_edit` is `single_user`; `set_linked_edit`
+  changes it). Links made with `duplicate` change together.
+  `"keep_nodes":false` gives the old flat result. In the CLI, a command
+  without `object` still means the only mesh, whatever empties are around it.
+- **Behaviour change: an object's transform keys move with it.** In 0.6.0,
+  `transform` of a whole object moved its vertices and left its transform keys
+  acting about the scene's origin. Now every whole-object move (`transform`
+  with target `object`, `set_transform`, `place`, a parent's move) takes the
+  keys along, exactly, also between keys and in glTF. A stretch or mirror of
+  an object whose keys turn or scale it, which 0.6.0 allowed, is refused and
+  names the object and the action, also when the animation came from a file;
+  `delete_action` lifts that.
+- **Behaviour change: deleting an object deletes its transform and shape-key
+  keys**, with a warning, and so does `join` for its sources (the first one's
+  stay when the result has its name); undo restores them. In 0.6.0 they
+  stayed, and a new object of that name got them.
+- `import_gltf` reads the transform animations of more nodes: unskinned mesh
+  nodes and instance sets anywhere in the scene under parents that stay still
+  (0.6.0: only nodes without a parent and at the origin). Such a node
+  gets a mesh of its own. Animations of empties and under animated parents
+  are still left out, with a warning.
+- **Behaviour change: a skinned mesh moved as a whole takes its skeleton
+  along** (`transform` with target `object`, `place`, `align`,
+  `snap_to_surface`), so its actions play in the new place. In 0.6.0 the
+  skeleton silently stayed behind. It still stays, now with a warning, when
+  another object uses it too. Stretching or mirroring a mesh whose skeleton an
+  action moves is refused. A saved session (`.mfs`) with such a move replays
+  the new way.
+- For library users: `command::ObjectPose` has a new private field: build it
+  with `..Default::default()`.
+- **`meshforge make` and `check` with node trees.** The far version keeps
+  every node's name, parent, place and animation (also of what moves under
+  something that moves, which `import_gltf` leaves out), and objects that share a
+  mesh share the simpler one. Linked copies and instances are counted and
+  checked one by one, and `make` counts them against its face limit. `make`
+  skips every `export_*` command. `Session::part_report` sees them too.
+- Slower than Blender 5.0.1 on the same VM (bench-blender/README.md, phase
+  `scene-io`): moving a tree of 1,000 objects with meshes of their own 0.35x
+  and of 2,000 linked objects 0.81x, `export_ply` 0.52x. Random scatter,
+  instances made real and `export_obj` tie; Poisson scatter 2.95x,
+  `import_ply` 2.92x and glTF tree export 15.4x are faster.
+- **Linked duplicates.** `duplicate` with `"linked":true` shares the mesh:
+  stored once, written once in glTF. `on_edit` (`all` or `single_user`,
+  `set_linked_edit`) says what an edit does; `make_single_user` unlinks.
+- **Scatter.** `scatter` spreads copies over a surface, at random by area or
+  Poisson-disk, seeded and deterministic (see its docs for wasm32), with density from
+  vertex groups, tags or a selection, and align, spin, tilt and scale ranges.
+  Instances by default (plain glTF nodes, or `"instancing":"gpu"` for
+  `EXT_mesh_gpu_instancing`), or one real mesh.
+- **Cameras and lights.** `set_camera` and `set_light`, in glTF as cameras
+  and `KHR_lights_punctual`, both ways.
+- **Files.** `export_obj` (MTL, UVs, normals, groups), `export_ply` and
+  `import_ply` (ASCII and binary, normals, UVs, colours), `export_3mf`. The
+  CLI reads `.ply` and writes `.ply` and `.3mf`.
+- glTF import checks accessor counts against their buffers before
+  allocating.
+- For library users: `SessionObject::mesh` is empty for a linked duplicate or
+  a scatter set (use `stored_mesh`, or `world_mesh(op, max_faces)`, which
+  builds the copies within a limit); `Session::preview_buffers` and
+  `display_mesh` give `None` for a set over the budget
+  (`Session::check_copies` gives the error). `io::gltf::ExportOptions` has
+  new fields `tree` and `instancing`: build it with `..Default::default()`.
+  In the wasm package, `mesh_buffers`, `cage_buffers`, `render_data` and
+  `selected_vertex_positions` throw for such a set.
+- **Better-looking `asset` props, textured by default, and five new
+  kinds.** Every kind is rebuilt with chamfered boards, joined parts and
+  slight variation: a barrel of separate staves with a sunk lid and
+  curved hoops; trees with a flared trunk, branches that end inside the
+  crown, leaf cards over a dark clump, and a third shape (`"shape":
+  "palm"`; `"pine"` is a new name for `cone`); a house with a stone
+  footing, timbers, framed windows, shutters and a tiled roof. New kinds:
+  `treasure_chest` (its lid is a tagged part on a hinge line; `open` turns
+  it), `lantern`, `boat`, `market_stall` and `well`. Materials come with
+  small neutral palette PNGs (`asset_*` images, made once per session and
+  shared by every asset) that the material's colour tints.
+  - `"textures":false` gives flat colours (no images, no vertex colours).
+  - Calls, kinds, fields and sizes (but a round tree's) are unchanged; the meshes, face and
+    part counts are not (a default chair has 828 triangles, was 72), and
+    a rect or heater shield now has a `rim` tag too.
+  - Every kind passes `meshforge make`'s checks: parts really touch what
+    holds them. A barrel's hoops and lid use at most 48 `segments`.
+  - Changed for existing calls, `"textures":false` too: a rock's facets have
+    UV seams, so `decimate` stops at about 70 to 100 triangles on it (0.6.0:
+    a rock had 80 to begin with; now 320, and its far version has 300). New
+    parts bring materials to kinds that had none of them: `wood_dark`
+    (table, fence, house), `metal` (house), `leather` (potion bottle, axe).
+    Otherwise the flat look keeps every material name and colour.
+  - Textured only: `steel` (the edges of sword and axe) and `brick` (the
+    chimney) are new names, and `bottle_glass`, `potion` and `lamp_light`
+    have deeper colours. `set_material` colours look darker on a textured
+    prop: see "Textures" in the command docs for exact colours.
+  - A tree's crown follows the `leaves` material it gets: leaf cards for
+    the cut-out atlas, solid clumps for any other `leaves` in the session.
+  - **A round tree is wider by default:** `size` is now [3.4, 4, 3.4], was
+    [2, 4, 2], so a recipe that leaves `size` out gets a broad crown and
+    needs more room. `"size":[2,4,2]` gives the narrow tree; pines keep
+    [2, 4, 2]. An explicit `size` at least 0.64 times as wide as it is tall
+    (mean of x and z) gets the broad crown too: [3,4,3] does, [2.5,4,2.5]
+    does not.
+  - A palm is [3, 4, 3] by default.
+  - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
+    `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
+  - `"far":true` builds a simple version for a distance: the same outline,
+    size and colours from about a quarter of the triangles; small parts, and
+    a material only they have (a house's `metal`), are left out. 15
+    kinds and the palm have one (chair, table, stool, barrel, crate, house,
+    fence, lamp post, staircase, bridge, shield, treasure chest, lantern,
+    market stall, well).
+  - New determinism pins `asset/kinds`, `asset/narrow_tree`, `asset/far` and
+    `asset/textures`; no existing pin changed.
+- **`meshforge make`'s far version**:
+  - The far version of a kind is the simple one the generator builds, where
+    it has one: a simplified house, crate, barrel or chest lost its windows
+    or tore its boards and hoops. A test compares every kind's two versions
+    from eight sides at 64 pixels.
+  - A far version that simplifying left with a sliver turned round, a part
+    hanging or a corner in the ground is repaired, where nothing moves by
+    more than 2% of the model's size (its bounding box's diagonal). What the
+    model has too stays: a room seen from inside, a lamp hung in the air.
+  - New public fields: `PartIssue::faces` and `PartReport::cavities` (of
+    `Session::part_report`).
 
 ## [0.6.0] - 2026-12-27
 

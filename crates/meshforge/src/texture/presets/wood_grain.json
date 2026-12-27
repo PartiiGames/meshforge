@@ -1,0 +1,18 @@
+{
+  "size": 256, "height_px": 512, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "rings", "layers": [{"pattern": {"type": "wave", "direction": "y", "profile": "saw", "scale": [1, 14], "distortion": 1.1, "detail": 3, "detail_scale": 0.12}}]},
+    {"name": "fibre", "layers": [{"pattern": {"type": "noise", "scale": [3, 96], "detail": 4, "roughness": 0.6}, "levels": [0.25, 0.75]}]},
+    {"name": "tone", "layers": [{"pattern": {"type": "noise", "scale": [1, 5], "detail": 2, "roughness": 0.5}, "levels": [0.3, 0.7]}]},
+    {"name": "pores", "layers": [{"pattern": {"type": "noise", "scale": [5, 150], "detail": 2, "roughness": 0.6}, "levels": [0.6, 0.72]}]},
+    {"name": "g", "layers": [{"pattern": {"type": "field", "name": "rings"}}, {"pattern": {"type": "field", "name": "fibre"}, "opacity": 0.45}, {"pattern": {"type": "field", "name": "tone"}, "opacity": 0.35}]}
+  ],
+  "base_color": [
+    {"field": "g", "ramp": [{"pos": 0, "color": "#93633b"}, {"pos": 0.45, "color": "#b98454"}, {"pos": 1, "color": "#e1aa74"}]},
+    {"color": "#664124", "mask": "pores", "opacity": 0.55}
+  ],
+  "roughness": {"value": 0.75},
+  "metallic": {"value": 0},
+  "height": {"field": "g", "depth": 0.006},
+  "normal": {}
+}
