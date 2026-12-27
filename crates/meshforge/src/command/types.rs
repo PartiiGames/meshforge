@@ -7421,7 +7421,7 @@ impl fmt::Display for CommandError {
                 };
                 write!(
                     f,
-                    "checkpoint '{name}' was not made: {what}; named checkpoints are never dropped automatically, so free room with {{\"op\":\"drop_checkpoint\",\"name\":...}}"
+                    "checkpoint '{name}' was not made: {what}; named checkpoints are never dropped automatically, so free room with {{\"op\":\"drop_checkpoint\",\"name\":\"NAME\"}}"
                 )?;
                 if !names.is_empty() {
                     write!(f, " (largest: {})", names.join(", "))?;

@@ -957,7 +957,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "meshforge"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bevy_mikktspace",
  "criterion",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-bench"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "meshforge",
  "miniz_oxide",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "image-webp",
@@ -994,11 +994,12 @@ dependencies = [
  "miniz_oxide",
  "rayon",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]
 name = "meshforge-lab"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libc",
  "meshforge",
@@ -1010,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-wasm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "js-sys",
  "meshforge",
@@ -2469,3 +2470,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zune-core"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
+dependencies = [
+ "zune-core",
+]
