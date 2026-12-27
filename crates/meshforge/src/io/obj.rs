@@ -1,4 +1,4 @@
-//! Wavefront OBJ import (positions, UVs, normals, polygon faces).
+//! Wavefront OBJ export ([`export_obj`]) and import (positions, UVs, normals, polygon faces).
 //!
 //! Supports `v`, `vt`, `vn`, `f` (with `v`, `v/vt`, `v//vn`, `v/vt/vn` and
 //! negative relative indices), `o`/`g` (recorded as a face `I32` layer
@@ -13,6 +13,8 @@
 use crate::attr::{AttrData, AttrDomain, NORMAL, UV0};
 use crate::mesh::{BuildError, BuildReport, Mesh};
 use std::fmt;
+
+pub use super::obj_write::{export_obj, ObjMaterial, ObjOptions};
 
 /// Why an OBJ file could not be imported.
 #[derive(Clone, Debug, PartialEq)]

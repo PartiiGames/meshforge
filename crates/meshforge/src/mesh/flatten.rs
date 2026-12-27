@@ -16,6 +16,8 @@ pub(crate) struct Flat {
     /// Face slot of each triangle.
     #[allow(dead_code)] // read by the glTF exporter
     pub tri_face: Vec<u32>,
+    /// Output vertex of each half-edge slot (`NONE` on borders).
+    pub corner_out: Vec<u32>,
 }
 
 /// Output vertices are emitted in vertex-slot order, so for a mesh without
@@ -80,5 +82,6 @@ pub(crate) fn flatten_with(
         corner_src,
         tris,
         tri_face,
+        corner_out,
     }
 }

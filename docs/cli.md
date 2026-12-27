@@ -91,7 +91,7 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   before `failed_index` returned.)
 * `--in chair.glb` loads a file first, as object `chair` (the file stem);
   `--in seat=chair.glb` names it `seat`. A glTF with several meshes keeps
-  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj` and `.stl`
+  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj`, `.ply` and `.stl`
   (binary or ASCII, through `import_stl` with its defaults: corners welded
   within 1e-5, axes kept) are read.
 * A command that needs `"object"` and leaves it out gets `--object NAME`, or
@@ -102,7 +102,8 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
   hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
   which keeps quads (no skins or materials); `-o out.stl` writes binary STL
-  (`export_stl` with its defaults: evaluated stacks, axes kept). Both report `out_path`,
+  (`export_stl` with its defaults: evaluated stacks, axes kept);
+  `-o out.ply` and `-o out.3mf` run `export_ply` / `export_3mf`. These report `out_path`,
   `out_bytes`, `triangles`, `vertices` and `bbox`. The GLB `bbox` is the
   evaluated modifier stacks (what the file holds); OBJ holds each object's
   own mesh (the cage, modifiers not written; stderr notes it), so its `bbox`
@@ -110,7 +111,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`. `export_stl` with a `path` works the same
-  way, reporting `stl_path` and `stl_bytes`.
+  way, reporting `stl_path` and `stl_bytes`, and so do `export_obj` (its
+  `.mtl` goes beside it, as `mtl_path`), `export_ply` and `export_3mf`
+  (`file_path`, `file_bytes`).
 * `{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}` reads the
   font file and sends its bytes as `data`, so `create_text` can use
   `"font":"sign"` (a session file logs the bytes, so replays need no file).

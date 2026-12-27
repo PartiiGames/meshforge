@@ -295,6 +295,10 @@ not. All fields: `meshforge.schema()` or `docs/command-api.md`.
 | `create_text` | 3D letters | `text`, `size`, `depth`, `bevel`, `align`, `font`, `per_glyph` |
 | `load_font` | a TrueType font | `name`, `data` (base64) |
 | `import_stl` / `export_stl` | STL (base64) | `data` / `objects`, `z_up` |
+| `export_obj` / `export_ply` / `import_ply` / `export_3mf` | other files (base64) | `objects`, `z_up`, `mm_per_unit` / `data` |
+| `parent` / `add_empty` / `set_transform` / `set_origin` / `collection` | scene graph | `objects`, `to`, `translate`, `rotate_deg`, `scale` |
+| `scatter` | copies over a surface | `objects`, `on`, `count`, `density`, `min_distance`, `seed` |
+| `set_camera` / `set_light` | cameras and lights for glTF | `translate`, `look_at`, `fov_deg` / `kind`, `intensity` |
 | `checkpoint` / `restore` / `list_checkpoints` / `drop_checkpoint` | save points | `name` |
 
 The examples below run in one session with phone budgets.

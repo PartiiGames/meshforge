@@ -48,6 +48,7 @@ fn name_steps() -> u64 {
 }
 mod edit_ops;
 pub(crate) mod cloth_cmd;
+mod file_cmd;
 mod fit_cmd;
 mod garment_cmd;
 mod hair_cards_cmd;
@@ -65,6 +66,8 @@ mod reply;
 mod rig_cmd;
 pub mod schema;
 pub mod schema_export;
+mod scatter_cmd;
+mod scene_cmd;
 mod select;
 mod shapes;
 mod sweep_cmd;
@@ -111,6 +114,12 @@ mod tests_mod_weld;
 #[cfg(test)]
 mod tests_mod_deform;
 #[cfg(test)]
+mod tests_scene;
+#[cfg(test)]
+mod tests_scatter;
+#[cfg(test)]
+mod tests_files;
+#[cfg(test)]
 mod tests_visibility;
 #[cfg(test)]
 mod tests_normals;
@@ -154,6 +163,7 @@ pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
 pub use hair_cmd::{HairKind, HairObject};
+pub use scene_cmd::{ObjectContent, ObjectNode, SharedMesh};
 pub use pose_cmd::ObjectPose;
 pub use preview::{preview_buffers, preview_buffers_view, PreviewBuffers};
 pub use reply::{
@@ -258,6 +268,10 @@ pub struct SessionObject {
     /// `export_stl` leave the object out unless asked to include hidden
     /// objects. It stays a boolean operand and its stack still evaluates.
     pub hidden: bool,
+    /// Parent, collections and transform, and what the object holds when
+    /// that is not a mesh of its own (`None`: a root at the scene origin;
+    /// see [`SessionObject::node`]).
+    pub(crate) node: Option<Box<ObjectNode>>,
     /// Stamp of this state (see [`Gen`]).
     pub(crate) gen: Gen,
 }
@@ -294,6 +308,9 @@ impl SessionObject {
 
     /// The mesh with the modifier stack evaluated (cached per stage).
     pub fn evaluated(&self) -> Arc<Mesh> {
+        if self.shared().is_some() {
+            return Arc::new(self.world_mesh().into_owned());
+        }
         if self.modifiers.is_empty() {
             return Arc::new(self.mesh.clone());
         }
@@ -361,6 +378,11 @@ enum Saved {
         name: String,
         keys: Vec<crate::shape_keys::ShapeKey>,
     },
+    /// An object's place in the scene graph only.
+    Node {
+        name: String,
+        node: Option<Box<ObjectNode>>,
+    },
     /// The whole action list.
     Actions(Vec<SessionAction>),
     /// The whole material list.
@@ -415,6 +437,8 @@ pub struct Session {
     redo: Vec<UndoEntry>,
     history_bytes: usize,
     opts: SessionOptions,
+    /// Whole-object moves of the running command (see `scene_cmd`).
+    moves: Vec<(String, crate::scene_graph::Affine)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -463,6 +487,7 @@ fn saved_bytes(s: &Saved) -> usize {
     match s {
         Saved::Object { state, .. } => state.as_ref().map_or(64, |o| {
             approx_mesh_bytes(&o.mesh)
+                + node_bytes(o)
                 + o.hair.as_ref().map_or(0, |h| h.approx_bytes())
                 + o.selection.ids.len() * 4
                 + 64
@@ -479,11 +504,20 @@ fn saved_bytes(s: &Saved) -> usize {
             .as_ref()
             .map_or(64, |p| (p.rotations.len() + p.joints.len()) * 64 + 64),
         Saved::ShapeKeys { keys, .. } => keys.len() * 96 + 64,
+        Saved::Node { node, .. } => 128 + node.as_ref().map_or(0, |n| n.collections.len() * 32),
         Saved::Actions(a) => a.iter().map(SessionAction::approx_bytes).sum::<usize>() + 64,
         Saved::Scene { bytes, .. } => *bytes,
         Saved::Rename { from, to, copied } => from.len() + to.len() + 64 + copied,
         Saved::Visibility { name, copied, .. } => name.len() + 64 + copied,
     }
+}
+
+/// Bytes of a linked object's share of its mesh, and of its copies.
+pub(super) fn node_bytes(o: &SessionObject) -> usize {
+    o.shared().map_or(0, |(s, items)| {
+        approx_mesh_bytes(&s.mesh) / Arc::strong_count(s)
+            + items.map_or(0, |x| x.len() * 40 / Arc::strong_count(x))
+    })
 }
 
 fn counts(m: &Mesh) -> Counts {
@@ -637,6 +671,13 @@ fn view_stats(v: &crate::MeshView<'_>) -> Stats {
 /// cage's when it has modifiers (the stack's stage cache makes this cheap
 /// after the first evaluation), else the mesh's box and `None`.
 fn object_bboxes(o: &SessionObject) -> (Option<BBox>, Option<BBox>) {
+    if let Some((_, items)) = o.shared() {
+        let b = match items {
+            Some(_) => o.set_bounds(),
+            None => o.world_mesh().bounding_box(),
+        };
+        return (b.map(bbox_info), None);
+    }
     let cage = o.mesh.bounding_box().map(bbox_info);
     if o.modifiers.is_empty() {
         (cage, None)
@@ -649,6 +690,9 @@ fn object_bboxes(o: &SessionObject) -> (Option<BBox>, Option<BBox>) {
 /// modifier stack the evaluated mesh plus the cage's counts and box in the
 /// `cage_*` fields.
 fn object_stats(o: &SessionObject) -> Stats {
+    if let Some(s) = o.shared_stats() {
+        return s;
+    }
     if o.modifiers.is_empty() {
         return mesh_stats(&o.mesh);
     }
@@ -659,6 +703,21 @@ fn object_stats(o: &SessionObject) -> Stats {
         cage_faces: cage.faces,
         cage_bbox: cage.bbox,
         ..view_stats(&o.evaluated_view().mesh_view())
+    }
+}
+
+/// Live counts of an object's mesh (of every copy, for instances).
+fn object_counts(o: &SessionObject) -> Counts {
+    match o.shared() {
+        None => counts(&o.mesh),
+        Some((s, items)) => {
+            let (c, n) = (counts(&s.mesh), items.map_or(1, |x| x.len()));
+            Counts {
+                vertices: c.vertices * n,
+                edges: c.edges * n,
+                faces: c.faces * n,
+            }
+        }
     }
 }
 
@@ -914,6 +973,7 @@ impl Session {
         Some(match self.posed_of(o) {
             Some(m) => preview_buffers(&m, flat),
             // The evaluated stack read in place: no mesh built for it.
+            None if o.shared().is_some() => preview_buffers(&o.world_mesh(), flat),
             None => preview_buffers_view(o.evaluated_view().mesh_view(), flat),
         })
     }
@@ -921,7 +981,8 @@ impl Session {
     /// Render buffers for object `name`'s own mesh (the cage edit commands
     /// act on), ignoring modifiers.
     pub fn cage_preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
-        self.object(name).map(|o| preview_buffers(&o.mesh, flat))
+        self.object(name)
+            .map(|o| preview_buffers(&o.world_mesh(), flat))
     }
 
     /// Result form of commands without a `"reply"` key.
@@ -1139,12 +1200,18 @@ impl Session {
                 };
                 check_supported(&cmd)?;
                 self.check_hair_operands(&cmd)?;
-                self.check_budget(&cmd)?;
+                self.moves.clear();
+                let lifted = self.lift_links(&cmd)?;
+                if let Err(e) = self.check_budget(&cmd) {
+                    self.restore_lifted(lifted);
+                    return Err(e);
+                }
                 let mut tx = Vec::new();
                 let op = cmd.op_name();
                 // Boolean modifier operands are rebound before the
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
+                    self.settle_scene(&mut tx, &mut r, &lifted)?;
                     let b = self.bind_operands();
                     let grew = b.grew;
                     for n in b.changed {
@@ -1185,6 +1252,7 @@ impl Session {
                         for item in tx.into_iter().rev() {
                             self.swap(item);
                         }
+                        self.restore_lifted(lifted);
                         self.bind_operands();
                         self.rebound.truncate(mark);
                         return Err(e);
@@ -1244,6 +1312,21 @@ impl Session {
                     .find(|x| !(x.is_finite() && in_coord_range(**x)))
                     .copied()
             });
+            if o.shared().is_some() {
+                // Every copy's box corners: no mesh is built.
+                let far = o.set_bounds().and_then(|b| {
+                    b.min.into_iter().chain(b.max).find(|x| !(x.is_finite() && in_coord_range(*x)))
+                });
+                if let Some(x) = far {
+                    return Err(CommandError::invalid_with(
+                        "result",
+                        format!("{op} would give object {name} a coordinate of {x}, outside ±1e9"),
+                        "every coordinate within -1e9..=1e9",
+                        COORD_HINT,
+                    ));
+                }
+                continue;
+            }
             let bad = hair_bad.or_else(|| out_of_range(&o.mesh)).or_else(|| {
                 if o.modifiers.is_empty() {
                     return None;
@@ -1274,6 +1357,7 @@ impl Session {
             | Saved::Modifiers { name, .. }
             | Saved::Pose { name, .. }
             | Saved::ShapeKeys { name, .. }
+            | Saved::Node { name, .. }
             | Saved::Visibility { name, .. } => vec![name.clone()],
             Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
             Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
@@ -1400,6 +1484,11 @@ impl Session {
                 let i = self.find(&name).expect("history is linear: object exists");
                 let cur = std::mem::replace(&mut self.obj_mut(i).shape_keys, keys);
                 Saved::ShapeKeys { name, keys: cur }
+            }
+            Saved::Node { name, node } => {
+                let i = self.find(&name).expect("history is linear: object exists");
+                let cur = std::mem::replace(&mut self.obj_mut(i).node, node);
+                Saved::Node { name, node: cur }
             }
             Saved::Actions(a) => Saved::Actions(std::mem::replace(&mut self.actions, a)),
             Saved::Scene {
@@ -1796,6 +1885,7 @@ impl Session {
         });
         // Boolean modifiers follow their operand.
         self.rename_operands(tx, &object, &name);
+        self.rename_parent(tx, &object, &name);
         let mut res = self.base_result(op, idx);
         // Under the old name the object is gone, under the new one it is
         // new: a viewer drops the old mesh and draws the new one.
@@ -1810,7 +1900,7 @@ impl Session {
         CommandResult {
             op: op.into(),
             object: Some(o.name.clone()),
-            counts: Some(counts(&o.mesh)),
+            counts: Some(object_counts(o)),
             selection: Some(o.selection.info()),
             stats: Some(object_stats(o)),
             ..Default::default()
@@ -1888,6 +1978,7 @@ impl Session {
             hair: None,
             shape_keys: Vec::new(),
             hidden: false,
+            node: None,
             gen: Gen::fresh(),
         }));
     }
@@ -1917,6 +2008,7 @@ impl Session {
             hair: None,
             shape_keys: Vec::new(),
             hidden: false,
+            node: None,
             gen: Gen::fresh(),
         }));
     }
@@ -2566,6 +2658,34 @@ impl Session {
                     changed_objects: vec![object],
                     ..Default::default()
                 })
+            }
+            Command::Parent { objects, to, keep_world } => {
+                self.set_parent(tx, op, objects, Some(to), keep_world.unwrap_or(true))
+            }
+            Command::Unparent { objects, keep_world } => {
+                self.set_parent(tx, op, objects, None, keep_world.unwrap_or(true))
+            }
+            Command::AddEmpty { name, translate, rotate_deg, scale, parent } => {
+                self.add_empty(tx, op, name, translate, rotate_deg, scale, parent)
+            }
+            Command::SetTransform { object, translate, rotate_deg, scale, quaternion, space } => self
+                .set_transform(tx, op, object, translate, rotate_deg, quaternion, scale, space.unwrap_or_default()),
+            Command::SetOrigin { object, to, reset_axes } => {
+                self.set_origin(tx, op, object, to, reset_axes.unwrap_or(false))
+            }
+            Command::Collection { name, objects, action } => {
+                self.collection(tx, op, name, objects, action.unwrap_or_default())
+            }
+            Command::MakeSingleUser { objects } => self.make_single_user(tx, op, objects),
+            Command::SetLinkedEdit { object, on_edit } => self.set_linked_edit(tx, op, object, on_edit),
+            cmd @ Command::Scatter { .. } => self.scatter(tx, op, cmd),
+            cmd @ Command::SetCamera { .. } => self.set_camera(tx, op, cmd),
+            cmd @ Command::SetLight { .. } => self.set_light(tx, op, cmd),
+            cmd @ Command::ExportObj { .. } => self.export_obj_cmd(op, cmd),
+            cmd @ Command::ExportPly { .. } => self.export_ply_cmd(op, cmd),
+            cmd @ Command::Export3mf { .. } => self.export_3mf_cmd(op, cmd),
+            Command::ImportPly { data, name, z_up } => {
+                self.import_ply_cmd(tx, op, data, name, z_up.unwrap_or(false))
             }
             Command::RenameObject { object, name } => self.rename_object(tx, op, object, name),
             Command::SetVisibility { object, hidden } => {
@@ -3624,9 +3744,17 @@ impl Session {
                 )),
                 (object, _, include) => self.query(object, include, faces, vertices, limit),
             },
-            Command::ImportGltf { data, name } => {
+            Command::ImportGltf { data, name, keep_nodes } => {
                 let bytes = decode_b64("data", &data)?;
-                if let Ok(tris) = gltf::estimate_triangles(&bytes) {
+                // With its node tree a shared mesh is stored once.
+                let outline = gltf::outline(&bytes).unwrap_or_default();
+                let keep = keep_nodes.unwrap_or(true) && outline.tree;
+                let tris = if keep {
+                    Ok(outline.stored_triangles)
+                } else {
+                    gltf::estimate_triangles(&bytes)
+                };
+                if let Ok(tris) = tris {
                     self.check_budget_faces(
                         op,
                         tris,
@@ -3634,14 +3762,24 @@ impl Session {
                         "the file is too large for this session; decimate it first",
                     )?;
                 }
-                let (scene, stats, import_warnings) =
-                    gltf::import_full(&bytes, &gltf::ImportOptions::default(), None).map_err(
-                        |e| CommandError::Import {
-                            format: "gltf".into(),
-                            reason: e.to_string(),
+                let read = if keep {
+                    gltf::import_nodes(&bytes, &gltf::ImportOptions::default(), None)
+                } else {
+                    gltf::import_full(&bytes, &gltf::ImportOptions::default(), None).map(
+                        |(scene, stats, warnings)| gltf::NodeImport {
+                            scene,
+                            stats,
+                            warnings,
+                            tree: None,
                         },
-                    )?;
-                if scene.objects.is_empty() {
+                    )
+                };
+                let gltf::NodeImport { scene, stats, warnings: import_warnings, tree } =
+                    read.map_err(|e| CommandError::Import {
+                        format: "gltf".into(),
+                        reason: e.to_string(),
+                    })?;
+                if scene.objects.is_empty() && tree.as_ref().is_none_or(|t| t.nodes.is_empty()) {
                     return Err(CommandError::Import {
                         format: "gltf".into(),
                         reason: "the file has no triangle meshes".into(),
@@ -3726,6 +3864,10 @@ impl Session {
                         self.obj_mut(last).shape_keys = o.shape_keys;
                     }
                     res.created_objects.push(n);
+                }
+                if let Some(t) = tree {
+                    let names: Vec<String> = imported.iter().map(|x| x.0.clone()).collect();
+                    self.place_tree(tx, t, name.as_deref(), &names, &mut res);
                 }
                 let added =
                     self.add_imported_actions(tx, scene_actions, &skel_names, &imported, &mut res.warnings);
@@ -3974,6 +4116,7 @@ impl Session {
                 morph_normals,
                 max_influences,
                 include_hidden,
+                instancing,
             } => self.export(
                 op,
                 objects,
@@ -3986,6 +4129,7 @@ impl Session {
                 morph_normals.unwrap_or(true),
                 max_influences,
                 include_hidden.unwrap_or(false),
+                instancing.unwrap_or_default(),
             ),
             Command::SetLimits {
                 max_faces,
@@ -4303,7 +4447,12 @@ impl Session {
                 rotate_deg,
                 scale: scl,
                 pivot,
-            } => self.duplicate(tx, op, object, name, translate, rotate_deg, scl, pivot),
+                linked,
+                on_edit,
+            } => {
+                let linked = linked.unwrap_or(false);
+                self.duplicate(tx, op, object, name, translate, rotate_deg, scl, pivot, linked, on_edit)
+            }
             Command::Join {
                 objects,
                 name,
@@ -4705,6 +4854,9 @@ impl Session {
         pivot: Option<Pivot>,
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
+        if scene_cmd::whole_frame(&self.objects[idx], &target, &faces, &vertices) {
+            return self.transform_frame(tx, op, idx, translate, rotate_deg, scl, pivot);
+        }
         if translate.is_none() && rotate_deg.is_none() && scl.is_none() {
             return Err(CommandError::invalid(
                 "transform",
@@ -4714,6 +4866,7 @@ impl Session {
         let o = &self.objects[idx];
         let m = &o.mesh;
         let mut whole_object = false;
+        let named_object = target == Some(Target::Object) && faces.is_none() && vertices.is_none();
         let verts: Vec<u32> = match (faces, vertices) {
             (Some(_), Some(_)) => {
                 return Err(CommandError::invalid(
@@ -4787,6 +4940,14 @@ impl Session {
                 lin[i][j] = rot[i][j] * s[j];
             }
         }
+        if whole_object || named_object {
+            // The object's frame and children follow.
+            let m = lin.map(|r| r.map(f64::from));
+            let mut a = crate::scene_graph::Affine { m, t: [0.0; 3] };
+            let back = a.vector(pv.map(f64::from));
+            a.t = std::array::from_fn(|i| pv[i] as f64 - back[i] + t[i] as f64);
+            self.moves.push((object.clone(), a));
+        }
         let keyed = crate::shape_keys::has_offsets(&self.objects[idx].mesh);
         if keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);
@@ -4835,13 +4996,14 @@ impl Session {
                     | QueryItem::Closed
                     | QueryItem::Validate
                     | QueryItem::Tags
+                    | QueryItem::Transform
             )
         }) {
             let name = serde_json::to_value(bad).unwrap_or(Value::Null);
             return Err(CommandError::invalid(
                 "include",
                 format!(
-                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed, validate and tags per object; {name} needs one object"
+                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed, validate, tags and transform per object; {name} needs one object"
                 ),
             ));
         }
@@ -4858,9 +5020,11 @@ impl Session {
         let mut rows = Vec::with_capacity(idx.len());
         for i in idx {
             let o = &self.objects[i];
+            let node = has(QueryItem::Transform).then(|| self.node_info(i));
             if let Some(h) = &o.hair {
                 rows.push(SceneRow {
                     name: o.name.clone(),
+                    node,
                     strands: Some(h.curves.len()),
                     hidden: o.hidden,
                     bbox: has(QueryItem::Bbox)
@@ -4870,12 +5034,38 @@ impl Session {
                 });
                 continue;
             }
-            let ev = o.evaluated();
             let mut row = SceneRow {
                 name: o.name.clone(),
                 hidden: o.hidden,
+                node,
                 ..Default::default()
             };
+            if o.is_node_only() {
+                rows.push(row);
+                continue;
+            }
+            if let Some((s, Some(items))) = o.shared() {
+                // Instances: from the stored mesh, without building copies.
+                if has(QueryItem::Bbox) {
+                    row.bbox = object_bboxes(o).0.map(|b| [b.min, b.max]);
+                }
+                if has(QueryItem::Counts) {
+                    row.tris = Some(mesh_tris(&s.mesh) * items.len());
+                    row.shells = Some(s.mesh.shell_ids().1 * items.len());
+                }
+                if has(QueryItem::Closed) || has(QueryItem::Volume) || has(QueryItem::Area) {
+                    row.closed = Some(s.mesh.boundary_loops().is_empty());
+                }
+                if has(QueryItem::Validate) {
+                    row.valid = Some(ops_ext::validate_info(&s.mesh).valid);
+                }
+                if has(QueryItem::Tags) {
+                    row.tags = Some(tags::counts(&s.mesh));
+                }
+                rows.push(row);
+                continue;
+            }
+            let ev = o.evaluated();
             if has(QueryItem::Bbox) {
                 row.bbox = object_bboxes(o).0.map(|b| [b.min, b.max]);
             }
@@ -4898,7 +5088,7 @@ impl Session {
             if has(QueryItem::Tags) {
                 // The cage's tags, like the one-object query (selectors
                 // act on the cage).
-                row.tags = Some(tags::counts(&o.mesh));
+                row.tags = Some(tags::counts(o.shared().map_or(&o.mesh, |(s, _)| &s.mesh)));
             }
             rows.push(row);
         }
@@ -4939,7 +5129,7 @@ impl Session {
             // A hair object has strands, not faces: its summary and box.
             if let Some(bad) = include
                 .iter()
-                .find(|i| !matches!(i, QueryItem::Counts | QueryItem::Bbox | QueryItem::Selection))
+                .find(|i| !matches!(i, QueryItem::Counts | QueryItem::Bbox | QueryItem::Selection | QueryItem::Transform))
             {
                 let name = serde_json::to_value(bad).unwrap_or(Value::Null);
                 return Err(CommandError::invalid_with(
@@ -4949,9 +5139,12 @@ impl Session {
                     "drop include to get the hair summary",
                 ));
             }
-            if self.objects[idx.expect("hair object")].hidden {
+            let i = idx.expect("hair object");
+            let node = include.contains(&QueryItem::Transform).then(|| self.node_info(i));
+            if self.objects[i].hidden || node.is_some() {
                 res.query = Some(QueryOutput {
-                    hidden: true,
+                    hidden: self.objects[i].hidden,
+                    node,
                     ..Default::default()
                 });
             }
@@ -4963,6 +5156,35 @@ impl Session {
             });
             return Ok(res);
         }
+        // Linked objects are read as one scene-space mesh. Of a set of
+        // instances only the items about places need that; the others read
+        // the mesh stored once.
+        let set = idx
+            .and_then(|i| self.objects[i].shared())
+            .and_then(|(s, items)| items.map(|x| (Arc::clone(s), x.len())));
+        let placed = |i: &QueryItem| {
+            matches!(
+                i,
+                QueryItem::Faces | QueryItem::Vertices | QueryItem::Volume | QueryItem::Area
+            )
+        };
+        let needs_mesh = include.iter().any(|i| set.is_none() || placed(i));
+        let mesh = match idx {
+            Some(i) if needs_mesh => {
+                let o = &self.objects[i];
+                let n = o.world_faces();
+                if set.is_some() && n > self.max_faces() {
+                    return Err(CommandError::invalid_with(
+                        "include",
+                        format!("'{}' is a set of instances with {n} faces together, over max_faces {}", o.name, self.max_faces()),
+                        "bbox, transform, or a scene query (objects)",
+                        "query the source object for its faces, or raise max_faces with set_limits",
+                    ));
+                }
+                Some(o.world_mesh())
+            }
+            _ => None,
+        };
         for item in include {
             if item == QueryItem::Objects {
                 q.objects = Some(
@@ -4970,11 +5192,14 @@ impl Session {
                         .iter()
                         .map(|o| ObjectSummary {
                             name: o.name.clone(),
-                            counts: counts(&o.mesh),
+                            counts: object_counts(o),
                             skeleton: o.skeleton.clone(),
                             selected: o.selection.ids.len(),
                             strands: o.hair.as_ref().map(|h| h.curves.len()),
                             hidden: o.hidden,
+                            kind: Some(o.content().kind()).filter(|k| *k != "mesh"),
+                            parent: o.node().and_then(|n| n.parent.clone()),
+                            collections: o.node().map_or(Vec::new(), |n| n.collections.clone()),
                         })
                         .collect(),
                 );
@@ -4995,22 +5220,29 @@ impl Session {
             let Some(i) = idx else {
                 return Err(CommandError::invalid(
                     "include",
-                    "counts, bbox, selection, faces, vertices, validate, modifiers, tags, volume and area need an object",
+                    "counts, bbox, selection, faces, vertices, validate, modifiers, tags, volume, area and transform need an object",
                 ));
             };
             let o = &self.objects[i];
-            let m = &o.mesh;
+            let m: &Mesh = match (&set, &mesh) {
+                (Some((s, _)), _) if !placed(&item) => &s.mesh,
+                (_, Some(m)) => m,
+                _ => &o.mesh,
+            };
             match item {
+                QueryItem::Transform => q.node = Some(self.node_info(i)),
                 QueryItem::Counts => {
+                    // Instances: every copy counted.
+                    let n = set.as_ref().map_or(1, |x| x.1);
                     q.counts = Some(QueryCounts {
-                        vertices: m.num_vertices(),
-                        edges: m.num_edges(),
-                        faces: m.num_faces(),
-                        triangles: mesh_tris(m),
-                        vertex_slots: m.vertex_slots(),
-                        face_slots: m.face_slots(),
-                        shells: m.shell_ids().1,
-                        boundary_loops: m.boundary_loops().len(),
+                        vertices: m.num_vertices() * n,
+                        edges: m.num_edges() * n,
+                        faces: m.num_faces() * n,
+                        triangles: mesh_tris(m) * n,
+                        vertex_slots: m.vertex_slots() * n,
+                        face_slots: m.face_slots() * n,
+                        shells: m.shell_ids().1 * n,
+                        boundary_loops: m.boundary_loops().len() * n,
                         evaluated: evaluated_counts(o),
                     })
                 }
@@ -5123,14 +5355,18 @@ impl Session {
                     q.closed = Some(closed);
                 }
                 QueryItem::Closed => {
-                    q.closed = Some(o.evaluated_view().topology().boundary_loops().is_empty());
+                    q.closed = Some(if o.shared().is_some() {
+                        m.boundary_loops().is_empty()
+                    } else {
+                        o.evaluated_view().topology().boundary_loops().is_empty()
+                    });
                 }
                 QueryItem::Objects => unreachable!("handled above"),
             }
         }
         if let Some(i) = idx {
             res.object = Some(self.objects[i].name.clone());
-            res.counts = Some(counts(&self.objects[i].mesh));
+            res.counts = Some(object_counts(&self.objects[i]));
             q.hidden = self.objects[i].hidden;
         }
         res.query = Some(q);
@@ -5334,11 +5570,26 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::BakeLightmap { .. }
         | Command::ExportGlb { .. }
         | Command::ExportStl { .. }
+        | Command::ExportObj { .. }
+        | Command::ExportPly { .. }
+        | Command::Export3mf { .. }
+        | Command::Parent { .. }
+        | Command::Unparent { .. }
+        | Command::MakeSingleUser { .. }
         | Command::SetLimits { .. }
         | Command::Undo { .. }
         | Command::Redo { .. }
         | Command::ListCheckpoints {} => None,
-        Command::Checkpoint { name }
+        Command::AddEmpty { name, .. }
+        | Command::Scatter { name, .. }
+        | Command::SetCamera { name, .. }
+        | Command::SetLight { name, .. }
+        | Command::ImportPly { name, .. } => name.as_deref(),
+        Command::SetTransform { object, .. }
+        | Command::SetOrigin { object, .. }
+        | Command::SetLinkedEdit { object, .. } => Some(object),
+        Command::Collection { name, .. }
+        | Command::Checkpoint { name }
         | Command::Restore { name }
         | Command::DropCheckpoint { name } => Some(name),
     }

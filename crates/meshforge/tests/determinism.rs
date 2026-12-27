@@ -386,6 +386,43 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
+/// Scatter on a noisy surface: Poisson-disk points with align, tilt, spin
+/// and scale ranges, and the copies as one real mesh. FNV-1a 64 over the
+/// transforms and the mesh's positions as f32 bits.
+fn scene_scatter_hash() -> u64 {
+    use meshforge::ops::scatter::{scatter, ScatterOptions};
+    use meshforge::scene_graph::{replicate, Affine};
+    let ball = meshforge::Mesh::uv_sphere(2.0, 48, 24);
+    let rock = meshforge::Mesh::uv_sphere(0.1, 8, 5);
+    let place = meshforge::strands::DistributeOptions {
+        density: 60.0,
+        min_distance: 0.15,
+        seed: 3,
+        ..Default::default()
+    };
+    let o = ScatterOptions {
+        align_normal: 0.7,
+        tilt_deg: [0.0, 20.0],
+        scale: [0.5, 2.0],
+        offset: 0.01,
+        ..Default::default()
+    };
+    let pts = scatter(&ball, &place, &o).unwrap();
+    assert!(pts.len() > 500, "{} copies", pts.len());
+    let xs: Vec<Affine> = pts.iter().map(|p| Affine::from_trs(&p.trs)).collect();
+    let real = replicate(&rock, &xs).unwrap();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in &pts {
+        for x in p.trs.translation.iter().chain(&p.trs.rotation).chain(&p.trs.scale) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    for x in real.positions().iter().flatten() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 /// Simple deforms on a bar of 64 vertices a ring and 201 rings (12,864
 /// vertices: the limit range is scanned in more than one run) whose limit
 /// coordinate (z) starts at exactly -0.0: twist, bend about x with limits,
@@ -854,6 +891,10 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "modifiers/deform_zero".to_string(),
         run: Box::new(modifiers_deform_zero_hash),
+    });
+    v.push(Case {
+        name: "scene/scatter".to_string(),
+        run: Box::new(scene_scatter_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on

@@ -834,6 +834,7 @@ impl Session {
             o.shape_keys = src.shape_keys.clone();
             // A split hidden cutter is still a cutter: the pieces stay hidden.
             o.hidden = src.hidden;
+            self.copy_placement(&src, new);
             created.push(n);
         }
         let mut res = self.base_result(op, idx);

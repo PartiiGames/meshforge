@@ -2282,8 +2282,9 @@ fn ops_index_signatures_and_several_ops() {
         let r = run_in(&d, args, None);
         assert_eq!(r.code, 0, "{}", r.stderr);
         // 2,000 until the nine weight-editing ops (rig-weights) took it to
-        // about 2,130.
-        assert!(r.stdout.len() < 2_200, "{args:?}: {} bytes", r.stdout.len());
+        // about 2,130; the fifteen scene and file ops (scene-io) to about
+        // 2,360.
+        assert!(r.stdout.len() < 2_450, "{args:?}: {} bytes", r.stdout.len());
         for op in all_ops {
             assert!(r.stdout.contains(op), "{args:?} lacks {op}");
         }

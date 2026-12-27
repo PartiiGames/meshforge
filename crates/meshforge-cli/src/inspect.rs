@@ -215,7 +215,7 @@ pub fn info(path: &str) -> CliResult<Out> {
             any_modifiers = true;
             grow(&q["cage_bbox"], &mut clo, &mut chi);
         }
-        let mats = materials_used(&o.mesh);
+        let mats = materials_used(o.stored_mesh());
         mats_all.extend(&mats);
         let st = l.stats.get(i);
         // A modifier stack: the stack and the evaluated (exported) counts
@@ -244,12 +244,13 @@ pub fn info(path: &str) -> CliResult<Out> {
         objects.push(json!({
             "modifiers": modifiers,
             "name": name,
+            "kind": o.content().kind(),
             "vertices": c["vertices"], "edges": c["edges"], "faces": c["faces"], "triangles": c["triangles"],
-            "shells": c["shells"], "boundary_loops": c["boundary_loops"], "boundary_edges": boundary_edges(&o.mesh),
+            "shells": c["shells"], "boundary_loops": c["boundary_loops"], "boundary_edges": boundary_edges(o.stored_mesh()),
             "closed": c["boundary_loops"] == json!(0),
             "bbox": q["bbox"],
             "cage_bbox": q["cage_bbox"],
-            "attributes": attr_layers(&o.mesh),
+            "attributes": attr_layers(o.stored_mesh()),
             "materials": mats.len(),
             "selection": {"domain": o.selection.domain, "count": o.selection.ids.len()},
             "skeleton": o.skeleton,
@@ -505,7 +506,7 @@ pub fn validate(path: &str) -> CliResult<Out> {
             json!({"op":"query","object":name,"include":["counts","bbox","validate"]}),
         );
         let o = l.session.object(name).expect("just imported");
-        let m = &o.mesh;
+        let m = o.stored_mesh();
         let obj = Some(name.clone());
         if let Some(st) = l.stats.get(i) {
             if st.nonmanifold_edges + st.split_vertices > 0 {

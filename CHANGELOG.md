@@ -13,6 +13,27 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Scene graph.** `parent` / `unparent` (keeping the world transform or
+  not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
+  `collection`; `query` with `transform` gives local and world transforms.
+  `export_glb` writes the node tree and `import_gltf` keeps it
+  (`"keep_nodes":false` flattens). Sessions without scene commands, and flat
+  files, export and import byte for byte as before.
+- **Linked duplicates.** `duplicate` with `"linked":true` shares the mesh:
+  stored once, written once in glTF. `on_edit` (`all` or `single_user`,
+  `set_linked_edit`) says what an edit does; `make_single_user` unlinks.
+- **Scatter.** `scatter` spreads copies over a surface, at random by area or
+  Poisson-disk, seeded and bit-identical on every platform, with density from
+  vertex groups, tags or a selection, and align, spin, tilt and scale ranges.
+  Instances by default (plain glTF nodes, or `"instancing":"gpu"` for
+  `EXT_mesh_gpu_instancing`), or one real mesh.
+- **Cameras and lights.** `set_camera` and `set_light`, in glTF as cameras
+  and `KHR_lights_punctual`, both ways.
+- **Files.** `export_obj` (MTL, UVs, normals, groups), `export_ply` and
+  `import_ply` (ASCII and binary, normals, UVs, colours), `export_3mf`. The
+  CLI reads `.ply` and writes `.ply` and `.3mf`.
+- glTF import checks accessor counts against their buffers before
+  allocating.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

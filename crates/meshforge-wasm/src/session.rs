@@ -117,7 +117,7 @@ impl Session {
         Ok(self.inner.object(object).map(|o| {
             let mats = self.inner.materials();
             if cage || (o.modifiers.is_empty() && o.pose().is_none()) {
-                crate::render::render_data(&o.mesh, mats, mode)
+                crate::render::render_data(&o.world_mesh(), mats, mode)
             } else {
                 let m = self
                     .inner
@@ -198,6 +198,10 @@ impl Session {
         let Some(o) = self.inner.object(object) else {
             return Vec::new();
         };
+        if o.selection.ids.is_empty() {
+            return Vec::new();
+        }
+        let m = o.world_mesh();
         let ids = match o.selection.domain {
             command::Domain::Vertices => o.selection.ids.clone(),
             command::Domain::Faces => {
@@ -205,7 +209,7 @@ impl Session {
                     .selection
                     .ids
                     .iter()
-                    .flat_map(|&f| o.mesh.face_vertices(meshforge::FaceId::new(f)))
+                    .flat_map(|&f| m.face_vertices(meshforge::FaceId::new(f)))
                     .map(|v| v.raw())
                     .collect();
                 v.sort_unstable();
@@ -213,7 +217,7 @@ impl Session {
                 v
             }
         };
-        let p = o.mesh.positions();
+        let p = m.positions();
         ids.iter().flat_map(|&v| p[v as usize]).collect()
     }
 

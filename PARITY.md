@@ -63,7 +63,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Retopology | quad remesh for scans and AI meshes | missing |
 | Sculpt | brushes, multires | missing |
 | Procedural | parametric props in one call: chair, table, stool, barrel, crate, house, fence, lamp post, staircase, bridge, potion bottle, sword, axe, shield, seeded tree and rock (no Blender built-in) | works |
-| Procedural | scatter points on surfaces, instancing, linked duplicates | missing |
+| Procedural | scatter copies on a surface (random by area, Poisson-disk; seeded; density from vertex groups, tags or a selection; align to normal, spin, tilt, scale ranges; several sources with weights) as instances or one real mesh; linked duplicates (one mesh in memory and in glTF; an edit changes all or makes a single user) | works (no node graph: one command) |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | shape keys: add (basis, mix, from another object), value / slider / mute / relative-to, apply, remove, mirror by position | works |
 | Rigging | weight editing: normalize all (with locked joints), limit total, clean (keep single), smooth (all joints or one group, within a selection); vertex groups by hand: assign (replace / add / subtract), remove from, remove; weight layers (groups no joint deforms): add, rename, assign, smooth, clean, remove; binding an unskinned prop to one joint | works |
@@ -75,9 +75,9 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Physics | rigid bodies (settle props), soft bodies | missing |
 | Placement | place on surface, align, contact / floating checks, shrinkwrap, snap | works |
 | Scene | per-object hide from export (render visibility: `set_visibility`; hidden cutters stay boolean operands; `include_hidden` on export) | works (no separate viewport flag: viewers choose) |
-| Scene | hierarchy / parenting, collections, empties, cameras and lights in export | missing |
-| Files | glTF / OBJ / STL import; glTF / STL export | works |
-| Files | OBJ / PLY / 3MF export; FBX (open readers only); USD | missing |
+| Scene | parenting (keep transform or not, cycles refused), empties, local and world transforms, origins, collections (flat, not nested), cameras and lights; all kept in glTF export and import | works |
+| Files | glTF / OBJ / STL / PLY import; glTF (with `KHR_lights_punctual`, `EXT_mesh_gpu_instancing`), OBJ + MTL, PLY, STL, 3MF export | works (OBJ import reads no materials) |
+| Files | FBX (open readers only); USD | missing |
 | Session | undo/redo, checkpoints, tags, named selectors, budgets | works |
 | Browser | the same commands as WebAssembly, CPU only | works |
 

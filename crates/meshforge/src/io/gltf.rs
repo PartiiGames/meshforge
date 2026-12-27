@@ -48,8 +48,13 @@ use serde_json::{json, Map, Value};
 use std::fmt;
 
 mod anim;
+mod nodes;
 mod tex;
 pub use anim::SHAPE_KEYS_EXTRA;
+pub use nodes::{
+    import_nodes, outline, GltfOutline, InstanceExport, NodeImport, COLLECTIONS_EXTRA,
+    INSTANCES_EXTRA, TREE_EXTRA,
+};
 use tex::TexWriter;
 pub use tex::{
     AlphaMode, Image, Sampler, TextureRef, TextureTransform, FILTER_LINEAR, FILTER_NEAREST,
@@ -117,6 +122,12 @@ pub struct ExportOptions {
     pub images: Vec<Image>,
     /// Write `NORMAL` offsets with each morph target (default true).
     pub morph_normals: bool,
+    /// Node hierarchy over the scene's objects (`None`, the default: one
+    /// root node per object). An object's mesh is then in the space of the
+    /// node that holds it; objects no node holds stay roots.
+    pub tree: Option<crate::scene_graph::NodeTree>,
+    /// How the tree's instance sets are written.
+    pub instancing: InstanceExport,
 }
 
 impl Default for ExportOptions {
@@ -129,6 +140,8 @@ impl Default for ExportOptions {
             lines: Vec::new(),
             images: Vec::new(),
             morph_normals: true,
+            tree: None,
+            instancing: InstanceExport::Nodes,
         }
     }
 }
@@ -652,6 +665,17 @@ fn build_document(
     let animated = anim::animated_joints(scene);
     let mut skel_base: Vec<Option<usize>> = vec![None; scene.skeletons.len()];
     let mut object_node: Vec<Option<usize>> = vec![None; scene.objects.len()];
+    // Objects a tree node holds get their node(s) from `nodes::write_tree`.
+    let mut in_tree = vec![false; scene.objects.len()];
+    let mut mesh_of: Vec<(usize, Option<usize>)> = Vec::new();
+    for n in opts.tree.iter().flat_map(|t| &t.nodes) {
+        use crate::scene_graph::NodeContent as C;
+        if let C::Object(o) | C::Instances { object: o, .. } = n.content {
+            if let Some(x) = in_tree.get_mut(o) {
+                *x = true;
+            }
+        }
+    }
     for (si, sk) in scene.skeletons.iter().enumerate() {
         if sk.is_empty() {
             continue;
@@ -1092,6 +1116,10 @@ fn build_document(
             mesh_json["extras"] = Value::Object(extras);
         }
         meshes.push(mesh_json);
+        mesh_of.push((meshes.len() - 1, weights.and(skin)));
+        if in_tree[oi] {
+            continue;
+        }
         let mut node = json!({ "name": obj.name, "mesh": meshes.len() - 1 });
         if weights.is_some() {
             node["skin"] = json!(skin.expect("weights imply skin"));
@@ -1100,6 +1128,18 @@ fn build_document(
         scene_nodes.push(nodes.len() - 1);
         object_node[oi] = Some(nodes.len() - 1);
     }
+    let parts = match &opts.tree {
+        Some(t) => Some(nodes::write_tree(
+            t,
+            opts.instancing,
+            &mesh_of,
+            &mut bin,
+            &mut nodes,
+            &mut scene_nodes,
+            &mut object_node,
+        )?),
+        None => None,
+    };
 
     for ls in &opts.lines {
         let n = ls.offsets.len().saturating_sub(1);
@@ -1236,6 +1276,28 @@ fn build_document(
             let mut r = required;
             r.sort_unstable();
             doc["extensionsRequired"] = json!(r);
+        }
+    }
+    if let Some(t) = parts {
+        doc["scenes"][0]["extras"] = json!({ TREE_EXTRA: 1 });
+        if !t.cameras.is_empty() {
+            doc["cameras"] = json!(t.cameras);
+        }
+        if !t.lights.is_empty() {
+            doc["extensions"] = json!({ nodes::LIGHTS: { "lights": t.lights } });
+        }
+        for (key, names) in [("extensionsUsed", t.used), ("extensionsRequired", t.required)] {
+            if names.is_empty() {
+                continue;
+            }
+            let mut all: Vec<String> = arr(&doc, key)
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .chain(names.iter().map(|n| n.to_string()))
+                .collect();
+            all.sort_unstable();
+            all.dedup();
+            doc[key] = json!(all);
         }
     }
     if !bin.accessors.is_empty() {
@@ -1411,7 +1473,7 @@ pub fn import_full(
     let doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
     let ctx = Ctx::new(&doc, glb_bin, resolver)?;
-    ctx.run(opts)
+    ctx.run(opts, false).map(|(s, st, w, _)| (s, st, w))
 }
 
 /// Predicts how many triangles [`import`] would read, from the glTF JSON
@@ -1422,37 +1484,38 @@ pub fn estimate_triangles(bytes: &[u8]) -> Result<u64, GltfError> {
     let (json_bytes, _) = split_container(bytes)?;
     let doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
-    let accessors = arr(&doc, "accessors");
-    let meshes = arr(&doc, "meshes");
+    Ok(arr(&doc, "nodes")
+        .iter()
+        .filter_map(|n| get_usize(n, "mesh"))
+        .map(|m| mesh_triangles(&doc, m))
+        .fold(0u64, u64::saturating_add))
+}
+
+/// Triangles of mesh `mi`, from the accessor counts.
+fn mesh_triangles(doc: &Value, mi: usize) -> u64 {
+    let accessors = arr(doc, "accessors");
     let count = |a: Option<usize>| -> u64 {
         a.and_then(|a| accessors.get(a))
             .and_then(|a| a.get("count"))
             .and_then(Value::as_u64)
             .unwrap_or(0)
     };
-    let mesh_tris = |mi: usize| -> u64 {
-        let Some(m) = meshes.get(mi) else { return 0 };
-        arr(m, "primitives")
-            .iter()
-            .map(|p| {
-                let mode = get_usize(p, "mode").unwrap_or(4);
-                let n = match get_usize(p, "indices") {
-                    Some(i) => count(Some(i)),
-                    None => count(p.get("attributes").and_then(|a| get_usize(a, "POSITION"))),
-                };
-                match mode {
-                    4 => n / 3,
-                    5 | 6 => n.saturating_sub(2),
-                    _ => 0,
-                }
-            })
-            .fold(0u64, u64::saturating_add)
-    };
-    Ok(arr(&doc, "nodes")
+    let Some(m) = arr(doc, "meshes").get(mi) else { return 0 };
+    arr(m, "primitives")
         .iter()
-        .filter_map(|n| get_usize(n, "mesh"))
-        .map(mesh_tris)
-        .fold(0u64, u64::saturating_add))
+        .map(|p| {
+            let mode = get_usize(p, "mode").unwrap_or(4);
+            let n = match get_usize(p, "indices") {
+                Some(i) => count(Some(i)),
+                None => count(p.get("attributes").and_then(|a| get_usize(a, "POSITION"))),
+            };
+            match mode {
+                4 => n / 3,
+                5 | 6 => n.saturating_sub(2),
+                _ => 0,
+            }
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 /// Reads the file's materials (factors, texture references, alpha mode,
@@ -1952,8 +2015,19 @@ impl<'a> Ctx<'a> {
                 _ => 0.0,
             }
         };
+        let view = get_usize(a, "bufferView");
+        if let Some(vi) = view {
+            // The count must fit the data before anything is allocated.
+            let len = self.view(vi)?.len();
+            if count.saturating_mul(csize * ncomp) > len {
+                return invalid(format!("accessor {ai} outside its bufferView"));
+            }
+        } else if count.saturating_mul(ncomp) > 1 << 24 {
+            // No data behind it: only zeros (and sparse values).
+            return invalid(format!("accessor {ai}: too large without a bufferView"));
+        }
         let mut out = vec![0f32; count * ncomp];
-        if let Some(vi) = get_usize(a, "bufferView") {
+        if let Some(vi) = view {
             let data = self.view(vi)?;
             let off = get_usize(a, "byteOffset").unwrap_or(0);
             let elem = csize * ncomp;
@@ -1964,7 +2038,10 @@ impl<'a> Ctx<'a> {
                 .map(|s| s as usize)
                 .unwrap_or(elem);
             if count > 0 {
-                let need = off + stride * (count - 1) + elem;
+                let need = stride
+                    .saturating_mul(count - 1)
+                    .saturating_add(off)
+                    .saturating_add(elem);
                 if need > data.len() || stride < elem {
                     return invalid(format!("accessor {ai} outside its bufferView"));
                 }
@@ -1995,7 +2072,9 @@ impl<'a> Ctx<'a> {
             };
             let vv = self.view(get_usize(vals, "bufferView").unwrap_or(usize::MAX))?;
             let voff = get_usize(vals, "byteOffset").unwrap_or(0);
-            if ioff + n * isz > iv.len() || voff + n * csize * ncomp > vv.len() {
+            if ioff.saturating_add(n.saturating_mul(isz)) > iv.len()
+                || voff.saturating_add(n.saturating_mul(csize * ncomp)) > vv.len()
+            {
                 return invalid("sparse data outside its bufferView");
             }
             for s in 0..n {
@@ -2044,10 +2123,15 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// Reads the file; `keep_tree`: with its node tree (see
+    /// [`import_nodes`]), else every mesh baked to scene space.
+    #[allow(clippy::type_complexity)]
     fn run(
         &self,
         opts: &ImportOptions,
-    ) -> Result<(Scene, Vec<ImportStats>, Vec<String>), GltfError> {
+        keep_tree: bool,
+    ) -> Result<(Scene, Vec<ImportStats>, Vec<String>, Option<crate::scene_graph::NodeTree>), GltfError>
+    {
         let nodes = arr(self.doc, "nodes");
         let nn = nodes.len();
         let mut parent: Vec<Option<usize>> = vec![None; nn];
@@ -2193,15 +2277,27 @@ impl<'a> Ctx<'a> {
         }
         let mut stats = Vec::new();
         let mut warnings = Vec::new();
+        let mut sharing = keep_tree.then(|| self.sharing());
         for (node, mi) in instances {
             let skin = node.and_then(|n| get_usize(&nodes[n], "skin"));
             if skin.is_some_and(|s| s >= joint_maps.len()) {
                 return invalid("node skin out of range");
             }
             let xf = match (node, skin) {
-                (Some(n), None) => Some(world[n]),
+                // With a tree the node keeps its transform.
+                (Some(n), None) if !keep_tree => Some(world[n]),
                 _ => None,
             };
+            let shared = sharing
+                .as_mut()
+                .filter(|s| node.is_some() && skin.is_none() && s.is_shared(mi));
+            if let (Some(s), Some(n)) = (shared, node) {
+                if let Some(o) = s.object[mi] {
+                    s.node_object[n] = Some(o);
+                    continue;
+                }
+                s.object[mi] = Some(scene.objects.len());
+            }
             let name = node
                 .and_then(|n| nodes[n].get("name").and_then(Value::as_str))
                 .or_else(|| meshes[mi].get("name").and_then(Value::as_str))
@@ -2221,7 +2317,12 @@ impl<'a> Ctx<'a> {
                 // Object transforms apply as they are only on a free node:
                 // no parent, no skin, at the origin.
                 let free = skin.is_none() && parent[n].is_none() && world[n] == MAT4_IDENTITY;
-                if matches!(roles[n], anim::NodeRole::None) {
+                let mut own = true;
+                if let Some(s) = &mut sharing {
+                    s.node_object[n] = Some(scene.objects.len());
+                    own = s.object[mi].is_none();
+                }
+                if own && matches!(roles[n], anim::NodeRole::None) {
                     roles[n] = anim::NodeRole::Object {
                         object: scene.objects.len(),
                         free,
@@ -2236,7 +2337,11 @@ impl<'a> Ctx<'a> {
             });
         }
         scene.actions = self.read_actions(&scene, &roles, &mut warnings)?;
-        Ok((scene, stats, warnings))
+        let tree = match &sharing {
+            Some(s) => Some(self.read_tree(s, &mut warnings)?),
+            None => None,
+        };
+        Ok((scene, stats, warnings, tree))
     }
 
     fn import_mesh(

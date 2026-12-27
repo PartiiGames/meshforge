@@ -403,6 +403,15 @@ impl Session {
     /// Applies `m` to the cages of `idxs` (saving them for undo).
     fn move_rigid(&mut self, tx: &mut Vec<Saved>, idxs: &[usize], m: Rigid) -> usize {
         let mut moved = 0;
+        // Frames and children follow (p -> R p + c - R c + t).
+        let mut a = crate::scene_graph::Affine::IDENTITY;
+        if let Some(r) = m.r {
+            a.m = r;
+        }
+        a.t = m.apply([0.0; 3]);
+        for &i in idxs {
+            self.moves.push((self.objects[i].name.clone(), a));
+        }
         for &i in idxs {
             let turn = m.r.is_some();
             let keyed = turn && crate::shape_keys::has_offsets(&self.objects[i].mesh);

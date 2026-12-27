@@ -13,8 +13,8 @@ pub fn write_obj(session: &Session) -> String {
     let mut s = String::from("# written by meshforge\n");
     let (mut vbase, mut tbase) = (1usize, 1usize);
     // Hidden objects (set_visibility) are left out, as in export_glb.
-    for o in session.objects().iter().filter(|o| !o.hidden) {
-        let m = &o.mesh;
+    for o in session.objects().iter().filter(|o| !o.hidden && !o.is_node_only()) {
+        let m = &*o.world_mesh();
         let _ = writeln!(s, "o {}", o.name);
         let mut remap = vec![0usize; m.vertex_slots()];
         let mut n = 0;

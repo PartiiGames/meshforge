@@ -1,0 +1,1863 @@
+//! Scene graph commands: parents, empties, collections, object transforms,
+//! linked duplicates, cameras and lights.
+//!
+//! Every mesh object keeps its vertices in scene space, as always; an
+//! object that takes part in a scene op also gets an [`ObjectNode`]: its
+//! parent, its collections and its frame (the transform its local space
+//! has in the scene). Whole-object moves (`transform`, `place`, `align`,
+//! `snap_to_surface`, `set_transform`) move the frame and every descendant
+//! with it; edits of some vertices do not. An object without a node has
+//! the identity frame and exports as before.
+//!
+//! Linked duplicates and scatter sets keep no vertices of their own: their
+//! content is a [`SharedMesh`] in local space. A command that names one runs
+//! on a plain scene-space copy ([`Session::lift_links`]); afterwards
+//! ([`Session::settle_scene`]) an unchanged object gets its link back, and a
+//! changed one either updates the shared mesh or becomes a plain mesh
+//! ([`LinkedEdit`]).
+
+use super::*;
+use crate::anim::Trs;
+use crate::scene_graph::{
+    replicate, transform_mesh, Affine, Camera, Light, LightKind, SHEAR_TOLERANCE,
+};
+use std::borrow::Cow;
+
+/// An object's place in the scene graph.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectNode {
+    /// Parent object.
+    pub parent: Option<String>,
+    /// The object's transform in the scene.
+    pub frame: Affine,
+    /// Collections it is in, sorted.
+    pub collections: Vec<String>,
+    /// What it holds.
+    pub content: ObjectContent,
+}
+
+/// What an object holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ObjectContent {
+    /// Its own mesh ([`SessionObject::mesh`], scene space), or hair.
+    #[default]
+    Mesh,
+    /// Nothing.
+    Empty,
+    /// A camera.
+    Camera(Camera),
+    /// A light.
+    Light(Light),
+    /// A mesh shared with other objects ([`SessionObject::mesh`] is empty).
+    Linked {
+        /// The mesh, in the object's space.
+        shared: Arc<SharedMesh>,
+        /// A scatter set: one transform per copy, in the object's space.
+        items: Option<Arc<Vec<Trs>>>,
+        /// What an edit does.
+        on_edit: LinkedEdit,
+    },
+}
+
+/// A mesh used by several objects, stored once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SharedMesh {
+    /// The mesh, in its users' local space.
+    pub mesh: Mesh,
+    pub(crate) uv0_generated: bool,
+}
+
+impl ObjectContent {
+    /// `linked`, `instances`, `empty`, `camera`, `light`, `mesh`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ObjectContent::Mesh => "mesh",
+            ObjectContent::Empty => "empty",
+            ObjectContent::Camera(_) => "camera",
+            ObjectContent::Light(_) => "light",
+            ObjectContent::Linked { items: None, .. } => "linked",
+            ObjectContent::Linked { items: Some(_), .. } => "instances",
+        }
+    }
+}
+
+/// A linked object while a command works on its plain copy.
+pub(super) struct Lifted {
+    name: String,
+    index: usize,
+    orig: Arc<SessionObject>,
+    plain: Arc<SessionObject>,
+}
+
+fn d3(p: [f32; 3]) -> [f64; 3] {
+    p.map(f64::from)
+}
+
+/// Sine and cosine of `deg`, exact at multiples of 90 degrees.
+fn sin_cos_deg(deg: f64) -> (f64, f64) {
+    let r = deg % 360.0;
+    let q = r / 90.0;
+    if q == q.trunc() {
+        return match (q as i32).rem_euclid(4) {
+            0 => (0.0, 1.0),
+            1 => (1.0, 0.0),
+            2 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+    }
+    let a = r * (std::f64::consts::PI / 180.0);
+    (libm::sin(a), libm::cos(a))
+}
+
+/// Rotation X then Y then Z, times scale; translation `t`.
+pub(super) fn trs_affine(t: [f64; 3], deg: [f32; 3], s: [f64; 3]) -> Affine {
+    let [x, y, z] = deg.map(|d| sin_cos_deg(d as f64));
+    let ((sx, cx), (sy, cy), (sz, cz)) = (x, y, z);
+    let r = [
+        [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+        [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+        [-sy, cy * sx, cy * cx],
+    ];
+    Affine {
+        m: std::array::from_fn(|i| std::array::from_fn(|j| r[i][j] * s[j])),
+        t,
+    }
+}
+
+/// Euler degrees (X then Y then Z) of a unit quaternion.
+fn euler_deg(q: [f32; 4]) -> [f32; 3] {
+    let a = Affine::from_trs(&Trs {
+        rotation: q,
+        ..Trs::IDENTITY
+    });
+    let m = a.m;
+    let deg = 180.0 / std::f64::consts::PI;
+    let sy = -m[2][0];
+    let v = if sy.abs() < 0.999_999_9 {
+        [
+            libm::atan2(m[2][1], m[2][2]),
+            libm::asin(sy),
+            libm::atan2(m[1][0], m[0][0]),
+        ]
+    } else {
+        // Straight up or down: X and Z turn about one axis; all of it in X.
+        [
+            libm::atan2(-m[1][2], m[1][1]),
+            std::f64::consts::FRAC_PI_2 * sy.signum(),
+            0.0,
+        ]
+    };
+    v.map(|x| {
+        let d = (x * deg) as f32;
+        if d == 0.0 {
+            0.0
+        } else {
+            d
+        }
+    })
+}
+
+pub(super) fn trs_info(a: &Affine) -> TrsInfo {
+    let (t, err) = a.decompose();
+    TrsInfo {
+        translate: t.translation,
+        rotate_deg: euler_deg(t.rotation),
+        quaternion: t.rotation,
+        scale: t.scale,
+        sheared: err > SHEAR_TOLERANCE,
+    }
+}
+
+/// `eye` looking along -Z at `target`, +Y as near to scene up as it can.
+fn look_at(eye: [f64; 3], target: [f64; 3]) -> Option<Affine> {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        (l > 0.0 && l.is_finite()).then(|| v.map(|x| x / l))
+    };
+    let z = unit(sub(eye, target))?;
+    let up = if z[1].abs() < 0.999_999 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, -z[1].signum()]
+    };
+    let x = unit(cross(up, z))?;
+    let y = cross(z, x);
+    Some(Affine {
+        m: std::array::from_fn(|i| [x[i], y[i], z[i]]),
+        t: eye,
+    })
+}
+
+/// Every (key, object name) `cmd` gives under a key that names objects, at
+/// any depth (nested arguments such as placement targets or selectors).
+pub(super) fn named_objects(cmd: &Command) -> Vec<(String, String)> {
+    const KEYS: &[&str] = &[
+        "object", "objects", "target", "with", "from", "to", "ground", "source", "skeleton",
+        "against", "on",
+    ];
+    fn walk(v: &Value, out: &mut Vec<(String, String)>) {
+        match v {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if KEYS.contains(&k.as_str()) {
+                        match v {
+                            Value::String(s) => out.push((k.clone(), s.clone())),
+                            Value::Array(a) => out.extend(
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(|s| (k.clone(), s.to_string())),
+                            ),
+                            _ => {}
+                        }
+                    }
+                    walk(v, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let v = serde_json::to_value(cmd).unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    walk(&v, &mut out);
+    out
+}
+
+/// The object an undo item is about (one-object items only).
+fn item_object(s: &Saved) -> Option<&str> {
+    match s {
+        Saved::Object { name, .. }
+        | Saved::Positions { name, .. }
+        | Saved::Modifiers { name, .. }
+        | Saved::Pose { name, .. }
+        | Saved::ShapeKeys { name, .. }
+        | Saved::Node { name, .. }
+        | Saved::Visibility { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+const LINK_HINT: &str = "make_single_user gives the object a mesh of its own";
+
+impl SessionObject {
+    /// The object's place in the scene graph (`None`: a root at the scene
+    /// origin with its own mesh).
+    pub fn node(&self) -> Option<&ObjectNode> {
+        self.node.as_deref()
+    }
+
+    /// The object's transform in the scene.
+    pub fn frame(&self) -> Affine {
+        self.node.as_ref().map_or(Affine::IDENTITY, |n| n.frame)
+    }
+
+    /// What the object holds.
+    pub fn content(&self) -> &ObjectContent {
+        const MESH: ObjectContent = ObjectContent::Mesh;
+        self.node.as_ref().map_or(&MESH, |n| &n.content)
+    }
+
+    /// An empty, camera or light: no mesh at all.
+    pub fn is_node_only(&self) -> bool {
+        matches!(
+            self.content(),
+            ObjectContent::Empty | ObjectContent::Camera(_) | ObjectContent::Light(_)
+        )
+    }
+
+    /// The shared mesh and, for a scatter set, its copies.
+    pub(super) fn shared(&self) -> Option<(&Arc<SharedMesh>, Option<&Arc<Vec<Trs>>>)> {
+        match self.content() {
+            ObjectContent::Linked { shared, items, .. } => Some((shared, items.as_ref())),
+            _ => None,
+        }
+    }
+
+    /// The object's mesh in scene space, before modifiers: borrowed for a
+    /// plain object, built for a linked duplicate or a scatter set.
+    pub fn world_mesh(&self) -> Cow<'_, Mesh> {
+        match self.shared() {
+            None => Cow::Borrowed(&self.mesh),
+            Some((s, None)) => {
+                let mut m = s.mesh.clone();
+                transform_mesh(&mut m, &self.frame());
+                Cow::Owned(m)
+            }
+            Some((s, Some(items))) => {
+                let f = self.frame();
+                let xs: Vec<Affine> = items.iter().map(|x| f.mul(&Affine::from_trs(x))).collect();
+                Cow::Owned(replicate(&s.mesh, &xs).unwrap_or_default())
+            }
+        }
+    }
+
+    /// The mesh as stored: the shared one, in the object's space, for a
+    /// linked duplicate or a scatter set, else [`SessionObject::mesh`].
+    pub fn stored_mesh(&self) -> &Mesh {
+        self.shared().map_or(&self.mesh, |(s, _)| &s.mesh)
+    }
+
+    /// Faces of [`SessionObject::world_mesh`], without building it.
+    pub(super) fn world_faces(&self) -> u64 {
+        match self.shared() {
+            None => self.mesh.num_faces() as u64,
+            Some((s, items)) => {
+                (s.mesh.num_faces() as u64).saturating_mul(items.map_or(1, |x| x.len() as u64))
+            }
+        }
+    }
+
+    /// Stats of a linked object (for a scatter set: totals over its copies
+    /// and a box around each copy's box) without building its mesh.
+    pub(super) fn shared_stats(&self) -> Option<Stats> {
+        let (s, items) = self.shared()?;
+        let Some(items) = items else {
+            return Some(mesh_stats(&self.world_mesh()));
+        };
+        let one = mesh_stats(&s.mesh);
+        let n = items.len();
+        Some(Stats {
+            tris: one.tris * n,
+            vertices: one.vertices * n,
+            faces: one.faces.map(|f| f * n),
+            bbox: self.set_bounds().map(bbox_info),
+            ..Default::default()
+        })
+    }
+
+    /// A scatter set's box: around each copy's transformed box.
+    pub(super) fn set_bounds(&self) -> Option<Aabb> {
+        let (s, items) = self.shared()?;
+        let b = s.mesh.bounding_box()?;
+        let f = self.frame();
+        let corner = |k: usize| {
+            [0, 1, 2].map(|a| if k >> a & 1 == 0 { b.min[a] } else { b.max[a] })
+        };
+        let one = [Trs::IDENTITY];
+        let xs: &[Trs] = items.map_or(&one, |x| x.as_slice());
+        Aabb::from_points(xs.iter().flat_map(|x| {
+            let a = f.mul(&Affine::from_trs(x));
+            (0..8).map(move |k| a.point(corner(k)))
+        }))
+    }
+}
+
+impl Session {
+    /// True when any object is not a plain mesh.
+    fn has_node_content(&self) -> bool {
+        self.objects
+            .iter()
+            .any(|o| !matches!(o.content(), ObjectContent::Mesh))
+    }
+
+    /// Object names in `names` (checked, each once, in order).
+    pub(super) fn name_list(&self, field: &str, names: &NameList) -> Result<Vec<usize>, CommandError> {
+        let mut out: Vec<usize> = match names {
+            NameList::One(n) if n == "*" => (0..self.objects.len()).collect(),
+            NameList::One(n) => vec![self.require(n)?],
+            NameList::Many(ns) => ns.iter().map(|n| self.require(n)).collect::<Result<_, _>>()?,
+        };
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|i| seen.insert(*i));
+        if out.is_empty() {
+            return Err(CommandError::invalid(field, "names no object"));
+        }
+        Ok(out)
+    }
+
+    fn save_node(&self, tx: &mut Vec<Saved>, idx: usize) {
+        let o = &self.objects[idx];
+        tx.push(Saved::Node {
+            name: o.name.clone(),
+            node: o.node.clone(),
+        });
+    }
+
+    /// The object's node for writing (added when it has none); saved first.
+    fn node_mut(&mut self, tx: &mut Vec<Saved>, idx: usize) -> &mut ObjectNode {
+        self.save_node(tx, idx);
+        self.obj_mut(idx).node.get_or_insert_with(Default::default)
+    }
+
+    // ----- linked objects around a command ------------------------------
+
+    /// Refuses commands that need faces on empties, cameras and lights, and
+    /// swaps every linked object `cmd` names (all of them for a command
+    /// that reads the whole scene) for a plain scene-space copy.
+    pub(super) fn lift_links(&mut self, cmd: &Command) -> Result<Vec<Lifted>, CommandError> {
+        if !self.has_node_content() {
+            return Ok(Vec::new());
+        }
+        // These read the scene graph themselves.
+        let native = matches!(
+            cmd,
+            Command::DeleteObject { .. }
+                | Command::RenameObject { .. }
+                | Command::SetVisibility { .. }
+                | Command::Duplicate { .. }
+                | Command::Parent { .. }
+                | Command::Unparent { .. }
+                | Command::AddEmpty { .. }
+                | Command::SetTransform { .. }
+                | Command::SetOrigin { .. }
+                | Command::Collection { .. }
+                | Command::MakeSingleUser { .. }
+                | Command::SetLinkedEdit { .. }
+                | Command::SetCamera { .. }
+                | Command::SetLight { .. }
+                | Command::ExportGlb { .. }
+                | Command::ExportStl { .. }
+                | Command::ExportObj { .. }
+                | Command::ExportPly { .. }
+                | Command::Export3mf { .. }
+                | Command::Checkpoint { .. }
+                | Command::Restore { .. }
+                | Command::DropCheckpoint { .. }
+                | Command::ListCheckpoints {}
+                | Command::SetLimits { .. }
+                | Command::Undo { .. }
+                | Command::Redo { .. }
+                | Command::Query { .. }
+        );
+        if native {
+            return Ok(Vec::new());
+        }
+        if let Command::Transform { object, target, faces, vertices, .. } = cmd {
+            if self.object(object).is_some_and(|o| whole_frame(o, target, faces, vertices)) {
+                return Ok(Vec::new());
+            }
+        }
+        let op = cmd.op_name();
+        let mut idx: Vec<(String, usize)> = Vec::new();
+        for (k, n) in named_objects(cmd) {
+            // `scatter` shares its sources' meshes.
+            if matches!(cmd, Command::Scatter { .. }) && k != "on" {
+                continue;
+            }
+            let Some(i) = self.find(&n) else { continue };
+            let o = &self.objects[i];
+            if o.is_node_only() && k != "skeleton" {
+                let kind = o.content().kind();
+                return Err(CommandError::invalid_with(
+                    &k,
+                    format!("'{n}' is {} {kind}; {op} works on meshes", article(kind)),
+                    "a mesh object",
+                    "empties, cameras and lights take set_transform, transform, parent, collection, duplicate, rename_object, set_visibility and delete_object",
+                ));
+            }
+            if o.shared().is_some() {
+                idx.push((k, i));
+            }
+        }
+        // Commands that read every object when none is named.
+        let whole_scene = matches!(
+            cmd,
+            Command::CheckContacts { .. }
+                | Command::BakeAo { .. }
+                | Command::BakeNormal { .. }
+                | Command::BakeCurvature { .. }
+                | Command::BakeThickness { .. }
+                | Command::BakeLightmap { .. }
+        );
+        let named = idx.len();
+        if whole_scene {
+            for i in 0..self.objects.len() {
+                if self.objects[i].shared().is_some() {
+                    idx.push(("objects".into(), i));
+                }
+            }
+        }
+        let limit = self.max_faces();
+        let mut out: Vec<Lifted> = Vec::new();
+        for (at, (k, i)) in idx.into_iter().enumerate() {
+            let orig = &self.objects[i];
+            if out.iter().any(|l| l.index == i) {
+                continue;
+            }
+            let faces = orig.world_faces();
+            if faces > limit && orig.shared().is_some_and(|(_, items)| items.is_some()) {
+                if at >= named {
+                    continue; // read as empty: too large to build
+                }
+                let name = orig.name.clone();
+                self.restore_lifted(out);
+                return Err(CommandError::invalid_with(
+                    &k,
+                    format!("'{name}' is a set of instances with {faces} faces together, over max_faces {limit}; {op} needs them as one mesh"),
+                    format!("at most {limit} faces"),
+                    "work on the source object instead, scatter fewer copies, or raise max_faces with set_limits",
+                ));
+            }
+            let mut plain = SessionObject::clone(orig);
+            plain.mesh = orig.world_mesh().into_owned();
+            plain.uv0_generated = orig.shared().is_some_and(|(s, _)| s.uv0_generated);
+            if let Some(n) = &mut plain.node {
+                n.content = ObjectContent::Mesh;
+            }
+            plain.gen = Gen::fresh();
+            let plain = Arc::new(plain);
+            let orig = std::mem::replace(&mut self.objects[i], Arc::clone(&plain));
+            out.push(Lifted { name: orig.name.clone(), index: i, orig, plain });
+        }
+        Ok(out)
+    }
+
+    /// Puts lifted objects back (after an error, with `tx` rolled back).
+    pub(super) fn restore_lifted(&mut self, lifted: Vec<Lifted>) {
+        for l in lifted {
+            if let Some(i) = self.find(&l.name) {
+                self.objects[i] = l.orig;
+            }
+        }
+    }
+
+    /// After a command: links lifted objects again (or applies their edit),
+    /// moves the frames and children of moved objects, and frees children
+    /// of deleted ones.
+    pub(super) fn settle_scene(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        r: &mut CommandResult,
+        lifted: &[Lifted],
+    ) -> Result<(), CommandError> {
+        let moves = std::mem::take(&mut self.moves);
+        let mut edited: Vec<(*const SharedMesh, String)> = Vec::new();
+        for l in lifted {
+            self.settle_link(tx, r, l, moves.iter().any(|(n, _)| *n == l.name), &mut edited)?;
+        }
+        if self.objects.iter().all(|o| o.node.is_none()) {
+            return Ok(());
+        }
+        // Moves: the frame follows, and so does everything below it.
+        let movers: Vec<String> = moves.iter().map(|(n, _)| n.clone()).collect();
+        for (name, a) in moves {
+            let Some(i) = self.find(&name) else { continue };
+            if self.objects[i].node.is_some() {
+                let n = self.node_mut(tx, i);
+                n.frame = a.mul(&n.frame);
+            }
+            self.move_children(tx, r, &name, &a, &movers);
+        }
+        // Parents that no longer exist.
+        let names: std::collections::HashSet<&str> =
+            self.objects.iter().map(|o| o.name.as_str()).collect();
+        let orphans: Vec<usize> = (0..self.objects.len())
+            .filter(|&i| {
+                self.objects[i]
+                    .node()
+                    .and_then(|n| n.parent.as_deref())
+                    .is_some_and(|p| !names.contains(p))
+            })
+            .collect();
+        if !orphans.is_empty() {
+            let mut list = Vec::new();
+            for i in orphans {
+                self.node_mut(tx, i).parent = None;
+                list.push(self.objects[i].name.clone());
+            }
+            r.warnings.push(format!(
+                "the parent of {} is gone; now without a parent, in place",
+                quoted(&list)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Decides what a command did to one lifted object.
+    fn settle_link(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        r: &mut CommandResult,
+        l: &Lifted,
+        moved: bool,
+        edited: &mut Vec<(*const SharedMesh, String)>,
+    ) -> Result<(), CommandError> {
+        // Undo goes back to the link, not to the plain copy.
+        for s in tx.iter_mut() {
+            if let Saved::Object { state: Some(a), .. } = s {
+                if Arc::ptr_eq(a, &l.plain) {
+                    *a = Arc::clone(&l.orig);
+                }
+            }
+        }
+        let Some(i) = self.find(&l.name) else {
+            tx.retain(|s| match s {
+                Saved::Object { .. } => true,
+                s => item_object(s) != Some(l.name.as_str()),
+            });
+            return Ok(());
+        };
+        if Arc::ptr_eq(&self.objects[i], &l.plain) {
+            self.objects[i] = Arc::clone(&l.orig);
+            return Ok(());
+        }
+        let saves = tx
+            .iter()
+            .filter(|s| matches!(s, Saved::Object { name, .. } if *name == l.name))
+            .count();
+        if saves > 1 {
+            // Removed and made anew under the same name (a join): a new
+            // object, not an edit of the link.
+            return Ok(());
+        }
+        // One undo item for the object: back to the link.
+        let first = tx
+            .iter()
+            .position(|s| item_object(s) == Some(l.name.as_str()));
+        let mut index = l.index;
+        if let Some(at) = first {
+            for s in &tx[at..] {
+                if let Saved::Object { name, index: k, .. } = s {
+                    if *name == l.name {
+                        index = *k;
+                    }
+                }
+            }
+        }
+        let mut k = 0;
+        tx.retain(|s| {
+            let keep = item_object(s) != Some(l.name.as_str());
+            k += 1;
+            keep || first == Some(k - 1)
+        });
+        let undo = Saved::Object {
+            name: l.name.clone(),
+            index,
+            state: Some(Arc::clone(&l.orig)),
+        };
+        match first {
+            Some(at) => tx[at] = undo,
+            None => tx.push(undo),
+        }
+
+        let ObjectContent::Linked { shared, items, on_edit } = l.orig.content().clone() else {
+            unreachable!("only linked objects are lifted")
+        };
+        let cur = &self.objects[i];
+        let own = if !cur.modifiers.is_empty() {
+            Some("modifiers")
+        } else if cur.skeleton.is_some() {
+            Some("a skin")
+        } else if !cur.shape_keys.is_empty() {
+            Some("shape keys")
+        } else if cur.pose.is_some() {
+            Some("a pose")
+        } else {
+            None
+        };
+        if let Some(what) = own {
+            if on_edit == LinkedEdit::SingleUser && items.is_none() {
+                r.warnings.push(format!("'{}' now has a mesh of its own (it was linked)", l.name));
+                return Ok(());
+            }
+            return Err(CommandError::invalid_with(
+                "object",
+                format!("'{}' shares its mesh with other objects, so it cannot have {what} of its own", l.name),
+                "an object with its own mesh",
+                LINK_HINT,
+            ));
+        }
+        let same = moved || cur.mesh == l.plain.mesh;
+        if !same {
+            if items.is_some() {
+                return Err(CommandError::invalid_with(
+                    "object",
+                    format!("'{}' is a set of instances; their mesh cannot be edited through it", l.name),
+                    "an object with its own mesh",
+                    "edit the source object if it is linked, or make_single_user to turn the set into one real mesh",
+                ));
+            }
+            if on_edit == LinkedEdit::SingleUser {
+                r.warnings.push(format!("'{}' now has a mesh of its own (it was linked)", l.name));
+                return Ok(());
+            }
+            return self.edit_shared(tx, r, i, l, &shared, edited);
+        }
+        let o = self.obj_mut(i);
+        o.mesh = Mesh::default();
+        o.uv0_generated = false;
+        let n = o.node.get_or_insert_with(Default::default);
+        n.content = ObjectContent::Linked { shared, items, on_edit };
+        Ok(())
+    }
+
+    /// Writes an edited plain copy back to the shared mesh, for every user.
+    fn edit_shared(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        r: &mut CommandResult,
+        i: usize,
+        l: &Lifted,
+        shared: &Arc<SharedMesh>,
+        edited: &mut Vec<(*const SharedMesh, String)>,
+    ) -> Result<(), CommandError> {
+        let key = Arc::as_ptr(shared);
+        if let Some((_, other)) = edited.iter().find(|(p, _)| *p == key) {
+            return Err(CommandError::invalid_with(
+                "objects",
+                format!("'{other}' and '{}' share one mesh, and this command edits both", l.name),
+                "one of them, or objects with their own mesh",
+                LINK_HINT,
+            ));
+        }
+        edited.push((key, l.name.clone()));
+        let inv = l.orig.frame().inverse().expect("frames are invertible");
+        let o = self.obj_mut(i);
+        let world = std::mem::take(&mut o.mesh);
+        let uv0_generated = std::mem::take(&mut o.uv0_generated);
+        let mut mesh = world.clone();
+        transform_mesh(&mut mesh, &inv);
+        // Vertices the edit left alone keep their exact shared position.
+        let (was, old) = (l.plain.mesh.positions(), shared.mesh.positions());
+        for ((p, w), (a, b)) in mesh
+            .positions_mut()
+            .iter_mut()
+            .zip(world.positions())
+            .zip(was.iter().zip(old))
+        {
+            if w == a {
+                *p = *b;
+            }
+        }
+        let new = Arc::new(SharedMesh { mesh, uv0_generated });
+        let same_ids = new.mesh.vertex_slots() == shared.mesh.vertex_slots()
+            && new.mesh.face_slots() == shared.mesh.face_slots();
+        let mut others = Vec::new();
+        for k in 0..self.objects.len() {
+            let uses = k == i
+                || self.objects[k].shared().is_some_and(|(s, _)| Arc::ptr_eq(s, shared));
+            if !uses {
+                continue;
+            }
+            if k != i {
+                let name = self.objects[k].name.clone();
+                self.save_object(tx, &name);
+                others.push(name);
+            }
+            let (_, items) = match l.orig.shared() {
+                Some(x) if k == i => x,
+                _ => self.objects[k].shared().expect("uses it"),
+            };
+            let items = items.cloned();
+            let o = self.obj_mut(k);
+            if k != i && !same_ids {
+                o.selection = Selection::empty();
+            }
+            let n = o.node.get_or_insert_with(Default::default);
+            let on_edit = match &n.content {
+                ObjectContent::Linked { on_edit, .. } => *on_edit,
+                _ => LinkedEdit::All,
+            };
+            n.content = ObjectContent::Linked { shared: Arc::clone(&new), items, on_edit };
+        }
+        if !others.is_empty() {
+            r.warnings.push(format!(
+                "'{}' shares its mesh: {} changed too (make_single_user first to edit it alone)",
+                l.name,
+                quoted(&others)
+            ));
+            for n in others {
+                if !r.changed_objects.contains(&n) {
+                    r.changed_objects.push(n);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ----- moving -------------------------------------------------------
+
+    /// Direct children of `name`.
+    fn children(&self, name: &str) -> Vec<usize> {
+        (0..self.objects.len())
+            .filter(|&i| self.objects[i].node().is_some_and(|n| n.parent.as_deref() == Some(name)))
+            .collect()
+    }
+
+    /// Moves everything below `name` by `a`, except `movers` (moved by the
+    /// command itself) and what is below them.
+    fn move_children(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        r: &mut CommandResult,
+        name: &str,
+        a: &Affine,
+        movers: &[String],
+    ) {
+        let mut stack = self.children(name);
+        while let Some(i) = stack.pop() {
+            let n = self.objects[i].name.clone();
+            if movers.contains(&n) {
+                continue;
+            }
+            stack.extend(self.children(&n));
+            self.move_one(tx, i, a);
+            if !r.changed_objects.contains(&n) {
+                r.changed_objects.push(n);
+            }
+        }
+    }
+
+    /// Moves one object (its mesh and its frame), not its children.
+    fn move_one(&mut self, tx: &mut Vec<Saved>, i: usize, a: &Affine) {
+        if matches!(self.objects[i].content(), ObjectContent::Mesh) {
+            let name = self.objects[i].name.clone();
+            self.save_object(tx, &name);
+            let o = self.obj_mut(i);
+            transform_mesh(&mut o.mesh, a);
+            if let Some(n) = &mut o.node {
+                n.frame = a.mul(&n.frame);
+            }
+        } else {
+            let n = self.node_mut(tx, i);
+            n.frame = a.mul(&n.frame);
+        }
+    }
+
+    /// Gives object `i` the frame `to`, moving its mesh and children.
+    fn set_frame(&mut self, tx: &mut Vec<Saved>, r: &mut CommandResult, i: usize, to: Affine) {
+        if self.objects[i].node.is_none() {
+            self.node_mut(tx, i);
+        }
+        let from = self.objects[i].frame();
+        if from != to {
+            let a = to.mul(&from.inverse().expect("frames are invertible"));
+            let name = self.objects[i].name.clone();
+            if !(a.m == Affine::IDENTITY.m && a.t == [0.0; 3]) {
+                self.move_one(tx, i, &a);
+                self.move_children(tx, r, &name, &a, &[]);
+            }
+            // The exact frame asked for, not the product's rounding.
+            self.node_mut(tx, i).frame = to;
+        }
+    }
+
+    fn parent_frame(&self, i: usize) -> Affine {
+        self.objects[i]
+            .node()
+            .and_then(|n| n.parent.as_deref())
+            .and_then(|p| self.object(p))
+            .map_or(Affine::IDENTITY, SessionObject::frame)
+    }
+
+    fn local_of(&self, i: usize) -> Affine {
+        let p = self.parent_frame(i);
+        let f = self.objects[i].frame();
+        if p.is_identity() {
+            f
+        } else {
+            p.inverse().expect("frames are invertible").mul(&f)
+        }
+    }
+
+    // ----- commands -----------------------------------------------------
+
+    fn scene_result(&self, op: &str, i: usize) -> CommandResult {
+        let mut r = self.base_result(op, i);
+        r.node = Some(self.node_info(i));
+        r.changed_objects = vec![self.objects[i].name.clone()];
+        r
+    }
+
+    /// `None` for `Ok`; frames must stay finite, within range and invertible.
+    fn check_frame(&self, field: &str, f: &Affine) -> Result<(), CommandError> {
+        let far = f.t.iter().any(|x| x.is_nan() || x.abs() > crate::MAX_COORDINATE as f64);
+        if far || !f.is_finite() || f.inverse().is_none_or(|i| !i.is_finite()) {
+            return Err(CommandError::invalid_with(
+                field,
+                "gives a transform that is not finite, is flat, or leaves ±1e9",
+                "positions within ±1e9 and non-zero scales",
+                COORD_HINT,
+            ));
+        }
+        Ok(())
+    }
+
+    /// `parent` / `unparent`.
+    pub(super) fn set_parent(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        objects: NameList,
+        to: Option<String>,
+        keep_world: bool,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.name_list("objects", &objects)?;
+        let hair = |i: usize| self.objects[i].hair.is_some();
+        if let Some(&i) = idx.iter().find(|&&i| to.is_some() && hair(i)) {
+            return Err(CommandError::invalid_with(
+                "objects",
+                format!("'{}' is a hair object, which cannot be moved by a parent", self.objects[i].name),
+                "meshes, empties, cameras or lights",
+                "",
+            ));
+        }
+        if let Some(p) = &to {
+            let pi = self.require(p)?;
+            if hair(pi) {
+                return Err(CommandError::invalid("to", format!("'{p}' is a hair object, which has no transform")));
+            }
+            // Up from the new parent: none of the children may be on the way.
+            let mut at = Some(pi);
+            let mut steps = 0;
+            while let Some(k) = at {
+                if idx.contains(&k) {
+                    let c = &self.objects[k].name;
+                    let why = if k == pi {
+                        format!("'{c}' cannot be its own parent")
+                    } else {
+                        format!("'{p}' is already below '{c}': that would be a cycle")
+                    };
+                    return Err(CommandError::invalid_with(
+                        "to",
+                        why,
+                        "an object that is not below any of the children",
+                        "unparent it first",
+                    ));
+                }
+                steps += 1;
+                if steps > self.objects.len() {
+                    break;
+                }
+                at = self.objects[k].node().and_then(|n| n.parent.as_deref()).and_then(|n| self.find(n));
+            }
+        }
+        let mut r = CommandResult::default();
+        let mut names = Vec::new();
+        // From here on the parent's own moves are followed.
+        if let Some(pi) = to.as_deref().and_then(|p| self.find(p)) {
+            if self.objects[pi].node.is_none() {
+                self.node_mut(tx, pi);
+            }
+        }
+        for &i in &idx {
+            let local = self.local_of(i);
+            self.node_mut(tx, i).parent = to.clone();
+            if !keep_world {
+                let f = self.parent_frame(i).mul(&local);
+                self.check_frame("keep_world", &f)?;
+                self.set_frame(tx, &mut r, i, f);
+            }
+            names.push(self.objects[i].name.clone());
+        }
+        let mut res = self.scene_result(op, idx[0]);
+        for n in names.into_iter().chain(r.changed_objects) {
+            if !res.changed_objects.contains(&n) {
+                res.changed_objects.push(n);
+            }
+        }
+        Ok(res)
+    }
+
+    /// A new object without a mesh.
+    fn insert_node(&mut self, tx: &mut Vec<Saved>, name: String, node: ObjectNode) -> usize {
+        self.insert_new_object(tx, name, Mesh::default(), None);
+        let i = self.objects.len() - 1;
+        self.obj_mut(i).node = Some(Box::new(node));
+        i
+    }
+
+    fn new_or_unique(&self, name: Option<String>, base: &str) -> Result<String, CommandError> {
+        match name {
+            Some(n) => self.check_new_name(&n).map(|()| n),
+            None => Ok(self.unique_name(base)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_empty(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        name: Option<String>,
+        translate: Option<[f32; 3]>,
+        rotate_deg: Option<[f32; 3]>,
+        scl: Option<ScaleArg>,
+        parent: Option<String>,
+    ) -> Result<CommandResult, CommandError> {
+        let name = self.new_or_unique(name, "empty")?;
+        let t = finite3("translate", translate.unwrap_or_default())?;
+        let r = angles3("rotate_deg", rotate_deg.unwrap_or_default())?;
+        let s = finite3("scale", scl.map_or([1.0; 3], ScaleArg::factors))?;
+        check_scale(s)?;
+        let mut frame = trs_affine(d3(t), r, d3(s));
+        if let Some(p) = &parent {
+            let pi = self.require(p)?;
+            if self.objects[pi].hair.is_some() {
+                return Err(CommandError::invalid("parent", format!("'{p}' is a hair object, which has no transform")));
+            }
+            frame = self.objects[pi].frame().mul(&frame);
+            if self.objects[pi].node.is_none() {
+                self.node_mut(tx, pi);
+            }
+        }
+        self.check_frame("translate", &frame)?;
+        let i = self.insert_node(
+            tx,
+            name.clone(),
+            ObjectNode { parent, frame, content: ObjectContent::Empty, ..Default::default() },
+        );
+        let mut res = self.scene_result(op, i);
+        res.created_objects = vec![name];
+        Ok(res)
+    }
+
+    fn require_movable(&self, name: &str) -> Result<usize, CommandError> {
+        let i = self.require(name)?;
+        if self.objects[i].hair.is_some() {
+            return Err(CommandError::invalid_with(
+                "object",
+                format!("'{name}' is a hair object, which has no transform"),
+                "a mesh, empty, camera or light",
+                "",
+            ));
+        }
+        Ok(i)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_transform(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        translate: Option<[f32; 3]>,
+        rotate_deg: Option<[f32; 3]>,
+        quaternion: Option<[f32; 4]>,
+        scl: Option<ScaleArg>,
+        space: TransformSpace,
+    ) -> Result<CommandResult, CommandError> {
+        let i = self.require_movable(&object)?;
+        if rotate_deg.is_some() && quaternion.is_some() {
+            return Err(CommandError::invalid("quaternion", "give rotate_deg or quaternion, not both"));
+        }
+        if translate.is_none() && rotate_deg.is_none() && quaternion.is_none() && scl.is_none() {
+            return Err(CommandError::invalid(
+                "translate",
+                "give at least one of translate, rotate_deg, quaternion, scale",
+            ));
+        }
+        let cur = match space {
+            TransformSpace::Local => self.local_of(i),
+            TransformSpace::World => self.objects[i].frame(),
+        };
+        let mut new = cur;
+        if rotate_deg.is_some() || quaternion.is_some() || scl.is_some() {
+            let (now, _) = cur.decompose();
+            let s = match scl {
+                Some(s) => finite3("scale", s.factors())?,
+                None => now.scale,
+            };
+            check_scale(s)?;
+            new = match (rotate_deg, quaternion) {
+                (Some(r), _) => trs_affine([0.0; 3], angles3("rotate_deg", r)?, d3(s)),
+                (None, q) => {
+                    let q = q.unwrap_or(now.rotation);
+                    let l: f32 = q.iter().map(|x| x * x).sum();
+                    if !(l.is_finite() && (0.25..=4.0).contains(&l)) {
+                        return Err(CommandError::invalid_with(
+                            "quaternion",
+                            "must be a unit quaternion [x, y, z, w]",
+                            "length 1",
+                            "no rotation is [0, 0, 0, 1]",
+                        ));
+                    }
+                    Affine::from_trs(&Trs { translation: [0.0; 3], rotation: q, scale: s })
+                }
+            };
+        }
+        new.t = match translate {
+            Some(t) => d3(finite3("translate", t)?),
+            None => cur.t,
+        };
+        if space == TransformSpace::Local {
+            new = self.parent_frame(i).mul(&new);
+        }
+        self.check_frame("translate", &new)?;
+        let mut r = CommandResult::default();
+        self.set_frame(tx, &mut r, i, new);
+        let mut res = self.scene_result(op, i);
+        res.changed_objects.extend(r.changed_objects);
+        Ok(res)
+    }
+
+    pub(super) fn set_origin(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        to: OriginArg,
+        reset_axes: bool,
+    ) -> Result<CommandResult, CommandError> {
+        let i = self.require_movable(&object)?;
+        let o = &self.objects[i];
+        let at = match to {
+            OriginArg::Point(p) => finite3("to", p)?,
+            OriginArg::Named(OriginKind::World) => [0.0; 3],
+            OriginArg::Named(k) => {
+                let m = o.world_mesh();
+                let Some(b) = m.bounding_box() else {
+                    return Err(CommandError::invalid_with(
+                        "to",
+                        format!("'{object}' has no geometry to take a point from"),
+                        "a point [x, y, z] or \"world\"",
+                        "set_transform moves an empty, camera or light",
+                    ));
+                };
+                match k {
+                    OriginKind::Centroid => vertex_mean(&m),
+                    OriginKind::BboxCenter => b.center(),
+                    _ => [b.center()[0], b.min[1], b.center()[2]],
+                }
+            }
+        };
+        let old = o.frame();
+        let mut new = if reset_axes { Affine::IDENTITY } else { old };
+        new.t = d3(at);
+        self.check_frame("to", &new)?;
+        if o.is_node_only() {
+            return Err(CommandError::invalid_with(
+                "object",
+                format!("'{object}' is only a transform: moving its origin would move it"),
+                "an object with geometry",
+                "use set_transform",
+            ));
+        }
+        let mut warnings = Vec::new();
+        if let ObjectContent::Linked { shared, items, on_edit } = o.content().clone() {
+            // The local mesh (or the copies) take up the change.
+            let a = new.inverse().expect("checked").mul(&old);
+            let content = match items {
+                Some(items) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for x in items.iter() {
+                        let (t, err) = a.mul(&Affine::from_trs(x)).decompose();
+                        if err > SHEAR_TOLERANCE * 10.0 {
+                            return Err(CommandError::invalid_with(
+                                "reset_axes",
+                                "would shear the instances, which only have a position, rotation and scale",
+                                "false, or a uniform scale",
+                                "",
+                            ));
+                        }
+                        out.push(t);
+                    }
+                    ObjectContent::Linked { shared, items: Some(Arc::new(out)), on_edit }
+                }
+                None => {
+                    let mut mesh = shared.mesh.clone();
+                    transform_mesh(&mut mesh, &a);
+                    let users = self.users(&shared);
+                    if users > 1 {
+                        warnings.push(format!(
+                            "'{object}' no longer shares its mesh with {} other object(s): their origins stay",
+                            users - 1
+                        ));
+                    }
+                    let shared = Arc::new(SharedMesh { mesh, uv0_generated: shared.uv0_generated });
+                    ObjectContent::Linked { shared, items: None, on_edit }
+                }
+            };
+            self.save_object(tx, &object);
+            self.obj_mut(i).node.as_mut().expect("linked").content = content;
+        }
+        self.node_mut(tx, i).frame = new;
+        let mut res = self.scene_result(op, i);
+        res.warnings = warnings;
+        Ok(res)
+    }
+
+    /// Objects that use `shared`.
+    pub(super) fn users(&self, shared: &Arc<SharedMesh>) -> usize {
+        self.objects
+            .iter()
+            .filter(|o| o.shared().is_some_and(|(s, _)| Arc::ptr_eq(s, shared)))
+            .count()
+    }
+
+    pub(super) fn collection(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        name: String,
+        objects: NameList,
+        action: CollectionAction,
+    ) -> Result<CommandResult, CommandError> {
+        if name.trim().is_empty() {
+            return Err(CommandError::invalid("name", "must not be empty"));
+        }
+        let idx = self.name_list("objects", &objects)?;
+        let mut res = CommandResult { op: op.into(), ..Default::default() };
+        for i in idx {
+            let has = self.objects[i].node().is_some_and(|n| n.collections.contains(&name));
+            if has == (action == CollectionAction::Add) {
+                continue;
+            }
+            let n = self.node_mut(tx, i);
+            match action {
+                CollectionAction::Add => {
+                    n.collections.push(name.clone());
+                    n.collections.sort();
+                }
+                CollectionAction::Remove => n.collections.retain(|c| *c != name),
+            }
+            res.changed_objects.push(self.objects[i].name.clone());
+        }
+        if res.changed_objects.is_empty() {
+            res.warnings.push(format!(
+                "collection: every object is already {} '{name}'; nothing changed",
+                if action == CollectionAction::Add { "in" } else { "outside" }
+            ));
+        }
+        Ok(res)
+    }
+
+    // ----- linked duplicates --------------------------------------------
+
+    /// Makes plain object `i` a user of a shared mesh.
+    pub(super) fn share_mesh(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        i: usize,
+        on_edit: LinkedEdit,
+    ) -> Result<Arc<SharedMesh>, CommandError> {
+        if let Some((s, _)) = self.objects[i].shared() {
+            return Ok(Arc::clone(s));
+        }
+        let o = &self.objects[i];
+        let own = [
+            (o.hair.is_some(), "is a hair object"),
+            (o.is_node_only(), "has no mesh"),
+            (!o.modifiers.is_empty(), "has modifiers (apply_modifiers bakes them)"),
+            (o.skeleton.is_some(), "is skinned"),
+            (!o.shape_keys.is_empty(), "has shape keys"),
+            (o.pose.is_some(), "has a pose"),
+        ];
+        if let Some((_, why)) = own.iter().find(|x| x.0) {
+            return Err(CommandError::invalid_with(
+                "object",
+                format!("'{}' {why}, so its mesh cannot be shared", o.name),
+                "a plain mesh object",
+                "duplicate without linked makes an ordinary copy",
+            ));
+        }
+        let name = o.name.clone();
+        let inv = o.frame().inverse().expect("frames are invertible");
+        self.save_object(tx, &name);
+        let o = self.obj_mut(i);
+        let mut mesh = std::mem::take(&mut o.mesh);
+        transform_mesh(&mut mesh, &inv);
+        let shared = Arc::new(SharedMesh {
+            mesh,
+            uv0_generated: std::mem::take(&mut o.uv0_generated),
+        });
+        o.node.get_or_insert_with(Default::default).content = ObjectContent::Linked {
+            shared: Arc::clone(&shared),
+            items: None,
+            on_edit,
+        };
+        Ok(shared)
+    }
+
+    /// `duplicate` of a linked object, or with `linked`: the copy shares
+    /// the mesh. `None`: an ordinary copy.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn duplicate_node(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        idx: usize,
+        name: &str,
+        linked: bool,
+        on_edit: Option<LinkedEdit>,
+        xf: (Option<[f32; 3]>, Option<[f32; 3]>, Option<ScaleArg>, Option<Pivot>),
+    ) -> Result<Option<CommandResult>, CommandError> {
+        if on_edit.is_some() && !linked {
+            return Err(CommandError::invalid("on_edit", "only applies with linked true"));
+        }
+        let node_only = self.objects[idx].is_node_only();
+        let set = matches!(self.objects[idx].shared(), Some((_, Some(_))));
+        if !(linked || node_only || set) {
+            return Ok(None);
+        }
+        let object = self.objects[idx].name.clone();
+        if linked && !node_only {
+            self.share_mesh(tx, idx, on_edit.unwrap_or_default())?;
+            if let Some(e) = on_edit {
+                self.linked_edit(tx, idx, e);
+            }
+        }
+        let src = SessionObject::clone(&self.objects[idx]);
+        self.insert_object(tx, name.to_string(), Mesh::default(), None);
+        let new = self.objects.len() - 1;
+        let o = self.obj_mut(new);
+        o.node = src.node;
+        o.selection = src.selection;
+        o.hidden = src.hidden;
+        let mut warnings = Vec::new();
+        if xf.0.is_some() || xf.1.is_some() || xf.2.is_some() {
+            warnings = self.transform_frame(tx, op, new, xf.0, xf.1, xf.2, xf.3)?.warnings;
+        } else if xf.3.is_some() {
+            return Err(CommandError::invalid("pivot", "only applies with translate, rotate_deg or scale"));
+        }
+        let mut res = self.scene_result(op, new);
+        res.warnings = warnings;
+        res.created_objects = vec![name.to_string()];
+        if linked {
+            res.changed_objects.push(object);
+        }
+        Ok(Some(res))
+    }
+
+    /// `transform` of a whole object that keeps no vertices of its own.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn transform_frame(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        i: usize,
+        translate: Option<[f32; 3]>,
+        rotate_deg: Option<[f32; 3]>,
+        scl: Option<ScaleArg>,
+        pivot: Option<Pivot>,
+    ) -> Result<CommandResult, CommandError> {
+        if translate.is_none() && rotate_deg.is_none() && scl.is_none() {
+            return Err(CommandError::invalid(
+                "transform",
+                "give at least one of translate, rotate_deg, scale",
+            ));
+        }
+        let t = finite3("translate", translate.unwrap_or_default())?;
+        let r = angles3("rotate_deg", rotate_deg.unwrap_or_default())?;
+        let s = finite3("scale", scl.map_or([1.0; 3], ScaleArg::factors))?;
+        check_scale(s)?;
+        let o = &self.objects[i];
+        let linked = matches!(o.shared(), Some((_, None)));
+        let pv = match pivot.unwrap_or(Pivot::Named(PivotKind::Centroid)) {
+            Pivot::Point(p) => d3(finite3("pivot", p)?),
+            Pivot::Named(PivotKind::Origin) => [0.0; 3],
+            // Linked: as for a plain mesh. The rest turn about their origin.
+            Pivot::Named(k) if linked && (r != [0.0; 3] || s != [1.0; 3]) => {
+                let m = o.world_mesh();
+                d3(match k {
+                    PivotKind::BboxCenter => m.bounding_box().map_or([0.0; 3], |b| b.center()),
+                    _ => vertex_mean(&m),
+                })
+            }
+            _ => o.frame().t,
+        };
+        let mut a = trs_affine([0.0; 3], r, d3(s));
+        let back = a.vector(pv);
+        a.t = std::array::from_fn(|k| pv[k] - back[k] + t[k] as f64);
+        let f = a.mul(&o.frame());
+        self.check_frame("translate", &f)?;
+        let mut moved = CommandResult::default();
+        self.set_frame(tx, &mut moved, i, f);
+        let mut res = self.scene_result(op, i);
+        res.changed_objects.extend(moved.changed_objects);
+        Ok(res)
+    }
+
+    fn linked_edit(&mut self, tx: &mut Vec<Saved>, i: usize, to: LinkedEdit) -> Vec<String> {
+        let Some((s, _)) = self.objects[i].shared() else {
+            return Vec::new();
+        };
+        let s = Arc::clone(s);
+        let mut out = Vec::new();
+        for k in 0..self.objects.len() {
+            let uses = self.objects[k].shared().is_some_and(|(x, _)| Arc::ptr_eq(x, &s));
+            if !uses {
+                continue;
+            }
+            if let ObjectContent::Linked { on_edit, .. } = self.objects[k].content() {
+                if *on_edit == to {
+                    continue;
+                }
+            }
+            if let ObjectContent::Linked { on_edit, .. } = &mut self.node_mut(tx, k).content {
+                *on_edit = to;
+            }
+            out.push(self.objects[k].name.clone());
+        }
+        out
+    }
+
+    pub(super) fn set_linked_edit(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        on_edit: LinkedEdit,
+    ) -> Result<CommandResult, CommandError> {
+        let i = self.require(&object)?;
+        if self.objects[i].shared().is_none() {
+            return Err(CommandError::invalid_with(
+                "object",
+                format!("'{object}' does not share its mesh"),
+                "a linked duplicate",
+                "duplicate with \"linked\":true makes one",
+            ));
+        }
+        let changed = self.linked_edit(tx, i, on_edit);
+        let mut res = self.scene_result(op, i);
+        if changed.is_empty() {
+            res.warnings.push("set_linked_edit: already set; nothing changed".into());
+        }
+        res.changed_objects = changed;
+        Ok(res)
+    }
+
+    pub(super) fn make_single_user(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        objects: NameList,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.name_list("objects", &objects)?;
+        let mut res = CommandResult { op: op.into(), ..Default::default() };
+        for i in idx {
+            if self.objects[i].shared().is_none() {
+                continue;
+            }
+            self.check_budget_faces(
+                op,
+                self.objects[i].world_faces(),
+                Some("objects"),
+                "the copies together have too many faces for one mesh; raise max_faces with set_limits, or keep them as instances",
+            )?;
+            let name = self.objects[i].name.clone();
+            let mesh = self.objects[i].world_mesh().into_owned();
+            self.save_object(tx, &name);
+            let o = self.obj_mut(i);
+            o.uv0_generated = o.shared().is_some_and(|(s, _)| s.uv0_generated);
+            if matches!(o.shared(), Some((_, Some(_)))) {
+                o.selection = Selection::empty();
+            }
+            o.mesh = mesh;
+            o.node.as_mut().expect("linked").content = ObjectContent::Mesh;
+            res.changed_objects.push(name);
+        }
+        match res.changed_objects.as_slice() {
+            [] => res
+                .warnings
+                .push("make_single_user: every object already has its own mesh; nothing changed".into()),
+            [one] => {
+                let i = self.require(one)?;
+                res = self.scene_result(op, i);
+            }
+            _ => {}
+        }
+        Ok(res)
+    }
+
+    // ----- cameras and lights -------------------------------------------
+
+    /// The camera or light to change (index), or the name of a new one.
+    fn device(&self, name: Option<String>, kind: &str) -> Result<Result<usize, String>, CommandError> {
+        let Some(n) = name else {
+            return Ok(match self.find(kind) {
+                Some(i) if self.objects[i].content().kind() == kind => Ok(i),
+                _ => Err(self.unique_name(kind)),
+            });
+        };
+        match self.find(&n) {
+            Some(i) if self.objects[i].content().kind() == kind => Ok(Ok(i)),
+            Some(i) => Err(CommandError::invalid_with(
+                "name",
+                format!("'{n}' is {} {}, not a {kind}", article(self.kind_of(i)), self.kind_of(i)),
+                format!("a {kind}, or a new name"),
+                "",
+            )),
+            None => self.check_new_name(&n).map(|()| Err(n)),
+        }
+    }
+
+    pub(super) fn kind_of(&self, i: usize) -> &'static str {
+        if self.objects[i].hair.is_some() {
+            "hair"
+        } else {
+            self.objects[i].content().kind()
+        }
+    }
+
+    fn put_device(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        at: Result<usize, String>,
+        content: ObjectContent,
+        translate: Option<[f32; 3]>,
+        rotate_deg: Option<[f32; 3]>,
+        target: Option<[f32; 3]>,
+    ) -> Result<CommandResult, CommandError> {
+        if rotate_deg.is_some() && target.is_some() {
+            return Err(CommandError::invalid("look_at", "give rotate_deg or look_at, not both"));
+        }
+        let mut f = match &at {
+            Ok(i) => self.objects[*i].frame(),
+            Err(_) => Affine::IDENTITY,
+        };
+        if let Some(t) = translate {
+            f.t = d3(finite3("translate", t)?);
+        }
+        if let Some(r) = rotate_deg {
+            f.m = trs_affine([0.0; 3], angles3("rotate_deg", r)?, [1.0; 3]).m;
+        }
+        if let Some(p) = target {
+            f = look_at(f.t, d3(finite3("look_at", p)?)).ok_or_else(|| {
+                CommandError::invalid_with(
+                    "look_at",
+                    "is the object's own position",
+                    "another point",
+                    "give translate too, to move it away from there",
+                )
+            })?;
+        }
+        self.check_frame("translate", &f)?;
+        let mut moved = CommandResult::default();
+        let (i, new) = match at {
+            Ok(i) => {
+                self.set_frame(tx, &mut moved, i, f);
+                self.node_mut(tx, i).content = content;
+                (i, false)
+            }
+            Err(name) => (
+                self.insert_node(tx, name, ObjectNode { frame: f, content, ..Default::default() }),
+                true,
+            ),
+        };
+        let mut res = self.scene_result(op, i);
+        res.changed_objects.extend(moved.changed_objects);
+        if new {
+            res.created_objects = vec![self.objects[i].name.clone()];
+        }
+        Ok(res)
+    }
+
+    pub(super) fn set_camera(&mut self, tx: &mut Vec<Saved>, op: &str, cmd: Command) -> Result<CommandResult, CommandError> {
+        let Command::SetCamera {
+            name, projection, fov_deg, height, aspect, near, far, translate, rotate_deg, look_at,
+        } = cmd
+        else {
+            unreachable!("dispatched on SetCamera")
+        };
+        let at = self.device(name, "camera")?;
+        let old = at.as_ref().ok().map(|&i| match self.objects[i].content() {
+            ObjectContent::Camera(c) => *c,
+            _ => unreachable!("device checks the kind"),
+        });
+        let (was, o_near, o_far) = match old {
+            Some(Camera::Perspective { znear, zfar, .. }) => (Some(CameraProjection::Perspective), znear, zfar),
+            Some(Camera::Orthographic { znear, zfar, .. }) => (Some(CameraProjection::Orthographic), znear, Some(zfar)),
+            None => (None, 0.1, Some(1000.0)),
+        };
+        let proj = projection.or(was).unwrap_or(CameraProjection::Perspective);
+        let pos = |f: &str, v: Option<f32>| match v {
+            Some(x) if !(x.is_finite() && x > 0.0 && in_coord_range(x)) => Err(CommandError::invalid_with(
+                f,
+                format!("must be a positive number, got {x}"),
+                "> 0",
+                "",
+            )),
+            v => Ok(v),
+        };
+        let znear = pos("near", near)?.unwrap_or(o_near);
+        let zfar = pos("far", far)?.or(o_far);
+        if zfar.is_some_and(|f| f <= znear) {
+            return Err(CommandError::invalid_with(
+                "far",
+                format!("must be beyond near ({znear})"),
+                format!("> {znear}"),
+                "",
+            ));
+        }
+        let aspect = pos("aspect", aspect)?;
+        let height = pos("height", height)?;
+        let cam = match proj {
+            CameraProjection::Perspective => {
+                if height.is_some() {
+                    return Err(CommandError::invalid("height", "applies to an orthographic camera; use fov_deg"));
+                }
+                if let Some(d) = fov_deg {
+                    if !(d > 0.0 && d < 180.0) {
+                        return Err(CommandError::invalid_with("fov_deg", format!("must be between 0 and 180, got {d}"), "0..180, both excluded", "50 is a normal lens"));
+                    }
+                }
+                let (y, a) = match old {
+                    Some(Camera::Perspective { yfov, aspect, .. }) => (yfov, aspect),
+                    _ => (radians(50.0), None),
+                };
+                Camera::Perspective {
+                    yfov: fov_deg.map_or(y, radians),
+                    aspect: aspect.or(a),
+                    znear,
+                    zfar,
+                }
+            }
+            CameraProjection::Orthographic => {
+                if fov_deg.is_some() {
+                    return Err(CommandError::invalid("fov_deg", "applies to a perspective camera; use height"));
+                }
+                let (x, y) = match old {
+                    Some(Camera::Orthographic { xmag, ymag, .. }) => (xmag, ymag),
+                    _ => (2.5 * 16.0 / 9.0, 2.5),
+                };
+                let ymag = height.map_or(y, |h| h * 0.5);
+                Camera::Orthographic {
+                    xmag: ymag * aspect.unwrap_or(x / y),
+                    ymag,
+                    znear,
+                    zfar: zfar.unwrap_or(1000.0f32.max(znear * 2.0)),
+                }
+            }
+        };
+        self.put_device(tx, op, at, ObjectContent::Camera(cam), translate, rotate_deg, look_at)
+    }
+
+    pub(super) fn set_light(&mut self, tx: &mut Vec<Saved>, op: &str, cmd: Command) -> Result<CommandResult, CommandError> {
+        let Command::SetLight {
+            name, kind, color, intensity, range, angle_deg, blend, translate, rotate_deg, look_at,
+        } = cmd
+        else {
+            unreachable!("dispatched on SetLight")
+        };
+        let at = self.device(name, "light")?;
+        let old = at.as_ref().ok().map(|&i| match self.objects[i].content() {
+            ObjectContent::Light(l) => *l,
+            _ => unreachable!("device checks the kind"),
+        });
+        let was = old.map(|l| light_kind(&l));
+        let k = kind.or(was).unwrap_or(LightKindArg::Point);
+        let same = was == Some(k);
+        let color = match color {
+            Some(c) => {
+                if c.iter().any(|x| !(0.0..=1.0).contains(x)) {
+                    return Err(CommandError::invalid_with("color", "must be three numbers from 0 to 1", "0..=1 each", "use intensity for brightness"));
+                }
+                c
+            }
+            None => old.map_or([1.0; 3], |l| l.color),
+        };
+        let intensity = match intensity {
+            Some(x) if !(x.is_finite() && x >= 0.0) => {
+                return Err(CommandError::invalid_with("intensity", format!("must be >= 0, got {x}"), ">= 0", ""));
+            }
+            Some(x) => x,
+            None => match old {
+                Some(l) if same || !(k == LightKindArg::Sun || was == Some(LightKindArg::Sun)) => l.intensity,
+                _ if k == LightKindArg::Sun => 3.0,
+                _ => 100.0,
+            },
+        };
+        if k == LightKindArg::Sun && range.is_some() {
+            return Err(CommandError::invalid("range", "a sun has no range"));
+        }
+        if let Some(x) = range {
+            if !(x.is_finite() && x > 0.0) {
+                return Err(CommandError::invalid_with("range", format!("must be > 0, got {x}"), "> 0", ""));
+            }
+        }
+        if k != LightKindArg::Spot {
+            for (f, given) in [("angle_deg", angle_deg.is_some()), ("blend", blend.is_some())] {
+                if given {
+                    return Err(CommandError::invalid(f, "only applies to a spot light"));
+                }
+            }
+        }
+        let light = Light {
+            kind: match k {
+                LightKindArg::Sun => LightKind::Directional,
+                LightKindArg::Point => LightKind::Point,
+                LightKindArg::Spot => {
+                    if let Some(a) = angle_deg {
+                        if !(a > 0.0 && a <= 180.0) {
+                            return Err(CommandError::invalid_with("angle_deg", format!("must be above 0 and at most 180, got {a}"), "0..=180, 0 excluded", ""));
+                        }
+                    }
+                    if let Some(b) = blend {
+                        if !(0.0..=1.0).contains(&b) {
+                            return Err(CommandError::invalid_with("blend", format!("must be in 0..=1, got {b}"), "0..=1", ""));
+                        }
+                    }
+                    let (oi, oo) = match old.map(|l| l.kind) {
+                        Some(LightKind::Spot { inner, outer }) => (inner, outer),
+                        _ => (radians(22.5) * 0.85, radians(22.5)),
+                    };
+                    let outer = angle_deg.map_or(oo, |a| radians(a * 0.5));
+                    let b = blend.unwrap_or(1.0 - oi / oo);
+                    // glTF: inner strictly below outer.
+                    let inner = (outer * (1.0 - b)).min(outer * 0.999).max(0.0);
+                    LightKind::Spot { inner, outer }
+                }
+            },
+            color,
+            intensity,
+            range: if k == LightKindArg::Sun { None } else { range.or(old.and_then(|l| l.range)) },
+        };
+        self.put_device(tx, op, at, ObjectContent::Light(light), translate, rotate_deg, look_at)
+    }
+
+    // ----- reports ------------------------------------------------------
+
+    pub(super) fn node_info(&self, i: usize) -> NodeInfo {
+        let o = &self.objects[i];
+        let content = o.content();
+        let (mut users, mut on_edit, mut instances) = (None, None, None);
+        let device = match content {
+            ObjectContent::Linked { shared, items, on_edit: e } => {
+                users = Some(self.users(shared));
+                on_edit = Some(*e);
+                instances = items.as_ref().map(|x| x.len());
+                None
+            }
+            ObjectContent::Camera(c) => Some(camera_info(c)),
+            ObjectContent::Light(l) => Some(light_info(l)),
+            _ => None,
+        };
+        NodeInfo {
+            kind: self.kind_of(i),
+            parent: o.node().and_then(|n| n.parent.clone()),
+            children: self.children(&o.name).into_iter().map(|k| self.objects[k].name.clone()).collect(),
+            local: trs_info(&self.local_of(i)),
+            world: trs_info(&o.frame()),
+            collections: o.node().map_or(Vec::new(), |n| n.collections.clone()),
+            users,
+            on_edit,
+            instances,
+            device,
+        }
+    }
+
+    /// Children of `from` now name `to` as their parent (`rename_object`).
+    pub(super) fn rename_parent(&mut self, tx: &mut Vec<Saved>, from: &str, to: &str) {
+        for i in self.children(from) {
+            self.node_mut(tx, i).parent = Some(to.to_string());
+        }
+    }
+
+    /// Copies `from`'s parent, frame and collections to object `i` (just
+    /// made: covered by its own undo item).
+    pub(super) fn copy_placement(&mut self, from: &SessionObject, i: usize) {
+        if let Some(n) = from.node() {
+            self.obj_mut(i).node = Some(Box::new(ObjectNode {
+                content: ObjectContent::Mesh,
+                ..n.clone()
+            }));
+        }
+    }
+}
+
+/// `transform` moves the frame only: the whole of an object without
+/// vertices of its own.
+pub(super) fn whole_frame(
+    o: &SessionObject,
+    target: &Option<Target>,
+    faces: &Option<Vec<u32>>,
+    vertices: &Option<Vec<u32>>,
+) -> bool {
+    if matches!(o.content(), ObjectContent::Mesh) {
+        return false;
+    }
+    let whole = faces.is_none()
+        && vertices.is_none()
+        && match target {
+            Some(Target::Object) => true,
+            Some(Target::Selection) => false,
+            None => o.selection.is_empty(),
+        };
+    whole || o.is_node_only()
+}
+
+pub(super) fn vertex_mean(m: &Mesh) -> [f32; 3] {
+    let mut s = [0.0f64; 3];
+    let mut n = 0usize;
+    for v in m.vertices() {
+        let p = m.position(v);
+        (0..3).for_each(|k| s[k] += p[k] as f64);
+        n += 1;
+    }
+    s.map(|x| (x / n.max(1) as f64) as f32)
+}
+
+pub(super) fn article(word: &str) -> &'static str {
+    match word {
+        "instances" => "a set of",
+        "empty" => "an",
+        _ => "a",
+    }
+}
+
+/// `'a', 'b' and 3 more`.
+pub(super) fn quoted(names: &[String]) -> String {
+    let head: Vec<String> = names.iter().take(8).map(|n| format!("'{n}'")).collect();
+    match names.len().saturating_sub(8) {
+        0 => head.join(", "),
+        k => format!("{} and {k} more", head.join(", ")),
+    }
+}
+
+fn radians(deg: f32) -> f32 {
+    (deg as f64 * (std::f64::consts::PI / 180.0)) as f32
+}
+
+fn degrees(rad: f32) -> f32 {
+    // Four decimals: 50 degrees reads 50, not 50.000004.
+    let d = rad as f64 * (180.0 / std::f64::consts::PI);
+    ((d * 1e4).round() / 1e4) as f32
+}
+
+fn light_kind(l: &Light) -> LightKindArg {
+    match l.kind {
+        LightKind::Directional => LightKindArg::Sun,
+        LightKind::Point => LightKindArg::Point,
+        LightKind::Spot { .. } => LightKindArg::Spot,
+    }
+}
+
+fn camera_info(c: &Camera) -> DeviceInfo {
+    match *c {
+        Camera::Perspective { yfov, aspect, znear, zfar } => DeviceInfo {
+            projection: Some(CameraProjection::Perspective),
+            fov_deg: Some(degrees(yfov)),
+            aspect,
+            near: Some(znear),
+            far: zfar,
+            ..Default::default()
+        },
+        Camera::Orthographic { xmag, ymag, znear, zfar } => DeviceInfo {
+            projection: Some(CameraProjection::Orthographic),
+            height: Some(ymag * 2.0),
+            aspect: Some(xmag / ymag),
+            near: Some(znear),
+            far: Some(zfar),
+            ..Default::default()
+        },
+    }
+}
+
+fn light_info(l: &Light) -> DeviceInfo {
+    let (angle_deg, blend) = match l.kind {
+        LightKind::Spot { inner, outer } => (
+            Some(degrees(outer * 2.0)),
+            Some(((1.0 - inner / outer) * 1e4).round() / 1e4),
+        ),
+        _ => (None, None),
+    };
+    DeviceInfo {
+        kind: Some(light_kind(l)),
+        color: Some(l.color),
+        intensity: Some(l.intensity),
+        range: l.range,
+        angle_deg,
+        blend,
+        ..Default::default()
+    }
+}

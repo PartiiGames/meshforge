@@ -760,6 +760,7 @@ fn command_json_roundtrip() {
             morph_normals: None,
             max_influences: None,
             include_hidden: None,
+            instancing: None,
         },
         Command::Displace {
             object: "p".into(),

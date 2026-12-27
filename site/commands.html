@@ -112,6 +112,10 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#thread">thread</a></li>
 <li class="l3"><a href="#import_stl">import_stl</a></li>
 <li class="l3"><a href="#export_stl">export_stl</a></li>
+<li class="l3"><a href="#export_obj">export_obj</a></li>
+<li class="l3"><a href="#export_ply">export_ply</a></li>
+<li class="l3"><a href="#import_ply">import_ply</a></li>
+<li class="l3"><a href="#export_3mf">export_3mf</a></li>
 <li class="l3"><a href="#set_limits">set_limits</a></li>
 <li class="l3"><a href="#inset">inset</a></li>
 <li class="l3"><a href="#displace">displace</a></li>
@@ -119,6 +123,19 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#paint_vertex_colors">paint_vertex_colors</a></li>
 <li class="l3"><a href="#duplicate">duplicate</a></li>
 <li class="l3"><a href="#join">join</a></li>
+<li class="l3"><a href="#scene-graph">Scene graph</a></li>
+<li class="l3"><a href="#parent">parent</a></li>
+<li class="l3"><a href="#unparent">unparent</a></li>
+<li class="l3"><a href="#add_empty">add_empty</a></li>
+<li class="l3"><a href="#set_transform">set_transform</a></li>
+<li class="l3"><a href="#set_origin">set_origin</a></li>
+<li class="l3"><a href="#collection">collection</a></li>
+<li class="l3"><a href="#linked-duplicates">Linked duplicates</a></li>
+<li class="l3"><a href="#make_single_user">make_single_user</a></li>
+<li class="l3"><a href="#set_linked_edit">set_linked_edit</a></li>
+<li class="l3"><a href="#scatter">scatter</a></li>
+<li class="l3"><a href="#set_camera">set_camera</a></li>
+<li class="l3"><a href="#set_light">set_light</a></li>
 <li class="l3"><a href="#undo-redo">undo / redo</a></li>
 <li class="l3"><a href="#boolean">boolean</a></li>
 <li class="l3"><a href="#checkpoint-restore-list_checkpoints-drop_checkpoint">checkpoint / restore / list_checkpoints / drop_checkpoint</a></li>
@@ -1498,7 +1515,8 @@ and the shells of one object are summed, so overlapping shells count their
 shared space twice), <code>closed</code> (only <code>closed</code>), <code>valid</code> (the same as
 <code>validate</code>), <code>seams</code> (since 0.5.0; marked UV seams: <code>{count, edges, pinned}</code> with the seam
 edges as vertex id pairs and the pinned UV corners per layer that has
-pins). <code>faces</code> entries
+pins), <code>transform</code> (parent, children, local and world transform,
+collections; see "Scene graph"). <code>faces</code> entries
 also list each face's <code>tags</code>. Default: <code>["counts","bbox","selection"]</code>, or <code>["objects"]</code> when
 no <code>object</code> is given. <code>faces</code> / <code>vertices</code> details cover the given ids, else
 the selection, else everything, up to <code>limit</code> (256).</p>
@@ -1532,6 +1550,13 @@ size).</p>
 <code>data:...;base64,</code> prefix is fine). Each mesh node becomes an object, each
 skin a skeleton. <code>name</code> names a single object, or prefixes several
 (<code>name/node</code>); default: the node names.</p>
+<p>A file with a node tree (parents above its meshes, empties, cameras,
+<code>KHR_lights_punctual</code> lights, or <code>EXT_mesh_gpu_instancing</code>) keeps it: see
+"Scene graph". Nodes that share a mesh become linked duplicates, instance
+tables become instances. <code>"keep_nodes":false</code> flattens it: one plain mesh
+object per mesh node, in place. A flat file (every mesh node a root, or
+under its skeleton) reads the same either way. A node scaled to nothing is
+flattened with a warning.</p>
 <pre><code>{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}</code></pre>
 <p>Result: <code>created_objects</code>, and <code>counts</code> for a single object; <code>warnings</code> list
 repairs (non-manifold edges cut, vertices split).</p>
@@ -1631,6 +1656,14 @@ cubic channel with one key is written as STEP. Transform channels of a
 skinned object are left out with a warning: glTF ignores a skinned mesh's
 own transform, so key its skeleton's joints instead. A muted key is
 written with weight 0 and keeps its value in <code>extras.meshforge_shape_keys</code>.</p>
+<p>Once an object has a place in the scene graph (see "Scene graph"), the file
+holds the node tree: parents, empties, cameras and lights
+(<code>KHR_lights_punctual</code>), collections in <code>extras</code>, and each shared mesh once.
+A child whose parent is not exported goes to the nearest one that is, in
+place. Skinned objects, and objects with an animated transform, are written
+as roots in place. Scatter instances are one node per copy, or with
+<code>"instancing":"gpu"</code> one node with an <code>EXT_mesh_gpu_instancing</code> table (much
+smaller; the viewer must support it). Otherwise the file is flat, as always.</p>
 <p>Hair objects export as <code>LINES</code> primitives (see <code>hair_generate</code>); the
 result's <code>stats.line_segments</code> counts their segments.</p>
 <p>Result: <code>{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}</code></p>
@@ -1695,6 +1728,37 @@ slicers and CAD. Posed objects (<code>pose</code>) are written in bind pose unle
 CLI writes the file there.</p>
 <pre><code>{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}</code></pre>
 <p>Result: <code>{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":134,"path":"out/tri.stl","stats":{"tris":1,"vertices":3,"bbox":{...}},...}</code></p>
+<h3 id="export_obj">export_obj</h3>
+<p>Exports <code>objects</code> (default all) as Wavefront OBJ, one <code>o</code> per object, with
+polygons kept, UVs (<code>uv0</code>), normals as in <code>export_glb</code> (<code>normals</code>,
+<code>angle_deg</code>), and face tags as groups (<code>g</code>; else the groups an <code>import_obj</code>
+recorded). When a face has a material, <code>mtl_base64</code> holds the library:
+colour, opacity, roughness, metalness and emission (textures stay in glTF,
+with a warning). <code>"z_up":true</code> writes Z-up. Modifier stacks are evaluated
+unless <code>"apply_modifiers":false</code>; hidden objects are left out unless
+<code>"include_hidden":true</code>; hair is left out. The CLI writes the OBJ to <code>path</code>
+and the library beside it as <code>.mtl</code>.</p>
+<pre><code>{"op":"export_obj","objects":["box"],"path":"out/box.obj"}</code></pre>
+<p>Result: <code>{"op":"export_obj","file_base64":"IyBtZXNo...","file_bytes":412,"path":"out/box.obj","stats":{"tris":12,"vertices":8,"faces":6,"bbox":{...}},...}</code></p>
+<h3 id="export_ply">export_ply</h3>
+<p>Exports <code>objects</code> as one PLY, polygons kept, with normals, UVs (<code>s</code>, <code>t</code>)
+and vertex colours (<code>red green blue alpha</code>) when a mesh has them. PLY holds
+these per vertex, so a vertex splits where its corners differ. <code>format</code> is
+<code>binary</code> (little-endian) or <code>ascii</code>; the other fields are <code>export_obj</code>'s.</p>
+<pre><code>{"op":"export_ply","objects":["box"],"format":"ascii","path":"out/box.ply"}</code></pre>
+<h3 id="import_ply">import_ply</h3>
+<p>Imports an ASCII or binary (either byte order) PLY given as base64 as one
+object (default name <code>ply</code>): polygons, normals, UVs (<code>s t</code>, <code>u v</code> or
+<code>texture_u texture_v</code>) and vertex colours; other properties and elements are
+skipped. A malformed file is refused (<code>import</code>) and a header count is
+checked against the data and the face budget before anything is built.
+<code>"z_up":true</code> turns a Z-up file.</p>
+<pre><code>{"op":"import_ply","data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan"}</code></pre>
+<h3 id="export_3mf">export_3mf</h3>
+<p>Exports <code>objects</code> as a 3MF package for 3D printing: Z-up, in millimetres
+(<code>mm_per_unit</code>, default 1000: a unit is a metre), one 3MF object each, with
+their base colours. Meshes that are not closed are written with a warning.</p>
+<pre><code>{"op":"export_3mf","objects":["box"],"mm_per_unit":10,"path":"out/box.3mf"}</code></pre>
 <h3 id="set_limits">set_limits</h3>
 <p>Sets the face budget <code>max_faces</code> (1..=16777216, default 200000): the
 largest face count one object may reach through any command, and
@@ -1799,7 +1863,9 @@ colours, a linear gradient without <code>from</code>/<code>to</code> (or with <c
 flag: a copy of a hidden object is hidden) to a new object, <code>name</code>
 defaulting to the source name made unique (<code>crate.1</code>). Optional
 <code>translate</code>, <code>rotate_deg</code>, <code>scale</code> and <code>pivot</code> transform the copy as
-<code>transform</code> with <code>"target":"object"</code> would.</p>
+<code>transform</code> with <code>"target":"object"</code> would. <code>"linked":true</code> shares the mesh
+instead of copying it (see "Linked duplicates"). A copy keeps the source's
+parent and collections.</p>
 <pre><code>{"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}</code></pre>
 <h3 id="join">join</h3>
 <p>Merges two or more <code>objects</code> into one object <code>name</code> (default: the first
@@ -1813,6 +1879,136 @@ every source is.</p>
 none, <code>warnings</code> names the unpainted ones: they stay grey in the joined
 object. <code>set_material</code> them before joining (a <code>set_material</code> on the joined
 object without <code>faces</code> repaints every part).</p>
+<h3 id="scene-graph">Scene graph</h3>
+<p>Every object has a place in the scene: a <strong>transform</strong> (position, rotation,
+scale), an optional <strong>parent</strong>, and the <strong>collections</strong> it is in. An object
+starts as a root with no transform of its own (its origin is the scene's
+0, 0, 0), and stays exactly that until a command below touches it: sessions
+that never use them export and replay as before.</p>
+<ul>
+<li>Coordinates in every command and query stay in <strong>scene space</strong>: moving a
+parent moves the vertices of the meshes below it.</li>
+<li>The transform follows whole-object moves: <code>set_transform</code>, <code>transform</code>
+with target <code>object</code>, <code>place</code>, <code>align</code> and <code>snap_to_surface</code>. Children
+follow too. Editing some vertices moves neither the transform nor the
+children.</li>
+<li><code>query</code> with <code>include: ["transform"]</code> returns <code>node</code>: <code>kind</code> (<code>mesh</code>,
+<code>linked</code>, <code>instances</code>, <code>empty</code>, <code>camera</code>, <code>light</code>, <code>hair</code>), <code>parent</code>,
+<code>children</code>, <code>local</code> (relative to the parent) and <code>world</code> as
+<code>{translate, rotate_deg, quaternion, scale}</code> (<code>sheared: true</code> when a
+turned child of an unevenly scaled parent has a shear these numbers cannot
+hold; the geometry is still exact), <code>collections</code>, and for a shared mesh
+<code>users</code> and <code>on_edit</code>. It works per object and in the scene table.</li>
+<li><code>export_glb</code> writes the node tree and <code>import_gltf</code> reads it back.</li>
+<li>Hair objects have no transform and cannot be parented.</li>
+</ul>
+<pre><code>{"op":"query","object":"cart","include":["transform"]}</code></pre>
+<h3 id="parent">parent</h3>
+<p>Makes <code>objects</code> children of <code>to</code> (a mesh, an empty, a camera or a light).
+They stay where they are; with <code>"keep_world":false</code> their current local
+transform is read in the new parent's space instead, so they move. A parent
+that is one of the children, or is below one of them, is refused
+(<code>invalid_argument</code>, field <code>to</code>).</p>
+<pre><code>{"op":"parent","objects":["wheel_l","wheel_r"],"to":"cart"}</code></pre>
+<p>Deleting a parent leaves its children in place without one (with a warning);
+renaming it keeps them.</p>
+<h3 id="unparent">unparent</h3>
+<p>Clears the parent of <code>objects</code>; they stay in place, or with
+<code>"keep_world":false</code> move to where their local transform puts them in the
+scene.</p>
+<pre><code>{"op":"unparent","objects":"wheel_l"}</code></pre>
+<h3 id="add_empty">add_empty</h3>
+<p>Adds a named transform without geometry (default name <code>empty</code>), to group
+objects under or turn them about. <code>translate</code>, <code>rotate_deg</code> and <code>scale</code> are
+relative to <code>parent</code> when it is given.</p>
+<pre><code>{"op":"add_empty","name":"cart","translate":[0,0.5,0]}</code></pre>
+<h3 id="set_transform">set_transform</h3>
+<p>Sets an object's transform; its geometry and everything below it move with
+it. <code>translate</code>, <code>rotate_deg</code> (or <code>quaternion</code>) and <code>scale</code> that are left out
+keep their value. <code>space</code> is <code>local</code> (relative to the parent, the default)
+or <code>world</code>. A scale of 0 is refused. (<code>transform</code> moves an object by an
+amount; this sets the result, so running it twice changes nothing more.)</p>
+<pre><code>{"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}</code></pre>
+<h3 id="set_origin">set_origin</h3>
+<p>Moves an object's origin (the zero of its transform, the point it turns
+about in <code>set_transform</code>, and its glTF node) without moving its geometry or
+its children. <code>to</code> is a point in the scene, <code>centroid</code> (mean of the
+vertices), <code>bbox_center</code>, <code>bottom</code> (centre of the box's underside) or
+<code>world</code>. <code>"reset_axes":true</code> also sets the rotation and scale to none.</p>
+<pre><code>{"op":"set_origin","object":"box","to":"bottom"}</code></pre>
+<p>A linked duplicate whose origin moves gets a mesh of its own; the others'
+origins stay (with a warning).</p>
+<h3 id="collection">collection</h3>
+<p>Puts <code>objects</code> (<code>"*"</code> for all) in collection <code>name</code>, or takes them out with
+<code>"action":"remove"</code>. An object can be in several; a collection exists while
+it has objects. <code>query</code> with <code>["objects"]</code> or <code>["transform"]</code> lists them, and
+glTF keeps them in the node's <code>extras.meshforge_collections</code>.</p>
+<pre><code>{"op":"collection","name":"props","objects":["box","tri"]}</code></pre>
+<h3 id="linked-duplicates">Linked duplicates</h3>
+<p><code>duplicate</code> with <code>"linked":true</code> makes a copy that <strong>shares</strong> the source's
+mesh: stored once in memory (and counted once against <code>max_total_faces</code>) and
+written once in glTF, however many objects use it. Each has its own
+transform, name, parent, collections and selection. <code>on_edit</code> says what an
+edit of one of them does:</p>
+<ul>
+<li><code>all</code> (default): every object that shares the mesh changes; the reply
+names them.</li>
+<li><code>single_user</code>: the edited one gets a mesh of its own, the others stay.</li>
+</ul>
+<p>Moving a linked object never edits the mesh. A command that would edit two
+users of one mesh, or give one modifiers, a skin, shape keys or a pose
+while its mesh is shared, is refused; <code>make_single_user</code> first.</p>
+<h3 id="make_single_user">make_single_user</h3>
+<p>Gives linked duplicates and scatter instances (see <code>scatter</code>) an ordinary
+mesh of their own; instances become one mesh with every copy.</p>
+<pre><code>{"op":"make_single_user","objects":"rocks"}</code></pre>
+<h3 id="set_linked_edit">set_linked_edit</h3>
+<p>Changes <code>on_edit</code> for every object that shares <code>object</code>'s mesh.</p>
+<pre><code>{"op":"set_linked_edit","object":"chair.1","on_edit":"single_user"}</code></pre>
+<h3 id="scatter">scatter</h3>
+<p>Scatters copies of <code>objects</code> over the surface of <code>on</code>: points spread at
+random by area (<code>count</code> in all, or <code>density</code> per square unit), or no closer
+than <code>min_distance</code> (Poisson-disk style; alone, it fills the surface). The
+same <code>seed</code> gives the same copies, bit for bit, on every platform.</p>
+<ul>
+<li><strong>Where:</strong> <code>faces</code>, <code>tag</code> or <code>selected</code> limit the surface; <code>vertex_group</code>
+(a vertex float layer, or a bone's weights) scales the density per vertex.</li>
+<li><strong>How they stand:</strong> each copy's origin sits on its point with +Y along the
+surface normal; <code>align_normal</code> 0 keeps it upright, values between mix.
+<code>spin_deg</code> turns it about its own up axis (default anywhere in 0..360),
+<code>tilt_deg</code> tilts it, <code>scale</code> sizes it, each <code>[min, max]</code>; <code>offset</code> moves it
+along its up axis. Copies stand on their source's <strong>origin</strong>: a warning
+says when the source stands beside it (<code>set_origin</code> with <code>bottom</code> fixes
+that).</li>
+<li><strong>Several objects:</strong> each point picks one, with chances <code>weights</code>.</li>
+</ul>
+<pre><code>{"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}</code></pre>
+<p>The result is an object of <strong>instances</strong> per source (<code>name</code>, or
+<code>name/source</code> with several): the mesh is stored once, and the source becomes
+a linked duplicate of it, so editing the source changes every copy.
+(A source with modifiers, a skin or shape keys is copied as it is now.) Instances can be
+moved, parented, hidden, exported and deleted like any object, but not
+edited; <code>make_single_user</code> or <code>"output":"mesh"</code> gives one real mesh, within
+the face budgets. <code>instances</code> in the reply is the number of copies (at most
+1048576 in one call).</p>
+<p><code>query</code> counts every copy; <code>faces</code>, <code>vertices</code>, <code>volume</code> and <code>area</code> need the
+copies as one mesh and are refused over <code>max_faces</code>, and <code>validate</code>,
+<code>closed</code> and <code>tags</code> describe the mesh stored once.</p>
+<h3 id="set_camera">set_camera</h3>
+<p>Adds a camera, or changes the one called <code>name</code> (default <code>camera</code>); parts
+left out keep their value. It looks along its own -Z axis with +Y up;
+<code>look_at</code> aims it. <code>projection</code> is <code>perspective</code> (<code>fov_deg</code>, vertical) or
+<code>orthographic</code> (<code>height</code>), with <code>aspect</code>, <code>near</code> and <code>far</code>.</p>
+<pre><code>{"op":"set_camera","name":"shot","translate":[3,2,4],"look_at":[0,0.5,0],"fov_deg":40}</code></pre>
+<h3 id="set_light">set_light</h3>
+<p>Adds a light, or changes the one called <code>name</code> (default <code>light</code>): <code>sun</code>
+(parallel, <code>intensity</code> in lux), <code>point</code> or <code>spot</code> (candela, with <code>range</code>,
+and for a spot the full cone <code>angle_deg</code> and its soft part <code>blend</code>). Suns and
+spots shine along their own -Z axis; <code>look_at</code> aims them.</p>
+<pre><code>{"op":"set_light","name":"lamp","kind":"spot","translate":[0,3,0],"look_at":[0,0,0],"intensity":300}</code></pre>
+<p>Cameras and lights are transforms like empties: <code>set_transform</code>, <code>parent</code>,
+<code>duplicate</code>, <code>rename_object</code>, <code>set_visibility</code> and <code>delete_object</code> take them.
+glTF holds them as cameras and <code>KHR_lights_punctual</code>.</p>
 <h3 id="undo-redo">undo / redo</h3>
 <p>Reverts or re-applies the last <code>steps</code> (default 1) recorded steps. Each
 command is one step; a session made with <code>batch_undo_step</code> (the browser

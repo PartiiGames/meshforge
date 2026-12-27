@@ -118,10 +118,10 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Apply in memory and report counts/bbox, but write nothing (no -o, no export paths, no session save).
         #[arg(long)]
         dry_run: bool,
-        /// Input .glb/.gltf/.obj/.stl to load first (repeatable). NAME=path names the object.
+        /// Input .glb/.gltf/.obj/.ply/.stl to load first (repeatable). NAME=path names the object.
         #[arg(long = "in", short = 'i', value_name = "[NAME=]PATH")]
         inputs: Vec<String>,
-        /// After the commands, write every object here (.glb; .obj to keep quads; .stl binary).
+        /// After the commands, write every object here (.glb; .obj or .ply to keep quads; .stl or .3mf to print).
         #[arg(long, short = 'o', value_name = "OUT.glb")]
         out: Option<String>,
         /// Default object for commands that need one and do not name it.

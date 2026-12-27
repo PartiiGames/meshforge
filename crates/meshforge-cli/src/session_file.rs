@@ -18,7 +18,14 @@ pub const FORMAT: &str = "meshforge-session";
 pub const VERSION: u64 = 1;
 
 /// Ops that never change session state (skipped in the log).
-const READ_ONLY: &[&str] = &["query", "export_glb", "list_checkpoints"];
+const READ_ONLY: &[&str] = &[
+    "query",
+    "export_glb",
+    "export_obj",
+    "export_ply",
+    "export_3mf",
+    "list_checkpoints",
+];
 
 pub struct SessionFile {
     pub path: String,
@@ -48,13 +55,19 @@ pub fn is_logged(cmd: &Value) -> bool {
 
 /// The command as logged: defaults that a later meshforge version may
 /// change are written in, so a saved session replays to the same result.
-/// `uv_unwrap` without `quality` logs the quality it ran with.
+/// `uv_unwrap` without `quality` logs the quality it ran with, and
+/// `import_gltf` that it kept the node tree.
 pub fn pin_defaults(cmd: &Value) -> Value {
     let mut c = cmd.clone();
     if c.get("op").and_then(Value::as_str) == Some("uv_unwrap") {
         if let Some(o) = c.as_object_mut() {
             o.entry("quality")
                 .or_insert_with(|| Value::from(default_uv_quality()));
+        }
+    }
+    if c.get("op").and_then(Value::as_str) == Some("import_gltf") {
+        if let Some(o) = c.as_object_mut() {
+            o.entry("keep_nodes").or_insert_with(|| Value::from(true));
         }
     }
     c
@@ -65,11 +78,17 @@ pub fn pin_defaults(cmd: &Value) -> Value {
 /// without it was written by an older meshforge (meshforge 0.4.0 or
 /// earlier, version in the file's `meshforge` field), whose unwrap is
 /// today's `quality: "high"`: replay it that way so old sessions keep their
-/// layouts (and are saved with the quality written in).
+/// layouts (and are saved with the quality written in). Likewise an
+/// `import_gltf` without `keep_nodes` predates node trees.
 fn pin_legacy(cmd: &mut Value) {
     if cmd.get("op").and_then(Value::as_str) == Some("uv_unwrap") {
         if let Some(o) = cmd.as_object_mut() {
             o.entry("quality").or_insert_with(|| Value::from("high"));
+        }
+    }
+    if cmd.get("op").and_then(Value::as_str) == Some("import_gltf") {
+        if let Some(o) = cmd.as_object_mut() {
+            o.entry("keep_nodes").or_insert_with(|| Value::from(false));
         }
     }
 }

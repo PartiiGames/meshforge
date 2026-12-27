@@ -322,7 +322,7 @@ pub fn all_have_normals(session: &Session, names: &[String]) -> bool {
     !names.is_empty()
         && names.iter().all(|n| {
             session.object(n).is_some_and(|o| {
-                o.modifiers.is_empty() && matches!(stored_normals(&o.mesh), Stored::Usable(_))
+                o.modifiers.is_empty() && matches!(stored_normals(&o.world_mesh()), Stored::Usable(_))
             })
         })
 }
@@ -553,10 +553,11 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
         // What export writes: the modifier stack evaluated (unless --cage),
         // in the object's pose (`pose`). Selection ids name cage elements,
         // so they are only highlighted when the drawn mesh is the cage.
-        let evaluated;
+        let (evaluated, cage);
         let on_cage = opts.cage || (o.modifiers.is_empty() && o.pose().is_none());
         let m: &Mesh = if on_cage {
-            &o.mesh
+            cage = o.world_mesh();
+            &cage
         } else {
             evaluated = session.display_mesh(n).unwrap_or_else(|| o.evaluated());
             &evaluated

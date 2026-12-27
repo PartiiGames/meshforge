@@ -147,7 +147,7 @@ command and run the batch again. (<code>results</code> still shows what the comm
 before <code>failed_index</code> returned.)</li>
 <li><code>--in chair.glb</code> loads a file first, as object <code>chair</code> (the file stem);
 <code>--in seat=chair.glb</code> names it <code>seat</code>. A glTF with several meshes keeps
-its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code>), <code>.obj</code> and <code>.stl</code>
+its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code>), <code>.obj</code>, <code>.ply</code> and <code>.stl</code>
 (binary or ASCII, through <code>import_stl</code> with its defaults: corners welded
 within 1e-5, axes kept) are read.</li>
 <li>A command that needs <code>"object"</code> and leaves it out gets <code>--object NAME</code>, or
@@ -158,7 +158,8 @@ defaults: <code>normals</code> <code>auto</code>, hard edges above 30 degrees) a
 <code>glb_path</code>, <code>glb_bytes</code>, <code>triangles</code>, <code>vertices</code> (glTF vertices, split at
 hard edges and UV seams) and <code>bbox</code> to the reply. <code>-o out.obj</code> writes OBJ,
 which keeps quads (no skins or materials); <code>-o out.stl</code> writes binary STL
-(<code>export_stl</code> with its defaults: evaluated stacks, axes kept). Both report <code>out_path</code>,
+(<code>export_stl</code> with its defaults: evaluated stacks, axes kept);
+<code>-o out.ply</code> and <code>-o out.3mf</code> run <code>export_ply</code> / <code>export_3mf</code>. These report <code>out_path</code>,
 <code>out_bytes</code>, <code>triangles</code>, <code>vertices</code> and <code>bbox</code>. The GLB <code>bbox</code> is the
 evaluated modifier stacks (what the file holds); OBJ holds each object's
 own mesh (the cage, modifiers not written; stderr notes it), so its <code>bbox</code>
@@ -166,7 +167,9 @@ is the cages'.</li>
 <li><code>{"op":"export_glb","path":"out/x.glb"}</code> writes that file; the result has
 <code>glb_path</code>, <code>glb_bytes</code> and the export's <code>stats</code>. An <code>export_glb</code> without <code>path</code> has its base64
 elided unless <code>--keep-base64</code>. <code>export_stl</code> with a <code>path</code> works the same
-way, reporting <code>stl_path</code> and <code>stl_bytes</code>.</li>
+way, reporting <code>stl_path</code> and <code>stl_bytes</code>, and so do <code>export_obj</code> (its
+<code>.mtl</code> goes beside it, as <code>mtl_path</code>), <code>export_ply</code> and <code>export_3mf</code>
+(<code>file_path</code>, <code>file_bytes</code>).</li>
 <li><code>{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}</code> reads the
 font file and sends its bytes as <code>data</code>, so <code>create_text</code> can use
 <code>"font":"sign"</code> (a session file logs the bytes, so replays need no file).</li>

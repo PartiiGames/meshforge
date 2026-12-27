@@ -387,7 +387,7 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   before `failed_index` returned.)
 * `--in chair.glb` loads a file first, as object `chair` (the file stem);
   `--in seat=chair.glb` names it `seat`. A glTF with several meshes keeps
-  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj` and `.stl`
+  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj`, `.ply` and `.stl`
   (binary or ASCII, through `import_stl` with its defaults: corners welded
   within 1e-5, axes kept) are read.
 * A command that needs `"object"` and leaves it out gets `--object NAME`, or
@@ -398,7 +398,8 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
   hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
   which keeps quads (no skins or materials); `-o out.stl` writes binary STL
-  (`export_stl` with its defaults: evaluated stacks, axes kept). Both report `out_path`,
+  (`export_stl` with its defaults: evaluated stacks, axes kept);
+  `-o out.ply` and `-o out.3mf` run `export_ply` / `export_3mf`. These report `out_path`,
   `out_bytes`, `triangles`, `vertices` and `bbox`. The GLB `bbox` is the
   evaluated modifier stacks (what the file holds); OBJ holds each object's
   own mesh (the cage, modifiers not written; stderr notes it), so its `bbox`
@@ -406,7 +407,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`. `export_stl` with a `path` works the same
-  way, reporting `stl_path` and `stl_bytes`.
+  way, reporting `stl_path` and `stl_bytes`, and so do `export_obj` (its
+  `.mtl` goes beside it, as `mtl_path`), `export_ply` and `export_3mf`
+  (`file_path`, `file_bytes`).
 * `{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}` reads the
   font file and sends its bytes as `data`, so `create_text` can use
   `"font":"sign"` (a session file logs the bytes, so replays need no file).
@@ -2622,7 +2625,8 @@ and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
 `validate`), `seams` (since 0.5.0; marked UV seams: `{count, edges, pinned}` with the seam
 edges as vertex id pairs and the pinned UV corners per layer that has
-pins). `faces` entries
+pins), `transform` (parent, children, local and world transform,
+collections; see "Scene graph"). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -2681,6 +2685,14 @@ Imports `.glb` or `.gltf` (embedded buffers) given as base64 (a
 `data:...;base64,` prefix is fine). Each mesh node becomes an object, each
 skin a skeleton. `name` names a single object, or prefixes several
 (`name/node`); default: the node names.
+
+A file with a node tree (parents above its meshes, empties, cameras,
+`KHR_lights_punctual` lights, or `EXT_mesh_gpu_instancing`) keeps it: see
+"Scene graph". Nodes that share a mesh become linked duplicates, instance
+tables become instances. `"keep_nodes":false` flattens it: one plain mesh
+object per mesh node, in place. A flat file (every mesh node a root, or
+under its skeleton) reads the same either way. A node scaled to nothing is
+flattened with a warning.
 
 ```json
 {"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}
@@ -2808,6 +2820,15 @@ skinned object are left out with a warning: glTF ignores a skinned mesh's
 own transform, so key its skeleton's joints instead. A muted key is
 written with weight 0 and keeps its value in `extras.meshforge_shape_keys`.
 
+Once an object has a place in the scene graph (see "Scene graph"), the file
+holds the node tree: parents, empties, cameras and lights
+(`KHR_lights_punctual`), collections in `extras`, and each shared mesh once.
+A child whose parent is not exported goes to the nearest one that is, in
+place. Skinned objects, and objects with an animated transform, are written
+as roots in place. Scatter instances are one node per copy, or with
+`"instancing":"gpu"` one node with an `EXT_mesh_gpu_instancing` table (much
+smaller; the viewer must support it). Otherwise the file is flat, as always.
+
 Hair objects export as `LINES` primitives (see `hair_generate`); the
 result's `stats.line_segments` counts their segments.
 
@@ -2900,6 +2921,58 @@ CLI writes the file there.
 ```
 
 Result: `{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":134,"path":"out/tri.stl","stats":{"tris":1,"vertices":3,"bbox":{...}},...}`
+
+### export_obj
+
+Exports `objects` (default all) as Wavefront OBJ, one `o` per object, with
+polygons kept, UVs (`uv0`), normals as in `export_glb` (`normals`,
+`angle_deg`), and face tags as groups (`g`; else the groups an `import_obj`
+recorded). When a face has a material, `mtl_base64` holds the library:
+colour, opacity, roughness, metalness and emission (textures stay in glTF,
+with a warning). `"z_up":true` writes Z-up. Modifier stacks are evaluated
+unless `"apply_modifiers":false`; hidden objects are left out unless
+`"include_hidden":true`; hair is left out. The CLI writes the OBJ to `path`
+and the library beside it as `.mtl`.
+
+```json
+{"op":"export_obj","objects":["box"],"path":"out/box.obj"}
+```
+
+Result: `{"op":"export_obj","file_base64":"IyBtZXNo...","file_bytes":412,"path":"out/box.obj","stats":{"tris":12,"vertices":8,"faces":6,"bbox":{...}},...}`
+
+### export_ply
+
+Exports `objects` as one PLY, polygons kept, with normals, UVs (`s`, `t`)
+and vertex colours (`red green blue alpha`) when a mesh has them. PLY holds
+these per vertex, so a vertex splits where its corners differ. `format` is
+`binary` (little-endian) or `ascii`; the other fields are `export_obj`'s.
+
+```json
+{"op":"export_ply","objects":["box"],"format":"ascii","path":"out/box.ply"}
+```
+
+### import_ply
+
+Imports an ASCII or binary (either byte order) PLY given as base64 as one
+object (default name `ply`): polygons, normals, UVs (`s t`, `u v` or
+`texture_u texture_v`) and vertex colours; other properties and elements are
+skipped. A malformed file is refused (`import`) and a header count is
+checked against the data and the face budget before anything is built.
+`"z_up":true` turns a Z-up file.
+
+```json
+{"op":"import_ply","data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan"}
+```
+
+### export_3mf
+
+Exports `objects` as a 3MF package for 3D printing: Z-up, in millimetres
+(`mm_per_unit`, default 1000: a unit is a metre), one 3MF object each, with
+their base colours. Meshes that are not closed are written with a warning.
+
+```json
+{"op":"export_3mf","objects":["box"],"mm_per_unit":10,"path":"out/box.3mf"}
+```
 
 ### set_limits
 
@@ -3067,7 +3140,9 @@ Copies an object (geometry, materials, selection, and its `set_visibility`
 flag: a copy of a hidden object is hidden) to a new object, `name`
 defaulting to the source name made unique (`crate.1`). Optional
 `translate`, `rotate_deg`, `scale` and `pivot` transform the copy as
-`transform` with `"target":"object"` would.
+`transform` with `"target":"object"` would. `"linked":true` shares the mesh
+instead of copying it (see "Linked duplicates"). A copy keeps the source's
+parent and collections.
 
 ```json
 {"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}
@@ -3090,6 +3165,201 @@ Result: `created_objects` `["crates"]`, `deleted_objects` (the sources),
 none, `warnings` names the unpainted ones: they stay grey in the joined
 object. `set_material` them before joining (a `set_material` on the joined
 object without `faces` repaints every part).
+
+### Scene graph
+
+Every object has a place in the scene: a **transform** (position, rotation,
+scale), an optional **parent**, and the **collections** it is in. An object
+starts as a root with no transform of its own (its origin is the scene's
+0, 0, 0), and stays exactly that until a command below touches it: sessions
+that never use them export and replay as before.
+
+* Coordinates in every command and query stay in **scene space**: moving a
+  parent moves the vertices of the meshes below it.
+* The transform follows whole-object moves: `set_transform`, `transform`
+  with target `object`, `place`, `align` and `snap_to_surface`. Children
+  follow too. Editing some vertices moves neither the transform nor the
+  children.
+* `query` with `include: ["transform"]` returns `node`: `kind` (`mesh`,
+  `linked`, `instances`, `empty`, `camera`, `light`, `hair`), `parent`,
+  `children`, `local` (relative to the parent) and `world` as
+  `{translate, rotate_deg, quaternion, scale}` (`sheared: true` when a
+  turned child of an unevenly scaled parent has a shear these numbers cannot
+  hold; the geometry is still exact), `collections`, and for a shared mesh
+  `users` and `on_edit`. It works per object and in the scene table.
+* `export_glb` writes the node tree and `import_gltf` reads it back.
+* Hair objects have no transform and cannot be parented.
+
+```json
+{"op":"query","object":"cart","include":["transform"]}
+```
+
+### parent
+
+Makes `objects` children of `to` (a mesh, an empty, a camera or a light).
+They stay where they are; with `"keep_world":false` their current local
+transform is read in the new parent's space instead, so they move. A parent
+that is one of the children, or is below one of them, is refused
+(`invalid_argument`, field `to`).
+
+```json
+{"op":"parent","objects":["wheel_l","wheel_r"],"to":"cart"}
+```
+
+Deleting a parent leaves its children in place without one (with a warning);
+renaming it keeps them.
+
+### unparent
+
+Clears the parent of `objects`; they stay in place, or with
+`"keep_world":false` move to where their local transform puts them in the
+scene.
+
+```json
+{"op":"unparent","objects":"wheel_l"}
+```
+
+### add_empty
+
+Adds a named transform without geometry (default name `empty`), to group
+objects under or turn them about. `translate`, `rotate_deg` and `scale` are
+relative to `parent` when it is given.
+
+```json
+{"op":"add_empty","name":"cart","translate":[0,0.5,0]}
+```
+
+### set_transform
+
+Sets an object's transform; its geometry and everything below it move with
+it. `translate`, `rotate_deg` (or `quaternion`) and `scale` that are left out
+keep their value. `space` is `local` (relative to the parent, the default)
+or `world`. A scale of 0 is refused. (`transform` moves an object by an
+amount; this sets the result, so running it twice changes nothing more.)
+
+```json
+{"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}
+```
+
+### set_origin
+
+Moves an object's origin (the zero of its transform, the point it turns
+about in `set_transform`, and its glTF node) without moving its geometry or
+its children. `to` is a point in the scene, `centroid` (mean of the
+vertices), `bbox_center`, `bottom` (centre of the box's underside) or
+`world`. `"reset_axes":true` also sets the rotation and scale to none.
+
+```json
+{"op":"set_origin","object":"box","to":"bottom"}
+```
+
+A linked duplicate whose origin moves gets a mesh of its own; the others'
+origins stay (with a warning).
+
+### collection
+
+Puts `objects` (`"*"` for all) in collection `name`, or takes them out with
+`"action":"remove"`. An object can be in several; a collection exists while
+it has objects. `query` with `["objects"]` or `["transform"]` lists them, and
+glTF keeps them in the node's `extras.meshforge_collections`.
+
+```json
+{"op":"collection","name":"props","objects":["box","tri"]}
+```
+
+### Linked duplicates
+
+`duplicate` with `"linked":true` makes a copy that **shares** the source's
+mesh: stored once in memory (and counted once against `max_total_faces`) and
+written once in glTF, however many objects use it. Each has its own
+transform, name, parent, collections and selection. `on_edit` says what an
+edit of one of them does:
+
+* `all` (default): every object that shares the mesh changes; the reply
+  names them.
+* `single_user`: the edited one gets a mesh of its own, the others stay.
+
+Moving a linked object never edits the mesh. A command that would edit two
+users of one mesh, or give one modifiers, a skin, shape keys or a pose
+while its mesh is shared, is refused; `make_single_user` first.
+
+### make_single_user
+
+Gives linked duplicates and scatter instances (see `scatter`) an ordinary
+mesh of their own; instances become one mesh with every copy.
+
+```json
+{"op":"make_single_user","objects":"rocks"}
+```
+
+### set_linked_edit
+
+Changes `on_edit` for every object that shares `object`'s mesh.
+
+```json
+{"op":"set_linked_edit","object":"chair.1","on_edit":"single_user"}
+```
+
+### scatter
+
+Scatters copies of `objects` over the surface of `on`: points spread at
+random by area (`count` in all, or `density` per square unit), or no closer
+than `min_distance` (Poisson-disk style; alone, it fills the surface). The
+same `seed` gives the same copies, bit for bit, on every platform.
+
+* **Where:** `faces`, `tag` or `selected` limit the surface; `vertex_group`
+  (a vertex float layer, or a bone's weights) scales the density per vertex.
+* **How they stand:** each copy's origin sits on its point with +Y along the
+  surface normal; `align_normal` 0 keeps it upright, values between mix.
+  `spin_deg` turns it about its own up axis (default anywhere in 0..360),
+  `tilt_deg` tilts it, `scale` sizes it, each `[min, max]`; `offset` moves it
+  along its up axis. Copies stand on their source's **origin**: a warning
+  says when the source stands beside it (`set_origin` with `bottom` fixes
+  that).
+* **Several objects:** each point picks one, with chances `weights`.
+
+```json
+{"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}
+```
+
+The result is an object of **instances** per source (`name`, or
+`name/source` with several): the mesh is stored once, and the source becomes
+a linked duplicate of it, so editing the source changes every copy.
+(A source with modifiers, a skin or shape keys is copied as it is now.) Instances can be
+moved, parented, hidden, exported and deleted like any object, but not
+edited; `make_single_user` or `"output":"mesh"` gives one real mesh, within
+the face budgets. `instances` in the reply is the number of copies (at most
+1048576 in one call).
+
+`query` counts every copy; `faces`, `vertices`, `volume` and `area` need the
+copies as one mesh and are refused over `max_faces`, and `validate`,
+`closed` and `tags` describe the mesh stored once.
+
+### set_camera
+
+Adds a camera, or changes the one called `name` (default `camera`); parts
+left out keep their value. It looks along its own -Z axis with +Y up;
+`look_at` aims it. `projection` is `perspective` (`fov_deg`, vertical) or
+`orthographic` (`height`), with `aspect`, `near` and `far`.
+
+```json
+{"op":"set_camera","name":"shot","translate":[3,2,4],"look_at":[0,0.5,0],"fov_deg":40}
+```
+
+### set_light
+
+Adds a light, or changes the one called `name` (default `light`): `sun`
+(parallel, `intensity` in lux), `point` or `spot` (candela, with `range`,
+and for a spot the full cone `angle_deg` and its soft part `blend`). Suns and
+spots shine along their own -Z axis; `look_at` aims them.
+
+```json
+{"op":"set_light","name":"lamp","kind":"spot","translate":[0,3,0],"look_at":[0,0,0],"intensity":300}
+```
+
+Cameras and lights are transforms like empties: `set_transform`, `parent`,
+`duplicate`, `rename_object`, `set_visibility` and `delete_object` take them.
+glTF holds them as cameras and `KHR_lights_punctual`.
 
 ### undo / redo
 
@@ -6356,6 +6626,10 @@ not. All fields: `meshforge.schema()` or `docs/command-api.md`.
 | `create_text` | 3D letters | `text`, `size`, `depth`, `bevel`, `align`, `font`, `per_glyph` |
 | `load_font` | a TrueType font | `name`, `data` (base64) |
 | `import_stl` / `export_stl` | STL (base64) | `data` / `objects`, `z_up` |
+| `export_obj` / `export_ply` / `import_ply` / `export_3mf` | other files (base64) | `objects`, `z_up`, `mm_per_unit` / `data` |
+| `parent` / `add_empty` / `set_transform` / `set_origin` / `collection` | scene graph | `objects`, `to`, `translate`, `rotate_deg`, `scale` |
+| `scatter` | copies over a surface | `objects`, `on`, `count`, `density`, `min_distance`, `seed` |
+| `set_camera` / `set_light` | cameras and lights for glTF | `translate`, `look_at`, `fov_deg` / `kind`, `intensity` |
 | `checkpoint` / `restore` / `list_checkpoints` / `drop_checkpoint` | save points | `name` |
 
 The examples below run in one session with phone budgets.
