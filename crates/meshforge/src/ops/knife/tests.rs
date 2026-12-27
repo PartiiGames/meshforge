@@ -1195,8 +1195,9 @@ fn kept(before: &Mesh, after: &Mesh, c: Point3, area: bool, what: &str) {
 #[test]
 fn random_small_cuts_end_and_stay_within_the_prediction() {
     let rounds = std::env::var("KNIFE_ROUNDS").map_or(3000, |x| x.parse().unwrap());
-    // 20,944: two pieces crossing right beside their ends.
-    for round in (0..rounds).chain([20_944]) {
+    // 5,571: a point a hair beside an edge. 20,944: a line in a folded face
+    // that takes a helper edge more than it has points.
+    for round in (0..rounds).chain([5_571, 20_944]) {
         let mut seed = 0x9e37_79b9u32.wrapping_mul(round + 1) | 1;
         let mut rnd = move |n: u32| {
             seed ^= seed << 13;

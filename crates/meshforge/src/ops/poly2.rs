@@ -154,7 +154,14 @@ pub(crate) fn mean_value(p: &[P2], q: P2) -> Vec<f64> {
             return w;
         }
         // tan(angle / 2) of the angle at q between d[i] and d[j].
-        tan[i] = c / (r[i] * r[j] + dt);
+        let (rr, sum) = (r[i] * r[j], r[i] * r[j] + dt);
+        // (Beside an edge the sum cancels to rounding noise; the same value
+        // the other way round does not.)
+        tan[i] = if sum > 1e-6 * rr {
+            c / sum
+        } else {
+            (rr - dt) / c
+        };
     }
     for i in 0..n {
         let im = (i + n - 1) % n;
@@ -279,7 +286,10 @@ mod tests {
         let mut rev = U;
         rev.reverse();
         for poly in [&sq[..], &U, &rev] {
-            for p in [q, [0.5, 0.5], [1.0, 0.0], [0.0, 2.0], [2.0, 2.0]] {
+            // (Some of them a hair beside an edge.)
+            let hair = (3..15).map(|k| [0.7, 0.3 * 10f64.powi(-k)]);
+            let at = [q, [0.5, 0.5], [1.0, 0.0], [0.0, 2.0], [2.0, 2.0]];
+            for p in at.into_iter().chain(hair) {
                 let w = mean_value(poly, p);
                 assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
                 for k in 0..2 {
