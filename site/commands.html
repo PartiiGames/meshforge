@@ -2087,16 +2087,16 @@ points, a repeated point, or no area (<code>sections[k].points</code>); a scale 
 the wrong shape is a <code>parse</code> error naming it (<code>sections[2].offset</code>: offset
 takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows a correct section.</p>
 <h3 id="animal">animal</h3>
-<p>A four-legged animal in one call, ready to play: a dog, cat, horse or fox
+<p>A four-legged animal in one call, ready to play: a dog, cat or fox
 standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
 body with eyes, one material with one 1024 px coat texture, a skeleton, and
-the clips <code>idle</code> and <code>walk</code>. At most 8,000 triangles; a far version with a
+the clips <code>idle</code> and <code>walk</code>. At most 9,600 triangles; a far version with a
 quarter of them is made too.</p>
 <div class="table"><table>
 <thead><tr><th>Field</th><th>Kind</th><th>Range</th><th>Default</th></tr></thead>
 <tbody>
-<tr><td><code>species</code></td><td><code>dog</code>, <code>cat</code>, <code>horse</code>, <code>fox</code></td><td></td><td><code>dog</code></td></tr>
-<tr><td><code>height</code></td><td>metres at the withers</td><td>0.08 to 3</td><td>dog 0.55, cat 0.28, horse 1.55, fox 0.38</td></tr>
+<tr><td><code>species</code></td><td><code>dog</code>, <code>cat</code>, <code>fox</code></td><td></td><td><code>dog</code></td></tr>
+<tr><td><code>height</code></td><td>metres at the withers</td><td>0.08 to 3</td><td>dog 0.55, cat 0.28, fox 0.38</td></tr>
 <tr><td><code>leg_length</code>, <code>body_length</code>, <code>girth</code>, <code>chest_depth</code>, <code>neck_length</code>, <code>muzzle_length</code></td><td>shape dial, 0.5 = average</td><td>0 to 1</td><td>0.5</td></tr>
 <tr><td><code>head_size</code></td><td>scale, 1 = unchanged</td><td>0.6 to 1.6</td><td>1</td></tr>
 <tr><td><code>eye_size</code></td><td>scale</td><td>0.7 to 1.5</td><td>1</td></tr>
@@ -2105,7 +2105,7 @@ quarter of them is made too.</p>
 <tr><td><code>tail_curl</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>per species</td></tr>
 <tr><td><code>ear_shape</code></td><td><code>pointed</code>, <code>round</code>, <code>floppy</code></td><td></td><td>per species</td></tr>
 <tr><td><code>coat</code>, <code>coat2</code>, <code>eye_color</code></td><td><code>#rrggbb</code></td><td></td><td>per species</td></tr>
-<tr><td><code>pattern</code></td><td><code>solid</code>, <code>belly</code>, <code>saddle</code>, <code>patches</code>, <code>spots</code>, <code>stripes</code>, <code>socks</code>, in <code>coat2</code></td><td></td><td>dog and fox <code>belly</code>, cat <code>stripes</code>, horse <code>socks</code></td></tr>
+<tr><td><code>pattern</code></td><td><code>solid</code>, <code>belly</code>, <code>saddle</code>, <code>patches</code>, <code>spots</code>, <code>stripes</code>, <code>socks</code>, in <code>coat2</code></td><td></td><td>dog and fox <code>belly</code>, cat <code>stripes</code></td></tr>
 <tr><td><code>pattern_amount</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>1</td></tr>
 <tr><td><code>seed</code></td><td>picks the pattern's variation</td><td>0 to 4294967295</td><td>0</td></tr>
 <tr><td><code>version</code></td><td>version of these fields</td><td>1</td><td>1</td></tr>

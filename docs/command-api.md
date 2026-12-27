@@ -2526,16 +2526,16 @@ takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 ### animal
 
-A four-legged animal in one call, ready to play: a dog, cat, horse or fox
+A four-legged animal in one call, ready to play: a dog, cat or fox
 standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
 body with eyes, one material with one 1024 px coat texture, a skeleton, and
-the clips `idle` and `walk`. At most 8,000 triangles; a far version with a
+the clips `idle` and `walk`. At most 9,600 triangles; a far version with a
 quarter of them is made too.
 
 | Field | Kind | Range | Default |
 |---|---|---|---|
-| `species` | `dog`, `cat`, `horse`, `fox` | | `dog` |
-| `height` | metres at the withers | 0.08 to 3 | dog 0.55, cat 0.28, horse 1.55, fox 0.38 |
+| `species` | `dog`, `cat`, `fox` | | `dog` |
+| `height` | metres at the withers | 0.08 to 3 | dog 0.55, cat 0.28, fox 0.38 |
 | `leg_length`, `body_length`, `girth`, `chest_depth`, `neck_length`, `muzzle_length` | shape dial, 0.5 = average | 0 to 1 | 0.5 |
 | `head_size` | scale, 1 = unchanged | 0.6 to 1.6 | 1 |
 | `eye_size` | scale | 0.7 to 1.5 | 1 |
@@ -2544,7 +2544,7 @@ quarter of them is made too.
 | `tail_curl` | amount, 0 = none | 0 to 1 | per species |
 | `ear_shape` | `pointed`, `round`, `floppy` | | per species |
 | `coat`, `coat2`, `eye_color` | `#rrggbb` | | per species |
-| `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly`, cat `stripes`, horse `socks` |
+| `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly`, cat `stripes` |
 | `pattern_amount` | amount, 0 = none | 0 to 1 | 1 |
 | `seed` | picks the pattern's variation | 0 to 4294967295 | 0 |
 | `version` | version of these fields | 1 | 1 |

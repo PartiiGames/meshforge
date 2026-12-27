@@ -507,7 +507,7 @@ impl Session {
             }
             // Near and far version, always about the same size.
             Command::Animal { .. } => Some(
-                Prediction::new_object(10_000)
+                Prediction::new_object(12_000)
                     .field("species")
                     .hint("raise max_faces with set_limits"),
             ),

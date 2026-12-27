@@ -2,6 +2,7 @@
 //! wrap them, after the dials. Body units: the withers of the average
 //! animal are at y = 1; +Z is forward, +X the animal's left.
 
+use super::face::{self, Face, FaceTable};
 use super::field::{Field, Prim, Station};
 use super::spec::{AnimalSpec, EarShape, Species};
 use crate::math::{add, normalize, scale, sub, Vec3};
@@ -72,8 +73,9 @@ struct Head {
     eye: (Vec3, f32),
     /// Eye gaze: how far to the side, degrees.
     gaze: f32,
-    /// Shaped upper and lower lids instead of a round socket.
-    lids: bool,
+    /// Shaped lids and mouth; without one, a round socket and the crease
+    /// between muzzle and jaw.
+    face: Option<FaceTable>,
     ear: Vec3,
     ear_len: f32,
     ear_width: f32,
@@ -135,21 +137,35 @@ const DOG: Table = Table {
         cheek: ([0.062, -0.004, 0.092], [0.050, 0.060, 0.076]),
         brow: ([0.047, 0.113, 0.150], [0.036, 0.018, 0.030]),
         muzzle: &[
-            [0.115, -0.004, 0.072, 0.056],
-            [0.175, -0.013, 0.068, 0.056],
-            [0.215, -0.015, 0.064, 0.055],
-            [0.246, -0.014, 0.057, 0.048],
+            [0.115, -0.004, 0.076, 0.058],
+            [0.170, -0.012, 0.072, 0.058],
+            [0.210, -0.014, 0.068, 0.056],
+            [0.240, -0.013, 0.060, 0.050],
         ],
         jaw: &[[0.08, -0.050, 0.060, 0.036], [0.165, -0.062, 0.050, 0.026], [0.219, -0.060, 0.040, 0.021]],
         flews: Some(([0.034, -0.040, 0.202], [0.036, 0.034, 0.050])),
         square: 0.40,
-        nose: ([0.0, 0.013, 0.277], [0.034, 0.022, 0.022]),
-        eye: ([0.054, 0.060, 0.166], 0.0300),
-        gaze: 19.0,
-        lids: true,
-        ear: [0.090, 0.122, 0.036],
+        nose: ([0.0, 0.013, 0.272], [0.034, 0.022, 0.022]),
+        eye: ([0.058, 0.064, 0.160], 0.0345),
+        gaze: 22.0,
+        face: Some(FaceTable {
+            open: [0.88, 0.60, 0.62],
+            tilt: 9.0,
+            lid: 1.15,
+            line: [0.10, 0.035],
+            iris: [0.76, 0.47],
+            mouth: &[
+                [0.000, -0.032, 0.284],
+                [0.016, -0.043, 0.274],
+                [0.036, -0.047, 0.250],
+                [0.054, -0.044, 0.220],
+                [0.064, -0.036, 0.192],
+                [0.068, -0.023, 0.168],
+            ],
+        }),
+        ear: [0.088, 0.126, 0.040],
         ear_len: 0.175,
-        ear_width: 0.060,
+        ear_width: 0.062,
         ear_shape: EarShape::Floppy,
     },
     tail: ([0.890, -0.475], 0.46, [0.043, 0.036, 0.018], 4.0, 0.42),
@@ -223,7 +239,7 @@ const CAT: Table = Table {
         nose: ([0.0, 0.034, 0.281], [0.017, 0.012, 0.012]),
         eye: ([0.070, 0.066, 0.204], 0.0360),
         gaze: 24.0,
-        lids: false,
+        face: None,
         ear: [0.088, 0.160, 0.085],
         ear_len: 0.118,
         ear_width: 0.074,
@@ -301,7 +317,7 @@ const FOX: Table = Table {
         nose: ([0.0, 0.021, 0.355], [0.023, 0.018, 0.017]),
         eye: ([0.061, 0.058, 0.182], 0.0280),
         gaze: 30.0,
-        lids: false,
+        face: None,
         ear: [0.086, 0.130, 0.060],
         ear_len: 0.132,
         ear_width: 0.068,
@@ -383,7 +399,7 @@ const HORSE: Table = Table {
         nose: ([0.0, -0.002, 0.410], [0.028, 0.022, 0.016]),
         eye: ([0.058, 0.034, 0.138], 0.0215),
         gaze: 62.0,
-        lids: false,
+        face: None,
         ear: [0.036, 0.074, 0.012],
         ear_len: 0.115,
         ear_width: 0.026,
@@ -404,13 +420,13 @@ const LOCK_BLEND: f32 = 0.016;
 pub(super) struct Parts {
     pub nose: usize,
     pub ear: usize,
+    /// First part of the ears; everything before it is body and face.
+    pub ear_root: usize,
     /// First and one past the last part of the tail.
     pub tail: (usize, usize),
     /// The same for the mane and the forelock.
     pub mane: Option<(usize, usize)>,
     pub muzzle: usize,
-    /// The eye has shaped lids.
-    pub lids: bool,
     /// Shoulder and thigh muscle, front and hind leg.
     pub masses: [usize; 2],
     pub limbs: [usize; 2],
@@ -457,8 +473,8 @@ pub(super) struct Layout {
     pub head: Frame,
     /// Left eye: centre (body units), radius, unit gaze.
     pub eye: (Vec3, f32, Vec3),
-    /// Lid opening: centre, half width and height, its two axes.
-    pub lid: (Vec3, [f32; 2], [Vec3; 2]),
+    /// Shaped lids and mouth, if the species has them.
+    pub face: Option<Face>,
     pub ear_shape: EarShape,
     /// Metres per body unit.
     pub unit: f32,
@@ -644,9 +660,9 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     };
     prims.push(snout(h.jaw, 0.030));
     let muzzle = prims.len();
-    prims.push(snout(h.muzzle, if spec.species == Species::Cat { 0.040 } else { 0.012 }));
+    prims.push(snout(h.muzzle, if spec.species == Species::Cat { 0.040 } else if h.face.is_some() { 0.022 } else { 0.012 }));
     if let Some((c, r)) = h.flews {
-        prims.push(blob([c[0], c[1], stretch(c[2])], r, 0.016, true));
+        prims.push(blob([c[0], c[1], stretch(c[2])], r, 0.026, true));
     }
     prims.push(blob(h.brow.0, h.brow.1, 0.035, true));
     let nose = prims.len();
@@ -664,56 +680,53 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let gy = crate::math::cross(gaze, gx);
     let ax = [gx, gy, gaze];
     let ecb = head.to_body(ec);
-    // The upper lid covers about a fifth of the iris.
-    let (bulge, open, drop) = if h.lids {
-        ([1.36, 1.28, 1.17], [1.03, 0.80, 0.98], -0.10)
+    let (socket, eye_ax, eye_r) = if let Some(f) = &h.face {
+        // The lids lie on a ball a little larger than the eye; the skin is
+        // opened behind them, a bit wider than they are.
+        let (s, c) = rot_x(f.tilt);
+        let ax = [sub(scale(gx, c), scale(gy, s)), add(scale(gy, c), scale(gx, s)), gaze];
+        prims.push(Prim::blob_axes(ecb, [f.lid * er * hs; 3], ax, 0.030 * hs, true));
+        let [a, up, down] = f.open;
+        let at = add(scale(gaze, 0.80), scale(ax[1], 0.5 * (up - down)));
+        let r = [a + 0.10, 0.5 * (up + down) + 0.10, 1.20];
+        (Prim::blob_axes(add(ecb, scale(at, er * hs)), scale(r, er * hs), ax, 0.010 * hs, true), Some(ax), 1.0)
     } else {
-        ([1.30, 1.18, 0.92], [1.02, 0.84, 0.95], -0.05)
+        prims.push(Prim::blob_axes(ecb, scale([1.30, 1.18, 0.92], er * hs), ax, 0.030 * hs, true));
+        let at = add(ecb, add(scale(gaze, er * 0.95 * hs), scale(gy, -0.05 * er * hs)));
+        (Prim::blob_axes(at, scale([1.02, 0.84, 0.95], er * hs), ax, 0.006 * hs, true), None, 1.10)
     };
-    prims.push(Prim::blob_axes(ecb, scale(bulge, er * hs), ax, 0.030 * hs, true));
-    // Lids that fall a little to the outside look kind.
-    let ax = if h.lids {
-        let (s, c) = rot_x(13.0);
-        [sub(scale(gx, c), scale(gy, s)), add(scale(gy, c), scale(gx, s)), gaze]
-    } else {
-        ax
-    };
-    prims.push(
-        Prim::blob_axes(
-            add(ecb, add(scale(gaze, er * 0.95 * hs), scale(gy, drop * er * hs))),
-            scale(open, er * hs),
-            ax,
-            0.006 * hs,
-            true,
-        )
-        .cut(),
-    );
-    let lid = (
-        add(ecb, add(scale(gaze, er * 0.95 * hs), scale(gy, drop * er * hs))),
-        [open[0] * er * hs, open[1] * er * hs],
-        [ax[0], ax[1]],
-    );
-    let eye = (add(ecb, scale(gaze, -er * 0.10 * hs)), er * 1.10 * hs, gaze);
+    prims.push(socket.cut());
+    let eye = (add(ecb, scale(gaze, er * (1.0 - eye_r) * hs)), er * eye_r * hs, gaze);
+    let face = h.face.as_ref().map(|t| Face {
+        t,
+        eye: (ecb, er * hs, eye_ax.expect("axes")),
+        mouth: face::mouth(t, &head, &Field { prims: prims.clone() }, stretch),
+    });
 
     // Ears.
     let shape = spec.ear_shape.unwrap_or(h.ear_shape);
     let el = h.ear_len * spec.ear_size;
     let ew = h.ear_width * (0.5 + 0.5 * spec.ear_size);
-    let thick = if shape == EarShape::Floppy { 0.0140 } else { 0.0155 };
+    let thick = if shape == EarShape::Floppy { 0.0150 } else { 0.0155 };
     let (ear_st, side, ear_tip): (Vec<Station>, Vec3, Vec3) = {
         let b = h.ear;
         // Points along the ear, its half width and thickness.
         let (pts, side): (Vec<(Vec3, f32, f32)>, Vec3) = match shape {
             EarShape::Floppy => (
+                // Up out of the skull, over a round fold, and down beside
+                // the cheek with air between.
                 vec![
-                    ([b[0] - 0.026, b[1] - 0.010, b[2]], 0.50, 1.2),
-                    ([b[0] + 0.000, b[1] + 0.000, b[2] + 0.002], 0.66, 1.15),
-                    ([b[0] + 0.019, b[1] - 0.16 * el, b[2] + 0.006], 0.82, 1.05),
-                    ([b[0] + 0.032, b[1] - 0.38 * el, b[2] + 0.013], 1.0, 1.0),
-                    ([b[0] + 0.033, b[1] - 0.70 * el, b[2] + 0.024], 0.84, 0.98),
-                    ([b[0] + 0.026, b[1] - 0.98 * el, b[2] + 0.036], 0.34, 0.90),
+                    ([b[0] - 0.030, b[1] - 0.022, b[2] - 0.004], 0.52, 1.45),
+                    ([b[0] + 0.000, b[1] + 0.012, b[2] - 0.002], 0.66, 1.40),
+                    ([b[0] + 0.027, b[1] + 0.017, b[2]], 0.78, 1.32),
+                    ([b[0] + 0.049, b[1] - 0.005 - 0.04 * el, b[2] + 0.003], 0.90, 1.18),
+                    ([b[0] + 0.060, b[1] - 0.012 - 0.30 * el, b[2] + 0.009], 1.0, 1.05),
+                    ([b[0] + 0.059, b[1] - 0.012 - 0.60 * el, b[2] + 0.017], 0.96, 1.0),
+                    ([b[0] + 0.052, b[1] - 0.012 - 0.86 * el, b[2] + 0.024], 0.70, 1.0),
+                    ([b[0] + 0.047, b[1] - 0.012 - 0.98 * el, b[2] + 0.028], 0.40, 0.95),
                 ],
-                head.dir(normalize([0.10, 0.10, 1.0])),
+                // Turned so that its broad side shows from the front too.
+                head.dir(normalize([-0.34, 0.08, 1.0])),
             ),
             EarShape::Pointed | EarShape::Round => {
                 let out = if t.foot == Foot::Hoof { 0.12 } else { 0.30 };
@@ -742,6 +755,12 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             tip,
         )
     };
+    let ear_root = prims.len();
+    if shape == EarShape::Floppy {
+        let b = h.ear;
+        let r = [0.030, 0.022, 0.72 * ew];
+        prims.push(blob([b[0] - 0.012, b[1] - 0.012, b[2] - 0.002], r, 0.045, true));
+    }
     let ear = prims.len();
     prims.push(Prim::sweep(&ear_st, side, 0.6, 0.8, 0.018 * hs, true));
 
@@ -906,11 +925,11 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     Layout {
         species: spec.species,
         field: Field { prims },
-        parts: Parts { masses: [2, 3], limbs: [4, 5], nose, ear, tail, mane, muzzle, lids: h.lids, feet },
+        parts: Parts { masses: [2, 3], limbs: [4, 5], nose, ear, ear_root, tail, mane, muzzle, feet },
         joints,
         head,
         eye,
-        lid,
+        face,
         ear_shape: shape,
         unit: spec.height.unwrap_or(t.height) / withers,
         withers,

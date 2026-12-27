@@ -25,7 +25,7 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
   a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
   (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
-- `animal` species dog|cat|horse|fox: a finished character (skin, coat
+- `animal` species dog|cat|fox: a finished character (skin, coat
   texture, skeleton, idle and walk, far version). Dials 0..1, 0.5 =
   average: leg_length?, body_length?, girth?, muzzle_length?...; coat?,
   pattern?: `meshforge ops animal`. `{"op":"animal","species":"dog","leg_length":0.3}`

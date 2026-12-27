@@ -1482,7 +1482,7 @@ pub enum Command {
         /// Spec version this was written for (1, default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u32>,
-        /// `dog` (default), `cat`, `horse` or `fox`.
+        /// `dog` (default), `cat` or `fox`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         species: Option<String>,
         /// Drives every random choice (coat pattern; default 0).

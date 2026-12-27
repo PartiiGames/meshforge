@@ -14,8 +14,8 @@ For game code written against rc.1, the short upgrade guide is
 ## [Unreleased]
 
 - **`animal`: a four-legged animal in one call** (`ops::creature`): dog,
-  cat, horse or fox with shape dials, ear shapes, coat colours and seven
-  patterns. One smooth skinned body (at most 8,000 triangles) with one
+  cat or fox with shape dials, ear shapes, coat colours and seven
+  patterns. One smooth skinned body (at most 9,600 triangles) with one
   1024 px coat texture, a skeleton named by joint role, weights, `idle` and
   `walk` clips whose planted feet do not slide at `walk_speed_mps`, and a
   hidden far version with a quarter of the triangles. The CLI writes the far

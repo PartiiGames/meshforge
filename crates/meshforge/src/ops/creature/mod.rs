@@ -19,6 +19,7 @@
 //! a dog's front "knee" is its `wrist`, its hock is its `ankle`.
 
 mod coat;
+mod face;
 mod field;
 mod gait;
 mod layout;
@@ -43,9 +44,9 @@ use layout::Layout;
 /// Version of the joint-role list the skeleton follows.
 pub const ROLES_VERSION: &str = "1.0";
 /// Triangles of the near version, at most.
-pub const NEAR_TRIANGLES: usize = 8000;
+pub const NEAR_TRIANGLES: usize = 9600;
 /// Triangles of the far version, at most.
-pub const FAR_TRIANGLES: usize = 2000;
+pub const FAR_TRIANGLES: usize = 2400;
 /// Texture width and height.
 pub const TEXTURE_PX: u32 = 1024;
 
@@ -84,8 +85,8 @@ struct Lens {
     c: Vec3,
     gain: f32,
     r: [f32; 2],
-    /// Left eye centre and radius: its lids get some more.
-    eye: (Vec3, f32),
+    /// Left eye centre and radius: a round socket gets some more.
+    eye: Option<(Vec3, f32)>,
 }
 
 impl Lens {
@@ -94,7 +95,7 @@ impl Lens {
         // the legs a handful of triangles.
         let s = l.head.s;
         let gain = (gain * 1.2 / s).clamp(1.0, gain);
-        Lens { c: l.head.to_body([0.0, 0.03, 0.17]), gain, r: [0.24 * s, 0.24 * s + 0.50], eye: (l.eye.0, l.eye.1) }
+        Lens { c: l.head.to_body([0.0, 0.03, 0.17]), gain, r: [0.24 * s, 0.24 * s + 0.50], eye: l.face.is_none().then_some((l.eye.0, l.eye.1)) }
     }
     fn apply(&self, p: Vec3) -> Vec3 {
         let d = sub(p, self.c);
@@ -102,9 +103,9 @@ impl Lens {
         let t = ((r - self.r[0]) / (self.r[1] - self.r[0])).clamp(0.0, 1.0);
         let f = 1.0 - t * t * (3.0 - 2.0 * t);
         let mut out = add(self.c, scale(d, 1.0 + (self.gain - 1.0) * f));
-        for sx in [1.0f32, -1.0] {
-            let d = sub(p, [self.eye.0[0] * sx, self.eye.0[1], self.eye.0[2]]);
-            let r = dot(d, d).sqrt() / self.eye.1;
+        for (sx, (c, rad)) in self.eye.iter().flat_map(|&e| [(1.0f32, e), (-1.0, e)]) {
+            let d = sub(p, [c[0] * sx, c[1], c[2]]);
+            let r = dot(d, d).sqrt() / rad;
             let t = ((r - 1.3) / 2.2).clamp(0.0, 1.0);
             out = add(out, scale(d, 0.45 * (1.0 - t * t * (3.0 - 2.0 * t))));
         }
@@ -148,10 +149,13 @@ fn eyeball(c: Vec3, r: f32, g: Vec3, around: usize, along: usize) -> (Vec<Vec3>,
 /// let mut spec = AnimalSpec::new(Species::Dog);
 /// spec.leg_length = 0.3;
 /// let dog = animal(&spec).unwrap();
-/// assert!(dog.mesh.num_faces() <= 8000);
+/// assert!(dog.mesh.num_faces() <= 9600);
 /// assert!(dog.skeleton.find("ankle.L").is_some());
 /// ```
 pub fn animal(spec: &AnimalSpec) -> Result<AnimalOutput, ShapeError> {
+    if spec.species == Species::Horse {
+        return Err(spec::refuse("species", spec.species.name()));
+    }
     build(spec, TEXTURE_PX)
 }
 
@@ -172,8 +176,9 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     m.set_attr(AttrDomain::Vertex, "rest", AttrData::Vec3(rest)).map_err(|_| bad("skin", "vertex count"))?;
     let (around, along) = (14, 8);
     let eye_tris = 2 * 2 * around * (along - 1);
+    let lid_tris = if l.face.is_some() { face::LID_TRIANGLES } else { 0 };
     let opts = DecimateOptions { hausdorff_guard: false, ..Default::default() };
-    decimate(&mut m, DecimateTarget::Triangles(NEAR_TRIANGLES - eye_tris), &opts).map_err(|e| bad("simplify", e))?;
+    decimate(&mut m, DecimateTarget::Triangles(NEAR_TRIANGLES - eye_tris - lid_tris), &opts).map_err(|e| bad("simplify", e))?;
     let rest = match m.attr(AttrDomain::Vertex, "rest") {
         Some(AttrData::Vec3(v)) => v.clone(),
         _ => return Err(bad("simplify", "lost the positions")),
@@ -184,8 +189,8 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
     let mut nrm: Vec<Vec3> = map_n(skin_n, |i| l.field.normal(rest[i], NORMAL_STEP));
-    settle(&mut rest, &mut nrm, &tris, Some(&raw), |p| l.field.normal(p, NORMAL_STEP));
-    let mut ao: Vec<f32> = map_n(skin_n, |i| coat::openness(&l, rest[i], nrm[i]));
+    settle(&mut rest, &mut nrm, &tris, Some(&raw), |_, p| l.field.normal(p, NORMAL_STEP));
+    let mut ao: Vec<f32> = map_n(skin_n, |i| coat::openness(&l.field, rest[i], nrm[i]));
     let mut pos = rest;
 
     // Eyes.
@@ -201,6 +206,23 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
         tris.extend(t.iter().map(|t| t.map(|i| i + base)));
         eye_range.push(base as usize..pos.len());
     }
+    let eyes = skin_tris..tris.len();
+
+    // Lids.
+    let mut rim = vec![0.0f32; pos.len()];
+    let lid_from = pos.len();
+    if let Some(f) = &l.face {
+        let s = face::lids(&l, f);
+        for sx in [1.0f32, -1.0] {
+            let m = |v: &Vec3| [v[0] * sx, v[1], v[2]];
+            let base = pos.len() as u32;
+            pos.extend(s.pos.iter().map(m));
+            nrm.extend(s.nrm.iter().map(m));
+            ao.extend(&s.ao);
+            rim.extend(&s.rim);
+            tris.extend(s.tris.iter().map(|&[a, b, c]| if sx > 0.0 { [a, b, c] } else { [a, c, b] }.map(|i| i + base)));
+        }
+    }
 
     // UVs on the magnified shape.
     let flat: Vec<u32> = tris.iter().flatten().copied().collect();
@@ -212,6 +234,10 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
         for i in r.clone() {
             big[i] = add(c, scale(sub(pos[i], c), 3.2));
         }
+    }
+    for i in lid_from..pos.len() {
+        let c = [if pos[i][0] < 0.0 { -ec[0] } else { ec[0] }, ec[1], ec[2]];
+        big[i] = add(c, scale(sub(pos[i], c), 2.4));
     }
     let mut mesh = Mesh::from_triangles(&big, &flat).map_err(|e| bad("mesh", e))?;
     if mesh.vertex_slots() != pos.len() {
@@ -233,12 +259,12 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
             let mut out = [coat::BakeCorner::default(); 3];
             for (o, h) in out.iter_mut().zip(mesh.face_halfedges(f)) {
                 let v = mesh.from_vertex(h).index();
-                *o = coat::BakeCorner { uv: uv[h.index()], p: pos[v], n: nrm[v], ao: ao[v] };
+                *o = coat::BakeCorner { uv: uv[h.index()], p: pos[v], n: nrm[v], ao: ao[v], rim: rim[v] };
             }
             out
         })
         .collect();
-    let image = coat::bake(&l, &coat, &corners, skin_tris, px as usize);
+    let image = coat::bake(&l, &coat, &corners, eyes, px as usize);
     let texture_png = encode(px, px, PngColor::Rgb, &image).map_err(|e| bad("texture", e))?;
 
     // Skeleton and weights.
@@ -259,6 +285,9 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
 
     // Far version, then normals on both.
     let mut far = mesh.clone();
+    // Eyes and lids are not in the field: they bring their normals along.
+    let own = (0..mesh.vertex_slots()).map(|i| if i < skin_n { [0.0; 3] } else { nrm[i] }).collect();
+    far.set_attr(AttrDomain::Vertex, "own", AttrData::Vec3(own)).map_err(|_| bad("far version", "vertex count"))?;
     let far_opts = DecimateOptions { hausdorff_guard: false, preserve_seams: false, max_influences: 4, ..Default::default() };
     decimate(&mut far, DecimateTarget::Triangles(FAR_TRIANGLES), &far_opts).map_err(|e| bad("far version", e))?;
     corner_normals(&mut mesh, &nrm);
@@ -288,7 +317,7 @@ fn settle(
     nrm: &mut [Vec3],
     tris: &[[u32; 3]],
     raw: Option<&[Vec3]>,
-    normal: impl Fn(Vec3) -> Vec3,
+    normal: impl Fn(usize, Vec3) -> Vec3,
 ) {
     let face = |pos: &[Vec3], t: &[u32; 3]| {
         let [a, b, c] = t.map(|i| pos[i as usize]);
@@ -343,7 +372,7 @@ fn settle(
         if round < MOVE {
             for i in 0..pos.len() {
                 if hit[i] {
-                    nrm[i] = normal(pos[i]);
+                    nrm[i] = normal(i, pos[i]);
                 }
             }
             continue;
@@ -363,22 +392,23 @@ fn settle(
     }
 }
 
-/// Shading normals of the far version from the body itself (eyes: from
-/// their centres).
+/// Shading normals of the far version from the body itself; eyes and lids
+/// have theirs with them.
 fn shade_far(l: &Layout, far: &mut Mesh) {
     let u = l.unit;
-    let (ec, er, _) = l.eye;
+    let own = match far.remove_attr(AttrDomain::Vertex, "own") {
+        Some(AttrData::Vec3(v)) => v,
+        _ => vec![[0.0; 3]; far.vertex_slots()],
+    };
     let p: Vec<Vec3> = far.positions().iter().map(|&p| scale(p, 1.0 / u)).collect();
-    let normal = |p: Vec3| {
-        let c = [if p[0] < 0.0 { -ec[0] } else { ec[0] }, ec[1], ec[2]];
-        let d = sub(p, c);
-        if (dot(d, d).sqrt() - er).abs() < 0.04 * er {
-            normalize(d)
+    let normal = |i: usize, p: Vec3| {
+        if dot(own[i], own[i]) > 1e-6 {
+            normalize(own[i])
         } else {
             l.field.normal(p, 2.0 * NORMAL_STEP)
         }
     };
-    let mut n: Vec<Vec3> = map_n(p.len(), |i| normal(p[i]));
+    let mut n: Vec<Vec3> = map_n(p.len(), |i| normal(i, p[i]));
     let mut p = p;
     settle(&mut p, &mut n, &far.to_triangles(), None, normal);
     for (d, p) in far.positions_mut().iter_mut().zip(&p) {
@@ -473,6 +503,19 @@ fn weigh(
     let mut w = SkinWeights::new(pos.len());
     for (v, inf) in trunk_weights(l, pos, tris, &out.weights).iter().enumerate() {
         w.set(v, inf).map_err(|e| bad("weights", e))?;
+    }
+    // Lids move with the skin they lie on.
+    let lids: Vec<usize> = (eyes.iter().map(|r| r.end).max().unwrap_or(skin_n)..pos.len()).collect();
+    let near = map_n(lids.len(), |i| {
+        let far = |j: &usize| {
+            let d = sub(pos[*j], pos[lids[i]]);
+            dot(d, d)
+        };
+        (0..skin_n).min_by(|a, b| far(a).total_cmp(&far(b)).then(a.cmp(b))).unwrap_or(0)
+    });
+    for (v, j) in lids.iter().zip(near) {
+        let inf = w.get(j).to_vec();
+        w.set(*v, &inf).map_err(|e| bad("weights", e))?;
     }
     for (r, side) in eyes.iter().zip(["eye.L", "eye.R"]) {
         let bone = l.joints.iter().position(|j| j.role == side).expect("eye joint") as u16;

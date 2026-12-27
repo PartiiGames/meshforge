@@ -46,18 +46,52 @@ macro_rules! names {
     };
 }
 
-names! {
-    /// Which animal: proportions, feet, ears, tail and coat defaults.
-    Species {
-        /// A medium, short-haired dog.
-        Dog = "dog",
-        /// A house cat.
-        Cat = "cat",
-        /// A horse with mane and long tail.
-        Horse = "horse",
-        /// A fox with a bushy tail.
-        Fox = "fox",
+/// Which animal: proportions, feet, ears, tail and coat defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Species {
+    /// A medium, short-haired dog.
+    Dog,
+    /// A house cat.
+    Cat,
+    /// A fox with a bushy tail.
+    Fox,
+    /// Not finished: [`super::animal`] refuses it.
+    #[doc(hidden)]
+    Horse,
+}
+
+impl Species {
+    /// Every value on offer, in documentation order.
+    pub const ALL: &'static [Species] = &[Species::Dog, Species::Cat, Species::Fox];
+    /// Every wire name, in the same order.
+    pub const NAMES: &'static [&'static str] = &["dog", "cat", "fox"];
+
+    /// The wire name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Species::Dog => "dog",
+            Species::Cat => "cat",
+            Species::Fox => "fox",
+            Species::Horse => "horse",
+        }
     }
+
+    /// The species called `s`; the error names `field` and lists the
+    /// allowed names.
+    pub fn parse(field: &str, s: &str) -> Result<Species, ShapeError> {
+        match s {
+            "dog" => Ok(Species::Dog),
+            "cat" => Ok(Species::Cat),
+            "fox" => Ok(Species::Fox),
+            _ => Err(refuse(field, s)),
+        }
+    }
+}
+
+/// The error for a species that is not on offer.
+pub(super) fn refuse(field: &str, s: &str) -> ShapeError {
+    let what = if s == "horse" { "\"horse\" is not available yet".into() } else { format!("unknown name \"{s}\"") };
+    err(field, what, format!("one of: {}", Species::NAMES.join(", ")), "e.g. \"dog\"")
 }
 
 names! {

@@ -117,7 +117,7 @@ impl Shape {
 }
 
 /// Catmull-Rom value (centripetal is not needed: stations are even enough).
-fn cr(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+pub(super) fn cr(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     let (t2, t3) = (t * t, t * t * t);
     0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t3)
 }

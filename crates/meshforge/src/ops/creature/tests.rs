@@ -67,6 +67,67 @@ fn mesh_faults(m: &Mesh, height: f32) -> Vec<String> {
     bad
 }
 
+/// The triangles of the largest connected piece, and how many pieces.
+fn piece_of(n: usize, tris: &[[u32; 3]]) -> (usize, Vec<[u32; 3]>) {
+    let mut up: Vec<usize> = (0..n).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    for t in tris {
+        for k in 1..3 {
+            let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize));
+            up[a.max(b)] = a.min(b);
+        }
+    }
+    let mut size = vec![0; n];
+    tris.iter().for_each(|t| size[root(&mut up, t[0] as usize)] += 1);
+    let big = (0..n).max_by_key(|&i| size[i]).expect("triangles");
+    let tris = tris.iter().filter(|t| root(&mut up, t[0] as usize) == big).copied().collect();
+    (size.iter().filter(|&&s| s > 0).count(), tris)
+}
+
+/// Lids: closed, facing out, over the eyeball at the edge and under the
+/// skin at the rim, for every mix.
+fn lid_faults(s: &AnimalSpec) -> Vec<String> {
+    let l = layout::layout(&s.validated().unwrap().0);
+    let Some(f) = &l.face else { return Vec::new() };
+    let d = face::lids(&l, f);
+    let mut bad = Vec::new();
+    let flat: Vec<u32> = d.tris.iter().flatten().copied().collect();
+    match Mesh::from_triangles(&d.pos, &flat) {
+        Ok(m) if m.halfedge_slots() == 3 * m.num_faces() => {}
+        _ => bad.push("lids are not closed".into()),
+    }
+    let p = |i: u32| d.pos[i as usize];
+    let turned: Vec<_> = d.tris.iter().enumerate().filter(|(_, t)| {
+        let c = cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])));
+        dot(c, t.iter().fold([0.0; 3], |a, &i| add(a, d.nrm[i as usize]))) <= 0.0
+    }).map(|(i, _)| i / 48).collect();
+    if !turned.is_empty() {
+        bad.push(format!("lid triangles turned over, rows {turned:?}"));
+    }
+    let skin = face::whole(&l);
+    let n = d.pos.len() / 8;
+    for (i, q) in d.pos.iter().enumerate() {
+        let (r, h) = (length(sub(*q, f.eye.0)) / f.eye.1, skin.eval(*q) / f.eye.1);
+        let ok = match i / n {
+            0 => r < 0.97,
+            1 | 2 => r > 1.0,
+            3..=5 => r > 1.0 && h > -0.01,
+            _ => h < -0.02,
+        };
+        if !ok {
+            bad.push(format!("lid row {} corner {}: {r:.3} eye radii out, {h:.3} over the skin", i / n, i % n));
+            break;
+        }
+    }
+    bad
+}
+
 /// Triangles that face into the body they were made from: against the
 /// surface normals at their corners and centre together (one alone can sit
 /// on the other wall of a crease).
@@ -74,13 +135,15 @@ fn inside_out(s: &AnimalSpec, o: &AnimalOutput) -> Vec<String> {
     let l = layout::layout(&s.validated().unwrap().0);
     let mut bad = Vec::new();
     let mut n_bad = 0;
-    for t in o.mesh.to_triangles() {
+    // The skin; eyes and lids are pieces of their own.
+    let tris = o.mesh.to_triangles();
+    let (_, tris) = piece_of(o.mesh.vertex_slots(), &tris);
+    for t in tris {
         let p = t.map(|i| scale(o.mesh.positions()[i as usize], 1.0 / l.unit));
         let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
         let mid = scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
         let n = [p[0], p[1], p[2], l.field.project(mid, 4, NORMAL_STEP)].iter().fold([0.0; 3], |s, &q| add(s, l.field.normal(q, NORMAL_STEP)));
-        let eye = [l.eye.0, [-l.eye.0[0], l.eye.0[1], l.eye.0[2]]].iter().any(|&e| length(sub(mid, e)) < 1.05 * l.eye.1);
-        if !eye && length(c) > 2e-6 && dot(c, n) < 0.0 {
+        if length(c) > 2e-6 && dot(c, n) < 0.0 {
             n_bad += 1;
             if n_bad <= 2 {
                 bad.push(format!("inside out at {mid:.3?} size {:.1e}", length(c)));
@@ -96,6 +159,11 @@ fn inside_out(s: &AnimalSpec, o: &AnimalOutput) -> Vec<String> {
 fn faults(s: &AnimalSpec, o: &AnimalOutput) -> Vec<String> {
     let mut bad = mesh_faults(&o.mesh, o.height);
     bad.extend(inside_out(s, o));
+    bad.extend(lid_faults(s));
+    let pieces = piece_of(o.mesh.vertex_slots(), &o.mesh.to_triangles()).0;
+    if pieces != if layout::layout(&s.validated().unwrap().0).face.is_some() { 5 } else { 3 } {
+        bad.push(format!("{pieces} pieces"));
+    }
     bad.extend(mesh_faults(&o.far, o.height).iter().map(|f| format!("far: {f}")));
     let (n, f) = (o.mesh.num_faces(), o.far.num_faces());
     if n > NEAR_TRIANGLES || f > FAR_TRIANGLES || n < NEAR_TRIANGLES / 2 || f < FAR_TRIANGLES / 2 {
@@ -216,7 +284,7 @@ fn every_dial_at_both_ends() {
     let mut v = Vec::new();
     for (i, (name, set, lo, hi)) in DIALS.iter().enumerate() {
         for (k, x) in [*lo, *hi].into_iter().enumerate() {
-            let mut s = AnimalSpec::new(Species::ALL[(i + k) % 4]);
+            let mut s = AnimalSpec::new(Species::ALL[(i + k) % 3]);
             set(&mut s, x);
             v.push((format!("{} {name} {x}", s.species.name()), s));
         }
@@ -255,8 +323,8 @@ fn random_mixes() {
         x
     };
     let mut v = Vec::new();
-    for i in 0..if cfg!(debug_assertions) { 2 } else { 24 } {
-        let mut s = AnimalSpec::new(Species::ALL[i % 4]);
+    for i in 0..if cfg!(debug_assertions) { 2 } else { 36 } {
+        let mut s = AnimalSpec::new(Species::ALL[i % 3]);
         for (_, set, lo, hi) in &DIALS {
             // Half the draws sit on an end, where trouble is.
             let f = ((next() >> 8) as f32 / 16_777_216.0 * 2.0 - 0.5).clamp(0.0, 1.0);
@@ -266,6 +334,22 @@ fn random_mixes() {
         s.pattern = Some(CoatPattern::ALL[next() as usize % CoatPattern::ALL.len()]);
         s.seed = next();
         v.push((format!("mix {i} {}", s.species.name()), s));
+    }
+    check_all(v);
+}
+
+/// The horse is not on offer until this passes: tiny folds at the ear base,
+/// mane and tail tips, and a few stretched edges in the walk.
+#[test]
+#[ignore = "the horse is not finished"]
+fn horse_is_ready() {
+    let mut v = vec![("horse".to_string(), AnimalSpec::new(Species::Horse))];
+    for (name, set, lo, hi) in &DIALS {
+        for x in [*lo, *hi] {
+            let mut s = AnimalSpec::new(Species::Horse);
+            set(&mut s, x);
+            v.push((format!("horse {name} {x}"), s));
+        }
     }
     check_all(v);
 }
@@ -341,7 +425,10 @@ fn clamps_and_refuses() {
         assert_eq!(s.validated().unwrap_err().field, "version");
     }
     let e = Species::parse("species", "wolf").unwrap_err();
-    assert!(e.expected.contains("dog, cat, horse, fox"), "{e:?}");
+    assert!(e.expected.contains("dog, cat, fox") && !e.expected.contains("horse"), "{e:?}");
+    for e in [Species::parse("species", "horse").unwrap_err(), animal(&AnimalSpec::new(Species::Horse)).unwrap_err()] {
+        assert!(e.reason.contains("not available yet") && e.expected.contains("dog, cat, fox"), "{e:?}");
+    }
     for bad in ["brown", "", "#", "#fff", "#12345g", "#1234567", "\u{e9}\u{e9}\u{e9}"] {
         assert!(parse_hex_color("coat", bad).is_err(), "{bad}");
     }
@@ -350,7 +437,7 @@ fn clamps_and_refuses() {
 
 #[test]
 fn same_spec_same_bytes_and_the_seed_matters() {
-    let mut s = AnimalSpec::new(Species::Horse);
+    let mut s = AnimalSpec::new(Species::Cat);
     s.pattern = Some(CoatPattern::Patches);
     let (a, b) = (quick(&s), quick(&s));
     assert_eq!(a.texture_png, b.texture_png);

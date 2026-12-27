@@ -79,7 +79,8 @@ fn animal_glb_is_small_whole_and_keeps_its_roles() {
 #[test]
 fn animal_refuses_silly_inputs_and_leaves_nothing() {
     for (c, field, says) in [
-        (json!({"op":"animal","species":"dragon"}), "species", "dog, cat, horse, fox"),
+        (json!({"op":"animal","species":"dragon"}), "species", "dog, cat, fox"),
+        (json!({"op":"animal","species":"horse"}), "species", "not available yet"),
         (json!({"op":"animal","species":""}), "species", "dog"),
         (json!({"op":"animal","pattern":"plaid"}), "pattern", "stripes"),
         (json!({"op":"animal","ear_shape":"square"}), "ear_shape", "floppy"),
