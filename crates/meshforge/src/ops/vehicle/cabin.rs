@@ -121,7 +121,8 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
 
     // The inset may not pull a corner past the side's first or last column:
     // the roof would fold over itself there.
-    for g in &mut grid {
+    // Only above the glass, whose rows bend with its outline.
+    for (g, _) in grid.iter_mut().zip(&levels).filter(|(_, l)| l[0] > high) {
         for i in (nq - corner..=nq).rev() {
             g[i][2] = g[i][2].max(g[i + 1][2] + 0.012);
         }
