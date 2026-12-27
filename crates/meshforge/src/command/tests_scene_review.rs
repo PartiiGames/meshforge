@@ -182,7 +182,9 @@ fn a_file_whose_nodes_are_all_flat_is_an_error() {
     assert!(r["result"]["object"].is_null() && r["result"]["warnings"].to_string().contains("scaled to nothing"), "{r}");
     let far = json!({"mesh":0,"translation":[1e30,0,0]});
     let all = doc(json!([far, {"mesh":0,"translation":[1e30,0,0],"children":[2]}, {"camera":9}]), json!([0, 1]));
-    let _ = run(&mut s, json!({"op":"import_gltf","data":all}));
+    let e = err(&mut s, json!({"op":"import_gltf","data":all}));
+    assert_eq!(e["code"], "import", "{e}");
+    assert!(e.to_string().contains("scaled to nothing or placed out of range"), "{e}");
     // One mesh under an empty: the reply is about the mesh.
     let one = doc(json!([{"name":"r","children":[1]}, {"name":"m","mesh":0}]), json!([0]));
     let mut t = Session::new();
@@ -276,7 +278,6 @@ fn exported_pose(s: &mut Session) -> Vec<Point3> {
     p
 }
 
-#[cfg(feature = "weights")]
 /// `p` moved by `a`, sorted.
 fn moved(p: &[Point3], a: &crate::scene_graph::Affine) -> Vec<Point3> {
     let mut q: Vec<Point3> = p.iter().map(|&x| a.point(x)).collect();
@@ -284,7 +285,6 @@ fn moved(p: &[Point3], a: &crate::scene_graph::Affine) -> Vec<Point3> {
     q
 }
 
-#[cfg(feature = "weights")]
 /// Every point of `p` has one of `q` within `tol`.
 fn same_cloud(p: &[Point3], q: &[Point3], tol: f32) {
     assert_eq!(p.len(), q.len());
@@ -482,4 +482,308 @@ fn obj_names_match_their_library_and_stay_distinct() {
     let names: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("o ")).collect();
     assert_eq!(names.len(), 2);
     assert_ne!(names[0], names[1]);
+}
+
+// ----- second review ------------------------------------------------------
+
+/// 20 linked cubes, each turned 45 degrees about Z, under an empty scaled
+/// 3 x 1 x 1 (so each is sheared), with room for 50 faces.
+fn sheared_copies() -> (Session, Vec<String>) {
+    let mut s = Session::new();
+    bx(&mut s, "c0", [1.0; 3], [0.0; 3]);
+    for k in 1..20 {
+        ok(&mut s, json!({"op":"duplicate","object":"c0","name":format!("c{k}"),"linked":true,"translate":[0, 0.5 * k as f32, 0]}));
+    }
+    let names: Vec<String> = (0..20).map(|k| format!("c{k}")).collect();
+    for n in &names {
+        ok(&mut s, json!({"op":"set_transform","object":n,"rotate_deg":[0,0,45]}));
+    }
+    ok(&mut s, json!({"op":"add_empty","name":"wide"}));
+    ok(&mut s, json!({"op":"parent","objects":names,"to":"wide"}));
+    ok(&mut s, json!({"op":"set_transform","object":"wide","scale":[3,1,1]}));
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":50}));
+    (s, names)
+}
+
+#[test]
+fn sheared_copies_are_written_out_within_the_budget() {
+    let (mut s, names) = sheared_copies();
+    let e = err(&mut s, json!({"op":"export_glb","objects":names}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["estimated_faces"], 120, "{e}");
+    assert!(e["hint"].as_str().unwrap().contains("set_limits"), "{e}");
+    // Eight of them fit (48 faces), and all do without the shear.
+    ok(&mut s, json!({"op":"export_glb","objects":names[..8]}));
+    ok(&mut s, json!({"op":"set_transform","object":"wide","scale":[3,3,3]}));
+    ok(&mut s, json!({"op":"export_glb","objects":names}));
+}
+
+#[cfg(feature = "bake")]
+#[test]
+fn left_out_linked_copies_are_not_read() {
+    let (mut s, names) = sheared_copies();
+    let before = s.objects().to_vec();
+    for (cmd, key) in [
+        (json!({"op":"check_contacts"}), "contacts"),
+        (json!({"op":"bake_ao","object":"c0","size":16,"samples":4}), ""),
+    ] {
+        let mut r = ok(&mut s, cmd);
+        let w = r["warnings"].to_string();
+        let left: Vec<&String> = names.iter().filter(|n| w.contains(&format!("'{n}' is a linked copy"))).collect();
+        assert_eq!(left.len(), 12, "{w}");
+        r.as_object_mut().unwrap().remove("warnings");
+        if !key.is_empty() {
+            let rest = r[key].to_string();
+            assert!(rest.contains("\"c1\""), "{r}");
+            for n in left {
+                assert!(!r.to_string().contains(&format!("\"{n}\"")), "{n} was read: {rest}");
+            }
+        }
+        for (a, b) in before.iter().zip(s.objects()) {
+            assert!(a.node == b.node && b.mesh.num_faces() == 0, "{} changed", a.name);
+        }
+        if key.is_empty() {
+            ok(&mut s, json!({"op":"undo"}));
+        }
+    }
+}
+
+/// `name` as shown at `t` in `action`, sorted.
+fn shown(s: &mut Session, name: &str, action: &str, t: f32) -> Vec<Point3> {
+    ok(s, json!({"op":"sample_action","action":action,"time":t}));
+    let mut p = s.display_mesh(name).unwrap().positions().to_vec();
+    p.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    p
+}
+
+fn mean(p: &[Point3]) -> Point3 {
+    [0, 1, 2].map(|k| p.iter().map(|x| x[k]).sum::<f32>() / p.len() as f32)
+}
+
+/// Exports the scene (`objects`: some of it) and reads it back.
+fn reread(s: &mut Session, objects: Option<&[&str]>) -> Session {
+    let mut cmd = json!({"op":"export_glb"});
+    if let Some(o) = objects {
+        cmd["objects"] = json!(o);
+    }
+    let r = ok(s, cmd);
+    let mut t = Session::new();
+    ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"]}));
+    t
+}
+
+/// A cube at `center` that turns 90 degrees about Y (and rises and grows).
+fn turning(center: [f32; 3], also: bool) -> Session {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"add_empty","name":"pivot"}));
+    bx(&mut s, "cube", [1.0, 2.0, 3.0], center);
+    ok(&mut s, json!({"op":"parent","objects":"cube","to":"pivot"}));
+    key(&mut s, "cube", "spin", also);
+    s
+}
+
+fn key(s: &mut Session, object: &str, action: &str, also: bool) {
+    let mut keys = [json!({"euler":[0,0,0]}), json!({"euler":[0,90,0]})];
+    if also {
+        for (k, t) in keys.iter_mut().zip([0.0, 2.0]) {
+            k["translation"] = json!([0, t, 0]);
+            k["scale"] = json!([1.0 + t / 2.0, 1, 1]);
+        }
+    }
+    for (k, x) in keys.into_iter().enumerate() {
+        ok(s, json!({"op":"keyframe","action":action,"object":object,"time":k,"transform":x}));
+    }
+}
+
+#[test]
+fn a_moved_parent_carries_its_childs_animation() {
+    let mut s = turning([0.0; 3], false);
+    ok(&mut s, json!({"op":"set_transform","object":"pivot","translate":[10,0,0]}));
+    for t in [0.0, 0.25, 0.5, 1.0] {
+        same_cloud(&[mean(&shown(&mut s, "cube", "spin", t))], &[[10.0, 0.0, 0.0]], 1e-4);
+    }
+    // The file shows the same, with the parent and without.
+    for objects in [None, Some(&["cube"][..])] {
+        let mut r = reread(&mut s, objects);
+        for t in [0.0, 0.25, 0.5, 1.0] {
+            let p = shown(&mut r, "cube", "spin", t);
+            same_cloud(&[mean(&p)], &[[10.0, 0.0, 0.0]], 1e-4);
+            same_cloud(&p, &shown(&mut s, "cube", "spin", t), 1e-4);
+        }
+    }
+    // Undo takes the keys back too.
+    let mut s = turning([0.0; 3], false);
+    let was = shown(&mut s, "cube", "spin", 0.5);
+    ok(&mut s, json!({"op":"set_transform","object":"pivot","translate":[10,0,0]}));
+    let now = shown(&mut s, "cube", "spin", 0.5);
+    ok(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(shown(&mut s, "cube", "spin", 0.5), was);
+    ok(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"set_transform","object":"pivot","translate":[10,0,0]}));
+    assert_eq!(shown(&mut s, "cube", "spin", 0.5), now);
+}
+
+#[test]
+fn every_whole_move_carries_object_keys() {
+    use super::scene_cmd::trs_affine;
+    let turn = trs_affine([1.0, 2.0, 3.0], [20.0, 30.0, 40.0], [2.0; 3]);
+    let set = |o: &str| json!({"op":"set_transform","object":o,"translate":[1,2,3],"rotate_deg":[20,30,40],"scale":2});
+    let frame = |s: &Session| s.object("cube").unwrap().frame();
+    let empty = json!({"op":"add_empty","name":"far","translate":[1,2,3],"rotate_deg":[20,30,40],"scale":2});
+    let cases: Vec<(&str, Vec<Value>, Vec<Value>)> = vec![
+        ("parent moved", vec![], vec![set("pivot")]),
+        ("itself", vec![], vec![set("cube")]),
+        ("twice", vec![], vec![set("cube"), set("pivot")]),
+        ("transform of the parent", vec![], vec![json!({"op":"transform","object":"pivot","translate":[4,0,0],"rotate_deg":[0,0,50]})]),
+        ("parent", vec![empty.clone()], vec![json!({"op":"parent","objects":"cube","to":"far","keep_world":false})]),
+        ("parent in place", vec![empty], vec![json!({"op":"parent","objects":"cube","to":"far"})]),
+        ("unparent", vec![set("pivot")], vec![json!({"op":"unparent","objects":"cube","keep_world":false})]),
+        ("origin", vec![], vec![json!({"op":"set_origin","object":"cube","to":"centroid"})]),
+    ];
+    for (what, before, cmds) in cases {
+        let mut s = turning([1.5, 0.5, -1.0], true);
+        for c in before {
+            ok(&mut s, c);
+        }
+        let was: Vec<_> = [0.0, 0.3, 1.0].map(|t| shown(&mut s, "cube", "spin", t)).to_vec();
+        let old = frame(&s);
+        for c in cmds {
+            ok(&mut s, c);
+        }
+        let a = if what == "origin" {
+            crate::scene_graph::Affine::IDENTITY
+        } else {
+            frame(&s).mul(&old.inverse().unwrap())
+        };
+        if what == "parent moved" {
+            assert!((a.t[0] - turn.t[0]).abs() < 1e-9, "{a:?}");
+        }
+        let mut r = reread(&mut s, None);
+        for (t, p) in [0.0, 0.3, 1.0].into_iter().zip(&was) {
+            let want = moved(p, &a);
+            let have = shown(&mut s, "cube", "spin", t);
+            assert!(want.iter().zip(&have).all(|(a, b)| a.iter().zip(b).all(|(x, y)| x.is_finite() && y.is_finite())));
+            same_cloud(&want, &have, 1e-3);
+            same_cloud(&want, &shown(&mut r, "cube", "spin", t), 1e-3);
+        }
+        // A pose shown while it moves comes along too: nothing is resampled.
+        let mut s2 = turning([1.5, 0.5, -1.0], true);
+        let p = shown(&mut s2, "cube", "spin", 0.3);
+        ok(&mut s2, set("pivot"));
+        let mut q = s2.display_mesh("cube").unwrap().positions().to_vec();
+        q.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        same_cloud(&moved(&p, &turn), &q, 1e-3);
+    }
+}
+
+#[test]
+fn a_linked_copy_carries_its_keys() {
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0, 2.0, 3.0], [0.0; 3]);
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"b","linked":true,"translate":[3,0,0]}));
+    key(&mut s, "b", "spin", true);
+    let was = shown(&mut s, "b", "spin", 0.5);
+    let t = json!({"op":"transform","object":"b","translate":[0,0,7],"rotate_deg":[0,0,30],"pivot":[0,0,0]});
+    ok(&mut s, t);
+    let a = super::scene_cmd::trs_affine([0.0, 0.0, 7.0], [0.0, 0.0, 30.0], [1.0; 3]);
+    let now = shown(&mut s, "b", "spin", 0.5);
+    same_cloud(&moved(&was, &a), &now, 1e-4);
+    let mut r = reread(&mut s, None);
+    same_cloud(&now, &shown(&mut r, "b", "spin", 0.5), 1e-4);
+    same_cloud(&shown(&mut s, "a", "spin", 0.5), &shown(&mut r, "a", "spin", 0.5), 1e-4);
+}
+
+#[test]
+fn an_uneven_move_of_turning_keys_is_refused() {
+    let mut s = turning([0.0; 3], false);
+    for cmd in [
+        json!({"op":"set_transform","object":"pivot","scale":[2,1,1]}),
+        json!({"op":"set_transform","object":"pivot","scale":[-1,1,1]}),
+    ] {
+        let e = err(&mut s, cmd);
+        assert!(e.to_string().contains("'cube'") && e.to_string().contains("'spin'"), "{e}");
+    }
+    // Keys that only move it can be stretched.
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"add_empty","name":"pivot"}));
+    bx(&mut s, "cube", [1.0; 3], [0.0; 3]);
+    ok(&mut s, json!({"op":"parent","objects":"cube","to":"pivot"}));
+    for (t, i) in [(0, "cubic"), (1, "cubic"), (2, "cubic")] {
+        ok(&mut s, json!({"op":"keyframe","action":"slide","object":"cube","time":t,"interpolation":i,"transform":{"translation":[t * t, t, 0]}}));
+    }
+    let was = shown(&mut s, "cube", "slide", 1.3);
+    ok(&mut s, json!({"op":"set_transform","object":"pivot","scale":[2,1,1],"translate":[0,0,4]}));
+    let a = super::scene_cmd::trs_affine([0.0, 0.0, 4.0], [0.0; 3], [2.0, 1.0, 1.0]);
+    let now = shown(&mut s, "cube", "slide", 1.3);
+    same_cloud(&moved(&was, &a), &now, 1e-4);
+    same_cloud(&now, &shown(&mut reread(&mut s, None), "cube", "slide", 1.3), 1e-4);
+}
+
+/// Four wheels sharing one mesh, as a file.
+fn wheels() -> String {
+    let mut s = Session::new();
+    bx(&mut s, "w0", [1.0; 3], [0.0; 3]);
+    for k in 1..4 {
+        ok(&mut s, json!({"op":"duplicate","object":"w0","name":format!("w{k}"),"linked":true,"translate":[3 * k, 0, 0]}));
+    }
+    ok(&mut s, json!({"op":"export_glb"}))["glb_base64"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn an_edit_of_one_imported_wheel_changes_that_one() {
+    let faces = |s: &Session| ["w0", "w1", "w2", "w3"].map(|n| s.object(n).unwrap().world_faces());
+    let read = || {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"import_gltf","data":wheels()}));
+        assert_eq!(s.total_faces(), 6, "stored once");
+        s
+    };
+    let mut s = read();
+    assert_eq!(node(&mut s, "w1")["on_edit"], "single_user");
+    let r = ok(&mut s, json!({"op":"subdivide","object":"w1"}));
+    assert_eq!(faces(&s), [6, 24, 6, 6]);
+    assert!(!r["changed_objects"].to_string().contains("w0"), "{r}");
+    assert_eq!(node(&mut s, "w0")["users"], 3);
+    // A modifier as well.
+    ok(&mut s, json!({"op":"add_modifier","object":"w2","modifier":{"type":"mirror"}}));
+    assert_eq!(faces(&s), [6, 24, 6, 6]);
+    assert_eq!(node(&mut s, "w0")["users"], 2);
+    // A copy the user links to one of them follows it; the file's do not.
+    for on_edit in [Value::Null, json!("all")] {
+        let mut s = read();
+        let mut cmd = json!({"op":"duplicate","object":"w1","name":"spare","linked":true,"translate":[0,5,0]});
+        if !on_edit.is_null() {
+            cmd["on_edit"] = on_edit;
+        }
+        ok(&mut s, cmd);
+        ok(&mut s, json!({"op":"subdivide","object":"w1"}));
+        assert_eq!(faces(&s), [6, 24, 6, 6]);
+        assert_eq!(s.object("spare").unwrap().world_faces(), 24);
+        ok(&mut s, json!({"op":"undo"}));
+        ok(&mut s, json!({"op":"undo"}));
+        assert_eq!(node(&mut s, "w1")["users"], 4);
+        // And so do scattered copies.
+        ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"floor","size":[20,1,20]}));
+        ok(&mut s, json!({"op":"scatter","objects":"w1","on":"floor","name":"many","count":5,"seed":1}));
+        ok(&mut s, json!({"op":"subdivide","object":"w1"}));
+        assert_eq!(faces(&s), [6, 24, 6, 6]);
+        assert_eq!(s.object("many").unwrap().world_faces(), 120);
+    }
+}
+
+#[test]
+fn flattened_instances_do_not_count_in_the_budget() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":5000}));
+    ok(&mut s, json!({"op":"import_gltf","data":instanced(10_000, 1, true),"keep_nodes":false}));
+}
+
+#[cfg(feature = "weights")]
+#[test]
+fn moving_a_skinned_mesh_alone_says_so() {
+    let mut s = leg();
+    let r = ok(&mut s, json!({"op":"transform","object":"leg","target":"object","translate":[1,0,0]}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("set_transform") && w.contains("'rig'"), "{r}");
 }

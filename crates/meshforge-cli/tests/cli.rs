@@ -3488,6 +3488,8 @@ fn obj_library_beside_a_path_with_a_space() {
     let r = run_in(&d, &["run", "-e", &cmds, "--full"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(r.stderr.contains(&format!("replaced {lib}")), "{}", r.stderr);
+    let said = r.json()["results"][2]["warnings"].to_string();
+    assert!(said.contains(&format!("replaced {lib}")), "{}", r.stdout);
 }
 
 /// A file with one mesh under an empty still has one object to edit.
