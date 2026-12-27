@@ -1322,7 +1322,7 @@ declare module "meshforge" {
     /** Inset each face on its own instead of the faces as one region. Default false. */
     individual?: boolean;
   }
-  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); deterministic on every platform.
+  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); the same seed gives the same shape on every run.
    *  @example {"noise":{"amplitude":0.08,"frequency":2,"octaves":3,"seed":7},"object":"rock","op":"displace"} */
   export interface DisplaceCommand {
     op: "displace";
