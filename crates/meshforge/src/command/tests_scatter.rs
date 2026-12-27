@@ -34,6 +34,8 @@ fn bx(s: &mut Session, name: &str, size: [f32; 3], center: [f32; 3]) {
 
 fn ground(s: &mut Session) {
     ok(s, json!({"op":"create_primitive","kind":"grid","name":"ground","nx":1,"ny":1,"size_x":10,"size_y":10}));
+    // Grids face +Z.
+    ok(s, json!({"op":"transform","object":"ground","target":"object","rotate_deg":[-90,0,0]}));
     bx(s, "rock", [0.2, 0.2, 0.2], [0.0, 0.1, 0.0]);
 }
 
@@ -152,8 +154,12 @@ fn export_nodes_and_gpu() {
         assert_eq!(doc["nodes"].as_array().unwrap().len(), if how == "gpu" { 1 } else { 51 });
         assert_eq!(doc["extensionsRequired"].is_null(), how == "nodes");
         let mut t = Session::new();
-        ok(&mut t, json!({"op":"import_gltf","data":b64}));
+        let r = ok(&mut t, json!({"op":"import_gltf","data":b64}));
+        assert_eq!(r["created_objects"], json!(["rocks"]), "{how}");
+        assert_eq!(t.objects().len(), 1, "{how}");
         assert_eq!(items(&t, "rocks"), items(&s, "rocks"), "{how}");
+        ok(&mut t, json!({"op":"undo"}));
+        assert!(t.objects().is_empty(), "{how}");
     }
     assert!(sizes[1] < sizes[0]);
     // Other formats write every copy.

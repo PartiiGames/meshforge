@@ -1187,7 +1187,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
     // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
     // copies as one mesh (scene-io track).
-    ("scene/scatter", 0, 0),
+    ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),
 ];
 
 fn expected(name: &str) -> Option<u64> {

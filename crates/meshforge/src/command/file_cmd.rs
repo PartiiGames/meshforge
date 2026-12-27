@@ -213,7 +213,11 @@ impl Session {
                 }
             };
             node.content = ObjectContent::Linked { shared: mesh, items, on_edit: LinkedEdit::All };
-            let (i, name) = if std::mem::replace(&mut taken[o], true) {
+            // An instance set has its own name, not that of its first copy;
+            // the object holding the mesh goes once no node is left on it.
+            let set = matches!(&node.content, ObjectContent::Linked { items: Some(_), .. });
+            let own_name = if set && names[o] != base { true } else { std::mem::replace(&mut taken[o], true) };
+            let (i, name) = if own_name {
                 let name = self.unique_name(&base);
                 self.insert_object(tx, name.clone(), Mesh::default(), None);
                 res.created_objects.push(name.clone());

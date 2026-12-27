@@ -1902,21 +1902,21 @@ hold; the geometry is still exact), <code>collections</code>, and for a shared m
 <li><code>export_glb</code> writes the node tree and <code>import_gltf</code> reads it back.</li>
 <li>Hair objects have no transform and cannot be parented.</li>
 </ul>
-<pre><code>{"op":"query","object":"cart","include":["transform"]}</code></pre>
+<pre><code>{"op":"query","object":"box","include":["transform"]}</code></pre>
 <h3 id="parent">parent</h3>
 <p>Makes <code>objects</code> children of <code>to</code> (a mesh, an empty, a camera or a light).
 They stay where they are; with <code>"keep_world":false</code> their current local
 transform is read in the new parent's space instead, so they move. A parent
 that is one of the children, or is below one of them, is refused
 (<code>invalid_argument</code>, field <code>to</code>).</p>
-<pre><code>{"op":"parent","objects":["wheel_l","wheel_r"],"to":"cart"}</code></pre>
+<pre><code>{"op":"parent","objects":["leg","tile"],"to":"box"}</code></pre>
 <p>Deleting a parent leaves its children in place without one (with a warning);
 renaming it keeps them.</p>
 <h3 id="unparent">unparent</h3>
 <p>Clears the parent of <code>objects</code>; they stay in place, or with
 <code>"keep_world":false</code> move to where their local transform puts them in the
 scene.</p>
-<pre><code>{"op":"unparent","objects":"wheel_l"}</code></pre>
+<pre><code>{"op":"unparent","objects":"leg"}</code></pre>
 <h3 id="add_empty">add_empty</h3>
 <p>Adds a named transform without geometry (default name <code>empty</code>), to group
 objects under or turn them about. <code>translate</code>, <code>rotate_deg</code> and <code>scale</code> are
@@ -1961,7 +1961,12 @@ while its mesh is shared, is refused; <code>make_single_user</code> first.</p>
 <h3 id="make_single_user">make_single_user</h3>
 <p>Gives linked duplicates and scatter instances (see <code>scatter</code>) an ordinary
 mesh of their own; instances become one mesh with every copy.</p>
-<pre><code>{"op":"make_single_user","objects":"rocks"}</code></pre>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"chair"},
+  {"op":"duplicate","object":"chair","name":"chair.1","linked":true,"translate":[1.5,0,0]},
+  {"op":"duplicate","object":"chair","name":"chair.2","linked":true,"translate":[3,0,0]},
+  {"op":"make_single_user","objects":"chair.2"}
+]</code></pre>
 <h3 id="set_linked_edit">set_linked_edit</h3>
 <p>Changes <code>on_edit</code> for every object that shares <code>object</code>'s mesh.</p>
 <pre><code>{"op":"set_linked_edit","object":"chair.1","on_edit":"single_user"}</code></pre>
@@ -1985,7 +1990,13 @@ says when the source stands beside it (<code>set_origin</code> with <code>bottom
 that).</li>
 <li><strong>Several objects:</strong> each point picks one, with chances <code>weights</code>.</li>
 </ul>
-<pre><code>{"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}</code></pre>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"ground","nx":4,"ny":4,"size_x":6,"size_y":6},
+  {"op":"transform","object":"ground","target":"object","rotate_deg":[-90,0,0]},
+  {"op":"create_primitive","kind":"ico_sphere","name":"rock","radius":0.1},
+  {"op":"create_primitive","kind":"cone","name":"bush","radius":0.15,"height":0.4},
+  {"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}
+]</code></pre>
 <p>The result is an object of <strong>instances</strong> per source (<code>name</code>, or
 <code>name/source</code> with several): the mesh is stored once, and the source becomes
 a linked duplicate of it, so editing the source changes every copy.

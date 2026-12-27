@@ -2261,7 +2261,7 @@ that never use them export and replay as before.
 * Hair objects have no transform and cannot be parented.
 
 ```json
-{"op":"query","object":"cart","include":["transform"]}
+{"op":"query","object":"box","include":["transform"]}
 ```
 
 ### parent
@@ -2273,7 +2273,7 @@ that is one of the children, or is below one of them, is refused
 (`invalid_argument`, field `to`).
 
 ```json
-{"op":"parent","objects":["wheel_l","wheel_r"],"to":"cart"}
+{"op":"parent","objects":["leg","tile"],"to":"box"}
 ```
 
 Deleting a parent leaves its children in place without one (with a warning);
@@ -2286,7 +2286,7 @@ Clears the parent of `objects`; they stay in place, or with
 scene.
 
 ```json
-{"op":"unparent","objects":"wheel_l"}
+{"op":"unparent","objects":"leg"}
 ```
 
 ### add_empty
@@ -2359,7 +2359,12 @@ Gives linked duplicates and scatter instances (see `scatter`) an ordinary
 mesh of their own; instances become one mesh with every copy.
 
 ```json
-{"op":"make_single_user","objects":"rocks"}
+[
+  {"op":"create_primitive","kind":"cube","name":"chair"},
+  {"op":"duplicate","object":"chair","name":"chair.1","linked":true,"translate":[1.5,0,0]},
+  {"op":"duplicate","object":"chair","name":"chair.2","linked":true,"translate":[3,0,0]},
+  {"op":"make_single_user","objects":"chair.2"}
+]
 ```
 
 ### set_linked_edit
@@ -2392,7 +2397,13 @@ them, a copy's rotation can differ in the last bit between native and wasm32
 * **Several objects:** each point picks one, with chances `weights`.
 
 ```json
-{"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}
+[
+  {"op":"create_primitive","kind":"grid","name":"ground","nx":4,"ny":4,"size_x":6,"size_y":6},
+  {"op":"transform","object":"ground","target":"object","rotate_deg":[-90,0,0]},
+  {"op":"create_primitive","kind":"ico_sphere","name":"rock","radius":0.1},
+  {"op":"create_primitive","kind":"cone","name":"bush","radius":0.15,"height":0.4},
+  {"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}
+]
 ```
 
 The result is an object of **instances** per source (`name`, or
