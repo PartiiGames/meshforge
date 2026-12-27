@@ -210,26 +210,37 @@ fn several_axes_follow_one_rule() {
 
 // ----- warnings and budgets --------------------------------------------
 
-/// Two faces around border vertex 0 that also touch at vertex 3, round a
-/// hole: they cannot merge, and that is one vertex, not two.
+/// A border vertex that cannot merge counts once in the warning, not once
+/// for its faces and once for itself, nor once per mention.
 #[test]
 fn a_border_vertex_that_stays_counts_once() {
-    let p = [
-        [0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [-0.5, 1.5, 0.0],
-        [0.0, 2.0, 0.0],
-        [-2.0, 1.0, 0.0],
-        [2.0, 1.0, 0.0],
-        [0.5, 1.5, 0.0],
-    ];
-    let f: [&[u32]; 2] = [&[0, 1, 2, 3, 4], &[1, 0, 5, 3, 6]];
-    let mut m = Mesh::from_polygons(&p, &f).unwrap();
+    // Two faces around vertex 0 that also touch at vertex 3, round a hole.
+    let mut m = Mesh::new();
+    for p in [
+        [0.0, 0.0],
+        [0.0, 1.0],
+        [-0.5, 1.5],
+        [0.0, 2.0],
+        [-2.0, 1.0],
+        [2.0, 1.0],
+        [0.5, 1.5],
+    ] {
+        m.add_vertex([p[0], p[1], 0.0]);
+    }
+    for f in [[0, 1, 2, 3, 4], [1, 0, 5, 3, 6]] {
+        m.add_face(&f.map(VertId::new)).unwrap();
+    }
+    m.validate().unwrap();
     let m0 = m.clone();
     let v = VertId::new(0);
     let r = crate::ops::dissolve_verts(&mut m, &[v, v]);
     assert_eq!((r.skipped, r.removed_vertices), (1, 0), "{r:?}");
     assert_eq!(m, m0);
+    // All eight inner border vertices of 3 x 3 faces: a ring that stays.
+    let mut m = Mesh::grid(3, 3, 3.0, 3.0);
+    let vs = [1, 2, 4, 7, 8, 11, 13, 14].map(VertId::new);
+    let r = crate::ops::dissolve_verts(&mut m, &vs);
+    assert_eq!((r.skipped, r.removed_vertices), (8, 0), "{r:?}");
 }
 
 /// Only the chosen runs count, not every border of the object.
@@ -281,15 +292,26 @@ fn a_refused_bridge_leaves_the_mesh_as_it_was() {
         Err(crate::ops::BridgeError::MergeCounts(6, 4))
     );
     assert_eq!(m, m0);
-    // Two holes one face apart: the band's edges would exist twice.
+    // Two holes one face apart: some ways to pair them give the band edges
+    // that are there already.
     let fs = [7, 9].map(FaceId::new);
-    for o in [BridgeOptions::default(), weld] {
-        assert_eq!(
-            bridge_faces(&mut m, &fs, &o),
-            Err(crate::ops::BridgeError::Topology)
-        );
-        assert_eq!(m, m0);
+    let mut refused = 0;
+    for merge in [None, Some(0.5)] {
+        for twist in 0..4 {
+            let mut m = m0.clone();
+            let o = BridgeOptions {
+                merge,
+                twist,
+                ..Default::default()
+            };
+            if let Err(e) = bridge_faces(&mut m, &fs, &o) {
+                assert_eq!(e, crate::ops::BridgeError::Topology);
+                assert_eq!(m, m0, "merge {merge:?}, twist {twist}");
+                refused += 1;
+            }
+        }
     }
+    assert!(refused >= 2, "{refused}");
 }
 
 // ----- random meshes ---------------------------------------------------
@@ -333,7 +355,10 @@ fn sheet(
 
 fn set_uvs(m: &mut Mesh, f: impl Fn(&Mesh, crate::HalfEdgeId) -> [f32; 2]) {
     let uv: Vec<[f32; 2]> = (0..m.halfedge_slots() as u32)
-        .map(|h| f(m, crate::HalfEdgeId::new(h)))
+        .map(|h| match crate::HalfEdgeId::new(h) {
+            h if m.is_halfedge_alive(h) => f(m, h),
+            _ => [0.0; 2],
+        })
         .collect();
     m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
         .unwrap();

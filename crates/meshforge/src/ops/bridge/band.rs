@@ -245,23 +245,29 @@ pub(super) fn band(
     let before = Rewind::new(mesh, &[la, lb].concat(), &[]);
     mesh.reserve_grow(np * k, np * (2 * k + 1), steps * (k + 1));
     let old_faces = mesh.f_he.len();
-    // Corner sources: every boundary half-edge of both chains.
+    // Corner sources: every boundary half-edge of both chains, and the ones
+    // that go on from an open chain (its last vertex starts no edge of it).
     let mut hs: Vec<HalfEdgeId> = Vec::new();
     if !mesh.cattrs.layers.is_empty() {
         for l in [la, lb] {
             for i in 0..if closed { l.len() } else { l.len() - 1 } {
                 let (u, w) = (VertId(l[i]), VertId(l[(i + 1) % l.len()]));
-                hs.extend(mesh.find_halfedge(u, w).map(|h| {
-                    if mesh.is_boundary_halfedge(h) {
-                        h
-                    } else {
-                        h.twin()
-                    }
-                }));
+                let Some(h) = mesh.find_halfedge(u, w) else {
+                    continue;
+                };
+                let h = if mesh.is_boundary_halfedge(h) {
+                    h
+                } else {
+                    h.twin()
+                };
+                hs.push(h);
+                if !closed {
+                    hs.push(mesh.next(h));
+                }
             }
         }
     }
-    let corners = CornerSources::from_loops(mesh, hs);
+    let corners = CornerSources::from_edges(mesh, hs);
     // Positions of the cut rings.
     let mut rings: Vec<Vec<V>> = Vec::with_capacity(k);
     if k > 0 {
