@@ -59,6 +59,7 @@ mod hair_texture;
 pub mod hints;
 mod normals_cmd;
 mod ops_ext;
+mod parts;
 mod place_cmd;
 mod pose_cmd;
 mod preview;
@@ -138,6 +139,8 @@ mod tests_rig_multipart;
 #[cfg(test)]
 mod tests_weights;
 #[cfg(test)]
+mod tests_hints;
+#[cfg(test)]
 mod tests_shapes;
 #[cfg(test)]
 mod tests_sweep;
@@ -165,6 +168,7 @@ pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
 pub use hair_cmd::{HairKind, HairObject};
+pub use parts::{FloatingGroup, PartIssue, PartReport};
 pub use scene_cmd::{ObjectContent, ObjectNode, SharedMesh};
 pub use pose_cmd::ObjectPose;
 pub use preview::{preview_buffers, preview_buffers_view, PreviewBuffers};

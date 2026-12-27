@@ -42,7 +42,8 @@ impl HintEnv for HintCtx {
         } else {
             ("--max-faces", "max_faces")
         };
-        format!("raise the limit ({limit}) with {flag} N, or {{\"op\":\"set_limits\",\"{key}\":N}} before this command")
+        let more = limit.saturating_mul(2).max(1);
+        format!("raise the limit ({limit}) with {flag} N, or {{\"op\":\"set_limits\",\"{key}\":{more}}} before this command")
     }
     fn missing_object(&self) -> Option<String> {
         Some("(Or pass --object NAME to 'meshforge apply' to fill it in for every command.)".into())

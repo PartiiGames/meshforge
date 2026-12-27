@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.5.0.</strong> Features marked "since 0.5.0" are new in 0.5.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.6.0.</strong> Features marked "since 0.6.0" are new in 0.6.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#how-it-works">How it works</a></li>
 <li class="l3"><a href="#conventions">Conventions</a></li>
@@ -452,7 +452,7 @@ parameter the kind does not take is an error. Face counts: cube 6, grid
 nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
 segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
 ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).</p>
-<p><code>ico_sphere</code> (<code>radius</code> 0.5, <code>subdivisions</code> 2, 1..=10; 1 is the
+<p>Since 0.6.0: <code>ico_sphere</code> (<code>radius</code> 0.5, <code>subdivisions</code> 2, 1..=10; 1 is the
 icosahedron, each step splits every triangle in four and pushes the new
 vertices onto the sphere; poles on Y) and <code>circle</code> (<code>radius</code> 0.5,
 <code>segments</code> 32 vertices, in XZ facing +Y; <code>fill</code> <code>ngon</code> (one polygon,
@@ -488,7 +488,7 @@ it was made: <code>restore</code> brings that name back.</p>
 a viewer redraws the object under its new name); brief:
 <code>{"op":"rename_object","object":"column","ok":true,"new":["column"],"deleted":["pillar"]}</code>.</p>
 <h3 id="set_visibility">set_visibility</h3>
-<p>Hides an object from export, or shows it again: the per-object switch
+<p>(since 0.6.0) Hides an object from export, or shows it again: the per-object switch
 Blender calls render visibility. <code>"hidden":true</code> leaves the object out of
 <code>export_glb</code> and <code>export_stl</code> (unless they pass <code>"include_hidden":true</code>);
 <code>"hidden":false</code> shows it again. Nothing else changes: a hidden object
@@ -650,7 +650,7 @@ Each level multiplies the face count by about 4.</p>
 else to the current selection's vertices, else applies to all vertices.</p>
 <pre><code>{"op":"merge_by_distance","object":"box","distance":0.0001}</code></pre>
 <h3 id="smooth">smooth</h3>
-<p>Moves vertices towards the mean of their neighbours (like Blender's
+<p>(since 0.6.0) Moves vertices towards the mean of their neighbours (like Blender's
 Smooth Vertices): <code>vertices</code>, or the vertices of <code>faces</code>, else the
 selection's vertices, else all. <code>factor</code> (0.5, 0..=1) is the share of the
 way per pass, <code>repeat</code> (1, up to 1000) the passes; <code>axes</code> (<code>"xyz"</code>) names
@@ -663,7 +663,7 @@ follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
 <code>moved_vertices</code>; warns when nothing moved or the volume could not be kept.</p>
 <pre><code>{"op":"smooth","object":"pebble","factor":0.5,"repeat":10,"taubin":true}</code></pre>
 <h3 id="separate">separate</h3>
-<p>Moves faces into new objects (Blender's Separate). <code>by</code>: <code>selected</code>
+<p>(since 0.6.0) Moves faces into new objects (Blender's Separate). <code>by</code>: <code>selected</code>
 (default; <code>faces</code> or the face selection become one new object), <code>loose</code>
 (every connected part but the first, in face order, becomes its own
 object) or <code>material</code> (every material but the lowest index; faces without
@@ -679,7 +679,7 @@ anything changes.</p>
 <pre><code>{"op":"separate","object":"tyre","by":"loose"}</code></pre>
 <pre><code>{"op":"separate","object":"disc","faces":[0,1],"name":"slice"}</code></pre>
 <h3 id="triangulate">triangulate</h3>
-<p>Splits faces with more than three corners into triangles: <code>faces</code>, else
+<p>(since 0.6.0) Splits faces with more than three corners into triangles: <code>faces</code>, else
 the face selection, else all. <code>quad_method</code>: <code>beauty</code> (default: the
 diagonal giving the larger smallest angle), <code>fixed</code> (corner 0 to 2),
 <code>fixed_alternate</code> (1 to 3), <code>shortest_diagonal</code>, <code>longest_diagonal</code>.
@@ -696,7 +696,7 @@ about 8000 corners) it fails with
 anything changes.</p>
 <pre><code>{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}</code></pre>
 <h3 id="tris_to_quads">tris_to_quads</h3>
-<p>Joins pairs of neighbouring triangles into quads, flattest and squarest
+<p>(since 0.6.0) Joins pairs of neighbouring triangles into quads, flattest and squarest
 pairs first (Blender's Tris to Quads): <code>faces</code>, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 <code>face_threshold_deg</code> (40) and every corner of the quad is within
@@ -707,7 +707,7 @@ sharp edges, flat next to smooth faces, hard edges of stored normals), different
 when nothing joined.</p>
 <pre><code>{"op":"tris_to_quads","object":"post","face_threshold_deg":20}</code></pre>
 <h3 id="symmetrize">symmetrize</h3>
-<p>Cuts the object at the plane normal to <code>axis</code> (<code>x</code>) at <code>offset</code> (0),
+<p>(since 0.6.0) Cuts the object at the plane normal to <code>axis</code> (<code>x</code>) at <code>offset</code> (0),
 drops one half and replaces it with a mirror copy of the other, welded at
 the plane (Blender's Symmetrize). <code>keep</code>: <code>negative</code> (default, copies -X
 onto +X as Blender does) or <code>positive</code>. Faces crossing the plane are cut,
@@ -718,7 +718,7 @@ are not swapped). Fails (field <code>keep</code>) when no face reaches into the
 kept half.</p>
 <pre><code>{"op":"symmetrize","object":"pebble","axis":"x","keep":"positive"}</code></pre>
 <h3 id="convex_hull">convex_hull</h3>
-<p>The exact convex hull (Quickhull with exact orientation tests, so no
+<p>(since 0.6.0) The exact convex hull (Quickhull with exact orientation tests, so no
 point is left outside) of <code>vertices</code>, the vertices of <code>faces</code>, the
 selection's vertices, or all. With <code>name</code> the hull goes into a new object
 and the source stays; otherwise it replaces the faces made only of the
@@ -732,7 +732,7 @@ is not welded to the faces that stay (they can cross it). The result's
 faces, interior_points}</code> (<code>triangles</code> before joining, <code>faces</code> after).</p>
 <pre><code>{"op":"convex_hull","object":"tyre","name":"tyre_collider"}</code></pre>
 <h3 id="spin">spin</h3>
-<p>Sweeps faces around an axis (Blender's Spin): <code>faces</code>, else the face
+<p>(since 0.6.0) Sweeps faces around an axis (Blender's Spin): <code>faces</code>, else the face
 selection, else all. <code>axis</code> ([0,1,0]) through <code>center</code> ([0,0,0]),
 <code>angle_deg</code> (360; the sign turns the other way, right hand about <code>axis</code>:
 the opposite of Blender's Spin, so Blender's <code>angle</code> is our <code>-angle_deg</code>),
@@ -744,7 +744,7 @@ first (<code>merge</code>, true). Vertices on the axis are not copied, so a prof
 touching the axis closes like a lathe.</p>
 <pre><code>{"op":"spin","object":"slice","axis":[1,0,0],"center":[0,0,-2],"angle_deg":180,"steps":16}</code></pre>
 <h3 id="screw">screw</h3>
-<p><code>spin</code> that also moves <code>offset</code> along the axis per turn (Blender's
+<p>(since 0.6.0) <code>spin</code> that also moves <code>offset</code> along the axis per turn (Blender's
 Screw): <code>turns</code> (1; negative turns the other way) with <code>steps</code> (12) per
 turn, at most 4096 steps in all. Springs, threads and spiral stairs.</p>
 <pre><code>{"op":"create_primitive","kind":"circle","name":"coil","radius":0.1,"segments":12}</code></pre>
@@ -875,7 +875,9 @@ and <code>export_glb</code> show the evaluated result; edit commands (<code>extr
 (each stage is cached). A modifier that fails is skipped (its input passes
 through) and the result says why in <code>warnings</code> and <code>modifiers.stages</code>.</p>
 <p>A modifier is a JSON object with a <code>"type"</code> and its parameters, plus
-optional <code>"enabled"</code> (default true):</p>
+optional <code>"enabled"</code> (default true). Since 0.6.0: <code>boolean</code>, <code>shrinkwrap</code>,
+<code>wireframe</code>, <code>simple_deform</code>, <code>lattice</code>, <code>wave</code>, <code>weld</code>, <code>smooth</code> and
+<code>cast</code>.</p>
 <div class="table"><table>
 <thead><tr><th>type</th><th>parameters (defaults)</th></tr></thead>
 <tbody>
@@ -1542,7 +1544,7 @@ size).</p>
 <p>Result for a 2 m cube and an open grid:
 <code>"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}</code>.</p>
 <pre><code>{"op":"query","objects":"*","include":["counts","tags"]}</code></pre>
-<p>Result for a default chair and table: <code>"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}</code>.</p>
+<p>Result for a default chair and table: <code>"query":{"scene":[{"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}},{"name":"table","tris":792,"shells":18,"tags":{"apron":104,"legs":150,"tabletop":182}}]}</code>.</p>
 <pre><code>{"op":"query","object":"chest","include":["modifiers"]}</code></pre>
 <pre><code>{"op":"query","object":"box","include":["volume"]}</code></pre>
 <p>Result for the 2 m cube: <code>"query":{"volume":8,"area":24,"closed":true}</code>.</p>
@@ -1583,7 +1585,7 @@ WebP / KTX2 one (<code>EXT_texture_webp</code>, <code>KHR_texture_basisu</code>)
 image, the file's own fallback, so a re-export writes only that; WebP- or
 KTX2-only textures are kept as they are. AVIF-only textures
 (<code>EXT_texture_avif</code>) are dropped with a warning.</p>
-<p>Morph targets come in as shape keys (names from the mesh's
+<p>Since 0.6.0, morph targets come in as shape keys (names from the mesh's
 <code>extras.targetNames</code>, values from the node's or mesh's <code>weights</code>; the
 settings meshforge writes in <code>extras.meshforge_shape_keys</code>, a muted key's
 value among them, are restored),
@@ -1614,7 +1616,7 @@ cages instead). Hidden objects (<code>set_visibility</code>) are left out unless
 them with a warning; naming only hidden objects (or a default export of
 a session whose objects are all hidden) is an <code>invalid_argument</code>.</p>
 <pre><code>{"op":"export_glb","objects":["box"]}</code></pre>
-<p>Options: <code>normals</code> <code>object</code> (default: each object's shading, see "Shading
+<p>Options: <code>normals</code> <code>object</code> (since 0.6.0; the default: each object's shading, see "Shading
 and normals"; an object never shaded writes <code>auto</code>), <code>auto</code> (hard edges
 sharper than <code>angle_deg</code>, default 30), <code>flat</code> (faceted), <code>smooth</code>, or
 <code>keep</code> (normals stored by an unedited import). <code>auto</code> and <code>smooth</code> also
@@ -1643,7 +1645,7 @@ clip's rotation after that scale, so viewers show the pose only
 approximately.</p>
 <p>Skin weights are written 4 per vertex (<code>JOINTS_0</code>/<code>WEIGHTS_0</code>, what
 three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
-to 1, and the result warns. <code>"max_influences":8</code> writes up to 8
+to 1, and the result warns. <code>"max_influences":8</code> (since 0.6.0) writes up to 8
 (<code>JOINTS_1</code>/<code>WEIGHTS_1</code> too); other values are <code>invalid_argument</code>.
 Either way an unweighted vertex binds fully to joint 0 (glTF needs each
 vertex's weights to sum to 1). Only objects with a skeleton that has
@@ -1651,7 +1653,7 @@ joints get weights, so only they count toward the warning. It counts
 raw entries: export does not merge a joint listed twice on a vertex (from
 an imported file), so such a vertex can lose a real influence to the trim
 and is warned; any weight edit merges the repeats first.</p>
-<p>Shape keys are written as morph targets (<code>POSITION</code> and, unless
+<p>Since 0.6.0, shape keys are written as morph targets (<code>POSITION</code> and, unless
 <code>"morph_normals":false</code>, <code>NORMAL</code> offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
 default <code>weights</code>; names in <code>extras.targetNames</code>). With modifiers applied,
@@ -1744,7 +1746,7 @@ CLI writes the file there.</p>
 <pre><code>{"op":"export_stl","objects":["tri"],"z_up":true,"path":"out/tri.stl"}</code></pre>
 <p>Result: <code>{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":134,"path":"out/tri.stl","stats":{"tris":1,"vertices":3,"bbox":{...}},...}</code></p>
 <h3 id="export_obj">export_obj</h3>
-<p>Exports <code>objects</code> (default all) as Wavefront OBJ, one <code>o</code> per object, with
+<p>(since 0.7.0) Exports <code>objects</code> (default all) as Wavefront OBJ, one <code>o</code> per object, with
 polygons kept, UVs (<code>uv0</code>), normals as in <code>export_glb</code> (<code>normals</code>,
 <code>angle_deg</code>), and face tags as groups (<code>g</code>; else the groups an <code>import_obj</code>
 recorded). When a face has a material, <code>mtl_base64</code> holds the library:
@@ -1762,13 +1764,13 @@ more than <code>max_total_faces</code> faces together are refused (<code>budget_
 <pre><code>{"op":"export_obj","objects":["box"],"path":"out/box.obj"}</code></pre>
 <p>Result: <code>{"op":"export_obj","file_base64":"IyBtZXNo...","file_bytes":412,"path":"out/box.obj","stats":{"tris":12,"vertices":8,"faces":6,"bbox":{...}},...}</code></p>
 <h3 id="export_ply">export_ply</h3>
-<p>Exports <code>objects</code> as one PLY, polygons kept, with normals, UVs (<code>s</code>, <code>t</code>)
+<p>(since 0.7.0) Exports <code>objects</code> as one PLY, polygons kept, with normals, UVs (<code>s</code>, <code>t</code>)
 and vertex colours (<code>red green blue alpha</code>) when a mesh has them. PLY holds
 these per vertex, so a vertex splits where its corners differ. <code>format</code> is
 <code>binary</code> (little-endian) or <code>ascii</code>; the other fields are <code>export_obj</code>'s.</p>
 <pre><code>{"op":"export_ply","objects":["box"],"format":"ascii","path":"out/box.ply"}</code></pre>
 <h3 id="import_ply">import_ply</h3>
-<p>Imports an ASCII or binary (either byte order) PLY given as base64 as one
+<p>(since 0.7.0) Imports an ASCII or binary (either byte order) PLY given as base64 as one
 object (default name <code>ply</code>): polygons, normals, UVs (<code>s t</code>, <code>u v</code> or
 <code>texture_u texture_v</code>) and vertex colours; other properties and elements are
 skipped. PLY has no per-corner normals, UVs or colours, so writers split
@@ -1779,7 +1781,7 @@ checked against the data and the face budget before anything is built.
 <code>"z_up":true</code> turns a Z-up file.</p>
 <pre><code>{"op":"import_ply","data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan"}</code></pre>
 <h3 id="export_3mf">export_3mf</h3>
-<p>Exports <code>objects</code> as a 3MF package for 3D printing: Z-up, in millimetres
+<p>(since 0.7.0) Exports <code>objects</code> as a 3MF package for 3D printing: Z-up, in millimetres
 (<code>mm_per_unit</code>, default 1000: a unit is a metre), one 3MF object each, with
 their base colours. Faces without a material take the first material of
 their object (3MF colours a whole object or each face). Meshes that are not
@@ -1819,8 +1821,9 @@ lumpy foliage, terrain. <code>noise</code>: <code>seed</code> (0), <code>amplitu
 units, the peak offset), <code>frequency</code> (1, bumps per unit), <code>octaves</code> (1,
 up to 8; more = finer detail), <code>lacunarity</code> (2), <code>gain</code> (0.5). Acts on
 the whole object, or only on <code>faces</code> / <code>vertices</code> if given. The noise is
-gradient noise with an integer hash and only exact float arithmetic, so
-the same seed gives the same shape on every platform, wasm included.</p>
+gradient noise with an integer hash, so the same seed gives the same shape
+on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.</p>
 <pre><code>{"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}</code></pre>
 <h3 id="set_material">set_material</h3>
 <p>Creates or updates a named material and assigns it. <code>name</code> defaults to
@@ -1851,7 +1854,9 @@ factors, so a textured material usually keeps <code>color</code> white.
 the tangent frame mapped from -1..1 to 0..1, B the strength; brushed metal,
 hair flow) takes the same keys, with <code>anisotropy_strength</code> (0..1; default
 1 with a map, else 0) and <code>anisotropy_rotation</code> (radians from the tangent).
-<code>clear_textures</code> removes maps (<code>["normal"]</code>). <code>emissive</code> <code>[r,g,b]</code> and
+<code>clear_textures</code> removes maps (<code>["normal"]</code>). A textured <code>asset</code> looks darker
+than its <code>color</code>, and its <code>leaves</code> need their picture: see "Textures" under
+<code>asset</code>. <code>emissive</code> <code>[r,g,b]</code> and
 <code>emissive_strength</code> make it glow; <code>alpha_mode</code> <code>mask</code> with <code>alpha_cutoff</code>
 cuts out leaves and fences, <code>blend</code> blends; <code>double_sided</code> draws both
 sides. Values you leave out keep their current value.</p>
@@ -1907,7 +1912,7 @@ none, <code>warnings</code> names the unpainted ones: they stay grey in the join
 object. <code>set_material</code> them before joining (a <code>set_material</code> on the joined
 object without <code>faces</code> repaints every part).</p>
 <h3 id="scene-graph">Scene graph</h3>
-<p>Every object has a place in the scene: a <strong>transform</strong> (position, rotation,
+<p>(since 0.7.0) Every object has a place in the scene: a <strong>transform</strong> (position, rotation,
 scale), an optional <strong>parent</strong>, and the <strong>collections</strong> it is in. An object
 starts as a root with no transform of its own (its origin is the scene's
 0, 0, 0), and stays exactly that until a command below touches it: sessions
@@ -1931,7 +1936,7 @@ hold; the geometry is still exact), <code>collections</code>, and for a shared m
 </ul>
 <pre><code>{"op":"query","object":"box","include":["transform"]}</code></pre>
 <h3 id="parent">parent</h3>
-<p>Makes <code>objects</code> children of <code>to</code> (a mesh, an empty, a camera or a light).
+<p>(since 0.7.0) Makes <code>objects</code> children of <code>to</code> (a mesh, an empty, a camera or a light).
 They stay where they are; with <code>"keep_world":false</code> their current local
 transform is read in the new parent's space instead, so they move. A parent
 that is one of the children, or is below one of them, is refused
@@ -1940,17 +1945,17 @@ that is one of the children, or is below one of them, is refused
 <p>Deleting a parent leaves its children in place without one (with a warning);
 renaming it keeps them.</p>
 <h3 id="unparent">unparent</h3>
-<p>Clears the parent of <code>objects</code>; they stay in place, or with
+<p>(since 0.7.0) Clears the parent of <code>objects</code>; they stay in place, or with
 <code>"keep_world":false</code> move to where their local transform puts them in the
 scene.</p>
 <pre><code>{"op":"unparent","objects":"leg"}</code></pre>
 <h3 id="add_empty">add_empty</h3>
-<p>Adds a named transform without geometry (default name <code>empty</code>), to group
+<p>(since 0.7.0) Adds a named transform without geometry (default name <code>empty</code>), to group
 objects under or turn them about. <code>translate</code>, <code>rotate_deg</code> and <code>scale</code> are
 relative to <code>parent</code> when it is given.</p>
 <pre><code>{"op":"add_empty","name":"cart","translate":[0,0.5,0]}</code></pre>
 <h3 id="set_transform">set_transform</h3>
-<p>Sets an object's transform; its geometry and everything below it move with
+<p>(since 0.7.0) Sets an object's transform; its geometry and everything below it move with
 it. <code>translate</code>, <code>rotate_deg</code> (or <code>quaternion</code>) and <code>scale</code> that are left out
 keep their value. <code>space</code> is <code>local</code> (relative to the parent, the default)
 or <code>world</code>. A scale of 0 is refused. (<code>transform</code> moves an object by an
@@ -1970,7 +1975,7 @@ every whole-object move, <code>transform</code> included, and for animations rea
 file.</p>
 <pre><code>{"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}</code></pre>
 <h3 id="set_origin">set_origin</h3>
-<p>Moves an object's origin (the zero of its transform, the point it turns
+<p>(since 0.7.0) Moves an object's origin (the zero of its transform, the point it turns
 about in <code>set_transform</code>, and its glTF node) without moving its geometry or
 its children. <code>to</code> is a point in the scene, <code>centroid</code> (mean of the
 vertices), <code>bbox_center</code>, <code>bottom</code> (centre of the box's underside) or
@@ -1979,13 +1984,13 @@ vertices), <code>bbox_center</code>, <code>bottom</code> (centre of the box's un
 <p>A linked duplicate whose origin moves gets a mesh of its own; the others'
 origins stay (with a warning).</p>
 <h3 id="collection">collection</h3>
-<p>Puts <code>objects</code> (<code>"*"</code> for all) in collection <code>name</code>, or takes them out with
+<p>(since 0.7.0) Puts <code>objects</code> (<code>"*"</code> for all) in collection <code>name</code>, or takes them out with
 <code>"action":"remove"</code>. An object can be in several; a collection exists while
 it has objects. <code>query</code> with <code>["objects"]</code> or <code>["transform"]</code> lists them, and
 glTF keeps them in the node's <code>extras.meshforge_collections</code>.</p>
 <pre><code>{"op":"collection","name":"props","objects":["box","tri"]}</code></pre>
 <h3 id="linked-duplicates">Linked duplicates</h3>
-<p><code>duplicate</code> with <code>"linked":true</code> makes a copy that <strong>shares</strong> the source's
+<p>(since 0.7.0) <code>duplicate</code> with <code>"linked":true</code> makes a copy that <strong>shares</strong> the source's
 mesh: stored once in memory (and counted once against <code>max_total_faces</code>) and
 written once in glTF, however many objects use it. Each has its own
 transform, name, parent, collections and selection. <code>on_edit</code> says what an
@@ -2004,7 +2009,7 @@ then change together, the old group does not.</p>
 users of one mesh, or give one modifiers, a skin, shape keys or a pose
 while its mesh is shared, is refused with <code>all</code>; <code>make_single_user</code> first.</p>
 <h3 id="make_single_user">make_single_user</h3>
-<p>Gives linked duplicates and scatter instances (see <code>scatter</code>) an ordinary
+<p>(since 0.7.0) Gives linked duplicates and scatter instances (see <code>scatter</code>) an ordinary
 mesh of their own; instances become one mesh with every copy.</p>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"chair"},
@@ -2013,10 +2018,10 @@ mesh of their own; instances become one mesh with every copy.</p>
   {"op":"make_single_user","objects":"chair.2"}
 ]</code></pre>
 <h3 id="set_linked_edit">set_linked_edit</h3>
-<p>Changes <code>on_edit</code> for every object that shares <code>object</code>'s mesh.</p>
+<p>(since 0.7.0) Changes <code>on_edit</code> for every object that shares <code>object</code>'s mesh.</p>
 <pre><code>{"op":"set_linked_edit","object":"chair.1","on_edit":"single_user"}</code></pre>
 <h3 id="scatter">scatter</h3>
-<p>Scatters copies of <code>objects</code> over the surface of <code>on</code>: points spread at
+<p>(since 0.7.0) Scatters copies of <code>objects</code> over the surface of <code>on</code>: points spread at
 random by area (<code>count</code> in all, or <code>density</code> per square unit), or no closer
 than <code>min_distance</code> (Poisson-disk style; alone, it fills the surface). The
 same <code>seed</code> gives the same copies, bit for bit, whatever the thread count.
@@ -2057,13 +2062,13 @@ copies as one mesh and are refused over <code>max_faces</code> (previews and STL
 PLY and 3MF exports over <code>max_total_faces</code>), and <code>validate</code>,
 <code>closed</code> and <code>tags</code> describe the mesh stored once.</p>
 <h3 id="set_camera">set_camera</h3>
-<p>Adds a camera, or changes the one called <code>name</code> (default <code>camera</code>); parts
+<p>(since 0.7.0) Adds a camera, or changes the one called <code>name</code> (default <code>camera</code>); parts
 left out keep their value. It looks along its own -Z axis with +Y up;
 <code>look_at</code> aims it. <code>projection</code> is <code>perspective</code> (<code>fov_deg</code>, vertical) or
 <code>orthographic</code> (<code>height</code>), with <code>aspect</code>, <code>near</code> and <code>far</code>.</p>
 <pre><code>{"op":"set_camera","name":"shot","translate":[3,2,4],"look_at":[0,0.5,0],"fov_deg":40}</code></pre>
 <h3 id="set_light">set_light</h3>
-<p>Adds a light, or changes the one called <code>name</code> (default <code>light</code>): <code>sun</code>
+<p>(since 0.7.0) Adds a light, or changes the one called <code>name</code> (default <code>light</code>): <code>sun</code>
 (parallel, <code>intensity</code> in lux), <code>point</code> or <code>spot</code> (candela, with <code>range</code>,
 and for a spot the full cone <code>angle_deg</code> and its soft part <code>blend</code>). Suns and
 spots shine along their own -Z axis; <code>look_at</code> aims them.</p>
@@ -2346,13 +2351,17 @@ takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows
 <h3 id="asset">asset</h3>
 <p>Builds a whole game prop in one call from a few parameters: <code>chair</code>,
 <code>table</code>, <code>stool</code>, <code>barrel</code>, <code>crate</code>, <code>house</code>, <code>fence</code>, <code>lamp_post</code>,
-<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>shield</code>, <code>tree</code>
-or <code>rock</code>. The asset fills <code>size</code> (<code>[x, y, z]</code> in metres; round parts fit inside it),
+<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>shield</code>, <code>tree</code>,
+<code>rock</code>, <code>treasure_chest</code>, <code>lantern</code>, <code>boat</code>, <code>market_stall</code> or <code>well</code>. The asset fills <code>size</code> (<code>[x, y, z]</code> in metres; round parts fit inside it),
 stands on y = 0 with its base centre at <code>center</code> (default origin), and is
 turned by <code>rotate_deg</code> about +Y. It is one object made of separate closed
 parts (never welded; parts touch or overlap, and no two share a vertex),
-with UVs in metres (box projection on flat parts, cylindrical on round
-ones: one UV unit is one metre, for tiling textures) and materials. Each
+with UVs in metres (box projection on flat parts, along the grain on wood,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and textured materials (see "Textures" below). Since 0.7.0: the kinds
+<code>treasure_chest</code>, <code>lantern</code>, <code>boat</code>, <code>market_stall</code> and <code>well</code>, the shapes
+<code>palm</code> and <code>pine</code>, the fields <code>open</code>, <code>textures</code> and <code>far</code>, and textures at
+all (0.6.0 made flat colours). Each
 part's faces carry a tag, listed in <code>new_tags</code>, so a follow-up edit
 selects a part with <code>{"tag":"legs"}</code>. An existing session material of the
 same name is reused as it is: <code>set_material</code> <code>wood</code> once and every later
@@ -2366,20 +2375,32 @@ of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","t
 <tr><td><code>chair</code></td><td>[0.45, 0.9, 0.5]</td><td><code>seat_height</code> (half the height; 0.15..0.85 of it), <code>back</code> (true; false: a stool, height = seat), <code>arms</code> (false; needs back)</td><td><code>seat</code>, <code>legs</code> (rear legs run up as back posts), <code>backrest</code>, <code>arms</code> (wood)</td></tr>
 <tr><td><code>table</code></td><td>[1.6, 0.75, 0.9]</td><td><code>shape</code> rect / round (oval when x != z), <code>apron</code> (true; rect only), <code>segments</code> (32)</td><td><code>tabletop</code>, <code>legs</code>, <code>apron</code> (wood)</td></tr>
 <tr><td><code>stool</code></td><td>[0.36, 0.45, 0.36]</td><td><code>shape</code> round / rect (round), <code>legs</code> 3..=6 (3), <code>rungs</code> (true), <code>segments</code> (32)</td><td><code>seat</code>, <code>legs</code>, <code>rungs</code> (wood)</td></tr>
-<tr><td><code>barrel</code></td><td>[0.6, 0.9, 0.6]</td><td><code>hoops</code> 0..=8 (4), <code>bulge</code> 0..=0.5 (0.15: middle radius / end radius - 1), <code>segments</code> (32)</td><td><code>body</code>, <code>lid</code> (the top cap, also <code>body</code>), <code>hoops</code> (wood, metal)</td></tr>
+<tr><td><code>barrel</code></td><td>[0.6, 0.9, 0.6]</td><td><code>hoops</code> 0..=8 (4), <code>bulge</code> 0..=0.5 (0.15: middle radius / end radius - 1), <code>segments</code> (32; the hoops and lid use at most 48)</td><td><code>body</code>, <code>lid</code> (the top cap, also <code>body</code>), <code>hoops</code> (wood, metal)</td></tr>
 <tr><td><code>crate</code></td><td>[0.6, 0.6, 0.6]</td><td><code>braces</code> (true)</td><td><code>body</code>, <code>frame</code>, <code>braces</code> (wood, wood_dark)</td></tr>
-<tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code>, <code>roof</code>, <code>door</code>, <code>windows</code>, <code>chimney</code> (wall, roof, wood, glass, stone)</td></tr>
-<tr><td><code>fence</code></td><td>[3, 1, 0.08], along x</td><td><code>panels</code> 1..=32 (3), <code>pickets</code> 0..=16 per panel (4; 0: rails only)</td><td><code>posts</code>, <code>rails</code> (two per panel), <code>pickets</code> (wood)</td></tr>
+<tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code> (footing and timbers too), <code>roof</code>, <code>door</code>, <code>windows</code> (frames and shutters too), <code>chimney</code> (wall, roof, wood, wood_dark, glass, metal, brick, stone)</td></tr>
+<tr><td><code>fence</code></td><td>[3, 1, 0.08], along x</td><td><code>panels</code> 1..=32 (3), <code>pickets</code> 0..=16 per panel (4; 0: rails only)</td><td><code>posts</code>, <code>rails</code> (two per panel), <code>pickets</code> (wood_dark, wood)</td></tr>
 <tr><td><code>lamp_post</code></td><td>[0.5, 3, 0.5]</td><td><code>segments</code> (32)</td><td><code>base</code>, <code>pole</code>, <code>lamp</code>, <code>lamp_cap</code> (metal, lamp_light: emissive)</td></tr>
 <tr><td><code>staircase</code></td><td>[1, 3, 3.6], rising towards -Z</td><td><code>steps</code> 2..=64 (about 18 cm each), <code>rails</code> (true)</td><td><code>treads</code>, <code>stringers</code>, <code>posts</code>, <code>handrails</code> (wood, wood_dark)</td></tr>
 <tr><td><code>bridge</code></td><td>[4, 1.6, 1.4], spanning x</td><td><code>rails</code> (true), <code>arch</code> 0..=0.8 (0.4; 0: flat)</td><td><code>planks</code>, <code>beams</code>, <code>posts</code> (corner legs, and rail posts), <code>handrails</code> (wood, wood_dark)</td></tr>
-<tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code>, <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.35, potion: emissive, cork)</td></tr>
-<tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (metal, leather)</td></tr>
-<tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, metal)</td></tr>
-<tr><td><code>shield</code></td><td>[0.6, 0.6, 0.08], facing +Z</td><td><code>shape</code> round / heater / rect (round; round is oval when x != y), <code>segments</code> (32)</td><td><code>board</code>, <code>boss</code>, <code>rim</code> (round only) (wood, metal)</td></tr>
-<tr><td><code>tree</code></td><td>[2, 4, 2]</td><td><code>shape</code> round / cone (round: leafy; cone: pine), <code>crowns</code> 1..=8 (4: leaf clusters, or cones), <code>seed</code> (0)</td><td><code>trunk</code>, <code>branches</code> (round, one per side crown), <code>leaves</code> (bark, leaves)</td></tr>
+<tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code> (its neck cord too), <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.35, potion: emissive, cork, leather)</td></tr>
+<tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (steel, metal, leather)</td></tr>
+<tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, leather, metal, steel)</td></tr>
+<tr><td><code>shield</code></td><td>[0.6, 0.6, 0.08], facing +Z</td><td><code>shape</code> round / heater / rect (round; round is oval when x != y), <code>segments</code> (32)</td><td><code>board</code>, <code>boss</code>, <code>rim</code> (wood, metal)</td></tr>
+<tr><td><code>tree</code></td><td>[3.4, 4, 3.4] (cone: [2, 4, 2]; palm: [3, 4, 3])</td><td><code>shape</code> round / cone (or pine) / palm (round), <code>crowns</code> 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), <code>seed</code> (0)</td><td><code>trunk</code>, <code>branches</code> (round, one per side crown), <code>leaves</code>, <code>coconuts</code> (palm) (bark, leaves)</td></tr>
 <tr><td><code>rock</code></td><td>[1, 0.6, 0.8]</td><td><code>pieces</code> 1..=6 (1: a boulder; more: a pile), <code>seed</code> (0)</td><td><code>rocks</code> (stone)</td></tr>
+<tr><td><code>treasure_chest</code></td><td>[0.8, 0.55, 0.5], lock on +Z</td><td><code>open</code> 0..=110 (0: degrees the lid is turned open)</td><td><code>body</code>, <code>lid</code> (all of the lid, its bands and hasp too), <code>bands</code>, <code>lock</code> (wood, metal)</td></tr>
+<tr><td><code>lantern</code></td><td>[0.2, 0.36, 0.2]</td><td></td><td><code>frame</code>, <code>panes</code>, <code>candle</code>, <code>flame</code>, <code>handle</code> (metal, lantern_glass: alpha 0.3, canvas, flame: emissive)</td></tr>
+<tr><td><code>boat</code></td><td>[1.3, 0.65, 3.2], bow at +Z</td><td></td><td><code>hull</code>, <code>gunwales</code>, <code>seats</code>, <code>oars</code> (wood, wood_dark)</td></tr>
+<tr><td><code>market_stall</code></td><td>[2.2, 2.3, 1.7], counter at +Z</td><td><code>seed</code> (0)</td><td><code>posts</code>, <code>counter</code>, <code>awning</code>, <code>goods</code> (wood, wood_dark, canvas, canvas_red, fruit, greens)</td></tr>
+<tr><td><code>well</code></td><td>[1.6, 2.2, 1.5]</td><td><code>seed</code> (0), <code>segments</code> (32)</td><td><code>stones</code>, <code>water</code>, <code>posts</code>, <code>windlass</code>, <code>bucket</code>, <code>roof</code> (stone, water, wood, wood_dark, metal, rope, roof)</td></tr>
 </tbody></table></div>
+<p><code>"far":true</code> (since 0.7.0) builds the version to draw at a distance: the same outline,
+size, colours, materials and tags from at most about a quarter of the
+triangles (a barrel 796 instead of 3,288). It is built simply, not cut
+down: flat boards, fewer steps around, and small parts such as rivets,
+straps and hinges left out. <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>rock</code>,
+<code>boat</code> and every <code>tree</code> but the palm have none (an error names <code>far</code>):
+<code>decimate</code> them. <code>meshforge make</code> writes a far version of every kind.</p>
 <p>House: without <code>size</code>'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
 top and the floors share the walls. Windows too wide for their wall are
@@ -2390,17 +2411,63 @@ staircase's and the bridge's heights include the handrails (staircase 0.9
 m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
 on its four corner legs; its deck rises by <code>arch</code> of its height to the
 middle.</p>
-<p>Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
-vary with <code>seed</code>: the same seed always builds the same mesh on a given
-platform (like every round part, they use <code>f32</code> sine and cosine, which
-may differ in the last bit between platforms), a different one another
-shape with the same parts, filling the same size. Scatter a
-forest by giving each tree its own <code>seed</code> and <code>center</code>.</p>
+<p>Tree, rock, market stall and well vary with <code>seed</code>: the same seed always
+builds the same mesh (tested to the last bit on x86-64 Linux and wasm32), a
+different one another shape with
+the same parts, filling the same size. Scatter a forest by giving each tree
+its own <code>seed</code> and <code>center</code>.</p>
+<p>A round tree's crown fills the width of its <code>size</code>: one broad, lumpy mass, or
+in a box less than 0.64 times as wide as it is high (the mean of <code>x</code> and
+<code>z</code>; [2, 4, 2] for one) clumps stacked around a taller one. The crown is
+<code>crowns</code> overlapping leafy clumps, each in a shell of
+leaf cards: closed lenses of six triangles cut out by the texture's alpha
+(<code>alpha_mode</code> mask), with normals that light the crown as one round shape. A
+pine wears three skirts of drooping sprays a tier, and a palm's fronds have
+their leaflets, cut out the same way. With <code>textures</code> false all three are
+bare opaque shapes, with no alpha test (round: 552 triangles instead of
+864; pine: 180 instead of 384; palm: the same 1,188, its fronds plain
+leaves).</p>
+<p>The crown always suits the <code>leaves</code> material the tree really gets. If the
+session has a <code>leaves</code> material already, it is reused as it is: one that
+still shows the cut-out leaf atlas gives leaf cards, any other (a flat one,
+your own) solid clumps, whatever <code>textures</code> says; a warning tells when that
+is not what was asked for. A session with no room for the atlas gets solid
+clumps too.</p>
+<p>A treasure chest's lid turns about its hinge line: along x at the back,
+<code>y</code> = 0.56 of the height, <code>z</code> = -depth / 2 from the base centre. Build it
+closed, <code>separate</code> the faces tagged <code>lid</code>, and turn that object about the
+line in the game; or give <code>open</code> for a fixed pose (the size stays the closed
+chest's).</p>
+<p><strong>Textures.</strong> Materials come textured: small tiling pictures (128 to 512
+px palette PNGs, 5 to 130 KB) for wood, wood_dark, metal, steel, stone,
+brick, roof, wall, glass, leather, cork and bark, and one 512 px atlas for
+leaves. They are session images named <code>asset_&lt;preset&gt;_&lt;map&gt;</code>, made once and
+used by every later asset; a GLB holds each one once. The pictures are
+neutral, so the material's <code>color</code> tints them: <code>set_material</code> with a new
+<code>color</code> recolours a textured prop. The pictures' mean is 0.65 (linear), and
+vertex colours add tone and shading: about 0.75 to 1 on open faces, 0.55 to
+0.7 at the lowest edges (a rock's 0.47, a tree trunk's 0.72), and darker in
+the deepest corners (0.58 inside a round crown, 0.42 under a pine's tiers,
+0.24 inside a crate, 0.12 inside a chest). So the prop looks darker than the colour you
+give: divide it by 0.65 to get it back (channels stop at 1, so nothing gets
+lighter than a light grey). For an exact or a white colour drop the picture
+too: <code>"color":[1,1,1],"clear_textures":["base_color"]</code>; the shading stays.
+Not for <code>leaves</code>: its picture also cuts the leaves out, and without it a
+crown is solid squares. For leaves of an exact colour, and for no shading at
+all, build with <code>"textures":false</code> in a session that has no such material
+yet. An image that has an <code>asset_...</code> name but
+shows something else is left alone: the asset's own is then called
+<code>asset_..._2</code>.
+<code>"textures":false</code> gives flat colours: no images and no vertex colours. It
+applies to the materials this call creates; a material that exists is
+reused as it is. One exception: a tree that reuses the cut-out <code>leaves</code> gets
+its leaf cards, and with them the vertex colours of a textured tree.</p>
 <pre><code>{"op":"asset","kind":"chair","seat_height":0.45}</code></pre>
 <pre><code>{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}</code></pre>
 <pre><code>{"op":"asset","kind":"fence","size":[6,1.1,0.1],"panels":4,"pickets":6}</code></pre>
 <pre><code>{"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}</code></pre>
 <pre><code>{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}</code></pre>
+<pre><code>{"op":"asset","kind":"treasure_chest","open":70,"center":[0,0,3]}</code></pre>
 <p>Result: <code>new_tags</code> lists the part tags in build order (<code>["seat","legs","backrest"]</code>;
 none is a built-in tag name, so <code>mirror</code> and edits leave them alone). A
 brief reply keeps the line (with <code>new_tags</code>, which the next edit selects
@@ -2414,11 +2481,11 @@ not finite or beyond half the coordinate limit (<code>center[0]</code>); a
 seat is then the top: set <code>size</code>'s y); <code>arms</code> without <code>back</code>; <code>apron</code> on a
 round table; a <code>shape</code> the kind does not have (heater on a table, cone
 on a shield, ...); <code>hoops</code>, <code>bulge</code>,
-<code>floors</code>, <code>windows</code>, <code>segments</code>, <code>panels</code>, <code>pickets</code>, <code>fill</code>, <code>legs</code>,
+<code>open</code>, <code>floors</code>, <code>windows</code>, <code>segments</code>, <code>panels</code>, <code>pickets</code>, <code>fill</code>, <code>legs</code>,
 <code>steps</code>, <code>arch</code>, <code>crowns</code> or <code>pieces</code> out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (<code>panels</code>, <code>pickets</code>).</p>
 <h3 id="garment">garment</h3>
-<p>A garment sewn from a pattern, as a new object. <code>kind</code>:</p>
+<p>(since 0.6.0) A garment sewn from a pattern, as a new object. <code>kind</code>:</p>
 <ul>
 <li><code>tshirt</code>: a crew-neck T-shirt. Front and back panels and two set-in
 sleeves are drawn as smooth 2D outlines (lines and cubic curves: a round
@@ -2778,10 +2845,15 @@ reaches the library instead of the CLI; (field <code>uri</code>) for an empty or
 image.</p>
 <h3 id="generate_texture">generate_texture</h3>
 <p>Procedural PBR textures, made in the session: seeded and deterministic
-(same recipe and seed, same texels on every machine and thread count),
-seamless by default, multithreaded. Give a <code>preset</code> (<code>wood</code>, <code>stone</code>,
-<code>brick</code>, <code>metal</code>, <code>fabric</code>, <code>grass</code>, <code>dirt</code>, <code>rust</code>, <code>tiles</code>, <code>marble</code>)
-or a <code>recipe</code> (below), optionally <code>size</code> (1..=4096 texels, presets 1024),
+(the same recipe and seed give the same texels on every run and thread
+count of the same build; between platforms (x86-64, wasm32, ARM) the last
+bits can differ), seamless by default, multithreaded. Give a <code>preset</code>
+(<code>wood</code>, <code>stone</code>, <code>brick</code>, <code>metal</code>, <code>fabric</code>, <code>grass</code>, <code>dirt</code>, <code>rust</code>,
+<code>tiles</code>, <code>marble</code> at 1024 texels; <code>wood_grain</code>, <code>bark</code>, <code>leaves</code>,
+<code>roof_tiles</code>, <code>leather</code>, <code>glass</code>, <code>plaster</code>, <code>iron</code>, <code>rock</code>, <code>masonry</code> at
+128 to 512, made for small props and new in 0.7.0; <code>wood</code> is a floor of planks, <code>wood_grain</code>
+one board, grain along u) or a <code>recipe</code> (below), optionally <code>size</code> (1..=4096
+texels),
 <code>seed</code> and <code>tileable</code>. The maps are stored as PNG images like
 <code>load_image</code> images (no undo step; at most 256 images, 512 MB in all):
 <code>&lt;name&gt;_base_color</code> (sRGB), <code>&lt;name&gt;_normal</code> (when the recipe has a
@@ -2879,7 +2951,8 @@ The image is stored as <code>image</code> (default <code>&lt;object&gt;_ao</code
 name is replaced) for <code>set_material</code>'s <code>occlusion_texture</code>, and
 <code>export_glb</code> embeds it. <code>size</code> (default 1024) or <code>width</code>/<code>height</code> set the
 resolution, <code>bit_depth</code> 8 (default) or 16 the PNG depth. The same <code>seed</code>
-gives the same bytes on every machine and thread count. <code>denoise</code>
+gives the same bytes on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ. <code>denoise</code>
 (0..=8 passes, default 0 = off) runs an edge-aware filter over the
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low <code>samples</code> bake much closer to
@@ -2985,7 +3058,9 @@ the light travels) and <code>{"type":"point","position":[x,y,z],"power":100}</co
 (watts). <code>samples</code> (default 64) points per texel (spread over its area, each with direct light and one indirect path), <code>size</code> (default 512)
 texels per side per object, <code>margin</code> (default 4). PNGs clip above 1:
 <code>exposure</code> scales before writing, and the result's <code>max_value</code> reports
-the brightest texel. The same <code>seed</code> gives the same images on every machine.
+the brightest texel. The same <code>seed</code> gives the same images on every run and thread count of
+the same build; between platforms (x86-64, wasm32, ARM) the last bits can
+differ.
 <code>denoise</code> (0..=8 passes, default 0 = off) runs the same edge-aware filter
 as <code>bake_ao</code>'s over each lightmap, with the same correction (local, per
 channel, at most 2x; the same sparse-firefly limit): on the bench room
@@ -3294,9 +3369,10 @@ the bent one. The preview (CLI <code>preview</code>, the browser runtime's buffe
 objects summary, which adds <code>"posed":true</code>) stays the bind pose, as plain
 <code>export_glb</code> writes it.
 The posed mesh is linear blend skinning of the evaluated stack
-(<code>p' = sum w_j * posed_j * bind_j^-1 * p</code>); the trigonometry is
-portable, so native and wasm give the same bits. A pose is one undo
-step, it survives edits (it applies to the edited mesh), and
+(<code>p' = sum w_j * posed_j * bind_j^-1 * p</code>), the same on every run and
+thread count of the same build; between platforms (x86-64, wasm32, ARM)
+the last bits can differ. A pose is one undo step, it survives edits (it
+applies to the edited mesh), and
 <code>"reset":true</code> returns to the bind pose exactly. <code>"merge":true</code> keeps the
 joints already posed and sets only the ones given; otherwise the
 rotations replace the whole pose. <code>join</code> keeps the pose when every part
@@ -3324,7 +3400,7 @@ Errors: <code>invalid_argument</code> with a hint: field <code>object</code> (no
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), <code>reset</code> (with rotations or merge).</p>
 <h3 id="weights_normalize-weights_limit-weights_clean-weights_smooth">weights_normalize / weights_limit / weights_clean / weights_smooth</h3>
-<p>Weight editing: Blender's vertex-group tools for a skinned object's
+<p>(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after <code>auto_weights</code>, <code>transfer_weights</code>, an import, or weights
 assigned by hand). A <strong>group</strong> is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -3335,7 +3411,8 @@ returns <code>weights</code>: <code>vertices</code> (chosen), <code>changed</cod
 (influences), <code>skipped</code> and <code>capped</code> when not 0, and for the whole object
 afterwards <code>max_influences</code>, <code>unnormalized</code> (weighted vertices whose
 weights do not sum to 1 within 1e-4) and <code>unweighted</code>. Results are the
-same bits on every target, with or without threads.</p>
+same on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.</p>
 <ul>
 <li><code>weights_normalize</code>: scales each vertex's weights to sum to 1 (Normalize
 All). <code>lock</code> joints keep their weight and the others share what is
@@ -3382,7 +3459,7 @@ influence holding the sum, on every vertex of the object, not only the
 chosen ones. On a weight layer, <code>weights_clean</code> ignores <code>keep_single</code> and
 <code>normalize</code> (warned).</p>
 <h3 id="vertex_group_add-vertex_group_rename-vertex_group_remove-vertex_group_assign-vertex_group_remove_from">vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from</h3>
-<p>Vertex groups by hand. Every joint of the skeleton an object is bound to
+<p>(since 0.6.0) Vertex groups by hand. Every joint of the skeleton an object is bound to
 is a group already: <code>vertex_group_assign</code> sets its weight on vertices
 (<code>weight</code>, default 1; <code>mode</code> <code>replace</code> (default), <code>add</code>, at most 1, or
 <code>subtract</code>, where 0 takes the vertex out of the group). With <code>skeleton</code>,
@@ -3425,7 +3502,7 @@ neither or both of <code>group</code> and <code>all</code>; on an object with no
 such layer: pass <code>skeleton</code>), <code>to</code> (taken), <code>skeleton</code> (no such skeleton,
 or the object is bound to another one), <code>weight</code> (outside 0..=1).</p>
 <h3 id="shape_key_add-shape_key_set-shape_key_apply-shape_key_remove-shape_key_mirror">shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror</h3>
-<p>Shape keys (morph targets, blend shapes) store other shapes of an object's
+<p>(since 0.6.0) Shape keys (morph targets, blend shapes) store other shapes of an object's
 vertices as offsets from its mesh (the basis). The preview, <code>query</code>,
 <code>pose</code> and export show the blend: basis + each key's value x (key - its
 <code>relative_to</code> key, default the basis), before the modifier stack. Keys are
@@ -3471,7 +3548,7 @@ max_offset, moved_vertices}], blend_max_offset}</code> (plus <code>mirrored</cod
 <code>unmatched</code> from <code>shape_key_mirror</code>). Each command is one undo step.
 Hair objects have no shape keys.</p>
 <h3 id="keyframe-sample_action-delete_action">keyframe / sample_action / delete_action</h3>
-<p>An action is a named clip of channels, each one property keyed over time:
+<p>(since 0.6.0) An action is a named clip of channels, each one property keyed over time:
 a joint's <code>translation</code>, <code>rotation</code> (quaternion) or <code>scale</code>, an object's
 transform, or a shape key's weight. <code>keyframe</code> keys them at <code>time</code>
 seconds (or <code>frame</code> / the action's <code>fps</code>, default 24) and makes the
@@ -3521,6 +3598,11 @@ It runs <code>frames</code> frames (default 120: 5 s at 24 fps) or, with <code>u
 (the default), stops once the cloth is at rest (the root-mean-square speed
 of its free vertices below 0.01 m/s for three frames in a row). Calling it
 again continues from the shape it left.</p>
+<p>Since 0.6.0: the presets <code>twill</code>, <code>twill_structured</code> and <code>felt</code>, stiff
+shapes (<code>shape_*</code>, <code>solver_iterations</code>), <code>regions</code>, rest shapes
+(<code>rest_from_pattern</code>, <code>rest_object</code>, <code>rest_bend</code>, <code>seam_bend_deg</code>,
+<code>bend_model_from</code>), <code>target_object</code> and its settings, <code>union_colliders</code>,
+<code>self_exclusion</code>, <code>untangle</code>, <code>check_crossings</code> and <code>worst_edges</code>.</p>
 <p>The solver is extended position-based dynamics (XPBD, with many small
 substeps): every edge resists stretching, every quad's two diagonals
 resist shear, every pair of triangles sharing an edge resists bending. The
@@ -3560,7 +3642,8 @@ a stiff drape's exact shape matters more than speed. Weld duplicate vertices fir
 checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with <code>substeps</code> 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
-The result is the same on every machine and thread count, native or wasm.
+The result is the same on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ.
 <code>self_collision</code> (default false, opt-in) keeps every vertex
 <code>min(thickness, 0.4 x mean edge)</code> from the cloth's triangles that are
 not within four links of it, with <code>friction</code> against them (where a few
@@ -3745,9 +3828,7 @@ ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
 1e-3) drops 3.6 mm at <code>shape_stiffness</code> 1e5 and 2.6 mm at 1e7, against
 98 mm without; the sag does not keep falling as the stiffness grows (the
 stretch and bending passes set it). <code>regions[].shape_stiffness</code> sets it
-per part; <code>shape_radius</code> below one mean edge is raised to it; an
-explicit <code>shape_radius</code> of 4 mean edges gives the cluster sizes of
-earlier releases. With shape matching, touching cloth rests between half
+per part; <code>shape_radius</code> below one mean edge is raised to it. With shape matching, touching cloth rests between half
 and the whole <code>thickness</code> from a collider (a stretch sweep and a contact
 pass to half the thickness follow each substep's contact pass, so the
 strain where it touches does not grow on finer meshes); with
@@ -4272,7 +4353,7 @@ the PNG's own header (IHDR, which must be its first chunk; <code>load_image</cod
 refuses a PNG where it is not) before any image data is inflated.
 Without the <code>png</code> feature the maps answer <code>unsupported_op</code>.</p>
 <h3 id="bisect">bisect</h3>
-<p>Cuts the whole object along a plane, like Blender's Bisect. <code>normal</code>
+<p>(since 0.6.0) Cuts the whole object along a plane, like Blender's Bisect. <code>normal</code>
 (required, non-zero) points to the "outer" side; <code>point</code> (default the
 origin) is any point on the plane. Every edge whose ends lie on opposite
 sides is split where it crosses (UVs, colours and skin weights are
@@ -4288,10 +4369,14 @@ it, so a plane through existing vertices splits nothing there.</p>
 <p>Warnings: a plane that misses the object (nothing changed), <code>fill</code>
 without exactly one cleared side (nothing filled), faces too far from flat
 to split, and cut loops that could not be filled.
+Known limits: <code>bisect</code> with <code>fill</code> can leave a cut loop open when the plane
+passes exactly through existing vertices or lies on flat faces; the reply
+warns when it does. In rare cases the cap can overlap itself, and nothing
+warns about that.
 Errors: <code>invalid_argument</code> for a zero or non-finite <code>normal</code>, a <code>point</code>
 outside ±1e9, or a <code>threshold</code> outside 0..=1e9.</p>
 <h3 id="bridge">bridge</h3>
-<p>Joins two open boundary loops with a band of faces, like Blender's Bridge
+<p>(since 0.6.0) Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (<code>"loops":[a, b]</code>), or leave
 it out when the object has exactly two open loops. With <code>faces</code> (or, when
 neither is given and the object does not have exactly two open loops, the
@@ -4329,7 +4414,7 @@ a region touching an open edge, ringing a hole or touching itself) and
 <code>cuts</code> (above 64, or with loops of different sizes); <code>face_not_found</code>
 for a face id that is not alive.</p>
 <h3 id="fill">fill</h3>
-<p>Closes open boundary loops with faces, like Blender's Make Face (one
+<p>(since 0.6.0) Closes open boundary loops with faces, like Blender's Make Face (one
 n-gon per loop, the default) or Fill (<code>"mode":"triangles"</code>, with <code>beauty</code>,
 default true, flipping diagonals towards even triangles), or with a fan
 of triangles around a new vertex at the mean of each loop
@@ -4367,7 +4452,7 @@ corners take the mean of the loop's.</p>
 <p>Warnings: no open loops (nothing changed); loops that could not be
 filled. Errors: <code>invalid_argument</code> for a vertex not on an open loop.</p>
 <h3 id="grid_fill">grid_fill</h3>
-<p>Fills one open loop with a grid of quads, like Blender's Grid Fill. The
+<p>(since 0.6.0) Fills one open loop with a grid of quads, like Blender's Grid Fill. The
 loop needs an even number of vertices <code>n</code>; it is split into four sides of
 <code>span</code>, <code>n/2 - span</code>, <code>span</code> and <code>n/2 - span</code> edges, starting <code>offset</code>
 vertices along the loop, and the inside is a smooth (Coons) patch between
@@ -4382,7 +4467,7 @@ inside it).</p>
 <code>span</code> of 0 or at least half the loop, and for <code>loop_vertex</code> (not on an
 open loop, or missing while the object has several loops).</p>
 <h3 id="dissolve">dissolve</h3>
-<p>Removes edges or vertices and merges the faces around them, like
+<p>(since 0.6.0) Removes edges or vertices and merges the faces around them, like
 Blender's Dissolve Faces / Edges / Vertices. Give one of:</p>
 <ul>
 <li><code>faces</code> (default: the face selection): every connected group of them
@@ -4413,7 +4498,7 @@ with a warning.</p>
 <p>Errors: <code>invalid_argument</code> for more than one of faces, edges, vertices
 or an empty list; <code>edge_not_found</code> for a pair that is not an edge.</p>
 <h3 id="limited_dissolve">limited_dissolve</h3>
-<p>Merges neighbouring faces that are flat to within <code>angle_deg</code> (default 5)
+<p>(since 0.6.0) Merges neighbouring faces that are flat to within <code>angle_deg</code> (default 5)
 and removes two-edge vertices that lie within that angle of a straight
 line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single

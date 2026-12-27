@@ -47,7 +47,9 @@ pub(super) fn check(o: &AssetOutput) {
     let shells = m.shells();
     assert_eq!(shells.len(), o.shells, "shell count");
     for s in &shells {
-        assert!(shell_volume(m, s) > 0.0, "every shell faces outward");
+        let tag = o.tags[o.face_tags[s[0].index()].trailing_zeros() as usize];
+        let v = shell_volume(m, s);
+        assert!(v > 0.0, "every shell faces outward: {tag} {v}");
     }
     // No two parts share a vertex position (a scorer that welds by
     // position would merge them into one non-manifold piece).
@@ -133,34 +135,34 @@ fn part_counts_and_tags() {
     let d = AssetParams::default();
     assert_eq!(
         names(AssetKind::Chair, &d),
-        (6, vec!["seat", "legs", "backrest"])
+        (21, vec!["seat", "legs", "backrest"])
     );
     assert_eq!(
         names(AssetKind::Table, &d),
-        (9, vec!["tabletop", "legs", "apron"])
+        (18, vec!["tabletop", "legs", "apron"])
     );
     assert_eq!(
         names(AssetKind::Barrel, &d),
-        (5, vec!["body", "lid", "hoops"])
+        (34, vec!["body", "lid", "hoops"])
     );
     assert_eq!(
         names(AssetKind::Crate, &d),
-        (17, vec!["body", "frame", "braces"])
+        (41, vec!["body", "frame", "braces"])
     );
     assert_eq!(
         names(AssetKind::House, &d),
-        (8, vec!["walls", "roof", "door", "windows", "chimney"])
+        (92, vec!["walls", "roof", "door", "windows", "chimney"])
     );
     let arms = AssetParams {
         arms: Some(true),
         ..d.clone()
     };
-    assert_eq!(names(AssetKind::Chair, &arms).0, 10);
+    assert_eq!(names(AssetKind::Chair, &arms).0, 25);
     let stool = AssetParams {
         back: Some(false),
         ..d.clone()
     };
-    assert_eq!(names(AssetKind::Chair, &stool), (5, vec!["seat", "legs"]));
+    assert_eq!(names(AssetKind::Chair, &stool), (15, vec!["seat", "legs"]));
 }
 
 #[test]
@@ -525,13 +527,13 @@ fn faces_stay_small() {
         size: Some([40.0, 14.0, 12.0]),
         ..AssetParams::default()
     };
-    assert!(predict_asset_faces(AssetKind::House, &p).unwrap() < 1000);
+    assert!(predict_asset_faces(AssetKind::House, &p).unwrap() < 12_000);
     let p = AssetParams {
         hoops: Some(8),
         segments: Some(128),
         ..AssetParams::default()
     };
-    assert!(predict_asset_faces(AssetKind::Barrel, &p).unwrap() < 6000);
+    assert!(predict_asset_faces(AssetKind::Barrel, &p).unwrap() < 24_000);
 }
 
 #[test]

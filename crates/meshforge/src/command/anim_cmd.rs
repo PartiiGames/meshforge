@@ -1512,7 +1512,7 @@ impl Session {
                         format!("{what}, which cannot be stretched or mirrored: its keys could not hold that motion"),
                         "a move with one positive scale for all axes",
                         match keys.and_then(|k| k.as_ref()) {
-                            Some(action) => format!("delete_action {{\"action\":\"{action}\"}} if the motion is not needed; else unparent '{}' first, or select all its faces and transform the selection (that edits the mesh alone)", o.name),
+                            Some(action) => format!("{{\"op\":\"delete_action\",\"action\":\"{action}\"}} if the motion is not needed; else unparent '{}' first, or select all its faces and transform the selection (that edits the mesh alone)", o.name),
                             None => format!("{{\"op\":\"pose\",\"object\":\"{}\",\"reset\":true}} clears it", o.name),
                         },
                     ));

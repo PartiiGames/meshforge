@@ -221,7 +221,7 @@ impl Session {
             format!("'{name}' is not skinned, so it has nothing to pose"),
             "a skinned object (auto_weights, transfer_weights, or an imported rigged .glb)",
             format!(
-                "weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{name}\"],\"joints\":[{{\"name\":\"hip\",\"head\":[0,1,0]}},...]}}, then pose it"
+                "weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{name}\"],\"joints\":[{{\"name\":\"hip\",\"head\":[0,1,0]}}]}}, then pose it"
             ),
         )
     }
@@ -267,7 +267,7 @@ impl Session {
                         "skeleton",
                         format!("no object is bound to skeleton '{sk}'"),
                         "a skeleton with skinned objects",
-                        format!("weight objects to it first: {{\"op\":\"auto_weights\",\"objects\":[...],\"skeleton\":\"{sk}\"}}"),
+                        format!("weight objects to it first: {{\"op\":\"auto_weights\",\"objects\":[\"MESH\"],\"skeleton\":\"{sk}\"}}"),
                     ));
                 }
                 Ok(idx)
@@ -500,7 +500,7 @@ impl Session {
                 "pose_clip",
                 "no exported object has a pose",
                 "a posed, skinned object among the exported ones",
-                "pose one first: {\"op\":\"pose\",\"object\":NAME,\"rotations\":{\"joint\":[rx,ry,rz]}}, or drop pose_clip",
+                "pose one first: {\"op\":\"pose\",\"object\":\"NAME\",\"rotations\":{\"JOINT\":[0,0,30]}}, or drop pose_clip",
             ));
         }
         Ok(crate::io::gltf::PoseClip {

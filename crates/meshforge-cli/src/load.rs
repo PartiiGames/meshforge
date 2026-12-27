@@ -125,6 +125,25 @@ fn inline_external(path: &str, bytes: &[u8]) -> CliResult<Vec<u8>> {
     })
 }
 
+/// Bytes a `.gltf` takes with the buffers and images it names.
+pub fn size_on_disk(path: &str) -> u64 {
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    let mut n = size(Path::new(path));
+    let doc: Value = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null);
+    let dir = Path::new(path).parent().unwrap_or(Path::new("."));
+    for key in ["buffers", "images"] {
+        for b in doc[key].as_array().into_iter().flatten() {
+            if let Some(uri) = b["uri"].as_str().filter(|u| !u.starts_with("data:")) {
+                n += size(&dir.join(percent_decode(uri)));
+            }
+        }
+    }
+    n
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -200,6 +219,18 @@ pub fn import_command(file: &ModelFile, name: &str, explicit: bool) -> Value {
 /// result object (`created_objects`, `warnings`, ...).
 pub fn load_into(session: &mut Session, file: &ModelFile, name: &str) -> CliResult<Value> {
     let cmd = import_command(file, name, false);
+    import_with(session, file, &cmd)
+}
+
+/// As [`load_into`], for a model this tool wrote: in a node tree every
+/// object keeps the name of its node, also when only one has a mesh.
+pub fn load_own(session: &mut Session, file: &ModelFile, name: &str) -> CliResult<Value> {
+    let tree = gltf::outline(&file.bytes).is_ok_and(|o| o.tree);
+    let cmd = if tree {
+        json!({"op": "import_gltf", "data": b64::encode(&file.bytes)})
+    } else {
+        import_command(file, name, false)
+    };
     import_with(session, file, &cmd)
 }
 
@@ -281,9 +312,8 @@ pub fn load_scene(file: &ModelFile) -> CliResult<(Scene, Vec<gltf::ImportStats>)
         }
         Format::Ply => {
             let (mesh, rep) = ply::import_ply(&file.bytes, false).map_err(|e| {
-                CliError::io(format!("cannot import '{path}': {e}")).hint(
-                    "check the file is ASCII or binary PLY with a vertex and a face element",
-                )
+                CliError::io(format!("cannot import '{path}': {e}"))
+                    .hint("check the file is ASCII or binary PLY with a vertex and a face element")
             })?;
             let name = stem(path);
             let st = gltf::ImportStats {

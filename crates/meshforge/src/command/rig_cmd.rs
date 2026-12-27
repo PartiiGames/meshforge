@@ -687,7 +687,7 @@ impl Session {
                 "from",
                 format!("'{from}' is not skinned"),
                 "a skinned object (auto_weights, or an imported rigged .glb)",
-                format!("weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{from}\"],\"skeleton\":...}}"),
+                format!("weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{from}\"],\"skeleton\":\"SKELETON\"}}"),
             ));
         };
         let Some(skel) = self.skeleton(&skel_name).cloned() else {

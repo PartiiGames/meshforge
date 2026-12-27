@@ -2,7 +2,9 @@
 //!
 //! Orthographic views framed on the geometry, z-buffer, Lambert shading with
 //! the same normals the GLB export writes (flat, smooth, auto by angle, or
-//! keep) and the faces' material base colours (unmaterialed faces grey),
+//! keep) and the faces' materials: base colours, base colour textures and
+//! vertex colours (unmaterialed faces grey); beauty adds the normal,
+//! roughness/metallic, occlusion and emissive maps (`material`);
 //! with a fill light and a rim light, a depth cue (fog along the view axis
 //! and dark outlines where the depth jumps, so stacked parts read apart in
 //! top views), optional wireframe of the
@@ -14,6 +16,7 @@
 //! input gives the same bytes.
 
 mod font;
+pub mod material;
 pub mod png;
 mod raster;
 mod rig;
@@ -27,6 +30,7 @@ use meshforge::attr::{AttrDomain, MATERIAL, NORMAL};
 use meshforge::command::{schema, Domain, Session};
 use meshforge::ops::{shaded_corner_normals as corner_normals, NormalMode};
 use meshforge::Mesh;
+use material::{Corners, Materials, Point, Tri};
 use raster::{Canvas, Rgb, Sv, NO_ID};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,8 +441,10 @@ struct Item {
     /// Display-space base colour of each triangle's material (`None`: the
     /// default grey).
     tri_color: Vec<Option<Rgb>>,
-    /// Opacity of each triangle's material (1: opaque, also without one).
-    tri_alpha: Vec<f32>,
+    /// Each triangle's session material (`None`: none, or not drawn).
+    tri_mat: Vec<Option<u32>>,
+    /// UVs and vertex colours the materials need.
+    corners: Corners,
     /// Per triangle, the triangle across the edge opposite each corner
     /// (`u32::MAX`: a boundary or non-manifold edge).
     nbr: Vec<[u32; 3]>,
@@ -463,6 +469,8 @@ pub struct Png {
     pub back_face_pixels: usize,
     /// The same per tile, in sheet order.
     pub back_faces_by_tile: Vec<TileBackFaces>,
+    /// Textures that could not be drawn, and why.
+    pub warnings: Vec<String>,
 }
 
 /// Visible back faces of one tile of the sheet.
@@ -520,7 +528,26 @@ fn srgb(c: f32) -> f32 {
     }
 }
 
-fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult<Vec<Item>> {
+/// Marks the session materials the faces of `m` use.
+fn mark_materials(m: &Mesh, used: &mut [bool]) {
+    if let Some(l) = m.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32()) {
+        for f in m.faces() {
+            if let Some(u) = l
+                .get(f.index())
+                .and_then(|&k| usize::try_from(k).ok())
+                .and_then(|k| used.get_mut(k))
+            {
+                *u = true;
+            }
+        }
+    }
+}
+
+fn items(
+    session: &Session,
+    names: &[String],
+    opts: &RenderOptions,
+) -> CliResult<(Vec<Item>, Materials)> {
     let drawn: Vec<&meshforge::command::SessionObject> =
         names.iter().filter_map(|n| session.object(n)).collect();
     if let Some(j) = &opts.weights {
@@ -530,6 +557,19 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
     session.check_copies("preview", &all).map_err(api_error)?;
     // Very large grooms preview as an even subset of their strands.
     let hair_stride = hair_preview::preview_stride(drawn.iter().filter_map(|o| o.hair.as_ref()).map(|h| &h.curves));
+    // A weight map shows weights only.
+    let textured = opts.materials && opts.weights.is_none();
+    let mut used = vec![false; session.materials().len()];
+    if textured {
+        for o in &drawn {
+            if opts.cage || o.modifiers.is_empty() {
+                mark_materials(o.stored_mesh(), &mut used);
+            } else {
+                mark_materials(&o.evaluated(), &mut used);
+            }
+        }
+    }
+    let mut mats = Materials::build(session, &used, opts.style == Style::Beauty);
     let mut out = Vec::new();
     for n in names {
         let Some(o) = session.object(n) else {
@@ -544,7 +584,8 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
                 tris: Vec::new(),
                 tri_sel: Vec::new(),
                 tri_color: Vec::new(),
-                tri_alpha: Vec::new(),
+                tri_mat: Vec::new(),
+                corners: Corners::default(),
                 nbr: Vec::new(),
                 edges: Vec::new(),
                 sel_verts: Vec::new(),
@@ -589,31 +630,28 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             .iter()
             .map(|mi| [srgb(mi.color[0]), srgb(mi.color[1]), srgb(mi.color[2])])
             .collect();
-        let alphas: Vec<f32> = session
-            .materials()
-            .iter()
-            .map(|mi| {
-                if mi.color[3].is_finite() {
-                    mi.color[3].clamp(0.0, 1.0)
-                } else {
-                    1.0
-                }
-            })
-            .collect();
-        let (tri_color, tri_alpha): (Vec<Option<Rgb>>, Vec<f32>) =
+        let tri_mat: Vec<Option<u32>> =
             match m.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32()) {
                 Some(layer) if opts.materials => tri_faces
                     .iter()
                     .map(|&f| {
-                        let k = layer.get(f as usize).and_then(|&k| usize::try_from(k).ok());
-                        (
-                            k.and_then(|k| palette.get(k).copied()),
-                            k.and_then(|k| alphas.get(k).copied()).unwrap_or(1.0),
-                        )
+                        layer
+                            .get(f as usize)
+                            .and_then(|&k| u32::try_from(k).ok())
+                            .filter(|&k| (k as usize) < palette.len())
                     })
-                    .unzip(),
-                _ => (vec![None; tris.len()], vec![1.0; tris.len()]),
+                    .collect(),
+                _ => vec![None; tris.len()],
             };
+        let tri_color: Vec<Option<Rgb>> = tri_mat
+            .iter()
+            .map(|k| k.map(|k| palette[k as usize]))
+            .collect();
+        let corners = if textured {
+            Corners::new(m, n, &ht, &tri_mat, &mut mats)
+        } else {
+            Corners::default()
+        };
         let tri_color = match &opts.weights {
             Some(j) => rig::weight_colors(session, o, m, &tris, j).unwrap_or(tri_color),
             None => tri_color,
@@ -654,7 +692,8 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             tris,
             tri_sel,
             tri_color,
-            tri_alpha,
+            tri_mat,
+            corners,
             nbr,
             edges,
             sel_verts,
@@ -670,7 +709,7 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             first.rig.joints.extend(extra.joints);
         }
     }
-    Ok(out)
+    Ok((out, mats))
 }
 
 /// For each triangle, the triangle sharing the edge opposite each corner
@@ -718,9 +757,21 @@ fn norm(a: [f32; 3]) -> [f32; 3] {
     }
 }
 
+/// The material of triangle `ti`, if its pixels need one.
+fn surface_of<'a>(
+    mats: &'a Materials,
+    it: &'a Item,
+    ti: usize,
+    sv: [Sv; 3],
+) -> Option<Tri<'a>> {
+    let pos = it.tris[ti].map(|i| it.pos[i as usize]);
+    mats.triangle(it.tri_mat[ti], &it.corners, ti, &sv, pos)
+}
+
 /// Renders one tile. Returns it and its visible back faces.
 fn render_view(
     items: &[&Item],
+    mats: &Materials,
     view: View,
     label: &str,
     opts: &RenderOptions,
@@ -788,6 +839,36 @@ fn render_view(
         0.6 * r[1] - 0.3 * u[1] + 0.5 * bk[1],
         0.6 * r[2] - 0.3 * u[2] + 0.5 * bk[2],
     ]);
+    // The surroundings a polished metal mirrors (beauty): ground, horizon,
+    // sky, blurred with roughness.
+    let mirror = |d: [f32; 3], rough: f32| -> f32 {
+        let t = (d[1] / (0.25 + rough) * 0.5 + 0.5).clamp(0.0, 1.0);
+        0.22 + 0.68 * t * t * (3.0 - 2.0 * t)
+    };
+    // Beauty, a point of a material: diffuse light on the non-metal share,
+    // mirrored surroundings on the metal one, a highlight from the key.
+    let lit = |n: [f32; 3], p: &Point| -> Rgb {
+        let facing = dot(n, bk).max(0.0);
+        let ambient = (0.42 + 0.08 * n[1]) * p.occlusion;
+        let i = ambient + 0.45 * dot(n, l1).max(0.0) + 0.20 * facing;
+        let f = 1.0 - facing;
+        let rim = f * f * f * 0.12 * p.occlusion;
+        let k = 2.0 * dot(n, bk);
+        let env = mirror(
+            [k * n[0] - bk[0], k * n[1] - bk[1], k * n[2] - bk[2]],
+            p.roughness,
+        ) * p.occlusion;
+        let metal = env + (i - env) * p.roughness * p.roughness;
+        let a = (p.roughness * p.roughness).max(0.02);
+        let e = 2.0 / (a * a) - 2.0;
+        let h = norm([l1[0] + bk[0], l1[1] + bk[1], l1[2] + bk[2]]);
+        let shine =
+            ((e + 2.0) * 0.125 * dot(n, h).max(0.0).powf(e) * dot(n, l1).max(0.0)).min(8.0) * 0.45;
+        std::array::from_fn(|c| {
+            let f0 = 0.04 + (p.albedo[c] - 0.04) * p.metallic;
+            p.albedo[c] * (i + (metal - i) * p.metallic) + shine * f0 + rim + p.emissive[c]
+        })
+    };
     let light = |n: [f32; 3], albedo: Rgb| -> Rgb {
         let f = 1.0 - dot(n, bk).max(0.0);
         if beauty {
@@ -814,7 +895,17 @@ fn render_view(
         ]
     };
 
-    // Beauty: see-through triangles (material alpha < 1) are drawn after
+    // Shading normal of a point, on the front side.
+    let normal_at = |it: &Item, ti: usize, gn: [f32; 3], w: [f32; 3]| -> [f32; 3] {
+        match it.nrm.get(ti) {
+            Some([a, b, c]) => norm(std::array::from_fn(|k| {
+                a[k] * w[0] + b[k] * w[1] + c[k] * w[2]
+            })),
+            None => gn,
+        }
+    };
+
+    // Beauty: see-through triangles (alpha < 1, blended) are drawn after
     // every opaque one, back to front, blended over what is behind them
     // (no depth or id written, so they hide nothing and back faces behind
     // glass still count). The debug style draws them opaque, so flipped
@@ -841,7 +932,9 @@ fn render_view(
             .collect();
         for (ti, t) in it.tris.iter().enumerate() {
             let [a, b, c] = t.map(|i| i as usize);
-            if beauty && it.tri_alpha[ti] < 1.0 {
+            let tri_sv = [sv[a], sv[b], sv[c]];
+            let surface = surface_of(mats, it, ti, tri_sv);
+            if beauty && surface.as_ref().is_some_and(|s| s.see_through) {
                 // Sort key: the centroid's depth (larger z = nearer).
                 see_through.push(((sv[a].z + sv[b].z + sv[c].z) / 3.0, ii, ti));
                 continue;
@@ -849,8 +942,9 @@ fn render_view(
             let (gn, front) = geo[ti];
             let sign = if front { 1.0 } else { -1.0 };
             let id = back.len() as u32;
-            back.push(!front);
-            let tri_sv = [sv[a], sv[b], sv[c]];
+            // The back of a double-sided material (a leaf card) is meant to
+            // be seen.
+            back.push(!front && !surface.as_ref().is_some_and(Tri::double_sided));
             grads.push(depth_gradient(tri_sv));
             // Back faces: per corner k, 1 / (distance in pixels from corner
             // k to the opposite edge) when that edge is a silhouette edge
@@ -901,7 +995,19 @@ fn render_view(
             } else {
                 it.tri_color[ti].unwrap_or(BASE)
             };
-            if opts.shading != Shading::Flat {
+            let surface = surface.filter(|s| !it.tri_sel[ti] && (beauty || s.varies()));
+            if let Some(s) = surface {
+                cv.triangle_cut(tri_sv, id, zoff, |w0, w1, w2| {
+                    let w = [w0, w1, w2];
+                    let p = s.at(w, !beauty)?;
+                    let n = normal_at(it, ti, gn, w);
+                    Some(if beauty {
+                        lit(s.bend(n, w).map(|x| x * sign), &p)
+                    } else {
+                        light(n.map(|x| x * sign), p.albedo)
+                    })
+                });
+            } else if opts.shading != Shading::Flat {
                 let [na, nb, nc] = it.nrm[ti];
                 cv.triangle_zoff(tri_sv, id, zoff, |w0, w1, w2| {
                     let n = norm([
@@ -935,26 +1041,19 @@ fn render_view(
             e1[0] * e2[1] - e1[1] * e2[0],
         ]);
         let sign = if dot(gn, bk) >= 0.0 { 1.0 } else { -1.0 };
-        let albedo = if it.tri_sel[ti] {
-            SELECTED
-        } else {
-            it.tri_color[ti].unwrap_or(BASE)
+        let Some(s) = surface_of(mats, it, ti, tri_sv) else {
+            continue;
         };
-        let alpha = it.tri_alpha[ti];
-        if opts.shading != Shading::Flat {
-            let [na, nb, nc] = it.nrm[ti];
-            cv.triangle_blend(tri_sv, alpha, back_bias, |w0, w1, w2| {
-                let n = norm([
-                    (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,
-                    (na[1] * w0 + nb[1] * w1 + nc[1] * w2) * sign,
-                    (na[2] * w0 + nb[2] * w1 + nc[2] * w2) * sign,
-                ]);
-                light(n, albedo)
-            });
-        } else {
-            let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
-            cv.triangle_blend(tri_sv, alpha, back_bias, |_, _, _| col);
-        }
+        cv.triangle_blend(tri_sv, back_bias, |w0, w1, w2| {
+            let w = [w0, w1, w2];
+            let p = s.at(w, false)?;
+            let n = normal_at(it, ti, gn, w);
+            Some(if it.tri_sel[ti] {
+                (light(n.map(|x| x * sign), SELECTED), p.alpha)
+            } else {
+                (lit(s.bend(n, w).map(|x| x * sign), &p), p.alpha)
+            })
+        });
     }
     let back_visible = if beauty {
         // Counted as in the debug style (on the 2x canvas: the threshold
@@ -1277,7 +1376,7 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
                 .hint("use a tile size between 16 and 4096 pixels"),
         );
     }
-    let items = items(session, names, opts)?;
+    let (items, mats) = items(session, names, opts)?;
     let triangles: usize = items.iter().map(|i| i.tris.len()).sum();
     if triangles == 0 && items.iter().all(|i| i.hair.is_none()) {
         return Err(CliError::command("empty", "nothing to render: the objects have no faces")
@@ -1319,19 +1418,36 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
     }
     let mut img = Canvas::new(w, h, BG);
     let mut back_faces_by_tile = Vec::with_capacity(tiles.len());
-    for (k, (its, v, label)) in tiles.iter().enumerate() {
-        let (tile, back) = render_view(its, *v, label, opts);
-        back_faces_by_tile.push(TileBackFaces {
-            view: *v,
-            object: opts.per_object.then(|| names[k / cols].clone()),
-            count: back.count,
-            pixels: back.pixels,
-        });
-        let (ox, oy) = ((k % cols) * size, (k / cols) * size);
-        for y in 0..size {
-            let src = &tile.rgb[y * size * 3..(y + 1) * size * 3];
-            let d = ((oy + y) * w + ox) * 3;
-            img.rgb[d..d + size * 3].copy_from_slice(src);
+    let draw = |(its, v, label): &(Vec<&Item>, View, String)| render_view(its, &mats, *v, label, opts);
+    // Tiles are independent, so threads change nothing but the time. A few
+    // at a time, and one when they are large (a beauty tile is drawn at
+    // 2x): the memory stays that of a few tiles.
+    #[cfg(feature = "parallel")]
+    let at_once = if size <= 1024 { 4 } else { 1 };
+    #[cfg(not(feature = "parallel"))]
+    let at_once = 1;
+    for (c, some) in tiles.chunks(at_once).enumerate() {
+        #[cfg(feature = "parallel")]
+        let drawn: Vec<(Canvas, BackStats)> = {
+            use rayon::prelude::*;
+            some.par_iter().map(draw).collect()
+        };
+        #[cfg(not(feature = "parallel"))]
+        let drawn: Vec<(Canvas, BackStats)> = some.iter().map(draw).collect();
+        for (i, ((_, v, _), (tile, back))) in some.iter().zip(drawn).enumerate() {
+            let k = c * at_once + i;
+            back_faces_by_tile.push(TileBackFaces {
+                view: *v,
+                object: opts.per_object.then(|| names[k / cols].clone()),
+                count: back.count,
+                pixels: back.pixels,
+            });
+            let (ox, oy) = ((k % cols) * size, (k / cols) * size);
+            for y in 0..size {
+                let src = &tile.rgb[y * size * 3..(y + 1) * size * 3];
+                let d = ((oy + y) * w + ox) * 3;
+                img.rgb[d..d + size * 3].copy_from_slice(src);
+            }
         }
     }
     for c in 1..cols {
@@ -1352,6 +1468,7 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
         back_faces_visible: back_faces_by_tile.iter().map(|t| t.count).sum(),
         back_face_pixels: back_faces_by_tile.iter().map(|t| t.pixels).sum(),
         back_faces_by_tile,
+        warnings: mats.warnings,
     })
 }
 
@@ -1373,9 +1490,9 @@ mod tests {
         opts.labels = false;
         opts.depth_cue = cue;
         let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
-        let its = items(s, &names, &opts).unwrap();
+        let (its, mats) = items(s, &names, &opts).unwrap();
         let refs: Vec<&Item> = its.iter().collect();
-        render_view(&refs, view, "", &opts).0
+        render_view(&refs, &mats, view, "", &opts).0
     }
 
     fn px(cv: &Canvas, x: usize, y: usize) -> [u8; 3] {
@@ -1486,9 +1603,9 @@ mod tests {
         opts.size = 128;
         opts.labels = false;
         opts.materials = false;
-        let its = items(&s, &["crate".to_string()], &opts).unwrap();
+        let (its, mats) = items(&s, &["crate".to_string()], &opts).unwrap();
         let refs: Vec<&Item> = its.iter().collect();
-        let (cv, back) = render_view(&refs, View::Front, "", &opts);
+        let (cv, back) = render_view(&refs, &mats, View::Front, "", &opts);
         assert_eq!(back.count, 0);
         let [r, g, b] = px(&cv, 64, 64);
         assert!(r.abs_diff(g) < 16 && g.abs_diff(b) < 16, "{r},{g},{b}");
@@ -1550,9 +1667,9 @@ mod tests {
         opts.style = style;
         opts.depth_cue = style == Style::Debug;
         let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
-        let its = items(s, &names, &opts).unwrap();
+        let (its, mats) = items(s, &names, &opts).unwrap();
         let refs: Vec<&Item> = its.iter().collect();
-        render_view(&refs, view, "", &opts)
+        render_view(&refs, &mats, view, "", &opts)
     }
 
     /// Share of the drawn (non-background) pixels painted the outline colour.
@@ -1862,11 +1979,11 @@ mod tests {
                 opts.size = size;
                 let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
                 let png = render_session(&s, &names, &opts).unwrap();
-                let its = items(&s, &names, &opts).unwrap();
+                let (its, mats) = items(&s, &names, &opts).unwrap();
                 let refs: Vec<&Item> = its.iter().collect();
                 let (mut any_t, mut any_p) = (0, 0);
                 for &v in &opts.views {
-                    let (_, b) = render_view(&refs, v, "", &opts);
+                    let (_, b) = render_view(&refs, &mats, v, "", &opts);
                     any_t += b.any_tris;
                     any_p += b.any_pixels;
                 }

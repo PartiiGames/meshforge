@@ -2478,21 +2478,21 @@ fn ops_short_is_the_default() {
     );
     // asset: per-kind defaults and which kind each field belongs to.
     let r = run_in(&d, &["ops", "asset"], None);
-    // asset is allowed more (16 kinds: part tags per kind, which way each
+    // asset is allowed more (21 kinds: part tags per kind, which way each
     // faces, per-kind defaults).
-    assert!(r.stdout.len() < 2_500, "{} bytes", r.stdout.len());
+    assert!(r.stdout.len() < 3_000, "{} bytes", r.stdout.len());
     let j = r.json();
     let e = &j["signatures"][0];
     let sig = e["sig"].as_str().unwrap();
     for f in [
         "seat_height?: number (chair)",
-        "segments?: int = 32 (barrel,table,stool,lamp_post,potion_bottle,sword,shield)",
+        "segments?: int = 32 (barrel,table,stool,lamp_post,potion_bottle,sword,shield,well)",
         "hoops?: int = 4 (barrel)",
         "windows?: int = 2 (house)",
-        "shape?: rect|round|heater|cone (table,stool,shield,tree)",
+        "shape?: rect|round|heater|cone|pine|palm (table,stool,shield,tree)",
         "panels?: int = 3 (fence)",
         "steps?: int (staircase)",
-        "seed?: int = 0 (tree,rock)",
+        "seed?: int = 0 (tree,rock,market_stall,well)",
     ] {
         assert!(sig.contains(f), "{f}: {sig}");
     }
@@ -2553,9 +2553,9 @@ fn ops_short_is_the_default() {
         let short = run_in(&d, &["ops", op], None);
         let long = run_in(&d, &["ops", op, "--long"], None);
         assert_eq!(short.code, 0, "{op}: {}", short.stderr);
-        // Every op's short page under 2,000 bytes; asset (16 kinds) under
-        // 2,500.
-        let cap = if op == "asset" { 2_500 } else { 2_000 };
+        // Every op's short page under 2,000 bytes; asset (21 kinds) under
+        // 3,000.
+        let cap = if op == "asset" { 3_000 } else { 2_000 };
         assert!(
             short.stdout.len() < cap,
             "{op}: {} bytes",
@@ -2790,7 +2790,7 @@ fn ops_on_a_primitive_name_points_to_create_primitive() {
         assert!(r.stderr.contains("unknown op 'torus'"), "{}", r.stderr);
         assert!(
             r.stderr
-                .contains(r#"{"op":"create_primitive","kind":"torus",...}"#),
+                .contains(r#"{"op":"create_primitive","kind":"torus"}"#),
             "{args:?}: {}",
             r.stderr
         );
@@ -3367,7 +3367,7 @@ fn asset_round_trip() {
     );
     assert_eq!(j["results"][1]["object"], "house", "{j}");
     assert!(d.join("props.glb").exists());
-    // The file reads back: 6 + 8 closed parts, materials kept.
+    // The file reads back: the closed parts, materials kept.
     let r = run_in(
         &d,
         &["apply", "-", "--in", "props.glb"],

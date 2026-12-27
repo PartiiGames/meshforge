@@ -36,11 +36,11 @@ meshforge validate crate.glb --text
 
 ## Reference
 
-The reference documents meshforge 0.5.0; features marked "since 0.5.0" are new in 0.5.0.
+The reference documents meshforge 0.6.0; features marked "since 0.6.0" are new in 0.6.0.
 
 
 - [Command reference](commands.html): every JSON command, selectors, result fields, error codes (source: https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md)
-- [CLI guide](cli.html): apply, session files, preview, info, validate, ops, weights, transfer; a worked chair (source: https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md)
+- [CLI guide](cli.html): apply, session files, preview, check, make, info, validate, ops, weights, transfer; a worked chair (source: https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md)
 - [Quick start](quickstart.html): a real 30-second CLI session with its output
 - AGENTS.md, the agent loop and a complete example: https://github.com/PartiiGames/meshforge/blob/main/AGENTS.md
 - SKILL.md, the same as a drop-in agent skill: https://github.com/PartiiGames/meshforge/blob/main/SKILL.md

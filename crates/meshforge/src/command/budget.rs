@@ -507,7 +507,13 @@ impl Session {
                 )
             }
             c @ Command::Asset { .. } => {
-                let (kind, p) = super::asset_cmd::params_of(c)?;
+                let (kind, mut p) = super::asset_cmd::params_of(c)?;
+                // The crown it will really get: leaf cards have more faces.
+                if kind == crate::ops::AssetKind::Tree {
+                    let cards = self.tree_gets_cards(p.textured);
+                    p.textured |= cards;
+                    p.solid_leaves = !cards;
+                }
                 let f = crate::ops::predict_asset_faces(kind, &p)?;
                 let (field, hint) = match kind {
                     crate::ops::AssetKind::Barrel => ("segments", "lower segments or hoops"),
@@ -516,7 +522,8 @@ impl Session {
                     | crate::ops::AssetKind::LampPost
                     | crate::ops::AssetKind::PotionBottle
                     | crate::ops::AssetKind::Sword
-                    | crate::ops::AssetKind::Shield => ("segments", "lower segments"),
+                    | crate::ops::AssetKind::Shield
+                    | crate::ops::AssetKind::Well => ("segments", "lower segments"),
                     crate::ops::AssetKind::House => ("windows", "lower windows or floors"),
                     crate::ops::AssetKind::Fence => ("pickets", "lower pickets or panels"),
                     crate::ops::AssetKind::Staircase => ("steps", "lower steps"),
