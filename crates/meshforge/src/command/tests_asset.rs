@@ -443,7 +443,7 @@ fn no_asset_part_tag_is_a_built_in_tag() {
 /// Names of the session's images.
 #[cfg(feature = "texgen")]
 fn images(s: &Session) -> Vec<String> {
-    s.images().iter().map(|i| i.name.clone()).collect()
+    s.images.iter().map(|i| i.name.clone()).collect()
 }
 
 #[cfg(feature = "texgen")]
@@ -469,7 +469,7 @@ fn assets_come_textured_and_share_their_images() {
     );
     assert_eq!(images(&s), first);
     // The pictures are small.
-    let bytes: usize = s.images().iter().map(|i| i.data.len()).sum();
+    let bytes: usize = s.images.iter().map(|i| i.data.len()).sum();
     assert!(bytes < 300_000, "{bytes}");
     // Recolour keeps the picture: the colour tints it.
     ok(
@@ -508,7 +508,7 @@ fn leaves_are_cut_out_by_alpha() {
         json!({"op":"asset","kind":"tree","shape":"palm","center":[4,0,0]}),
     );
     let leaves = s.materials().iter().find(|m| m.name == "leaves").unwrap();
-    assert_eq!(leaves.alpha_mode, crate::io::gltf::AlphaMode::Mask);
+    assert_eq!(leaves.alpha_mode, Some(crate::command::AlphaModeArg::Mask));
     assert_eq!(
         images(&s).iter().filter(|n| n.contains("leaves")).count(),
         1,
