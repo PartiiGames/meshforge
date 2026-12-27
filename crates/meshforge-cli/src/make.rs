@@ -808,7 +808,7 @@ mod tests {
                 "set \"center\" to [1,0,3]",
             ),
             (
-                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":60}}),
+                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":120}}),
                 "triangles",
                 "\"commands\":[{\"op\":\"asset\",\"kind\":\"rock\"",
             ),

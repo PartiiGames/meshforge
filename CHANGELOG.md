@@ -30,6 +30,8 @@ For game code written against rc.1, the short upgrade guide is
     a rect or heater shield now has a `rim` tag too.
   - Every kind passes `meshforge make`'s checks: parts really touch what
     holds them. A barrel's hoops and lid use at most 48 `segments`.
+    A textured rock's facets have UV seams, so `decimate` stops at about
+    70 to 100 triangles on it (was about 36).
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
   - New determinism pins `asset/kinds` and `asset/textures`; no existing
