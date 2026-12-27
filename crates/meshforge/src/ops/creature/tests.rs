@@ -41,7 +41,7 @@ fn mesh_faults(m: &Mesh, height: f32) -> Vec<String> {
         let p: Vec<Vec3> = h.iter().map(|&h| m.position(m.from_vertex(h))).collect();
         nan += usize::from(!p.iter().flatten().all(|x| x.is_finite()));
         let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-        thin += usize::from(!(length(c) / (height * height) > 1e-9));
+        thin += usize::from(length(c).is_nan() || length(c) / (height * height) <= 1e-9);
         let mut n = [0.0; 3];
         for &h in &h {
             let k = nl[h.index()];
@@ -215,7 +215,7 @@ fn pose(o: &AnimalOutput, clip: &str, t: f32) -> (Vec<Mat4>, Vec<Vec3>) {
 fn walk_faults(o: &AnimalOutput) -> Vec<String> {
     let mut bad = Vec::new();
     let secs = o.actions.iter().find(|a| a.name == "walk").expect("walk").duration();
-    if !(o.walk_speed > 0.05 * o.height) {
+    if o.walk_speed.is_nan() || o.walk_speed <= 0.05 * o.height {
         bad.push(format!("walk speed {}", o.walk_speed));
     }
     let n = 128;
@@ -249,7 +249,7 @@ fn walk_faults(o: &AnimalOutput) -> Vec<String> {
         let mut p = rest.to_vec();
         skin_positions(&mut p, o.mesh.skin_weights().expect("skinned"), &frames[i].0);
         let low = p.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
-        if !(low > -0.035 * o.height) {
+        if low.is_nan() || low <= -0.035 * o.height {
             bad.push(format!("frame {i}: sinks to {low}"));
         }
         let torn: Vec<_> = edges.iter().filter(|&&(a, b, l)| length(sub(p[a], p[b])) > 3.0 * l + 0.03 * o.height).collect();

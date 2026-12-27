@@ -452,14 +452,14 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub fn to_body(&self, p: Vec3) -> Vec3 {
+    pub fn to_body(self, p: Vec3) -> Vec3 {
         let q = scale(p, self.s);
         add(self.o, [q[0], q[1] * self.y[1] + q[2] * self.z[1], q[1] * self.y[2] + q[2] * self.z[2]])
     }
     pub fn dir(&self, d: Vec3) -> Vec3 {
         [d[0], d[1] * self.y[1] + d[2] * self.z[1], d[1] * self.y[2] + d[2] * self.z[2]]
     }
-    pub fn to_head(&self, p: Vec3) -> Vec3 {
+    pub fn to_head(self, p: Vec3) -> Vec3 {
         let q = scale(sub(p, self.o), 1.0 / self.s);
         [q[0], q[1] * self.y[1] + q[2] * self.y[2], q[1] * self.z[1] + q[2] * self.z[2]]
     }

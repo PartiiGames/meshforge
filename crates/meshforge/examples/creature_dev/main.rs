@@ -1,3 +1,4 @@
+#![allow(clippy::all)]
 use meshforge::io::gltf::*;
 use meshforge::ops::creature::*;
 use meshforge::Scene;

@@ -217,7 +217,7 @@ impl AnimalSpec {
         let mut clamp = |name: &str, v: &mut f32, lo: f32, hi: f32| -> Result<(), ShapeError> {
             if !v.is_finite() {
                 return Err(err(
-                    &format!("{name}"),
+                    name,
                     "must be a finite number",
                     format!("{lo}..{hi}"),
                     "drop it for the average",

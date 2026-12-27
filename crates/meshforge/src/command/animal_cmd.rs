@@ -132,7 +132,7 @@ impl Session {
         });
         let joints = out.skeleton.len();
         self.add_skeleton(tx, &skel, out.skeleton);
-        let clips = self.add_imported_actions(tx, out.actions, &[skel.clone()], &[], &mut warnings);
+        let clips = self.add_imported_actions(tx, out.actions, std::slice::from_ref(&skel), &[], &mut warnings);
         let info = CreatureInfo {
             roles_version: ROLES_VERSION.into(),
             species: Species::name(spec.species).into(),
