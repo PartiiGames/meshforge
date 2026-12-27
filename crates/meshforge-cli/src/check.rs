@@ -469,7 +469,12 @@ pub fn examine(
     c.most("open_surfaces", r.open.len() as u64, 0, || {
         (
             format!("holes show the inside: {}. Close them (thin sheets: solidify them, or make their material double-sided)", places(&r.open)),
-            per_object(&r.open, |o| json!({"op": "fill", "object": o})),
+            [
+                // The new faces have no UVs yet.
+                per_object(&r.open, |o| json!({"op": "fill", "object": o})),
+                per_object(&r.open, |o| json!({"op": "uv_unwrap", "object": o})),
+            ]
+            .concat(),
         )
     });
     c.most("inside_out", r.inside_out.len() as u64, 0, || {

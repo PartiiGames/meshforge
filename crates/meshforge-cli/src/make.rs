@@ -838,6 +838,52 @@ mod tests {
         }
     }
 
+    /// The commands a fix gives repair the model when they are added.
+    #[test]
+    fn a_command_recipes_fixes_work_when_added() {
+        let cube = |n: &str, c: [f64; 3]| json!({"op":"create_primitive","kind":"cube","name":n,"size":0.5,"center":c});
+        let paint = |n: &str| json!({"op":"set_material","object":n,"name":"red","color":[1,0,0]});
+        let top = json!({"op":"select","object":"a","select":{"faces_facing":[0,1,0]}});
+        for (ids, commands) in [
+            (
+                vec!["materials", "floating"],
+                json!([
+                    cube("a", [0.0, 0.25, 0.0]),
+                    paint("a"),
+                    cube("b", [0.0, 1.5, 0.0]),
+                    cube("c", [2.0, 1.0, 0.0])
+                ]),
+            ),
+            (
+                vec!["ground"],
+                json!([cube("a", [0.0, 1.0, 0.0]), paint("a")]),
+            ),
+            (
+                vec!["open_surfaces"],
+                json!([cube("a", [0.0, 0.25, 0.0]), paint("a"), top, {"op":"delete_faces","object":"a"}]),
+            ),
+            (
+                vec!["inside_out"],
+                json!([cube("a", [0.0, 0.25, 0.0]), paint("a"), {"op":"flip_normals","object":"a","target":"object"}]),
+            ),
+            (
+                vec!["triangles"],
+                json!([{"op":"create_primitive","kind":"uv_sphere","name":"a","radius":0.5,"segments":80,"rings":60,"center":[0,0.5,0]}, paint("a")]),
+            ),
+        ] {
+            let (r, m) = made(json!({"commands": commands})).unwrap();
+            assert_eq!(failed(&m.reply), ids);
+            let mut all = r.commands.clone();
+            for id in &ids {
+                let (_, c) = m.repairs.iter().find(|x| x.0 == *id).unwrap();
+                assert!(fix(&m, id).contains(&c[0].to_string()), "{}", fix(&m, id));
+                all.extend(c.iter().cloned());
+            }
+            let (_, m) = made(json!({"commands": all})).unwrap_or_else(|e| panic!("{}", e.message));
+            assert!(m.reply["ok"] == json!(true), "{ids:?}: {}", m.reply);
+        }
+    }
+
     /// Too costly at an extreme, and nothing else: (kind, change, checks).
     const COSTLY: &[(&str, &str, &[&str])] = &[
         ("barrel", "segments 128", &["triangles"]),
