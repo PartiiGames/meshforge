@@ -1045,6 +1045,7 @@ fn a_join_under_another_sources_name_starts_without_keys() {
     assert_eq!(left, [("one", 1), ("two", 0)]);
 }
 
+#[cfg(feature = "weights")]
 #[test]
 fn deleting_an_object_leaves_the_rest_of_its_action() {
     let mut s = leg();
