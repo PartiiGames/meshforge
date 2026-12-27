@@ -35,11 +35,13 @@ function tsType(f, indent) {
     case 'bool': return 'boolean';
     case 'number[2]': return '[number, number]';
     case 'number[3]': return 'Vec3';
+    case 'number[4]': return '[number, number, number, number]';
     case 'number[3|4]': return 'Vec3 | [number, number, number, number]';
     case 'number[3|4][]': return 'Array<Vec3 | [number, number, number, number]>';
     case 'int[]': return 'number[]';
     case 'int[2]': return '[number, number]';
     case 'int[2][]': return 'Array<[number, number]>';
+    case 'int[][2]': return '[number[], number[]]';
     case 'int[3]': return '[number, number, number]';
     case 'lattice_point[]': return 'Array<{ index: [number, number, number]; offset?: Vec3; position?: Vec3 }>';
     case 'number[2][]': return 'Array<[number, number]>';

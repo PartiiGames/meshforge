@@ -64,6 +64,7 @@ pub mod modifiers;
 pub mod ops;
 mod primitives;
 pub mod scene;
+pub mod scene_graph;
 pub mod shape_keys;
 pub mod skin;
 pub mod skin_edit;

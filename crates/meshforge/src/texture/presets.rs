@@ -6,6 +6,8 @@ use super::{Recipe, TexError};
 /// Preset names.
 pub const NAMES: &[&str] = &[
     "wood", "stone", "brick", "metal", "fabric", "grass", "dirt", "rust", "tiles", "marble",
+    "wood_grain", "bark", "leaves", "roof_tiles", "leather", "glass", "plaster", "iron", "rock",
+    "masonry",
 ];
 
 fn json(name: &str) -> Option<&'static str> {
@@ -20,6 +22,16 @@ fn json(name: &str) -> Option<&'static str> {
         "rust" => include_str!("presets/rust.json"),
         "tiles" => include_str!("presets/tiles.json"),
         "marble" => include_str!("presets/marble.json"),
+        "wood_grain" => include_str!("presets/wood_grain.json"),
+        "bark" => include_str!("presets/bark.json"),
+        "leaves" => include_str!("presets/leaves.json"),
+        "roof_tiles" => include_str!("presets/roof_tiles.json"),
+        "leather" => include_str!("presets/leather.json"),
+        "glass" => include_str!("presets/glass.json"),
+        "plaster" => include_str!("presets/plaster.json"),
+        "iron" => include_str!("presets/iron.json"),
+        "rock" => include_str!("presets/rock.json"),
+        "masonry" => include_str!("presets/masonry.json"),
         _ => return None,
     })
 }

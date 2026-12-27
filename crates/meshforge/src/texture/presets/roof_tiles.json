@@ -1,0 +1,22 @@
+{
+  "size": 512, "height_px": 512, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "m", "layers": [{"pattern": {"type": "brick", "columns": 6, "rows": 6, "mortar": 0.05, "mortar_smooth": 0.6, "offset": 0.5}}]},
+    {"name": "val", "layers": [{"pattern": {"type": "brick", "columns": 6, "rows": 6, "mortar": 0.0, "offset": 0.5, "output": "value"}}]},
+    {"name": "ramp", "layers": [{"pattern": {"type": "wave", "direction": "y", "profile": "saw", "scale": [1, 6]}}]},
+    {"name": "grit", "layers": [{"pattern": {"type": "noise", "scale": 24, "detail": 4, "roughness": 0.6}, "levels": [0.2, 0.8]}]},
+    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "ramp"}, "ramp": [[0, 0.0], [0.06, 0.25], [1, 1]]}, {"pattern": {"type": "field", "name": "m"}, "blend": "multiply"}]},
+    {"name": "t", "layers": [{"pattern": {"type": "field", "name": "val"}, "levels": [-0.4, 1.3]}, {"pattern": {"type": "field", "name": "grit"}, "blend": "overlay", "opacity": 0.5}]},
+    {"name": "gap", "layers": [{"pattern": {"type": "field", "name": "m"}, "invert": true}]},
+    {"name": "sh", "layers": [{"pattern": {"type": "field", "name": "ramp"}, "levels": [0.22, 0]}]}
+  ],
+  "base_color": [
+    {"field": "t", "ramp": [{"pos": 0, "color": "#81402f"}, {"pos": 0.5, "color": "#b25d45"}, {"pos": 1, "color": "#ce7456"}]},
+    {"color": "#471e15", "mask": "sh", "opacity": 0.75},
+    {"color": "#3c1810", "mask": "gap", "opacity": 0.85}
+  ],
+  "roughness": {"value": 0.85},
+  "metallic": {"value": 0},
+  "height": {"field": "h", "depth": 0.03},
+  "normal": {}
+}

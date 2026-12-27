@@ -1,0 +1,17 @@
+{
+  "size": 256, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "a", "layers": [{"pattern": {"type": "voronoi", "scale": [9, 14], "feature": "f1", "randomness": 1.0}, "levels": [0.75, 0.05]}]},
+    {"name": "b", "layers": [{"pattern": {"type": "voronoi", "scale": [14, 9], "feature": "f1", "randomness": 1.0, "seed": 7}, "levels": [0.6, 0.05]}]},
+    {"name": "ca", "layers": [{"pattern": {"type": "voronoi", "scale": [9, 14], "feature": "cell", "randomness": 1.0}}]},
+    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "a"}}, {"pattern": {"type": "field", "name": "b"}, "blend": "lighten", "opacity": 0.85}]},
+    {"name": "t", "layers": [{"pattern": {"type": "field", "name": "h"}}, {"pattern": {"type": "field", "name": "ca"}, "blend": "overlay", "opacity": 0.6}]}
+  ],
+  "base_color": [
+    {"field": "t", "ramp": [{"pos": 0, "color": "#2a4918"}, {"pos": 0.4, "color": "#61983d"}, {"pos": 1, "color": "#97ce6a"}]}
+  ],
+  "roughness": {"value": 0.8},
+  "metallic": {"value": 0},
+  "height": {"field": "h", "depth": 0.05},
+  "normal": {}
+}

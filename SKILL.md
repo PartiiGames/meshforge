@@ -12,7 +12,7 @@ JSON-command modelling kernel. More: AGENTS.md; any op's fields:
 
 1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
    below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
-   picture, check result.
+   picture, check result. `make` makes the far version by itself: no `far`.
 2. Look at the PNG. Wrong? Edit the recipe, redo.
 3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
    Any file: `meshforge check F.glb`.
@@ -26,8 +26,8 @@ nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
 
 ## Common ops (`?` optional, `=` default)
 
-- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
-  a prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
+- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock|treasure_chest|lantern|boat|market_stall|well (seed?):
+  a whole textured prop (`textures:false`: flat), closed parts on y = 0; size? [x,y,z] = its bbox, center?
   (base), rotate_deg?. Fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,

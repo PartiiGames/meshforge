@@ -25,7 +25,7 @@ pub mod strands;
 pub mod uv;
 
 use crate::apidoc::nearest;
-use crate::error::{CliError, CliResult};
+use crate::error::{api_error, CliError, CliResult};
 use meshforge::attr::{AttrDomain, MATERIAL, NORMAL};
 use meshforge::command::{schema, Domain, Session};
 use meshforge::ops::{shaded_corner_normals as corner_normals, NormalMode};
@@ -326,7 +326,8 @@ pub fn all_have_normals(session: &Session, names: &[String]) -> bool {
     !names.is_empty()
         && names.iter().all(|n| {
             session.object(n).is_some_and(|o| {
-                o.modifiers.is_empty() && matches!(stored_normals(&o.mesh), Stored::Usable(_))
+                // A shared mesh's copies have normals when it has.
+                o.modifiers.is_empty() && matches!(stored_normals(o.stored_mesh()), Stored::Usable(_))
             })
         })
 }
@@ -552,6 +553,8 @@ fn items(
     if let Some(j) = &opts.weights {
         rig::check_weights_joint(session, &drawn, j)?;
     }
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    session.check_copies("preview", &all).map_err(api_error)?;
     // Very large grooms preview as an even subset of their strands.
     let hair_stride = hair_preview::preview_stride(drawn.iter().filter_map(|o| o.hair.as_ref()).map(|h| &h.curves));
     // A weight map shows weights only.
@@ -560,7 +563,7 @@ fn items(
     if textured {
         for o in &drawn {
             if opts.cage || o.modifiers.is_empty() {
-                mark_materials(&o.mesh, &mut used);
+                mark_materials(o.stored_mesh(), &mut used);
             } else {
                 mark_materials(&o.evaluated(), &mut used);
             }
@@ -594,10 +597,11 @@ fn items(
         // What export writes: the modifier stack evaluated (unless --cage),
         // in the object's pose (`pose`). Selection ids name cage elements,
         // so they are only highlighted when the drawn mesh is the cage.
-        let evaluated;
+        let (evaluated, cage);
         let on_cage = opts.cage || (o.modifiers.is_empty() && o.pose().is_none());
         let m: &Mesh = if on_cage {
-            &o.mesh
+            cage = o.world_mesh("preview", u64::MAX).map_err(api_error)?;
+            &cage
         } else {
             evaluated = session.display_mesh(n).unwrap_or_else(|| o.evaluated());
             &evaluated

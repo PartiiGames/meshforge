@@ -2282,8 +2282,9 @@ fn ops_index_signatures_and_several_ops() {
         let r = run_in(&d, args, None);
         assert_eq!(r.code, 0, "{}", r.stderr);
         // 2,000 until the nine weight-editing ops (rig-weights) took it to
-        // about 2,130.
-        assert!(r.stdout.len() < 2_200, "{args:?}: {} bytes", r.stdout.len());
+        // about 2,130; the fifteen scene and file ops (scene-io) to about
+        // 2,360.
+        assert!(r.stdout.len() < 2_450, "{args:?}: {} bytes", r.stdout.len());
         for op in all_ops {
             assert!(r.stdout.contains(op), "{args:?} lacks {op}");
         }
@@ -2477,21 +2478,21 @@ fn ops_short_is_the_default() {
     );
     // asset: per-kind defaults and which kind each field belongs to.
     let r = run_in(&d, &["ops", "asset"], None);
-    // asset is allowed more (16 kinds: part tags per kind, which way each
+    // asset is allowed more (21 kinds: part tags per kind, which way each
     // faces, per-kind defaults).
-    assert!(r.stdout.len() < 2_500, "{} bytes", r.stdout.len());
+    assert!(r.stdout.len() < 3_000, "{} bytes", r.stdout.len());
     let j = r.json();
     let e = &j["signatures"][0];
     let sig = e["sig"].as_str().unwrap();
     for f in [
         "seat_height?: number (chair)",
-        "segments?: int = 32 (barrel,table,stool,lamp_post,potion_bottle,sword,shield)",
+        "segments?: int = 32 (barrel,table,stool,lamp_post,potion_bottle,sword,shield,well)",
         "hoops?: int = 4 (barrel)",
         "windows?: int = 2 (house)",
-        "shape?: rect|round|heater|cone (table,stool,shield,tree)",
+        "shape?: rect|round|heater|cone|pine|palm (table,stool,shield,tree)",
         "panels?: int = 3 (fence)",
         "steps?: int (staircase)",
-        "seed?: int = 0 (tree,rock)",
+        "seed?: int = 0 (tree,rock,market_stall,well)",
     ] {
         assert!(sig.contains(f), "{f}: {sig}");
     }
@@ -2552,9 +2553,9 @@ fn ops_short_is_the_default() {
         let short = run_in(&d, &["ops", op], None);
         let long = run_in(&d, &["ops", op, "--long"], None);
         assert_eq!(short.code, 0, "{op}: {}", short.stderr);
-        // Every op's short page under 2,000 bytes; asset (16 kinds) under
-        // 2,500.
-        let cap = if op == "asset" { 2_500 } else { 2_000 };
+        // Every op's short page under 2,000 bytes; asset (21 kinds) under
+        // 3,000.
+        let cap = if op == "asset" { 3_000 } else { 2_000 };
         assert!(
             short.stdout.len() < cap,
             "{op}: {} bytes",
@@ -3366,7 +3367,7 @@ fn asset_round_trip() {
     );
     assert_eq!(j["results"][1]["object"], "house", "{j}");
     assert!(d.join("props.glb").exists());
-    // The file reads back: 6 + 8 closed parts, materials kept.
+    // The file reads back: the closed parts, materials kept.
     let r = run_in(
         &d,
         &["apply", "-", "--in", "props.glb"],
@@ -3467,4 +3468,61 @@ fn apply_out_skips_hidden_objects() {
         assert!(text.contains("every object is hidden"), "{out}: {text}");
         assert!(!d.join(out).exists(), "{out}");
     }
+}
+
+/// The library an OBJ names is the file written beside it, and writing
+/// over one is reported.
+#[test]
+fn obj_library_beside_a_path_with_a_space() {
+    let d = tmpdir("obj space");
+    let cmds = format!(
+        r#"[{CUBE},{{"op":"set_material","object":"box","name":"red","color":[1,0,0,1]}},{{"op":"export_obj","path":"my chair.obj"}}]"#
+    );
+    let r = run_in(&d, &["run", "-e", &cmds, "--full"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let text = std::fs::read_to_string(d.join("my chair.obj")).unwrap();
+    let lib = text.lines().find_map(|l| l.strip_prefix("mtllib ")).unwrap().to_string();
+    assert!(d.join(&lib).exists(), "{lib} not written: {}", r.stdout);
+    assert_eq!(r.json()["results"][2]["mtl_path"], lib);
+    assert!(!r.stderr.contains("replaced"), "{}", r.stderr);
+    let r = run_in(&d, &["run", "-e", &cmds, "--full"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains(&format!("replaced {lib}")), "{}", r.stderr);
+    let said = r.json()["results"][2]["warnings"].to_string();
+    assert!(said.contains(&format!("replaced {lib}")), "{}", r.stdout);
+}
+
+/// A file with one mesh under an empty still has one object to edit.
+#[test]
+fn the_only_mesh_is_the_default_object() {
+    let d = tmpdir("only-mesh");
+    let cmds = format!(
+        r#"[{CUBE},{{"op":"add_empty","name":"root"}},{{"op":"parent","objects":"box","to":"root"}}]"#
+    );
+    let r = run_in(&d, &["run", "-e", &cmds, "-o", "a.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = run_in(&d, &["run", "-e", r#"{"op":"subdivide"}"#, "--in", "a.glb"], None);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(r.json()["result"]["object"], "a");
+}
+
+/// Outputs and pictures of instance sets are refused over the budget, not
+/// built.
+#[test]
+fn instance_sets_over_the_budget_are_refused() {
+    let d = tmpdir("instance-budget");
+    let cmds = format!(
+        r#"[{{"op":"set_limits","max_faces":1000,"max_total_faces":2000}},{CUBE},{{"op":"create_primitive","kind":"cube","name":"floor","size":[20,1,20]}},{{"op":"scatter","objects":"box","on":"floor","name":"many","count":2000,"seed":1}}]"#
+    );
+    let r = run_in(&d, &["run", "-e", &cmds, "--session", "s.mfs"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    for out in ["a.stl", "a.obj", "a.ply"] {
+        let r = run_in(&d, &["run", "-e", r#"{"op":"query"}"#, "--session", "s.mfs", "-o", out], None);
+        assert_ne!(r.code, 0, "{out}: {}", r.stdout);
+        assert_eq!(r.json()["error"]["code"], "budget_exceeded", "{out}: {}", r.stdout);
+        assert!(!d.join(out).exists());
+    }
+    let r = run_in(&d, &["preview", "s.mfs", "-o", "p.png", "--json"], None);
+    assert_ne!(r.code, 0, "{}", r.stdout);
+    assert_eq!(r.json()["error"]["code"], "budget_exceeded", "{}", r.stdout);
 }

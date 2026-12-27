@@ -9,6 +9,7 @@
 //! - [`generate`]: evaluates a recipe into [`PbrTextures`] (multithreaded
 //!   with the `rayon` feature; the texels do not depend on the thread count).
 //! - [`cost`]: peak memory and work of a call, before it runs.
+//! - [`prop_maps`], [`foliage`]: small tintable maps for the `asset` props.
 //! - [`png`]: PNG output of the maps (over `io::png_encode`).
 //!
 //! ```
@@ -20,12 +21,16 @@
 //! ```
 
 mod cost;
+mod foliage;
+pub use foliage::foliage;
 pub use cost::{cost, Cost, LAYER_WORK};
 pub mod maps;
 pub mod noise;
 mod patterns;
 pub mod png;
 pub mod presets;
+mod props;
+pub use props::{is_prop_map, prop_maps, quantize, PropMap, NEUTRAL};
 mod recipe;
 mod surface;
 pub use surface::{generate_triplanar, Surface, SurfaceOptions, SurfaceTextures};

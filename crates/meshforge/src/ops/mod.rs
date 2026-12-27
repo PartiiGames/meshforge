@@ -8,7 +8,7 @@
 //! |---|---|
 //! | [`bevel_edges`], [`bevel_vertices`] | rebuilds; original faces and untouched vertices keep their ids |
 //! | [`bisect`] | in place; existing handles stay valid (cleared faces become tombstones) |
-//! | [`bridge_loops`], [`bridge_faces`] | in place; the band's faces (and cut rings) are appended; `bridge_faces` tombstones the two regions |
+//! | [`bridge_loops`], [`bridge_chains`], [`bridge_faces`] | in place; the band's faces (and cut rings) are appended; `bridge_faces` tombstones the two regions |
 //! | [`extrude_faces`] | in place; existing handles stay valid |
 //! | [`subdivide_catmull_clark`] | replaces the mesh (result maps faces/vertices back) |
 //! | [`mirror`] | in place; mirrored elements are appended |
@@ -17,8 +17,10 @@
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
 //! | [`fill_holes`], [`fill_fan`], [`grid_fill`] | in place; new faces (and fan / grid vertices) are appended |
 //! | [`inset_faces`] | in place; existing handles stay valid |
-//! | [`dissolve_faces`], [`dissolve_edges`], [`dissolve_verts`], [`limited_dissolve`] | in place; merged faces are appended, removed elements tombstoned |
+//! | [`dissolve_faces`], [`dissolve_edges`], [`dissolve_verts`], [`limited_dissolve`], [`limited_dissolve_with`] | in place; merged faces are appended, removed elements tombstoned |
 //! | [`displace`] | moves vertices only |
+//! | [`edge_slide`], [`vertex_slide`] | move vertices along the edges beside them; UVs and other layers follow |
+//! | [`proportional_transform`] | moves vertices by weight around a selection ([`proportional_weights`]) |
 //! | [`paint_vertex_colors`] | writes the corner `color0` layer only |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
@@ -29,6 +31,7 @@
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
 //! | [`revolve`] | builds a new mesh from a 2D profile (lathe), faces tagged |
+//! | [`scatter::scatter`] | read-only: transforms for copies of a mesh over a surface |
 //! | [`convex_hull`] | builds a new mesh: the exact convex hull of points (Quickhull) |
 //! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
 //! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
@@ -89,21 +92,30 @@ mod loop_cut;
 mod merge;
 mod mirror;
 mod normals;
+pub(crate) mod poly2;
+mod proportional;
 pub(crate) mod rebuild;
 mod separate;
 mod smooth;
 mod spin;
 mod symmetrize;
 pub mod revolve;
+mod rewind;
+#[cfg(all(test, feature = "command"))]
+pub(crate) use rewind::rewind_undone;
+pub mod scatter;
 mod self_intersect;
 mod shading;
 pub mod shape_tags;
+mod slide;
 mod subdivide;
 pub mod sweep;
 pub mod triangulate;
 pub(crate) mod util;
 mod vertex_color;
 
+#[cfg(all(feature = "command", feature = "texgen"))]
+pub(crate) use asset::LEAVES as ASSET_LEAVES;
 pub use asset::{
     asset, predict_asset_faces, AssetKind, AssetMaterial, AssetOutput, AssetParams, AssetShape,
     RoofStyle,
@@ -124,15 +136,16 @@ pub use boolean::{
     BooleanOptions, BooleanOutput, BooleanStats,
 };
 pub use bridge::{
-    bridge_faces, bridge_loops, predict_bridge_faces, predict_bridge_faces_regions, BridgeError,
-    BridgeOptions, BridgeResult, MAX_BRIDGE_CUTS,
+    bridge_chains, bridge_faces, bridge_loops, predict_bridge_faces, predict_bridge_faces_regions,
+    BridgeCurve, BridgeError, BridgeOptions, BridgeResult, MAX_BRIDGE_CUTS,
 };
 pub use corner_normals::{corner_normals, corner_normals_with, NormalMode};
 #[cfg(feature = "decimate")]
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use dissolve::{
-    dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, DissolveResult,
+    dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, limited_dissolve_with,
+    Delimit, DissolveResult,
 };
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use fill::{fill_fan, fill_holes, grid_fill, FillError, FillResult, MAX_TRIANGULATED_LOOP};
@@ -152,6 +165,9 @@ pub(crate) use merge::close_pairs as merge_close_pairs;
 pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};
+pub use proportional::{
+    proportional_transform, proportional_weights, Falloff, WeightedTransform,
+};
 pub(crate) use normals::vertex_normals_at;
 pub use revolve::{
     predict_revolve_faces, revolve, RevolveAxis, RevolveOptions, ShapeError, ShapeOutput,
@@ -168,6 +184,9 @@ pub use shading::{
     WeightMode, WeightedNormalOptions, DEFAULT_AUTO_SMOOTH_DEG,
 };
 pub use separate::{split_by_material, split_loose, split_parts};
+pub use slide::{
+    edge_slide, vertex_slide, EdgeSlideOptions, SlideError, SlideResult, VertexSlideOptions,
+};
 pub use spin::{predict_spin_faces, spin, SpinError, SpinOptions, SpinResult, MAX_SPIN_STEPS};
 pub use symmetrize::{symmetrize, SymmetrizeOptions, SymmetrizeResult};
 pub use smooth::{signed_volume, smooth_vertices, taubin_mu, SmoothOptions, SmoothResult, MAX_SMOOTH_REPEAT};

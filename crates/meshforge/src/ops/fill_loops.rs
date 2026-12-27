@@ -1230,18 +1230,21 @@ impl CornerSources {
     /// Sources for the vertices of the boundary loops through `loops`
     /// (boundary half-edges), taken before any face is added over them.
     pub(crate) fn from_loops(mesh: &Mesh, loops: impl IntoIterator<Item = HalfEdgeId>) -> Self {
+        Self::from_edges(mesh, loops.into_iter().flat_map(|h| mesh.loop_halfedges(h)))
+    }
+
+    /// Sources for the start vertices of these boundary half-edges.
+    pub(crate) fn from_edges(mesh: &Mesh, edges: impl IntoIterator<Item = HalfEdgeId>) -> Self {
         let mut src = Vec::new();
         let old_faces = mesh.face_slots() as u32;
         if mesh.cattrs.layers.is_empty() {
             return Self { src, old_faces };
         }
-        for h0 in loops {
-            for h in mesh.loop_halfedges(h0) {
-                let t = h.twin();
-                if mesh.face(t).is_some() {
-                    // `next(t)` leaves `from(h)` inside the old face.
-                    src.push((mesh.from_vertex(h).0, mesh.next(t).0));
-                }
+        for h in edges {
+            let t = h.twin();
+            if mesh.face(t).is_some() {
+                // `next(t)` leaves `from(h)` inside the old face.
+                src.push((mesh.from_vertex(h).0, mesh.next(t).0));
             }
         }
         src.sort_by_key(|&(v, _)| v);

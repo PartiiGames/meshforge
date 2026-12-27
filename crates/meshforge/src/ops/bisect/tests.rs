@@ -1517,7 +1517,7 @@ fn outline_soak() {
                 };
                 let what = match (folds(&m, &faces), open > 0, unsure > 0) {
                     (true, _, true) => "folds, unchecked",
-                    (true, ..) if loops.as_ref().is_some_and(apart) => {
+                    (true, ..) if way == "edges joined" && loops.as_ref().is_some_and(apart) => {
                         "only loops sharing no vertex lie on each other"
                     }
                     (true, true, false) => "SILENT beside an open loop",

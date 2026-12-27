@@ -1,6 +1,7 @@
 //! Parametric game-asset generators: one call builds a whole prop (chair,
 //! table, stool, barrel, crate, house, fence, lamp post, staircase, bridge,
-//! potion bottle, sword, axe, shield, tree, rock) from a few validated
+//! potion bottle, sword, axe, shield, tree, rock, treasure chest, lantern,
+//! boat, market stall, well) from a few validated
 //! parameters.
 //!
 //! Every asset:
@@ -11,12 +12,14 @@
 //! * is made of separate closed, outward-facing shells (one per part; parts
 //!   may touch or overlap, they are never welded);
 //! * carries a corner `uv0` layer in metres (box projection for flat parts,
-//!   cylindrical for round ones: one UV unit = one metre, for tiling
-//!   textures), computed before the final turn and move;
+//!   along the grain for wood, cylindrical for round ones: one UV unit =
+//!   one metre, for tiling textures), computed before the final turn and
+//!   move (the foliage of a `textured` tree maps to its own atlas);
 //! * names its parts with tags (`seat`, `legs`, `roof`, ...) and its
 //!   materials (`wood`, `metal`, ...), which the command layer turns into
 //!   face tags and session materials;
-//! * is deterministic: plain `f32` arithmetic in a fixed order, no threads.
+//! * is deterministic: plain `f32` arithmetic in a fixed order and `libm`
+//!   sines, no threads: the same bits on every platform.
 
 mod build;
 mod buildings;
@@ -25,10 +28,13 @@ mod furniture;
 mod items;
 mod nature;
 mod outdoor;
+mod props;
 
 use crate::mesh::Mesh;
 use crate::ops::ShapeError;
 pub(crate) use build::Builder;
+#[cfg(all(feature = "command", feature = "texgen"))]
+pub(crate) use nature::LEAVES;
 
 /// What to build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,15 +67,25 @@ pub enum AssetKind {
     Staircase,
     /// Footbridge: planks, beams, posts, handrails, optional arch.
     Bridge,
-    /// Seeded low-poly tree: trunk, branches, leafy crowns or pine cones.
+    /// Seeded tree: leafy, pine or palm.
     Tree,
-    /// Seeded low-poly rock or rock pile.
+    /// Seeded rock or rock pile.
     Rock,
+    /// Treasure chest with a hinged lid.
+    TreasureChest,
+    /// Hand lantern with a candle.
+    Lantern,
+    /// Clinker rowing boat with oars.
+    Boat,
+    /// Market stall with a striped awning.
+    MarketStall,
+    /// Stone well with a windlass and a roof.
+    Well,
 }
 
 impl AssetKind {
     /// Every kind, in documentation order.
-    pub const ALL: [AssetKind; 16] = [
+    pub const ALL: [AssetKind; 21] = [
         AssetKind::Chair,
         AssetKind::Table,
         AssetKind::Barrel,
@@ -86,6 +102,11 @@ impl AssetKind {
         AssetKind::Bridge,
         AssetKind::Tree,
         AssetKind::Rock,
+        AssetKind::TreasureChest,
+        AssetKind::Lantern,
+        AssetKind::Boat,
+        AssetKind::MarketStall,
+        AssetKind::Well,
     ];
 
     /// The wire name.
@@ -107,6 +128,11 @@ impl AssetKind {
             AssetKind::Bridge => "bridge",
             AssetKind::Tree => "tree",
             AssetKind::Rock => "rock",
+            AssetKind::TreasureChest => "treasure_chest",
+            AssetKind::Lantern => "lantern",
+            AssetKind::Boat => "boat",
+            AssetKind::MarketStall => "market_stall",
+            AssetKind::Well => "well",
         }
     }
 
@@ -114,21 +140,27 @@ impl AssetKind {
     /// `rotate_deg`, `name`).
     pub fn fields(self) -> &'static [&'static str] {
         match self {
-            AssetKind::Chair => &["seat_height", "back", "arms"],
-            AssetKind::Table => &["shape", "apron", "segments"],
-            AssetKind::Barrel => &["hoops", "bulge", "segments"],
-            AssetKind::Crate => &["braces"],
-            AssetKind::House => &["floors", "roof", "door", "windows", "chimney"],
-            AssetKind::Fence => &["panels", "pickets"],
-            AssetKind::LampPost | AssetKind::Sword => &["segments"],
+            AssetKind::Chair => &["seat_height", "back", "arms", "far"],
+            AssetKind::Table => &["shape", "apron", "segments", "far"],
+            AssetKind::Barrel => &["hoops", "bulge", "segments", "far"],
+            AssetKind::Crate => &["braces", "far"],
+            AssetKind::House => &["floors", "roof", "door", "windows", "chimney", "far"],
+            AssetKind::Fence => &["panels", "pickets", "far"],
+            AssetKind::LampPost => &["segments", "far"],
+            AssetKind::Sword => &["segments"],
             AssetKind::PotionBottle => &["fill", "segments"],
             AssetKind::Axe => &["double"],
-            AssetKind::Shield => &["shape", "segments"],
-            AssetKind::Stool => &["shape", "legs", "rungs", "segments"],
-            AssetKind::Staircase => &["steps", "rails"],
-            AssetKind::Bridge => &["rails", "arch"],
-            AssetKind::Tree => &["shape", "crowns", "seed"],
+            AssetKind::Shield => &["shape", "segments", "far"],
+            AssetKind::Stool => &["shape", "legs", "rungs", "segments", "far"],
+            AssetKind::Staircase => &["steps", "rails", "far"],
+            AssetKind::Bridge => &["rails", "arch", "far"],
+            AssetKind::Tree => &["shape", "crowns", "seed", "far"],
             AssetKind::Rock => &["pieces", "seed"],
+            AssetKind::TreasureChest => &["open", "far"],
+            AssetKind::Lantern => &["far"],
+            AssetKind::Boat => &[],
+            AssetKind::MarketStall => &["seed", "far"],
+            AssetKind::Well => &["segments", "seed", "far"],
         }
     }
 
@@ -150,8 +182,13 @@ impl AssetKind {
             AssetKind::Stool => [0.36, 0.45, 0.36],
             AssetKind::Staircase => [1.0, 3.0, 3.6],
             AssetKind::Bridge => [4.0, 1.6, 1.4],
-            AssetKind::Tree => [2.0, 4.0, 2.0],
+            AssetKind::Tree => [3.4, 4.0, 3.4],
             AssetKind::Rock => [1.0, 0.6, 0.8],
+            AssetKind::TreasureChest => [0.8, 0.55, 0.5],
+            AssetKind::Lantern => [0.2, 0.36, 0.2],
+            AssetKind::Boat => [1.3, 0.65, 3.2],
+            AssetKind::MarketStall => [2.2, 2.3, 1.7],
+            AssetKind::Well => [1.6, 2.2, 1.5],
         }
     }
 }
@@ -165,8 +202,10 @@ pub enum AssetShape {
     Round,
     /// Shield only: flat top, sides curving to a point at the bottom.
     Heater,
-    /// Tree only: a pine of stacked cones.
+    /// Tree only: a pine.
     Cone,
+    /// Tree only: a palm.
+    Palm,
 }
 
 /// House roof style.
@@ -202,7 +241,7 @@ pub struct AssetParams {
     pub arms: Option<bool>,
     /// Table (rect, round; default rect), stool (rect, round; default
     /// round), shield (round, heater, rect; default round): outline; tree
-    /// (round, cone; default round): leafy or pine.
+    /// (round, cone, palm; default round): leafy, pine or palm.
     pub shape: Option<AssetShape>,
     /// Table: rails under a rectangular top (default true).
     pub apron: Option<bool>,
@@ -243,14 +282,33 @@ pub struct AssetParams {
     /// Bridge: how much the deck rises to the middle, 0..=0.8 of the deck
     /// height (default 0.4; 0 is flat).
     pub arch: Option<f32>,
-    /// Tree: leaf clusters (round) or stacked cones (cone), 1..=8
-    /// (default 4).
+    /// Tree: leaf clusters (round) or tiers (cone), 1..=8 (default 4); a
+    /// palm has `3 + 2 crowns` fronds.
     pub crowns: Option<u32>,
     /// Rock: stones, 1..=6 (default 1).
     pub pieces: Option<u32>,
-    /// Tree, rock: picks the variation (default 0); the same seed always
-    /// builds the same mesh.
+    /// Tree, rock, market stall, well: picks the variation (default 0);
+    /// the same seed always builds the same mesh.
     pub seed: Option<u32>,
+    /// Treasure chest: degrees the lid is turned open, 0..=110 (default 0;
+    /// `size` is the closed chest's).
+    pub open: Option<f32>,
+    /// Build the version for a distance (default false): the same outline,
+    /// size and colours from about a quarter of the triangles.
+    /// The kinds that take it are built simply (flat boards, fewer steps
+    /// around; small parts, and a material only they have, left out; of the
+    /// trees only the palm); the others
+    /// look right decimated.
+    pub far: bool,
+    /// Build for the textured look (default false): board tones and painted
+    /// shading as vertex colours (`color0`), and tree foliage as leaf cards
+    /// for the alpha-tested atlas of [`crate::texture::foliage`]. The
+    /// `asset` command sets it unless `textures` is false.
+    pub textured: bool,
+    /// Tree, with `textured`: solid crowns and fronds instead of cut-out
+    /// leaf cards, for a `leaves` material without that atlas (default
+    /// false).
+    pub solid_leaves: bool,
 }
 
 impl AssetParams {
@@ -288,6 +346,8 @@ impl AssetParams {
         put(self.crowns.is_some(), "crowns");
         put(self.pieces.is_some(), "pieces");
         put(self.seed.is_some(), "seed");
+        put(self.open.is_some(), "open");
+        put(self.far, "far");
         v
     }
 }
@@ -431,13 +491,30 @@ pub(crate) fn fmt3(v: [f32; 3]) -> String {
 
 /// The size to build: the given one, else the kind's default.
 pub(crate) fn size_of(kind: AssetKind, p: &AssetParams) -> [f32; 3] {
-    p.size.unwrap_or(kind.default_size())
+    p.size.unwrap_or(match (kind, p.shape) {
+        // A palm's crown is as wide as three quarters of its height.
+        (AssetKind::Tree, Some(AssetShape::Palm)) => [3.0, 4.0, 3.0],
+        (AssetKind::Tree, Some(AssetShape::Cone)) => [2.0, 4.0, 2.0],
+        _ => kind.default_size(),
+    })
 }
 
 /// Builds an asset.
 pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
     check_common(kind, p)?;
     let mut b = Builder::default();
+    let size = size_of(kind, p);
+    // (`max` skips the house's open height.)
+    let big = size[0].max(size[1]).max(size[2]);
+    let far = p.center.iter().fold(0.0f32, |a, c| a.max(c.abs()));
+    b.min_feature = 4e-6 * (big + far);
+    // Three steps of f32 at the asset's place.
+    b.min_half = 1.8e-7 * far;
+    b.weld = 2.5e-6 * big + 6e-8 * far;
+    b.bevel = 0.02 * size[0].min(size[2]).min(big / 4.0).max(0.02 * big);
+    b.textured = p.textured;
+    b.far = p.far;
+    b.cards = p.textured && !p.solid_leaves;
     match kind {
         AssetKind::Chair => furniture::chair(&mut b, p)?,
         AssetKind::Table => furniture::table(&mut b, p)?,
@@ -455,7 +532,17 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
         AssetKind::Stool => furniture::stool(&mut b, p)?,
         AssetKind::Tree => nature::tree(&mut b, p)?,
         AssetKind::Rock => nature::rock(&mut b, p)?,
+        AssetKind::TreasureChest => containers::treasure_chest(&mut b, p)?,
+        AssetKind::Lantern => props::lantern(&mut b, p)?,
+        AssetKind::Boat => props::boat(&mut b, p)?,
+        AssetKind::MarketStall => props::market_stall(&mut b, p)?,
+        AssetKind::Well => props::well(&mut b, p)?,
     }
+    // An open lid swings out of the closed chest's box.
+    if p.open.unwrap_or(0.0) == 0.0 {
+        b.keep_inside(size);
+    }
+    b.separate();
     Ok(b.finish(p.rotate_deg, p.center))
 }
 

@@ -4,17 +4,22 @@
 //! skeletons and materials are not written.
 
 use meshforge::attr::{AttrDomain, UV0};
+use crate::error::{api_error, CliResult};
 use meshforge::command::Session;
 use std::fmt::Write;
 
 /// The visible objects of `session` (their own meshes, the cages) as one
-/// OBJ, an `o` block per object.
-pub fn write_obj(session: &Session) -> String {
+/// OBJ, an `o` block per object. Linked copies written out over the
+/// session's budget are refused.
+pub fn write_obj(session: &Session) -> CliResult<String> {
     let mut s = String::from("# written by meshforge\n");
     let (mut vbase, mut tbase) = (1usize, 1usize);
     // Hidden objects (set_visibility) are left out, as in export_glb.
-    for o in session.objects().iter().filter(|o| !o.hidden) {
-        let m = &o.mesh;
+    let shown: Vec<_> = session.objects().iter().filter(|o| !o.hidden && !o.is_node_only()).collect();
+    let names: Vec<&str> = shown.iter().map(|o| o.name.as_str()).collect();
+    session.check_copies("export_obj", &names).map_err(api_error)?;
+    for o in shown {
+        let m = &*o.world_mesh("export_obj", u64::MAX).map_err(api_error)?;
         let _ = writeln!(s, "o {}", o.name);
         let mut remap = vec![0usize; m.vertex_slots()];
         let mut n = 0;
@@ -49,5 +54,5 @@ pub fn write_obj(session: &Session) -> String {
         }
         tbase += t;
     }
-    s
+    Ok(s)
 }

@@ -151,18 +151,20 @@ command and run the batch again. (<code>results</code> still shows what the comm
 before <code>failed_index</code> returned.)</li>
 <li><code>--in chair.glb</code> loads a file first, as object <code>chair</code> (the file stem);
 <code>--in seat=chair.glb</code> names it <code>seat</code>. A glTF with several meshes keeps
-its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code>), <code>.obj</code> and <code>.stl</code>
+its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code>), <code>.obj</code>, <code>.ply</code> and <code>.stl</code>
 (binary or ASCII, through <code>import_stl</code> with its defaults: corners welded
 within 1e-5, axes kept) are read.</li>
 <li>A command that needs <code>"object"</code> and leaves it out gets <code>--object NAME</code>, or
-the session's only object if there is exactly one. (Asked from the API's
+the session's only object if there is exactly one (empties, cameras and
+lights beside the only mesh do not count). (Asked from the API's
 deserializer, so this works for new ops too.)</li>
 <li><code>-o out.glb</code> writes every object after the batch (<code>export_glb</code> with its
 defaults: <code>normals</code> <code>auto</code>, hard edges above 30 degrees) and adds
 <code>glb_path</code>, <code>glb_bytes</code>, <code>triangles</code>, <code>vertices</code> (glTF vertices, split at
 hard edges and UV seams) and <code>bbox</code> to the reply. <code>-o out.obj</code> writes OBJ,
 which keeps quads (no skins or materials); <code>-o out.stl</code> writes binary STL
-(<code>export_stl</code> with its defaults: evaluated stacks, axes kept). Both report <code>out_path</code>,
+(<code>export_stl</code> with its defaults: evaluated stacks, axes kept);
+<code>-o out.ply</code> and <code>-o out.3mf</code> run <code>export_ply</code> / <code>export_3mf</code>. These report <code>out_path</code>,
 <code>out_bytes</code>, <code>triangles</code>, <code>vertices</code> and <code>bbox</code>. The GLB <code>bbox</code> is the
 evaluated modifier stacks (what the file holds); OBJ holds each object's
 own mesh (the cage, modifiers not written; stderr notes it), so its <code>bbox</code>
@@ -170,7 +172,9 @@ is the cages'.</li>
 <li><code>{"op":"export_glb","path":"out/x.glb"}</code> writes that file; the result has
 <code>glb_path</code>, <code>glb_bytes</code> and the export's <code>stats</code>. An <code>export_glb</code> without <code>path</code> has its base64
 elided unless <code>--keep-base64</code>. <code>export_stl</code> with a <code>path</code> works the same
-way, reporting <code>stl_path</code> and <code>stl_bytes</code>.</li>
+way, reporting <code>stl_path</code> and <code>stl_bytes</code>, and so do <code>export_obj</code> (its
+<code>.mtl</code> goes beside it, as <code>mtl_path</code>), <code>export_ply</code> and <code>export_3mf</code>
+(<code>file_path</code>, <code>file_bytes</code>).</li>
 <li><code>{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}</code> reads the
 font file and sends its bytes as <code>data</code>, so <code>create_text</code> can use
 <code>"font":"sign"</code> (a session file logs the bytes, so replays need no file).</li>
@@ -393,7 +397,7 @@ own: <code>{"triangles":800,"bytes":200000,"texture":512,"materials":1}</code>.<
 </ul>
 <p>A recipe names no file: <code>load_image</code> and <code>load_font</code> take base64 <code>data</code> only
 (<code>path</code> and <code>uri</code> are refused, code <code>file_access</code>, and so is an imported
-file whose images are outside it), and <code>export_glb</code> / <code>export_stl</code> commands
+file whose images are outside it), and <code>export_*</code> commands
 are skipped with a warning. The only files written are the four below. This
 is not a sandbox: to run recipes written by strangers, also run <code>make</code> as a
 user, or in a container, that can reach nothing it should not.</p>
@@ -402,7 +406,7 @@ user, or in a container, that can reach nothing it should not.</p>
 <div class="table"><table>
 <thead><tr><th>what</th><th>at most</th></tr></thead>
 <tbody>
-<tr><td>faces</td><td>200,000 per object, 400,000 in all (<code>set_limits</code> is refused)</td></tr>
+<tr><td>faces</td><td>200,000 per object, 400,000 in all, every linked copy and instance counted (<code>set_limits</code> is refused)</td></tr>
 <tr><td>images it makes (<code>generate_texture</code>, <code>bake_*</code>, <code>hair_fur</code>)</td><td>33,554,432 pixels in all: two of 4096 x 4096</td></tr>
 <tr><td>all images of the model</td><td>100,663,296 pixels in all</td></tr>
 <tr><td><code>bake_*</code></td><td>134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + <code>bounces</code>, and times its objects)</td></tr>
@@ -413,14 +417,24 @@ user, or in a container, that can reach nothing it should not.</p>
 one <code>npx meshforge</code> runs. It starts a thread, so it probably does not work
 there: use a native binary.</p>
 <p>It writes <code>NAME.glb</code>; <code>NAME_far.glb</code>, the same model with at most a quarter
-of the triangles, or 300 when a quarter is less (UVs, materials and skin
-kept, and the same checks of shape passed; there parts touch when they are
-within 1% of the model's size); <code>NAME.png</code>, four textured views; and <code>NAME.json</code>, the result, which
+of the triangles, or 300 when a quarter is less; <code>NAME.png</code>, four textured views; and <code>NAME.json</code>, the result, which
 is also printed.</p>
+<p>The far version of most kinds is built simply (<code>"far":true</code> of <code>asset</code>),
+that of the other kinds and of commands is the model simplified: UVs,
+materials and skin are kept, and the same checks of shape pass; there parts
+touch when they are within 1% of the model's size, and a part or the model
+may be moved by up to 2% of it to touch or to stand on the ground (the size
+is the diagonal of the bounding box). A check that the model itself fails is
+not repaired in the far version, so the two keep matching.
+A model simplified this way keeps its nodes: every object, empty, camera and
+light has the same name, parent, place and animation in both files, so a
+wheel turns about the same point. Objects that share a mesh share the
+simpler one. The mesh of a <code>scatter</code> set whose source is not in the file is
+not simplified.</p>
 <p>Each failed check's <code>fix</code> says what is wrong. When it also gives commands
 or a field to change, <code>make</code> has built that, the check passes with it and no other check
 gets worse: commands to add (<code>Run {...} then {...}</code>); for a kind, the field to
-change (<code>lower "panels" to 10 or fewer</code>) or, when no field helps, a whole
+change (<code>lower "panels" to 23 or fewer</code>) or, when no field helps, a whole
 recipe to send instead, the same model as <code>commands</code> with the repair added.
 It is words only when nothing <code>make</code> tried works, when it would take more
 than 12 commands, when simplifying would visibly bend the shapes, or when
@@ -432,13 +446,14 @@ the fixes are words.</p>
 at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:</p>
 <ul>
-<li>a barrel of more than 92 <code>segments</code> and a potion bottle of more than 113:
-over the triangle budget;</li>
-<li>a fence of 11 or more <code>panels</code>: it is made of boxes only, so its far
-version cannot reach the target;</li>
-<li>a bridge 10 km on every side and a staircase 100 m on every side: the
-far version loses its shape when simplified that far.</li>
+<li>a fence of more than 23 <code>panels</code>, a potion bottle of more than 97
+<code>segments</code> and a shield of more than 122: over the triangle budget;</li>
+<li>a tree made into a cube of 1 km or more: its far version loses its shape
+when simplified.</li>
 </ul>
+<p>A few pairs of extremes fail too, such as a house of 2 floors and 8
+<code>windows</code> a side, or a barrel of 8 <code>hoops</code> and 67 <code>segments</code>; the fix then
+names a value that passes.</p>
 <div class="table"><table>
 <thead><tr><th>exit</th><th>meaning</th></tr></thead>
 <tbody>
@@ -455,7 +470,9 @@ meshforge check --schema            # JSON Schema of the result</code></pre>
 passed; 3: one failed; 1: the file cannot be read; 2: usage error.</p>
 <p><code>check</code> has no time limit yet (<code>make</code> has): a file built to be slow can keep
 it busy for a long time. Do not run it unattended on files from strangers
-without a time and memory limit of your own around it.</p>
+without a time and memory limit of your own around it. Linked copies and
+instances count, and are checked, one by one; a model that draws more than
+20,000,000 faces with them is refused (<code>too_much_work</code>).</p>
 <div class="table"><table>
 <thead><tr><th>budget</th><th>triangles</th><th>bytes</th><th>texture side</th><th>materials</th></tr></thead>
 <tbody>
@@ -545,15 +562,15 @@ does:</p>
   "ok": true,
   "name": "barrel",
   "budget": "prop",
-  "triangles": 1724,
-  "bytes": 59388,
-  "far": {"triangles": 430, "target": 431, "bytes": 23072},
+  "triangles": 3288,
+  "bytes": 273992,
+  "far": {"triangles": 796, "target": 822, "bytes": 134804},
   "failed": [],
   "checks": [
-    {"id": "triangles", "ok": true, "value": 1724, "limit": 5000, "fix": null},
-    {"id": "file_size", "ok": true, "value": 59388, "limit": 1000000, "fix": null},
-    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "triangles", "ok": true, "value": 3288, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 273992, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 512, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
     {"id": "materials", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
@@ -564,7 +581,7 @@ does:</p>
     {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
     {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "far_triangles", "ok": true, "value": 430, "limit": 431, "fix": null}
+    {"id": "far_triangles", "ok": true, "value": 796, "limit": 822, "fix": null}
   ],
   "warnings": [],
   "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json"}
@@ -577,26 +594,26 @@ does:</p>
   "ok": false,
   "name": "lamp",
   "budget": "prop",
-  "triangles": 848,
-  "bytes": 32068,
-  "far": {"triangles": 300, "target": 300, "bytes": 15000},
+  "triangles": 1668,
+  "bytes": 147320,
+  "far": {"triangles": 416, "target": 417, "bytes": 89992},
   "failed": ["materials", "floating"],
   "checks": [
-    {"id": "triangles", "ok": true, "value": 848, "limit": 5000, "fix": null},
-    {"id": "file_size", "ok": true, "value": 32068, "limit": 1000000, "fix": null},
-    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "triangles", "ok": true, "value": 1668, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 147320, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 256, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
     {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15],\"target\":\"object\"}"},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
-    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3423,0.1485,0.0]}"},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3121,0.0975,0.0]}"},
     {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
     {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
     {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "far_triangles", "ok": true, "value": 300, "limit": 300, "fix": null}
+    {"id": "far_triangles", "ok": true, "value": 416, "limit": 417, "fix": null}
   ],
   "warnings": [],
   "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json"}

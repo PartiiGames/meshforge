@@ -13,7 +13,11 @@ pub mod image;
 #[cfg(feature = "gltf")]
 mod meshopt;
 pub mod obj;
+mod obj_write;
+pub mod part;
+pub mod ply;
 #[cfg(feature = "png")]
 pub mod png;
 pub mod png_encode;
 pub mod stl;
+pub mod threemf;
