@@ -334,7 +334,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         b.tone_since(f0, rng.range(0.82, 1.0));
     }
     // Lit tops, dark undersides: depth without any light.
-    b.shade_since(m, |q| 0.78 + 0.26 * (q[1] - c[1]) / r[1]);
+    b.shade_since(m, |q| 0.8 + 0.3 * (q[1] - c[1]) / r[1]);
 }
 
 fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
@@ -350,8 +350,8 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let r = [0.06, 0.056, 0.051, 0.047, 0.042, 0.032, 0.014];
     trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
     let tip = on(top);
-    // Side clumps around the main ones, each on a branch, at different
-    // heights and grown into each other: one broad, uneven crown.
+    // Side clumps around the top one, each on a branch, at different
+    // heights: they touch, with sky between them further out.
     let step = |i: u32| {
         let x = 0.618_034 * i as f32;
         x - x.floor()
@@ -360,12 +360,12 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.25, 0.25);
-        let d = rng.range(0.12, 0.14);
+        let d = rng.range(0.145, 0.165);
         let (s, c) = sincos(a);
-        let y = 0.44 + 0.2 * step(i) + rng.range(-0.01, 0.01);
+        let y = 0.47 + 0.15 * step(i) + rng.range(-0.01, 0.01);
         let c = [tip[0] + d * s, y, tip[2] + d * c];
-        let r = (0.162 - 0.004 * k as f32) * rng.range(0.92, 1.08);
-        side.push((c, [r, 0.92 * r, r]));
+        let r = (0.166 - 0.006 * k as f32) * rng.range(0.92, 1.08);
+        side.push((c, [r, 0.8 * r, r]));
     }
     if !side.is_empty() {
         b.part(&["branches"], BARK);
@@ -389,34 +389,27 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
     let m = b.mark();
-    // The middle of the crown, and its top a little to one side.
+    // The top clump, broader where the others are few.
+    let r = 0.15 + 0.06 / k as f32;
     let main = if k == 1 {
-        vec![([tip[0], 0.64, tip[2]], [0.23, 0.3, 0.23], 40)]
+        ([tip[0], 0.64, tip[2]], [0.23, 0.3, 0.23], 40)
     } else {
-        let (s, c) = sincos(turn + 0.5);
-        let r = rng.range(0.15, 0.162);
-        vec![
-            ([tip[0], 0.64, tip[2]], [0.19, 0.18, 0.19], 18),
-            (
-                [tip[0] + 0.045 * s, 0.98 - r, tip[2] + 0.045 * c],
-                [r, r, r],
-                15,
-            ),
-        ]
+        let h = 0.86 * r;
+        ([tip[0], 0.98 - h, tip[2]], [r, h, r], 22)
     };
-    // Lit partly as clumps, partly as one crown.
+    // Lit mostly as balls of their own, a little as one crown.
     let heart = |c: P3| {
         let mid = [tip[0], 0.5, tip[2]];
-        [0, 1, 2].map(|k| 0.45 * c[k] + 0.55 * mid[k])
+        [0, 1, 2].map(|k| 0.75 * c[k] + 0.25 * mid[k])
     };
     // About the same number of cards in all, whatever the number of clumps.
-    let each = (45 / (k - 1).max(1)).max(6);
+    let each = (51 / (k - 1).max(1)).max(7);
     let side = side.into_iter().map(|(c, r)| (c, r, each));
-    for (c, r, cards) in main.into_iter().chain(side) {
+    for (c, r, cards) in std::iter::once(main).chain(side) {
         clump(b, rng, c, r, cards, heart(c));
     }
     if b.cards {
-        b.shade_since(m, |q| 0.72 + 0.34 * (q[1] - 0.3) / 0.65);
+        b.shade_since(m, |q| 0.86 + 0.18 * (q[1] - 0.3) / 0.65);
     }
     leaves_from
 }
@@ -555,6 +548,9 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                 } else {
                     wide * (0.12 + 3.2 * t * (1.0 - t)).min(0.75) * (1.0 - 0.6 * t)
                 };
+                // The tip comes to a point.
+                let t3 = t * t * t;
+                let w = w * (1.0 - 0.85 * t3 * t3);
                 let o = [tip[0] + d * s, y, tip[2] + d * c];
                 // Folded down along the rib, flat at both ends.
                 let fold = 1.3 * t * (1.0 - t) * w;

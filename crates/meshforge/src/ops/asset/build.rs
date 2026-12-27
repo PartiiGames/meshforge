@@ -472,7 +472,7 @@ impl Builder {
             let (off, _) = self.board();
             let f0 = self.faces.len();
             self.loft(&[lift(y0, 0.0), lift(y1 - c * rx.min(rz), 0.0), lift(y1, c)]);
-            // On the rim the grain runs around the edge.
+            // On the rim and its chamfer the grain runs around the edge.
             let rim = self.uvs[f0..].to_vec();
             self.grain_uvs(f0, [1.0, 0.0, 0.0], off);
             for (f, uv) in (f0..self.faces.len()).zip(rim) {
@@ -481,7 +481,7 @@ impl Builder {
                     .map(|&i| self.pos[i as usize])
                     .collect();
                 let n = newell(&pts);
-                if n[1].abs() < 0.5 * len3(n) {
+                if n[1].abs() < 0.95 * len3(n) {
                     self.uvs[f] = uv.iter().map(|q| [q[1], q[0]]).collect();
                 }
             }

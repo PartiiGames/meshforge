@@ -30,8 +30,18 @@ For game code written against rc.1, the short upgrade guide is
     a rect or heater shield now has a `rim` tag too.
   - Every kind passes `meshforge make`'s checks: parts really touch what
     holds them. A barrel's hoops and lid use at most 48 `segments`.
-    A textured rock's facets have UV seams, so `decimate` stops at about
-    70 to 100 triangles on it (was about 36).
+  - Changed for existing calls, `"textures":false` too: a rock's facets have
+    UV seams, so `decimate` stops at about 70 to 100 triangles on it (0.5.0:
+    a rock had 80 to begin with; now 320, and its far version has 300). New
+    parts bring materials to kinds that had none of them: `wood_dark`
+    (table, fence, house), `metal` (house), `leather` (potion bottle, axe).
+    Otherwise the flat look keeps every material name and colour.
+  - Textured only: `steel` (the edges of sword and axe) and `brick` (the
+    chimney) are new names, and `bottle_glass`, `potion` and `lamp_light`
+    have deeper colours. `set_material` colours look darker on a textured
+    prop: see "Textures" in the command docs for exact colours.
+  - A tree's crown follows the `leaves` material it gets: leaf cards for
+    the cut-out atlas, solid clumps for any other `leaves` in the session.
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
   - New determinism pins `asset/kinds` and `asset/textures`; no existing

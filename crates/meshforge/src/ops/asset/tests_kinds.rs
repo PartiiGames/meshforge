@@ -101,7 +101,7 @@ fn new_kinds_parts_and_tags() {
         names(Bridge),
         (37, vec!["planks", "beams", "posts", "handrails"])
     );
-    assert_eq!(names(Tree), (9, vec!["trunk", "branches", "leaves"]));
+    assert_eq!(names(Tree), (8, vec!["trunk", "branches", "leaves"]));
     assert_eq!(names(Rock), (1, vec!["rocks"]));
     let with = |k: AssetKind, p: AssetParams| asset(k, &p).unwrap().shells;
     assert_eq!(
@@ -640,7 +640,7 @@ fn tree_and_rock_parts_follow_their_fields() {
     );
     let one = o(Tree, &|p| p.crowns = Some(1));
     assert_eq!((one.shells, one.tags.clone()), (2, vec!["trunk", "leaves"]));
-    assert_eq!(o(Tree, &|p| p.crowns = Some(8)).shells, 17);
+    assert_eq!(o(Tree, &|p| p.crowns = Some(8)).shells, 16);
     assert_eq!(o(Rock, &|p| p.pieces = Some(5)).shells, 5);
     // The seed changes the shape, not the parts or the size.
     let a = o(Tree, &|p| p.seed = Some(1));
