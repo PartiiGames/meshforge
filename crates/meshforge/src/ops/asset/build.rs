@@ -515,12 +515,15 @@ impl Builder {
         let at = |x: f32, y: f32, z: f32| {
             [0, 1, 2].map(|k| c[k] + a[k] * x * half[0] + b[k] * y * half[1] + n[k] * z)
         };
-        let lift = 0.22 * half[0].min(half[1]);
+        // Domed, the corners tucked in: a flat card seen from its edge would
+        // stick out of the crown as a sliver.
+        let lift = 0.2 * half[0].min(half[1]);
+        let tuck = -1.6 * lift;
         let pts = [
-            at(-1.0, -1.0, 0.0),
-            at(1.0, -1.0, 0.0),
-            at(1.0, 1.0, 0.0),
-            at(-1.0, 1.0, 0.0),
+            at(-1.0, -1.0, tuck),
+            at(1.0, -1.0, tuck),
+            at(1.0, 1.0, tuck),
+            at(-1.0, 1.0, tuck),
             at(0.0, 0.0, lift),
         ];
         let uv = [

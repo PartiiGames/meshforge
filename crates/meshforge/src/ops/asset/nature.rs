@@ -304,7 +304,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         let q = (1.0 - y * y).sqrt();
         let d = [q * s, y, q * co];
         let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * rng.range(0.66, 0.9));
-        let tilt = 0.4;
+        let tilt = 0.3;
         let n = norm([0, 1, 2].map(|k| d[k] + rng.range(-tilt, tilt)));
         let up = norm([
             rng.range(-1.0, 1.0),
@@ -350,7 +350,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
         let d = rng.range(0.14, 0.16);
         let (s, c) = sincos(a);
-        let c = [tip[0] + d * s, rng.range(0.56, 0.58) + 0.16 * step(i), tip[2] + d * c];
+        let c = [tip[0] + d * s, rng.range(0.56, 0.58) + 0.11 * step(i), tip[2] + d * c];
         side.push((c, (0.172 - 0.006 * k as f32) * rng.range(0.94, 1.06)));
     }
     if !side.is_empty() {
@@ -375,7 +375,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
     // The top one is as big as the others, or bigger where they are few.
-    let r = 0.14 + 0.12 / k as f32;
+    let r = 0.155 + 0.09 / k as f32;
     let main_r = [
         r * rng.range(0.96, 1.06),
         r * rng.range(0.86, 0.94),
