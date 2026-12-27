@@ -101,11 +101,11 @@ pub(super) fn eye_color(l: &Layout, c: &Coat, p: Vec3) -> Rgb {
     let pupil = match l.species {
         Species::Cat => ((x / 0.20) * (x / 0.20) + (y / 0.60) * (y / 0.60)).sqrt(),
         Species::Horse => ((x / 0.60) * (x / 0.60) + (y / 0.38) * (y / 0.38)).sqrt(),
-        _ => rad / 0.55,
+        _ => rad / 0.50,
     };
     let iris_r = if l.species == Species::Cat { 0.92 } else { 0.84 };
     // Lighter towards the bottom of the iris, as light falls through it.
-    let iris = scale(c.eye, 0.75 + 0.55 * step(0.5, -0.8, y));
+    let iris = scale(c.eye, 0.95 + 0.65 * step(0.5, -0.8, y));
     let mut k = mix(iris, scale(c.eye, 0.25), step(iris_r - 0.20, iris_r, rad));
     k = mix(k, [0.86, 0.82, 0.78], step(iris_r, iris_r + 0.05, rad));
     k = mix([0.02, 0.015, 0.015], k, step(0.92, 1.08, pupil));
@@ -198,8 +198,9 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         CoatPattern::Patches => {
             let v = noise(scale(p, 3.6), seed ^ 5) * 0.75 + noise(scale(p, 9.0), seed ^ 6) * 0.25;
             // The face gets a mask with a blaze, not a patch edge.
-            let half = 0.020 + 0.45 * (h[2] - 0.10).max(0.0) * step(0.22, 0.12, h[2]) + 0.05 * muzzle;
-            let mask = step(half + 0.012, half - 0.012, h[0].abs() + 0.02 * wob).max(muzzle).max(low_face);
+            let snout = muzzle * step(0.050, 0.020, h[1]);
+            let half = 0.015 + 0.010 * step(0.0, 0.10, h[1]);
+            let mask = step(half + 0.012, half - 0.012, h[0].abs() + 0.02 * wob).max(snout).max(low_face);
             let v = v + 0.05 * wob + (0.35 + 0.35 * mask - v) * on_head;
             step(0.505, 0.555, v)
         }
