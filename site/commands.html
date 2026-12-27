@@ -616,6 +616,9 @@ area; use 0.001 to flatten).</p>
 <pre><code>{"op":"transform","object":"box","translate":[0,0.5,0]}</code></pre>
 <pre><code>{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}</code></pre>
 <pre><code>{"op":"transform","object":"box","faces":[3],"scale":0.5}</code></pre>
+<p>A whole object that is skinned takes its skeleton along (since 0.7.0; see
+"set_transform"), so its poses and actions play in the new place. To edit
+the mesh alone, transform its <code>vertices</code>.</p>
 <p>Result adds <code>moved_vertices</code>.</p>
 <h3 id="extrude">extrude</h3>
 <p>Region-extrudes faces (default: the face selection) along their normals by
@@ -1897,7 +1900,10 @@ defaulting to the source name made unique (<code>crate.1</code>). Optional
 <code>translate</code>, <code>rotate_deg</code>, <code>scale</code> and <code>pivot</code> transform the copy as
 <code>transform</code> with <code>"target":"object"</code> would. <code>"linked":true</code> shares the mesh
 instead of copying it (see "Linked duplicates"). A copy keeps the source's
-parent and collections.</p>
+parent and collections. A copy of a skinned object shares its skeleton, as a
+garment made from a body should; a copy of an <code>animal</code> is a second animal,
+with a skeleton, far version and clips of its own (<code>bo_rig</code>, <code>bo_far</code>,
+<code>walk.1</code>), named in the reply's <code>creature</code>.</p>
 <pre><code>{"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}</code></pre>
 <h3 id="join">join</h3>
 <p>Merges two or more <code>objects</code> into one object <code>name</code> (default: the first
@@ -1967,7 +1973,12 @@ with it (with a warning naming it), so poses and actions play the same in
 the new place. The command is refused when it would stretch or mirror a
 skinned mesh, or when an object that does not move uses the same skeleton
 (parent them all to one object and move that).
-<code>transform</code> on the skinned mesh itself moves the mesh alone (with a warning).</p>
+<code>transform</code> with target <code>object</code>, <code>place</code>, <code>align</code> and <code>snap_to_surface</code> take
+the skeleton along too when nothing else uses it. When something else does (a
+garment moved over the body it is bound with), only the mesh moves, with a
+warning. A stretch or mirror is refused when an action moves the skeleton;
+otherwise it changes the mesh alone, with a warning. An <code>animal</code> always moves
+whole, or the command is refused.</p>
 <p>An object's transform keys (see <code>keyframe</code>) move with it in the same way, so
 a wheel under a car keeps spinning about its axle when the car moves. A move
 that stretches or mirrors an object whose keys turn or scale it is refused,
@@ -2395,9 +2406,13 @@ four-legged animals" 1.0. The role is also written to each glTF joint node as
 <code>{"op":"export_glb","objects":["rex_far"],"include_hidden":true}</code>. The CLI's
 <code>make</code> writes both, and <code>creature.json</code> with the joint roles, sizes, height,
 clips, walk speed and sources (see <a href="cli.html">cli.md</a>).</p>
-<p><code>transform</code> moves the mesh only: the skeleton, clips and far version stay as
-built, and a warning says so. For another size give <code>height</code>; to stand the
-animal somewhere, move the exported model in your scene.</p>
+<p><code>transform</code> (the whole object), <code>set_transform</code>, <code>place</code>, <code>align</code>,
+<code>snap_to_surface</code> and a parent's move take all of the animal along: skeleton,
+clips and far version, so it walks the same way in its new place. An even
+<code>scale</code> also scales <code>height_m</code> and <code>walk_speed_mps</code> (the reply's <code>creature</code>
+has the new ones); a stretch or mirror is refused. <code>duplicate</code> makes a second
+animal. The far version always has the animal's parent, transform and
+collections.</p>
 <p>If simplifying stops above the triangle counts here, or the legs cannot
 reach the ground where the walk needs them, a warning says that too.</p>
 <pre><code>{"op":"animal","species":"dog","leg_length":0.3,"ear_shape":"pointed","coat":"#3b2a22"}</code></pre>

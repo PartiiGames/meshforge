@@ -413,6 +413,15 @@ impl Session {
             self.moves.push((self.objects[i].name.clone(), a));
         }
         for &i in idxs {
+            // An animal keeps the normals it was made with.
+            if self.objects[i].creature.is_some() {
+                let name = self.objects[i].name.clone();
+                self.save_object(tx, &name);
+                let mesh = &mut self.obj_mut(i).mesh;
+                crate::scene_graph::transform_mesh(mesh, &a);
+                moved += mesh.num_vertices();
+                continue;
+            }
             let turn = m.r.is_some();
             let keyed = turn && crate::shape_keys::has_offsets(&self.objects[i].mesh);
             if turn && (keyed || has_normals(&self.objects[i].mesh)) {

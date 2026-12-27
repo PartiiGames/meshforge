@@ -180,6 +180,120 @@ impl Session {
         Ok(res)
     }
 
+    /// Animals whose far version was called `from` now know it as `to`.
+    pub(super) fn rename_far(&mut self, tx: &mut Vec<Saved>, from: &str, to: &str) {
+        for i in 0..self.objects.len() {
+            let o = &self.objects[i];
+            if o.creature.as_ref().is_none_or(|c| c.far_object != from) {
+                continue;
+            }
+            let name = o.name.clone();
+            self.save_object(tx, &name);
+            if let Some(c) = &mut self.obj_mut(i).creature {
+                std::sync::Arc::make_mut(c).far_object = to.into();
+            }
+        }
+    }
+
+    /// Makes `new`, a plain copy of the animal `from`, an animal of its own:
+    /// with a skeleton, a far version and clips that nothing else moves.
+    /// Gives the far version's name.
+    pub(super) fn copy_animal(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        from: usize,
+        new: usize,
+    ) -> Result<Option<String>, CommandError> {
+        let src = std::sync::Arc::clone(&self.objects[from]);
+        let (Some(info), Some(old_rig)) = (&src.creature, &src.skeleton) else {
+            return Ok(None);
+        };
+        let Some(skeleton) = self.skeleton(old_rig).cloned() else {
+            return Ok(None);
+        };
+        let name = self.objects[new].name.clone();
+        let free = |base: String, taken: &dyn Fn(&str) -> bool| {
+            let numbered = (1..).map(|k| format!("{base}.{k}"));
+            let mut names = std::iter::once(base.clone()).chain(numbered);
+            names.find(|n| !taken(n)).expect("unbounded")
+        };
+        let rig = free(format!("{name}_rig"), &|n| self.find_skeleton(n).is_some());
+        self.add_skeleton(tx, &rig, skeleton);
+        self.obj_mut(new).skeleton = Some(rig.clone());
+        let far = self.far_of(from).map(|k| std::sync::Arc::clone(&self.objects[k]));
+        let far_name = far.map(|f| {
+            let n = self.unique_name(&format!("{name}_far"));
+            self.insert_object(tx, n.clone(), f.mesh.clone(), Some(rig.clone()));
+            let k = self.objects.len() - 1;
+            self.copy_placement(&src, k);
+            let o = self.obj_mut(k);
+            o.hidden = f.hidden;
+            o.uv0_generated = f.uv0_generated;
+            n
+        });
+
+        // Every action that moves the animal, for the copy.
+        let mine = |t: &NamedTarget| match t {
+            NamedTarget::Joint { skeleton, joint } if skeleton == old_rig => Some(NamedTarget::Joint {
+                skeleton: rig.clone(),
+                joint: joint.clone(),
+            }),
+            NamedTarget::Object(o) if *o == src.name => Some(NamedTarget::Object(name.clone())),
+            NamedTarget::ShapeKey { object, key } if *object == src.name => Some(NamedTarget::ShapeKey {
+                object: name.clone(),
+                key: key.clone(),
+            }),
+            _ => None,
+        };
+        let mut all = self.actions.clone();
+        let mut clips = info.clips.clone();
+        for a in &self.actions {
+            let mut copy = a.clone();
+            copy.channels.retain_mut(|c| match mine(&c.target) {
+                Some(t) => {
+                    c.target = t;
+                    true
+                }
+                None => false,
+            });
+            if copy.channels.is_empty() {
+                continue;
+            }
+            if all.len() >= crate::anim::MAX_ACTIONS {
+                return Err(CommandError::invalid_with(
+                    "object",
+                    format!("a second '{}' needs clips of its own, and the session has {} actions, the most allowed", src.name, all.len()),
+                    format!("at most {} actions", crate::anim::MAX_ACTIONS),
+                    "delete_action the clips you do not need, or duplicate the animal in a new session",
+                ));
+            }
+            let own = info.clips.iter().position(|c| *c == a.name);
+            let base = own.and_then(|k| CLIPS.get(k).copied()).unwrap_or(&a.name);
+            copy.name = free(base.to_string(), &|n| all.iter().any(|x| x.name == n));
+            if let Some(k) = own {
+                clips[k].clone_from(&copy.name);
+            }
+            all.push(copy);
+        }
+        // A clip the animal lost, the copy has not either.
+        for (k, c) in clips.iter_mut().enumerate() {
+            if *c == info.clips[k] {
+                let base = CLIPS.get(k).copied().unwrap_or(c);
+                *c = free(base.to_string(), &|n| all.iter().any(|x| x.name == n));
+            }
+        }
+        if all.len() > self.actions.len() {
+            tx.push(Saved::Actions(std::mem::replace(&mut self.actions, all)));
+        }
+        self.obj_mut(new).creature = Some(std::sync::Arc::new(CreatureInfo {
+            skeleton: rig,
+            far_object: far_name.clone().unwrap_or_default(),
+            clips,
+            ..CreatureInfo::clone(info)
+        }));
+        Ok(far_name)
+    }
+
     /// The clips that go by another name in a file holding `objects`:
     /// (name in the session, name in the file). The session's second animal
     /// has to call its walk `walk.1`; alone in a file it is `walk` again.

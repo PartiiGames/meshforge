@@ -113,10 +113,23 @@ struct Moved {
     list: Vec<(usize, Affine)>,
     /// Skinned objects among them whose skeleton has to come along.
     rigs: Vec<usize>,
+    /// Objects a mesh command (`transform`, `place`, ...) moved: their
+    /// skeleton comes along if nothing else holds it (see `free_rigs`).
+    loose: Vec<usize>,
     /// Those whose own transform keys come along, with the map.
     keys: Vec<(usize, Affine)>,
     /// Names, in order.
     names: Vec<String>,
+}
+
+/// The whole move of each object: one moved twice (itself, then with its
+/// parent) adds up.
+fn sum_moves(list: &[(usize, Affine)]) -> std::collections::BTreeMap<usize, Affine> {
+    let mut by = std::collections::BTreeMap::new();
+    for (i, a) in list {
+        by.entry(*i).and_modify(|x: &mut Affine| *x = a.mul(x)).or_insert(*a);
+    }
+    by
 }
 
 pub(super) fn inverse_of(name: &str, f: &Affine) -> Result<Affine, CommandError> {
@@ -707,6 +720,7 @@ impl Session {
             }
             moved.list.push((i, a));
             moved.keys.push((i, a));
+            moved.loose.push(i);
             self.move_children(tx, &name, &a, &movers, &mut moved)?;
         }
         self.finish_moves(tx, moved, r)?;
@@ -732,6 +746,7 @@ impl Session {
                 quoted(&list)
             ));
         }
+        self.settle_far_versions(tx);
         Ok(())
     }
 
@@ -1039,13 +1054,133 @@ impl Session {
 
     /// Ends a command's moves: skeletons and transform keys follow their
     /// objects, and `r` lists what moved.
-    fn finish_moves(&mut self, tx: &mut Vec<Saved>, moved: Moved, r: &mut CommandResult) -> Result<(), CommandError> {
+    fn finish_moves(&mut self, tx: &mut Vec<Saved>, mut moved: Moved, r: &mut CommandResult) -> Result<(), CommandError> {
+        self.move_far_versions(tx, &mut moved)?;
+        self.free_rigs(&mut moved, r);
         self.move_rigs(tx, &moved, r)?;
         self.move_keys(tx, &moved.keys)?;
+        self.scale_animals(tx, &moved, r);
         let mut listed: std::collections::HashSet<String> = r.changed_objects.iter().cloned().collect();
         r.changed_objects
             .extend(moved.names.into_iter().filter(|n| listed.insert(n.clone())));
         Ok(())
+    }
+
+    /// The far version of the animal `i`, while it is still on its skeleton.
+    pub(super) fn far_of(&self, i: usize) -> Option<usize> {
+        let o = &self.objects[i];
+        let k = self.find(&o.creature.as_ref()?.far_object)?;
+        (k != i && o.skeleton.is_some() && self.objects[k].skeleton == o.skeleton).then_some(k)
+    }
+
+    /// An animal takes its far version along.
+    fn move_far_versions(&mut self, tx: &mut Vec<Saved>, moved: &mut Moved) -> Result<(), CommandError> {
+        let by = sum_moves(&moved.list);
+        for (&i, a) in &by {
+            let Some(k) = self.far_of(i) else { continue };
+            if !by.contains_key(&k) {
+                self.move_one(tx, k, a, moved)?;
+                moved.names.push(self.objects[k].name.clone());
+            }
+            // The animal answers for the skeleton of both.
+            moved.rigs.retain(|&x| x != k);
+            moved.loose.retain(|&x| x != k);
+        }
+        Ok(())
+    }
+
+    /// Which skeletons come along with the objects a mesh command moved. One
+    /// that something else uses stays (a garment is fitted by moving it over
+    /// the body it shares a skeleton with), and so does an unused one under
+    /// a stretch, each with a warning. Animals, and stretches of a skeleton
+    /// that is animated, are left to `move_rigs`, which refuses what would
+    /// break them.
+    fn free_rigs(&self, moved: &mut Moved, r: &mut CommandResult) {
+        let by = sum_moves(&moved.list);
+        moved.loose.sort_unstable();
+        moved.loose.dedup();
+        for i in std::mem::take(&mut moved.loose) {
+            let (o, a) = (&self.objects[i], by.get(&i).copied().unwrap_or_default());
+            let Some(rig) = o.skeleton.as_ref().filter(|_| !a.is_identity()) else { continue };
+            let other = self.off_the_move(i, &a, &by).map(|k| &self.objects[k].name);
+            let driven = || {
+                let mut c = self.actions.iter().flat_map(|a| &a.channels);
+                c.any(|c| matches!(&c.target, anim_cmd::NamedTarget::Joint { skeleton, .. } if skeleton == rig))
+            };
+            if o.creature.is_some() || (other.is_none() && (a.is_even() || driven())) {
+                moved.rigs.push(i);
+                continue;
+            }
+            // A copy is made to be reshaped and weighted anew.
+            if r.op == "duplicate" {
+                continue;
+            }
+            let (why, fix) = match other {
+                Some(k) => (
+                    format!("because '{k}' uses it too"),
+                    "move them together: parent them to one object and move that",
+                ),
+                None => (
+                    "as a skeleton cannot be stretched or mirrored".to_string(),
+                    "bind it again (auto_weights)",
+                ),
+            };
+            r.warnings.push(format!(
+                "'{}' is skinned, and only its mesh moved: the skeleton '{rig}' stayed {why}, so poses and actions no longer fit it; {fix}",
+                o.name
+            ));
+        }
+    }
+
+    /// An object on the skeleton of `i` that does not move by `a` with it.
+    fn off_the_move(&self, i: usize, a: &Affine, by: &std::collections::BTreeMap<usize, Affine>) -> Option<usize> {
+        let rig = &self.objects[i].skeleton;
+        (0..self.objects.len())
+            .filter(|&k| k != i && self.objects[k].skeleton == *rig)
+            .find(|k| !by.get(k).is_some_and(|b| same_move(a, b)))
+    }
+
+    /// The height and walking speed of an animal follow its size.
+    fn scale_animals(&mut self, tx: &mut Vec<Saved>, moved: &Moved, r: &mut CommandResult) {
+        for (i, a) in sum_moves(&moved.list) {
+            let s = libm::cbrt(a.det());
+            if self.objects[i].creature.is_none() || (s - 1.0).abs() < 1e-6 {
+                continue;
+            }
+            let name = self.objects[i].name.clone();
+            self.save_object(tx, &name);
+            if let Some(c) = &mut self.obj_mut(i).creature {
+                let c = Arc::make_mut(c);
+                c.height_m = (f64::from(c.height_m) * s) as f32;
+                c.walk_speed_mps = (f64::from(c.walk_speed_mps) * s) as f32;
+                r.creature = Some(c.clone());
+            }
+        }
+    }
+
+    /// A far version has its animal's parent, transform and collections, so
+    /// both are written with the same nodes.
+    fn settle_far_versions(&mut self, tx: &mut Vec<Saved>) {
+        for i in 0..self.objects.len() {
+            let Some(k) = self.far_of(i) else { continue };
+            // An animal hung on its own far version keeps its place alone.
+            let mut up = self.objects[i].node().and_then(|n| n.parent.clone());
+            let mut hung = false;
+            while let Some(p) = up.as_deref().and_then(|p| self.object(p)) {
+                hung |= p.name == self.objects[k].name;
+                up = p.node().and_then(|n| n.parent.clone());
+            }
+            let place = |o: &SessionObject| {
+                o.node().map(|n| (n.parent.clone(), n.frame, n.collections.clone()))
+            };
+            if hung || place(&self.objects[i]) == place(&self.objects[k]) {
+                continue;
+            }
+            self.save_node(tx, k);
+            self.obj_mut(k).node = None;
+            let near = Arc::clone(&self.objects[i]);
+            self.copy_placement(&near, k);
+        }
     }
 
     /// Moves the skeletons of moved skinned objects with them. Joint keys
@@ -1055,11 +1190,7 @@ impl Session {
         if moved.rigs.is_empty() {
             return Ok(());
         }
-        // An object moved twice (itself, then with its parent) adds up.
-        let mut by: std::collections::HashMap<usize, Affine> = Default::default();
-        for (i, a) in &moved.list {
-            by.entry(*i).and_modify(|x| *x = a.mul(x)).or_insert(*a);
-        }
+        let by = sum_moves(&moved.list);
         let mut done: Vec<String> = Vec::new();
         for &i in &moved.rigs {
             let Some(rig) = self.objects[i].skeleton.clone() else { continue };
@@ -1074,13 +1205,14 @@ impl Session {
                     "object",
                     format!("'{}' is skinned to the skeleton '{rig}', which can be moved, turned and scaled evenly, not stretched or mirrored", self.objects[i].name),
                     "a move with one scale for all axes",
-                    "unparent it first, or scale the mesh before binding it (auto_weights)",
+                    if self.objects[i].creature.is_some() {
+                        "for other proportions give animal its own fields (leg_length, body_length, girth, ...)"
+                    } else {
+                        "unparent it first, or scale the mesh before binding it (auto_weights)"
+                    },
                 ));
             }
-            let other = (0..self.objects.len())
-                .filter(|&k| k != i && self.objects[k].skeleton.as_ref() == Some(&rig))
-                .find(|&k| !by.get(&k).is_some_and(|b| same_move(&a, b)));
-            if let Some(k) = other {
+            if let Some(k) = self.off_the_move(i, &a, &by) {
                 let (o, n) = (&self.objects[k].name, &self.objects[i].name);
                 return Err(CommandError::invalid_with(
                     "object",

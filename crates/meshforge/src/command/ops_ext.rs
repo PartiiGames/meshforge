@@ -1209,6 +1209,7 @@ impl Session {
         self.obj_mut(new).shape_keys = src.shape_keys;
         // A copy of a hidden object (a second cutter) stays hidden.
         self.obj_mut(new).hidden = src.hidden;
+        let far = self.copy_animal(tx, idx, new)?;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -1232,8 +1233,9 @@ impl Session {
             self.base_result(op, new)
         };
         res.moved_vertices = None;
-        res.created_objects = vec![name.clone()];
-        res.changed_objects = vec![name];
+        res.created_objects = std::iter::once(name).chain(far).collect();
+        res.changed_objects = res.created_objects.clone();
+        res.creature = self.objects[new].creature.as_deref().cloned();
         Ok(res)
     }
 

@@ -174,31 +174,207 @@ fn animal_clips_do_not_take_anothers_name() {
     assert_eq!(all, ["idle", "walk", "walk.1"]);
 }
 
-/// Moving or scaling an animal leaves the rest of it behind: that is said,
-/// with the field that does it right.
+fn ok(s: &mut Session, c: Value) -> Value {
+    let r = run(s, c.clone());
+    assert_eq!(r["ok"], true, "{c}: {r}");
+    r["result"].clone()
+}
+
+/// Where the corners of every triangle are at some moments of the walk, in
+/// the exported file of `object`, read back and skinned.
+fn walked(s: &mut Session, object: &str, clip: &str) -> Vec<Vec<crate::math::Point3>> {
+    let r = ok(s, json!({"op":"export_glb","objects":[object],"include_hidden":true}));
+    let mut t = Session::new();
+    ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"],"name":"it"}));
+    let mut out = Vec::new();
+    for time in [0.0, 0.11, 0.26, 0.4, 0.63] {
+        ok(&mut t, json!({"op":"sample_action","action":clip,"time":time}));
+        let m = t.display_mesh("it").unwrap();
+        let p = m.positions();
+        out.push(m.to_triangles().iter().flatten().map(|&v| p[v as usize]).collect());
+    }
+    // It does walk.
+    assert!(gap(&out[0], &out[2]) > 0.01);
+    out
+}
+
+/// The largest distance between points of the same number.
+fn gap(a: &[crate::math::Point3], b: &[crate::math::Point3]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    let d = a.iter().zip(b).map(|(a, b)| crate::math::length(crate::math::sub(*a, *b)));
+    d.fold(0.0, f32::max)
+}
+
+/// The skinned file of `now` is that of `was`, moved by `a`, all the time.
+fn walks_moved(now: &[Vec<crate::math::Point3>], was: &[Vec<crate::math::Point3>], a: &crate::scene_graph::Affine, what: &str) {
+    for (k, (n, w)) in now.iter().zip(was).enumerate() {
+        let w: Vec<_> = w.iter().map(|&p| a.point(p)).collect();
+        let g = gap(n, &w);
+        assert!(g < 2e-4, "{what}, moment {k}: {g}");
+    }
+}
+
+/// However an animal is moved as a whole, its files show the same walk in
+/// the new place, near and far, and its size and speed are the new ones.
 #[test]
-fn animal_transform_warns() {
+fn a_moved_animal_walks_in_its_new_place() {
+    use crate::scene_graph::Affine;
     let mut s = Session::new();
-    run(&mut s, json!({"op":"animal","name":"rex"}));
-    let warns = |s: &mut Session, c: Value| {
-        let r = run(s, c);
-        assert_eq!(r["ok"], true, "{r}");
-        r["result"]["warnings"].to_string()
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"floor","size":[20,1,20],"center":[0,-4,0]}));
+    let was = ["rex", "rex_far"].map(|o| walked(&mut s, o, "walk"));
+    let facts = |s: &Session| {
+        let c = s.object("rex").unwrap().creature.clone().unwrap();
+        (c.height_m, c.walk_speed_mps)
+    };
+    let (height, speed) = facts(&s);
+    let turned = |t: [f64; 3], deg: [f32; 3], k: f64| super::scene_cmd::trs_affine(t, deg, [k; 3]);
+    let named = |r: &Value| r["changed_objects"].as_array().unwrap().contains(&json!("rex_far"));
+    // (commands, the move; none: a plain move, read off the mesh)
+    let cases = [
+        (
+            vec![json!({"op":"transform","object":"rex","target":"object","translate":[2,0.5,-1],"rotate_deg":[0,120,0],"scale":1.5,"pivot":"origin"})],
+            Some(turned([2.0, 0.5, -1.0], [0.0, 120.0, 0.0], 1.5)),
+        ),
+        (
+            vec![json!({"op":"set_transform","object":"rex","translate":[-1,0,2],"rotate_deg":[10,40,0],"scale":0.5})],
+            Some(turned([-1.0, 0.0, 2.0], [10.0, 40.0, 0.0], 0.5)),
+        ),
+        (
+            vec![
+                json!({"op":"add_empty","name":"cart"}),
+                json!({"op":"parent","objects":"rex","to":"cart"}),
+                json!({"op":"set_transform","object":"cart","translate":[0,1,3],"rotate_deg":[0,-90,0]}),
+            ],
+            Some(turned([0.0, 1.0, 3.0], [0.0, -90.0, 0.0], 1.0)),
+        ),
+        (vec![json!({"op":"place","object":"rex","on":"floor","at":[3,2]})], None),
+        (vec![json!({"op":"align","object":"rex","to":"floor","axis":"x","mode":"min","target_mode":"max"})], None),
+        (vec![json!({"op":"snap_to_surface","object":"rex","target":"floor"})], None),
+    ];
+    for (commands, a) in cases {
+        let what = commands[0]["op"].as_str().unwrap().to_string();
+        let at = |s: &Session| s.object("rex").unwrap().mesh.positions()[0].map(f64::from);
+        let from = at(&s);
+        let n = commands.len();
+        let mut last = Value::Null;
+        for c in commands {
+            last = ok(&mut s, c);
+        }
+        assert!(named(&last), "{what}: {last}");
+        assert!(last["warnings"].to_string().contains("'rex_rig' moved with 'rex'"), "{what}: {last}");
+        let to = at(&s);
+        let a = a.unwrap_or_else(|| Affine::translation(std::array::from_fn(|k| to[k] - from[k])));
+        assert!(gap(&[a.point([0.0; 3])], &[[0.0; 3]]) > 1.0, "{what} moved nothing");
+        for (o, was) in ["rex", "rex_far"].iter().zip(&was) {
+            walks_moved(&walked(&mut s, o, "walk"), was, &a, &format!("{what} {o}"));
+        }
+        let k = libm::cbrt(a.det()) as f32;
+        let (h, v) = facts(&s);
+        assert!((h - height * k).abs() < 1e-5 && (v - speed * k).abs() < 1e-5, "{what}: {h} {v}");
+        // Undone, all of it is back.
+        ok(&mut s, json!({"op":"undo","steps":n}));
+        assert_eq!(facts(&s), (height, speed));
+        walks_moved(&walked(&mut s, "rex", "walk"), &was[0], &Affine::IDENTITY, "undo");
+    }
+}
+
+/// What a skeleton cannot follow is refused, and nothing has moved then.
+#[test]
+fn an_animal_is_not_stretched_mirrored_or_torn() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    ok(&mut s, json!({"op":"duplicate","object":"rex_far","name":"collar"}));
+    let state = |s: &Session| (s.objects().to_vec(), s.skeletons.clone());
+    let before = state(&s);
+    for (c, says) in [
+        (json!({"op":"transform","object":"rex","target":"object","scale":[1,2,1]}), "leg_length"),
+        (json!({"op":"transform","object":"rex","target":"object","scale":[-1,1,1]}), "leg_length"),
+        (json!({"op":"set_transform","object":"rex","scale":[1,2,1]}), "leg_length"),
+        // Something else on its skeleton stays behind.
+        (json!({"op":"transform","object":"rex","target":"object","translate":[1,0,0]}), "collar"),
+    ] {
+        let r = run(&mut s, c.clone());
+        assert_eq!(r["ok"], false, "{c}: {r}");
+        assert!(r["error"].to_string().contains(says), "{c}: {r}");
+        let now = state(&s);
+        assert!(now.1 == before.1, "{c}");
+        assert!(now.0.iter().zip(&before.0).all(|(a, b)| a.mesh == b.mesh && a.node == b.node), "{c}");
+    }
+    // Moving nothing, or one corner, is no reason to say anything; moving
+    // every corner is.
+    let w = ok(&mut s, json!({"op":"transform","object":"rex","target":"object","translate":[0,0,0]}));
+    assert!(!w["warnings"].to_string().contains("rex_rig"), "{w}");
+    let w = ok(&mut s, json!({"op":"transform","object":"rex","vertices":[0],"translate":[0,0.001,0]}));
+    assert!(!w["warnings"].to_string().contains("is an animal"), "{w}");
+    let every: Vec<u32> = (0..s.object("rex").unwrap().mesh.num_vertices() as u32).collect();
+    let r = run(&mut s, json!({"op":"transform","object":"rex","vertices":every,"translate":[0,0.001,0]}));
+    assert!(r["result"]["warnings"].to_string().contains("is an animal"), "{r}");
+}
+
+/// A duplicate is a second animal: its own skeleton, far version and clips,
+/// which move without the first.
+#[test]
+fn a_duplicated_animal_is_a_second_one() {
+    use crate::scene_graph::Affine;
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    let was = ["rex", "rex_far"].map(|o| walked(&mut s, o, "walk"));
+    let r = ok(&mut s, json!({"op":"duplicate","object":"rex","name":"bo","translate":[2,0,0],"scale":2,"pivot":"origin"}));
+    assert_eq!(r["created_objects"], json!(["bo", "bo_far"]), "{r}");
+    assert_eq!(r["creature"]["skeleton"], "bo_rig", "{r}");
+    assert_eq!(r["creature"]["far_object"], "bo_far", "{r}");
+    assert_eq!(r["creature"]["clips"], json!(["idle.1", "walk.1"]), "{r}");
+    assert!(s.object("bo_far").unwrap().hidden);
+    let (rex, bo) = (|s: &Session| s.object("rex").unwrap().creature.clone().unwrap(), |s: &Session| s.object("bo").unwrap().creature.clone().unwrap());
+    assert!((bo(&s).height_m - 2.0 * rex(&s).height_m).abs() < 1e-5);
+    let a = Affine { m: [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]], t: [2.0, 0.0, 0.0] };
+    for (k, o) in ["rex", "rex_far"].iter().enumerate() {
+        walks_moved(&walked(&mut s, o, "walk"), &was[k], &Affine::IDENTITY, o);
+    }
+    // Alone in a file its clips have the plain names.
+    for (k, o) in ["bo", "bo_far"].iter().enumerate() {
+        walks_moved(&walked(&mut s, o, "walk"), &was[k], &a, o);
+    }
+    assert_eq!(clips_of(&mut s, json!(["rex", "bo"])), ["idle", "walk", "idle.1", "walk.1"]);
+    let both = ["rex", "bo"];
+    assert!(both.iter().all(|o| s.creature_report(o, &both).is_some()));
+    // The first one's clips are its own.
+    ok(&mut s, json!({"op":"delete_action","action":"walk"}));
+    assert_eq!(clips_of(&mut s, json!(["bo"])), ["idle", "walk"]);
+    // A third, of an animal that lost its walk, does not claim another's.
+    let r = ok(&mut s, json!({"op":"duplicate","object":"rex","name":"cy"}));
+    assert_eq!(clips_of(&mut s, json!(["cy"])), ["idle"], "{r}");
+    ok(&mut s, json!({"op":"undo","steps":3}));
+    assert_eq!((s.objects().len(), s.skeletons.len(), s.actions.len()), (2, 1, 2));
+}
+
+/// The far version has its animal's place in the scene and follows a new
+/// name of either.
+#[test]
+fn a_far_version_keeps_to_its_animal() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    ok(&mut s, json!({"op":"add_empty","name":"cart","translate":[1,0,0]}));
+    let same = |s: &Session, far: &str| {
+        let place = |o: &str| s.object(o).unwrap().node().map(|n| (n.parent.clone(), n.frame, n.collections.clone()));
+        assert_eq!(place("rex"), place(far));
     };
     for c in [
-        json!({"op":"transform","object":"rex","target":"object","scale":2}),
-        json!({"op":"transform","object":"rex","translate":[1,0,0]}),
+        json!({"op":"parent","objects":"rex","to":"cart"}),
+        json!({"op":"collection","name":"pets","objects":"rex"}),
+        json!({"op":"rename_object","object":"rex_far","name":"lod"}),
+        json!({"op":"set_transform","object":"rex","translate":[0,0,3]}),
+        json!({"op":"unparent","objects":"rex"}),
     ] {
-        let w = warns(&mut s, c);
-        assert!(w.contains("is an animal") && w.contains("height") && w.contains("rex_far"), "{w}");
+        ok(&mut s, c.clone());
+        let far = if s.object("lod").is_some() { "lod" } else { "rex_far" };
+        assert!(s.object("rex").unwrap().node().is_some(), "{c}");
+        same(&s, far);
     }
-    let w = warns(&mut s, json!({"op":"transform","object":"rex","target":"object","translate":[0,0,0]}));
-    assert!(!w.contains("is an animal"), "nothing moved: {w}");
-    let w = warns(&mut s, json!({"op":"transform","object":"rex","vertices":[0],"translate":[0,0.001,0]}));
-    assert!(!w.contains("is an animal"), "one corner: {w}");
-    run(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
-    let w = warns(&mut s, json!({"op":"transform","object":"box","target":"object","scale":2}));
-    assert!(!w.contains("is an animal"), "{w}");
+    ok(&mut s, json!({"op":"undo","steps":3}));
+    same(&s, "rex_far");
+    assert_eq!(s.object("rex").unwrap().creature.as_ref().unwrap().far_object, "rex_far");
 }
 
 /// The schema says the range each number is clamped to.

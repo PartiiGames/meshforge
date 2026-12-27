@@ -231,26 +231,32 @@ impl Session {
         m.t = std::array::from_fn(|i| dest[i] as f64 - back[i]);
         self.moves.push((object.clone(), m));
         let keyed = crate::shape_keys::has_offsets(&self.objects[idx].mesh);
-        if keyed || has_normals(&self.objects[idx].mesh) {
+        // An animal keeps the normals it was made with.
+        let animal = self.objects[idx].creature.is_some();
+        if animal || keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);
         } else {
             self.save_positions(tx, idx);
         }
         let mesh = &mut self.obj_mut(idx).mesh;
-        let verts: Vec<VertId> = mesh.vertices().collect();
-        for v in verts {
-            let d = sub(mesh.position(v), a);
-            let mut q = dest;
-            for i in 0..3 {
-                q[i] += rot[i][0] * d[0] + rot[i][1] * d[1] + rot[i][2] * d[2];
+        if animal {
+            crate::scene_graph::transform_mesh(mesh, &m);
+        } else {
+            let verts: Vec<VertId> = mesh.vertices().collect();
+            for v in verts {
+                let d = sub(mesh.position(v), a);
+                let mut q = dest;
+                for i in 0..3 {
+                    q[i] += rot[i][0] * d[0] + rot[i][1] * d[1] + rot[i][2] * d[2];
+                }
+                mesh.set_position(v, q);
             }
-            mesh.set_position(v, q);
+            if keyed {
+                // Shape-key offsets turn with the object.
+                crate::shape_keys::transform_offsets(mesh, &rot, None);
+            }
+            strip_normals(mesh);
         }
-        if keyed {
-            // Shape-key offsets turn with the object.
-            crate::shape_keys::transform_offsets(mesh, &rot, None);
-        }
-        strip_normals(mesh);
         let mut res = self.base_result(op, idx);
         res.moved_vertices = Some(self.objects[idx].mesh.num_vertices());
         res.changed_objects = vec![object];

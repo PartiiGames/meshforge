@@ -578,8 +578,11 @@ impl Session {
             },
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
+                // An animal's far version is copied too.
+                let far = self.find(object).and_then(|i| self.far_of(i));
+                let far = far.map_or(0, |k| self.objects[k].mesh.num_faces());
                 Some(
-                    Prediction::new_object(m.num_faces() as u64)
+                    Prediction::new_object((m.num_faces() + far) as u64)
                         .hint("the copy alone is over the limit; reduce the source first"),
                 )
             }

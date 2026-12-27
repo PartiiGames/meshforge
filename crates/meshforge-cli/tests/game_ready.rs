@@ -534,6 +534,25 @@ fn make_writes_four_files_and_the_same_json() {
     }
 }
 
+/// The JSON of a GLB.
+fn glb_json(b: &[u8]) -> Value {
+    let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+    serde_json::from_slice(&b[20..20 + n]).unwrap()
+}
+
+/// Both files have the same nodes: names, parents, places and roles.
+fn same_nodes(near: &[u8], far: &[u8]) {
+    let (a, b) = (glb_json(near), glb_json(far));
+    assert_eq!(a["nodes"], b["nodes"]);
+    assert_eq!(a["scenes"], b["scenes"]);
+    assert_eq!(a["skins"][0]["joints"], b["skins"][0]["joints"]);
+    let clips = |g: &Value| -> Vec<Value> {
+        let list = g["animations"].as_array().unwrap().iter();
+        list.map(|a| a["name"].clone()).collect()
+    };
+    assert_eq!(clips(&a), clips(&b));
+}
+
 /// The time limit is for a release build.
 const SLOW: [&str; 2] = ["--max-seconds", "3600"];
 
@@ -587,12 +606,27 @@ fn make_builds_a_dog_and_its_creature_json() {
             "{f}"
         );
     }
-    // The far version is the animal's own: what the op's NAME_far exports.
+    // The far version is the animal's own: what the op's NAME_far exports,
+    // under the animal's name.
     let own = r##"[{"op":"animal","species":"dog","name":"rex","leg_length":0.3,"coat":"#3b2a22"},
         {"op":"export_glb","objects":["rex_far"],"include_hidden":true,"path":"own.glb"}]"##;
     let r = mf(&d, &["apply", "-e", own]);
     assert_eq!(r.code, 0, "{}", r.out);
-    assert!(std::fs::read(d.join("own.glb")).unwrap() == read("rex_far.glb"));
+    let (own, far) = (
+        std::fs::read(d.join("own.glb")).unwrap(),
+        read("rex_far.glb"),
+    );
+    let text = glb_json(&own).to_string().replace("rex_far", "rex");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        glb_json(&far)
+    );
+    let bin = |b: &[u8]| {
+        let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        b[20 + n..].to_vec()
+    };
+    assert!(bin(&own) == bin(&far));
+    same_nodes(&read("rex.glb"), &far);
 
     // By species; the kinds not on offer work too.
     for (recipe, out) in [
@@ -623,6 +657,48 @@ fn make_builds_a_dog_and_its_creature_json() {
     let j = make(recipe, "stay").json();
     valid(&j, 0);
     assert_eq!(j["creature"]["walk_speed_mps"], Value::Null);
+}
+
+/// An animal placed by the recipe: both files have it there, creature.json
+/// has its new size, and two animals have none.
+#[test]
+fn make_moves_an_animal_whole() {
+    let d = tmp("moved-dog");
+    let make = |more: &str, out: &str| {
+        let recipe = format!(
+            r#"{{"name":"rex","budget":"animal","commands":[{{"op":"animal","name":"rex"}}{more}]}}"#
+        );
+        let r = mf(&d, &[&["make", &recipe, "-o", out][..], &SLOW[..]].concat());
+        let read = |f: &str| std::fs::read(d.join(out).join(f)).unwrap();
+        (r.json(), read("rex.glb"), read("rex_far.glb"))
+    };
+    let (was, ..) = make("", "was");
+    let (j, near, far) = make(
+        r#",{"op":"set_transform","object":"rex","translate":[2,0,1],"rotate_deg":[0,90,0],"scale":2}"#,
+        "moved",
+    );
+    valid(&j, 0);
+    same_nodes(&near, &far);
+    for k in ["height_m", "walk_speed_mps"] {
+        let (a, b) = (&was["creature"][k], &j["creature"][k]);
+        let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+        assert!((b - 2.0 * a).abs() < 1e-4, "{k}: {a} {b}");
+    }
+    assert_eq!(
+        j["creature"]["far"]["triangles"],
+        was["creature"]["far"]["triangles"]
+    );
+    let (j, near, far) = make(r#",{"op":"delete_action","action":"walk"}"#, "stay");
+    valid(&j, 0);
+    same_nodes(&near, &far);
+
+    let (j, ..) = make(
+        r#",{"op":"duplicate","object":"rex","name":"bo","translate":[1,0,0]}"#,
+        "two",
+    );
+    assert_eq!(j["creature"], Value::Null, "{j}");
+    assert!(j["warnings"].to_string().contains("2 animals"), "{j}");
+    assert!(!d.join("two").join("creature.json").exists());
 }
 
 #[test]

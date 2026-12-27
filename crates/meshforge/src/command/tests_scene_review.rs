@@ -970,11 +970,49 @@ fn flattened_instances_do_not_count_in_the_budget() {
 
 #[cfg(feature = "weights")]
 #[test]
-fn moving_a_skinned_mesh_alone_says_so() {
+fn a_moved_skinned_mesh_takes_its_skeleton_along() {
+    use crate::scene_graph::Affine;
     let mut s = leg();
-    let r = ok(&mut s, json!({"op":"transform","object":"leg","target":"object","translate":[1,0,0]}));
-    let w = r["warnings"].to_string();
-    assert!(w.contains("set_transform") && w.contains("'rig'"), "{r}");
+    let was = exported_pose(&mut s);
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"floor","size":[9,1,9],"center":[0,-3,0]}));
+    // `transform` with a turn and a scale, then `place`, a plain move.
+    ok(&mut s, json!({"op":"transform","object":"leg","target":"object","translate":[1,0,2],"rotate_deg":[0,90,0],"scale":2,"pivot":"origin"}));
+    let a = super::scene_cmd::trs_affine([1.0, 0.0, 2.0], [0.0, 90.0, 0.0], [2.0; 3]);
+    same_cloud(&exported_pose(&mut s), &moved(&was, &a), 1e-4);
+    let y = |s: &Session| s.object("leg").unwrap().mesh.bounding_box().unwrap().min[1];
+    let from = y(&s);
+    ok(&mut s, json!({"op":"place","object":"leg","on":"floor"}));
+    let down = Affine::translation([0.0, f64::from(y(&s) - from), 0.0]);
+    assert!(down.t[1] < -2.0);
+    same_cloud(&exported_pose(&mut s), &moved(&was, &down.mul(&a)), 1e-4);
+
+    // An animated skeleton cannot follow a stretch; an idle one stays, and
+    // that is said.
+    let stretch = json!({"op":"transform","object":"leg","target":"object","scale":[1,2,1]});
+    let e = err(&mut s, stretch.clone());
+    assert!(e.to_string().contains("evenly"), "{e}");
+    ok(&mut s, json!({"op":"delete_action","action":"kick"}));
+    let rig = s.skeleton("rig").unwrap().clone();
+    let r = ok(&mut s, stretch);
+    assert!(r["warnings"].to_string().contains("stretched"), "{r}");
+    assert_eq!(*s.skeleton("rig").unwrap(), rig);
+}
+
+/// A garment is fitted by moving it over the body whose skeleton it shares:
+/// the skeleton stays, and a warning says so.
+#[cfg(feature = "weights")]
+#[test]
+fn a_shared_skeleton_stays_when_one_mesh_moves() {
+    let mut s = leg();
+    let rig = s.skeleton("rig").unwrap().clone();
+    let r = ok(&mut s, json!({"op":"duplicate","object":"leg","name":"sock","scale":1.1}));
+    assert!(r["warnings"].as_array().is_none_or(Vec::is_empty), "{r}");
+    for by in [json!([1, 0, 0]), json!([0, 1, 0])] {
+        let r = ok(&mut s, json!({"op":"transform","object":"sock","target":"object","translate":by}));
+        let w = r["warnings"].to_string();
+        assert!(w.contains("'leg' uses it too") && w.contains("'rig'"), "{r}");
+    }
+    assert_eq!(*s.skeleton("rig").unwrap(), rig);
 }
 
 /// An object parented to an animated set takes no part in its motion's

@@ -537,6 +537,10 @@ area; use 0.001 to flatten).
 {"op":"transform","object":"box","faces":[3],"scale":0.5}
 ```
 
+A whole object that is skinned takes its skeleton along (since 0.7.0; see
+"set_transform"), so its poses and actions play in the new place. To edit
+the mesh alone, transform its `vertices`.
+
 Result adds `moved_vertices`.
 
 ### extrude
@@ -2245,7 +2249,10 @@ defaulting to the source name made unique (`crate.1`). Optional
 `translate`, `rotate_deg`, `scale` and `pivot` transform the copy as
 `transform` with `"target":"object"` would. `"linked":true` shares the mesh
 instead of copying it (see "Linked duplicates"). A copy keeps the source's
-parent and collections.
+parent and collections. A copy of a skinned object shares its skeleton, as a
+garment made from a body should; a copy of an `animal` is a second animal,
+with a skeleton, far version and clips of its own (`bo_rig`, `bo_far`,
+`walk.1`), named in the reply's `creature`.
 
 ```json
 {"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}
@@ -2347,7 +2354,12 @@ with it (with a warning naming it), so poses and actions play the same in
 the new place. The command is refused when it would stretch or mirror a
 skinned mesh, or when an object that does not move uses the same skeleton
 (parent them all to one object and move that).
-`transform` on the skinned mesh itself moves the mesh alone (with a warning).
+`transform` with target `object`, `place`, `align` and `snap_to_surface` take
+the skeleton along too when nothing else uses it. When something else does (a
+garment moved over the body it is bound with), only the mesh moves, with a
+warning. A stretch or mirror is refused when an action moves the skeleton;
+otherwise it changes the mesh alone, with a warning. An `animal` always moves
+whole, or the command is refused.
 
 An object's transform keys (see `keyframe`) move with it in the same way, so
 a wheel under a car keeps spinning about its axle when the car moves. A move
@@ -2914,9 +2926,13 @@ Exports leave the far version out, as it is hidden. Write it with
 `make` writes both, and `creature.json` with the joint roles, sizes, height,
 clips, walk speed and sources (see [cli.md](cli.md)).
 
-`transform` moves the mesh only: the skeleton, clips and far version stay as
-built, and a warning says so. For another size give `height`; to stand the
-animal somewhere, move the exported model in your scene.
+`transform` (the whole object), `set_transform`, `place`, `align`,
+`snap_to_surface` and a parent's move take all of the animal along: skeleton,
+clips and far version, so it walks the same way in its new place. An even
+`scale` also scales `height_m` and `walk_speed_mps` (the reply's `creature`
+has the new ones); a stretch or mirror is refused. `duplicate` makes a second
+animal. The far version always has the animal's parent, transform and
+collections.
 
 If simplifying stops above the triangle counts here, or the legs cannot
 reach the ground where the walk needs them, a warning says that too.

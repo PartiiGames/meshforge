@@ -1929,6 +1929,7 @@ impl Session {
         // Boolean modifiers follow their operand.
         self.rename_operands(tx, &object, &name);
         self.rename_parent(tx, &object, &name);
+        self.rename_far(tx, &object, &name);
         let mut res = self.base_result(op, idx);
         // Under the old name the object is gone, under the new one it is
         // new: a viewer drops the old mesh and draws the new one.
@@ -4941,6 +4942,8 @@ impl Session {
         let o = &self.objects[idx];
         let m = &o.mesh;
         let mut whole_object = false;
+        // An animal keeps the normals it was made with.
+        let mut kept = None;
         let named_object = target == Some(Target::Object) && faces.is_none() && vertices.is_none();
         let verts: Vec<u32> = match (faces, vertices) {
             (Some(_), Some(_)) => {
@@ -4992,10 +4995,9 @@ impl Session {
                 "transform: identity (no translation, rotation or scale); nothing moved"
                     .to_string(),
             );
-        } else if let (Some(c), true) = (&o.creature, verts.len() == m.num_vertices()) {
+        } else if o.creature.is_some() && !(whole_object || named_object) && verts.len() == m.num_vertices() {
             warnings.push(format!(
-                "transform: '{object}' is an animal, and only its mesh moved: its skeleton, clips, far version ('{}'), height_m and walk_speed_mps stay as they were built, so its walk will look wrong. For another size run animal with \"height\" (metres at the withers); to stand it elsewhere, move the exported model in your scene",
-                c.far_object
+                "transform: '{object}' is an animal, and only its vertices moved: its skeleton, clips and far version stayed. \"target\":\"object\" moves all of it"
             ));
         }
         if s.iter().filter(|&&x| x < 0.0).count() % 2 == 1 {
@@ -5021,40 +5023,40 @@ impl Session {
             }
         }
         if whole_object || named_object {
-            if let Some(rig) = o.skeleton.as_ref().filter(|_| op == "transform") {
-                warnings.push(format!(
-                    "transform: '{object}' is skinned, and only its mesh moved: the skeleton '{rig}' stayed, so poses and actions no longer fit it (set_transform moves both)"
-                ));
-            }
-            // The object's frame and children follow.
+            // The object's frame, children and skeleton follow.
             let m = lin.map(|r| r.map(f64::from));
             let mut a = crate::scene_graph::Affine { m, t: [0.0; 3] };
             let back = a.vector(pv.map(f64::from));
             a.t = std::array::from_fn(|i| pv[i] as f64 - back[i] + t[i] as f64);
+            kept = o.creature.is_some().then_some(a);
             self.moves.push((object.clone(), a));
         }
         let keyed = crate::shape_keys::has_offsets(&self.objects[idx].mesh);
-        if keyed || has_normals(&self.objects[idx].mesh) {
+        if kept.is_some() || keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);
         } else {
             self.save_positions(tx, idx);
         }
         let mesh = &mut self.obj_mut(idx).mesh;
-        let pos = mesh.positions_mut();
-        for &v in &verts {
-            let d = sub(pos[v as usize], pv);
-            let mut q = [0.0; 3];
-            for i in 0..3 {
-                q[i] = pv[i] + lin[i][0] * d[0] + lin[i][1] * d[1] + lin[i][2] * d[2] + t[i];
+        if let Some(a) = kept {
+            crate::scene_graph::transform_mesh(mesh, &a);
+        } else {
+            let pos = mesh.positions_mut();
+            for &v in &verts {
+                let d = sub(pos[v as usize], pv);
+                let mut q = [0.0; 3];
+                for i in 0..3 {
+                    q[i] = pv[i] + lin[i][0] * d[0] + lin[i][1] * d[1] + lin[i][2] * d[2] + t[i];
+                }
+                pos[v as usize] = q;
             }
-            pos[v as usize] = q;
+            if keyed {
+                // Shape-key offsets turn and scale with their vertices (a
+                // translation moves basis and key alike).
+                crate::shape_keys::transform_offsets(mesh, &lin, Some(&verts));
+            }
+            strip_normals(mesh);
         }
-        if keyed {
-            // Shape-key offsets turn and scale with their vertices (a
-            // translation moves basis and key alike).
-            crate::shape_keys::transform_offsets(mesh, &lin, Some(&verts));
-        }
-        strip_normals(mesh);
         let mut res = self.base_result(op, idx);
         res.moved_vertices = Some(verts.len());
         res.changed_objects = vec![object];
