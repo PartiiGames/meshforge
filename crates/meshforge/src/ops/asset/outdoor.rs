@@ -335,8 +335,9 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             hz - i as f32 * run
         };
         let (xa, xb) = (-hx + 0.5 * st, hx - 0.5 * st);
-        if b.far {
-            // A wedge: its underside rises to the back.
+        if b.far && i + 1 < n {
+            // A wedge: its underside rises to the back. Not the last one:
+            // its back shows.
             let at = |x: f32| vec![[x, y1, z0], [x, y1, z1], [x, y1 - tt, z1]];
             b.loft(&[at(xa), at(xb)]);
             continue;
