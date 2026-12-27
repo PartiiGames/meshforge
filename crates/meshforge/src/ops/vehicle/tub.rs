@@ -13,6 +13,8 @@ pub(super) const WHITE: P3 = [1.0; 3];
 /// Unpainted plastic.
 pub(super) const PLASTIC: P3 = [0.022, 0.023, 0.025];
 pub(super) const CHROME: P3 = [0.55, 0.56, 0.58];
+/// The edge of a headlight.
+const GASKET: P3 = [0.045, 0.046, 0.050];
 pub(super) const BLACK: P3 = [0.008, 0.008, 0.009];
 
 pub(super) const fn paint(tag: &'static str, uv: Uv) -> Look {
@@ -38,13 +40,14 @@ pub(super) const fn trim(tag: &'static str, color: P3) -> Look {
 ///
 /// The side bulges a little over the sill, runs in, and comes out again
 /// under one crease (row 8) that passes over both arches, from the top of
-/// the headlight to the top of the tail light. At the tail, row 4 to 5 is
+/// the headlight to the top of the tail light. Row 2 is the sill line low on
+/// the doors. At the tail, row 4 to 5 is
 /// the ledge on top of the bumper.
 const ROWS: [[f32; 4]; 12] = [
     [0.0, 0.085, 0.13, 0.095],
-    [0.035, 0.030, 0.050, 0.030],
-    [0.15, 0.002, 0.0, 0.004],
-    [0.33, 0.014, 0.004, 0.0],
+    [0.035, 0.038, 0.050, 0.030],
+    [0.19, 0.0, 0.0, 0.004],
+    [0.33, 0.022, 0.004, 0.0],
     [0.50, 0.017, 0.016, 0.0],
     [0.58, 0.015, 0.036, 0.046],
     [0.74, 0.010, 0.054, 0.050],
@@ -56,6 +59,12 @@ const ROWS: [[f32; 4]; 12] = [
 ];
 /// Row at the top of the wheel blocks.
 const TOP: usize = 8;
+/// Row of the sill line.
+const SILL: usize = 2;
+/// Sharp edges run between these groups of faces, see `Face::group`.
+const LOW: u8 = 1;
+const SIDE: u8 = 2;
+const SHOULDER: u8 = 3;
 
 /// The columns' places.
 struct Cols {
@@ -360,6 +369,11 @@ fn point(l: &Lay, c: &Cols, i: usize, row: usize) -> P3 {
         (p[0] - o[0] * ins[0], p[1])
     };
     let y = lerp(l.sill(p[1]), l.shoulder.at(zc), v);
+    // The headlight's outer edge leans back with the wing.
+    let zc = match row {
+        5..=7 if i == c.nose => zc + [0.060, 0.034, 0.012][row - 5],
+        _ => zc,
+    };
     [if i == 0 || i == n - 1 { 0.0 } else { x }, y, zc]
 }
 
@@ -385,6 +399,26 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
     let all: Vec<usize> = (0..ROWS.len()).collect();
     let rows: &[usize] = if l.far { far_rows } else { &all };
     let top = rows.iter().position(|&r| r == TOP).unwrap_or(0);
+
+    let sill = rows.iter().position(|&r| r == SILL).unwrap_or(0);
+    let k = l.n(1, 0);
+    // From the headlight's inner end to the tail light's, and the doors.
+    let flank = c.nose - l.n(3, 2)..n - 1 - c.nose + 3 + k;
+    let doors = c.wheel[0][1]..c.wheel[1][0];
+    let group = |r: usize, i: usize| -> u8 {
+        let block = i >= c.nose && i < n - 1 - c.nose;
+        if !flank.contains(&i) {
+            0
+        } else if r >= top {
+            SHOULDER
+        } else if doors.contains(&i) && r < sill {
+            LOW
+        } else if block || rows[r] >= 5 {
+            SIDE
+        } else {
+            0
+        }
+    };
 
     // The skin.
     let grid: Vec<Vec<P3>> = rows
@@ -425,13 +459,14 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
                 &[ids[r][i], ids[r][i + 1], ids[r + 1][i + 1], ids[r + 1][i]],
                 look,
             );
+            b.faces[cell[r][i]].group = group(r, i);
         }
     }
 
     // Wheel blocks.
     let mut floor_line: Vec<Vec<u32>> = Vec::new();
     for (w, side) in c.wheel.iter().enumerate() {
-        floor_line.push(arch(b, l, w, *side, &ids, top));
+        floor_line.push(arch(b, l, w, *side, &ids, [sill, top]));
     }
 
     // Bonnet and boot.
@@ -571,19 +606,17 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
         let side = pick(b, [2, 3], [m - 2, m], Some(at::VENT));
         b.recess(&side, 0.035, 0.016, vent, trim("grille", BLACK));
     }
-    let k = l.n(1, 0);
     let head = pick(b, [5, 8], [m - l.n(3, 2), m], Some(at::HEAD));
     let lamp = given(Mat::Lights, "headlights", WHITE);
-    let deep = l.n(1, 0) as f32 * 0.022 + 0.008;
-    b.recess(&head, deep, 0.010, lamp, trim("headlights", BLACK));
-    let tail = pick(b, [5, 8], [n - 1 - m, n - 1 - m + 3 + k], Some(at::TAIL));
+    b.recess(&head, l.n(26, 8) as f32 * 1e-3, 0.006, lamp, trim("headlights", GASKET));
+    let tail = pick(b, [5, 8], [n - 1 - m, n - 1 - m + l.n(4, 3)], Some(at::TAIL));
     let lamp = given(Mat::Lights, "taillights", WHITE);
-    b.recess(&tail, 0.5 * deep + 0.004, 0.008, lamp, trim("taillights", BLACK));
+    b.recess(&tail, l.n(19, 8) as f32 * 1e-3, 0.008, lamp, trim("taillights", BLACK));
 }
 
 /// The block of the side around wheel `w`, with its arch and well. Returns
 /// the underside's edge there, front to rear.
-fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], top: usize) -> Vec<u32> {
+fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], [sill, top]: [usize; 2]) -> Vec<u32> {
     let (zc, yc, r) = (l.s.axle[w], l.arch_y, l.arch_r);
     // The block's edge from the front sill up, across and down.
     let mut edge: Vec<u32> = Vec::new();
@@ -662,10 +695,16 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], to
         rings.push(ring);
     }
     rings.push(edge);
-    for w in rings.windows(2) {
+    for (q, r) in rings.windows(2).enumerate() {
         for k in 0..n - 1 {
             let look = paint("body", Uv::Side);
-            b.face(&[w[1][k], w[0][k], w[0][k + 1], w[1][k + 1]], look);
+            let f = b.faces.len();
+            b.face(&[r[1][k], r[0][k], r[0][k + 1], r[1][k + 1]], look);
+            if q + 2 == rings.len() && b.faces.len() > f {
+                // The band at the block's edge; the sill line ends in it.
+                let up = if w == 0 { n - 2 - k } else { k };
+                b.faces[f].group = if up < sill { LOW } else { SIDE };
+            }
         }
     }
     // The well: a sleeve inwards and its flat end.

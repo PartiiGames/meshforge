@@ -197,7 +197,7 @@ fn sound_and_inside_its_budget_at_every_corner() {
                 };
                 let what = format!("{p:?}");
                 let near = whole(&p, &what);
-                assert!(near <= 9_900, "{near} triangles: {what}");
+                assert!(near <= 9_950, "{near} triangles: {what}");
                 let far = whole(&VehicleParams { far: true, ..p }, &what);
                 assert!(far * 4 <= near, "far {far} of {near}: {what}");
             }

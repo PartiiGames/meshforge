@@ -10,6 +10,8 @@ use super::tub::{paint, trim, Tub, BLACK, CHROME, PLASTIC, WHITE};
 /// Middle of the lens patch in the atlas, pixels.
 const LENS: [f32; 2] = [at::LENS[0] + 44.0, at::LENS[1] + 22.0];
 
+const REFLECTOR: P3 = [0.34, 0.008, 0.006];
+
 const X: P3 = [1.0, 0.0, 0.0];
 const Y: P3 = [0.0, 1.0, 0.0];
 const Z: P3 = [0.0, 0.0, 1.0];
@@ -68,9 +70,14 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     };
     let look = paint("mirrors", Uv::Flat(at::PLAIN, 24.0));
     if l.far {
-        // Without its stalk: long enough to reach into the door.
-        let cm = add(add(cm, ax, -0.07), Y, -0.025);
-        b.block(cm, [ax, Y, az], [0.155, 0.05, 0.04], 0.0, look);
+        // Foot and pod in one: a drop that grows out of the door.
+        let ring = |u: f32, y: f32, k: f32| -> Vec<P3> {
+            [[0.0, 1.0], [0.9, 0.5], [0.9, -0.5], [0.0, -1.0], [-0.64, -0.75], [-0.64, 0.75]]
+                .iter()
+                .map(|q| add(add(add(cm, ax, u), Y, y + q[1] * 0.066 * k), az, q[0] * 0.075 * k))
+                .collect()
+        };
+        b.loft(&[ring(-0.23, -0.085, 0.35), ring(-0.055, 0.0, 1.0), ring(0.095, 0.0, 0.72)], look);
     } else {
         let rings = [
             pod(-0.100, 0.55, 0.60),
@@ -93,25 +100,15 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
             let ring = |z: f32, k: f32| -> Vec<P3> {
                 [[1.0f32, 0.45f32], [0.3, 1.0], [-1.0, 1.0], [-1.0, -1.0], [0.3, -1.0], [1.0, -0.45]]
                     .iter()
-                    .map(|q| [x + 0.022 * q[0].min(k), y + 0.014 * q[1] * k, z])
+                    .map(|q| [x + 0.027 * q[0].min(k), y + 0.018 * q[1] * k, z])
                     .collect()
             };
-            let ends = [ring(z - 0.085, 0.5), ring(z - 0.070, 1.0), ring(z + 0.070, 1.0), ring(z + 0.085, 0.5)];
+            let ends = [ring(z - 0.105, 0.5), ring(z - 0.088, 1.0), ring(z + 0.088, 1.0), ring(z + 0.105, 0.5)];
             b.loft(&ends, chrome("handles"));
         }
     }
     // Axles: a beam from hub to hub and a post up into the body.
     let hub = l.hub_y - l.lift;
-    for &z in &s.axle {
-        let top = l.s.floor + 0.08;
-        let (lo, hi) = (hub.min(top) - 0.02, hub.max(top) + 0.02);
-        b.cube(
-            [0.32, 0.5 * (lo + hi), z],
-            [0.05, 0.5 * (hi - lo), 0.05],
-            0.0,
-            trim("axles", BLACK),
-        );
-    }
     b.mirror_since(v0, f0);
 
     // On the middle plane.
@@ -119,6 +116,14 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     for &z in &s.axle {
         let path = [[-x1, hub, z], [x1, hub, z]];
         b.rod(&path, 0.032, l.n(8, 4), Y, trim("axles", BLACK));
+        let top = l.s.floor + 0.08;
+        let (lo, hi) = (hub.min(top) - 0.02, hub.max(top) + 0.02);
+        b.cube(
+            [0.0, 0.5 * (lo + hi), z],
+            [0.09, 0.5 * (hi - lo), 0.05],
+            0.0,
+            trim("axles", BLACK),
+        );
     }
     let plate = Look {
         mat: Mat::Trim,
@@ -170,11 +175,15 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     };
     tip(b, end - 0.030, 0.046, chrome("exhaust"));
     tip(b, end - 0.0325, 0.036, trim("exhaust", BLACK));
+    // Reflectors break up the bumper.
+    let (p, n) = t.at(t.col_at(0.60, 3.0, true), 3.0);
+    let u = norm(cross(Y, n));
+    b.block(p, [u, cross(n, u), n], [0.115, 0.016, 0.007], 0.0, trim("reflectors", REFLECTOR));
     // Two lenses in each headlight.
     let m = t.nose as f32 - 3.0;
-    for (s, r) in [(0.28f32, 0.040f32), (0.60, 0.036)] {
+    for (s, r) in [(0.27f32, 0.037f32), (0.57, 0.033)] {
         let (p, n) = t.at(m + 3.0 * s, 6.4);
-        let d = norm(add(n, Z, 0.8));
+        let d = norm(add(n, Z, 0.35));
         let u = norm(cross(Y, d));
         let v = cross(d, u);
         let ring = |z: f32, r: f32| -> Vec<P3> {
@@ -192,7 +201,7 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
             color: WHITE,
             uv: Uv::Given,
         };
-        b.loft(&[ring(-0.060, r), ring(-0.014, r), ring(-0.006, 0.7 * r)], glow);
+        b.loft(&[ring(-0.060, r), ring(-0.019, r), ring(-0.012, 0.7 * r)], glow);
         // The picture's lens, round its middle.
         for f in f1..b.faces.len() {
             let px = b.faces[f].v.iter().map(|&i| {

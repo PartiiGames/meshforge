@@ -103,6 +103,9 @@ pub(super) struct Face {
     pub look: Look,
     /// Atlas pixels per corner (with [`Uv::Given`]).
     pub px: Vec<P2>,
+    /// Two faces of different groups meet in a sharp edge, two of the same
+    /// group in a soft one, whatever their angle. 0: the angle decides.
+    pub group: u8,
 }
 
 /// One object's surface.
@@ -139,6 +142,7 @@ impl Shell {
                 v: u,
                 look,
                 px: Vec::new(),
+                group: 0,
             });
         }
     }
@@ -151,6 +155,7 @@ impl Shell {
                 ..look
             },
             px: px.to_vec(),
+            group: 0,
         });
     }
 
@@ -301,7 +306,13 @@ impl Shell {
                     .map(|&v| {
                         let mut n = [0.0f32; 3];
                         for &j in &at[v as usize] {
-                            if dot(unit[i], unit[j as usize]) > 0.64 {
+                            let g = self.faces[j as usize].group;
+                            let least = match (f.group, g) {
+                                (0, _) | (_, 0) => 0.64,
+                                (a, b) if a == b => 0.2,
+                                _ => continue,
+                            };
+                            if dot(unit[i], unit[j as usize]) > least {
                                 n = add(n, area[j as usize], 1.0);
                             }
                         }

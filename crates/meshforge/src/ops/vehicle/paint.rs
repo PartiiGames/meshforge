@@ -131,7 +131,7 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
     c.paint(r, |p| {
         let q = [(p[0] - r[0]) / r[2], (p[1] - r[1]) / r[3]];
         let mut v = 0.20 + 0.12 * q[1];
-        for (i, x) in [0.28, 0.60].into_iter().enumerate() {
+        for (i, x) in [0.27, 0.57].into_iter().enumerate() {
             let h = [0.12, 0.25];
             let e = rounded(q, [x, 0.36], h, 0.10) * 60.0;
             let dot = ((q[0] - x) * (q[0] - x) * 5.0 + (q[1] - 0.36) * (q[1] - 0.36)).sqrt();
@@ -224,7 +224,7 @@ fn side(c: &mut Canvas, l: &Lay) {
     let r = at::SIDE;
     let px = |z: f32, y: f32| l.side_px(z, y);
     let s = &l.s;
-    let low = s.floor + 0.115;
+    let low = s.floor + 0.085;
     let top = |z: f32| l.shoulder.at(z) + 0.02;
     let arch = |w: usize, t: f32| -> P2 {
         // A point on a circle a little outside the arch.
