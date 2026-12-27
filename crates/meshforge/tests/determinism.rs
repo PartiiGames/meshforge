@@ -1212,8 +1212,12 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
-    ("asset/kinds", 0, 0),
-    ("asset/textures", 0, 0),
+    // Every `asset` kind (positions, colours, UVs, normals, face materials,
+    // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds) and
+    // the prop maps: native with rayon and without measured equal (boat run
+    // i3 at f30a3cb); wasm32 checked against the same values by this test.
+    ("asset/kinds", 0x52800e29e6b1d430, 0x52800e29e6b1d430),
+    ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 
 fn expected(name: &str) -> Option<u64> {
