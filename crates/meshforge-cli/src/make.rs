@@ -717,7 +717,9 @@ impl Tries {
         t.commands = commands.to_vec();
         t.sent = Vec::new();
         t.seed = None;
-        let m = no_panic(|| (self.build)(&mut t)).ok();
+        // `make` keeps the panic's text to itself (see `no_panic`).
+        let build = std::panic::AssertUnwindSafe(|| (self.build)(&mut t).ok());
+        let m = std::panic::catch_unwind(build).ok().flatten();
         self.longest.set(self.longest.get().max(start.elapsed()));
         Some(m?.reply)
     }
