@@ -2062,7 +2062,7 @@ headless Blender 5.0.1 to within float rounding:
   cyclic Bezier starts at its last point, as in Blender). `curve_edit`
   updates it, renaming the curve too. The mesh needs edge loops along
   `axis` to bend. Example:
-  `{"type":"curve_deform","curve":"rail","axis":"z","stretch":true,"bounds":true}`.
+  `{"type":"curve_deform","curve":"swoosh","axis":"z","stretch":true,"bounds":true}`.
 - `lattice` spans `bounds_min`..`bounds_max` (default: the stage input's
   bounding box, so it follows earlier modifiers) with
   `resolution` points per axis, point `[i,j,k]` resting at
@@ -3875,29 +3875,29 @@ open curves stop at 4 x the width; `aligned` next to `free` is really
 aligned.
 
 ```json
-{"op":"curve_create","name":"rail","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}
+{"op":"curve_create","name":"swoosh","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}
 ```
 
 ```json
-{"op":"curve_edit","object":"rail","points":[{"index":1,"offset":[0,0.5,0]}]}
+{"op":"curve_edit","object":"swoosh","points":[{"index":1,"offset":[0,0.5,0]}]}
 ```
 
 ```json
-{"op":"curve_to_mesh","object":"rail","name":"horn","bevel_depth":0.1}
+{"op":"curve_to_mesh","object":"swoosh","name":"swoosh_horn","bevel_depth":0.1}
 ```
 
 A plate with a hole, 0.2 thick with a rounded rim:
 
 ```json
-{"op":"batch","commands":[
+[
   {"op":"curve_create","name":"washer","flat":true,"splines":[
     {"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},
     {"cyclic":true,"points":[[0.4,0,0],[0,0.4,0],[-0.4,0,0],[0,-0.4,0]]}]},
   {"op":"curve_to_mesh","object":"washer","extrude":0.08,"bevel_depth":0.02,"bevel_resolution":1}
-]}
+]
 ```
 
-Result of the first (with `curve`): `{"op":"curve_create","object":"rail","created_objects":["rail"],...,"curve":{"length":3.9,"spline_count":1,"splines":[{"type":"bezier","points":4,"length":3.9}],"twist":"minimum"}}`
+Result of the first (with `curve`): `{"op":"curve_create","object":"swoosh","created_objects":["swoosh"],...,"curve":{"length":3.9,"spline_count":1,"splines":[{"type":"bezier","points":4,"length":3.9}],"twist":"minimum"}}`
 (up to 16 splines are listed).
 
 Errors: `invalid_argument` names the entry (`splines[0].radius`,
@@ -4006,10 +4006,10 @@ with `per_glyph` all glyphs together count against `max_faces`).
 Text on an arch:
 
 ```json
-{"op":"batch","commands":[
+[
   {"op":"curve_create","name":"arch","splines":[{"points":[[-1,0,0],[0,0.6,0],[1,0,0]]}]},
   {"op":"create_text","text":"SALOON","name":"arch_sign","size":0.25,"depth":0.05,"curve":"arch"}
-]}
+]
 ```
 
 Result (582 bytes): `{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}`.

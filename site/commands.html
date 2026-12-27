@@ -1071,7 +1071,7 @@ Past an open end it goes on straight; on a cyclic curve it wraps (a
 cyclic Bezier starts at its last point, as in Blender). <code>curve_edit</code>
 updates it, renaming the curve too. The mesh needs edge loops along
 <code>axis</code> to bend. Example:
-<code>{"type":"curve_deform","curve":"rail","axis":"z","stretch":true,"bounds":true}</code>.</li>
+<code>{"type":"curve_deform","curve":"swoosh","axis":"z","stretch":true,"bounds":true}</code>.</li>
 <li><code>lattice</code> spans <code>bounds_min</code>..<code>bounds_max</code> (default: the stage input's
 bounding box, so it follows earlier modifiers) with
 <code>resolution</code> points per axis, point <code>[i,j,k]</code> resting at
@@ -2469,17 +2469,17 @@ caps and fills are separate pieces); a scale of 0 makes one tip vertex
 (Blender: by point index), and below 0 counts as 0; mitred corners of flat
 open curves stop at 4 x the width; <code>aligned</code> next to <code>free</code> is really
 aligned.</p>
-<pre><code>{"op":"curve_create","name":"rail","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}</code></pre>
-<pre><code>{"op":"curve_edit","object":"rail","points":[{"index":1,"offset":[0,0.5,0]}]}</code></pre>
-<pre><code>{"op":"curve_to_mesh","object":"rail","name":"horn","bevel_depth":0.1}</code></pre>
+<pre><code>{"op":"curve_create","name":"swoosh","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}</code></pre>
+<pre><code>{"op":"curve_edit","object":"swoosh","points":[{"index":1,"offset":[0,0.5,0]}]}</code></pre>
+<pre><code>{"op":"curve_to_mesh","object":"swoosh","name":"swoosh_horn","bevel_depth":0.1}</code></pre>
 <p>A plate with a hole, 0.2 thick with a rounded rim:</p>
-<pre><code>{"op":"batch","commands":[
+<pre><code>[
   {"op":"curve_create","name":"washer","flat":true,"splines":[
     {"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},
     {"cyclic":true,"points":[[0.4,0,0],[0,0.4,0],[-0.4,0,0],[0,-0.4,0]]}]},
   {"op":"curve_to_mesh","object":"washer","extrude":0.08,"bevel_depth":0.02,"bevel_resolution":1}
-]}</code></pre>
-<p>Result of the first (with <code>curve</code>): <code>{"op":"curve_create","object":"rail","created_objects":["rail"],...,"curve":{"length":3.9,"spline_count":1,"splines":[{"type":"bezier","points":4,"length":3.9}],"twist":"minimum"}}</code>
+]</code></pre>
+<p>Result of the first (with <code>curve</code>): <code>{"op":"curve_create","object":"swoosh","created_objects":["swoosh"],...,"curve":{"length":3.9,"spline_count":1,"splines":[{"type":"bezier","points":4,"length":3.9}],"twist":"minimum"}}</code>
 (up to 16 splines are listed).</p>
 <p>Errors: <code>invalid_argument</code> names the entry (<code>splines[0].radius</code>,
 <code>points[2].index</code>): lists that are not one entry per point, fields of
@@ -2570,10 +2570,10 @@ with <code>per_glyph</code> all glyphs together count against <code>max_faces</c
 <pre><code>{"op":"create_text","text":"WIN!","name":"title","per_glyph":true,"letter_spacing":0.1}</code></pre>
 <pre><code>{"op":"create_text","text":"Gift Shop","name":"plaque","size":0.2,"depth":0.04,"bevel":0.008,"bevel_segments":3}</code></pre>
 <p>Text on an arch:</p>
-<pre><code>{"op":"batch","commands":[
+<pre><code>[
   {"op":"curve_create","name":"arch","splines":[{"points":[[-1,0,0],[0,0.6,0],[1,0,0]]}]},
   {"op":"create_text","text":"SALOON","name":"arch_sign","size":0.25,"depth":0.05,"curve":"arch"}
-]}</code></pre>
+]</code></pre>
 <p>Result (582 bytes): <code>{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}</code>.
 <code>text.drawn</code> (the drawn characters in order) is sent only when it differs
 from the text without whitespace, i.e. when some characters are missing.</p>
