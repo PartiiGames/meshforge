@@ -159,7 +159,10 @@ fn open_lines_trim_or_extend() {
     )
     .unwrap();
     sound(&j, 4.0);
-    assert_eq!((counts(&j).0, r.new_vertices.len(), r.cut_edges.len()), (2, 2, 1));
+    assert_eq!(
+        (counts(&j).0, r.new_vertices.len(), r.cut_edges.len()),
+        (2, 2, 1)
+    );
     let mut e = grid(8);
     let o = KnifeProjectOptions {
         ends: KnifeEnds::Extend,
@@ -173,7 +176,7 @@ fn open_lines_trim_or_extend() {
     let mut m = grid(2);
     let before = m.clone();
     let r = knife_surface(&mut m, &short, &KnifeOptions::default()).unwrap();
-    assert_eq!((r.trimmed, r.split_faces), (2, 0));
+    assert_eq!((r.trimmed, r.split_faces), (1, 0));
     assert_eq!(m, before);
     let o = KnifeOptions {
         ends: KnifeEnds::Extend,
@@ -463,6 +466,45 @@ fn refusals_leave_the_mesh() {
     assert_eq!(m, before);
 }
 
+/// Loose arms and the stem they share go; a corner a hair past an edge
+/// leaves no trace.
+#[test]
+fn loose_branches_and_stubs() {
+    let mut m = grid(1);
+    // Up into the face, then to and fro: a T hanging on the lower edge.
+    let t = [
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.4, 0.0, 0.0],
+        [-0.4, 0.0, 0.0],
+    ];
+    let o = KnifeProjectOptions {
+        closed: false,
+        ..DOWN
+    };
+    let r = knife_project(&mut m, &t, &o).unwrap();
+    sound(&m, 4.0);
+    assert_eq!((m.num_faces(), r.split_faces, r.skipped), (1, 0, 0));
+    assert!(r.cut_edges.is_empty(), "{r:?}");
+    assert!(r.trimmed > 0);
+    for ends in [KnifeEnds::Trim, KnifeEnds::Join] {
+        let mut m = grid(2);
+        // Corners 2e-5 past the line x = 0 (the threshold is 1.4e-5).
+        let p = [[-0.5, 0.08, 0.0], [2e-5, 0.1, 0.0], [-0.5, 0.12, 0.0]];
+        let r = knife_project(&mut m, &p, &KnifeProjectOptions { ends, ..DOWN }).unwrap();
+        sound(&m, 4.0);
+        assert_eq!((r.trimmed, r.skipped), (0, 0), "{ends:?}");
+        for e in m.edges() {
+            let h = e.halfedge(0);
+            let (a, b) = (m.position(m.from_vertex(h)), m.position(m.to_vertex(h)));
+            assert!(
+                crate::math::length(crate::math::sub(a, b)) > 1e-3,
+                "{ends:?}"
+            );
+        }
+    }
+}
+
 /// Random polylines over random surfaces: always valid, the surface's area
 /// and shape kept.
 #[test]
@@ -488,7 +530,8 @@ fn random_cuts_keep_the_surface() {
             }
             let o = KnifeProjectOptions {
                 closed: cut != 1,
-                ends: [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join][(round as usize / 3) % 3],
+                ends: [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join]
+                    [(round as usize / 3) % 3],
                 ..DOWN
             };
             skipped += knife_project(&mut m, &p, &o).unwrap().skipped;

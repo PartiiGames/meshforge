@@ -588,20 +588,34 @@ fn cut_face(
     let mut used = vec![false; edges.len()];
     let mut degree: Vec<u32> = adj.iter().map(|x| x.len() as u32).collect();
     for i in n..pts.len() {
-        if adj[i].len() != 1 || ends == KnifeEnds::Join {
+        if adj[i].len() != 1 || degree[i] != 1 {
             continue;
         }
-        res.trimmed += 1;
-        let mut at = i;
-        while at >= n && degree[at] == 1 {
-            let &(b, k) = adj[at]
+        // The loose part up to a branch or the mesh.
+        let (mut at, mut run, mut len) = (i, Vec::new(), 0.0);
+        while at >= n && (at == i || degree[at] == 2) {
+            let last = run.last().copied();
+            let Some(&(b, k)) = adj[at]
                 .iter()
-                .find(|x| !used[x.1 as usize])
-                .expect("one edge left");
-            used[k as usize] = true;
-            degree[at] = 0;
-            degree[b as usize] -= 1;
+                .find(|x| !used[x.1 as usize] && Some(x.1) != last)
+            else {
+                break;
+            };
+            len += len2(sub2(pts[at], pts[b as usize]));
+            run.push(k);
             at = b as usize;
+        }
+        // A corner a hair past an edge leaves a stub: not an end of the
+        // line, and never worth keeping.
+        let stub = len <= 8.0 * eps;
+        if ends == KnifeEnds::Join && !stub {
+            continue;
+        }
+        res.trimmed += usize::from(!stub);
+        for k in run {
+            used[k as usize] = true;
+            degree[edges[k as usize].0 as usize] -= 1;
+            degree[edges[k as usize].1 as usize] -= 1;
         }
     }
     let mut kept = used.iter().map(|&u| !u);

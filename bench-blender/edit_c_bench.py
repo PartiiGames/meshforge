@@ -173,6 +173,25 @@ class Proportional(_VertsOp):
             proportional_size=float(self.p["radius"]),
             use_proportional_connected=bool(self.p.get("connected", False))), "translate")
 
+    def finish(self):
+        if self.case["input"]["generator"] != "grid":
+            return super().finish()
+        # On a flat grid the way over the surface is the straight line: the
+        # exact result is known.
+        if self.obj.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        q, p = (np.empty(len(me.vertices) * 3, dtype=np.float32) for me in (self.base, self.obj.data))
+        self.base.vertices.foreach_get("co", q)
+        self.obj.data.vertices.foreach_get("co", p)
+        q, p = q.reshape(-1, 3).astype(np.float64), p.reshape(-1, 3).astype(np.float64)
+        d = np.linalg.norm(q - q[self.ids()[0]], axis=1)
+        s = np.maximum(1.0 - d / float(self.p["radius"]), 0.0)
+        w = s * s * (3.0 - 2.0 * s)
+        e = p - q - w[:, None] * np.array(self.p["translate"], dtype=np.float64)
+        c, extra = super().finish()
+        extra["flat_err_max"] = float(np.abs(e).max())
+        return c, extra
+
 
 def outline(p):
     """The cutter's outline points in X and Y."""
@@ -261,7 +280,18 @@ class BridgeChains(eb._BoundaryOp):
 
 
 class BridgeCurve(eb._BoundaryOp):
-    impl = "bpy.ops.mesh.bridge_edge_loops (boundary edges selected; interpolation PATH, smoothness 1)"
+    """Only the two rims at the bend are selected (z = 0 and x = 0)."""
+
+    impl = "bpy.ops.mesh.bridge_edge_loops (the two rims at the bend selected; interpolation PATH, smoothness 1)"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bm = bmesh.from_edit_mesh(self.obj.data)
+        for e in bm.edges:
+            if e.select and not (all(abs(v.co.z) < 1e-6 for v in e.verts) or all(abs(v.co.x) < 1e-6 for v in e.verts)):
+                e.select_set(False)
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(self.obj.data)
 
     def run(self):
         _bridge(self.p)

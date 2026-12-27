@@ -9,7 +9,7 @@ use meshforge::attr::{AttrData, AttrDomain, MATERIAL, UV0};
 use meshforge::ops::{
     bridge_chains, bridge_loops, edge_slide, knife_project, knife_surface, limited_dissolve_with,
     proportional_transform, proportional_weights, vertex_slide, BridgeCurve, BridgeOptions,
-    Delimit, EdgeSlideOptions, Falloff, KnifeEnds, KnifeOptions, KnifeProjectOptions,
+    Delimit, EdgeSlideOptions, Falloff, KnifeEnds, KnifeOptions, KnifeProjectOptions, SlideError,
     VertexSlideOptions, WeightedTransform,
 };
 use meshforge::{HalfEdgeId, Mesh, VertId};
@@ -137,8 +137,14 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
     Ok(match op {
         "edge_slide" => {
             let (n, k) = (u(&q, "n")?, u(&p, "every")?);
+            let minus: Vec<u32> = p["minus_x_columns"]
+                .as_array()
+                .ok_or("minus_x_columns missing")?
+                .iter()
+                .filter_map(|x| x.as_u64().map(|x| x as u32))
+                .collect();
             (
-                "meshforge::ops::edge_slide (corner layers carried)".into(),
+                "meshforge::ops::edge_slide, one call per side (corner layers carried)".into(),
                 Box::new(move |mut m| {
                     planar_uvs(&mut m)?;
                     let es: Vec<HalfEdgeId> = (0..=n)
@@ -147,14 +153,24 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
                         .map(|a| m.find_halfedge(VertId::new(a), VertId::new(a + n + 1)))
                         .collect::<Option<_>>()
                         .ok_or("missing edge")?;
-                    let opts = EdgeSlideOptions {
-                        factor,
-                        toward: Some([1.0, 0.0, 0.0]),
-                        ..Default::default()
-                    };
-                    let (t, r) = timed(|| edge_slide(&mut m, &es, &opts));
-                    let r = r.map_err(|e| e.to_string())?;
-                    let x = json!({"moved": r.moved.len(), "uv_drift_max": uv_drift(&m)});
+                    // The sides Blender takes: -X for the columns listed.
+                    let (left, right): (Vec<_>, Vec<_>) = es
+                        .into_iter()
+                        .partition(|&h| minus.contains(&(m.from_vertex(h).raw() % (n + 1))));
+                    let (t, r) = timed(|| {
+                        let mut moved = 0;
+                        for (es, x) in [(&left, -1.0), (&right, 1.0)] {
+                            let opts = EdgeSlideOptions {
+                                factor,
+                                toward: Some([x, 0.0, 0.0]),
+                                ..Default::default()
+                            };
+                            moved += edge_slide(&mut m, es, &opts)?.moved.len();
+                        }
+                        Ok::<_, SlideError>(moved)
+                    });
+                    let moved = r.map_err(|e| e.to_string())?;
+                    let x = json!({"moved": moved, "uv_drift_max": uv_drift(&m)});
                     Ok((t, m, x))
                 }),
             )
@@ -166,11 +182,11 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
                 Box::new(move |mut m| {
                     planar_uvs(&mut m)?;
                     let on = |i: &u32| i % k == k / 2;
-                    // Towards -y, the edge Blender picks here.
+                    // Towards +X, the edge Blender picks here.
                     let vs: Vec<(VertId, VertId)> = (0..n)
                         .filter(on)
                         .flat_map(|j| (0..n).filter(on).map(move |i| j * (n + 1) + i))
-                        .map(|a| (VertId::new(a), VertId::new(a - n - 1)))
+                        .map(|a| (VertId::new(a), VertId::new(a + 1)))
                         .collect();
                     let opts = VertexSlideOptions {
                         factor,
@@ -207,15 +223,35 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
             };
             let radius = f(&p, "radius", 1.0) as f32;
             let connected = p["connected"] == true;
+            let flat = input["generator"] == "grid";
             (
                 "meshforge::ops::{proportional_weights, proportional_transform}".into(),
                 Box::new(move |mut m| {
+                    let start: Vec<[f32; 3]> = if flat { m.positions().to_vec() } else { vec![] };
                     let (t, n) = timed(|| {
                         let w = proportional_weights(&m, &ids, radius, Falloff::Smooth, connected);
                         proportional_transform(&mut m, &w, &by);
                         w.len()
                     });
-                    Ok((t, m, json!({ "touched": n })))
+                    let mut x = json!({ "touched": n });
+                    if flat {
+                        // On a flat grid the way over the surface is the
+                        // straight line: the exact result is known.
+                        let c = start[ids[0].index()];
+                        let mut worst = 0.0f64;
+                        for v in m.vertices() {
+                            let (p, q) = (m.position(v), start[v.index()]);
+                            let d = ((q[0] - c[0]) as f64).hypot((q[1] - c[1]) as f64);
+                            let s = (1.0 - d / radius as f64).max(0.0);
+                            let w = s * s * (3.0 - 2.0 * s);
+                            for k in 0..3 {
+                                let e = p[k] as f64 - q[k] as f64 - w * by.translate[k] as f64;
+                                worst = worst.max(e.abs());
+                            }
+                        }
+                        x["flat_err_max"] = json!(worst);
+                    }
+                    Ok((t, m, x))
                 }),
             )
         }
@@ -317,8 +353,19 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
                 ),
                 Box::new(move |mut m| {
                     let (t, r) = timed(|| {
-                        let [a, b] = two_loops(&m)?;
-                        bridge_loops(&mut m, a[0], b[0], &opts).map_err(|e| e.to_string())
+                        let (a, b) = if merge {
+                            let [a, b] = two_loops(&m)?;
+                            (a[0], b[0])
+                        } else {
+                            // The rims at the bend: z = 0 and x = 0.
+                            let l = m.boundary_loops();
+                            let rim = |k: usize| {
+                                let on = |h: &HalfEdgeId| m.position(m.from_vertex(*h))[k] == 0.0;
+                                l.iter().find(|l| l.iter().all(on)).map(|l| l[0])
+                            };
+                            (rim(2).ok_or("no rim A")?, rim(0).ok_or("no rim B")?)
+                        };
+                        bridge_loops(&mut m, a, b, &opts).map_err(|e| e.to_string())
                     });
                     let r = r?;
                     if merge {

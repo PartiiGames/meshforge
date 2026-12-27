@@ -104,7 +104,7 @@ pub struct KnifeResult {
     pub inside: Vec<FaceId>,
     /// Faces that were split.
     pub split_faces: usize,
-    /// Loose ends trimmed.
+    /// Loose parts of the line trimmed.
     pub trimmed: usize,
     /// Pieces of the line that could not be cut (faces without area,
     /// outlines that touch themselves).
