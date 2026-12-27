@@ -205,6 +205,32 @@ fn sound_and_inside_its_budget_at_every_corner() {
     }
 }
 
+/// The roof is one sheet: no face of it looks down. A fold at its corners
+/// keeps the shell closed but shows as a dark crack.
+#[test]
+fn the_roof_does_not_fold() {
+    let mut bad = Vec::new();
+    for i in 0..18 {
+        let at = |k: usize, j: usize| [ENDS[k][0], 1.0, ENDS[k][1]][j];
+        let p = VehicleParams {
+            far: i >= 9,
+            ..with(VehicleStyle::Car, 1.0, at(1, i % 3), at(2, i / 3 % 3))
+        };
+        let (l, o) = (lay(&p), vehicle(&p).unwrap().remove(0));
+        for (f, t) in o.faces.iter().zip(&o.face_tag) {
+            let q = |k: usize| o.positions[f[k] as usize];
+            if o.tags[*t as usize] != "roof" || (0..f.len()).any(|k| q(k)[1] < l.roof() - 0.0455) {
+                continue;
+            }
+            let n = (1..f.len() - 1).map(|k| cross(sub(q(k), q(0)), sub(q(k + 1), q(0)))[1]);
+            if n.clone().any(|y| y <= 0.0) {
+                bad.push((i, q(0)));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} folded faces: {:?}", bad.len(), &bad[..bad.len().min(4)]);
+}
+
 #[test]
 fn any_size_and_place() {
     for length in VEHICLE_LENGTH.into_iter().chain([4.6]) {
