@@ -88,8 +88,11 @@ struct Lens {
 
 impl Lens {
     fn new(l: &Layout, gain: f32) -> Lens {
+        // A big head already gets its share; magnified too, it would leave
+        // the legs a handful of triangles.
         let s = l.head.s;
-        Lens { c: l.head.to_body([0.0, 0.03, 0.17]), gain, r: [0.24 * s, 0.70 * s] }
+        let gain = (gain * 1.2 / s).clamp(1.0, gain);
+        Lens { c: l.head.to_body([0.0, 0.03, 0.17]), gain, r: [0.24 * s, 0.24 * s + 0.50] }
     }
     fn apply(&self, p: Vec3) -> Vec3 {
         let d = sub(p, self.c);
@@ -484,6 +487,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
         let foot = |r: std::ops::Range<usize>| if p[1] < 0.2 { r.map(d).fold(f32::MAX, f32::min) } else { f32::MAX };
         let limb = [d(l.parts.limbs[0]).min(foot(f0..fm)), d(l.parts.limbs[1]).min(foot(fm..f1))];
         let mass = [d(l.parts.masses[0]).min(limb[0]), d(l.parts.masses[1]).min(limb[1])];
+        let chest = d(0);
         // Tail hair beside a leg belongs to the tail.
         let on_tail = step(-0.004, 0.012, mass[1] - (l.parts.tail.0..l.parts.tail.1).map(d).fold(f32::MAX, f32::min));
         let mut row = vec![0.0f32; nj];
@@ -496,7 +500,9 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
                 1.0
             } else {
                 let i = limb_no as usize - 1;
-                let near = if low { step(0.040, 0.004, limb[i]) } else { step(0.075, 0.005, mass[i]) };
+                // Chest skin beside the leg stays with the chest, also where
+                // a deep chest hangs below the elbow.
+                let near = if low { step(0.040, 0.004, limb[i]) * step(-0.005, 0.030, chest - limb[i]) } else { step(0.075, 0.005, mass[i]) };
                 near * step(-0.02, 0.02, p[0] * side)
             };
             let x = if limb_no == 0 {
@@ -548,7 +554,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
         }
     }
     // More passes where weights were moved: that border is the sharpest.
-    for pass in 0..14 {
+    for pass in 0..18 {
         w = map_n(w.len(), |v| {
             if near[v].is_empty() || (pass >= 3 && !border[v]) {
                 return w[v].clone();

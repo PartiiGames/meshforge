@@ -71,15 +71,22 @@ fn mesh_faults(m: &Mesh, height: f32) -> Vec<String> {
 fn inside_out(s: &AnimalSpec, o: &AnimalOutput) -> Vec<String> {
     let l = layout::layout(&s.validated().unwrap().0);
     let mut bad = Vec::new();
+    let mut n_bad = 0;
     for t in o.mesh.to_triangles() {
         let p = t.map(|i| scale(o.mesh.positions()[i as usize], 1.0 / l.unit));
         let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
         let mid = scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
-        let n = l.field.normal(mid, NORMAL_STEP);
+        let n = l.field.normal(l.field.project(mid, 4, NORMAL_STEP), NORMAL_STEP);
         let eye = [l.eye.0, [-l.eye.0[0], l.eye.0[1], l.eye.0[2]]].iter().any(|&e| length(sub(mid, e)) < 1.05 * l.eye.1);
         if !eye && length(c) > 2e-6 && dot(normalize(c), n) < -0.3 {
-            bad.push(format!("inside out at {mid:.3?} size {:.1e}", length(c)));
+            n_bad += 1;
+            if n_bad <= 2 {
+                bad.push(format!("inside out at {mid:.3?} size {:.1e}", length(c)));
+            }
         }
+    }
+    if n_bad > 2 {
+        bad.push(format!("{n_bad} inside out in all"));
     }
     bad
 }
@@ -256,7 +263,7 @@ fn random_mixes() {
         s.ear_shape = Some(EarShape::ALL[next() as usize % EarShape::ALL.len()]);
         s.pattern = Some(CoatPattern::ALL[next() as usize % CoatPattern::ALL.len()]);
         s.seed = next();
-        v.push((format!("mix {i} {s:?}"), s));
+        v.push((format!("mix {i} {}", s.species.name()), s));
     }
     check_all(v);
 }

@@ -102,8 +102,8 @@ const DOG: Table = Table {
     fore: &[
         [0.105, 0.700, 0.405, 0.056, 0.083],
         [0.112, 0.600, 0.365, 0.056, 0.080],
-        [0.112, 0.515, 0.318, 0.048, 0.066],
-        [0.108, 0.400, 0.334, 0.040, 0.046],
+        [0.112, 0.515, 0.313, 0.048, 0.073],
+        [0.108, 0.400, 0.336, 0.039, 0.042],
         [0.104, 0.270, 0.342, 0.032, 0.034],
         [0.103, 0.195, 0.348, 0.040, 0.043],
         [0.103, 0.125, 0.358, 0.033, 0.033],
@@ -135,13 +135,13 @@ const DOG: Table = Table {
         muzzle: &[
             [0.115, -0.004, 0.072, 0.056],
             [0.175, -0.013, 0.068, 0.056],
-            [0.225, -0.015, 0.064, 0.055],
-            [0.260, -0.014, 0.057, 0.048],
+            [0.215, -0.015, 0.064, 0.055],
+            [0.246, -0.014, 0.057, 0.048],
         ],
-        jaw: &[[0.08, -0.050, 0.060, 0.036], [0.165, -0.062, 0.050, 0.026], [0.232, -0.060, 0.040, 0.021]],
-        flews: Some(([0.034, -0.040, 0.212], [0.036, 0.034, 0.052])),
+        jaw: &[[0.08, -0.050, 0.060, 0.036], [0.165, -0.062, 0.050, 0.026], [0.219, -0.060, 0.040, 0.021]],
+        flews: Some(([0.034, -0.040, 0.202], [0.036, 0.034, 0.050])),
         square: 0.40,
-        nose: ([0.0, 0.013, 0.292], [0.034, 0.022, 0.022]),
+        nose: ([0.0, 0.013, 0.277], [0.034, 0.022, 0.022]),
         eye: ([0.054, 0.060, 0.166], 0.0300),
         gaze: 19.0,
         lids: true,
@@ -388,6 +388,10 @@ const HORSE: Table = Table {
     mane: true,
     legs: [1.16, 1.36],
 };
+
+/// Blend between locks of hair: wide enough for the extraction grid to
+/// follow the crease (narrower ones fold).
+const LOCK_BLEND: f32 = 0.016;
 
 /// Indices of the parts the coat looks at.
 #[derive(Clone, Copy, Debug, Default)]
@@ -769,7 +773,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                     Station { c: add(c, add(out, drift)), ru: w, rv: th }
                 })
                 .collect();
-            prims.push(Prim::sweep(&st, d, 0.0, 0.8, 0.006, true));
+            prims.push(Prim::sweep(&st, d, 0.0, 0.8, LOCK_BLEND, true));
         }
         for (lx, l, mirrored) in [(0.0f32, 1.0f32, false), (0.026, 0.72, true)] {
             let lock = [
@@ -778,7 +782,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 Station { c: head.to_body([lx * 1.15, 0.082, 0.125 * l]), ru: 0.018 * hs, rv: 0.014 * hs },
                 Station { c: head.to_body([lx * 0.9, 0.070, 0.180 * l]), ru: 0.009 * hs, rv: 0.010 * hs },
             ];
-            prims.push(Prim::sweep(&lock, x, 0.0, 0.8, 0.006, mirrored));
+            prims.push(Prim::sweep(&lock, x, 0.0, 0.8, LOCK_BLEND, mirrored));
         }
         (first, prims.len())
     });
@@ -840,7 +844,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                     Station { c: add(c, [fx * out, 0.0, fz * out]), ru: r, rv: r }
                 })
                 .collect();
-            prims.push(Prim::sweep(&st, x, 0.0, 0.8, 0.007, mirrored));
+            prims.push(Prim::sweep(&st, x, 0.0, 0.8, LOCK_BLEND, mirrored));
         }
     }
     let tail = (tail, prims.len());
