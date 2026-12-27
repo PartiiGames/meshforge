@@ -65,21 +65,25 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
     } else {
         LEVELS.to_vec()
     };
+    // Rear and front `z` at a share of the height.
+    let ends = |t: f32| {
+        let bow = 4.0 * t.max(0.0) * (1.0 - t);
+        (
+            lerp(s.belt_z[0], s.roof_z[0], t) - BOW[1] * bow,
+            lerp(s.belt_z[1], s.roof_z[1], t) + BOW[0] * bow,
+        )
+    };
+    let (lf, lr) = (0.23f32, 0.24f32);
     let grid: Vec<Vec<P3>> = levels
         .iter()
         .map(|&[t, _]| {
-            let bow = 4.0 * t.max(0.0) * (1.0 - t);
             let half = lerp(s.belt_half, s.roof_half, t);
-            let (zr, zf) = (
-                lerp(s.belt_z[0], s.roof_z[0], t) - BOW[1] * bow,
-                lerp(s.belt_z[1], s.roof_z[1], t) + BOW[0] * bow,
-            );
-            let (lf, lr) = (0.23, 0.24);
+            let (zr, zf) = ends(t);
+            let (a, e) = (zf - lf, zr + lr);
             let mut plan: Vec<P2> = quarter(half, lf, 2.9, nq)
                 .iter()
                 .map(|p| [p[0], zf - lf + p[1]])
                 .collect();
-            let (a, e) = (zf - lf, zr + lr);
             plan.extend(side[1..].iter().map(|q| [half, lerp(a, e, q[0])]));
             plan.extend(
                 quarter(half, lr, 2.9, nq)
@@ -94,14 +98,15 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
                 .enumerate()
                 .map(|(i, (p, o))| {
                     // The glass keeps to its outline: its rows bend with it.
-                    let t = match side.get(i.wrapping_sub(nq)) {
-                        Some(&[_, b, h]) if t >= low && t <= high => {
-                            lerp(b, h, (t - low) / (high - low))
+                    let (mut t, mut p) = (t, *p);
+                    if let Some(&[q, b, h]) = side.get(i.wrapping_sub(nq)) {
+                        if t >= low && t <= high {
+                            t = lerp(b, h, (t - low) / (high - low));
+                            let (zr, zf) = ends(t);
+                            let x = lerp(s.belt_half, s.roof_half, t);
+                            p = [x, lerp(zf - lf, zr + lr, q)];
                         }
-                        _ => t,
-                    };
-                    let half1 = lerp(s.belt_half, s.roof_half, t);
-                    let p = [p[0] * half1 / half, p[1]];
+                    }
                     let inset = poly(&LEVELS, t);
                     let x = p[0] - o[0] * inset;
                     // The roof bends in more at its front and back edge.

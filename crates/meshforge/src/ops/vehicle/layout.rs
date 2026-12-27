@@ -118,7 +118,7 @@ pub(super) fn car() -> Style {
             [0.900, 0.05, 0.720],
             [0.940, 0.07, 0.500],
         ],
-        glass_far: vec![0, 1, 3, 4, 8, 10],
+        glass_far: vec![0, 3, 4, 8, 10],
         posts: vec![3, 6],
         doors: vec![0.86, -0.16, -1.08],
     }
