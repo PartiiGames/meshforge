@@ -6,7 +6,7 @@
 
 use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::Mesh;
-use crate::weights::bvh::Bvh;
+use crate::weights::bvh::{Bvh, PairBoxes};
 
 pub(super) struct WrapTarget {
     /// Ray hits this close to the origin count as on the surface.
@@ -20,6 +20,8 @@ pub(super) struct WrapTarget {
     start: Vec<u32>,
     ring: Vec<u32>,
     bvh: Bvh,
+    /// The BVH's child boxes for its paired box test.
+    pairs: PairBoxes,
 }
 
 /// Barycentrics at most this small put a point on an edge or a vertex.
@@ -115,6 +117,7 @@ impl WrapTarget {
         // Built on the clock of every evaluation: spread it over the
         // threads (the same tree at any threshold).
         let bvh = Bvh::new_par(&pos, &tris, 2048);
+        let pairs = bvh.pair_boxes();
         // The on-surface tolerance: 1e-6 of the target's size, or of its
         // largest coordinate when it sits far from the origin (f32
         // rounding grows with the coordinates, not with the size).
@@ -134,6 +137,7 @@ impl WrapTarget {
             start,
             ring,
             bvh,
+            pairs,
         })
     }
 
@@ -223,7 +227,7 @@ impl WrapTarget {
         // A vertex on the surface (within rounding) hits it at t = 0 in
         // either direction, so it stays instead of being cast through.
         let eps = self.eps;
-        let h = self.bvh.intersect_closest_padded(o, d, -eps, t_max)?;
+        let h = self.bvh.intersect_closest_padded_pairs(&self.pairs, o, d, -eps, t_max)?;
         if cull_front || cull_back {
             let front = dot(self.face_n[h.tri as usize], d) < 0.0;
             if (front && cull_front) || (!front && cull_back) {

@@ -677,19 +677,26 @@ fn profile_bench_rows() {
         per(0), per(1), per(2), per(3), per(4)
     );
     // The walks agree bit for bit on these rays (normals and an axis).
-    let hb = |h: Option<crate::weights::bvh::RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
+    use crate::weights::bvh::{Bvh, RayHit};
+    let pairs = bvh.pair_boxes();
+    eprintln!("PROFILE pair boxes: {} KiB for {} triangles", pairs.memory_bytes() / 1024, tris.len());
+    let hb = |h: Option<RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
     for v in 0..ps.len() {
         for d in [scale(nr[v], -1.0), [0.0, 0.0, -1.0]] {
             let r = hb(bvh.intersect_closest_padded_ref(ps[v], d, -1e-6, inf));
             assert_eq!(r, hb(bvh.intersect_closest_padded(ps[v], d, -1e-6, inf)), "vertex {v}");
             assert_eq!(r, hb(bvh.intersect_closest_padded_serial_leaf(ps[v], d, -1e-6, inf)), "vertex {v}");
+            assert_eq!(r, hb(bvh.intersect_closest_padded_pairs(&pairs, ps[v], d, -1e-6, inf)), "vertex {v}");
+            assert_eq!(r, hb(bvh.intersect_closest_padded_pairs_serial_leaf(&pairs, ps[v], d, -1e-6, inf)), "vertex {v}");
         }
     }
-    type Walk = fn(&crate::weights::bvh::Bvh, Point3, crate::math::Vec3, f32, f32) -> Option<crate::weights::bvh::RayHit>;
-    let walks: [(&str, Walk); 3] = [
-        ("old walk", crate::weights::bvh::Bvh::intersect_closest_padded_ref),
-        ("new walk, leaf one by one", crate::weights::bvh::Bvh::intersect_closest_padded_serial_leaf),
-        ("new walk", crate::weights::bvh::Bvh::intersect_closest_padded),
+    type Walk<'a> = Box<dyn Fn(&Bvh, Point3, crate::math::Vec3, f32, f32) -> Option<RayHit> + Sync + 'a>;
+    let walks: [(&str, Walk); 5] = [
+        ("old walk", Box::new(|b: &Bvh, o, d, a, z| b.intersect_closest_padded_ref(o, d, a, z))),
+        ("new walk, leaf one by one", Box::new(|b: &Bvh, o, d, a, z| b.intersect_closest_padded_serial_leaf(o, d, a, z))),
+        ("new walk", Box::new(|b: &Bvh, o, d, a, z| b.intersect_closest_padded(o, d, a, z))),
+        ("pair walk, leaf one by one", Box::new(|b: &Bvh, o, d, a, z| b.intersect_closest_padded_pairs_serial_leaf(&pairs, o, d, a, z))),
+        ("pair walk", Box::new(|b: &Bvh, o, d, a, z| b.intersect_closest_padded_pairs(&pairs, o, d, a, z))),
     ];
     for (name, w) in walks {
         let k: &'static str = Box::leak(format!("rays ({name}), 4 threads").into_boxed_str());

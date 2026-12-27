@@ -312,10 +312,70 @@ impl Bvh {
     ) -> Option<RayHit> {
         let inv = dir.map(|x| 1.0 / x);
         if inv.iter().any(|x| x.is_infinite()) {
-            self.walk_padded::<false, true>(origin, dir, t_min, t_max)
+            self.walk_padded::<false, true, false>(origin, dir, t_min, t_max, None)
         } else {
-            self.walk_padded::<true, true>(origin, dir, t_min, t_max)
+            self.walk_padded::<true, true, false>(origin, dir, t_min, t_max, None)
         }
+    }
+
+    /// The child boxes of each interior node in the lanes of one paired
+    /// box test, for [`intersect_closest_padded_pairs`](Self::intersect_closest_padded_pairs).
+    /// Empty where that test is not built (other than x86_64 and aarch64,
+    /// which have 4-lane SIMD in their baseline).
+    #[cfg(feature = "modifiers")]
+    pub(crate) fn pair_boxes(&self) -> PairBoxes {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let w = self
+                .nodes
+                .iter()
+                .map(|n| {
+                    let mut p = PairNode { lanes: [[0.0; 4]; 3] };
+                    if n.count == 0 {
+                        let (l, r) = (&self.nodes[n.first as usize], &self.nodes[n.first as usize + 1]);
+                        for k in 0..3 {
+                            p.lanes[k] = [l.min[k], r.min[k], l.max[k], r.max[k]];
+                        }
+                    }
+                    p
+                })
+                .collect();
+            PairBoxes { w }
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        PairBoxes {}
+    }
+
+    /// [`intersect_closest_padded`](Self::intersect_closest_padded), the
+    /// same bits, testing both children of a node in one pass over
+    /// `pairs` ([`pair_boxes`](Self::pair_boxes) of this tree) when the ray
+    /// allows it: a finite origin, a direction with no zero (or tiny)
+    /// component and no NaN in the range. Then no box value can be NaN, so
+    /// vector min/max give the scalar test's values (up to the sign of a
+    /// zero, which no comparison or `abs` below sees).
+    #[cfg(feature = "modifiers")]
+    pub(crate) fn intersect_closest_padded_pairs(
+        &self,
+        pairs: &PairBoxes,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<RayHit> {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let inv = dir.map(|x| 1.0 / x);
+            if pairs.w.len() == self.nodes.len()
+                && origin.iter().chain(&inv).all(|x| x.is_finite())
+                && !t_min.is_nan()
+                && !t_max.is_nan()
+            {
+                return self.walk_padded::<true, true, true>(origin, dir, t_min, t_max, Some(pairs));
+            }
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let _ = pairs;
+        self.intersect_closest_padded(origin, dir, t_min, t_max)
     }
 
     /// The padded walk of [`traverse_ray`](Self::traverse_ray) (`PAD`,
@@ -326,19 +386,26 @@ impl Bvh {
     ///   `u`, `w` do not depend on the best hit so far), then accepted in
     ///   leaf order against the best `t`, as the one-by-one tests do;
     /// - a node popped with the best `t` unchanged since it was pushed is
-    ///   not tested again (the same test gave Some then).
+    ///   not tested again (the same test gave Some then);
+    /// - `PAIR` (x86_64 or aarch64, `FINITE`, `pairs` given, no NaN in the
+    ///   ray: see [`intersect_closest_padded_pairs`](Self::intersect_closest_padded_pairs)):
+    ///   both children's boxes are tested in one 4-lane pass.
     #[cfg(feature = "modifiers")]
-    fn walk_padded<const FINITE: bool, const BATCH: bool>(
+    #[allow(unused_variables)]
+    fn walk_padded<const FINITE: bool, const BATCH: bool, const PAIR: bool>(
         &self,
         o: Point3,
         d: Vec3,
         t_min: f32,
         t_max: f32,
+        pairs: Option<&PairBoxes>,
     ) -> Option<RayHit> {
         if self.nodes.is_empty() {
             return None;
         }
         let inv = d.map(|x| 1.0 / x);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let (pw, pr) = (pairs.map_or(&[][..], |p| &p.w[..]), PairRay::new(o, inv));
         let test = |n: &Node, t_far: f32| {
             if FINITE {
                 slab_pad_finite(n, o, inv, t_min, t_far)
@@ -395,8 +462,14 @@ impl Bvh {
                 }
             } else {
                 let (l, r) = (node.first, node.first + 1);
-                let tl = test(&self.nodes[l as usize], t_far);
-                let tr = test(&self.nodes[r as usize], t_far);
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                let (tl, tr) = if PAIR {
+                    pr.test(&pw[ni as usize], t_min, t_far)
+                } else {
+                    (test(&self.nodes[l as usize], t_far), test(&self.nodes[r as usize], t_far))
+                };
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+                let (tl, tr) = (test(&self.nodes[l as usize], t_far), test(&self.nodes[r as usize], t_far));
                 match (tl, tr) {
                     (Some(a), Some(b)) => {
                         let (near, far) = if a <= b { (l, r) } else { (r, l) };
@@ -458,10 +531,32 @@ impl Bvh {
     ) -> Option<RayHit> {
         let inv = dir.map(|x| 1.0 / x);
         if inv.iter().any(|x| x.is_infinite()) {
-            self.walk_padded::<false, false>(origin, dir, t_min, t_max)
+            self.walk_padded::<false, false, false>(origin, dir, t_min, t_max, None)
         } else {
-            self.walk_padded::<true, false>(origin, dir, t_min, t_max)
+            self.walk_padded::<true, false, false>(origin, dir, t_min, t_max, None)
         }
+    }
+
+    /// [`intersect_closest_padded_pairs`](Self::intersect_closest_padded_pairs)
+    /// with the leaf triangles tested one by one (profiling only).
+    #[cfg(all(test, feature = "modifiers"))]
+    pub(crate) fn intersect_closest_padded_pairs_serial_leaf(
+        &self,
+        pairs: &PairBoxes,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<RayHit> {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let inv = dir.map(|x| 1.0 / x);
+            if origin.iter().chain(&inv).all(|x| x.is_finite()) && !t_min.is_nan() && !t_max.is_nan() {
+                return self.walk_padded::<true, false, true>(origin, dir, t_min, t_max, Some(pairs));
+            }
+        }
+        let _ = pairs;
+        self.intersect_closest_padded_serial_leaf(origin, dir, t_min, t_max)
     }
 
     /// Visits of the padded walk for one ray: (interior nodes, box tests,
@@ -1137,6 +1232,86 @@ fn slab_pad_finite(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Op
     }
 }
 
+/// The child boxes of each node (by node index) for the paired box test:
+/// lane form `[left.min[k], right.min[k], left.max[k], right.max[k]]` per
+/// axis `k`, zero for leaves ([`Bvh::pair_boxes`]).
+#[cfg(feature = "modifiers")]
+pub(crate) struct PairBoxes {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    w: Vec<PairNode>,
+}
+
+#[cfg(feature = "modifiers")]
+impl PairBoxes {
+    /// Bytes held.
+    #[allow(dead_code)]
+    pub(crate) fn memory_bytes(&self) -> usize {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            self.w.capacity() * std::mem::size_of::<PairNode>()
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        0
+    }
+}
+
+#[cfg(all(feature = "modifiers", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+struct PairNode {
+    lanes: [[f32; 4]; 3],
+}
+
+/// A finite ray's origin and inverse direction for the paired box test.
+#[cfg(all(feature = "modifiers", any(target_arch = "x86_64", target_arch = "aarch64")))]
+struct PairRay {
+    o: Point3,
+    inv: Vec3,
+}
+
+#[cfg(all(feature = "modifiers", any(target_arch = "x86_64", target_arch = "aarch64")))]
+impl PairRay {
+    #[inline(always)]
+    fn new(o: Point3, inv: Vec3) -> PairRay {
+        PairRay { o, inv }
+    }
+
+    /// [`slab_pad_finite`] of a node's two children at once: lanes
+    /// `[aL, aR, bL, bR]` per axis (`a` from the min side, `b` from the
+    /// max side), each `(bound - o) * inv` as there, then per child the
+    /// lesser and greater of `a` and `b`, the entry and exit over the axes,
+    /// the pad and the comparison, in the scalar test's order. Written as
+    /// 4-lane array code so it compiles to one SIMD pass. With no NaN in
+    /// the ray (the caller's check) and none in the boxes (built by min/max
+    /// from infinities, so never NaN), these selects give the values of the
+    /// scalar selects and `f32::max`/`min`; a tie of +0 and -0 may keep the
+    /// other zero, which changes no comparison, `abs` or sum below.
+    #[inline(always)]
+    fn test(&self, p: &PairNode, t_min: f32, t_max: f32) -> (Option<f32>, Option<f32>) {
+        let mut t0 = [t_min; 4];
+        let mut t1 = [t_max; 4];
+        for k in 0..3 {
+            let (o, inv, b) = (self.o[k], self.inv[k], &p.lanes[k]);
+            let x = [(b[0] - o) * inv, (b[1] - o) * inv, (b[2] - o) * inv, (b[3] - o) * inv];
+            let s = [x[2], x[3], x[0], x[1]];
+            for j in 0..4 {
+                let lo = if x[j] < s[j] { x[j] } else { s[j] };
+                let hi = if x[j] > s[j] { x[j] } else { s[j] };
+                t0[j] = if t0[j] > lo { t0[j] } else { lo };
+                t1[j] = if t1[j] < hi { t1[j] } else { hi };
+            }
+        }
+        let mut ok = [false; 4];
+        for j in 0..4 {
+            let (a, b) = (t0[j].abs(), t1[j].abs());
+            let m = if a > b { a } else { b };
+            let m = if m > 1e-6 { m } else { 1e-6 };
+            ok[j] = t0[j] <= t1[j] + 4e-6 * m;
+        }
+        (ok[0].then_some(t0[0]), ok[1].then_some(t0[1]))
+    }
+}
+
 /// A ray in `f64` for [`ray_tri4_f64`].
 #[cfg(feature = "modifiers")]
 struct Ray64 {
@@ -1674,8 +1849,15 @@ mod tests {
         let hb = |h: Option<RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
         let check = |bvh: &Bvh, o: Point3, d: Vec3, t_min: f32, t_max: f32| {
             let want = hb(bvh.intersect_closest_padded_ref(o, d, t_min, t_max));
+            let pairs = bvh.pair_boxes();
             assert_eq!(hb(bvh.intersect_closest_padded(o, d, t_min, t_max)), want, "{o:?} {d:?}");
             assert_eq!(hb(bvh.intersect_closest_padded_serial_leaf(o, d, t_min, t_max)), want, "{o:?} {d:?}");
+            assert_eq!(hb(bvh.intersect_closest_padded_pairs(&pairs, o, d, t_min, t_max)), want, "{o:?} {d:?}");
+            assert_eq!(
+                hb(bvh.intersect_closest_padded_pairs_serial_leaf(&pairs, o, d, t_min, t_max)),
+                want,
+                "{o:?} {d:?}"
+            );
             want.is_some()
         };
         let bvh = Bvh::new(&pos, &tris);
@@ -1696,6 +1878,18 @@ mod tests {
             }
         }
         assert!(hits > 1000, "{hits}");
+        // Rays the paired test must hand back to the scalar one (NaN, an
+        // infinite origin, a NaN range) and far-off origins.
+        for (o, d, tn, tx) in [
+            ([f32::NAN, 0.0, 2.0], [0.0, 0.0, -1.0], -1e-6, f32::INFINITY),
+            ([0.1, 0.2, 2.0], [f32::NAN, 0.1, -1.0], -1e-6, f32::INFINITY),
+            ([0.1, 0.2, f32::INFINITY], [0.1, 0.1, -1.0], -1e-6, f32::INFINITY),
+            ([0.1, 0.2, 2.0], [0.1, 0.1, -1.0], -1e-6, f32::NAN),
+            ([0.1, 0.2, 3e38], [1e-30, 1e-30, -1.0], -1e-6, f32::INFINITY),
+            ([0.1, 0.2, 2.0], [1e-40, 3e38, -3e38], -1e-6, f32::INFINITY),
+        ] {
+            check(&bvh, o, d, tn, tx);
+        }
         // Random rays at the box and at a sphere.
         let pts = points(2000);
         let (spos, stris) = sphere();
