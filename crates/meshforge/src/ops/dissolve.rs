@@ -64,15 +64,9 @@ impl Dsu {
 }
 
 /// Merges each region (faces with the same root) into one face. `member`
-/// marks faces taking part. An outline edge on an open border is made anew;
-/// `keep_border` gives it the old one's corner values, seam and sharp flag.
-fn merge_regions(
-    mesh: &mut Mesh,
-    member: &[bool],
-    dsu: &mut Dsu,
-    keep_border: bool,
-    res: &mut DissolveResult,
-) {
+/// marks faces taking part. An outline edge on an open border is made anew
+/// and gets the old one's corner values, seam and sharp flag.
+fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut DissolveResult) {
     let nf = mesh.f_he.len();
     // Faces per region, in face order (the root is the lowest id).
     let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
@@ -130,12 +124,10 @@ fn merge_regions(
             continue;
         }
         let mut verts: Vec<VertId> = Vec::with_capacity(outline.len());
-        let mut order: Vec<u32> = Vec::new();
+        let mut order: Vec<u32> = Vec::with_capacity(outline.len());
         let mut h = outline[0];
         loop {
-            if keep_border {
-                order.push(h);
-            }
+            order.push(h);
             verts.push(VertId(mesh.he[h as usize].from));
             let to = mesh.he[h as usize ^ 1].from;
             match next_of.get(&to) {
@@ -155,7 +147,7 @@ fn merge_regions(
             continue;
         }
         let root = *root;
-        let marks: Vec<(bool, bool)> = if keep_border {
+        let marks: Vec<(bool, bool)> = if mesh.has_seams() || mesh.has_sharp() {
             let id = |h: u32| EdgeId(h >> 1);
             order
                 .iter()
@@ -174,21 +166,20 @@ fn merge_regions(
                 for (_, d) in &mut mesh.fattrs.layers {
                     d.copy_value(root as usize, nf.index());
                 }
-                if keep_border {
-                    let hs: Vec<u32> = mesh.face_halfedges(nf).map(|h| h.0).collect();
-                    for ((h, &s), (seam, sharp)) in hs.into_iter().zip(&order).zip(marks) {
-                        if h == s {
-                            continue;
-                        }
-                        for (_, d) in &mut mesh.cattrs.layers {
-                            d.copy_value(s as usize, h as usize);
-                        }
-                        if seam {
-                            mesh.set_seam(EdgeId(h >> 1), true);
-                        }
-                        if sharp {
-                            mesh.set_sharp(EdgeId(h >> 1), true);
-                        }
+                let hs: Vec<u32> = mesh.face_halfedges(nf).map(|h| h.0).collect();
+                for (i, (h, &s)) in hs.into_iter().zip(&order).enumerate() {
+                    if h == s {
+                        continue;
+                    }
+                    for (_, d) in &mut mesh.cattrs.layers {
+                        d.copy_value(s as usize, h as usize);
+                    }
+                    let (seam, sharp) = marks.get(i).copied().unwrap_or_default();
+                    if seam {
+                        mesh.set_seam(EdgeId(h >> 1), true);
+                    }
+                    if sharp {
+                        mesh.set_sharp(EdgeId(h >> 1), true);
                     }
                 }
                 res.faces.push(nf);
@@ -235,7 +226,7 @@ pub fn dissolve_faces(mesh: &mut Mesh, faces: &[FaceId]) -> DissolveResult {
     }
     let before_dead = mesh.dead_v;
     let mut res = DissolveResult::default();
-    merge_regions(mesh, &member, &mut dsu, false, &mut res);
+    merge_regions(mesh, &member, &mut dsu, &mut res);
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     res
 }
@@ -259,7 +250,7 @@ pub fn dissolve_edges(mesh: &mut Mesh, edges: &[EdgeId]) -> DissolveResult {
     }
     let before_dead = mesh.dead_v;
     let mut res = DissolveResult::default();
-    merge_regions(mesh, &member, &mut dsu, false, &mut res);
+    merge_regions(mesh, &member, &mut dsu, &mut res);
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     res
 }
@@ -514,8 +505,6 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
         }
         fans.push(v);
     }
-    // (Older results for regions that only touch a border are pinned.)
-    let at_border = !two.is_empty() && fans.iter().any(|&v| mesh.is_boundary_vertex(v));
     // All fans in one pass: the faces around a vertex join one region
     // (touching fans make one region together).
     if !fans.is_empty() {
@@ -534,7 +523,7 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
             }
         }
         let mut r = DissolveResult::default();
-        merge_regions(mesh, &member, &mut dsu, at_border, &mut r);
+        merge_regions(mesh, &member, &mut dsu, &mut r);
         res.faces.extend(r.faces);
         res.removed_faces += r.removed_faces;
         res.skipped += r.skipped;
@@ -747,7 +736,7 @@ pub fn limited_dissolve_with(
     let member = vec![true; nf];
     let before_dead = mesh.dead_v;
     let mut res = DissolveResult::default();
-    merge_regions(mesh, &member, &mut dsu, !keep.is_empty(), &mut res);
+    merge_regions(mesh, &member, &mut dsu, &mut res);
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     let before_dead = mesh.dead_v;
     // Straight two-edge vertices.

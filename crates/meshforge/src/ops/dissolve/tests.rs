@@ -481,3 +481,72 @@ fn limited_dissolve_delimits() {
     assert_eq!((f, v), (2, 7));
     assert!(out.is_vertex_alive(VertId(12)));
 }
+
+/// A region whose outline runs along an open border: every way to dissolve
+/// it leaves each corner its UV, and border seams and sharp edges stay.
+#[test]
+fn corners_on_an_open_border_keep_their_values() {
+    use crate::attr::{AttrData, AttrDomain, UV0};
+    let make = || {
+        let mut pos = Vec::new();
+        let mut fs = Vec::new();
+        for j in 0..3u32 {
+            for i in 0..3u32 {
+                pos.push([i as f32 + 1.0, j as f32 + 1.0, 0.0]);
+                if i < 2 && j < 2 {
+                    let a = j * 3 + i;
+                    fs.push(vec![a, a + 1, a + 4, a + 3]);
+                }
+            }
+        }
+        let mut m = Mesh::from_polygons(&pos, &fs).unwrap();
+        let uv = (0..m.halfedge_slots() as u32)
+            .map(|h| {
+                let p = m.position(m.from_vertex(HalfEdgeId(h)));
+                [p[0], p[1]]
+            })
+            .collect();
+        m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
+            .unwrap();
+        let e = m.find_halfedge(VertId(0), VertId(1)).unwrap().edge();
+        m.set_seam(e, true);
+        m.set_sharp(e, true);
+        m
+    };
+    let edge = |m: &Mesh, a: u32| m.find_halfedge(VertId(a), VertId(4)).unwrap().edge();
+    type Cut = fn(&mut Mesh, [EdgeId; 4]);
+    let ways: [(&str, Cut); 4] = [
+        ("vertices", |m, _| {
+            dissolve_verts(m, &[VertId(4)]);
+        }),
+        ("faces", |m, _| {
+            let fs: Vec<FaceId> = m.faces().collect();
+            dissolve_faces(m, &fs);
+        }),
+        ("edges", |m, es| {
+            dissolve_edges(m, &es);
+        }),
+        ("limited", |m, _| {
+            limited_dissolve(m, 0.1);
+        }),
+    ];
+    for (what, cut) in ways {
+        let mut m = make();
+        let es = [1, 3, 5, 7].map(|a| edge(&m, a));
+        cut(&mut m, es);
+        m.validate().unwrap();
+        assert_eq!(m.num_faces(), 1, "{what}");
+        let uv = m.attr(AttrDomain::Corner, UV0).unwrap().as_vec2().unwrap();
+        for f in m.faces() {
+            for h in m.face_halfedges(f) {
+                let p = m.position(m.from_vertex(h));
+                assert_eq!(uv[h.index()], [p[0], p[1]], "{what}");
+            }
+        }
+        if let Some(h) = m.find_halfedge(VertId(0), VertId(1)) {
+            assert!(m.is_seam(h.edge()) && m.is_sharp(h.edge()), "{what}");
+        } else {
+            assert_eq!(what, "limited");
+        }
+    }
+}

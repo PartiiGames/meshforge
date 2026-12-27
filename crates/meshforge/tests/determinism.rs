@@ -1134,7 +1134,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
     // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
     // without rayon.
-    ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
+    ("edit/ops", 0x782114c95016d62c, 0x782114c95016d62c),
     // Live boolean modifiers (bevel, boolean with an arrayed operand,
     // subdivide; union, mirror, subdivide), operands moved after adding:
     // native (rayon and no-rayon) and wasm32 measured equal (bench-weights
