@@ -246,9 +246,10 @@ fn foot(u: f32, s: f32, front: bool, hoof: bool, leg: f32) -> Step {
     let z = -0.5 * s * (2.0 * w3 - 3.0 * w2 + 1.0) + v * (w3 - 2.0 * w2 + w) + 0.5 * s * (3.0 * w2 - 2.0 * w3) + v * (w3 - w2);
     let bump = 16.0 * w2 * (1.0 - w) * (1.0 - w);
     let high = leg * if hoof { 0.20 } else { 0.19 };
-    let fold = deg(if front { 52.0 } else { 30.0 });
+    // The front paw hangs from the wrist: it stays under the forearm.
+    let fold = deg(if front { 16.0 } else { 30.0 });
     let lean = end + (start - end) * ease(w) + fold * bump;
-    let tip = deg(if front { 48.0 } else { 34.0 }) * (4.0 * w * (1.0 - w)) * (1.0 - w) * 1.6;
+    let tip = deg(if front { 26.0 } else { 34.0 }) * (4.0 * w * (1.0 - w)) * (1.0 - w) * 1.6;
     Step { toe: [0.0, high * bump, z], lean, tip: tip * ease(w * 6.0) * ease((1.0 - w) * 3.0) }
 }
 
