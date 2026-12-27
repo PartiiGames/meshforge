@@ -10,8 +10,8 @@
 //! the mesh are never reached.
 //!
 //! [`proportional_transform`] applies `weight` of a transform to each
-//! vertex: scale `1 + (s - 1) w`, a turn by `w` times the angle about the
-//! rotation's axis, then `w` times the translation.
+//! vertex: scale `1 + (s - 1) w`, then the turns about X, Y and Z, each by
+//! `w` times its angle, then `w` times the translation.
 
 use super::util::collect;
 use crate::handles::VertId;
@@ -160,11 +160,14 @@ fn surface_distances(mesh: &Mesh, from: &[u32], limit: f64) -> Vec<f64> {
         let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
     };
+    // The chosen vertex each distance is measured from.
+    let mut source = vec![u32::MAX; mesh.v_he.len()];
     let mut d = vec![f64::INFINITY; mesh.v_he.len()];
     let mut done = vec![false; mesh.v_he.len()];
     let mut heap = BinaryHeap::new();
     for &v in from {
         d[v as usize] = 0.0;
+        source[v as usize] = v;
         heap.push(At(0.0, v));
     }
     let mut ring: Vec<u32> = Vec::new();
@@ -172,11 +175,12 @@ fn surface_distances(mesh: &Mesh, from: &[u32], limit: f64) -> Vec<f64> {
         if std::mem::replace(&mut done[v as usize], true) {
             continue;
         }
-        let pv = p(v);
+        let (pv, sv) = (p(v), source[v as usize]);
         for h in mesh.vertex_outgoing(VertId(v)) {
             let mut reach = |x: u32, dx: f64| {
                 if dx < d[x as usize] && dx < limit && !done[x as usize] {
                     d[x as usize] = dx;
+                    source[x as usize] = sv;
                     heap.push(At(dx, x));
                 }
             };
@@ -223,16 +227,31 @@ fn surface_distances(mesh: &Mesh, from: &[u32], limit: f64) -> Vec<f64> {
                 if !done[u as usize] {
                     continue;
                 }
-                let pu = p(u);
+                let (pu, su) = (p(u), source[u as usize]);
                 let du = d[u as usize];
+                // Both distances must be to one source: with two, the sheet
+                // unfolds to a point nearer than either. The other end's is
+                // then at least the straight one.
+                let ways = if su == sv {
+                    [Some((sv, dv, du)), None]
+                } else {
+                    [
+                        Some((sv, dv, du.max(dist(p(sv), pu)))),
+                        Some((su, dv.max(dist(p(su), pv)), du)),
+                    ]
+                };
                 for &x in &ring {
                     if done[x as usize] {
                         continue;
                     }
-                    if let Some(dx) = unfold(pv, dv, pu, du, p(x)) {
+                    for &(from, dv1, du1) in ways.iter().flatten() {
+                        let Some(dx) = unfold(pv, dv1, pu, du1, p(x)) else {
+                            continue;
+                        };
                         let dx = dx.max(dv);
                         if dx < d[x as usize] && dx < limit {
                             d[x as usize] = dx;
+                            source[x as usize] = from;
                             heap.push(At(dx, x));
                         }
                     }
@@ -272,16 +291,20 @@ fn unfold(v: [f64; 3], dv: f64, u: [f64; 3], du: f64, x: [f64; 3]) -> Option<f64
 }
 
 /// A transform about `pivot`: scale, then turn, then move.
+///
+/// At weight `w` each angle of `rotate_deg` is taken times `w`, as given:
+/// at 270 degrees a vertex of weight 0.5 turns 135 the same way, and at 360
+/// it turns 180 although vertices of weight 1 end where they were. With
+/// several axes the turns still follow each other X, Y, Z, each by its
+/// share.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeightedTransform {
     /// Fixed point of the scale and the turn.
     pub pivot: Point3,
     /// Scale factors.
     pub scale: Vec3,
-    /// Rotation axis (unit) and angle in radians, as [`axis_angle`] gives.
-    pub axis: Vec3,
-    /// See `axis`.
-    pub angle: Scalar,
+    /// Turns in degrees, applied X, then Y, then Z.
+    pub rotate_deg: Vec3,
     /// Translation.
     pub translate: Vec3,
 }
@@ -292,8 +315,7 @@ impl Default for WeightedTransform {
         WeightedTransform {
             pivot: [0.0; 3],
             scale: [1.0; 3],
-            axis: [0.0, 1.0, 0.0],
-            angle: 0.0,
+            rotate_deg: [0.0; 3],
             translate: [0.0; 3],
         }
     }
@@ -301,81 +323,26 @@ impl Default for WeightedTransform {
 
 /// Rotation matrix (rows) of Euler angles in degrees, applied X, then Y,
 /// then Z (the same bits on every target).
-pub fn euler_xyz_rows(deg: Vec3) -> [[Scalar; 3]; 3] {
-    let sc = deg.map(|d| {
-        let a = (d as f64).to_radians();
-        (libm::sin(a), libm::cos(a))
+fn euler_xyz_rows(deg: [f64; 3]) -> [[f64; 3]; 3] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = deg.map(|d| match d.to_radians() {
+        0.0 => (0.0, 1.0),
+        a => (libm::sin(a), libm::cos(a)),
     });
-    let [(sx, cx), (sy, cy), (sz, cz)] = sc;
     [
         [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
         [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
         [-sy, cy * sx, cy * cx],
     ]
-    .map(|r| r.map(|x| x as f32))
-}
-
-/// Axis (unit) and angle in `0..=pi` of rotation matrix `r` (rows).
-pub fn axis_angle(r: &[[Scalar; 3]; 3]) -> (Vec3, Scalar) {
-    let r = r.map(|x| x.map(|y| y as f64));
-    // The quaternion's largest component first (stable at every angle).
-    let t = r[0][0] + r[1][1] + r[2][2];
-    let q = if t > 0.0 {
-        [
-            1.0 + t,
-            r[2][1] - r[1][2],
-            r[0][2] - r[2][0],
-            r[1][0] - r[0][1],
-        ]
-    } else if r[0][0] >= r[1][1] && r[0][0] >= r[2][2] {
-        [
-            r[2][1] - r[1][2],
-            1.0 + r[0][0] - r[1][1] - r[2][2],
-            r[0][1] + r[1][0],
-            r[0][2] + r[2][0],
-        ]
-    } else if r[1][1] >= r[2][2] {
-        [
-            r[0][2] - r[2][0],
-            r[0][1] + r[1][0],
-            1.0 - r[0][0] + r[1][1] - r[2][2],
-            r[1][2] + r[2][1],
-        ]
-    } else {
-        [
-            r[1][0] - r[0][1],
-            r[0][2] + r[2][0],
-            r[1][2] + r[2][1],
-            1.0 - r[0][0] - r[1][1] + r[2][2],
-        ]
-    };
-    let s = if q[0] < 0.0 { -1.0 } else { 1.0 };
-    let l = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if l <= 1e-12 * q[0].abs() {
-        return ([1.0, 0.0, 0.0], 0.0);
-    }
-    (
-        [q[1], q[2], q[3]].map(|x| (s * x / l) as f32),
-        (2.0 * libm::atan2(l, s * q[0])) as f32,
-    )
 }
 
 impl WeightedTransform {
     /// The linear part at weight `w` (rows).
     fn linear(&self, w: f64) -> [[f64; 3]; 3] {
         let s = self.scale.map(|s| 1.0 + (s as f64 - 1.0) * w);
-        if self.angle == 0.0 {
+        if self.rotate_deg == [0.0; 3] {
             return [[s[0], 0.0, 0.0], [0.0, s[1], 0.0], [0.0, 0.0, s[2]]];
         }
-        let a = self.angle as f64 * w;
-        let (sn, c) = (libm::sin(a), libm::cos(a));
-        let [x, y, z] = self.axis.map(|x| x as f64);
-        let k = 1.0 - c;
-        let r = [
-            [c + x * x * k, x * y * k - z * sn, x * z * k + y * sn],
-            [y * x * k + z * sn, c + y * y * k, y * z * k - x * sn],
-            [z * x * k - y * sn, z * y * k + x * sn, c + z * z * k],
-        ];
+        let r = euler_xyz_rows(self.rotate_deg.map(|a| a as f64 * w));
         r.map(|row| [row[0] * s[0], row[1] * s[1], row[2] * s[2]])
     }
 }
@@ -388,7 +355,8 @@ pub fn proportional_transform(
     weights: &[(VertId, Scalar)],
     t: &WeightedTransform,
 ) {
-    let keyed = crate::shape_keys::has_offsets(mesh) && (t.angle != 0.0 || t.scale != [1.0; 3]);
+    let keyed =
+        crate::shape_keys::has_offsets(mesh) && (t.rotate_deg != [0.0; 3] || t.scale != [1.0; 3]);
     let pv = t.pivot.map(|x| x as f64);
     let new: Vec<Point3> = {
         let pos = &mesh.pos;

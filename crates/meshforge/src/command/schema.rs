@@ -678,7 +678,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pivot", "string | number[3]", "Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point.")
                 .def("\"centroid\"")
                 .enums(&["centroid", "bbox_center", "origin"]),
-            Field::opt("proportional", "object", "Proportional editing: the vertices around come along, less the further away they are.").children(PROPORTIONAL_FIELDS),
+            Field::opt("proportional", "object", "Proportional editing: the vertices around come along, less the further away they are: a vertex of weight 0.5 gets half the translation, scale and angles (270 degrees turn it by 135, 360 by 180).").children(PROPORTIONAL_FIELDS),
         ],
         example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1]}"#,
     },

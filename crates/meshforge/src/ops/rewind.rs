@@ -1,0 +1,83 @@
+//! Taking back a refused edit exactly, without copying the whole mesh.
+
+use crate::attr::AttrData;
+use crate::handles::{FaceId, VertId};
+use crate::mesh::{HalfEdge, Mesh};
+
+/// The mesh around some vertices before an edit that only adds elements,
+/// deletes faces ([`Mesh::delete_face`], keeping vertices) and adds faces
+/// over those vertices.
+pub(crate) struct Rewind {
+    /// Slots of vertices, half-edges, faces.
+    slots: [usize; 3],
+    dead: [u32; 3],
+    v_he: Vec<(u32, u32)>,
+    f_he: Vec<(FaceId, u32)>,
+    /// Half-edges at the vertices, with their corner values by layer.
+    at: Vec<u32>,
+    he: Vec<HalfEdge>,
+    corners: Vec<AttrData>,
+    weights: Option<[usize; 3]>,
+}
+
+impl Rewind {
+    /// `verts`: every vertex the edit adds a face to or takes one from;
+    /// `faces`: those it deletes.
+    pub(crate) fn new(mesh: &Mesh, verts: &[u32], faces: &[FaceId]) -> Self {
+        let mut at: Vec<u32> = Vec::with_capacity(8 * verts.len());
+        for &v in verts {
+            for h in mesh.vertex_outgoing(VertId(v)) {
+                at.extend([h.0, h.0 ^ 1]);
+            }
+        }
+        Rewind {
+            slots: [mesh.v_he.len(), mesh.he.len(), mesh.f_he.len()],
+            dead: [mesh.dead_v, mesh.dead_e, mesh.dead_f],
+            v_he: verts.iter().map(|&v| (v, mesh.v_he[v as usize])).collect(),
+            f_he: faces.iter().map(|&f| (f, mesh.f_he[f.index()])).collect(),
+            he: at.iter().map(|&h| mesh.he[h as usize]).collect(),
+            corners: mesh
+                .cattrs
+                .layers
+                .iter()
+                .map(|(_, d)| d.gather(&at))
+                .collect(),
+            at,
+            weights: mesh.weights.as_ref().map(|w| w.mark()),
+        }
+    }
+
+    /// Makes `mesh` what it was.
+    pub(crate) fn undo(self, mesh: &mut Mesh) {
+        let [nv, ne, nf] = self.slots;
+        mesh.v_he.truncate(nv);
+        mesh.pos.truncate(nv);
+        mesh.he.truncate(ne);
+        mesh.f_he.truncate(nf);
+        for (layers, n) in [
+            (&mut mesh.vattrs, nv),
+            (&mut mesh.cattrs, ne),
+            (&mut mesh.fattrs, nf),
+        ] {
+            for (_, d) in &mut layers.layers {
+                d.resize(n);
+            }
+        }
+        [mesh.dead_v, mesh.dead_e, mesh.dead_f] = self.dead;
+        for (v, h) in self.v_he {
+            mesh.v_he[v as usize] = h;
+        }
+        for (f, h) in self.f_he {
+            mesh.f_he[f.index()] = h;
+        }
+        for (&h, x) in self.at.iter().zip(self.he) {
+            mesh.he[h as usize] = x;
+        }
+        for ((_, d), x) in mesh.cattrs.layers.iter_mut().zip(&self.corners) {
+            d.scatter(&self.at, x);
+        }
+        if let (Some(w), Some(mark)) = (&mut mesh.weights, self.weights) {
+            w.rewind(mark);
+        }
+    }
+}

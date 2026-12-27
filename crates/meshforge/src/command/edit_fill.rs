@@ -40,7 +40,7 @@ fn loop_at(m: &Mesh, name: &str, field: &str, v: u32) -> Result<HalfEdgeId, Comm
 
 /// The boundary half-edges of an open chain through the vertices `vs` in
 /// order, in boundary direction: whichever way round is shorter.
-fn chain_through(m: &Mesh, name: &str, vs: &[u32]) -> Result<Vec<HalfEdgeId>, CommandError> {
+pub(super) fn chain_through(m: &Mesh, name: &str, vs: &[u32]) -> Result<Vec<HalfEdgeId>, CommandError> {
     let bad = |reason: String| {
         CommandError::invalid_with(
             "chains",
@@ -55,11 +55,15 @@ fn chain_through(m: &Mesh, name: &str, vs: &[u32]) -> Result<Vec<HalfEdgeId>, Co
     let h0 = loop_at(m, name, "chains", vs[0])?;
     let ring: Vec<HalfEdgeId> = m.loop_halfedges(h0).collect();
     let n = ring.len();
+    // Where the border first comes to each vertex.
+    let mut first: Vec<(u32, usize)> = (0..n).map(|k| (m.from_vertex(ring[k]).raw(), k)).collect();
+    first.sort_unstable();
+    first.dedup_by_key(|x| x.0);
     let mut at = Vec::with_capacity(vs.len());
     for &v in vs {
         select::check_vertices(m, name, &[v])?;
-        let k = ring.iter().position(|&h| m.from_vertex(h).raw() == v);
-        at.push(k.ok_or_else(|| {
+        let k = first.binary_search_by_key(&v, |x| x.0).ok();
+        at.push(k.map(|k| first[k].1).ok_or_else(|| {
             bad(format!(
                 "vertex {v} is not on the open border of vertex {}",
                 vs[0]

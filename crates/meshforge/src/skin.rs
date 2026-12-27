@@ -290,6 +290,19 @@ impl SkinWeights {
         self.spans.resize(n, Span::default());
     }
 
+    /// The storage's sizes, for [`rewind`](Self::rewind).
+    pub(crate) fn mark(&self) -> [usize; 3] {
+        [self.spans.len(), self.data.len(), self.garbage]
+    }
+
+    /// Takes back every vertex added since `mark` (none before it may have
+    /// been set again).
+    pub(crate) fn rewind(&mut self, [vertices, data, garbage]: [usize; 3]) {
+        self.spans.truncate(vertices);
+        self.data.truncate(data);
+        self.garbage = garbage;
+    }
+
     /// Iterates `(vertex, influences)`.
     pub fn iter(&self) -> impl Iterator<Item = (usize, &[Influence])> + '_ {
         (0..self.spans.len()).map(move |v| (v, self.get(v)))

@@ -55,15 +55,22 @@ For game code written against rc.1, the short upgrade guide is
 - **Proportional editing** (`transform` with `proportional`;
   `ops::{proportional_weights, proportional_transform, Falloff}`): radius,
   seven falloffs, and connected-only distance measured over the surface.
+  Each vertex takes its share of every angle as given (270 degrees at half
+  weight turn it by 135, 360 by 180).
 - **Bridge**: open edge chains (`chains`), curved bands (`interpolation`
   path or surface with `smoothness`), `profile`, `merge`, and cuts between
   loops of different sizes. `ops::BridgeOptions` has new fields (use
   `..Default::default()`) and no longer implements `Eq`; `BridgeError`
-  has new variants.
-- **Dissolve**: `dissolve` now takes out vertices on open borders with
-  three or more edges (it skipped them), and `limited_dissolve` takes
-  `delimit` (normal, material, seam, sharp, uv;
+  has new variants. A refused bridge leaves the mesh exactly as it was;
+  `ops::bridge_faces` put the faces back under new ids and lost their seams
+  and sharp marks.
+- **`limited_dissolve` takes `delimit`** (normal, material, seam, sharp, uv;
   `ops::limited_dissolve_with`).
+- **Changed output: `dissolve` takes out border vertices with three or more
+  edges** (`dissolve` with vertices, `ops::dissolve_verts`): it left a vertex
+  on an open border where it was; now the faces around it merge and the
+  border runs past it. The warning (`DissolveResult::skipped`) counts each
+  vertex that stays once.
 - **Changed output: dissolving at an open border keeps UVs** (`dissolve`
   with faces, edges or vertices, `limited_dissolve` and their `ops`): where
   the outline of a merged face ran along an open border, its corners there
@@ -71,6 +78,8 @@ For game code written against rc.1, the short upgrade guide is
   seams and sharp marks were lost. They now keep what they had, as the
   docs always said. Topology, positions and faces away from open borders
   are unchanged. The pin `edit/ops` moved for this.
+- A `triangulate` over its work limit suggests `bisect`; it named a command
+  that does not exist.
 
 - **Faster shrinkwrap project and nearest** (output bit-identical; every
   pinned hash unchanged): the projection's BVH walk tests both children

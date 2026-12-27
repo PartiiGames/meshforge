@@ -29,9 +29,10 @@
 
 use super::poly2::blend_vertex;
 use crate::attr::{AttrData, NORMAL, TANGENT};
-use crate::handles::{HalfEdgeId, VertId};
+use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{Scalar, Vec3};
 use crate::mesh::{Mesh, NONE};
+use std::collections::HashMap;
 use std::fmt;
 
 type V = [f64; 3];
@@ -201,22 +202,38 @@ fn span(m: &Mesh, h: u32) -> V {
     )
 }
 
-/// The rail inside face `f` at the corner of outgoing half-edge `h`, where
-/// the chain passes from one edge of the face to the next.
-fn corner_rail(m: &Mesh, h: u32) -> Rail {
-    let hs: Vec<u32> = m.loop_halfedges(HalfEdgeId(h)).map(|x| x.0).collect();
-    let o = p64(m, m.he[h as usize].from);
-    let at = |k: usize| p64(m, m.he[hs[k] as usize].from);
-    let to = match hs.len() {
-        3 => vscale(vadd(at(1), at(2)), 0.5),
-        4 => at(2),
-        n => {
-            let s = (0..n).fold([0.0; 3], |a, k| vadd(a, at(k)));
+/// Centres of the faces with 5 or more corners seen so far: a chain can turn
+/// at every corner of a face, and each centre takes a walk round all of it.
+#[derive(Default)]
+struct Centres(HashMap<u32, V>);
+
+impl Centres {
+    fn get(&mut self, m: &Mesh, f: u32) -> V {
+        *self.0.entry(f).or_insert_with(|| {
+            let (s, n) = m
+                .face_vertices(FaceId(f))
+                .fold(([0.0; 3], 0u32), |(s, n), v| (vadd(s, p64(m, v.0)), n + 1));
             vscale(s, 1.0 / n as f64)
-        }
+        })
+    }
+}
+
+/// The rail inside a face at the corner of outgoing half-edge `h`, where
+/// the chain passes from one edge of the face to the next.
+fn corner_rail(m: &Mesh, h: u32, centres: &mut Centres) -> Rail {
+    let next = |h: u32| m.he[h as usize].next;
+    let at = |h: u32| p64(m, m.he[h as usize].from);
+    let (h1, h2) = (next(h), next(next(h)));
+    let h3 = next(h2);
+    let to = if h3 == h {
+        vscale(vadd(at(h1), at(h2)), 0.5)
+    } else if next(h3) == h {
+        at(h2)
+    } else {
+        centres.get(m, m.he[h as usize].face)
     };
     Rail {
-        to: vsub(to, o),
+        to: vsub(to, at(h)),
         edge: None,
     }
 }
@@ -264,7 +281,12 @@ fn fan_rail(m: &Mesh, side: &[u32], first: u32, last: u32) -> Rail {
 
 /// The rails `[left, right]` of a vertex with chain half-edges `next`
 /// and/or `prev` (both outgoing).
-fn rails(m: &Mesh, next: Option<u32>, prev: Option<u32>) -> [Option<Rail>; 2] {
+fn rails(
+    m: &Mesh,
+    next: Option<u32>,
+    prev: Option<u32>,
+    centres: &mut Centres,
+) -> [Option<Rail>; 2] {
     // The next outgoing half-edge clockwise (over the face right of `h`),
     // `None` across an open border; and counter-clockwise.
     let cw = |h: u32| {
@@ -283,7 +305,7 @@ fn rails(m: &Mesh, next: Option<u32>, prev: Option<u32>) -> [Option<Rail>; 2] {
         (Some(n), Some(p)) => {
             // Between the chain edges on one side, walking from `a` with
             // `step` until `b`, and from `b` backwards after a gap.
-            let side = |a: u32, b: u32| -> Option<Rail> {
+            let mut side = |a: u32, b: u32| -> Option<Rail> {
                 let mut fan = Vec::new();
                 let mut h = a;
                 loop {
@@ -292,7 +314,7 @@ fn rails(m: &Mesh, next: Option<u32>, prev: Option<u32>) -> [Option<Rail>; 2] {
                             return Some(if fan.is_empty() {
                                 // The chain turns inside the face right of
                                 // `a`: its corner here is `b`'s.
-                                corner_rail(m, b)
+                                corner_rail(m, b, centres)
                             } else {
                                 fan_rail(m, &fan, a, b)
                             });
@@ -359,6 +381,7 @@ pub fn edge_slide(
     let mut seen = vec![false; out.len()];
     let mut res = SlideResult::default();
     let mut moves: Vec<Move> = Vec::new();
+    let mut centres = Centres::default();
     for &h0 in edges {
         let i0 = out
             .binary_search(&(mesh.he[h0.index()].from, h0.0))
@@ -418,8 +441,10 @@ pub fn edge_slide(
             }
         }
         res.chains += 1;
-        let mut rs: Vec<[Option<Rail>; 2]> =
-            fwd.iter().map(|&(_, n, p)| rails(mesh, n, p)).collect();
+        let mut rs: Vec<[Option<Rail>; 2]> = fwd
+            .iter()
+            .map(|&(_, n, p)| rails(mesh, n, p, &mut centres))
+            .collect();
         let flip_sides = match opts.toward {
             Some(t) => {
                 let t = t.map(|x| x as f64);

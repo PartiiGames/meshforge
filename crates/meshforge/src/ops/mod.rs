@@ -99,6 +99,7 @@ mod smooth;
 mod spin;
 mod symmetrize;
 pub mod revolve;
+mod rewind;
 mod self_intersect;
 mod shading;
 pub mod shape_tags;
@@ -159,8 +160,7 @@ pub use merge::{merge_by_distance, merge_vertices_by_distance, MergeResult};
 pub use mirror::{mirror, Axis, MirrorOptions, MirrorResult};
 pub use normals::{face_normals, recompute_normals, vertex_normals, NormalTopology};
 pub use proportional::{
-    axis_angle, euler_xyz_rows, proportional_transform, proportional_weights, Falloff,
-    WeightedTransform,
+    proportional_transform, proportional_weights, Falloff, WeightedTransform,
 };
 pub(crate) use normals::vertex_normals_at;
 pub use revolve::{

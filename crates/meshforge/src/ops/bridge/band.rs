@@ -5,7 +5,9 @@ use super::{BridgeCurve, BridgeError, BridgeOptions, BridgeResult, MAX_BRIDGE_CU
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::mesh::{Mesh, NONE};
 use crate::ops::fill_loops::{inherit_face_layers, CornerSources};
+use crate::ops::rewind::Rewind;
 use crate::ops::util::{blend_weights, lerp_layers, lerp_value};
+use std::collections::HashMap;
 
 type V = [f64; 3];
 
@@ -135,7 +137,9 @@ pub(super) fn zip(mesh: &Mesh, la: &[u32], lb: &[u32], closed: bool) -> Vec<(usi
 /// edges, in the plane of the faces beside it.
 fn tangents(mesh: &Mesh, l: &[u32], closed: bool) -> Vec<V> {
     let n = l.len();
-    let edge = |i: usize, j: usize| -> V {
+    // One normal per face, however many of its edges the chain has.
+    let mut normals: HashMap<u32, V> = HashMap::new();
+    let mut edge = |i: usize, j: usize| -> V {
         let (u, w) = (VertId(l[i]), VertId(l[j]));
         let Some(h) = mesh.find_halfedge(u, w) else {
             return [0.0; 3];
@@ -153,7 +157,10 @@ fn tangents(mesh: &Mesh, l: &[u32], closed: bool) -> Vec<V> {
             pos(mesh, mesh.to_vertex(h).0),
             pos(mesh, mesh.from_vertex(h).0),
         );
-        unit(cross(d, mesh.face_newell(FaceId(f)).map(|x| x as f64)))
+        let n = *normals
+            .entry(f)
+            .or_insert_with(|| mesh.face_newell(FaceId(f)).map(|x| x as f64));
+        unit(cross(d, n))
     };
     (0..n)
         .map(|i| {
@@ -235,6 +242,7 @@ pub(super) fn band(
     let np = pairs.len();
     let at = |p: (usize, usize)| (la[p.0 % la.len()], lb[p.1 % lb.len()]);
     let steps = if closed { np } else { np - 1 };
+    let before = Rewind::new(mesh, &[la, lb].concat(), &[]);
     mesh.reserve_grow(np * k, np * (2 * k + 1), steps * (k + 1));
     let old_faces = mesh.f_he.len();
     // Corner sources: every boundary half-edge of both chains.
@@ -351,12 +359,7 @@ pub(super) fn band(
         }
     }
     if !ok {
-        for &f in &res.faces {
-            let _ = mesh.delete_face(f, false);
-        }
-        for &v in &res.new_vertices {
-            let _ = mesh.delete_isolated_vertex(v);
-        }
+        before.undo(mesh);
         return Err(BridgeError::Topology);
     }
     // Face layers of the inner rows come from the A side, row by row (the
@@ -455,50 +458,45 @@ pub(super) fn merge(
             }
         }
     }
-    let put = |mesh: &mut Mesh, map: &dyn Fn(u32) -> u32| -> Option<Vec<FaceId>> {
-        let mut out = Vec::with_capacity(old.len());
-        for o in &old {
-            let vs: Vec<VertId> = o.vs.iter().map(|v| VertId(map(v.0))).collect();
-            let Ok(f) = mesh.add_face(&vs) else {
-                for f in out {
-                    mesh.delete_face(f, false).expect("just added");
-                }
-                return None;
-            };
-            for (_, d) in &mut mesh.fattrs.layers {
-                d.copy_value(o.f as usize, f.index());
-            }
-            let hs: Vec<HalfEdgeId> = mesh.face_halfedges(f).collect();
-            for (h, s) in hs.into_iter().zip(&o.hs) {
-                if h != *s {
-                    for (_, d) in &mut mesh.cattrs.layers {
-                        d.copy_value(s.index(), h.index());
-                    }
-                }
-            }
-            out.push(f);
-        }
-        for &(u, w, seam, sharp) in &flags {
-            if let Some(h) = mesh.find_halfedge(VertId(map(u)), VertId(map(w))) {
-                if seam {
-                    mesh.set_seam(h.edge(), true);
-                }
-                if sharp {
-                    mesh.set_sharp(h.edge(), true);
-                }
-            }
-        }
-        Some(out)
-    };
+    let mut verts: Vec<u32> = old.iter().flat_map(|o| &o.vs).map(|v| v.0).collect();
+    verts.extend(la);
+    verts.sort_unstable();
+    verts.dedup();
+    let fs: Vec<FaceId> = fs.into_iter().map(FaceId).collect();
+    let before = Rewind::new(mesh, &verts, &fs);
     // Corner values are read back from the old slots, which deleting leaves
     // as they are and only new faces past the end write over.
-    for o in &old {
-        mesh.delete_face(FaceId(o.f), false).expect("a live face");
+    for &f in &fs {
+        mesh.delete_face(f, false).expect("a live face");
     }
-    let Some(_) = put(mesh, &map) else {
-        put(mesh, &|v| v).expect("the faces that were there");
-        return Err(BridgeError::Topology);
-    };
+    for o in &old {
+        let vs: Vec<VertId> = o.vs.iter().map(|v| VertId(map(v.0))).collect();
+        let Ok(f) = mesh.add_face(&vs) else {
+            before.undo(mesh);
+            return Err(BridgeError::Topology);
+        };
+        for (_, d) in &mut mesh.fattrs.layers {
+            d.copy_value(o.f as usize, f.index());
+        }
+        let hs: Vec<HalfEdgeId> = mesh.face_halfedges(f).collect();
+        for (h, s) in hs.into_iter().zip(&o.hs) {
+            if h != *s {
+                for (_, d) in &mut mesh.cattrs.layers {
+                    d.copy_value(s.index(), h.index());
+                }
+            }
+        }
+    }
+    for &(u, w, seam, sharp) in &flags {
+        if let Some(h) = mesh.find_halfedge(VertId(map(u)), VertId(map(w))) {
+            if seam {
+                mesh.set_seam(h.edge(), true);
+            }
+            if sharp {
+                mesh.set_sharp(h.edge(), true);
+            }
+        }
+    }
     for (&a, &b) in la.iter().zip(lb) {
         let (p, q) = (pos(mesh, a), pos(mesh, b));
         mesh.pos[a as usize] = axpy(p, at as f64, sub(q, p)).map(|x| x as f32);

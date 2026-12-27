@@ -1731,6 +1731,12 @@ straight line; with `"connected":true` it runs along the surface, so parts
 that are near but not joined stay (the way over the faces, not along the
 edges: on flat ground both distances agree).
 
+Each angle of `rotate_deg` is taken times that share, as given, and the
+turns follow each other X, Y, Z as always: with 270 degrees a vertex of
+share 0.5 turns 135 the same way round. A full turn is not nothing: with
+360 the chosen vertices end where they were, but one of share 0.5 has
+turned 180.
+
 ```json
 [
   {"op":"create_primitive","kind":"grid","name":"dune","nx":12,"ny":12,"size_x":4,"size_y":4},

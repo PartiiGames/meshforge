@@ -89,16 +89,50 @@ fn bridges_faces_of_100_000_corners() {
     bridge_long(&mut long_faces(24, 2));
 }
 
-/// Times both at 6, 12 and 24 copies (release, `--ignored --nocapture`).
+/// A flat face with `100 * count` notches, a quad across the mouth of each:
+/// quad and face touch on two sides of a hole, so none of them merges.
+fn notches(count: u32) -> Session {
+    let n = 100 * count;
+    let w = (3 * n) as f32;
+    let mut p = vec![[0.0, 0.0, 0.0], [w, 0.0, 0.0]];
+    let mut faces = vec![Vec::new()];
+    for i in (0..n).rev() {
+        let (b, x) = (p.len() as u32, (3 * i) as f32);
+        for (dx, y) in [
+            (2.0, 2.0),
+            (2.0, 1.5),
+            (2.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 1.5),
+            (1.0, 2.0),
+        ] {
+            p.push([x + dx, y, 0.0]);
+        }
+        faces.push(vec![b + 4, b + 1, b, b + 5]);
+    }
+    faces[0] = (0..p.len() as u32).collect();
+    session_of(&Mesh::from_polygons(&p, &faces).unwrap())
+}
+
+fn limited_long(s: &mut Session) {
+    let n = mesh(s).num_faces();
+    ok(s, json!({"op":"limited_dissolve","object":"g"}));
+    assert_eq!(mesh(s).num_faces(), n);
+}
+
+/// Times all at 6, 12 and 24 copies (release, `--ignored --nocapture`).
 #[test]
 #[ignore]
 fn long_face_growth() {
-    for (what, rows, go) in [
-        ("slide", 1, slide_long as fn(&mut Session)),
-        ("bridge", 2, bridge_long),
-    ] {
+    type Case = (&'static str, fn(u32) -> Session, fn(&mut Session));
+    let cases: [Case; 3] = [
+        ("slide", |n| long_faces(n, 1), slide_long),
+        ("bridge", |n| long_faces(n, 2), bridge_long),
+        ("limited_dissolve", |n| notches(4 * n), limited_long),
+    ];
+    for (what, make, go) in cases {
         let best = |count: u32| {
-            let s = long_faces(count, rows);
+            let s = make(count);
             (0..3)
                 .map(|_| {
                     let mut s = Session {

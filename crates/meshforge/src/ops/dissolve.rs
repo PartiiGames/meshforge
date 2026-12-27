@@ -38,9 +38,10 @@ pub struct DissolveResult {
     pub removed_faces: usize,
     /// Vertices removed.
     pub removed_vertices: usize,
-    /// Regions or vertices left as they were (outline not a single loop,
-    /// vertices where separate groups of faces touch, or a face would get
-    /// fewer than 3 corners).
+    /// Regions left as they were (outline not a single loop);
+    /// [`dissolve_verts`]: given vertices left (such an outline, a vertex
+    /// where separate groups of faces touch, or a face would get fewer than
+    /// 3 corners), each counted once.
     pub skipped: usize,
 }
 
@@ -490,6 +491,10 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
     let before_dead = mesh.dead_v;
     let mut two: Vec<VertId> = Vec::new();
     let mut fans: Vec<VertId> = Vec::new();
+    let mut given: Vec<VertId> = verts.to_vec();
+    given.sort_unstable();
+    given.dedup();
+    given.retain(|&v| mesh.is_vertex_alive(v) && mesh.vertex_halfedge(v).is_some());
     for &v in verts {
         if !mesh.is_vertex_alive(v) || mesh.vertex_halfedge(v).is_none() {
             continue;
@@ -506,7 +511,6 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
                 .filter(|h| mesh.he[h.index()].face == NONE)
                 .count();
             if gaps != 1 {
-                res.skipped += 1;
                 continue;
             }
             two.push(v);
@@ -534,10 +538,9 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
         merge_regions(mesh, &member, &mut dsu, &mut r);
         res.faces.extend(r.faces);
         res.removed_faces += r.removed_faces;
-        res.skipped += r.skipped;
     }
-    let dropped = drop_two_edge_verts(mesh, &two, &mut res.faces);
-    res.skipped += two.len() - dropped;
+    drop_two_edge_verts(mesh, &two, &mut res.faces);
+    res.skipped = given.iter().filter(|&&v| mesh.is_vertex_alive(v)).count();
     res.faces.retain(|&f| mesh.is_face_alive(f));
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     res
@@ -672,7 +675,13 @@ pub fn limited_dissolve_with(
     // Region member lists: `next` links faces from the root (its head).
     let mut next: Vec<u32> = vec![NONE; nf];
     let mut tail: Vec<u32> = (0..nf as u32).collect();
-    let mut size: Vec<u32> = vec![1; nf];
+    // Corners per region, the cost of scanning it.
+    let mut size: Vec<u32> = (0..nf)
+        .map(|f| match mesh.f_he[f] {
+            DEAD => 0,
+            _ => mesh.face_degree(FaceId(f as u32)) as u32,
+        })
+        .collect();
     let mut stamp: Vec<u32> = vec![0; mesh.v_he.len()];
     let mut round = 0u32;
     // Region pairs the disk check refused, with both regions' versions

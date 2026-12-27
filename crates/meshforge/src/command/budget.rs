@@ -951,17 +951,16 @@ impl Session {
             Command::Bridge { merge: true, .. } => None,
             Command::Bridge {
                 object,
-                chains: Some(_),
+                chains: Some([a, b]),
                 cuts,
                 ..
             } => {
-                // At most every border edge gets a strip.
                 let m = mesh(object)?;
-                let n: usize = super::edit_fill::open_loops(m)
-                    .iter()
-                    .map(|&h| super::edit_fill::loop_len(m, h))
-                    .sum();
-                let add = (n as u64).saturating_mul(cuts.unwrap_or(0) as u64 + 1);
+                // (A chain the command will refuse needs no budget.)
+                let len = |c: &[u32]| {
+                    super::edit_fill::chain_through(m, object, c).ok().map(|c| c.len())
+                };
+                let add = crate::ops::predict_bridge_faces(len(a)?, len(b)?, cuts.unwrap_or(0));
                 let f = (m.num_faces() as u64).saturating_add(add);
                 Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
             }

@@ -912,7 +912,7 @@ declare module "meshforge" {
     scale?: number | Vec3;
     /** Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point. Default "centroid". */
     pivot?: "centroid" | "bbox_center" | "origin" | Vec3;
-    /** Proportional editing: the vertices around come along, less the further away they are. */
+    /** Proportional editing: the vertices around come along, less the further away they are: a vertex of weight 0.5 gets half the translation, scale and angles (270 degrees turn it by 135, 360 by 180). */
     proportional?: {
         /** Distance from the moved vertices at which the influence reaches 0 (> 0). Default 1. */
         radius?: number;

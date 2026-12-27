@@ -28,6 +28,7 @@ pub use band::bridge_chains;
 
 use super::fill_loops::{inherit_face_layers, CornerSources};
 use super::proportional::Falloff;
+use super::rewind::Rewind;
 use super::util::{blend_weights, lerp_layers, lerp_value};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{add, length, scale, sub, Scalar};
@@ -108,7 +109,8 @@ pub struct BridgeResult {
     pub merged: usize,
 }
 
-/// Why [`bridge_loops`] refused (the mesh is unchanged).
+/// Why a bridge refused. The mesh is then exactly as it was, handles and
+/// marks included.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeError {
     /// A half-edge is not on an open boundary.
@@ -277,6 +279,7 @@ pub fn bridge_loops(
         };
         return band::band(mesh, &la, &lb, &pairs, true, opts);
     }
+    let before = Rewind::new(mesh, &all, &[]);
     // Grow every array once, to size (no doubling of large arrays).
     if na == nb {
         let (n, k) = (na, opts.cuts as usize);
@@ -405,14 +408,8 @@ pub fn bridge_loops(
         }
     }
     if !ok {
-        // Not expected after the checks above; undo what was added (their
-        // slots stay as tombstones).
-        for &f in &res.faces {
-            let _ = mesh.delete_face(f, false);
-        }
-        for &v in &res.new_vertices {
-            let _ = mesh.delete_isolated_vertex(v);
-        }
+        // An edge between the loops was there already.
+        before.undo(mesh);
         return Err(BridgeError::Topology);
     }
     Ok(res)
@@ -563,49 +560,30 @@ pub fn bridge_faces(
     }
     opts.check()?;
     let (ha, hb) = (oa[0], ob[0]);
-    // The region faces as they are (loop, corner half-edges), to put back
-    // if the band is refused; their inner vertices go only on success.
-    let saved: Vec<(FaceId, Vec<VertId>, Vec<HalfEdgeId>)> = regions
+    let members: Vec<FaceId> = regions.iter().flat_map(|r| r.0.iter().copied()).collect();
+    let mut verts: Vec<u32> = members
         .iter()
-        .flat_map(|(members, _)| members.iter())
-        .map(|&f| {
-            let hs: Vec<HalfEdgeId> = mesh.face_halfedges(f).collect();
-            let vs = hs.iter().map(|&h| mesh.from_vertex(h)).collect();
-            (f, vs, hs)
-        })
+        .flat_map(|&f| mesh.face_vertices(f))
+        .map(|v| v.0)
         .collect();
-    for (f, _, _) in &saved {
-        mesh.delete_face(*f, false).expect("alive region face");
+    verts.sort_unstable();
+    verts.dedup();
+    let before = Rewind::new(mesh, &verts, &members);
+    for &f in &members {
+        mesh.delete_face(f, false).expect("alive region face");
     }
     match bridge_loops(mesh, ha, hb, opts) {
         Ok(mut r) => {
-            for (_, vs, _) in &saved {
-                for &v in vs {
-                    if mesh.is_vertex_alive(v) && mesh.vertex_halfedge(v).is_none() {
-                        mesh.delete_isolated_vertex(v).expect("isolated");
-                    }
+            for v in verts.into_iter().map(VertId) {
+                if mesh.is_vertex_alive(v) && mesh.vertex_halfedge(v).is_none() {
+                    mesh.delete_isolated_vertex(v).expect("isolated");
                 }
             }
-            r.removed_faces = saved.len();
+            r.removed_faces = members.len();
             Ok(r)
         }
         Err(e) => {
-            // bridge_loops took back what it added: put the regions back
-            // (new face ids, the same values).
-            for (f, vs, hs) in &saved {
-                let nf = mesh.add_face(vs).expect("the original region face");
-                for (_, d) in &mut mesh.fattrs.layers {
-                    d.copy_value(f.index(), nf.index());
-                }
-                let nhs: Vec<HalfEdgeId> = mesh.face_halfedges(nf).collect();
-                for (h, s) in nhs.into_iter().zip(hs) {
-                    if h != *s {
-                        for (_, d) in &mut mesh.cattrs.layers {
-                            d.copy_value(s.index(), h.index());
-                        }
-                    }
-                }
-            }
+            before.undo(mesh);
             Err(e)
         }
     }

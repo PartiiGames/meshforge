@@ -297,12 +297,10 @@ impl Session {
         let vs: Vec<VertId> = verts.iter().map(|&v| VertId::new(v)).collect();
         let falloff = p.falloff.unwrap_or_default().into();
         let w = proportional_weights(&self.objects[idx].mesh, &vs, radius, falloff, p.connected);
-        let (axis, angle) = crate::ops::axis_angle(&crate::ops::euler_xyz_rows(rotate_deg));
         let t = WeightedTransform {
             pivot,
             scale,
-            axis,
-            angle,
+            rotate_deg,
             translate,
         };
         let m = &self.objects[idx].mesh;

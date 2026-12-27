@@ -94,15 +94,10 @@ fn transform_scales_turns_and_moves_by_weight() {
     )
     .unwrap();
     shape_keys::set_offsets(&mut m, "k", vec![[1.0, 0.0, 0.0]; 3]);
-    let r = euler_xyz_rows([0.0, 90.0, 0.0]);
-    let (axis, angle) = axis_angle(&r);
-    near(axis[1], 1.0);
-    near(angle, std::f32::consts::FRAC_PI_2);
     let t = WeightedTransform {
         pivot: [0.0; 3],
         scale: [3.0; 3],
-        axis,
-        angle,
+        rotate_deg: [0.0, 90.0, 0.0],
         translate: [0.0, 10.0, 0.0],
     };
     proportional_transform(&mut m, &[(VertId(0), 0.5), (VertId(1), 1.0)], &t);
@@ -118,37 +113,6 @@ fn transform_scales_turns_and_moves_by_weight() {
     near(k[0][0], h);
     near(k[1][2], -3.0);
     assert_eq!(k[2], [1.0, 0.0, 0.0]);
-}
-
-#[test]
-fn axis_angle_round_trips() {
-    for e in [
-        [0.0, 0.0, 0.0],
-        [180.0, 0.0, 0.0],
-        [0.0, 180.0, 0.0],
-        [0.0, 0.0, 180.0],
-        [10.0, -200.0, 77.0],
-        [90.0, 90.0, 90.0],
-    ] {
-        let r = euler_xyz_rows(e);
-        let (axis, angle) = axis_angle(&r);
-        let t = WeightedTransform {
-            pivot: [0.0; 3],
-            scale: [1.0; 3],
-            axis,
-            angle,
-            translate: [0.0; 3],
-        };
-        let l = t.linear(1.0);
-        for i in 0..3 {
-            for j in 0..3 {
-                assert!(
-                    (l[i][j] as f32 - r[i][j]).abs() < 1e-5,
-                    "{e:?}: {l:?} vs {r:?}"
-                );
-            }
-        }
-    }
 }
 
 /// `cases` in the suite, `PROPTEST_CASES` when that is set.
@@ -252,6 +216,41 @@ proptest! {
             let (d, e) = (r * (1.0 - x as f64), r * 1e-7);
             prop_assert!(d >= s * (1.0 - 1e-5) - e, "vertex {v}: {d}, straight {s}");
             prop_assert!(d <= p * (1.0 + 1e-5) + e, "vertex {v}: {d}, along the edges {p}");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+    /// One axis: every vertex turns by its share of the angle as given.
+    #[test]
+    fn random_turns_take_their_share(
+        pts in vec((-500i32..=500, -500i32..=500, -500i32..=500, 1u32..=1000), 3..12),
+        axis in 0usize..3, deg in -72_000i32..=72_000, pivot in (-500i32..=500, -500i32..=500, -500i32..=500),
+    ) {
+        let point = |p: (i32, i32, i32)| [p.0, p.1, p.2].map(|x| x as f32 * 0.01);
+        let pos: Vec<[f32; 3]> = pts.iter().map(|p| point((p.0, p.1, p.2))).collect();
+        let mut m = Mesh::from_polygons(&pos, &[vec![0u32, 1, 2]]).unwrap();
+        let w: Vec<(VertId, Scalar)> = pts
+            .iter()
+            .enumerate()
+            .map(|(v, p)| (VertId(v as u32), p.3 as f32 * 0.001))
+            .collect();
+        let mut t = WeightedTransform { pivot: point(pivot), ..Default::default() };
+        t.rotate_deg[axis] = deg as f32 * 0.01;
+        proportional_transform(&mut m, &w, &t);
+        let (i, j) = ((axis + 1) % 3, (axis + 2) % 3);
+        for (&(v, w), p) in w.iter().zip(&pos) {
+            let a = (w as f64 * t.rotate_deg[axis] as f64).to_radians();
+            let d: [f64; 3] = std::array::from_fn(|k| p[k] as f64 - t.pivot[k] as f64);
+            let mut q = d;
+            q[i] = d[i] * libm::cos(a) - d[j] * libm::sin(a);
+            q[j] = d[i] * libm::sin(a) + d[j] * libm::cos(a);
+            let got = m.position(v);
+            for k in 0..3 {
+                let want = q[k] + t.pivot[k] as f64;
+                prop_assert!((got[k] as f64 - want).abs() < 1e-5, "{v:?}: {got:?}, not {q:?} from the pivot");
+            }
         }
     }
 }
