@@ -477,7 +477,7 @@ fn as_commands(
     let n = u(q, "n").unwrap_or(0);
     let factor = f(p, "factor", 0.5);
     let mut setup = Vec::new();
-    if let Some(x) = extras.filter(|_| op != "uv_lightmap_pack") {
+    if let Some(x) = extras {
         setup.push(json!({"op": "mark_seam", "object": "m", "edges": x.seams}));
         if !x.pin_vertices.is_empty() {
             setup.push(json!({"op": "uv_pin", "object": "m", "vertices": x.pin_vertices}));
