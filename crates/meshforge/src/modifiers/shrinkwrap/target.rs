@@ -78,8 +78,11 @@ impl WrapTarget {
     /// `None` if `m` has no faces. Without `side_normals` the tables that
     /// [`WrapTarget::pseudo_normal`] and [`WrapTarget::smooth_normal`] read
     /// are not built, and neither may be called (a projection whose snap
-    /// mode reads no normal: `on_surface`).
-    pub(super) fn new(m: &Mesh, side_normals: bool) -> Option<WrapTarget> {
+    /// mode reads no normal: `on_surface`). Without `side_normals` or
+    /// `face_normals` the face normals are not built either, and
+    /// [`WrapTarget::ray_first`] may not cull (a projection on the surface
+    /// with no culling reads no normal at all).
+    pub(super) fn new(m: &Mesh, side_normals: bool, face_normals: bool) -> Option<WrapTarget> {
         let mut map = vec![u32::MAX; m.vertex_slots()];
         let mut pos = Vec::with_capacity(m.num_vertices());
         for v in m.vertices() {
@@ -94,10 +97,14 @@ impl WrapTarget {
         if tris.is_empty() {
             return None;
         }
-        let face_n: Vec<Vec3> = crate::ops::util::collect(tris.len(), |i| {
-            let [a, b, c] = tris[i].map(|v| pos[v as usize]);
-            normalize(cross(sub(b, a), sub(c, a)))
-        });
+        let face_n: Vec<Vec3> = if side_normals || face_normals {
+            crate::ops::util::collect(tris.len(), |i| {
+                let [a, b, c] = tris[i].map(|v| pos[v as usize]);
+                normalize(cross(sub(b, a), sub(c, a)))
+            })
+        } else {
+            Vec::new()
+        };
         // The side normals (the triangles around each vertex and their
         // angle-weighted sums), for the snap modes that read them.
         let (start, ring, vert_pn) = if side_normals {
@@ -203,7 +210,8 @@ impl WrapTarget {
     /// coordinate). `cull_front` refuses a hit on a face's front side (its
     /// normal against the ray), `cull_back` one on its back side. A culled
     /// hit blocks the ray (the faces behind it are not tried), as Blender's
-    /// shrinkwrap modifier does.
+    /// shrinkwrap modifier does. Culling reads the face normals: the target
+    /// must have been built with them.
     pub(super) fn ray_first(
         &self,
         o: Point3,

@@ -310,7 +310,229 @@ impl Bvh {
         t_min: f32,
         t_max: f32,
     ) -> Option<RayHit> {
+        let inv = dir.map(|x| 1.0 / x);
+        if inv.iter().any(|x| x.is_infinite()) {
+            self.walk_padded::<false, true>(origin, dir, t_min, t_max)
+        } else {
+            self.walk_padded::<true, true>(origin, dir, t_min, t_max)
+        }
+    }
+
+    /// The padded walk of [`traverse_ray`](Self::traverse_ray) (`PAD`,
+    /// closest hit) with the same visits, tests and tie-breaks, cheaper:
+    /// - `FINITE` (no axis of `1 / d` is infinite): the box test skips the
+    ///   parallel-slab branch;
+    /// - `BATCH`: a leaf's triangles are tested together (each one's `t`,
+    ///   `u`, `w` do not depend on the best hit so far), then accepted in
+    ///   leaf order against the best `t`, as the one-by-one tests do;
+    /// - a node popped with the best `t` unchanged since it was pushed is
+    ///   not tested again (the same test gave Some then).
+    #[cfg(feature = "modifiers")]
+    fn walk_padded<const FINITE: bool, const BATCH: bool>(
+        &self,
+        o: Point3,
+        d: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<RayHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv = d.map(|x| 1.0 / x);
+        let test = |n: &Node, t_far: f32| {
+            if FINITE {
+                slab_pad_finite(n, o, inv, t_min, t_far)
+            } else {
+                slab::<true>(n, o, inv, t_min, t_far)
+            }
+        };
+        let ray = Ray64 {
+            o: o.map(|x| x as f64),
+            d: d.map(|x| x as f64),
+            t_min: t_min as f64,
+        };
+        let mut best: Option<RayHit> = None;
+        let mut t_far = t_max;
+        // Each pushed node with the best t (bits) at its push.
+        let mut stack = [(0u32, 0u32); 64];
+        let mut sp = 0usize;
+        let mut ni = 0u32;
+        test(&self.nodes[0], t_far)?;
+        loop {
+            let node = &self.nodes[ni as usize];
+            if node.count > 0 {
+                let s = node.first as usize;
+                let e = s + node.count as usize;
+                if BATCH {
+                    let mut i = s;
+                    while i < e {
+                        let n = (e - i).min(4);
+                        let h = ray_tri4_f64(&ray, &self.verts[i..i + n]);
+                        for l in 0..n {
+                            if h.ok[l] && h.t[l] < t_far as f64 {
+                                let (t, u, v) = (h.t[l] as f32, h.u[l] as f32, h.w[l] as f32);
+                                t_far = t;
+                                best = Some(RayHit {
+                                    t,
+                                    tri: self.tri_id[i + l],
+                                    bary: [1.0 - u - v, u, v],
+                                });
+                            }
+                        }
+                        i += n;
+                    }
+                } else {
+                    for i in s..e {
+                        if let Some((t, u, v)) = ray_tri_f64(o, d, &self.verts[i], t_min, t_far) {
+                            t_far = t;
+                            best = Some(RayHit {
+                                t,
+                                tri: self.tri_id[i],
+                                bary: [1.0 - u - v, u, v],
+                            });
+                        }
+                    }
+                }
+            } else {
+                let (l, r) = (node.first, node.first + 1);
+                let tl = test(&self.nodes[l as usize], t_far);
+                let tr = test(&self.nodes[r as usize], t_far);
+                match (tl, tr) {
+                    (Some(a), Some(b)) => {
+                        let (near, far) = if a <= b { (l, r) } else { (r, l) };
+                        if sp < stack.len() {
+                            stack[sp] = (far, t_far.to_bits());
+                            sp += 1;
+                        }
+                        ni = near;
+                        continue;
+                    }
+                    (Some(_), None) => {
+                        ni = l;
+                        continue;
+                    }
+                    (None, Some(_)) => {
+                        ni = r;
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+            }
+            // Pop, skipping nodes now beyond the best hit.
+            loop {
+                if sp == 0 {
+                    return best;
+                }
+                sp -= 1;
+                let (c, at) = stack[sp];
+                if at == t_far.to_bits() || test(&self.nodes[c as usize], t_far).is_some() {
+                    ni = c;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The padded walk as [`traverse_ray`](Self::traverse_ray) does it
+    /// (the reference for [`walk_padded`](Self::walk_padded)'s tests).
+    #[cfg(all(test, feature = "modifiers"))]
+    pub(crate) fn intersect_closest_padded_ref(
+        &self,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<RayHit> {
         self.traverse_ray::<true>(origin, dir, t_min, t_max, false)
+    }
+
+    /// [`walk_padded`](Self::walk_padded) with the leaf triangles tested
+    /// one by one (profiling only).
+    #[cfg(all(test, feature = "modifiers"))]
+    pub(crate) fn intersect_closest_padded_serial_leaf(
+        &self,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+    ) -> Option<RayHit> {
+        let inv = dir.map(|x| 1.0 / x);
+        if inv.iter().any(|x| x.is_infinite()) {
+            self.walk_padded::<false, false>(origin, dir, t_min, t_max)
+        } else {
+            self.walk_padded::<true, false>(origin, dir, t_min, t_max)
+        }
+    }
+
+    /// Visits of the padded walk for one ray: (interior nodes, box tests,
+    /// leaves, triangle tests, accepted hits), profiling only.
+    #[cfg(all(test, feature = "modifiers"))]
+    pub(crate) fn padded_walk_counts(&self, o: Point3, d: Vec3, t_min: f32, t_max: f32) -> [u32; 5] {
+        let mut c = [0u32; 5];
+        if self.nodes.is_empty() {
+            return c;
+        }
+        let inv = d.map(|x| 1.0 / x);
+        let mut t_far = t_max;
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        let mut ni = 0u32;
+        c[1] += 1;
+        if slab::<true>(&self.nodes[0], o, inv, t_min, t_far).is_none() {
+            return c;
+        }
+        loop {
+            let node = &self.nodes[ni as usize];
+            if node.count > 0 {
+                c[2] += 1;
+                let s = node.first as usize;
+                for i in s..s + node.count as usize {
+                    c[3] += 1;
+                    if let Some((t, _, _)) = ray_tri_f64(o, d, &self.verts[i], t_min, t_far) {
+                        c[4] += 1;
+                        t_far = t;
+                    }
+                }
+            } else {
+                c[0] += 1;
+                c[1] += 2;
+                let (l, r) = (node.first, node.first + 1);
+                let tl = slab::<true>(&self.nodes[l as usize], o, inv, t_min, t_far);
+                let tr = slab::<true>(&self.nodes[r as usize], o, inv, t_min, t_far);
+                match (tl, tr) {
+                    (Some(a), Some(b)) => {
+                        let (near, far) = if a <= b { (l, r) } else { (r, l) };
+                        if sp < stack.len() {
+                            stack[sp] = far;
+                            sp += 1;
+                        }
+                        ni = near;
+                        continue;
+                    }
+                    (Some(_), None) => {
+                        ni = l;
+                        continue;
+                    }
+                    (None, Some(_)) => {
+                        ni = r;
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+            }
+            loop {
+                if sp == 0 {
+                    return c;
+                }
+                sp -= 1;
+                let n = stack[sp];
+                c[1] += 1;
+                if slab::<true>(&self.nodes[n as usize], o, inv, t_min, t_far).is_some() {
+                    ni = n;
+                    break;
+                }
+            }
+        }
     }
 
     fn traverse_ray<const PAD: bool>(
@@ -893,6 +1115,105 @@ fn slab<const PAD: bool>(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32)
     }
 }
 
+/// [`slab`]`::<true>` for a ray with no infinite axis in `inv` (the
+/// parallel-slab branch never taken): the same values.
+#[cfg(feature = "modifiers")]
+#[inline(always)]
+fn slab_pad_finite(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
+    let mut t0 = t_min;
+    let mut t1 = t_max;
+    for k in 0..3 {
+        let a = (n.min[k] - o[k]) * inv[k];
+        let b = (n.max[k] - o[k]) * inv[k];
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        t0 = t0.max(lo);
+        t1 = t1.min(hi);
+    }
+    t1 += 4e-6 * t0.abs().max(t1.abs()).max(1e-6);
+    if t0 <= t1 {
+        Some(t0)
+    } else {
+        None
+    }
+}
+
+/// A ray in `f64` for [`ray_tri4_f64`].
+#[cfg(feature = "modifiers")]
+struct Ray64 {
+    o: [f64; 3],
+    d: [f64; 3],
+    t_min: f64,
+}
+
+/// [`ray_tri4_f64`]'s lanes: `ok[l]` if triangle `l` is hit with
+/// `t > t_min` (the caller still checks `t < t_max`).
+#[cfg(feature = "modifiers")]
+struct Hits4 {
+    ok: [bool; 4],
+    t: [f64; 4],
+    u: [f64; 4],
+    w: [f64; 4],
+}
+
+/// [`ray_tri_f64`] for up to 4 triangles `v` at once, without the `t_max`
+/// test: the same operations lane by lane, so each lane's `t`, `u`, `w`
+/// are the bits `ray_tri_f64` computes, and `ok` with `t < t_max` is its
+/// hit test. Lanes past `v.len()` repeat triangle 0 and are not `ok`.
+#[cfg(feature = "modifiers")]
+#[inline(always)]
+fn ray_tri4_f64(r: &Ray64, v: &[[Point3; 3]]) -> Hits4 {
+    const TOL: f64 = 1e-9;
+    let n = v.len();
+    let mut p0 = [[0f64; 4]; 3];
+    let mut e1 = [[0f64; 4]; 3];
+    let mut e2 = [[0f64; 4]; 3];
+    for l in 0..4 {
+        let tri = &v[if l < n { l } else { 0 }];
+        for k in 0..3 {
+            let a = tri[0][k] as f64;
+            p0[k][l] = a;
+            e1[k][l] = tri[1][k] as f64 - a;
+            e2[k][l] = tri[2][k] as f64 - a;
+        }
+    }
+    let (o, d) = (r.o, r.d);
+    let mut h = Hits4 {
+        ok: [false; 4],
+        t: [0.0; 4],
+        u: [0.0; 4],
+        w: [0.0; 4],
+    };
+    for l in 0..4 {
+        // pv = d x e2; det = e1 . pv
+        let pv = [
+            d[1] * e2[2][l] - d[2] * e2[1][l],
+            d[2] * e2[0][l] - d[0] * e2[2][l],
+            d[0] * e2[1][l] - d[1] * e2[0][l],
+        ];
+        let det = e1[0][l] * pv[0] + e1[1][l] * pv[1] + e1[2][l] * pv[2];
+        let inv = 1.0 / det;
+        // tv = o - p0; u = (tv . pv) / det
+        let tv = [o[0] - p0[0][l], o[1] - p0[1][l], o[2] - p0[2][l]];
+        let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+        // qv = tv x e1; w = (d . qv) / det; t = (e2 . qv) / det
+        let qv = [
+            tv[1] * e1[2][l] - tv[2] * e1[1][l],
+            tv[2] * e1[0][l] - tv[0] * e1[2][l],
+            tv[0] * e1[1][l] - tv[1] * e1[0][l],
+        ];
+        let w = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+        let t = (e2[0][l] * qv[0] + e2[1][l] * qv[1] + e2[2][l] * qv[2]) * inv;
+        let det_ok = det != 0.0 && det.is_finite();
+        let u_ok = (-TOL..=1.0 + TOL).contains(&u);
+        let w_ok = !(w < -TOL || u + w > 1.0 + TOL);
+        h.ok[l] = l < n && det_ok && u_ok && w_ok && t > r.t_min;
+        h.t[l] = t;
+        h.u[l] = u;
+        h.w[l] = w;
+    }
+    h
+}
+
 #[inline]
 fn box_dist2(n: &Node, p: Point3) -> f32 {
     let mut d2 = 0.0;
@@ -1315,6 +1636,76 @@ mod tests {
             .unwrap();
         assert!((h.t - 1.0).abs() < 0.02);
         assert!(!bvh.intersect_any([0.0; 3], [0.0, 0.0, 0.5], 0.0, 1.0));
+    }
+
+    /// The padded walk ([`Bvh::intersect_closest_padded`]: finite and
+    /// parallel-slab boxes, batched leaves, skipped re-tests) gives the
+    /// bits of the one-by-one walk on rays that cross edges and corners of
+    /// a grid box (many exact ties), rays along the axes (infinite slabs),
+    /// rays from on the surface, capped rays, and random rays at a sphere.
+    #[cfg(feature = "modifiers")]
+    #[test]
+    fn padded_walk_is_the_reference_walk() {
+        // A 1.2 box of 8 x 8 quads a side (two triangles each), unwelded.
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        let n = 8usize;
+        for axis in 0..3 {
+            for side in [-0.6f32, 0.6] {
+                let b = pos.len() as u32;
+                for j in 0..=n {
+                    for i in 0..=n {
+                        let mut q = [0.0; 3];
+                        q[axis] = side;
+                        q[(axis + 1) % 3] = -0.6 + 1.2 * i as f32 / n as f32;
+                        q[(axis + 2) % 3] = -0.6 + 1.2 * j as f32 / n as f32;
+                        pos.push(q);
+                    }
+                }
+                let w = (n + 1) as u32;
+                for j in 0..n as u32 {
+                    for i in 0..n as u32 {
+                        let a = b + j * w + i;
+                        tris.push([a, a + 1, a + w + 1]);
+                        tris.push([a, a + w + 1, a + w]);
+                    }
+                }
+            }
+        }
+        let hb = |h: Option<RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
+        let check = |bvh: &Bvh, o: Point3, d: Vec3, t_min: f32, t_max: f32| {
+            let want = hb(bvh.intersect_closest_padded_ref(o, d, t_min, t_max));
+            assert_eq!(hb(bvh.intersect_closest_padded(o, d, t_min, t_max)), want, "{o:?} {d:?}");
+            assert_eq!(hb(bvh.intersect_closest_padded_serial_leaf(o, d, t_min, t_max)), want, "{o:?} {d:?}");
+            want.is_some()
+        };
+        let bvh = Bvh::new(&pos, &tris);
+        let mut hits = 0;
+        // Through grid vertices and edge midpoints, from outside and from
+        // the centre, along the axes and diagonals.
+        let g = |k: i32| -0.6 + 1.2 * k as f32 / (2 * n) as f32;
+        for a in 0..=(2 * n as i32) {
+            for b in 0..=(2 * n as i32) {
+                let (x, y) = (g(a), g(b));
+                for d in [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.3, 0.0, -1.0], [0.25, -0.5, 1.0], [1e-30, 0.0, -1.0]] {
+                    for oz in [2.0, 0.0, 0.6, -0.6] {
+                        for (tn, tx) in [(-1e-6, f32::INFINITY), (0.0, 1.0)] {
+                            hits += check(&bvh, [x, y, oz], d, tn, tx) as usize;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(hits > 1000, "{hits}");
+        // Random rays at the box and at a sphere.
+        let pts = points(2000);
+        let (spos, stris) = sphere();
+        let sb = Bvh::new(&spos, &stris);
+        for w in pts.chunks_exact(2) {
+            let d = sub(w[1], w[0]);
+            check(&bvh, w[0], d, -1e-6, f32::INFINITY);
+            check(&sb, w[0], d, -1e-6, f32::INFINITY);
+            check(&sb, w[0], d, 0.0, 0.5);
+        }
     }
 
     #[test]
