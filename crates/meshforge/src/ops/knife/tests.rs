@@ -992,11 +992,22 @@ fn hidden_ends_carried_on_are_predicted() {
         p[2] = 1.0;
     }
     m = crate::ops::join_meshes(&[&m, &roof]).unwrap();
-    // Zigzag in and out under the roof: every way out is an end.
-    let p: Vec<Point3> = (0..40)
-        .map(|i| {
-            let y = -0.2 + 0.01 * i as f32;
-            [if i % 4 < 2 { 0.0 } else { 0.6 }, y, 0.0]
+    // Spokes in and out again, joined under the roof only: carried on from
+    // there, each crosses the others.
+    let at = |i: u32, r: f32, turn: f32| {
+        let (y, x) = (std::f32::consts::TAU * i as f32 / 24.0 + turn).sin_cos();
+        [r * x, r * y, 0.0]
+    };
+    let p: Vec<Point3> = (0..24)
+        .step_by(2)
+        .flat_map(|i| {
+            let (a, b) = (i, i + 1);
+            [
+                at(a, 2.0, 0.0),
+                at(a, 0.1, 0.3),
+                at(b, 0.1, 0.3),
+                at(b, 2.0, 0.0),
+            ]
         })
         .collect();
     let o = KnifeProjectOptions {
@@ -1007,6 +1018,7 @@ fn hidden_ends_carried_on_are_predicted() {
     let most = predict_knife_faces(&m, Ok(&p), &o).unwrap();
     knife_project(&mut m, &p, &o).unwrap();
     m.validate().unwrap();
+    assert!(m.num_faces() > 100, "{}", m.num_faces());
     assert!(m.num_faces() as u64 <= most, "{} > {most}", m.num_faces());
 }
 
