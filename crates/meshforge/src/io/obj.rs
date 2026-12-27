@@ -14,6 +14,8 @@ use crate::attr::{AttrData, AttrDomain, NORMAL, UV0};
 use crate::mesh::{BuildError, BuildReport, Mesh};
 use std::fmt;
 
+#[cfg(feature = "command")]
+pub(crate) use super::obj_write::token;
 pub use super::obj_write::{export_obj, ObjMaterial, ObjOptions};
 
 /// Why an OBJ file could not be imported.

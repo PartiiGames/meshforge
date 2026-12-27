@@ -1556,7 +1556,9 @@ skin a skeleton. <code>name</code> names a single object, or prefixes several
 tables become instances. <code>"keep_nodes":false</code> flattens it: one plain mesh
 object per mesh node, in place. A flat file (every mesh node a root, or
 under its skeleton) reads the same either way. A node scaled to nothing is
-flattened with a warning.</p>
+flattened with a warning. Flattening reads an instanced mesh once and warns.
+Each instance counts as one face against <code>max_total_faces</code>, and a file may
+hold at most 1048576; an instance table without data is refused.</p>
 <pre><code>{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}</code></pre>
 <p>Result: <code>created_objects</code>, and <code>counts</code> for a single object; <code>warnings</code> list
 repairs (non-manifold edges cut, vertices split).</p>
@@ -1663,7 +1665,7 @@ A child whose parent is not exported goes to the nearest one that is, in
 place. Skinned objects, and objects with an animated transform, are written
 as roots in place. Scatter instances are one node per copy, or with
 <code>"instancing":"gpu"</code> one node with an <code>EXT_mesh_gpu_instancing</code> table (much
-smaller; the viewer must support it). Otherwise the file is flat, as always.</p>
+smaller; the viewer must support it); over 65536 copies need <code>gpu</code>. Otherwise the file is flat, as always.</p>
 <p>Hair objects export as <code>LINES</code> primitives (see <code>hair_generate</code>); the
 result's <code>stats.line_segments</code> counts their segments.</p>
 <p>Result: <code>{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}</code></p>
@@ -1736,8 +1738,13 @@ recorded). When a face has a material, <code>mtl_base64</code> holds the library
 colour, opacity, roughness, metalness and emission (textures stay in glTF,
 with a warning). <code>"z_up":true</code> writes Z-up. Modifier stacks are evaluated
 unless <code>"apply_modifiers":false</code>; hidden objects are left out unless
-<code>"include_hidden":true</code>; hair is left out. The CLI writes the OBJ to <code>path</code>
-and the library beside it as <code>.mtl</code>.</p>
+<code>"include_hidden":true</code>; hair is left out. Names become single OBJ words
+(spaces turn into <code>_</code>), and equal ones get a suffix (<code>a_b</code>, <code>a_b.1</code>).
+<code>mtl_name</code> is the library's file name as the OBJ refers to it
+(<code>my chair.obj</code> names <code>my_chair.mtl</code>): write <code>mtl_base64</code> under that name
+beside the OBJ. The CLI does, and says so when it replaces an existing file.</p>
+<p>Every linked copy and instance is written out in OBJ, PLY, STL and 3MF, so
+more than <code>max_total_faces</code> faces together are refused (<code>budget_exceeded</code>).</p>
 <pre><code>{"op":"export_obj","objects":["box"],"path":"out/box.obj"}</code></pre>
 <p>Result: <code>{"op":"export_obj","file_base64":"IyBtZXNo...","file_bytes":412,"path":"out/box.obj","stats":{"tris":12,"vertices":8,"faces":6,"bbox":{...}},...}</code></p>
 <h3 id="export_ply">export_ply</h3>
@@ -1750,14 +1757,19 @@ these per vertex, so a vertex splits where its corners differ. <code>format</cod
 <p>Imports an ASCII or binary (either byte order) PLY given as base64 as one
 object (default name <code>ply</code>): polygons, normals, UVs (<code>s t</code>, <code>u v</code> or
 <code>texture_u texture_v</code>) and vertex colours; other properties and elements are
-skipped. A malformed file is refused (<code>import</code>) and a header count is
+skipped. PLY has no per-corner normals, UVs or colours, so writers split
+vertices for them; on import, vertices at exactly the same position are
+joined again where the faces allow it, and their values become per corner
+(UVs that are not finite read as 0). A malformed file is refused (<code>import</code>) and a header count is
 checked against the data and the face budget before anything is built.
 <code>"z_up":true</code> turns a Z-up file.</p>
 <pre><code>{"op":"import_ply","data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan"}</code></pre>
 <h3 id="export_3mf">export_3mf</h3>
 <p>Exports <code>objects</code> as a 3MF package for 3D printing: Z-up, in millimetres
 (<code>mm_per_unit</code>, default 1000: a unit is a metre), one 3MF object each, with
-their base colours. Meshes that are not closed are written with a warning.</p>
+their base colours. Faces without a material take the first material of
+their object (3MF colours a whole object or each face). Meshes that are not
+closed are written with a warning.</p>
 <pre><code>{"op":"export_3mf","objects":["box"],"mm_per_unit":10,"path":"out/box.3mf"}</code></pre>
 <h3 id="set_limits">set_limits</h3>
 <p>Sets the face budget <code>max_faces</code> (1..=16777216, default 200000): the
@@ -1927,7 +1939,13 @@ relative to <code>parent</code> when it is given.</p>
 it. <code>translate</code>, <code>rotate_deg</code> (or <code>quaternion</code>) and <code>scale</code> that are left out
 keep their value. <code>space</code> is <code>local</code> (relative to the parent, the default)
 or <code>world</code>. A scale of 0 is refused. (<code>transform</code> moves an object by an
-amount; this sets the result, so running it twice changes nothing more.)</p>
+amount; this sets the result, so running it twice changes nothing more.)
+Scales stay between 1e-30 and 1e30, also after repeated <code>transform</code>s.</p>
+<p>When a skinned mesh moves this way, or with its parent, its skeleton moves
+with it (with a warning naming it), so poses and actions play the same in
+the new place. If an object that does not move uses the same skeleton, the
+command is refused: parent them all to one object and move that.
+<code>transform</code> on the skinned mesh itself moves the mesh alone.</p>
 <pre><code>{"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}</code></pre>
 <h3 id="set_origin">set_origin</h3>
 <p>Moves an object's origin (the zero of its transform, the point it turns
@@ -1977,7 +1995,9 @@ than <code>min_distance</code> (Poisson-disk style; alone, it fills the surface)
 same <code>seed</code> gives the same copies, bit for bit, whatever the thread count.
 On a surface with custom normals that holds across platforms too; without
 them, a copy's rotation can differ in the last bit between native and wasm32
-(as the computed smooth normals do).</p>
+(as the computed corner normals do). <code>check_contacts</code> and the bakes read
+each copy when they read the whole scene; a set over the face budget is left
+out with a warning, or refused when it is named.</p>
 <ul>
 <li><strong>Where:</strong> <code>faces</code>, <code>tag</code> or <code>selected</code> limit the surface; <code>vertex_group</code>
 (a vertex float layer, or a bone's weights) scales the density per vertex.</li>
@@ -2006,7 +2026,8 @@ edited; <code>make_single_user</code> or <code>"output":"mesh"</code> gives one 
 the face budgets. <code>instances</code> in the reply is the number of copies (at most
 1048576 in one call).</p>
 <p><code>query</code> counts every copy; <code>faces</code>, <code>vertices</code>, <code>volume</code> and <code>area</code> need the
-copies as one mesh and are refused over <code>max_faces</code>, and <code>validate</code>,
+copies as one mesh and are refused over <code>max_faces</code> (previews and STL, OBJ,
+PLY and 3MF exports over <code>max_total_faces</code>), and <code>validate</code>,
 <code>closed</code> and <code>tags</code> describe the mesh stored once.</p>
 <h3 id="set_camera">set_camera</h3>
 <p>Adds a camera, or changes the one called <code>name</code> (default <code>camera</code>); parts

@@ -1762,7 +1762,9 @@ A file with a node tree (parents above its meshes, empties, cameras,
 tables become instances. `"keep_nodes":false` flattens it: one plain mesh
 object per mesh node, in place. A flat file (every mesh node a root, or
 under its skeleton) reads the same either way. A node scaled to nothing is
-flattened with a warning.
+flattened with a warning. Flattening reads an instanced mesh once and warns.
+Each instance counts as one face against `max_total_faces`, and a file may
+hold at most 1048576; an instance table without data is refused.
 
 ```json
 {"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}
@@ -1897,7 +1899,7 @@ A child whose parent is not exported goes to the nearest one that is, in
 place. Skinned objects, and objects with an animated transform, are written
 as roots in place. Scatter instances are one node per copy, or with
 `"instancing":"gpu"` one node with an `EXT_mesh_gpu_instancing` table (much
-smaller; the viewer must support it). Otherwise the file is flat, as always.
+smaller; the viewer must support it); over 65536 copies need `gpu`. Otherwise the file is flat, as always.
 
 Hair objects export as `LINES` primitives (see `hair_generate`); the
 result's `stats.line_segments` counts their segments.
@@ -2001,8 +2003,14 @@ recorded). When a face has a material, `mtl_base64` holds the library:
 colour, opacity, roughness, metalness and emission (textures stay in glTF,
 with a warning). `"z_up":true` writes Z-up. Modifier stacks are evaluated
 unless `"apply_modifiers":false`; hidden objects are left out unless
-`"include_hidden":true`; hair is left out. The CLI writes the OBJ to `path`
-and the library beside it as `.mtl`.
+`"include_hidden":true`; hair is left out. Names become single OBJ words
+(spaces turn into `_`), and equal ones get a suffix (`a_b`, `a_b.1`).
+`mtl_name` is the library's file name as the OBJ refers to it
+(`my chair.obj` names `my_chair.mtl`): write `mtl_base64` under that name
+beside the OBJ. The CLI does, and says so when it replaces an existing file.
+
+Every linked copy and instance is written out in OBJ, PLY, STL and 3MF, so
+more than `max_total_faces` faces together are refused (`budget_exceeded`).
 
 ```json
 {"op":"export_obj","objects":["box"],"path":"out/box.obj"}
@@ -2026,7 +2034,10 @@ these per vertex, so a vertex splits where its corners differ. `format` is
 Imports an ASCII or binary (either byte order) PLY given as base64 as one
 object (default name `ply`): polygons, normals, UVs (`s t`, `u v` or
 `texture_u texture_v`) and vertex colours; other properties and elements are
-skipped. A malformed file is refused (`import`) and a header count is
+skipped. PLY has no per-corner normals, UVs or colours, so writers split
+vertices for them; on import, vertices at exactly the same position are
+joined again where the faces allow it, and their values become per corner
+(UVs that are not finite read as 0). A malformed file is refused (`import`) and a header count is
 checked against the data and the face budget before anything is built.
 `"z_up":true` turns a Z-up file.
 
@@ -2038,7 +2049,9 @@ checked against the data and the face budget before anything is built.
 
 Exports `objects` as a 3MF package for 3D printing: Z-up, in millimetres
 (`mm_per_unit`, default 1000: a unit is a metre), one 3MF object each, with
-their base colours. Meshes that are not closed are written with a warning.
+their base colours. Faces without a material take the first material of
+their object (3MF colours a whole object or each face). Meshes that are not
+closed are written with a warning.
 
 ```json
 {"op":"export_3mf","objects":["box"],"mm_per_unit":10,"path":"out/box.3mf"}
@@ -2306,6 +2319,13 @@ it. `translate`, `rotate_deg` (or `quaternion`) and `scale` that are left out
 keep their value. `space` is `local` (relative to the parent, the default)
 or `world`. A scale of 0 is refused. (`transform` moves an object by an
 amount; this sets the result, so running it twice changes nothing more.)
+Scales stay between 1e-30 and 1e30, also after repeated `transform`s.
+
+When a skinned mesh moves this way, or with its parent, its skeleton moves
+with it (with a warning naming it), so poses and actions play the same in
+the new place. If an object that does not move uses the same skeleton, the
+command is refused: parent them all to one object and move that.
+`transform` on the skinned mesh itself moves the mesh alone.
 
 ```json
 {"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}
@@ -2383,7 +2403,9 @@ than `min_distance` (Poisson-disk style; alone, it fills the surface). The
 same `seed` gives the same copies, bit for bit, whatever the thread count.
 On a surface with custom normals that holds across platforms too; without
 them, a copy's rotation can differ in the last bit between native and wasm32
-(as the computed smooth normals do).
+(as the computed corner normals do). `check_contacts` and the bakes read
+each copy when they read the whole scene; a set over the face budget is left
+out with a warning, or refused when it is named.
 
 * **Where:** `faces`, `tag` or `selected` limit the surface; `vertex_group`
   (a vertex float layer, or a bone's weights) scales the density per vertex.
@@ -2416,7 +2438,8 @@ the face budgets. `instances` in the reply is the number of copies (at most
 1048576 in one call).
 
 `query` counts every copy; `faces`, `vertices`, `volume` and `area` need the
-copies as one mesh and are refused over `max_faces`, and `validate`,
+copies as one mesh and are refused over `max_faces` (previews and STL, OBJ,
+PLY and 3MF exports over `max_total_faces`), and `validate`,
 `closed` and `tags` describe the mesh stored once.
 
 ### set_camera

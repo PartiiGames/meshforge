@@ -171,16 +171,23 @@ class HierarchyMove:
         bpy.context.view_layer.update()
 
     def prepare(self, i):
-        self.i = i
+        # Every repeat makes the same move from the same start (as ours).
+        self.root.location = (0.0, 0.0, 0.0)
+        self.root.rotation_euler = (0.0, 0.0, 0.0)
+        bpy.context.view_layer.update()
 
     def run(self):
-        self.root.location = (0.1 * (self.i + 1), 0.0, 0.0)
-        self.root.rotation_euler = (0.0, 0.0, 0.1 * (self.i + 1))
+        self.root.location = (0.1, 0.0, 0.0)
+        self.root.rotation_euler = (0.0, 0.0, np.radians(5.0))
         bpy.context.view_layer.update()
 
     def finish(self):
-        t = self.made[-1].matrix_world.translation
-        return bb.mesh_counts(self.base), {"objects": len(self.made), "last_at": [t.x, t.y, t.z]}
+        o = self.made[-1]
+        t = o.matrix_world.translation
+        x = {"objects": len(self.made), "last_at": [t.x, t.y, t.z]}
+        if o.data is not self.base:
+            x["last_vertex"] = list(o.matrix_world @ o.data.vertices[0].co)
+        return bb.mesh_counts(self.base), x
 
     def close(self):
         _drop(self.made, self.base)

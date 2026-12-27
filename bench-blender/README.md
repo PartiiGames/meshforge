@@ -2436,17 +2436,19 @@ motion (5.8 mm); with shape matching the largest move is 4.3 to 4.8 mm.
 ## Scatter, hierarchy and files (`sceneio_bench.py`, phase `scene-io`)
 
 The Rust side is `crates/meshforge-bench/src/sceneio.rs`. Both sides record what they made in `extra`.
+Rows marked *library* time the Rust functions (no JSON, no session, no undo); the others go through
+`command::Session` as an agent does. Blender's side always runs its operator, node tree or property update.
 
 | case | input | ours | Blender | checked |
 |---|---|---|---|---|
-| `scatter_random` | 100 x 100 grid of 10,000 quads, 10 copies per unit² of a 16 x 8 UV sphere | `ops::scatter::scatter` | geometry nodes: Distribute Points on Faces (Random), aligned rotation + random spin, random scale, Instance on Points; the evaluated depsgraph | copies: 100,000 expected |
-| `scatter_poisson` | the same, density 40, distance 0.3 | the same with `min_distance` | the same, Poisson Disk | copies kept, smallest spacing >= 0.3 |
-| `scatter_realize` | the same, 1 per unit² | + `scene_graph::replicate` | + Realize Instances | faces of the result |
-| `hierarchy_move_linked` | 2,000 objects sharing one 512-face sphere, under 20 empties under one | `set_transform` on the root through a `Session` (JSON parsed, undoable) | location and rotation of the root, `view_layer.update()` | objects |
-| `hierarchy_move_own` | 1,000 objects, each its own mesh | the same; meshforge keeps vertices in scene space, so it moves 482,000 vertices where Blender updates 1,000 matrices | the same | objects |
-| `gltf_tree_export` | the linked tree | `io::gltf::export_glb_with` + write | `bpy.ops.export_scene.gltf` | nodes, meshes, roots, bytes |
-| `obj_export`, `ply_export` | UV sphere 512 x 256, smooth normals, no UVs | normals + `export_obj` / `export_ply` (binary) + write | `bpy.ops.wm.obj_export` / `ply_export` | each file read back with its own side's importer; meshes compared |
-| `ply_import` | the same sphere as a binary PLY both sides write byte for byte (sha256 recorded) | read + `import_ply` | `bpy.ops.wm.ply_import` | meshes compared |
+| `scatter_random` | 100 x 100 grid of 10,000 quads, 10 copies per unit² of a 16 x 8 UV sphere | *library*: `ops::scatter::scatter` | geometry nodes: Distribute Points on Faces (Random), aligned rotation + random spin, random scale, Instance on Points; the evaluated depsgraph | copies: 100,000 expected |
+| `scatter_poisson` | the same, density 40, distance 0.3 | *library*: the same with `min_distance` | the same, Poisson Disk | copies kept, smallest spacing >= 0.3 |
+| `scatter_realize` | the same, 1 per unit² | *library*: + `scene_graph::replicate` | + Realize Instances | faces of the result |
+| `hierarchy_move_linked` | 2,000 objects sharing one 512-face sphere, under 20 empties under one | `set_transform` on the root through a `Session` (JSON parsed, undoable): the root goes from no transform to 0.1 in X and 5 degrees about Z | the same location and rotation from the same start, `view_layer.update()` | objects, final position of the last one |
+| `hierarchy_move_own` | 1,000 objects, each its own mesh | the same; meshforge keeps vertices in scene space, so it moves 482,000 vertices where Blender updates 1,000 matrices | the same | objects, final position of the last one and of its first vertex |
+| `gltf_tree_export` | the linked tree | `export_glb` through a `Session` (JSON in, base64 reply), decoded and written | `bpy.ops.export_scene.gltf` | nodes, meshes, roots, bytes |
+| `obj_export`, `ply_export` | UV sphere 512 x 256, smooth normals, no UVs | *library*: normals + `export_obj` / `export_ply` (binary) + write | `bpy.ops.wm.obj_export` / `ply_export` | each file read back with its own side's importer; meshes compared |
+| `ply_import` | the same sphere as a binary PLY both sides write byte for byte (sha256 recorded) | *library*: read + `import_ply` | `bpy.ops.wm.ply_import` | meshes compared |
 
 3MF has no Blender counterpart (no importer or exporter ships with it).
 

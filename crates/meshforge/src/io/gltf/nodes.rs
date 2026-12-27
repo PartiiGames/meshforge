@@ -59,6 +59,13 @@ pub(super) fn write_tree(
     if tree.order().is_none() {
         return invalid("the node tree has a cycle or a parent out of range");
     }
+    let copies = tree.nodes.iter().map(|n| match &n.content {
+        NodeContent::Instances { items, .. } => items.len(),
+        _ => 0,
+    });
+    if copies.sum::<usize>() > MAX_INSTANCES {
+        return invalid(format!("more than {MAX_INSTANCES} instances, which the importer refuses"));
+    }
     let base = nodes.len();
     let mut out = TreeParts::default();
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); tree.nodes.len()];
@@ -257,6 +264,16 @@ fn instancing(n: &Value) -> Option<&Value> {
     n.pointer("/extensions/EXT_mesh_gpu_instancing/attributes")
 }
 
+/// Copies the instancing attributes `a` name (the accessors' counts).
+fn instance_count(doc: &Value, a: &Value) -> usize {
+    ["TRANSLATION", "ROTATION", "SCALE"]
+        .iter()
+        .filter_map(|k| arr(doc, "accessors").get(get_usize(a, k)?))
+        .filter_map(|x| get_usize(x, "count"))
+        .max()
+        .unwrap_or(0)
+}
+
 /// Mesh `m` has the same vertices for every node that uses it.
 fn shareable(mesh: &Value) -> bool {
     arr(mesh, "primitives").iter().all(|p| arr(p, "targets").is_empty())
@@ -270,6 +287,8 @@ pub struct GltfOutline {
     pub tree: bool,
     /// Triangles stored, each shared mesh once.
     pub stored_triangles: u64,
+    /// Copies in `EXT_mesh_gpu_instancing` sets, over all nodes.
+    pub instances: u64,
 }
 
 /// Reads a file's [`GltfOutline`].
@@ -291,7 +310,13 @@ pub fn outline(bytes: &[u8]) -> Result<GltfOutline, GltfError> {
         })
         .map(|(_, m)| super::mesh_triangles(&doc, m))
         .fold(0, u64::saturating_add);
-    Ok(GltfOutline { tree: has_tree(&doc), stored_triangles: stored })
+    let instances = arr(&doc, "nodes")
+        .iter()
+        .filter(|n| n.get("mesh").is_some())
+        .filter_map(instancing)
+        .map(|a| instance_count(&doc, a) as u64)
+        .fold(0, u64::saturating_add);
+    Ok(GltfOutline { tree: has_tree(&doc), stored_triangles: stored, instances })
 }
 
 fn parents(doc: &Value) -> Vec<Option<usize>> {
@@ -440,13 +465,16 @@ impl Ctx<'_> {
         })
     }
 
-    /// The copies of an instanced node.
-    fn read_instances(&self, a: &Value) -> Result<Vec<Trs>, GltfError> {
+    /// The copies of an instanced node; `total` counts the file's.
+    fn read_instances(&self, a: &Value, total: &mut usize) -> Result<Vec<Trs>, GltfError> {
+        *total = total.saturating_add(instance_count(self.doc, a));
+        if *total > MAX_INSTANCES {
+            return invalid(format!("{INSTANCING}: more than {MAX_INSTANCES} instances in the file"));
+        }
         let get = |key: &str, n: usize| -> Result<Option<Vec<f32>>, GltfError> {
             let Some(i) = get_usize(a, key) else { return Ok(None) };
-            let count = arr(self.doc, "accessors").get(i).and_then(|a| get_usize(a, "count"));
-            if count.is_some_and(|c| c > MAX_INSTANCES) {
-                return invalid(format!("{INSTANCING}: more than {MAX_INSTANCES} instances in one node"));
+            if arr(self.doc, "accessors").get(i).is_some_and(|a| a.get("bufferView").is_none()) {
+                return invalid(format!("{INSTANCING}: {key} (accessor {i}) has no data"));
             }
             let (v, nc) = self.read_f32(i)?;
             if nc != n || v.iter().any(|x| !x.is_finite()) {
@@ -569,7 +597,7 @@ impl Ctx<'_> {
         }
         let mut id: Vec<Option<usize>> = vec![None; nn];
         let mut tree = NodeTree::default();
-        let mut loose = 0usize;
+        let (mut loose, mut copies) = (0usize, 0usize);
         for &i in &order {
             let n = &nodes[i];
             if joint[i] && sharing.node_object[i].is_none() || copy[i] {
@@ -628,7 +656,7 @@ impl Ctx<'_> {
                         warnings.push(format!("'{}': instances of a mesh with morph targets are not supported; read once", node.name));
                         NodeContent::Object(o)
                     }
-                    Some(a) => NodeContent::Instances { object: o, items: Arc::new(self.read_instances(a)?) },
+                    Some(a) => NodeContent::Instances { object: o, items: Arc::new(self.read_instances(a, &mut copies)?) },
                     None => NodeContent::Object(o),
                 }
             } else if let Some((object, items)) = sets[i].take() {

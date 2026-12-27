@@ -18,7 +18,13 @@ For game code written against rc.1, the short upgrade guide is
   `collection`; `query` with `transform` gives local and world transforms.
   `export_glb` writes the node tree and `import_gltf` keeps it
   (`"keep_nodes":false` flattens). Sessions without scene commands, and flat
-  files, export and import byte for byte as before.
+  files, export and import byte for byte as before. A skeleton moves with
+  its mesh's parent, or the move is refused when something else uses it.
+- **Behaviour change: `import_gltf` keeps the node tree by default.** A file
+  with parents, empties, cameras, lights, shared or instanced meshes now
+  gives those objects too, and shared meshes come in as linked duplicates.
+  `"keep_nodes":false` gives the old flat result. In the CLI, a command
+  without `object` still means the only mesh, whatever empties are around it.
 - **Linked duplicates.** `duplicate` with `"linked":true` shares the mesh:
   stored once, written once in glTF. `on_edit` (`all` or `single_user`,
   `set_linked_edit`) says what an edit does; `make_single_user` unlinks.
@@ -34,6 +40,14 @@ For game code written against rc.1, the short upgrade guide is
   CLI reads `.ply` and writes `.ply` and `.3mf`.
 - glTF import checks accessor counts against their buffers before
   allocating.
+- For library users: `SessionObject::mesh` is empty for a linked duplicate or
+  a scatter set (use `stored_mesh`, or `world_mesh(op, max_faces)`, which
+  builds the copies within a limit); `Session::preview_buffers` and
+  `display_mesh` give `None` for a set over the budget
+  (`Session::check_copies` gives the error). `io::gltf::ExportOptions` has
+  new fields `tree` and `instancing`: build it with `..Default::default()`.
+  In the wasm package, `mesh_buffers`, `cage_buffers`, `render_data` and
+  `selected_vertex_positions` throw for such a set.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

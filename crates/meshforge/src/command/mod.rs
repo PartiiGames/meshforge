@@ -308,10 +308,13 @@ impl SessionObject {
         &self.shape_keys
     }
 
-    /// The mesh with the modifier stack evaluated (cached per stage).
+    /// The mesh with the modifier stack evaluated (cached per stage). A
+    /// linked duplicate gives its mesh in scene space; a scatter set gives
+    /// an empty mesh (its copies are built only by
+    /// [`world_mesh`](Self::world_mesh), within a face limit).
     pub fn evaluated(&self) -> Arc<Mesh> {
         if self.shared().is_some() {
-            return Arc::new(self.world_mesh().into_owned());
+            return Arc::new(self.one_copy().map_or_else(Mesh::default, |m| m.into_owned()));
         }
         if self.modifiers.is_empty() {
             return Arc::new(self.mesh.clone());
@@ -676,7 +679,7 @@ fn object_bboxes(o: &SessionObject) -> (Option<BBox>, Option<BBox>) {
     if let Some((_, items)) = o.shared() {
         let b = match items {
             Some(_) => o.set_bounds(),
-            None => o.world_mesh().bounding_box(),
+            None => o.one_copy().and_then(|m| m.bounding_box()),
         };
         return (b.map(bbox_info), None);
     }
@@ -970,21 +973,26 @@ impl Session {
     /// Render buffers for object `name` with its modifiers evaluated and
     /// its pose applied (see [`preview_buffers`] and
     /// [`Session::display_mesh`]). Face ids index the evaluated mesh.
+    /// `None`: no such object, or a set of instances with more faces
+    /// together than the session's `max_total_faces`
+    /// ([`Session::check_copies`] says which).
     pub fn preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
         let o = self.object(name)?;
         Some(match self.posed_of(o) {
             Some(m) => preview_buffers(&m, flat),
             // The evaluated stack read in place: no mesh built for it.
-            None if o.shared().is_some() => preview_buffers(&o.world_mesh(), flat),
+            None if o.shared().is_some() => {
+                preview_buffers(&*o.world_mesh("preview", self.max_total_faces()).ok()?, flat)
+            }
             None => preview_buffers_view(o.evaluated_view().mesh_view(), flat),
         })
     }
 
     /// Render buffers for object `name`'s own mesh (the cage edit commands
-    /// act on), ignoring modifiers.
+    /// act on), ignoring modifiers. `None` as [`Session::preview_buffers`].
     pub fn cage_preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
-        self.object(name)
-            .map(|o| preview_buffers(&o.world_mesh(), flat))
+        let m = self.object(name)?.world_mesh("preview", self.max_total_faces()).ok()?;
+        Some(preview_buffers(&m, flat))
     }
 
     /// Result form of commands without a `"reply"` key.
@@ -1203,7 +1211,7 @@ impl Session {
                 check_supported(&cmd)?;
                 self.check_hair_operands(&cmd)?;
                 self.moves.clear();
-                let lifted = self.lift_links(&cmd)?;
+                let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
                     return Err(e);
@@ -1214,6 +1222,7 @@ impl Session {
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     self.settle_scene(&mut tx, &mut r, &lifted)?;
+                    r.warnings.extend(left_out);
                     let b = self.bind_operands();
                     let grew = b.grew;
                     for n in b.changed {
@@ -3751,6 +3760,17 @@ impl Session {
                 // With its node tree a shared mesh is stored once.
                 let outline = gltf::outline(&bytes).unwrap_or_default();
                 let keep = keep_nodes.unwrap_or(true) && outline.tree;
+                let copies = outline.instances;
+                if copies > self.max_total_faces() {
+                    return Err(CommandError::BudgetExceeded {
+                        op: op.into(),
+                        estimated_faces: copies,
+                        limit: self.max_total_faces(),
+                        limit_kind: Some("total".into()),
+                        field: Some("data".into()),
+                        hint: "each instance in the file counts as one face; thin the instances out first, or raise max_total_faces with set_limits".into(),
+                    });
+                }
                 let tris = if keep {
                     Ok(outline.stored_triangles)
                 } else {
@@ -3821,6 +3841,11 @@ impl Session {
                 res.warnings.extend(file_set.warnings.iter().cloned());
                 res.warnings.extend(set_error);
                 res.warnings.extend(import_warnings);
+                if copies > 0 && !keep {
+                    res.warnings.push(format!(
+                        "the file has {copies} instances (EXT_mesh_gpu_instancing), and keep_nodes false reads each instanced mesh once: import with keep_nodes true to keep them as a set"
+                    ));
+                }
                 let scene_actions = scene.actions;
                 // Scene object -> session name and shape key names.
                 let mut imported: Vec<(String, Vec<String>)> = Vec::new();
@@ -5183,7 +5208,7 @@ impl Session {
                         "query the source object for its faces, or raise max_faces with set_limits",
                     ));
                 }
-                Some(o.world_mesh())
+                Some(o.world_mesh("query", self.max_faces().max(n))?)
             }
             _ => None,
         };
@@ -5348,7 +5373,10 @@ impl Session {
                     });
                 }
                 QueryItem::Volume | QueryItem::Area => {
-                    let ev = o.evaluated();
+                    let ev = match &mesh {
+                        Some(m) if o.shared().is_some() => Arc::new(m.clone().into_owned()),
+                        _ => o.evaluated(),
+                    };
                     let (v, a) = volume_area(&ev);
                     let closed = ev.boundary_loops().is_empty();
                     // An open surface encloses nothing: no volume.

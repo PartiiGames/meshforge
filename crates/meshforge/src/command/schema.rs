@@ -998,7 +998,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("morph_normals", "bool", "Write NORMAL offsets with each morph target.").def("true"),
             Field::opt("max_influences", "int", "Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1).").def("4"),
             Field::opt("include_hidden", "bool", "Also export hidden objects (set_visibility).").def("false"),
-            Field::opt("instancing", "string", "How scatter instances are written: nodes (one node per copy, read everywhere) or gpu (EXT_mesh_gpu_instancing: one node with a table, much smaller; needs a viewer with the extension, such as three.js). The mesh is stored once in both.").def("\"nodes\"").enums(&["nodes", "gpu"]),
+            Field::opt("instancing", "string", "How scatter instances are written: nodes (one node per copy, read everywhere) or gpu (EXT_mesh_gpu_instancing: one node with a table, much smaller; needs a viewer with the extension, such as three.js). The mesh is stored once in both. nodes takes at most 65536 copies.").def("\"nodes\"").enums(&["nodes", "gpu"]),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -2516,7 +2516,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_transform",
-        summary: "Sets an object's transform; its geometry and its children move with it. Parts left out keep their value. (transform moves by an amount; this sets the result.) query include [\"transform\"] reads it.",
+        summary: "Sets an object's transform; its geometry, its children and the skeletons of skinned ones move with it. Parts left out keep their value. (transform moves by an amount; this sets the result.) query include [\"transform\"] reads it.",
         fields: &[
             OBJECT,
             Field::opt("translate", "number[3]", "Position."),
@@ -2623,7 +2623,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "export_obj",
-        summary: "Exports objects (default all) as Wavefront OBJ, polygons kept, with UVs, normals and face tags as groups; returned base64 in file_base64 (size in file_bytes), and the material library in mtl_base64 when a face has a material.",
+        summary: "Exports objects (default all) as Wavefront OBJ, polygons kept, with UVs, normals and face tags as groups; returned base64 in file_base64 (size in file_bytes), and the material library in mtl_base64 when a face has a material (save it as mtl_name beside the OBJ).",
         fields: &[
             FILE_OBJECTS,
             FILE_MODIFIERS,

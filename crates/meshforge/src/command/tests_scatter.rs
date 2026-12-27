@@ -63,7 +63,7 @@ fn instances_are_stored_once() {
     assert_ne!(items(&s, "r3"), a);
     // Editing the source changes every copy; the set itself cannot be edited.
     ok(&mut s, json!({"op":"subdivide","object":"rock"}));
-    assert_eq!(s.object("rocks").unwrap().world_mesh().num_faces(), 500 * 24);
+    assert_eq!(s.object("rocks").unwrap().world_mesh("test", u64::MAX).unwrap().num_faces(), 500 * 24);
     err(&mut s, json!({"op":"extrude","object":"rocks","faces":[0],"distance":0.1}));
     ok(&mut s, json!({"op":"make_single_user","objects":"r2"}));
     assert_eq!(s.object("r2").unwrap().mesh.num_faces(), 500 * 24);
@@ -130,7 +130,7 @@ fn several_sources_and_a_real_mesh() {
     let (a, b) = (items(&s, "mix/rock").len(), items(&s, "mix/post").len());
     assert_eq!(a + b, 300);
     assert!(a > 2 * b, "{a} {b}");
-    let want: usize = ["mix/rock", "mix/post"].iter().map(|n| s.object(n).unwrap().world_mesh().num_faces()).sum();
+    let want: usize = ["mix/rock", "mix/post"].iter().map(|n| s.object(n).unwrap().world_mesh("test", u64::MAX).unwrap().num_faces()).sum();
     ok(&mut s, json!({"op":"scatter","objects":["rock","post"],"on":"ground","name":"real","count":300,"weights":[3,1],"output":"mesh"}));
     let m = &s.object("real").unwrap().mesh;
     assert_eq!(m.num_faces(), want);

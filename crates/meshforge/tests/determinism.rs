@@ -394,7 +394,7 @@ fn scene_scatter_hash() -> u64 {
     use meshforge::scene_graph::{replicate, Affine};
     let mut ball = meshforge::Mesh::ico_sphere(2.0, 4);
     // Its own normals: computed smooth ones differ between native and wasm32
-    // in the last bit (the angle weights use the platform's atan2).
+    // in the last bit (the angle weights use the platform's acos).
     let mut n = Vec::new();
     for h in 0..2 * ball.num_edges() as u32 {
         let v = ball.from_vertex(meshforge::HalfEdgeId::new(h));

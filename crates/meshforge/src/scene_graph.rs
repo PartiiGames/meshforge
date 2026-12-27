@@ -311,7 +311,7 @@ pub fn transform_mesh(mesh: &mut Mesh, a: &Affine) {
     }
 }
 
-/// Most instances one set may hold.
+/// Most instances one set, and one glTF file, may hold.
 pub const MAX_INSTANCES: usize = 1 << 20;
 
 /// `mesh` copied once per transform into one mesh (copy after copy, every

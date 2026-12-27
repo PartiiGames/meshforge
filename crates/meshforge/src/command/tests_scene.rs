@@ -50,7 +50,7 @@ fn near(a: &Value, b: [f64; 3]) {
 }
 
 fn center(s: &Session, name: &str) -> [f64; 3] {
-    let b = s.object(name).unwrap().world_mesh().bounding_box().unwrap();
+    let b = s.object(name).unwrap().world_mesh("test", u64::MAX).unwrap().bounding_box().unwrap();
     b.center().map(f64::from)
 }
 
@@ -77,7 +77,7 @@ fn cloud(s: &Session) -> Vec<[i64; 3]> {
         .objects()
         .iter()
         .flat_map(|o| {
-            let m = o.world_mesh();
+            let m = o.world_mesh("test", u64::MAX).unwrap();
             m.vertices().map(|v| m.position(v).map(|x| (x as f64 * 1e3).round() as i64)).collect::<Vec<_>>()
         })
         .collect();
@@ -204,8 +204,8 @@ fn linked_edits_one_or_all() {
     let before = cloud(&s);
     let r = ok(&mut s, json!({"op":"subdivide","object":"b"}));
     assert!(r["changed_objects"].to_string().contains("\"a\""), "{r}");
-    assert_eq!(s.object("a").unwrap().world_mesh().num_faces(), 24);
-    assert_eq!(s.object("b").unwrap().world_mesh().num_faces(), 24);
+    assert_eq!(s.object("a").unwrap().world_mesh("test", u64::MAX).unwrap().num_faces(), 24);
+    assert_eq!(s.object("b").unwrap().world_mesh("test", u64::MAX).unwrap().num_faces(), 24);
     near3(center(&s, "a"), [0.0; 3]);
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(cloud(&s), before);
@@ -219,7 +219,7 @@ fn linked_edits_one_or_all() {
     let r = ok(&mut s, json!({"op":"extrude","object":"a","faces":[0],"distance":0.5}));
     assert!(r["warnings"].to_string().contains("mesh of its own"), "{r}");
     assert_eq!(s.object("a").unwrap().mesh.num_faces(), 10);
-    assert_eq!(s.object("b").unwrap().world_mesh().num_faces(), 6);
+    assert_eq!(s.object("b").unwrap().world_mesh("test", u64::MAX).unwrap().num_faces(), 6);
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(node(&mut s, "a")["users"], 2);
     ok(&mut s, json!({"op":"redo"}));

@@ -7499,6 +7499,10 @@ pub struct CommandResult {
     /// `export_obj`: the material library, base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mtl_base64: Option<String>,
+    /// `export_obj`: the library's file name, as the OBJ's `mtllib` line
+    /// has it; write the library under this name beside the OBJ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtl_name: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

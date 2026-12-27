@@ -556,7 +556,7 @@ pub fn import_ply(bytes: &[u8], z_up: bool) -> Result<(Mesh, BuildReport), PlyEr
                 if tex.len() == 2 * k && k > 0 {
                     any_wedge = true;
                     wedge_uv.resize(start, [0.0; 2]);
-                    wedge_uv.extend(tex.chunks_exact(2).map(|t| [t[0], 1.0 - t[1]]));
+                    wedge_uv.extend(tex.chunks_exact(2).map(|t| [t[0], 1.0 - t[1]].map(|x| if x.is_finite() { x } else { 0.0 })));
                 }
                 offsets.push(corners.len() as u32);
             }

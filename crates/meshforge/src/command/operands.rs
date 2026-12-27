@@ -344,7 +344,7 @@ impl Session {
         }
         let o = &self.objects[j];
         if o.modifiers.is_empty() {
-            let mesh = o.world_mesh();
+            let mesh = o.one_copy().unwrap_or(std::borrow::Cow::Borrowed(&o.mesh));
             if let Some(m) = bound {
                 if host.modifiers.operand_key(name) == Some(mesh_content_hash(&mesh)) {
                     return m;
@@ -563,7 +563,7 @@ impl Session {
         if o.hair.is_some() {
             None
         } else if o.modifiers.is_empty() {
-            Some(OperandRef::Cage(&o.mesh))
+            Some(OperandRef::Cage(o.stored_mesh()))
         } else {
             Some(OperandRef::Evaluated(o.evaluated()))
         }

@@ -1,7 +1,7 @@
 //! `meshforge run`: load files into a command Session, apply JSON commands,
 //! write outputs.
 
-use crate::error::{read_file, read_file_max, write_file, write_file_with, CliError, CliResult};
+use crate::error::{api_error, read_file, read_file_max, write_file, write_file_with, CliError, CliResult};
 use crate::hints::{self, HintCtx};
 use crate::load;
 use crate::render;
@@ -413,9 +413,13 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         }
     }
     // Objects already in the session (from --session) can also be the default.
-    let default_object = a.object.clone().or_else(|| match session.objects() {
-        [o] => Some(o.name.clone()),
-        _ => None,
+    // Empties, cameras and lights around it do not count.
+    let default_object = a.object.clone().or_else(|| {
+        let mut own = session.objects().iter().filter(|o| !o.is_node_only());
+        match (own.next(), own.next(), session.objects()) {
+            (Some(o), None, _) | (None, None, [o]) => Some(o.name.clone()),
+            _ => None,
+        }
     });
     if let Some(d) = &default_object {
         for c in cmds.iter_mut() {
@@ -524,6 +528,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             };
             // An OBJ's material library goes beside it.
             let mtl = r.get("mtl_base64").and_then(Value::as_str).map(str::to_string);
+            let mtl_name = r.get("mtl_name").and_then(Value::as_str).unwrap_or("model.mtl").to_string();
             // `paths` is per command; a collapsed brief batch drops lines,
             // so a kept line names its command in `index`.
             let i = r
@@ -553,7 +558,11 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                         let bytes = b64::decode(&b).ok_or_else(|| {
                             CliError::command("internal", "invalid base64 in mtl_base64")
                         })?;
-                        let lib = mtl_path(&p);
+                        // The name the OBJ's mtllib line has.
+                        let lib = beside(&p, &mtl_name);
+                        if std::path::Path::new(&lib).exists() {
+                            eprintln!("warning: replaced {lib} (the material library of {p})");
+                        }
                         write_file(&lib, &bytes)?;
                         if let Some(m) = r.as_object_mut() {
                             m.remove("mtl_base64");
@@ -654,7 +663,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                     );
                     }
                     let stats = session_stats(&mut session, true)?;
-                    (crate::objwrite::write_obj(&session).into_bytes(), stats)
+                    (crate::objwrite::write_obj(&session)?.into_bytes(), stats)
                 } else {
                     export_glb(&mut session)?
                 };
@@ -776,10 +785,10 @@ fn join_strs(v: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// The material library of the OBJ at `obj`: the name `export_obj` wrote in
-/// it (the path without `.obj`, plus `.mtl`).
-fn mtl_path(obj: &str) -> String {
-    format!("{}.mtl", obj.strip_suffix(".obj").unwrap_or(obj))
+/// `name` in the directory of the file at `path`.
+fn beside(path: &str, name: &str) -> String {
+    let at = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    format!("{}{name}", &path[..at])
 }
 
 /// `run --out`: .glb (everything, triangles), .obj (polygons kept, no
@@ -870,6 +879,10 @@ fn export_with(session: &mut Session, op: &str, key: &str) -> CliResult<(Vec<u8>
             .as_str()
             .unwrap_or("export failed")
             .to_string();
+        if reply["error"]["code"] == "budget_exceeded" {
+            return Err(CliError::command("budget_exceeded", format!("cannot write output: {msg}"))
+                .hint(reply["error"]["hint"].as_str().unwrap_or("export fewer objects")));
+        }
         return Err(CliError::command("export", format!("cannot write output: {msg}"))
             .hint(no_output_hint(session)));
     }
@@ -906,7 +919,13 @@ fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
         .map(|o| &**o)
         .collect();
     // Linked duplicates and instances: built from the mesh stored once.
-    let built: Vec<_> = shown.iter().map(|o| o.world_mesh()).collect();
+    let names: Vec<&str> = shown.iter().map(|o| o.name.as_str()).collect();
+    session.check_copies("export_stl", &names).map_err(api_error)?;
+    let built: Vec<_> = shown
+        .iter()
+        .map(|o| o.world_mesh("export_stl", u64::MAX))
+        .collect::<Result<_, _>>()
+        .map_err(api_error)?;
     // The evaluated stacks read in place (no mesh built for them).
     let evaluated: Vec<Option<meshforge::modifiers::EvaluationView>> = shown
         .iter()

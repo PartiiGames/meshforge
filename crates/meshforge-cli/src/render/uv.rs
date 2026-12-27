@@ -109,8 +109,14 @@ pub fn render_uv(
             return Err(CliError::usage(format!("no object named '{n}'"))
                 .hint(format!("objects in the file: {}", avail.join(", "))));
         };
-        let ev = o.evaluated();
-        let m: &Mesh = &ev;
+        // Linked copies share their mesh's layout.
+        let ev;
+        let m: &Mesh = if o.modifiers.is_empty() {
+            o.stored_mesh()
+        } else {
+            ev = o.evaluated();
+            &ev
+        };
         let Some(uv) = m.attr(AttrDomain::Corner, layer).and_then(|a| a.as_vec2()) else {
             if names.len() == 1 {
                 return Err(CliError::command(

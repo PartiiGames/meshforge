@@ -226,6 +226,9 @@ fn finite(field: &str, x: f32) -> Result<f32, CommandError> {
     }
 }
 
+/// Most copies `export_glb` writes as nodes of their own.
+const MAX_COPY_NODES: usize = 1 << 16;
+
 impl Session {
     pub(super) fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
         tx.push(Saved::Materials(self.materials.clone()));
@@ -392,6 +395,21 @@ impl Session {
         // Session name and shape keys of each scene object, in scene order.
         let mut scene_objs: Vec<(String, Vec<crate::shape_keys::ShapeKey>)> = Vec::new();
         let mut tree = self.export_tree(&idxs, animations, &mut warnings);
+        if matches!(instancing, InstancingArg::Nodes) {
+            let copies: usize = idxs
+                .iter()
+                .filter_map(|&i| self.objects[i].shared()?.1)
+                .map(|x| x.len())
+                .sum();
+            if copies > MAX_COPY_NODES {
+                return Err(CommandError::invalid_with(
+                    "instancing",
+                    format!("\"nodes\" writes one node per copy, and the sets have {copies} copies"),
+                    format!("at most {MAX_COPY_NODES} copies with \"nodes\""),
+                    "\"instancing\":\"gpu\" (EXT_mesh_gpu_instancing) stores any number compactly; or export fewer sets",
+                ));
+            }
+        }
         // Scene object of each shared mesh written so far.
         let mut shared_objs: Vec<(*const super::scene_cmd::SharedMesh, usize)> = Vec::new();
         for (at, i) in idxs.into_iter().enumerate() {
@@ -469,7 +487,7 @@ impl Session {
             let mut mesh = if let (true, Some((s, _))) = (own_space, o.shared()) {
                 s.mesh.clone()
             } else if o.shared().is_some() {
-                o.world_mesh().into_owned()
+                o.world_mesh(op, self.max_total_faces())?.into_owned()
             } else if apply_modifiers {
                 // Built once from the stack's stages, not copied out of the
                 // cache (the same mesh as `evaluated()`).
@@ -705,6 +723,7 @@ impl Session {
                 ));
             }
         }
+        self.check_copies_of(op, &idxs)?;
         // What each object writes: its posed mesh, its evaluated stack read
         // in place (no mesh built for it), or its cage.
         enum Src<'a> {
@@ -715,17 +734,17 @@ impl Session {
         }
         let srcs: Vec<Src> = idxs
             .iter()
-            .map(|&i| {
+            .map(|&i| -> Result<Src, CommandError> {
                 let o = &self.objects[i];
                 let shown = if posed { self.posed_of(o) } else { None };
-                match shown {
-                    _ if o.shared().is_some() => Src::Built(Box::new(o.world_mesh().into_owned())),
+                Ok(match shown {
+                    _ if o.shared().is_some() => Src::Built(Box::new(o.world_mesh(op, u64::MAX)?.into_owned())),
                     Some(m) => Src::Posed(Box::new(m)),
                     None if apply_modifiers => Src::Evaluated(o.evaluated_view()),
                     None => Src::Cage(&o.mesh),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let refs: Vec<crate::MeshView> = srcs
             .iter()
             .map(|s| match s {
@@ -1141,7 +1160,7 @@ impl Session {
         let mut src = SessionObject::clone(&self.objects[idx]);
         if src.shared().is_some() {
             // An ordinary copy of a linked object has its own mesh.
-            src.mesh = src.world_mesh().into_owned();
+            src.mesh = src.world_mesh(op, self.max_faces())?.into_owned();
             src.uv0_generated = src.shared().is_some_and(|(s, _)| s.uv0_generated);
         }
         self.insert_object(tx, name.clone(), std::mem::take(&mut src.mesh), src.skeleton.clone());

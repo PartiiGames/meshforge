@@ -8,6 +8,7 @@ use crate::io::ply::{export_ply, import_ply, ply_face_count, PlyOptions};
 use crate::io::threemf::{export_3mf, ThreemfMaterial};
 use crate::ops::NormalMode;
 use crate::scene_graph::{transform_mesh, Affine, NodeContent, NodeTree, TreeNode, SHEAR_TOLERANCE};
+use super::scene_cmd::frame_ok;
 
 /// Where each exported object goes in the node tree.
 pub(super) struct ExportTree {
@@ -142,7 +143,7 @@ impl Session {
         let mut flat = Vec::new();
         for k in order {
             let n = &tree.nodes[k];
-            let ok = world[k].is_finite() && world[k].inverse().is_some();
+            let ok = frame_ok(&world[k]);
             let parent = n.parent.and_then(|p| name_of[p].clone());
             let mut node = ObjectNode {
                 parent: parent.filter(|_| ok),
@@ -240,7 +241,7 @@ impl Session {
         }
         if !flat.is_empty() {
             res.warnings.push(format!(
-                "{} are scaled to nothing: read without a transform of their own (empties and copies left out)",
+                "{} are scaled to nothing (or placed out of range): read without a transform of their own (empties and copies left out)",
                 quoted(&flat)
             ));
         }
@@ -282,6 +283,7 @@ impl Session {
     /// in scene space.
     fn file_meshes(
         &self,
+        op: &str,
         objects: Option<Vec<String>>,
         apply_modifiers: bool,
         include_hidden: bool,
@@ -295,15 +297,7 @@ impl Session {
             ));
         }
         let idxs = self.export_indices(objects, include_hidden, warnings)?;
-        let faces = idxs.iter().map(|&i| self.objects[i].world_faces()).fold(0, u64::saturating_add);
-        if idxs.iter().any(|&i| self.objects[i].shared().is_some()) && faces > self.max_total_faces() {
-            return Err(CommandError::invalid_with(
-                "objects",
-                format!("have {faces} faces with every linked copy written out, over max_total_faces {}", self.max_total_faces()),
-                "fewer copies",
-                "export_glb stores linked meshes once; or raise max_total_faces with set_limits",
-            ));
-        }
+        self.check_copies_of(op, &idxs)?;
         let mut hair = Vec::new();
         let mut out = Vec::new();
         for i in idxs {
@@ -318,7 +312,7 @@ impl Session {
             let mesh = if apply_modifiers && o.shared().is_none() {
                 o.evaluated_view().into_mesh()
             } else {
-                o.world_mesh().into_owned()
+                o.world_mesh(op, u64::MAX)?.into_owned()
             };
             out.push((o.name.clone(), mesh));
         }
@@ -382,7 +376,7 @@ impl Session {
         let normals = normals.unwrap_or(NormalsArg::Object);
         let angle = Self::file_angle(normals, angle_deg)?;
         let mut warnings = Vec::new();
-        let meshes = self.file_meshes(objects, apply_modifiers.unwrap_or(true), include_hidden.unwrap_or(false), &path, &mut warnings)?;
+        let meshes = self.file_meshes(op, objects, apply_modifiers.unwrap_or(true), include_hidden.unwrap_or(false), &path, &mut warnings)?;
         let parts: Vec<Part> = meshes
             .iter()
             .map(|(n, m)| Part {
@@ -410,17 +404,18 @@ impl Session {
             || "model.mtl".to_string(),
             |p| {
                 let file = p.rsplit(['/', '\\']).next().unwrap_or(p);
-                format!("{}.mtl", file.strip_suffix(".obj").unwrap_or(file))
+                crate::io::obj::token(&format!("{}.mtl", file.strip_suffix(".obj").unwrap_or(file)))
             },
         );
         let painted = parts.iter().any(|p| p.mesh.faces().any(|f| p.material(f.index()).is_some_and(|k| k < mats.len())));
-        let opts = ObjOptions { z_up: z_up.unwrap_or(false), mtllib: painted.then_some(lib) };
+        let opts = ObjOptions { z_up: z_up.unwrap_or(false), mtllib: painted.then(|| lib.clone()) };
         let (bytes, mtl) = export_obj(&parts, if painted { &mats } else { &[] }, &opts);
         if self.textured(&parts) {
             warnings.push("OBJ materials are written as plain colours: textures stay in export_glb".into());
         }
         let mut res = Self::file_result(op, bytes, &meshes, path, warnings);
         res.mtl_base64 = painted.then(|| base64::encode(&mtl));
+        res.mtl_name = painted.then_some(lib);
         Ok(res)
     }
 
@@ -445,7 +440,7 @@ impl Session {
         let normals = normals.unwrap_or(NormalsArg::Object);
         let angle = Self::file_angle(normals, angle_deg)?;
         let mut warnings = Vec::new();
-        let meshes = self.file_meshes(objects, apply_modifiers.unwrap_or(true), include_hidden.unwrap_or(false), &path, &mut warnings)?;
+        let meshes = self.file_meshes(op, objects, apply_modifiers.unwrap_or(true), include_hidden.unwrap_or(false), &path, &mut warnings)?;
         let parts: Vec<Part> = meshes
             .iter()
             .map(|(n, m)| Part { normals: Some(Self::file_normals(m, normals, angle)), ..Part::new(n, m) })
@@ -472,7 +467,7 @@ impl Session {
             ));
         }
         let mut warnings = Vec::new();
-        let meshes = self.file_meshes(objects, apply_modifiers.unwrap_or(true), include_hidden.unwrap_or(false), &path, &mut warnings)?;
+        let meshes = self.file_meshes(op, objects, apply_modifiers.unwrap_or(true), include_hidden.unwrap_or(false), &path, &mut warnings)?;
         let open: Vec<String> = meshes
             .iter()
             .filter(|(_, m)| !m.boundary_loops().is_empty())

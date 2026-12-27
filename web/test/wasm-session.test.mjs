@@ -212,6 +212,12 @@ test('scene tree, scatter and GLB / PLY round trips through the wasm build', () 
   assert.equal(ok(t, { op: 'export_stl', objects: ['rocks'] }).stats.tris, 600);
   const ply = ok(s, { op: 'export_ply', objects: ['rock'] }).file_base64;
   assert.equal(ok(t, { op: 'import_ply', data: ply, name: 'back' }).counts.faces, 6);
+  // A set over the budget is refused, not built.
+  assert.ok(s.mesh_buffers('rocks', true));
+  ok(s, { op: 'set_limits', max_total_faces: 100 });
+  assert.throws(() => s.mesh_buffers('rocks', true), /budget|faces/);
+  assert.throws(() => s.render_data('rocks', 'object', 30, false), /budget|faces/);
+  assert.ok(s.mesh_buffers('rock', true));
 });
 
 test('helix and thread through the wasm build', () => {

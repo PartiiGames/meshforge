@@ -37,10 +37,6 @@ fn node(s: &mut Session, name: &str) -> Value {
     ok(s, json!({"op":"query","object":name,"include":["transform"]}))["query"]["node"].clone()
 }
 
-fn counts(s: &mut Session, name: &str) -> Value {
-    ok(s, json!({"op":"query","object":name,"include":["counts"]}))["query"]["counts"].clone()
-}
-
 fn shared_ptr(s: &Session, name: &str) -> *const super::scene_cmd::SharedMesh {
     Arc::as_ptr(s.object(name).unwrap().shared().expect(name).0)
 }
@@ -185,7 +181,7 @@ fn instance_sets_are_built_within_the_budget() {
 fn nodes_mode_has_a_node_limit() {
     let mut s = rocks(100_000);
     let e = err(&mut s, json!({"op":"export_glb"}));
-    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!((&e["code"], &e["field"]), (&json!("invalid_argument"), &json!("instancing")), "{e}");
     ok(&mut s, json!({"op":"export_glb","instancing":"gpu"}));
 }
 
@@ -363,7 +359,7 @@ fn every_field_naming_an_object_is_known() {
     const OTHER: &[&str] = &[
         "name", "path", "image", "layer", "from_uv", "include", "text", "font", "uri", "preset",
         "material", "height_image", "skeleton", "exclude_joints", "lock", "group", "relative_to",
-        "rename", "new_name", "action", "length_group", "tag", "vertex_group", "guides", "field",
+        "rename", "new_name", "action", "length_group", "tag", "vertex_group", "field",
         "paint_group", "axes",
     ];
     // Read by the op itself, or a name of something else.

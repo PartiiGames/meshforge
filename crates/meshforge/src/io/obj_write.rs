@@ -29,7 +29,7 @@ pub struct ObjOptions {
 
 /// `s` as one OBJ token: whitespace, control characters and `#` (which
 /// starts a comment in some readers) become `_`.
-fn token(s: &str) -> String {
+pub(crate) fn token(s: &str) -> String {
     let t: String = s
         .chars()
         .map(|c| if c.is_whitespace() || c.is_control() || c == '#' { '_' } else { c })
@@ -39,20 +39,22 @@ fn token(s: &str) -> String {
     if t.is_empty() { "unnamed".into() } else { t.into() }
 }
 
-/// Distinct names for `materials`, in order.
-fn material_names(materials: &[ObjMaterial]) -> Vec<String> {
+/// Distinct tokens for `names`, in order: `a`, `a.1`, ...
+fn distinct_tokens<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
-    materials
-        .iter()
-        .map(|m| {
-            let base = token(&m.name);
-            let mut n = base.clone();
-            let mut k = 1;
-            while !seen.insert(n.clone()) {
-                n = format!("{base}.{k}");
-                k += 1;
+    // Next suffix to try per name, so many equal names stay linear.
+    let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    names
+        .map(|s| {
+            let base = token(s);
+            let k = next.entry(base.clone()).or_insert(0);
+            loop {
+                let n = if *k == 0 { base.clone() } else { format!("{base}.{k}") };
+                *k += 1;
+                if seen.insert(n.clone()) {
+                    return n;
+                }
             }
-            n
         })
         .collect()
 }
@@ -61,7 +63,9 @@ fn material_names(materials: &[ObjMaterial]) -> Vec<String> {
 /// library. Polygons stay polygons; equal UVs and normals of an object are
 /// written once; `material` face indices pick from `materials`.
 pub fn export_obj(parts: &[Part], materials: &[ObjMaterial], opts: &ObjOptions) -> (Vec<u8>, Vec<u8>) {
-    let names = material_names(materials);
+    let names = distinct_tokens(materials.iter().map(|m| m.name.as_str()));
+    // Names that become equal as tokens ("a b", "a_b") stay apart.
+    let objects = distinct_tokens(parts.iter().map(|p| p.name));
     let corners: usize = parts.iter().map(|p| p.mesh.num_halfedges()).sum();
     let mut out: Vec<u8> = Vec::with_capacity(corners * 32 + 256);
     let mut used = vec![false; materials.len()];
@@ -70,9 +74,10 @@ pub fn export_obj(parts: &[Part], materials: &[ObjMaterial], opts: &ObjOptions) 
         out.extend_from_slice(format!("mtllib {}\n", token(lib)).as_bytes());
     }
     let (mut v0, mut t0, mut n0) = (1i64, 1i64, 1i64);
-    for p in parts {
+    for (p, name) in parts.iter().zip(&objects) {
         let m = p.mesh;
-        out.extend_from_slice(format!("o {}\n", token(p.name)).as_bytes());
+        out.extend_from_slice(format!("o {name}\n").as_bytes());
+        let gnames = p.groups.as_ref().map(|(g, _)| distinct_tokens(g.iter().map(String::as_str)));
         let verts: Vec<crate::VertId> = m.vertices().collect();
         let mut vid = vec![0i64; m.vertex_slots()];
         for (k, v) in verts.iter().enumerate() {
@@ -119,13 +124,13 @@ pub fn export_obj(parts: &[Part], materials: &[ObjMaterial], opts: &ObjOptions) 
         }
         lines(&mut out, faces.len(), |k, out| {
             // `g` and `usemtl` lines where they change from the face before.
-            if let (Some((gn, _)), Some(g)) = (&p.groups, group(k)) {
+            if let (Some(gn), Some(g)) = (&gnames, group(k)) {
                 let before = if k == 0 { &[] } else { group(k - 1).unwrap_or(&[]) };
                 if before != g {
                     out.extend_from_slice(b"g");
                     for &x in g {
                         out.push(b' ');
-                        out.extend_from_slice(token(&gn[x as usize]).as_bytes());
+                        out.extend_from_slice(gn[x as usize].as_bytes());
                     }
                     if g.is_empty() {
                         out.extend_from_slice(b" default");

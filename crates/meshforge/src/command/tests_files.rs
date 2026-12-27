@@ -72,7 +72,7 @@ fn ply_both_ways() {
             let r = ok(&mut s, json!({"op":"export_ply","objects":["box"],"format":f,"z_up":z}));
             let mut t = Session::new();
             ok(&mut t, json!({"op":"import_ply","data":r["file_base64"],"name":"back","z_up":z}));
-            let (a, b) = (&s.object("box").unwrap().world_mesh().bounding_box().unwrap(), &t.object("back").unwrap().mesh);
+            let (a, b) = (&s.object("box").unwrap().world_mesh("test", u64::MAX).unwrap().bounding_box().unwrap(), &t.object("back").unwrap().mesh);
             assert_eq!(*a, b.bounding_box().unwrap(), "{f} {z}");
             assert_eq!(b.num_faces(), 6, "{f}");
             b.validate().unwrap();

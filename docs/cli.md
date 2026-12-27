@@ -95,7 +95,8 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   (binary or ASCII, through `import_stl` with its defaults: corners welded
   within 1e-5, axes kept) are read.
 * A command that needs `"object"` and leaves it out gets `--object NAME`, or
-  the session's only object if there is exactly one. (Asked from the API's
+  the session's only object if there is exactly one (empties, cameras and
+  lights beside the only mesh do not count). (Asked from the API's
   deserializer, so this works for new ops too.)
 * `-o out.glb` writes every object after the batch (`export_glb` with its
   defaults: `normals` `auto`, hard edges above 30 degrees) and adds

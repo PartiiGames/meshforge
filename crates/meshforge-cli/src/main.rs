@@ -102,7 +102,7 @@ and reported as \"glb_path\" instead of base64. Logs go to stderr. A batch stops
 failure (\"failed_index\"); earlier commands stay applied (and are saved to --session).
 Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects loaded with --in
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
-omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
+omits it gets --object, or the session's only mesh. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
 'meshforge ops' lists every command; 'meshforge ops OP' its fields (short; --long: in full)."
     )]

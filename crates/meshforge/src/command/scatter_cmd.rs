@@ -282,7 +282,7 @@ impl Session {
             self.share_mesh(tx, i, LinkedEdit::All)?
         } else {
             let mut mesh = if o.shared().is_some() {
-                o.world_mesh().into_owned()
+                o.world_mesh("scatter", self.max_faces())?.into_owned()
             } else {
                 o.evaluated_view().into_mesh()
             };
@@ -296,7 +296,7 @@ impl Session {
             for k in keys {
                 mesh.remove_attr(AttrDomain::Vertex, &k);
             }
-            transform_mesh(&mut mesh, &frame.inverse().expect("frames are invertible"));
+            transform_mesh(&mut mesh, &super::scene_cmd::inverse_of(&name, &frame)?);
             if !plain && !real {
                 warnings.push(format!(
                     "'{name}' has modifiers, a skin or shape keys: the copies use its mesh as it is now and will not follow edits of it"

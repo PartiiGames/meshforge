@@ -3,15 +3,14 @@
 
 use crate::{f, gen_input, timed, u, Runner};
 use meshforge::command::Session;
-use meshforge::io::gltf::{export_glb_with, ExportOptions};
 use meshforge::io::obj::{export_obj, import_obj, ObjOptions};
 use meshforge::io::part::Part;
 use meshforge::io::ply::{export_ply, import_ply, PlyOptions};
 use meshforge::ops::scatter::{scatter, ScatterOptions};
 use meshforge::ops::{corner_normals, NormalMode};
-use meshforge::scene_graph::{replicate, Affine, NodeContent, NodeTree, TreeNode};
+use meshforge::scene_graph::{replicate, Affine};
 use meshforge::strands::DistributeOptions;
-use meshforge::{Mesh, Scene};
+use meshforge::Mesh;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -54,31 +53,36 @@ fn ply_bytes(m: &Mesh) -> Vec<u8> {
     b
 }
 
-fn at(p: [f64; 3]) -> Affine {
-    Affine::translation(p)
-}
-
-/// root -> groups -> objects, all sharing object 0.
-fn tree(objects: usize, groups: usize) -> NodeTree {
-    let mut t = NodeTree::default();
-    let mut add = |name: String, parent, local, content| {
-        t.nodes.push(TreeNode { name, parent, local, content, ..Default::default() });
-        t.nodes.len() - 1
-    };
-    let root = add("root".into(), None, Affine::IDENTITY, NodeContent::Empty);
-    for g in 0..groups {
-        let e = add(format!("g{g}"), Some(root), at([0.0, 3.0 * g as f64, 0.0]), NodeContent::Empty);
-        for k in 0..objects / groups {
-            add(format!("o{g}_{k}"), Some(e), at([3.0 * k as f64, 0.0, 0.0]), NodeContent::Object(0));
-        }
+/// root -> groups -> objects, built through the command API as an agent
+/// would; `linked`: the objects share one mesh. The input mesh must be the
+/// 32 x 16 sphere both hierarchy cases use.
+fn session(p: &Value, linked: bool, m: &Mesh) -> Result<Session, String> {
+    let (n, g) = (u(p, "objects")? as usize, u(p, "groups")? as usize);
+    let mut s = Session::new();
+    s.set_max_total_faces(u64::MAX);
+    command(&mut s, json!({"op":"add_empty","name":"root"}))?;
+    command(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"src","segments":32,"rings":16,"radius":1.0}))?;
+    let src = s.object("src").ok_or("no src")?;
+    if (src.mesh.num_vertices(), src.mesh.num_faces()) != (m.num_vertices(), m.num_faces()) {
+        return Err("the scene cases want the uv_sphere input 32 x 16, radius 1".into());
     }
-    t
+    for i in 0..g {
+        let e = format!("g{i}");
+        command(&mut s, json!({"op":"add_empty","name":e,"parent":"root","translate":[0,3 * i,0]}))?;
+        let names: Vec<String> = (0..n / g).map(|k| format!("o{i}_{k}")).collect();
+        for (k, o) in names.iter().enumerate() {
+            command(&mut s, json!({"op":"duplicate","object":"src","name":o,"linked":linked,"translate":[3 * k,3 * i,0]}))?;
+        }
+        command(&mut s, json!({"op":"parent","objects":names,"to":e}))?;
+    }
+    command(&mut s, json!({"op":"delete_object","object":"src"}))?;
+    Ok(s)
 }
 
-fn command(s: &mut Session, v: Value) -> Result<(), String> {
-    let r: Value = serde_json::from_str(&s.apply_json(&v.to_string())).map_err(|e| e.to_string())?;
+fn command(s: &mut Session, v: Value) -> Result<Value, String> {
+    let mut r: Value = serde_json::from_str(&s.apply_json(&v.to_string())).map_err(|e| e.to_string())?;
     if r["ok"] == json!(true) {
-        Ok(())
+        Ok(r["result"].take())
     } else {
         Err(r.to_string())
     }
@@ -112,7 +116,7 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
             };
             let realize = p["realize"] == json!(true);
             Ok((
-                "meshforge::ops::scatter::scatter (+ scene_graph::replicate for one real mesh)".into(),
+                "library level: meshforge::ops::scatter::scatter (+ scene_graph::replicate for one real mesh)".into(),
                 Box::new(move |m| {
                     let (t, r) = timed(|| {
                         let pts = scatter(&m, &place, &opts).map_err(|e| format!("{e:?}"))?;
@@ -134,15 +138,15 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
             ))
         }
         "gltf_tree_export" => {
-            let (n, g) = (u(p, "objects")? as usize, u(p, "groups")? as usize);
+            let p = p.clone();
             Ok((
-                "meshforge::io::gltf::export_glb_with (node tree, one shared mesh) + std::fs::write".into(),
+                "command::Session export_glb (JSON command, base64 reply) of the scene tree + base64 decode + std::fs::write".into(),
                 Box::new(move |m| {
-                    let scene = Scene::from_mesh("mesh", m.clone());
-                    let opts = ExportOptions { tree: Some(tree(n, g)), ..Default::default() };
+                    let mut s = session(&p, p["linked"].as_bool().unwrap_or(true), &m)?;
                     let path = file("glb");
                     let (t, r) = timed(|| {
-                        let b = export_glb_with(&scene, &opts).map_err(|e| e.to_string())?;
+                        let r = command(&mut s, json!({"op":"export_glb"}))?;
+                        let b = unbase64(r["glb_base64"].as_str().ok_or("no glb_base64")?)?;
                         std::fs::write(&path, &b).map_err(io)?;
                         Ok::<_, String>(b)
                     });
@@ -159,34 +163,23 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
             ))
         }
         "hierarchy_move" => {
-            let (n, g) = (u(p, "objects")? as usize, u(p, "groups")? as usize);
+            let p = p.clone();
             let linked = p["linked"].as_bool().unwrap_or(true);
             Ok((
-                "command::Session: set_transform on the root (undoable; objects with their own mesh move its vertices)".into(),
+                "command::Session: set_transform on the root (JSON, undoable; objects with their own mesh move its vertices)".into(),
                 Box::new(move |m| {
-                    let mut s = Session::new();
-                    s.set_max_total_faces(u64::MAX);
-                    command(&mut s, json!({"op":"add_empty","name":"root"}))?;
-                    // The case's input, made through the command API.
-                    command(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"src","segments":32,"rings":16,"radius":1.0}))?;
-                    let src = s.object("src").ok_or("no src")?;
-                    if (src.mesh.num_vertices(), src.mesh.num_faces()) != (m.num_vertices(), m.num_faces()) {
-                        return Err("hierarchy_move wants the uv_sphere input 32 x 16, radius 1".into());
-                    }
-                    for i in 0..g {
-                        let e = format!("g{i}");
-                        command(&mut s, json!({"op":"add_empty","name":e,"parent":"root","translate":[0,3 * i,0]}))?;
-                        let names: Vec<String> = (0..n / g).map(|k| format!("o{i}_{k}")).collect();
-                        for (k, o) in names.iter().enumerate() {
-                            command(&mut s, json!({"op":"duplicate","object":"src","name":o,"linked":linked,"translate":[3 * k,3 * i,0]}))?;
-                        }
-                        command(&mut s, json!({"op":"parent","objects":names,"to":e}))?;
-                    }
+                    let mut s = session(&p, linked, &m)?;
+                    // The same move as sceneio_bench.py's, from the same start.
                     let c = json!({"op":"set_transform","object":"root","translate":[0.1,0,0],"rotate_deg":[0,0,5]});
                     let (t, r) = timed(|| command(&mut s, c));
                     r?;
-                    let last = s.objects().last().ok_or("no objects")?.frame().t;
-                    Ok((t, m, json!({ "objects": s.objects().len() - 1, "last_at": last })))
+                    let last = s.objects().last().ok_or("no objects")?;
+                    let mut x = json!({ "objects": s.objects().len(), "last_at": last.frame().t });
+                    if !linked {
+                        // Where its first vertex is: the mesh moved too.
+                        x["last_vertex"] = json!(last.mesh.positions()[0]);
+                    }
+                    Ok((t, m, x))
                 }),
             ))
         }
@@ -194,9 +187,9 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
             let obj = op == "obj_export";
             Ok((
                 if obj {
-                    "meshforge::ops::corner_normals (smooth) + io::obj::export_obj + std::fs::write"
+                    "library level: meshforge::ops::corner_normals (smooth) + io::obj::export_obj + std::fs::write"
                 } else {
-                    "meshforge::ops::corner_normals (smooth) + io::ply::export_ply (binary) + std::fs::write"
+                    "library level: meshforge::ops::corner_normals (smooth) + io::ply::export_ply (binary) + std::fs::write"
                 }
                 .into(),
                 Box::new(move |m| {
@@ -225,7 +218,7 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
             ))
         }
         _ => Ok((
-            "std::fs::read + meshforge::io::ply::import_ply".into(),
+            "library level: std::fs::read + meshforge::io::ply::import_ply".into(),
             Box::new(move |m| {
                 let path = file("in.ply");
                 let bytes = ply_bytes(&m);
@@ -241,6 +234,27 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
             }),
         )),
     }
+}
+
+/// Standard base64, as a host decodes a reply.
+fn unbase64(s: &str) -> Result<Vec<u8>, String> {
+    let mut table = [255u8; 256];
+    for (i, c) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().enumerate() {
+        table[*c as usize] = i as u8;
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for q in s.trim_end_matches('=').as_bytes().chunks(4) {
+        let mut x = 0u32;
+        for k in 0..4 {
+            let v = q.get(k).map_or(0, |&c| table[c as usize]);
+            if v == 255 {
+                return Err("bad base64".into());
+            }
+            x = x << 6 | v as u32;
+        }
+        out.extend_from_slice(&x.to_be_bytes()[1..q.len()]);
+    }
+    Ok(out)
 }
 
 /// Smallest distance between two points (sweep along x).

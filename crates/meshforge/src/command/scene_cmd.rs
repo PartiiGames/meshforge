@@ -95,6 +95,52 @@ pub(super) struct Lifted {
     plain: Arc<SessionObject>,
 }
 
+/// What a command moved as whole objects.
+#[derive(Default)]
+struct Moved {
+    /// Object index and the scene-space map it was moved by.
+    list: Vec<(usize, Affine)>,
+    /// Skinned objects among them whose skeleton has to come along.
+    rigs: Vec<usize>,
+    /// Names, in order.
+    names: Vec<String>,
+}
+
+/// A frame every scene op can work with: finite, within the coordinate
+/// range, and neither flat nor scaled so far that its inverse, or its `f32`
+/// form in a file, breaks down.
+pub(super) fn frame_ok(f: &Affine) -> bool {
+    let near = f.t.iter().all(|x| x.abs() <= crate::MAX_COORDINATE as f64);
+    let sized = (0..3).all(|j| {
+        let l = (0..3).map(|i| f.m[i][j] * f.m[i][j]).sum::<f64>().sqrt();
+        (1e-30..=1e30).contains(&l)
+    });
+    near && sized && f.inverse().is_some_and(|i| i.is_finite())
+}
+
+pub(super) fn inverse_of(name: &str, f: &Affine) -> Result<Affine, CommandError> {
+    f.inverse().ok_or_else(|| {
+        CommandError::invalid_with(
+            "object",
+            format!("'{name}' has a transform that is flat, so it cannot be undone"),
+            "an object with non-zero scales",
+            "set_transform with a scale repairs it",
+        )
+    })
+}
+
+/// The error for `faces` faces of linked copies written out as real ones.
+pub(super) fn copies_over(op: &str, field: &str, faces: u64, limit: u64, total: bool) -> CommandError {
+    CommandError::BudgetExceeded {
+        op: op.into(),
+        estimated_faces: faces,
+        limit,
+        limit_kind: Some(if total { "total" } else { "object" }.into()),
+        field: Some(field.into()),
+        hint: "every linked copy would become real faces: use the source object or fewer copies (export_glb stores a linked mesh once)".into(),
+    }
+}
+
 fn d3(p: [f32; 3]) -> [f64; 3] {
     p.map(f64::from)
 }
@@ -203,11 +249,13 @@ fn look_at(eye: [f64; 3], target: [f64; 3]) -> Option<Affine> {
 }
 
 /// Every (key, object name) `cmd` gives under a key that names objects, at
-/// any depth (nested arguments such as placement targets or selectors).
+/// any depth (nested arguments such as colliders' motions or modifiers).
+/// A test walks the schema for string fields missing here.
 pub(super) fn named_objects(cmd: &Command) -> Vec<(String, String)> {
     const KEYS: &[&str] = &[
-        "object", "objects", "target", "with", "from", "to", "ground", "source", "skeleton",
-        "against", "on",
+        "object", "objects", "target", "with", "from", "to", "ground", "source", "against", "on",
+        "occluders", "colliders", "union_colliders", "pin_to", "rest_object", "target_object",
+        "from_object", "form", "guides",
     ];
     fn walk(v: &Value, out: &mut Vec<(String, String)>) {
         match v {
@@ -231,7 +279,15 @@ pub(super) fn named_objects(cmd: &Command) -> Vec<(String, String)> {
             _ => {}
         }
     }
-    let v = serde_json::to_value(cmd).unwrap_or(Value::Null);
+    let mut v = serde_json::to_value(cmd).unwrap_or(Value::Null);
+    let op = cmd.op_name();
+    // One of a few words ("target":"object"), or a vertex group's name.
+    if let (Some(m), Some(spec)) = (v.as_object_mut(), schema::OPS.iter().find(|s| s.op == op)) {
+        m.retain(|k, _| {
+            let word = spec.fields.iter().any(|f| f.name == k && !f.enum_values.is_empty());
+            !(word || op == "vertex_group_rename" && k == "to")
+        });
+    }
     let mut out = Vec::new();
     walk(&v, &mut out);
     out
@@ -288,20 +344,39 @@ impl SessionObject {
     }
 
     /// The object's mesh in scene space, before modifiers: borrowed for a
-    /// plain object, built for a linked duplicate or a scatter set.
-    pub fn world_mesh(&self) -> Cow<'_, Mesh> {
+    /// plain object, built for a linked duplicate or a scatter set. A set
+    /// whose copies have more than `max_faces` faces together is refused
+    /// (`budget_exceeded`, naming `op`) before anything is built;
+    /// [`Session::check_copies`] checks several objects against the
+    /// session's limit.
+    pub fn world_mesh(&self, op: &str, max_faces: u64) -> Result<Cow<'_, Mesh>, CommandError> {
+        if let Some(m) = self.one_copy() {
+            return Ok(m);
+        }
+        let (s, items) = self.shared().expect("not one copy");
+        let items: &[Trs] = items.map_or(&[], |x| x.as_slice());
+        let faces = self.world_faces();
+        if faces > max_faces {
+            return Err(copies_over(op, "object", faces, max_faces, false));
+        }
+        let f = self.frame();
+        let xs: Vec<Affine> = items.iter().map(|x| f.mul(&Affine::from_trs(x))).collect();
+        replicate(&s.mesh, &xs).map(Cow::Owned).ok_or_else(|| CommandError::OpFailed {
+            op: op.into(),
+            reason: format!("the copies of '{}' do not fit one mesh (32-bit ids)", self.name),
+        })
+    }
+
+    /// [`SessionObject::world_mesh`] of anything but a scatter set.
+    pub(super) fn one_copy(&self) -> Option<Cow<'_, Mesh>> {
         match self.shared() {
-            None => Cow::Borrowed(&self.mesh),
+            None => Some(Cow::Borrowed(&self.mesh)),
             Some((s, None)) => {
                 let mut m = s.mesh.clone();
                 transform_mesh(&mut m, &self.frame());
-                Cow::Owned(m)
+                Some(Cow::Owned(m))
             }
-            Some((s, Some(items))) => {
-                let f = self.frame();
-                let xs: Vec<Affine> = items.iter().map(|x| f.mul(&Affine::from_trs(x))).collect();
-                Cow::Owned(replicate(&s.mesh, &xs).unwrap_or_default())
-            }
+            Some((_, Some(_))) => None,
         }
     }
 
@@ -312,7 +387,7 @@ impl SessionObject {
     }
 
     /// Faces of [`SessionObject::world_mesh`], without building it.
-    pub(super) fn world_faces(&self) -> u64 {
+    pub fn world_faces(&self) -> u64 {
         match self.shared() {
             None => self.mesh.num_faces() as u64,
             Some((s, items)) => {
@@ -326,7 +401,7 @@ impl SessionObject {
     pub(super) fn shared_stats(&self) -> Option<Stats> {
         let (s, items) = self.shared()?;
         let Some(items) = items else {
-            return Some(mesh_stats(&self.world_mesh()));
+            return self.one_copy().map(|m| mesh_stats(&m));
         };
         let one = mesh_stats(&s.mesh);
         let n = items.len();
@@ -357,6 +432,26 @@ impl SessionObject {
 }
 
 impl Session {
+    /// The faces of the objects `names` with every linked copy written out
+    /// as real faces, against the session's `max_total_faces`. For callers
+    /// that build those meshes themselves (previews, file writers): nothing
+    /// is built here. Plain objects alone always pass.
+    pub fn check_copies(&self, op: &str, names: &[&str]) -> Result<(), CommandError> {
+        self.check_copies_of(op, &names.iter().filter_map(|n| self.find(n)).collect::<Vec<_>>())
+    }
+
+    /// [`Session::check_copies`] by object index.
+    pub(super) fn check_copies_of(&self, op: &str, idxs: &[usize]) -> Result<(), CommandError> {
+        if idxs.iter().all(|&i| self.objects[i].shared().is_none()) {
+            return Ok(());
+        }
+        let faces = idxs.iter().map(|&i| self.objects[i].world_faces()).fold(0, u64::saturating_add);
+        if faces > self.max_total_faces() {
+            return Err(copies_over(op, "objects", faces, self.max_total_faces(), true));
+        }
+        Ok(())
+    }
+
     /// True when any object is not a plain mesh.
     fn has_node_content(&self) -> bool {
         self.objects
@@ -397,10 +492,12 @@ impl Session {
 
     /// Refuses commands that need faces on empties, cameras and lights, and
     /// swaps every linked object `cmd` names (all of them for a command
-    /// that reads the whole scene) for a plain scene-space copy.
-    pub(super) fn lift_links(&mut self, cmd: &Command) -> Result<Vec<Lifted>, CommandError> {
+    /// that reads the whole scene) for a plain scene-space copy. Also
+    /// returns warnings: sets a scene-wide command leaves out because their
+    /// copies are over the budget.
+    pub(super) fn lift_links(&mut self, cmd: &Command) -> Result<(Vec<Lifted>, Vec<String>), CommandError> {
         if !self.has_node_content() {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         // These read the scene graph themselves.
         let native = matches!(
@@ -434,11 +531,11 @@ impl Session {
                 | Command::Query { .. }
         );
         if native {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         if let Command::Transform { object, target, faces, vertices, .. } = cmd {
             if self.object(object).is_some_and(|o| whole_frame(o, target, faces, vertices)) {
-                return Ok(Vec::new());
+                return Ok(Default::default());
             }
         }
         let op = cmd.op_name();
@@ -450,7 +547,7 @@ impl Session {
             }
             let Some(i) = self.find(&n) else { continue };
             let o = &self.objects[i];
-            if o.is_node_only() && k != "skeleton" {
+            if o.is_node_only() {
                 let kind = o.content().kind();
                 return Err(CommandError::invalid_with(
                     &k,
@@ -461,6 +558,11 @@ impl Session {
             }
             if o.shared().is_some() {
                 idx.push((k, i));
+            } else if let Some(s) = o.hair.as_ref().and_then(|h| h.surface.as_deref()).and_then(|s| self.find(s)) {
+                // Hair ops read the surface the strands stand on.
+                if self.objects[s].shared().is_some() {
+                    idx.push((k, s));
+                }
             }
         }
         // Commands that read every object when none is named.
@@ -481,29 +583,48 @@ impl Session {
                 }
             }
         }
-        let limit = self.max_faces();
+        let (limit, total) = (self.max_faces(), self.max_total_faces());
+        let mut built = 0u64;
         let mut out: Vec<Lifted> = Vec::new();
+        let mut left: Vec<String> = Vec::new();
         for (at, (k, i)) in idx.into_iter().enumerate() {
             let orig = &self.objects[i];
             if out.iter().any(|l| l.index == i) {
                 continue;
             }
+            let set = matches!(orig.shared(), Some((_, Some(_))));
             let faces = orig.world_faces();
-            if faces > limit && orig.shared().is_some_and(|(_, items)| items.is_some()) {
+            let sum = built.saturating_add(faces);
+            let over = if set && faces > limit {
+                Some((faces, limit, false))
+            } else if sum > total {
+                Some((sum, total, true))
+            } else {
+                None
+            };
+            if let Some((n, max, all)) = over {
                 if at >= named {
-                    continue; // read as empty: too large to build
+                    left.push(format!(
+                        "{op}: '{}' is a {} of {faces} faces, over the budget, and was left out (raise {} with set_limits to include it)",
+                        orig.name,
+                        if set { "set of instances" } else { "linked copy" },
+                        if all { "max_total_faces" } else { "max_faces" }
+                    ));
+                    continue; // read as empty
                 }
-                let name = orig.name.clone();
                 self.restore_lifted(out);
-                return Err(CommandError::invalid_with(
-                    &k,
-                    format!("'{name}' is a set of instances with {faces} faces together, over max_faces {limit}; {op} needs them as one mesh"),
-                    format!("at most {limit} faces"),
-                    "work on the source object instead, scatter fewer copies, or raise max_faces with set_limits",
-                ));
+                return Err(copies_over(op, &k, n, max, all));
             }
+            built = sum;
+            let world = match orig.world_mesh(op, u64::MAX) {
+                Ok(m) => m.into_owned(),
+                Err(e) => {
+                    self.restore_lifted(out);
+                    return Err(e);
+                }
+            };
             let mut plain = SessionObject::clone(orig);
-            plain.mesh = orig.world_mesh().into_owned();
+            plain.mesh = world;
             plain.uv0_generated = orig.shared().is_some_and(|(s, _)| s.uv0_generated);
             if let Some(n) = &mut plain.node {
                 n.content = ObjectContent::Mesh;
@@ -513,7 +634,7 @@ impl Session {
             let orig = std::mem::replace(&mut self.objects[i], Arc::clone(&plain));
             out.push(Lifted { name: orig.name.clone(), index: i, orig, plain });
         }
-        Ok(out)
+        Ok((out, left))
     }
 
     /// Puts lifted objects back (after an error, with `tx` rolled back).
@@ -535,23 +656,37 @@ impl Session {
         lifted: &[Lifted],
     ) -> Result<(), CommandError> {
         let moves = std::mem::take(&mut self.moves);
+        // Links first go back to every object whose mesh is untouched, so an
+        // edit of one copy (with another as its operand, say) finds all the
+        // users of the shared mesh.
         let mut edited: Vec<(*const SharedMesh, String)> = Vec::new();
-        for l in lifted {
-            self.settle_link(tx, r, l, moves.iter().any(|(n, _)| *n == l.name), &mut edited)?;
+        let (same, changed): (Vec<&Lifted>, Vec<&Lifted>) = lifted.iter().partition(|l| {
+            moves.iter().any(|(n, _)| *n == l.name)
+                || self.object(&l.name).is_none_or(|o| o.mesh == l.plain.mesh)
+        });
+        for l in same {
+            self.settle_link(tx, r, l, true, &mut edited)?;
+        }
+        for l in changed {
+            self.settle_link(tx, r, l, false, &mut edited)?;
         }
         if self.objects.iter().all(|o| o.node.is_none()) {
             return Ok(());
         }
         // Moves: the frame follows, and so does everything below it.
         let movers: Vec<String> = moves.iter().map(|(n, _)| n.clone()).collect();
+        let mut moved = Moved::default();
         for (name, a) in moves {
             let Some(i) = self.find(&name) else { continue };
             if self.objects[i].node.is_some() {
-                let n = self.node_mut(tx, i);
-                n.frame = a.mul(&n.frame);
+                let to = a.mul(&self.objects[i].frame());
+                self.check_frame("object", &to)?;
+                self.node_mut(tx, i).frame = to;
             }
-            self.move_children(tx, r, &name, &a, &movers);
+            moved.list.push((i, a));
+            self.move_children(tx, &name, &a, &movers, &mut moved)?;
         }
+        self.finish_moves(tx, moved, r)?;
         // Parents that no longer exist.
         let names: std::collections::HashSet<&str> =
             self.objects.iter().map(|o| o.name.as_str()).collect();
@@ -583,7 +718,7 @@ impl Session {
         tx: &mut Vec<Saved>,
         r: &mut CommandResult,
         l: &Lifted,
-        moved: bool,
+        same: bool,
         edited: &mut Vec<(*const SharedMesh, String)>,
     ) -> Result<(), CommandError> {
         // Undo goes back to the link, not to the plain copy.
@@ -671,7 +806,6 @@ impl Session {
                 LINK_HINT,
             ));
         }
-        let same = moved || cur.mesh == l.plain.mesh;
         if !same {
             if items.is_some() {
                 return Err(CommandError::invalid_with(
@@ -715,7 +849,7 @@ impl Session {
             ));
         }
         edited.push((key, l.name.clone()));
-        let inv = l.orig.frame().inverse().expect("frames are invertible");
+        let inv = inverse_of(&l.name, &l.orig.frame())?;
         let o = self.obj_mut(i);
         let world = std::mem::take(&mut o.mesh);
         let uv0_generated = std::mem::take(&mut o.uv0_generated);
@@ -793,13 +927,13 @@ impl Session {
     fn move_children(
         &mut self,
         tx: &mut Vec<Saved>,
-        r: &mut CommandResult,
         name: &str,
         a: &Affine,
         movers: &[String],
-    ) {
+        moved: &mut Moved,
+    ) -> Result<(), CommandError> {
         if self.children(name).is_empty() {
-            return;
+            return Ok(());
         }
         // Built once: a scene may hold thousands of objects.
         let mut kids: std::collections::HashMap<String, Vec<usize>> = Default::default();
@@ -809,7 +943,6 @@ impl Session {
             }
         }
         let movers: std::collections::HashSet<&str> = movers.iter().map(String::as_str).collect();
-        let mut listed: std::collections::HashSet<String> = r.changed_objects.iter().cloned().collect();
         let mut stack = kids.remove(name).unwrap_or_default();
         while let Some(i) = stack.pop() {
             let n = self.objects[i].name.clone();
@@ -817,20 +950,26 @@ impl Session {
                 continue;
             }
             stack.extend(kids.remove(&n).unwrap_or_default());
-            if self.objects[i].skeleton.is_some() {
-                r.warnings.push(format!(
-                    "'{n}' is skinned: its mesh moved with its parent, its skeleton did not"
-                ));
-            }
-            self.move_one(tx, i, a);
-            if listed.insert(n.clone()) {
-                r.changed_objects.push(n);
-            }
+            self.move_one(tx, i, a, moved)?;
+            moved.names.push(n);
         }
+        Ok(())
     }
 
     /// Moves one object (its mesh and its frame), not its children.
-    fn move_one(&mut self, tx: &mut Vec<Saved>, i: usize, a: &Affine) {
+    fn move_one(&mut self, tx: &mut Vec<Saved>, i: usize, a: &Affine, moved: &mut Moved) -> Result<(), CommandError> {
+        let to = match self.objects[i].node() {
+            Some(n) => {
+                let to = a.mul(&n.frame);
+                self.check_frame("object", &to)?;
+                Some(to)
+            }
+            None => None,
+        };
+        moved.list.push((i, *a));
+        if self.objects[i].skeleton.is_some() {
+            moved.rigs.push(i);
+        }
         if matches!(self.objects[i].content(), ObjectContent::Mesh) {
             tx.push(Saved::Object {
                 name: self.objects[i].name.clone(),
@@ -839,31 +978,90 @@ impl Session {
             });
             let o = self.obj_mut(i);
             transform_mesh(&mut o.mesh, a);
-            if let Some(n) = &mut o.node {
-                n.frame = a.mul(&n.frame);
+            if let (Some(n), Some(to)) = (&mut o.node, to) {
+                n.frame = to;
             }
-        } else {
-            let n = self.node_mut(tx, i);
-            n.frame = a.mul(&n.frame);
+        } else if let Some(to) = to {
+            self.node_mut(tx, i).frame = to;
         }
+        Ok(())
+    }
+
+    /// Ends a command's moves: skeletons follow their meshes, and `r` lists
+    /// what moved.
+    fn finish_moves(&mut self, tx: &mut Vec<Saved>, moved: Moved, r: &mut CommandResult) -> Result<(), CommandError> {
+        self.move_rigs(tx, &moved, r)?;
+        let mut listed: std::collections::HashSet<String> = r.changed_objects.iter().cloned().collect();
+        r.changed_objects
+            .extend(moved.names.into_iter().filter(|n| listed.insert(n.clone())));
+        Ok(())
+    }
+
+    /// Moves the skeletons of moved skinned objects with them. Joint keys
+    /// and poses are relative to the bind pose, so they come along. Refused
+    /// when an object that did not move the same way uses the skeleton.
+    fn move_rigs(&mut self, tx: &mut Vec<Saved>, moved: &Moved, r: &mut CommandResult) -> Result<(), CommandError> {
+        let mut done: Vec<String> = Vec::new();
+        for &i in &moved.rigs {
+            let Some(rig) = self.objects[i].skeleton.clone() else { continue };
+            if done.contains(&rig) {
+                continue;
+            }
+            let by = |k: usize| moved.list.iter().find(|x| x.0 == k).map(|x| x.1);
+            let a = by(i).expect("listed with rigs");
+            let other = (0..self.objects.len())
+                .filter(|&k| k != i && self.objects[k].skeleton.as_ref() == Some(&rig))
+                .find(|&k| !by(k).is_some_and(|b| same_move(&a, &b)));
+            if let Some(k) = other {
+                let (o, n) = (&self.objects[k].name, &self.objects[i].name);
+                return Err(CommandError::invalid_with(
+                    "object",
+                    format!("'{n}' is skinned to the skeleton '{rig}', which '{o}' uses too: moving only '{n}' would pull one of them off it"),
+                    "every object on the skeleton moved together",
+                    "parent all of them to one object (parent with keep_world) and move that, or unparent this one",
+                ));
+            }
+            let Some(at) = self.find_skeleton(&rig) else { continue };
+            let mut s = self.skeletons[at].skeleton.clone();
+            for b in &mut s.bones {
+                b.bind = a.mul(&Affine::from_mat4(&b.bind)).to_mat4();
+            }
+            if let Err(e) = s.validate() {
+                return Err(CommandError::invalid_with(
+                    "object",
+                    format!("moving '{}' breaks its skeleton '{rig}': {e}", self.objects[i].name),
+                    "a move with non-zero scales",
+                    "",
+                ));
+            }
+            tx.push(Saved::Skeleton {
+                name: rig.clone(),
+                index: at,
+                state: Some(std::mem::replace(&mut self.skeletons[at].skeleton, s)),
+            });
+            r.warnings.push(format!("the skeleton '{rig}' moved with '{}'", self.objects[i].name));
+            done.push(rig);
+        }
+        Ok(())
     }
 
     /// Gives object `i` the frame `to`, moving its mesh and children.
-    fn set_frame(&mut self, tx: &mut Vec<Saved>, r: &mut CommandResult, i: usize, to: Affine) {
+    fn set_frame(&mut self, tx: &mut Vec<Saved>, i: usize, to: Affine, moved: &mut Moved) -> Result<(), CommandError> {
         if self.objects[i].node.is_none() {
             self.node_mut(tx, i);
         }
         let from = self.objects[i].frame();
         if from != to {
-            let a = to.mul(&from.inverse().expect("frames are invertible"));
             let name = self.objects[i].name.clone();
+            let a = to.mul(&inverse_of(&name, &from)?);
             if !(a.m == Affine::IDENTITY.m && a.t == [0.0; 3]) {
-                self.move_one(tx, i, &a);
-                self.move_children(tx, r, &name, &a, &[]);
+                self.move_one(tx, i, &a, moved)?;
+                self.move_children(tx, &name, &a, &[], moved)?;
             }
             // The exact frame asked for, not the product's rounding.
             self.node_mut(tx, i).frame = to;
         }
+        Ok(())
     }
 
     fn parent_frame(&self, i: usize) -> Affine {
@@ -880,7 +1078,7 @@ impl Session {
         if p.is_identity() {
             f
         } else {
-            p.inverse().expect("frames are invertible").mul(&f)
+            p.inverse().map_or(f, |i| i.mul(&f))
         }
     }
 
@@ -893,14 +1091,13 @@ impl Session {
         r
     }
 
-    /// `None` for `Ok`; frames must stay finite, within range and invertible.
+    /// Frames must stay finite, within range and invertible ([`frame_ok`]).
     fn check_frame(&self, field: &str, f: &Affine) -> Result<(), CommandError> {
-        let far = f.t.iter().any(|x| x.is_nan() || x.abs() > crate::MAX_COORDINATE as f64);
-        if far || !f.is_finite() || f.inverse().is_none_or(|i| !i.is_finite()) {
+        if !frame_ok(f) {
             return Err(CommandError::invalid_with(
                 field,
                 "gives a transform that is not finite, is flat, or leaves ±1e9",
-                "positions within ±1e9 and non-zero scales",
+                "positions within ±1e9 and scales from 1e-30 to 1e30",
                 COORD_HINT,
             ));
         }
@@ -956,7 +1153,7 @@ impl Session {
                 at = self.objects[k].node().and_then(|n| n.parent.as_deref()).and_then(|n| self.find(n));
             }
         }
-        let mut r = CommandResult::default();
+        let mut moved = Moved::default();
         let mut names = Vec::new();
         // From here on the parent's own moves are followed.
         if let Some(pi) = to.as_deref().and_then(|p| self.find(p)) {
@@ -970,16 +1167,13 @@ impl Session {
             if !keep_world {
                 let f = self.parent_frame(i).mul(&local);
                 self.check_frame("keep_world", &f)?;
-                self.set_frame(tx, &mut r, i, f);
+                self.set_frame(tx, i, f, &mut moved)?;
             }
             names.push(self.objects[i].name.clone());
         }
         let mut res = self.scene_result(op, idx[0]);
-        for n in names.into_iter().chain(r.changed_objects) {
-            if !res.changed_objects.contains(&n) {
-                res.changed_objects.push(n);
-            }
-        }
+        moved.names.splice(0..0, names);
+        self.finish_moves(tx, moved, &mut res)?;
         Ok(res)
     }
 
@@ -1108,10 +1302,10 @@ impl Session {
             new = self.parent_frame(i).mul(&new);
         }
         self.check_frame("translate", &new)?;
-        let mut r = CommandResult::default();
-        self.set_frame(tx, &mut r, i, new);
+        let mut moved = Moved::default();
+        self.set_frame(tx, i, new, &mut moved)?;
         let mut res = self.scene_result(op, i);
-        res.changed_objects.extend(r.changed_objects);
+        self.finish_moves(tx, moved, &mut res)?;
         Ok(res)
     }
 
@@ -1129,7 +1323,7 @@ impl Session {
             OriginArg::Point(p) => finite3("to", p)?,
             OriginArg::Named(OriginKind::World) => [0.0; 3],
             OriginArg::Named(k) => {
-                let m = o.world_mesh();
+                let m = o.world_mesh(op, self.max_faces())?;
                 let Some(b) = m.bounding_box() else {
                     return Err(CommandError::invalid_with(
                         "to",
@@ -1160,7 +1354,7 @@ impl Session {
         let mut warnings = Vec::new();
         if let ObjectContent::Linked { shared, items, on_edit } = o.content().clone() {
             // The local mesh (or the copies) take up the change.
-            let a = new.inverse().expect("checked").mul(&old);
+            let a = inverse_of(&object, &new)?.mul(&old);
             let content = match items {
                 Some(items) => {
                     let mut out = Vec::with_capacity(items.len());
@@ -1276,7 +1470,7 @@ impl Session {
             ));
         }
         let name = o.name.clone();
-        let inv = o.frame().inverse().expect("frames are invertible");
+        let inv = inverse_of(&name, &o.frame())?;
         self.save_object(tx, &name);
         let o = self.obj_mut(i);
         let mut mesh = std::mem::take(&mut o.mesh);
@@ -1372,7 +1566,7 @@ impl Session {
             Pivot::Named(PivotKind::Origin) => [0.0; 3],
             // Linked: as for a plain mesh. The rest turn about their origin.
             Pivot::Named(k) if linked && (r != [0.0; 3] || s != [1.0; 3]) => {
-                let m = o.world_mesh();
+                let m = o.world_mesh(op, self.max_faces())?;
                 d3(match k {
                     PivotKind::BboxCenter => m.bounding_box().map_or([0.0; 3], |b| b.center()),
                     _ => vertex_mean(&m),
@@ -1385,10 +1579,10 @@ impl Session {
         a.t = std::array::from_fn(|k| pv[k] - back[k] + t[k] as f64);
         let f = a.mul(&o.frame());
         self.check_frame("translate", &f)?;
-        let mut moved = CommandResult::default();
-        self.set_frame(tx, &mut moved, i, f);
+        let mut moved = Moved::default();
+        self.set_frame(tx, i, f, &mut moved)?;
         let mut res = self.scene_result(op, i);
-        res.changed_objects.extend(moved.changed_objects);
+        self.finish_moves(tx, moved, &mut res)?;
         Ok(res)
     }
 
@@ -1460,7 +1654,7 @@ impl Session {
                 "the copies together have too many faces for one mesh; raise max_faces with set_limits, or keep them as instances",
             )?;
             let name = self.objects[i].name.clone();
-            let mesh = self.objects[i].world_mesh().into_owned();
+            let mesh = self.objects[i].world_mesh(op, u64::MAX)?.into_owned();
             self.save_object(tx, &name);
             let o = self.obj_mut(i);
             o.uv0_generated = o.shared().is_some_and(|(s, _)| s.uv0_generated);
@@ -1549,10 +1743,10 @@ impl Session {
             })?;
         }
         self.check_frame("translate", &f)?;
-        let mut moved = CommandResult::default();
+        let mut moved = Moved::default();
         let (i, new) = match at {
             Ok(i) => {
-                self.set_frame(tx, &mut moved, i, f);
+                self.set_frame(tx, i, f, &mut moved)?;
                 self.node_mut(tx, i).content = content;
                 (i, false)
             }
@@ -1562,7 +1756,7 @@ impl Session {
             ),
         };
         let mut res = self.scene_result(op, i);
-        res.changed_objects.extend(moved.changed_objects);
+        self.finish_moves(tx, moved, &mut res)?;
         if new {
             res.created_objects = vec![self.objects[i].name.clone()];
         }
@@ -1801,6 +1995,12 @@ pub(super) fn whole_frame(
             None => o.selection.is_empty(),
         };
     whole || o.is_node_only()
+}
+
+/// Two moves that differ by rounding only.
+fn same_move(a: &Affine, b: &Affine) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-6 * (1.0 + x.abs().max(y.abs()));
+    (0..3).all(|i| near(a.t[i], b.t[i]) && (0..3).all(|j| near(a.m[i][j], b.m[i][j])))
 }
 
 pub(super) fn vertex_mean(m: &Mesh) -> [f32; 3] {

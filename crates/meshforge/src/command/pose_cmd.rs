@@ -95,9 +95,15 @@ fn max_offset(a: &Mesh, b: &Mesh) -> f32 {
 impl Session {
     /// The mesh preview shows for object `name`: its modifier stack
     /// evaluated and, when it has a pose (`pose`), skinned into that pose.
-    /// `None` if there is no such object.
+    /// `None` if there is no such object, or it is a set of instances with
+    /// more faces together than the session's `max_total_faces`
+    /// ([`Session::check_copies`]).
     pub fn display_mesh(&self, name: &str) -> Option<Arc<Mesh>> {
-        self.object(name).map(|o| self.display_of(o))
+        let o = self.object(name)?;
+        if o.shared().is_some() {
+            return Some(Arc::new(o.world_mesh("preview", self.max_total_faces()).ok()?.into_owned()));
+        }
+        Some(self.display_of(o))
     }
 
     pub(super) fn display_of(&self, o: &SessionObject) -> Arc<Mesh> {

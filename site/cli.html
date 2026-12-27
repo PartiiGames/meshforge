@@ -151,7 +151,8 @@ its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code
 (binary or ASCII, through <code>import_stl</code> with its defaults: corners welded
 within 1e-5, axes kept) are read.</li>
 <li>A command that needs <code>"object"</code> and leaves it out gets <code>--object NAME</code>, or
-the session's only object if there is exactly one. (Asked from the API's
+the session's only object if there is exactly one (empties, cameras and
+lights beside the only mesh do not count). (Asked from the API's
 deserializer, so this works for new ops too.)</li>
 <li><code>-o out.glb</code> writes every object after the batch (<code>export_glb</code> with its
 defaults: <code>normals</code> <code>auto</code>, hard edges above 30 degrees) and adds
