@@ -394,7 +394,9 @@ The far version of most kinds is built simply (`"far":true` of `asset`),
 that of the other kinds and of commands is the model simplified: UVs,
 materials and skin are kept, and the same checks of shape pass; there parts
 touch when they are within 1% of the model's size, and a part or the model
-may be moved by up to 2% of it to touch or to stand on the ground.
+may be moved by up to 2% of it to touch or to stand on the ground (the size
+is the diagonal of the bounding box). A check that the model itself fails is
+not repaired in the far version, so the two keep matching.
 
 Each failed check's `fix` says what is wrong. When it also gives commands
 or a field to change, `make` has built that, the check passes with it and no other check

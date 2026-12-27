@@ -294,9 +294,10 @@ pub struct AssetParams {
     /// `size` is the closed chest's).
     pub open: Option<f32>,
     /// Build the version for a distance (default false): the same outline,
-    /// size, colours and materials from about a quarter of the triangles.
+    /// size and colours from about a quarter of the triangles.
     /// The kinds that take it are built simply (flat boards, fewer steps
-    /// around, small parts left out; of the trees only the palm); the others
+    /// around; small parts, and a material only they have, left out; of the
+    /// trees only the palm); the others
     /// look right decimated.
     pub far: bool,
     /// Build for the textured look (default false): board tones and painted
