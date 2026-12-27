@@ -152,8 +152,12 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             );
             // Two rivets where the band's ends overlap.
             for s in [-1.0f32, 1.0] {
-                let (s, c) = sincos(0.6 + 2.1 * i as f32 + 0.07 * s);
-                let r = 0.5 * (ra + rb) + ht;
+                let at = 0.6 + 2.1 * i as f32 + 0.07 * s;
+                let (s, c) = sincos(at);
+                // On the hoop's flat sides, not the circle around them.
+                let half = 0.5 * TAU / seg as f32;
+                let off = at - (at / (2.0 * half)).floor() * 2.0 * half - half;
+                let r = (0.5 * (ra + rb) + ht) * sincos(half).1 / sincos(off).1;
                 let k = 0.02 * sx.min(sz).min(h);
                 let bevel = std::mem::take(&mut b.bevel);
                 b.obox(
