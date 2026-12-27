@@ -62,7 +62,7 @@ impl Session {
             format!("'{}' has no skin weights", o.name),
             "a skinned object",
             format!(
-                "weight it first: auto_weights, transfer_weights, or vertex_group_assign with \"skeleton\" (e.g. {{\"op\":\"auto_weights\",\"objects\":[\"{}\"],\"skeleton\":...}})",
+                "weight it first: auto_weights, transfer_weights, or vertex_group_assign with \"skeleton\" (e.g. {{\"op\":\"auto_weights\",\"objects\":[\"{}\"],\"skeleton\":\"SKELETON\"}})",
                 o.name
             ),
         ))

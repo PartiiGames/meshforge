@@ -290,7 +290,7 @@ nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
 segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
 ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).
 
-`ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
+Since 0.6.0: `ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
 icosahedron, each step splits every triangle in four and pushes the new
 vertices onto the sphere; poles on Y) and `circle` (`radius` 0.5,
 `segments` 32 vertices, in XZ facing +Y; `fill` `ngon` (one polygon,
@@ -360,7 +360,7 @@ a viewer redraws the object under its new name); brief:
 
 ### set_visibility
 
-Hides an object from export, or shows it again: the per-object switch
+(since 0.6.0) Hides an object from export, or shows it again: the per-object switch
 Blender calls render visibility. `"hidden":true` leaves the object out of
 `export_glb` and `export_stl` (unless they pass `"include_hidden":true`);
 `"hidden":false` shows it again. Nothing else changes: a hidden object
@@ -600,7 +600,7 @@ else to the current selection's vertices, else applies to all vertices.
 
 ### smooth
 
-Moves vertices towards the mean of their neighbours (like Blender's
+(since 0.6.0) Moves vertices towards the mean of their neighbours (like Blender's
 Smooth Vertices): `vertices`, or the vertices of `faces`, else the
 selection's vertices, else all. `factor` (0.5, 0..=1) is the share of the
 way per pass, `repeat` (1, up to 1000) the passes; `axes` (`"xyz"`) names
@@ -618,7 +618,7 @@ follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
 
 ### separate
 
-Moves faces into new objects (Blender's Separate). `by`: `selected`
+(since 0.6.0) Moves faces into new objects (Blender's Separate). `by`: `selected`
 (default; `faces` or the face selection become one new object), `loose`
 (every connected part but the first, in face order, becomes its own
 object) or `material` (every material but the lowest index; faces without
@@ -642,7 +642,7 @@ anything changes.
 
 ### triangulate
 
-Splits faces with more than three corners into triangles: `faces`, else
+(since 0.6.0) Splits faces with more than three corners into triangles: `faces`, else
 the face selection, else all. `quad_method`: `beauty` (default: the
 diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
 `fixed_alternate` (1 to 3), `shortest_diagonal`, `longest_diagonal`.
@@ -664,7 +664,7 @@ anything changes.
 
 ### tris_to_quads
 
-Joins pairs of neighbouring triangles into quads, flattest and squarest
+(since 0.6.0) Joins pairs of neighbouring triangles into quads, flattest and squarest
 pairs first (Blender's Tris to Quads): `faces`, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 `face_threshold_deg` (40) and every corner of the quad is within
@@ -680,7 +680,7 @@ when nothing joined.
 
 ### symmetrize
 
-Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
+(since 0.6.0) Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
 drops one half and replaces it with a mirror copy of the other, welded at
 the plane (Blender's Symmetrize). `keep`: `negative` (default, copies -X
 onto +X as Blender does) or `positive`. Faces crossing the plane are cut,
@@ -696,7 +696,7 @@ kept half.
 
 ### convex_hull
 
-The exact convex hull (Quickhull with exact orientation tests, so no
+(since 0.6.0) The exact convex hull (Quickhull with exact orientation tests, so no
 point is left outside) of `vertices`, the vertices of `faces`, the
 selection's vertices, or all. With `name` the hull goes into a new object
 and the source stays; otherwise it replaces the faces made only of the
@@ -715,7 +715,7 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 
 ### spin
 
-Sweeps faces around an axis (Blender's Spin): `faces`, else the face
+(since 0.6.0) Sweeps faces around an axis (Blender's Spin): `faces`, else the face
 selection, else all. `axis` ([0,1,0]) through `center` ([0,0,0]),
 `angle_deg` (360; the sign turns the other way, right hand about `axis`:
 the opposite of Blender's Spin, so Blender's `angle` is our `-angle_deg`),
@@ -732,7 +732,7 @@ touching the axis closes like a lathe.
 
 ### screw
 
-`spin` that also moves `offset` along the axis per turn (Blender's
+(since 0.6.0) `spin` that also moves `offset` along the axis per turn (Blender's
 Screw): `turns` (1; negative turns the other way) with `steps` (12) per
 turn, at most 4096 steps in all. Springs, threads and spiral stairs.
 
@@ -916,7 +916,9 @@ and `export_glb` show the evaluated result; edit commands (`extrude`,
 through) and the result says why in `warnings` and `modifiers.stages`.
 
 A modifier is a JSON object with a `"type"` and its parameters, plus
-optional `"enabled"` (default true):
+optional `"enabled"` (default true). Since 0.6.0: `boolean`, `shrinkwrap`,
+`wireframe`, `simple_deform`, `lattice`, `wave`, `weld`, `smooth` and
+`cast`.
 
 | type | parameters (defaults) |
 |---|---|
@@ -1779,7 +1781,7 @@ image, the file's own fallback, so a re-export writes only that; WebP- or
 KTX2-only textures are kept as they are. AVIF-only textures
 (`EXT_texture_avif`) are dropped with a warning.
 
-Morph targets come in as shape keys (names from the mesh's
+Since 0.6.0, morph targets come in as shape keys (names from the mesh's
 `extras.targetNames`, values from the node's or mesh's `weights`; the
 settings meshforge writes in `extras.meshforge_shape_keys`, a muted key's
 value among them, are restored),
@@ -1819,7 +1821,7 @@ a session whose objects are all hidden) is an `invalid_argument`.
 {"op":"export_glb","objects":["box"]}
 ```
 
-Options: `normals` `object` (default: each object's shading, see "Shading
+Options: `normals` `object` (since 0.6.0; the default: each object's shading, see "Shading
 and normals"; an object never shaded writes `auto`), `auto` (hard edges
 sharper than `angle_deg`, default 30), `flat` (faceted), `smooth`, or
 `keep` (normals stored by an unedited import). `auto` and `smooth` also
@@ -1856,7 +1858,7 @@ approximately.
 
 Skin weights are written 4 per vertex (`JOINTS_0`/`WEIGHTS_0`, what
 three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
-to 1, and the result warns. `"max_influences":8` writes up to 8
+to 1, and the result warns. `"max_influences":8` (since 0.6.0) writes up to 8
 (`JOINTS_1`/`WEIGHTS_1` too); other values are `invalid_argument`.
 Either way an unweighted vertex binds fully to joint 0 (glTF needs each
 vertex's weights to sum to 1). Only objects with a skeleton that has
@@ -1865,7 +1867,7 @@ raw entries: export does not merge a joint listed twice on a vertex (from
 an imported file), so such a vertex can lose a real influence to the trim
 and is warned; any weight edit merges the repeats first.
 
-Shape keys are written as morph targets (`POSITION` and, unless
+Since 0.6.0, shape keys are written as morph targets (`POSITION` and, unless
 `"morph_normals":false`, `NORMAL` offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
 default `weights`; names in `extras.targetNames`). With modifiers applied,
@@ -2029,8 +2031,9 @@ lumpy foliage, terrain. `noise`: `seed` (0), `amplitude` (0.1, world
 units, the peak offset), `frequency` (1, bumps per unit), `octaves` (1,
 up to 8; more = finer detail), `lacunarity` (2), `gain` (0.5). Acts on
 the whole object, or only on `faces` / `vertices` if given. The noise is
-gradient noise with an integer hash and only exact float arithmetic, so
-the same seed gives the same shape on every platform, wasm included.
+gradient noise with an integer hash, so the same seed gives the same shape
+on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 ```json
 {"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}
@@ -2672,7 +2675,7 @@ fence panels or pickets than the length can hold (`panels`, `pickets`).
 
 ### garment
 
-A garment sewn from a pattern, as a new object. `kind`:
+(since 0.6.0) A garment sewn from a pattern, as a new object. `kind`:
 
 * `tshirt`: a crew-neck T-shirt. Front and back panels and two set-in
   sleeves are drawn as smooth 2D outlines (lines and cubic curves: a round
@@ -3087,8 +3090,9 @@ image.
 ### generate_texture
 
 Procedural PBR textures, made in the session: seeded and deterministic
-(same recipe and seed, same texels on every machine and thread count),
-seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
+(the same recipe and seed give the same texels on every run and thread
+count of the same build; between platforms (x86-64, wasm32, ARM) the last
+bits can differ), seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
 `brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble`)
 or a `recipe` (below), optionally `size` (1..=4096 texels, presets 1024),
 `seed` and `tileable`. The maps are stored as PNG images like
@@ -3209,7 +3213,8 @@ The image is stored as `image` (default `<object>_ao`; an image of that
 name is replaced) for `set_material`'s `occlusion_texture`, and
 `export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
 resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
-gives the same bytes on every machine and thread count. `denoise`
+gives the same bytes on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ. `denoise`
 (0..=8 passes, default 0 = off) runs an edge-aware filter over the
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
@@ -3344,7 +3349,9 @@ the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
 (watts). `samples` (default 64) points per texel (spread over its area, each with direct light and one indirect path), `size` (default 512)
 texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
-the brightest texel. The same `seed` gives the same images on every machine.
+the brightest texel. The same `seed` gives the same images on every run and thread count of
+the same build; between platforms (x86-64, wasm32, ARM) the last bits can
+differ.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
 as `bake_ao`'s over each lightmap, with the same correction (local, per
 channel, at most 2x; the same sparse-firefly limit): on the bench room
@@ -3723,9 +3730,10 @@ the bent one. The preview (CLI `preview`, the browser runtime's buffers),
 objects summary, which adds `"posed":true`) stays the bind pose, as plain
 `export_glb` writes it.
 The posed mesh is linear blend skinning of the evaluated stack
-(`p' = sum w_j * posed_j * bind_j^-1 * p`); the trigonometry is
-portable, so native and wasm give the same bits. A pose is one undo
-step, it survives edits (it applies to the edited mesh), and
+(`p' = sum w_j * posed_j * bind_j^-1 * p`), the same on every run and
+thread count of the same build; between platforms (x86-64, wasm32, ARM)
+the last bits can differ. A pose is one undo step, it survives edits (it
+applies to the edited mesh), and
 `"reset":true` returns to the bind pose exactly. `"merge":true` keeps the
 joints already posed and sets only the ones given; otherwise the
 rotations replace the whole pose. `join` keeps the pose when every part
@@ -3773,7 +3781,7 @@ non-finite angle), `reset` (with rotations or merge).
 
 ### weights_normalize / weights_limit / weights_clean / weights_smooth
 
-Weight editing: Blender's vertex-group tools for a skinned object's
+(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after `auto_weights`, `transfer_weights`, an import, or weights
 assigned by hand). A **group** is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -3784,7 +3792,8 @@ returns `weights`: `vertices` (chosen), `changed`, `removed` and `added`
 (influences), `skipped` and `capped` when not 0, and for the whole object
 afterwards `max_influences`, `unnormalized` (weighted vertices whose
 weights do not sum to 1 within 1e-4) and `unweighted`. Results are the
-same bits on every target, with or without threads.
+same on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 - `weights_normalize`: scales each vertex's weights to sum to 1 (Normalize
   All). `lock` joints keep their weight and the others share what is
@@ -3846,7 +3855,7 @@ chosen ones. On a weight layer, `weights_clean` ignores `keep_single` and
 
 ### vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from
 
-Vertex groups by hand. Every joint of the skeleton an object is bound to
+(since 0.6.0) Vertex groups by hand. Every joint of the skeleton an object is bound to
 is a group already: `vertex_group_assign` sets its weight on vertices
 (`weight`, default 1; `mode` `replace` (default), `add`, at most 1, or
 `subtract`, where 0 takes the vertex out of the group). With `skeleton`,
@@ -3912,7 +3921,7 @@ or the object is bound to another one), `weight` (outside 0..=1).
 
 ### shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror
 
-Shape keys (morph targets, blend shapes) store other shapes of an object's
+(since 0.6.0) Shape keys (morph targets, blend shapes) store other shapes of an object's
 vertices as offsets from its mesh (the basis). The preview, `query`,
 `pose` and export show the blend: basis + each key's value x (key - its
 `relative_to` key, default the basis), before the modifier stack. Keys are
@@ -3987,7 +3996,7 @@ Hair objects have no shape keys.
 
 ### keyframe / sample_action / delete_action
 
-An action is a named clip of channels, each one property keyed over time:
+(since 0.6.0) An action is a named clip of channels, each one property keyed over time:
 a joint's `translation`, `rotation` (quaternion) or `scale`, an object's
 transform, or a shape key's weight. `keyframe` keys them at `time`
 seconds (or `frame` / the action's `fps`, default 24) and makes the
@@ -4052,6 +4061,12 @@ It runs `frames` frames (default 120: 5 s at 24 fps) or, with `until_rest`
 of its free vertices below 0.01 m/s for three frames in a row). Calling it
 again continues from the shape it left.
 
+Since 0.6.0: the presets `twill`, `twill_structured` and `felt`, stiff
+shapes (`shape_*`, `solver_iterations`), `regions`, rest shapes
+(`rest_from_pattern`, `rest_object`, `rest_bend`, `seam_bend_deg`,
+`bend_model_from`), `target_object` and its settings, `union_colliders`,
+`self_exclusion`, `untangle`, `check_crossings` and `worst_edges`.
+
 The solver is extended position-based dynamics (XPBD, with many small
 substeps): every edge resists stretching, every quad's two diagonals
 resist shear, every pair of triangles sharing an edge resists bending. The
@@ -4091,7 +4106,8 @@ a stiff drape's exact shape matters more than speed. Weld duplicate vertices fir
 checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
-The result is the same on every machine and thread count, native or wasm.
+The result is the same on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ.
 `self_collision` (default false, opt-in) keeps every vertex
 `min(thickness, 0.4 x mean edge)` from the cloth's triangles that are
 not within four links of it, with `friction` against them (where a few
@@ -4285,9 +4301,7 @@ ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
 1e-3) drops 3.6 mm at `shape_stiffness` 1e5 and 2.6 mm at 1e7, against
 98 mm without; the sag does not keep falling as the stiffness grows (the
 stretch and bending passes set it). `regions[].shape_stiffness` sets it
-per part; `shape_radius` below one mean edge is raised to it; an
-explicit `shape_radius` of 4 mean edges gives the cluster sizes of
-earlier releases. With shape matching, touching cloth rests between half
+per part; `shape_radius` below one mean edge is raised to it. With shape matching, touching cloth rests between half
 and the whole `thickness` from a collider (a stretch sweep and a contact
 pass to half the thickness follow each substep's contact pass, so the
 strain where it touches does not grow on finer meshes); with
@@ -4938,7 +4952,7 @@ refuses a PNG where it is not) before any image data is inflated.
 Without the `png` feature the maps answer `unsupported_op`.
 ### bisect
 
-Cuts the whole object along a plane, like Blender's Bisect. `normal`
+(since 0.6.0) Cuts the whole object along a plane, like Blender's Bisect. `normal`
 (required, non-zero) points to the "outer" side; `point` (default the
 origin) is any point on the plane. Every edge whose ends lie on opposite
 sides is split where it crosses (UVs, colours and skin weights are
@@ -4961,12 +4975,16 @@ it, so a plane through existing vertices splits nothing there.
 Warnings: a plane that misses the object (nothing changed), `fill`
 without exactly one cleared side (nothing filled), faces too far from flat
 to split, and cut loops that could not be filled.
+Known limits: `bisect` with `fill` can leave a cut loop open when the plane
+passes exactly through existing vertices or lies on flat faces; the reply
+warns when it does. In rare cases the cap can overlap itself, and nothing
+warns about that.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
 ### bridge
 
-Joins two open boundary loops with a band of faces, like Blender's Bridge
+(since 0.6.0) Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (`"loops":[a, b]`), or leave
 it out when the object has exactly two open loops. With `faces` (or, when
 neither is given and the object does not have exactly two open loops, the
@@ -5016,7 +5034,7 @@ for a face id that is not alive.
 
 ### fill
 
-Closes open boundary loops with faces, like Blender's Make Face (one
+(since 0.6.0) Closes open boundary loops with faces, like Blender's Make Face (one
 n-gon per loop, the default) or Fill (`"mode":"triangles"`, with `beauty`,
 default true, flipping diagonals towards even triangles), or with a fan
 of triangles around a new vertex at the mean of each loop
@@ -5063,7 +5081,7 @@ filled. Errors: `invalid_argument` for a vertex not on an open loop.
 
 ### grid_fill
 
-Fills one open loop with a grid of quads, like Blender's Grid Fill. The
+(since 0.6.0) Fills one open loop with a grid of quads, like Blender's Grid Fill. The
 loop needs an even number of vertices `n`; it is split into four sides of
 `span`, `n/2 - span`, `span` and `n/2 - span` edges, starting `offset`
 vertices along the loop, and the inside is a smooth (Coons) patch between
@@ -5084,7 +5102,7 @@ open loop, or missing while the object has several loops).
 
 ### dissolve
 
-Removes edges or vertices and merges the faces around them, like
+(since 0.6.0) Removes edges or vertices and merges the faces around them, like
 Blender's Dissolve Faces / Edges / Vertices. Give one of:
 
 * `faces` (default: the face selection): every connected group of them
@@ -5124,7 +5142,7 @@ or an empty list; `edge_not_found` for a pair that is not an edge.
 
 ### limited_dissolve
 
-Merges neighbouring faces that are flat to within `angle_deg` (default 5)
+(since 0.6.0) Merges neighbouring faces that are flat to within `angle_deg` (default 5)
 and removes two-edge vertices that lie within that angle of a straight
 line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single

@@ -64,7 +64,7 @@ pub fn parse_json(text: &str, origin: &str) -> CliResult<Value> {
         let src_line = text.lines().nth(line.saturating_sub(1)).unwrap_or("");
         let (snippet, caret) = snippet(src_line, col);
         let msg = e.to_string();
-        let mut hint = String::from("commands must be one JSON object {\"op\":...} or an array of them");
+        let mut hint = String::from("commands must be one JSON object like {\"op\":\"query\"}, or an array of them");
         if msg.contains("trailing comma") {
             hint = "JSON does not allow a comma before ] or }; remove it".into();
         } else if src_line.contains('\'') {
@@ -312,7 +312,31 @@ pub fn summarize(r: &Value) -> String {
     out
 }
 
-fn apply_reply(session: &mut Session, cmds: &Value) -> CliResult<Value> {
+/// load_font / load_image "path": the CLI reads the file and sends its
+/// bytes as "data" (the library never touches the filesystem).
+pub fn inline_files(cmds: &mut [Value]) -> CliResult<()> {
+    for c in cmds.iter_mut() {
+        // Same size limits as the library (load_font 32 MB, load_image 64 MB).
+        let (what, max) = match c.get("op").and_then(Value::as_str) {
+            Some("load_font") => (
+                "load_font \"path\" must name a readable .ttf or .otf file",
+                32u64 << 20,
+            ),
+            Some("load_image") => (
+                "load_image \"path\" must name a readable .png, .jpg, .webp or .ktx2 file",
+                64u64 << 20,
+            ),
+            _ => continue,
+        };
+        if let Some(Value::String(p)) = c.as_object_mut().and_then(|o| o.remove("path")) {
+            let bytes = read_file_max(&p, max).map_err(|e| e.hint(format!("{what}, got '{p}'")))?;
+            c["data"] = json!(b64::encode(&bytes));
+        }
+    }
+    Ok(())
+}
+
+pub fn apply_reply(session: &mut Session, cmds: &Value) -> CliResult<Value> {
     serde_json::from_str(&session.apply_json(&cmds.to_string()))
         .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))
 }
@@ -422,26 +446,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             inject_object(c, d);
         }
     }
-    // load_font / load_image "path": the CLI reads the file and sends its
-    // bytes as "data" (the library never touches the filesystem).
-    for c in cmds.iter_mut() {
-        // Same size limits as the library (load_font 32 MB, load_image 64 MB).
-        let (what, max) = match c.get("op").and_then(Value::as_str) {
-            Some("load_font") => (
-                "load_font \"path\" must name a readable .ttf or .otf file",
-                32u64 << 20,
-            ),
-            Some("load_image") => (
-                "load_image \"path\" must name a readable .png, .jpg, .webp or .ktx2 file",
-                64u64 << 20,
-            ),
-            _ => continue,
-        };
-        if let Some(Value::String(p)) = c.as_object_mut().and_then(|o| o.remove("path")) {
-            let bytes = read_file_max(&p, max).map_err(|e| e.hint(format!("{what}, got '{p}'")))?;
-            c["data"] = json!(b64::encode(&bytes));
-        }
-    }
+    inline_files(&mut cmds)?;
     // export_glb "path": the core echoes it in the result; the CLI writes the file.
     let mut paths: Vec<Option<String>> = vec![None; cmds.len()];
     for (i, c) in cmds.iter().enumerate() {
@@ -702,6 +707,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                     }
                 );
             }
+            for w in &png.warnings {
+                eprintln!("warning: {path}: {w}");
+            }
             let mut pv = json!({"path": path, "width": png.width, "height": png.height,
                 "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
                 "highlight": opts.highlight, "wireframe": opts.wireframe,
@@ -709,6 +717,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 "style": opts.style.name()});
             if let Some(o) = pv.as_object_mut() {
                 o.extend(png.back_faces_json());
+                if !png.warnings.is_empty() {
+                    o.insert("warnings".into(), json!(png.warnings));
+                }
             }
             extra.insert("preview_path".into(), json!(path));
             extra.insert("preview".into(), pv);
@@ -871,7 +882,7 @@ pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
 /// hidden (`set_visibility`).
 fn no_output_hint(session: &Session) -> String {
     if !session.objects().is_empty() && session.objects().iter().all(|o| o.hidden) {
-        "every object is hidden (set_visibility); show one with {\"op\":\"set_visibility\",\"object\":NAME,\"hidden\":false}, or export them with {\"op\":\"export_glb\",\"include_hidden\":true,\"path\":...}".into()
+        "every object is hidden (set_visibility); show one with {\"op\":\"set_visibility\",\"object\":\"NAME\",\"hidden\":false}, or export them with {\"op\":\"export_glb\",\"include_hidden\":true,\"path\":\"out.glb\"}".into()
     } else {
         "the session has no objects to export; load one with --in or create one with create_primitive".into()
     }
@@ -954,7 +965,7 @@ pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     Ok((bytes, reply["result"]["stats"].clone()))
 }
 
-fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool) -> CliError {
+pub fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool) -> CliError {
     let err = reply["error"].clone();
     let code = err["code"].as_str().unwrap_or("error").to_string();
     let api_msg = err["message"]

@@ -36,11 +36,11 @@ meshforge validate crate.glb --text
 
 ## Reference
 
-The reference documents meshforge 0.5.0; features marked "since 0.5.0" are new in 0.5.0.
+The reference documents meshforge 0.6.0; features marked "since 0.6.0" are new in 0.6.0.
 
 
 - [Command reference](commands.html): every JSON command, selectors, result fields, error codes (source: https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md)
-- [CLI guide](cli.html): apply, session files, preview, info, validate, ops, weights, transfer; a worked chair (source: https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md)
+- [CLI guide](cli.html): apply, session files, preview, check, make, info, validate, ops, weights, transfer; a worked chair (source: https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md)
 - [Quick start](quickstart.html): a real 30-second CLI session with its output
 - AGENTS.md, the agent loop and a complete example: https://github.com/PartiiGames/meshforge/blob/main/AGENTS.md
 - SKILL.md, the same as a drop-in agent skill: https://github.com/PartiiGames/meshforge/blob/main/SKILL.md
@@ -247,25 +247,30 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
-any op's fields: `meshforge ops OP` (short: fields, defaults, an example;
-unknown fields are errors).
+JSON-command modelling kernel. More: AGENTS.md; any op's fields:
+`meshforge ops OP`.
 
-## Loop
+## Fastest path
+
+1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
+   below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
+   picture, check result.
+2. Look at the PNG. Wrong? Edit the recipe, redo.
+3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
+   Any file: `meshforge check F.glb`.
+
+## Step by step
 
 `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch changes
-nothing: fix it from `error.hint`. `{"op":"undo"}` undoes. Replies: lines
-with news, `applied`, and `objects` (`tris`, `shells`, `bbox`;
-`boundary_loops` only if open). Export: `apply ... -o out.glb` (or
-`export_glb` path). Look: `meshforge preview S.mfs -o v.png` (magenta
-hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
-`boolean`, `subdivide`, `decimate` ids change: select again.
+nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
+(magenta = inside out). Y up, front +Z, metres, props on y = 0. `boolean`,
+`subdivide`, `decimate` change ids: select again.
 
 ## Common ops (`?` optional, `=` default)
 
 - `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
-  a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
-  (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
+  a prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
+  (base), rotate_deg?. Fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `animal` species dog|cat|fox: a finished character (skin, coat
   texture, skeleton, idle and walk, far version). Dials 0..1, 0.5 =
@@ -273,7 +278,7 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
   pattern?: `meshforge ops animal`. `{"op":"animal","species":"dog","leg_length":0.3}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
   name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
-  height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
+  height?, segments?, along Y.
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
   [x,y,z], scale?, pivot?=centroid|bbox_center|origin|[x,y,z].
@@ -314,6 +319,7 @@ single-threaded, without the experimental subcommands).
 ## Quickstart
 
 ```sh
+meshforge make '{"kind":"barrel"}' -o out        # a finished prop: GLB, far version, picture, check result
 meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
@@ -336,7 +342,7 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
   `Session::apply_json`, unchanged, except that exported files are written to
   disk and reported as `glb_path` (plus `glb_bytes`) instead of a base64
   blob. Logs (one line per command, warnings) go to **stderr**.
-* `info`, `validate` and `ops` also print one JSON object by default; pass
+* `info`, `validate`, `check`, `make` and `ops` also print one JSON object by default; pass
   `--text` for a human-readable version. (`--json` is still accepted.)
 * `preview`, `weights` and `transfer` print text by default, or one JSON
   object with `--json`.
@@ -352,6 +358,7 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
 | 0 | ok |
 | 1 | a command failed, or a file could not be read, decoded or written (`code` says which: `parse`, `face_not_found`, `io`, ...). The JSON error is on stdout. |
 | 2 | usage error: unknown flag, bad `--views`, wrong output extension, ... |
+| 3 | `check` and `make` only: the model was read (or made and written), but failed a check. The result is on stdout. |
 
 Every error says how to fix it. Examples:
 
@@ -527,14 +534,14 @@ cue, view-relative lighting; everything below describes it.
 a thumbnail): no hatch (back faces are drawn in their material colour, lit
 from the side the camera sees), a key light from the upper left, a fill
 from the camera and a sky/ground hemisphere ambient (a face turned towards
-the camera never reads black), material base colours, 2×2 supersampling,
+the camera never reads black), every material map (below), 2×2 supersampling,
 no depth cue. Its JSON reply has the same fields, `"style":"beauty"` and
 `"depth_cue":false`; `apply --preview OUT.png --style beauty` renders the
 same way. Back faces are still counted
 (`back_faces_visible`, ...) the same way, only not drawn. Use the debug
 style to find inside-out faces; a beauty sheet hides them. **Transparency:**
-the beauty style blends faces whose material alpha is below 1 (glass at
-0.3) over what is behind them, back to front after every opaque face, so
+the beauty style blends faces whose alpha is below 1 (glass at 0.3, or a
+`blend` material's texture) over what is behind them, back to front after every opaque face, so
 a candle shows through a lantern's panes; they hide nothing, so back faces
 behind them still count. The see-through faces' own back faces are not
 counted in beauty (flipped glass would read as normal glass there); the
@@ -547,15 +554,27 @@ Y green, Z blue), tiled into one PNG (2×2 for four views). Views: `front`
 (camera on +Z), `back`, `side`/`right` (+X), `left`, `iso`/`three-quarter`,
 `top` (+Y), `bottom`. Faces are drawn in their **material colour**
 (`set_material` base colour, times the lighting); faces without a material
-stay grey. A **depth cue** keeps stacked parts apart in the flat views
+stay grey. **Textures** (since 0.6.0) are drawn in both styles, as a game would: the base
+colour map (UV set, `KHR_texture_transform`, repeat / clamp / mirror,
+nearest or smooth) times the material's colour and the vertex colours, with
+mipmaps and up to 8× anisotropic filtering, so a tiling texture does not
+shimmer when small. `mask` materials are cut out at `alpha_cutoff`; `blend`
+ones are see-through in beauty and cut out at half their alpha in debug.
+Beauty adds the normal, roughness/metallic, occlusion and emissive maps.
+PNG, JPEG and WebP are read. A texture that cannot be drawn (damaged, KTX2,
+outside the file, or the object has no such UV set) is listed in the reply's
+`warnings` and on stderr, and the faces keep the plain material colour.
+`--no-materials`, `--weights` and the selection highlight draw without
+textures. A **depth cue** keeps stacked parts apart in the flat views
 (top, front, ...): faces farther from the camera fade toward the
 background, and a dark outline is drawn where the depth jumps (a lid seen
 from above on a larger crate); a surface that is merely steep (a roof
 slope or a seat seen at a grazing angle) is continuous, so it is not
 outlined. `--no-depth-cue` turns it off.
 **Back faces are hatched magenta and black**, on any material: the
-diagonal stripes cannot come from a material (materials are flat colours),
-so an inside-out part reads even when it is painted red. They mean flipped
+diagonal stripes read as an inside-out part even when it is painted red.
+The back of a `double_sided` material (a leaf card) is drawn as it is, and
+not counted. They mean flipped
 normals (an inward extrusion's walls, a mirrored part), or open geometry
 seen from inside. A back face lying exactly on a front face wins the tie,
 so it shows as clean stripes, not flicker; on a silhouette edge (where a
@@ -636,6 +655,252 @@ inner edges faint, and faces with mirrored UVs red. UVs are drawn as stored
 lists the charts per object: `"uv":"uv0","objects":[{"object":"crate","layer":"uv0","charts":4}]`.
 An object without the layer fails with `no_uv_layer` and a `uv_unwrap`
 hint.
+
+### make
+
+```
+meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)
+```
+
+(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
+command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`, or any
+commands, `{"commands":[...]}`. Both take three optional keys:
+
+* `name`: the file name (letters, digits, `-`, `_`; others become `_`).
+  Default: the kind, or `model`. A name with no letter a-z or digit, or
+  one that ends in `_far`, is refused.
+* `budget`: `prop`, `vehicle`, `animal` (see `check`), or limits of your
+  own: `{"triangles":800,"bytes":200000,"texture":512,"materials":1}`.
+* `seed`: given to every command that takes one.
+
+A recipe names no file: `load_image` and `load_font` take base64 `data` only
+(`path` and `uri` are refused, code `file_access`, and so is an imported
+file whose images are outside it), and `export_glb` / `export_stl` commands
+are skipped with a warning. The only files written are the four below. This
+is not a sandbox: to run recipes written by strangers, also run `make` as a
+user, or in a container, that can reach nothing it should not.
+
+Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
+`budget_exceeded` for faces) with a hint, and writes nothing:
+
+| what | at most |
+|---|---|
+| faces | 200,000 per object, 400,000 in all (`set_limits` is refused) |
+| images it makes (`generate_texture`, `bake_*`, `hair_fur`) | 33,554,432 pixels in all: two of 4096 x 4096 |
+| all images of the model | 100,663,296 pixels in all |
+| `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
+| time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
+| memory | 2 GB resident (measured on Linux only) |
+
+`make` has not been checked in the WebAssembly (WASI) build of the CLI, the
+one `npx meshforge` runs. It starts a thread, so it probably does not work
+there: use a native binary.
+
+It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
+of the triangles, or 300 when a quarter is less (UVs, materials and skin
+kept, and the same checks of shape passed; there parts touch when they are
+within 1% of the model's size); `NAME.png`, four textured views; and `NAME.json`, the result, which
+is also printed.
+
+Each failed check's `fix` says what is wrong. When it also gives commands
+or a field to change, `make` has built that, the check passes with it and no other check
+gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
+change (`lower "panels" to 10 or fewer`) or, when no field helps, a whole
+recipe to send instead, the same model as `commands` with the repair added.
+It is words only when nothing `make` tried works, when it would take more
+than 12 commands, when simplifying would visibly bend the shapes, or when
+new UVs would move an image that is already on the object. Fixes are tried
+after the four files are written, for at most 20 seconds. If a trial fails
+or goes over a limit above, the files stay, the exit code is still 3 and
+the fixes are words.
+
+Every kind passes every check as it comes. Our tests also change one thing
+at a time: each field to both ends of its range and halfway, each side to
+half and double, and all sides to 1 cm up to 10 km. These fail:
+
+* a barrel of more than 92 `segments` and a potion bottle of more than 113:
+  over the triangle budget;
+* a fence of 11 or more `panels`: it is made of boxes only, so its far
+  version cannot reach the target;
+* a bridge 10 km on every side and a staircase 100 m on every side: the
+  far version loses its shape when simplified that far.
+
+| exit | meaning |
+|---|---|
+| 0 | made, and every check passed |
+| 3 | made, all four files written, but a check failed (`failed`; each has a `fix`). A far version over its target counts. |
+| 1 | the recipe or one of its commands is wrong: `{"ok":false,"error":{...}}`, nothing written |
+| 2 | usage error, nothing written |
+
+### check
+
+```
+meshforge check FILE [--budget prop|vehicle|animal] [--max-triangles N] [--max-bytes N]
+                [--max-texture N] [--max-materials N] [--text]
+meshforge check --schema            # JSON Schema of the result
+```
+
+(since 0.6.0) Is the model ready for a game? Takes what `info` takes. Exit 0: every check
+passed; 3: one failed; 1: the file cannot be read; 2: usage error.
+
+`check` has no time limit yet (`make` has): a file built to be slow can keep
+it busy for a long time. Do not run it unattended on files from strangers
+without a time and memory limit of your own around it.
+
+| budget | triangles | bytes | texture side | materials |
+|---|---|---|---|---|
+| `prop` (default) | 5,000 | 1,000,000 | 1,024 | any |
+| `vehicle` | 10,000 | 2,000,000 | 1,024 | any |
+| `animal` | 10,000 | 2,000,000 | 1,024 | 1 |
+
+| check | fails when |
+|---|---|
+| `triangles`, `file_size`, `texture_size`, `material_count` | over the limit |
+| `textures_readable` | an image is damaged or outside the file |
+| `uvs` | more than 1% of the surface has no UVs, or squashed ones (`value` is the share) |
+| `materials` | triangles without a material |
+| `floating` | parts that touch nothing which stands, directly or through others. Parts that touch or overlap pass, in one object or several. |
+| `ground` | the lowest point is not at y = 0 (within 0.5% of the model's size, at least 5 mm) |
+| `open_surfaces` | parts with holes; double-sided, `mask` and `blend` materials may be open |
+| `inside_out` | closed parts whose faces point inwards |
+| `finite` | positions, normals or UVs that are NaN or infinite |
+| `skin_weights`, `skin_influences` | skinned vertices whose weights do not sum to 1, or with more than 4 joints |
+| `far_triangles` | `make` only: the far version has more triangles than its target, or fails a check of shape that the model passes |
+
+The result of `check` and `make` has one shape; every key is always there
+(`null` when it does not apply), and `schema_version` changes if a key ever
+does:
+
+<!-- check-schema -->
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "meshforge check / make result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "files"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "ok": {"type": "boolean", "description": "Every check passed (exit 0); false: exit 3."},
+    "name": {"type": "string"},
+    "budget": {"enum": ["prop", "vehicle", "animal", "custom"], "description": "custom: a limit was given by hand."},
+    "triangles": {"type": "integer"},
+    "bytes": {"type": "integer", "description": "Size of the .glb (or of what a .mfs would export)."},
+    "far": {
+      "type": ["object", "null"],
+      "description": "make: the far version. null for check.",
+      "additionalProperties": false,
+      "required": ["triangles", "target", "bytes"],
+      "properties": {
+        "triangles": {"type": "integer"},
+        "target": {"type": "integer"},
+        "bytes": {"type": "integer"}
+      }
+    },
+    "failed": {"type": "array", "items": {"type": "string"}, "description": "Ids of the failed checks."},
+    "checks": {
+      "type": "array",
+      "description": "Always the same ids, in this order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "ok", "value", "limit", "fix"],
+        "properties": {
+          "id": {"enum": ["triangles", "file_size", "texture_size", "textures_readable", "uvs", "materials", "material_count", "floating", "ground", "open_surfaces", "inside_out", "finite", "skin_weights", "skin_influences", "far_triangles"]},
+          "ok": {"type": "boolean"},
+          "value": {"type": ["number", "null"], "description": "Measured; null: does not apply to this model (then ok is true)."},
+          "limit": {"type": ["number", "null"], "description": "Largest value that passes (ground: largest distance from y = 0); null: no limit."},
+          "fix": {"type": ["string", "null"], "description": "What to do, when it failed."}
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "files": {
+      "type": ["object", "null"],
+      "description": "make: what was written. null for check.",
+      "additionalProperties": false,
+      "required": ["glb", "far_glb", "png", "json"],
+      "properties": {
+        "glb": {"type": "string"},
+        "far_glb": {"type": "string"},
+        "png": {"type": "string"},
+        "json": {"type": "string"}
+      }
+    }
+  }
+}
+```
+
+A pass, `meshforge make '{"kind":"barrel"}' -o out`:
+
+<!-- make-pass -->
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "name": "barrel",
+  "budget": "prop",
+  "triangles": 1724,
+  "bytes": 59388,
+  "far": {"triangles": 430, "target": 431, "bytes": 23072},
+  "failed": [],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 1724, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 59388, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0062, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 430, "limit": 431, "fix": null}
+  ],
+  "warnings": [],
+  "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json"}
+}
+```
+
+A fail (exit 3), a lamp post with a moth in the air beside it,
+`meshforge make '{"name":"lamp","commands":[{"op":"asset","kind":"lamp_post","name":"lamp"},{"op":"create_primitive","kind":"uv_sphere","name":"moth","radius":0.03,"center":[0.5,2.6,0]}]}' -o out`:
+
+<!-- make-fail -->
+```json
+{
+  "schema_version": 1,
+  "ok": false,
+  "name": "lamp",
+  "budget": "prop",
+  "triangles": 848,
+  "bytes": 32068,
+  "far": {"triangles": 300, "target": 300, "bytes": 15000},
+  "failed": ["materials", "floating"],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 848, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 32068, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15],\"target\":\"object\"}"},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3423,0.1485,0.0]}"},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 300, "limit": 300, "fix": null}
+  ],
+  "warnings": [],
+  "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json"}
+}
+```
 
 ### ops (alias: commands)
 
@@ -1226,7 +1491,7 @@ nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
 segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
 ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).
 
-`ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
+Since 0.6.0: `ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
 icosahedron, each step splits every triangle in four and pushes the new
 vertices onto the sphere; poles on Y) and `circle` (`radius` 0.5,
 `segments` 32 vertices, in XZ facing +Y; `fill` `ngon` (one polygon,
@@ -1296,7 +1561,7 @@ a viewer redraws the object under its new name); brief:
 
 ### set_visibility
 
-Hides an object from export, or shows it again: the per-object switch
+(since 0.6.0) Hides an object from export, or shows it again: the per-object switch
 Blender calls render visibility. `"hidden":true` leaves the object out of
 `export_glb` and `export_stl` (unless they pass `"include_hidden":true`);
 `"hidden":false` shows it again. Nothing else changes: a hidden object
@@ -1536,7 +1801,7 @@ else to the current selection's vertices, else applies to all vertices.
 
 ### smooth
 
-Moves vertices towards the mean of their neighbours (like Blender's
+(since 0.6.0) Moves vertices towards the mean of their neighbours (like Blender's
 Smooth Vertices): `vertices`, or the vertices of `faces`, else the
 selection's vertices, else all. `factor` (0.5, 0..=1) is the share of the
 way per pass, `repeat` (1, up to 1000) the passes; `axes` (`"xyz"`) names
@@ -1554,7 +1819,7 @@ follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
 
 ### separate
 
-Moves faces into new objects (Blender's Separate). `by`: `selected`
+(since 0.6.0) Moves faces into new objects (Blender's Separate). `by`: `selected`
 (default; `faces` or the face selection become one new object), `loose`
 (every connected part but the first, in face order, becomes its own
 object) or `material` (every material but the lowest index; faces without
@@ -1578,7 +1843,7 @@ anything changes.
 
 ### triangulate
 
-Splits faces with more than three corners into triangles: `faces`, else
+(since 0.6.0) Splits faces with more than three corners into triangles: `faces`, else
 the face selection, else all. `quad_method`: `beauty` (default: the
 diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
 `fixed_alternate` (1 to 3), `shortest_diagonal`, `longest_diagonal`.
@@ -1600,7 +1865,7 @@ anything changes.
 
 ### tris_to_quads
 
-Joins pairs of neighbouring triangles into quads, flattest and squarest
+(since 0.6.0) Joins pairs of neighbouring triangles into quads, flattest and squarest
 pairs first (Blender's Tris to Quads): `faces`, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 `face_threshold_deg` (40) and every corner of the quad is within
@@ -1616,7 +1881,7 @@ when nothing joined.
 
 ### symmetrize
 
-Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
+(since 0.6.0) Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
 drops one half and replaces it with a mirror copy of the other, welded at
 the plane (Blender's Symmetrize). `keep`: `negative` (default, copies -X
 onto +X as Blender does) or `positive`. Faces crossing the plane are cut,
@@ -1632,7 +1897,7 @@ kept half.
 
 ### convex_hull
 
-The exact convex hull (Quickhull with exact orientation tests, so no
+(since 0.6.0) The exact convex hull (Quickhull with exact orientation tests, so no
 point is left outside) of `vertices`, the vertices of `faces`, the
 selection's vertices, or all. With `name` the hull goes into a new object
 and the source stays; otherwise it replaces the faces made only of the
@@ -1651,7 +1916,7 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 
 ### spin
 
-Sweeps faces around an axis (Blender's Spin): `faces`, else the face
+(since 0.6.0) Sweeps faces around an axis (Blender's Spin): `faces`, else the face
 selection, else all. `axis` ([0,1,0]) through `center` ([0,0,0]),
 `angle_deg` (360; the sign turns the other way, right hand about `axis`:
 the opposite of Blender's Spin, so Blender's `angle` is our `-angle_deg`),
@@ -1668,7 +1933,7 @@ touching the axis closes like a lathe.
 
 ### screw
 
-`spin` that also moves `offset` along the axis per turn (Blender's
+(since 0.6.0) `spin` that also moves `offset` along the axis per turn (Blender's
 Screw): `turns` (1; negative turns the other way) with `steps` (12) per
 turn, at most 4096 steps in all. Springs, threads and spiral stairs.
 
@@ -1852,7 +2117,9 @@ and `export_glb` show the evaluated result; edit commands (`extrude`,
 through) and the result says why in `warnings` and `modifiers.stages`.
 
 A modifier is a JSON object with a `"type"` and its parameters, plus
-optional `"enabled"` (default true):
+optional `"enabled"` (default true). Since 0.6.0: `boolean`, `shrinkwrap`,
+`wireframe`, `simple_deform`, `lattice`, `wave`, `weld`, `smooth` and
+`cast`.
 
 | type | parameters (defaults) |
 |---|---|
@@ -2715,7 +2982,7 @@ image, the file's own fallback, so a re-export writes only that; WebP- or
 KTX2-only textures are kept as they are. AVIF-only textures
 (`EXT_texture_avif`) are dropped with a warning.
 
-Morph targets come in as shape keys (names from the mesh's
+Since 0.6.0, morph targets come in as shape keys (names from the mesh's
 `extras.targetNames`, values from the node's or mesh's `weights`; the
 settings meshforge writes in `extras.meshforge_shape_keys`, a muted key's
 value among them, are restored),
@@ -2755,7 +3022,7 @@ a session whose objects are all hidden) is an `invalid_argument`.
 {"op":"export_glb","objects":["box"]}
 ```
 
-Options: `normals` `object` (default: each object's shading, see "Shading
+Options: `normals` `object` (since 0.6.0; the default: each object's shading, see "Shading
 and normals"; an object never shaded writes `auto`), `auto` (hard edges
 sharper than `angle_deg`, default 30), `flat` (faceted), `smooth`, or
 `keep` (normals stored by an unedited import). `auto` and `smooth` also
@@ -2792,7 +3059,7 @@ approximately.
 
 Skin weights are written 4 per vertex (`JOINTS_0`/`WEIGHTS_0`, what
 three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
-to 1, and the result warns. `"max_influences":8` writes up to 8
+to 1, and the result warns. `"max_influences":8` (since 0.6.0) writes up to 8
 (`JOINTS_1`/`WEIGHTS_1` too); other values are `invalid_argument`.
 Either way an unweighted vertex binds fully to joint 0 (glTF needs each
 vertex's weights to sum to 1). Only objects with a skeleton that has
@@ -2801,7 +3068,7 @@ raw entries: export does not merge a joint listed twice on a vertex (from
 an imported file), so such a vertex can lose a real influence to the trim
 and is warned; any weight edit merges the repeats first.
 
-Shape keys are written as morph targets (`POSITION` and, unless
+Since 0.6.0, shape keys are written as morph targets (`POSITION` and, unless
 `"morph_normals":false`, `NORMAL` offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
 default `weights`; names in `extras.targetNames`). With modifiers applied,
@@ -2965,8 +3232,9 @@ lumpy foliage, terrain. `noise`: `seed` (0), `amplitude` (0.1, world
 units, the peak offset), `frequency` (1, bumps per unit), `octaves` (1,
 up to 8; more = finer detail), `lacunarity` (2), `gain` (0.5). Acts on
 the whole object, or only on `faces` / `vertices` if given. The noise is
-gradient noise with an integer hash and only exact float arithmetic, so
-the same seed gives the same shape on every platform, wasm included.
+gradient noise with an integer hash, so the same seed gives the same shape
+on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 ```json
 {"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}
@@ -3608,7 +3876,7 @@ fence panels or pickets than the length can hold (`panels`, `pickets`).
 
 ### garment
 
-A garment sewn from a pattern, as a new object. `kind`:
+(since 0.6.0) A garment sewn from a pattern, as a new object. `kind`:
 
 * `tshirt`: a crew-neck T-shirt. Front and back panels and two set-in
   sleeves are drawn as smooth 2D outlines (lines and cubic curves: a round
@@ -4023,8 +4291,9 @@ image.
 ### generate_texture
 
 Procedural PBR textures, made in the session: seeded and deterministic
-(same recipe and seed, same texels on every machine and thread count),
-seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
+(the same recipe and seed give the same texels on every run and thread
+count of the same build; between platforms (x86-64, wasm32, ARM) the last
+bits can differ), seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
 `brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble`)
 or a `recipe` (below), optionally `size` (1..=4096 texels, presets 1024),
 `seed` and `tileable`. The maps are stored as PNG images like
@@ -4145,7 +4414,8 @@ The image is stored as `image` (default `<object>_ao`; an image of that
 name is replaced) for `set_material`'s `occlusion_texture`, and
 `export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
 resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
-gives the same bytes on every machine and thread count. `denoise`
+gives the same bytes on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ. `denoise`
 (0..=8 passes, default 0 = off) runs an edge-aware filter over the
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
@@ -4280,7 +4550,9 @@ the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
 (watts). `samples` (default 64) points per texel (spread over its area, each with direct light and one indirect path), `size` (default 512)
 texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
-the brightest texel. The same `seed` gives the same images on every machine.
+the brightest texel. The same `seed` gives the same images on every run and thread count of
+the same build; between platforms (x86-64, wasm32, ARM) the last bits can
+differ.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
 as `bake_ao`'s over each lightmap, with the same correction (local, per
 channel, at most 2x; the same sparse-firefly limit): on the bench room
@@ -4659,9 +4931,10 @@ the bent one. The preview (CLI `preview`, the browser runtime's buffers),
 objects summary, which adds `"posed":true`) stays the bind pose, as plain
 `export_glb` writes it.
 The posed mesh is linear blend skinning of the evaluated stack
-(`p' = sum w_j * posed_j * bind_j^-1 * p`); the trigonometry is
-portable, so native and wasm give the same bits. A pose is one undo
-step, it survives edits (it applies to the edited mesh), and
+(`p' = sum w_j * posed_j * bind_j^-1 * p`), the same on every run and
+thread count of the same build; between platforms (x86-64, wasm32, ARM)
+the last bits can differ. A pose is one undo step, it survives edits (it
+applies to the edited mesh), and
 `"reset":true` returns to the bind pose exactly. `"merge":true` keeps the
 joints already posed and sets only the ones given; otherwise the
 rotations replace the whole pose. `join` keeps the pose when every part
@@ -4709,7 +4982,7 @@ non-finite angle), `reset` (with rotations or merge).
 
 ### weights_normalize / weights_limit / weights_clean / weights_smooth
 
-Weight editing: Blender's vertex-group tools for a skinned object's
+(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after `auto_weights`, `transfer_weights`, an import, or weights
 assigned by hand). A **group** is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -4720,7 +4993,8 @@ returns `weights`: `vertices` (chosen), `changed`, `removed` and `added`
 (influences), `skipped` and `capped` when not 0, and for the whole object
 afterwards `max_influences`, `unnormalized` (weighted vertices whose
 weights do not sum to 1 within 1e-4) and `unweighted`. Results are the
-same bits on every target, with or without threads.
+same on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 - `weights_normalize`: scales each vertex's weights to sum to 1 (Normalize
   All). `lock` joints keep their weight and the others share what is
@@ -4782,7 +5056,7 @@ chosen ones. On a weight layer, `weights_clean` ignores `keep_single` and
 
 ### vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from
 
-Vertex groups by hand. Every joint of the skeleton an object is bound to
+(since 0.6.0) Vertex groups by hand. Every joint of the skeleton an object is bound to
 is a group already: `vertex_group_assign` sets its weight on vertices
 (`weight`, default 1; `mode` `replace` (default), `add`, at most 1, or
 `subtract`, where 0 takes the vertex out of the group). With `skeleton`,
@@ -4848,7 +5122,7 @@ or the object is bound to another one), `weight` (outside 0..=1).
 
 ### shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror
 
-Shape keys (morph targets, blend shapes) store other shapes of an object's
+(since 0.6.0) Shape keys (morph targets, blend shapes) store other shapes of an object's
 vertices as offsets from its mesh (the basis). The preview, `query`,
 `pose` and export show the blend: basis + each key's value x (key - its
 `relative_to` key, default the basis), before the modifier stack. Keys are
@@ -4923,7 +5197,7 @@ Hair objects have no shape keys.
 
 ### keyframe / sample_action / delete_action
 
-An action is a named clip of channels, each one property keyed over time:
+(since 0.6.0) An action is a named clip of channels, each one property keyed over time:
 a joint's `translation`, `rotation` (quaternion) or `scale`, an object's
 transform, or a shape key's weight. `keyframe` keys them at `time`
 seconds (or `frame` / the action's `fps`, default 24) and makes the
@@ -4988,6 +5262,12 @@ It runs `frames` frames (default 120: 5 s at 24 fps) or, with `until_rest`
 of its free vertices below 0.01 m/s for three frames in a row). Calling it
 again continues from the shape it left.
 
+Since 0.6.0: the presets `twill`, `twill_structured` and `felt`, stiff
+shapes (`shape_*`, `solver_iterations`), `regions`, rest shapes
+(`rest_from_pattern`, `rest_object`, `rest_bend`, `seam_bend_deg`,
+`bend_model_from`), `target_object` and its settings, `union_colliders`,
+`self_exclusion`, `untangle`, `check_crossings` and `worst_edges`.
+
 The solver is extended position-based dynamics (XPBD, with many small
 substeps): every edge resists stretching, every quad's two diagonals
 resist shear, every pair of triangles sharing an edge resists bending. The
@@ -5027,7 +5307,8 @@ a stiff drape's exact shape matters more than speed. Weld duplicate vertices fir
 checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
-The result is the same on every machine and thread count, native or wasm.
+The result is the same on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ.
 `self_collision` (default false, opt-in) keeps every vertex
 `min(thickness, 0.4 x mean edge)` from the cloth's triangles that are
 not within four links of it, with `friction` against them (where a few
@@ -5221,9 +5502,7 @@ ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
 1e-3) drops 3.6 mm at `shape_stiffness` 1e5 and 2.6 mm at 1e7, against
 98 mm without; the sag does not keep falling as the stiffness grows (the
 stretch and bending passes set it). `regions[].shape_stiffness` sets it
-per part; `shape_radius` below one mean edge is raised to it; an
-explicit `shape_radius` of 4 mean edges gives the cluster sizes of
-earlier releases. With shape matching, touching cloth rests between half
+per part; `shape_radius` below one mean edge is raised to it. With shape matching, touching cloth rests between half
 and the whole `thickness` from a collider (a stretch sweep and a contact
 pass to half the thickness follow each substep's contact pass, so the
 strain where it touches does not grow on finer meshes); with
@@ -5874,7 +6153,7 @@ refuses a PNG where it is not) before any image data is inflated.
 Without the `png` feature the maps answer `unsupported_op`.
 ### bisect
 
-Cuts the whole object along a plane, like Blender's Bisect. `normal`
+(since 0.6.0) Cuts the whole object along a plane, like Blender's Bisect. `normal`
 (required, non-zero) points to the "outer" side; `point` (default the
 origin) is any point on the plane. Every edge whose ends lie on opposite
 sides is split where it crosses (UVs, colours and skin weights are
@@ -5897,12 +6176,16 @@ it, so a plane through existing vertices splits nothing there.
 Warnings: a plane that misses the object (nothing changed), `fill`
 without exactly one cleared side (nothing filled), faces too far from flat
 to split, and cut loops that could not be filled.
+Known limits: `bisect` with `fill` can leave a cut loop open when the plane
+passes exactly through existing vertices or lies on flat faces; the reply
+warns when it does. In rare cases the cap can overlap itself, and nothing
+warns about that.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
 ### bridge
 
-Joins two open boundary loops with a band of faces, like Blender's Bridge
+(since 0.6.0) Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (`"loops":[a, b]`), or leave
 it out when the object has exactly two open loops. With `faces` (or, when
 neither is given and the object does not have exactly two open loops, the
@@ -5952,7 +6235,7 @@ for a face id that is not alive.
 
 ### fill
 
-Closes open boundary loops with faces, like Blender's Make Face (one
+(since 0.6.0) Closes open boundary loops with faces, like Blender's Make Face (one
 n-gon per loop, the default) or Fill (`"mode":"triangles"`, with `beauty`,
 default true, flipping diagonals towards even triangles), or with a fan
 of triangles around a new vertex at the mean of each loop
@@ -5999,7 +6282,7 @@ filled. Errors: `invalid_argument` for a vertex not on an open loop.
 
 ### grid_fill
 
-Fills one open loop with a grid of quads, like Blender's Grid Fill. The
+(since 0.6.0) Fills one open loop with a grid of quads, like Blender's Grid Fill. The
 loop needs an even number of vertices `n`; it is split into four sides of
 `span`, `n/2 - span`, `span` and `n/2 - span` edges, starting `offset`
 vertices along the loop, and the inside is a smooth (Coons) patch between
@@ -6020,7 +6303,7 @@ open loop, or missing while the object has several loops).
 
 ### dissolve
 
-Removes edges or vertices and merges the faces around them, like
+(since 0.6.0) Removes edges or vertices and merges the faces around them, like
 Blender's Dissolve Faces / Edges / Vertices. Give one of:
 
 * `faces` (default: the face selection): every connected group of them
@@ -6060,7 +6343,7 @@ or an empty list; `edge_not_found` for a pair that is not an edge.
 
 ### limited_dissolve
 
-Merges neighbouring faces that are flat to within `angle_deg` (default 5)
+(since 0.6.0) Merges neighbouring faces that are flat to within `angle_deg` (default 5)
 and removes two-edge vertices that lie within that angle of a straight
 line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
@@ -6124,13 +6407,53 @@ SOURCE: https://github.com/PartiiGames/meshforge/blob/main/docs/partii-runtime.m
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.5.0**.
+This page documents **meshforge 0.6.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.6.0 (upgrading from 0.5.0)
+
+From an older version, read every "Changes in ..." part from yours up.
+
+New: cloth frame by frame on a moving body (`meshforge.cloth()`, and
+`meshforge-cloth.js`, a small cloth-only build), garments sewn from
+patterns (`meshforge.garment()`, `garment`), shape keys and animation
+(`shape_key_*`, `keyframe`, `sample_action`; morph targets and animations
+in glTF), mesh editing (`bisect`, `bridge`, `fill`, `grid_fill`,
+`dissolve`, `limited_dissolve`, `smooth`, `separate`, `triangulate`,
+`tris_to_quads`, `symmetrize`, `convex_hull`, `spin`, `screw`), shading
+(`shade_*`, `mark_sharp`, `weighted_normals`, `set_normals`, ...), nine
+more modifiers (`boolean`, `shrinkwrap`, `wireframe`, `simple_deform`,
+`lattice`, `wave`, `weld`, `smooth`, `cast`), weight editing (`weights_*`,
+`vertex_group_*`), `set_visibility`, and `ico_sphere` and `circle`
+primitives. `preview`, `check` and `make` are commands of the CLI, not of
+the runtime. No command, field or JavaScript name was removed. What can
+break a 0.5.0 game:
+
+* **Bigger download:** the full wasm is about 2.1 MB gzip (5.9 MB; 0.5.0:
+  1.6 MB gzip, 5.0 MB). The weights-only one is about 0.29 MB gzip (0.31
+  before), the cloth-only one about 0.31 MB.
+* **glTF morph targets are imported** as shape keys, and animations as
+  actions; both were ignored. A model with them exports them again
+  (`export_glb` `animations: false` leaves the actions out), and a file
+  with more than 256 targets on a primitive is refused.
+* **Cloth stops at rest by another test:** `cloth_simulate` with
+  `until_rest: true` (the default) can stop on a different frame, with
+  slightly different positions. For a fixed length set `frames` and
+  `until_rest: false`.
+* **Normals default to `object`** in `export_glb`, `exportGlb` and
+  `meshData`: the object's own shading. An object no shading command
+  touched looks as before (`auto`).
+* **`export_glb` warns** when it writes only the 4 largest joint influences
+  of a vertex that has more. `max_influences: 8` writes up to 8.
+* **A boolean over its work limit** is refused before or during the
+  intersection, not after it, with the same `budget_exceeded`.
+* **The `asset` bridge** has another shape: its planks rest on the beams.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.6.0"`.
 
 ## Changes in 0.5.0 (upgrading from 0.4.0)
 
@@ -6145,9 +6468,12 @@ maps on materials (`set_material` textures, `load_image`), vertex colours
 whole props in one call (`asset`). What can break a 0.4.0 game:
 
 * **`uv_unwrap` default layouts changed:** the default `quality`,
-  `standard`, is faster and cuts charts differently, so UVs made with the
-  default differ from 0.4.0. `quality: "high"` gives the 0.4.0 charts,
-  flattening and packing.
+  `standard`, is faster than `high` and cuts charts differently, so UVs made with the
+  default differ from 0.4.0. `quality: "high"` gives the 0.4.0 layout.
+  That is not always the 0.3.1 layout, because 0.4.0 changed the packer: in
+  our check a cylinder kept its 0.3.1 layout and a torus did not. If a
+  0.3.1 game has a texture painted for a layout made at run time, keep the
+  finished `.glb` with its UVs, or stay on 0.3.1.
 * **Coordinate limit:** sizes, radii, distances, offsets, scales and
   positions must be within ±1e9 (`invalid_argument` naming the field), and
   a command whose result would put a coordinate outside ±1e9 or make one
@@ -6156,7 +6482,7 @@ whole props in one call (`asset`). What can break a 0.4.0 game:
   with `reply: "brief"`; runtime replies stay full by default).
 * **Bigger download:** texture generation adds about 67 KB gzip to the
   full wasm.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.5.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.5.0"`.
 
 ## Changes in 0.4.0 (upgrading from 0.3.1)
 
@@ -6174,6 +6500,8 @@ arrays). What can break a 0.3.1 game:
   object/skeleton listing.
 * **Brief `query` replies are leaner:** `counts` drops `edges`, and a
   `bbox` already in that reply's `objects` summary is left out.
+* **`uv_unwrap` packing changed** for wide margins and many charts, and
+  some layouts differ from 0.3.1 (a torus in our check).
 * **Limits:** `create_text` `size`/`depth` must be 0.0001 to 10000;
   bevel `width` 0 to 1000000.
 * **`revolve`** reads a profile whose last point repeats the first as
@@ -6214,7 +6542,7 @@ New ops: see "New in 0.3.0". What can break a 0.2.0 game:
   still works; a bad selector (no key, two keys, `all: false`) now fails
   with `parse` (was `invalid_argument`), `field` `"select"`. Fix: type
   selectors as `EdgeSelector` and handle `parse`.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.3.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.3.0"`.
 * **Bigger download:** the full wasm is 1.09 MB gzip (0.2.0: 892 KB); load it once at start-up.
 * **Runtime replies stay full** (only CLI batches went brief; see "Short replies"),
   with one exception: a parse error leaves out `detail` (the parser's text)
@@ -6244,22 +6572,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.5.0):
+the Rust crate inside, the same for 0.6.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.5.0" "0.5.0"
-console.log(meshforge.version === "0.5.0"); // true
+console.log(info.version, info.crateVersion); // "0.6.0" "0.6.0"
+console.log(meshforge.version === "0.6.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.6.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.6.0/meshforge-weights.js"
 ```
 
 ### If init fails
@@ -6694,7 +7022,7 @@ Bad options throw `invalid_argument`; they never fall back silently.
 const small = meshforge.session({ maxFaces: 2000 });
 const b = small.apply({ op: "create_primitive", kind: "uv_sphere", name: "huge", segments: 256, rings: 128 });
 console.log(b.ok, b.error.code, b.error.limit, b.error.limit_kind, b.error.field); // false "budget_exceeded" 2000 "object" "segments"
-console.log(b.error.hint); // "lower segments/rings; or raise the limit (2000) with meshforge.session({ maxFaces: N }), or s.apply({\"op\":\"set_limits\",\"max_faces\":N}) before this command"
+console.log(b.error.hint); // "lower segments/rings; or raise the limit (2000) with meshforge.session({ maxFaces: N }), or s.apply({\"op\":\"set_limits\",\"max_faces\":4000}) before this command"
 console.log(small.limits()); // {maxFaces: 2000, maxTotalFaces: 1000000, totalFaces: 0}
 small.free();
 
