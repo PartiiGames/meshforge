@@ -1214,9 +1214,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
     // Every `asset` kind (positions, colours, UVs, normals, face materials,
     // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds) and
-    // the prop maps: native with rayon and without measured equal (boat run
-    // i3 at f30a3cb); wasm32 checked against the same values by this test.
-    ("asset/kinds", 0x52800e29e6b1d430, 0x52800e29e6b1d430),
+    // the prop maps: native with rayon and wasm32 measured equal, value by
+    // value (lindii-props, boat run w3 at 1502147).
+    ("asset/kinds", 0x59efa9ef41f76881, 0x59efa9ef41f76881),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 
