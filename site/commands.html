@@ -1522,7 +1522,7 @@ size).</p>
 <p>Result for a 2 m cube and an open grid:
 <code>"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}</code>.</p>
 <pre><code>{"op":"query","objects":"*","include":["counts","tags"]}</code></pre>
-<p>Result for a default chair and table: <code>"query":{"scene":[{"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}},{"name":"table","tris":572,"shells":13,"tags":{"apron":104,"legs":72,"tabletop":130}}]}</code>.</p>
+<p>Result for a default chair and table: <code>"query":{"scene":[{"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}},{"name":"table","tris":792,"shells":18,"tags":{"apron":104,"legs":150,"tabletop":182}}]}</code>.</p>
 <pre><code>{"op":"query","object":"chest","include":["modifiers"]}</code></pre>
 <pre><code>{"op":"query","object":"box","include":["volume"]}</code></pre>
 <p>Result for the 2 m cube: <code>"query":{"volume":8,"area":24,"closed":true}</code>.</p>
@@ -2118,7 +2118,7 @@ of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","t
 <tr><td><code>bridge</code></td><td>[4, 1.6, 1.4], spanning x</td><td><code>rails</code> (true), <code>arch</code> 0..=0.8 (0.4; 0: flat)</td><td><code>planks</code>, <code>beams</code>, <code>posts</code> (corner legs, and rail posts), <code>handrails</code> (wood, wood_dark)</td></tr>
 <tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code> (its neck cord too), <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.35, potion: emissive, cork, leather)</td></tr>
 <tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (steel, metal, leather)</td></tr>
-<tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, metal)</td></tr>
+<tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, leather, metal, steel)</td></tr>
 <tr><td><code>shield</code></td><td>[0.6, 0.6, 0.08], facing +Z</td><td><code>shape</code> round / heater / rect (round; round is oval when x != y), <code>segments</code> (32)</td><td><code>board</code>, <code>boss</code>, <code>rim</code> (wood, metal)</td></tr>
 <tr><td><code>tree</code></td><td>[2, 4, 2]</td><td><code>shape</code> round / cone (or pine) / palm (round), <code>crowns</code> 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), <code>seed</code> (0)</td><td><code>trunk</code>, <code>branches</code> (round, one per side crown), <code>leaves</code>, <code>coconuts</code> (palm) (bark, leaves)</td></tr>
 <tr><td><code>rock</code></td><td>[1, 0.6, 0.8]</td><td><code>pieces</code> 1..=6 (1: a boulder; more: a pile), <code>seed</code> (0)</td><td><code>rocks</code> (stone)</td></tr>

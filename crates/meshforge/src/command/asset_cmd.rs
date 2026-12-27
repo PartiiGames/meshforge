@@ -151,6 +151,7 @@ impl Session {
                 |m| match self.materials.iter().position(|x| x.name == m.name) {
                     Some(i) => i as i32,
                     None => {
+                        #[cfg_attr(not(feature = "texgen"), allow(unused_mut))]
                         let mut info = MaterialInfo {
                             name: m.name.to_string(),
                             index: self.materials.len(),
@@ -226,7 +227,7 @@ fn look(material: &str) -> Option<Look> {
         "wood" | "wood_dark" => l("wood_grain", [1.2, 0.6], None, false, 0.85),
         "metal" => l("iron", [0.5, 0.5], None, true, 1.0),
         "steel" => l("iron", [1.4, 0.7], None, true, 1.0),
-        "stone" => l("rock", [0.9, 0.9], Some(1.0), false, 1.0),
+        "stone" => l("rock", [0.9, 0.9], Some(0.6), false, 1.0),
         "brick" => l("masonry", [0.75, 0.6], Some(1.0), false, 0.9),
         "roof" => l("roof_tiles", [1.8, 1.8], Some(1.0), false, 0.62),
         "wall" => l("plaster", [2.0, 2.0], None, false, 1.0),

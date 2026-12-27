@@ -914,7 +914,7 @@ impl Builder {
             let n = norm(newell(&pts));
             let i = planes
                 .iter()
-                .position(|&p| dot(p, n) > 0.94)
+                .position(|&p| dot(p, n) > 0.86)
                 .unwrap_or_else(|| {
                     planes.push(n);
                     planes.len() - 1
@@ -929,7 +929,7 @@ impl Builder {
             let v = cross(n, u);
             self.uvs[f] = pts.iter().map(|&p| [dot(p, u), -dot(p, v)]).collect();
             let k = i as f32 * 0.618_034;
-            self.tone[f] *= 0.84 + 0.16 * (k - k.floor());
+            self.tone[f] *= 0.93 + 0.07 * (k - k.floor());
         }
     }
 

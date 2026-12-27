@@ -90,7 +90,7 @@ fn new_kinds_parts_and_tags() {
     );
     assert_eq!(names(PotionBottle), (4, vec!["bottle", "liquid", "cork"]));
     assert_eq!(names(Sword), (4, vec!["pommel", "grip", "guard", "blade"]));
-    assert_eq!(names(Axe), (3, vec!["handle", "head"]));
+    assert_eq!(names(Axe), (5, vec!["handle", "head"]));
     assert_eq!(names(Shield), (7, vec!["board", "rim", "boss"]));
     assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(

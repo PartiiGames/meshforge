@@ -139,7 +139,7 @@ fn part_counts_and_tags() {
     );
     assert_eq!(
         names(AssetKind::Table, &d),
-        (13, vec!["tabletop", "legs", "apron"])
+        (18, vec!["tabletop", "legs", "apron"])
     );
     assert_eq!(
         names(AssetKind::Barrel, &d),

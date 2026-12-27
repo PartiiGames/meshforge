@@ -209,7 +209,7 @@ fn scene_query_lists_every_assets_parts_and_tags() {
     );
     assert_eq!(
         rows[1],
-        json!({"name":"table","tris":572,"shells":13,"tags":{"apron":104,"legs":72,"tabletop":130}})
+        json!({"name":"table","tris":792,"shells":18,"tags":{"apron":104,"legs":150,"tabletop":182}})
     );
     assert_eq!(rows[2]["tags"]["x"], 1, "{r}");
     // The same counts as the one-object query.
