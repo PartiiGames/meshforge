@@ -403,7 +403,7 @@ fn main() {
     let s = (area / faces as f64).sqrt();
     let mut tri = Tri::new(
         m.positions().iter().map(|p| p.map(f64::from)).collect(),
-        m.triangulate().iter().map(|t| t.map(|c| m.from_vertex(c).0)).collect(),
+        m.triangulate().iter().map(|t| t.map(|c| m.from_vertex(c).index() as u32)).collect(),
     );
     tri.refine(0.5 * s);
     let t_refine = t0.elapsed();

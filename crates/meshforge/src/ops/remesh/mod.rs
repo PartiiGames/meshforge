@@ -262,7 +262,7 @@ pub fn predict_voxel_faces(mesh: &Mesh, voxel_size: f32) -> u64 {
 /// size `v`.
 fn faces_at(s: [f64; 3], size: [f64; 3], v: f64) -> f64 {
     // Node layers per length along each axis.
-    let per = size.map(|l| if l > 0.0 { ((l / v).round() + 1.0) / l } else { 0.0 });
+    let per = size.map(|l| if l > 0.0 { (soup::fit(l, v).0 as f64 + 1.0) / l } else { 0.0 });
     s[0] * per[1] * per[2] + s[1] * per[0] * per[2] + s[2] * per[0] * per[1]
 }
 

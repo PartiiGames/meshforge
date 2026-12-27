@@ -42,19 +42,22 @@ const PAD: usize = 2;
 /// beside a sharp edge land on it; half a voxel away they would cut it off.
 const LIP: f64 = 1.0 / 64.0;
 
+/// Thinner than this many voxels is flat.
+const FLAT: f64 = 1e-3;
+
 /// Fits the grid to an extent of `len` along one axis: the number of voxels
 /// between the outermost node layers inside it, and their size, which is
-/// `h` changed by at most half a voxel over the whole length. The grid
+/// `h` changed by at most half a voxel over the whole length (or, when the
+/// mesh is thinner than that, as small as it takes). The grid
 /// follows the mesh, so moving it does not change the result and a
 /// symmetric mesh gets a symmetric grid.
 pub(super) fn fit(len: f64, h: f64) -> (usize, f64) {
-    let k = (len / h).round();
-    if k < 1.0 {
+    if len < FLAT * h {
         // One layer, in the middle.
-        (0, h)
-    } else {
-        (k as usize, len / (k + 2.0 * LIP))
+        return (0, h);
     }
+    let k = (len / h).round().max(1.0);
+    (k as usize, len / (k + 2.0 * LIP))
 }
 
 impl Soup {
