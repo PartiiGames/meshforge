@@ -116,6 +116,8 @@ mod tests_mod_deform;
 #[cfg(test)]
 mod tests_scene;
 #[cfg(test)]
+mod tests_scene_review;
+#[cfg(test)]
 mod tests_scatter;
 #[cfg(test)]
 mod tests_files;

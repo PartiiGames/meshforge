@@ -1,0 +1,456 @@
+//! Scene graph cases found in review: links kept by edits of a copy,
+//! instance budgets, transforms scaled to nothing, skeletons that move with
+//! a parent, and fields that name objects.
+
+use super::*;
+use crate::io::base64;
+use serde_json::Value;
+
+fn run(s: &mut Session, cmd: Value) -> Value {
+    serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
+}
+
+fn ok(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
+    out["result"].clone()
+}
+
+/// A failed command changes nothing.
+fn err(s: &mut Session, cmd: Value) -> Value {
+    let before = (s.objects().to_vec(), s.skeletons.clone());
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], false, "command {cmd} should fail: {out}");
+    assert_eq!(before.0.len(), s.objects().len());
+    for (a, b) in before.0.iter().zip(s.objects()) {
+        assert!(a.name == b.name && a.mesh == b.mesh && a.node == b.node, "{cmd} changed {}", a.name);
+    }
+    assert_eq!(before.1, s.skeletons, "{cmd} changed a skeleton");
+    out["error"].clone()
+}
+
+fn bx(s: &mut Session, name: &str, size: [f32; 3], center: [f32; 3]) {
+    ok(s, json!({"op":"create_primitive","kind":"cube","name":name,"size":size,"center":center}));
+}
+
+fn node(s: &mut Session, name: &str) -> Value {
+    ok(s, json!({"op":"query","object":name,"include":["transform"]}))["query"]["node"].clone()
+}
+
+fn counts(s: &mut Session, name: &str) -> Value {
+    ok(s, json!({"op":"query","object":name,"include":["counts"]}))["query"]["counts"].clone()
+}
+
+fn shared_ptr(s: &Session, name: &str) -> *const super::scene_cmd::SharedMesh {
+    Arc::as_ptr(s.object(name).unwrap().shared().expect(name).0)
+}
+
+/// `n` cubes of a `rocks` set over a 10 x 10 ground.
+fn rocks(n: usize) -> Session {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"ground","nx":1,"ny":1,"size_x":10,"size_y":10}));
+    ok(&mut s, json!({"op":"transform","object":"ground","target":"object","rotate_deg":[-90,0,0]}));
+    bx(&mut s, "rock", [0.2; 3], [0.0, 0.1, 0.0]);
+    ok(&mut s, json!({"op":"scatter","objects":"rock","on":"ground","name":"rocks","count":n,"seed":1}));
+    s
+}
+
+// ----- 1: an edit of one copy with another copy as operand ---------------
+
+#[cfg(feature = "boolean")]
+#[test]
+fn boolean_with_its_own_copy_keeps_the_link() {
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"b","linked":true,"translate":[0.5,0,0]}));
+    let was = shared_ptr(&s, "b");
+    ok(&mut s, json!({"op":"boolean","object":"a","with":"b","mode":"difference"}));
+    assert_eq!(shared_ptr(&s, "a"), shared_ptr(&s, "b"), "still one mesh");
+    assert_ne!(shared_ptr(&s, "a"), was);
+    assert_eq!(node(&mut s, "b")["users"], 2);
+    let (a, b) = (s.object("a").unwrap(), s.object("b").unwrap());
+    let (ba, bb) = (
+        object_bboxes(a).0.unwrap(),
+        object_bboxes(b).0.unwrap(),
+    );
+    assert!((ba.size[0] - 0.5).abs() < 1e-5 && (bb.size[0] - 0.5).abs() < 1e-5, "{ba:?} {bb:?}");
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(shared_ptr(&s, "a"), was);
+    assert_eq!(shared_ptr(&s, "b"), was);
+    ok(&mut s, json!({"op":"redo"}));
+    assert_eq!(shared_ptr(&s, "a"), shared_ptr(&s, "b"));
+}
+
+#[test]
+fn shrinkwrap_between_copies_keeps_the_link() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"ico_sphere","name":"a","subdivisions":2}));
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"b","linked":true,"scale":2}));
+    ok(&mut s, json!({"op":"shrinkwrap","object":"a","target":"b"}));
+    assert_eq!(shared_ptr(&s, "a"), shared_ptr(&s, "b"));
+    assert_eq!(node(&mut s, "a")["users"], 2);
+}
+
+// ----- 2: instances in a file --------------------------------------------
+
+/// `doc` with `bin` as a GLB, base64.
+fn pack(doc: &Value, bin: &[u8]) -> String {
+    let mut j = doc.to_string().into_bytes();
+    while j.len() % 4 != 0 {
+        j.push(b' ');
+    }
+    let mut o = b"glTF\x02\0\0\0".to_vec();
+    o.extend(((28 + j.len() + bin.len()) as u32).to_le_bytes());
+    o.extend((j.len() as u32).to_le_bytes());
+    o.extend(b"JSON");
+    o.extend(&j);
+    o.extend((bin.len() as u32).to_le_bytes());
+    o.extend(b"BIN\0");
+    o.extend(bin);
+    base64::encode(&o)
+}
+
+/// One triangle, and a TRANSLATION accessor of `count` instances that
+/// `nodes` nodes use; `backed`: with data behind it.
+fn instanced(count: usize, nodes: usize, backed: bool) -> String {
+    let mut bin: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut acc = json!({"componentType":5126,"type":"VEC3","count":count});
+    let mut views = vec![json!({"buffer":0,"byteLength":36})];
+    if backed {
+        acc["bufferView"] = json!(1);
+        views.push(json!({"buffer":0,"byteOffset":36,"byteLength":count * 12}));
+        bin.resize(36 + count * 12, 0);
+    }
+    let node = json!({"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":1}}}});
+    pack(
+        &json!({
+            "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":(0..nodes).collect::<Vec<_>>()}],
+            "extensionsUsed":["EXT_mesh_gpu_instancing"],
+            "nodes": vec![node; nodes],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "accessors":[{"componentType":5126,"type":"VEC3","count":3,"bufferView":0,"min":[0,0,0],"max":[1,1,0]}, acc],
+            "bufferViews":views,"buffers":[{"byteLength":bin.len()}]
+        }),
+        &bin,
+    )
+}
+
+#[test]
+fn file_instances_need_data_and_share_one_limit() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"import_gltf","data":instanced(100, 2, true)}));
+    // No bytes behind the copies.
+    let e = err(&mut Session::new(), json!({"op":"import_gltf","data":instanced(1000, 1, false)}));
+    assert_eq!(e["code"], "import", "{e}");
+    // Each node is below the limit, the file is not.
+    let e = err(&mut Session::new(), json!({"op":"import_gltf","data":instanced(600_000, 2, true)}));
+    assert!(e["code"] == "import" || e["code"] == "budget_exceeded", "{e}");
+}
+
+#[test]
+fn file_instances_count_in_the_budget() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":5000}));
+    let e = err(&mut s, json!({"op":"import_gltf","data":instanced(10_000, 1, true)}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+}
+
+#[test]
+fn flattened_instances_are_reported() {
+    let mut s = Session::new();
+    let r = ok(&mut s, json!({"op":"import_gltf","data":instanced(100, 1, true),"keep_nodes":false}));
+    assert!(r["warnings"].to_string().contains("instance"), "{r}");
+}
+
+// ----- 3: every copy built only within the budget ------------------------
+
+#[test]
+fn instance_sets_are_built_within_the_budget() {
+    let mut s = rocks(500);
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000,"max_total_faces":2000}));
+    for op in ["export_stl", "export_obj", "export_ply", "export_3mf"] {
+        let e = err(&mut s, json!({"op":op}));
+        assert_eq!(e["code"], "budget_exceeded", "{op}: {e}");
+    }
+    assert!(s.preview_buffers("rocks", false).is_none());
+    assert!(s.cage_preview_buffers("rocks", true).is_none());
+    assert!(s.preview_buffers("rock", false).is_some());
+    // Stored once in glTF: nothing is built.
+    ok(&mut s, json!({"op":"export_glb"}));
+    let e = err(&mut s, json!({"op":"set_origin","object":"rocks","to":"centroid"}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+}
+
+#[test]
+fn nodes_mode_has_a_node_limit() {
+    let mut s = rocks(100_000);
+    let e = err(&mut s, json!({"op":"export_glb"}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    ok(&mut s, json!({"op":"export_glb","instancing":"gpu"}));
+}
+
+// ----- 4: scaled to nothing ----------------------------------------------
+
+#[test]
+fn a_transform_scaled_to_nothing_is_refused() {
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    bx(&mut s, "kid", [1.0; 3], [2.0, 0.0, 0.0]);
+    ok(&mut s, json!({"op":"collection","name":"c","objects":"a"}));
+    ok(&mut s, json!({"op":"parent","objects":"kid","to":"a"}));
+    let small = json!({"op":"transform","object":"a","target":"object","scale":1e-12,"pivot":"origin"});
+    let mut refused = None;
+    for _ in 0..10 {
+        let before = s.objects().to_vec();
+        let out = run(&mut s, small.clone());
+        if out["ok"] == false {
+            assert!(before.iter().zip(s.objects()).all(|(a, b)| a.mesh == b.mesh && a.node == b.node));
+            refused = Some(out["error"]["code"].clone());
+            break;
+        }
+    }
+    assert_eq!(refused, Some(json!("invalid_argument")));
+    // What is left still moves.
+    ok(&mut s, json!({"op":"set_transform","object":"a","translate":[1,0,0]}));
+    ok(&mut s, json!({"op":"unparent","objects":"kid"}));
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"l","linked":true}));
+    ok(&mut s, json!({"op":"subdivide","object":"l"}));
+    ok(&mut s, json!({"op":"set_origin","object":"l","to":"world"}));
+}
+
+// ----- 5: skeletons move with their mesh ---------------------------------
+
+#[cfg(feature = "weights")]
+/// A box column bound to a two-joint rig, with an action.
+fn leg() -> Session {
+    let mut s = Session::new();
+    bx(&mut s, "leg", [0.4, 2.0, 0.4], [0.0, 1.0, 0.0]);
+    ok(&mut s, json!({"op":"subdivide","object":"leg","levels":2}));
+    ok(&mut s, json!({"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[
+        {"name":"hip","head":[0,0,0]},
+        {"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}
+    ]}));
+    for (t, a, y) in [(0.0, 0, 0.0), (1.0, 70, 0.3)] {
+        ok(&mut s, json!({"op":"keyframe","action":"kick","object":"leg","time":t,
+            "joints":{"knee":{"euler":[a,0,0]},"hip":{"translation":[0,y,0]}}}));
+    }
+    s
+}
+
+#[cfg(feature = "weights")]
+/// The mesh the exported file shows at 1 s, read back.
+fn exported_pose(s: &mut Session) -> Vec<Point3> {
+    let r = ok(s, json!({"op":"export_glb","objects":["leg"]}));
+    let mut t = Session::new();
+    ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"],"name":"leg"}));
+    ok(&mut t, json!({"op":"sample_action","action":"kick","time":1}));
+    let mut p = t.display_mesh("leg").unwrap().positions().to_vec();
+    p.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    p
+}
+
+#[cfg(feature = "weights")]
+/// `p` moved by `a`, sorted.
+fn moved(p: &[Point3], a: &crate::scene_graph::Affine) -> Vec<Point3> {
+    let mut q: Vec<Point3> = p.iter().map(|&x| a.point(x)).collect();
+    q.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    q
+}
+
+#[cfg(feature = "weights")]
+/// Every point of `p` has one of `q` within `tol`.
+fn same_cloud(p: &[Point3], q: &[Point3], tol: f32) {
+    assert_eq!(p.len(), q.len());
+    let far = p
+        .iter()
+        .map(|a| q.iter().map(|b| crate::math::length(crate::math::sub(*a, *b))).fold(f32::MAX, f32::min))
+        .fold(0.0, f32::max);
+    assert!(far < tol, "{far}");
+}
+
+#[cfg(feature = "weights")]
+#[test]
+fn a_skeleton_moves_with_the_parent_of_its_mesh() {
+    for direct in [false, true] {
+        let mut s = leg();
+        let was = exported_pose(&mut s);
+        let who = if direct {
+            "leg"
+        } else {
+            ok(&mut s, json!({"op":"add_empty","name":"e"}));
+            ok(&mut s, json!({"op":"parent","objects":"leg","to":"e"}));
+            "e"
+        };
+        let rig = s.skeleton("rig").unwrap().clone();
+        ok(&mut s, json!({"op":"set_transform","object":who,"translate":[3,0,1],"rotate_deg":[0,90,0],"scale":2}));
+        let a = s.object(who).unwrap().frame();
+        same_cloud(&exported_pose(&mut s), &moved(&was, &a), 1e-4);
+        ok(&mut s, json!({"op":"undo"}));
+        assert_eq!(*s.skeleton("rig").unwrap(), rig);
+        ok(&mut s, json!({"op":"redo"}));
+        same_cloud(&exported_pose(&mut s), &moved(&was, &a), 1e-4);
+    }
+}
+
+#[cfg(feature = "weights")]
+#[test]
+fn a_skeleton_something_else_uses_is_not_moved() {
+    let mut s = leg();
+    ok(&mut s, json!({"op":"duplicate","object":"leg","name":"sock"}));
+    ok(&mut s, json!({"op":"add_empty","name":"e"}));
+    ok(&mut s, json!({"op":"parent","objects":"leg","to":"e"}));
+    for cmd in [
+        json!({"op":"transform","object":"e","translate":[1,0,0]}),
+        json!({"op":"set_transform","object":"e","translate":[1,0,0]}),
+        json!({"op":"set_transform","object":"leg","translate":[1,0,0]}),
+    ] {
+        let e = err(&mut s, cmd);
+        assert_eq!(e["code"], "invalid_argument", "{e}");
+        assert!(e.to_string().contains("sock") && e.to_string().contains("rig"), "{e}");
+    }
+    // Both under the parent: the rig moves once.
+    let was = exported_pose(&mut s);
+    ok(&mut s, json!({"op":"parent","objects":"sock","to":"e"}));
+    ok(&mut s, json!({"op":"set_transform","object":"e","translate":[1,2,0]}));
+    let a = s.object("e").unwrap().frame();
+    same_cloud(&exported_pose(&mut s), &moved(&was, &a), 1e-4);
+}
+
+// ----- 7: every field that names an object -------------------------------
+
+#[cfg(feature = "cloth")]
+#[test]
+fn linked_objects_are_read_wherever_they_are_named() {
+    // A linked copy as the shape of a key.
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"src"}));
+    ok(&mut s, json!({"op":"duplicate","object":"src","name":"up","linked":true,"translate":[0,1,0]}));
+    let r = ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"k","from_object":"up"}));
+    assert!((r["shape_keys"]["keys"][0]["max_offset"].as_f64().unwrap() - 1.0).abs() < 1e-5, "{r}");
+    // As the rest shape and the collider of a cloth.
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":6,"ny":6}));
+    ok(&mut s, json!({"op":"duplicate","object":"cloth","name":"rest0"}));
+    ok(&mut s, json!({"op":"duplicate","object":"rest0","name":"rest","linked":true}));
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","colliders":["up"],
+        "pin":{"vertices":[0,6]},"frames":2,"until_rest":false}));
+    // An empty where a mesh is needed is refused by name.
+    ok(&mut s, json!({"op":"add_empty","name":"e"}));
+    let e = err(&mut s, json!({"op":"shape_key_add","object":"a","name":"k2","from_object":"e"}));
+    assert_eq!(e["field"], "from_object", "{e}");
+}
+
+#[test]
+fn hair_reads_a_linked_surface() {
+    let build = |linked: bool| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":24,"rings":12}));
+        ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"guides","count":40,"length":0.2,"points":5,"seed":2}));
+        if linked {
+            ok(&mut s, json!({"op":"duplicate","object":"ball","name":"ball2","linked":true,"translate":[3,0,0]}));
+        }
+        ok(&mut s, json!({"op":"hair_cards","object":"guides","name":"cards","cards":[10]}));
+        s.object("cards_lod0").unwrap().mesh.clone()
+    };
+    assert!(build(false) == build(true), "the cards turn as on the unlinked surface");
+}
+
+/// Walks the command schema: a string field either is known not to name an
+/// object (below), or `named_objects` finds it. A new field has to be put
+/// on one side.
+#[test]
+fn every_field_naming_an_object_is_known() {
+    const OTHER: &[&str] = &[
+        "name", "path", "image", "layer", "from_uv", "include", "text", "font", "uri", "preset",
+        "material", "height_image", "skeleton", "exclude_joints", "lock", "group", "relative_to",
+        "rename", "new_name", "action", "length_group", "tag", "vertex_group", "guides", "field",
+        "paint_group", "axes",
+    ];
+    // Read by the op itself, or a name of something else.
+    const OTHER_IN: &[(&str, &str)] = &[("add_empty", "parent"), ("vertex_group_rename", "to")];
+    let mut missing = Vec::new();
+    let mut check = |op: &str, f: &schema::Field, cmd: &dyn Fn(Value) -> Value| {
+        if !f.ty.starts_with("string") {
+            return;
+        }
+        let known_other = !f.enum_values.is_empty() || OTHER.contains(&f.name) || OTHER_IN.contains(&(op, f.name));
+        let v = if f.ty == "string[]" { json!(["zz"]) } else { json!("zz") };
+        // An enum cannot hold another word.
+        let Ok(c) = serde_json::from_value::<Command>(cmd(v)) else {
+            assert!(known_other, "{op}.{}: the example with a name does not parse", f.name);
+            return;
+        };
+        let found = super::scene_cmd::named_objects(&c).contains(&(f.name.to_string(), "zz".into()));
+        if found == known_other {
+            missing.push(format!("{op}.{}", f.name));
+        }
+    };
+    for spec in schema::OPS {
+        let ex: Value = serde_json::from_str(spec.example).unwrap();
+        for f in spec.fields {
+            check(spec.op, f, &|v| {
+                let mut c = ex.clone();
+                c[f.name] = v;
+                c
+            });
+        }
+    }
+    for spec in schema::MODIFIER_TYPES {
+        let ex: Value = serde_json::from_str(spec.example).unwrap();
+        for f in spec.fields {
+            check(spec.ty, f, &|v| {
+                let mut m = ex.clone();
+                m[f.name] = v;
+                json!({"op":"add_modifier","object":"a","modifier":m})
+            });
+        }
+    }
+    let c: Command = serde_json::from_value(json!({"op":"cloth_simulate","object":"a","colliders":["b"],
+        "collider_motion":[{"object":"zz","keys":[{"frame":0}]}]})).unwrap();
+    if !super::scene_cmd::named_objects(&c).contains(&("object".into(), "zz".into())) {
+        missing.push("cloth_simulate.collider_motion.object".into());
+    }
+    assert!(missing.is_empty(), "wrong side: {missing:?}");
+}
+
+/// Names that only look like an object are left alone.
+#[test]
+fn words_are_not_object_names() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"add_empty","name":"object"}));
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    ok(&mut s, json!({"op":"transform","object":"a","target":"object","translate":[1,0,0]}));
+}
+
+// ----- 8: sets too large to read are named -------------------------------
+
+#[cfg(feature = "bake")]
+#[test]
+fn scene_wide_reads_say_what_they_left_out() {
+    let mut s = rocks(500);
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    let r = ok(&mut s, json!({"op":"check_contacts"}));
+    assert!(r["warnings"].to_string().contains("'rocks' is a set of instances"), "{r}");
+    let r = ok(&mut s, json!({"op":"bake_ao","object":"ground","size":16,"samples":4}));
+    assert!(r["warnings"].to_string().contains("'rocks' is a set of instances"), "{r}");
+    let e = err(&mut s, json!({"op":"bake_ao","object":"ground","size":16,"samples":4,"occluders":["rocks"]}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+}
+
+// ----- 6: OBJ names -------------------------------------------------------
+
+#[test]
+fn obj_names_match_their_library_and_stay_distinct() {
+    let mut s = Session::new();
+    bx(&mut s, "a b", [1.0; 3], [0.0; 3]);
+    bx(&mut s, "a_b", [1.0; 3], [2.0, 0.0, 0.0]);
+    ok(&mut s, json!({"op":"set_material","object":"a b","target":"object","name":"red","color":[1,0,0,1]}));
+    let r = ok(&mut s, json!({"op":"export_obj","path":"out/my chair.obj"}));
+    let text = String::from_utf8(base64::decode(r["file_base64"].as_str().unwrap()).unwrap()).unwrap();
+    let lib = text.lines().find_map(|l| l.strip_prefix("mtllib ")).unwrap();
+    assert!(!lib.contains(' '), "{lib}");
+    assert_eq!(r["mtl_name"], lib, "{r}");
+    let names: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("o ")).collect();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
+}

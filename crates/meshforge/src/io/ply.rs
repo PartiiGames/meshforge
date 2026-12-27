@@ -702,6 +702,14 @@ mod tests {
     }
 
     #[test]
+    fn face_uvs_are_finite() {
+        let t = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nproperty list uchar float texcoord\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2 6 nan 0 inf 0.25 0.5 -inf\n";
+        let (m, _) = import_ply(t.as_bytes(), false).unwrap();
+        let uv = m.attr(AttrDomain::Corner, UV0).unwrap().as_vec2().unwrap();
+        assert!(uv.iter().flatten().all(|x| x.is_finite()), "{uv:?}");
+    }
+
+    #[test]
     fn hostile_files_are_refused() {
         let h = |v: &str, f: &str, body: &str| {
             format!("ply\nformat ascii 1.0\nelement vertex {v}\nproperty float x\nproperty float y\nproperty float z\nelement face {f}\nproperty list uchar int vertex_indices\nend_header\n{body}")
