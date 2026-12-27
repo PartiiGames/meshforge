@@ -3754,6 +3754,21 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
         out_counts, extra = op.finish()
         if i >= warmup:
             times.append(dt)
+    zeros = []
+    if repeat and hasattr(op, "zero"):
+        # The same operator with (as good as) nothing to do, on the same
+        # mesh: what a call costs before its own work (README).
+        for i in range(warmup + repeat):
+            op.prepare_zero(i)
+            gc.collect()
+            gc.disable()
+            t = time.perf_counter()
+            op.zero()
+            dt = (time.perf_counter() - t) * 1000.0
+            gc.enable()
+            op.finish_zero()
+            if i >= warmup:
+                zeros.append(dt)
     if hasattr(op, "close"):
         op.close()
 
@@ -3772,6 +3787,8 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
         "times_ms": times,
     }
     res.update(summarize(times))
+    if zeros:
+        res["zero_effect"] = {"what": op.zero_what, "median_ms": statistics.median(zeros), "times_ms": zeros}
     if case.get("count_tolerance"):
         res["count_tolerance"] = case["count_tolerance"]
     exp = case.get("expect")

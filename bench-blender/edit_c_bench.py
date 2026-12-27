@@ -85,7 +85,25 @@ def _uv_drift(me):
     return float(np.sqrt((d * d).sum(axis=1)).max())
 
 
-class _VertsOp(eb._EditModeOp):
+class _ZeroFactor:
+    """The zero-effect call: the same selection and options, factor 0."""
+
+    zero_what = "the same call with factor / offset 0"
+
+    def prepare_zero(self, i):
+        self.prepare(i)
+        self.kept, self.p = self.p, dict(self.p, factor=0.0, translate=(0.0, 0.0, 0.0))
+
+    def zero(self):
+        self.run()
+
+    def finish_zero(self):
+        self.p = self.kept
+        bpy.ops.object.mode_set(mode="OBJECT")
+        bb.remove_object(self.obj)
+
+
+class _VertsOp(_ZeroFactor, eb._EditModeOp):
     """Edit mode with the vertices `ids()` selected (untimed)."""
 
     mode = "VERT"
@@ -213,8 +231,20 @@ class Knife(eb._EditModeOp):
 
     impl = "bpy.ops.mesh.intersect (SELECT_UNSELECT, separate NONE, solver FLOAT); the outline is a wall of quads"
 
-    def prepare(self, i):
-        out = outline(self.p)
+    zero_what = "the same call, the wall beside the surface"
+
+    def prepare_zero(self, i):
+        self.prepare(i, 10.0)
+
+    def zero(self):
+        self.run()
+
+    def finish_zero(self):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        bb.remove_object(self.obj)
+
+    def prepare(self, i, aside=0.0):
+        out = [(x + aside, y) for x, y in outline(self.p)]
         m = len(out)
         closed = bool(self.p.get("closed", False))
         me = self.base.copy()
@@ -260,7 +290,17 @@ def _bridge(p, **kw):
     _done(bpy.ops.mesh.bridge_edge_loops(**a), "bridge_edge_loops")
 
 
-class BridgeChains(eb._BoundaryOp):
+class _ZeroBridge(eb.ZeroOnAPatch):
+    zero_what = "the same call between two separate triangle outlines in the same mesh"
+
+    def patch(self, bm):
+        for z in (0.0, 0.5):
+            v = [bm.verts.new((9.0 + 0.1 * (k == 1), 9.0 + 0.1 * (k == 2), z)) for k in range(3)]
+            for k in range(3):
+                bm.edges.new((v[k], v[(k + 1) % 3])).select_set(True)
+
+
+class BridgeChains(_ZeroBridge, eb._BoundaryOp):
     """Only the boundary edges with both ends at y >= 0 are selected: two
     open chains."""
 
@@ -279,7 +319,7 @@ class BridgeChains(eb._BoundaryOp):
         _bridge(self.p, smoothness=0.0)
 
 
-class BridgeCurve(eb._BoundaryOp):
+class BridgeCurve(_ZeroBridge, eb._BoundaryOp):
     """Only the two rims at the bend are selected (z = 0 and x = 0)."""
 
     impl = "bpy.ops.mesh.bridge_edge_loops (the two rims at the bend selected; interpolation PATH, smoothness 1)"
@@ -311,14 +351,14 @@ class BridgeCurve(eb._BoundaryOp):
         return c, extra
 
 
-class BridgeMerge(eb._BoundaryOp):
+class BridgeMerge(_ZeroBridge, eb._BoundaryOp):
     impl = "bpy.ops.mesh.bridge_edge_loops (boundary edges selected; use_merge, merge_factor)"
 
     def run(self):
         _bridge(self.p, use_merge=True, merge_factor=float(self.p.get("merge_at", 0.5)))
 
 
-class DelimitDissolve(eb._EditModeOp):
+class DelimitDissolve(eb.ZeroOnAPatch, eb._EditModeOp):
     """Seams on every `seam_every`-th vertical line, one material per
     `material_every` rows (both set untimed)."""
 

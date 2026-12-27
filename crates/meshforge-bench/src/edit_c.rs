@@ -417,3 +417,210 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
         o => return Err(format!("edit_c: unknown op {o}")),
     })
 }
+
+/// The mesh as OBJ text in base64 (positions survive exactly).
+fn obj_base64(m: &Mesh) -> String {
+    use std::fmt::Write;
+    let mut t = String::new();
+    for v in m.vertices() {
+        let p = m.position(v);
+        let _ = writeln!(t, "v {:?} {:?} {:?}", p[0], p[1], p[2]);
+        let _ = writeln!(t, "vt {:?} {:?}", p[0], p[1]);
+    }
+    for f in m.faces() {
+        t.push('f');
+        for v in m.face_vertices(f) {
+            let _ = write!(t, " {0}/{0}", v.raw() + 1);
+        }
+        t.push('\n');
+    }
+    const C: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(t.len() * 4 / 3 + 4);
+    for x in t.as_bytes().chunks(3) {
+        let n = x.iter().fold(0u32, |a, &b| a << 8 | b as u32) << (8 * (3 - x.len()));
+        for k in 0..4 {
+            out.push(if k <= x.len() {
+                C[(n >> (18 - 6 * k) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// The JSON commands that set case `op` up on object "m" and the ones that
+/// do it.
+fn as_commands(op: &str, p: &Value, q: &Value, m: &Mesh) -> Result<[Vec<Value>; 2], String> {
+    let n = u(q, "n").unwrap_or(0);
+    let factor = f(p, "factor", 0.5);
+    let mut setup = Vec::new();
+    let run = match op {
+        "edge_slide" => {
+            let k = u(p, "every")?;
+            let minus = p["minus_x_columns"]
+                .as_array()
+                .ok_or("minus_x_columns missing")?;
+            [-1.0, 1.0]
+                .map(|x| {
+                    let es: Vec<[u32; 2]> = (0..=n)
+                        .filter(|i| i % k == k / 2 && minus.contains(&json!(i)) == (x < 0.0))
+                        .flat_map(|i| (0..n).map(move |j| j * (n + 1) + i))
+                        .map(|a| [a, a + n + 1])
+                        .collect();
+                    json!({"op": "edge_slide", "object": "m", "edges": es, "factor": factor, "toward": [x, 0.0, 0.0]})
+                })
+                .to_vec()
+        }
+        "vertex_slide" => {
+            let k = u(p, "every")?;
+            let on = |i: &u32| i % k == k / 2;
+            let es: Vec<[u32; 2]> = (0..n)
+                .filter(on)
+                .flat_map(|j| (0..n).filter(on).map(move |i| j * (n + 1) + i))
+                .map(|a| [a, a + 1])
+                .collect();
+            vec![json!({"op": "vertex_slide", "object": "m", "edges": es, "factor": factor})]
+        }
+        "proportional_move" => vec![json!({
+            "op": "transform", "object": "m", "vertices": p["vertices"], "translate": p["translate"],
+            "proportional": {"radius": p["radius"], "falloff": p["falloff"], "connected": p["connected"]},
+        })],
+        "knife" | "knife_project" => {
+            let pts: Vec<[f64; 3]> = outline(p)?.into_iter().map(|[x, y]| [x, y, 0.0]).collect();
+            let mut c = json!({"op": "knife", "object": "m", "points": pts, "closed": p["closed"]});
+            if op == "knife" {
+                c["ends"] = json!("join");
+            } else {
+                c["direction"] = json!([0, 0, -1]);
+            }
+            vec![c]
+        }
+        "bridge_chains" => {
+            let ends = two_loops(m)?.map(|l| {
+                let up = |h: &HalfEdgeId| {
+                    [m.from_vertex(*h), m.to_vertex(*h)]
+                        .iter()
+                        .all(|&v| m.position(v)[1] >= -1e-6)
+                };
+                let k = l.len();
+                let first = (0..k).find(|&i| up(&l[i]) && !up(&l[(i + k - 1) % k]));
+                let last = (0..k).find(|&i| up(&l[i]) && !up(&l[(i + 1) % k]));
+                let (a, b) = (first.unwrap_or(0), last.unwrap_or(0));
+                // (With the middle vertex: the ends are opposite each other.)
+                let mid = (a + ((b + k - a) % k) / 2) % k;
+                [
+                    m.from_vertex(l[a]).raw(),
+                    m.from_vertex(l[mid]).raw(),
+                    m.to_vertex(l[b]).raw(),
+                ]
+            });
+            vec![json!({"op": "bridge", "object": "m", "chains": ends, "cuts": p["cuts"]})]
+        }
+        "bridge_curve" => {
+            let rims: Vec<u32> = [2, 0]
+                .iter()
+                .filter_map(|&k| {
+                    m.boundary_loops()
+                        .into_iter()
+                        .find(|l| l.iter().all(|h| m.position(m.from_vertex(*h))[k] == 0.0))
+                })
+                .map(|l| m.from_vertex(l[0]).raw())
+                .collect();
+            vec![
+                json!({"op": "bridge", "object": "m", "loops": rims, "cuts": p["cuts"],
+                "interpolation": "path", "smoothness": p["smoothness"]}),
+            ]
+        }
+        "bridge_merge" => {
+            vec![json!({"op": "bridge", "object": "m", "merge": true, "merge_at": p["merge_at"]})]
+        }
+        "dissolve_verts" => {
+            let k = u(p, "every")? as usize;
+            let vs: Vec<u32> = (0..=n)
+                .step_by(k)
+                .flat_map(|j| (0..=n).step_by(k).map(move |i| j * (n + 1) + i))
+                .collect();
+            vec![json!({"op": "dissolve", "object": "m", "vertices": vs})]
+        }
+        "limited_dissolve_delimit" => {
+            let (s, k) = (u(p, "seam_every")?, u(p, "material_every")?);
+            let es: Vec<[u32; 2]> = (1..n)
+                .filter(|i| i % s == 0)
+                .flat_map(|i| (0..n).map(move |j| j * (n + 1) + i))
+                .map(|a| [a, a + n + 1])
+                .collect();
+            setup.push(json!({"op": "mark_seam", "object": "m", "edges": es}));
+            for r in 0..n.div_ceil(k) {
+                let fs: Vec<u32> = (r * k * n..((r + 1) * k).min(n) * n).collect();
+                setup.push(json!({"op": "set_material", "object": "m", "name": format!("m{r}"), "faces": fs}));
+            }
+            vec![
+                json!({"op": "limited_dissolve", "object": "m", "angle_deg": p["angle_deg"],
+                "delimit": ["seam", "material"]}),
+            ]
+        }
+        o => return Err(format!("edit_c: no command for {o}")),
+    };
+    Ok([setup, run])
+}
+
+/// The case through `Session::apply_json`, as an agent sends it: JSON
+/// parsing, the budget check, the undo state and the reply are all timed.
+pub fn through_json(
+    op: &str,
+    p: &Value,
+    input: &Value,
+    base: &Mesh,
+    warmup: usize,
+    repeat: usize,
+) -> Result<Value, String> {
+    use meshforge::command::Session;
+    let send = |s: &mut Session, c: &str| -> Result<(), String> {
+        let r = s.apply_json(c);
+        if r.starts_with(r#"{"ok":true"#) {
+            Ok(())
+        } else {
+            Err(format!(
+                "command failed: {}",
+                r.chars().take(300).collect::<String>()
+            ))
+        }
+    };
+    let q = input.get("params").cloned().unwrap_or(json!({}));
+    let [setup, run] = as_commands(op, p, &q, base)?;
+    let mut s = Session::new();
+    send(
+        &mut s,
+        r#"{"op":"set_limits","max_faces":2000000,"max_total_faces":8000000}"#,
+    )?;
+    let import = json!({"op": "import_obj", "name": "m", "data": obj_base64(base)});
+    send(&mut s, &import.to_string())?;
+    for c in &setup {
+        send(&mut s, &c.to_string())?;
+    }
+    let run: Vec<String> = run.iter().map(Value::to_string).collect();
+    let mut times = Vec::new();
+    let mut counts = Value::Null;
+    for i in 0..warmup + repeat {
+        let (t, r) = timed(|| run.iter().try_for_each(|c| send(&mut s, c)));
+        r?;
+        if i >= warmup {
+            times.push(t);
+        }
+        let m = &s.object("m").ok_or("object lost")?.mesh;
+        counts = json!({"verts": m.num_vertices(), "edges": m.num_edges(), "faces": m.num_faces()});
+        for _ in &run {
+            send(&mut s, r#"{"op":"undo"}"#)?;
+        }
+    }
+    let mut sorted = times.clone();
+    sorted.sort_by(f64::total_cmp);
+    let bytes: usize = run.iter().map(String::len).sum();
+    Ok(json!({
+        "median_ms": sorted[sorted.len() / 2],
+        "times_ms": times,
+        "command_bytes": bytes,
+        "output_counts": counts,
+    }))
+}
