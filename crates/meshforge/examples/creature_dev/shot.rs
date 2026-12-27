@@ -46,17 +46,17 @@ pub fn shot(tris: &[Tri], tex: &[Tex], tgt: Vec3, dir: Vec3, dist: f32, out: usi
     let su = cross(sr, sf);
     let mut rad = 0.0f32;
     for t in tris { for p in t.p { rad = rad.max(length(sub(p, tgt))); } }
-    let sk = 1.0 / rad; let sres = 1024;
+    let sk = 1.0 / rad; let sres = 4096;
     let mut sz = vec![f32::MAX; sres * sres];
     for t in tris { let q = proj(t, sr, su, sf, tgt, sk, false, sres).unwrap(); raster(&q, sres, false, |i, z, _| if z < sz[i] { sz[i] = z }); }
     let shade_at = |p: Vec3| -> f32 {
-        let d = sub(p, tgt); let z = dot(d, sf) - 0.012 * rad; let mut s = 0.0;
-        for (a, b) in [(-1.2f32, -0.6f32), (0.6, -1.2), (1.2, 0.6), (-0.6, 1.2), (0.0, 0.0)] {
+        let d = sub(p, tgt); let z = dot(d, sf) - 0.008 * rad; let mut s = 0.0;
+        for (a, b) in (0..49).map(|i| ((i % 7) as f32 - 3.0, (i / 7) as f32 - 3.0)) {
             let x = sres as f32 * (0.5 + 0.5 * dot(d, sr) * sk) + a * 2.0; let y = sres as f32 * (0.5 - 0.5 * dot(d, su) * sk) + b * 2.0;
             if x < 0.0 || y < 0.0 || x >= sres as f32 || y >= sres as f32 { s += 1.0; continue; }
             if z <= sz[y as usize * sres + x as usize] { s += 1.0; }
         }
-        s / 5.0
+        s / 49.0
     };
     let mut zb = vec![f32::MAX; res * res];
     let mut hit: Vec<(u32, [f32; 3])> = vec![(u32::MAX, [0.0; 3]); res * res];
@@ -96,7 +96,7 @@ pub fn shot(tris: &[Tri], tex: &[Tex], tgt: Vec3, dir: Vec3, dist: f32, out: usi
             }
             let ndl = dot(n, sun).max(0.0); let s = if ndl > 0.0 { shade_at(p) } else { 0.0 };
             let up = 0.5 + 0.5 * n[1];
-            let hv = normalize(sub(sun, ray)); let sp = dot(n, hv).max(0.0).powf(2.0 / (m.rough * m.rough).max(0.004)) * (1.0 - m.rough) * 0.9;
+            let hv = normalize(sub(sun, ray)); let sp = dot(n, hv).max(0.0).powf(2.0 / (m.rough * m.rough).max(0.004)) * 0.03;
             let fr = (1.0 - dot(n, scale(ray, -1.0)).max(0.0)).powi(5) * (1.0 - m.rough) * 0.6;
             c = [0, 1, 2].map(|j| a[j] * (ndl * s * 1.75 * [1.0, 0.96, 0.88][j] + 0.35 * (sky[j] * up + [0.30, 0.34, 0.22][j] * (1.0 - up)) * 1.6) + sp * s + fr * sky[j]);
         }

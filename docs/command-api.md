@@ -2567,7 +2567,7 @@ four-legged animals" 1.0. The role is also written to each glTF joint node as
 `extras.role` and read back on import, so a renamed joint keeps it.
 
 The CLI writes two files beside an exported GLB that holds exactly one
-animal: `<file>.far.glb`, and `creature.json` with the joint roles, triangle
+animal: `<file>_far.glb`, and `creature.json` with the joint roles, triangle
 counts, sizes in bytes, height, clips, walk speed and sources (see
 [cli.md](cli.md)).
 

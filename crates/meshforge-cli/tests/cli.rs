@@ -3485,8 +3485,8 @@ fn animal_writes_far_glb_and_creature_json() {
     assert_eq!(c["roles_version"], "1.0");
     assert_eq!(c["file"], "dog.glb");
     assert_eq!(c["bytes"], size("dog.glb"));
-    assert_eq!(c["far"]["file"], "dog.far.glb");
-    assert_eq!(c["far"]["bytes"], size("dog.far.glb"));
+    assert_eq!(c["far"]["file"], "dog_far.glb");
+    assert_eq!(c["far"]["bytes"], size("dog_far.glb"));
     assert!(size("dog.glb") <= 2 << 20);
     assert!(c["triangles"].as_u64().unwrap() <= 10_000);
     assert!(c["far"]["triangles"].as_u64().unwrap() <= 2_500);
@@ -3505,5 +3505,5 @@ fn animal_writes_far_glb_and_creature_json() {
     std::fs::write(e.join("c.json"), r#"{"op":"asset","kind":"crate"}"#).unwrap();
     let r = run_in(&e, &["apply", "c.json", "-o", "c.glb"], None);
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert!(!e.join("creature.json").exists() && !e.join("c.far.glb").exists());
+    assert!(!e.join("creature.json").exists() && !e.join("c_far.glb").exists());
 }

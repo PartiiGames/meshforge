@@ -80,7 +80,7 @@ pub(super) fn coat(spec: &AnimalSpec) -> Coat {
         hair,
         nose: match spec.species {
             Species::Cat => [0.72, 0.42, 0.40],
-            _ => [0.085, 0.070, 0.070],
+            _ => [0.12, 0.10, 0.10],
         },
         pattern: spec.pattern.unwrap_or(pattern),
         amount: spec.pattern_amount,
@@ -108,7 +108,7 @@ pub(super) fn eye_color(l: &Layout, c: &Coat, p: Vec3) -> Rgb {
     let iris = scale(c.eye, 0.95 + 0.65 * step(0.5, -0.8, y));
     let mut k = mix(iris, scale(c.eye, 0.25), step(iris_r - 0.20, iris_r, rad));
     k = mix(k, [0.86, 0.82, 0.78], step(iris_r, iris_r + 0.05, rad));
-    k = mix([0.02, 0.015, 0.015], k, step(0.92, 1.08, pupil));
+    k = mix([0.0; 3], k, step(0.92, 1.08, pupil));
     let spot = |cx: f32, cy: f32, rr: f32| {
         let d = ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt();
         step(rr, rr * 0.75, d)
@@ -189,6 +189,9 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             let blaze = if l.species == Species::Dog { blaze } else { 0.0 };
             let snout = if l.species == Species::Dog { muzzle * step(0.075, 0.045, h[1]) } else { 0.0 };
             let throat = step(0.1, -0.5, n[1]) * step(0.2, 0.35, p[2]) * step(l.elbow_y, l.elbow_y + 0.08, p[1]);
+            // Not on the outside of the legs, where it reads as a smudge.
+            let on_limb = l.parts.limbs.iter().chain(&l.parts.masses).map(|&i| prim(i)).fold(f32::MAX, f32::min);
+            let belly = belly * (1.0 - step(0.10, 0.45, n[0] * sx) * step(0.05, 0.02, on_limb));
             belly.max(inside).max(paws).max(tip).max(blaze).max(low_face).max(front).max(snout).max(throat)
         }
         CoatPattern::Saddle => {
@@ -320,7 +323,14 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         if fz > -0.4 && h[1] < 0.06 {
             let (a, b) = (prim(l.parts.muzzle), prim(l.parts.muzzle - 1));
             let w = 0.0050;
-            let line = step(w, w * 0.4, (a - b).abs()) * step(-0.05, 0.12, fz) * step(0.030, 0.015, a.min(b));
+            let line = if l.species == Species::Dog {
+                // Hangs a little at the lip, turns up at the corner.
+                let f = fz.clamp(0.0, 1.0);
+                let y = -0.050 + 0.030 * (1.0 - f) * (1.0 - f) - 0.045 * f * (1.0 - f);
+                step(0.0042, 0.0018, (h[1] - y).abs()) * step(-0.02, 0.06, fz) * step(-0.8, -0.5, hn[1])
+            } else {
+                step(w, w * 0.4, (a - b).abs()) * step(-0.05, 0.12, fz) * step(0.030, 0.015, a.min(b))
+            };
             if l.species == Species::Cat {
                 // Two small curves under the nose, ends up.
                 let x = h[0].abs();
@@ -335,7 +345,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
                 k = mix(k, scale(dark, 0.75), line * 0.9);
             }
             if matches!(l.species, Species::Dog | Species::Fox) {
-                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1]) * step(-0.045, -0.030, h[1]);
+                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1]) * step(-0.054, -0.048, h[1]);
                 k = mix(k, scale(dark, 0.75), split * 0.8);
             }
         }
@@ -343,7 +353,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         if l.foot == Foot::Paw {
             let d = prim(l.parts.nose);
             let on = step(0.0045, 0.0015, d);
-            let nz = [0.012 * sx, 0.0];
+            let nz = [if l.parts.lids { 0.0165 } else { 0.012 } * sx, 0.0];
             let nc = l.field.prims[l.parts.nose].center();
             let r = sub(h, l.head.to_head(nc));
             let e = ((r[0] - nz[0]) / 0.0060, (r[1] - nz[1] + 0.003) / 0.0050);
@@ -364,12 +374,21 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let (o, r, _) = l.eye;
         let d = sub(p, [o[0] * sx, o[1], o[2]]);
         let d = dot(d, d).sqrt() / r;
-        k = mix(k, scale(dark, 0.6), step(1.38, 1.14, d) * 0.92);
+        if l.parts.lids {
+            // A thin dark rim along the edge of the lids, soft shade above.
+            let edge = prim(l.parts.eye);
+            if d < 1.6 {
+                k = mix(k, scale(dark, 0.6), step(0.0050, 0.0015, edge) * 0.94);
+                k = scale(k, 1.0 - 0.16 * step(1.5, 1.2, d));
+            }
+        } else {
+            k = mix(k, scale(dark, 0.6), step(1.38, 1.14, d) * 0.92);
+        }
         if matches!(l.species, Species::Dog | Species::Cat) && matches!(c.pattern, CoatPattern::Belly | CoatPattern::Stripes) {
             // A pale dab over each eye lifts the look.
-            let b = sub(h, add(l.head.to_head([o[0] * sx, o[1], o[2]]), [-0.012 * sx, 0.040, 0.0]));
+            let b = sub(h, add(l.head.to_head([o[0] * sx, o[1], o[2]]), [-0.010 * sx, 0.046, 0.0]));
             let b = ((b[0] / 0.020) * (b[0] / 0.020) + (b[1] / 0.012) * (b[1] / 0.012)).sqrt();
-            k = mix(k, mix(c.c1, [1.0, 0.95, 0.86], 0.45), step(1.0, 0.2, b) * 0.35 * on_head);
+            k = mix(k, mix(c.c1, [1.0, 0.95, 0.86], 0.45), step(1.0, 0.2, b) * if l.parts.lids { 0.6 } else { 0.35 } * on_head);
         }
     }
 

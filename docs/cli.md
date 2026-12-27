@@ -112,7 +112,7 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   elided unless `--keep-base64`. `export_stl` with a `path` works the same
   way, reporting `stl_path` and `stl_bytes`.
 * A GLB written with exactly one visible `animal` in it gets two files
-  beside it, listed in `also_wrote`: `<file>.far.glb` (the far version) and
+  beside it, listed in `also_wrote`: `<file>_far.glb` (the far version) and
   `creature.json` (joint roles, triangles, bytes, height, clips, walk speed,
   sources). A `creature.json` that describes another GLB is left alone;
   `<file>.creature.json` is written instead.

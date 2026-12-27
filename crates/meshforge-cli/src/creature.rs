@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// After `path` (`bytes` long) was written with the visible objects among
 /// `only` (`None` = all): if exactly one of them is an animal, writes
-/// `<stem>.far.glb` and `creature.json` in the same folder, and returns
+/// `<stem>_far.glb` and `creature.json` in the same folder, and returns
 /// their paths. A `creature.json` that describes another file is left
 /// alone; `<stem>.creature.json` is written then.
 pub fn write_beside(
@@ -45,7 +45,7 @@ pub fn write_beside(
             .as_str()
             .and_then(b64::decode)
             .ok_or_else(|| CliError::command("export", format!("cannot export the far version '{name}'")))?;
-        let far_file = format!("{stem}.far.glb");
+        let far_file = format!("{stem}_far.glb");
         let far_path = beside(&far_file);
         write_file(&far_path, &glb)?;
         out.push(far_path);
