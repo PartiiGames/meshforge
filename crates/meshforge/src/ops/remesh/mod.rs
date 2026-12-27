@@ -45,16 +45,15 @@
 //! counter per grid line, never the grid's volume. The estimate is checked
 //! before anything is allocated.
 
+pub(super) mod carry;
 mod cells;
 mod par;
 mod rays;
 mod soup;
 
-use super::util::{blend_weights, collect, fill, Lin};
-use crate::attr::{AttrData, AttrDomain, NORMAL, TANGENT};
+use super::util::collect;
 use crate::mesh::NONE;
-use crate::skin::SkinWeights;
-use crate::{HalfEdgeId, Mesh};
+use crate::Mesh;
 use rays::{Rays, NO_TRI};
 use soup::Soup;
 use std::fmt;
@@ -353,7 +352,7 @@ pub fn voxel_remesh(
     } else {
         Vec::new()
     };
-    if bary.is_empty() && needs_bary(mesh) {
+    if bary.is_empty() && carry::needed(mesh) {
         let (pos, tri) = (&surf.pos, &surf.vert_tri);
         bary = collect(pos.len(), |i| {
             if tri[i] == NO_TRI {
@@ -367,8 +366,10 @@ pub fn voxel_remesh(
     let (mut out, counts) =
         Mesh::from_flat_polygons_counted(std::mem::take(&mut surf.pos), &surf.quads, &offsets)
             .map_err(|e| VoxelRemeshError::Internal(e.to_string()))?;
-    if counts.dropped_faces + counts.split_vertices + counts.nonmanifold_edges + counts.boundary_half_edges > 0 {
-        return Err(VoxelRemeshError::Internal(format!("the surface is not closed: {counts:?}")));
+    if counts != Default::default() {
+        return Err(VoxelRemeshError::Internal(format!(
+            "the surface is not closed: {counts:?}"
+        )));
     }
     drop(offsets);
     drop(std::mem::take(&mut surf.quads));
@@ -376,10 +377,7 @@ pub fn voxel_remesh(
     let report = VoxelRemeshReport {
         closed_loops: s.loops,
         grid_faces: nq,
-        dropped_uvs: mesh
-            .attr_names(AttrDomain::Corner)
-            .filter(|n| n.starts_with("uv"))
-            .count(),
+        dropped_uvs: carry::uv_layers(mesh),
     };
     drop(s);
     if opts.adaptivity > 0.0 {
@@ -473,164 +471,33 @@ fn nearest_bary(p: [f32; 3], t: [[f32; 3]; 3]) -> [f32; 3] {
     [(1.0 - v - w) as f32, v as f32, w as f32]
 }
 
-/// Whether a corner layer moves to the new surface.
-fn carried_corner(name: &str) -> bool {
-    !name.starts_with("uv") && name != NORMAL && name != TANGENT
-}
-
-fn carried_vertex(name: &str) -> bool {
-    name != NORMAL && name != TANGENT
-}
-
-fn needs_bary(m: &Mesh) -> bool {
-    m.skin_weights().is_some()
-        || m.attr_names(AttrDomain::Vertex).any(carried_vertex)
-        || m.attr_names(AttrDomain::Corner).any(carried_corner)
-}
-
 /// Fills `out`'s layers from the source.
 fn carry_layers(m: &Mesh, s: &Soup, surf: &cells::Surface, bary: &[[f32; 3]], out: &mut Mesh) {
-    let nv = out.vertex_slots();
-    // Source vertices or corners of a triangle, with weights; a cap's
-    // centre stands for the border edge's two ends.
-    let on_cap = |t: usize, b: [f32; 3]| {
-        let h = s.cap_edges[t - s.cap0];
-        (h, [b[0] + 0.5 * b[2], b[1] + 0.5 * b[2]])
-    };
-    let verts = |i: usize| -> [(u32, f32); 3] {
-        let (t, b) = (surf.vert_tri[i], bary[i]);
-        if t == NO_TRI {
-            return [(NONE, 0.0); 3];
-        }
-        let t = t as usize;
-        if t < s.cap0 {
-            let v = s.tris[t];
-            [(v[0], b[0]), (v[1], b[1]), (v[2], b[2])]
-        } else {
-            let (_, w) = on_cap(t, b);
-            let v = s.tris[t];
-            [(v[0], w[0]), (v[1], w[1]), (NONE, 0.0)]
-        }
-    };
-    let corners = |i: usize| -> [(u32, f32); 3] {
-        let (t, b) = (surf.vert_tri[i], bary[i]);
-        if t == NO_TRI {
-            return [(NONE, 0.0); 3];
-        }
+    // The corners of triangle `t`; a cap's are the border edge's two ends
+    // (in the face across it), its centre standing for both.
+    let source = |t: u32, b: [f32; 3]| -> carry::Source {
         let t = t as usize;
         if t < s.cap0 {
             let c = s.corners[t];
-            [(c[0].0, b[0]), (c[1].0, b[1]), (c[2].0, b[2])]
+            [(c[0], b[0]), (c[1], b[1]), (c[2], b[2])]
         } else {
-            // The face across the border: its corners at the edge's ends.
-            let (h, w) = on_cap(t, b);
-            let twin = m.twin(h);
-            [(m.next(twin).0, w[0]), (twin.0, w[1]), (NONE, 0.0)]
+            let twin = m.twin(s.cap_edges[t - s.cap0]);
+            [
+                (m.next(twin), b[0] + 0.5 * b[2]),
+                (twin, b[1] + 0.5 * b[2]),
+                carry::NOTHING[2],
+            ]
         }
     };
-    let names = |d: AttrDomain, keep: fn(&str) -> bool| -> Vec<String> {
-        m.attr_names(d).filter(|n| keep(n)).map(String::from).collect()
+    let vertex = |i: usize| match surf.vert_tri[i] {
+        NO_TRI => carry::NOTHING,
+        t => source(t, bary[i]),
     };
-    for n in names(AttrDomain::Vertex, carried_vertex) {
-        if let Some(d) = m.attr(AttrDomain::Vertex, &n) {
-            let _ = out.set_attr(AttrDomain::Vertex, &n, blend_layer(d, nv, verts));
-        }
-    }
-    let corner_layers = names(AttrDomain::Corner, carried_corner);
-    if !corner_layers.is_empty() {
-        let from: Vec<u32> = (0..out.halfedge_slots())
-            .map(|h| out.from_vertex(HalfEdgeId(h as u32)).0)
-            .collect();
-        for n in corner_layers {
-            if let Some(d) = m.attr(AttrDomain::Corner, &n) {
-                let per_vertex = blend_layer(d, nv, corners);
-                let _ = out.set_attr(AttrDomain::Corner, &n, per_vertex.gather(&from));
-            }
-        }
-    }
-    if m.attr_names(AttrDomain::Face).next().is_some() {
-        let quad = |q: usize| -> u32 {
-            let t = surf.quad_tri[q];
-            if t == NO_TRI {
-                return NONE;
-            }
-            let t = t as usize;
-            let h = if t < s.cap0 {
-                s.corners[t][0]
-            } else {
-                m.twin(s.cap_edges[t - s.cap0])
-            };
-            m.face(h).map_or(NONE, |f| f.0)
-        };
-        let mut src: Vec<u32> = collect(surf.quad_tri.len(), quad);
-        // A quad with no known triangle takes its neighbour's in order.
-        for i in 1..src.len() {
-            if src[i] == NONE {
-                src[i] = src[i - 1];
-            }
-        }
-        for i in (0..src.len().saturating_sub(1)).rev() {
-            if src[i] == NONE {
-                src[i] = src[i + 1];
-            }
-        }
-        if src.first().is_some_and(|&f| f != NONE) {
-            for n in names(AttrDomain::Face, |_| true) {
-                if let Some(d) = m.attr(AttrDomain::Face, &n) {
-                    let _ = out.set_attr(AttrDomain::Face, &n, d.gather(&src));
-                }
-            }
-        }
-    }
-    if let Some(w) = m.skin_weights() {
-        let rows = collect(nv, |i| {
-            let v = verts(i);
-            let k = v.iter().filter(|x| x.0 != NONE).count();
-            blend_weights(w, &v[..k])
-        });
-        let mut sw = SkinWeights::with_capacity(nv, nv * 4);
-        for (inf, n) in &rows {
-            let _ = sw.push(&inf[..*n as usize]);
-        }
-        let _ = out.set_skin_weights(sw);
-    }
-}
-
-/// `n` values of layer `d`, each the blend `src(i)`; integer layers take
-/// the heaviest source.
-fn blend_layer(d: &AttrData, n: usize, src: impl Fn(usize) -> [(u32, f32); 3] + Sync + Send) -> AttrData {
-    fn mix<T: Lin>(v: &[T], n: usize, src: impl Fn(usize) -> [(u32, f32); 3] + Sync + Send) -> Vec<T> {
-        let mut out = vec![T::default(); n];
-        fill(&mut out, |i| {
-            let mut x = T::default();
-            for (s, w) in src(i) {
-                if s != NONE {
-                    T::axpy(&mut x, w, v[s as usize]);
-                }
-            }
-            x
-        });
-        out
-    }
-    match d {
-        AttrData::F32(v) => AttrData::F32(mix(v, n, src)),
-        AttrData::Vec2(v) => AttrData::Vec2(mix(v, n, src)),
-        AttrData::Vec3(v) => AttrData::Vec3(mix(v, n, src)),
-        AttrData::Vec4(v) => AttrData::Vec4(mix(v, n, src)),
-        AttrData::I32(v) => AttrData::I32(collect(n, |i| {
-            let mut best = (NONE, -1.0f32);
-            for (s, w) in src(i) {
-                if s != NONE && w > best.1 {
-                    best = (s, w);
-                }
-            }
-            if best.0 == NONE {
-                0
-            } else {
-                v[best.0 as usize]
-            }
-        })),
-    }
+    let face = |q: usize| match surf.quad_tri[q] {
+        NO_TRI => NONE,
+        t => m.face(source(t, [1.0, 0.0, 0.0])[0].0).map_or(NONE, |f| f.0),
+    };
+    carry::layers(m, out, vertex, face);
 }
 
 const HAS_BVH: bool = cfg!(any(

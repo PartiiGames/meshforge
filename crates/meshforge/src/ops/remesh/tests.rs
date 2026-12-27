@@ -1,9 +1,9 @@
 use super::*;
-use crate::attr::{COLOR0, MATERIAL, UV0};
+use crate::attr::{AttrData, AttrDomain, COLOR0, MATERIAL, UV0};
 use crate::math::{length, sub};
 use crate::ops::{join_meshes, signed_volume};
-use crate::skin::Influence;
-use crate::VertId;
+use crate::skin::{Influence, SkinWeights};
+use crate::{HalfEdgeId, VertId};
 
 fn remesh(m: &Mesh, h: f32) -> (Mesh, VoxelRemeshReport) {
     let (o, r) = voxel_remesh(m, &VoxelRemeshOptions::new(h)).unwrap();
