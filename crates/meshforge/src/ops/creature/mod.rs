@@ -248,10 +248,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let mut far = mesh.clone();
     let far_opts = DecimateOptions { hausdorff_guard: false, preserve_seams: false, max_influences: 4, ..Default::default() };
     decimate(&mut far, DecimateTarget::Triangles(FAR_TRIANGLES), &far_opts).map_err(|e| bad("far version", e))?;
-    set_custom_normals(&mut mesh, None, |_| [0.0; 3]);
-    let vn: Vec<Vec3> = nrm;
-    let from: Vec<usize> = (0..mesh.halfedge_slots()).map(|h| mesh.from_vertex(crate::HalfEdgeId(h as u32)).index()).collect();
-    set_custom_normals(&mut mesh, None, |h| vn[from[h.index()]]);
+    corner_normals(&mut mesh, &nrm);
     shade_far(&l, &mut far);
 
     let g = gait::clips(&l);
@@ -269,13 +266,15 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
 
 /// In a tight crease a triangle can end up turned against the shading of
 /// its own corners. Pulls the corners of such triangles towards their
-/// neighbours and shades them from the triangles around them.
+/// neighbours and shades them from the triangles around them. What is left
+/// (both sides of a thin blade share all their corners, so no one normal
+/// fits) is shaded flat by [`corner_normals`].
 fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]]) {
     let face = |pos: &[Vec3], t: &[u32; 3]| {
         let [a, b, c] = t.map(|i| pos[i as usize]);
         crate::math::cross(sub(b, a), sub(c, a))
     };
-    for round in 0..24 {
+    for round in 0..10 {
         let mut hit = vec![false; pos.len()];
         for t in tris {
             let n = t.iter().fold([0.0; 3], |s, &i| add(s, nrm[i as usize]));
@@ -355,8 +354,25 @@ fn shade_far(l: &Layout, far: &mut Mesh) {
     }) {
         uv.iter_mut().flatten().for_each(|x| *x = x.clamp(0.0, 1.0));
     }
-    let from: Vec<usize> = (0..far.halfedge_slots()).map(|h| far.from_vertex(crate::HalfEdgeId(h as u32)).index()).collect();
-    set_custom_normals(far, None, |h| n[from[h.index()]]);
+    corner_normals(far, &n);
+}
+
+/// Shades every corner with its vertex's normal, except on triangles that
+/// face against those: they get their own.
+fn corner_normals(m: &mut Mesh, n: &[Vec3]) {
+    let mut out = vec![[0.0f32, 1.0, 0.0]; m.halfedge_slots()];
+    for f in m.faces() {
+        let h: Vec<_> = m.face_halfedges(f).collect();
+        let v: Vec<usize> = h.iter().map(|&h| m.from_vertex(h).index()).collect();
+        let p = |i: usize| m.position(m.from_vertex(h[i]));
+        let c = crate::math::cross(sub(p(1), p(0)), sub(p(2), p(0)));
+        let against = v.iter().any(|&i| dot(n[i], c) < 0.0) && dot(v.iter().fold([0.0; 3], |s, &i| add(s, n[i])), c) <= 0.0;
+        let own = against && dot(c, c) > 0.0;
+        for (h, &i) in h.iter().zip(&v) {
+            out[h.index()] = if own { normalize(c) } else { n[i] };
+        }
+    }
+    set_custom_normals(m, None, |h| out[h.index()]);
 }
 
 /// Keeps the piece with the most triangles.

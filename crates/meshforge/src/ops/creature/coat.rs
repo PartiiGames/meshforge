@@ -345,7 +345,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
                 k = mix(k, scale(dark, 0.75), line * 0.9);
             }
             if matches!(l.species, Species::Dog | Species::Fox) {
-                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1]) * step(-0.054, -0.048, h[1]);
+                let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1] + if l.parts.lids { 0.035 } else { 0.0 }) * step(-0.054, -0.048, h[1]);
                 k = mix(k, scale(dark, 0.75), split * 0.8);
             }
         }
@@ -378,7 +378,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             // A thin dark rim along the edge of the lids, soft shade above.
             let edge = prim(l.parts.eye);
             if d < 1.6 {
-                k = mix(k, scale(dark, 0.6), step(0.0050, 0.0015, edge) * 0.94);
+                k = mix(k, scale(dark, 0.6), step(0.0036, 0.0010, edge) * 0.94);
                 k = scale(k, 1.0 - 0.16 * step(1.5, 1.2, d));
             }
         } else {
