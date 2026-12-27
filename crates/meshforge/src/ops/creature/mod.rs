@@ -187,7 +187,14 @@ pub fn animal(spec: &AnimalSpec) -> Result<AnimalOutput, ShapeError> {
     // UVs on the magnified shape.
     let flat: Vec<u32> = tris.iter().flatten().copied().collect();
     let lens = Lens::new(&l, 1.6);
-    let big: Vec<Vec3> = pos.iter().map(|&p| lens.apply(p)).collect();
+    let mut big: Vec<Vec3> = pos.iter().map(|&p| lens.apply(p)).collect();
+    for r in &eye_range {
+        let c = pos[r.start..r.end].iter().fold([0.0; 3], |a, p| add(a, *p));
+        let c = scale(c, 1.0 / r.len() as f32);
+        for i in r.clone() {
+            big[i] = add(c, scale(sub(pos[i], c), 3.2));
+        }
+    }
     let mut mesh = Mesh::from_triangles(&big, &flat).map_err(|e| bad("mesh", e))?;
     if mesh.vertex_slots() != pos.len() {
         return Err(bad("mesh", "the skin touches itself"));
@@ -333,12 +340,8 @@ fn weigh(
     let opts = AutoWeightsOptions { joint_roles: Some(roles), ..Default::default() };
     let out = auto_weights_with(&TriMeshRef::new(&pos[..skin_n], tris), skel, &opts).map_err(|e| bad("weights", e))?;
     let mut w = SkinWeights::new(pos.len());
-    for (v, i) in out.weights.iter().enumerate() {
-        let inf: Vec<Influence> = (0..4)
-            .filter(|&k| i.1[k] > 0.0)
-            .map(|k| Influence { bone: i.0[k], weight: i.1[k] })
-            .collect();
-        w.set(v, &inf).map_err(|e| bad("weights", e))?;
+    for (v, inf) in trunk_weights(l, pos, tris, &out.weights).iter().enumerate() {
+        w.set(v, inf).map_err(|e| bad("weights", e))?;
     }
     for (r, side) in eyes.iter().zip(["eye.L", "eye.R"]) {
         let bone = l.joints.iter().position(|j| j.role == side).expect("eye joint") as u16;
@@ -347,4 +350,105 @@ fn weigh(
         }
     }
     Ok(w)
+}
+
+/// Heat gives the belly between two legs to the legs, which then drag it
+/// along. Leg joints keep only skin on or next to their own limb; the rest
+/// goes to the spine beside it. A few smoothing passes hide the border.
+fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32; 4])]) -> Vec<Vec<Influence>> {
+    let step = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // Per joint: 0 trunk, else limb (1 front, 2 hind), lower part, side.
+    let kind: Vec<(u8, bool, f32)> = l
+        .joints
+        .iter()
+        .map(|j| {
+            let (n, s) = j.role.split_once('.').unwrap_or((&j.role, ""));
+            let side = if s == "L" { 1.0 } else { -1.0 };
+            match n {
+                "scapula" | "shoulder" => (1, false, side),
+                "elbow" | "wrist" | "fore_toes" => (1, true, side),
+                "hip" => (2, false, side),
+                "knee" | "ankle" | "hind_toes" => (2, true, side),
+                _ => (0, false, 0.0),
+            }
+        })
+        .collect();
+    let trunk: Vec<usize> = (0..l.joints.len())
+        .filter(|&i| l.joints[i].role == "pelvis" || l.joints[i].role.starts_with("spine."))
+        .collect();
+    let nj = l.joints.len();
+    let u = 1.0 / l.unit;
+    let mut w: Vec<Vec<f32>> = map_n(heat.len(), |v| {
+        let p = scale(pos[v], u);
+        let d = |i: usize| l.field.prims[i].eval(p);
+        let limb = [d(l.parts.limbs[0]), d(l.parts.limbs[1])];
+        let mass = [d(l.parts.masses[0]).min(limb[0]), d(l.parts.masses[1]).min(limb[1])];
+        let mut row = vec![0.0f32; nj];
+        let mut lost = 0.0;
+        for k in 0..4 {
+            let (j, x) = (heat[v].0[k] as usize, heat[v].1[k]);
+            let (limb_no, low, side) = kind[j];
+            let keep = if limb_no == 0 {
+                1.0
+            } else {
+                let i = limb_no as usize - 1;
+                let near = if low { step(0.040, 0.004, limb[i]) } else { step(0.075, 0.005, mass[i]) };
+                near * step(-0.02, 0.02, p[0] * side)
+            };
+            row[j] += x * keep;
+            lost += x * (1.0 - keep);
+        }
+        if lost > 0.0 {
+            // Between the two trunk joints around this point.
+            let z = p[2];
+            let at = |i: usize| l.joints[trunk[i]].pos[2];
+            let n = trunk.len();
+            let i = (1..n - 1).find(|&i| z < at(i)).unwrap_or(n - 1);
+            let f = ((z - at(i - 1)) / (at(i) - at(i - 1))).clamp(0.0, 1.0);
+            row[trunk[i - 1]] += lost * (1.0 - f);
+            row[trunk[i]] += lost * f;
+        }
+        row
+    });
+    let mut near: Vec<Vec<u32>> = vec![Vec::new(); heat.len()];
+    for t in tris.chunks_exact(3) {
+        for k in 0..3 {
+            near[t[k] as usize].push(t[(k + 1) % 3]);
+        }
+    }
+    for _ in 0..3 {
+        w = map_n(w.len(), |v| {
+            if near[v].is_empty() {
+                return w[v].clone();
+            }
+            let k = 0.5 / near[v].len() as f32;
+            let mut row: Vec<f32> = w[v].iter().map(|x| 0.5 * x).collect();
+            for &o in &near[v] {
+                for (a, b) in row.iter_mut().zip(&w[o as usize]) {
+                    *a += k * b;
+                }
+            }
+            row
+        });
+    }
+    w.iter()
+        .map(|row| {
+            let mut inf: Vec<Influence> = row
+                .iter()
+                .enumerate()
+                .filter(|(_, &x)| x > 0.0)
+                .map(|(j, &x)| Influence { bone: j as u16, weight: x })
+                .collect();
+            let n = crate::skin::prune_top_k(&mut inf, 4);
+            inf.truncate(n);
+            // Specks cost a slot and move nothing.
+            inf.retain(|i| i.weight >= 0.01);
+            let sum: f32 = inf.iter().map(|i| i.weight).sum();
+            inf.iter_mut().for_each(|i| i.weight /= sum);
+            inf
+        })
+        .collect()
 }

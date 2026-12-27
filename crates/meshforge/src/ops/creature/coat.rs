@@ -66,9 +66,9 @@ pub(super) struct Coat {
 
 pub(super) fn coat(spec: &AnimalSpec) -> Coat {
     let (c1, c2, eye, pattern) = match spec.species {
-        Species::Dog => ([0xc4, 0x86, 0x45], [0xf6, 0xe6, 0xcc], [0x5a, 0x32, 0x16], CoatPattern::Belly),
+        Species::Dog => ([0xc4, 0x86, 0x45], [0xf6, 0xe6, 0xcc], [0x8e, 0x56, 0x28], CoatPattern::Belly),
         Species::Cat => ([0xd9, 0x8b, 0x43], [0xa4, 0x55, 0x1f], [0x7f, 0xa8, 0x3c], CoatPattern::Stripes),
-        Species::Fox => ([0xd8, 0x69, 0x25], [0xfa, 0xf0, 0xe2], [0x9c, 0x5a, 0x1c], CoatPattern::Belly),
+        Species::Fox => ([0xd8, 0x69, 0x25], [0xfa, 0xf0, 0xe2], [0xb8, 0x74, 0x22], CoatPattern::Belly),
         Species::Horse => ([0x8a, 0x4f, 0x2a], [0xf2, 0xea, 0xdf], [0x3a, 0x22, 0x14], CoatPattern::Socks),
     };
     let c1 = rgb(spec.coat.unwrap_or(c1));
@@ -101,7 +101,7 @@ pub(super) fn eye_color(l: &Layout, c: &Coat, p: Vec3) -> Rgb {
     let pupil = match l.species {
         Species::Cat => ((x / 0.20) * (x / 0.20) + (y / 0.60) * (y / 0.60)).sqrt(),
         Species::Horse => ((x / 0.60) * (x / 0.60) + (y / 0.38) * (y / 0.38)).sqrt(),
-        _ => rad / 0.50,
+        _ => rad / 0.46,
     };
     let iris_r = if l.species == Species::Cat { 0.92 } else { 0.84 };
     // Lighter towards the bottom of the iris, as light falls through it.
@@ -171,7 +171,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         CoatPattern::Solid => 0.0,
         CoatPattern::Belly => {
             let belly = step(0.30, 0.10, t + 0.22 * wob) * step(0.35, -0.15, n[1]) * torso * (1.0 - leg);
-            let inside = step(0.15, -0.45, n[0] * sx) * step(l.elbow_y + 0.18, l.elbow_y, p[1]) * 0.9;
+            let inside = step(-0.2, -0.8, n[0] * sx) * step(l.elbow_y + 0.18, l.elbow_y, p[1]) * 0.45;
             let paws = step(l.wrist_y * 0.62, l.wrist_y * 0.42, p[1] + 0.05 * wob);
             let tip = if l.species == Species::Fox {
                 step(0.66, 0.74, tail_f + 0.12 * wob)
@@ -299,7 +299,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         if fz > -0.4 && h[1] < 0.06 {
             let (a, b) = (prim(l.parts.muzzle), prim(l.parts.muzzle - 1));
             let w = 0.0050;
-            let line = step(w, w * 0.4, (a - b).abs()) * step(-0.15, 0.10, fz) * step(0.030, 0.015, a.min(b));
+            let line = step(w, w * 0.4, (a - b).abs()) * step(-0.05, 0.12, fz) * step(0.030, 0.015, a.min(b));
             k = mix(k, scale(dark, 0.75), line * 0.9);
             if l.foot == Foot::Paw {
                 let split = step(0.0040, 0.0020, h[0].abs()) * step(0.85, 0.95, fz) * step(0.05, 0.02, h[1]) * step(-0.045, -0.030, h[1]);
