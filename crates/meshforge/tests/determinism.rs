@@ -1188,8 +1188,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
-    ("asset/kinds", 0, 0),
-    ("asset/textures", 0, 0),
+    ("asset/kinds", 0x702fc1d23d7cd547, 0x702fc1d23d7cd547),
+    ("asset/textures", 0x713c1884bfcb4c8c, 0x713c1884bfcb4c8c),
 ];
 
 fn expected(name: &str) -> Option<u64> {
