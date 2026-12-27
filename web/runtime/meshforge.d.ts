@@ -2605,7 +2605,7 @@ declare module "meshforge" {
     joints?: Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>;
     /** Shape key -> weight. */
     shape_keys?: Record<string, number>;
-    /** The object's transform on top of its mesh, about the scene origin (after the object is moved: about where that took it). */
+    /** The object's transform on top of its mesh, about its own origin and axes (the scene's, when it has no transform of its own; see set_origin). Set by its first key; it moves with the object. */
     transform?: {
         /** [x, y, z]. */
         translation?: Vec3;

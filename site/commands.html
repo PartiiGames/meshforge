@@ -3583,13 +3583,19 @@ action on first use.</p>
 frame, on top of its bind (identity = bind pose). Each joint entry and
 <code>transform</code> take <code>translation</code>, <code>rotation</code> (<code>[x, y, z, w]</code>) or <code>euler</code>
 (degrees, X then Y then Z) and <code>scale</code>; parts left out are not keyed.
-<code>object</code> keys its shape keys and transform (a transform on top of its
-mesh, about the scene origin), and its skeleton's joints when <code>skeleton</code> is
-not given. When the whole object is then moved (<code>transform</code> with target
-<code>object</code>, <code>set_transform</code>, <code>place</code>, with its parent, ...), its keys move with
-it and act about the place that moved along; so do keys added later (with a
-warning that says where), and keys read by <code>import_gltf</code> act about the
-object's own origin.
+<code>object</code> keys its shape keys and transform, and its skeleton's joints when
+<code>skeleton</code> is not given.</p>
+<p>Transform keys are on top of the mesh, in the object's own frame: they turn
+it about its origin (<code>set_origin</code>) and along its axes, wherever it was placed
+before the first key; identity is where it stands. The frame has the object's
+scale too, so a <code>translation</code> counts in its units. With uneven scale, or a
+mirror, it has only the origin and the axes, and a <code>translation</code> counts in
+scene units. An object without a transform of its own (see "Scene graph";
+a mesh nobody parented or gave a <code>set_transform</code> or <code>set_origin</code>) uses the
+scene's: its keys turn it about 0, 0, 0. All transform keys of an object
+share the frame of the first one. It moves with the object (<code>transform</code> with
+target <code>object</code>, <code>set_transform</code>, <code>place</code>, with its parent, ...), but not
+with a later <code>set_origin</code>; a key added where the two differ warns.
 <code>interpolation</code> (<code>linear</code>, <code>step</code> or <code>cubic</code>, a smooth spline with
 automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
 an existing channel with another one is refused. Rotations slerp the

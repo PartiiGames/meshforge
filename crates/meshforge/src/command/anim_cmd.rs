@@ -85,8 +85,9 @@ pub(crate) struct NamedChannel {
     pub(crate) curve: Curve,
     /// [`NamedTarget::Object`]: the frame the keys act in, the same for
     /// every channel of one object. The object shows `F K F⁻¹` on top of its
-    /// mesh (`K` from the keys). It starts as the scene's and moves with the
-    /// object (`set_transform`, its parent, ...), so its motion does too.
+    /// mesh (`K` from the keys). It starts as the object's own
+    /// ([`first_key_frame`]) and moves with the object (`set_transform`, its
+    /// parent, ...), so its motion does too.
     /// Always one scale for all axes: with that, a glTF node holds `F K`
     /// exactly, between keys as well.
     pub(crate) frame: Affine,
@@ -98,6 +99,18 @@ pub struct SessionAction {
     pub(crate) name: String,
     pub(crate) fps: f32,
     pub(crate) channels: Vec<NamedChannel>,
+}
+
+/// The frame the first transform key of `o` acts in: the object's own (the
+/// scene's, when it has no transform). An uneven or mirrored one gives only
+/// its place and rotation, as a node with keys must keep one scale.
+fn first_key_frame(o: &SessionObject) -> Affine {
+    let f = o.frame();
+    if f.is_even() {
+        return f;
+    }
+    let trs = Trs { scale: [1.0; 3], ..f.decompose().0 };
+    Affine { t: f.t, ..Affine::from_trs(&trs) }
 }
 
 /// `actions` with the channels on object `from` moved to `to` (its
@@ -1265,9 +1278,13 @@ impl Session {
             NamedTarget::Object(o) if !remove => Some((o, frames.get(t)?)),
             _ => None,
         }) {
-            if !f.is_identity() {
+            // Elsewhere than a first key would.
+            let own = self.object(o).map(first_key_frame).unwrap_or_default();
+            let near = |a: f64, b: f64| (a - b).abs() <= 1e-5 * (1.0 + a.abs());
+            let pairs = |a: &Affine| a.m.into_iter().flatten().chain(a.t).collect::<Vec<f64>>();
+            if !pairs(f).iter().zip(pairs(&own)).all(|(a, b)| near(*a, b)) {
                 warnings.push(format!(
-                    "'{o}' was moved (or imported) with its transform keys: they act about [{}, {}, {}], with the axes and scale it has moved to, not about the scene origin",
+                    "'{o}' was moved with its transform keys: they act about [{}, {}, {}], with the axes and scale they moved to, not in the frame a first key would take",
                     f.t[0] as f32, f.t[1] as f32, f.t[2] as f32
                 ));
             }
@@ -1288,7 +1305,10 @@ impl Session {
         let a = &mut actions[ai];
         let mut removed = 0usize;
         for (target, path, v) in keys {
-            let frame = frames.get(&target).copied().unwrap_or_default();
+            let frame = frames.get(&target).copied().unwrap_or_else(|| match &target {
+                NamedTarget::Object(o) => self.object(o).map(first_key_frame).unwrap_or_default(),
+                _ => Affine::IDENTITY,
+            });
             let ci = a
                 .channels
                 .iter()

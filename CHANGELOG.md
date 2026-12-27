@@ -37,6 +37,10 @@ For game code written against rc.1, the short upgrade guide is
   an object whose keys turn or scale it, which 0.6.0 allowed, is refused and
   names the object and the action, also when the animation came from a file;
   `delete_action` lifts that.
+- Transform keys of an object with a transform of its own (parented, placed
+  with `set_transform`, given an origin, or read with its node) act about its
+  own origin and axes, so a wheel placed on a hub and then keyed turns there.
+  Objects without one use the scene's origin, as in 0.6.0.
 - **Behaviour change: deleting an object deletes its transform and shape-key
   keys**, with a warning, and so does `join` for its sources (the first one's
   stay when the result has its name); undo restores them. In 0.6.0 they
@@ -51,9 +55,8 @@ For game code written against rc.1, the short upgrade guide is
 - For library users: `command::ObjectPose` has a new private field: build it
   with `..Default::default()`.
 - **`meshforge make` and `check` with node trees.** The far version keeps
-  every node's name, parent, place and animation (also of what moves under
-  something that moves, which `import_gltf` leaves out), and objects that share a
-  mesh share the simpler one. Linked copies and instances are counted and
+  every node's name, parent, place and animation, and
+  objects that share a mesh share the simpler one. Linked copies and instances are counted and
   checked one by one, and `make` counts them against its face limit. `make`
   skips every `export_*` command. `Session::part_report` sees them too.
 - Slower than Blender 5.0.1 on the same VM (bench-blender/README.md, phase

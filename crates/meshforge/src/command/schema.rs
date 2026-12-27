@@ -1891,7 +1891,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("interpolation", "string", "For new channels.").def("\"linear\"").enums(&["linear", "step", "cubic"]),
             Field::opt("joints", "joint transforms", "Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed."),
             Field::opt("shape_keys", "name weights", "Shape key -> weight."),
-            Field::opt("transform", "object", "The object's transform on top of its mesh, about the scene origin (after the object is moved: about where that took it).").children(TRS_FIELDS),
+            Field::opt("transform", "object", "The object's transform on top of its mesh, about its own origin and axes (the scene's, when it has no transform of its own; see set_origin). Set by its first key; it moves with the object.").children(TRS_FIELDS),
             Field::opt("remove", "bool", "Delete the named channels' keys at this time (joints: {} removes all three parts).").def("false"),
         ],
         example: r#"{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}"#,
