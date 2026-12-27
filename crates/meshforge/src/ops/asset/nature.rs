@@ -29,6 +29,9 @@ type P3 = [f32; 3];
 /// `[u0, v0, u1, v1]`: a leaf cluster, a pine spray (stem from the bottom
 /// up), opaque leaves, a palm frond (stem from left to right).
 const LEAF: [f32; 4] = [0.004, 0.004, 0.496, 0.496];
+/// [`LEAF`] with a wider margin to the opaque picture next to it, for the
+/// round tree's larger cards.
+const LEAF_INNER: [f32; 4] = [0.02, 0.02, 0.48, 0.48];
 const PINE: [f32; 4] = [0.504, 0.004, 0.996, 0.496];
 const SOLID: [f32; 4] = [0.01, 0.51, 0.49, 0.99];
 const PALM: [f32; 4] = [0.504, 0.504, 0.996, 0.996];
@@ -492,7 +495,7 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
     for (&(c, r), &heart) in clumps.iter().zip(&hearts) {
         // The dark inside, well behind the cards: gaps show at the edge.
         let (m, f0) = (b.mark(), b.face_mark());
-        blob(b, rng, c, r.map(|x| 0.74 * x), 1, 0.12, None);
+        blob(b, rng, c, r.map(|x| 0.7 * x), 1, 0.12, None);
         // One picture wrapped from the side that shows (outward and up)
         // around to the hidden one: no seam to stop a far version, and
         // little stretch on the outside.
@@ -512,13 +515,13 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
             [SOLID[0] + uw * (0.5 + k * x), SOLID[1] + uh * (0.5 + k * y)]
         });
         b.lit_from(f0, heart);
-        b.shade_since(m, |_| 0.52);
+        b.shade_since(m, |_| 0.74);
     }
     // Cards go where the crown shows: evenly over the spots of a spiral
     // around each clump that are not inside its neighbours.
     let count = |i: usize| match (i, k) {
         (0, 1) => 48,
-        (0, _) => 18,
+        (0, _) => 19,
         _ => 34 / (k - 1),
     };
     for (i, (&(c, r), &heart)) in clumps.iter().zip(&hearts).enumerate() {
@@ -567,14 +570,22 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
         for (j, d) in chosen.into_iter().enumerate() {
             let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
             let side = [d[2] / flat, 0.0, -d[0] / flat];
-            let turned = rng.range(0.3, 0.65) * if j % 2 == 0 { 1.0 } else { -1.0 };
-            let (st, ct) = sincos(turned);
-            let n = norm([
-                ct * d[0] + st * side[0],
-                0.85 * ct * d[1],
-                ct * d[2] + st * side[2],
-            ]);
-            let deep = rng.range(0.78, 1.0);
+            let along = cross(d, side);
+            // A card flat on the crown would show its thin edge all along
+            // the outline: they lift off it like shingles, neighbours to
+            // opposite sides, and below the top every other one stands out
+            // from it. Near the top they lie flatter and close it.
+            let flip = if j % 2 == 0 { 1.0 } else { -1.0 };
+            let stands = j % 2 == 1 && d[1] < 0.5;
+            let tilt = if stands {
+                rng.range(1.25, 1.45)
+            } else {
+                rng.range(0.6, 0.9)
+            };
+            let (st, ct) = sincos(tilt * (1.0 - 0.8 * d[1].max(0.0) * d[1].max(0.0)));
+            let (sp, cp) = sincos(rng.range(-0.3, 0.3));
+            let n = norm([0, 1, 2].map(|k| ct * d[k] + flip * st * (cp * side[k] + sp * along[k])));
+            let deep = rng.range(0.78, 1.0) * if stands { 0.85 } else { 1.0 };
             let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * deep);
             // Leaves point up and outward, each spray its own way.
             let lean = rng.range(-1.0, 1.0);
@@ -588,9 +599,9 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
             } else {
                 up
             };
-            let h = 0.15 * rng.range(0.88, 1.1);
+            let h = 0.18 * rng.range(0.88, 1.1);
             let f0 = b.face_mark();
-            b.card(at, n, up, [h, h], LEAF, heart);
+            b.card(at, n, up, [h, h], LEAF_INNER, heart);
             b.tone_since(f0, tone * rng.range(0.88, 1.0));
         }
     }
@@ -715,8 +726,8 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     b.part(&["leaves"], LEAVES);
     for i in 0..n {
         // In turn: one stands high, one hangs low, one reaches out.
-        let (reach, rise, fall) = [(0.32, 0.17, 0.0), (0.31, 0.05, 0.24), (0.36, 0.11, 0.1)]
-            [(i % 3) as usize];
+        let (reach, rise, fall) =
+            [(0.32, 0.17, 0.0), (0.31, 0.05, 0.24), (0.36, 0.11, 0.1)][(i % 3) as usize];
         let (s, c) = sincos(turn + TAU * (i as f32 + rng.range(-0.2, 0.2)) / n as f32);
         let len = reach * rng.range(0.94, 1.06);
         let rise = rise * rng.range(0.9, 1.1);
