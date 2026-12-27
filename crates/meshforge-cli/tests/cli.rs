@@ -3468,3 +3468,42 @@ fn apply_out_skips_hidden_objects() {
         assert!(!d.join(out).exists(), "{out}");
     }
 }
+
+/// An exported animal gets its far version and `creature.json` beside it;
+/// a `creature.json` about another file is left alone.
+#[test]
+fn animal_writes_far_glb_and_creature_json() {
+    let d = tmpdir("animal");
+    let read = |f: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap()
+    };
+    std::fs::write(d.join("dog.json"), r#"{"op":"animal","species":"dog"}"#).unwrap();
+    let r = run_in(&d, &["apply", "dog.json", "-o", "dog.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let c = read("creature.json");
+    let size = |f: &str| std::fs::metadata(d.join(f)).unwrap().len();
+    assert_eq!(c["roles_version"], "1.0");
+    assert_eq!(c["file"], "dog.glb");
+    assert_eq!(c["bytes"], size("dog.glb"));
+    assert_eq!(c["far"]["file"], "dog.far.glb");
+    assert_eq!(c["far"]["bytes"], size("dog.far.glb"));
+    assert!(size("dog.glb") <= 2 << 20);
+    assert!(c["triangles"].as_u64().unwrap() <= 10_000);
+    assert!(c["far"]["triangles"].as_u64().unwrap() <= 2_500);
+    assert_eq!(c["materials"], 1);
+    assert_eq!(c["texture_px"], 1024);
+    assert_eq!(c["roles"]["ankle.L"], "ankle.L");
+    assert!(c["sources"].as_array().is_some_and(|s| !s.is_empty()));
+
+    let r = run_in(&d, &["apply", "dog.json", "-o", "dog2.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(read("creature.json")["file"], "dog.glb");
+    assert_eq!(read("dog2.creature.json")["file"], "dog2.glb");
+
+    // Not an animal: nothing beside it.
+    let e = tmpdir("animal_none");
+    std::fs::write(e.join("c.json"), r#"{"op":"asset","kind":"crate"}"#).unwrap();
+    let r = run_in(&e, &["apply", "c.json", "-o", "c.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(!e.join("creature.json").exists() && !e.join("c.far.glb").exists());
+}
