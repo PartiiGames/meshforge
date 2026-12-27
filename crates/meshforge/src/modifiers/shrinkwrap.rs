@@ -456,10 +456,6 @@ mod imp {
                 });
                 #[cfg(test)]
                 prof::mark("wrap: rays + snap (write_runs)", &mut tp);
-                #[cfg(test)]
-                drop((normals, t2));
-                #[cfg(test)]
-                prof::mark("wrap: drop normals + target", &mut tp);
                 rep
             }
         }
