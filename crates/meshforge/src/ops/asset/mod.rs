@@ -152,7 +152,7 @@ impl AssetKind {
             AssetKind::Axe => &["double"],
             AssetKind::Shield => &["shape", "segments", "far"],
             AssetKind::Stool => &["shape", "legs", "rungs", "segments", "far"],
-            AssetKind::Staircase => &["steps", "rails"],
+            AssetKind::Staircase => &["steps", "rails", "far"],
             AssetKind::Bridge => &["rails", "arch", "far"],
             AssetKind::Tree => &["shape", "crowns", "seed", "far"],
             AssetKind::Rock => &["pieces", "seed"],

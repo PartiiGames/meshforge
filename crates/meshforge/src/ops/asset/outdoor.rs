@@ -334,7 +334,14 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         } else {
             hz - i as f32 * run
         };
-        b.cuboid([-hx + 0.5 * st, y1 - tt, z0], [hx - 0.5 * st, y1, z1]);
+        let (xa, xb) = (-hx + 0.5 * st, hx - 0.5 * st);
+        if b.far {
+            // A wedge: its underside rises to the back.
+            let at = |x: f32| vec![[x, y1, z0], [x, y1, z1], [x, y1 - tt, z1]];
+            b.loft(&[at(xa), at(xb)]);
+            continue;
+        }
+        b.cuboid([xa, y1 - tt, z0], [xb, y1, z1]);
     }
     // Side stringers: a band along the slope above the tread noses,
     // clipped by the ground, the front, the back and just under the top.
@@ -379,10 +386,15 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
                 let u = (z - zb) / (zt - zb);
                 let y0 = (i + 1) as f32 * rise - 0.5 * tt;
                 let bw = 0.26 * pw;
-                b.post(&[
-                    ([xc, y0, z], [bw, bw]),
-                    ([xc, tb - rt + (tp - tb) * u, z], [bw, bw]),
-                ]);
+                let y1 = tb - rt + (tp - tb) * u;
+                if b.far {
+                    // Three-sided.
+                    let r = 1.2 * bw;
+                    let at = |y: f32| vec![[xc - r, y, z + r], [xc + r, y, z + r], [xc, y, z - r]];
+                    b.loft(&[at(y0), at(y1)]);
+                    continue;
+                }
+                b.post(&[([xc, y0, z], [bw, bw]), ([xc, y1, z], [bw, bw])]);
             }
             b.part(&["handrails"], WOOD_DARK);
             b.beam(

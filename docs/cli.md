@@ -410,10 +410,8 @@ half and double, and all sides to 1 cm up to 10 km. These fail:
 
 * a fence of more than 23 `panels`, a potion bottle of more than 97
   `segments` and a shield of more than 122: over the triangle budget;
-* some kinds made into a cube far from their own shape: a barrel of 10 m on
-  every side, a crate or treasure chest of 100 m, a house, lantern or tree
-  of 1 km, a lamp post or staircase of 10 km. The far version loses its
-  shape when simplified that far.
+* a tree made into a cube of 1 km or more: its far version loses its shape
+  when simplified.
 
 A few pairs of extremes fail too, such as a house of 2 floors and 8
 `windows` a side, or a barrel of 8 `hoops` and 67 `segments`; the fix then
@@ -536,7 +534,7 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
   "budget": "prop",
   "triangles": 3288,
   "bytes": 273992,
-  "far": {"triangles": 822, "target": 822, "bytes": 169332},
+  "far": {"triangles": 796, "target": 822, "bytes": 134804},
   "failed": [],
   "checks": [
     {"id": "triangles", "ok": true, "value": 3288, "limit": 5000, "fix": null},
@@ -553,7 +551,7 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
     {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
     {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "far_triangles", "ok": true, "value": 822, "limit": 822, "fix": null}
+    {"id": "far_triangles", "ok": true, "value": 796, "limit": 822, "fix": null}
   ],
   "warnings": [],
   "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json"}

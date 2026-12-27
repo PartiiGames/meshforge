@@ -1610,9 +1610,7 @@ mod tests {
         ("fence", "panels 32", &["triangles"]),
         ("potion_bottle", "segments 128", &["triangles"]),
         ("shield", "segments 128", &["triangles"]),
-        // Stretched to cubes of 1 or 10 km: what is simplified loses its
-        // shape.
-        ("staircase", "size 10000", &["far_triangles"]),
+        // Stretched to cubes of 1 or 10 km: simplified, it loses its shape.
         ("tree", "size 1000", &["far_triangles"]),
         ("tree", "size 10000", &["far_triangles"]),
     ];
@@ -1888,9 +1886,9 @@ mod tests {
     /// Side of a cell whose mean colours are compared, pixels.
     const FAR_CELL: usize = 4;
 
-    /// How far `b` looks from `a`, the worst of the sides: the share of the
-    /// outline's pixels that differ, and the most a cell's mean colour does
-    /// (of 255).
+    /// How far `b` looks from `a`, the worst of the sides: the pixels of
+    /// either outline more than one pixel from the other's, as a share of
+    /// `a`'s, and the most a cell's mean colour differs (of 255).
     fn look_apart(a: &[Vec<[f32; 3]>], b: &[Vec<[f32; 3]>]) -> (f32, f32) {
         let apart = |p: [f32; 3], q: [f32; 3]| {
             ((0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>() / 3.0).sqrt()
@@ -1900,8 +1898,16 @@ mod tests {
             let ground = a[0];
             let on = |p: &[f32; 3]| apart(*p, ground) > 2.0;
             let area = a.iter().filter(|p| on(p)).count();
-            let differ = a.iter().zip(b).filter(|(p, q)| on(p) != on(q)).count();
-            outline = outline.max(differ as f32 / area as f32);
+            // The pixels of `s` with none of `t` on them or next to them.
+            let alone = |s: &[[f32; 3]], t: &[[f32; 3]]| {
+                let near = |i: usize| {
+                    let (x, y) = (i % FAR_PIXELS, i / FAR_PIXELS);
+                    let around = |c: usize| c.saturating_sub(1)..(c + 2).min(FAR_PIXELS);
+                    around(y).any(|y| around(x).any(|x| on(&t[y * FAR_PIXELS + x])))
+                };
+                (0..s.len()).filter(|&i| on(&s[i]) && !near(i)).count()
+            };
+            outline = outline.max((alone(a, b) + alone(b, a)) as f32 / area as f32);
             let cells = FAR_PIXELS / FAR_CELL;
             let mean = |s: &[[f32; 3]], x: usize, y: usize| {
                 let mut m = [0.0f32; 3];
@@ -1921,10 +1927,10 @@ mod tests {
     }
 
     /// Most that a far version may look apart ([`look_apart`]). Simplified
-    /// instead of built, the house, the crate and the barrel visibly break:
-    /// their colours are 34 to 132 apart, those of whole far versions up to
-    /// 26. Thin parts move the outline of whole ones by up to 13%.
-    const FAR_LOOK: (f32, f32) = (0.15, 29.0);
+    /// instead of built, five kinds visibly break and are 34 to 132 apart in
+    /// colour, and the palm's outline 0.17; whole far versions are up to 30
+    /// and 0.012 apart.
+    const FAR_LOOK: (f32, f32) = (0.03, 31.0);
 
     /// Seen small from eight sides, every far version looks like its model.
     #[test]
@@ -1958,7 +1964,7 @@ mod tests {
             }
         });
         // And the test sees what it is for: these far versions are broken.
-        for kind in ["house", "crate", "barrel"] {
+        for kind in ["house", "crate", "barrel", "treasure_chest", "well"] {
             let (r, m) = made(json!({ "kind": kind })).unwrap();
             let far = far_version(&m.glb, None, kind, &r.budget).unwrap().0;
             let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));

@@ -2572,11 +2572,11 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 
 `"far":true` builds the version to draw at a distance: the same outline,
 size, colours, materials and tags from at most about a quarter of the
-triangles (a barrel 684 instead of 3,288). It is built simply, not cut
+triangles (a barrel 796 instead of 3,288). It is built simply, not cut
 down: flat boards, fewer steps around, and small parts such as rivets,
-straps and hinges left out. `potion_bottle`, `sword`, `axe`, `staircase`,
-`rock`, `boat` and every `tree` but the palm have none (an error names
-`far`): `decimate` them. `meshforge make` writes a far version of every kind.
+straps and hinges left out. `potion_bottle`, `sword`, `axe`, `rock`,
+`boat` and every `tree` but the palm have none (an error names `far`):
+`decimate` them. `meshforge make` writes a far version of every kind.
 
 House: without `size`'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney

@@ -877,7 +877,7 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                 let t3 = t * t * t;
                 let w = if far && cards {
                     // The picture has the point.
-                    w * (1.0 - 0.3 * t3)
+                    w * (1.0 - 0.5 * t3)
                 } else {
                     w * (1.0 - 0.85 * t3 * t3)
                 };
