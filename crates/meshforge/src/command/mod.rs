@@ -157,7 +157,7 @@ pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
 pub use hair_cmd::{HairKind, HairObject};
-pub use parts::{PartIssue, PartReport};
+pub use parts::{FloatingGroup, PartIssue, PartReport};
 pub use pose_cmd::ObjectPose;
 pub use preview::{preview_buffers, preview_buffers_view, PreviewBuffers};
 pub use reply::{

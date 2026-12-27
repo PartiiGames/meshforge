@@ -350,6 +350,30 @@ fn check_reads_skins_and_bad_files() {
     .unwrap();
     assert_eq!(ids(&check(&d, &["five.glb"])), ["skin_influences"]);
 
+    // Weights that do not sum to 1: halve them in the file.
+    let mut b = make(&[(0, 1.0)]);
+    let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+    let j: Value = serde_json::from_slice(&b[20..20 + n]).unwrap();
+    let a = &j["meshes"][0]["primitives"][0]["attributes"]["WEIGHTS_0"];
+    let a = &j["accessors"][a.as_u64().unwrap() as usize];
+    let v = &j["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+    let at = 28
+        + n
+        + (v["byteOffset"].as_u64().unwrap_or(0) + a["byteOffset"].as_u64().unwrap_or(0)) as usize;
+    let one: &[u8] = match a["componentType"].as_u64().unwrap() {
+        5126 => &[0, 0, 0, 63],
+        5123 => &[0, 128],
+        _ => &[128],
+    };
+    let step = v["byteStride"]
+        .as_u64()
+        .map_or(one.len() * 4, |s| s as usize);
+    for k in 0..a["count"].as_u64().unwrap() as usize {
+        b[at + k * step..][..one.len()].copy_from_slice(one);
+    }
+    std::fs::write(d.join("half.glb"), b).unwrap();
+    assert_eq!(ids(&check(&d, &["half.glb"])), ["skin_weights"]);
+
     // Exit 1: not readable; 2: usage.
     std::fs::write(d.join("junk.glb"), b"not a glb").unwrap();
     for f in ["junk.glb", "none.glb", "none.mfs"] {
@@ -421,8 +445,8 @@ fn check_reads_textures() {
     let r = mf(&d, &["preview", &f, "-o", "p.png", "--json"]);
     assert_eq!(r.code, 0, "{}", r.err);
     let w = r.json()["warnings"][0].as_str().unwrap().to_string();
-    assert!(w.contains("could not be read"), "{w}");
-    assert!(r.err.contains("could not be read"), "{}", r.err);
+    assert!(w.contains("is not drawn"), "{w}");
+    assert!(r.err.contains("is not drawn"), "{}", r.err);
 }
 
 #[test]
@@ -754,5 +778,97 @@ fn the_documented_schema_and_examples_are_real() {
             r.json(),
             "{mark}: docs/cli.md is not the real output"
         );
+    }
+}
+
+fn run_make(d: &Path, recipe: &Value, more: &[&str]) -> Run {
+    std::fs::write(d.join("r.json"), recipe.to_string()).unwrap();
+    mf(d, &[&["make", "r.json", "-o", "out"], more].concat())
+}
+
+/// The recipes Lindii's builder sends.
+#[test]
+fn make_builds_the_builders_recipes() {
+    let d = tmp("builder");
+    for (name, recipe) in [
+        ("car", include_str!("recipes/car.json")),
+        ("animal", include_str!("recipes/animal.json")),
+    ] {
+        let r = run_make(&d, &serde_json::from_str(recipe).unwrap(), &[]);
+        assert_eq!(r.code, 0, "{name}: {}", r.out);
+        valid(&r.json(), 0);
+    }
+}
+
+#[test]
+fn make_stops_at_its_limits() {
+    let d = tmp("limits");
+    // Forty boxes, each with a 4096 texture of its own.
+    let mut c = Vec::new();
+    for i in 0..40 {
+        let n = format!("b{i}");
+        c.push(json!({"op":"create_primitive","kind":"cube","name":n,"size":0.5,"center":[i, 0.25, 0]}));
+        c.push(json!({"op":"generate_texture","name":n,"preset":"wood","size":4096,"object":n}));
+    }
+    let r = run_make(&d, &json!({"commands": c}), &[]);
+    assert_eq!(
+        (r.code, &r.json()["error"]["code"]),
+        (1, &json!("too_much_work")),
+        "{}",
+        r.out
+    );
+    assert_eq!(r.json()["failed_index"], 5);
+    // Out of time: nothing written, and the usual error.
+    let slow = json!({"commands": [
+        {"op":"create_primitive","kind":"uv_sphere","name":"a","segments":300,"rings":300},
+        {"op":"generate_texture","preset":"wood","size":4096,"object":"a"}]});
+    let r = run_make(&d, &slow, &["--max-seconds", "1"]);
+    assert_eq!(
+        (r.code, &r.json()["error"]["code"]),
+        (1, &json!("too_much_work")),
+        "{}",
+        r.out
+    );
+    assert_eq!(files(&d), ["r.json"]);
+    // An old model stays as it was.
+    assert_eq!(
+        run_make(&d, &json!({"kind":"crate","name":"x"}), &[]).code,
+        0
+    );
+    let old = std::fs::read(d.join("out/x.glb")).unwrap();
+    std::fs::remove_file(d.join("out/x.png")).unwrap();
+    std::fs::create_dir(d.join("out/x.png")).unwrap();
+    assert_eq!(
+        run_make(&d, &json!({"kind":"barrel","name":"x"}), &[]).code,
+        1
+    );
+    assert_eq!(std::fs::read(d.join("out/x.glb")).unwrap(), old);
+    assert_eq!(files(&d.join("out")).len(), 4);
+}
+
+/// Big, but within the limits: made, and failed by its budget.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow without optimization")]
+fn make_builds_big_models() {
+    let d = tmp("big");
+    let sphere = json!({"commands": [
+        {"op":"create_primitive","kind":"uv_sphere","name":"a","radius":0.5,"segments":400,"rings":300,"center":[0,0.5,0]},
+        {"op":"set_material","object":"a","name":"red","color":[1,0,0]}]});
+    // Sixteen thousand boxes, wound inwards.
+    let cubes = json!({"commands": [
+        {"op":"create_primitive","kind":"cube","name":"a","size":0.5,"center":[0,0.25,0]},
+        {"op":"set_material","object":"a","name":"red","color":[1,0,0]},
+        {"op":"flip_normals","object":"a","target":"object"},
+        {"op":"array","object":"a","count":100,"offset":[1,0,0]},
+        {"op":"array","object":"a","count":160,"offset":[0,0,1]}]});
+    for (name, recipe, bad) in [
+        ("sphere", sphere, "triangles"),
+        ("cubes", cubes, "inside_out"),
+    ] {
+        let t = std::time::Instant::now();
+        let r = run_make(&d, &recipe, &[]);
+        println!("{name}: {:?}", t.elapsed());
+        assert_eq!(r.code, 3, "{name}: {}", r.out);
+        assert!(failed(&r.json()).contains(&bad), "{name}: {}", r.out);
     }
 }

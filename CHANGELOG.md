@@ -30,8 +30,10 @@ For game code written against rc.1, the short upgrade guide is
 - **`meshforge make RECIPE -o DIR`**: from `{"kind":"barrel"}` or
   `{"commands":[...]}` to a GLB, a far version with a quarter of the
   triangles, a textured picture and the check result, in one call; nothing
-  is written when it fails. A recipe cannot read or write a file. For a
-  kind, a failed check's fix names the field to change, tried first.
+  changes on disk when it fails. A recipe names no file, and its work is
+  limited (faces, image pixels, bake samples, 60 seconds, 2 GB). The
+  repairs a failed check suggests were tried first: the check passes with
+  them.
 - **`asset` bridge**: an arched deck's planks now rest on its beams (one
   curved beam a side; they hovered over straight ones), and very large
   bridges stand on their end posts.

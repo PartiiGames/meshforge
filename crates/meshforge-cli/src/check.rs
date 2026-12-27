@@ -8,7 +8,7 @@ use crate::load::{self, Format, ModelFile};
 use crate::render::material::{corner_uvs, decode_image};
 use crate::{run, Out};
 use meshforge::attr::{AttrDomain, MATERIAL};
-use meshforge::command::{AlphaModeArg, PartIssue, Session};
+use meshforge::command::{AlphaModeArg, FloatingGroup, PartIssue, Session};
 use meshforge::io::gltf;
 use meshforge::io::image::{sniff, ImageFormat};
 use meshforge::Mesh;
@@ -68,6 +68,31 @@ pub struct Far {
     pub triangles: u64,
     pub target: u64,
     pub bytes: u64,
+    /// The checks of shape it fails: (id, what is wrong).
+    pub broken: Vec<(String, String)>,
+}
+
+/// The checks a far version must pass as the model does.
+const SHAPE: [&str; 7] = [
+    "uvs",
+    "materials",
+    "floating",
+    "ground",
+    "open_surfaces",
+    "inside_out",
+    "finite",
+];
+
+/// The checks of [`SHAPE`] that a far version fails: (id, its fix).
+pub fn broken_shape(glb: &[u8], name: &str, budget: &Budget) -> CliResult<Vec<(String, String)>> {
+    let reply = examine_touching(FAR_TOUCH, glb, glb.len() as u64, name, budget, None, None)?.0;
+    let list = reply["checks"].as_array().into_iter().flatten();
+    Ok(list
+        .filter(|c| c["ok"] == json!(false))
+        .filter_map(|c| Some((c["id"].as_str()?, c["fix"].as_str()?)))
+        .filter(|(id, _)| SHAPE.contains(id))
+        .map(|(id, fix)| (id.to_string(), fix.to_string()))
+        .collect())
 }
 
 fn r4(x: f32) -> f64 {
@@ -75,11 +100,11 @@ fn r4(x: f32) -> f64 {
     (x * 1e4).round() / 1e4 + 0.0
 }
 
-/// What to do about a failed check: words, and the commands that repair the
-/// model (none: only its maker can).
+/// What is wrong and what to do about it, in words; and commands that may
+/// repair the model ([`offer`] tries them).
 type Fix = (String, Vec<Value>);
 
-/// The commands that repair each failed check that has some.
+/// The commands that may repair each failed check that has some.
 pub type Repairs = Vec<(String, Vec<Value>)>;
 
 #[derive(Default)]
@@ -92,10 +117,8 @@ impl Checks {
     /// `fix` is made only when the check failed.
     fn add(&mut self, id: &str, ok: bool, value: Value, limit: Value, fix: impl FnOnce() -> Fix) {
         let fix = (!ok).then(|| {
-            let (mut text, commands) = fix();
+            let (text, commands) = fix();
             if !commands.is_empty() {
-                let c: Vec<String> = commands.iter().map(Value::to_string).collect();
-                text = format!("{text}. Run {}", c.join(" then "));
                 self.repairs.push((id.to_string(), commands));
             }
             text
@@ -112,6 +135,117 @@ impl Checks {
     fn skip(&mut self, id: &str) {
         self.add(id, true, Value::Null, Value::Null, Fix::default);
     }
+}
+
+/// Ids of the failed checks.
+pub fn failed(reply: &Value) -> Vec<String> {
+    let f = reply["failed"].as_array().into_iter().flatten();
+    f.filter_map(|x| x.as_str().map(str::to_string)).collect()
+}
+
+/// Whether `after` passes every check in `goal`, and no other check got
+/// worse than in `before`.
+pub fn better(before: &Value, after: &Value, goal: &[String]) -> bool {
+    let list = |v: &Value| v["checks"].as_array().cloned().unwrap_or_default();
+    list(before).iter().zip(&list(after)).all(|(b, a)| {
+        let size = |v: &Value| v["value"].as_f64().unwrap_or(0.0).abs();
+        a["ok"] == json!(true)
+            || (b["ok"] == json!(false)
+                && !goal.iter().any(|g| b["id"] == json!(g))
+                && size(a) <= size(b))
+    })
+}
+
+/// Adds to each fix the commands that repair its check, if they do: `after`
+/// runs them on the model and checks it again.
+pub fn offer(reply: &mut Value, repairs: &Repairs, after: &dyn Fn(&[Value]) -> Option<Value>) {
+    let before = reply.clone();
+    for c in reply["checks"].as_array_mut().into_iter().flatten() {
+        let Some((id, commands)) = repairs.iter().find(|x| c["id"] == json!(x.0)) else {
+            continue;
+        };
+        if after(commands).is_some_and(|a| better(&before, &a, std::slice::from_ref(id))) {
+            let run: Vec<String> = commands.iter().map(Value::to_string).collect();
+            let text = c["fix"].as_str().unwrap_or_default();
+            c["fix"] = json!(format!("{text}. Run {}", run.join(" then ")));
+        }
+    }
+}
+
+/// Most pixels of images decoded to see that they are whole.
+const MAX_READ_TEXELS: u64 = 1 << 28;
+/// Most faces a fix names one by one.
+const MAX_FACE_IDS: usize = 100;
+
+/// Commands that give the faces without a material a new one, and only
+/// them. None when they are too many to name.
+pub fn paint_bare(s: &Session) -> Vec<Value> {
+    let mats = s.materials();
+    let mut name = "paint".to_string();
+    let mut n = 1;
+    while mats.iter().any(|m| m.name == name) {
+        n += 1;
+        name = format!("paint_{n}");
+    }
+    let mut out = Vec::new();
+    for o in s.objects().iter().filter(|o| !o.hidden) {
+        let layer = o.mesh.attr(AttrDomain::Face, MATERIAL);
+        let layer = layer.and_then(|a| a.as_i32());
+        let mut bare: Vec<usize> = o.mesh.faces().map(|f| f.index()).collect();
+        let all = bare.len();
+        bare.retain(|&f| {
+            let k = layer.and_then(|l| usize::try_from(*l.get(f)?).ok());
+            k.is_none_or(|k| k >= mats.len())
+        });
+        let mut c = json!({"op": "set_material", "object": o.name, "name": name, "color": [0.5, 0.3, 0.15]});
+        match bare.len() {
+            0 => continue,
+            n if n == all => c["target"] = json!("object"),
+            n if n <= MAX_FACE_IDS => c["faces"] = json!(bare),
+            _ => return Vec::new(),
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What a floating group is, and the commands that move it until it touches.
+fn move_group(g: &FloatingGroup) -> (String, Vec<Value>) {
+    let mut t = g.parts.first().map(place).unwrap_or_default();
+    if g.parts.len() > 1 {
+        t.push_str(&format!(" with {} parts on it", g.parts.len() - 1));
+    }
+    let Some(offset) = g
+        .offset
+        .filter(|_| g.separable || g.whole.len() == g.parts.len())
+    else {
+        return (t, Vec::new());
+    };
+    let offset = offset.map(r4);
+    let mut out: Vec<Value> = g
+        .whole
+        .iter()
+        .map(|o| json!({"op": "transform", "object": o, "target": "object", "translate": offset}))
+        .collect();
+    let mut picked: Vec<&str> = Vec::new();
+    for p in g.parts.iter().filter(|p| !g.whole.contains(&p.object)) {
+        let edge = |side: f32| -> [f64; 3] {
+            std::array::from_fn(|k| r4(p.center[k] + side * (0.5 * p.size[k] + 0.001)))
+        };
+        let mut c = json!({"op": "select", "object": p.object, "select": {"in_box": {"min": edge(-1.0), "max": edge(1.0)}}});
+        if picked.contains(&p.object.as_str()) {
+            c["mode"] = json!("add");
+        } else {
+            picked.push(&p.object);
+        }
+        out.push(c);
+    }
+    for o in picked {
+        out.push(
+            json!({"op": "transform", "object": o, "target": "selection", "translate": offset}),
+        );
+    }
+    (t, out)
 }
 
 /// `make` for each object the parts belong to, once.
@@ -202,15 +336,38 @@ fn not_finite(m: &Mesh) -> u64 {
     n
 }
 
+/// How close parts must be to touch, as a share of the model's size and
+/// within what limits, metres.
+type Touch = (f32, f32, f32);
+const TOUCH: Touch = (0.003, 0.0005, 0.02);
+/// In a far version, which is a few hundred pixels high at most: a gap of
+/// 1% is not seen.
+const FAR_TOUCH: Touch = (0.01, 0.0005, f32::MAX);
+
 /// Checks one binary glTF. `disk`: what it takes on disk. `file_name`
 /// names a single object. The reply's `files` is null (`make` fills it).
-/// Also returns the commands behind the fixes.
+/// The fixes are words; also returns commands that may repair the model
+/// (see [`offer`]). `source`: the session those commands will run in, when it
+/// is not the file itself.
 pub fn examine(
     glb: &[u8],
     disk: u64,
     file_name: &str,
     budget: &Budget,
     far: Option<&Far>,
+    source: Option<&Session>,
+) -> CliResult<(Value, Repairs)> {
+    examine_touching(TOUCH, glb, disk, file_name, budget, far, source)
+}
+
+fn examine_touching(
+    touch: Touch,
+    glb: &[u8],
+    disk: u64,
+    file_name: &str,
+    budget: &Budget,
+    far: Option<&Far>,
+    source: Option<&Session>,
 ) -> CliResult<(Value, Repairs)> {
     let file = ModelFile {
         path: file_name.to_string(),
@@ -262,6 +419,7 @@ pub fn examine(
 
     // Textures.
     let mut largest = (0u64, String::new());
+    let mut seen = 0u64;
     let mut unreadable: Vec<String> = Vec::new();
     for i in &set.images {
         let Some(d) = &i.data else {
@@ -278,7 +436,19 @@ pub fn examine(
                 largest = (side, i.name.clone());
             }
         }
+        let texels = h
+            .as_ref()
+            .map_or(0, |h| u64::from(h.width) * u64::from(h.height));
+        seen = seen.saturating_add(texels);
         let r = match h {
+            _ if seen > MAX_READ_TEXELS => {
+                warnings.push(json!(format!(
+                    "image '{}' was not read: the images have more than {} million pixels in all",
+                    i.name,
+                    MAX_READ_TEXELS / 1_000_000
+                )));
+                Ok(())
+            }
             // Engines read KTX2; this tool only reads its header.
             Some(h) if h.format == ImageFormat::Ktx2 && h.width > 0 => Ok(()),
             _ => decode_image(d).map(|_| ()),
@@ -388,10 +558,7 @@ pub fn examine(
                 "triangles without a material (in {}): give them one",
                 bare_objects.join(", ")
             ),
-            bare_objects
-                .iter()
-                .map(|o| json!({"op": "set_material", "object": o, "name": "paint", "color": [0.5, 0.3, 0.15]}))
-                .collect(),
+            paint_bare(source.unwrap_or(&s)),
         )
     });
     let n_mats = used.iter().filter(|&&u| u).count() as u64;
@@ -418,7 +585,7 @@ pub fn examine(
             (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt()
         });
     let size = if size.is_finite() { size } else { 1.0 };
-    let r = s.part_report((size * 0.003).clamp(0.0005, 0.02), &|k| {
+    let r = s.part_report((size * touch.0).clamp(touch.1, touch.2), &|k| {
         // Leaf cards and the like: both sides drawn, or cut out by alpha.
         k.is_some_and(|k| {
             mats[k].double_sided
@@ -430,23 +597,32 @@ pub fn examine(
     });
     match &r.floating {
         Some(f) => c.most("floating", f.len() as u64, 0, || {
-            let moves = f.iter().flat_map(|p| {
-                let edge = |side: f32| -> [f64; 3] {
-                    std::array::from_fn(|k| r4(p.center[k] + side * (0.5 * p.size[k] + 0.001)))
-                };
-                [
-                    json!({"op": "select", "object": p.object, "select": {"in_box": {"min": edge(-1.0), "max": edge(1.0)}}}),
-                    json!({"op": "transform", "object": p.object, "translate": p.offset.map(r4)}),
-                ]
-            });
+            let groups: Vec<(String, Vec<Value>)> = f.iter().take(3).map(move_group).collect();
+            let mut t: Vec<&str> = groups.iter().map(|g| g.0.as_str()).collect();
+            let more = format!("and {} more groups of parts", f.len().saturating_sub(3));
+            if f.len() > 3 {
+                t.push(&more);
+            }
+            // All of them, or the check would still fail.
+            let known = f.len() <= 3 && groups.iter().all(|g| !g.1.is_empty());
             (
-                format!("nothing holds these up: {}. Move each until it touches", places(f)),
-                moves.collect(),
+                format!(
+                    "nothing holds these up: {}. Move each until it touches, or connect it",
+                    t.join("; ")
+                ),
+                if known {
+                    groups.into_iter().flat_map(|g| g.1).collect()
+                } else {
+                    vec![]
+                },
             )
         }),
         None => {
             c.skip("floating");
-            warnings.push(json!(format!("{} separate parts are too many to look for floating ones", r.parts)));
+            warnings.push(json!(format!(
+                "{} separate parts are too many to look for floating ones",
+                r.parts
+            )));
         }
     }
     let ground = (size * 0.005).max(0.005);
@@ -467,25 +643,41 @@ pub fn examine(
         },
     );
     c.most("open_surfaces", r.open.len() as u64, 0, || {
+        let (flipped, open): (Vec<PartIssue>, Vec<PartIssue>) =
+            r.open.iter().cloned().partition(|p| p.flipped);
+        let mut t = Vec::new();
+        if !open.is_empty() {
+            t.push(format!("holes show the inside: {}. Close them (thin sheets: solidify them, or make their material double-sided)", places(&open)));
+        }
+        if !flipped.is_empty() {
+            t.push(format!("some faces are turned against their neighbours: {}. Turn them round", places(&flipped)));
+        }
         (
-            format!("holes show the inside: {}. Close them (thin sheets: solidify them, or make their material double-sided)", places(&r.open)),
+            t.join(". "),
             [
+                per_object(&flipped, |o| json!({"op": "recalculate_normals", "object": o})),
                 // The new faces have no UVs yet.
-                per_object(&r.open, |o| json!({"op": "fill", "object": o})),
-                per_object(&r.open, |o| json!({"op": "uv_unwrap", "object": o})),
+                per_object(&open, |o| json!({"op": "fill", "object": o})),
+                per_object(&open, |o| json!({"op": "uv_unwrap", "object": o})),
             ]
             .concat(),
         )
     });
-    c.most("inside_out", r.inside_out.len() as u64, 0, || {
-        (
-            format!("faces point inwards: {}. Turn them", places(&r.inside_out)),
-            per_object(
-                &r.inside_out,
-                |o| json!({"op": "recalculate_normals", "object": o}),
-            ),
-        )
-    });
+    match &r.inside_out {
+        Some(i) => c.most("inside_out", i.len() as u64, 0, || {
+            (
+                format!("faces point inwards: {}. Turn them", places(i)),
+                per_object(i, |o| json!({"op": "recalculate_normals", "object": o})),
+            )
+        }),
+        None => {
+            c.skip("inside_out");
+            warnings.push(json!(format!(
+                "{} separate parts are too many to look for inside-out ones",
+                r.parts
+            )));
+        }
+    }
     c.most("finite", nan, 0, || {
         (
             format!(
@@ -536,9 +728,28 @@ pub fn examine(
         }
     }
     match far {
-        Some(f) => c.most("far_triangles", f.triangles, f.target, || {
-            ("the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified".into(), vec![])
-        }),
+        Some(f) => {
+            // What it breaks that the model itself does not.
+            let lost: Vec<&str> = f
+                .broken
+                .iter()
+                .filter(|(id, _)| {
+                    c.list
+                        .iter()
+                        .any(|x| x["id"] == json!(id) && x["ok"] == json!(true))
+                })
+                .map(|x| x.1.as_str())
+                .collect();
+            let ok = f.triangles <= f.target && lost.is_empty();
+            c.add("far_triangles", ok, json!(f.triangles), json!(f.target), || {
+                let t = if lost.is_empty() {
+                    "the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified".to_string()
+                } else {
+                    format!("made this simple, the far version breaks: {}. Build the model from fewer or thicker parts", lost.join("; "))
+                };
+                (t, vec![])
+            })
+        }
         None => c.skip("far_triangles"),
     }
 
@@ -648,5 +859,25 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
             }
         }
     };
-    Ok(finish(examine(&glb, disk, &name, budget, None)?.0))
+    let (mut reply, repairs) = examine(&glb, disk, &name, budget, None, None)?;
+    // Runs a fix on the file as `apply --in` would, and checks the result.
+    let after = |fix: &[Value]| -> Option<Value> {
+        let file = ModelFile {
+            path: name.clone(),
+            format: Format::Glb,
+            bytes: glb.clone(),
+        };
+        let mut s = Session::new();
+        crate::limits::apply(&mut s, Some(u64::MAX), Some(u64::MAX));
+        load::load_into(&mut s, &file, &name).ok()?;
+        let r = run::apply_reply(&mut s, &json!(fix)).ok()?;
+        if r["ok"] != json!(true) {
+            return None;
+        }
+        let glb = run::export_glb(&mut s).ok()?.0;
+        let n = glb.len() as u64;
+        Some(examine(&glb, n, &name, budget, None, None).ok()?.0)
+    };
+    offer(&mut reply, &repairs, &after);
+    Ok(finish(reply))
 }
