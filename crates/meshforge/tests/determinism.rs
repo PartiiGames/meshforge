@@ -1128,9 +1128,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("edit/wave2", 0xcff83ca6cc540fdd, 0xcff83ca6cc540fdd),
     // The wave-6 edit commands (proportional transform, slides, bridge
     // chains with a curve and profile, border dissolve,
-    // delimits): native with rayon and wasm32 (bench-weights --det-hash
-    // under node) measured equal.
-    ("edit/wave6", 0xaac1bda2d7a8eefd, 0xaac1bda2d7a8eefd),
+    // delimits). Native value with rayon from boat bx_4h65m2nd at 038f8c3c;
+    // this test and bench-weights --det-hash ask wasm32 for the same.
+    ("edit/wave6", 0x04bbd3ac85edd7e3, 0x04bbd3ac85edd7e3),
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
     // dissolve; corners on an open border keep their values): native with
     // rayon and wasm32 (bench-weights --det-hash under node, boat
