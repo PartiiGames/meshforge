@@ -17,7 +17,10 @@
 //! * [`smooth_weights`] / [`smooth_layer`]: blend each vertex's weights
 //!   towards the mean of its edge neighbours (Smooth);
 //! * [`assign_weight`] / [`remove_weights`]: set, add or subtract one
-//!   joint's weight, or remove influences (Assign / Remove from group).
+//!   joint's weight, or remove influences (Assign / Remove from group);
+//! * [`adjust_weights`]: levels, invert and quantize;
+//! * [`mirror_weights`] / [`mirror_layer`]: swap or copy the sides of a
+//!   symmetric mesh, left joints becoming right ones.
 //!
 //! Everything runs serially in a fixed order with `f64` sums, so results
 //! are the same bits on every target, with or without `rayon`.
@@ -26,6 +29,11 @@ use crate::handles::VertId;
 use crate::mesh::Mesh;
 use crate::skin::{Influence, SkinWeights, MAX_INFLUENCES};
 use crate::{AttrData, AttrDomain};
+
+mod adjust;
+pub use adjust::{
+    adjust_weights, flip_joint_name, mirror_layer, mirror_weights, MirrorFrom, WeightCurve,
+};
 
 /// How far below 0 the unlocked share may be in [`normalize_weights`] (locked
 /// weights summing to 1 plus float error) and still count as 0.

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, LightArg, LightmapInfo, NormalSpaceArg};
+use super::constraint_types::{ConstraintArg, ConstraintsInfo};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -1974,6 +1975,52 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         select: Option<Selector>,
     },
+    /// Levels, invert and quantize, in that order.
+    WeightsAdjust {
+        /// The object.
+        object: String,
+        /// Only this group (a joint, or a weight layer); default every joint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// Levels: added to each weight, -1..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// Levels: multiplies the sum, 0..=1000 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain: Option<f32>,
+        /// `1 - weight` (needs `group`; default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invert: Option<bool>,
+        /// Quantize to this many steps, 1..=1000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+        /// Scale each vertex's weights to sum to 1 afterwards (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalize: Option<bool>,
+        /// Only these vertices (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
+    /// Mirrors weights across a plane, left joints becoming right ones.
+    WeightsMirror {
+        /// The object.
+        object: String,
+        /// The mirror plane's normal, through the origin (default x).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        /// Copy this side to the other; default: the sides swap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<MirrorSideArg>,
+        /// Only this weight layer; default every joint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// How far off its mirrored position a vertex may be (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f32>,
+        /// Only these vertices are written (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
     /// Blends each vertex's weights towards the mean of its edge
     /// neighbours' (Blender's Smooth on vertex groups).
     WeightsSmooth {
@@ -2204,6 +2251,93 @@ pub enum Command {
     DeleteAction {
         /// Action name.
         action: String,
+    },
+    /// Puts a constraint on a joint of a skinned object (or of every object
+    /// bound to a skeleton): copy, limit, track, stretch, child_of or
+    /// inverse kinematics, run on top of the pose.
+    ConstraintAdd {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// The joint it moves (`ik`: the one that reaches the target).
+        joint: String,
+        /// Type and settings.
+        constraint: ConstraintArg,
+        /// Name (default `<type>_<joint>`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Position in the object's list (default last); a joint's
+        /// constraints run in list order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Changes some settings of a constraint, its name or its place.
+    ConstraintSet {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// The constraint.
+        name: String,
+        /// Settings to change; the rest stay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<ConstraintArg>,
+        /// New name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rename: Option<String>,
+        /// New position in the list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Removes a constraint, or all of them.
+    ConstraintRemove {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// The constraint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Every constraint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+    },
+    /// Samples the constrained joints over a frame range into a plain
+    /// keyframed action, which exports to glTF.
+    ConstraintBake {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// Name of the action to write.
+        action: String,
+        /// Action the constraints run on (default: the pose now).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// First frame (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<f32>,
+        /// Last frame (default: `from`'s last key).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<f32>,
+        /// Frames between keys (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<f32>,
+        /// Frames per second (default: `from`'s, else 24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<f32>,
+        /// Take the constraints off afterwards (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove: Option<bool>,
     },
     /// Simulates the object as cloth (XPBD) falling under gravity onto
     /// static colliders, with `pin` vertices held in place, for `frames`
@@ -4331,6 +4465,9 @@ pub struct WeightsInfo {
     /// Influences dropped to stay within 8 per vertex.
     #[serde(skip_serializing_if = "is_zero_usize")]
     pub capped: usize,
+    /// `weights_mirror`: vertices without a mirrored partner (unchanged).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub unmatched: usize,
     /// Skin weights afterwards, whole object: most influences on a vertex.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_influences: Option<usize>,
@@ -4341,6 +4478,16 @@ pub struct WeightsInfo {
     /// Skin weights afterwards: vertices without any influence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unweighted: Option<usize>,
+}
+
+/// The side `weights_mirror` copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorSideArg {
+    /// Where the axis is positive.
+    Positive,
+    /// Where the axis is negative.
+    Negative,
 }
 
 /// `skin.detail` (full replies).
@@ -4620,6 +4767,8 @@ pub const ALL_OPS: &[&str] = &[
     "weights_normalize",
     "weights_limit",
     "weights_clean",
+    "weights_adjust",
+    "weights_mirror",
     "weights_smooth",
     "vertex_group_add",
     "vertex_group_rename",
@@ -4634,6 +4783,10 @@ pub const ALL_OPS: &[&str] = &[
     "keyframe",
     "sample_action",
     "delete_action",
+    "constraint_add",
+    "constraint_set",
+    "constraint_remove",
+    "constraint_bake",
     "cloth_simulate",
     "hair_generate",
     "hair_interpolate",
@@ -4771,6 +4924,8 @@ impl Command {
             Command::WeightsNormalize { .. } => "weights_normalize",
             Command::WeightsLimit { .. } => "weights_limit",
             Command::WeightsClean { .. } => "weights_clean",
+            Command::WeightsAdjust { .. } => "weights_adjust",
+            Command::WeightsMirror { .. } => "weights_mirror",
             Command::WeightsSmooth { .. } => "weights_smooth",
             Command::VertexGroupAdd { .. } => "vertex_group_add",
             Command::VertexGroupRename { .. } => "vertex_group_rename",
@@ -4780,6 +4935,10 @@ impl Command {
             Command::Keyframe { .. } => "keyframe",
             Command::SampleAction { .. } => "sample_action",
             Command::DeleteAction { .. } => "delete_action",
+            Command::ConstraintAdd { .. } => "constraint_add",
+            Command::ConstraintSet { .. } => "constraint_set",
+            Command::ConstraintRemove { .. } => "constraint_remove",
+            Command::ConstraintBake { .. } => "constraint_bake",
             Command::ClothSimulate { .. } => "cloth_simulate",
             Command::HairGenerate { .. } => "hair_generate",
             Command::HairInterpolate { .. } => "hair_interpolate",
@@ -6591,6 +6750,9 @@ pub struct QueryOutput {
     /// The object's shape keys (only when it has some).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape_keys: Option<ShapeKeysInfo>,
+    /// The object's rig constraints (only when it has some).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<ConstraintsInfo>,
     /// Actions in the session (scene query, only when there are some).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,
@@ -6883,6 +7045,9 @@ pub struct CommandResult {
     /// action (`delete_action`: what is left in `actions`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionInfo>,
+    /// Constraint commands: the object's rig constraints now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<ConstraintsInfo>,
     /// `convex_hull`: what the hull is made of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hull: Option<HullInfo>,

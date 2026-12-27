@@ -969,3 +969,112 @@ fn review_follow_ups_bind_clean_and_work_cap() {
         json!({"op":"weights_smooth","object":"g","repeat":1000,"factor":0}),
     );
 }
+
+/// A bar along x with `arm_l` (positive side) and `arm_r`, the left half
+/// weighted by a falloff, the right half bound to `arm_r` alone.
+fn bar() -> Session {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_skeleton","name":"rig","joints":[
+        {"name":"mid","head":[0,0,0]},
+        {"name":"arm_l","parent":"mid","head":[1,0,0]},
+        {"name":"arm_r","parent":"mid","head":[-1,0,0]}]}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"bar","nx":8,"ny":2,"size_x":4,"size_y":2}));
+    ok(&mut s, json!({"op":"vertex_group_assign","object":"bar","group":"mid","skeleton":"rig"}));
+    for (x, w) in [(0.9, 0.25), (1.9, 0.75)] {
+        ok(&mut s, json!({"op":"vertex_group_assign","object":"bar","group":"arm_l","weight":w,
+            "select":{"in_box":{"min":[x,-9,-9],"max":[9,9,9]},"domain":"vertices"}}));
+    }
+    ok(&mut s, json!({"op":"weights_normalize","object":"bar","lock":["arm_l"]}));
+    s
+}
+
+/// (position, weight on `joint`) of every vertex.
+fn on(s: &Session, joint: u16) -> Vec<(Point3, f32)> {
+    let m = &s.object("bar").unwrap().mesh;
+    let w = m.skin_weights().unwrap();
+    m.vertices()
+        .map(|v| {
+            let x = w.get(v.index()).iter().find(|i| i.bone == joint);
+            (m.position(v), x.map_or(0.0, |i| i.weight))
+        })
+        .collect()
+}
+
+#[test]
+fn mirror_copies_a_side_and_swaps_back() {
+    let mut s = bar();
+    let before = (on(&s, 0), on(&s, 1), on(&s, 2));
+    assert!(before.2.iter().all(|x| x.1 == 0.0));
+    let r = ok(&mut s, json!({"op":"weights_mirror","object":"bar","from":"positive"}));
+    assert!(r["weights"].get("unmatched").is_none(), "{r}");
+    assert_eq!(r["weights"]["unnormalized"], 0, "{r}");
+    let (l, r2) = (on(&s, 1), on(&s, 2));
+    assert_eq!(l, before.1, "the source side is untouched");
+    for (p, w) in &r2 {
+        let twin = l.iter().find(|(q, _)| *q == [-p[0], p[1], p[2]]).unwrap();
+        assert_eq!(*w, twin.1, "{p:?}");
+    }
+    // Symmetric now: swapping the sides changes nothing.
+    let r = ok(&mut s, json!({"op":"weights_mirror","object":"bar"}));
+    assert_eq!(r["weights"]["changed"], 0, "{r}");
+    ok(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!((on(&s, 0), on(&s, 1), on(&s, 2)), before);
+    // Swapping twice is where it started; once puts it on the other side.
+    ok(&mut s, json!({"op":"weights_mirror","object":"bar"}));
+    assert!(on(&s, 1).iter().all(|x| x.1 == 0.0));
+    ok(&mut s, json!({"op":"weights_mirror","object":"bar"}));
+    assert_eq!((on(&s, 0), on(&s, 1), on(&s, 2)), before);
+}
+
+#[test]
+fn mirror_warns_about_unmatched_vertices_and_joints() {
+    let mut s = bar();
+    ok(&mut s, json!({"op":"transform","object":"bar","target":"object","translate":[0.3,0,0]}));
+    let r = ok(&mut s, json!({"op":"weights_mirror","object":"bar"}));
+    assert_eq!(r["weights"]["unmatched"], r["weights"]["vertices"], "{r}");
+    assert_eq!(r["weights"]["changed"], 0);
+    assert!(r["warnings"][0].as_str().unwrap().contains("tolerance"), "{r}");
+    let e = err(&mut s, json!({"op":"weights_mirror","object":"bar","group":"arm_l"}));
+    assert_eq!(e["field"], "group");
+    let e = err(&mut s, json!({"op":"weights_mirror","object":"bar","tolerance":0}));
+    assert_eq!(e["field"], "tolerance");
+}
+
+#[test]
+fn adjust_levels_inverts_and_quantizes() {
+    let mut s = bar();
+    let before = on(&s, 1);
+    // Blender's levels: (w + offset) x gain, clamped.
+    ok(&mut s, json!({"op":"weights_adjust","object":"bar","group":"arm_l","offset":-0.25,"gain":1.5}));
+    for ((_, a), (_, b)) in on(&s, 1).iter().zip(&before) {
+        let want = if *b == 0.75 { 0.75 } else { 0.0 };
+        assert_eq!(*a, want, "{b}");
+    }
+    ok(&mut s, json!({"op":"undo"}));
+    // Invert fills the vertices without the joint and empties full ones.
+    let r = ok(&mut s, json!({"op":"weights_adjust","object":"bar","group":"arm_l","invert":true}));
+    for ((_, a), (_, b)) in on(&s, 1).iter().zip(&before) {
+        assert_eq!(*a, 1.0 - b);
+    }
+    assert!(r["weights"]["added"].as_u64().unwrap() > 0, "{r}");
+    ok(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"weights_adjust","object":"bar","steps":2,"normalize":true}));
+    assert!(on(&s, 1).iter().all(|x| [0.0, 0.5, 1.0].contains(&x.1)));
+    // A layer: a mask inverted.
+    ok(&mut s, json!({"op":"vertex_group_add","object":"bar","group":"mask"}));
+    let r = ok(&mut s, json!({"op":"weights_adjust","object":"bar","group":"mask","invert":true}));
+    assert_eq!(r["weights"]["changed"], r["weights"]["vertices"], "{r}");
+    for (c, f) in [
+        (json!({}), "gain"),
+        (json!({"invert":true}), "invert"),
+        (json!({"offset":2}), "offset"),
+        (json!({"gain":-1}), "gain"),
+        (json!({"steps":0}), "steps"),
+        (json!({"gain":2,"group":"nope"}), "group"),
+    ] {
+        let mut cmd = json!({"op":"weights_adjust","object":"bar"});
+        cmd.as_object_mut().unwrap().extend(c.as_object().unwrap().clone());
+        assert_eq!(err(&mut s, cmd)["field"], f);
+    }
+}

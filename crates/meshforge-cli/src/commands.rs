@@ -84,6 +84,15 @@ fn op_entry(op: &str, docs: Option<&apidoc::OpDoc>, detail: bool) -> Value {
     if uses_modifiers {
         v["modifier"] = schema::modifier_schema();
     }
+    if v["fields"].as_array().is_some_and(|f| {
+        f.iter().any(|f| {
+            f["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("constraint"))
+        })
+    }) {
+        v["constraint"] = schema::constraint_schema();
+    }
     v
 }
 
@@ -263,6 +272,8 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "weights_normalize",
             "weights_limit",
             "weights_clean",
+            "weights_adjust",
+            "weights_mirror",
             "weights_smooth",
             "vertex_group_add",
             "vertex_group_rename",
@@ -282,6 +293,10 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "keyframe",
             "sample_action",
             "delete_action",
+            "constraint_add",
+            "constraint_set",
+            "constraint_remove",
+            "constraint_bake",
         ],
     ),
     (
@@ -721,6 +736,7 @@ fn full_listing() -> Out {
         "selector": core["selector"],
         "edge_selector": core["edge_selector"],
         "modifier": core["modifier"],
+        "constraint": core["constraint"],
         "types": core["types"],
         "batch_example": apidoc::batch_example(),
         "error_codes": codes,

@@ -796,6 +796,8 @@ impl Session {
             Command::WeightsNormalize { .. }
             | Command::WeightsLimit { .. }
             | Command::WeightsClean { .. }
+            | Command::WeightsAdjust { .. }
+            | Command::WeightsMirror { .. }
             | Command::WeightsSmooth { .. }
             | Command::VertexGroupAdd { .. }
             | Command::VertexGroupRename { .. }
@@ -814,6 +816,12 @@ impl Session {
             | Command::Keyframe { .. }
             | Command::SampleAction { .. }
             | Command::DeleteAction { .. } => None,
+            // Constraints move joints, never faces; a bake writes keys,
+            // bounded by `check_bake_work` (constraint_cmd.rs).
+            Command::ConstraintAdd { .. }
+            | Command::ConstraintSet { .. }
+            | Command::ConstraintRemove { .. }
+            | Command::ConstraintBake { .. } => None,
             // A look adds subdivide and solidify modifiers: predicted like
             // `add_modifier`.
             Command::ClothSimulate {
@@ -1348,6 +1356,7 @@ impl Session {
         self.check_hair_points(cmd)?;
         self.check_edit_b_work(cmd)?;
         self.check_weight_edit_work(cmd)?;
+        self.check_bake_work(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {
             return match self.text_prediction(cmd)? {
                 Some(p) => self.check_prediction(cmd.op_name(), p, 0),

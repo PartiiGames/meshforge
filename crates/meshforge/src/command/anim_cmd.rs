@@ -158,7 +158,7 @@ impl SessionAction {
             .sum::<usize>()
     }
 
-    fn info(&self, all: Vec<String>) -> ActionInfo {
+    pub(super) fn info(&self, all: Vec<String>) -> ActionInfo {
         let mut targets: Vec<String> = self.channels.iter().map(|c| c.target.label()).collect();
         targets.sort();
         targets.dedup();
@@ -1009,10 +1009,15 @@ impl Session {
     // ----- actions ------------------------------------------------------
 
     fn action_index(&self, name: &str) -> Result<usize, CommandError> {
+        self.action_index_in("action", name)
+    }
+
+    /// The action called `name`, or an error on `field`.
+    pub(super) fn action_index_in(&self, field: &str, name: &str) -> Result<usize, CommandError> {
         self.actions.iter().position(|a| a.name == name).ok_or_else(|| {
             let names = self.action_names();
             CommandError::invalid_with(
-                "action",
+                field,
                 format!("no action named '{name}'"),
                 if names.is_empty() {
                     "an action in the session (there are none)".to_string()

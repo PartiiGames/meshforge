@@ -152,10 +152,12 @@ skinned.glb backpack.glb -o backpack_skinned.glb`), the library
 (`meshforge::weights::{auto_weights, transfer_weights}`) or the runtime
 (`meshforge.autoWeights`, `meshforge.transferWeights`). Weights are
 edited like Blender's vertex groups: `weights_normalize`, `weights_limit`,
-`weights_clean`, `weights_smooth` and `vertex_group_assign` /
+`weights_clean`, `weights_adjust`, `weights_mirror`, `weights_smooth` and `vertex_group_assign` /
 `vertex_group_remove_from` (a joint is a group; `vertex_group_add` makes a
 weight layer; `vertex_group_assign` with `skeleton` rigs a prop to one
-joint).
+joint). `constraint_add` puts live constraints on joints (`ik`, `copy_*`,
+`limit_*`, `damped_track`, `track_to`, `stretch_to`, `child_of`);
+`constraint_bake` turns them into a keyframed action before a glTF export.
 
 ## Working on meshforge
 

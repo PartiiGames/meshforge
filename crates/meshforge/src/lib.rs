@@ -46,6 +46,7 @@ pub mod attr;
 pub mod bake;
 #[cfg(feature = "command")]
 pub mod command;
+pub mod constraints;
 #[cfg(feature = "face")]
 pub mod face;
 #[cfg(feature = "gpu")]

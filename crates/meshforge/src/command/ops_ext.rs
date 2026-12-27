@@ -474,6 +474,7 @@ impl Session {
             }
             scene.actions = actions;
         }
+        warnings.extend(self.live_constraints_warning(&idxs_for_clip));
         let clip = if pose_clip {
             Some(self.pose_clip(&idxs_for_clip, &skel_map, &mut warnings)?)
         } else {

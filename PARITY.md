@@ -67,8 +67,12 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | shape keys: add (basis, mix, from another object), value / slider / mute / relative-to, apply, remove, mirror by position | works |
 | Rigging | weight editing: normalize all (with locked joints), limit total, clean (keep single), smooth (all joints or one group, within a selection); vertex groups by hand: assign (replace / add / subtract), remove from, remove; weight layers (groups no joint deforms): add, rename, assign, smooth, clean, remove; binding an unskinned prop to one joint | works |
-| Rigging | more weight tools: mirror, invert, levels, quantize, gradient, smooth expand/contract, renaming a joint's group per object, weight-paint brushes | missing |
-| Rigging | constraints (IK, copy/track/limit) | missing |
+| Rigging | weight mirror (swap, or copy one side; left and right joints by name), invert, levels, quantize | works |
+| Rigging | more weight tools: gradient, smooth expand/contract, mirror by topology, renaming a joint's group per object, weight-paint brushes | missing |
+| Rigging | constraints on joints: copy location / rotation / scale / transforms, limit location / rotation / scale, damped track, track to, stretch to, child of; influence, world / pose / local space, joint, point or object targets | works |
+| Rigging | inverse kinematics: two joints in closed form with a pole, longer chains with per-joint angle limits and optional stretch | works |
+| Rigging | bake constraints into an action (exports to glTF) | works |
+| Rigging | more constraints: keyed influence (IK/FK switching), constraints on objects, spline IK, transformation, limit distance, floor, maintain volume, armature, action, drivers | missing |
 | Animation | keyframes on joints (TRS), object transforms and shape-key weights; linear, step and cubic; named actions; sample an action onto the mesh | works |
 | Animation | glTF export and import of skins, morph targets (position and normal offsets) and animations, lossless round trip | works |
 | Animation | NLA (action strips, blending), drivers, F-curve modifiers, Bezier handles you place yourself | missing |

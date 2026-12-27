@@ -12,7 +12,7 @@
 //! Schema only (the grammar checks types, not bounds).
 
 use super::schema::{
-    op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
+    op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, CONSTRAINT_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
     CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, LATTICE_POINT_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, TRS_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
@@ -192,6 +192,19 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "modifier[]" => array(json!({"$ref": "#/$defs/modifier"}), None, None),
         "modifier keys" => json!({"type": "object"}),
         "recipe" => json!({"type": "object"}),
+        "constraint" | "constraint keys" => json!({"$ref": "#/$defs/constraint"}),
+        "joint limits" => json!({
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "x": type_schema("number[2]", &plain),
+                    "y": type_schema("number[2]", &plain),
+                    "z": type_schema("number[2]", &plain),
+                },
+                "additionalProperties": false,
+            },
+        }),
         "sewing_pattern" => json!({"type": "object", "required": ["panels", "seams"]}),
         "band_shape" => json!({"type": "object", "minProperties": 1, "maxProperties": 1}),
         "joint rotations" => json!({
@@ -305,6 +318,7 @@ pub fn json_schema() -> Value {
     let mut defs = json!({
         "command": {"oneOf": available_ops().map(|s| op_schema_with(s, true)).collect::<Vec<_>>()},
         "modifier": {"oneOf": modifiers},
+        "constraint": object_schema(CONSTRAINT_FIELDS, &[]),
         "selector": {"oneOf": selectors(SELECTOR_KEYS, false)},
         "edge_selector": {"oneOf": selectors(EDGE_SELECTOR_KEYS, true)},
     });
@@ -616,7 +630,8 @@ impl Gbnf {
             }
             "modifier" => "modifier".into(),
             "modifier[]" => "modifier-list".into(),
-            "modifier keys" | "recipe" | "sewing_pattern" | "band_shape" => "json-object".into(),
+            "modifier keys" | "recipe" | "sewing_pattern" | "band_shape" | "constraint"
+            | "constraint keys" => "json-object".into(),
             "joint transforms" => {
                 let members = self.members("trs", TRS_FIELDS);
                 let obj = self.object("trs", &members);

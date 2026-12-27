@@ -744,6 +744,50 @@ fn edit_ops_hash() -> u64 {
     h
 }
 
+/// Rig constraints of every type on a robot arm and a second chain, on top
+/// of a keyed action, then baked and sampled: FNV-1a 64 over the shown
+/// positions live and baked. f64 sums, sqrt and libm trigonometry: native
+/// and wasm32 agree.
+#[cfg(feature = "command")]
+fn rig_constraints_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"base","head":[0,0,0]},{"name":"upper","parent":"base","head":[0,1,0]},{"name":"lower","parent":"upper","head":[0,2,0.1]},{"name":"hand","parent":"lower","head":[0,3,0]},{"name":"ctrl","parent":"base","head":[1.2,1.5,0.4]},{"name":"t0","parent":"base","head":[-1,0,0]},{"name":"t1","parent":"t0","head":[-1.5,0.3,0]},{"name":"t2","parent":"t1","head":[-2,0.5,0]},{"name":"t3","parent":"t2","head":[-2.5,0.6,0]},{"name":"t4","parent":"t3","head":[-3,0.5,0]},{"name":"a","parent":"base","head":[0,0,2]},{"name":"b","parent":"base","head":[1,0,2]},{"name":"c","parent":"base","head":[2,0,2]},{"name":"d","parent":"base","head":[3,0,2]}]},{"op":"create_primitive","kind":"cube","name":"m","size":3},{"op":"subdivide","object":"m","levels":2},{"op":"auto_weights","objects":["m"],"skeleton":"rig"},{"op":"constraint_add","object":"m","joint":"hand","constraint":{"type":"ik","target":"ctrl","pole":[0,2,3],"pole_angle":20}},{"op":"constraint_add","object":"m","joint":"t4","constraint":{"type":"ik","target":[-1.2,1.4,0.6],"chain_length":4,"iterations":60,"limits":{"t1":{"x":[-40,40],"y":[0,0],"z":[-90,30]},"t2":{"z":[-60,60]}}}},{"op":"constraint_add","object":"m","joint":"a","constraint":{"type":"copy_transforms","target":"ctrl","space":"local","influence":0.4}},{"op":"constraint_add","object":"m","joint":"a","constraint":{"type":"limit_rotation","x":[-10,10],"y":[-5,20],"z":[-3,3]}},{"op":"constraint_add","object":"m","joint":"b","constraint":{"type":"damped_track","target":"hand","track_axis":"-z","influence":0.7}},{"op":"constraint_add","object":"m","joint":"b","constraint":{"type":"copy_location","target":"a","axes":["x","z"],"offset":true,"space":"pose"}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"track_to","target":"lower"}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"stretch_to","target":"hand","bulge":0.5}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"limit_scale","x":[0.8,1.2],"y":[0.5,1.5]}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"child_of","target":"ctrl","use_scale":false}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"copy_rotation","target":"b","mix":"add","influence":0.5}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"copy_scale","target":"c","power":0.5}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"limit_location","y":[0,1]}},{"op":"keyframe","action":"go","skeleton":"rig","frame":0,"joints":{"ctrl":{"translation":[0,0,0],"euler":[0,0,0]},"base":{"euler":[0,0,0]}}},{"op":"keyframe","action":"go","skeleton":"rig","frame":10,"joints":{"ctrl":{"translation":[-0.9,0.6,0.8],"euler":[30,50,-20]},"base":{"euler":[5,40,10]}}},{"op":"constraint_bake","object":"m","action":"baked","from":"go"},{"op":"sample_action","action":"go","frame":7}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |s: &meshforge::command::Session| {
+        for x in s.preview_buffers("m", false).unwrap().positions {
+            assert!(x.is_finite());
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    };
+    add(&s);
+    let out = s.apply_json(r#"[{"op":"constraint_remove","object":"m","all":true},{"op":"sample_action","action":"baked","frame":7}]"#);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    add(&s);
+    h
+}
+
+/// `weights_adjust` and `weights_mirror` on a subdivided cube weighted by
+/// position boxes: FNV-1a 64 over the skin weights (joint, weight bits).
+#[cfg(feature = "command")]
+fn rig_weights_mirror_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"mid","head":[0,0,0]},{"name":"arm_l","parent":"mid","head":[1,0,0]},{"name":"arm_r","parent":"mid","head":[-1,0,0]}]},{"op":"create_primitive","kind":"cube","name":"m","size":4},{"op":"subdivide","object":"m","levels":3},{"op":"vertex_group_assign","object":"m","group":"mid","skeleton":"rig"},{"op":"vertex_group_assign","object":"m","group":"arm_l","weight":0.9,"select":{"in_box":{"min":[0.6,-9,-9],"max":[9,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","factor":0.6,"repeat":3},{"op":"weights_adjust","object":"m","group":"arm_l","offset":-0.05,"gain":1.3,"normalize":true},{"op":"weights_mirror","object":"m","from":"positive"},{"op":"weights_adjust","object":"m","steps":50,"normalize":true}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let w = s.object("m").unwrap().mesh.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -764,6 +808,16 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "rig/weights".to_string(),
         run: Box::new(rig_weights_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "rig/constraints".to_string(),
+        run: Box::new(rig_constraints_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "rig/weights_mirror".to_string(),
+        run: Box::new(rig_weights_mirror_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -1054,6 +1108,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Weight editing on the auto-weighted leg, then posed (rig-weights;
     // native with and without rayon and wasm32 agree).
     ("rig/weights", 0xaf76120fcaffdc45, 0xaf76120fcaffdc45),
+    // Every rig constraint, live and baked, on a keyed two-chain rig
+    // (constraints): native with and without rayon and wasm32 agree.
+    ("rig/constraints", 0xd6829a8ee3b1ee9b, 0xd6829a8ee3b1ee9b),
+    // Weight levels, quantize and mirror (constraints): the same.
+    ("rig/weights_mirror", 0, 0),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.

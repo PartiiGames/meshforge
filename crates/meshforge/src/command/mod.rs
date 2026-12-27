@@ -23,6 +23,8 @@ mod asset_cmd;
 mod bake_cmd;
 mod budget;
 mod checkpoints;
+mod constraint_cmd;
+mod constraint_types;
 mod contact_geo;
 mod edit_cut;
 mod edit_dissolve;
@@ -84,6 +86,8 @@ mod tests_checkpoints;
 mod tests_cloth;
 #[cfg(test)]
 mod tests_cloth_moving;
+#[cfg(test)]
+mod tests_constraints;
 #[cfg(test)]
 mod tests_cut;
 #[cfg(test)]
@@ -150,9 +154,12 @@ mod types;
 mod uv_cmd;
 
 pub use anim_cmd::SessionAction;
+use anim_cmd::{NamedChannel, NamedTarget};
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
+pub use constraint_cmd::{JointConstraint, MAX_BAKE_SAMPLES, MAX_BAKE_WORK, MAX_CONSTRAINTS};
+pub use constraint_types::*;
 pub use hair_cmd::{HairKind, HairObject};
 pub use pose_cmd::ObjectPose;
 pub use preview::{preview_buffers, preview_buffers_view, PreviewBuffers};
@@ -475,9 +482,9 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
-        Saved::Pose { pose, .. } => pose
-            .as_ref()
-            .map_or(64, |p| (p.rotations.len() + p.joints.len()) * 64 + 64),
+        Saved::Pose { pose, .. } => pose.as_ref().map_or(64, |p| {
+            (p.rotations.len() + p.joints.len()) * 64 + p.constraints.len() * 512 + 64
+        }),
         Saved::ShapeKeys { keys, .. } => keys.len() * 96 + 64,
         Saved::Actions(a) => a.iter().map(SessionAction::approx_bytes).sum::<usize>() + 64,
         Saved::Scene { bytes, .. } => *bytes,
@@ -1796,6 +1803,7 @@ impl Session {
         });
         // Boolean modifiers follow their operand.
         self.rename_operands(tx, &object, &name);
+        self.rename_constraint_targets(tx, &object, &name);
         let mut res = self.base_result(op, idx);
         // Under the old name the object is gone, under the new one it is
         // new: a viewer drops the old mesh and draws the new one.
@@ -4669,9 +4677,56 @@ impl Session {
                 frame,
             } => self.sample_action(tx, op, action, time, frame),
             Command::DeleteAction { action } => self.delete_action(tx, op, action),
+            Command::ConstraintAdd {
+                object,
+                skeleton,
+                joint,
+                constraint,
+                name,
+                index,
+            } => self.constraint_add(tx, op, object, skeleton, joint, constraint, name, index),
+            Command::ConstraintSet {
+                object,
+                skeleton,
+                name,
+                set,
+                rename,
+                index,
+            } => self.constraint_set(tx, op, object, skeleton, name, set, rename, index),
+            Command::ConstraintRemove {
+                object,
+                skeleton,
+                name,
+                all,
+            } => self.constraint_remove(tx, op, object, skeleton, name, all.unwrap_or(false)),
+            Command::ConstraintBake {
+                object,
+                skeleton,
+                action,
+                from,
+                start,
+                end,
+                step,
+                fps,
+                remove,
+            } => self.constraint_bake(
+                tx,
+                op,
+                object,
+                skeleton,
+                action,
+                from,
+                start,
+                end,
+                step,
+                fps,
+                remove.unwrap_or(false),
+            ),
             c @ (Command::WeightsNormalize { .. }
             | Command::WeightsLimit { .. }
             | Command::WeightsClean { .. }
+            | Command::WeightsAdjust { .. }
+            | Command::WeightsMirror { .. }
             | Command::WeightsSmooth { .. }
             | Command::VertexGroupAdd { .. }
             | Command::VertexGroupRename { .. }
@@ -5017,6 +5072,7 @@ impl Session {
                 QueryItem::Bbox => {
                     (q.bbox, q.cage_bbox) = object_bboxes(o);
                     q.pose = self.pose_info(o);
+                    q.constraints = self.constraints_info(o);
                     q.shape_keys = self.shape_keys_info(o);
                     res.warnings.extend(self.pose_unshown_warning(o));
                 }
@@ -5268,7 +5324,17 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Screw { object, .. } => Some(object),
         Command::Pose {
             object, skeleton, ..
+        }
+        | Command::ConstraintAdd {
+            object, skeleton, ..
+        }
+        | Command::ConstraintSet {
+            object, skeleton, ..
+        }
+        | Command::ConstraintRemove {
+            object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
+        Command::ConstraintBake { action, .. } => Some(action),
         Command::ShapeKeyAdd { object, .. }
         | Command::ShapeKeySet { object, .. }
         | Command::ShapeKeyApply { object, .. }
@@ -5277,6 +5343,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::WeightsNormalize { object, .. }
         | Command::WeightsLimit { object, .. }
         | Command::WeightsClean { object, .. }
+        | Command::WeightsAdjust { object, .. }
+        | Command::WeightsMirror { object, .. }
         | Command::WeightsSmooth { object, .. }
         | Command::VertexGroupAdd { object, .. }
         | Command::VertexGroupRename { object, .. }

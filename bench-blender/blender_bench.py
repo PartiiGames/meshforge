@@ -3583,6 +3583,11 @@ import rig_weights_bench  # noqa: E402
 OPS.update(rig_weights_bench.OPS)
 GENERATORS.update(rig_weights_bench.GENERATORS)
 
+# Rig constraint rows (bench-blender/rig_constraints_bench.py).
+import rig_constraints_bench  # noqa: E402
+
+OPS.update(rig_constraints_bench.OPS)
+
 # Weld, Smooth and Cast modifier rows (bench-blender/mod_weld_bench.py).
 import mod_weld_bench  # noqa: E402
 

@@ -63,6 +63,9 @@ function tsType(f, indent) {
     case 'base64': return 'string';
     case 'modifier': return 'Modifier';
     case 'modifier[]': return 'Modifier[]';
+    case 'constraint': return 'Constraint';
+    case 'constraint keys': return 'Partial<Constraint>';
+    case 'joint limits': return 'Record<string, { x?: [number, number]; y?: [number, number]; z?: [number, number] }>';
     case 'modifier keys': return 'ModifierKeys';
     case 'recipe': return 'Record<string, unknown>';
     case 'band_shape': return '{ oval: [number, number] } | { curve: Array<[number, number]> }';
@@ -189,6 +192,8 @@ function render(s) {
   }
   t += `  /** A modifier object (see add_modifier). */\n  export type Modifier =\n${mods.map((n) => `    | ${n}`).join('\n')};\n`;
   t += `  /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */\n  export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };\n`;
+  // Constraints.
+  t += `  /** ${s.constraint.doc} */\n  export interface Constraint {\n${fieldLines(s.constraint.fields, 2)}  }\n`;
   // Selectors.
   const sels = [];
   for (const k of s.selector.exactly_one_of) {
@@ -277,8 +282,8 @@ const API = `declare module "meshforge" {
     skeleton?: { name: string; joints: number; tips?: string[] };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
-    /** weights_normalize, weights_limit, weights_clean, weights_smooth, vertex_group_*: what changed; max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
-    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
+    /** weights_normalize, weights_limit, weights_clean, weights_adjust, weights_mirror, weights_smooth, vertex_group_*: what changed (unmatched: vertices weights_mirror found no partner for); max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
+    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; unmatched?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
@@ -297,6 +302,8 @@ const API = `declare module "meshforge" {
     shape_keys?: { keys: { name: string; value: number; relative_to?: string; slider: [number, number]; mute?: true; max_offset: number; moved_vertices: number }[]; blend_max_offset: number; mirrored?: number; unmatched?: number };
     /** keyframe, sample_action, delete_action, import_gltf: the action (time and posed from sample_action; actions lists every action). */
     action?: { name: string; fps: number; duration: number; channels: number; keys: number; targets: string[]; time?: number; posed?: string[]; actions: string[] };
+    /** constraint_add, constraint_set, constraint_remove, query of an object: its rig constraints (order: names as they run; joints: world positions now; distance: what an ik misses its target by). */
+    constraints?: { skeleton: string; list: { name: string; joint: string; constraint: Constraint; distance?: number; iterations?: number }[]; order: string[]; joints: Record<string, Vec3>; objects?: string[] };
     /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
     hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */

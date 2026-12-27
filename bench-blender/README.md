@@ -1439,6 +1439,32 @@ limit and clean follow rules both sides document, so they are judged
 (match: 1e-5); smooth uses different formulas (ours: `(1 - factor) x own +
 factor x neighbour mean` per pass), so its difference is reported.
 
+## Rig constraints (`rig_constraints_bench.py`, phase `rig-constraints`)
+
+Copies of a small mechanical rig on one skeleton, its root and control
+joints keyed (the module tables are the same in
+`crates/meshforge-bench/src/rig.rs` and the Python file). Joints have
+unrotated rests on both sides, so poses compare directly.
+
+- `rig_constraints_eval`: every constraint type but `ik`, 32 rigs (384
+  joints, 352 constraints), 60 frames.
+- `rig_ik_two_bone`: 64 two-bone arms with a moving target and pole.
+- `rig_ik_chain`: 16 chains of 8 joints.
+- `rig_bake`: the first rig baked to an action.
+
+Ours is the `constraint_bake` command in every row (JSON in, every frame
+sampled, solved and keyed). Blender's is `scene.frame_set` over the same
+frames for the first three (it evaluates and keeps nothing, so it does
+less) and `bpy.ops.nla.bake` with visual keying for `rig_bake`.
+
+Quality: a marker tetrahedron per constrained joint at 4 frames, moved by
+the joint (rotation included for the constraint rows; positions only for
+`ik`, whose roll conventions differ), compared as a mesh. An 8-joint
+chain has many solutions, so `rig_ik_chain` compares the tips.
+`extra.tip_error_max` is the largest distance from tip to target over all
+frames, per side. Blender's `ik` sits on the bone whose tail reaches the
+target; ours on the joint there.
+
 ## Weld, Smooth and Cast modifiers (`mod_weld_bench.py`, phase `mod-weld`)
 
 These rows put one modifier on a fresh object and time the evaluated

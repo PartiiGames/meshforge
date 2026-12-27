@@ -13,6 +13,24 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Rig constraints and inverse kinematics** (`constraint_add`,
+  `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
+  copy location / rotation / scale / transforms, limit location / rotation
+  / scale, damped track, track to, stretch to, child of, and `ik`, on the
+  joints of a skinned object, with influence, world / pose / local space
+  and joint, point or object targets. They run on top of the pose in
+  dependency order; loops are refused by name. Two-joint `ik` is closed
+  form with a pole; longer chains take per-joint angle limits and optional
+  stretch, and an unreachable target gives a straight chain.
+- **`constraint_bake`** samples constrained joints over a frame range into
+  a plain keyframed action, which exports to glTF. `export_glb` warns when
+  live constraints would be lost.
+- **`weights_adjust`** (levels, invert, quantize) and **`weights_mirror`**
+  (swap or copy the sides of a symmetric mesh, left joints becoming right
+  ones by name); library `skin_edit::{adjust_weights, mirror_weights,
+  mirror_layer, flip_joint_name}`.
+- New determinism pins `rig/constraints` and `rig/weights_mirror`; every
+  existing pin is unchanged.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

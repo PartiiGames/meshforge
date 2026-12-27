@@ -127,6 +127,7 @@ through JSON commands. The same contract works natively
 | `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` (`waist_inset`, `crossings`, `crossings_complete`, `neck_stretch`: tshirt; the cap gives `crossings` and `neck_stretch` 0 and leaves `crossings_complete` out), and for `cap` `edges` (`{"panel.edge": [vertex ids]}`) and `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `shape_keys` | `shape_key_*`: `{keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}` (`shape_key_mirror` adds `mirrored`, `unmatched`) |
 | `action` | `keyframe`, `sample_action`, `delete_action`, `import_gltf`: `{name, fps, duration, channels, keys, targets, actions}` (`sample_action` adds `time`, `posed`) |
+| `constraints` | `constraint_add`, `constraint_set`, `constraint_remove`: `{skeleton, list, order, joints, objects?}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `hull` | `convex_hull`: `{object, hull_vertices, triangles, faces, interior_points}` (`triangles` before `join_triangles`, `faces` after) |
@@ -3720,7 +3721,7 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
 
-### weights_normalize / weights_limit / weights_clean / weights_smooth
+### weights_normalize / weights_limit / weights_clean / weights_adjust / weights_mirror / weights_smooth
 
 Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after `auto_weights`, `transfer_weights`, an import, or weights
@@ -3748,6 +3749,19 @@ same bits on every target, with or without threads.
   `keep_single` keeps each vertex's largest weight when all would go;
   `normalize` scales what is left to sum to 1. Vertices left with no
   weight do not follow the skeleton: the result warns.
+- `weights_adjust`: Levels, Invert and Quantize, in that order: `(weight +
+  offset) x gain` clamped to 0..1, `1 - weight` with `invert`, rounding to
+  `steps` equal steps. Without `group` it changes the weights each vertex
+  has; with a joint as `group`, a vertex without it counts as 0 (inverting
+  fills it), except where 8 other joints leave no place (`skipped`).
+  `invert` needs a `group`.
+- `weights_mirror`: each vertex takes the weights of the vertex at its
+  mirrored position across `axis` = 0 (within `tolerance`), left joints
+  becoming right ones by name (`arm_l` / `arm_r`, `hand.L`, `LeftArm`). The
+  two sides swap; `from` (`positive` or `negative`) copies that side to the
+  other instead and makes the vertices on the plane symmetric. Vertices
+  without a partner stay (`unmatched`, warned). `group` mirrors one weight
+  layer; joints are always mirrored together.
 - `weights_smooth`: each of `repeat` passes sets every chosen vertex's
   weight to `(1 - factor) x its own + factor x the mean of its edge
   neighbours'` (a neighbour without the joint counts 0), all vertices
@@ -3775,6 +3789,14 @@ same bits on every target, with or without threads.
 
 ```json
 {"op":"weights_clean","object":"arm","threshold":0.01,"keep_single":true}
+```
+
+```json
+{"op":"weights_adjust","object":"arm","group":"lower","gain":1.2,"normalize":true}
+```
+
+```json
+{"op":"weights_mirror","object":"arm","from":"positive"}
 ```
 
 The arm has 108 vertices, so each result reads `"weights":{"vertices":108,"changed":...,"removed":...,"added":...,"max_influences":2,"unnormalized":0,"unweighted":0}`.
@@ -3986,6 +4008,102 @@ and `pose` for the first posed object. `query` without `object` lists
 `actions`. Renaming an object or shape key moves its channels with it;
 channels on deleted objects are skipped with a warning when sampled.
 `export_glb` writes actions as glTF animations, `import_gltf` reads them.
+
+### constraint_add / constraint_set / constraint_remove / constraint_bake
+
+Rig constraints move joints by rule: a hand reaches a target (`ik`), a
+turret follows a joint (`damped_track`), a door stops at its hinge
+(`limit_rotation`). They are stored on the object with its pose and run on
+top of it whenever it is shown, after its keys or `pose` rotations;
+the mesh, the weights and the bind pose never change. `constraint_add`
+puts one on `joint` of a skinned `object`, or of every object bound to
+`skeleton` (a machine and its cover) in one undo step.
+
+```json
+{"op":"constraint_add","skeleton":"arm_rig","joint":"lower_end","constraint":{"type":"ik","target":[0,1.2,0.9],"chain_length":2,"pole":[0,1,-2]},"name":"reach"}
+```
+
+`constraint` holds `type`, `influence` (0 to 1, default 1), `mute`, and
+the type's own keys (another key is an error):
+
+| type | what it does | keys |
+|---|---|---|
+| `copy_location` | takes the target's position | `axes`, `invert`, `offset` (adds to its own), `space`, `target_space` |
+| `copy_rotation` | takes the target's rotation | `axes`, `invert`, `mix` (`replace`, `add`, `before`, `after`), `space`, `target_space` |
+| `copy_scale` | takes the target's scale | `axes`, `power`, `uniform`, `offset` (multiplies its own), `space`, `target_space` |
+| `copy_transforms` | takes all three | `mix` (`replace`, `before`, `after`), `space`, `target_space` |
+| `limit_location`, `limit_rotation`, `limit_scale` | keeps `x`, `y`, `z` within `[min, max]` (rotation: Euler degrees) | `x`, `y`, `z`, `space` |
+| `damped_track` | turns `track_axis` to the target by the shortest way | `track_axis` (default `y`) |
+| `track_to` | turns `track_axis` to the target with `up_axis` kept towards `up` | `track_axis`, `up_axis` (default `z`), `up` (default `[0,1,0]`) |
+| `stretch_to` | turns `track_axis` to the target and stretches to reach it | `track_axis`, `rest_length` (default: the distance in bind pose), `bulge` (1 keeps the volume, 0 the width) |
+| `child_of` | follows the target like a parent | `inverse` (`keep`: the joint stays where it is now; `none`), `use_location`, `use_rotation`, `use_scale` |
+| `ik` | turns the `chain_length` joints above it (default 2, 0: up to the root) so that it reaches the target | `chain_length`, `pole` or `pole_object`, `pole_angle`, `limits`, `max_stretch`, `iterations`, `tolerance` |
+
+**Targets.** `target` is a joint of the same skeleton or a world point
+(`target_euler` gives the point a rotation); `target_object` is another
+object, by the centre of its box carried by its keyed transform. It
+follows `rename_object`; while the object is missing the constraint does
+nothing.
+
+**Spaces.** `world`; `pose` (the skeleton's, before the object's own
+transform); `local` (relative to the bind pose under the posed parent:
+zero when the joint is at rest). The default is `world`, and `local` for
+`limit_rotation` and `limit_scale`.
+
+**Order.** A joint is solved after its parent, after the joints its
+constraints aim at and after every chain that turns it; one joint's
+constraints run in list order (`index` places one). Loops are refused with
+the joints that make them, and so are two `ik` chains that share a joint.
+The reply's `order` lists the constraints as they run.
+
+**Inverse kinematics.** Put `ik` on the joint that should arrive (the
+hand, not the forearm). Two joints without limits are solved in closed
+form; longer or limited chains by damped least squares, starting from the
+pose, at most `iterations` steps (default 100) or to `tolerance` (default
+1e-5 of the chain's length). `pole` is a joint or point the chain bends
+towards. `limits` gives Euler ranges in degrees, relative to bind, per
+chain joint: `{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}` is a hinge. A
+target out of reach gives a straight chain pointing at it, or, with
+`max_stretch` above 1, joints moved apart up to that factor. The reply
+has the `distance` left.
+
+```json
+{"op":"constraint_set","skeleton":"arm_rig","name":"reach","set":{"influence":0.8}}
+```
+
+`constraint_set` changes only the keys in `set` (the type stays), can
+`rename` the constraint and move it to `index`.
+
+glTF has no constraints, and `export_glb` warns while there are some.
+`constraint_bake` samples the constrained joints from frame `start`
+(default 0) to `end` (default: the last key of `from`) every `step`
+frames and writes a plain action with linear joint keys; `from` is the
+action they run on (without it, the pose now). Channels that stay at rest
+are left out, `from`'s object and shape-key channels are copied, and
+`"remove":true` takes the constraints off, so that sampling the new action
+does not apply them twice.
+
+```json
+{"op":"constraint_bake","skeleton":"arm_rig","action":"wave_reach","from":"wave","remove":true}
+```
+
+```json
+[
+  {"op":"constraint_add","object":"arm","joint":"lower","constraint":{"type":"limit_rotation","x":[0,40]}},
+  {"op":"constraint_remove","object":"arm","name":"limit_rotation_lower"}
+]
+```
+
+Result: `constraints` `{skeleton, list: [{name, joint, constraint,
+distance?, iterations?}], order, joints, objects?}`; `joints` has the
+world positions now of the constrained joints and their chains. `query`
+of an object lists its constraints too. `constraint_bake` returns
+`action`. Joints under an unevenly scaled parent can be sheared, which no
+action can store: the bake warns with the largest error. A bake of more
+than 4,194,304 joint samples (frames x joints), or too many solver steps,
+is refused with `budget_exceeded`.
+Errors: `invalid_argument` on `constraint.<key>` (or `set.<key>`), with
+the joints or keys that would work.
 
 ### cloth_simulate
 
