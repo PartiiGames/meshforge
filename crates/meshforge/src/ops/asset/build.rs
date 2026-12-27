@@ -57,6 +57,8 @@ pub(crate) struct Builder {
     grain: bool,
     /// Per face: a tone its colour is multiplied by.
     tone: Vec<f32>,
+    /// Per face: which shell it belongs to.
+    face_shell: Vec<u32>,
     /// Per vertex: painted shading (missing: 1).
     shade: Vec<f32>,
     /// Per face: its corners' own normals (foliage).
@@ -108,6 +110,7 @@ impl Builder {
         self.uvs.push(uv);
         self.face_tags.push(self.cur_tags);
         self.face_mat.push(self.cur_mat);
+        self.face_shell.push(self.shells as u32);
         self.tone.push(1.0);
         self.normals.push(None);
     }
@@ -432,15 +435,35 @@ impl Builder {
             let (off, _) = self.board();
             let f0 = self.faces.len();
             self.loft(&[lift(y0, 0.0), lift(y1 - c * rx.min(rz), 0.0), lift(y1, c)]);
-            // Straight grain along the board on its top and bottom.
-            for f in f0..self.faces.len() {
-                let pts: Vec<P3> = self.faces[f].iter().map(|&i| self.pos[i as usize]).collect();
-                let n = newell(&pts).map(f32::abs);
-                if n[1] > n[0].max(n[2]) {
-                    self.uvs[f] = pts.iter().map(|p| [p[0] + off[0], p[2] + off[1]]).collect();
-                }
-            }
+            self.grain_uvs(f0, [1.0, 0.0, 0.0], off);
         }
+    }
+
+    /// Lays the wood grain of the faces since `f0` along `axis` (unit),
+    /// shifted by `off` in the texture.
+    pub(crate) fn grain_uvs(&mut self, f0: usize, axis: P3, off: [f32; 2]) {
+        for f in f0..self.faces.len() {
+            let pts: Vec<P3> = self.faces[f].iter().map(|&i| self.pos[i as usize]).collect();
+            let n = newell(&pts);
+            let across = cross(axis, n);
+            // End grain has no direction: any will do.
+            let l = len3(across);
+            if l <= 0.2 * len3(n) {
+                continue;
+            }
+            let across = across.map(|x| x / l);
+            self.uvs[f] = pts
+                .iter()
+                .map(|&p| [dot(p, axis) + off[0], dot(p, across) + off[1]])
+                .collect();
+        }
+    }
+
+    /// The texture shift of the shell added last.
+    pub(crate) fn last_shift(&self) -> [f32; 2] {
+        let k = self.shells.saturating_sub(1) as f32;
+        let fr = |x: f32| x - x.floor();
+        [fr(k * 0.618_034) * 1.2, fr(k * 0.414_214) * 0.6]
     }
 
     /// A leaf card: `half` its half width and height, centred at `c`, facing `n`,
@@ -703,6 +726,83 @@ impl Builder {
             }
         }
         s
+    }
+
+    /// Squeezes the asset into `size` (base centre at the origin) along
+    /// the axes where it sticks out: extreme proportions push leaning
+    /// parts past it.
+    pub(crate) fn keep_inside(&mut self, size: P3) {
+        for k in 0..3 {
+            if size[k].is_nan() {
+                continue;
+            }
+            let (min, max) = if k == 1 {
+                (0.0, size[1])
+            } else {
+                (-0.5 * size[k], 0.5 * size[k])
+            };
+            let (lo, hi) = self
+                .pos
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
+            let tol = 1e-5 * size[k];
+            if lo >= min - tol && hi <= max + tol {
+                continue;
+            }
+            let (to0, to1) = (lo.max(min), hi.min(max));
+            let s = (to1 - to0) / (hi - lo);
+            for p in &mut self.pos {
+                p[k] = to0 + (p[k] - lo) * s;
+            }
+        }
+    }
+
+    /// Moves corners of different parts that would weld together (closer
+    /// than the finest feature) apart: the later part's corner goes a
+    /// little towards its own middle.
+    pub(crate) fn separate(&mut self) {
+        // Shell of every vertex: shells own runs of vertices, in order.
+        let mut shell = vec![0u32; self.pos.len()];
+        for (f, &s) in self.faces.iter().zip(&self.face_shell) {
+            for &v in f {
+                shell[v as usize] = s;
+            }
+        }
+        let n = self.shells;
+        let (mut mid, mut count) = (vec![[0.0f64; 3]; n], vec![0.0f64; n]);
+        for (p, &s) in self.pos.iter().zip(&shell) {
+            for k in 0..3 {
+                mid[s as usize][k] += p[k] as f64;
+            }
+            count[s as usize] += 1.0;
+        }
+        let cell = self.min_feature as f64;
+        for _ in 0..6 {
+            let key = |p: P3| p.map(|x| (x as f64 / cell).floor() as i64);
+            let mut at: std::collections::HashMap<[i64; 3], u32> =
+                std::collections::HashMap::with_capacity(self.pos.len());
+            let mut moved = false;
+            for v in 0..self.pos.len() {
+                let (p, s) = (self.pos[v], shell[v]);
+                let c = key(p);
+                let hit = (0..27).any(|i| {
+                    let q = [c[0] + i % 3 - 1, c[1] + i / 3 % 3 - 1, c[2] + i / 9 - 1];
+                    at.get(&q).is_some_and(|&o| o != s)
+                });
+                if hit {
+                    let m = mid[s as usize].map(|x| x / count[s as usize]);
+                    let d = [0, 1, 2].map(|k| m[k] - p[k] as f64);
+                    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    let t = (3.0 * cell / l.max(1e-30)).min(0.02);
+                    self.pos[v] = [0, 1, 2].map(|k| (p[k] as f64 + t * d[k]) as f32);
+                    moved = true;
+                }
+                at.entry(key(self.pos[v])).or_insert(s);
+            }
+            if !moved {
+                break;
+            }
+        }
     }
 
     /// Scales the UVs of `faces`.

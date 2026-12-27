@@ -380,7 +380,7 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         }
         let hw = 0.5 * win_w;
         // A big house keeps its windows plain: they are small on it.
-        let full = windows * floors <= 8;
+        let full = windows * floors <= 4;
         for floor in 0..floors {
             let y0 = floor as f32 * fh + sill;
             for front in [true, false] {
@@ -464,6 +464,7 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, fu
     );
     if full {
         // Shutters, folded back against the wall.
+        let bevel = std::mem::take(&mut b.bevel);
         b.part(&["windows"], WOOD);
         for q in [-1.0f32, 1.0] {
             for i in 0..2 {
@@ -476,5 +477,6 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, fu
                 slab(b, a.min(c), a.max(c), y + v * wh, y + (v + 0.09) * wh, 0.9);
             }
         }
+        b.bevel = bevel;
     }
 }

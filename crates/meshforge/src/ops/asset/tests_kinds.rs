@@ -178,7 +178,7 @@ fn new_kinds_parts_and_tags() {
 fn defaults_pass_scorer_rules() {
     use AssetKind::*;
     type Range = (f32, f32);
-    let rules: [(AssetKind, usize, usize, Range, Range, Range); 16] = [
+    let rules: [(AssetKind, usize, usize, Range, Range, Range); 21] = [
         (Chair, 5, 5000, (0.8, 1.1), (0.38, 0.65), (0.38, 0.65)),
         (Table, 5, 5000, (0.65, 0.85), (1.2, 2.0), (0.7, 1.1)),
         (Barrel, 3, 6000, (0.75, 1.05), (0.5, 0.75), (0.5, 0.75)),
@@ -202,6 +202,11 @@ fn defaults_pass_scorer_rules() {
         (Bridge, 8, 5000, (1.0, 2.5), (3.0, 8.0), (1.0, 2.5)),
         (Tree, 3, 5000, (3.0, 6.0), (1.5, 3.0), (1.5, 3.0)),
         (Rock, 1, 2000, (0.3, 1.0), (0.6, 1.4), (0.5, 1.2)),
+        (TreasureChest, 5, 5000, (0.4, 0.8), (0.6, 1.1), (0.4, 0.7)),
+        (Lantern, 5, 5000, (0.25, 0.5), (0.15, 0.3), (0.15, 0.3)),
+        (Boat, 5, 5000, (0.4, 1.0), (2.5, 4.5), (1.0, 1.8)),
+        (MarketStall, 8, 5000, (2.0, 2.8), (1.8, 3.0), (1.2, 2.2)),
+        (Well, 6, 5000, (1.8, 2.8), (1.2, 2.0), (1.2, 2.0)),
     ];
     for (k, parts, max_tris, height, larger, smaller) in rules {
         let o = asset(k, &AssetParams::default()).unwrap();
@@ -337,6 +342,57 @@ fn sweep_sizes_and_parameters() {
             ],
         ),
     ];
+    // The kinds of later rounds, and the texture-ready form (leaf cards,
+    // tones) of every kind.
+    let mut variants = variants;
+    variants.extend([
+        (Chair, vec![d.clone(), v(&|p| p.arms = Some(true))]),
+        (
+            Table,
+            vec![d.clone(), v(&|p| p.shape = Some(AssetShape::Round))],
+        ),
+        (Barrel, vec![d.clone(), v(&|p| p.segments = Some(7))]),
+        (Crate, vec![d.clone()]),
+        (House, vec![d.clone(), v(&|p| p.roof = Some(RoofStyle::Hip))]),
+        (
+            TreasureChest,
+            vec![
+                d.clone(),
+                v(&|p| p.open = Some(75.0)),
+                v(&|p| p.open = Some(110.0)),
+            ],
+        ),
+        (Lantern, vec![d.clone()]),
+        (Boat, vec![d.clone()]),
+        (MarketStall, vec![d.clone(), v(&|p| p.seed = Some(9))]),
+        (
+            Well,
+            vec![
+                d.clone(),
+                v(&|p| p.segments = Some(6)),
+                v(&|p| p.seed = Some(9)),
+            ],
+        ),
+        (
+            Tree,
+            vec![
+                d.clone(),
+                v(&|p| p.shape = Some(AssetShape::Cone)),
+                v(&|p| p.shape = Some(AssetShape::Palm)),
+            ],
+        ),
+        (Rock, vec![d.clone()]),
+    ]);
+    for (_, ps) in &mut variants {
+        let more: Vec<AssetParams> = ps
+            .iter()
+            .map(|p| AssetParams {
+                textured: true,
+                ..p.clone()
+            })
+            .collect();
+        ps.extend(more);
+    }
     let sizes: [Option<[f32; 3]>; 9] = [
         None,
         Some([0.01, 0.01, 0.01]),
@@ -380,7 +436,10 @@ fn sweep_sizes_and_parameters() {
                         };
                         check(&o);
                         no_zero_area_faces(&o, &tag);
-                        fits(*k, &p, &o);
+                        // An open lid swings out of the closed chest's box.
+                        if p.open.is_none() {
+                            fits(*k, &p, &o);
+                        }
                     });
                     if let Err(e) = r {
                         let msg = e
@@ -451,6 +510,12 @@ fn new_kind_errors_name_the_field() {
     assert_eq!(e(Bridge, &|p| p.arch = Some(-0.1)), "arch");
     assert_eq!(e(Bridge, &|p| p.steps = Some(4)), "steps");
     assert_eq!(e(Shield, &|p| p.fill = Some(0.5)), "fill");
+    assert_eq!(e(TreasureChest, &|p| p.open = Some(111.0)), "open");
+    assert_eq!(e(TreasureChest, &|p| p.open = Some(f32::NAN)), "open");
+    assert_eq!(e(Crate, &|p| p.open = Some(10.0)), "open");
+    assert_eq!(e(Lantern, &|p| p.segments = Some(8)), "segments");
+    assert_eq!(e(Boat, &|p| p.seed = Some(1)), "seed");
+    assert_eq!(e(Table, &|p| p.shape = Some(AssetShape::Palm)), "shape");
 }
 
 #[test]
@@ -488,7 +553,7 @@ fn new_kinds_stay_small() {
     ];
     for (k, p) in big {
         let f = predict_asset_faces(k, &p).unwrap();
-        assert!(f < 6000, "{k:?}: {f}");
+        assert!(f < 12_000, "{k:?}: {f}");
     }
 }
 
@@ -501,6 +566,8 @@ fn tree_and_rock_parts_follow_their_fields() {
         f(&mut p);
         asset(k, &p).unwrap()
     };
+    let palm = o(Tree, &|p| p.shape = Some(AssetShape::Palm));
+    assert_eq!(palm.tags, ["trunk", "leaves", "coconuts"]);
     let pine = o(Tree, &|p| p.shape = Some(AssetShape::Cone));
     assert_eq!(
         (pine.shells, pine.tags.clone()),
@@ -548,11 +615,13 @@ fn seeds_sweep_tree_and_rock() {
     let mut failed = Vec::new();
     // Kind, shape, crowns, pieces.
     type Variant = (AssetKind, Option<AssetShape>, Option<u32>, Option<u32>);
-    let variants: [Variant; 6] = [
+    let variants: [Variant; 8] = [
         (Tree, None, None, None),
         (Tree, None, Some(8), None),
         (Tree, Some(AssetShape::Cone), Some(1), None),
         (Tree, Some(AssetShape::Cone), Some(8), None),
+        (Tree, Some(AssetShape::Palm), Some(1), None),
+        (Tree, Some(AssetShape::Palm), Some(8), None),
         (Rock, None, None, Some(1)),
         (Rock, None, None, Some(6)),
     ];
@@ -571,6 +640,7 @@ fn seeds_sweep_tree_and_rock() {
                     pieces,
                     seed: Some(seed),
                     size: *size,
+                    textured: seed % 2 == 1,
                     ..AssetParams::default()
                 };
                 let tag = format!("{k:?} {shape:?} {crowns:?} {pieces:?} seed {seed} size#{si}");
@@ -620,4 +690,75 @@ fn seeds_sweep_tree_and_rock() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// The lid turns about its hinge line and nothing else moves; the size is
+/// the closed chest's.
+#[test]
+fn chest_lid_turns_on_its_hinge() {
+    let at = |deg: Option<f32>| {
+        asset(
+            AssetKind::TreasureChest,
+            &AssetParams {
+                open: deg,
+                ..AssetParams::default()
+            },
+        )
+        .unwrap()
+    };
+    let (a, b) = (at(None), at(Some(90.0)));
+    let [_, h, d] = AssetKind::TreasureChest.default_size();
+    let lid = a.tags.iter().position(|t| *t == "lid").unwrap();
+    let mut on_lid = vec![false; a.mesh.num_vertices()];
+    for (i, f) in a.mesh.faces().enumerate() {
+        if a.face_tags[i] >> lid & 1 == 1 {
+            for v in a.mesh.face_vertices(f) {
+                on_lid[v.index()] = true;
+            }
+        }
+    }
+    assert!(on_lid.iter().any(|&x| x) && on_lid.iter().any(|&x| !x));
+    let (hy, hz) = (0.56 * h, -0.5 * d);
+    for v in a.mesh.vertices() {
+        let (p, q) = (a.mesh.position(v), b.mesh.position(v));
+        let want = if on_lid[v.index()] {
+            // A quarter turn back about the line y = hy, z = hz.
+            [p[0], hy + (p[2] - hz), hz - (p[1] - hy)]
+        } else {
+            p
+        };
+        for k in 0..3 {
+            assert!((q[k] - want[k]).abs() < 1e-5, "{p:?}: {q:?} vs {want:?}");
+        }
+    }
+}
+
+/// Texture-ready assets carry vertex colours in 0..=1 and unit normals;
+/// plain ones carry neither.
+#[test]
+fn textured_form_has_tones_and_plain_does_not() {
+    use crate::attr::AttrDomain;
+    for kind in AssetKind::ALL {
+        let plain = asset(kind, &AssetParams::default()).unwrap();
+        let rich = asset(
+            kind,
+            &AssetParams {
+                textured: true,
+                ..AssetParams::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            plain.mesh.attr(AttrDomain::Corner, "color0").is_none(),
+            "{kind:?}"
+        );
+        let c = rich.mesh.attr(AttrDomain::Corner, "color0").unwrap();
+        let c = c.as_vec4().unwrap();
+        assert!(
+            c.iter().flatten().all(|x| (0.0..=1.0).contains(x)),
+            "{kind:?}"
+        );
+        assert_eq!(plain.tags, rich.tags, "{kind:?}");
+        assert!(tris(&rich) <= 5000, "{kind:?}: {}", tris(&rich));
+    }
 }

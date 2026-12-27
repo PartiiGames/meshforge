@@ -512,6 +512,11 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
         AssetKind::MarketStall => props::market_stall(&mut b, p)?,
         AssetKind::Well => props::well(&mut b, p)?,
     }
+    // An open lid swings out of the closed chest's box.
+    if p.open.unwrap_or(0.0) == 0.0 {
+        b.keep_inside(size);
+    }
+    b.separate();
     Ok(b.finish(p.rotate_deg, p.center))
 }
 

@@ -258,7 +258,16 @@ pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         AssetShape::Round => {
             b.plank_disc(hx, hz, h - st, h, 3, seg);
         }
-        _ => b.cuboid([-hx, h - st, -hz], [hx, h, hz]),
+        _ => {
+            for i in 0..3 {
+                let x = |k: f32| -hx + w * k / 3.0;
+                let i = i as f32;
+                b.cuboid(
+                    [x(i + if i > 0.0 { 0.01 } else { 0.0 }), h - st, -hz],
+                    [x(i + if i < 2.0 { 0.99 } else { 1.0 }), h, hz],
+                );
+            }
+        }
     }
     // Leg centres on an ellipse well inside the seat (a rect seat's four
     // legs sit near its corners).
@@ -290,7 +299,10 @@ pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     b.part(&["legs"], WOOD);
     for c in &centres {
         // Splayed out a little: the foot leans away from the seat's centre.
-        let (fx, fz) = (1.12 * c[0], 1.12 * c[1]);
+        let (fx, fz) = (
+            (1.12 * c[0]).clamp(-hx + 0.35 * lt, hx - 0.35 * lt),
+            (1.12 * c[1]).clamp(-hz + 0.35 * lt, hz - 0.35 * lt),
+        );
         b.post(&[
             ([fx, 0.0, fz], [0.34 * lt, 0.34 * lt]),
             ([c[0], h - 0.5 * st, c[1]], [0.5 * lt, 0.5 * lt]),

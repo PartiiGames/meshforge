@@ -11,7 +11,7 @@ use std::f32::consts::TAU;
 
 const BOTTLE_GLASS: AssetMaterial = AssetMaterial {
     name: "bottle_glass",
-    color: [0.75, 0.9, 0.95, 0.35],
+    color: [0.75, 0.9, 0.95, 0.22],
     metallic: 0.0,
     roughness: 0.05,
     emissive: None,
@@ -21,7 +21,7 @@ const POTION: AssetMaterial = AssetMaterial {
     color: [0.6, 0.08, 0.7, 1.0],
     metallic: 0.0,
     roughness: 0.2,
-    emissive: Some([0.25, 0.02, 0.3]),
+    emissive: Some([0.1, 0.005, 0.13]),
 };
 const STEEL: AssetMaterial = AssetMaterial {
     name: "steel",
@@ -280,27 +280,39 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     Ok(())
 }
 
-/// An axe head: a solid along x through sections `(x, half thickness in z,
-/// bottom y, top y)`.
-fn head(b: &mut Builder, sec: &[(f32, f32, f32, f32)]) {
-    let secs: Vec<Vec<[f32; 3]>> = sec
-        .iter()
-        .map(|&(x, t, y0, y1)| {
-            // Corners cut a little, so the cheeks catch the light.
-            let k = 0.35 * t;
-            vec![
-                [x, y1, -t + k],
-                [x, y1, t - k],
-                [x, y1 - k, t],
-                [x, y0 + k, t],
-                [x, y0, t - k],
-                [x, y0, -t + k],
-                [x, y0 + k, -t],
-                [x, y1 - k, -t],
-            ]
-        })
-        .collect();
-    b.loft(&secs);
+/// Half an axe head along x, from the middle of the eye at `x0` to the
+/// cutting edge at `x1`: cheeks thinning from `t` to a curved edge that
+/// flares downwards, the ground edge a shell of its own in bright steel.
+/// `y(u)` gives the bottom and top at share `u` of the way.
+fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)) {
+    let section = |u: f32, thick: f32| -> Vec<[f32; 3]> {
+        let (lo, hi) = y(u);
+        let rows = 4;
+        let at = |i: usize, s: f32| {
+            let v = i as f32 / rows as f32;
+            // The edge is an arc: its ends lie behind its middle.
+            let q = 2.0 * v - 1.0;
+            let x = x0 + (x1 - x0) * (u - 0.13 * q * q * u * u);
+            let k = if i == 0 || i == rows { 0.62 } else { 1.0 };
+            [x, lo + (hi - lo) * v, s * k * thick]
+        };
+        let mut ring: Vec<[f32; 3]> = (0..=rows).map(|i| at(i, 1.0)).collect();
+        ring.extend((0..=rows).rev().map(|i| at(i, -1.0)));
+        ring
+    };
+    b.part(&["head"], METAL);
+    let f0 = b.face_mark();
+    b.loft(&[
+        section(0.0, t),
+        section(0.24, 0.96 * t),
+        section(0.42, 0.55 * t),
+        section(0.84, 0.36 * t),
+    ]);
+    b.box_uvs(f0..b.face_mark());
+    b.part(&["head"], STEEL);
+    let f0 = b.face_mark();
+    b.loft(&[section(0.8, 0.3 * t), section(0.86, 0.33 * t), section(1.0, 0.05 * t)]);
+    b.box_uvs(f0..b.face_mark());
 }
 
 /// Axe standing on its handle, head at the top: a single head (butt at
@@ -315,34 +327,7 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let hzh = (0.4 * t).min(0.4 * d);
     let he = (0.18 * h).min(0.9 * w);
     let hb = (0.32 * h).min(1.2 * w).max(he);
-    // Half thickness of the edge, and where its bevel starts.
-    let te = 0.06 * hz;
-    let (y1, dip) = (h, 0.16 * he);
-    let (xh, sec): (f32, Vec<(f32, f32, f32, f32)>) = if double {
-        let half = [
-            (0.0, hz, h - 0.9 * he, y1 - dip),
-            (0.45, 0.55 * hz, h - he, y1 - dip),
-            (0.82, 0.36 * hz, h - 0.8 * hb, y1 - 0.3 * dip),
-            (1.0, te, h - hb, y1),
-        ];
-        let left = half.iter().rev().take(3).map(|q| (-q.0 * hx, q.1, q.2, q.3));
-        let right = half.iter().map(|q| (q.0 * hx, q.1, q.2, q.3));
-        (0.0, left.chain(right).collect())
-    } else {
-        let xs = -hx + 1.7 * t;
-        let x = |k: f32| xs + (hx - xs) * k;
-        (
-            -hx + 0.85 * t,
-            vec![
-                (-hx, 0.8 * hz, h - 0.86 * he, y1 - 1.3 * dip),
-                (-hx + 0.25 * t, hz, h - 0.92 * he, y1 - dip),
-                (xs, hz, h - 0.92 * he, y1 - dip),
-                (x(0.35), 0.52 * hz, h - 0.84 * he, y1 - 1.1 * dip),
-                (x(0.8), 0.34 * hz, h - 0.8 * hb, y1 - 0.35 * dip),
-                (hx, te, h - hb, y1),
-            ],
-        )
-    };
+    let xh = if double { 0.0 } else { -hx + 0.85 * t };
     // The handle: oval, swelling at the grip and curving forward a little.
     b.part(&["handle"], WOOD);
     let top = h - 0.02 * he;
@@ -367,8 +352,22 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     })
     .collect();
     b.loft(&secs);
-    b.part(&["head"], METAL);
-    head(b, &sec);
+    // The blade: level by the eye, flaring to `hb` high at the edge.
+    let y = |u: f32| {
+        let k = ((u - 0.24) / 0.76).max(0.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        (h - 0.95 * he - (hb - 0.95 * he) * k, h - 0.16 * he * (1.0 - k))
+    };
+    if double {
+        head(b, -0.004 * hx, -hx, hz, y);
+        head(b, 0.004 * hx, hx, 0.985 * hz, y);
+    } else {
+        head(b, xh, hx, hz, y);
+        // The poll, square behind the eye.
+        b.part(&["head"], METAL);
+        let (y0, y1) = y(0.0);
+        b.cuboid([-hx, y0 + 0.06 * he, -0.9 * hz], [xh + 0.1 * t, y1 - 0.06 * he, 0.9 * hz]);
+    }
     Ok(())
 }
 
@@ -440,9 +439,9 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     match shape {
         AssetShape::Round => {
             let m = b.mark();
-            b.plank_disc(0.94 * hx, 0.94 * hy, -hz + 0.1 * bt, -hz + bt, 5, seg);
-            face_front(b, m, yc);
-            // Boards upright.
+            // Boards upright: the disc's x turns up.
+            b.plank_disc(0.94 * hy, 0.94 * hx, -hz + 0.1 * bt, -hz + bt, 5, seg);
+            b.map_from(m, |q| [q[2], yc + q[0], q[1]]);
             b.part(&["rim"], METAL);
             let m = b.mark();
             let z1 = -hz + 1.3 * bt;
@@ -509,7 +508,9 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 let mut prof: Vec<[f32; 2]> = xs.iter().map(|&x| [x * hx, low(x) * h]).collect();
                 prof.push([c * hx, 0.97 * h]);
                 prof.push([a * hx, 0.97 * h]);
+                let f0 = b.face_mark();
                 b.prism_z(&prof, None, -hz + 0.1 * bt, -hz + bt);
+                b.grain_uvs(f0, [0.0, 1.0, 0.0], b.last_shift());
             }
             b.part(&["rim"], METAL);
             let mut loop_: Vec<[f32; 2]> = SIDE.iter().map(|q| [-q[0], q[1]]).collect();

@@ -515,7 +515,8 @@ impl Session {
                     | crate::ops::AssetKind::LampPost
                     | crate::ops::AssetKind::PotionBottle
                     | crate::ops::AssetKind::Sword
-                    | crate::ops::AssetKind::Shield => ("segments", "lower segments"),
+                    | crate::ops::AssetKind::Shield
+                    | crate::ops::AssetKind::Well => ("segments", "lower segments"),
                     crate::ops::AssetKind::House => ("windows", "lower windows or floors"),
                     crate::ops::AssetKind::Fence => ("pickets", "lower pickets or panels"),
                     crate::ops::AssetKind::Staircase => ("steps", "lower steps"),

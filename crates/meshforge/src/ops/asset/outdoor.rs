@@ -8,10 +8,10 @@ use crate::ops::ShapeError;
 
 pub(crate) const LAMP_LIGHT: AssetMaterial = AssetMaterial {
     name: "lamp_light",
-    color: [1.0, 0.85, 0.55, 1.0],
+    color: [0.6, 0.42, 0.2, 1.0],
     metallic: 0.0,
     roughness: 0.3,
-    emissive: Some([1.0, 0.75, 0.4]),
+    emissive: Some([0.9, 0.5, 0.16]),
 };
 
 /// `k` centres evenly spread over `[a, b]`.
@@ -106,6 +106,7 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 let (y0, y1) = ((0.07 + 0.015 * j) * h, (0.9 + 0.025 * j) * h);
                 let tip = (0.9 * half).min(0.1 * h);
                 let (zo, c) = (1.75 * pz, 0.35 * half);
+                let f0 = b.face_mark();
                 b.prism_z(
                     &[
                         [x - half, y0],
@@ -119,6 +120,7 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                     0.7 * pz,
                     zo,
                 );
+                b.grain_uvs(f0, [0.0, 1.0, 0.0], b.last_shift());
             }
         }
     }
@@ -265,7 +267,9 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     ];
     b.part(&["stringers"], WOOD_DARK);
     for (x0, x1) in [(-hx, -hx + st), (hx - st, hx)] {
+        let f0 = b.face_mark();
         b.prism_x(&prof, None, x0, x1);
+        b.grain_uvs(f0, super::build::norm([0.0, k, -1.0]), b.last_shift());
     }
     if rails {
         let pw = 0.8 * st;
@@ -284,6 +288,17 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
                 [xc - 0.5 * pw, top - rise, zt - 0.5 * pw],
                 [xc + 0.5 * pw, tp, zt + 0.5 * pw],
             );
+            // Balusters between them, on every other tread.
+            for i in (1..n.saturating_sub(1)).step_by(if n > 24 { 4 } else { 2 }) {
+                let z = hz - (i as f32 + 0.5) * run;
+                let u = (z - zb) / (zt - zb);
+                let y0 = (i + 1) as f32 * rise - 0.5 * tt;
+                let bw = 0.26 * pw;
+                b.post(&[
+                    ([xc, y0, z], [bw, bw]),
+                    ([xc, tb - rt + (tp - tb) * u, z], [bw, bw]),
+                ]);
+            }
             b.part(&["handrails"], WOOD_DARK);
             b.beam(
                 [xc, tb - rt, zb],
@@ -323,7 +338,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     };
     let slope = |x: f32| -2.0 * (deck - y_end) * x / (hx * hx);
     // Post intervals: even, so a post stands in the middle.
-    let ni = (2 * ((w / 3.0).round() as u32).max(1)).min(16);
+    let ni = (2 * ((w / 1.9).round() as u32).max(1)).min(16);
     let pw = (0.1 * d).min(0.12 * deck).min(0.2 * w / ni as f32);
     // Planks and beams no thicker than a post, so tilted ones stay
     // inside the size (and the end posts).

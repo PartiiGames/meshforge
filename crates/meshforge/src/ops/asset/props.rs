@@ -5,7 +5,6 @@ use super::buildings::{ROOF, STONE};
 use super::containers::{METAL, WOOD_DARK};
 use super::furniture::WOOD;
 use super::nature::{blob, Rng};
-use super::outdoor::LAMP_LIGHT;
 use super::{size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
 use crate::ops::ShapeError;
 use std::f32::consts::{PI, TAU};
@@ -29,10 +28,17 @@ const LANTERN_GLASS: AssetMaterial = AssetMaterial {
     roughness: 0.08,
     emissive: None,
 };
+const FLAME: AssetMaterial = AssetMaterial {
+    name: "flame",
+    color: [0.6, 0.2, 0.02, 1.0],
+    metallic: 0.0,
+    roughness: 0.6,
+    emissive: Some([1.0, 0.36, 0.05]),
+};
 const ROPE: AssetMaterial = plain("rope", [0.5, 0.37, 0.2], 0.95);
 const WATER: AssetMaterial = plain("water", [0.03, 0.12, 0.16], 0.08);
 const CANVAS: AssetMaterial = plain("canvas", [0.8, 0.76, 0.66], 0.95);
-const CANVAS_RED: AssetMaterial = plain("canvas_red", [0.55, 0.06, 0.05], 0.95);
+const CANVAS_RED: AssetMaterial = plain("canvas_red", [0.45, 0.035, 0.03], 0.95);
 const FRUIT: AssetMaterial = plain("fruit", [0.75, 0.16, 0.04], 0.45);
 const GREENS: AssetMaterial = plain("greens", [0.2, 0.42, 0.07], 0.6);
 
@@ -84,7 +90,7 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     b.bevel = bevel;
     b.part(&["candle"], CANVAS);
     b.lathe(&[[0.14, 0.15], [0.14, 0.5], [0.1, 0.53]], 12, false, 0.0, 0.0, 1.0, 1.0);
-    b.part(&["flame"], LAMP_LIGHT);
+    b.part(&["flame"], FLAME);
     b.lathe(
         &[[0.03, 0.51], [0.1, 0.6], [0.09, 0.69], [0.045, 0.8], [0.008, 0.9]],
         10,

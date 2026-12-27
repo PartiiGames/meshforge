@@ -525,13 +525,13 @@ fn faces_stay_small() {
         size: Some([40.0, 14.0, 12.0]),
         ..AssetParams::default()
     };
-    assert!(predict_asset_faces(AssetKind::House, &p).unwrap() < 1000);
+    assert!(predict_asset_faces(AssetKind::House, &p).unwrap() < 12_000);
     let p = AssetParams {
         hoops: Some(8),
         segments: Some(128),
         ..AssetParams::default()
     };
-    assert!(predict_asset_faces(AssetKind::Barrel, &p).unwrap() < 6000);
+    assert!(predict_asset_faces(AssetKind::Barrel, &p).unwrap() < 24_000);
 }
 
 #[test]

@@ -332,7 +332,7 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     // The lid: boards on a half ellipse from the front edge over to the
     // hinge, end panels, and arched bands over the boards.
     let lid = b.mark();
-    let (rz, ry) = (bz, h - yl - mt);
+    let (rz, ry) = (bz, h - yl - mt - 0.004 * h);
     let on = |a: f32, k: f32| {
         let (s, c) = sincos(a);
         [c * (rz + k), yl + 0.004 * h + s * (ry + k)]

@@ -3,10 +3,7 @@
   "fields": [
     {"name": "n", "layers": [{"pattern": {"type": "noise", "scale": 4, "detail": 7, "roughness": 0.62}, "levels": [0.22, 0.78]}]},
     {"name": "rid", "layers": [{"pattern": {"type": "noise", "scale": 4, "detail": 5, "roughness": 0.55, "fractal": "ridged"}, "levels": [0.2, 1.6]}]},
-    {"name": "crk", "layers": [{"pattern": {"type": "voronoi", "scale": 3, "feature": "edge", "randomness": 1.0}, "levels": [0.035, 0]}]},
-    {"name": "brk", "layers": [{"pattern": {"type": "noise", "scale": 5, "detail": 3, "roughness": 0.5}, "levels": [0.5, 0.6]}]},
-    {"name": "crack", "layers": [{"pattern": {"type": "field", "name": "crk"}}, {"pattern": {"type": "field", "name": "brk"}, "blend": "multiply"}]},
-    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "n"}}, {"pattern": {"type": "field", "name": "rid"}, "opacity": 0.35}, {"pattern": {"type": "field", "name": "crack"}, "blend": "subtract", "opacity": 0.6}]}
+    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "n"}}, {"pattern": {"type": "field", "name": "rid"}, "opacity": 0.35}]}
   ],
   "base_color": [
     {"field": "h", "ramp": [{"pos": 0, "color": "#585450"}, {"pos": 0.45, "color": "#98928c"}, {"pos": 1, "color": "#cec9c1"}]}
