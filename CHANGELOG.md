@@ -13,6 +13,41 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **`meshforge preview` draws textures** (both styles, sessions and model
+  files): base colour maps with their UV transform, wrap modes and filter,
+  times the material and vertex colour, with alpha cut-outs and blending.
+  `--style beauty` also uses the normal, roughness/metallic, occlusion and
+  emissive maps, and a material's metallic and roughness factors. Mipmaps
+  and anisotropic filtering keep tiling textures from shimmering when
+  small. PNG, JPEG and WebP; a texture that cannot be read is named in
+  `warnings`, never drawn as silent grey. Faces of double-sided materials
+  no longer count as visible back faces.
+- **`meshforge check FILE --budget prop|vehicle|animal`**: is a model ready
+  for a game? One JSON answer with a fixed list of checks (triangles, file
+  and texture size, UVs, materials, floating parts, ground, holes,
+  inside-out parts, NaN, skin weights), each with its value, limit and fix.
+  Exit 3 when a check fails. `check --schema` prints the JSON Schema.
+- **`meshforge make RECIPE -o DIR`**: from `{"kind":"barrel"}` or
+  `{"commands":[...]}` to a GLB, a far version with a quarter of the
+  triangles, a textured picture and the check result, in one call; nothing
+  changes on disk when it fails. A recipe names no file, and its work is
+  limited (faces, image pixels, bake samples, 60 seconds, 2 GB). The
+  repairs a failed check suggests were tried first: the check passes with
+  them.
+- **`asset` bridge**: an arched deck's planks now rest on its beams (one
+  curved beam a side; they hovered over straight ones), and very large
+  bridges stand on their end posts.
+- **Every command a hint suggests now parses.** A selector wrapped in
+  `faces` (`"faces":{"tag":"hoops"}`) is answered with the form that works,
+  `"select":{"tag":"hoops"}`, and no hint has `...` or `N` inside a command.
+- New in the library: `Session::part_report` (connected parts: floating,
+  open, inside out) and `Session::image`.
+- **Docs correction**: generated textures, bakes, lightmaps and cloth are the
+  same on every run and thread count of the same build, not on every machine
+  as the command reference said: between platforms (x86-64, wasm32, ARM) the
+  last bits can differ. Smooth normals in exported GLBs can also differ in
+  the last bits between native and wasm32.
+
 - **Edge slide and vertex slide** (`edge_slide`, `vertex_slide`;
   `ops::{edge_slide, vertex_slide}`): slide chains, loops or single
   vertices along the edges beside them with factor, even, flipped and
@@ -37,6 +72,22 @@ For game code written against rc.1, the short upgrade guide is
   docs always said. Topology, positions and faces away from open borders
   are unchanged. The pin `edit/ops` moved for this.
 
+- **Faster shrinkwrap project and nearest** (output bit-identical; every
+  pinned hash unchanged): the projection's BVH walk tests both children
+  of a node in one 4-lane pass (x86_64 and aarch64; a ray with a NaN, an
+  infinite origin or an axis-parallel direction keeps the one-box test),
+  tests a leaf's triangles together and does not re-test a popped node
+  while the best hit is unchanged; the target is built beside the input's
+  vertex normals, without face normals a projection on the surface with
+  no culling never reads; the nearest search measures both children's
+  boxes in one pass. Against headless Blender 5.0.1 on one VM (5 paired
+  rounds each side, Blender's 10 samples pooled): project 0.81x -> 1.21x
+  (23.5 -> 15.8 ms; Blender 19.1 ms) and nearest 1.16x -> 1.29x (67.9 ->
+  60.9 ms; Blender 78.8 ms), the branch winning 5 of 5 rounds on both.
+  Ratios vary by machine: the entry below measured 0.96x for the same
+  main code on another VM. Peak memory: project 5.0 vs Blender's 8.4 MiB
+  (the box pairs add 0.4 MiB); nearest 4.5 vs Blender's 4.0 MiB, higher
+  than Blender's and unchanged by this work.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

@@ -1,0 +1,1933 @@
+//! `meshforge make`: a recipe in, a finished game model out: the GLB, a far
+//! version, a picture and the check result. The engine of an agent's
+//! `make_model` tool. Everything is built in memory first; files are written
+//! only when all of it worked.
+//!
+//! A recipe may be written by a model from a stranger's words, so it names
+//! no file: nothing in it is read from or written to disk (`refuse_files`).
+
+use crate::check::{self, failed, Budget, Far, Repairs};
+use crate::error::{CliError, CliResult};
+use crate::hints::HintCtx;
+use crate::load::{self, Format, ModelFile};
+use crate::{render, run, Out};
+use meshforge::command::{schema, Session};
+use meshforge::io::gltf;
+use meshforge::io::image::sniff;
+use meshforge::ops::AssetKind;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fields ('meshforge ops asset' lists kinds and fields), or {\"commands\":[...]} ('meshforge ops' lists them); both take \"name\", \"budget\" and \"seed\"";
+
+fn bad(m: impl Into<String>) -> CliError {
+    CliError::command("recipe", m).hint(RECIPE_HINT)
+}
+
+// What one recipe may take. Beyond any of these: exit 1, nothing written.
+// The first three are known before the work starts; the last two stop
+// whatever the others miss.
+/// Faces of all objects together.
+const MAX_ALL_FACES: u64 = 400_000;
+/// Pixels of the images made by generate_texture, bake_* and hair_fur, and
+/// of those loaded or imported (two of 4096 x 4096).
+const MAX_PIXELS: u64 = 1 << 25;
+/// Rays of the bake_* commands (a 1024 image at 128 a pixel).
+const MAX_RAYS: u64 = 1 << 27;
+/// Time for everything, unless `--max-seconds` says otherwise.
+pub const MAX_SECONDS: u64 = 60;
+/// Resident memory, KiB (Linux only, where the process can read its own).
+const MAX_RSS_KIB: u64 = 2 << 20;
+/// Seconds for trying fixes, after the model is written.
+const TRIAL_SECONDS: u64 = 20;
+
+/// A file name from any text: letters, digits, `-` and `_`.
+fn file_name(s: &str) -> CliResult<String> {
+    let mut out = String::new();
+    for c in s.trim().chars().take(64) {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let out = out.trim_end_matches('_');
+    let refuse = |why: &str| {
+        let mut e = bad(format!(
+            "name '{}' {why}",
+            s.chars().take(64).collect::<String>()
+        ));
+        e.fields.insert("field".into(), json!("name"));
+        Err(e)
+    };
+    if out.is_empty() {
+        return refuse("has no letter a-z or digit to name the files with");
+    }
+    if out.to_ascii_lowercase().ends_with("_far") {
+        return refuse("ends in _far, which is how the far version of another model is named");
+    }
+    Ok(out.into())
+}
+
+/// A recipe kind that is an op of its own; every other kind is an `asset`.
+struct Kind {
+    kind: &'static str,
+    op: &'static str,
+    budget: &'static str,
+}
+
+/// One line per kind made by another op than `asset`. The kind's other
+/// fields go to the op as they are.
+const KINDS: &[Kind] = &[];
+
+/// The command `kind` starts as, and its default budget.
+fn route(kind: &str, table: &[Kind]) -> (Value, &'static str) {
+    match table.iter().find(|k| k.kind == kind) {
+        Some(k) => (json!({"op": k.op}), k.budget),
+        None => (json!({"op": "asset", "kind": kind}), "prop"),
+    }
+}
+
+/// Keys that name a file when their value is a string (`sweep` and `pipe`
+/// take a `path` of points).
+const FILE_KEYS: &[&str] = &["path", "uri", "url", "file", "filename", "dir", "folder"];
+
+/// Refuses a command that names a file, at any depth.
+fn refuse_files(command: usize, op: &str, at: &str, v: &Value) -> CliResult<()> {
+    let children: Vec<(String, &Value)> = match v {
+        Value::Object(o) => {
+            for (k, v) in o {
+                if v.is_string() && FILE_KEYS.contains(&k.as_str()) {
+                    let field = format!("{at}{k}");
+                    let mut e = CliError::command(
+                        "file_access",
+                        format!("command {command} ({op}): a recipe cannot use files, so \"{field}\" is refused"),
+                    )
+                    .hint(match op {
+                        "load_image" => "send the image's bytes as base64 in \"data\", or make one with {\"op\":\"generate_texture\",\"preset\":\"wood\"}",
+                        "load_font" => "send the font's bytes as base64 in \"data\", or leave font out for the built-in one",
+                        _ => "leave it out; make writes the files itself",
+                    });
+                    e.body.insert("failed_index".into(), json!(command));
+                    e.fields.insert("field".into(), json!(field));
+                    return Err(e);
+                }
+            }
+            o.iter().map(|(k, v)| (format!("{at}{k}."), v)).collect()
+        }
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (format!("{}[{i}].", at.trim_end_matches('.')), v))
+            .collect(),
+        _ => return Ok(()),
+    };
+    children
+        .into_iter()
+        .try_for_each(|(at, v)| refuse_files(command, op, &at, v))
+}
+
+/// Work a command asks for, from its fields alone: pixels made, rays shot.
+/// `objects`: how many a lightmap bake may cover.
+fn texture_work(c: &Value, objects: u64) -> (u64, u64) {
+    let n = |k: &str, or: u64| c[k].as_u64().unwrap_or(or);
+    let size = |or: u64| n("size", or);
+    match c["op"].as_str().unwrap_or("") {
+        "generate_texture" => {
+            let s = size(c["recipe"]["size"].as_u64().unwrap_or(1024));
+            (s.saturating_mul(s), 0)
+        }
+        "hair_fur" => {
+            let s = c["texture"]["size"].as_u64().unwrap_or(256);
+            (s.saturating_mul(s), 0)
+        }
+        op if op.starts_with("bake_") => {
+            let lightmap = op == "bake_lightmap";
+            let s = size(if lightmap { 512 } else { 1024 });
+            let px = n("width", s).saturating_mul(n("height", s));
+            let (images, rays) = match op {
+                "bake_lightmap" => {
+                    let named = c["objects"].as_array().map(|a| a.len() as u64);
+                    (named.unwrap_or(objects).max(1), 1 + n("bounces", 3))
+                }
+                "bake_ao" | "bake_thickness" => (1, 1),
+                _ => (1, 0),
+            };
+            let samples = if op == "bake_normal" { 1 } else { 64 };
+            let px = px.saturating_mul(images);
+            let rays = px
+                .saturating_mul(n("samples", samples))
+                .saturating_mul(rays.max(1));
+            (px, if op == "bake_curvature" { 0 } else { rays })
+        }
+        _ => (0, 0),
+    }
+}
+
+fn too_much(what: String, hint: &str) -> CliError {
+    CliError::command("too_much_work", what).hint(hint)
+}
+
+/// Refuses a recipe that lifts the limits, or asks for more texture work
+/// than [`MAX_PIXELS`] and [`MAX_RAYS`]. `index`: each command's place in
+/// the recipe as it was sent.
+fn refuse_work(commands: &[Value], index: &[usize]) -> CliResult<()> {
+    let (mut px, mut rays) = (0u64, 0u64);
+    // At most how many objects there are: what makes one names no object.
+    let made = |c: &&Value| c["object"].is_null() || c["op"] == json!("duplicate");
+    let objects = commands.iter().filter(made).count() as u64;
+    for (c, &i) in commands.iter().zip(index) {
+        let op = c["op"].as_str().unwrap_or("?");
+        let fail = |mut e: CliError| {
+            e.body.insert("failed_index".into(), json!(i));
+            Err(e)
+        };
+        if op == "set_limits" {
+            return fail(too_much(
+                format!("command {i} (set_limits): a recipe cannot change its limits"),
+                "leave set_limits out, and build with fewer faces",
+            ));
+        }
+        let (p, r) = texture_work(c, objects);
+        px = px.saturating_add(p);
+        rays = rays.saturating_add(r);
+        if px > MAX_PIXELS {
+            return fail(too_much(
+                format!("command {i} ({op}): the recipe's images have more than {MAX_PIXELS} pixels in all"),
+                "make fewer or smaller images: 512 or 1024 is plenty for a game model, and several objects can use one (set_material with \"base_color_texture\")",
+            ));
+        }
+        if rays > MAX_RAYS {
+            return fail(too_much(
+                format!("command {i} ({op}): the recipe's bakes need more than {MAX_RAYS} samples in all"),
+                "bake smaller images (\"size\") or with fewer \"samples\"",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a model whose images (loaded, imported or made) are too big
+/// together.
+fn refuse_images(glb: &[u8]) -> CliResult<()> {
+    let set = gltf::read_material_set(glb, None)
+        .map_err(|e| CliError::command("internal", format!("cannot read the model back: {e}")))?;
+    let px = set
+        .images
+        .iter()
+        .filter_map(|i| sniff(i.data.as_ref()?))
+        .fold(0u64, |n, h| {
+            n.saturating_add(u64::from(h.width) * u64::from(h.height))
+        });
+    // A generated texture is up to three images: colour, normal, and one
+    // for occlusion, roughness and metal.
+    if px > 3 * MAX_PIXELS {
+        return Err(too_much(
+            format!(
+                "the model's images have {px} pixels in all, more than {}",
+                3 * MAX_PIXELS
+            ),
+            "use smaller images: 1024 pixels a side is plenty for a game model",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a model that points to images outside it: an imported file can
+/// name them where `refuse_files` cannot see.
+fn refuse_outside_images(glb: &[u8]) -> CliResult<()> {
+    let set = gltf::read_material_set(glb, None)
+        .map_err(|e| CliError::command("internal", format!("cannot read the model back: {e}")))?;
+    match set
+        .images
+        .iter()
+        .find(|i| i.data.is_none() && i.uri.is_some())
+    {
+        None => Ok(()),
+        Some(i) => {
+            let mut e = CliError::command(
+                "file_access",
+                format!("a recipe cannot use files, and image '{}' is outside the model", i.name),
+            )
+            .hint("import a file with its images inside it (.glb), or load them with load_image \"data\" (base64)");
+            e.fields.insert("field".into(), json!("data"));
+            Err(e)
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Recipe {
+    name: String,
+    budget: Budget,
+    /// The budget as the caller gave it.
+    budget_arg: Value,
+    commands: Vec<Value>,
+    /// One `asset` made from "kind" (errors then speak of the recipe).
+    kind: bool,
+    seed: Option<Value>,
+    /// The commands as the caller sent them (errors count these).
+    sent: Vec<Value>,
+}
+
+fn budget_of(v: Option<Value>, default: &str) -> CliResult<Budget> {
+    let named = |n: &str| Budget::named(n);
+    match v {
+        None | Some(Value::Null) => Ok(named(default).expect("a known budget")),
+        Some(Value::String(s)) => named(&s).ok_or_else(|| {
+            bad(format!(
+                "budget '{s}' is not one of {}",
+                check::BUDGET_NAMES.join(", ")
+            ))
+        }),
+        Some(Value::Object(o)) => {
+            let mut limits = [None; 4];
+            for (k, v) in &o {
+                let i = ["triangles", "bytes", "texture", "materials"]
+                    .iter()
+                    .position(|x| x == k)
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "budget has no '{k}'; it takes triangles, bytes, texture, materials"
+                        ))
+                    })?;
+                limits[i] = Some(
+                    v.as_u64()
+                        .ok_or_else(|| bad(format!("budget.{k} must be a whole number")))?,
+                );
+            }
+            Ok(named(default).expect("a known budget").with(limits))
+        }
+        Some(_) => Err(bad("budget must be a name or an object of limits")),
+    }
+}
+
+fn parse(v: Value) -> CliResult<Recipe> {
+    let mut o = match v {
+        Value::Object(o) => o,
+        Value::Array(a) => Map::from_iter([("commands".to_string(), Value::Array(a))]),
+        _ => return Err(bad("the recipe must be a JSON object")),
+    };
+    let text = |o: &mut Map<String, Value>, k: &str| -> CliResult<Option<String>> {
+        match o.remove(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(_) => Err(bad(format!("\"{k}\" must be a string"))),
+        }
+    };
+    let name = text(&mut o, "name")?;
+    let budget = o.remove("budget");
+    let seed = o.remove("seed").filter(|s| !s.is_null());
+    if let Some(s) = &seed {
+        if s.as_u64().is_none_or(|n| n > u64::from(u32::MAX)) {
+            return Err(bad("\"seed\" must be a whole number from 0 to 4294967295"));
+        }
+    }
+    let commands = o.remove("commands").filter(|c| !c.is_null());
+    if o.get("kind").is_some_and(Value::is_null) {
+        o.remove("kind");
+    }
+    match (o.get("kind").cloned(), commands) {
+        (Some(_), Some(_)) => Err(bad("give \"kind\" or \"commands\", not both")),
+        (None, None) => Err(bad("the recipe has no \"kind\" and no \"commands\"")),
+        (Some(kind), None) => {
+            let kind = kind
+                .as_str()
+                .ok_or_else(|| bad("\"kind\" must be a string"))?
+                .to_string();
+            let name = file_name(name.as_deref().unwrap_or(&kind))?;
+            let (mut c, default) = route(&kind, KINDS);
+            c["name"] = json!(name);
+            if let Some(c) = c.as_object_mut() {
+                o.remove("op");
+                o.remove("kind");
+                c.extend(o);
+            }
+            Ok(Recipe {
+                budget_arg: budget.clone().unwrap_or(json!(default)),
+                budget: budget_of(budget, default)?,
+                name,
+                commands: vec![c],
+                kind: true,
+                seed,
+                sent: Vec::new(),
+            })
+        }
+        (None, Some(c)) => {
+            if let Some(k) = o.keys().next() {
+                return Err(bad(format!(
+                    "a recipe with \"commands\" has no field \"{k}\""
+                )));
+            }
+            let commands = match c {
+                Value::Array(a) => a,
+                c @ Value::Object(_) => vec![c],
+                _ => return Err(bad("\"commands\" must be a list of commands")),
+            };
+            Ok(Recipe {
+                name: file_name(name.as_deref().unwrap_or("model"))?,
+                budget_arg: budget.clone().unwrap_or(json!("prop")),
+                budget: budget_of(budget, "prop")?,
+                commands,
+                kind: false,
+                seed,
+                sent: Vec::new(),
+            })
+        }
+    }
+}
+
+/// Runs the recipe's commands in a new session.
+fn build(r: &mut Recipe, warnings: &mut Vec<Value>) -> CliResult<Session> {
+    if r.sent.is_empty() {
+        r.sent = r.commands.clone();
+    }
+    let export = |c: &Value| matches!(c["op"].as_str(), Some("export_glb" | "export_stl"));
+    let index: Vec<usize> = (0..r.commands.len())
+        .filter(|&i| !export(&r.commands[i]))
+        .collect();
+    if index.len() < r.commands.len() {
+        warnings.push(json!(
+            "export commands were skipped: make writes the files itself"
+        ));
+    }
+    r.commands.retain(|c| !export(c));
+    for (c, &i) in r.commands.iter().zip(&index) {
+        let op = c.get("op").and_then(Value::as_str).unwrap_or("?");
+        refuse_files(i, op, "", c)?;
+    }
+    refuse_work(&r.commands, &index)?;
+    // The seed goes to every command that takes one and has none.
+    let mut seeded = vec![false; r.commands.len()];
+    if let Some(seed) = &r.seed {
+        for (c, s) in r.commands.iter_mut().zip(&mut seeded) {
+            let takes = c
+                .get("op")
+                .and_then(Value::as_str)
+                .and_then(schema::op_spec)
+                .is_some_and(|o| o.fields.iter().any(|f| f.name == "seed"));
+            // Of the assets only some kinds vary.
+            let varies = c["op"] != json!("asset")
+                || AssetKind::ALL
+                    .iter()
+                    .any(|k| c["kind"] == json!(k.name()) && k.fields().contains(&"seed"));
+            if takes && varies && c.get("seed").is_none() {
+                c["seed"] = seed.clone();
+                *s = true;
+            }
+        }
+    }
+    loop {
+        let mut s = Session::new();
+        crate::limits::apply(&mut s, None, Some(MAX_ALL_FACES));
+        let batch = Value::Array(r.commands.clone());
+        let mut reply = run::apply_reply(&mut s, &batch)?;
+        if reply["ok"] == json!(true) {
+            for x in reply["results"].as_array().into_iter().flatten() {
+                warnings.extend(x["warnings"].as_array().into_iter().flatten().cloned());
+            }
+            if r.seed.is_some() && !seeded.contains(&true) {
+                warnings.push(json!(
+                    "\"seed\" changes nothing here: only shapes such as tree and rock vary with it"
+                ));
+            }
+            return Ok(s);
+        }
+        // A command that takes no seed after all: they were ours, so drop
+        // them, all at once.
+        let at = reply["failed_index"].as_u64().unwrap_or(0) as usize;
+        if reply["error"]["field"] == json!("seed") && seeded.get(at) == Some(&true) {
+            for (c, s) in r.commands.iter_mut().zip(&mut seeded) {
+                if std::mem::take(s) {
+                    if let Some(c) = c.as_object_mut() {
+                        c.remove("seed");
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(i) = index.get(at).filter(|_| !reply["failed_index"].is_null()) {
+            reply["failed_index"] = json!(i);
+        }
+        let sent = Value::Array(r.sent.clone());
+        let mut e = run::api_failure(reply, &sent, r.kind, &HintCtx::default(), false);
+        if r.kind {
+            // One command the caller never wrote: no index, and the way out.
+            e.body = Box::default();
+            let h = e.hint.take().unwrap_or_default();
+            e.hint = Some(format!(
+                "{h} ('kind' and its fields go at the top of the recipe). For anything without a kind, send {{\"commands\":[...]}}"
+            ));
+        } else if let Some(i) = e.body.get("failed_index").cloned() {
+            e.body.insert(
+                "note".into(),
+                json!(format!(
+                    "nothing was written; fix command {i} and send the recipe again"
+                )),
+            );
+        }
+        return Err(e);
+    }
+}
+
+fn import(glb: &[u8], name: &str) -> CliResult<Session> {
+    let f = ModelFile {
+        path: format!("{name}.glb"),
+        format: Format::Glb,
+        bytes: glb.to_vec(),
+    };
+    let mut s = Session::new();
+    // What the recipe made is within its limits; here it is triangles.
+    crate::limits::apply(&mut s, Some(u64::MAX), Some(u64::MAX));
+    load::load_into(&mut s, &f, name)?;
+    Ok(s)
+}
+
+fn count(m: &meshforge::Mesh) -> u64 {
+    let n: usize = m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum();
+    n as u64
+}
+
+fn triangles(s: &Session) -> Vec<(String, u64)> {
+    let all = s.objects().iter();
+    all.map(|o| (o.name.clone(), count(&o.mesh))).collect()
+}
+
+/// No far version is asked to go below this: so few triangles cost nothing
+/// to draw, and taking more only breaks the shape (a box has 12).
+const FAR_FLOOR: u64 = 300;
+
+/// The far version of `glb`: a quarter of its triangles, UVs, materials and
+/// skin kept. If no attempt gets there whole, the one closest to it.
+fn far_version(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Vec<u8>, Far)> {
+    let counts = triangles(&import(glb, name)?);
+    let total: u64 = counts.iter().map(|c| c.1).sum();
+    let target = (total / 4).max(FAR_FLOOR).min(total);
+    let mut best: Option<(Vec<u8>, Far)> = None;
+    // First with every UV seam kept in place, then letting seams move.
+    for keep_seams in [true, false] {
+        let mut s = import(glb, name)?;
+        // What one object cannot give up, the ones after it must: smallest
+        // first, each with its share of what is left.
+        let mut order = counts.clone();
+        order.sort_by_key(|c| c.1);
+        let (mut left, mut tris_left) = (target, total);
+        for (o, n) in &order {
+            let goal = (left as f64 * *n as f64 / tris_left.max(1) as f64) as u64;
+            tris_left -= n;
+            if goal < *n {
+                let c = json!({"op": "decimate", "object": o, "triangles": goal.max(1), "preserve_seams": keep_seams});
+                let r = run::apply_reply(&mut s, &c)?;
+                if r["ok"] != json!(true) {
+                    return Err(CliError::command(
+                        "far_version",
+                        format!(
+                            "the far version of '{o}' failed: {}",
+                            r["error"]["message"].as_str().unwrap_or("")
+                        ),
+                    )
+                    .hint("check the object with {\"op\":\"query\",\"include\":[\"validate\"]}"));
+                }
+            }
+            let now = s
+                .objects()
+                .iter()
+                .find(|x| x.name == *o)
+                .map_or(0, |x| count(&x.mesh));
+            left = left.saturating_sub(now);
+        }
+        let bytes = run::export_glb(&mut s)?.0;
+        let far = Far {
+            triangles: triangles(&s).iter().map(|c| c.1).sum(),
+            target,
+            bytes: bytes.len() as u64,
+            broken: check::broken_shape(&bytes, name, budget)?,
+        };
+        let done = far.triangles <= target && far.broken.is_empty();
+        let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
+        if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
+            best = Some((bytes, far));
+        }
+        if done {
+            break;
+        }
+    }
+    Ok(best.expect("some attempt"))
+}
+
+/// Writes every file, or changes nothing: new files go to temporary names,
+/// old ones are moved aside, and a failure moves them back.
+fn write_all(dir: &Path, files: &[(PathBuf, Vec<u8>)]) -> CliResult<()> {
+    let fail = |p: &Path, e: std::io::Error| {
+        CliError::io(format!("cannot write '{}': {e}", p.display()))
+            .hint("check that -o names a writable folder with free space; nothing was changed")
+    };
+    // Folders that are not there yet, the innermost first.
+    let fresh: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|d| !d.as_os_str().is_empty() && !d.exists())
+        .collect();
+    let mut temps: Vec<PathBuf> = Vec::new();
+    // (its place, where the old one went, whether the new one is there)
+    let mut placed: Vec<(&Path, Option<PathBuf>, bool)> = Vec::new();
+    let mut work = || -> CliResult<()> {
+        std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
+        for (p, bytes) in files {
+            if p.is_dir() {
+                // Moving it aside would work, and lose it.
+                return Err(fail(p, std::io::Error::other("a folder has this name")));
+            }
+            let (t, mut f) = beside(p, "tmp").map_err(|e| fail(p, e))?;
+            temps.push(t);
+            std::io::Write::write_all(&mut f, bytes).map_err(|e| fail(p, e))?;
+        }
+        for ((p, _), t) in files.iter().zip(&temps) {
+            let old = if p.symlink_metadata().is_ok() {
+                let (o, _) = beside(p, "old").map_err(|e| fail(p, e))?;
+                if let Err(e) = std::fs::rename(p, &o) {
+                    let _ = std::fs::remove_file(&o);
+                    return Err(fail(p, e));
+                }
+                Some(o)
+            } else {
+                None
+            };
+            placed.push((p, old, false));
+            std::fs::rename(t, p).map_err(|e| fail(p, e))?;
+            if let Some(l) = placed.last_mut() {
+                l.2 = true;
+            }
+        }
+        Ok(())
+    };
+    let result = work();
+    for (p, old, new) in placed.iter().rev() {
+        match (old, &result) {
+            (Some(o), Ok(())) => drop(std::fs::remove_file(o)),
+            (Some(o), Err(_)) => drop(std::fs::rename(o, p)),
+            (None, Err(_)) if *new => drop(std::fs::remove_file(p)),
+            _ => {}
+        }
+    }
+    if result.is_err() {
+        for t in &temps {
+            let _ = std::fs::remove_file(t);
+        }
+        for d in fresh {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+    result
+}
+
+/// A new, empty file next to `p`, under a name nothing has.
+fn beside(p: &Path, what: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+    let mut n = 0;
+    loop {
+        let t = p.with_file_name(format!(".{name}.{}-{n}.{what}", std::process::id()));
+        match std::fs::File::create_new(&t) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            r => return r.map(|f| (t, f)),
+        }
+    }
+}
+
+/// Everything `make` makes but the picture.
+struct Made {
+    session: Session,
+    glb: Vec<u8>,
+    far_glb: Vec<u8>,
+    /// The check result.
+    reply: Value,
+    repairs: Repairs,
+}
+
+fn visible(s: &Session) -> Vec<String> {
+    let shown = s.objects().iter().filter(|o| !o.hidden);
+    shown.map(|o| o.name.clone()).collect()
+}
+
+/// Builds and checks a recipe. `r` keeps the commands as they ran.
+fn assemble(r: &mut Recipe) -> CliResult<Made> {
+    let mut warnings = Vec::new();
+    let mut session = build(r, &mut warnings)?;
+    let glb = run::export_glb(&mut session)?.0;
+    refuse_outside_images(&glb)?;
+    refuse_images(&glb)?;
+    // A single object keeps its own name in the fixes.
+    let object = match &visible(&session)[..] {
+        [one] => one.clone(),
+        _ => r.name.clone(),
+    };
+    let (far_glb, far) = far_version(&glb, &object, &r.budget)?;
+    let (mut reply, repairs) = check::examine(
+        &glb,
+        glb.len() as u64,
+        &object,
+        &r.budget,
+        Some(&far),
+        Some(&session),
+    )?;
+    reply["name"] = json!(r.name);
+    if let Some(w) = reply["warnings"].as_array_mut() {
+        warnings.append(w);
+        *w = warnings;
+    }
+    Ok(Made {
+        session,
+        glb,
+        far_glb,
+        reply,
+        repairs,
+    })
+}
+
+type Build = fn(&mut Recipe) -> CliResult<Made>;
+
+/// Time for trying fixes: none is started that would likely end after
+/// `until`, going by the longest so far.
+struct Tries {
+    until: Instant,
+    longest: std::cell::Cell<Duration>,
+    build: Build,
+}
+
+impl Tries {
+    /// `one` is how long a build takes.
+    fn new(one: Duration, limit: Duration, build: Build) -> Tries {
+        Tries {
+            until: Instant::now() + limit,
+            longest: std::cell::Cell::new(one),
+            build,
+        }
+    }
+
+    /// The check result of `r` with other commands. A panic is a fix that
+    /// does not work.
+    fn check(&self, r: &Recipe, commands: &[Value]) -> Option<Value> {
+        let start = Instant::now();
+        if start + self.longest.get() > self.until {
+            return None;
+        }
+        let mut t = r.clone();
+        t.commands = commands.to_vec();
+        t.sent = Vec::new();
+        t.seed = None;
+        // `make` keeps the panic's text to itself (see `no_panic`).
+        let build = std::panic::AssertUnwindSafe(|| (self.build)(&mut t).ok());
+        let m = std::panic::catch_unwind(build).ok().flatten();
+        self.longest.set(self.longest.get().max(start.elapsed()));
+        Some(m?.reply)
+    }
+}
+
+/// Completes the fixes with what was tried and found to work.
+fn fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
+    if r.kind {
+        return kind_fixes(r, m, tries);
+    }
+    let after = |fix: &[Value]| tries.check(r, &[&r.commands[..], fix].concat());
+    check::offer(&mut m.reply, &m.repairs, &after);
+}
+
+/// A kind takes fields, not commands, so its fixes say which field to
+/// change, or give the recipe with commands that repairs it. Every one was
+/// tried: the check it belongs to passes with it, and no other gets worse.
+fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
+    let before: Vec<String> = failed(&m.reply);
+    let was = m.reply.clone();
+    // Whether `c` makes the checks in `goal` pass.
+    let passes = |c: &[Value], goal: &[String]| {
+        tries
+            .check(r, c)
+            .is_some_and(|a| check::better(&was, &a, goal))
+    };
+    // One change for all of them if there is one, else one each.
+    let all = field_fix(&r.commands[0], &|c| passes(c, &before));
+    for id in &before {
+        let goal = std::slice::from_ref(id);
+        let fix = all
+            .clone()
+            .or_else(|| field_fix(&r.commands[0], &|c| passes(c, goal)))
+            .or_else(|| {
+                let commands = m
+                    .repairs
+                    .iter()
+                    .filter(|x| x.0 == *id)
+                    .map(|x| [&r.commands[..], &x.1].concat())
+                    .find(|c| passes(c, goal))?;
+                let recipe = json!({"name": r.name, "budget": r.budget_arg, "commands": commands});
+                Some(format!("no field of this kind changes this; send the model as commands: {recipe}"))
+            })
+            .unwrap_or_else(|| {
+                let words = words_of(&m.reply, id);
+                format!("{words}. No single field of this kind was found to change this: raise \"budget\", or build the model with \"commands\" instead of \"kind\"")
+            });
+        for c in m.reply["checks"].as_array_mut().into_iter().flatten() {
+            if c["id"] == json!(id) {
+                c["fix"] = json!(fix);
+            }
+        }
+    }
+}
+
+fn words_of(reply: &Value, id: &str) -> String {
+    let mut c = reply["checks"].as_array().into_iter().flatten();
+    let c = c.find(|c| c["id"] == json!(id));
+    c.and_then(|c| c["fix"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The change to one field of the command `c` that makes `passes` true and
+/// takes the least away.
+fn field_fix(c: &Value, passes: &dyn Fn(&[Value]) -> bool) -> Option<String> {
+    let spec = schema::op_spec(c["op"].as_str()?)?;
+    let with = |k: &str, v: Value| {
+        let mut c = c.clone();
+        c[k] = v;
+        passes(&[c])
+    };
+    let now = |f: &schema::Field| match c.get(f.name) {
+        Some(v) => Some(v.clone()),
+        None => serde_json::from_str(f.default?).ok(),
+    };
+    if let Some(p) = c["center"].as_array().filter(|p| p.len() == 3) {
+        let on_ground = json!([p[0], 0, p[2]]);
+        if p[1] != json!(0) && with("center", on_ground.clone()) {
+            return Some(format!("set \"center\" to {on_ground}"));
+        }
+    }
+    let own = || {
+        spec.fields
+            .iter()
+            .filter(|f| f.name != "seed" && f.name != "kind")
+    };
+    // Counts: the highest that passes, of the field that loses the least.
+    let mut best: Option<(f64, String)> = None;
+    for f in own().filter(|f| f.ty == "int") {
+        let (Some(from), Some(least)) = (
+            now(f).and_then(|v| v.as_u64()),
+            f.range.and_then(|r| r.min).map(|m| m as u64),
+        ) else {
+            continue;
+        };
+        if from <= least || !with(f.name, json!(least)) {
+            continue;
+        }
+        let (mut ok, mut bad) = (least, from);
+        while bad - ok > 1 {
+            let mid = ok + (bad - ok) / 2;
+            if with(f.name, json!(mid)) {
+                ok = mid;
+            } else {
+                bad = mid;
+            }
+        }
+        let kept = ok as f64 / from as f64;
+        if best.as_ref().is_none_or(|b| kept > b.0) {
+            let or = if ok > least { " or fewer" } else { "" };
+            best = Some((kept, format!("lower \"{}\" to {ok}{or}", f.name)));
+        }
+    }
+    if let Some((_, fix)) = best {
+        return Some(fix);
+    }
+    for f in own() {
+        let other: Vec<Value> = if f.ty == "bool" {
+            let on = now(f).is_some_and(|v| v == json!(true));
+            vec![json!(!on)]
+        } else {
+            let from = now(f);
+            let all = f.enum_values.iter().map(|v| json!(v));
+            all.filter(|v| Some(v) != from.as_ref()).collect()
+        };
+        if let Some(v) = other.into_iter().find(|v| with(f.name, v.clone())) {
+            return Some(format!("set \"{}\" to {v}", f.name));
+        }
+    }
+    None
+}
+
+/// Set by main: errors are printed as JSON too.
+pub static JSON: AtomicBool = AtomicBool::new(true);
+
+/// Runs `f`; a panic in it (a bug) is an error like any other.
+fn no_panic<T>(f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
+    let text = Arc::new(Mutex::new(String::new()));
+    let hook = std::panic::take_hook();
+    let t = text.clone();
+    std::panic::set_hook(Box::new(move |i| {
+        if let Ok(mut t) = t.lock() {
+            *t = i.to_string();
+        }
+    }));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(hook);
+    r.unwrap_or_else(|_| {
+        let t = text.lock().map(|t| t.clone()).unwrap_or_default();
+        Err(CliError::command("internal", format!("meshforge has a bug: {}", t.replace('\n', " ")))
+            .hint("nothing was written; build the model another way, or leave out the last thing you added"))
+    })
+}
+
+/// What one `make` may take.
+struct Limits {
+    time: Duration,
+    rss_kib: u64,
+}
+
+/// Building: past a limit the process ends with exit 1, nothing written.
+const WORKING: u8 = 0;
+/// Writing files: this is let finish.
+const WRITING: u8 = 1;
+/// Trying fixes: past a limit the process ends with the result as written.
+const TRYING: u8 = 2;
+const DONE: u8 = 3;
+const STOPPED: u8 = 4;
+
+/// What the work has taken too much of.
+fn over(time: Duration, rss_kib: u64, l: &Limits) -> Option<String> {
+    if time >= l.time {
+        let s = l.time.as_secs();
+        Some(format!("the recipe takes more than {s} seconds"))
+    } else if rss_kib > l.rss_kib {
+        let gb = l.rss_kib >> 20;
+        Some(format!("the recipe takes more than {gb} GB of memory"))
+    } else {
+        None
+    }
+}
+
+/// The model as written, for when trying fixes must be given up.
+struct Written {
+    until: Instant,
+    print: String,
+    code: u8,
+}
+
+struct Watched {
+    state: AtomicU8,
+    written: Mutex<Option<Written>>,
+}
+
+/// Ends the process when the work takes too long or too much memory, which
+/// nothing inside it could be made to do.
+struct Watch(Arc<Watched>);
+
+impl Watch {
+    fn start(limits: Limits) -> Watch {
+        let shared = Arc::new(Watched {
+            state: AtomicU8::new(WORKING),
+            written: Mutex::new(None),
+        });
+        let w = shared.clone();
+        let from = Instant::now();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let state = w.state.load(Ordering::SeqCst);
+            match state {
+                WRITING => continue,
+                WORKING | TRYING => {}
+                _ => return,
+            }
+            let rss = crate::alloc::rss_kib().map_or(0, |r| r.0);
+            let what = over(from.elapsed(), rss, &limits);
+            let written = w.written.lock().ok().and_then(|mut x| {
+                let late = x.as_ref().is_some_and(|x| Instant::now() >= x.until);
+                (state == TRYING && (late || what.is_some())).then(|| x.take())?
+            });
+            if written.is_none() && (state == TRYING || what.is_none()) {
+                continue;
+            }
+            let stop = w
+                .state
+                .compare_exchange(state, STOPPED, Ordering::SeqCst, Ordering::SeqCst);
+            if stop.is_err() {
+                continue;
+            }
+            if let Some(x) = written {
+                crate::print_stdout(&x.print);
+                std::process::exit(i32::from(x.code));
+            }
+            let e = too_much(what.unwrap_or_default(), "nothing was written; use fewer faces, fewer or smaller images and bakes, and fewer steps");
+            if JSON.load(Ordering::SeqCst) {
+                crate::print_stdout(&format!("{}\n", e.to_json()));
+            }
+            eprintln!("{e}");
+            std::process::exit(i32::from(e.exit.code()));
+        });
+        Watch(shared)
+    }
+
+    fn enter(&self, state: u8) {
+        let set = |old: u8| (old != STOPPED).then_some(state);
+        let s = &self.0.state;
+        if s.fetch_update(Ordering::SeqCst, Ordering::SeqCst, set)
+            .is_err()
+        {
+            // The process is ending.
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+
+    /// From here on the work is let finish.
+    fn writing(&self) {
+        self.enter(WRITING);
+    }
+
+    /// From here on `out` is the result if `limit` passes.
+    fn trying(&self, out: &Out, code: u8, limit: Duration) {
+        let print = if JSON.load(Ordering::SeqCst) {
+            format!("{}\n", out.json)
+        } else {
+            out.text.clone()
+        };
+        if let Ok(mut w) = self.0.written.lock() {
+            *w = Some(Written {
+                until: Instant::now() + limit,
+                print,
+                code,
+            });
+        }
+        self.enter(TRYING);
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.enter(DONE);
+    }
+}
+
+/// `meshforge make RECIPE -o DIR`.
+pub fn make(recipe: &str, dir: &str, seconds: u64) -> CliResult<(Out, u8)> {
+    let (text, origin) = run::read_commands(recipe)?;
+    let trials = Duration::from_secs(TRIAL_SECONDS);
+    let watch = Watch::start(Limits {
+        time: Duration::from_secs(seconds),
+        rss_kib: MAX_RSS_KIB,
+    });
+    no_panic(|| {
+        let recipe = run::parse_json(&text, &origin)?;
+        make_in(recipe, dir, trials, &watch, assemble)
+    })
+}
+
+/// `build` makes the models that fixes are tried on.
+fn make_in(
+    recipe: Value,
+    dir: &str,
+    trials: Duration,
+    watch: &Watch,
+    build: Build,
+) -> CliResult<(Out, u8)> {
+    let start = Instant::now();
+    let mut r = parse(recipe)?;
+    let mut m = assemble(&mut r)?;
+    let one = start.elapsed();
+
+    let mut opts = render::RenderOptions::default_preview();
+    opts.style = render::Style::Beauty;
+    opts.depth_cue = false;
+    let png = render::render_session(&m.session, &visible(&m.session), &opts)?;
+    let dir = Path::new(dir);
+    let path = |tail: &str| dir.join(format!("{}{tail}", r.name));
+    let show = |p: PathBuf| p.to_string_lossy().into_owned();
+    if let Some(w) = m.reply["warnings"].as_array_mut() {
+        w.extend(png.warnings.iter().map(|w| json!(w)));
+    }
+    m.reply["files"] = json!({
+        "glb": show(path(".glb")), "far_glb": show(path("_far.glb")),
+        "png": show(path(".png")), "json": show(path(".json")),
+    });
+    let json_file = |j: &Value| (path(".json"), format!("{j}\n").into_bytes());
+    let mut j = m.reply.clone();
+    let ok = failed(&j).is_empty();
+    if !ok {
+        if let Some(w) = j["warnings"].as_array_mut() {
+            w.push(json!("the fixes are words only: trying them failed or took too long"));
+        }
+    }
+    watch.writing();
+    write_all(
+        dir,
+        &[
+            (path(".glb"), std::mem::take(&mut m.glb)),
+            (path("_far.glb"), std::mem::take(&mut m.far_glb)),
+            (path(".png"), png.bytes),
+            json_file(&j),
+        ],
+    )?;
+    if ok {
+        return Ok(check::finish(j));
+    }
+    // The model is safe now: whatever a trial does, this is the result.
+    let (words, code) = check::finish(j);
+    watch.trying(&words, code, trials);
+    let tried = no_panic(|| {
+        fixes(&r, &mut m, &Tries::new(one, trials, build));
+        Ok(m.reply)
+    });
+    watch.writing();
+    match tried {
+        Ok(j) if write_all(dir, &[json_file(&j)]).is_ok() => Ok(check::finish(j)),
+        _ => Ok((words, code)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_safe_file_names() {
+        for (from, to) in [
+            ("Old oak barrel!", "Old_oak_barrel"),
+            ("../../etc/passwd", "etc_passwd"),
+            ("été", "t"),
+            ("_far_", "_far"),
+        ] {
+            match file_name(from) {
+                Ok(n) => assert_eq!(n, to),
+                Err(e) => assert!(to == "_far" && e.message.contains("_far"), "{}", e.message),
+            }
+        }
+        for n in ["  ", "木", "?!", "barrel_far", "Barrel_FAR"] {
+            let e = file_name(n).unwrap_err();
+            assert_eq!(
+                (e.exit.code(), &e.fields["field"]),
+                (1, &json!("name")),
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn recipes_are_checked() {
+        for (r, says) in [
+            (json!(3), "must be a JSON object"),
+            (json!({}), "no \"kind\""),
+            (json!({"kind":"barrel","commands":[]}), "not both"),
+            (json!({"commands":[],"size":[1,1,1]}), "no field \"size\""),
+            (json!({"kind":"barrel","budget":"big"}), "budget 'big'"),
+            (json!({"kind":"barrel","budget":{"tris":5}}), "no 'tris'"),
+            (json!({"kind":"tree","seed":-1}), "seed"),
+        ] {
+            let e = parse(r.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{r} parsed"));
+            assert!(e.message.contains(says), "{r}: {}", e.message);
+        }
+        for r in [
+            json!({"kind":"barrel","commands":null}),
+            json!({"kind":null,"commands":[]}),
+        ] {
+            assert!(parse(r.clone()).is_ok(), "{r}");
+        }
+        let r = parse(json!({"kind":"barrel","hoops":2,"budget":{"triangles":800}})).unwrap();
+        assert_eq!((r.budget.triangles, r.budget.bytes), (800, 1_000_000));
+        let c = json!({"op":"asset","kind":"barrel","name":"barrel","hoops":2});
+        assert_eq!(r.commands, [c]);
+    }
+
+    #[test]
+    fn kinds_go_to_their_op() {
+        let table = [Kind {
+            kind: "animal",
+            op: "animal",
+            budget: "animal",
+        }];
+        assert_eq!(route("animal", &table), (json!({"op":"animal"}), "animal"));
+        assert_eq!(
+            route("oak", &table),
+            (json!({"op":"asset","kind":"oak"}), "prop")
+        );
+        for k in KINDS {
+            assert!(schema::op_spec(k.op).is_some(), "{}", k.op);
+            assert!(Budget::named(k.budget).is_some(), "{}", k.budget);
+        }
+    }
+
+    /// Fields whose words speak of files or paths but that name none
+    /// (reviewed by hand).
+    const NOT_FILES: &[&str] = &[
+        "uv_unwrap.method",
+        "helix.output",
+        "sweep.tight_turns",
+        "pipe.tight_turns",
+        "hair_stroke.brush",
+    ];
+
+    /// Every field of every op that could name a file is refused in a
+    /// recipe, or reviewed above. A new one fails here until someone decides.
+    #[test]
+    fn no_op_field_reaches_a_file() {
+        fn walk(at: &str, fields: &[schema::Field], open: &mut Vec<String>) {
+            for f in fields {
+                let id = format!("{at}.{}", f.name);
+                let text = format!("{} {}", f.name.replace('_', " "), f.doc).to_lowercase();
+                let speaks = text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+                    matches!(
+                        w,
+                        "file"
+                            | "files"
+                            | "filename"
+                            | "path"
+                            | "paths"
+                            | "uri"
+                            | "uris"
+                            | "url"
+                            | "urls"
+                            | "disk"
+                            | "folder"
+                            | "dir"
+                            | "directory"
+                            | "filesystem"
+                    )
+                });
+                // Text, or a shape this test cannot see into. Base64 bytes,
+                // numbers and points name nothing.
+                let harmless = ["number", "int", "bool", "base64"]
+                    .iter()
+                    .any(|t| f.ty.starts_with(t));
+                let refused = FILE_KEYS.contains(&f.name) && f.ty == "string";
+                if speaks && !harmless && !refused && !NOT_FILES.contains(&id.as_str()) {
+                    open.push(id.clone());
+                }
+                walk(&id, f.children, open);
+            }
+        }
+        let mut open = Vec::new();
+        for op in schema::OPS {
+            walk(op.op, op.fields, &mut open);
+        }
+        for m in schema::MODIFIER_TYPES {
+            walk(m.ty, m.fields, &mut open);
+        }
+        assert!(
+            open.is_empty(),
+            "do these name a file? refuse them (FILE_KEYS) or list them in NOT_FILES: {open:#?}"
+        );
+    }
+
+    #[test]
+    fn files_are_refused_at_any_depth() {
+        let ok = json!({"op":"pipe","path":[[0,0,0],[0,1,0]],"radius":0.1});
+        assert!(refuse_files(0, "pipe", "", &ok).is_ok());
+        let e = refuse_files(2, "x", "", &json!({"a":[{"b":{"uri":"f.png"}}]})).unwrap_err();
+        assert_eq!(e.fields["field"], "a[0].b.uri");
+        assert_eq!(e.code, "file_access");
+    }
+
+    fn no_hurry() -> Tries {
+        Tries::new(Duration::ZERO, Duration::from_secs(3600), assemble)
+    }
+
+    /// Runs a recipe, picture aside.
+    fn made(recipe: Value) -> CliResult<(Recipe, Made)> {
+        let mut r = parse(recipe)?;
+        let mut m = assemble(&mut r)?;
+        fixes(&r, &mut m, &no_hurry());
+        Ok((r, m))
+    }
+
+    fn fix(m: &Made, id: &str) -> String {
+        let c = m.reply["checks"].as_array().unwrap().iter();
+        let c = c.filter(|c| c["id"] == id).map(|c| c["fix"].clone()).next();
+        c.unwrap().as_str().unwrap_or_default().to_string()
+    }
+
+    /// Does what a kind recipe's fix says: the changed recipe.
+    fn follow(recipe: &Value, fix: &str) -> Value {
+        if let Some(i) = fix.find('{') {
+            return serde_json::from_str(&fix[i..]).unwrap_or_else(|e| panic!("{e}: {fix}"));
+        }
+        let (field, to) = fix.split_once("\" to ").unwrap_or_else(|| panic!("{fix}"));
+        let field = field.split('"').nth(1).unwrap();
+        let mut r = recipe.clone();
+        r[field] = serde_json::from_str(to.trim_end_matches(" or fewer")).unwrap();
+        r
+    }
+
+    #[test]
+    fn a_kinds_fixes_work_when_followed() {
+        for (recipe, id, says) in [
+            (
+                json!({"kind":"fence","panels":32,"pickets":16}),
+                "triangles",
+                "lower \"",
+            ),
+            (
+                json!({"kind":"barrel","budget":{"triangles":1000}}),
+                "triangles",
+                "lower \"",
+            ),
+            (
+                json!({"kind":"barrel","budget":{"bytes":30000}}),
+                "file_size",
+                "lower \"",
+            ),
+            (
+                json!({"kind":"chair","center":[1,2,3]}),
+                "ground",
+                "set \"center\" to [1,0,3]",
+            ),
+            (
+                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":78}}),
+                "triangles",
+                "\"commands\":[{\"op\":\"asset\",\"kind\":\"rock\"",
+            ),
+        ] {
+            let (_, m) = made(recipe.clone()).unwrap();
+            let before = failed(&m.reply);
+            assert!(before.contains(&id.to_string()), "{recipe}: {before:?}");
+            for id in &before {
+                let f = fix(&m, id);
+                let next = follow(&recipe, &f);
+                let (_, m) = made(next.clone()).unwrap_or_else(|e| panic!("{f}: {}", e.message));
+                assert!(
+                    !failed(&m.reply).contains(id),
+                    "{recipe} {id}: {f}\n{}",
+                    m.reply
+                );
+                assert_eq!(
+                    m.reply["budget"],
+                    if recipe["budget"].is_null() {
+                        "prop"
+                    } else {
+                        "custom"
+                    }
+                );
+            }
+            assert!(fix(&m, id).contains(says), "{}", fix(&m, id));
+        }
+    }
+
+    /// The commands a fix gives repair the model when they are added.
+    #[test]
+    fn a_command_recipes_fixes_work_when_added() {
+        let cube = |n: &str, c: [f64; 3]| json!({"op":"create_primitive","kind":"cube","name":n,"size":0.5,"center":c});
+        let paint = |n: &str| json!({"op":"set_material","object":n,"name":"red","color":[1,0,0]});
+        let top = json!({"op":"select","object":"a","select":{"faces_facing":[0,1,0]}});
+        for (ids, commands) in [
+            (
+                vec!["materials", "floating"],
+                json!([
+                    cube("a", [0.0, 0.25, 0.0]),
+                    paint("a"),
+                    cube("b", [0.0, 1.5, 0.0]),
+                    cube("c", [2.0, 1.0, 0.0])
+                ]),
+            ),
+            (
+                vec!["ground"],
+                json!([cube("a", [0.0, 1.0, 0.0]), paint("a")]),
+            ),
+            (
+                vec!["open_surfaces"],
+                json!([cube("a", [0.0, 0.25, 0.0]), paint("a"), top, {"op":"delete_faces","object":"a"}]),
+            ),
+            (
+                vec!["inside_out"],
+                json!([cube("a", [0.0, 0.25, 0.0]), paint("a"), {"op":"flip_normals","object":"a","target":"object"}]),
+            ),
+            (
+                vec!["triangles"],
+                json!([{"op":"create_primitive","kind":"uv_sphere","name":"a","radius":0.5,"segments":80,"rings":60,"center":[0,0.5,0]}, paint("a")]),
+            ),
+        ] {
+            let (r, m) = made(json!({"commands": commands})).unwrap();
+            assert_eq!(failed(&m.reply), ids);
+            let mut all = r.commands.clone();
+            for id in &ids {
+                all.extend(run_of(&fix(&m, id)));
+            }
+            let (_, m) = made(json!({"commands": all})).unwrap_or_else(|e| panic!("{}", e.message));
+            assert!(m.reply["ok"] == json!(true), "{ids:?}: {}", m.reply);
+        }
+    }
+
+    #[test]
+    fn fixes_move_whole_groups_and_paint_bare_faces_only() {
+        let cube = |n: &str, s: f64, c: [f64; 3]| json!({"op":"create_primitive","kind":"cube","name":n,"size":s,"center":c});
+        let paint =
+            |n: &str, m: &str| json!({"op":"set_material","object":n,"name":m,"color":[1,0,0]});
+        let follow = |r: &Recipe, m: &Made, id: &str| {
+            let all = [&r.commands[..], &run_of(&fix(m, id))].concat();
+            let (_, m) = made(json!({ "commands": all })).unwrap();
+            assert!(m.reply["ok"] == json!(true), "{}", m.reply);
+            m
+        };
+        let height = |m: &Made, n: &str| {
+            let o = m.session.objects().iter().find(|o| o.name == n).unwrap();
+            o.mesh.bounding_box().unwrap().min[1]
+        };
+        // Two parts on each other: both move, as two objects and as one.
+        for join in [false, true] {
+            let mut c = vec![
+                cube("a", 0.5, [0.0, 0.25, 0.0]),
+                paint("a", "red"),
+                cube("b", 0.4, [0.0, 1.2, 0.0]),
+                paint("b", "red"),
+                cube("c", 0.2, [0.0, 1.5, 0.0]),
+                paint("c", "red"),
+            ];
+            if join {
+                c.push(json!({"op":"join","objects":["a","b","c"]}));
+            }
+            let (r, m) = made(json!({"commands": c})).unwrap();
+            assert_eq!(failed(&m.reply), ["floating"]);
+            let m = follow(&r, &m, "floating");
+            if !join {
+                assert!(
+                    (height(&m, "b") - 0.5).abs() < 0.01 && (height(&m, "c") - 0.9).abs() < 0.01
+                );
+            }
+        }
+        // Twelve groups: words, three places and a count.
+        let mut c = vec![cube("a", 0.5, [0.0, 0.25, 0.0]), paint("a", "red")];
+        for i in 0..12 {
+            let n = format!("b{i}");
+            c.extend([cube(&n, 0.5, [f64::from(i), 3.0, 0.0]), paint(&n, "red")]);
+        }
+        let (_, m) = made(json!({"commands": c})).unwrap();
+        let f = fix(&m, "floating");
+        assert!(
+            !f.contains("transform") && f.matches("centred at").count() == 3,
+            "{f}"
+        );
+        assert!(f.contains("and 9 more"), "{f}");
+        // Finished faces and a material called paint keep their look.
+        let top = json!({"op":"select","object":"a","select":{"faces_facing":[0,1,0]}});
+        let (r, m) = made(json!({"commands": [
+            {"op":"create_primitive","kind":"cube","name":"a","size":0.5,"center":[0,0.25,0]},
+            top, {"op":"set_material","object":"a","name":"paint","color":[0,0,1],"target":"selection"},
+        ]}))
+        .unwrap();
+        assert_eq!(failed(&m.reply), ["materials"]);
+        let m = follow(&r, &m, "materials");
+        let mats = m.session.materials();
+        assert_eq!(
+            (mats.len(), &mats[0].name[..], mats[0].color),
+            (2, "paint", [0.0, 0.0, 1.0, 1.0])
+        );
+        let mesh = &m.session.objects()[0].mesh;
+        let layer = mesh
+            .attr(meshforge::AttrDomain::Face, "material")
+            .and_then(|a| a.as_i32())
+            .unwrap();
+        assert_eq!(mesh.faces().filter(|f| layer[f.index()] == 0).count(), 1);
+        // One face turned round is turned back, not filled.
+        let (r, m) = made(
+            json!({"commands": [cube("a", 0.5, [0.0, 0.25, 0.0]), paint("a", "red"), top,
+            {"op":"flip_normals","object":"a","target":"selection"}]}),
+        )
+        .unwrap();
+        assert_eq!(failed(&m.reply), ["open_surfaces"]);
+        let f = fix(&m, "open_surfaces");
+        assert!(
+            f.contains("recalculate_normals") && !f.contains("\"fill\""),
+            "{f}"
+        );
+        follow(&r, &m, "open_surfaces");
+    }
+
+    #[test]
+    fn work_over_the_caps_is_refused() {
+        let refused = |c: Value| {
+            let mut r = parse(json!({"commands": c})).unwrap();
+            let e = assemble(&mut r).err().unwrap();
+            assert_eq!(
+                (e.exit.code(), &e.code[..]),
+                (1, "too_much_work"),
+                "{}",
+                e.message
+            );
+            assert!(e.hint.is_some());
+            e.body["failed_index"].clone()
+        };
+        assert_eq!(refused(json!([{"op":"set_limits","max_faces":9000000}])), 0);
+        // Skipped exports count: the index is the caller's.
+        assert_eq!(
+            refused(
+                json!([{"op":"export_glb","path":"x.glb"}, {"op":"generate_texture","preset":"wood","size":8192}])
+            ),
+            1
+        );
+        let ao = |samples: u64| json!({"op":"bake_ao","object":"a","size":1024,"samples":samples});
+        assert_eq!(refused(json!([ao(64), ao(64), ao(1)])), 2);
+        let light =
+            json!({"op":"bake_lightmap","objects":["a","b"],"size":512,"samples":100,"bounces":3});
+        assert_eq!(
+            texture_work(&light, 9),
+            (2 * 512 * 512, 2 * 512 * 512 * 100 * 4)
+        );
+    }
+
+    #[test]
+    fn a_failed_command_has_the_callers_index() {
+        let mut r = parse(json!({"seed": 5, "commands": [
+            {"op":"export_glb"}, {"op":"asset","kind":"chair","name":"c"}, {"op":"asset","kind":"barrel","name":"b"},
+            {"op":"export_stl"}, {"op":"extrude","object":"nope","distance":1}]}))
+        .unwrap();
+        let e = assemble(&mut r).err().unwrap();
+        assert_eq!(e.body["failed_index"], 4, "{}", e.message);
+        assert!(e.message.contains("command 4"), "{}", e.message);
+        assert!(r.commands.iter().all(|c| c.get("seed").is_none()));
+    }
+
+    #[test]
+    fn time_and_memory_have_a_limit() {
+        let t = Duration::from_secs;
+        let l = Limits {
+            time: t(60),
+            rss_kib: 2 << 20,
+        };
+        assert_eq!(over(t(59), 2 << 20, &l), None);
+        assert!(over(t(60), 0, &l).is_some_and(|w| w.contains("60 seconds")));
+        assert!(over(t(1), (2 << 20) + 1, &l).is_some_and(|w| w.contains("2 GB")));
+    }
+
+    #[test]
+    fn a_panic_is_an_error() {
+        let e = no_panic(|| -> CliResult<()> { panic!("oh no") }).unwrap_err();
+        assert_eq!((e.exit.code(), &e.code[..]), (1, "internal"));
+        assert!(
+            e.message.contains("oh no") && e.hint.is_some(),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn a_failed_write_changes_nothing() {
+        let d = std::env::temp_dir().join(format!("meshforge-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let one = |t: &str| {
+            [
+                (d.join("in/a"), t.as_bytes().to_vec()),
+                (d.join("in/b"), t.as_bytes().to_vec()),
+            ]
+        };
+        let dir = d.join("in");
+        write_all(&dir, &one("old")).unwrap();
+        write_all(&dir, &one("new")).unwrap();
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"new");
+        // The second file cannot be put in place: the first is put back.
+        let mut bad = one("newer").to_vec();
+        bad[1].0 = dir.join("no/b");
+        assert!(write_all(&dir, &bad).is_err());
+        std::fs::remove_file(dir.join("b")).unwrap();
+        std::fs::create_dir(dir.join("b")).unwrap();
+        assert!(write_all(&dir, &one("newer")).is_err());
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        // Folders made for nothing go again.
+        let deep = d.join("x/y");
+        assert!(write_all(&deep, &[(deep.join("no/c"), vec![1])]).is_err());
+        assert!(!d.join("x").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Too costly at an extreme, and nothing else: (kind, change, checks).
+    const COSTLY: &[(&str, &str, &[&str])] = &[
+        ("barrel", "segments 128", &["triangles"]),
+        // Boxes only: none can go below a third of its triangles.
+        ("fence", "panels 16", &["far_triangles"]),
+        ("fence", "panels 32", &["far_triangles"]),
+        // Cubes of 10 km and 100 m: the simplified posts and side boards
+        // lose their shape.
+        ("bridge", "size 10000", &["far_triangles"]),
+        ("staircase", "size 100", &["far_triangles"]),
+        ("potion_bottle", "segments 128", &["triangles"]),
+    ];
+
+    /// Values the kind itself refuses: (kind, change). Fields it does not
+    /// take at all are not listed.
+    const SKIPPED: &[(&str, &str)] = &[
+        ("shield", "shape \"cone\""),
+        ("stool", "shape \"cone\""),
+        ("stool", "shape \"heater\""),
+        ("table", "shape \"cone\""),
+        ("table", "shape \"heater\""),
+        ("tree", "shape \"heater\""),
+        ("tree", "shape \"rect\""),
+    ];
+
+    /// Every kind, as it comes and with each field at both ends and halfway, passes
+    /// every check; only the cost may fail, where COSTLY says so.
+    #[test]
+    fn every_kind_passes_with_every_field() {
+        let spec = schema::op_spec("asset").unwrap();
+        let field = |n: &str| spec.fields.iter().find(|f| f.name == n).unwrap();
+        let mut cases: Vec<(&str, String, Value)> = Vec::new();
+        for &kind in field("kind").enum_values {
+            let mut add = |what: String, k: &str, v: Value| {
+                let mut r = json!({"kind": kind});
+                r[k] = v;
+                cases.push((kind, what, r));
+            };
+            add("default".into(), "name", json!(kind));
+            let mut one = Session::new();
+            run::apply_reply(&mut one, &json!({"op":"asset","kind":kind})).unwrap();
+            let b = one.objects()[0].mesh.bounding_box().unwrap();
+            let size = b.size().map(f64::from);
+            for f in spec.fields {
+                let ends: Vec<Value> = match (f.name, f.range) {
+                    ("kind" | "name" | "size" | "center", _) => vec![],
+                    ("rotate_deg", _) => vec![json!(-37), json!(180)],
+                    // Its range is a share of the height.
+                    ("seat_height", _) => vec![json!(0.151 * size[1]), json!(0.849 * size[1])],
+                    (_, Some(r)) => {
+                        let (lo, hi) = (r.min.unwrap(), r.max.unwrap());
+                        if f.ty == "int" {
+                            vec![
+                                json!(lo as u64),
+                                json!((lo + hi) as u64 / 2),
+                                json!(hi as u64),
+                            ]
+                        } else {
+                            vec![json!(lo), json!(0.5 * (lo + hi)), json!(hi)]
+                        }
+                    }
+                    _ if f.ty == "bool" => vec![json!(false), json!(true)],
+                    _ if !f.enum_values.is_empty() => {
+                        f.enum_values.iter().map(|v| json!(v)).collect()
+                    }
+                    _ => panic!("asset.{}: say here which values to try", f.name),
+                };
+                for v in ends {
+                    add(format!("{} {v}", f.name), f.name, v);
+                }
+            }
+            for k in 0..3 {
+                for by in [0.5, 2.0] {
+                    let mut v = size;
+                    v[k] *= by;
+                    add(
+                        format!("size {} x{by}", ["x", "y", "z"][k]),
+                        "size",
+                        json!(v),
+                    );
+                }
+            }
+            for v in [0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0] {
+                add(format!("size {v}"), "size", json!([v, v, v]));
+            }
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut out = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((kind, what, recipe)) = cases.get(i) else {
+                    return out;
+                };
+                let mut r = parse(recipe.clone()).unwrap();
+                match assemble(&mut r) {
+                    Ok(mut m) => {
+                        let f = failed(&m.reply);
+                        let cost = COSTLY.iter().find(|c| (c.0, c.1) == (*kind, what));
+                        if cost.map_or(&[][..], |c| c.2) != f {
+                            let why: Vec<String> = f.iter().map(|id| fix(&m, id)).collect();
+                            let why = why.join(" | ").chars().take(300).collect::<String>();
+                            out.push(format!("{kind}, {what}: {f:?} {why}"));
+                        }
+                        // The fix names a field and a value that passes.
+                        if cost.is_some() {
+                            fixes(&r, &mut m, &no_hurry());
+                            for id in &f {
+                                let fix = fix(&m, id);
+                                let ok = (fix.starts_with("lower \"") || fix.starts_with("set \""))
+                                    && made(follow(recipe, &fix))
+                                        .is_ok_and(|x| failed(&x.1.reply).is_empty());
+                                if !ok {
+                                    out.push(format!("{kind}, {what}: bad fix for {id}: {fix}"));
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let field = what.split(' ').next().unwrap();
+                        let own = AssetKind::ALL
+                            .iter()
+                            .find(|k| k.name() == *kind)
+                            .is_some_and(|k| k.fields().contains(&field));
+                        let common = ["size", "default", "rotate_deg"].contains(&field);
+                        if (own || common) && !SKIPPED.contains(&(kind, what)) {
+                            out.push(format!("{kind}, {what}: not made: {}", e.message));
+                        }
+                    }
+                }
+            }
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(2, usize::from)
+            .min(8);
+        let mut bad: Vec<String> = std::thread::scope(|s| {
+            let t: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+            t.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        bad.sort();
+        assert!(
+            bad.is_empty(),
+            "{} of {} cases:\n{}",
+            bad.len(),
+            cases.len(),
+            bad.join("\n")
+        );
+    }
+
+    /// The commands a fix says to run.
+    fn run_of(fix: &str) -> Vec<Value> {
+        let (_, run) = fix.split_once(" Run {").unwrap_or_else(|| panic!("{fix}"));
+        let run = format!("{{{run}").replace("} then {", "}\n{");
+        run.lines()
+            .map(|c| serde_json::from_str(c).unwrap_or_else(|e| panic!("{e}: {fix}")))
+            .collect()
+    }
+
+    fn block(n: &str, size: Value, center: Value) -> Value {
+        json!({"op":"create_primitive","kind":"cube","name":n,"size":size,"center":center})
+    }
+
+    fn red(n: &str) -> Value {
+        json!({"op":"set_material","object":n,"name":"red","color":[1,0,0]})
+    }
+
+    /// Each triangle's corners, position and UV, sorted.
+    fn corners(m: &Made) -> Vec<Vec<[i64; 5]>> {
+        let mesh = &m.session.objects()[0].mesh;
+        let uv = crate::render::material::corner_uvs(mesh, 0).unwrap();
+        let mm = |x: f32| (f64::from(x) * 1e3).round() as i64;
+        let mut all: Vec<Vec<[i64; 5]>> = mesh
+            .faces()
+            .map(|f| {
+                let mut c: Vec<[i64; 5]> = mesh
+                    .face_halfedges(f)
+                    .map(|h| {
+                        let (p, t) = (mesh.position(mesh.from_vertex(h)), uv[h.index()]);
+                        [mm(p[0]), mm(p[1]), mm(p[2]), mm(t[0]), mm(t[1])]
+                    })
+                    .collect();
+                c.sort_unstable();
+                c
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// Closing a hole in a textured box leaves the image where it was on
+    /// every other face; a fix never unwraps an object an image is on.
+    #[test]
+    fn a_fix_keeps_the_image_in_place() {
+        let wood = json!({"op":"generate_texture","preset":"wood","size":64,"object":"a","name":"wood","uv_scale":[4,4]});
+        let hole = [
+            json!({"op":"select","object":"a","select":{"faces_facing":[0,-1,0]}}),
+            json!({"op":"delete_faces","object":"a"}),
+        ];
+        let ball = json!({"op":"create_primitive","kind":"uv_sphere","name":"a","radius":0.5,"segments":32,"rings":16,"center":[0,0.5,0]});
+        let cube = block("a", json!([6, 3, 4]), json!([0, 1.5, 0]));
+        let one = json!({"op":"delete_faces","object":"a","faces":[200]});
+        // The ball's new face lies well among the UVs around it. The box's
+        // bottom would be squashed to a line: words.
+        for (c, easy) in [
+            (vec![ball, wood.clone(), one], true),
+            ([&[cube, wood][..], &hole].concat(), false),
+        ] {
+            let (r, m) = made(json!({ "commands": c })).unwrap();
+            assert_eq!(failed(&m.reply), ["open_surfaces"]);
+            let f = fix(&m, "open_surfaces");
+            assert!(!f.contains("uv_unwrap"), "{f}");
+            assert_eq!(f.contains(" Run {"), easy, "{f}");
+            let fill = vec![json!({"op":"fill","object":"a"})];
+            let run = if easy { run_of(&f) } else { fill.clone() };
+            assert_eq!(run, fill);
+            let all = [&r.commands[..], &run].concat();
+            let (_, after) = made(json!({ "commands": all })).unwrap();
+            let (old, new) = (corners(&m), corners(&after));
+            assert_eq!(old.len() + 1, new.len());
+            assert!(old.iter().all(|f| new.contains(f)), "{old:?}\n{new:?}");
+            if easy {
+                assert!(after.reply["ok"] == json!(true), "{}", after.reply);
+            } else {
+                // Squashed UVs under an image: words too.
+                assert_eq!(failed(&after.reply), ["uvs"]);
+                let f = fix(&after, "uvs");
+                assert!(f.contains("an image is on it") && !f.contains('{'), "{f}");
+            }
+        }
+    }
+
+    /// 600 boxes over the budget: `decimate` would make wedges of them.
+    #[test]
+    fn boxes_are_not_simplified_into_wedges() {
+        let grid = |n: u64, m: u64| json!({"op":"array","object":"a","count":n,"offset":[0.5,0,0],"count2":m,"offset2":[0,0,0.5]});
+        let boxes = [
+            block("a", json!(0.4), json!([0, 0.2, 0])),
+            red("a"),
+            grid(25, 24),
+        ];
+        let (_, m) = made(json!({ "commands": boxes })).unwrap();
+        assert!(failed(&m.reply).contains(&"triangles".to_string()));
+        let f = fix(&m, "triangles");
+        assert!(!f.contains("Run {") && !f.contains("\"op\""), "{f}");
+        assert!(f.contains("7200 triangles in 600 separate"), "{f}");
+        // The same as a kind: a field or words, never decimate.
+        let (_, m) = made(json!({"kind":"fence","panels":32,"pickets":16})).unwrap();
+        assert!(!fix(&m, "triangles").contains("decimate\""));
+        // Round things with triangles to spare still get it.
+        for (name, seg, rings, n) in [("ball", 80, 60, 1), ("balls", 32, 24, 4)] {
+            let ball = json!({"op":"create_primitive","kind":"uv_sphere","name":"a","radius":0.2,"segments":seg,"rings":rings,"center":[0,0.2,0]});
+            let (_, m) = made(json!({"commands": [ball, red("a"), grid(n, 1)]})).unwrap();
+            let f = fix(&m, "triangles");
+            assert_eq!(run_of(&f)[0]["op"], "decimate", "{name}: {f}");
+        }
+    }
+
+    #[test]
+    fn a_long_fix_is_words_with_a_count() {
+        for (n, words) in [(12, false), (13, true)] {
+            let mut c = Vec::new();
+            for i in 0..n {
+                let name = format!("b{i}");
+                c.push(block(&name, json!(0.5), json!([i, 1, 0])));
+                c.push(red(&name));
+            }
+            let (_, m) = made(json!({ "commands": c })).unwrap();
+            let f = fix(&m, "ground");
+            if words {
+                assert!(f.contains("13 commands") && !f.contains('{'), "{f}");
+            } else {
+                assert_eq!(run_of(&f).len(), 12, "{f}");
+            }
+        }
+    }
+
+    /// Images are refused by the size in their header, before they are read.
+    #[test]
+    fn too_many_pixels_are_refused() {
+        let c = json!([
+            block("a", json!(0.5), json!([0, 0.25, 0])),
+            {"op":"generate_texture","preset":"wood","size":16,"object":"a","name":"wood"}
+        ]);
+        let (_, m) = made(json!({ "commands": c })).unwrap();
+        assert!(refuse_images(&m.glb).is_ok());
+        let mut glb = m.glb;
+        let png = b"\x89PNG\r\n\x1a\n";
+        let at = glb.windows(8).position(|w| w == png).unwrap();
+        glb[at + 16..at + 20].copy_from_slice(&16_384u32.to_be_bytes());
+        glb[at + 20..at + 24].copy_from_slice(&8_192u32.to_be_bytes());
+        let e = refuse_images(&glb).unwrap_err();
+        assert_eq!((e.exit.code(), &e.code[..]), (1, "too_much_work"));
+        assert!(e.message.contains("pixels in all"), "{}", e.message);
+    }
+
+    /// A link waiting under a temporary file's name is not written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_a_temporary_name_is_left_alone() {
+        let d = std::env::temp_dir().join(format!("meshforge-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let other = d.join("other");
+        std::fs::write(&other, "mine").unwrap();
+        let mut links = Vec::new();
+        // One to a file, one to nothing.
+        for (n, to) in [(0, &other), (1, &d.join("nothing"))] {
+            for what in ["tmp", "old"] {
+                let l = d.join(format!(".a.{}-{n}.{what}", std::process::id()));
+                std::os::unix::fs::symlink(to, &l).unwrap();
+                links.push(l);
+            }
+        }
+        for t in ["one", "two"] {
+            write_all(&d, &[(d.join("a"), t.as_bytes().to_vec())]).unwrap();
+        }
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"two");
+        assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+        assert!(!d.join("nothing").exists());
+        assert!(links.iter().all(|l| l.is_symlink()));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 6);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    const TRIAL: &str = "MESHFORGE_TEST_TRIAL";
+
+    /// Not a test of its own: `make` with a trial that goes wrong, in a
+    /// process of its own because the watch ends it.
+    #[test]
+    #[ignore = "run by a_bad_trial_keeps_the_model"]
+    fn bad_trial() {
+        let Ok(how) = std::env::var(TRIAL) else {
+            return;
+        };
+        let (how, dir) = how.split_once(' ').unwrap();
+        let build: Build = match how {
+            "panic" => |_| panic!("oh no"),
+            "time" => |_| loop {
+                std::thread::sleep(Duration::from_secs(1));
+            },
+            _ => |_| {
+                let mut all = Vec::new();
+                loop {
+                    all.push(vec![1u8; 32 << 20]);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            },
+        };
+        let trials = Duration::from_secs(if how == "time" { 1 } else { 60 });
+        let watch = Watch::start(Limits {
+            time: Duration::from_secs(120),
+            rss_kib: 512 << 10,
+        });
+        let c = json!([block("a", json!(0.5), json!([0, 1, 0])), red("a")]);
+        let recipe = json!({"name": "box", "commands": c});
+        let (out, code) =
+            make_in(recipe, dir, trials, &watch, build).unwrap_or_else(|e| panic!("{}", e.message));
+        drop(watch);
+        crate::print_stdout(&format!("{}\n", out.json));
+        std::process::exit(i32::from(code));
+    }
+
+    #[test]
+    fn a_bad_trial_keeps_the_model() {
+        for how in ["panic", "time", "memory"] {
+            let d = std::env::temp_dir().join(format!("meshforge-{how}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let o = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "make::tests::bad_trial",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(TRIAL, format!("{how} {}", d.display()))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&o.stdout);
+            assert_eq!(o.status.code(), Some(3), "{how}: {text}");
+            let at = text.find("{\"").unwrap_or_else(|| panic!("{how}: {text}"));
+            let j: Value = serde_json::from_str(text[at..].trim()).unwrap();
+            assert_eq!(failed(&j), ["ground"], "{how}");
+            let f = j["checks"].as_array().unwrap().iter();
+            let f = f.filter_map(|c| c["fix"].as_str()).collect::<String>();
+            assert!(f.contains("lowest point") && !f.contains("Run {"), "{f}");
+            for tail in [".glb", "_far.glb", ".png", ".json"] {
+                assert!(d.join(format!("box{tail}")).is_file(), "{how} {tail}");
+            }
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "{how}");
+            let kept = std::fs::read_to_string(d.join("box.json")).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), j, "{how}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+}

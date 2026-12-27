@@ -5,29 +5,34 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
-any op's fields: `meshforge ops OP` (short: fields, defaults, an example;
-unknown fields are errors).
+JSON-command modelling kernel. More: AGENTS.md; any op's fields:
+`meshforge ops OP`.
 
-## Loop
+## Fastest path
+
+1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
+   below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
+   picture, check result.
+2. Look at the PNG. Wrong? Edit the recipe, redo.
+3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
+   Any file: `meshforge check F.glb`.
+
+## Step by step
 
 `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch changes
-nothing: fix it from `error.hint`. `{"op":"undo"}` undoes. Replies: lines
-with news, `applied`, and `objects` (`tris`, `shells`, `bbox`;
-`boundary_loops` only if open). Export: `apply ... -o out.glb` (or
-`export_glb` path). Look: `meshforge preview S.mfs -o v.png` (magenta
-hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
-`boolean`, `subdivide`, `decimate` ids change: select again.
+nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
+(magenta = inside out). Y up, front +Z, metres, props on y = 0. `boolean`,
+`subdivide`, `decimate` change ids: select again.
 
 ## Common ops (`?` optional, `=` default)
 
 - `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
-  a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
-  (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
+  a prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
+  (base), rotate_deg?. Fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
   name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
-  height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
+  height?, segments?, along Y.
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
   [x,y,z], scale?, pivot?=centroid|bbox_center|origin|[x,y,z].

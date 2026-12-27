@@ -4,7 +4,7 @@
 //! default (`--text` for humans; `apply` is always JSON); `preview`, `weights`
 //! and `transfer` print text, or JSON with `--json`. Diagnostics go to
 //! stderr. Exit codes:
-//! 0 ok, 1 command error, 2 usage error. See docs/cli.md.
+//! 0 ok, 1 command error, 2 usage error, 3 a model failed `check`. See docs/cli.md.
 // Unsafe only in alloc.rs (one glibc mallopt call).
 #![deny(unsafe_code)]
 
@@ -12,6 +12,7 @@ mod alloc;
 
 mod apidoc;
 mod b64;
+mod check;
 mod commands;
 mod error;
 #[cfg(feature = "experimental")]
@@ -32,6 +33,7 @@ mod hints;
 mod inspect;
 mod limits;
 mod load;
+mod make;
 mod objwrite;
 mod render;
 mod run;
@@ -60,11 +62,14 @@ Examples:
   meshforge preview crate.mfs -o out/crate.png --wireframe
   meshforge info crate.mfs                            per-object counts and bbox (JSON; --text for humans)
   meshforge validate chair.glb --text
+  meshforge make '{\"kind\":\"barrel\"}' -o out             finished prop: GLB, far version, picture, check
+  meshforge check chair.glb --budget prop             ready for a game? pass or fail, each with a fix
   meshforge weights body.glb --skeleton-from rig.glb --out skinned.glb
   meshforge transfer skinned.glb jacket.glb --out jacket_skinned.glb
 
-Exit codes: 0 ok, 1 command error (incl. unreadable files; JSON error on stdout), 2 usage error.
-'apply', 'info', 'validate' and 'ops' print one JSON object on stdout (--text for humans);
+Exit codes: 0 ok, 1 command error (incl. unreadable files; JSON error on stdout), 2 usage error,
+3 'check' / 'make': the model was read or made, but failed a check (the result is on stdout).
+'apply', 'info', 'validate', 'check', 'make' and 'ops' print one JSON object on stdout (--text for humans);
 'preview', 'weights' and 'transfer' print text, or JSON with --json. On failure the JSON is
 {\"ok\":false,\"error\":{...}}. Logs and diagnostics go to stderr. Missing output
 directories are created (and reported on stderr).";
@@ -388,6 +393,64 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// .glb, .gltf, .obj or .mfs file.
         file: String,
     },
+    /// Is a model ready for a game? Budget, textures, UVs, floating parts, holes, skin (exit 3 if not).
+    #[command(after_help = "\
+Examples:
+  meshforge check barrel.glb                              the prop budget: 5,000 triangles, 1 MB
+  meshforge check dog.glb --budget animal                 10,000 triangles, 2 MB, one material
+  meshforge check rock.glb --max-triangles 800 --text     your own limits
+  meshforge check --schema                                JSON Schema of the result
+
+Budgets: prop 5,000 triangles and 1,000,000 bytes; vehicle and animal 10,000 and 2,000,000. Textures
+at most 1024 pixels. The result lists every check with its value, limit and, when it failed, a fix.
+Parts that overlap or touch are fine; one that touches nothing is floating.
+Exit codes: 0 pass, 3 fail, 1 the file could not be read, 2 usage error.")]
+    Check {
+        /// .glb, .gltf, .obj, .stl or .mfs file.
+        #[arg(required_unless_present = "schema")]
+        file: Option<String>,
+        /// prop (default), vehicle or animal.
+        #[arg(long, value_name = "BUDGET", default_value = "prop", value_parser = check::BUDGET_NAMES)]
+        budget: String,
+        /// Most triangles.
+        #[arg(long, value_name = "N")]
+        max_triangles: Option<u64>,
+        /// Largest file, bytes.
+        #[arg(long, value_name = "N")]
+        max_bytes: Option<u64>,
+        /// Longest side of a texture, pixels.
+        #[arg(long, value_name = "N")]
+        max_texture: Option<u64>,
+        /// Most materials.
+        #[arg(long, value_name = "N")]
+        max_materials: Option<u64>,
+        /// Print the JSON Schema of the result instead.
+        #[arg(long)]
+        schema: bool,
+    },
+    /// Make a finished model from one recipe: GLB, far version, picture and check result.
+    #[command(after_help = "\
+Examples:
+  meshforge make '{\"kind\":\"barrel\"}' -o out
+  meshforge make '{\"kind\":\"tree\",\"seed\":7,\"name\":\"old_oak\",\"size\":[3,4,3]}' -o out
+  meshforge make lantern.json -o out         {\"name\":\"lantern\",\"commands\":[...]}
+
+A recipe is {\"kind\":...} with that kind's fields ('meshforge ops asset'), or {\"commands\":[...]}
+('meshforge ops'), plus optional \"name\", \"budget\" (prop, vehicle, animal, or {\"triangles\",\"bytes\",
+\"texture\",\"materials\"}) and \"seed\". Writes NAME.glb, NAME_far.glb (a quarter of the triangles),
+NAME.png and NAME.json (what is printed: 'meshforge check --schema').
+Exit codes: 0 made and passed; 3 made, all files written, but a check failed; 1 a command or the
+recipe is wrong, 2 usage error (then nothing is written).")]
+    Make {
+        /// The recipe: a .json file, inline JSON, or '-' for stdin.
+        recipe: String,
+        /// Folder for the files (created if missing).
+        #[arg(long, short = 'o', value_name = "DIR", default_value = ".")]
+        out: String,
+        /// Stop with exit 1, nothing written, when it takes longer.
+        #[arg(long, value_name = "N", default_value_t = make::MAX_SECONDS, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        max_seconds: u64,
+    },
     /// Automatic skin weights (bone heat) for a mesh against a skeleton.
     #[command(after_help = "\
 Examples:
@@ -592,6 +655,8 @@ fn render_preview(
 ) -> CliResult<Out> {
     render::check_png_path(out)?;
     let is_mfs = file.to_ascii_lowercase().ends_with(".mfs");
+    // What the import could not keep (e.g. an unreadable texture).
+    let mut warnings: Vec<String> = Vec::new();
     let mut session = if is_mfs {
         if !std::path::Path::new(file).exists() {
             return Err(CliError::io(format!("session '{file}' does not exist"))
@@ -601,7 +666,14 @@ fn render_preview(
     } else {
         let f = load::read_model(file)?;
         let mut s = meshforge::command::Session::new();
-        load::load_into(&mut s, &f, &load::stem(file))?;
+        let r = load::load_into(&mut s, &f, &load::stem(file))?;
+        warnings.extend(
+            r["warnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|w| w.as_str().map(str::to_string)),
+        );
         s
     };
     let created: Vec<String> = session.objects().iter().map(|o| o.name.clone()).collect();
@@ -673,6 +745,10 @@ fn render_preview(
     let png = render::render_session(&session, &names, &opts)?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     error::write_file(out, &png.bytes)?;
+    warnings.extend(png.warnings.iter().cloned());
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
     let views: Vec<&str> = opts.views.iter().map(|v| v.name()).collect();
     let back_note = if png.back_faces_visible > 0 {
         format!(
@@ -714,6 +790,9 @@ fn render_preview(
     }
     if let Some(o) = j.as_object_mut() {
         o.extend(png.back_faces_json());
+        if !warnings.is_empty() {
+            o.insert("warnings".into(), json!(warnings));
+        }
     }
     Ok(Out {
         json: j,
@@ -790,8 +869,36 @@ fn shading_label(s: render::Shading) -> String {
     }
 }
 
-fn dispatch(cmd: Cmd) -> CliResult<Out> {
-    match cmd {
+/// Runs a subcommand: its reply and exit code.
+fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
+    let out = match cmd {
+        Cmd::Check { schema: true, .. } => {
+            let json: Value = serde_json::from_str(check::SCHEMA)
+                .map_err(|e| CliError::command("internal", e.to_string()))?;
+            Ok(Out {
+                json,
+                text: check::SCHEMA.into(),
+            })
+        }
+        Cmd::Check {
+            file,
+            budget,
+            max_triangles,
+            max_bytes,
+            max_texture,
+            max_materials,
+            schema: false,
+        } => {
+            let budget = check::Budget::named(&budget)
+                .ok_or_else(|| CliError::usage(format!("unknown budget '{budget}'")))?
+                .with([max_triangles, max_bytes, max_texture, max_materials]);
+            return check::check(file.as_deref().unwrap_or_default(), &budget);
+        }
+        Cmd::Make {
+            recipe,
+            out,
+            max_seconds,
+        } => return make::make(&recipe, &out, max_seconds),
         Cmd::Apply {
             commands,
             exprs,
@@ -983,7 +1090,8 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             }
             f => commands::export(f, &op),
         },
-    }
+    };
+    out.map(|o| (o, 0))
 }
 
 fn print_stdout(s: &str) {
@@ -1021,7 +1129,7 @@ fn real_main() -> ExitCode {
         && args.iter().any(|a| {
             matches!(
                 a.as_str(),
-                "--json" | "apply" | "run" | "info" | "validate" | "ops" | "commands"
+                "--json" | "apply" | "run" | "info" | "validate" | "check" | "make" | "ops" | "commands"
             )
         });
     let cli = match Cli::try_parse() {
@@ -1063,11 +1171,18 @@ fn real_main() -> ExitCode {
         Cmd::Apply { .. } => true,
         // json-schema / gbnf print the document itself (no "ok" key).
         Cmd::Ops { ref format, .. } if format != "json" => false,
-        Cmd::Info { .. } | Cmd::Validate { .. } | Cmd::Ops { .. } => !cli.text,
+        // The schema document itself, no "ok" key.
+        Cmd::Check { schema: true, .. } => false,
+        Cmd::Info { .. }
+        | Cmd::Validate { .. }
+        | Cmd::Check { .. }
+        | Cmd::Make { .. }
+        | Cmd::Ops { .. } => !cli.text,
         _ => cli.json,
     };
+    make::JSON.store(json_mode, std::sync::atomic::Ordering::SeqCst);
     match dispatch(cli.cmd) {
-        Ok(out) => {
+        Ok((out, code)) => {
             if json_mode {
                 let mut j = out.json;
                 if let Value::Object(m) = &mut j {
@@ -1077,7 +1192,7 @@ fn real_main() -> ExitCode {
             } else {
                 print_stdout(&out.text);
             }
-            ExitCode::SUCCESS
+            ExitCode::from(code)
         }
         Err(e) => {
             if json_mode {

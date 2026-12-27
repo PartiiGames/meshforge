@@ -282,23 +282,36 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         let c = [x - 0.5 * tt * nrm[0], y - 0.5 * tt * nrm[1], 0.0];
         b.obox(c, [t, nrm, [0.0, 0.0, 1.0]], [0.425 * s, 0.5 * tt, z_post]);
     }
-    // Beams under the posts' line, one segment per interval: alternate
-    // segments are a little narrower, so joints never share a vertex.
+    // Beams under the posts' line, one curved piece a side: bent at every
+    // plank's middle, where their top reaches a little into the plank.
     b.part(&["beams"], WOOD_DARK);
-    let under = |x: f32| curve(x) - tt - 0.5 * bh;
-    for z in [-z_post, z_post] {
-        for j in 0..ni {
-            let (xa, xb) = (x_post(j), x_post(j + 1));
-            let hw = if j % 2 == 0 { 0.3 * pw } else { 0.26 * pw };
-            b.beam(
-                [xa, under(xa), z],
-                [xb, under(xb), z],
-                [0.0, 1.0, 0.0],
-                0.5 * bh,
-                hw,
-            );
-        }
+    let mut xs = vec![x_post(0)];
+    if arch > 0.0 {
+        xs.extend((0..np).map(|i| -hx + pw + (i as f32 + 0.5) * s));
     }
+    xs.push(x_post(ni));
+    for z in [-z_post, z_post] {
+        let top = |x: f32| curve(x) - 0.7 * tt;
+        let pts: Vec<[f32; 3]> = xs
+            .iter()
+            .flat_map(|&x| {
+                let (y, hw) = (top(x), 0.3 * pw);
+                [[x, y, z - hw], [x, y, z + hw], [x, y - bh, z + hw], [x, y - bh, z - hw]]
+            })
+            .collect();
+        let end = 4 * (xs.len() as u32 - 1);
+        let mut faces = vec![[3, 2, 1, 0], [end, end + 1, end + 2, end + 3]];
+        for i in (0..end).step_by(4) {
+            for k in 0..4 {
+                let l = (k + 1) % 4;
+                faces.push([i + k, i + l, i + 4 + l, i + 4 + k]);
+            }
+        }
+        let faces: Vec<&[u32]> = faces.iter().map(|f| &f[..]).collect();
+        b.solid(&pts, &faces);
+    }
+    // The end posts reach the beams, however low the rails are for the size.
+    let end_top = (y_end + rail_h).max(curve(x_post(0)) - tt);
     b.part(&["posts"], WOOD_DARK);
     for z in [-z_post, z_post] {
         for j in 0..=ni {
@@ -309,7 +322,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             }
             let y0 = if end { 0.0 } else { curve(x) - tt - bh };
             let y1 = if end {
-                y_end + rail_h
+                end_top
             } else {
                 curve(x) + rail_h
             };
@@ -325,11 +338,10 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         // corners lean at most 0.2 post widths further: two segments
         // meeting at a post keep apart, and inside it.
         let rt = 0.2 * pw;
-        // Post tops: the ends' are at y_end + rail_h (curve(x) there is a
-        // little higher than y_end).
+        // Post tops (at the ends curve(x) is a little higher than y_end).
         let top = |j: u32| {
             if j == 0 || j == ni {
-                y_end + rail_h
+                end_top
             } else {
                 curve(x_post(j)) + rail_h
             }

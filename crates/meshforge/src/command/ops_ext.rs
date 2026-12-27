@@ -757,7 +757,7 @@ impl Session {
                     list(8)
                 ),
                 "at least one visible object, or include_hidden true",
-                "show one with {\"op\":\"set_visibility\",\"object\":...,\"hidden\":false}, or add \"include_hidden\":true",
+                "show one with {\"op\":\"set_visibility\",\"object\":\"NAME\",\"hidden\":false}, or add \"include_hidden\":true",
             ));
         }
         if named {
