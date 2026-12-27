@@ -9,10 +9,17 @@
 //! Blender's bisect fill makes); an outline with holes is triangulated with
 //! the text module's exact ear clipping (hole bridges after Eberly), on an
 //! integer grid so the result is the same on every platform.
+//!
+//! Loops may touch at a vertex: a plane through a saddle point of the
+//! surface cuts an outline and a hole that meet there, two outlines that
+//! meet there, or one loop passing it twice. [`separate_loops`] first
+//! rejoins the loops at such a vertex so that each one bounds a single
+//! connected piece of the cap; where the surface itself only holds
+//! together by that point, each part gets its own copy of the vertex.
 
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, normalize, Point3, Vec3};
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, NONE};
 use crate::text::geom::{self, Work, IP};
 
 /// What [`fill_loops`] did.
@@ -20,9 +27,12 @@ use crate::text::geom::{self, Work, IP};
 pub(crate) struct FillOutcome {
     /// New faces, outline by outline.
     pub faces: Vec<FaceId>,
-    /// Loops that could not be filled (a vertex used twice, a hole outside
-    /// every outline, or a triangulation that failed).
+    /// Loops that could not be filled (a hole outside every outline, or a
+    /// triangulation that failed).
     pub unfilled: usize,
+    /// New vertices: copies of vertices where parts of the surface touch at
+    /// a point, and middles of cap edges the mesh already had.
+    pub new_vertices: Vec<VertId>,
 }
 
 /// Fewest steps the exact ear clipping of one outline (with its holes)
@@ -75,12 +85,276 @@ fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
     c
 }
 
+/// How far rounding can move the projected vertices of a loop: a few f32
+/// steps at the loop's distance from the origin.
+fn point_error(mesh: &Mesh, l: &[VertId]) -> f64 {
+    let far = l
+        .iter()
+        .flat_map(|&v| mesh.position(v))
+        .fold(0.0f64, |m, x| m.max(x.abs() as f64));
+    4.0 * f32::EPSILON as f64 * far
+}
+
+/// Most the area sums of [`area2`] can be off for a loop from rounding: a
+/// vertex off by [`point_error`] changes twice the area by at most that
+/// times the two edges at it.
+fn area2_error(mesh: &Mesh, l: &[VertId], pts: &[[f64; 2]]) -> f64 {
+    let around: f64 = (0..pts.len())
+        .map(|k| {
+            let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+            (b[0] - a[0]).abs() + (b[1] - a[1]).abs()
+        })
+        .sum();
+    2.0 * around * point_error(mesh, l)
+}
+
+/// A value growing with the direction's angle (0..4, one per quadrant).
+fn pseudo_angle(d: [f64; 2]) -> f64 {
+    let t = d[1] / (d[0].abs() + d[1].abs());
+    if d[0] < 0.0 {
+        2.0 - t
+    } else if t < 0.0 {
+        4.0 + t
+    } else {
+        t
+    }
+}
+
+/// One edge of a loop at a vertex the loops share.
+struct Ray {
+    v: u32,
+    /// [`pseudo_angle`] of its direction from the vertex.
+    angle: f64,
+    /// How much of `angle` may be rounding.
+    err: f64,
+    /// Does the loop come in along it (else it leaves)?
+    way_in: bool,
+    /// The loop's half-edge along it.
+    he: u32,
+}
+
+/// Puts the rays around one vertex (sorted by angle) in counter-clockwise
+/// order for pairing: rays on top of each other within rounding have the
+/// ways in first, starting after the widest gap so that none of these runs
+/// is cut in two.
+fn order_ring(ring: &mut [Ray]) {
+    let n = ring.len();
+    let gap = |k: usize| {
+        let before = if k == 0 {
+            ring[n - 1].angle - 4.0
+        } else {
+            ring[k - 1].angle
+        };
+        ring[k].angle - before
+    };
+    let start = (0..n)
+        .max_by(|&a, &b| gap(a).total_cmp(&gap(b)).then(b.cmp(&a)))
+        .unwrap_or(0);
+    for r in &mut ring[..start] {
+        r.angle += 4.0;
+    }
+    ring.rotate_left(start);
+    let mut from = 0;
+    for k in 1..=n {
+        if k == n || ring[k].angle - ring[k - 1].angle > ring[k].err.max(ring[k - 1].err) {
+            // Stable: equal ways keep their order.
+            ring[from..k].sort_by_key(|r| !r.way_in);
+            from = k;
+        }
+    }
+}
+
+/// Loops prepared for filling by [`separate_loops`].
+struct Separated {
+    loops: Vec<Vec<VertId>>,
+    /// Per loop: does it pass a vertex, or two copies of one, twice?
+    touching: Vec<bool>,
+    split: Vec<VertId>,
+}
+
+/// Rejoins loops that meet at a vertex (or pass it twice). `None`, and
+/// nothing changes, when every vertex is on one loop once: the usual case.
+///
+/// At such a vertex every loop comes in along one edge and leaves along
+/// another. Which way out belongs to which way in is free (all of them
+/// start or end a gap in the faces around the vertex), and the mesh pairs
+/// them by the order its faces were deleted in. Seen in the plane of the
+/// cap, the cap lies left of each loop, so the wedge from a way out,
+/// counter-clockwise, to the next way in is one corner of the cap: these
+/// two are paired. Edges on top of each other (within rounding) count as a
+/// slit between two corners, not as a corner of no width. Faces around the vertex that no longer hang together by
+/// edges and cap corners are separate parts touching at a point; all but
+/// the first get their own copy of the vertex.
+fn separate_loops(
+    mesh: &mut Mesh,
+    loops: &[Vec<VertId>],
+    proj: &dyn Fn(Point3) -> [f64; 2],
+) -> Option<Separated> {
+    let mut ids: Vec<u32> = loops.iter().flatten().map(|v| v.0).collect();
+    ids.sort_unstable();
+    let mut shared: Vec<u32> = ids
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0])
+        .collect();
+    shared.dedup();
+    if shared.is_empty() {
+        return None;
+    }
+    let mut hs: Vec<u32> = Vec::with_capacity(ids.len());
+    for l in loops {
+        let (a, b) = (l[0], *l.get(1)?);
+        let h0 = mesh
+            .vertex_outgoing(a)
+            .find(|&h| mesh.is_boundary_halfedge(h) && mesh.to_vertex(h) == b)?;
+        hs.extend(mesh.loop_halfedges(h0).map(|h| h.0));
+    }
+    let err = loops
+        .iter()
+        .map(|l| point_error(mesh, l))
+        .fold(0.0, f64::max);
+    // Direction from the vertex along the loop (`fwd`: leaving it), past
+    // vertices at the same place, and how far rounding can turn it.
+    let away = |mesh: &Mesh, out: u32, fwd: bool| -> (f64, f64) {
+        let o = proj(mesh.pos[mesh.he[out as usize].from as usize]);
+        let mut h = out;
+        loop {
+            h = if fwd {
+                mesh.he[h as usize].next
+            } else {
+                mesh.he[h as usize].prev
+            };
+            if h == out {
+                return (0.0, 0.0);
+            }
+            let q = proj(mesh.pos[mesh.he[h as usize].from as usize]);
+            let d = [q[0] - o[0], q[1] - o[1]];
+            let len = d[0].abs() + d[1].abs();
+            if len > 4.0 * err {
+                return (pseudo_angle(d), 4.0 * err / len);
+            }
+        }
+    };
+    // Ways out of the shared vertices, by vertex. All directions are read
+    // before any loop is rejoined.
+    let mut outs: Vec<(u32, u32)> = hs
+        .iter()
+        .map(|&h| (mesh.he[h as usize].from, h))
+        .filter(|(v, _)| shared.binary_search(v).is_ok())
+        .collect();
+    outs.sort_unstable();
+    let mut rays: Vec<Ray> = Vec::with_capacity(2 * outs.len());
+    for &(v, h) in &outs {
+        for (way_in, he) in [(false, h), (true, mesh.he[h as usize].prev)] {
+            let (angle, err) = away(mesh, h, !way_in);
+            rays.push(Ray {
+                v,
+                angle,
+                err,
+                way_in,
+                he,
+            });
+        }
+    }
+    rays.sort_by(|a, b| {
+        (a.v.cmp(&b.v))
+            .then(a.angle.total_cmp(&b.angle))
+            .then(a.he.cmp(&b.he))
+    });
+    let mut split: Vec<VertId> = Vec::new();
+    let mut copy_of: Vec<u32> = Vec::new();
+    let first_copy = mesh.v_he.len() as u32;
+    let mut at = 0;
+    for &v in &shared {
+        let n = rays[at..].iter().take_while(|r| r.v == v).count();
+        let ring = &mut rays[at..at + n];
+        at += n;
+        order_ring(ring);
+        let ring = &*ring;
+        // Like brackets, around the vertex twice: a way in closes the last
+        // way out that is still open.
+        let mut open: Vec<u32> = Vec::new();
+        let mut done = vec![false; n];
+        for (k, r) in ring.iter().chain(ring).enumerate() {
+            if !r.way_in {
+                if k < n {
+                    open.push(r.he);
+                }
+            } else if !done[k % n] {
+                if let Some(out) = open.pop() {
+                    mesh.link(r.he, out);
+                    done[k % n] = true;
+                }
+            }
+        }
+        // Parts around the vertex: walk each one's edges.
+        let mut seen = std::collections::HashSet::new();
+        for r in ring.iter().filter(|r| !r.way_in) {
+            if seen.contains(&r.he) {
+                continue;
+            }
+            let first = seen.is_empty();
+            let to = if first {
+                v
+            } else {
+                let c = super::util::dup_vertex(mesh, v);
+                split.push(VertId(c));
+                copy_of.push(v);
+                c
+            };
+            mesh.v_he[to as usize] = r.he;
+            let mut h = r.he;
+            loop {
+                if mesh.he[h as usize].face == NONE {
+                    seen.insert(h);
+                }
+                mesh.he[h as usize].from = to;
+                h = mesh.he[h as usize ^ 1].next;
+                if h == r.he {
+                    break;
+                }
+            }
+        }
+    }
+    let mut out = Separated {
+        loops: Vec::new(),
+        touching: Vec::new(),
+        split,
+    };
+    let mut seen = std::collections::HashSet::new();
+    for h0 in hs {
+        if seen.contains(&h0) {
+            continue;
+        }
+        let mut l = Vec::new();
+        for h in mesh.loop_halfedges(HalfEdgeId(h0)) {
+            seen.insert(h.0);
+            l.push(mesh.from_vertex(h));
+        }
+        let mut o: Vec<u32> = l
+            .iter()
+            .map(|v| match v.0.checked_sub(first_copy) {
+                Some(k) => copy_of[k as usize],
+                None => v.0,
+            })
+            .collect();
+        o.sort_unstable();
+        out.touching.push(o.windows(2).any(|w| w[0] == w[1]));
+        out.loops.push(l);
+    }
+    Some(out)
+}
+
 /// Fills `loops` (vertex lists in boundary-loop order, see module docs),
 /// seen along `-fill_normal`: faces get normals close to `fill_normal`.
 /// New faces copy the face layers of the face across their first edge and
 /// their corner layers from the faces around ([`CornerSources`]).
 pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Vec3) -> FillOutcome {
-    fill_loops_with(mesh, loops, fill_normal, FillStyle::default())
+    let style = FillStyle {
+        split_taken: true,
+        ..Default::default()
+    };
+    fill_loops_with(mesh, loops, fill_normal, style)
 }
 
 /// How [`fill_loops_with`] fills an outline.
@@ -91,6 +365,10 @@ pub(crate) struct FillStyle {
     /// Flip triangle diagonals towards a Delaunay triangulation (largest
     /// smallest angle), never across the loops.
     pub beauty: bool,
+    /// Where the mesh already has an edge the triangles need (it has faces
+    /// in the plane), give the triangles' edge a middle vertex; else such
+    /// an outline is left unfilled. Adds up to two triangles per edge.
+    pub split_taken: bool,
 }
 
 /// [`fill_loops`] with a [`FillStyle`].
@@ -104,9 +382,18 @@ pub(crate) fn fill_loops_with(
     if loops.is_empty() {
         return out;
     }
-    let corners = CornerSources::from_vertex_loops(mesh, loops);
     let (u, v) = plane_basis(normalize(fill_normal));
     let proj = |p: Point3| -> [f64; 2] { [dot(p, u) as f64, dot(p, v) as f64] };
+    let separated = separate_loops(mesh, loops, &proj);
+    let (loops, touching) = match &separated {
+        Some(s) => {
+            out.new_vertices.clone_from(&s.split);
+            (&s.loops[..], &s.touching[..])
+        }
+        None => (loops, &[][..]),
+    };
+    let touches = |i: usize| touching.get(i).is_some_and(|&t| t);
+    let corners = CornerSources::from_vertex_loops(mesh, loops);
     let pts: Vec<Vec<[f64; 2]>> = loops
         .iter()
         .map(|l| l.iter().map(|&x| proj(mesh.position(x))).collect())
@@ -114,31 +401,43 @@ pub(crate) fn fill_loops_with(
     let areas: Vec<f64> = pts.iter().map(|p| area2(p)).collect();
     let mut outers: Vec<usize> = Vec::new();
     let mut holes: Vec<usize> = Vec::new();
+    // Loops too thin to tell which way they turn: a cut that only grazes the
+    // surface. They get a face of their own (as thin as they are).
+    let mut slivers: Vec<usize> = Vec::new();
     for (i, &a) in areas.iter().enumerate() {
-        if loops[i].len() < 3 || a == 0.0 {
+        if loops[i].len() < 3 {
             out.unfilled += 1;
+        } else if a == 0.0 {
+            slivers.push(i);
         } else if a > 0.0 {
             outers.push(i);
         } else {
             holes.push(i);
         }
     }
-    // Each hole goes to the smallest outline containing its first point.
+    // Each hole goes to the smallest outline containing its first point, or
+    // one of a few others (the first may touch the outline).
     let mut owned: Vec<Vec<usize>> = vec![Vec::new(); outers.len()];
     for &h in &holes {
-        let q = pts[h][0];
-        let best = outers
-            .iter()
-            .enumerate()
-            .filter(|(_, &o)| inside(&pts[o], q))
-            .min_by(|a, b| areas[*a.1].total_cmp(&areas[*b.1]).then(a.0.cmp(&b.0)));
+        let step = pts[h].len().div_ceil(8);
+        let best = pts[h].iter().step_by(step).find_map(|&q| {
+            outers
+                .iter()
+                .enumerate()
+                .filter(|(_, &o)| inside(&pts[o], q))
+                .min_by(|a, b| areas[*a.1].total_cmp(&areas[*b.1]).then(a.0.cmp(&b.0)))
+        });
         match best {
             Some((k, _)) => owned[k].push(h),
+            None if -areas[h] <= area2_error(mesh, &loops[h], &pts[h]) => slivers.push(h),
             None => out.unfilled += 1,
         }
     }
+    owned.resize(outers.len() + slivers.len(), Vec::new());
+    let first_sliver = outers.len();
+    outers.extend(slivers);
     for (k, &o) in outers.iter().enumerate() {
-        if owned[k].is_empty() && !style.triangles {
+        if k >= first_sliver || (owned[k].is_empty() && !style.triangles && !touches(o)) {
             match mesh.add_face(&loops[o]) {
                 Ok(f) => {
                     inherit_face_layers(mesh, f);
@@ -149,7 +448,7 @@ pub(crate) fn fill_loops_with(
             }
             continue;
         }
-        // Outline with holes: exact ear clipping on an integer grid.
+        // Outline with holes, or touching itself: exact ear clipping on an integer grid.
         let all = std::iter::once(o).chain(owned[k].iter().copied());
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for i in all.clone() {
@@ -193,8 +492,10 @@ pub(crate) fn fill_loops_with(
             .saturating_mul(64)
             .clamp(FILL_WORK, MAX_NGON_HOLES_WORK);
         let mut work = Work::new(allowance);
-        let (mut tris, _) = geom::triangulate(&outer, &hs, &mut work);
-        if work.over() || tris.len() + 2 < n {
+        let (mut tris, forced) = geom::triangulate(&outer, &hs, &mut work);
+        // Loops rejoined at a vertex must triangulate cleanly: a forced ear
+        // would leave a folded cap nobody is told about.
+        if work.over() || tris.len() + 2 < n || (separated.is_some() && forced > 0) {
             out.unfilled += 1 + owned[k].len();
             continue;
         }
@@ -207,29 +508,125 @@ pub(crate) fn fill_loops_with(
             }
             beautify(&mut tris, &|v| at[&v]);
         }
-        let first = out.faces.len();
-        let mut failed = false;
-        for t in tris {
-            match mesh.add_face(&t.map(VertId::new)) {
-                Ok(f) => {
-                    inherit_face_layers(mesh, f);
-                    corners.apply(mesh, f);
-                    out.faces.push(f);
-                }
-                Err(_) => {
-                    failed = true;
-                    break;
+        let faces = add_triangles(mesh, &corners, &tris, &[]).or_else(|| {
+            if !style.split_taken || forced > 0 {
+                return None;
+            }
+            let (tris, mids) = split_taken_edges(mesh, &tris);
+            if mids.is_empty() {
+                return None;
+            }
+            let faces = add_triangles(mesh, &corners, &tris, &mids);
+            for &(m, _) in &mids {
+                match faces {
+                    Some(_) => out.new_vertices.push(VertId(m)),
+                    None => {
+                        let _ = mesh.delete_isolated_vertex(VertId(m));
+                    }
                 }
             }
-        }
-        if failed {
-            for f in out.faces.drain(first..) {
-                let _ = mesh.delete_face(f, false);
-            }
-            out.unfilled += 1 + owned[k].len();
+            faces
+        });
+        match faces {
+            Some(f) => out.faces.extend(f),
+            None => out.unfilled += 1 + owned[k].len(),
         }
     }
     out
+}
+
+/// Middle vertices of cap edges: `(vertex, the edge's ends)`.
+type Middles = [(u32, [u32; 2])];
+
+/// Adds all of `tris`, or none (`None`).
+fn add_triangles(
+    mesh: &mut Mesh,
+    corners: &CornerSources,
+    tris: &[[u32; 3]],
+    mids: &Middles,
+) -> Option<Vec<FaceId>> {
+    let mut faces = Vec::with_capacity(tris.len());
+    for t in tris {
+        match mesh.add_face(&t.map(VertId::new)) {
+            Ok(f) => {
+                inherit_face_layers(mesh, f);
+                if mids.is_empty() {
+                    corners.apply(mesh, f);
+                } else {
+                    corners.apply_blended(mesh, f, &|v| {
+                        let k = mids.binary_search_by_key(&v, |m| m.0).ok()?;
+                        Some(mids[k].1.map(|e| (e, 0.5)).to_vec())
+                    });
+                }
+                faces.push(f);
+            }
+            Err(_) => {
+                for f in faces {
+                    let _ = mesh.delete_face(f, false);
+                }
+                return None;
+            }
+        }
+    }
+    Some(faces)
+}
+
+/// Gives every edge of `tris` that the mesh already has, with a face on
+/// that side, a vertex in its middle, and splits the triangles there.
+fn split_taken_edges(mesh: &mut Mesh, tris: &[[u32; 3]]) -> (Vec<[u32; 3]>, Vec<(u32, [u32; 2])>) {
+    let mut taken: Vec<[u32; 2]> = Vec::new();
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let h = mesh.find_halfedge(VertId(a), VertId(b));
+            if h.is_some_and(|h| !mesh.is_boundary_halfedge(h)) {
+                taken.push([a.min(b), a.max(b)]);
+            }
+        }
+    }
+    taken.sort_unstable();
+    taken.dedup();
+    let mids: Vec<(u32, [u32; 2])> = taken
+        .iter()
+        .map(|&[a, b]| {
+            let m = super::util::dup_vertex(mesh, a);
+            let (p, q) = (mesh.pos[a as usize], mesh.pos[b as usize]);
+            mesh.pos[m as usize] = [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * 0.5);
+            for (_, d) in &mut mesh.vattrs.layers {
+                super::util::lerp_value(d, a as usize, b as usize, 0.5, m as usize);
+            }
+            if let Some(w) = &mut mesh.weights {
+                let (buf, k) = super::util::blend_weights(w, &[(a, 0.5), (b, 0.5)]);
+                w.set(m as usize, &buf[..k as usize]).expect("valid blend");
+            }
+            (m, [a, b])
+        })
+        .collect();
+    let mid = |a: u32, b: u32| {
+        taken
+            .binary_search(&[a.min(b), a.max(b)])
+            .ok()
+            .map(|k| mids[k].0)
+    };
+    let mut out = Vec::with_capacity(tris.len() + 2 * mids.len());
+    for &t in tris {
+        let m = [mid(t[0], t[1]), mid(t[1], t[2]), mid(t[2], t[0])];
+        // Turned so that a lone split edge, or the first of two, is a-b.
+        let k = match m {
+            [Some(_), None, Some(_)] => 2,
+            _ => m.iter().position(Option::is_some).unwrap_or(0),
+        };
+        let [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+        match [m[k], m[(k + 1) % 3], m[(k + 2) % 3]] {
+            [Some(x), Some(y), Some(z)] => {
+                out.extend([[a, x, z], [b, y, x], [c, z, y], [x, y, z]]);
+            }
+            [Some(x), Some(y), None] => out.extend([[x, b, y], [a, x, y], [a, y, c]]),
+            [Some(x), None, _] => out.extend([[a, x, c], [x, b, c]]),
+            _ => out.push(t),
+        }
+    }
+    (out, mids)
 }
 
 /// Corner values (UVs, colours) for faces added over open boundary loops,

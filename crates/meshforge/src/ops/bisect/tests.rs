@@ -526,6 +526,11 @@ fn halves_fault(m0: &Mesh, pt: Point3, n: Vec3, threshold: f32) -> Option<String
     };
     let ra = bisect(&mut a, pt, n, &o(true, false)).unwrap();
     let rb = bisect(&mut b, pt, n, &o(false, true)).unwrap();
+    for (m, o) in [(&a, o(true, false)), (&b, o(false, true))] {
+        if m.num_faces() as u64 > predict_bisect_faces(m0, pt, n, &o) {
+            return Some("more faces than predicted".into());
+        }
+    }
     let (ua, ub) = (ra.unfilled_loops, rb.unfilled_loops);
     if a.validate().is_err() || b.validate().is_err() {
         return Some("invalid mesh".into());
@@ -539,6 +544,26 @@ fn halves_fault(m0: &Mesh, pt: Point3, n: Vec3, threshold: f32) -> Option<String
             ra.unsplit_faces, rb.unsplit_faces
         ));
     }
+    // Every cap face faces along the plane's normal: flipped or folded
+    // ones would add more area than the cap has.
+    for (m, r) in [(&a, &ra), (&b, &rb)] {
+        let (mut sum, mut along, mut far) = (0.0f64, 0.0f64, 0.0f64);
+        for &f in &r.fill_faces {
+            let q = m.face_newell(f).map(|x| x as f64);
+            sum += (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+            along += q[0] * n[0] as f64 + q[1] * n[1] as f64 + q[2] * n[2] as f64;
+            for v in m.face_vertices(f) {
+                far = m.position(v).iter().fold(far, |x, y| x.max(y.abs() as f64));
+            }
+        }
+        // Rounding: f32 steps at this distance, along the cap's size.
+        let size = m0
+            .bounding_box()
+            .map_or(0.0, |b| length(sub(b.max, b.min)) as f64);
+        if sum - along.abs() > 1e-3 * sum + 64.0 * f32::EPSILON as f64 * far * size {
+            return Some(format!("cap folds: area {sum:.3e}, along {along:.3e}"));
+        }
+    }
     let off = (volume(&a) + volume(&b) - full).abs() / full.abs();
     (off > 1e-3).then(|| format!("volume off by {off:.2e}"))
 }
@@ -549,4 +574,336 @@ fn torus_cut_with_unfilled_loops_is_closed() {
     let m = Mesh::torus(1.0, 0.4, 20, 10);
     let n = normalize([-0.21727008, 0.75950265, 0.09412519]);
     assert_eq!(halves_fault(&m, scale(n, 0.10348985), n, 1e-4), None);
+}
+
+/// The torus cut at `x = 0.6`, the plane that touches its hole: a figure of
+/// eight, crossing itself at the vertex on the inner equator.
+#[test]
+fn torus_cut_in_a_figure_of_eight_gets_two_caps() {
+    let m = Mesh::torus(1.0, 0.4, 20, 10);
+    let (pt, n) = ([0.6, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(halves_fault(&m, pt, n, 1e-4), None);
+    for (inner, outer) in [(true, false), (false, true)] {
+        let mut a = m.clone();
+        let r = bisect(&mut a, pt, n, &opts(true, inner, outer)).unwrap();
+        a.validate().unwrap();
+        assert!(closed(&a));
+        // One n-gon per lobe, meeting at the vertex.
+        assert_eq!(r.fill_faces.len(), 2);
+        // Beyond the plane the ring goes round in one piece (a ball); the
+        // rest still has the hole in it, or is pinched through at the
+        // vertex: whichever it is, no edge is left open and it is one part.
+        assert_eq!(a.shells().len(), 1);
+    }
+}
+
+#[test]
+fn cut_that_splits_a_vertex_copies_its_data() {
+    // Both sides of the pinched torus cut: where the kept surface only
+    // holds together at the shared vertex, the vertex is copied with its
+    // layers and weights.
+    let mut m = Mesh::torus(1.0, 0.4, 20, 10);
+    let nv = m.vertex_slots();
+    let ids: Vec<f32> = (0..nv).map(|v| v as f32).collect();
+    m.set_attr(AttrDomain::Vertex, "id", crate::attr::AttrData::F32(ids))
+        .unwrap();
+    let n = normalize([-0.21727008, 0.75950265, 0.09412519]);
+    let pt = scale(n, 0.10348985);
+    let mut copies = 0;
+    for (inner, outer) in [(true, false), (false, true)] {
+        let mut a = m.clone();
+        let r = bisect(&mut a, pt, n, &opts(true, inner, outer)).unwrap();
+        a.validate().unwrap();
+        assert_eq!(r.unfilled_loops, 0);
+        let crate::attr::AttrData::F32(id) = a.attr(AttrDomain::Vertex, "id").unwrap() else {
+            panic!("float layer");
+        };
+        let at63: Vec<VertId> = a
+            .vertices()
+            .filter(|&v| a.position(v) == m.position(VertId(63)))
+            .collect();
+        assert!(at63.iter().all(|v| id[v.index()] == 63.0));
+        assert!(at63[1..].iter().all(|v| r.new_vertices.contains(v)));
+        copies += at63.len() - 1;
+    }
+    // The saddle joins the surface on one side and only touches on the other.
+    assert_eq!(copies, 1);
+}
+
+#[test]
+fn plane_on_a_flat_ring_closes_the_empty_side_too() {
+    // The torus's top is a flat ring of quads. Cutting in its plane and
+    // keeping the side above leaves just that ring; its cap needs the edges
+    // the ring already has, so they get middle vertices.
+    let m = Mesh::torus(1.0, 0.4, 20, 10);
+    let top = m.positions().iter().fold(0.0f32, |a, p| a.max(p[1]));
+    let (pt, n) = ([0.0, top, 0.0], [0.0, 1.0, 0.0]);
+    assert_eq!(halves_fault(&m, pt, n, 1e-4), None);
+    let mut a = m.clone();
+    let r = bisect(&mut a, pt, n, &opts(true, true, false)).unwrap();
+    assert!(!r.new_vertices.is_empty());
+    assert!(volume(&a).abs() < 1e-6);
+}
+
+#[test]
+fn grazing_cut_closes_its_sliver() {
+    // The plane holds an edge of the ball and only grazes the faces beside
+    // it: loops with no area to tell their direction by.
+    let m = Mesh::uv_sphere(1.0, 24, 12);
+    for (pt, n) in [
+        (
+            [-0.6830124, -0.25881916, 0.6830129],
+            [0.70408666, 0.13052508, -0.6980152],
+        ),
+        (
+            [-0.7499998, -0.50000006, 0.433013],
+            [0.7807403, 0.38241297, -0.4941709],
+        ),
+    ] {
+        assert_eq!(halves_fault(&m, pt, normalize(n), 0.0), None);
+    }
+}
+
+#[test]
+fn touching_loops_fill_at_any_size_and_place() {
+    // A saddle vertex in the plane, on small, huge, far away and dense
+    // rings.
+    for (seg, rings) in [(20, 10), (200, 100)] {
+        for (k, o, thr) in [
+            (1.0f32, [0.0f32; 3], 1e-4f32),
+            (1.0, [0.0; 3], 0.0),
+            (1e-3, [0.0; 3], 1e-7),
+            (1e4, [0.0; 3], 1e-4),
+            (1.0, [300.0, -200.0, 500.0], 1e-4),
+        ] {
+            let mut m = Mesh::torus(1.0, 0.4, seg, rings);
+            for p in &mut m.pos {
+                *p = [p[0] * k + o[0], p[1] * k + o[1], p[2] * k + o[2]];
+            }
+            // On the inner equator, and between it and the top.
+            for v in [rings / 2, rings / 2 - 1, 3 * rings + rings / 2] {
+                let q = m.position(VertId(v));
+                for n in [[0.2, 1.0, 0.1], [0.4, 0.8, 0.3], [0.05, 1.0, 0.4]] {
+                    let f = halves_fault(&m, q, normalize(n), thr);
+                    assert_eq!(f, None, "{seg} x{k} at {o:?} vertex {v} normal {n:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Known limits of threshold 0, where rounding decides on which side a
+/// vertex in the plane falls: the mesh stays valid and what is open is
+/// reported.
+#[test]
+fn threshold_zero_through_vertices_reports_what_stays_open() {
+    let sphere = Mesh::uv_sphere(1.0, 24, 12);
+    let frame = Mesh::torus(1.0, 0.4, 4, 4);
+    // In a face's plane (the face's own corners fall on both sides), and
+    // through opposite corners of a 4 x 4 ring.
+    let cases = [
+        (
+            &sphere,
+            [0.61237246, 0.49999997, 0.61237246],
+            [0.733879, 0.37988368, 0.56312525],
+        ),
+        (
+            &frame,
+            [-8.742278e-8, 0.4, -1.0],
+            [-0.34815532, -0.87038827, -0.3481553],
+        ),
+    ];
+    for (m, pt, n) in cases {
+        let n = normalize(n);
+        for (inner, outer) in [(true, false), (false, true)] {
+            let mut a = m.clone();
+            let o = BisectOptions {
+                threshold: 0.0,
+                ..opts(true, inner, outer)
+            };
+            let r = bisect(&mut a, pt, n, &o).unwrap();
+            a.validate().unwrap();
+            assert!(closed(&a) || r.unfilled_loops + r.unsplit_faces > 0);
+        }
+        // The default threshold has no such trouble.
+        assert_eq!(halves_fault(m, pt, n, DEFAULT_BISECT_THRESHOLD), None);
+    }
+}
+
+/// Many random cuts (`cargo test --release bisect_soak -- --ignored
+/// --nocapture`): shapes x sizes x places x kinds of plane. Prints the
+/// faults per kind, by what is wrong first; `MESHFORGE_SOAK` sets the
+/// number of planes.
+#[test]
+#[ignore = "long: run by hand"]
+fn bisect_soak() {
+    use std::collections::BTreeMap;
+    let count: u64 = std::env::var("MESHFORGE_SOAK")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200_000);
+    let map = |m: &Mesh, k: f32, o: Vec3| {
+        let mut m = m.clone();
+        for p in &mut m.pos {
+            *p = [p[0] * k + o[0], p[1] * k + o[1], p[2] * k + o[2]];
+        }
+        m
+    };
+    // A hollow ball: the inner sphere turned inside out.
+    let shell = {
+        let (a, b) = (Mesh::uv_sphere(1.0, 20, 10), Mesh::uv_sphere(0.7, 16, 8));
+        let mut p = a.positions().to_vec();
+        let mut f: Vec<Vec<u32>> = a
+            .faces()
+            .map(|f| a.face_vertices(f).map(|v| v.0).collect())
+            .collect();
+        let k = p.len() as u32;
+        p.extend_from_slice(b.positions());
+        f.extend(b.faces().map(|f| {
+            let mut l: Vec<u32> = b.face_vertices(f).map(|v| v.0 + k).collect();
+            l.reverse();
+            l
+        }));
+        Mesh::from_polygons(&p, &f).unwrap()
+    };
+    let shapes = [
+        ("sphere", Mesh::uv_sphere(1.0, 24, 12)),
+        ("torus", Mesh::torus(1.0, 0.4, 20, 10)),
+        ("cube", Mesh::cube(1.5)),
+        ("thin torus", Mesh::torus(1.0, 0.05, 48, 8)),
+        ("shell", shell),
+        ("frame", Mesh::torus(1.0, 0.4, 4, 4)),
+    ];
+    // (size, offset, threshold)
+    let places: [(&str, f32, Vec3, f32); 5] = [
+        ("unit", 1.0, [0.0; 3], 1e-4),
+        ("unit thr 0", 1.0, [0.0; 3], 0.0),
+        ("x0.01", 0.01, [0.0; 3], 1e-6),
+        ("x1000", 1000.0, [0.0; 3], 1e-4),
+        ("at 100", 1.0, [100.0, -70.0, 40.0], 1e-4),
+    ];
+    let kinds = [
+        "random",
+        "axis-near",
+        "vertex",
+        "edge",
+        "tangent",
+        "3 vertices",
+        "face",
+    ];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
+    let run = |t: u64| {
+        let mut out: BTreeMap<String, (u64, u64, Vec<String>)> = BTreeMap::new();
+        for i in (t..count).step_by(threads as usize) {
+            let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5DEE_CE66;
+            let mut next = || {
+                x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = x;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^ (z >> 31)
+            };
+            let (sn, shape) = &shapes[(next() % 6) as usize];
+            let (pn, k, o, thr) = places[(next() % 5) as usize];
+            let kind = kinds[(next() % 7) as usize];
+            let mut u = || (next() >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
+            let mut n = [u(), u(), u()];
+            if length(n) < 0.05 {
+                continue;
+            }
+            let m = map(shape, k, o);
+            let nv = m.pos.len() as f32;
+            let pick = |r: f32| m.pos[(((r * 0.5 + 0.5) * nv) as usize).min(m.pos.len() - 1)];
+            let pt = match kind {
+                "vertex" => pick(u()),
+                "3 vertices" => {
+                    let (a, b, c) = (pick(u()), pick(u()), pick(u()));
+                    n = cross(sub(b, a), sub(c, a));
+                    a
+                }
+                "face" => {
+                    let f = ((u() * 0.5 + 0.5) * m.num_faces() as f32) as usize % m.num_faces();
+                    n = m.face_normal(FaceId(f as u32));
+                    m.position(m.from_vertex(m.face_halfedge(FaceId(f as u32))))
+                }
+                "edge" => {
+                    // The normal is square to one edge, the plane holds it.
+                    let e = ((u() * 0.5 + 0.5) * m.he.len() as f32) as usize % m.he.len();
+                    let (a, b) = (
+                        m.pos[m.he[e].from as usize],
+                        m.pos[m.he[e ^ 1].from as usize],
+                    );
+                    n = cross(n, sub(b, a));
+                    a
+                }
+                _ => {
+                    if kind == "axis-near" {
+                        let a = (u() * 1.5 + 1.5) as usize % 3;
+                        n = [n[0] * 0.01, n[1] * 0.01, n[2] * 0.01];
+                        n[a] = 1.0;
+                    }
+                    let q = normalize(n);
+                    let far = m
+                        .pos
+                        .iter()
+                        .map(|p| dot(sub(*p, o), q))
+                        .fold(0.0f32, f32::max);
+                    let r = u();
+                    let r = if kind == "tangent" {
+                        1.0 - r.abs() * 0.002
+                    } else {
+                        r
+                    };
+                    let c = scale(q, far * r);
+                    [c[0] + o[0], c[1] + o[1], c[2] + o[2]]
+                }
+            };
+            if length(n) < 1e-12 {
+                continue;
+            }
+            let n = normalize(n);
+            let key = format!("{sn} | {pn} | {kind}");
+            out.entry(key.clone()).or_default().0 += 1;
+            if let Some(w) = halves_fault(&m, pt, n, thr) {
+                let e = out.entry(key).or_default();
+                e.1 += 1;
+                if e.2.len() < 2 {
+                    e.2.push(format!("{w}: point {pt:?} normal {n:?}"));
+                }
+                let what = w.split([' ', ',']).next().unwrap_or_default();
+                out.entry(format!("all: {what}")).or_default().1 += 1;
+            }
+        }
+        out
+    };
+    let parts: Vec<_> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..threads)
+            .map(|t| {
+                let run = &run;
+                s.spawn(move || run(t))
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut all: BTreeMap<String, (u64, u64, Vec<String>)> = BTreeMap::new();
+    for (k, (n, bad, ex)) in parts.into_iter().flatten() {
+        let e = all.entry(k).or_default();
+        e.0 += n;
+        e.1 += bad;
+        e.2.extend(ex);
+    }
+    let (mut n, mut bad) = (0, 0);
+    for (k, v) in &all {
+        if !k.starts_with("all: ") {
+            n += v.0;
+            bad += v.1;
+        }
+        if v.1 > 0 {
+            println!("SOAK {k}: {} of {}", v.1, v.0);
+            for x in v.2.iter().take(2) {
+                println!("    {x}");
+            }
+        }
+    }
+    println!("SOAK total: {bad} of {n} planes at fault");
 }

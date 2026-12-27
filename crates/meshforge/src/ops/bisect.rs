@@ -17,7 +17,10 @@
 //!    normal), `clear_outer` those in front; faces lying in the plane stay.
 //! 5. `fill` (with exactly one side cleared) closes each new boundary loop
 //!    lying in the plane with a face: one n-gon per loop, or triangles when
-//!    loops nest (a cut through a hollow part).
+//!    loops nest (a cut through a hollow part) or a loop touches itself (a
+//!    cut through a saddle point). Parts of the remaining side that only
+//!    touch at a point there each get their own copy of that vertex, so
+//!    the result stays closed and manifold.
 //!
 //! The mesh is edited in place: existing handles stay valid (deleted faces
 //! become tombstones), new elements are appended.
@@ -59,7 +62,10 @@ impl Default for BisectOptions {
 /// What [`bisect`] changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BisectResult {
-    /// Vertices created where edges crossed the plane (alive ones).
+    /// Vertices created where edges crossed the plane (alive ones), then
+    /// those `fill` added: copies of vertices where two parts of the
+    /// remaining side touch at a point, and middles of cap edges the mesh
+    /// already had.
     pub new_vertices: Vec<VertId>,
     /// Edges created across faces along the plane (alive ones).
     pub cut_edges: Vec<EdgeId>,
@@ -298,6 +304,7 @@ pub fn bisect(
         let fo = fill_loops(mesh, &loops, fill_n);
         res.fill_faces = fo.faces;
         res.unfilled_loops = fo.unfilled;
+        res.new_vertices.extend(fo.new_vertices);
     }
 
     res.new_vertices.retain(|&v| mesh.is_vertex_alive(v));

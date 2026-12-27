@@ -36,7 +36,9 @@ pub const MAX_TRIANGULATED_LOOP: usize = 2048;
 pub struct FillResult {
     /// New faces.
     pub faces: Vec<FaceId>,
-    /// New inner vertices (grid fill).
+    /// New inner vertices (grid fill), centres (fan); for n-gons and
+    /// triangles, copies of vertices where a filled loop touched itself and
+    /// parts of the mesh met only at that point.
     pub new_vertices: Vec<VertId>,
     /// Loops that could not be filled.
     pub unfilled: usize,
@@ -106,7 +108,11 @@ pub fn fill_holes(
         taken.extend(mesh.loop_halfedges(h));
         ls.push(l);
     }
-    let style = FillStyle { triangles, beauty };
+    let style = FillStyle {
+        triangles,
+        beauty,
+        split_taken: false,
+    };
     let mut res = FillResult::default();
     let groups = match super::fill_groups::groups(mesh, &ls) {
         super::fill_groups::Grouping::Groups { groups, open } => {
@@ -127,6 +133,7 @@ pub fn fill_holes(
         let o = fill_loops_with(mesh, &gl, n, style);
         res.faces.extend(o.faces);
         res.unfilled += o.unfilled;
+        res.new_vertices.extend(o.new_vertices);
     }
     Ok(res)
 }
