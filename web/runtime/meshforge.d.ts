@@ -1247,7 +1247,7 @@ declare module "meshforge" {
     data: string;
     /** Name of a single object, or prefix (name/node) for several. Default: the node names. */
     name?: string;
-    /** Keep the file's node tree: parents, empties, cameras, lights, shared meshes (as linked duplicates) and instances. false: one plain mesh object per mesh node, in place. A flat file (every mesh node a root, no cameras, lights or instances) reads the same either way. Default true. */
+    /** Keep the file's node tree: parents, empties, cameras, lights, shared meshes (as linked duplicates; editing one leaves the others) and instances. false: one plain mesh object per mesh node, in place. A flat file (every mesh node a root, no cameras, lights or instances) reads the same either way. Default true. */
     keep_nodes?: boolean;
   }
   /** Imports Wavefront OBJ text given as base64, as one object (quads stay quads).
@@ -1567,7 +1567,7 @@ declare module "meshforge" {
     pivot?: "centroid" | "bbox_center" | "origin" | Vec3;
     /** Share the source's mesh instead of copying it: stored once in memory and in glTF. Default false. */
     linked?: boolean;
-    /** With linked: what a later edit of one of them does: all (every object sharing the mesh changes) or single_user (the edited one gets a mesh of its own). Kept for the whole group; see set_linked_edit. Default "all". */
+    /** With linked: what a later edit of one of them does: all (every object sharing the mesh changes) or single_user (the edited one gets a mesh of its own). See set_linked_edit. Default "all". */
     on_edit?: "all" | "single_user";
   }
   /** Merges two or more objects into one (parts stay separate shells and keep materials, UVs and attributes); the sources are removed unless keep_sources.
@@ -2590,7 +2590,7 @@ declare module "meshforge" {
     joints?: Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>;
     /** Shape key -> weight. */
     shape_keys?: Record<string, number>;
-    /** The object's transform on top of its mesh. */
+    /** The object's transform on top of its mesh, about the scene origin (after a move by a scene command: about where that moved it). */
     transform?: {
         /** [x, y, z]. */
         translation?: Vec3;

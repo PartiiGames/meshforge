@@ -2689,13 +2689,16 @@ skin a skeleton. `name` names a single object, or prefixes several
 
 A file with a node tree (parents above its meshes, empties, cameras,
 `KHR_lights_punctual` lights, or `EXT_mesh_gpu_instancing`) keeps it: see
-"Scene graph". Nodes that share a mesh become linked duplicates, instance
+"Scene graph". Nodes that share a mesh become linked duplicates: stored
+once, but each on its own to edit (`on_edit` is `single_user`: an edit or a
+modifier gives that one a mesh of its own and leaves the others;
+`set_linked_edit` with `all` makes edits change every one). Instance
 tables become instances. `"keep_nodes":false` flattens it: one plain mesh
 object per mesh node, in place. A flat file (every mesh node a root, or
-under its skeleton) reads the same either way. A node scaled to nothing is
-flattened with a warning. Flattening reads an instanced mesh once and warns.
-Each instance counts as one face against `max_total_faces`, and a file may
-hold at most 1048576; an instance table without data is refused.
+under its skeleton, and none animated away from the origin) reads the same
+either way. A node scaled to nothing is flattened with a warning. Flattening
+reads an instanced mesh once and warns. Unless flattened, each instance
+counts as one face against `max_total_faces`. A file may hold at most 1048576 instances; an instance table without data is refused.
 
 ```json
 {"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}
@@ -2727,7 +2730,9 @@ settings meshforge writes in `extras.meshforge_shape_keys`, a muted key's
 value among them, are restored),
 and animations as actions (see `keyframe`): joint channels in pose space,
 `weights` channels as shape-key channels, and transform channels of
-unparented, unskinned nodes. The result's `action` lists them. Channels
+unskinned mesh nodes whose parents are not animated and that are scaled
+evenly (with `"keep_nodes":false`, only of unparented nodes at the origin);
+such a node gets a mesh of its own. The result's `action` lists them. Channels
 that drive something not imported are dropped with a warning, and so are
 channels whose keys break the rules `keyframe` keeps (times 0..=1000000 s
 and increasing, finite values, at most 1048576 keys) and animations past
@@ -2828,7 +2833,9 @@ holds the node tree: parents, empties, cameras and lights
 (`KHR_lights_punctual`), collections in `extras`, and each shared mesh once.
 A child whose parent is not exported goes to the nearest one that is, in
 place. Skinned objects, and objects with an animated transform, are written
-as roots in place. Scatter instances are one node per copy, or with
+as roots in place (an animated linked copy with a mesh of its own). Linked
+copies that need a mesh of their own (that, or a shear no node can hold)
+count against `max_total_faces`. Scatter instances are one node per copy, or with
 `"instancing":"gpu"` one node with an `EXT_mesh_gpu_instancing` table (much
 smaller; the viewer must support it); over 65536 copies need `gpu`. Otherwise the file is flat, as always.
 
@@ -2938,7 +2945,8 @@ unless `"apply_modifiers":false`; hidden objects are left out unless
 (spaces turn into `_`), and equal ones get a suffix (`a_b`, `a_b.1`).
 `mtl_name` is the library's file name as the OBJ refers to it
 (`my chair.obj` names `my_chair.mtl`): write `mtl_base64` under that name
-beside the OBJ. The CLI does, and says so when it replaces an existing file.
+beside the OBJ. The CLI does, and adds a warning to the result when it
+replaces an existing file.
 
 Every linked copy and instance is written out in OBJ, PLY, STL and 3MF, so
 more than `max_total_faces` faces together are refused (`budget_exceeded`).
@@ -3257,7 +3265,12 @@ with it (with a warning naming it), so poses and actions play the same in
 the new place. The command is refused when it would stretch or mirror a
 skinned mesh, or when an object that does not move uses the same skeleton
 (parent them all to one object and move that).
-`transform` on the skinned mesh itself moves the mesh alone.
+`transform` on the skinned mesh itself moves the mesh alone (with a warning).
+
+An object's transform keys (see `keyframe`) move with it in the same way, so
+a wheel under a car keeps spinning about its axle when the car moves. A move
+that stretches or mirrors an object whose keys turn or scale it is refused,
+naming the object and the action.
 
 ```json
 {"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}
@@ -3300,10 +3313,15 @@ edit of one of them does:
 * `all` (default): every object that shares the mesh changes; the reply
   names them.
 * `single_user`: the edited one gets a mesh of its own, the others stay.
+  This is what copies read by `import_gltf` do.
+
+Linking a new copy to a `single_user` one (without `"on_edit":"single_user"`),
+or scattering it, takes that one out of its old group: it and its new copies
+then change together, the old group does not.
 
 Moving a linked object never edits the mesh. A command that would edit two
 users of one mesh, or give one modifiers, a skin, shape keys or a pose
-while its mesh is shared, is refused; `make_single_user` first.
+while its mesh is shared, is refused with `all`; `make_single_user` first.
 
 ### make_single_user
 
@@ -5195,7 +5213,12 @@ frame, on top of its bind (identity = bind pose). Each joint entry and
 `transform` take `translation`, `rotation` (`[x, y, z, w]`) or `euler`
 (degrees, X then Y then Z) and `scale`; parts left out are not keyed.
 `object` keys its shape keys and transform (a transform on top of its
-mesh), and its skeleton's joints when `skeleton` is not given.
+mesh, about the scene origin), and its skeleton's joints when `skeleton` is
+not given. When the object is then moved by a scene command or with its
+parent, the keys act about the place that moved with it; so do keys added
+later (with a warning that says where), and keys read by `import_gltf` act
+about the object's own origin. (`transform` on an object without a place in
+the scene graph moves its vertices under the keys, as before.)
 `interpolation` (`linear`, `step` or `cubic`, a smooth spline with
 automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
 an existing channel with another one is refused. Rotations slerp the

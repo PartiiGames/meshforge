@@ -636,6 +636,7 @@ fn every_whole_move_carries_object_keys() {
         ("itself", vec![], vec![set("cube")]),
         ("twice", vec![], vec![set("cube"), set("pivot")]),
         ("transform of the parent", vec![], vec![json!({"op":"transform","object":"pivot","translate":[4,0,0],"rotate_deg":[0,0,50]})]),
+        ("transform of itself", vec![], vec![json!({"op":"transform","object":"cube","target":"object","translate":[4,0,0],"rotate_deg":[0,0,50],"pivot":[1,1,1]})]),
         ("parent", vec![empty.clone()], vec![json!({"op":"parent","objects":"cube","to":"far","keep_world":false})]),
         ("parent in place", vec![empty], vec![json!({"op":"parent","objects":"cube","to":"far"})]),
         ("unparent", vec![set("pivot")], vec![json!({"op":"unparent","objects":"cube","keep_world":false})]),
@@ -675,6 +676,65 @@ fn every_whole_move_carries_object_keys() {
         q.sort_by(|a, b| a.partial_cmp(b).unwrap());
         same_cloud(&moved(&p, &turn), &q, 1e-3);
     }
+}
+
+/// An object no scene command touched: `transform` moves its vertices under
+/// the keys, as in 0.5.0.
+#[test]
+fn a_root_mesh_moves_under_its_keys() {
+    let mut s = Session::new();
+    bx(&mut s, "cube", [1.0; 3], [0.0; 3]);
+    key(&mut s, "cube", "spin", false);
+    ok(&mut s, json!({"op":"transform","object":"cube","target":"object","translate":[3,0,0]}));
+    same_cloud(&[mean(&shown(&mut s, "cube", "spin", 1.0))], &[[0.0, 0.0, -3.0]], 1e-5);
+    assert!(s.object("cube").unwrap().node().is_none());
+}
+
+/// Wheels that share a mesh and turn on their own, as other tools write
+/// them: each keeps its place, its parent and its motion.
+#[test]
+fn animated_nodes_away_from_the_origin_are_read() {
+    let bin: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0., 0., 1., 0., 0., 0., 1., 0., std::f32::consts::FRAC_1_SQRT_2, 0., std::f32::consts::FRAC_1_SQRT_2]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let file = |car: Value, wheels: [Value; 2]| {
+        pack(
+            &json!({
+                "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+                "nodes":[car, wheels[0], wheels[1]],
+                "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                "animations":[{"name":"roll","samplers":[{"input":1,"output":2}],"channels":[
+                    {"sampler":0,"target":{"node":1,"path":"rotation"}},{"sampler":0,"target":{"node":2,"path":"rotation"}}]}],
+                "accessors":[
+                    {"componentType":5126,"type":"VEC3","count":3,"bufferView":0,"min":[0,0,0],"max":[1,1,0]},
+                    {"componentType":5126,"type":"SCALAR","count":2,"bufferView":1,"min":[0],"max":[1]},
+                    {"componentType":5126,"type":"VEC4","count":2,"bufferView":2}],
+                "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":8},{"buffer":0,"byteOffset":44,"byteLength":32}],
+                "buffers":[{"byteLength":76}]
+            }),
+            &bin,
+        )
+    };
+    let car = json!({"name":"car","children":[1,2],"translation":[10,0,0]});
+    let wheel = |k: usize, x: f32| json!({"name":format!("wheel{k}"),"mesh":0,"translation":[x,1,0]});
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"import_gltf","data":file(car.clone(), [wheel(0, 1.0), wheel(1, -1.0)])}));
+    for (n, x) in [("wheel0", 11.0), ("wheel1", 9.0)] {
+        // 90 degrees about Y: x goes to -z.
+        let want = [[x, 1.0, 0.0], [x, 1.0, -1.0], [x, 2.0, 0.0]];
+        same_cloud(&want, &shown(&mut s, n, "roll", 1.0), 1e-5);
+        assert_eq!(node(&mut s, n)["parent"], "car");
+    }
+    // The car drives off.
+    ok(&mut s, json!({"op":"transform","object":"car","translate":[0,0,5]}));
+    same_cloud(&[[11.0, 1.0, 5.0], [11.0, 1.0, 4.0], [11.0, 2.0, 5.0]], &shown(&mut s, "wheel0", "roll", 1.0), 1e-5);
+    same_cloud(&shown(&mut s, "wheel1", "roll", 0.4), &shown(&mut reread(&mut s, None), "wheel1", "roll", 0.4), 1e-5);
+    // Stretched: the keys are left out, and it says so.
+    let mut flat = wheel(0, 1.0);
+    flat["scale"] = json!([1, 2, 1]);
+    let r = ok(&mut Session::new(), json!({"op":"import_gltf","data":file(car, [flat, wheel(1, 0.0)])}));
+    assert!(r["warnings"].to_string().contains("channel"), "{r}");
 }
 
 #[test]
@@ -736,18 +796,18 @@ fn an_edit_of_one_imported_wheel_changes_that_one() {
     let read = || {
         let mut s = Session::new();
         ok(&mut s, json!({"op":"import_gltf","data":wheels()}));
-        assert_eq!(s.total_faces(), 6, "stored once");
+        assert_eq!(s.total_faces(), 12, "stored once");
         s
     };
     let mut s = read();
     assert_eq!(node(&mut s, "w1")["on_edit"], "single_user");
     let r = ok(&mut s, json!({"op":"subdivide","object":"w1"}));
-    assert_eq!(faces(&s), [6, 24, 6, 6]);
+    assert_eq!(faces(&s), [12, 36, 12, 12]);
     assert!(!r["changed_objects"].to_string().contains("w0"), "{r}");
     assert_eq!(node(&mut s, "w0")["users"], 3);
     // A modifier as well.
     ok(&mut s, json!({"op":"add_modifier","object":"w2","modifier":{"type":"mirror"}}));
-    assert_eq!(faces(&s), [6, 24, 6, 6]);
+    assert_eq!(faces(&s), [12, 36, 12, 12]);
     assert_eq!(node(&mut s, "w0")["users"], 2);
     // A copy the user links to one of them follows it; the file's do not.
     for on_edit in [Value::Null, json!("all")] {
@@ -758,8 +818,8 @@ fn an_edit_of_one_imported_wheel_changes_that_one() {
         }
         ok(&mut s, cmd);
         ok(&mut s, json!({"op":"subdivide","object":"w1"}));
-        assert_eq!(faces(&s), [6, 24, 6, 6]);
-        assert_eq!(s.object("spare").unwrap().world_faces(), 24);
+        assert_eq!(faces(&s), [12, 36, 12, 12]);
+        assert_eq!(s.object("spare").unwrap().world_faces(), 36);
         ok(&mut s, json!({"op":"undo"}));
         ok(&mut s, json!({"op":"undo"}));
         assert_eq!(node(&mut s, "w1")["users"], 4);
@@ -767,8 +827,8 @@ fn an_edit_of_one_imported_wheel_changes_that_one() {
         ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"floor","size":[20,1,20]}));
         ok(&mut s, json!({"op":"scatter","objects":"w1","on":"floor","name":"many","count":5,"seed":1}));
         ok(&mut s, json!({"op":"subdivide","object":"w1"}));
-        assert_eq!(faces(&s), [6, 24, 6, 6]);
-        assert_eq!(s.object("many").unwrap().world_faces(), 120);
+        assert_eq!(faces(&s), [12, 36, 12, 12]);
+        assert_eq!(s.object("many").unwrap().world_faces(), 180);
     }
 }
 

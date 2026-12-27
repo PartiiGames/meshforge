@@ -19,12 +19,29 @@ For game code written against rc.1, the short upgrade guide is
   `export_glb` writes the node tree and `import_gltf` keeps it
   (`"keep_nodes":false` flattens). Sessions without scene commands, and flat
   files, export and import byte for byte as before. A skeleton moves with
-  its mesh's parent, or the move is refused when something else uses it.
+  its mesh's parent, or the move is refused when something else uses it. An
+  object's transform keys move with it too, exactly, also between keys and
+  in glTF; a move that would stretch or mirror a turning or scaling object
+  is refused and names the object and the action.
 - **Behaviour change: `import_gltf` keeps the node tree by default.** A file
   with parents, empties, cameras, lights, shared or instanced meshes now
-  gives those objects too, and shared meshes come in as linked duplicates.
+  gives those objects too, and shared meshes come in as linked duplicates,
+  stored once. Editing one of those, or giving it a modifier, still changes
+  only that one, as in 0.5.0 (`on_edit` is `single_user`; `set_linked_edit`
+  changes it). Links made with `duplicate` change together.
   `"keep_nodes":false` gives the old flat result. In the CLI, a command
   without `object` still means the only mesh, whatever empties are around it.
+- `import_gltf` reads transform animations of mesh nodes away from the origin
+  and under still parents (before: only unparented nodes at the origin); such
+  nodes get a mesh of their own.
+- `transform` on a skinned mesh warns that its skeleton stayed behind
+  (`set_transform` moves both).
+- `ObjectPose` has a private field now: build it with `..Default::default()`.
+- Slower than Blender 5.0.1 on the same VM (bench-blender/README.md, phase
+  `scene-io`): moving a tree of 1,000 objects with meshes of their own 0.35x
+  and of 2,000 linked objects 0.81x, `export_ply` 0.52x. Random scatter,
+  instances made real and `export_obj` tie; Poisson scatter 2.95x,
+  `import_ply` 2.92x and glTF tree export 15.4x are faster.
 - **Linked duplicates.** `duplicate` with `"linked":true` shares the mesh:
   stored once, written once in glTF. `on_edit` (`all` or `single_user`,
   `set_linked_edit`) says what an edit does; `make_single_user` unlinks.

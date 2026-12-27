@@ -560,11 +560,16 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                         })?;
                         // The name the OBJ's mtllib line has.
                         let lib = beside(&p, &mtl_name);
-                        if std::path::Path::new(&lib).exists() {
-                            eprintln!("warning: replaced {lib} (the material library of {p})");
-                        }
+                        let replaced = std::path::Path::new(&lib).exists();
                         write_file(&lib, &bytes)?;
                         if let Some(m) = r.as_object_mut() {
+                            if replaced {
+                                let w = format!("replaced {lib} (the material library of {p})");
+                                eprintln!("warning: {w}");
+                                if let Some(l) = m.entry("warnings").or_insert_with(|| json!([])).as_array_mut() {
+                                    l.push(json!(w));
+                                }
+                            }
                             m.remove("mtl_base64");
                             m.insert("mtl_path".into(), json!(lib));
                         }

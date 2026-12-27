@@ -95,6 +95,17 @@ pub(super) struct Lifted {
     plain: Arc<SessionObject>,
 }
 
+impl Lifted {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Over the budget: the command reads it as empty.
+    pub(super) fn left_out(&self) -> bool {
+        self.plain.mesh.num_faces() == 0 && self.orig.world_faces() > 0
+    }
+}
+
 /// What a command moved as whole objects.
 #[derive(Default)]
 struct Moved {
@@ -102,20 +113,10 @@ struct Moved {
     list: Vec<(usize, Affine)>,
     /// Skinned objects among them whose skeleton has to come along.
     rigs: Vec<usize>,
+    /// Those whose own transform keys come along, with the map.
+    keys: Vec<(usize, Affine)>,
     /// Names, in order.
     names: Vec<String>,
-}
-
-/// A frame every scene op can work with: finite, within the coordinate
-/// range, and neither flat nor scaled so far that its inverse, or its `f32`
-/// form in a file, breaks down.
-pub(super) fn frame_ok(f: &Affine) -> bool {
-    let near = f.t.iter().all(|x| x.abs() <= crate::MAX_COORDINATE as f64);
-    let sized = (0..3).all(|j| {
-        let l = (0..3).map(|i| f.m[i][j] * f.m[i][j]).sum::<f64>().sqrt();
-        (1e-30..=1e30).contains(&l)
-    });
-    near && sized && f.inverse().is_some_and(|i| i.is_finite())
 }
 
 pub(super) fn inverse_of(name: &str, f: &Affine) -> Result<Affine, CommandError> {
@@ -137,7 +138,10 @@ pub(super) fn copies_over(op: &str, field: &str, faces: u64, limit: u64, total: 
         limit,
         limit_kind: Some(if total { "total" } else { "object" }.into()),
         field: Some(field.into()),
-        hint: "every linked copy would become real faces: use the source object or fewer copies (export_glb stores a linked mesh once)".into(),
+        hint: format!(
+            "every linked copy would become real faces: use the source object or fewer copies (export_glb stores a linked mesh once), or raise {} with set_limits",
+            if total { "max_total_faces" } else { "max_faces" }
+        ),
     }
 }
 
@@ -610,7 +614,9 @@ impl Session {
                         if set { "set of instances" } else { "linked copy" },
                         if all { "max_total_faces" } else { "max_faces" }
                     ));
-                    continue; // read as empty
+                    // Read as empty.
+                    out.push(self.lift(i, Mesh::default()));
+                    continue;
                 }
                 self.restore_lifted(out);
                 return Err(copies_over(op, &k, n, max, all));
@@ -623,18 +629,24 @@ impl Session {
                     return Err(e);
                 }
             };
-            let mut plain = SessionObject::clone(orig);
-            plain.mesh = world;
-            plain.uv0_generated = orig.shared().is_some_and(|(s, _)| s.uv0_generated);
-            if let Some(n) = &mut plain.node {
-                n.content = ObjectContent::Mesh;
-            }
-            plain.gen = Gen::fresh();
-            let plain = Arc::new(plain);
-            let orig = std::mem::replace(&mut self.objects[i], Arc::clone(&plain));
-            out.push(Lifted { name: orig.name.clone(), index: i, orig, plain });
+            out.push(self.lift(i, world));
         }
         Ok((out, left))
+    }
+
+    /// Swaps linked object `i` for a plain one with the mesh `world`.
+    fn lift(&mut self, i: usize, world: Mesh) -> Lifted {
+        let orig = &self.objects[i];
+        let mut plain = SessionObject::clone(orig);
+        plain.mesh = world;
+        plain.uv0_generated = orig.shared().is_some_and(|(s, _)| s.uv0_generated);
+        if let Some(n) = &mut plain.node {
+            n.content = ObjectContent::Mesh;
+        }
+        plain.gen = Gen::fresh();
+        let plain = Arc::new(plain);
+        let orig = std::mem::replace(&mut self.objects[i], Arc::clone(&plain));
+        Lifted { name: orig.name.clone(), index: i, orig, plain }
     }
 
     /// Puts lifted objects back (after an error, with `tx` rolled back).
@@ -684,6 +696,11 @@ impl Session {
                 self.node_mut(tx, i).frame = to;
             }
             moved.list.push((i, a));
+            // Without a place in the scene graph the vertices move under the
+            // keys, as they did before there was one (old sessions replay).
+            if self.objects[i].node.is_some() {
+                moved.keys.push((i, a));
+            }
             self.move_children(tx, &name, &a, &movers, &mut moved)?;
         }
         self.finish_moves(tx, moved, r)?;
@@ -789,7 +806,7 @@ impl Session {
             Some("a skin")
         } else if !cur.shape_keys.is_empty() {
             Some("shape keys")
-        } else if cur.pose.is_some() {
+        } else if cur.pose != l.orig.pose {
             Some("a pose")
         } else {
             None
@@ -967,6 +984,7 @@ impl Session {
             None => None,
         };
         moved.list.push((i, *a));
+        moved.keys.push((i, *a));
         if self.objects[i].skeleton.is_some() {
             moved.rigs.push(i);
         }
@@ -987,10 +1005,11 @@ impl Session {
         Ok(())
     }
 
-    /// Ends a command's moves: skeletons follow their meshes, and `r` lists
-    /// what moved.
+    /// Ends a command's moves: skeletons and transform keys follow their
+    /// objects, and `r` lists what moved.
     fn finish_moves(&mut self, tx: &mut Vec<Saved>, moved: Moved, r: &mut CommandResult) -> Result<(), CommandError> {
         self.move_rigs(tx, &moved, r)?;
+        self.move_keys(tx, &moved.keys)?;
         let mut listed: std::collections::HashSet<String> = r.changed_objects.iter().cloned().collect();
         r.changed_objects
             .extend(moved.names.into_iter().filter(|n| listed.insert(n.clone())));
@@ -1018,7 +1037,7 @@ impl Session {
             let a = by.get(&i).copied().unwrap_or_default();
             // Joints turning under an uneven scale would shear, which no
             // joint (or glTF node) can hold.
-            if !even(&a) {
+            if !a.is_even() {
                 return Err(CommandError::invalid_with(
                     "object",
                     format!("'{}' is skinned to the skeleton '{rig}', which can be moved, turned and scaled evenly, not stretched or mirrored", self.objects[i].name),
@@ -1108,9 +1127,9 @@ impl Session {
         r
     }
 
-    /// Frames must stay finite, within range and invertible ([`frame_ok`]).
+    /// Frames must stay finite, within range and invertible ([`Affine::is_usable`]).
     fn check_frame(&self, field: &str, f: &Affine) -> Result<(), CommandError> {
-        if !frame_ok(f) {
+        if !f.is_usable() {
             return Err(CommandError::invalid_with(
                 field,
                 "gives a transform that is not finite, is flat, or leaves ±1e9",
@@ -1528,8 +1547,11 @@ impl Session {
         let object = self.objects[idx].name.clone();
         if linked && !node_only {
             self.share_mesh(tx, idx, on_edit.unwrap_or_default())?;
-            if let Some(e) = on_edit {
-                self.linked_edit(tx, idx, e);
+            match on_edit.unwrap_or_default() {
+                LinkedEdit::All => self.link_for_all(tx, idx),
+                e => {
+                    self.linked_edit(tx, idx, e);
+                }
             }
         }
         let src = SessionObject::clone(&self.objects[idx]);
@@ -1601,6 +1623,20 @@ impl Session {
         let mut res = self.scene_result(op, i);
         self.finish_moves(tx, moved, &mut res)?;
         Ok(res)
+    }
+
+    /// Before the user adds a copy that follows edits of `i`: when `i` is one
+    /// of several copies that split off on an edit (as `import_gltf` makes
+    /// them), it leaves them for a shared mesh of its own.
+    pub(super) fn link_for_all(&mut self, tx: &mut Vec<Saved>, i: usize) {
+        let (shared, items) = match self.objects[i].content() {
+            ObjectContent::Linked { shared, items, on_edit: LinkedEdit::SingleUser } => {
+                (Arc::clone(shared), items.clone())
+            }
+            _ => return,
+        };
+        let shared = if self.users(&shared) > 1 { Arc::new(SharedMesh::clone(&shared)) } else { shared };
+        self.node_mut(tx, i).content = ObjectContent::Linked { shared, items, on_edit: LinkedEdit::All };
     }
 
     fn linked_edit(&mut self, tx: &mut Vec<Saved>, i: usize, to: LinkedEdit) -> Vec<String> {
@@ -2012,16 +2048,6 @@ pub(super) fn whole_frame(
             None => o.selection.is_empty(),
         };
     whole || o.is_node_only()
-}
-
-/// `a` is a rotation, one positive scale and a translation.
-fn even(a: &Affine) -> bool {
-    let col = |j: usize| -> [f64; 3] { std::array::from_fn(|i| a.m[i][j]) };
-    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
-    let l = dot(col(0), col(0));
-    a.det() > 0.0
-        && (0..3).all(|j| (dot(col(j), col(j)) - l).abs() <= 1e-5 * l)
-        && [(0, 1), (0, 2), (1, 2)].iter().all(|&(i, j)| dot(col(i), col(j)).abs() <= 1e-5 * l)
 }
 
 /// Two moves that differ by rounding only.

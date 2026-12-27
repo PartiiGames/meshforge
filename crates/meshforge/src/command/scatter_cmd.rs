@@ -279,6 +279,8 @@ impl Session {
         }
         let (lin, err) = Affine { t: [0.0; 3], ..frame }.decompose();
         let shared = if plain && !real {
+            // The source's edits change its copies.
+            self.link_for_all(tx, i);
             self.share_mesh(tx, i, LinkedEdit::All)?
         } else {
             let mut mesh = if o.shared().is_some() {

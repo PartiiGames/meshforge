@@ -18,6 +18,7 @@ use super::types::*;
 use super::{Saved, Session, SessionObject};
 use crate::anim::{quat_from_euler_xyz_degrees, quat_normalize, Curve, Interpolation, Path, Trs};
 use crate::shape_keys::{self, ShapeKey, MAX_SHAPE_KEYS, MAX_SHAPE_KEY_OFFSETS};
+use crate::scene_graph::Affine;
 use std::collections::BTreeMap;
 
 /// Longest shape-key or action name.
@@ -82,6 +83,13 @@ pub(crate) struct NamedChannel {
     pub(crate) target: NamedTarget,
     pub(crate) path: Path,
     pub(crate) curve: Curve,
+    /// [`NamedTarget::Object`]: the frame the keys act in, the same for
+    /// every channel of one object. The object shows `F K F⁻¹` on top of its
+    /// mesh (`K` from the keys). It starts as the scene's and moves with the
+    /// object (`set_transform`, its parent, ...), so its motion does too.
+    /// Always one scale for all axes: with that, a glTF node holds `F K`
+    /// exactly, between keys as well.
+    pub(crate) frame: Affine,
 }
 
 /// A named clip in a session.
@@ -1250,6 +1258,20 @@ impl Session {
                 }
             }
         }
+        // Keys join the object's others, in the frame those moved to.
+        let frames = self.key_frames();
+        let mut warnings = Vec::new();
+        if let Some((o, f)) = keys.iter().find_map(|(t, ..)| match t {
+            NamedTarget::Object(o) if !remove => Some((o, frames.get(t)?)),
+            _ => None,
+        }) {
+            if !f.is_identity() {
+                warnings.push(format!(
+                    "'{o}' was moved (or imported) with its transform keys: they act about [{}, {}, {}], with the axes and scale it has moved to, not about the scene origin",
+                    f.t[0] as f32, f.t[1] as f32, f.t[2] as f32
+                ));
+            }
+        }
         let interp: Option<Interpolation> = interpolation.map(Into::into);
         let mut actions = self.actions.clone();
         let ai = match existing {
@@ -1266,6 +1288,7 @@ impl Session {
         let a = &mut actions[ai];
         let mut removed = 0usize;
         for (target, path, v) in keys {
+            let frame = frames.get(&target).copied().unwrap_or_default();
             let ci = a
                 .channels
                 .iter()
@@ -1308,6 +1331,7 @@ impl Session {
                         target,
                         path,
                         curve: Curve::new(interp.unwrap_or_default(), path.width()),
+                        frame,
                     });
                     a.channels.len() - 1
                 }
@@ -1341,6 +1365,7 @@ impl Session {
             op: op.into(),
             object,
             action: Some(info),
+            warnings,
             ..Default::default()
         })
     }
@@ -1366,6 +1391,117 @@ impl Session {
         })
     }
 
+    /// The frame of every keyed object's transform keys
+    /// ([`NamedChannel::frame`]).
+    fn key_frames(&self) -> BTreeMap<NamedTarget, Affine> {
+        self.actions
+            .iter()
+            .flat_map(|a| &a.channels)
+            .filter(|c| matches!(c.target, NamedTarget::Object(_)))
+            .map(|c| (c.target.clone(), c.frame))
+            .collect()
+    }
+
+    /// Moves the transform keys (and the sampled transform) of moved objects
+    /// with them. Refused when the move is uneven and the keys turn or scale
+    /// the object: no keys of a rotation and a scale give that motion.
+    pub(super) fn move_keys(&mut self, tx: &mut Vec<Saved>, moved: &[(usize, Affine)]) -> Result<(), CommandError> {
+        // An object moved twice (itself, then with its parent) adds up.
+        let mut by: BTreeMap<usize, Affine> = BTreeMap::new();
+        for (i, a) in moved {
+            by.entry(*i).and_modify(|x| *x = a.mul(x)).or_insert(*a);
+        }
+        // Per object with keys: their frame, and an action that does more
+        // than move it.
+        let mut keyed: BTreeMap<String, (Affine, Option<String>)> = BTreeMap::new();
+        if self.actions.iter().any(|a| a.channels.iter().any(|c| matches!(c.target, NamedTarget::Object(_)))) {
+            let names: std::collections::HashSet<&str> =
+                by.keys().map(|&i| self.objects[i].name.as_str()).collect();
+            for a in &self.actions {
+                for c in &a.channels {
+                    let NamedTarget::Object(o) = &c.target else { continue };
+                    if names.contains(o.as_str()) {
+                        let k = keyed.entry(o.clone()).or_insert((c.frame, None));
+                        if c.path != Path::Translation {
+                            k.1.get_or_insert_with(|| a.name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        // New frame per object; with a linear map, that of its translations
+        // (whose frame is then the scene's).
+        let mut frames: BTreeMap<String, (Affine, Option<Affine>)> = BTreeMap::new();
+        for (i, a) in by {
+            let o = &self.objects[i];
+            let pose = o.pose.as_ref().and_then(|p| Some((p.transform?, p.frame)));
+            let keys = keyed.get(&o.name);
+            if pose.is_none() && keys.is_none() {
+                continue;
+            }
+            let next = |f: &Affine| -> Result<(Affine, Option<Affine>), CommandError> {
+                let to = a.mul(f);
+                if !to.is_usable() {
+                    return Err(CommandError::invalid_with(
+                        "object",
+                        format!("moves the transform keys of '{}' out of range", o.name),
+                        "positions within ±1e9 and scales from 1e-30 to 1e30",
+                        super::COORD_HINT,
+                    ));
+                }
+                Ok(if a.is_even() { (to, None) } else { (Affine::IDENTITY, Some(to)) })
+            };
+            if !a.is_even() {
+                let posed = pose.is_some_and(|(t, _)| t.rotation != Trs::IDENTITY.rotation || t.scale != [1.0; 3]);
+                let by_what = match keys.and_then(|k| k.1.as_ref()) {
+                    Some(action) => Some(format!("the action '{action}' turns or scales '{}'", o.name)),
+                    None if posed => Some(format!("'{}' shows a sampled turn or scale", o.name)),
+                    None => None,
+                };
+                if let Some(what) = by_what {
+                    return Err(CommandError::invalid_with(
+                        "object",
+                        format!("{what}, which cannot be stretched or mirrored: its keys could not hold that motion"),
+                        "a move with one positive scale for all axes",
+                        format!("unparent '{}' first, or select all its faces and transform the selection (that edits the mesh alone); {{\"op\":\"pose\",\"object\":\"{}\",\"reset\":true}} clears a sampled transform", o.name, o.name),
+                    ));
+                }
+            }
+            if let Some((f, _)) = keys {
+                frames.insert(o.name.clone(), next(f)?);
+            }
+            if let Some((mut t, f)) = pose {
+                let (frame, lin) = next(&f)?;
+                if let Some(l) = lin {
+                    t.translation = l.vector(t.translation.map(f64::from)).map(|x| x as f32);
+                }
+                tx.push(Saved::Pose { name: o.name.clone(), pose: o.pose.clone() });
+                let p = self.obj_mut(i).pose.as_mut().expect("has one");
+                (p.transform, p.frame) = (Some(t), frame);
+            }
+        }
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let mut actions = self.actions.clone();
+        for c in actions.iter_mut().flat_map(|a| &mut a.channels) {
+            let NamedTarget::Object(o) = &c.target else { continue };
+            let Some((frame, lin)) = frames.get(o) else { continue };
+            c.frame = *frame;
+            if let Some(l) = lin {
+                for v in c.curve.values.chunks_exact_mut(3) {
+                    let x = l.vector([v[0], v[1], v[2]].map(f64::from));
+                    v.iter_mut().zip(x).for_each(|(v, x)| *v = x as f32);
+                }
+                if c.curve.values.iter().any(|v| !v.is_finite()) {
+                    return Err(CommandError::invalid("object", format!("moves the transform keys of '{o}' out of range")));
+                }
+            }
+        }
+        tx.push(Saved::Actions(std::mem::replace(&mut self.actions, actions)));
+        Ok(())
+    }
+
     pub(super) fn sample_action(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1378,7 +1514,7 @@ impl Session {
         let a = &self.actions[ai];
         let t = Self::time_of(time, frame, a.fps, false)?;
         let mut joints: BTreeMap<String, BTreeMap<String, Trs>> = BTreeMap::new();
-        let mut xforms: BTreeMap<String, Trs> = BTreeMap::new();
+        let mut xforms: BTreeMap<String, (Trs, Affine)> = BTreeMap::new();
         let mut weights: BTreeMap<String, Vec<(String, f32)>> = BTreeMap::new();
         let mut missing: Vec<String> = Vec::new();
         let mut buf = [0.0f32; 4];
@@ -1407,7 +1543,9 @@ impl Session {
                         missing.push(c.target.label());
                         continue;
                     }
-                    put(xforms.entry(o.clone()).or_default());
+                    let x = xforms.entry(o.clone()).or_default();
+                    x.1 = c.frame;
+                    put(&mut x.0);
                 }
                 NamedTarget::ShapeKey { object, key } => {
                     let ok = self
@@ -1445,8 +1583,8 @@ impl Session {
                     keyed_joints = js.keys().cloned().collect();
                 }
             }
-            if let Some(x) = xf {
-                pose.transform = Some(*x);
+            if let Some((x, frame)) = xf {
+                (pose.transform, pose.frame) = (Some(*x), *frame);
             }
             let new = (!pose.is_empty()).then_some(pose);
             if new != o.pose {
@@ -1548,7 +1686,12 @@ impl Session {
                     Some(target) => channels.push(Channel {
                         target,
                         path: c.path,
-                        curve: c.curve.clone(),
+                        // As the node `export_tree` puts at the frame moves.
+                        curve: if c.frame.is_identity() {
+                            c.curve.clone()
+                        } else {
+                            crate::io::gltf::rest_to_node(c.path, &c.frame.decompose().0, &c.curve)
+                        },
                     }),
                     None => skipped += 1,
                 }
@@ -1610,8 +1753,14 @@ impl Session {
                     }),
                 };
                 if let Some(target) = target {
+                    // Read relative to the object's own transform.
+                    let frame = match &target {
+                        NamedTarget::Object(o) => self.object(o).map_or(Affine::IDENTITY, SessionObject::frame),
+                        _ => Affine::IDENTITY,
+                    };
                     channels.push(NamedChannel {
                         target,
+                        frame,
                         path: c.path,
                         curve: c.curve,
                     });

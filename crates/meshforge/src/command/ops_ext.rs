@@ -410,6 +410,19 @@ impl Session {
                 ));
             }
         }
+        // Linked copies that get a mesh of their own, before any is built.
+        let own: u64 = idxs
+            .iter()
+            .enumerate()
+            .filter(|&(at, &i)| {
+                matches!(self.objects[i].shared(), Some((_, None)))
+                    && !tree.as_ref().is_some_and(|t| t.node[at].is_some_and(|k| t.links(k)))
+            })
+            .map(|(_, &i)| self.objects[i].world_faces())
+            .fold(0, u64::saturating_add);
+        if own > self.max_total_faces() {
+            return Err(super::scene_cmd::copies_over(op, "objects", own, self.max_total_faces(), true));
+        }
         // Scene object of each shared mesh written so far.
         let mut shared_objs: Vec<(*const super::scene_cmd::SharedMesh, usize)> = Vec::new();
         for (at, i) in idxs.into_iter().enumerate() {
@@ -435,7 +448,7 @@ impl Session {
                             if items.is_some() { "its copies are written without the shear" } else { "it is written with a mesh of its own" }
                         ));
                     }
-                    let link = !t.sheared[k] || items.is_some();
+                    let link = t.links(k) || items.is_some();
                     let known = shared_objs.iter().find(|(p, _)| *p == Arc::as_ptr(s)).map(|x| x.1);
                     let object = known.unwrap_or(scene.objects.len());
                     if link {
@@ -447,7 +460,7 @@ impl Session {
                             }));
                         }
                         t.tree.nodes[k].content = match items {
-                            Some(x) => NodeContent::Instances { object, items: Arc::clone(x) },
+                            Some(x) => NodeContent::Instances { object, items: t.items(k, &o.frame(), x) },
                             None => NodeContent::Object(object),
                         };
                         if known.is_some() {
@@ -738,8 +751,8 @@ impl Session {
                 let o = &self.objects[i];
                 let shown = if posed { self.posed_of(o) } else { None };
                 Ok(match shown {
-                    _ if o.shared().is_some() => Src::Built(Box::new(o.world_mesh(op, u64::MAX)?.into_owned())),
                     Some(m) => Src::Posed(Box::new(m)),
+                    _ if o.shared().is_some() => Src::Built(Box::new(o.world_mesh(op, u64::MAX)?.into_owned())),
                     None if apply_modifiers => Src::Evaluated(o.evaluated_view()),
                     None => Src::Cage(&o.mesh),
                 })

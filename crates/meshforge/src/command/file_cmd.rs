@@ -2,13 +2,13 @@
 
 use super::scene_cmd::{quoted, ObjectContent, ObjectNode, SharedMesh};
 use super::*;
+use crate::anim::Trs;
 use crate::io::obj::{export_obj, ObjMaterial, ObjOptions, GROUP};
 use crate::io::part::Part;
 use crate::io::ply::{export_ply, import_ply, ply_face_count, PlyOptions};
 use crate::io::threemf::{export_3mf, ThreemfMaterial};
 use crate::ops::NormalMode;
 use crate::scene_graph::{transform_mesh, Affine, NodeContent, NodeTree, TreeNode, SHEAR_TOLERANCE};
-use super::scene_cmd::frame_ok;
 
 /// Where each exported object goes in the node tree.
 pub(super) struct ExportTree {
@@ -20,6 +20,27 @@ pub(super) struct ExportTree {
     pub world: Vec<Affine>,
     /// Nodes whose transform the file cannot hold exactly (shear).
     pub sheared: Vec<bool>,
+    /// Nodes that do not stand at their object's own transform: roots for
+    /// skinned meshes, and where the keys of animated ones act.
+    pub moved: Vec<bool>,
+}
+
+impl ExportTree {
+    /// Whether a linked copy at node `k` can keep its link: the file then
+    /// places the shared mesh exactly.
+    pub(super) fn links(&self, k: usize) -> bool {
+        !self.sheared[k] && !self.moved[k]
+    }
+
+    /// The copies `items` of a set with the transform `frame`, in the space
+    /// of its node `k`.
+    pub(super) fn items(&self, k: usize, frame: &Affine, items: &Arc<Vec<Trs>>) -> Arc<Vec<Trs>> {
+        if !self.moved[k] {
+            return Arc::clone(items);
+        }
+        let a = self.world[k].inverse().unwrap_or_default().mul(frame);
+        Arc::new(items.iter().map(|x| a.mul(&Affine::from_trs(x)).decompose().0).collect())
+    }
 }
 
 impl Session {
@@ -31,7 +52,22 @@ impl Session {
         animations: bool,
         warnings: &mut Vec<String>,
     ) -> Option<ExportTree> {
-        if idxs.iter().all(|&i| self.objects[i].node().is_none()) {
+        // Objects whose own transform is animated, and the frame their keys
+        // act in.
+        let animated: std::collections::HashMap<&str, Affine> = self
+            .actions
+            .iter()
+            .filter(|_| animations)
+            .flat_map(|a| &a.channels)
+            .filter_map(|c| match &c.target {
+                anim_cmd::NamedTarget::Object(o) => Some((o.as_str(), c.frame)),
+                _ => None,
+            })
+            .collect();
+        let plain = |o: &SessionObject| {
+            o.node().is_none() && animated.get(o.name.as_str()).is_none_or(Affine::is_identity)
+        };
+        if idxs.iter().all(|&i| plain(&self.objects[i])) {
             return None;
         }
         let mut tree = NodeTree::default();
@@ -52,22 +88,12 @@ impl Session {
         }
         // Skinned meshes and objects whose own transform is animated stay
         // roots: glTF ignores the first's node and replaces the second's.
-        let animated: Vec<&str> = self
-            .actions
-            .iter()
-            .filter(|_| animations)
-            .flat_map(|a| &a.channels)
-            .filter_map(|c| match &c.target {
-                anim_cmd::NamedTarget::Object(o) => Some(o.as_str()),
-                _ => None,
-            })
-            .collect();
         let fixed: Vec<bool> = tree
             .nodes
             .iter()
             .map(|n| {
                 let o = self.object(&n.name).expect("exported");
-                o.skeleton.is_some() || animated.contains(&n.name.as_str())
+                o.skeleton.is_some() || animated.contains_key(n.name.as_str())
             })
             .collect();
         let mut dropped = Vec::new();
@@ -100,6 +126,12 @@ impl Session {
         let mut sheared = vec![false; tree.nodes.len()];
         for k in order {
             if fixed[k] {
+                let o = self.object(&tree.nodes[k].name).expect("exported");
+                if let Some(f) = animated.get(o.name.as_str()).filter(|_| o.mesh.skin_weights().is_none()) {
+                    // The rest pose of the node its keys drive.
+                    world[k] = Affine::from_trs(&f.decompose().0);
+                    tree.nodes[k].local = world[k];
+                }
                 continue;
             }
             let frame = self.object(&tree.nodes[k].name).expect("exported").frame();
@@ -112,7 +144,7 @@ impl Session {
             world[k] = up.mul(&written);
             tree.nodes[k].local = written;
         }
-        Some(ExportTree { tree, node, world, sheared })
+        Some(ExportTree { tree, node, world, sheared, moved: fixed })
     }
 
     /// Puts an imported node tree in the session. `names`: the scene
@@ -143,7 +175,7 @@ impl Session {
         let mut flat = Vec::new();
         for k in order {
             let n = &tree.nodes[k];
-            let ok = frame_ok(&world[k]);
+            let ok = world[k].is_usable();
             let parent = n.parent.and_then(|p| name_of[p].clone());
             let mut node = ObjectNode {
                 parent: parent.filter(|_| ok),
@@ -213,7 +245,7 @@ impl Session {
                     s
                 }
             };
-            node.content = ObjectContent::Linked { shared: mesh, items, on_edit: LinkedEdit::All };
+            node.content = ObjectContent::Linked { shared: mesh, items, on_edit: LinkedEdit::SingleUser };
             // An instance set has its own name, not that of its first copy;
             // the object holding the mesh goes once no node is left on it.
             let set = matches!(&node.content, ObjectContent::Linked { items: Some(_), .. });

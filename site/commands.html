@@ -1552,13 +1552,16 @@ skin a skeleton. <code>name</code> names a single object, or prefixes several
 (<code>name/node</code>); default: the node names.</p>
 <p>A file with a node tree (parents above its meshes, empties, cameras,
 <code>KHR_lights_punctual</code> lights, or <code>EXT_mesh_gpu_instancing</code>) keeps it: see
-"Scene graph". Nodes that share a mesh become linked duplicates, instance
+"Scene graph". Nodes that share a mesh become linked duplicates: stored
+once, but each on its own to edit (<code>on_edit</code> is <code>single_user</code>: an edit or a
+modifier gives that one a mesh of its own and leaves the others;
+<code>set_linked_edit</code> with <code>all</code> makes edits change every one). Instance
 tables become instances. <code>"keep_nodes":false</code> flattens it: one plain mesh
 object per mesh node, in place. A flat file (every mesh node a root, or
-under its skeleton) reads the same either way. A node scaled to nothing is
-flattened with a warning. Flattening reads an instanced mesh once and warns.
-Each instance counts as one face against <code>max_total_faces</code>, and a file may
-hold at most 1048576; an instance table without data is refused.</p>
+under its skeleton, and none animated away from the origin) reads the same
+either way. A node scaled to nothing is flattened with a warning. Flattening
+reads an instanced mesh once and warns. Unless flattened, each instance
+counts as one face against <code>max_total_faces</code>. A file may hold at most 1048576 instances; an instance table without data is refused.</p>
 <pre><code>{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}</code></pre>
 <p>Result: <code>created_objects</code>, and <code>counts</code> for a single object; <code>warnings</code> list
 repairs (non-manifold edges cut, vertices split).</p>
@@ -1583,7 +1586,9 @@ settings meshforge writes in <code>extras.meshforge_shape_keys</code>, a muted k
 value among them, are restored),
 and animations as actions (see <code>keyframe</code>): joint channels in pose space,
 <code>weights</code> channels as shape-key channels, and transform channels of
-unparented, unskinned nodes. The result's <code>action</code> lists them. Channels
+unskinned mesh nodes whose parents are not animated and that are scaled
+evenly (with <code>"keep_nodes":false</code>, only of unparented nodes at the origin);
+such a node gets a mesh of its own. The result's <code>action</code> lists them. Channels
 that drive something not imported are dropped with a warning, and so are
 channels whose keys break the rules <code>keyframe</code> keeps (times 0..=1000000 s
 and increasing, finite values, at most 1048576 keys) and animations past
@@ -1663,7 +1668,9 @@ holds the node tree: parents, empties, cameras and lights
 (<code>KHR_lights_punctual</code>), collections in <code>extras</code>, and each shared mesh once.
 A child whose parent is not exported goes to the nearest one that is, in
 place. Skinned objects, and objects with an animated transform, are written
-as roots in place. Scatter instances are one node per copy, or with
+as roots in place (an animated linked copy with a mesh of its own). Linked
+copies that need a mesh of their own (that, or a shear no node can hold)
+count against <code>max_total_faces</code>. Scatter instances are one node per copy, or with
 <code>"instancing":"gpu"</code> one node with an <code>EXT_mesh_gpu_instancing</code> table (much
 smaller; the viewer must support it); over 65536 copies need <code>gpu</code>. Otherwise the file is flat, as always.</p>
 <p>Hair objects export as <code>LINES</code> primitives (see <code>hair_generate</code>); the
@@ -1742,7 +1749,8 @@ unless <code>"apply_modifiers":false</code>; hidden objects are left out unless
 (spaces turn into <code>_</code>), and equal ones get a suffix (<code>a_b</code>, <code>a_b.1</code>).
 <code>mtl_name</code> is the library's file name as the OBJ refers to it
 (<code>my chair.obj</code> names <code>my_chair.mtl</code>): write <code>mtl_base64</code> under that name
-beside the OBJ. The CLI does, and says so when it replaces an existing file.</p>
+beside the OBJ. The CLI does, and adds a warning to the result when it
+replaces an existing file.</p>
 <p>Every linked copy and instance is written out in OBJ, PLY, STL and 3MF, so
 more than <code>max_total_faces</code> faces together are refused (<code>budget_exceeded</code>).</p>
 <pre><code>{"op":"export_obj","objects":["box"],"path":"out/box.obj"}</code></pre>
@@ -1946,7 +1954,11 @@ with it (with a warning naming it), so poses and actions play the same in
 the new place. The command is refused when it would stretch or mirror a
 skinned mesh, or when an object that does not move uses the same skeleton
 (parent them all to one object and move that).
-<code>transform</code> on the skinned mesh itself moves the mesh alone.</p>
+<code>transform</code> on the skinned mesh itself moves the mesh alone (with a warning).</p>
+<p>An object's transform keys (see <code>keyframe</code>) move with it in the same way, so
+a wheel under a car keeps spinning about its axle when the car moves. A move
+that stretches or mirrors an object whose keys turn or scale it is refused,
+naming the object and the action.</p>
 <pre><code>{"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}</code></pre>
 <h3 id="set_origin">set_origin</h3>
 <p>Moves an object's origin (the zero of its transform, the point it turns
@@ -1972,11 +1984,15 @@ edit of one of them does:</p>
 <ul>
 <li><code>all</code> (default): every object that shares the mesh changes; the reply
 names them.</li>
-<li><code>single_user</code>: the edited one gets a mesh of its own, the others stay.</li>
+<li><code>single_user</code>: the edited one gets a mesh of its own, the others stay.
+This is what copies read by <code>import_gltf</code> do.</li>
 </ul>
+<p>Linking a new copy to a <code>single_user</code> one (without <code>"on_edit":"single_user"</code>),
+or scattering it, takes that one out of its old group: it and its new copies
+then change together, the old group does not.</p>
 <p>Moving a linked object never edits the mesh. A command that would edit two
 users of one mesh, or give one modifiers, a skin, shape keys or a pose
-while its mesh is shared, is refused; <code>make_single_user</code> first.</p>
+while its mesh is shared, is refused with <code>all</code>; <code>make_single_user</code> first.</p>
 <h3 id="make_single_user">make_single_user</h3>
 <p>Gives linked duplicates and scatter instances (see <code>scatter</code>) an ordinary
 mesh of their own; instances become one mesh with every copy.</p>
@@ -3458,7 +3474,12 @@ frame, on top of its bind (identity = bind pose). Each joint entry and
 <code>transform</code> take <code>translation</code>, <code>rotation</code> (<code>[x, y, z, w]</code>) or <code>euler</code>
 (degrees, X then Y then Z) and <code>scale</code>; parts left out are not keyed.
 <code>object</code> keys its shape keys and transform (a transform on top of its
-mesh), and its skeleton's joints when <code>skeleton</code> is not given.
+mesh, about the scene origin), and its skeleton's joints when <code>skeleton</code> is
+not given. When the object is then moved by a scene command or with its
+parent, the keys act about the place that moved with it; so do keys added
+later (with a warning that says where), and keys read by <code>import_gltf</code> act
+about the object's own origin. (<code>transform</code> on an object without a place in
+the scene graph moves its vertices under the keys, as before.)
 <code>interpolation</code> (<code>linear</code>, <code>step</code> or <code>cubic</code>, a smooth spline with
 automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
 an existing channel with another one is refused. Rotations slerp the

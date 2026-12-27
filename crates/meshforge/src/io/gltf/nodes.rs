@@ -299,16 +299,17 @@ pub fn outline(bytes: &[u8]) -> Result<GltfOutline, GltfError> {
     let mut seen = vec![false; arr(&doc, "meshes").len()];
     let stored = arr(&doc, "nodes")
         .iter()
-        .filter_map(|n| get_usize(n, "mesh").map(|m| (n, m)))
-        .filter(|&(n, m)| {
-            let once = n.get("skin").is_none() && arr(&doc, "meshes").get(m).is_some_and(shareable);
+        .zip(moving(&doc))
+        .filter_map(|(n, moves)| get_usize(n, "mesh").map(|m| (n, m, moves)))
+        .filter(|&(n, m, moves)| {
+            let once = !moves && n.get("skin").is_none() && arr(&doc, "meshes").get(m).is_some_and(shareable);
             let first = seen.get(m).is_some_and(|s| !s);
             if let (true, Some(s)) = (once, seen.get_mut(m)) {
                 *s = true;
             }
             !once || first
         })
-        .map(|(_, m)| super::mesh_triangles(&doc, m))
+        .map(|(_, m, _)| super::mesh_triangles(&doc, m))
         .fold(0, u64::saturating_add);
     let instances = arr(&doc, "nodes")
         .iter()
@@ -333,6 +334,21 @@ fn parents(doc: &Value) -> Vec<Option<usize>> {
     parent
 }
 
+/// Which nodes an animation moves, turns or scales.
+pub(super) fn moving(doc: &Value) -> Vec<bool> {
+    let mut out = vec![false; arr(doc, "nodes").len()];
+    for c in arr(doc, "animations").iter().flat_map(|a| arr(a, "channels")) {
+        let Some(t) = c.get("target") else { continue };
+        let path = t.get("path").and_then(Value::as_str);
+        if matches!(path, Some("translation" | "rotation" | "scale")) {
+            if let Some(x) = get_usize(t, "node").and_then(|n| out.get_mut(n)) {
+                *x = true;
+            }
+        }
+    }
+    out
+}
+
 fn joints(doc: &Value) -> Vec<bool> {
     let mut out = vec![false; arr(doc, "nodes").len()];
     for s in arr(doc, "skins") {
@@ -353,7 +369,7 @@ fn has_tree(doc: &Value) -> bool {
         return true;
     }
     let nodes = arr(doc, "nodes");
-    let (parent, joint) = (parents(doc), joints(doc));
+    let (parent, joint, moves) = (parents(doc), joints(doc), moving(doc));
     let mut plain = None;
     nodes.iter().enumerate().any(|(i, n)| {
         if n.get("camera").is_some() || light_index(n).is_some() || instancing(n).is_some() {
@@ -361,6 +377,10 @@ fn has_tree(doc: &Value) -> bool {
         }
         if n.get("mesh").is_none() || n.get("skin").is_some() {
             return false;
+        }
+        // Keys relative to a place of its own.
+        if moves[i] && Ctx::node_local(n) != crate::math::MAT4_IDENTITY {
+            return true;
         }
         // A parent that is a node of its own, not only joints.
         let mut at = parent[i];
@@ -444,6 +464,28 @@ impl Ctx<'_> {
             object: vec![None; meshes.len()],
             node_object: vec![None; nodes.len()],
         }
+    }
+
+    /// Whether the transform channels of mesh node `n` can be read relative
+    /// to its rest transform: nothing above it is animated, and it has one
+    /// scale for all axes (its parents' together with its own as well).
+    pub(super) fn keyable(&self, n: usize, parent: &[Option<usize>], moving: &[bool]) -> bool {
+        let nodes = arr(self.doc, "nodes");
+        let ok = |a: &Affine| a.is_usable() && a.is_even();
+        let mut at = Self::local(&nodes[n]);
+        if !ok(&at) || instancing(&nodes[n]).is_some() {
+            return false;
+        }
+        let (mut up, mut steps) = (parent[n], 0);
+        while let Some(p) = up {
+            steps += 1;
+            if moving[p] || steps > nodes.len() {
+                return false;
+            }
+            at = Self::local(&nodes[p]).mul(&at);
+            up = parent[p];
+        }
+        ok(&at)
     }
 
     fn local(n: &Value) -> Affine {

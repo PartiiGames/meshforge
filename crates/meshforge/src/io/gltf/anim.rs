@@ -149,6 +149,13 @@ fn map_curve(curve: &Curve, f: ValueMap<'_>) -> Curve {
     }
 }
 
+/// Transform keys relative to a node's rest transform `rest` (one scale for
+/// all axes, or no rotation keys) as the node's own.
+pub(crate) fn rest_to_node(path: Path, rest: &crate::anim::Trs, curve: &Curve) -> Curve {
+    let lb = (rest.translation, rest.rotation, rest.scale);
+    map_curve(curve, &|v, tan, o| pose_to_node(path, &lb, v, tan, o))
+}
+
 impl Bin {
     /// A float accessor of `n`-wide elements from a flat list.
     fn flat_floats(&mut self, v: &[f32], ty: &str, n: usize, minmax: bool) -> usize {
@@ -779,7 +786,9 @@ pub(super) enum NodeRole {
     /// Joint `joint` of skeleton `skeleton`.
     Joint { skeleton: usize, joint: usize },
     /// Object `object`; `free`: unskinned, no parent and rest at the
-    /// origin, so its transform channels apply as they are.
+    /// origin, so its transform channels apply as they are; with a node
+    /// tree, unskinned under parents that stay still, and the channels are
+    /// read relative to its rest transform ([`Ctx::keyable`]).
     Object { object: usize, free: bool },
 }
 
@@ -977,6 +986,11 @@ impl Ctx<'_> {
                                 let n = quat_normalize([q[0], q[1], q[2], q[3]]);
                                 q.copy_from_slice(&n);
                             }
+                        }
+                        let rest = Ctx::node_local(&nodes[node]);
+                        if rest != MAT4_IDENTITY {
+                            let lb = decompose_trs(&rest);
+                            c = map_curve(&c, &|v, tan, o| node_to_pose(p, &lb, v, tan, o));
                         }
                         action.channels.push(Channel {
                             target: Target::Object(object),

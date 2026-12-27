@@ -50,6 +50,7 @@ use std::fmt;
 mod anim;
 mod nodes;
 mod tex;
+pub(crate) use anim::rest_to_node;
 pub use anim::SHAPE_KEYS_EXTRA;
 pub use nodes::{
     import_nodes, outline, GltfOutline, InstanceExport, NodeImport, COLLECTIONS_EXTRA,
@@ -2278,6 +2279,7 @@ impl<'a> Ctx<'a> {
         let mut stats = Vec::new();
         let mut warnings = Vec::new();
         let mut sharing = keep_tree.then(|| self.sharing());
+        let moving = nodes::moving(self.doc);
         for (node, mi) in instances {
             let skin = node.and_then(|n| get_usize(&nodes[n], "skin"));
             if skin.is_some_and(|s| s >= joint_maps.len()) {
@@ -2290,7 +2292,9 @@ impl<'a> Ctx<'a> {
             };
             let shared = sharing
                 .as_mut()
-                .filter(|s| node.is_some() && skin.is_none() && s.is_shared(mi));
+                // A node that moves on its own needs an object to key.
+                .filter(|s| node.is_some_and(|n| !moving[n]) && skin.is_none() && s.is_shared(mi));
+            let own = shared.is_none();
             if let (Some(s), Some(n)) = (shared, node) {
                 if let Some(o) = s.object[mi] {
                     s.node_object[n] = Some(o);
@@ -2315,12 +2319,16 @@ impl<'a> Ctx<'a> {
             warnings.extend(mesh_warnings.into_iter().map(|w| format!("'{name}': {w}")));
             if let Some(n) = node {
                 // Object transforms apply as they are only on a free node:
-                // no parent, no skin, at the origin.
-                let free = skin.is_none() && parent[n].is_none() && world[n] == MAT4_IDENTITY;
-                let mut own = true;
+                // no parent, no skin, at the origin. With the tree, relative
+                // to where the node rests.
+                let free = skin.is_none()
+                    && if keep_tree {
+                        self.keyable(n, &parent, &moving)
+                    } else {
+                        parent[n].is_none() && world[n] == MAT4_IDENTITY
+                    };
                 if let Some(s) = &mut sharing {
                     s.node_object[n] = Some(scene.objects.len());
-                    own = s.object[mi].is_none();
                 }
                 if own && matches!(roles[n], anim::NodeRole::None) {
                     roles[n] = anim::NodeRole::Object {

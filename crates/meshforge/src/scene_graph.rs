@@ -173,6 +173,28 @@ impl Affine {
         self.m.iter().flatten().chain(&self.t).all(|x| x.is_finite())
     }
 
+    /// A frame every scene operation can work with: finite, within the
+    /// coordinate range, and neither flat nor scaled so far that its
+    /// inverse, or its `f32` form in a file, breaks down.
+    pub(crate) fn is_usable(&self) -> bool {
+        let near = self.t.iter().all(|x| x.abs() <= crate::MAX_COORDINATE as f64);
+        let sized = (0..3).all(|j| {
+            let l = (0..3).map(|i| self.m[i][j] * self.m[i][j]).sum::<f64>().sqrt();
+            (1e-30..=1e30).contains(&l)
+        });
+        near && sized && self.inverse().is_some_and(|i| i.is_finite())
+    }
+
+    /// A rotation, one positive scale for all axes and a translation.
+    pub(crate) fn is_even(&self) -> bool {
+        let col = |j: usize| -> [f64; 3] { std::array::from_fn(|i| self.m[i][j]) };
+        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+        let l = dot(col(0), col(0));
+        self.det() > 0.0
+            && (0..3).all(|j| (dot(col(j), col(j)) - l).abs() <= 1e-5 * l)
+            && [(0, 1), (0, 2), (1, 2)].iter().all(|&(i, j)| dot(col(i), col(j)).abs() <= 1e-5 * l)
+    }
+
     /// Translation, rotation and scale, and how far `T R S` is from this
     /// map (largest difference of a matrix entry over the largest scale): 0
     /// to rounding without shear. A mirror comes out as a negative X scale.

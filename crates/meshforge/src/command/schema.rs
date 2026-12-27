@@ -969,7 +969,7 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::req("data", "base64", "The file bytes."),
             Field::opt("name", "string", "Name of a single object, or prefix (name/node) for several. Default: the node names."),
-            Field::opt("keep_nodes", "bool", "Keep the file's node tree: parents, empties, cameras, lights, shared meshes (as linked duplicates) and instances. false: one plain mesh object per mesh node, in place. A flat file (every mesh node a root, no cameras, lights or instances) reads the same either way.").def("true"),
+            Field::opt("keep_nodes", "bool", "Keep the file's node tree: parents, empties, cameras, lights, shared meshes (as linked duplicates; editing one leaves the others) and instances. false: one plain mesh object per mesh node, in place. A flat file (every mesh node a root, no cameras, lights or instances) reads the same either way.").def("true"),
         ],
         example: r#"{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}"#,
     },
@@ -1100,7 +1100,7 @@ pub const OPS: &[OpSpec] = &[
                 .def("\"centroid\"")
                 .enums(&["centroid", "bbox_center", "origin"]),
             Field::opt("linked", "bool", "Share the source's mesh instead of copying it: stored once in memory and in glTF.").def("false"),
-            Field::opt("on_edit", "string", "With linked: what a later edit of one of them does: all (every object sharing the mesh changes) or single_user (the edited one gets a mesh of its own). Kept for the whole group; see set_linked_edit.").def("\"all\"").enums(&["all", "single_user"]),
+            Field::opt("on_edit", "string", "With linked: what a later edit of one of them does: all (every object sharing the mesh changes) or single_user (the edited one gets a mesh of its own). See set_linked_edit.").def("\"all\"").enums(&["all", "single_user"]),
         ],
         example: r#"{"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}"#,
     },
@@ -1865,7 +1865,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("interpolation", "string", "For new channels.").def("\"linear\"").enums(&["linear", "step", "cubic"]),
             Field::opt("joints", "joint transforms", "Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed."),
             Field::opt("shape_keys", "name weights", "Shape key -> weight."),
-            Field::opt("transform", "object", "The object's transform on top of its mesh.").children(TRS_FIELDS),
+            Field::opt("transform", "object", "The object's transform on top of its mesh, about the scene origin (after a move by a scene command: about where that moved it).").children(TRS_FIELDS),
             Field::opt("remove", "bool", "Delete the named channels' keys at this time (joints: {} removes all three parts).").def("false"),
         ],
         example: r#"{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}"#,

@@ -1222,6 +1222,14 @@ impl Session {
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     self.settle_scene(&mut tx, &mut r, &lifted)?;
+                    if !left_out.is_empty() {
+                        // Said once, and with the real reason.
+                        r.warnings.retain(|w| {
+                            !lifted.iter().any(|l| {
+                                l.left_out() && *w == format!("check_contacts: '{}' has no faces; skipped", l.name())
+                            })
+                        });
+                    }
                     r.warnings.extend(left_out);
                     let b = self.bind_operands();
                     let grew = b.grew;
@@ -3761,7 +3769,8 @@ impl Session {
                 let outline = gltf::outline(&bytes).unwrap_or_default();
                 let keep = keep_nodes.unwrap_or(true) && outline.tree;
                 let copies = outline.instances;
-                if copies > self.max_total_faces() {
+                // Flattened, each instanced mesh is read once.
+                if keep && copies > self.max_total_faces() {
                     return Err(CommandError::BudgetExceeded {
                         op: op.into(),
                         estimated_faces: copies,
@@ -4976,6 +4985,11 @@ impl Session {
             }
         }
         if whole_object || named_object {
+            if let Some(rig) = o.skeleton.as_ref().filter(|_| op == "transform") {
+                warnings.push(format!(
+                    "transform: '{object}' is skinned, and only its mesh moved: the skeleton '{rig}' stayed, so poses and actions no longer fit it (set_transform moves both)"
+                ));
+            }
             // The object's frame and children follow.
             let m = lin.map(|r| r.map(f64::from));
             let mut a = crate::scene_graph::Affine { m, t: [0.0; 3] };
