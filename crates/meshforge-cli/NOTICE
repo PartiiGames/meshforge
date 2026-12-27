@@ -102,9 +102,11 @@ to crates/meshforge with features "command" and "rayon" (listed above). All pure
   compression for the PNG previews (PNG chunks and CRC are written by meshforge-cli itself,
   from the PNG specification, W3C/ISO 15948)
   - adler2 (0BSD OR MIT OR Apache-2.0)
-- image-webp 0.2 (MIT OR Apache-2.0), https://github.com/image-rs/image-webp; decodes the WebP
-  hair atlases read by `hair-coverage`
+- image-webp 0.2 (MIT OR Apache-2.0), https://github.com/image-rs/image-webp; decodes WebP
+  textures (preview, `check`, `hair-coverage`)
   - byteorder-lite (Unlicense OR MIT), quick-error 2 (MIT OR Apache-2.0)
+- zune-jpeg 0.5, zune-core 0.5 (MIT OR Apache-2.0 OR Zlib), https://github.com/etemesi254/zune-image;
+  decodes JPEG textures (preview, `check`)
 - The 5x7 bitmap font in crates/meshforge-cli/src/render/font.rs was drawn for this project.
 
 Further crates in the shipped dependency graph (scripts/licenses.mjs lists every crate with its
@@ -118,7 +120,7 @@ licence for each release target from `cargo metadata`; all permissive):
 - build time only: autocfg (Apache-2.0 OR MIT), version_check (MIT OR Apache-2.0)
 - Windows builds: windows-sys, windows_x86_64_gnu (MIT OR Apache-2.0)
 - npm package: the CLI compiled to wasm32-wasip1 contains the same crates as meshforge-cli without
-  rayon and image-webp; bin/meshforge.mjs uses only Node's built-in node:wasi.
+  rayon; bin/meshforge.mjs uses only Node's built-in node:wasi.
 
 web/ preview page:
 - three.js 0.170.0 (MIT), https://github.com/mrdoob/three.js. Loaded at runtime from

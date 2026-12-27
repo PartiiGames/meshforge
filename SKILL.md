@@ -5,19 +5,24 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
-any op's fields: `meshforge ops OP` (short: fields, defaults, an example;
-unknown fields are errors).
+JSON-command modelling kernel. More: AGENTS.md; any op's fields:
+`meshforge ops OP`.
 
-## Loop
+## Fastest path
+
+1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
+   below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
+   picture, check result.
+2. Look at the PNG. Wrong? Edit the recipe, redo.
+3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
+   Any file: `meshforge check F.glb`.
+
+## Step by step
 
 `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch changes
-nothing: fix it from `error.hint`. `{"op":"undo"}` undoes. Replies: lines
-with news, `applied`, and `objects` (`tris`, `shells`, `bbox`;
-`boundary_loops` only if open). Export: `apply ... -o out.glb` (or
-`export_glb` path). Look: `meshforge preview S.mfs -o v.png` (magenta
-hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
-`boolean`, `subdivide`, `decimate` ids change: select again.
+nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
+(magenta = inside out). Y up, front +Z, metres, props on y = 0. `boolean`,
+`subdivide`, `decimate` change ids: select again.
 
 ## Common ops (`?` optional, `=` default)
 
@@ -44,4 +49,4 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
   a table: include [counts,bbox,volume,closed,tags].
 - `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
   rotations. `place` object, on, at? [x,z]. Every object exports: delete
-  cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.
+  cutters.

@@ -96,7 +96,7 @@ fn new_kinds_parts_and_tags() {
     );
     assert_eq!(
         names(Bridge),
-        (31, vec!["planks", "beams", "posts", "handrails"])
+        (29, vec!["planks", "beams", "posts", "handrails"])
     );
     assert_eq!(names(Tree), (8, vec!["trunk", "branches", "leaves"]));
     assert_eq!(names(Rock), (1, vec!["rocks"]));
@@ -165,7 +165,7 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        17 + 4 + 4
+        17 + 2 + 4
     );
 }
 

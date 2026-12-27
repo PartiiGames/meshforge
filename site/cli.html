@@ -63,6 +63,8 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#apply-alias-run">apply (alias: run)</a></li>
 <li class="l3"><a href="#session-files-mfs">Session files (<code>.mfs</code>)</a></li>
 <li class="l3"><a href="#preview-alias-render-preview">preview (alias: render-preview)</a></li>
+<li class="l3"><a href="#make">make</a></li>
+<li class="l3"><a href="#check">check</a></li>
 <li class="l3"><a href="#ops-alias-commands">ops (alias: commands)</a></li>
 <li class="l3"><a href="#info">info</a></li>
 <li class="l3"><a href="#validate">validate</a></li>
@@ -83,7 +85,8 @@ repository with <code>cargo build --release -p meshforge-cli</code>; the binary 
 package (coming soon) will run the same CLI as WebAssembly (<code>npx meshforge ...</code>,
 single-threaded, without the experimental subcommands).</p>
 <h2 id="quickstart">Quickstart</h2>
-<pre><code>meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
+<pre><code>meshforge make '{"kind":"barrel"}' -o out        # a finished prop: GLB, far version, picture, check result
+meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
 meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)</code></pre>
@@ -99,7 +102,7 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
 <code>Session::apply_json</code>, unchanged, except that exported files are written to
 disk and reported as <code>glb_path</code> (plus <code>glb_bytes</code>) instead of a base64
 blob. Logs (one line per command, warnings) go to <strong>stderr</strong>.</li>
-<li><code>info</code>, <code>validate</code> and <code>ops</code> also print one JSON object by default; pass
+<li><code>info</code>, <code>validate</code>, <code>check</code>, <code>make</code> and <code>ops</code> also print one JSON object by default; pass
 <code>--text</code> for a human-readable version. (<code>--json</code> is still accepted.)</li>
 <li><code>preview</code>, <code>weights</code> and <code>transfer</code> print text by default, or one JSON
 object with <code>--json</code>.</li>
@@ -116,6 +119,7 @@ with the API's own error fields (<code>field</code>, <code>reason</code>, <code>
 <tr><td>0</td><td>ok</td></tr>
 <tr><td>1</td><td>a command failed, or a file could not be read, decoded or written (<code>code</code> says which: <code>parse</code>, <code>face_not_found</code>, <code>io</code>, ...). The JSON error is on stdout.</td></tr>
 <tr><td>2</td><td>usage error: unknown flag, bad <code>--views</code>, wrong output extension, ...</td></tr>
+<tr><td>3</td><td><code>check</code> and <code>make</code> only: the model was read (or made and written), but failed a check. The result is on stdout.</td></tr>
 </tbody></table></div>
 <p>Every error says how to fix it. Examples:</p>
 <pre><code>error: face 99 does not exist; mesh 'box' has 6 faces (ids 0..5)
@@ -261,14 +265,14 @@ cue, view-relative lighting; everything below describes it.
 a thumbnail): no hatch (back faces are drawn in their material colour, lit
 from the side the camera sees), a key light from the upper left, a fill
 from the camera and a sky/ground hemisphere ambient (a face turned towards
-the camera never reads black), material base colours, 2×2 supersampling,
+the camera never reads black), every material map (below), 2×2 supersampling,
 no depth cue. Its JSON reply has the same fields, <code>"style":"beauty"</code> and
 <code>"depth_cue":false</code>; <code>apply --preview OUT.png --style beauty</code> renders the
 same way. Back faces are still counted
 (<code>back_faces_visible</code>, ...) the same way, only not drawn. Use the debug
 style to find inside-out faces; a beauty sheet hides them. <strong>Transparency:</strong>
-the beauty style blends faces whose material alpha is below 1 (glass at
-0.3) over what is behind them, back to front after every opaque face, so
+the beauty style blends faces whose alpha is below 1 (glass at 0.3, or a
+<code>blend</code> material's texture) over what is behind them, back to front after every opaque face, so
 a candle shows through a lantern's panes; they hide nothing, so back faces
 behind them still count. The see-through faces' own back faces are not
 counted in beauty (flipped glass would read as normal glass there); the
@@ -280,15 +284,27 @@ Y green, Z blue), tiled into one PNG (2×2 for four views). Views: <code>front</
 (camera on +Z), <code>back</code>, <code>side</code>/<code>right</code> (+X), <code>left</code>, <code>iso</code>/<code>three-quarter</code>,
 <code>top</code> (+Y), <code>bottom</code>. Faces are drawn in their <strong>material colour</strong>
 (<code>set_material</code> base colour, times the lighting); faces without a material
-stay grey. A <strong>depth cue</strong> keeps stacked parts apart in the flat views
+stay grey. <strong>Textures</strong> are drawn in both styles, as a game would: the base
+colour map (UV set, <code>KHR_texture_transform</code>, repeat / clamp / mirror,
+nearest or smooth) times the material's colour and the vertex colours, with
+mipmaps and up to 8× anisotropic filtering, so a tiling texture does not
+shimmer when small. <code>mask</code> materials are cut out at <code>alpha_cutoff</code>; <code>blend</code>
+ones are see-through in beauty and cut out at half their alpha in debug.
+Beauty adds the normal, roughness/metallic, occlusion and emissive maps.
+PNG, JPEG and WebP are read. A texture that cannot be drawn (damaged, KTX2,
+outside the file, or the object has no such UV set) is listed in the reply's
+<code>warnings</code> and on stderr, and the faces keep the plain material colour.
+<code>--no-materials</code>, <code>--weights</code> and the selection highlight draw without
+textures. A <strong>depth cue</strong> keeps stacked parts apart in the flat views
 (top, front, ...): faces farther from the camera fade toward the
 background, and a dark outline is drawn where the depth jumps (a lid seen
 from above on a larger crate); a surface that is merely steep (a roof
 slope or a seat seen at a grazing angle) is continuous, so it is not
 outlined. <code>--no-depth-cue</code> turns it off.
 <strong>Back faces are hatched magenta and black</strong>, on any material: the
-diagonal stripes cannot come from a material (materials are flat colours),
-so an inside-out part reads even when it is painted red. They mean flipped
+diagonal stripes read as an inside-out part even when it is painted red.
+The back of a <code>double_sided</code> material (a leaf card) is drawn as it is, and
+not counted. They mean flipped
 normals (an inward extrusion's walls, a mirrored part), or open geometry
 seen from inside. A back face lying exactly on a front face wins the tie,
 so it shows as clean stripes, not flicker; on a silhouette edge (where a
@@ -362,6 +378,195 @@ inner edges faint, and faces with mirrored UVs red. UVs are drawn as stored
 lists the charts per object: <code>"uv":"uv0","objects":[{"object":"crate","layer":"uv0","charts":4}]</code>.
 An object without the layer fails with <code>no_uv_layer</code> and a <code>uv_unwrap</code>
 hint.</p>
+<h3 id="make">make</h3>
+<pre><code>meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)</code></pre>
+<p>One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
+command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>, or any
+commands, <code>{"commands":[...]}</code>. Both take three optional keys:</p>
+<ul>
+<li><code>name</code>: the file name (letters, digits, <code>-</code>, <code>_</code>; others become <code>_</code>).
+Default: the kind, or <code>model</code>.</li>
+<li><code>budget</code>: <code>prop</code>, <code>vehicle</code>, <code>animal</code> (see <code>check</code>), or limits of your
+own: <code>{"triangles":800,"bytes":200000,"texture":512,"materials":1}</code>.</li>
+<li><code>seed</code>: given to every command that takes one.</li>
+</ul>
+<p>A recipe reads and writes no file, so it may come from a model you do not
+trust: <code>load_image</code> and <code>load_font</code> take base64 <code>data</code> only (<code>path</code> and
+<code>uri</code> are refused, code <code>file_access</code>, and so is an imported file whose
+images are outside it), and <code>export_glb</code> / <code>export_stl</code> commands are skipped
+with a warning.</p>
+<p>It writes <code>NAME.glb</code>; <code>NAME_far.glb</code>, the same model with at most a quarter
+of the triangles, or 300 when a quarter is less (UVs, materials and skin
+kept); <code>NAME.png</code>, four textured views; and <code>NAME.json</code>, the result, which
+is also printed.</p>
+<p>Each failed check's <code>fix</code> can be followed as it stands. For commands it
+names the commands to add. For a kind it names the field to change
+(<code>lower "panels" to 10 or fewer</code>), or, when no field helps, gives a whole
+recipe to send instead: the same model as <code>commands</code>, with the repair added.
+<code>make</code> has built what it suggests for a kind, and the check passes with it.
+Every kind passes every check as it comes, at any size and with any one
+field changed, except: a barrel of more than 92 <code>segments</code> and a potion
+bottle of more than 113 are over the triangle budget, and a fence of more
+than 10 <code>panels</code> (boxes only) cannot reach its far version's target.</p>
+<div class="table"><table>
+<thead><tr><th>exit</th><th>meaning</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>made, and every check passed</td></tr>
+<tr><td>3</td><td>made, all four files written, but a check failed (<code>failed</code>; each has a <code>fix</code>). A far version over its target counts.</td></tr>
+<tr><td>1</td><td>the recipe or one of its commands is wrong: <code>{"ok":false,"error":{...}}</code>, nothing written</td></tr>
+<tr><td>2</td><td>usage error, nothing written</td></tr>
+</tbody></table></div>
+<h3 id="check">check</h3>
+<pre><code>meshforge check FILE [--budget prop|vehicle|animal] [--max-triangles N] [--max-bytes N]
+                [--max-texture N] [--max-materials N] [--text]
+meshforge check --schema            # JSON Schema of the result</code></pre>
+<p>Is the model ready for a game? Takes what <code>info</code> takes. Exit 0: every check
+passed; 3: one failed; 1: the file cannot be read; 2: usage error.</p>
+<div class="table"><table>
+<thead><tr><th>budget</th><th>triangles</th><th>bytes</th><th>texture side</th><th>materials</th></tr></thead>
+<tbody>
+<tr><td><code>prop</code> (default)</td><td>5,000</td><td>1,000,000</td><td>1,024</td><td>any</td></tr>
+<tr><td><code>vehicle</code></td><td>10,000</td><td>2,000,000</td><td>1,024</td><td>any</td></tr>
+<tr><td><code>animal</code></td><td>10,000</td><td>2,000,000</td><td>1,024</td><td>1</td></tr>
+</tbody></table></div>
+<div class="table"><table>
+<thead><tr><th>check</th><th>fails when</th></tr></thead>
+<tbody>
+<tr><td><code>triangles</code>, <code>file_size</code>, <code>texture_size</code>, <code>material_count</code></td><td>over the limit</td></tr>
+<tr><td><code>textures_readable</code></td><td>an image is damaged or outside the file</td></tr>
+<tr><td><code>uvs</code></td><td>more than 1% of the surface has no UVs, or squashed ones (<code>value</code> is the share)</td></tr>
+<tr><td><code>materials</code></td><td>triangles without a material</td></tr>
+<tr><td><code>floating</code></td><td>parts that touch nothing which stands, directly or through others. Parts that touch or overlap pass, in one object or several.</td></tr>
+<tr><td><code>ground</code></td><td>the lowest point is not at y = 0 (within 0.5% of the model's size, at least 5 mm)</td></tr>
+<tr><td><code>open_surfaces</code></td><td>parts with holes; double-sided, <code>mask</code> and <code>blend</code> materials may be open</td></tr>
+<tr><td><code>inside_out</code></td><td>closed parts whose faces point inwards</td></tr>
+<tr><td><code>finite</code></td><td>positions, normals or UVs that are NaN or infinite</td></tr>
+<tr><td><code>skin_weights</code>, <code>skin_influences</code></td><td>skinned vertices whose weights do not sum to 1, or with more than 4 joints</td></tr>
+<tr><td><code>far_triangles</code></td><td><code>make</code> only: the far version has more triangles than its target</td></tr>
+</tbody></table></div>
+<p>The result of <code>check</code> and <code>make</code> has one shape; every key is always there
+(<code>null</code> when it does not apply), and <code>schema_version</code> changes if a key ever
+does:</p>
+<p>&lt;!-- check-schema --&gt;</p>
+<pre><code>{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "meshforge check / make result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "files"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "ok": {"type": "boolean", "description": "Every check passed (exit 0); false: exit 3."},
+    "name": {"type": "string"},
+    "budget": {"enum": ["prop", "vehicle", "animal", "custom"], "description": "custom: a limit was given by hand."},
+    "triangles": {"type": "integer"},
+    "bytes": {"type": "integer", "description": "Size of the .glb (or of what a .mfs would export)."},
+    "far": {
+      "type": ["object", "null"],
+      "description": "make: the far version. null for check.",
+      "additionalProperties": false,
+      "required": ["triangles", "target", "bytes"],
+      "properties": {
+        "triangles": {"type": "integer"},
+        "target": {"type": "integer"},
+        "bytes": {"type": "integer"}
+      }
+    },
+    "failed": {"type": "array", "items": {"type": "string"}, "description": "Ids of the failed checks."},
+    "checks": {
+      "type": "array",
+      "description": "Always the same ids, in this order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "ok", "value", "limit", "fix"],
+        "properties": {
+          "id": {"enum": ["triangles", "file_size", "texture_size", "textures_readable", "uvs", "materials", "material_count", "floating", "ground", "open_surfaces", "inside_out", "finite", "skin_weights", "skin_influences", "far_triangles"]},
+          "ok": {"type": "boolean"},
+          "value": {"type": ["number", "null"], "description": "Measured; null: does not apply to this model (then ok is true)."},
+          "limit": {"type": ["number", "null"], "description": "Largest value that passes (ground: largest distance from y = 0); null: no limit."},
+          "fix": {"type": ["string", "null"], "description": "What to do, when it failed."}
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "files": {
+      "type": ["object", "null"],
+      "description": "make: what was written. null for check.",
+      "additionalProperties": false,
+      "required": ["glb", "far_glb", "png", "json"],
+      "properties": {
+        "glb": {"type": "string"},
+        "far_glb": {"type": "string"},
+        "png": {"type": "string"},
+        "json": {"type": "string"}
+      }
+    }
+  }
+}</code></pre>
+<p>A pass, <code>meshforge make '{"kind":"barrel"}' -o out</code>:</p>
+<p>&lt;!-- make-pass --&gt;</p>
+<pre><code>{
+  "schema_version": 1,
+  "ok": true,
+  "name": "barrel",
+  "budget": "prop",
+  "triangles": 1724,
+  "bytes": 59388,
+  "far": {"triangles": 430, "target": 431, "bytes": 23072},
+  "failed": [],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 1724, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 59388, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0062, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 430, "limit": 431, "fix": null}
+  ],
+  "warnings": [],
+  "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json"}
+}</code></pre>
+<p>A fail (exit 3), a lamp post with a moth in the air beside it,
+<code>meshforge make '{"name":"lamp","commands":[{"op":"asset","kind":"lamp_post","name":"lamp"},{"op":"create_primitive","kind":"uv_sphere","name":"moth","radius":0.03,"center":[0.5,2.6,0]}]}' -o out</code>:</p>
+<p>&lt;!-- make-fail --&gt;</p>
+<pre><code>{
+  "schema_version": 1,
+  "ok": false,
+  "name": "lamp",
+  "budget": "prop",
+  "triangles": 848,
+  "bytes": 32068,
+  "far": {"triangles": 300, "target": 300, "bytes": 15000},
+  "failed": ["materials", "floating"],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 848, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 32068, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15]}"},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches. Run {\"op\":\"select\",\"object\":\"moth\",\"select\":{\"in_box\":{\"min\":[0.469,2.569,-0.031],\"max\":[0.531,2.631,0.031]}}} then {\"op\":\"transform\",\"object\":\"moth\",\"translate\":[-0.3423,0.1485,0.0]}"},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 300, "limit": 300, "fix": null}
+  ],
+  "warnings": [],
+  "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json"}
+}</code></pre>
 <h3 id="ops-alias-commands">ops (alias: commands)</h3>
 <p>Shows the commands of the API, generated from the core's schema
 (<code>meshforge::command::schema::ops_schema()</code>), which its tests check against
