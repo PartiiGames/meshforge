@@ -761,7 +761,12 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         let f = (i as f32 + 0.5) / n as f32;
         let (s, c) = rot_x(ang + curl * 230.0 * f * f + curl * 45.0 * f);
         let last = pts[i];
-        pts.push(add(last, scale([0.0, s, -c], len / n as f32)));
+        let step = len / n as f32;
+        // A tail that would reach the ground trails along it.
+        let floor = 0.06 + rad[1];
+        let dy = (s * step).max(-0.6 * (last[1] - floor).max(0.0));
+        let dz = if dy > s * step { -(step * step - dy * dy).max(0.0).sqrt() } else { -c * step };
+        pts.push(add(last, [0.0, dy, dz]));
         if *hang > 60.0 {
             // A hair tail falls straighter towards the tip.
             ang = -(hang + (90.0 - hang) * f);

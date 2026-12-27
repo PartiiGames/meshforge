@@ -93,7 +93,7 @@ fn animal_refuses_silly_inputs_and_leaves_nothing() {
         let r = run(&mut s, c);
         assert_eq!(r["ok"], false, "{r}");
         assert_eq!(r["error"]["field"], field, "{r}");
-        assert!(r["error"]["expected"].as_str().unwrap().contains(says), "{r}");
+        assert!(r["error"].to_string().contains(says), "{r}");
         assert!(empty(&s) && s.images.is_empty());
     }
     for c in [

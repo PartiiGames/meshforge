@@ -171,6 +171,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
     let mut nrm: Vec<Vec3> = map_n(skin_n, |i| l.field.normal(rest[i], NORMAL_STEP));
+    settle(&mut rest, &mut nrm, &tris);
     let mut ao: Vec<f32> = map_n(skin_n, |i| coat::openness(&l, rest[i], nrm[i]));
     let mut pos = rest;
 
@@ -266,13 +267,65 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     })
 }
 
+/// In a tight crease a triangle can end up turned against the shading of
+/// its own corners. Pulls the corners of such triangles towards their
+/// neighbours and shades them from the triangles around them.
+fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]]) {
+    let face = |pos: &[Vec3], t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| pos[i as usize]);
+        crate::math::cross(sub(b, a), sub(c, a))
+    };
+    for round in 0..24 {
+        let mut hit = vec![false; pos.len()];
+        for t in tris {
+            let n = t.iter().fold([0.0; 3], |s, &i| add(s, nrm[i as usize]));
+            let c = face(pos, t);
+            // Also slivers that point nowhere in particular.
+            if dot(n, c) <= 0.05 * dot(c, c).sqrt() {
+                t.iter().for_each(|&i| hit[i as usize] = true);
+            }
+        }
+        if !hit.contains(&true) {
+            return;
+        }
+        let mut sum = vec![([0.0f32; 3], 0.0f32); pos.len()];
+        for t in tris {
+            for k in 0..3 {
+                let (i, j) = (t[k] as usize, t[(k + 1) % 3] as usize);
+                if hit[i] {
+                    sum[i] = (add(sum[i].0, pos[j]), sum[i].1 + 1.0);
+                }
+            }
+        }
+        if round > 0 {
+            for i in 0..pos.len() {
+                if hit[i] && sum[i].1 > 0.0 {
+                    pos[i] = add(scale(pos[i], 0.6), scale(sum[i].0, 0.4 / sum[i].1));
+                }
+            }
+        }
+        let mut around = vec![[0.0f32; 3]; pos.len()];
+        for t in tris {
+            if t.iter().any(|&i| hit[i as usize]) {
+                let c = face(pos, t);
+                t.iter().for_each(|&i| around[i as usize] = add(around[i as usize], c));
+            }
+        }
+        for i in 0..pos.len() {
+            if hit[i] && dot(around[i], around[i]) > 0.0 {
+                nrm[i] = normalize(around[i]);
+            }
+        }
+    }
+}
+
 /// Shading normals of the far version from the body itself (eyes: from
 /// their centres).
 fn shade_far(l: &Layout, far: &mut Mesh) {
     let u = l.unit;
     let (ec, er, _) = l.eye;
     let p: Vec<Vec3> = far.positions().iter().map(|&p| scale(p, 1.0 / u)).collect();
-    let n: Vec<Vec3> = map_n(p.len(), |i| {
+    let mut n: Vec<Vec3> = map_n(p.len(), |i| {
         let c = [if p[i][0] < 0.0 { -ec[0] } else { ec[0] }, ec[1], ec[2]];
         let d = sub(p[i], c);
         if (dot(d, d).sqrt() - er).abs() < 0.04 * er {
@@ -281,6 +334,18 @@ fn shade_far(l: &Layout, far: &mut Mesh) {
             l.field.normal(p[i], 2.0 * NORMAL_STEP)
         }
     });
+    let mut p = p;
+    settle(&mut p, &mut n, &far.to_triangles());
+    for (d, p) in far.positions_mut().iter_mut().zip(&p) {
+        *d = scale(*p, u);
+    }
+    // Simplifying can push a corner just past the texture's edge.
+    if let Some(uv) = far.attr_mut(AttrDomain::Corner, UV0).and_then(|a| match a {
+        AttrData::Vec2(v) => Some(v),
+        _ => None,
+    }) {
+        uv.iter_mut().flatten().for_each(|x| *x = x.clamp(0.0, 1.0));
+    }
     let from: Vec<usize> = (0..far.halfedge_slots()).map(|h| far.from_vertex(crate::HalfEdgeId(h as u32)).index()).collect();
     set_custom_normals(far, None, |h| n[from[h.index()]]);
 }
@@ -383,6 +448,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
     let trunk: Vec<usize> = (0..l.joints.len())
         .filter(|&i| l.joints[i].role == "pelvis" || l.joints[i].role.starts_with("spine."))
         .collect();
+    let tail: Vec<usize> = (0..l.joints.len()).filter(|&i| l.joints[i].role.starts_with("tail.")).collect();
     let nj = l.joints.len();
     let u = 1.0 / l.unit;
     let mut w: Vec<Vec<f32>> = map_n(heat.len(), |v| {
@@ -393,8 +459,11 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
         let foot = |r: std::ops::Range<usize>| if p[1] < 0.2 { r.map(d).fold(f32::MAX, f32::min) } else { f32::MAX };
         let limb = [d(l.parts.limbs[0]).min(foot(f0..fm)), d(l.parts.limbs[1]).min(foot(fm..f1))];
         let mass = [d(l.parts.masses[0]).min(limb[0]), d(l.parts.masses[1]).min(limb[1])];
+        // Tail hair beside a leg belongs to the tail.
+        let on_tail = step(-0.004, 0.012, mass[1] - (l.parts.tail.0..l.parts.tail.1).map(d).fold(f32::MAX, f32::min));
         let mut row = vec![0.0f32; nj];
         let mut lost = 0.0;
+        let mut hair = 0.0;
         for k in 0..4 {
             let (j, x) = (heat[v].0[k] as usize, heat[v].1[k]);
             let (limb_no, low, side) = kind[j];
@@ -405,8 +474,26 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
                 let near = if low { step(0.040, 0.004, limb[i]) } else { step(0.075, 0.005, mass[i]) };
                 near * step(-0.02, 0.02, p[0] * side)
             };
+            let x = if limb_no == 0 {
+                x
+            } else {
+                hair += x * on_tail;
+                x * (1.0 - on_tail)
+            };
             row[j] += x * keep;
             lost += x * (1.0 - keep);
+        }
+        if hair > 0.0 {
+            // The two nearest tail joints, the nearer one more.
+            let far = |i: usize| {
+                let d = sub(p, l.joints[i].pos);
+                dot(d, d).sqrt()
+            };
+            let mut by: Vec<(f32, usize)> = tail.iter().map(|&i| (far(i), i)).collect();
+            by.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let f = by[1].0 / (by[0].0 + by[1].0).max(1e-6);
+            row[by[0].1] += hair * f;
+            row[by[1].1] += hair * (1.0 - f);
         }
         if lost > 0.0 {
             // Between the two trunk joints around this point.
@@ -426,7 +513,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             near[t[k] as usize].push(t[(k + 1) % 3]);
         }
     }
-    for _ in 0..3 {
+    for _ in 0..5 {
         w = map_n(w.len(), |v| {
             if near[v].is_empty() {
                 return w[v].clone();
