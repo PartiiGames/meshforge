@@ -380,12 +380,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             .iter()
             .flat_map(|&x| {
                 let (y, hw) = (top(x), 0.3 * pw);
-                [
-                    [x, y, z - hw],
-                    [x, y, z + hw],
-                    [x, y - bh, z + hw],
-                    [x, y - bh, z - hw],
-                ]
+                [[x, y, z - hw], [x, y, z + hw], [x, y - bh, z + hw], [x, y - bh, z - hw]]
             })
             .collect();
         let end = 4 * (xs.len() as u32 - 1);
@@ -399,6 +394,8 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         let faces: Vec<&[u32]> = faces.iter().map(|f| &f[..]).collect();
         b.solid(&pts, &faces);
     }
+    // The end posts reach the beams, however low the rails are for the size.
+    let end_top = (y_end + rail_h).max(curve(x_post(0)) - tt);
     b.part(&["posts"], WOOD_DARK);
     for z in [-z_post, z_post] {
         for j in 0..=ni {
@@ -409,7 +406,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             }
             let y0 = if end { 0.0 } else { curve(x) - tt - bh };
             let y1 = if end {
-                y_end + rail_h
+                end_top
             } else {
                 curve(x) + rail_h
             };
@@ -425,11 +422,10 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         // corners lean at most 0.2 post widths further: two segments
         // meeting at a post keep apart, and inside it.
         let rt = 0.2 * pw;
-        // Post tops: the ends' are at y_end + rail_h (curve(x) there is a
-        // little higher than y_end).
+        // Post tops (at the ends curve(x) is a little higher than y_end).
         let top = |j: u32| {
             if j == 0 || j == ni {
-                y_end + rail_h
+                end_top
             } else {
                 curve(x_post(j)) + rail_h
             }

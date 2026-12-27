@@ -212,7 +212,17 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 );
                 b.tone_since(f0, [1.0, 0.8, 0.93, 0.76, 0.88][i]);
             }
-            (hx - 1.5 * lt, hz - 1.5 * lt)
+            let (lx, lz) = (hx - 1.5 * lt, hz - 1.5 * lt);
+            if !apron {
+                // Two cleats from leg to leg hold the boards together.
+                for x in [-lx, lx] {
+                    b.cuboid(
+                        [x - 0.4 * lt, h - 1.9 * tt, -lz],
+                        [x + 0.4 * lt, h - 0.9 * tt, lz],
+                    );
+                }
+            }
+            (lx, lz)
         }
         AssetShape::Round => {
             let seg = p.segments.unwrap_or(DEF_SEGMENTS);
