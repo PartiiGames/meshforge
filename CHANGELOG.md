@@ -13,6 +13,19 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Faster shrinkwrap project and nearest** (output bit-identical; every
+  pinned hash unchanged): the projection's BVH walk tests both children
+  of a node in one 4-lane pass (x86_64 and aarch64; a ray with a NaN, an
+  infinite origin or an axis-parallel direction keeps the one-box test),
+  tests a leaf's triangles together and does not re-test a popped node
+  while the best hit is unchanged; the target is built beside the input's
+  vertex normals, without face normals a projection on the surface with
+  no culling never reads; the nearest search measures both children's
+  boxes in one pass. Against headless Blender 5.0.1 on the same VM (5
+  paired rounds each): project 0.76x -> 1.24x (23.5 -> 15.8 ms; Blender
+  18.0 / 19.6 ms) and nearest 1.15x -> 1.29x (67.9 -> 60.9 ms), both
+  winning 5 of 5 rounds; project peaks at 5.0 vs Blender's 7.7 MiB (the
+  box pairs add 0.4 MiB).
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in
