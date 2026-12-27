@@ -69,6 +69,8 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     };
     let (vm, fm) = (b.mark(), b.face_mark());
     let (sx, sz) = (0.5 * w, 0.5 * d);
+    // Rings finer than this cost triangles nobody sees.
+    let ring = seg.min(48);
     // Staves: curved boards side by side, no two quite the same width or
     // radius, their long edges chamfered so the seams read as grooves.
     let n = (seg / 2).clamp(6, 24);
@@ -89,7 +91,8 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         } - 0.004;
         let c = 0.09 * (a1 - a0);
         let jit = 1.0 + 0.012 * wob(k, 0.754_878);
-        let rows = 5;
+        // Fewer bends at a coarse setting.
+        let rows = (seg / 6).clamp(3, 5);
         let secs: Vec<Vec<[f32; 3]>> = (0..=rows)
             .map(|i| {
                 let t = i as f32 / rows as f32;
@@ -120,7 +123,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     b.part(&["body", "lid"], WOOD);
     let (y0, y1) = ((1.0 - 1.9 * sunk) * h, (1.0 - sunk) * h);
     let (m, f0) = (b.mark(), b.face_mark());
-    b.plank_disc(rl * sx, rl * sz, y0, y1, 5, seg);
+    b.plank_disc(rl * sx, rl * sz, y0, y1, 5, ring);
     b.tone_since(f0, 0.92);
     b.shade_since(m, |q| {
         // Dark where the lid meets the staves.
@@ -130,7 +133,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     b.part(&["body"], WOOD);
     b.lathe(
         &[[rl, 0.4 * sunk * h], [rl, sunk * h]],
-        seg,
+        ring,
         false,
         0.0,
         0.0,
@@ -151,14 +154,13 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             let e = 0.12 * (y1 - y0);
             b.lathe(
                 &[
-                    [ra - 0.03, y0],
                     [ra + 0.6 * ht, y0],
                     [ra + ht, y0 + e],
                     [rb + ht, y1 - e],
                     [rb + 0.6 * ht, y1],
-                    [rb - 0.03, y1],
+                    [0.5 * (ra + rb) - 0.03, 0.5 * (y0 + y1)],
                 ],
-                seg,
+                ring,
                 true,
                 0.0,
                 0.0,
@@ -170,7 +172,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 let at = 0.6 + 2.1 * i as f32 + 0.07 * s;
                 let (s, c) = sincos(at);
                 // On the hoop's flat sides, not the circle around them.
-                let half = 0.5 * TAU / seg as f32;
+                let half = 0.5 * TAU / ring as f32;
                 let off = at - (at / (2.0 * half)).floor() * 2.0 * half - half;
                 let r = (0.5 * (ra + rb) + ht) * sincos(half).1 / sincos(off).1;
                 let k = 0.02 * sx.min(sz).min(h);

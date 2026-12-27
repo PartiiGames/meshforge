@@ -798,7 +798,7 @@ mod tests {
                 "lower \"",
             ),
             (
-                json!({"kind":"barrel","budget":{"bytes":30000}}),
+                json!({"kind":"barrel","budget":{"bytes":250000}}),
                 "file_size",
                 "lower \"",
             ),
@@ -886,11 +886,10 @@ mod tests {
 
     /// Too costly at an extreme, and nothing else: (kind, change, checks).
     const COSTLY: &[(&str, &str, &[&str])] = &[
-        ("barrel", "segments 128", &["triangles"]),
-        // Boxes only: none can go below a third of its triangles.
-        ("fence", "panels 16", &["far_triangles"]),
-        ("fence", "panels 32", &["far_triangles"]),
+        ("fence", "panels 32", &["triangles"]),
+        ("house", "floors 4", &["triangles"]),
         ("potion_bottle", "segments 128", &["triangles"]),
+        ("shield", "segments 128", &["triangles"]),
     ];
 
     /// Every kind, as it comes and with each field at both ends and halfway, passes

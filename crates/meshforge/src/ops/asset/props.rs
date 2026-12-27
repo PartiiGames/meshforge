@@ -310,8 +310,8 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
             0.022,
         );
     }
-    b.cuboid([-hx, yb - 0.1, zb - 0.03], [hx, yb - 0.03, zb + 0.03]);
-    b.cuboid([-hx, yf - 0.12, zf - 0.03], [hx, yf - 0.05, zf + 0.03]);
+    b.cuboid([-hx, yb - 0.05, zb - 0.03], [hx, yb + 0.037, zb + 0.03]);
+    b.cuboid([-hx, yf - 0.06, zf - 0.03], [hx, yf + 0.026, zf + 0.03]);
     b.part(&["counter"], WOOD);
     let (y, z0, z1) = (0.86, -0.12, 0.6);
     for i in 0..4 {
@@ -320,6 +320,10 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
             [-1.06, y, z(i as f32 + 0.012)],
             [1.06, y + 0.045, z(i as f32 + 0.988)],
         );
+    }
+    // Battens under the counter's boards, from the back rail to the front.
+    for x in [-0.7, 0.7] {
+        b.cuboid([x - 0.03, y - 0.05, -0.07], [x + 0.03, y + 0.008, 0.51]);
     }
     // Upright boards down the front, a rail behind them.
     let n = 9;
@@ -378,7 +382,7 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
     for (side, mat) in [(-1.0f32, FRUIT), (1.0, GREENS)] {
         b.part(&["goods"], WOOD);
         let (cx, cz) = (0.5 * side, 0.22);
-        let (w, l, y0) = (0.33, 0.2, y + 0.046);
+        let (w, l, y0) = (0.33, 0.2, y + 0.04);
         b.cuboid([cx - w, y0, cz - l], [cx + w, y0 + 0.03, cz + l]);
         for s in [-1.0f32, 1.0] {
             b.cuboid(
@@ -396,7 +400,7 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
             let r = rng.range(0.066, 0.078);
             let c = [
                 cx + 0.155 * gx + rng.range(-0.01, 0.01),
-                y0 + 0.1 + rng.range(0.0, 0.03) - 0.012 * (gx * gx + gz * gz),
+                y0 + 0.08 + rng.range(0.0, 0.008) - 0.012 * (gx * gx + gz * gz),
                 cz + 0.125 * gz + rng.range(-0.01, 0.01),
             ];
             let f0 = b.face_mark();

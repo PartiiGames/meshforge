@@ -344,7 +344,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     };
     let slope = |x: f32| -2.0 * (deck - y_end) * x / (hx * hx);
     // Post intervals: even, so a post stands in the middle.
-    let ni = (2 * ((w / 1.9).round() as u32).max(1)).min(16);
+    let ni = (2 * ((w / 1.9).round() as u32).max(1)).min(10);
     let pw = (0.1 * d).min(0.12 * deck).min(0.2 * w / ni as f32);
     // Planks and beams no thicker than a post, so tilted ones stay
     // inside the size (and the end posts).
@@ -353,7 +353,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     let x_post = |j: u32| -(hx - 0.5 * pw) + j as f32 * (w - pw) / ni as f32;
     let z_post = hz - 0.5 * pw;
     // Planks: an odd count, so one is centred (its top is the deck's).
-    let np = (2 * ((w / 0.5).round() as u32) + 1).clamp(3, 63);
+    let np = (2 * ((w / 0.5).round() as u32) + 1).clamp(3, 41);
     let inner = w - 2.0 * pw;
     let s = inner / np as f32;
     b.part(&["planks"], WOOD);
