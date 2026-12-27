@@ -1140,6 +1140,66 @@
     {"name": "deform_twist_bar", "status": "active", "phase": "mod-deform", "input": {"generator": "bar", "params": {"segments": 16, "rings": 1600, "length": 4.0, "half": 0.25}}, "op": "deform_modifier", "op_params": {"modifier": {"type": "simple_deform", "mode": "twist", "axis": "z", "angle_deg": 180.0}}, "quality": {"note": "Simple Deform twist 180 deg about z over the whole bar (102,464 vertices); same vertex order on both sides, so the row reports per-vertex distances (% of the diagonal)"}},
     {"name": "deform_bend_bar", "status": "active", "phase": "mod-deform", "input": {"generator": "bar", "params": {"segments": 16, "rings": 1600, "length": 4.0, "half": 0.25}}, "op": "deform_modifier", "op_params": {"modifier": {"type": "simple_deform", "mode": "bend", "axis": "x", "angle_deg": 90.0}}, "quality": {"note": "Simple Deform bend 90 deg about x (the bar's z length bends towards +y); same vertex order, per-vertex distances"}},
     {"name": "deform_lattice_sphere", "status": "active", "phase": "mod-deform", "input": {"generator": "uv_sphere", "params": {"segments": 448, "rings": 224, "radius": 1.0}}, "op": "deform_modifier", "op_params": {"modifier": {"type": "lattice", "resolution": [4, 4, 4], "interpolation": "bspline", "points": [{"index": [1, 1, 3], "offset": [0.0, 0.0, 0.5]}, {"index": [2, 2, 3], "offset": [0.0, 0.0, 0.4]}, {"index": [0, 1, 1], "offset": [-0.4, 0.0, 0.0]}, {"index": [3, 2, 1], "offset": [0.3, 0.2, 0.0]}, {"index": [1, 3, 0], "offset": [0.0, 0.3, -0.2]}, {"index": [2, 0, 2], "offset": [0.1, -0.35, 0.1]}]}}, "quality": {"note": "Lattice 4x4x4 B-spline over the sphere's bounding box (Blender: a lattice object spanning it), 6 points moved; same vertex order, per-vertex distances"}},
-    {"name": "deform_wave_grid", "status": "active", "phase": "mod-deform", "input": {"generator": "grid", "params": {"n": 255, "size": 2.0, "center": [0.0, 0.0, 0.0]}}, "op": "deform_modifier", "op_params": {"modifier": {"type": "wave", "height": 0.1, "width": 0.25, "narrowness": 6.0, "speed": 0.05, "time": 12.0, "start": [0.2, -0.1]}}, "quality": {"note": "Wave (circular, cyclic) on a 256 x 256 vertex grid at frame 12; same vertex order, per-vertex distances"}}
+    {"name": "deform_wave_grid", "status": "active", "phase": "mod-deform", "input": {"generator": "grid", "params": {"n": 255, "size": 2.0, "center": [0.0, 0.0, 0.0]}}, "op": "deform_modifier", "op_params": {"modifier": {"type": "wave", "height": 0.1, "width": 0.25, "narrowness": 6.0, "speed": 0.05, "time": 12.0, "start": [0.2, -0.1]}}, "quality": {"note": "Wave (circular, cyclic) on a 256 x 256 vertex grid at frame 12; same vertex order, per-vertex distances"}},
+    {
+      "name": "voxel_remesh_50k",
+      "status": "active",
+      "phase": "remesh",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 256, "rings": 128, "radius": 1.0, "noise": 0.02, "seed": 1 } },
+      "op": "voxel_remesh",
+      "op_params": { "voxel_size": 0.02, "adaptivity": 0.0 },
+      "quality": { "tol_vs_blender_ratio": 1.0, "note": "Remesh modifier, Voxel mode: a noisy sphere at a fiftieth of its radius; counts differ a little because the two place their grids differently" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+    },
+    {
+      "name": "voxel_remesh_500k",
+      "status": "active",
+      "phase": "remesh",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 256, "rings": 128, "radius": 1.0, "noise": 0.02, "seed": 1 } },
+      "op": "voxel_remesh",
+      "op_params": { "voxel_size": 0.0062, "adaptivity": 0.0 },
+      "quality": { "tol_vs_blender_ratio": 1.0, "note": "the same input at 0.0062, about half a million quads" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+    },
+    {
+      "name": "voxel_remesh_cube",
+      "status": "active",
+      "phase": "remesh",
+      "input": { "generator": "cube", "params": { "n": 32, "size": 1.9 } },
+      "op": "voxel_remesh",
+      "op_params": { "voxel_size": 0.013, "adaptivity": 0.0 },
+      "quality": { "tol_vs_blender_ratio": 1.0, "note": "sharp edges, no projection" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+    },
+    {
+      "name": "voxel_remesh_project",
+      "status": "active",
+      "phase": "remesh",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 256, "rings": 128, "radius": 1.0, "noise": 0.02, "seed": 1 } },
+      "op": "voxel_remesh",
+      "op_params": { "voxel_size": 0.02, "adaptivity": 0.0, "project": true },
+      "quality": { "tol_vs_blender_ratio": 1.0, "note": "object.voxel_remesh with Preserve Volume (projects onto the source) against voxel_remesh with project" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+    },
+    {
+      "name": "decimate_modifier_10pct",
+      "status": "active",
+      "phase": "remesh",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 256, "rings": 128, "radius": 1.0, "noise": 0.02, "seed": 1 } },
+      "op": "decimate_modifier",
+      "op_params": { "ratio": 0.1 },
+      "quality": { "tol_vs_blender_ratio": 1.25, "note": "Decimate as a live stage; the op itself has its own rows" },
+      "count_tolerance": { "verts": 0.01, "edges": 0.01, "faces": 0.01 }
+    },
+    {
+      "name": "skin_creature",
+      "status": "active",
+      "phase": "remesh",
+      "input": { "generator": "none", "params": {} },
+      "op": "skin",
+      "op_params": { "spine": 2000, "radius": 0.1 },
+      "quality": { "note": "Skin modifier: a wavy spine of 2000 points with a three-point leg on both sides of every fourth; the joints are built differently, so faces are judged by shape and closedness and the counts are reported" },
+      "count_tolerance": { "verts": 1.0, "edges": 1.0, "faces": 1.0 }
+    }
   ]
 }

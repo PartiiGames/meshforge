@@ -3571,6 +3571,11 @@ import modwrap_bench  # noqa: E402
 
 OPS.update(modwrap_bench.OPS)
 
+# Voxel remesh, live decimate and skin rows (bench-blender/remesh_bench.py).
+import remesh_bench  # noqa: E402
+
+OPS.update(remesh_bench.OPS)
+
 # Deform modifier rows (bench-blender/deform_bench.py).
 import deform_bench  # noqa: E402
 

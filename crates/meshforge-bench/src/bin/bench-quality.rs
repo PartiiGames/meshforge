@@ -43,6 +43,8 @@ use std::time::Instant;
 
 #[path = "../cloth_quality.rs"]
 mod cloth_quality;
+#[path = "../remesh_quality.rs"]
+mod remesh_quality;
 
 const SCHEMA: &str = "meshforge-bench-quality/1";
 
@@ -1980,6 +1982,10 @@ fn checked_for(op: &str) -> &'static str {
         "gltf_export" => {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
         }
+        "voxel_remesh" | "decimate_modifier" => {
+            "each result vs input (Hausdorff, mean, normals); closed/manifold; quads, valence 4, corner angles, aspect"
+        }
+        "skin" => "closed/manifold; quads, valence 4, corner angles, aspect",
         "decimate" => "each result vs input (Hausdorff, normals); ours vs Blender",
         "bake_curvature" => "Pearson correlation of each side's map with the torus's analytic mean curvature inside the UV coverage",
         "bake_thickness" => "Pearson correlation of ours with Blender's AO-inside map (different measures; reported)",
@@ -2183,6 +2189,11 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             samples,
             &tol,
         )?,
+        "voxel_remesh" | "decimate_modifier" => {
+            let inp = input(case, &mdir, root)?;
+            remesh_quality::remesh_case(Some(&inp), &b, &m, samples, &tol)?
+        }
+        "skin" => remesh_quality::remesh_case(None, &b, &m, samples, &tol)?,
         "decimate" => {
             let g = geometry(&b, &m, samples)?;
             let inp = mesh(&input(case, &mdir, root)?)?;

@@ -89,7 +89,7 @@ fn skin_mesh_with_a_skeleton() {
     let o = s.object("critter").unwrap();
     assert!(o.mesh.skin_weights().is_some());
     assert!(o.mesh.boundary_loops().is_empty());
-    ok(&mut s, json!({"op":"pose","object":"critter","joints":{"point_1":{"rotate_deg":[0,0,30]}}}));
+    ok(&mut s, json!({"op":"pose","object":"critter","rotations":{"point_1":[0,0,30]}}));
     fails(&mut s, c.clone(), "name", "critter");
     let mut d = c.clone();
     d["name"] = json!("other");
