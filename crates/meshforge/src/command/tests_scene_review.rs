@@ -984,7 +984,7 @@ fn a_sets_motion_comes_back_on_the_set() {
     for (how, n, rename) in [("nodes", 5, false), ("nodes", 5, true), ("nodes", 1, false), ("gpu", 5, false)] {
         let mut s = rocks(n);
         bx(&mut s, "lamp", [0.5; 3], [2.0, 1.0, 0.0]);
-        ok(&mut s, json!({"op":"set_parent","objects":"lamp","parent":"rocks"}));
+        ok(&mut s, json!({"op":"parent","objects":"lamp","to":"rocks"}));
         key(&mut s, "rocks", "spin", false);
         let was = shown(&mut s, "rocks", "spin", 1.0);
         let r = ok(&mut s, json!({"op":"export_glb","instancing":how}));
