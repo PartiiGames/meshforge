@@ -775,7 +775,7 @@ fn examine_touching(
         if !open.is_empty() {
             t.push(format!("holes show the inside: {}. Close them (thin sheets: solidify them, or make their material double-sided)", places(&open)));
             if open.iter().any(|p| pictured.contains(&p.object.as_str())) {
-                t.push("Do it before the image is made or set: the new faces need UVs of their own, and uv_unwrap now would move the image on every face".into());
+                t.push("If no command follows, do it before the image is made or set: new UVs now would move the image on every face".into());
             }
         }
         if !flipped.is_empty() {
