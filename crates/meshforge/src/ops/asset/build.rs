@@ -758,7 +758,7 @@ impl Builder {
     /// `center`.
     pub(crate) fn finish(mut self, rotate_deg: f32, center: P3) -> AssetOutput {
         let mut mesh = Mesh::from_polygons(&self.pos, &self.faces).expect("asset shells are valid");
-        let uvs: Vec<[f32; 2]> = self.uvs.into_iter().flatten().collect();
+        let uvs: Vec<[f32; 2]> = std::mem::take(&mut self.uvs).into_iter().flatten().collect();
         crate::primitives::assign_uvs(&mut mesh, &uvs);
         // Per corner, in face order like the UVs.
         let corners: Vec<usize> = mesh

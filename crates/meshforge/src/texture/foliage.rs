@@ -146,7 +146,8 @@ pub fn foliage(n: u32) -> Vec<Px> {
             for h in [-1.0f32, 1.0] {
                 let len = 0.37 * (1.0 - t * 0.85) * r.range(0.9, 1.05);
                 let y = 0.93 - 0.76 * t;
-                twig(c, &mut r, [0.5, y], up + h * r.range(0.85, 1.05), len, 0.72 + 0.2 * t);
+                let a = up + h * r.range(0.85, 1.05);
+                twig(c, &mut r, [0.5, y], a, len, 0.72 + 0.2 * t);
             }
         }
         twig(c, &mut r, [0.5, 0.98], up, 0.86, 0.95);
