@@ -384,6 +384,7 @@ proptest! {
         off in -0.9f32..0.9, which in 0usize..3,
     ) {
         prop_assume!(nx.abs() + ny.abs() + nz.abs() > 0.05);
+        let _limit = TimeLimit::new("random_planes", 60);
         let m0 = match which {
             0 => Mesh::uv_sphere(1.0, 24, 12),
             1 => Mesh::torus(1.0, 0.4, 20, 10),
@@ -512,6 +513,40 @@ fn fill_leaves_a_cut_loop_that_runs_into_an_old_hole_open() {
     .unwrap();
     assert_eq!(r.fill_faces.len(), 1);
     assert!(closed(&m));
+}
+
+/// Ends the process when a case takes too long: a loop that never ends then
+/// costs seconds, not the whole run.
+struct TimeLimit(std::sync::mpsc::Sender<u64>);
+
+impl TimeLimit {
+    /// `seconds` for each case, the first one from now on, until dropped.
+    fn new(what: &'static str, seconds: u64) -> Self {
+        use std::{io::Write, sync::mpsc};
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut case = 0;
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(seconds)) {
+                    Ok(next) => case = next,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Straight to stderr: captured output would be lost.
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "FAILED {what}: case {case} takes more than {seconds} s"
+                        );
+                        std::process::exit(101);
+                    }
+                }
+            }
+        });
+        TimeLimit(tx)
+    }
+
+    fn next(&self, case: u64) {
+        let _ = self.0.send(case);
+    }
 }
 
 /// Coordinates in the plane of `n` (counter-clockwise seen against it), in
@@ -918,6 +953,7 @@ fn prism(outline: &[[f32; 2]]) -> Mesh {
 
 /// Cuts the prism over `outline` in the middle, keeping the lower half.
 fn cut_prism(outline: &[[f32; 2]]) -> (Mesh, BisectResult) {
+    let _limit = TimeLimit::new("cut_prism", 60);
     let mut m = prism(outline);
     let o = opts(true, false, true);
     let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &o).unwrap();
@@ -1075,6 +1111,7 @@ fn both(a: &Mesh, b: &Mesh) -> Mesh {
 
 #[test]
 fn holes_that_fold_or_meet_leave_the_cap_open() {
+    let _limit = TimeLimit::new("holes", 60);
     let block = prism(&[[-4.0, -4.0], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]]);
     let hole = |mut o: Vec<[f32; 2]>| {
         o.reverse();
@@ -1173,6 +1210,7 @@ fn walls(outline: &[[f32; 2]]) -> Option<(Mesh, Vec<Vec<VertId>>)> {
 
 #[test]
 fn a_loop_split_at_a_shared_vertex_does_not_become_two_caps_on_each_other() {
+    let _limit = TimeLimit::new("walls", 60);
     use crate::ops::fill_loops::fill_loops;
     let big = [[0.0, 0.0], [0.0, -4.0], [8.0, -4.0], [8.0, 4.0], [0.0, 4.0]];
     // From the big outline's left wall once round inside it, or outside it.
@@ -1202,11 +1240,161 @@ fn a_loop_split_at_a_shared_vertex_does_not_become_two_caps_on_each_other() {
     }
 }
 
+/// A mesh with `outline` as edges across its middle (z = 0.5), whose equal
+/// points are one vertex: a saddle, where the walls above join the corners
+/// that the walls below keep apart. The plane there cuts nothing, and gives
+/// loops that share these vertices. `None` if two edges would join the same
+/// two points.
+fn saddle(outline: &[[f32; 2]], other_way: bool) -> Option<Mesh> {
+    let n = outline.len();
+    // The outline's corners at each point, and the point of each corner.
+    let mut at: Vec<Vec<usize>> = Vec::new();
+    let mut of: Vec<usize> = Vec::new();
+    for (i, q) in outline.iter().enumerate() {
+        let k = at.iter().position(|c| outline[c[0]] == *q);
+        let k = k.unwrap_or_else(|| {
+            at.push(Vec::new());
+            at.len() - 1
+        });
+        at[k].push(i);
+        of.push(k);
+    }
+    let mut p: Vec<Point3> = at
+        .iter()
+        .map(|c| [outline[c[0]][0], outline[c[0]][1], 0.5])
+        .collect();
+    let (below, above) = (p.len(), p.len() + n);
+    p.extend(outline.iter().map(|q| [q[0], q[1], 0.0]));
+    p.extend(outline.iter().map(|q| [q[0], q[1], 1.0]));
+    // The corner at the same point whose way out shares an edge going up
+    // with the way into corner `j`.
+    let joined = |j: usize| {
+        let c = &at[of[j]];
+        let k = c.iter().position(|&x| x == j).unwrap();
+        c[(k + if other_way { c.len() - 1 } else { 1 }) % c.len()]
+    };
+    let mut ways = std::collections::HashSet::new();
+    let mut f: Vec<[u32; 4]> = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (a, b) = (of[i], of[j]);
+        if a == b || !ways.insert((a.min(b), a.max(b))) {
+            return None;
+        }
+        f.push([b, a, below + i, below + j].map(|v| v as u32));
+        f.push([a, b, above + joined(j), above + i].map(|v| v as u32));
+    }
+    let m = Mesh::from_polygons(&p, &f).unwrap();
+    m.validate().unwrap();
+    assert_eq!(m.num_vertices(), p.len(), "one vertex per point");
+    Some(m)
+}
+
+/// Goes from a corner along a line and back, passing the corner again, then
+/// on along the line it came in by.
+const SPIKE_AT_A_CORNER: [[f32; 2]; 10] = [
+    [0.0, 0.0],
+    [-1.0, -1.0],
+    [-3.0, -3.0],
+    [-2.0, -2.0],
+    [0.0, 0.0],
+    [2.0, 2.0],
+    [4.0, 4.0],
+    [4.0, 1.0],
+    [6.0, 6.0],
+    [5.0, 5.0],
+];
+
+#[test]
+fn a_spike_without_width_at_a_shared_vertex_does_not_keep_the_cap_open() {
+    use crate::ops::fill_loops::fill_loops;
+    let _limit = TimeLimit::new("spike", 60);
+    let (mut m, loops) = walls(&SPIKE_AT_A_CORNER).unwrap();
+    let r = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
+    m.validate().unwrap();
+    assert_eq!(r.unfilled, 0, "{r:?}");
+}
+
+/// Of the cap `faces`: twice the area lying on other parts, and twice the
+/// area turned back.
+fn cap_faults(m: &Mesh, faces: &[FaceId]) -> (f64, f64) {
+    let t = cap_triangles(m, faces, &|p| [p[0] as f64, p[1] as f64]);
+    let back = (t.iter())
+        .map(|[p, q, w]| {
+            let a = (q[0] - p[0]) * (w[1] - p[1]) - (q[1] - p[1]) * (w[0] - p[0]);
+            (-a).max(0.0)
+        })
+        .sum();
+    (2.0 * doubled(&t), back)
+}
+
+/// Sorts `faces` made over `loops` by the loops they belong to: loops that
+/// share a vertex, directly or through others, are together.
+fn by_joined_loops(m: &Mesh, faces: &[FaceId], loops: &[Vec<VertId>]) -> Vec<Vec<FaceId>> {
+    use std::collections::HashMap;
+    let mut group: Vec<usize> = (0..loops.len()).collect();
+    let mut first: HashMap<u32, usize> = HashMap::new();
+    for (k, l) in loops.iter().enumerate() {
+        for v in l {
+            let (a, b) = (group[*first.entry(v.0).or_insert(k)], group[k]);
+            for g in &mut group {
+                if *g == a.max(b) {
+                    *g = a.min(b);
+                }
+            }
+        }
+    }
+    let bits = |v: VertId| m.position(v).map(f32::to_bits);
+    let place: HashMap<[u32; 3], usize> = (loops.iter().enumerate())
+        .flat_map(|(k, l)| l.iter().map(move |&v| (v, k)))
+        .map(|(v, k)| (bits(v), k))
+        .collect();
+    let mut out = vec![Vec::new(); loops.len()];
+    for &f in faces {
+        // Copied vertices are not in the loops: these go by their place.
+        let vs: Vec<VertId> = m.face_vertices(f).collect();
+        let k = (vs.iter().find_map(|v| first.get(&v.0)))
+            .or_else(|| vs.iter().find_map(|&v| place.get(&bits(v))))
+            .unwrap();
+        out[group[*k]].push(f);
+    }
+    out.retain(|g| !g.is_empty());
+    out
+}
+
+#[test]
+fn a_saddle_in_the_plane_gets_a_cap_on_each_side_of_its_vertex() {
+    // Two squares that meet at the origin, passed one after the other.
+    let o = [
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [2.0, 2.0],
+        [0.0, 2.0],
+        [0.0, 0.0],
+        [-2.0, 0.0],
+        [-2.0, -2.0],
+        [0.0, -2.0],
+    ];
+    for other_way in [false, true] {
+        let mut m = saddle(&o, other_way).unwrap();
+        let c = opts(true, false, true);
+        let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &c).unwrap();
+        m.validate().unwrap();
+        assert_eq!((r.unfilled_loops, r.fill_faces.len()), (0, 2));
+        // The walls below only touch at the vertex.
+        assert_eq!(m.shells().len(), 2);
+    }
+}
+
 /// Random outlines that touch and cross themselves (`cargo test --release
 /// outline_soak -- --ignored --nocapture`): corners on a small grid, some
 /// with edges split up, some of them turned, and curves of many points; at
-/// the origin and far away; as a prism cut in the middle, and with equal
-/// points as one vertex. `MESHFORGE_SOAK` sets the number of outlines.
+/// the origin and far away. Each as a prism cut in the middle ("cut"), as a
+/// cut with equal points as one vertex ("saddle"), and that way as loops for
+/// `fill_loops` directly ("one vertex"; "edges joined" where the outline
+/// runs along an edge both ways, which can leave loops that share nothing:
+/// these are not checked against each other). `MESHFORGE_SOAK` sets the
+/// number of outlines.
 #[test]
 #[ignore = "long: run by hand"]
 fn outline_soak() {
@@ -1219,7 +1407,9 @@ fn outline_soak() {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
     let run = |t: u64| {
         let mut out: BTreeMap<String, u64> = BTreeMap::new();
+        let limit = TimeLimit::new("outline_soak", 10);
         for i in (t..count).step_by(threads as usize) {
+            limit.next(i);
             let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x0BAD_5EED;
             let mut next = |n: u64| {
                 x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -1287,73 +1477,60 @@ fn outline_soak() {
                 .flatten()
                 .fold(1.0f64, |a, x| a.max(x.abs() as f64));
             let slack = 8.0 * f32::EPSILON as f64 * most * around;
-            let flat = |p: Point3| [p[0] as f64, p[1] as f64];
-            let mut judge = |way: &str, m: &Mesh, faces: &[FaceId], open: usize, unsure: usize| {
-                m.validate().unwrap();
-                let t = cap_triangles(m, faces, &flat);
-                let back: f64 = (t.iter())
-                    .map(|[p, q, w]| {
-                        let a = (q[0] - p[0]) * (w[1] - p[1]) - (q[1] - p[1]) * (w[0] - p[0]);
-                        (-a).max(0.0)
-                    })
-                    .sum();
-                // A triangle turned back lies on two others, which lie on
-                // each other: three pairs.
-                let bad = 2.0 * doubled(&t) > 3.003 * slack || back > 1.001 * slack;
-                let what = match (bad, open > 0, unsure > 0) {
-                    (true, false, false) => "SILENT",
-                    (true, true, false) => "SILENT beside an open loop",
-                    (true, _, true) => "folds, unchecked",
-                    (false, true, _) => "open",
-                    (false, false, true) => "fine, unchecked",
-                    _ => "fine",
-                };
-                if what.starts_with("SILENT") && way != "edges joined" {
-                    println!(
-                        "OUTLINE {i} {way} {what} {} of {slack:e}: {o:?}",
-                        2.0 * doubled(&t)
-                    );
-                }
-                let mut h = 0xcbf29ce484222325u64;
-                for &f in faces {
-                    for v in m.face_vertices(f) {
-                        h = (h ^ v.0 as u64).wrapping_mul(0x100000001b3);
-                    }
-                }
-                let id = 1_000_000_000 + 2 * i + (way != "cut") as u64;
-                if way != "edges joined" {
-                    println!(
-                        "CASE {id} outline {} {h:x} ({open}, 0, {unsure})",
-                        if bad {
-                            "folds"
-                        } else if open > 0 {
-                            "open"
-                        } else {
-                            "ok"
-                        }
-                    );
-                }
-                let key = format!("{way} | {kind} | at {far} | {what}");
-                *out.entry(key).or_default() += 1;
+            // A triangle turned back lies on two others, which lie on each
+            // other: three pairs.
+            let folds = |m: &Mesh, faces: &[FaceId]| {
+                let (twice, back) = cap_faults(m, faces);
+                twice > 3.003 * slack || back > 1.001 * slack
             };
-            let mut m = prism(&o);
-            let c = opts(true, false, true);
-            let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &c).unwrap();
-            judge("cut", &m, &r.fill_faces, r.unfilled_loops, r.unchecked_caps);
+            let mut cases = vec![("cut", prism(&o), None)];
             if o.len() <= 60 {
-                if let Some((mut m, loops)) = walls(&o) {
-                    let r = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
-                    // An edge the outline runs along both ways joins two
-                    // walls: what is left can be loops that share nothing,
-                    // which are not checked against each other.
+                if let Some(m) = saddle(&o, i % 2 == 0) {
+                    cases.push(("saddle", m, None));
+                }
+                if let Some((m, loops)) = walls(&o) {
                     let left: usize = loops.iter().map(Vec::len).sum();
                     let way = if left == o.len() {
                         "one vertex"
                     } else {
                         "edges joined"
                     };
-                    judge(way, &m, &r.faces, r.unfilled, r.unchecked);
+                    cases.push((way, m, Some(loops)));
                 }
+            }
+            for (way, mut m, loops) in cases {
+                let (faces, open, unsure) = match &loops {
+                    None => {
+                        let c = opts(true, false, true);
+                        let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &c).unwrap();
+                        (r.fill_faces, r.unfilled_loops, r.unchecked_caps)
+                    }
+                    Some(l) => {
+                        let r = fill_loops(&mut m, l, [0.0, 0.0, 1.0]);
+                        (r.faces, r.unfilled, r.unchecked)
+                    }
+                };
+                m.validate().unwrap();
+                let apart = |loops: &Vec<Vec<VertId>>| {
+                    let parts = by_joined_loops(&m, &faces, loops);
+                    parts.iter().all(|f| !folds(&m, f))
+                };
+                let what = match (folds(&m, &faces), open > 0, unsure > 0) {
+                    (true, _, true) => "folds, unchecked",
+                    (true, ..) if loops.as_ref().is_some_and(apart) => {
+                        "only loops sharing no vertex lie on each other"
+                    }
+                    (true, true, false) => "SILENT beside an open loop",
+                    (true, false, false) => "SILENT",
+                    (false, true, _) => "open",
+                    (false, false, true) => "fine, unchecked",
+                    (false, false, false) => "fine",
+                };
+                if what.starts_with("SILENT") {
+                    println!("OUTLINE {i} {way} {what}: {o:?}");
+                }
+                *out.entry(format!("{way} | {kind} | at {far} | {what}"))
+                    .or_default() += 1;
             }
         }
         out
@@ -1371,11 +1548,7 @@ fn outline_soak() {
     let mut silent = 0;
     for (k, n) in &all {
         println!("OUTLINES {k}: {n}");
-        silent += if k.contains("SILENT") && !k.starts_with("edges joined") {
-            *n
-        } else {
-            0
-        };
+        silent += if k.contains("SILENT") { *n } else { 0 };
     }
     assert_eq!(silent, 0);
 }
@@ -1535,7 +1708,9 @@ fn bisect_soak() {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
     let run = |t: u64| {
         let mut out: BTreeMap<String, (u64, u64, Vec<String>)> = BTreeMap::new();
+        let limit = TimeLimit::new("bisect_soak", 10);
         for i in (t..count).step_by(threads as usize) {
+            limit.next(i);
             let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5DEE_CE66;
             let mut next = || {
                 x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);

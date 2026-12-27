@@ -180,8 +180,60 @@ struct Separated {
     split: Vec<VertId>,
 }
 
-/// Rejoins loops that meet at a vertex (or pass it twice). `None`, and
-/// nothing changes, when every vertex is on one loop once: the usual case.
+impl Separated {
+    /// `loops` as they are; `origin` tells which vertex a copy came from.
+    fn new(
+        loops: Vec<Vec<VertId>>,
+        split: Vec<VertId>,
+        shared: &[u32],
+        origin: impl Fn(u32) -> u32,
+    ) -> Self {
+        let mut group: Vec<usize> = Vec::new();
+        let mut touching = Vec::new();
+        // Which loop passes each shared vertex first.
+        let mut first_at: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        for l in &loops {
+            let mut o: Vec<u32> = l.iter().map(|v| origin(v.0)).collect();
+            o.sort_unstable();
+            touching.push(o.windows(2).any(|w| w[0] == w[1]));
+            let new = group.len();
+            group.push(new);
+            for v in o.iter().filter(|v| shared.binary_search(v).is_ok()) {
+                let (a, b) = (group[*first_at.entry(*v).or_insert(new)], group[new]);
+                if a != b {
+                    for g in &mut group {
+                        if *g == a.max(b) {
+                            *g = a.min(b);
+                        }
+                    }
+                }
+            }
+        }
+        Separated {
+            loops,
+            touching,
+            group,
+            split,
+        }
+    }
+}
+
+/// Vertices the loops pass more than once, all together (sorted).
+fn shared_vertices(loops: &[Vec<VertId>]) -> Vec<u32> {
+    let mut ids: Vec<u32> = loops.iter().flatten().map(|v| v.0).collect();
+    ids.sort_unstable();
+    let mut shared: Vec<u32> = ids
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0])
+        .collect();
+    shared.dedup();
+    shared
+}
+
+/// Rejoins loops that meet at one of the `shared` vertices (or pass it
+/// twice). `None`, and nothing changes, when the loops cannot be told apart
+/// (not a valid mesh).
 ///
 /// At such a vertex every loop comes in along one edge and leaves along
 /// another. Which way out belongs to which way in is free (all of them
@@ -197,20 +249,10 @@ struct Separated {
 fn separate_loops(
     mesh: &mut Mesh,
     loops: &[Vec<VertId>],
+    shared: &[u32],
     proj: &dyn Fn(Point3) -> [f64; 2],
 ) -> Option<Separated> {
-    let mut ids: Vec<u32> = loops.iter().flatten().map(|v| v.0).collect();
-    ids.sort_unstable();
-    let mut shared: Vec<u32> = ids
-        .windows(2)
-        .filter(|w| w[0] == w[1])
-        .map(|w| w[0])
-        .collect();
-    shared.dedup();
-    if shared.is_empty() {
-        return None;
-    }
-    let mut hs: Vec<u32> = Vec::with_capacity(ids.len());
+    let mut hs: Vec<u32> = Vec::new();
     for l in loops {
         let (a, b) = (l[0], *l.get(1)?);
         let h0 = mesh
@@ -281,7 +323,7 @@ fn separate_loops(
     let mut copy_of: Vec<u32> = Vec::new();
     let first_copy = mesh.v_he.len() as u32;
     let mut at = 0;
-    for &v in &shared {
+    for &v in shared {
         let n = rays[at..].iter().take_while(|r| r.v == v).count();
         let ring = &mut rays[at..at + n];
         at += n;
@@ -332,14 +374,7 @@ fn separate_loops(
             }
         }
     }
-    let mut out = Separated {
-        loops: Vec::new(),
-        touching: Vec::new(),
-        group: Vec::new(),
-        split,
-    };
-    // Which loop passes each shared vertex first.
-    let mut first_at: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    let mut joined = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for h0 in hs {
         if seen.contains(&h0) {
@@ -350,33 +385,13 @@ fn separate_loops(
             seen.insert(h.0);
             l.push(mesh.from_vertex(h));
         }
-        let mut o: Vec<u32> = l
-            .iter()
-            .map(|v| match v.0.checked_sub(first_copy) {
-                Some(k) => copy_of[k as usize],
-                None => v.0,
-            })
-            .collect();
-        o.sort_unstable();
-        out.touching.push(o.windows(2).any(|w| w[0] == w[1]));
-        out.loops.push(l);
-        let new = out.group.len();
-        out.group.push(new);
-        for v in o.iter().filter(|v| shared.binary_search(v).is_ok()) {
-            let (a, b) = (
-                out.group[*first_at.entry(*v).or_insert(new)],
-                out.group[new],
-            );
-            if a != b {
-                for g in &mut out.group {
-                    if *g == a.max(b) {
-                        *g = a.min(b);
-                    }
-                }
-            }
-        }
+        joined.push(l);
     }
-    Some(out)
+    let origin = |v: u32| match v.checked_sub(first_copy) {
+        Some(k) => copy_of[k as usize],
+        None => v,
+    };
+    Some(Separated::new(joined, split, shared, origin))
 }
 
 /// Fills `loops` (vertex lists in boundary-loop order, see module docs),
@@ -388,7 +403,30 @@ pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Ve
         cut: true,
         ..Default::default()
     };
-    fill_loops_with(mesh, loops, fill_normal, style)
+    let shared = shared_vertices(loops);
+    if shared.is_empty() {
+        return fill_loops_with(mesh, loops, fill_normal, style);
+    }
+    let (u, v) = plane_basis(normalize(fill_normal));
+    let proj = |p: Point3| -> [f64; 2] { [dot(p, u) as f64, dot(p, v) as f64] };
+    let mut as_is = mesh.clone();
+    let Some(sep) = separate_loops(mesh, loops, &shared, &proj) else {
+        return fill_loops_with(mesh, loops, fill_normal, style);
+    };
+    let out = fill_separated(mesh, &sep.loops, Some(&sep), fill_normal, style);
+    if out.unfilled == 0 {
+        return out;
+    }
+    // Edges on top of each other at a shared vertex (a wall folded flat, as
+    // thin as nothing) do not tell which way in belongs to which way out:
+    // the loops as the mesh has them may fill where these do not.
+    let sep = Separated::new(loops.to_vec(), Vec::new(), &shared, |v| v);
+    let other = fill_separated(&mut as_is, loops, Some(&sep), fill_normal, style);
+    if other.unfilled == 0 {
+        *mesh = as_is;
+        return other;
+    }
+    out
 }
 
 /// How [`fill_loops_with`] fills an outline.
@@ -415,24 +453,28 @@ pub(crate) fn fill_loops_with(
     fill_normal: Vec3,
     style: FillStyle,
 ) -> FillOutcome {
+    fill_separated(mesh, loops, None, fill_normal, style)
+}
+
+/// [`fill_loops_with`], for loops that share vertices with what
+/// [`Separated`] knows about them.
+fn fill_separated(
+    mesh: &mut Mesh,
+    loops: &[Vec<VertId>],
+    separated: Option<&Separated>,
+    fill_normal: Vec3,
+    style: FillStyle,
+) -> FillOutcome {
     let mut out = FillOutcome::default();
     if loops.is_empty() {
         return out;
     }
     let (u, v) = plane_basis(normalize(fill_normal));
     let proj = |p: Point3| -> [f64; 2] { [dot(p, u) as f64, dot(p, v) as f64] };
-    let separated = if style.cut {
-        separate_loops(mesh, loops, &proj)
-    } else {
-        None
-    };
-    let (loops, touching) = match &separated {
-        Some(s) => {
-            out.new_vertices.clone_from(&s.split);
-            (&s.loops[..], &s.touching[..])
-        }
-        None => (loops, &[][..]),
-    };
+    let touching = separated.map_or(&[][..], |s| &s.touching[..]);
+    if let Some(s) = separated {
+        out.new_vertices.clone_from(&s.split);
+    }
     let touches = |i: usize| touching.get(i).is_some_and(|&t| t);
     let corners = CornerSources::from_vertex_loops(mesh, loops);
     let pts: Vec<Vec<[f64; 2]>> = loops
@@ -497,7 +539,7 @@ pub(crate) fn fill_loops_with(
     // Outlines joined at a vertex may have been one loop: they must not lie
     // on each other.
     let mut joined = vec![Cover::Simple; outers.len()];
-    if let Some(sep) = &separated {
+    if let Some(sep) = separated {
         let mut by_group: Vec<(usize, usize)> = (outers.iter().enumerate())
             .map(|(k, &o)| (sep.group[o], k))
             .collect();
@@ -763,6 +805,33 @@ impl Edges {
         (d - len(i)).min(around - d - len(j))
     }
 
+    /// How far along edges `i` and `j`, which cross, they do so, and
+    /// whether the loops go round one of the four corners there other than 0
+    /// or 1 times: always, unless other edges run along these two.
+    fn crossing(&self, i: usize, j: usize) -> (f64, f64, bool) {
+        let ((a, b), (c, d)) = (self.ends(i), self.ends(j));
+        let share = |a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]| {
+            let (s, t) = (area2(&[a, b, p]), area2(&[a, b, q]));
+            s / (s - t)
+        };
+        let (s, t) = (share(c, d, a, b), share(a, b, c, d));
+        let m = mix(a, b, s);
+        let (k, l) = (dist(a, b), dist(c, d));
+        let (e, f) = (
+            [(b[0] - a[0]) / k, (b[1] - a[1]) / k],
+            [(d[0] - c[0]) / l, (d[1] - c[1]) / l],
+        );
+        let folds = [1.0, -1.0].into_iter().any(|way| {
+            let y = [e[0] + way * f[0], e[1] + way * f[1]];
+            let r = 4.0 * self.near / dist([0.0; 2], y);
+            [r, -r].into_iter().any(|r| {
+                let q = [m[0] + y[0] * r, m[1] + y[1] * r];
+                r.is_finite() && self.around(m, q).is_some_and(|w| w != 0 && w != 1)
+            })
+        });
+        (s, t, folds)
+    }
+
     /// How many times the loops go round `q`, a point beside `m`. `None`
     /// if it is too close to an edge to tell, or if one that does not run
     /// through `m` lies between the two.
@@ -829,11 +898,15 @@ fn to_edge(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// How a cap over `loops` (an outline and its holes, or outlines that share
 /// vertices) covers the plane; points closer than `near` count as touching.
 ///
-/// Two edges that cross always make a fold. Where edges only touch, the
-/// loops are cut there: along what is left between two cuts, the number of
-/// times the loops go round stays the same on each side, so one point
-/// beside each stretch tells it for every part of the plane. It must be 0
-/// or 1 everywhere.
+/// Where edges cross or touch, the loops are cut: along what is left
+/// between two cuts, the number of times the loops go round stays the same
+/// on each side, so one point beside each stretch tells it for every part
+/// of the plane. It must be 0 or 1 everywhere. (Two edges that cross make a
+/// fold, unless others run back along them: a spike without width.)
+///
+/// Stretches so short, or so close to other edges, that it cannot be told
+/// are left out of account if what they alone could go round is less than
+/// rounding does to the area anyway.
 fn cover(loops: &[&[[f64; 2]]], near: f64, steps: &mut Steps) -> Cover {
     let e = Edges::new(loops, near);
     let n = e.p.len();
@@ -894,10 +967,18 @@ fn cover(loops: &[&[[f64; 2]]], near: f64, steps: &mut Steps) -> Cover {
             if u * v > 0 || w * x > 0 {
                 continue;
             }
-            if u * v < 0 && w * x < 0 {
-                return Cover::Folds;
-            }
             simple = false;
+            if u * v < 0 && w * x < 0 {
+                if !steps.spend(4 * n + 512) {
+                    return Cover::Unknown;
+                }
+                let (s, t, folds) = e.crossing(i, j);
+                if folds {
+                    return Cover::Folds;
+                }
+                cuts.extend([cut(i, s), cut(j, t)]);
+                continue;
+            }
             // Edges a few roundings apart along the loop are always this
             // close: what they enclose is within the rounding too.
             if e.way(i, j) <= 4.0 * near {
@@ -922,7 +1003,8 @@ fn cover(loops: &[&[[f64; 2]]], near: f64, steps: &mut Steps) -> Cover {
     }
     cuts.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     cuts.dedup();
-    let mut sure = true;
+    // Length of the stretches it can't be told for.
+    let mut unsure = 0.0;
     let mut pieces: Vec<(usize, f64, f64)> = Vec::new();
     for &(first, len) in &e.loops {
         let mine = &cuts[cuts.partition_point(|c| (c.0 as usize) < first)
@@ -947,11 +1029,21 @@ fn cover(loops: &[&[[f64; 2]]], near: f64, steps: &mut Steps) -> Cover {
             match beside(&e, &pieces, steps) {
                 Some(true) => {}
                 Some(false) => return Cover::Folds,
-                None => sure = false,
+                None => {
+                    let len = |&(i, s, t): &(usize, f64, f64)| {
+                        let (a, b) = e.ends(i);
+                        dist(mix(a, b, s), mix(a, b, t))
+                    };
+                    unsure += pieces.iter().map(len).sum::<f64>();
+                }
             }
         }
     }
-    if sure {
+    let around: f64 = (0..n).map(|i| dist(e.ends(i).0, e.ends(i).1)).sum();
+    // What lines of length l go round, counted as often as they do, is at
+    // most l^2 / (4 pi): below a tenth of `near` times the loops' length
+    // here. [`area2_error`] allows about half of that product.
+    if steps.0 > 0 && unsure * unsure <= near * around {
         Cover::Once
     } else {
         Cover::Unknown
@@ -1380,6 +1472,52 @@ mod tests {
                 assert!((c[k] - n[k]).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn only_short_stretches_may_stay_undecided() {
+        let cover = |loops: &[&[[f64; 2]]]| cover(loops, 1e-6, &mut Steps(FOLD_WORK));
+        // The outline steps back by less than `near` where it turns down:
+        // on that bit nothing can be told below the edge.
+        let x = 2.0 - 8e-7;
+        let back = [
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [x, 0.0],
+            [x, -4.0],
+            [6.0, -4.0],
+            [6.0, 4.0],
+            [0.0, 4.0],
+        ];
+        assert_eq!(cover(&[&back]), Cover::Once);
+        // A band too thin to look inside, all along.
+        let band = [[0.0, 0.0], [10.0, 0.0], [10.0, 1.5e-6], [0.0, 1.5e-6]];
+        let apart = [[20.0, 0.0], [21.0, 0.0], [21.0, 1.0], [20.0, 1.0]];
+        assert_eq!(cover(&[&band, &apart]), Cover::Unknown);
+    }
+
+    #[test]
+    fn a_spike_without_width_may_cross_the_outline() {
+        let cover = |loops: &[&[[f64; 2]]]| cover(loops, 1e-6, &mut Steps(FOLD_WORK));
+        // Two arms, and from the wall between them a line into the lower
+        // one and back.
+        let arms = |tip: [f64; 2], back: [f64; 2]| {
+            [
+                [0.0, 0.0],
+                [6.0, 0.0],
+                [6.0, 1.0],
+                [1.0, 1.0],
+                [1.0, 3.0],
+                tip,
+                back,
+                [1.0, 5.0],
+                [6.0, 5.0],
+                [6.0, 6.0],
+                [0.0, 6.0],
+            ]
+        };
+        assert_eq!(cover(&[&arms([3.0, 0.5], [1.0, 3.0])]), Cover::Once);
+        assert_eq!(cover(&[&arms([3.0, 0.5], [1.0, 3.2])]), Cover::Folds);
     }
 
     #[test]

@@ -28,8 +28,12 @@ For game code written against rc.1, the short upgrade guide is
   cannot be checked, because its outline is very long (tens of thousands
   of vertices) or has edges closer together than rounding, is made with a
   warning (`unchecked_caps`); separate loops are not checked against each
-  other, so parts that overlap still get overlapping caps; and with `threshold` 0 a plane through existing
-  vertices can still leave loops open or faces unsplit, with a warning.
+  other, so parts that overlap still get overlapping caps; and with
+  `threshold` 0 a plane through existing vertices can still leave loops
+  open or faces unsplit, with a warning. The check costs time on long
+  concave outlines: a whole cut with a cap of 1,000 vertices takes about
+  1.5-1.9 ms instead of 0.13 ms, one of 8,000 vertices about 105 ms
+  instead of 1.6 ms (convex caps are not affected).
   `BisectResult` has two new public fields, `loops_into_holes` and
   `unchecked_caps` (breaking for struct literals). The `fill` command is
   unchanged.
