@@ -28,6 +28,8 @@ For game code written against rc.1, the short upgrade guide is
   - Calls, kinds, fields and sizes are unchanged; the meshes, face and
     part counts are not (a default chair has 828 triangles, was 72), and
     a rect or heater shield now has a `rim` tag too.
+  - Every kind passes `meshforge make`'s checks: parts really touch what
+    holds them. A barrel's hoops and lid use at most 48 `segments`.
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
   - New determinism pins `asset/kinds` and `asset/textures`; no existing

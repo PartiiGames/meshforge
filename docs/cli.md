@@ -375,13 +375,13 @@ is also printed.
 
 Each failed check's `fix` can be followed as it stands. For commands it
 names the commands to add. For a kind it names the field to change
-(`lower "panels" to 10 or fewer`), or, when no field helps, gives a whole
+(`lower "panels" to 17 or fewer`), or, when no field helps, gives a whole
 recipe to send instead: the same model as `commands`, with the repair added.
 `make` has built what it suggests for a kind, and the check passes with it.
 Every kind passes every check as it comes, at any size and with any one
-field changed, except: a barrel of more than 92 `segments` and a potion
-bottle of more than 113 are over the triangle budget, and a fence of more
-than 10 `panels` (boxes only) cannot reach its far version's target.
+field changed, except four that go over the triangle budget: a house of 4
+`floors`, a fence of more than 17 `panels`, a potion bottle of more than 97
+`segments` and a shield of more than 122.
 
 | exit | meaning |
 |---|---|
@@ -494,15 +494,15 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
   "ok": true,
   "name": "barrel",
   "budget": "prop",
-  "triangles": 1724,
-  "bytes": 59388,
-  "far": {"triangles": 430, "target": 431, "bytes": 23072},
+  "triangles": 3288,
+  "bytes": 282068,
+  "far": {"triangles": 822, "target": 822, "bytes": 158228},
   "failed": [],
   "checks": [
-    {"id": "triangles", "ok": true, "value": 1724, "limit": 5000, "fix": null},
-    {"id": "file_size", "ok": true, "value": 59388, "limit": 1000000, "fix": null},
-    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "triangles", "ok": true, "value": 3288, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 282068, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 512, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
     {"id": "materials", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
@@ -513,7 +513,7 @@ A pass, `meshforge make '{"kind":"barrel"}' -o out`:
     {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
     {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "far_triangles", "ok": true, "value": 430, "limit": 431, "fix": null}
+    {"id": "far_triangles", "ok": true, "value": 822, "limit": 822, "fix": null}
   ],
   "warnings": [],
   "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json"}
@@ -530,26 +530,26 @@ A fail (exit 3), a lamp post with a moth in the air beside it,
   "ok": false,
   "name": "lamp",
   "budget": "prop",
-  "triangles": 848,
-  "bytes": 32068,
-  "far": {"triangles": 300, "target": 300, "bytes": 15000},
+  "triangles": 1668,
+  "bytes": 147208,
+  "far": {"triangles": 416, "target": 417, "bytes": 89880},
   "failed": ["materials", "floating"],
   "checks": [
-    {"id": "triangles", "ok": true, "value": 848, "limit": 5000, "fix": null},
-    {"id": "file_size", "ok": true, "value": 32068, "limit": 1000000, "fix": null},
-    {"id": "texture_size", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "textures_readable", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "triangles", "ok": true, "value": 1668, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 147208, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 256, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
     {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15]}"},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
-    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches. Run {\"op\":\"select\",\"object\":\"moth\",\"select\":{\"in_box\":{\"min\":[0.469,2.569,-0.031],\"max\":[0.531,2.631,0.031]}}} then {\"op\":\"transform\",\"object\":\"moth\",\"translate\":[-0.3423,0.1485,0.0]}"},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches. Run {\"op\":\"select\",\"object\":\"moth\",\"select\":{\"in_box\":{\"min\":[0.469,2.569,-0.031],\"max\":[0.531,2.631,0.031]}}} then {\"op\":\"transform\",\"object\":\"moth\",\"translate\":[-0.3121,0.0975,0.0]}"},
     {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
     {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
     {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
-    {"id": "far_triangles", "ok": true, "value": 300, "limit": 300, "fix": null}
+    {"id": "far_triangles", "ok": true, "value": 416, "limit": 417, "fix": null}
   ],
   "warnings": [],
   "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json"}

@@ -1993,7 +1993,7 @@ declare module "meshforge" {
     preset?: string;
     /** A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md). */
     recipe?: Record<string, unknown>;
-    /** Texture side in texels. Default: the recipe's (presets: 1024). Range >= 1, <= 4096. */
+    /** Texture side in texels. Default: the recipe's (presets: 1024, the small ones for props 128 to 512). Range >= 1, <= 4096. */
     size?: number;
     /** Seed; same seed, same texels. Default: the recipe's. Range >= 0, <= 4294967295. */
     seed?: number;
