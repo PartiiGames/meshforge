@@ -6,7 +6,7 @@
 
 use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::Mesh;
-use crate::weights::bvh::Bvh;
+use crate::weights::bvh::{Bvh, PairBoxes};
 
 pub(super) struct WrapTarget {
     /// Ray hits this close to the origin count as on the surface.
@@ -20,6 +20,8 @@ pub(super) struct WrapTarget {
     start: Vec<u32>,
     ring: Vec<u32>,
     bvh: Bvh,
+    /// The BVH's child boxes for its paired box test.
+    pairs: PairBoxes,
 }
 
 /// Barycentrics at most this small put a point on an edge or a vertex.
@@ -78,8 +80,11 @@ impl WrapTarget {
     /// `None` if `m` has no faces. Without `side_normals` the tables that
     /// [`WrapTarget::pseudo_normal`] and [`WrapTarget::smooth_normal`] read
     /// are not built, and neither may be called (a projection whose snap
-    /// mode reads no normal: `on_surface`).
-    pub(super) fn new(m: &Mesh, side_normals: bool) -> Option<WrapTarget> {
+    /// mode reads no normal: `on_surface`). Without `side_normals` or
+    /// `face_normals` the face normals are not built either, and
+    /// [`WrapTarget::ray_first`] may not cull (a projection on the surface
+    /// with no culling reads no normal at all).
+    pub(super) fn new(m: &Mesh, side_normals: bool, face_normals: bool) -> Option<WrapTarget> {
         let mut map = vec![u32::MAX; m.vertex_slots()];
         let mut pos = Vec::with_capacity(m.num_vertices());
         for v in m.vertices() {
@@ -94,10 +99,14 @@ impl WrapTarget {
         if tris.is_empty() {
             return None;
         }
-        let face_n: Vec<Vec3> = crate::ops::util::collect(tris.len(), |i| {
-            let [a, b, c] = tris[i].map(|v| pos[v as usize]);
-            normalize(cross(sub(b, a), sub(c, a)))
-        });
+        let face_n: Vec<Vec3> = if side_normals || face_normals {
+            crate::ops::util::collect(tris.len(), |i| {
+                let [a, b, c] = tris[i].map(|v| pos[v as usize]);
+                normalize(cross(sub(b, a), sub(c, a)))
+            })
+        } else {
+            Vec::new()
+        };
         // The side normals (the triangles around each vertex and their
         // angle-weighted sums), for the snap modes that read them.
         let (start, ring, vert_pn) = if side_normals {
@@ -108,6 +117,7 @@ impl WrapTarget {
         // Built on the clock of every evaluation: spread it over the
         // threads (the same tree at any threshold).
         let bvh = Bvh::new_par(&pos, &tris, 2048);
+        let pairs = bvh.pair_boxes();
         // The on-surface tolerance: 1e-6 of the target's size, or of its
         // largest coordinate when it sits far from the origin (f32
         // rounding grows with the coordinates, not with the size).
@@ -127,6 +137,7 @@ impl WrapTarget {
             start,
             ring,
             bvh,
+            pairs,
         })
     }
 
@@ -191,7 +202,7 @@ impl WrapTarget {
         p: Point3,
         max_dist2: f32,
     ) -> Option<(Point3, u32, [f32; 3], Vec3)> {
-        let h = self.bvh.closest_point_f64(p, max_dist2)?;
+        let h = self.bvh.closest_point_f64_pairs(&self.pairs, p, max_dist2)?;
         Some((h.point, h.tri, h.bary, self.pseudo_normal(h.tri, h.bary)))
     }
 
@@ -203,7 +214,8 @@ impl WrapTarget {
     /// coordinate). `cull_front` refuses a hit on a face's front side (its
     /// normal against the ray), `cull_back` one on its back side. A culled
     /// hit blocks the ray (the faces behind it are not tried), as Blender's
-    /// shrinkwrap modifier does.
+    /// shrinkwrap modifier does. Culling reads the face normals: the target
+    /// must have been built with them.
     pub(super) fn ray_first(
         &self,
         o: Point3,
@@ -215,7 +227,7 @@ impl WrapTarget {
         // A vertex on the surface (within rounding) hits it at t = 0 in
         // either direction, so it stays instead of being cast through.
         let eps = self.eps;
-        let h = self.bvh.intersect_closest_padded(o, d, -eps, t_max)?;
+        let h = self.bvh.intersect_closest_padded_pairs(&self.pairs, o, d, -eps, t_max)?;
         if cull_front || cull_back {
             let front = dot(self.face_n[h.tri as usize], d) < 0.0;
             if (front && cull_front) || (!front && cull_back) {

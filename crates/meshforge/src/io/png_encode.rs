@@ -45,7 +45,7 @@ impl std::fmt::Display for PngEncodeError {
 
 impl std::error::Error for PngEncodeError {}
 
-fn crc32(data: &[&[u8]]) -> u32 {
+pub(crate) fn crc32(data: &[&[u8]]) -> u32 {
     let mut table = [0u32; 256];
     for (n, t) in table.iter_mut().enumerate() {
         let mut c = n as u32;

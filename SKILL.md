@@ -11,8 +11,8 @@ JSON-command modelling kernel. More: AGENTS.md; any op's fields:
 ## Fastest path
 
 1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
-   below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
-   picture, check result.
+   below, and `vehicle`, a car; else `{"name":"lamp","commands":[...]}`): GLB, far version,
+   picture, check result. `make` makes the far version by itself: no `far`.
 2. Look at the PNG. Wrong? Edit the recipe, redo.
 3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
    Any file: `meshforge check F.glb`.
@@ -28,11 +28,15 @@ nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
 
 - `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock|treasure_chest|lantern|boat|market_stall|well (seed?):
   a whole textured prop (`textures:false`: flat), closed parts on y = 0; size? [x,y,z] = its bbox, center?
-  (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
+  (base), rotate_deg?. Fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
+- `vehicle` color? "red"|"#rrggbb", length?=4.6, wheel_size?, cabin_height?,
+  ride_height?, seed?, roof_rack?, spoiler?, spare_wheel?: a textured car
+  facing +Z: `body` and its children `wheel_front_left` ... with their
+  origins at the hubs. `{"op":"vehicle","color":"blue"}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
   name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
-  height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
+  height?, segments?, along Y.
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
   [x,y,z], scale?, pivot?=centroid|bbox_center|origin|[x,y,z].
@@ -49,4 +53,4 @@ nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
   a table: include [counts,bbox,volume,closed,tags].
 - `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
   rotations. `place` object, on, at? [x,z]. Every object exports: delete
-  cutters.
+  cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.

@@ -107,7 +107,7 @@ and reported as \"glb_path\" instead of base64. Logs go to stderr. A batch stops
 failure (\"failed_index\"); earlier commands stay applied (and are saved to --session).
 Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects loaded with --in
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
-omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
+omits it gets --object, or the session's only mesh. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
 'meshforge ops' lists every command; 'meshforge ops OP' its fields (short; --long: in full)."
     )]
@@ -123,10 +123,10 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Apply in memory and report counts/bbox, but write nothing (no -o, no export paths, no session save).
         #[arg(long)]
         dry_run: bool,
-        /// Input .glb/.gltf/.obj/.stl to load first (repeatable). NAME=path names the object.
+        /// Input .glb/.gltf/.obj/.ply/.stl to load first (repeatable). NAME=path names the object.
         #[arg(long = "in", short = 'i', value_name = "[NAME=]PATH")]
         inputs: Vec<String>,
-        /// After the commands, write every object here (.glb; .obj to keep quads; .stl binary).
+        /// After the commands, write every object here (.glb; .obj or .ply to keep quads; .stl or .3mf to print).
         #[arg(long, short = 'o', value_name = "OUT.glb")]
         out: Option<String>,
         /// Default object for commands that need one and do not name it.
@@ -433,9 +433,11 @@ Exit codes: 0 pass, 3 fail, 1 the file could not be read, 2 usage error.")]
 Examples:
   meshforge make '{\"kind\":\"barrel\"}' -o out
   meshforge make '{\"kind\":\"tree\",\"seed\":7,\"name\":\"old_oak\",\"size\":[3,4,3]}' -o out
+  meshforge make '{\"kind\":\"vehicle\",\"color\":\"blue\"}' -o out
   meshforge make lantern.json -o out         {\"name\":\"lantern\",\"commands\":[...]}
 
-A recipe is {\"kind\":...} with that kind's fields ('meshforge ops asset'), or {\"commands\":[...]}
+A recipe is {\"kind\":...} with that kind's fields ('meshforge ops asset'; for a
+car 'meshforge ops vehicle'), or {\"commands\":[...]}
 ('meshforge ops'), plus optional \"name\", \"budget\" (prop, vehicle, animal, or {\"triangles\",\"bytes\",
 \"texture\",\"materials\"}) and \"seed\". Writes NAME.glb, NAME_far.glb (a quarter of the triangles),
 NAME.png and NAME.json (what is printed: 'meshforge check --schema').
@@ -447,6 +449,9 @@ recipe is wrong, 2 usage error (then nothing is written).")]
         /// Folder for the files (created if missing).
         #[arg(long, short = 'o', value_name = "DIR", default_value = ".")]
         out: String,
+        /// Stop when it takes longer: exit 1, nothing written; while fixes are tried, exit 3, files kept.
+        #[arg(long, value_name = "N", default_value_t = make::MAX_SECONDS, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        max_seconds: u64,
     },
     /// Automatic skin weights (bone heat) for a mesh against a skeleton.
     #[command(after_help = "\
@@ -891,7 +896,11 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
                 .with([max_triangles, max_bytes, max_texture, max_materials]);
             return check::check(file.as_deref().unwrap_or_default(), &budget);
         }
-        Cmd::Make { recipe, out } => return make::make(&recipe, &out),
+        Cmd::Make {
+            recipe,
+            out,
+            max_seconds,
+        } => return make::make(&recipe, &out, max_seconds),
         Cmd::Apply {
             commands,
             exprs,
@@ -1173,6 +1182,7 @@ fn real_main() -> ExitCode {
         | Cmd::Ops { .. } => !cli.text,
         _ => cli.json,
     };
+    make::JSON.store(json_mode, std::sync::atomic::Ordering::SeqCst);
     match dispatch(cli.cmd) {
         Ok((out, code)) => {
             if json_mode {

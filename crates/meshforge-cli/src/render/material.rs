@@ -20,6 +20,9 @@ const MAX_TAPS: f32 = 8.0;
 const MAX_TAPS_DATA: f32 = 2.0;
 /// Most texels of one image (8192 x 8192).
 const MAX_TEXELS: u64 = 1 << 26;
+/// Most texels of all the textures one picture draws: each keeps its
+/// decoded copies in memory (6 bytes a texel).
+const MAX_ALL_TEXELS: usize = 1 << 26;
 
 /// sRGB byte -> linear.
 fn from_srgb() -> &'static [f32; 256] {
@@ -470,7 +473,22 @@ impl Materials {
         let r = match session.image(name) {
             None => Err("no such image is loaded".to_string()),
             Some(i) => match (&i.data, &i.uri) {
-                (Some(d), _) => decode_image(d),
+                (Some(d), _) => {
+                    let held: usize = self
+                        .texs
+                        .iter()
+                        .map(|t| t.levels[0].px.len())
+                        .sum();
+                    let new = sniff(d).map_or(0, |h| h.width as usize * h.height as usize);
+                    if held + new > MAX_ALL_TEXELS {
+                        Err(format!(
+                            "this picture's textures have more than {} million pixels in all",
+                            MAX_ALL_TEXELS / 1_000_000
+                        ))
+                    } else {
+                        decode_image(d)
+                    }
+                }
                 (None, Some(u)) => Err(format!("it is outside the file ({u}); embed it")),
                 (None, None) => Err("it has no data".into()),
             },
@@ -482,7 +500,7 @@ impl Materials {
             }
             Err(e) => {
                 self.warnings.push(format!(
-                    "texture '{name}' ({what} of material '{material}') could not be read, so it is not drawn: {e}"
+                    "texture '{name}' ({what} of material '{material}') is not drawn: {e}"
                 ));
                 failed.push((name.to_string(), srgb));
                 None

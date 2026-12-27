@@ -1,7 +1,7 @@
 //! Chair and table.
 
-use super::containers::WOOD_DARK;
 use super::build::{dir, sincos};
+use super::containers::WOOD_DARK;
 use super::{
     err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder, DEF_SEGMENTS,
 };
@@ -88,7 +88,11 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     for z in [zf, zr] {
         b.cuboid([-lx, y0, z - rt], [lx, y1, z + rt]);
     }
+    // The far version of a chair with arms goes without the side ones.
     for x in [-lx, lx] {
+        if b.far && arms {
+            break;
+        }
         b.cuboid(
             [x - 0.9 * rt, y0 + 0.05 * st, zr],
             [x + 0.9 * rt, y1 - 0.05 * st, zf],

@@ -1,10 +1,12 @@
 //! `vehicle`: a ready-made vehicle (see [`crate::ops::vehicle`]) as five
-//! objects, the body and four wheels, with its materials and pictures.
+//! objects, the body and four wheels parented to it, each wheel with its
+//! origin at its hub, with its materials and pictures.
 
 use super::types::{Command, CommandError, CommandResult, MaterialInfo, VehicleColor, VehicleStyleArg};
-use super::{tags, Saved, Session};
+use super::{tags, ObjectNode, Saved, Session};
 use crate::attr::{AttrData, AttrDomain, COLOR0, MATERIAL, NORMAL};
 use crate::ops::{self, VehicleMat, VehicleObject, VehicleParams, VehicleStyle};
+use crate::scene_graph::Affine;
 use crate::Mesh;
 
 /// Colour names a recipe may use, linear RGB. The first eight are what
@@ -178,8 +180,16 @@ impl Session {
                 }
             }
         };
-        #[cfg_attr(not(feature = "texgen"), allow(unused_mut))]
         let mut warnings: Vec<String> = Vec::new();
+        let low = ops::lowest_vehicle_ride(&params);
+        if params.ride_height < low {
+            // Rounded up, so the value named here gives no warning.
+            let low = libm::ceilf(low * 100.0) / 100.0;
+            warnings.push(format!(
+                "ride_height {} is lower than wheel_size {} allows: built as {low}, the lowest there (from wheel_size 0.92 on, 0.7 works)",
+                params.ride_height, params.wheel_size
+            ));
+        }
         self.materials_snapshot(tx);
         #[cfg(feature = "texgen")]
         let maps = match self.vehicle_maps(&params) {
@@ -206,8 +216,12 @@ impl Session {
             let at = self.objects.len() - 1;
             let obj = self.obj_mut(at);
             obj.uv0_generated = true;
-            // Wheels are written with their origin at the hub.
-            obj.centred = k > 0;
+            // Wheels turn about their hubs and follow the body.
+            obj.node = Some(Box::new(ObjectNode {
+                parent: (k > 0).then(|| names[0].clone()),
+                frame: Affine::translation(o.pivot.map(f64::from)),
+                ..Default::default()
+            }));
             for t in &o.tags {
                 if !new_tags.iter().any(|x| x == t) {
                     new_tags.push(t.to_string());

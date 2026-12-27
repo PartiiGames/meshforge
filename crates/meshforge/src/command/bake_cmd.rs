@@ -351,7 +351,7 @@ impl Session {
                 .into_iter()
                 .filter(|&i| i != ck.idx)
                 .collect(),
-            None => (0..self.objects.len()).filter(|&i| i != ck.idx).collect(),
+            None => (0..self.objects.len()).filter(|&i| i != ck.idx && !self.objects[i].is_node_only()).collect(),
         };
         let occ: Vec<crate::TriMesh> = occ_idx.iter().map(|&i| self.bake_mesh(i, apply).to_tri_mesh()).collect();
         let occ_tris: Vec<Vec<[u32; 3]>> = occ.iter().map(|t| tri_list(&t.indices)).collect();
@@ -748,10 +748,21 @@ impl Session {
         let targets: Vec<usize> = match &a.objects {
             Some(n) if n.is_empty() => return Err(CommandError::invalid("objects", "must not be empty; omit it to bake every object")),
             Some(n) => n.iter().map(|x| self.require(x)).collect::<Result<_, _>>()?,
-            None => (0..self.objects.len()).collect(),
+            // What was left out over the budget is said in the warnings.
+            None => (0..self.objects.len())
+                .filter(|&i| !self.objects[i].is_node_only() && !self.left_out.contains(&self.objects[i].name))
+                .collect(),
         };
-        if self.objects.is_empty() {
-            return Err(CommandError::invalid("objects", "the session has no objects"));
+        if targets.is_empty() {
+            return Err(match self.left_out.first() {
+                Some(n) => CommandError::invalid_with(
+                    "objects",
+                    format!("every mesh object is over the face budget ('{n}')"),
+                    "objects within max_faces and max_total_faces",
+                    "raise max_total_faces with set_limits",
+                ),
+                None => CommandError::invalid("objects", "the session has no mesh objects"),
+            });
         }
         // Every check that needs no mesh runs before any mesh is built.
         check_png_size("size", size, size, 3, depth)?;
@@ -795,7 +806,8 @@ impl Session {
             bake: bool,
         }
         let mut built = Vec::with_capacity(self.objects.len());
-        for i in 0..self.objects.len() {
+        // Empties, cameras and lights have no surface.
+        for i in (0..self.objects.len()).filter(|&i| !self.objects[i].is_node_only()) {
             let mesh = self.bake_mesh(i, apply);
             let bake = targets.contains(&i);
             let res = if mesh.attr(AttrDomain::Corner, &layer).is_some() {
@@ -810,6 +822,9 @@ impl Session {
             } else {
                 // Not baked: any UVs will do for lighting; take none.
                 let tm = mesh.to_tri_mesh();
+                if tm.indices.is_empty() {
+                    continue; // nothing to light
+                }
                 let n = tm.positions.len();
                 Ok((
                     BakeSurface { normals: tm.normals.clone().unwrap_or_else(|| vec![[0.0; 3]; n]), tris: tm.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(), positions: tm.positions, uvs: Vec::new() },

@@ -9,7 +9,7 @@ use std::f32::consts::TAU;
 
 type P3 = [f32; 3];
 
-fn sub(a: P3, b: P3) -> P3 {
+pub(super) fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -76,6 +76,12 @@ pub(crate) struct Builder {
     pub(crate) textured: bool,
     /// Foliage as cards for the cut-out leaf atlas.
     pub(crate) cards: bool,
+    /// The version for a distance: sharp boxes and square posts; the kinds
+    /// leave small parts out.
+    pub(crate) far: bool,
+    /// The current part stands for several boards of the near version: it
+    /// gets their mean tone.
+    pub(crate) mixed: bool,
     shell_start: usize,
     shells: usize,
     pub(crate) warnings: Vec<String>,
@@ -96,6 +102,7 @@ impl Builder {
             bits |= 1 << i;
         }
         self.cur_tags = bits;
+        self.mixed = false;
         self.grain = mat.name.starts_with("wood");
         self.cur_mat = match self.mats.iter().position(|m| m.name == mat.name) {
             Some(i) => i as u8,
@@ -132,7 +139,11 @@ impl Builder {
         let fr = |x: f32| x - x.floor();
         (
             [fr(k * 0.618_034) * 1.2, fr(k * 0.414_214) * 0.6],
-            0.76 + 0.24 * fr(k * 0.754_878),
+            if self.mixed {
+                BOARDS_TONE
+            } else {
+                board_tone(k)
+            },
         )
     }
 
@@ -140,6 +151,58 @@ impl Builder {
     pub(crate) fn tone_since(&mut self, mark: usize, k: f32) {
         for t in &mut self.tone[mark..] {
             *t *= k;
+        }
+    }
+
+    /// Gives the faces since `mark` the tone `f(face)`, counted from `mark`.
+    pub(crate) fn tone_by(&mut self, mark: usize, f: impl Fn(usize) -> f32) {
+        for (i, t) in self.tone[mark..].iter_mut().enumerate() {
+            *t = f(i);
+        }
+    }
+
+    /// Gives face `f` other tags and another material.
+    pub(crate) fn dress(&mut self, f: usize, tags: &[&'static str], mat: AssetMaterial) {
+        self.part(tags, mat);
+        self.face_tags[f] = self.cur_tags;
+        self.face_mat[f] = self.cur_mat;
+    }
+
+    /// A door or a window of the far version, one shell: a sloping `frame`
+    /// around a flat `pane`. `outer` and `inner` are `[x0, x1, y0, y1]`, at
+    /// `z0` in the wall and at `z1` in front of it.
+    pub(crate) fn framed(
+        &mut self,
+        outer: [f32; 4],
+        inner: [f32; 4],
+        [z0, z1]: [f32; 2],
+        tags: &[&'static str],
+        [frame, pane]: [AssetMaterial; 2],
+    ) {
+        let ring = |[x0, x1, y0, y1]: [f32; 4], z: f32| {
+            [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]]
+        };
+        let f0 = self.faces.len();
+        self.part(tags, frame);
+        self.mixed = true;
+        self.solid(
+            &[ring(outer, z0), ring(inner, z1)].concat(),
+            &[
+                &[4, 5, 6, 7],
+                &[3, 2, 1, 0],
+                &[0, 1, 5, 4],
+                &[1, 2, 6, 5],
+                &[2, 3, 7, 6],
+                &[3, 0, 4, 7],
+            ],
+        );
+        self.dress(f0, tags, pane);
+        if self.grain {
+            // Boards stand upright.
+            let u = std::mem::take(&mut self.uvs[f0]);
+            self.uvs[f0] = u.iter().map(|q| [q[1], q[0]]).collect();
+        } else {
+            self.tone[f0] = 1.0;
         }
     }
 
@@ -242,7 +305,11 @@ impl Builder {
     pub(crate) fn obox(&mut self, c: P3, axes: [P3; 3], h: P3) {
         let h = h.map(|x| x.abs().max(self.min_half));
         let lo = h[0].min(h[1]).min(h[2]);
-        let ch = self.bevel.min(0.25 * lo);
+        let ch = if self.far {
+            0.0
+        } else {
+            self.bevel.min(0.25 * lo)
+        };
         let sharp = ch <= self.min_feature.max(2e-5 * h[0].max(h[1]).max(h[2]));
         let n = if sharp { 1 } else { 3 };
         let mut local: Vec<P3> = Vec::with_capacity(8 * n);
@@ -380,6 +447,11 @@ impl Builder {
     pub(crate) fn post(&mut self, at: &[(P3, [f32; 2])]) {
         let thin = at.iter().fold(f32::MAX, |a, q| a.min(q.1[0]).min(q.1[1]));
         let sharp = 0.2 * thin.max(self.min_half) <= self.min_feature;
+        self.post_cut(at, sharp || self.far);
+    }
+
+    /// [`Builder::post`], square (`sharp`) or chamfered.
+    pub(crate) fn post_cut(&mut self, at: &[(P3, [f32; 2])], sharp: bool) {
         let secs: Vec<Vec<P3>> = at
             .iter()
             .map(|&(p, h)| {
@@ -432,7 +504,11 @@ impl Builder {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plank_disc(&mut self, rx: f32, rz: f32, y0: f32, y1: f32, boards: u32, seg: u32) {
         let gap = 0.004;
-        let m = ((seg as f32 / (2 * boards) as f32).ceil() as u32).max(1) * 2;
+        let m = match (self.far, boards) {
+            (true, 0..=3) => 4,
+            (true, _) => 2,
+            _ => ((seg as f32 / (2 * boards) as f32).ceil() as u32).max(1) * 2,
+        };
         let c = 0.02f32.min(0.3 * (y1 - y0) / rx.max(rz));
         for j in 0..boards {
             let at = |k: u32| -1.0 + 2.0 * k as f32 / boards as f32;
@@ -471,7 +547,11 @@ impl Builder {
             };
             let (off, _) = self.board();
             let f0 = self.faces.len();
-            self.loft(&[lift(y0, 0.0), lift(y1 - c * rx.min(rz), 0.0), lift(y1, c)]);
+            if self.far {
+                self.loft(&[lift(y0, 0.0), lift(y1, 0.0)]);
+            } else {
+                self.loft(&[lift(y0, 0.0), lift(y1 - c * rx.min(rz), 0.0), lift(y1, c)]);
+            }
             // On the rim and its chamfer the grain runs around the edge.
             let rim = self.uvs[f0..].to_vec();
             self.grain_uvs(f0, [1.0, 0.0, 0.0], off);
@@ -562,18 +642,25 @@ impl Builder {
         self.end_shell();
     }
 
-    /// UVs of a frond: a [`Builder::loft`] of `m + 1` sections of four
-    /// points (side, top of the rib, other side, its underside) begun at
-    /// vertex `v0` and face `f0`, showing `rect` with `u` along it and `v`
-    /// across.
-    pub(crate) fn frond_uvs(&mut self, f0: usize, v0: usize, m: usize, rect: [f32; 4]) {
+    /// UVs of a frond: a [`Builder::loft`] begun at vertex `v0` and face
+    /// `f0`, showing `rect` with `u` along it (`along` per section) and `v`
+    /// across (`across` per point of a section).
+    pub(crate) fn frond_uvs(
+        &mut self,
+        f0: usize,
+        v0: usize,
+        along: &[f32],
+        across: &[f32],
+        rect: [f32; 4],
+    ) {
+        let n = across.len();
         for f in f0..self.faces.len() {
             for (k, &v) in self.faces[f].iter().enumerate() {
                 let i = v as usize - v0;
-                let (s, a) = ((i / 4) as f32 / m as f32, [0.0, 0.5, 1.0, 0.5][i % 4]);
+                let (s, a) = (along[i / n], across[i % n]);
                 if f >= self.faces.len() - 2 {
                     // The ends show an empty corner of the picture.
-                    let q = [0.01 + 0.02 * a, 0.01 + 0.01 * (i % 4) as f32];
+                    let q = [0.01 + 0.02 * a, 0.01 + 0.01 * (i % n) as f32];
                     self.uvs[f][k] = [rect[0] + q[0], rect[1] + q[1]];
                     continue;
                 }
@@ -749,6 +836,15 @@ impl Builder {
             self.face(f.iter().map(|&i| base + i).collect());
         }
         self.end_shell();
+    }
+
+    /// The corners of the triangles since `f0`.
+    pub(crate) fn triangles_since(&self, f0: usize) -> Vec<[P3; 3]> {
+        self.faces[f0..]
+            .iter()
+            .filter(|f| f.len() == 3)
+            .map(|f| [f[0], f[1], f[2]].map(|v| self.pos[v as usize]))
+            .collect()
     }
 
     /// A beam from `a` to `c` (its end faces centred on them): half
@@ -1032,6 +1128,15 @@ impl Builder {
     }
 }
 
+/// Tone of board `k`.
+pub(crate) fn board_tone(k: f32) -> f32 {
+    let x = k * 0.754_878;
+    0.76 + 0.24 * (x - x.floor())
+}
+
+/// Mean of [`board_tone`].
+pub(crate) const BOARDS_TONE: f32 = 0.88;
+
 /// `b - a` normalised (for an oriented box's long axis).
 pub(crate) fn dir(a: P3, b: P3) -> P3 {
     norm(sub(b, a))
@@ -1042,7 +1147,7 @@ pub(crate) fn sincos(t: f32) -> (f32, f32) {
     (libm::sinf(t), libm::cosf(t))
 }
 
-fn dot(a: P3, b: P3) -> f32 {
+pub(super) fn dot(a: P3, b: P3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 

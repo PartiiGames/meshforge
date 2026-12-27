@@ -110,6 +110,9 @@ impl Default for VehicleParams {
 pub struct VehicleObject {
     /// `body`, `wheel_front_left`, ...
     pub name: &'static str,
+    /// The point it turns about: a wheel's hub, for the body the middle of
+    /// the vehicle's place on the ground. The same near and far.
+    pub pivot: P3,
     /// Vertices, placed.
     pub positions: Vec<P3>,
     /// Faces, counter-clockwise from outside.
@@ -180,6 +183,14 @@ fn lay(p: &VehicleParams) -> Lay {
     Lay::new(p.style.numbers(), k, p.far)
 }
 
+/// The lowest `ride_height` that changes anything at this `wheel_size`: the
+/// body never comes nearer to the ground, so a smaller value builds the same
+/// vehicle. At most 0.82, and 0.7 (the start of the range) from a
+/// `wheel_size` of about 0.91.
+pub fn lowest_vehicle_ride(p: &VehicleParams) -> f32 {
+    Lay::lowest_ride(&p.style.numbers(), p.wheel_size).max(VEHICLE_RIDE[0])
+}
+
 /// Builds a vehicle: `body` first, then its wheels.
 pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
     let length = check(p)?;
@@ -204,6 +215,7 @@ pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
     let mut out = vec![surface("body", &b, &l, shade, |q| {
         put([q[0], q[1] + l.lift, q[2]])
     })];
+    out[0].pivot = p.center;
     let mut w = Shell::default();
     let detail = if p.far {
         wheel::Detail::Far
@@ -226,7 +238,9 @@ pub fn vehicle(p: &VehicleParams) -> Result<Vec<VehicleObject>, ShapeError> {
             one.flip_since(0);
         }
         let c = [if right { -x } else { x }, l.hub_y, l.s.axle[i / 2]];
-        out.push(surface(name, &one, &l, |_| 1.0, |q| put(add(q, c, 1.0))));
+        let mut o = surface(name, &one, &l, |_| 1.0, |q| put(add(q, c, 1.0)));
+        o.pivot = put(c);
+        out.push(o);
     }
     Ok(out)
 }
@@ -340,6 +354,7 @@ fn surface(
         .collect();
     VehicleObject {
         name,
+        pivot: [0.0; 3],
         positions: b.pos.iter().map(|&p| place(p)).collect(),
         faces: b.faces.iter().map(|f| f.v.clone()).collect(),
         normals,

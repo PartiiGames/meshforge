@@ -64,10 +64,29 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         b.bevel = 0.0;
     }
     b.part(&["posts"], WOOD_DARK);
+    // The far version: pointed boards for a short run, else flat ones, and
+    // fewer and wider ones when even those cost more than a quarter.
+    let quarter = (108 * (n + 1) + n * if b.bevel > 0.0 { 88 } else { 24 } + 20 * n * k) / 4;
+    let quarter = quarter.max(300);
+    let pointed = 20 * (n + 1) + 24 + 16 * n * k <= quarter;
+    let k = if b.far {
+        let room = quarter.saturating_sub(12 * (n + 1) + 24) / (12 * n);
+        k.min(room.max(1))
+    } else {
+        k
+    };
     // Posts with a pointed cap over a neck.
     let cap = (0.7 * pw).min(0.12 * h);
     for &x in &xs {
         let at = |y: f32, k: f32| ([x, y, 0.0], [0.5 * k * pw, k * hz]);
+        if b.far {
+            let mut post = vec![at(0.0, 1.0), at(h - 0.6 * cap, 1.0), at(h, 0.12)];
+            if !pointed {
+                post = vec![at(0.0, 1.0), at(h, 1.0)];
+            }
+            b.post(&post);
+            continue;
+        }
         b.post(&[
             at(0.0, 0.92),
             at(h - 1.5 * cap, 0.92),
@@ -81,8 +100,11 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let rh = (0.08 * h).min(0.5 * pitch).max(1e-3);
     let rz = 0.16 * d;
     b.part(&["rails"], WOOD);
-    for i in 0..n as usize {
-        let (x0, x1) = (xs[i] + 0.2 * pw, xs[i + 1] - 0.2 * pw);
+    // (Far: one right through the posts.)
+    let runs = if b.far { 1 } else { n as usize };
+    for i in 0..runs {
+        let to = if b.far { xs[n as usize] } else { xs[i + 1] };
+        let (x0, x1) = (xs[i] + 0.2 * pw, to - 0.2 * pw);
         for yc in [0.3 * h, 0.75 * h] {
             b.cuboid([x0, yc - 0.5 * rh, -rz], [x1, yc + 0.5 * rh, rz]);
         }
@@ -108,6 +130,18 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 let tip = (0.9 * half).min(0.1 * h);
                 let (zo, c) = (1.75 * pz, 0.35 * half);
                 let f0 = b.face_mark();
+                if b.far {
+                    let mut board = vec![[x - half, y0], [x + half, y0]];
+                    if pointed {
+                        board.extend([[x + half, y1 - tip], [x, y1], [x - half, y1 - tip]]);
+                    } else {
+                        let y1 = y1 - 0.4 * tip;
+                        board.extend([[x + half, y1], [x - half, y1]]);
+                    }
+                    b.prism_z(&board, None, 0.7 * pz, zo);
+                    b.grain_uvs(f0, [0.0, 1.0, 0.0], b.last_shift());
+                    continue;
+                }
                 b.prism_z(
                     &[
                         [x - half, y0],
@@ -140,8 +174,34 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         let p: Vec<[f32; 2]> = prof.iter().map(|q| [q[0], q[1] * h]).collect();
         b.lathe(&p, seg, false, 0.0, 0.0, sx, sz);
     };
+    let far = b.far;
     b.part(&["base"], METAL);
-    turned(
+    if far {
+        let base = [
+            [1.0, 0.0],
+            [1.0, 0.022],
+            [0.7, 0.05],
+            [0.42, 0.09],
+            [0.3, 0.145],
+        ];
+        turned(b, &base, if seg < 32 { seg.min(8) } else { 12 });
+        b.part(&["pole"], METAL);
+        let pole = [
+            [0.24, 0.14],
+            [0.2, 0.2],
+            [0.14, 0.63],
+            [0.14, 0.735],
+            [0.48, 0.782],
+            [0.48, 0.79],
+        ];
+        turned(b, &pole, 6);
+    }
+    let near = |b: &mut Builder, prof: &[[f32; 2]], seg: u32| {
+        if !far {
+            turned(b, prof, seg);
+        }
+    };
+    near(
         b,
         &[
             [1.0, 0.0],
@@ -158,7 +218,7 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     );
     b.part(&["pole"], METAL);
     // Slim, with collars; it swells into the cup under the lantern.
-    turned(
+    near(
         b,
         &[
             [0.24, 0.14],
@@ -199,7 +259,15 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         b.beam(at(0.41, 0.785), at(0.62, 0.908), [c, 0.0, -s], k, k);
     }
     b.part(&["lamp_cap"], METAL);
-    turned(
+    if far {
+        turned(
+            b,
+            &[[0.74, 0.903], [0.74, 0.912], [0.24, 0.962], [0.08, 0.974]],
+            6,
+        );
+        turned(b, &[[0.05, 0.97], [0.11, 0.985], [0.02, 1.0]], 4);
+    }
+    near(
         b,
         &[
             [0.74, 0.903],
@@ -211,7 +279,7 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         ],
         6,
     );
-    turned(
+    near(
         b,
         &[
             [0.05, 0.97],
@@ -266,7 +334,15 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         } else {
             hz - i as f32 * run
         };
-        b.cuboid([-hx + 0.5 * st, y1 - tt, z0], [hx - 0.5 * st, y1, z1]);
+        let (xa, xb) = (-hx + 0.5 * st, hx - 0.5 * st);
+        if b.far && i + 1 < n {
+            // A wedge: its underside rises to the back. Not the last one:
+            // its back shows.
+            let at = |x: f32| vec![[x, y1, z0], [x, y1, z1], [x, y1 - tt, z1]];
+            b.loft(&[at(xa), at(xb)]);
+            continue;
+        }
+        b.cuboid([xa, y1 - tt, z0], [xb, y1, z1]);
     }
     // Side stringers: a band along the slope above the tread noses,
     // clipped by the ground, the front, the back and just under the top.
@@ -311,10 +387,15 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
                 let u = (z - zb) / (zt - zb);
                 let y0 = (i + 1) as f32 * rise - 0.5 * tt;
                 let bw = 0.26 * pw;
-                b.post(&[
-                    ([xc, y0, z], [bw, bw]),
-                    ([xc, tb - rt + (tp - tb) * u, z], [bw, bw]),
-                ]);
+                let y1 = tb - rt + (tp - tb) * u;
+                if b.far {
+                    // Three-sided.
+                    let r = 1.2 * bw;
+                    let at = |y: f32| vec![[xc - r, y, z + r], [xc + r, y, z + r], [xc, y, z - r]];
+                    b.loft(&[at(y0), at(y1)]);
+                    continue;
+                }
+                b.post(&[([xc, y0, z], [bw, bw]), ([xc, y1, z], [bw, bw])]);
             }
             b.part(&["handrails"], WOOD_DARK);
             b.beam(
@@ -381,17 +462,39 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     // plank's middle, where their top reaches a little into the plank.
     b.part(&["beams"], WOOD_DARK);
     let mut xs = vec![x_post(0)];
-    if arch > 0.0 {
+    if b.far && arch > 0.0 {
+        // Few bends, but no gap under the planks.
+        let least: u32 = if arch > 0.5 { 6 } else { 4 };
+        let m = ni * least.div_ceil(ni);
+        xs.extend((1..m).map(|i| x_post(0) + i as f32 * (w - pw) / m as f32));
+    } else if arch > 0.0 {
         xs.extend((0..np).map(|i| -hx + pw + (i as f32 + 0.5) * s));
     }
     xs.push(x_post(ni));
     for z in [-z_post, z_post] {
+        if b.far {
+            // Three-sided, its flat top up in the planks.
+            let secs: Vec<Vec<[f32; 3]>> = xs
+                .iter()
+                .map(|&x| {
+                    let (y, hw) = (curve(x) - 0.2 * tt, 0.4 * pw);
+                    vec![[x, y, z - hw], [x, y, z + hw], [x, y - bh, z]]
+                })
+                .collect();
+            b.loft(&secs);
+            continue;
+        }
         let top = |x: f32| curve(x) - 0.7 * tt;
         let pts: Vec<[f32; 3]> = xs
             .iter()
             .flat_map(|&x| {
                 let (y, hw) = (top(x), 0.3 * pw);
-                [[x, y, z - hw], [x, y, z + hw], [x, y - bh, z + hw], [x, y - bh, z - hw]]
+                [
+                    [x, y, z - hw],
+                    [x, y, z + hw],
+                    [x, y - bh, z + hw],
+                    [x, y - bh, z - hw],
+                ]
             })
             .collect();
         let end = 4 * (xs.len() as u32 - 1);
@@ -416,11 +519,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 continue;
             }
             let y0 = if end { 0.0 } else { curve(x) - tt - bh };
-            let y1 = if end {
-                end_top
-            } else {
-                curve(x) + rail_h
-            };
+            let y1 = if end { end_top } else { curve(x) + rail_h };
             b.cuboid(
                 [x - 0.5 * pw, y0, z - 0.5 * pw],
                 [x + 0.5 * pw, y1, z + 0.5 * pw],
@@ -442,6 +541,30 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             }
         };
         for z in [-z_post, z_post] {
+            if b.far {
+                // One bent rail through the posts.
+                let ends = [0, ni].map(|j| x_post(j) + if j == 0 { 0.25 } else { -0.25 } * pw);
+                let bends = (1..ni).filter(|_| arch > 0.0).map(x_post);
+                let xs: Vec<f32> = [ends[0]]
+                    .into_iter()
+                    .chain(bends)
+                    .chain([ends[1]])
+                    .collect();
+                let secs: Vec<Vec<[f32; 3]>> = xs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| {
+                        let end = i == 0 || i + 1 == xs.len();
+                        let y = if end { end_top } else { curve(x) + rail_h } - rt;
+                        [[1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0f32]]
+                            .iter()
+                            .map(|q| [x, y + 0.9 * rt * q[1], z + rt * q[0]])
+                            .collect()
+                    })
+                    .collect();
+                b.loft(&secs);
+                continue;
+            }
             for j in 0..ni {
                 let (xa, xb) = (x_post(j) + 0.25 * pw, x_post(j + 1) - 0.25 * pw);
                 // Heights on the line between the two post tops.

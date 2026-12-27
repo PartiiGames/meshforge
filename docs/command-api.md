@@ -290,7 +290,7 @@ nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
 segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
 ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).
 
-`ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
+Since 0.6.0: `ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
 icosahedron, each step splits every triangle in four and pushes the new
 vertices onto the sphere; poles on Y) and `circle` (`radius` 0.5,
 `segments` 32 vertices, in XZ facing +Y; `fill` `ngon` (one polygon,
@@ -360,7 +360,7 @@ a viewer redraws the object under its new name); brief:
 
 ### set_visibility
 
-Hides an object from export, or shows it again: the per-object switch
+(since 0.6.0) Hides an object from export, or shows it again: the per-object switch
 Blender calls render visibility. `"hidden":true` leaves the object out of
 `export_glb` and `export_stl` (unless they pass `"include_hidden":true`);
 `"hidden":false` shows it again. Nothing else changes: a hidden object
@@ -400,6 +400,9 @@ still see hidden objects.
 ```json
 {"op":"delete_object","object":"column"}
 ```
+
+Its transform and shape-key channels go with it (see `keyframe`). Undo
+restores both.
 
 ### select
 
@@ -534,7 +537,32 @@ area; use 0.001 to flatten).
 {"op":"transform","object":"box","faces":[3],"scale":0.5}
 ```
 
-Result adds `moved_vertices`.
+`proportional` (since 0.7.0; Blender's Proportional Editing) takes the vertices around
+along: `{"radius":r}` (default 1) with `falloff` `smooth` (default), `sphere`, `root`,
+`inverse_square`, `sharp`, `linear` or `constant`. A vertex at distance
+`d < r` from the nearest chosen vertex gets the falloff at `1 - d/r` as its
+share of the scale, the angle and the translation. The distance is a
+straight line; with `"connected":true` it runs along the surface, so parts
+that are near but not joined stay (the way over the faces, not along the
+edges: on flat ground both distances agree). The radius, like `translate`
+and `pivot`, is in scene space, whatever transform or parent the object
+has. A whole object moves as without `proportional`, with a warning.
+
+Each angle of `rotate_deg` is taken times that share, as given, and the
+turns follow each other X, Y, Z as always: with 270 degrees a vertex of
+share 0.5 turns 135 the same way round. A full turn is not nothing: with
+360 the chosen vertices end where they were, but one of share 0.5 has
+turned 180.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"dune","nx":12,"ny":12,"size_x":4,"size_y":4},
+  {"op":"transform","object":"dune","vertices":[84],"translate":[0,0,0.6],"proportional":{"radius":1.5}}
+]
+```
+
+Result adds `moved_vertices`. Errors: `invalid_argument` for a
+`proportional.radius` that is not above 0.
 
 ### extrude
 
@@ -600,7 +628,7 @@ else to the current selection's vertices, else applies to all vertices.
 
 ### smooth
 
-Moves vertices towards the mean of their neighbours (like Blender's
+(since 0.6.0) Moves vertices towards the mean of their neighbours (like Blender's
 Smooth Vertices): `vertices`, or the vertices of `faces`, else the
 selection's vertices, else all. `factor` (0.5, 0..=1) is the share of the
 way per pass, `repeat` (1, up to 1000) the passes; `axes` (`"xyz"`) names
@@ -618,7 +646,7 @@ follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
 
 ### separate
 
-Moves faces into new objects (Blender's Separate). `by`: `selected`
+(since 0.6.0) Moves faces into new objects (Blender's Separate). `by`: `selected`
 (default; `faces` or the face selection become one new object), `loose`
 (every connected part but the first, in face order, becomes its own
 object) or `material` (every material but the lowest index; faces without
@@ -642,7 +670,7 @@ anything changes.
 
 ### triangulate
 
-Splits faces with more than three corners into triangles: `faces`, else
+(since 0.6.0) Splits faces with more than three corners into triangles: `faces`, else
 the face selection, else all. `quad_method`: `beauty` (default: the
 diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
 `fixed_alternate` (1 to 3), `shortest_diagonal`, `longest_diagonal`.
@@ -664,7 +692,7 @@ anything changes.
 
 ### tris_to_quads
 
-Joins pairs of neighbouring triangles into quads, flattest and squarest
+(since 0.6.0) Joins pairs of neighbouring triangles into quads, flattest and squarest
 pairs first (Blender's Tris to Quads): `faces`, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 `face_threshold_deg` (40) and every corner of the quad is within
@@ -680,7 +708,7 @@ when nothing joined.
 
 ### symmetrize
 
-Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
+(since 0.6.0) Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
 drops one half and replaces it with a mirror copy of the other, welded at
 the plane (Blender's Symmetrize). `keep`: `negative` (default, copies -X
 onto +X as Blender does) or `positive`. Faces crossing the plane are cut,
@@ -696,7 +724,7 @@ kept half.
 
 ### convex_hull
 
-The exact convex hull (Quickhull with exact orientation tests, so no
+(since 0.6.0) The exact convex hull (Quickhull with exact orientation tests, so no
 point is left outside) of `vertices`, the vertices of `faces`, the
 selection's vertices, or all. With `name` the hull goes into a new object
 and the source stays; otherwise it replaces the faces made only of the
@@ -715,7 +743,7 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 
 ### spin
 
-Sweeps faces around an axis (Blender's Spin): `faces`, else the face
+(since 0.6.0) Sweeps faces around an axis (Blender's Spin): `faces`, else the face
 selection, else all. `axis` ([0,1,0]) through `center` ([0,0,0]),
 `angle_deg` (360; the sign turns the other way, right hand about `axis`:
 the opposite of Blender's Spin, so Blender's `angle` is our `-angle_deg`),
@@ -732,7 +760,7 @@ touching the axis closes like a lathe.
 
 ### screw
 
-`spin` that also moves `offset` along the axis per turn (Blender's
+(since 0.6.0) `spin` that also moves `offset` along the axis per turn (Blender's
 Screw): `turns` (1; negative turns the other way) with `steps` (12) per
 turn, at most 4096 steps in all. Springs, threads and spiral stairs.
 
@@ -916,7 +944,9 @@ and `export_glb` show the evaluated result; edit commands (`extrude`,
 through) and the result says why in `warnings` and `modifiers.stages`.
 
 A modifier is a JSON object with a `"type"` and its parameters, plus
-optional `"enabled"` (default true):
+optional `"enabled"` (default true). Since 0.6.0: `boolean`, `shrinkwrap`,
+`wireframe`, `simple_deform`, `lattice`, `wave`, `weld`, `smooth` and
+`cast`.
 
 | type | parameters (defaults) |
 |---|---|
@@ -1695,7 +1725,8 @@ and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
 `validate`), `seams` (since 0.5.0; marked UV seams: `{count, edges, pinned}` with the seam
 edges as vertex id pairs and the pinned UV corners per layer that has
-pins). `faces` entries
+pins), `transform` (parent, children, local and world transform,
+collections; see "Scene graph"). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -1755,6 +1786,20 @@ Imports `.glb` or `.gltf` (embedded buffers) given as base64 (a
 skin a skeleton. `name` names a single object, or prefixes several
 (`name/node`); default: the node names.
 
+A file with a node tree (parents above its meshes, empties, cameras,
+`KHR_lights_punctual` lights, or `EXT_mesh_gpu_instancing`) keeps it: see
+"Scene graph". Nodes that share a mesh become linked duplicates: stored
+once, but each on its own to edit (`on_edit` is `single_user`: an edit or a
+modifier gives that one a mesh of its own and leaves the others;
+`set_linked_edit` with `all` makes edits change every one). Instance
+tables become instances. `"keep_nodes":false` flattens it: one plain mesh
+object per mesh node, in place. A flat file (every mesh node a root, or
+under its skeleton, and none animated away from the origin) reads the same
+either way. A node scaled to nothing is flattened with a warning. Flattening
+reads an instanced mesh once and warns. Unless flattened, each instance
+counts as one face against `max_total_faces`. A file may hold at most
+1048576 instances; an instance table without data is refused.
+
 ```json
 {"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}
 ```
@@ -1779,13 +1824,15 @@ image, the file's own fallback, so a re-export writes only that; WebP- or
 KTX2-only textures are kept as they are. AVIF-only textures
 (`EXT_texture_avif`) are dropped with a warning.
 
-Morph targets come in as shape keys (names from the mesh's
+Since 0.6.0, morph targets come in as shape keys (names from the mesh's
 `extras.targetNames`, values from the node's or mesh's `weights`; the
 settings meshforge writes in `extras.meshforge_shape_keys`, a muted key's
 value among them, are restored),
 and animations as actions (see `keyframe`): joint channels in pose space,
 `weights` channels as shape-key channels, and transform channels of
-unparented, unskinned nodes. The result's `action` lists them. Channels
+unskinned mesh nodes whose parents are not animated and that are scaled
+evenly (with `"keep_nodes":false`, only of unparented nodes at the origin);
+such a node gets a mesh of its own. The result's `action` lists them. Channels
 that drive something not imported are dropped with a warning, and so are
 channels whose keys break the rules `keyframe` keeps (times 0..=1000000 s
 and increasing, finite values, at most 1048576 keys) and animations past
@@ -1819,7 +1866,7 @@ a session whose objects are all hidden) is an `invalid_argument`.
 {"op":"export_glb","objects":["box"]}
 ```
 
-Options: `normals` `object` (default: each object's shading, see "Shading
+Options: `normals` `object` (since 0.6.0; the default: each object's shading, see "Shading
 and normals"; an object never shaded writes `auto`), `auto` (hard edges
 sharper than `angle_deg`, default 30), `flat` (faceted), `smooth`, or
 `keep` (normals stored by an unedited import). `auto` and `smooth` also
@@ -1856,7 +1903,7 @@ approximately.
 
 Skin weights are written 4 per vertex (`JOINTS_0`/`WEIGHTS_0`, what
 three.js reads): a vertex with more keeps its 4 largest, rescaled to sum
-to 1, and the result warns. `"max_influences":8` writes up to 8
+to 1, and the result warns. `"max_influences":8` (since 0.6.0) writes up to 8
 (`JOINTS_1`/`WEIGHTS_1` too); other values are `invalid_argument`.
 Either way an unweighted vertex binds fully to joint 0 (glTF needs each
 vertex's weights to sum to 1). Only objects with a skeleton that has
@@ -1865,7 +1912,7 @@ raw entries: export does not merge a joint listed twice on a vertex (from
 an imported file), so such a vertex can lose a real influence to the trim
 and is warned; any weight edit merges the repeats first.
 
-Shape keys are written as morph targets (`POSITION` and, unless
+Since 0.6.0, shape keys are written as morph targets (`POSITION` and, unless
 `"morph_normals":false`, `NORMAL` offsets, as sparse accessors when
 only some vertices move; key values as the mesh's
 default `weights`; names in `extras.targetNames`). With modifiers applied,
@@ -1880,6 +1927,20 @@ cubic channel with one key is written as STEP. Transform channels of a
 skinned object are left out with a warning: glTF ignores a skinned mesh's
 own transform, so key its skeleton's joints instead. A muted key is
 written with weight 0 and keeps its value in `extras.meshforge_shape_keys`.
+
+Once an object has a place in the scene graph (see "Scene graph"), the file
+holds the node tree: parents, empties, cameras and lights
+(`KHR_lights_punctual`), collections in `extras`, and each shared mesh once.
+A child whose parent is not exported goes to the nearest one that is, in
+place. Skinned objects, and objects with an animated transform, are written
+as roots in place (an animated linked copy or scatter set with a mesh of its
+own; the copies of a set that was stretched lose their shear, with a
+warning). Linked
+copies that need a mesh of their own (that, or a shear no node can hold)
+and animated sets (one mesh each, not one per copy) count against
+`max_total_faces`: over it the export is refused. Scatter instances are one node per copy, or with
+`"instancing":"gpu"` one node with an `EXT_mesh_gpu_instancing` table (much
+smaller; the viewer must support it); over 65536 copies need `gpu`. Otherwise the file is flat, as always.
 
 Hair objects export as `LINES` primitives (see `hair_generate`); the
 result's `stats.line_segments` counts their segments.
@@ -1974,6 +2035,70 @@ CLI writes the file there.
 
 Result: `{"op":"export_stl","stl_base64":"bWVzaGZvcmdl...","stl_bytes":134,"path":"out/tri.stl","stats":{"tris":1,"vertices":3,"bbox":{...}},...}`
 
+### export_obj
+
+(since 0.7.0) Exports `objects` (default all) as Wavefront OBJ, one `o` per object, with
+polygons kept, UVs (`uv0`), normals as in `export_glb` (`normals`,
+`angle_deg`), and face tags as groups (`g`; else the groups an `import_obj`
+recorded). When a face has a material, `mtl_base64` holds the library:
+colour, opacity, roughness, metalness and emission (textures stay in glTF,
+with a warning). `"z_up":true` writes Z-up. Modifier stacks are evaluated
+unless `"apply_modifiers":false`; hidden objects are left out unless
+`"include_hidden":true`; hair is left out. Names become single OBJ words
+(spaces turn into `_`), and equal ones get a suffix (`a_b`, `a_b.1`).
+`mtl_name` is the library's file name as the OBJ refers to it
+(`my chair.obj` names `my_chair.mtl`): write `mtl_base64` under that name
+beside the OBJ. The CLI does, and adds a warning to the result when it
+replaces an existing file.
+
+Every linked copy and instance is written out in OBJ, PLY, STL and 3MF, so
+more than `max_total_faces` faces together are refused (`budget_exceeded`).
+
+```json
+{"op":"export_obj","objects":["box"],"path":"out/box.obj"}
+```
+
+Result: `{"op":"export_obj","file_base64":"IyBtZXNo...","file_bytes":412,"path":"out/box.obj","stats":{"tris":12,"vertices":8,"faces":6,"bbox":{...}},...}`
+
+### export_ply
+
+(since 0.7.0) Exports `objects` as one PLY, polygons kept, with normals, UVs (`s`, `t`)
+and vertex colours (`red green blue alpha`) when a mesh has them. PLY holds
+these per vertex, so a vertex splits where its corners differ. `format` is
+`binary` (little-endian) or `ascii`; the other fields are `export_obj`'s.
+
+```json
+{"op":"export_ply","objects":["box"],"format":"ascii","path":"out/box.ply"}
+```
+
+### import_ply
+
+(since 0.7.0) Imports an ASCII or binary (either byte order) PLY given as base64 as one
+object (default name `ply`): polygons, normals, UVs (`s t`, `u v` or
+`texture_u texture_v`) and vertex colours; other properties and elements are
+skipped. PLY has no per-corner normals, UVs or colours, so writers split
+vertices for them; on import, vertices at exactly the same position are
+joined again where the faces allow it, and their values become per corner
+(UVs that are not finite read as 0). A malformed file is refused (`import`) and a header count is
+checked against the data and the face budget before anything is built.
+`"z_up":true` turns a Z-up file.
+
+```json
+{"op":"import_ply","data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan"}
+```
+
+### export_3mf
+
+(since 0.7.0) Exports `objects` as a 3MF package for 3D printing: Z-up, in millimetres
+(`mm_per_unit`, default 1000: a unit is a metre), one 3MF object each, with
+their base colours. Faces without a material take the first material of
+their object (3MF colours a whole object or each face). Meshes that are not
+closed are written with a warning.
+
+```json
+{"op":"export_3mf","objects":["box"],"mm_per_unit":10,"path":"out/box.3mf"}
+```
+
 ### set_limits
 
 Sets the face budget `max_faces` (1..=16777216, default 200000): the
@@ -2029,8 +2154,9 @@ lumpy foliage, terrain. `noise`: `seed` (0), `amplitude` (0.1, world
 units, the peak offset), `frequency` (1, bumps per unit), `octaves` (1,
 up to 8; more = finer detail), `lacunarity` (2), `gain` (0.5). Acts on
 the whole object, or only on `faces` / `vertices` if given. The noise is
-gradient noise with an integer hash and only exact float arithmetic, so
-the same seed gives the same shape on every platform, wasm included.
+gradient noise with an integer hash, so the same seed gives the same shape
+on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 ```json
 {"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}
@@ -2142,7 +2268,9 @@ Copies an object (geometry, materials, selection, and its `set_visibility`
 flag: a copy of a hidden object is hidden) to a new object, `name`
 defaulting to the source name made unique (`crate.1`). Optional
 `translate`, `rotate_deg`, `scale` and `pivot` transform the copy as
-`transform` with `"target":"object"` would.
+`transform` with `"target":"object"` would. `"linked":true` shares the mesh
+instead of copying it (see "Linked duplicates"). A copy keeps the source's
+parent and collections.
 
 ```json
 {"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}
@@ -2153,7 +2281,8 @@ defaulting to the source name made unique (`crate.1`). Optional
 Merges two or more `objects` into one object `name` (default: the first
 one's name). The parts stay separate shells (nothing is welded) and keep
 their materials, UVs and other attributes. The sources are removed unless
-`keep_sources` is true. The result is hidden (`set_visibility`) only when
+`keep_sources` is true. Keys of a source go with it (undo restores them);
+those of the first one stay when the result has its name. The result is hidden (`set_visibility`) only when
 every source is.
 
 ```json
@@ -2165,6 +2294,239 @@ Result: `created_objects` `["crates"]`, `deleted_objects` (the sources),
 none, `warnings` names the unpainted ones: they stay grey in the joined
 object. `set_material` them before joining (a `set_material` on the joined
 object without `faces` repaints every part).
+
+### Scene graph
+
+(since 0.7.0) Every object has a place in the scene: a **transform** (position, rotation,
+scale), an optional **parent**, and the **collections** it is in. An object
+starts as a root with no transform of its own (its origin is the scene's
+0, 0, 0), and stays exactly that until a command below touches it: sessions
+that never use them export and replay as before.
+
+* Coordinates in every command and query stay in **scene space**: moving a
+  parent moves the vertices of the meshes below it.
+* The transform follows whole-object moves: `set_transform`, `transform`
+  with target `object`, `place`, `align` and `snap_to_surface`. Children
+  follow too. Editing some vertices moves neither the transform nor the
+  children.
+* `query` with `include: ["transform"]` returns `node`: `kind` (`mesh`,
+  `linked`, `instances`, `empty`, `camera`, `light`, `hair`), `parent`,
+  `children`, `local` (relative to the parent) and `world` as
+  `{translate, rotate_deg, quaternion, scale}` (`sheared: true` when a
+  turned child of an unevenly scaled parent has a shear these numbers cannot
+  hold; the geometry is still exact), `collections`, and for a shared mesh
+  `users` and `on_edit`. It works per object and in the scene table.
+* `export_glb` writes the node tree and `import_gltf` reads it back.
+* Hair objects have no transform and cannot be parented.
+
+```json
+{"op":"query","object":"box","include":["transform"]}
+```
+
+### parent
+
+(since 0.7.0) Makes `objects` children of `to` (a mesh, an empty, a camera or a light).
+They stay where they are; with `"keep_world":false` their current local
+transform is read in the new parent's space instead, so they move. A parent
+that is one of the children, or is below one of them, is refused
+(`invalid_argument`, field `to`).
+
+```json
+{"op":"parent","objects":["leg","tile"],"to":"box"}
+```
+
+Deleting a parent leaves its children in place without one (with a warning);
+renaming it keeps them.
+
+### unparent
+
+(since 0.7.0) Clears the parent of `objects`; they stay in place, or with
+`"keep_world":false` move to where their local transform puts them in the
+scene.
+
+```json
+{"op":"unparent","objects":"leg"}
+```
+
+### add_empty
+
+(since 0.7.0) Adds a named transform without geometry (default name `empty`), to group
+objects under or turn them about. `translate`, `rotate_deg` and `scale` are
+relative to `parent` when it is given.
+
+```json
+{"op":"add_empty","name":"cart","translate":[0,0.5,0]}
+```
+
+### set_transform
+
+(since 0.7.0) Sets an object's transform; its geometry and everything below it move with
+it. `translate`, `rotate_deg` (or `quaternion`) and `scale` that are left out
+keep their value. `space` is `local` (relative to the parent, the default)
+or `world`. A scale of 0 is refused. (`transform` moves an object by an
+amount; this sets the result, so running it twice changes nothing more.)
+Scales stay between 1e-30 and 1e30, also after repeated `transform`s.
+
+When a skinned mesh moves this way, or with its parent, its skeleton moves
+with it (with a warning naming it), so poses and actions play the same in
+the new place. The command is refused when it would stretch or mirror a
+skinned mesh, or when an object that does not move uses the same skeleton
+(parent them all to one object and move that).
+`transform` on the skinned mesh itself moves the mesh alone (with a warning).
+
+An object's transform keys (see `keyframe`) move with it in the same way, so
+a wheel under a car keeps spinning about its axle when the car moves. A move
+that stretches or mirrors an object whose keys turn or scale it is refused,
+naming the object and the action (`delete_action` lifts that). This holds for
+every whole-object move, `transform` included, and for animations read from a
+file.
+
+```json
+{"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}
+```
+
+### set_origin
+
+(since 0.7.0) Moves an object's origin (the zero of its transform, the point it turns
+about in `set_transform`, and its glTF node) without moving its geometry or
+its children. `to` is a point in the scene, `centroid` (mean of the
+vertices), `bbox_center`, `bottom` (centre of the box's underside) or
+`world`. `"reset_axes":true` also sets the rotation and scale to none.
+
+```json
+{"op":"set_origin","object":"box","to":"bottom"}
+```
+
+A linked duplicate whose origin moves gets a mesh of its own; the others'
+origins stay (with a warning).
+
+### collection
+
+(since 0.7.0) Puts `objects` (`"*"` for all) in collection `name`, or takes them out with
+`"action":"remove"`. An object can be in several; a collection exists while
+it has objects. `query` with `["objects"]` or `["transform"]` lists them, and
+glTF keeps them in the node's `extras.meshforge_collections`.
+
+```json
+{"op":"collection","name":"props","objects":["box","tri"]}
+```
+
+### Linked duplicates
+
+(since 0.7.0) `duplicate` with `"linked":true` makes a copy that **shares** the source's
+mesh: stored once in memory (and counted once against `max_total_faces`) and
+written once in glTF, however many objects use it. Each has its own
+transform, name, parent, collections and selection. `on_edit` says what an
+edit of one of them does:
+
+* `all` (default): every object that shares the mesh changes; the reply
+  names them.
+* `single_user`: the edited one gets a mesh of its own, the others stay.
+  This is what copies read by `import_gltf` do. The new mesh counts against
+  `max_total_faces`.
+
+Linking a new copy to a `single_user` one (without `"on_edit":"single_user"`),
+or scattering it, takes that one out of its old group: it and its new copies
+then change together, the old group does not.
+
+Moving a linked object never edits the mesh. A command that would edit two
+users of one mesh, or give one modifiers, a skin, shape keys or a pose
+while its mesh is shared, is refused with `all`; `make_single_user` first.
+
+### make_single_user
+
+(since 0.7.0) Gives linked duplicates and scatter instances (see `scatter`) an ordinary
+mesh of their own; instances become one mesh with every copy.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"chair"},
+  {"op":"duplicate","object":"chair","name":"chair.1","linked":true,"translate":[1.5,0,0]},
+  {"op":"duplicate","object":"chair","name":"chair.2","linked":true,"translate":[3,0,0]},
+  {"op":"make_single_user","objects":"chair.2"}
+]
+```
+
+### set_linked_edit
+
+(since 0.7.0) Changes `on_edit` for every object that shares `object`'s mesh.
+
+```json
+{"op":"set_linked_edit","object":"chair.1","on_edit":"single_user"}
+```
+
+### scatter
+
+(since 0.7.0) Scatters copies of `objects` over the surface of `on`: points spread at
+random by area (`count` in all, or `density` per square unit), or no closer
+than `min_distance` (Poisson-disk style; alone, it fills the surface). The
+same `seed` gives the same copies, bit for bit, whatever the thread count.
+On a surface with custom normals that holds across platforms too; without
+them, a copy's rotation can differ in the last bit between native and wasm32
+(as the computed corner normals do). `check_contacts` and the bakes read
+each copy when they read the whole scene; a set over the face budget is left
+out with a warning, or refused when it is named.
+
+* **Where:** `faces`, `tag` or `selected` limit the surface; `vertex_group`
+  (a vertex float layer, or a bone's weights) scales the density per vertex.
+* **How they stand:** each copy's origin sits on its point with +Y along the
+  surface normal; `align_normal` 0 keeps it upright, values between mix.
+  `spin_deg` turns it about its own up axis (default anywhere in 0..360),
+  `tilt_deg` tilts it, `scale` sizes it, each `[min, max]`; `offset` moves it
+  along its up axis. Copies stand on their source's **origin**: a warning
+  says when the source stands beside it (`set_origin` with `bottom` fixes
+  that).
+* **Several objects:** each point picks one, with chances `weights`.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"ground","nx":4,"ny":4,"size_x":6,"size_y":6},
+  {"op":"transform","object":"ground","target":"object","rotate_deg":[-90,0,0]},
+  {"op":"create_primitive","kind":"ico_sphere","name":"rock","radius":0.1},
+  {"op":"create_primitive","kind":"cone","name":"bush","radius":0.15,"height":0.4},
+  {"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}
+]
+```
+
+The result is an object of **instances** per source (`name`, or
+`name/source` with several): the mesh is stored once, and the source becomes
+a linked duplicate of it, so editing the source changes every copy.
+(A source with modifiers, a skin or shape keys is copied as it is now.) Instances can be
+moved, parented, hidden, exported and deleted like any object, but not
+edited; `make_single_user` or `"output":"mesh"` gives one real mesh, within
+the face budgets. `instances` in the reply is the number of copies (at most
+1048576 in one call).
+
+`query` counts every copy; `faces`, `vertices`, `volume` and `area` need the
+copies as one mesh and are refused over `max_faces` (previews and STL, OBJ,
+PLY and 3MF exports over `max_total_faces`), and `validate`,
+`closed` and `tags` describe the mesh stored once.
+
+### set_camera
+
+(since 0.7.0) Adds a camera, or changes the one called `name` (default `camera`); parts
+left out keep their value. It looks along its own -Z axis with +Y up;
+`look_at` aims it. `projection` is `perspective` (`fov_deg`, vertical) or
+`orthographic` (`height`), with `aspect`, `near` and `far`.
+
+```json
+{"op":"set_camera","name":"shot","translate":[3,2,4],"look_at":[0,0.5,0],"fov_deg":40}
+```
+
+### set_light
+
+(since 0.7.0) Adds a light, or changes the one called `name` (default `light`): `sun`
+(parallel, `intensity` in lux), `point` or `spot` (candela, with `range`,
+and for a spot the full cone `angle_deg` and its soft part `blend`). Suns and
+spots shine along their own -Z axis; `look_at` aims them.
+
+```json
+{"op":"set_light","name":"lamp","kind":"spot","translate":[0,3,0],"look_at":[0,0,0],"intensity":300}
+```
+
+Cameras and lights are transforms like empties: `set_transform`, `parent`,
+`duplicate`, `rename_object`, `set_visibility` and `delete_object` take them.
+glTF holds them as cameras and `KHR_lights_punctual`.
 
 ### undo / redo
 
@@ -2537,7 +2899,10 @@ turned by `rotate_deg` about +Y. It is one object made of separate closed
 parts (never welded; parts touch or overlap, and no two share a vertex),
 with UVs in metres (box projection on flat parts, along the grain on wood,
 cylindrical on round ones: one UV unit is one metre, for tiling textures)
-and textured materials (see "Textures" below). Each
+and textured materials (see "Textures" below). Since 0.7.0: the kinds
+`treasure_chest`, `lantern`, `boat`, `market_stall` and `well`, the shapes
+`palm` and `pine`, the fields `open`, `textures` and `far`, and textures at
+all (0.6.0 made flat colours). Each
 part's faces carry a tag, listed in `new_tags`, so a follow-up edit
 selects a part with `{"tag":"legs"}`. An existing session material of the
 same name is reused as it is: `set_material` `wood` once and every later
@@ -2570,6 +2935,15 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `market_stall` | [2.2, 2.3, 1.7], counter at +Z | `seed` (0) | `posts`, `counter`, `awning`, `goods` (wood, wood_dark, canvas, canvas_red, fruit, greens) |
 | `well` | [1.6, 2.2, 1.5] | `seed` (0), `segments` (32) | `stones`, `water`, `posts`, `windlass`, `bucket`, `roof` (stone, water, wood, wood_dark, metal, rope, roof) |
 
+`"far":true` (since 0.7.0) builds the version to draw at a distance: the same outline,
+size, colours and tags from at most about a quarter of the triangles (a
+barrel 796 instead of 3,288). It is built simply, not cut down: flat boards,
+fewer steps around, and small parts such as rivets, straps and hinges left
+out, with their material if nothing else has it (a house's `metal`). It adds
+no material. `potion_bottle`, `sword`, `axe`, `rock`,
+`boat` and every `tree` but the palm have none (an error names `far`):
+`decimate` them. `meshforge make` writes a far version of every kind.
+
 House: without `size`'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
 top and the floors share the walls. Windows too wide for their wall are
@@ -2583,7 +2957,8 @@ on its four corner legs; its deck rises by `arch` of its height to the
 middle.
 
 Tree, rock, market stall and well vary with `seed`: the same seed always
-builds the same mesh on every platform, a different one another shape with
+builds the same mesh (tested to the last bit on x86-64 Linux and wasm32), a
+different one another shape with
 the same parts, filling the same size. Scatter a forest by giving each tree
 its own `seed` and `center`.
 
@@ -2619,9 +2994,10 @@ leaves. They are session images named `asset_<preset>_<map>`, made once and
 used by every later asset; a GLB holds each one once. The pictures are
 neutral, so the material's `color` tints them: `set_material` with a new
 `color` recolours a textured prop. The pictures' mean is 0.65 (linear), and
-vertex colours add tone and shading: about 0.75 to 1 on open faces, 0.47 to
-0.55 at the lowest edges, and darker in the deepest corners (inside a crate
-or a chest, under a crown). So the prop looks darker than the colour you
+vertex colours add tone and shading: about 0.75 to 1 on open faces, 0.55 to
+0.7 at the lowest edges (a rock's 0.47, a tree trunk's 0.72), and darker in
+the deepest corners (0.58 inside a round crown, 0.42 under a pine's tiers,
+0.24 inside a crate, 0.12 inside a chest). So the prop looks darker than the colour you
 give: divide it by 0.65 to get it back (channels stop at 1, so nothing gets
 lighter than a light grey). For an exact or a white colour drop the picture
 too: `"color":[1,1,1],"clear_textures":["base_color"]`; the shading stays.
@@ -2680,22 +3056,37 @@ fence panels or pickets than the length can hold (`panels`, `pickets`).
 
 ### vehicle
 
-Builds a whole car in one call: a shaped body with wheel arches, sunk
+(since 0.7.0) Builds a whole car in one call: a shaped body with wheel arches, sunk
 windows, lamps, bumpers, door lines and a blank number plate, and four
 wheels with tread and rims. It stands on y = 0, faces +z and has its left
 side at +x. It is five closed objects, so a game can turn the wheels:
 
 | Object | What it is |
 |---|---|
-| `body` | everything but the wheels |
+| `body` | everything but the wheels; its origin is `center`, on the ground |
 | `wheel_front_left`, `wheel_front_right` | rotate about x to roll, about y to steer |
 | `wheel_rear_left`, `wheel_rear_right` | rotate about x to roll |
 
-In an exported GLB each wheel is a node of its own whose origin is the
-wheel's hub, so `wheel.rotation.x += speed / radius * dt` works as it is
-(not when the file has a skeleton or an animation: then every node sits
-at the origin). `name` goes before the objects' names (`"taxi"` gives
-`taxi_body`); without it a second vehicle in the session is `vehicle2_...`.
+Each wheel is a child of the body with its origin at its hub, in the session
+and in glTF, in the near and the far version alike. So moving or turning
+`body` takes the wheels along, `keyframe` turns a wheel about its axle, and in
+three.js `wheel.rotation.x += speed / radius * dt` rolls it. A wheel that is
+also steered must turn about y last. In three.js set the order once, as its
+default (`"XYZ"`) makes a rolled wheel tumble:
+
+```js
+for (const w of [frontLeft, frontRight]) w.rotation.order = "YXZ";
+w.rotation.y = steer; // left is positive
+w.rotation.x += (speed / radius) * dt;
+```
+
+(Elsewhere: a steering node above the wheel that turns about y only.) The
+wheel wells leave room for 30 degrees either way at every `wheel_size`.
+A wheel with keys of its own is written without its parent, still at its hub:
+key the wheels and let the game move the whole car, or key only the body.
+
+`name` goes before the objects' names (`"taxi"` gives `taxi_body`); without
+it a second vehicle in the session is `vehicle2_...`.
 
 | Field | Default | |
 |---|---|---|
@@ -2705,7 +3096,7 @@ at the origin). `name` goes before the objects' names (`"taxi"` gives
 | `center` | `[0,0,0]` | middle of its place on the ground |
 | `wheel_size` | 1 | factor, 0.75 to 1.35 |
 | `cabin_height` | 1 | factor, 0.7 to 1.4 |
-| `ride_height` | 1 | factor, 0.7 to 2.5 |
+| `ride_height` | 1 | factor, 0.7 to 2.5; with a `wheel_size` below 0.92 the body stops coming down earlier, at most at 0.82 (a warning says so) |
 | `seed` | 0 | wheel design and default colour |
 | `roof_rack`, `spoiler`, `spare_wheel` | `false` | parts to add |
 | `far` | `false` | the version for a distance: at most a quarter of the triangles |
@@ -2713,7 +3104,13 @@ at the origin). `name` goes before the objects' names (`"taxi"` gives
 Under 10,000 triangles with every part on. Four materials, `paint` (its
 colour is the vehicle's), `glass`, `trim` and `lights`, share two session
 images, `vehicle` (1024 px) and `vehicle_metal` (256 px). Faces are tagged
-by part (`new_tags`). `meshforge make` writes the car and its `far` version.
+by part (`new_tags`, which a `brief` reply keeps): `body`, `roof`, `glass`,
+`window_trim`, `headlights`, `taillights`, `reflectors`, `grille`, `plates`,
+`mirrors`, `handles`, `wipers`, `aerial`, `exhaust`, `axles`, `wheel_wells`,
+`underside`, `roof_rack`, `spoiler`, `spare_wheel`; on the wheels `tyre`,
+`rim`, `brake`.
+`meshforge make '{"kind":"vehicle","color":"blue"}'` writes the car and its
+far version: there `name` only names the files, and `far` is refused.
 
 ```json
 {"op":"vehicle","color":"blue"}
@@ -2725,7 +3122,7 @@ by part (`new_tags`). `meshforge make` writes the car and its `far` version.
 
 ### garment
 
-A garment sewn from a pattern, as a new object. `kind`:
+(since 0.6.0) A garment sewn from a pattern, as a new object. `kind`:
 
 * `tshirt`: a crew-neck T-shirt. Front and back panels and two set-in
   sleeves are drawn as smooth 2D outlines (lines and cubic curves: a round
@@ -3140,13 +3537,15 @@ image.
 ### generate_texture
 
 Procedural PBR textures, made in the session: seeded and deterministic
-(same recipe and seed, same texels on every machine and thread count),
-seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
-`brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble` at
-1024 texels; `wood_grain`, `bark`, `leaves`, `roof_tiles`, `leather`,
-`glass`, `plaster`, `iron`, `rock`, `masonry` at 128 to 512, made for small
-props; `wood` is a floor of planks, `wood_grain` one board, grain along u)
-or a `recipe` (below), optionally `size` (1..=4096 texels),
+(the same recipe and seed give the same texels on every run and thread
+count of the same build; between platforms (x86-64, wasm32, ARM) the last
+bits can differ), seamless by default, multithreaded. Give a `preset`
+(`wood`, `stone`, `brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`,
+`tiles`, `marble` at 1024 texels; `wood_grain`, `bark`, `leaves`,
+`roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry` at
+128 to 512, made for small props and new in 0.7.0; `wood` is a floor of planks, `wood_grain`
+one board, grain along u) or a `recipe` (below), optionally `size` (1..=4096
+texels),
 `seed` and `tileable`. The maps are stored as PNG images like
 `load_image` images (no undo step; at most 256 images, 512 MB in all):
 `<name>_base_color` (sRGB), `<name>_normal` (when the recipe has a
@@ -3265,7 +3664,8 @@ The image is stored as `image` (default `<object>_ao`; an image of that
 name is replaced) for `set_material`'s `occlusion_texture`, and
 `export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
 resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
-gives the same bytes on every machine and thread count. `denoise`
+gives the same bytes on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ. `denoise`
 (0..=8 passes, default 0 = off) runs an edge-aware filter over the
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
@@ -3400,7 +3800,9 @@ the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
 (watts). `samples` (default 64) points per texel (spread over its area, each with direct light and one indirect path), `size` (default 512)
 texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
-the brightest texel. The same `seed` gives the same images on every machine.
+the brightest texel. The same `seed` gives the same images on every run and thread count of
+the same build; between platforms (x86-64, wasm32, ARM) the last bits can
+differ.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
 as `bake_ao`'s over each lightmap, with the same correction (local, per
 channel, at most 2x; the same sparse-firefly limit): on the bench room
@@ -3779,9 +4181,10 @@ the bent one. The preview (CLI `preview`, the browser runtime's buffers),
 objects summary, which adds `"posed":true`) stays the bind pose, as plain
 `export_glb` writes it.
 The posed mesh is linear blend skinning of the evaluated stack
-(`p' = sum w_j * posed_j * bind_j^-1 * p`); the trigonometry is
-portable, so native and wasm give the same bits. A pose is one undo
-step, it survives edits (it applies to the edited mesh), and
+(`p' = sum w_j * posed_j * bind_j^-1 * p`), the same on every run and
+thread count of the same build; between platforms (x86-64, wasm32, ARM)
+the last bits can differ. A pose is one undo step, it survives edits (it
+applies to the edited mesh), and
 `"reset":true` returns to the bind pose exactly. `"merge":true` keeps the
 joints already posed and sets only the ones given; otherwise the
 rotations replace the whole pose. `join` keeps the pose when every part
@@ -3829,7 +4232,7 @@ non-finite angle), `reset` (with rotations or merge).
 
 ### weights_normalize / weights_limit / weights_clean / weights_smooth
 
-Weight editing: Blender's vertex-group tools for a skinned object's
+(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after `auto_weights`, `transfer_weights`, an import, or weights
 assigned by hand). A **group** is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -3840,7 +4243,8 @@ returns `weights`: `vertices` (chosen), `changed`, `removed` and `added`
 (influences), `skipped` and `capped` when not 0, and for the whole object
 afterwards `max_influences`, `unnormalized` (weighted vertices whose
 weights do not sum to 1 within 1e-4) and `unweighted`. Results are the
-same bits on every target, with or without threads.
+same on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 - `weights_normalize`: scales each vertex's weights to sum to 1 (Normalize
   All). `lock` joints keep their weight and the others share what is
@@ -3902,7 +4306,7 @@ chosen ones. On a weight layer, `weights_clean` ignores `keep_single` and
 
 ### vertex_group_add / vertex_group_rename / vertex_group_remove / vertex_group_assign / vertex_group_remove_from
 
-Vertex groups by hand. Every joint of the skeleton an object is bound to
+(since 0.6.0) Vertex groups by hand. Every joint of the skeleton an object is bound to
 is a group already: `vertex_group_assign` sets its weight on vertices
 (`weight`, default 1; `mode` `replace` (default), `add`, at most 1, or
 `subtract`, where 0 takes the vertex out of the group). With `skeleton`,
@@ -3968,7 +4372,7 @@ or the object is bound to another one), `weight` (outside 0..=1).
 
 ### shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror
 
-Shape keys (morph targets, blend shapes) store other shapes of an object's
+(since 0.6.0) Shape keys (morph targets, blend shapes) store other shapes of an object's
 vertices as offsets from its mesh (the basis). The preview, `query`,
 `pose` and export show the blend: basis + each key's value x (key - its
 `relative_to` key, default the basis), before the modifier stack. Keys are
@@ -4043,7 +4447,7 @@ Hair objects have no shape keys.
 
 ### keyframe / sample_action / delete_action
 
-An action is a named clip of channels, each one property keyed over time:
+(since 0.6.0) An action is a named clip of channels, each one property keyed over time:
 a joint's `translation`, `rotation` (quaternion) or `scale`, an object's
 transform, or a shape key's weight. `keyframe` keys them at `time`
 seconds (or `frame` / the action's `fps`, default 24) and makes the
@@ -4065,8 +4469,20 @@ Joint keys are in pose space, as `pose` uses them: in the joint's bind
 frame, on top of its bind (identity = bind pose). Each joint entry and
 `transform` take `translation`, `rotation` (`[x, y, z, w]`) or `euler`
 (degrees, X then Y then Z) and `scale`; parts left out are not keyed.
-`object` keys its shape keys and transform (a transform on top of its
-mesh), and its skeleton's joints when `skeleton` is not given.
+`object` keys its shape keys and transform, and its skeleton's joints when
+`skeleton` is not given.
+
+Transform keys are on top of the mesh, in the object's own frame: they turn
+it about its origin (`set_origin`) and along its axes, wherever it was placed
+before the first key; identity is where it stands. The frame has the object's
+scale too, so a `translation` counts in its units. With uneven scale, or a
+mirror, it has only the origin and the axes, and a `translation` counts in
+scene units. An object without a transform of its own (see "Scene graph";
+a mesh nobody parented or gave a `set_transform` or `set_origin`) uses the
+scene's: its keys turn it about 0, 0, 0. All transform keys of an object
+share the frame of the first one. It moves with the object (`transform` with
+target `object`, `set_transform`, `place`, with its parent, ...), but not
+with a later `set_origin`; a key added where the two differ warns.
 `interpolation` (`linear`, `step` or `cubic`, a smooth spline with
 automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
 an existing channel with another one is refused. Rotations slerp the
@@ -4091,7 +4507,8 @@ Result: `action` `{name, fps, duration, channels, keys, targets, actions}`
 (`time` and `posed` from `sample_action`; `actions` lists every action),
 and `pose` for the first posed object. `query` without `object` lists
 `actions`. Renaming an object or shape key moves its channels with it;
-channels on deleted objects are skipped with a warning when sampled.
+deleting an object deletes its channels (with a warning; undo restores them),
+so a new object of the same name starts without keys.
 `export_glb` writes actions as glTF animations, `import_gltf` reads them.
 
 ### cloth_simulate
@@ -4107,6 +4524,12 @@ It runs `frames` frames (default 120: 5 s at 24 fps) or, with `until_rest`
 (the default), stops once the cloth is at rest (the root-mean-square speed
 of its free vertices below 0.01 m/s for three frames in a row). Calling it
 again continues from the shape it left.
+
+Since 0.6.0: the presets `twill`, `twill_structured` and `felt`, stiff
+shapes (`shape_*`, `solver_iterations`), `regions`, rest shapes
+(`rest_from_pattern`, `rest_object`, `rest_bend`, `seam_bend_deg`,
+`bend_model_from`), `target_object` and its settings, `union_colliders`,
+`self_exclusion`, `untangle`, `check_crossings` and `worst_edges`.
 
 The solver is extended position-based dynamics (XPBD, with many small
 substeps): every edge resists stretching, every quad's two diagonals
@@ -4147,7 +4570,8 @@ a stiff drape's exact shape matters more than speed. Weld duplicate vertices fir
 checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
-The result is the same on every machine and thread count, native or wasm.
+The result is the same on every run and thread count of the same build;
+between platforms (x86-64, wasm32, ARM) the last bits can differ.
 `self_collision` (default false, opt-in) keeps every vertex
 `min(thickness, 0.4 x mean edge)` from the cloth's triangles that are
 not within four links of it, with `friction` against them (where a few
@@ -4341,9 +4765,7 @@ ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
 1e-3) drops 3.6 mm at `shape_stiffness` 1e5 and 2.6 mm at 1e7, against
 98 mm without; the sag does not keep falling as the stiffness grows (the
 stretch and bending passes set it). `regions[].shape_stiffness` sets it
-per part; `shape_radius` below one mean edge is raised to it; an
-explicit `shape_radius` of 4 mean edges gives the cluster sizes of
-earlier releases. With shape matching, touching cloth rests between half
+per part; `shape_radius` below one mean edge is raised to it. With shape matching, touching cloth rests between half
 and the whole `thickness` from a collider (a stretch sweep and a contact
 pass to half the thickness follow each substep's contact pass, so the
 strain where it touches does not grow on finer meshes); with
@@ -4994,7 +5416,7 @@ refuses a PNG where it is not) before any image data is inflated.
 Without the `png` feature the maps answer `unsupported_op`.
 ### bisect
 
-Cuts the whole object along a plane, like Blender's Bisect. `normal`
+(since 0.6.0) Cuts the whole object along a plane, like Blender's Bisect. `normal`
 (required, non-zero) points to the "outer" side; `point` (default the
 origin) is any point on the plane. Every edge whose ends lie on opposite
 sides is split where it crosses (UVs, colours and skin weights are
@@ -5017,12 +5439,66 @@ it, so a plane through existing vertices splits nothing there.
 Warnings: a plane that misses the object (nothing changed), `fill`
 without exactly one cleared side (nothing filled), faces too far from flat
 to split, and cut loops that could not be filled.
+Known limits: `bisect` with `fill` can leave a cut loop open when the plane
+passes exactly through existing vertices or lies on flat faces; the reply
+warns when it does. In rare cases the cap can overlap itself, and nothing
+warns about that.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
+### edge_slide
+
+(since 0.7.0) Slides edges along the edges beside them without changing the topology,
+like Blender's Edge Slide. `edges` (vertex-id pairs; default the
+selection's edges, for a face selection its border) form chains or closed
+loops, at most two edges at a vertex. `factor` 1 takes the chain onto the
+neighbour loop on the positive side, -1 onto the one on the other side,
+0.5 half way. The positive side is the one towards `toward`; without it,
+left of the first edge seen from outside. `even` keeps one distance to
+the positive neighbour (`flipped`: the negative one), so the chain takes
+that loop's shape. `clamp` (default true) stops at the neighbours.
+UVs, colours, skin weights and shape keys stay where they are on the
+surface (`correct_uv`, default true), on each side of a UV seam by itself.
+Colours stay in the range of the corners they come from, and a vertex
+keeps its integer layers. `toward` is a direction in scene space, whatever
+transform or parent the object has.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"panel","nx":4,"ny":4,"size_x":4,"size_y":4},
+  {"op":"edge_slide","object":"panel","edges":[[2,7],[7,12],[12,17],[17,22]],"factor":0.5,"toward":[1,0,0]}
+]
+```
+
+Result adds `moved_vertices`. Warnings: vertices with no face on that side
+(they stay). Errors: `invalid_argument` for `edges` (none, or more than two
+at a vertex), `factor` (outside ±1000), `toward` (zero) and `flipped`
+without `even`; `edge_not_found`.
+
+### vertex_slide
+
+(since 0.7.0) Slides vertices along one of their edges, like Blender's Vertex Slide.
+Either `vertices` (default the selection's) with `toward`: each takes its
+edge pointing most that way; or `edges` as `[vertex, end]` pairs. `factor`
+0.5 goes half way to the edge's other end. `even` moves every vertex the
+same distance (`factor` times the first one's edge length); `clamp` and
+`correct_uv` as in `edge_slide`. An end that slides too does not matter:
+every vertex goes along its edge as it was.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"wedge"},
+  {"op":"vertex_slide","object":"wedge","edges":[[2,0],[6,4]],"factor":0.3}
+]
+```
+
+Result adds `moved_vertices`. Errors: `invalid_argument` for `vertices` or
+`toward` (missing, or given with `edges`), `edges` (a vertex with two
+ends) and `factor`; `edge_not_found`.
+
 ### bridge
 
-Joins two open boundary loops with a band of faces, like Blender's Bridge
+(since 0.6.0) Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (`"loops":[a, b]`), or leave
 it out when the object has exactly two open loops. With `faces` (or, when
 neither is given and the object does not have exactly two open loops, the
@@ -5033,12 +5509,23 @@ Loops does with faces selected (a tunnel through a box, a handle). The band is o
 like the faces beside the first loop, so a tube cut in two closes again
 with outward normals. Loops with the same vertex count get quads, paired at
 the rotation with the least summed distance (`twist` shifts it); `cuts`
-adds that many rings between them, by straight interpolation. Loops of
-different sizes are zipped by arc length into quads and triangles (no
-cuts). The band is selected. Its corners take the UVs (and other corner
+adds that many rings between them. Loops of different sizes are zipped by
+arc length into triangles (quads between cut rings). The band is selected. Its corners take the UVs (and other corner
 values) of the faces beside the loops, edge by edge, so each side of a UV
 seam keeps its own; corners on cut rings interpolate between the two
 loops'.
+
+(since 0.7.0) `chains` joins two open runs of border edges instead of whole loops, each
+given by its two end vertices (the shorter way round), or by more of its
+vertices in order to say which way. `interpolation` shapes the cut rings:
+`linear` (default) is straight, `path` leaves each loop along its axis (an
+elbow between two pipe ends), `surface` goes on in the direction of the
+faces beside the loops; `smoothness` (default 1: circular arcs where they
+fit) sets how far they swing. `profile` grows the rings by that share of
+their size in the middle (0.5: half as big again; below 0 pinches them),
+rising as `profile_shape` says (the falloffs of `transform`'s
+`proportional`). `"merge":true` welds the two loops (equal vertex counts)
+instead, at `merge_at` (default 0.5: half way; 0 the first, 1 the second).
 
 ```json
 [
@@ -5063,16 +5550,25 @@ loops'.
 ]
 ```
 
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"belt","nx":6,"ny":2,"size_x":6,"size_y":2},
+  {"op":"bridge","object":"belt","chains":[[0,14],[6,20]],"cuts":6,"interpolation":"surface"}
+]
+```
+
 Errors: `invalid_argument` for `loops` (a vertex not on an open loop, both
 on one loop, or neither loops nor a face selection while the object has
 other than two open loops), `faces` (given with `loops`; not two regions;
 a region touching an open edge, ringing a hole or touching itself) and
-`cuts` (above 64, or with loops of different sizes); `face_not_found`
-for a face id that is not alive.
+`cuts` (above 64, or with `merge`), `chains` (fewer than two vertices, not
+on one border, out of order or a whole loop; with `twist`), `merge` (loops
+of different sizes), `merge_at`, `smoothness` and `profile`;
+`face_not_found` for a face id that is not alive.
 
 ### fill
 
-Closes open boundary loops with faces, like Blender's Make Face (one
+(since 0.6.0) Closes open boundary loops with faces, like Blender's Make Face (one
 n-gon per loop, the default) or Fill (`"mode":"triangles"`, with `beauty`,
 default true, flipping diagonals towards even triangles), or with a fan
 of triangles around a new vertex at the mean of each loop
@@ -5119,7 +5615,7 @@ filled. Errors: `invalid_argument` for a vertex not on an open loop.
 
 ### grid_fill
 
-Fills one open loop with a grid of quads, like Blender's Grid Fill. The
+(since 0.6.0) Fills one open loop with a grid of quads, like Blender's Grid Fill. The
 loop needs an even number of vertices `n`; it is split into four sides of
 `span`, `n/2 - span`, `span` and `n/2 - span` edges, starting `offset`
 vertices along the loop, and the inside is a smooth (Coons) patch between
@@ -5140,7 +5636,7 @@ open loop, or missing while the object has several loops).
 
 ### dissolve
 
-Removes edges or vertices and merges the faces around them, like
+(since 0.6.0) Removes edges or vertices and merges the faces around them, like
 Blender's Dissolve Faces / Edges / Vertices. Give one of:
 
 * `faces` (default: the face selection): every connected group of them
@@ -5148,7 +5644,8 @@ Blender's Dissolve Faces / Edges / Vertices. Give one of:
 * `edges` (vertex-id pairs): the faces on both sides of each edge merge.
 * `vertices` (default when the selection is vertices): the faces around
   each vertex merge into one face without it; a vertex with only two
-  edges is taken out of its faces' outlines instead (its edges join).
+  edges is taken out of its faces' outlines instead (its edges join). On
+  an open border the border then runs straight past it.
 
 What happens to the layers: a merged face keeps the corners of the
 outline it is made of, so UVs, corner colours and custom normals stay as
@@ -5161,8 +5658,8 @@ theirs (shape-key offsets included). Where a two-edge vertex goes, its
 two edges join into one, which is a marked UV seam (a sharp edge) when
 both were; sharp edges that remain stay sharp. Merged faces are selected. A group
 whose outline is not a single
-loop (a ring around a hole) and boundary vertices are left as they were,
-with a warning.
+loop (a ring around a hole) and vertices where separate groups of faces
+touch are left as they were, with a warning.
 
 ```json
 [
@@ -5180,13 +5677,18 @@ or an empty list; `edge_not_found` for a pair that is not an edge.
 
 ### limited_dissolve
 
-Merges neighbouring faces that are flat to within `angle_deg` (default 5)
+(since 0.6.0) Merges neighbouring faces that are flat to within `angle_deg` (default 5)
 and removes two-edge vertices that lie within that angle of a straight
 line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
 faces. Open boundary edges are never dissolved (Blender's "All
 Boundaries" off); straight two-edge vertices go wherever they are, on
-open boundaries too. Layers are kept as `dissolve` keeps them.
+open boundaries too. Layers are kept as `dissolve` keeps them. (Since 0.7.0) `delimit`
+lists borders to keep: `material`, `seam`, `sharp` (sharp edges and the
+borders of flat-shaded faces), `uv` (where UVs or colours differ between
+the two sides); a straight vertex where such a border ends, or where a UV
+border bends, stays too. `normal` is accepted and always holds: faces
+that share an edge here always agree on their outside.
 
 ```json
 [
@@ -5195,7 +5697,16 @@ open boundaries too. Layers are kept as `dissolve` keeps them.
 ]
 ```
 
-Errors: `invalid_argument` for an `angle_deg` outside 0..=180.
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"mosaic","nx":4,"ny":4,"size_x":2,"size_y":2},
+  {"op":"mark_seam","object":"mosaic","edges":[[2,7],[7,12],[12,17],[17,22]]},
+  {"op":"limited_dissolve","object":"mosaic","delimit":["seam","material"]}
+]
+```
+
+Errors: `invalid_argument` for an `angle_deg` outside 0..=180; `bad_json`
+for an unknown `delimit` name.
 
 ## Batches
 

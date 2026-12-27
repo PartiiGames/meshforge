@@ -709,7 +709,7 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], [s
     }
     // The well: a sleeve inwards and its flat end.
     let dark = trim("wheel_wells", BLACK);
-    let deep = l.s.half - l.s.wheel_w - 0.17;
+    let deep = l.well();
     let lip: Vec<u32> = rings[0].clone();
     // A short return first, so the arch has a thickness.
     let inner: Vec<u32> = lip

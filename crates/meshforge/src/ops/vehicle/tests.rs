@@ -99,16 +99,21 @@ fn sound(o: &VehicleObject, scale: f64, what: &str) {
     }
 }
 
-/// No visible share of the surface has UVs squeezed to a line.
+/// No visible share of the surface has UVs squeezed to a line, at the
+/// default sliders and at every corner of them.
 #[test]
 fn uvs_have_area() {
-    for far in [false, true] {
+    let mut wrong = Vec::new();
+    for i in 0..18 {
+        let far = i >= 9;
+        let end = |k: usize| ENDS[k][((i % 9 - 1) >> k) & 1];
+        let [w, c, r] = if i % 9 == 0 { [1.0; 3] } else { [end(0), end(1), end(2)] };
         let p = VehicleParams {
             far,
             roof_rack: true,
             spoiler: true,
             spare_wheel: true,
-            ..Default::default()
+            ..with(VehicleStyle::Car, w, c, r)
         };
         for o in vehicle(&p).unwrap() {
             let mut bad: std::collections::BTreeMap<&str, f64> = Default::default();
@@ -128,9 +133,12 @@ fn uvs_have_area() {
                 }
             }
             let sum: f64 = bad.values().sum();
-            assert!(sum < 0.003 * all, "{} far {far}: {sum} of {all} m2: {bad:?}", o.name);
+            if sum >= 0.003 * all {
+                wrong.push(format!("{} far {far}, {w} {c} {r}: {sum} of {all} m2: {bad:?}", o.name));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 fn bounds(o: &VehicleObject) -> (P3, P3) {
@@ -350,22 +358,86 @@ fn no_coplanar_faces_between_parts() {
     }
 }
 
-/// The front wheels steer 30 degrees at the default sliders without going
-/// through the wheel wells.
+/// The front wheels steer 30 degrees either way about their pivots, at any
+/// wheel size, near and far, without going through the wheel wells.
 #[test]
 fn wheels_have_room_to_steer() {
-    let v = vehicle(&VehicleParams::default()).unwrap();
-    let l = lay(&VehicleParams::default());
-    let deep = l.s.half - l.s.wheel_w - 0.17;
-    let (lo, hi) = bounds(&v[1]);
-    let c = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
     let (s, k) = shell::sincos(30f32.to_radians());
-    for p in &v[1].positions {
-        let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
-        for s in [s, -s] {
-            let x = c[0] + d[0] * k + d[2] * s;
-            assert!(x > deep, "tyre at {x}, well at {deep}");
+    for w in [VEHICLE_WHEEL[0], 1.0, 1.1, 1.2, VEHICLE_WHEEL[1]] {
+        for far in [false, true] {
+            let p = VehicleParams {
+                far,
+                ..with(VehicleStyle::Car, w, 1.0, 1.0)
+            };
+            let v = vehicle(&p).unwrap();
+            let deep = lay(&p).well();
+            // The wall is where the built well has it.
+            let well = v[0].tags.iter().position(|t| *t == "wheel_wells").unwrap();
+            let wall = v[0]
+                .faces
+                .iter()
+                .zip(&v[0].face_tag)
+                .filter(|(_, &t)| usize::from(t) == well)
+                .flat_map(|(f, _)| f.iter().map(|&i| v[0].positions[i as usize][0].abs()))
+                .fold(f32::MAX, f32::min);
+            assert!((wall - deep).abs() < 1e-5, "{wall} {deep}");
+            for (o, side) in [(&v[1], 1.0), (&v[2], -1.0)] {
+                let c = o.pivot;
+                for q in &o.positions {
+                    let d = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
+                    for s in [s, -s] {
+                        let x = side * (c[0] + d[0] * k + d[2] * s);
+                        assert!(x > deep, "wheel_size {w} far {far}: tyre at {x}, well at {deep}");
+                    }
+                }
+            }
         }
+    }
+}
+
+/// The pivots are the same near and far, to the last bit, and lie on the
+/// axles: a wheel turned about its pivot runs true.
+#[test]
+fn wheels_run_true_about_their_pivots() {
+    for (w, r) in [(0.75, 0.7), (1.0, 1.0), (1.35, 2.5)] {
+        let near = VehicleParams {
+            length: Some(3.1),
+            center: [5.0, 0.5, -2.0],
+            ..with(VehicleStyle::Car, w, 1.0, r)
+        };
+        let far = VehicleParams {
+            far: true,
+            ..near.clone()
+        };
+        let (a, b) = (vehicle(&near).unwrap(), vehicle(&far).unwrap());
+        assert_eq!(a[0].pivot, near.center);
+        for (o, f) in a.iter().zip(&b) {
+            assert_eq!(o.pivot.map(f32::to_bits), f.pivot.map(f32::to_bits), "{}", o.name);
+        }
+        for o in a[1..].iter().chain(&b[1..]) {
+            // Every reach across the axle is matched on the other side.
+            let (lo, hi) = bounds(o);
+            for k in [1, 2] {
+                assert!((0.5 * (lo[k] + hi[k]) - o.pivot[k]).abs() < 1e-3, "{} {k}", o.name);
+            }
+            assert!((0.5 * (lo[0] + hi[0]) - o.pivot[0]).abs() < 0.01, "{}", o.name);
+        }
+    }
+}
+
+/// `lowest_vehicle_ride` is where the body stops coming down.
+#[test]
+fn the_lowest_ride_is_the_lowest() {
+    for (w, held) in [(0.75, true), (0.85, true), (0.92, false), (1.0, false), (1.35, false)] {
+        let at = |r: f32| {
+            let p = with(VehicleStyle::Car, w, 1.0, r);
+            (lay(&p).lift, lowest_vehicle_ride(&p))
+        };
+        let low = at(1.0).1;
+        assert_eq!(low > VEHICLE_RIDE[0], held, "{w}: {low}");
+        assert!(low <= 0.82, "{w}: {low}");
+        assert!((at(low).0 - at(VEHICLE_RIDE[0]).0).abs() < 1e-6, "{w}");
+        assert!(at(low + 0.02).0 > at(low).0 + 1e-3, "{w}");
     }
 }
 

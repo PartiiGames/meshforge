@@ -456,7 +456,7 @@ fn frame(b: &mut Builder, outline: &[[f32; 2]], hx: f32, h: f32, w: f32, z0: f32
         [c[0] + k * (n0[0] + n1[0]), c[1] + k * (n0[1] + n1[1])]
     };
     let ch = (0.25 * w).min(0.3 * (z1 - z0));
-    let sec = [
+    let all = [
         (0.0, z0),
         (0.0, z1 - ch),
         (ch, z1),
@@ -464,10 +464,12 @@ fn frame(b: &mut Builder, outline: &[[f32; 2]], hx: f32, h: f32, w: f32, z0: f32
         (w, z1 - ch),
         (w, z0),
     ];
+    let square = [(0.0, z0), (0.0, z1), (w, z1), (w, z0)];
+    let sec = if b.far { &square[..] } else { &all[..] };
     let m = sec.len();
     let mut pts = Vec::with_capacity(n * m);
     for i in 0..n {
-        for &(o, z) in &sec {
+        for &(o, z) in sec {
             let q = inset(i, o);
             pts.push([q[0], q[1], z]);
         }
@@ -518,17 +520,28 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             b.part(&["rim"], METAL);
             let m = b.mark();
             let z1 = -hz + 1.3 * bt;
+            let band = [
+                [0.87, -hz],
+                [0.985, -hz],
+                [1.0, -hz + 0.25 * bt],
+                [1.0, z1 - 0.3 * bt],
+                [0.975, z1],
+                [0.89, z1],
+                [0.87, z1 - 0.2 * bt],
+            ];
+            let square = [[0.87, -hz], [1.0, -hz], [0.99, z1], [0.88, z1]];
+            // Its chamfer catches the light, where there is room for it.
+            let caught = [
+                [0.87, -hz],
+                [1.0, -hz],
+                [1.0, z1 - 0.3 * bt],
+                [0.975, z1],
+                [0.88, z1],
+            ];
+            let simple = if seg < 32 { &square[..] } else { &caught[..] };
             b.lathe(
-                &[
-                    [0.87, -hz],
-                    [0.985, -hz],
-                    [1.0, -hz + 0.25 * bt],
-                    [1.0, z1 - 0.3 * bt],
-                    [0.975, z1],
-                    [0.89, z1],
-                    [0.87, z1 - 0.2 * bt],
-                ],
-                seg,
+                if b.far { simple } else { &band[..] },
+                if b.far { seg.min(16) } else { seg },
                 true,
                 0.0,
                 0.0,
@@ -624,6 +637,29 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     let l = hz - z0;
     b.part(&["boss"], METAL);
     let m = b.mark();
+    if b.far {
+        let f0 = b.face_mark();
+        let dome = [
+            [1.3, 0.0],
+            [1.3, 0.38],
+            [0.97, 0.44],
+            [0.68, 0.84],
+            [0.18, 1.0],
+        ];
+        b.lathe(
+            &dome.map(|q| [q[0] * rb, z0 + q[1] * l]),
+            (seg / 4).clamp(6, 8),
+            false,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+        );
+        face_front(b, m, yc);
+        // Lit as the round dome it stands for.
+        b.lit_from(f0, [0.0, yc, hz - 1.2 * rb]);
+        return Ok(());
+    }
     b.lathe(
         &[
             // A flange, then a dome.

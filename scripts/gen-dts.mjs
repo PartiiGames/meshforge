@@ -35,11 +35,13 @@ function tsType(f, indent) {
     case 'bool': return 'boolean';
     case 'number[2]': return '[number, number]';
     case 'number[3]': return 'Vec3';
+    case 'number[4]': return '[number, number, number, number]';
     case 'number[3|4]': return 'Vec3 | [number, number, number, number]';
     case 'number[3|4][]': return 'Array<Vec3 | [number, number, number, number]>';
     case 'int[]': return 'number[]';
     case 'int[2]': return '[number, number]';
     case 'int[2][]': return 'Array<[number, number]>';
+    case 'int[][2]': return '[number[], number[]]';
     case 'int[3]': return '[number, number, number]';
     case 'lattice_point[]': return 'Array<{ index: [number, number, number]; offset?: Vec3; position?: Vec3 }>';
     case 'number[2][]': return 'Array<[number, number]>';
@@ -216,9 +218,9 @@ const API = `declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.5.0". */
+    /** The release (the folder in the URL), e.g. "0.6.0". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.5.0". */
+    /** The meshforge crate version inside it, e.g. "0.6.0". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -427,7 +429,7 @@ const API = `declare module "meshforge" {
     others?: { collider: number; error: MeshforgeError }[];
   }
 
-  /** The release version, e.g. "0.5.0" (null in a source checkout). */
+  /** The release version, e.g. "0.6.0" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from \`src\`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */

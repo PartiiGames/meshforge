@@ -140,25 +140,27 @@ impl AssetKind {
     /// `rotate_deg`, `name`).
     pub fn fields(self) -> &'static [&'static str] {
         match self {
-            AssetKind::Chair => &["seat_height", "back", "arms"],
-            AssetKind::Table => &["shape", "apron", "segments"],
-            AssetKind::Barrel => &["hoops", "bulge", "segments"],
-            AssetKind::Crate => &["braces"],
-            AssetKind::House => &["floors", "roof", "door", "windows", "chimney"],
-            AssetKind::Fence => &["panels", "pickets"],
-            AssetKind::LampPost | AssetKind::Sword => &["segments"],
+            AssetKind::Chair => &["seat_height", "back", "arms", "far"],
+            AssetKind::Table => &["shape", "apron", "segments", "far"],
+            AssetKind::Barrel => &["hoops", "bulge", "segments", "far"],
+            AssetKind::Crate => &["braces", "far"],
+            AssetKind::House => &["floors", "roof", "door", "windows", "chimney", "far"],
+            AssetKind::Fence => &["panels", "pickets", "far"],
+            AssetKind::LampPost => &["segments", "far"],
+            AssetKind::Sword => &["segments"],
             AssetKind::PotionBottle => &["fill", "segments"],
             AssetKind::Axe => &["double"],
-            AssetKind::Shield => &["shape", "segments"],
-            AssetKind::Stool => &["shape", "legs", "rungs", "segments"],
-            AssetKind::Staircase => &["steps", "rails"],
-            AssetKind::Bridge => &["rails", "arch"],
-            AssetKind::Tree => &["shape", "crowns", "seed"],
+            AssetKind::Shield => &["shape", "segments", "far"],
+            AssetKind::Stool => &["shape", "legs", "rungs", "segments", "far"],
+            AssetKind::Staircase => &["steps", "rails", "far"],
+            AssetKind::Bridge => &["rails", "arch", "far"],
+            AssetKind::Tree => &["shape", "crowns", "seed", "far"],
             AssetKind::Rock => &["pieces", "seed"],
-            AssetKind::TreasureChest => &["open"],
-            AssetKind::Lantern | AssetKind::Boat => &[],
-            AssetKind::MarketStall => &["seed"],
-            AssetKind::Well => &["segments", "seed"],
+            AssetKind::TreasureChest => &["open", "far"],
+            AssetKind::Lantern => &["far"],
+            AssetKind::Boat => &[],
+            AssetKind::MarketStall => &["seed", "far"],
+            AssetKind::Well => &["segments", "seed", "far"],
         }
     }
 
@@ -291,6 +293,13 @@ pub struct AssetParams {
     /// Treasure chest: degrees the lid is turned open, 0..=110 (default 0;
     /// `size` is the closed chest's).
     pub open: Option<f32>,
+    /// Build the version for a distance (default false): the same outline,
+    /// size and colours from about a quarter of the triangles.
+    /// The kinds that take it are built simply (flat boards, fewer steps
+    /// around; small parts, and a material only they have, left out; of the
+    /// trees only the palm); the others
+    /// look right decimated.
+    pub far: bool,
     /// Build for the textured look (default false): board tones and painted
     /// shading as vertex colours (`color0`), and tree foliage as leaf cards
     /// for the alpha-tested atlas of [`crate::texture::foliage`]. The
@@ -338,6 +347,7 @@ impl AssetParams {
         put(self.pieces.is_some(), "pieces");
         put(self.seed.is_some(), "seed");
         put(self.open.is_some(), "open");
+        put(self.far, "far");
         v
     }
 }
@@ -481,7 +491,12 @@ pub(crate) fn fmt3(v: [f32; 3]) -> String {
 
 /// The size to build: the given one, else the kind's default.
 pub(crate) fn size_of(kind: AssetKind, p: &AssetParams) -> [f32; 3] {
-    p.size.unwrap_or(kind.default_size())
+    p.size.unwrap_or(match (kind, p.shape) {
+        // A palm's crown is as wide as three quarters of its height.
+        (AssetKind::Tree, Some(AssetShape::Palm)) => [3.0, 4.0, 3.0],
+        (AssetKind::Tree, Some(AssetShape::Cone)) => [2.0, 4.0, 2.0],
+        _ => kind.default_size(),
+    })
 }
 
 /// Builds an asset.
@@ -498,6 +513,7 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
     b.weld = 2.5e-6 * big + 6e-8 * far;
     b.bevel = 0.02 * size[0].min(size[2]).min(big / 4.0).max(0.02 * big);
     b.textured = p.textured;
+    b.far = p.far;
     b.cards = p.textured && !p.solid_leaves;
     match kind {
         AssetKind::Chair => furniture::chair(&mut b, p)?,

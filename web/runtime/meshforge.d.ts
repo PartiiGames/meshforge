@@ -6,9 +6,9 @@ declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.5.0". */
+    /** The release (the folder in the URL), e.g. "0.6.0". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.5.0". */
+    /** The meshforge crate version inside it, e.g. "0.6.0". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -274,7 +274,7 @@ declare module "meshforge" {
     others?: { collider: number; error: MeshforgeError }[];
   }
 
-  /** The release version, e.g. "0.5.0" (null in a source checkout). */
+  /** The release version, e.g. "0.6.0" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from `src`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */
@@ -776,7 +776,7 @@ declare module "meshforge" {
     /** circle: one polygon, or a centre vertex and a triangle fan. Default "ngon". */
     fill?: "ngon" | "triangle_fan";
   }
-  /** Removes an object from the session (undoable).
+  /** Removes an object and its transform and shape-key keys from the session (undoable).
    *  @example {"object":"box","op":"delete_object"} */
   export interface DeleteObjectCommand {
     op: "delete_object";
@@ -792,7 +792,7 @@ declare module "meshforge" {
     /** The new name: not empty, not taken by another object (object_exists). The same name is a no-op with a warning. */
     name: string;
   }
-  /** Hides an object from export_glb and export_stl, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.
+  /** Hides an object from the exports, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.
    *  @example {"hidden":true,"object":"cutter","op":"set_visibility"} */
   export interface SetVisibilityCommand {
     op: "set_visibility";
@@ -893,7 +893,7 @@ declare module "meshforge" {
     preserve_seams?: boolean;
   }
   /** Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.
-   *  @example {"object":"box","op":"transform","pivot":"origin","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
+   *  @example {"object":"box","op":"transform","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
   export interface TransformCommand {
     op: "transform";
     /** Object name. */
@@ -912,6 +912,15 @@ declare module "meshforge" {
     scale?: number | Vec3;
     /** Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point. Default "centroid". */
     pivot?: "centroid" | "bbox_center" | "origin" | Vec3;
+    /** Proportional editing: the vertices around come along, less the further away they are: a vertex of weight 0.5 gets half the translation, scale and angles (270 degrees turn it by 135, 360 by 180). */
+    proportional?: {
+        /** Distance from the moved vertices at which the influence reaches 0 (> 0). Default 1. */
+        radius?: number;
+        /** Shape of the influence. Default "smooth". */
+        falloff?: "smooth" | "sphere" | "root" | "inverse_square" | "sharp" | "linear" | "constant";
+        /** Measure along the surface; parts that are not joined to the moved vertices stay. Default false. */
+        connected?: boolean;
+      };
   }
   /** Rounds or chamfers edges (or cuts off vertices) into strips of segments faces with corner patches. Name the target with exactly one of edges, faces (their region's border), vertices or select; default: the current selection. Selects the new faces.
    *  @example {"object":"chest","op":"bevel","segments":3,"select":{"sharper_than_deg":30},"width":0.05} */
@@ -1231,7 +1240,7 @@ declare module "meshforge" {
     /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default ["bbox","closed"]). ["counts","tags"] checks every asset's parts in one call. */
     objects?: string | string[];
     /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. shading: {flat_faces, smooth_faces, sharp_edges, custom_normals, winding_conflicts, edges (sharp, vertex id pairs)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams" | "shading">;
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams" | "shading" | "transform">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */
@@ -1247,6 +1256,8 @@ declare module "meshforge" {
     data: string;
     /** Name of a single object, or prefix (name/node) for several. Default: the node names. */
     name?: string;
+    /** Keep the file's node tree: parents, empties, cameras, lights, shared meshes (as linked duplicates; editing one leaves the others) and instances. false: one plain mesh object per mesh node, in place. A flat file (every mesh node a root, no cameras, lights or instances) reads the same either way. Default true. */
+    keep_nodes?: boolean;
   }
   /** Imports Wavefront OBJ text given as base64, as one object (quads stay quads).
    *  @example {"data":"diAwIDAgMAp2IDEgMCAwCnYgMSAxIDAKdiAwIDEgMApmIDEgMiAzIDQK","name":"quad","op":"import_obj"} */
@@ -1281,6 +1292,8 @@ declare module "meshforge" {
     max_influences?: number;
     /** Also export hidden objects (set_visibility). Default false. */
     include_hidden?: boolean;
+    /** How scatter instances are written: nodes (one node per copy, read everywhere) or gpu (EXT_mesh_gpu_instancing: one node with a table, much smaller; needs a viewer with the extension, such as three.js). The mesh is stored once in both. nodes takes at most 65536 copies. Default "nodes". */
+    instancing?: "nodes" | "gpu";
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -1322,7 +1335,7 @@ declare module "meshforge" {
     /** Inset each face on its own instead of the faces as one region. Default false. */
     individual?: boolean;
   }
-  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); deterministic on every platform.
+  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); the same seed gives the same shape on every run.
    *  @example {"noise":{"amplitude":0.08,"frequency":2,"octaves":3,"seed":7},"object":"rock","op":"displace"} */
   export interface DisplaceCommand {
     op: "displace";
@@ -1561,6 +1574,10 @@ declare module "meshforge" {
     scale?: number | Vec3;
     /** Pivot for scale and rotation. Default "centroid". */
     pivot?: "centroid" | "bbox_center" | "origin" | Vec3;
+    /** Share the source's mesh instead of copying it: stored once in memory and in glTF. Default false. */
+    linked?: boolean;
+    /** With linked: what a later edit of one of them does: all (every object sharing the mesh changes) or single_user (the edited one gets a mesh of its own). See set_linked_edit. Default "all". */
+    on_edit?: "all" | "single_user";
   }
   /** Merges two or more objects into one (parts stay separate shells and keep materials, UVs and attributes); the sources are removed unless keep_sources.
    *  @example {"name":"crates","objects":["crate","crate2"],"op":"join"} */
@@ -1870,8 +1887,10 @@ declare module "meshforge" {
     open?: number;
     /** Textured materials (small images named asset_*, shared by every asset of the session); false: flat colours. Default true. */
     textures?: boolean;
+    /** The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, axe, rock, boat and trees but the palm: decimate those. Default false. */
+    far?: boolean;
   }
-  /** A ready-made vehicle, textured, standing on y = 0 and facing +z, as five objects: body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right. Left is +x. Each wheel's node in the GLB sits at its hub: rotate it about x to roll, about y to steer. Materials: paint (its color is the vehicle's), glass, trim, lights. Body tags (new_tags; {"tag":"glass"}): body, roof, glass, window_trim, headlights, taillights, grille, plates, mirrors, handles, wipers, aerial, exhaust, axles, wheel_wells, underside, roof_rack, spoiler, spare_wheel; wheel tags: tyre, rim, brake.
+  /** A ready-made vehicle, textured, standing on y = 0 and facing +z, as five objects: body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right. Left is +x. Each wheel is a child of the body with its origin at its hub: rotate it about x to roll, about y to steer (three.js: rotation.order = 'YXZ' for both). Materials: paint (its color is the vehicle's), glass, trim, lights. Body tags (new_tags; {"tag":"glass"}): body, roof, glass, window_trim, headlights, taillights, reflectors, grille, plates, mirrors, handles, wipers, aerial, exhaust, axles, wheel_wells, underside, roof_rack, spoiler, spare_wheel; wheel tags: tyre, rim, brake.
    *  @example {"color":"blue","op":"vehicle","roof_rack":true,"style":"car"} */
   export interface VehicleCommand {
     op: "vehicle";
@@ -1889,7 +1908,7 @@ declare module "meshforge" {
     wheel_size?: number;
     /** Height of the cabin above the doors' top, a factor. Default 1. Range >= 0.7, <= 1.4. */
     cabin_height?: number;
-    /** Room under the body, a factor. Default 1. Range >= 0.7, <= 2.5. */
+    /** Room under the body, a factor; wheel_size below 0.92 stops it at up to 0.82 (warned). Default 1. Range >= 0.7, <= 2.5. */
     ride_height?: number;
     /** Picks the wheel design and the default colour. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
@@ -2617,7 +2636,7 @@ declare module "meshforge" {
     joints?: Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>;
     /** Shape key -> weight. */
     shape_keys?: Record<string, number>;
-    /** The object's transform on top of its mesh. */
+    /** The object's transform on top of its mesh, about its own origin and axes (the scene's, when it has no transform of its own; see set_origin). Set by its first key; it moves with the object. */
     transform?: {
         /** [x, y, z]. */
         translation?: Vec3;
@@ -3304,7 +3323,7 @@ declare module "meshforge" {
     /** Vertices this close to the plane count as on it (not split around). Default 0.0001. Range >= 0, <= 1000000000. */
     threshold?: number;
   }
-  /** Joins two open boundary loops (or the holes left by deleting two face regions, given as faces) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.
+  /** Joins two open boundary loops, the holes left by deleting two face regions (faces), or two open runs of border edges (chains) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first; equal loops get quads paired at the closest rotation, others triangles. cuts adds rings, which interpolation curves and profile bulges; merge welds the loops instead. Selects the band.
    *  @example {"cuts":3,"object":"sleeve","op":"bridge"} */
   export interface BridgeCommand {
     op: "bridge";
@@ -3314,10 +3333,24 @@ declare module "meshforge" {
     loops?: [number, number];
     /** Instead of loops: faces forming two regions, deleted and their holes bridged (a tunnel through a box). */
     faces?: number[];
-    /** Rings added between the loops (equal vertex counts only). Default 0. Range >= 0, <= 64. */
+    /** Instead of loops: two open runs of border edges, each as its two end vertices, or more in order to say which way round. */
+    chains?: [number[], number[]];
+    /** Rings added between the loops. Default 0. Range >= 0, <= 64. */
     cuts?: number;
-    /** Extra rotation of the pairing, in vertices (fixes a twisted band). */
+    /** Extra rotation of the pairing, in vertices (fixes a twisted band; equal loops only). */
     twist?: number;
+    /** Path of the cut rings: straight; path leaves each loop along its axis (an elbow between pipes); surface goes on along the faces beside the loops. Default "linear". */
+    interpolation?: "linear" | "path" | "surface";
+    /** How far path and surface curves swing out (1: circular arcs where they fit, 0: straight). Default 1. Range >= 0, <= 100. */
+    smoothness?: number;
+    /** Grows the cut rings by this share of their size in the middle; below 0 pinches them. Default 0. Range >= -100, <= 100. */
+    profile?: number;
+    /** How profile rises from the loops to the middle. Default "smooth". */
+    profile_shape?: "smooth" | "sphere" | "root" | "inverse_square" | "sharp" | "linear" | "constant";
+    /** Weld the two loops (equal vertex counts) instead of adding faces. Default false. */
+    merge?: boolean;
+    /** With merge: where the welded vertices go, 0 the first loop, 1 the second. Default 0.5. Range >= 0, <= 1. */
+    merge_at?: number;
   }
   /** Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, triangles (beauty: even shapes; loops inside other loops stay holes) or a fan around a new centre vertex. Corners take the UVs of the faces around. Selects the new faces.
    *  @example {"loops":[0],"mode":"triangles","object":"pot","op":"fill"} */
@@ -3345,7 +3378,7 @@ declare module "meshforge" {
     /** Shifts where the first side starts, in vertices. Default 0. */
     offset?: number;
   }
-  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.
+  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines; on an open border the border then runs past it). Selects the merged faces.
    *  @example {"faces":[0,1,2,3],"object":"floor","op":"dissolve"} */
   export interface DissolveCommand {
     op: "dissolve";
@@ -3366,6 +3399,50 @@ declare module "meshforge" {
     object: string;
     /** Faces meeting at less than this merge; vertices within it of a straight line go. Default 5. Range >= 0, <= 180. */
     angle_deg?: number;
+    /** Borders to keep: between materials, seams, sharp edges (and flat-shaded faces), UV islands. normal is accepted and always holds. */
+    delimit?: Array<"normal" | "material" | "seam" | "sharp" | "uv">;
+  }
+  /** Slides an edge loop or chain along the edges beside it without changing the topology (Blender's Edge Slide): factor 0.5 goes half way to the neighbour loop, -0.5 half way to the other. UVs, colours, weights and shape keys stay in place on the surface.
+   *  @example {"edges":[[8,9],[9,10]],"factor":0.4,"object":"arm","op":"edge_slide","toward":[0,1,0]} */
+  export interface EdgeSlideCommand {
+    op: "edge_slide";
+    /** Object name. */
+    object: string;
+    /** Edges as vertex-id pairs, forming chains or loops (at most two at a vertex). Default: the selection's (a face selection's border). */
+    edges?: Array<[number, number]>;
+    /** How far: 1 onto the neighbour loop on the positive side, -1 onto the one on the other side. Range >= -1000, <= 1000. */
+    factor: number;
+    /** The positive side is the one towards this direction. Default: left of the first edge, seen from outside. */
+    toward?: Vec3;
+    /** Keep one distance to the positive neighbour loop, so the chain takes its shape (the first edge's first vertex sets the distance). Default false. */
+    even?: boolean;
+    /** With even: follow the negative neighbour loop. Default false. */
+    flipped?: boolean;
+    /** Stop at the neighbours; false slides past them. Default true. */
+    clamp?: boolean;
+    /** Keep UVs, colours, weights and shape keys where they are on the surface. Default true. */
+    correct_uv?: boolean;
+  }
+  /** Slides vertices along one of their edges (Blender's Vertex Slide). Name the edges with toward (each vertex takes its edge pointing most that way) or as [vertex, end] pairs. UVs and other data stay in place on the surface.
+   *  @example {"factor":0.25,"object":"box","op":"vertex_slide","toward":[0,1,0],"vertices":[2]} */
+  export interface VertexSlideCommand {
+    op: "vertex_slide";
+    /** Object name. */
+    object: string;
+    /** Vertices to slide, with toward (default: the selection's). */
+    vertices?: number[];
+    /** Direction choosing each vertex's edge. */
+    toward?: Vec3;
+    /** Instead of vertices and toward: [vertex, end] pairs. */
+    edges?: Array<[number, number]>;
+    /** How far along the edge: 0.5 half way, 1 its other end. Range >= -1000, <= 1000. */
+    factor: number;
+    /** Move all the same distance: factor times the first vertex's edge length. Default false. */
+    even?: boolean;
+    /** Stay on the edges; false slides past either end. Default true. */
+    clamp?: boolean;
+    /** As in edge_slide. Default true. */
+    correct_uv?: boolean;
   }
   /** Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.
    *  @example {"object":"box","op":"shade_smooth"} */
@@ -3640,6 +3717,253 @@ declare module "meshforge" {
     /** Steps per turn (at most 4096 in all). Default 12. Range >= 1, <= 4096. */
     steps?: number;
   }
+  /** Makes objects children of another object (mesh, empty, camera or light): they follow its transforms, and export_glb writes them under its node. Cycles are refused.
+   *  @example {"objects":["wheel_l","wheel_r"],"op":"parent","to":"cart"} */
+  export interface ParentCommand {
+    op: "parent";
+    /** Child object(s). */
+    objects: string | string[];
+    /** The parent object. */
+    to: string;
+    /** true: the children stay where they are. false: their transform is read in the parent's space instead, so they move. Default true. */
+    keep_world?: boolean;
+  }
+  /** Clears the parent of objects.
+   *  @example {"objects":"wheel_l","op":"unparent"} */
+  export interface UnparentCommand {
+    op: "unparent";
+    /** Child object(s). */
+    objects: string | string[];
+    /** true: they stay where they are. false: their local transform becomes the scene one, so they move. Default true. */
+    keep_world?: boolean;
+  }
+  /** Adds an empty: a named transform without geometry, to group and pivot other objects (parent them to it).
+   *  @example {"name":"cart","op":"add_empty","translate":[0,0.5,0]} */
+  export interface AddEmptyCommand {
+    op: "add_empty";
+    /** New object name. Default: empty, made unique. */
+    name?: string;
+    /** Position. Default [0,0,0]. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. Default [0,0,0]. */
+    rotate_deg?: Vec3;
+    /** Scale. Default 1. */
+    scale?: number | Vec3;
+    /** Parent object; the transform is then relative to it. */
+    parent?: string;
+  }
+  /** Sets an object's transform; its geometry, its children and the skeletons of skinned ones move with it. Parts left out keep their value. (transform moves by an amount; this sets the result.) query include ["transform"] reads it.
+   *  @example {"object":"cart","op":"set_transform","rotate_deg":[0,90,0],"translate":[2,0,0]} */
+  export interface SetTransformCommand {
+    op: "set_transform";
+    /** Object name. */
+    object: string;
+    /** Position. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. */
+    rotate_deg?: Vec3;
+    /** Scale (not 0). */
+    scale?: number | Vec3;
+    /** Rotation as a quaternion, instead of rotate_deg. */
+    quaternion?: [number, number, number, number];
+    /** local: relative to the parent (the scene without one); world: in the scene. Default "local". */
+    space?: "local" | "world";
+  }
+  /** Moves an object's origin (the zero of its transform and its glTF node) without moving its geometry or its children.
+   *  @example {"object":"box","op":"set_origin","to":"bottom"} */
+  export interface SetOriginCommand {
+    op: "set_origin";
+    /** Object name. */
+    object: string;
+    /** A point in the scene, or centroid (mean of the vertices), bbox_center, bottom (centre of the box's underside) or world (0, 0, 0). */
+    to: "centroid" | "bbox_center" | "bottom" | "world" | Vec3;
+    /** Also set the rotation and scale to none, keeping the geometry in place (Blender's apply rotation and scale). Default false. */
+    reset_axes?: boolean;
+  }
+  /** Puts objects in a named collection, or takes them out. An object can be in several; a collection exists while it has objects. Kept in glTF node extras.
+   *  @example {"name":"props","objects":["box","tri"],"op":"collection"} */
+  export interface CollectionCommand {
+    op: "collection";
+    /** Collection name. */
+    name: string;
+    /** Object(s); "*" for all. */
+    objects: string | string[];
+    /** add or remove. Default "add". */
+    action?: "add" | "remove";
+  }
+  /** Gives linked duplicates or scatter instances an ordinary mesh of their own (instances become one mesh with every copy).
+   *  @example {"objects":"rocks","op":"make_single_user"} */
+  export interface MakeSingleUserCommand {
+    op: "make_single_user";
+    /** Object(s); "*" for all. */
+    objects: string | string[];
+  }
+  /** Sets what an edit of a linked duplicate does, for every object that shares its mesh.
+   *  @example {"object":"chair.1","on_edit":"single_user","op":"set_linked_edit"} */
+  export interface SetLinkedEditCommand {
+    op: "set_linked_edit";
+    /** Any object that shares the mesh. */
+    object: string;
+    /** all: every object sharing the mesh changes; single_user: the edited one gets a mesh of its own. */
+    on_edit: "all" | "single_user";
+  }
+  /** Scatters copies of objects over a surface (like Blender's Distribute Points on Faces + Instance on Points): random by area, or Poisson-disk with min_distance; seeded and deterministic. The result is an object of instances whose mesh is stored once (one per source, name/source, with several), or one real mesh. Copies stand on their source's origin with +Y up (see set_origin). Returns instances, the number of copies.
+   *  @example {"density":4,"min_distance":0.3,"name":"plants","objects":["rock","bush"],"on":"ground","op":"scatter","scale":[0.7,1.2]} */
+  export interface ScatterCommand {
+    op: "scatter";
+    /** Object(s) to copy; with several, each point picks one. */
+    objects: string | string[];
+    /** Surface object. */
+    on: string;
+    /** Chance of each object, in order. Default: equal. */
+    weights?: number[];
+    /** Name of the result. Default: scatter, made unique. */
+    name?: string;
+    /** How many copies (before min_distance). Range >= 0, <= 4294967295. */
+    count?: number;
+    /** Copies per square unit of (masked) surface, instead of count. Range > 0. */
+    density?: number;
+    /** No two copies closer than this (Poisson-disk; fewer than count may remain). Alone, it fills the surface. Range >= 0, <= 1000000000. */
+    min_distance?: number;
+    /** Random seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Only on these faces of the surface. */
+    faces?: number[];
+    /** Only on faces carrying this tag (top, side, cap, ... or a user tag). */
+    tag?: string;
+    /** Only on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton. */
+    vertex_group?: string;
+    /** Turns each copy's +Y to the surface normal: 0 keeps it upright, 1 stands it on the surface. Default 1. Range >= 0, <= 1. */
+    align_normal?: number;
+    /** Random turn about the copy's own up axis, degrees [min, max]. Default [0,360]. */
+    spin_deg?: [number, number];
+    /** Random tilt away from the up axis, degrees [min, max]. Default [0,0]. */
+    tilt_deg?: [number, number];
+    /** Random uniform scale [min, max]. Default [1,1]. */
+    scale?: [number, number];
+    /** Moves each copy along its up axis (negative: sunk in). Default 0. */
+    offset?: number;
+    /** instances (stored once; export_glb writes plain nodes, or a table with instancing gpu) or mesh (one real mesh). Default "instances". */
+    output?: "instances" | "mesh";
+  }
+  /** Adds a camera or changes one (parts left out keep their value). It looks along its -Z axis; look_at aims it. Kept in glTF.
+   *  @example {"fov_deg":40,"look_at":[0,0.5,0],"name":"shot","op":"set_camera","translate":[3,2,4]} */
+  export interface SetCameraCommand {
+    op: "set_camera";
+    /** An existing camera is changed, a new name adds one. Default "camera". */
+    name?: string;
+    /** Projection. Default "perspective". */
+    projection?: "perspective" | "orthographic";
+    /** Perspective: vertical field of view, over 0 and under 180. Default 50. Range >= 0, <= 180. */
+    fov_deg?: number;
+    /** Orthographic: height of the view. Default 5. Range > 0. */
+    height?: number;
+    /** Width over height. Default: the viewer's (16:9 for orthographic). Range > 0. */
+    aspect?: number;
+    /** Near plane. Default 0.1. Range >= 0, <= 1000000000. */
+    near?: number;
+    /** Far plane, over near. Default 1000. Range > 0. */
+    far?: number;
+    /** Position in the scene. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. */
+    rotate_deg?: Vec3;
+    /** Point to look at, instead of rotate_deg. */
+    look_at?: Vec3;
+  }
+  /** Adds a light or changes one (parts left out keep their value). A sun or spot shines along its -Z axis; look_at aims it. Written to glTF as KHR_lights_punctual.
+   *  @example {"intensity":300,"kind":"spot","look_at":[0,0,0],"name":"lamp","op":"set_light","translate":[0,3,0]} */
+  export interface SetLightCommand {
+    op: "set_light";
+    /** An existing light is changed, a new name adds one. Default "light". */
+    name?: string;
+    /** sun (parallel), point or spot. Default "point". */
+    kind?: "sun" | "point" | "spot";
+    /** Linear RGB, 0 to 1. Default [1,1,1]. Range >= 0, <= 1. */
+    color?: Vec3;
+    /** sun: lux (default 3); point and spot: candela (default 100). Range >= 0, <= 1000000000. */
+    intensity?: number;
+    /** point, spot: distance where the light ends. Default: no end. Range > 0. */
+    range?: number;
+    /** spot: full cone angle, over 0 up to 180. Default 45. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** spot: soft part of the cone, 0 (hard edge) to 1. Default 0.15. Range >= 0, <= 1. */
+    blend?: number;
+    /** Position in the scene. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. */
+    rotate_deg?: Vec3;
+    /** Point to shine at, instead of rotate_deg. */
+    look_at?: Vec3;
+  }
+  /** Exports objects (default all) as Wavefront OBJ, polygons kept, with UVs, normals and face tags as groups; returned base64 in file_base64 (size in file_bytes), and the material library in mtl_base64 when a face has a material (save it as mtl_name beside the OBJ).
+   *  @example {"objects":["box"],"op":"export_obj","path":"out/box.obj"} */
+  export interface ExportObjCommand {
+    op: "export_obj";
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Normals written, as in export_glb. Default "object". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
+    /** auto (and object, for objects without shading): the hard-edge angle. Default 30. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Write Z-up: (x, y, z) -> (x, -z, y). Default false. */
+    z_up?: boolean;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the OBJ there and the MTL beside it (and drops the base64). */
+    path?: string;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
+  }
+  /** Exports objects (default all) as one PLY, polygons kept, with normals, UVs and vertex colours; returned base64 in file_base64, size in file_bytes.
+   *  @example {"format":"ascii","objects":["box"],"op":"export_ply","path":"out/box.ply"} */
+  export interface ExportPlyCommand {
+    op: "export_ply";
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Normals written, as in export_glb. Default "object". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
+    /** auto (and object, for objects without shading): the hard-edge angle. Default 30. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** binary (little-endian) or ascii. Default "binary". */
+    format?: "binary" | "ascii";
+    /** Write Z-up: (x, y, z) -> (x, -z, y). Default false. */
+    z_up?: boolean;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the file there (and drops the base64). */
+    path?: string;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
+  }
+  /** Imports a PLY file (ASCII or binary of either byte order) given as base64: one object with its normals, UVs and vertex colours.
+   *  @example {"data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan","op":"import_ply"} */
+  export interface ImportPlyCommand {
+    op: "import_ply";
+    /** The file bytes. */
+    data: string;
+    /** Object name. Default: ply, made unique. */
+    name?: string;
+    /** The file is Z-up (Blender's default for PLY). Default false. */
+    z_up?: boolean;
+  }
+  /** Exports objects (default all) as a 3MF package for 3D printing: Z-up millimetres, one 3MF object each, base colours; returned base64 in file_base64, size in file_bytes. Warns about meshes that are not closed.
+   *  @example {"mm_per_unit":10,"objects":["box"],"op":"export_3mf","path":"out/box.3mf"} */
+  export interface Export3mfCommand {
+    op: "export_3mf";
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Millimetres per scene unit (1000: 1 unit is 1 metre). Default 1000. Range > 0. */
+    mm_per_unit?: number;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the file there (and drops the base64). */
+    path?: string;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -3760,6 +4084,8 @@ declare module "meshforge" {
     | GridFillCommand
     | DissolveCommand
     | LimitedDissolveCommand
+    | EdgeSlideCommand
+    | VertexSlideCommand
     | ShadeSmoothCommand
     | ShadeFlatCommand
     | ShadeAutoSmoothCommand
@@ -3776,7 +4102,22 @@ declare module "meshforge" {
     | SymmetrizeCommand
     | ConvexHullCommand
     | SpinCommand
-    | ScrewCommand;
+    | ScrewCommand
+    | ParentCommand
+    | UnparentCommand
+    | AddEmptyCommand
+    | SetTransformCommand
+    | SetOriginCommand
+    | CollectionCommand
+    | MakeSingleUserCommand
+    | SetLinkedEditCommand
+    | ScatterCommand
+    | SetCameraCommand
+    | SetLightCommand
+    | ExportObjCommand
+    | ExportPlyCommand
+    | ImportPlyCommand
+    | Export3mfCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

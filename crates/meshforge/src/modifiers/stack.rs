@@ -1842,7 +1842,7 @@ fn shrinkwrap_on_positions(
     t: Topo<'_>,
     pos: &mut [Point3],
     operand: &Operand,
-    normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+    normals: impl FnOnce(&[Point3]) -> Vec<Vec3> + Send,
 ) -> Result<(ModifierOutput, bool), String> {
     let mut strip = false;
     let out = shrinkwrap_stage(kind, operand, |target, o, name, out| {
@@ -1865,7 +1865,7 @@ fn shrinkwrap_on_positions(
     _t: Topo<'_>,
     _pos: &mut [Point3],
     _operand: &Operand,
-    _normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+    _normals: impl FnOnce(&[Point3]) -> Vec<Vec3> + Send,
 ) -> Result<(ModifierOutput, bool), String> {
     Err("shrinkwrap modifiers need one of meshforge's `cloth`, `command`, `weights`, `boolean` or `decimate` features (for the closest-point queries)".into())
 }

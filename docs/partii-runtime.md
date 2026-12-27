@@ -3,13 +3,53 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.5.0**.
+This page documents **meshforge 0.6.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.6.0 (upgrading from 0.5.0)
+
+From an older version, read every "Changes in ..." part from yours up.
+
+New: cloth frame by frame on a moving body (`meshforge.cloth()`, and
+`meshforge-cloth.js`, a small cloth-only build), garments sewn from
+patterns (`meshforge.garment()`, `garment`), shape keys and animation
+(`shape_key_*`, `keyframe`, `sample_action`; morph targets and animations
+in glTF), mesh editing (`bisect`, `bridge`, `fill`, `grid_fill`,
+`dissolve`, `limited_dissolve`, `smooth`, `separate`, `triangulate`,
+`tris_to_quads`, `symmetrize`, `convex_hull`, `spin`, `screw`), shading
+(`shade_*`, `mark_sharp`, `weighted_normals`, `set_normals`, ...), nine
+more modifiers (`boolean`, `shrinkwrap`, `wireframe`, `simple_deform`,
+`lattice`, `wave`, `weld`, `smooth`, `cast`), weight editing (`weights_*`,
+`vertex_group_*`), `set_visibility`, and `ico_sphere` and `circle`
+primitives. `preview`, `check` and `make` are commands of the CLI, not of
+the runtime. No command, field or JavaScript name was removed. What can
+break a 0.5.0 game:
+
+* **Bigger download:** the full wasm is about 2.1 MB gzip (5.9 MB; 0.5.0:
+  1.6 MB gzip, 5.0 MB). The weights-only one is about 0.29 MB gzip (0.31
+  before), the cloth-only one about 0.31 MB.
+* **glTF morph targets are imported** as shape keys, and animations as
+  actions; both were ignored. A model with them exports them again
+  (`export_glb` `animations: false` leaves the actions out), and a file
+  with more than 256 targets on a primitive is refused.
+* **Cloth stops at rest by another test:** `cloth_simulate` with
+  `until_rest: true` (the default) can stop on a different frame, with
+  slightly different positions. For a fixed length set `frames` and
+  `until_rest: false`.
+* **Normals default to `object`** in `export_glb`, `exportGlb` and
+  `meshData`: the object's own shading. An object no shading command
+  touched looks as before (`auto`).
+* **`export_glb` warns** when it writes only the 4 largest joint influences
+  of a vertex that has more. `max_influences: 8` writes up to 8.
+* **A boolean over its work limit** is refused before or during the
+  intersection, not after it, with the same `budget_exceeded`.
+* **The `asset` bridge** has another shape: its planks rest on the beams.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.6.0"`.
 
 ## Changes in 0.5.0 (upgrading from 0.4.0)
 
@@ -24,9 +64,12 @@ maps on materials (`set_material` textures, `load_image`), vertex colours
 whole props in one call (`asset`). What can break a 0.4.0 game:
 
 * **`uv_unwrap` default layouts changed:** the default `quality`,
-  `standard`, is faster and cuts charts differently, so UVs made with the
-  default differ from 0.4.0. `quality: "high"` gives the 0.4.0 charts,
-  flattening and packing.
+  `standard`, is faster than `high` and cuts charts differently, so UVs made with the
+  default differ from 0.4.0. `quality: "high"` gives the 0.4.0 layout.
+  That is not always the 0.3.1 layout, because 0.4.0 changed the packer: in
+  our check a cylinder kept its 0.3.1 layout and a torus did not. If a
+  0.3.1 game has a texture painted for a layout made at run time, keep the
+  finished `.glb` with its UVs, or stay on 0.3.1.
 * **Coordinate limit:** sizes, radii, distances, offsets, scales and
   positions must be within ±1e9 (`invalid_argument` naming the field), and
   a command whose result would put a coordinate outside ±1e9 or make one
@@ -35,7 +78,7 @@ whole props in one call (`asset`). What can break a 0.4.0 game:
   with `reply: "brief"`; runtime replies stay full by default).
 * **Bigger download:** texture generation adds about 67 KB gzip to the
   full wasm.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.5.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.5.0"`.
 
 ## Changes in 0.4.0 (upgrading from 0.3.1)
 
@@ -53,6 +96,8 @@ arrays). What can break a 0.3.1 game:
   object/skeleton listing.
 * **Brief `query` replies are leaner:** `counts` drops `edges`, and a
   `bbox` already in that reply's `objects` summary is left out.
+* **`uv_unwrap` packing changed** for wide margins and many charts, and
+  some layouts differ from 0.3.1 (a torus in our check).
 * **Limits:** `create_text` `size`/`depth` must be 0.0001 to 10000;
   bevel `width` 0 to 1000000.
 * **`revolve`** reads a profile whose last point repeats the first as
@@ -93,7 +138,7 @@ New ops: see "New in 0.3.0". What can break a 0.2.0 game:
   still works; a bad selector (no key, two keys, `all: false`) now fails
   with `parse` (was `invalid_argument`), `field` `"select"`. Fix: type
   selectors as `EdgeSelector` and handle `parse`.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.3.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.3.0"`.
 * **Bigger download:** the full wasm is 1.09 MB gzip (0.2.0: 892 KB); load it once at start-up.
 * **Runtime replies stay full** (only CLI batches went brief; see "Short replies"),
   with one exception: a parse error leaves out `detail` (the parser's text)
@@ -123,22 +168,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.5.0):
+the Rust crate inside, the same for 0.6.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.5.0" "0.5.0"
-console.log(meshforge.version === "0.5.0"); // true
+console.log(info.version, info.crateVersion); // "0.6.0" "0.6.0"
+console.log(meshforge.version === "0.6.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.6.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.6.0/meshforge-weights.js"
 ```
 
 ### If init fails
@@ -295,6 +340,10 @@ not. All fields: `meshforge.schema()` or `docs/command-api.md`.
 | `create_text` | 3D letters | `text`, `size`, `depth`, `bevel`, `align`, `font`, `per_glyph` |
 | `load_font` | a TrueType font | `name`, `data` (base64) |
 | `import_stl` / `export_stl` | STL (base64) | `data` / `objects`, `z_up` |
+| `export_obj` / `export_ply` / `import_ply` / `export_3mf` | other files (base64) | `objects`, `z_up`, `mm_per_unit` / `data` |
+| `parent` / `add_empty` / `set_transform` / `set_origin` / `collection` | scene graph | `objects`, `to`, `translate`, `rotate_deg`, `scale` |
+| `scatter` | copies over a surface | `objects`, `on`, `count`, `density`, `min_distance`, `seed` |
+| `set_camera` / `set_light` | cameras and lights for glTF | `translate`, `look_at`, `fov_deg` / `kind`, `intensity` |
 | `checkpoint` / `restore` / `list_checkpoints` / `drop_checkpoint` | save points | `name` |
 
 The examples below run in one session with phone budgets.

@@ -47,10 +47,11 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Primitives | ico sphere (subdivisions), circle (n-gon or triangle fan fill; no wire-only circle: meshes hold faces) | works |
 | Mesh editing | extrude, inset, bevel (edges, vertices), loop cut, subdivide, mirror, merge by distance, delete faces, solidify, displace | works |
 | Mesh editing | bisect (plane cut, clear inner/outer, fill), fill (n-gon / beauty triangles / fan; each rim of an open tube gets its own cap), grid fill (span, offset); UVs carried onto new faces | works |
-| Mesh editing | bridge edge loops: closed boundary loops, or two face regions (tunnels), with cuts and twist. Gaps: open edge chains, merge, and the profile / smoothness options | partial |
-| Mesh editing | dissolve faces / edges / vertices, limited dissolve (angle). Gaps: dissolve_verts skips boundary vertices with 3 or more edges; no delimit options (normal, material, seam, sharp, UV) | partial |
+| Mesh editing | bridge edge loops: closed boundary loops, open edge chains, or two face regions (tunnels); cuts, twist, merge, interpolation (linear, path, surface) with smoothness, profile factor and shape (path curves are circular arcs where they fit, closer to a true bend than Blender's) | works |
+| Mesh editing | dissolve faces / edges / vertices (border vertices too), limited dissolve (angle; delimit by normal, material, seam, sharp, UV) | works |
 | Mesh editing | smooth vertices (factor, repeat, axes, pin boundary, preserve volume, Taubin), separate (selected, loose parts, material), triangulate (quad and n-gon methods) / tris to quads (thresholds, seam / sharp / material / UV / colour delimits), symmetrize, convex hull (exact), spin / screw (on faces; no wire-edge profiles; right-handed angle, the opposite sign of Blender's Spin) | works |
-| Mesh editing | knife (project), edge/vertex slide, proportional editing | missing |
+| Mesh editing | knife, knife project | missing |
+| Mesh editing | edge slide and vertex slide (factor, even, flipped, clamp, correct UVs), proportional editing (radius; smooth, sphere, root, inverse square, sharp, linear, constant; connected only) | works (no random falloff) |
 | Booleans | union, difference, intersection (exact, watertight) | works |
 | Shapes | sweep, pipe, revolve (lathe), loft, helix, thread, 3D text (TTF) | works |
 | Curves | Bezier / NURBS curves with bevel and extrude; text on curve | missing |
@@ -63,7 +64,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Retopology | quad remesh for scans and AI meshes | missing |
 | Sculpt | brushes, multires | missing |
 | Procedural | parametric props in one call: chair, table, stool, barrel, crate, house, fence, lamp post, staircase, bridge, potion bottle, sword, axe, shield, seeded tree and rock (no Blender built-in) | works |
-| Procedural | scatter points on surfaces, instancing, linked duplicates | missing |
+| Procedural | scatter copies on a surface (random by area, Poisson-disk; seeded; density from vertex groups, tags or a selection; align to normal, spin, tilt, scale ranges; several sources with weights) as instances or one real mesh; linked duplicates (one mesh in memory and in glTF; an edit changes all or makes a single user) | works (no node graph: one command; previews and polygon files write every copy out, within the face budget; moving large hierarchies is slower than Blender: 0.81x with linked meshes, 0.35x with own ones) |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | shape keys: add (basis, mix, from another object), value / slider / mute / relative-to, apply, remove, mirror by position | works |
 | Rigging | weight editing: normalize all (with locked joints), limit total, clean (keep single), smooth (all joints or one group, within a selection); vertex groups by hand: assign (replace / add / subtract), remove from, remove; weight layers (groups no joint deforms): add, rename, assign, smooth, clean, remove; binding an unskinned prop to one joint | works |
@@ -75,9 +76,9 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Physics | rigid bodies (settle props), soft bodies | missing |
 | Placement | place on surface, align, contact / floating checks, shrinkwrap, snap | works |
 | Scene | per-object hide from export (render visibility: `set_visibility`; hidden cutters stay boolean operands; `include_hidden` on export) | works (no separate viewport flag: viewers choose) |
-| Scene | hierarchy / parenting, collections, empties, cameras and lights in export | missing |
-| Files | glTF / OBJ / STL import; glTF / STL export | works |
-| Files | OBJ / PLY / 3MF export; FBX (open readers only); USD | missing |
+| Scene | parenting (keep transform or not, cycles refused), empties, local and world transforms, origins, collections (flat, not nested), cameras and lights; kept in glTF export and import | works (skinned objects and objects with an animated transform are exported as roots, in place; an animated scatter set that was stretched loses its copies' shear in the file; hair has no transform) |
+| Files | glTF / OBJ / STL / PLY import; glTF (with `KHR_lights_punctual`, `EXT_mesh_gpu_instancing`), OBJ + MTL, PLY, STL, 3MF export | works (OBJ import reads no materials; OBJ, PLY and 3MF exports hold plain colours, no textures; PLY export takes twice as long as Blender's) |
+| Files | FBX (open readers only); USD | missing |
 | Session | undo/redo, checkpoints, tags, named selectors, budgets | works |
 | Browser | the same commands as WebAssembly, CPU only | works |
 

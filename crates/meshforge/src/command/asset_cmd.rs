@@ -49,6 +49,7 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
         seed,
         open,
         textures,
+        far,
         ..
     } = cmd
     else {
@@ -122,6 +123,7 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
             open: *open,
             textured: cfg!(feature = "texgen") && textures.unwrap_or(true),
             solid_leaves: false,
+            far: far.unwrap_or(false),
         },
     ))
 }

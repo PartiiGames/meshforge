@@ -393,14 +393,26 @@ fn sweep_sizes_and_parameters() {
         ),
         (Rock, vec![d.clone()]),
     ]);
-    for (_, ps) in &mut variants {
-        let more: Vec<AssetParams> = ps
+    for (k, ps) in &mut variants {
+        let mut more: Vec<AssetParams> = ps
             .iter()
             .map(|p| AssetParams {
                 textured: true,
                 ..p.clone()
             })
             .collect();
+        if k.fields().contains(&"far") {
+            let own = |p: &&AssetParams| *k != Tree || p.shape == Some(AssetShape::Palm);
+            let far: Vec<AssetParams> = more
+                .iter()
+                .filter(own)
+                .map(|p| AssetParams {
+                    far: true,
+                    ..p.clone()
+                })
+                .collect();
+            more.extend(far);
+        }
         ps.extend(more);
     }
     let sizes: [Option<[f32; 3]>; 9] = [
@@ -472,6 +484,61 @@ fn sweep_sizes_and_parameters() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// The version for a distance costs at most a quarter (or 300 triangles),
+/// has the model's parts and materials and nothing else, and its boxes and
+/// posts are as large.
+#[test]
+fn far_versions_are_the_same_prop_for_a_quarter() {
+    for kind in AssetKind::ALL {
+        let p = AssetParams {
+            textured: true,
+            ..AssetParams::default()
+        };
+        // Of the trees only the palm has one.
+        let p = AssetParams {
+            shape: (kind == AssetKind::Tree).then_some(AssetShape::Palm),
+            ..p
+        };
+        let far = AssetParams {
+            far: true,
+            ..p.clone()
+        };
+        if !kind.fields().contains(&"far") {
+            assert_eq!(asset(kind, &far).unwrap_err().field, "far");
+            continue;
+        }
+        let (a, b) = (asset(kind, &p).unwrap(), asset(kind, &far).unwrap());
+        check(&b);
+        fits(kind, &far, &b);
+        no_zero_area_faces(&b, kind.name());
+        let most = (tris(&a) / 4).max(300);
+        println!(
+            "{}: {} of {}, limit {most}",
+            kind.name(),
+            tris(&b),
+            tris(&a)
+        );
+        assert!(tris(&b) <= most, "{kind:?}: {} of {most}", tris(&b));
+        let sorted = |o: &AssetOutput| {
+            let mut t = o.tags.clone();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(sorted(&a), sorted(&b), "{kind:?}");
+        for m in &b.materials {
+            assert!(a.materials.contains(m), "{kind:?}: {}", m.name);
+        }
+        // The house's only metal is on small parts of the door.
+        let left_out: &[&str] = match kind {
+            AssetKind::House => &["metal"],
+            _ => &[],
+        };
+        let gone = a.materials.iter().filter(|m| !b.materials.contains(m));
+        let gone: Vec<&str> = gone.map(|m| m.name).collect();
+        assert_eq!(gone, left_out, "{kind:?}");
+    }
 }
 
 #[test]

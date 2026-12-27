@@ -575,7 +575,9 @@ Council 3: ours vs Blender 44–3; vs hlab plain 22–24, correctives on 21–25
 
 `auto_weights`, `auto_weights_with` and `transfer_weights` give bit-identical
 output across runs, across rayon pools of 1, 2, 4 and 8 threads, with rayon
-off (`--no-default-features --features weights`), and on wasm32 vs native.
+off (`--no-default-features --features weights`), and on wasm32 vs native
+x86-64 (the platforms the hashes are measured on; on others, ARM included,
+the last bits can differ).
 `tests/determinism.rs` hashes the full output (FNV-1a over joints, weight
 bits and `weights8`) on synthetic meshes and on the CC0 body (phone, game,
 full, `ShoulderStyle::Hlab`, and transfers onto the CC0 shorts and top),

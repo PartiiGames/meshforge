@@ -158,13 +158,34 @@ pub(super) struct Lay {
 /// Room between tyre and arch.
 const GAP: f32 = 0.055;
 
+/// How much of the body's height over the ground `ride_height` scales, and
+/// how far the body may come down, both as shares of that height.
+const RIDE: f32 = 0.85;
+const LOWEST: f32 = -0.58;
+
 impl Lay {
+    /// How far a wheel size alone lifts the body.
+    fn grow(s: &Style, wheel: f32) -> f32 {
+        (2.0 * (s.wheel_r * wheel - s.wheel_r)).max(-0.42 * s.floor)
+    }
+
+    /// The ride height below which the body comes no lower.
+    pub fn lowest_ride(s: &Style, wheel: f32) -> f32 {
+        1.0 + (LOWEST - Lay::grow(s, wheel) / s.floor) / RIDE
+    }
+
+    /// Inner wall of the wheel wells, `x`: larger wheels need more room to
+    /// steer.
+    pub fn well(&self) -> f32 {
+        self.s.half - self.s.wheel_w - 0.17 - (0.5 * (self.r - self.s.wheel_r)).max(0.0)
+    }
+
     pub fn new(s: Style, k: Sliders, far: bool) -> Lay {
         let r = s.wheel_r * k.wheel;
         // A larger wheel lifts the body so the arch top stays where it is;
         // a smaller one lowers it a little and the arch comes down too.
-        let grow = (2.0 * (r - s.wheel_r)).max(-0.42 * s.floor);
-        let lift = (grow + (k.ride - 1.0) * s.floor * 0.85).max(-0.58 * s.floor);
+        let grow = Lay::grow(&s, k.wheel);
+        let lift = (grow + (k.ride - 1.0) * s.floor * RIDE).max(LOWEST * s.floor);
         Lay {
             r,
             hub_y: r,

@@ -1,11 +1,11 @@
 //! Reading model files: into a command `Session` (through the JSON API's
-//! `import_gltf` / `import_obj` / `import_stl`), or into a `Scene` for the
+//! `import_gltf` / `import_obj` / `import_stl` / `import_ply`), or into a `Scene` for the
 //! weights tools.
 
 use crate::b64;
 use crate::error::{read_file, CliError, CliResult, Exit};
 use meshforge::command::Session;
-use meshforge::io::{gltf, obj, stl};
+use meshforge::io::{gltf, obj, ply, stl};
 use meshforge::Scene;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -15,6 +15,7 @@ pub enum Format {
     Glb,
     Gltf,
     Obj,
+    Ply,
     Stl,
 }
 
@@ -24,6 +25,7 @@ impl Format {
             Format::Glb => "glb",
             Format::Gltf => "gltf",
             Format::Obj => "obj",
+            Format::Ply => "ply",
             Format::Stl => "stl",
         }
     }
@@ -45,6 +47,7 @@ pub fn detect(path: &str, bytes: &[u8]) -> CliResult<Format> {
         .hint("re-export it as binary glTF 2.0 (.glb), or rename it if it is really .gltf/.obj")),
         "gltf" => Ok(Format::Gltf),
         "obj" => Ok(Format::Obj),
+        "ply" => Ok(Format::Ply),
         "stl" => Ok(Format::Stl),
         _ => {
             let head = bytes.iter().find(|b| !b.is_ascii_whitespace());
@@ -53,7 +56,7 @@ pub fn detect(path: &str, bytes: &[u8]) -> CliResult<Format> {
             } else {
                 Err(
                     CliError::io(format!("cannot tell the format of '{path}'")).hint(
-                        "meshforge reads .glb, .gltf, .obj and .stl files; use one of those extensions",
+                        "meshforge reads .glb, .gltf, .obj, .ply and .stl files; use one of those extensions",
                     ),
                 )
             }
@@ -200,6 +203,9 @@ pub fn import_command(file: &ModelFile, name: &str, explicit: bool) -> Value {
     if file.format == Format::Obj {
         return json!({"op": "import_obj", "data": b64::encode(&file.bytes), "name": name});
     }
+    if file.format == Format::Ply {
+        return json!({"op": "import_ply", "data": b64::encode(&file.bytes), "name": name});
+    }
     if file.format == Format::Stl {
         return json!({"op": "import_stl", "data": b64::encode(&file.bytes), "name": name});
     }
@@ -213,6 +219,18 @@ pub fn import_command(file: &ModelFile, name: &str, explicit: bool) -> Value {
 /// result object (`created_objects`, `warnings`, ...).
 pub fn load_into(session: &mut Session, file: &ModelFile, name: &str) -> CliResult<Value> {
     let cmd = import_command(file, name, false);
+    import_with(session, file, &cmd)
+}
+
+/// As [`load_into`], for a model this tool wrote: in a node tree every
+/// object keeps the name of its node, also when only one has a mesh.
+pub fn load_own(session: &mut Session, file: &ModelFile, name: &str) -> CliResult<Value> {
+    let tree = gltf::outline(&file.bytes).is_ok_and(|o| o.tree);
+    let cmd = if tree {
+        json!({"op": "import_gltf", "data": b64::encode(&file.bytes)})
+    } else {
+        import_command(file, name, false)
+    };
     import_with(session, file, &cmd)
 }
 
@@ -243,6 +261,7 @@ pub fn import_with(session: &mut Session, file: &ModelFile, cmd: &Value) -> CliR
         }
         _ => CliError::io(format!("cannot import '{path}': {msg}")).hint(match file.format {
             Format::Obj => "check the file is Wavefront OBJ text with 'v' and 'f' lines",
+            Format::Ply => "check the file is ASCII or binary PLY with a vertex and a face element",
             Format::Stl => "check the file is a binary or ASCII STL ('solid ... facet ... endsolid')",
             _ => "check the file is valid glTF 2.0 with triangle meshes (run 'meshforge validate' on it)",
         }),
@@ -253,7 +272,7 @@ pub fn import_with(session: &mut Session, file: &ModelFile, cmd: &Value) -> CliR
 /// (materials, morph targets, animations).
 pub fn gltf_doc(file: &ModelFile) -> Option<Value> {
     let b = &file.bytes;
-    if matches!(file.format, Format::Obj | Format::Stl) {
+    if matches!(file.format, Format::Obj | Format::Ply | Format::Stl) {
         return None;
     }
     if !b.starts_with(b"glTF") {
@@ -278,6 +297,23 @@ pub fn load_scene(file: &ModelFile) -> CliResult<(Scene, Vec<gltf::ImportStats>)
             let (mesh, rep) = obj::import_obj_with_report(&file.bytes).map_err(|e| {
                 CliError::io(format!("cannot import '{path}': {e}"))
                     .hint("check the file is Wavefront OBJ text with 'v' and 'f' lines")
+            })?;
+            let name = stem(path);
+            let st = gltf::ImportStats {
+                name: name.clone(),
+                source_vertices: mesh.num_vertices(),
+                source_triangles: mesh.to_triangles().len(),
+                welded_vertices: 0,
+                dropped_faces: rep.dropped_faces.len(),
+                split_vertices: rep.split_vertices,
+                nonmanifold_edges: rep.nonmanifold_edges,
+            };
+            Ok((Scene::from_mesh(&name, mesh), vec![st]))
+        }
+        Format::Ply => {
+            let (mesh, rep) = ply::import_ply(&file.bytes, false).map_err(|e| {
+                CliError::io(format!("cannot import '{path}': {e}"))
+                    .hint("check the file is ASCII or binary PLY with a vertex and a face element")
             })?;
             let name = stem(path);
             let st = gltf::ImportStats {

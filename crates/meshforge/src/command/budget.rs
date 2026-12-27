@@ -65,6 +65,7 @@
 
 use super::types::{Command, CommandError, PrimitiveKind};
 use super::Session;
+use std::sync::Arc;
 use crate::{FaceId, Mesh, VertId};
 
 /// Default `max_faces`.
@@ -877,6 +878,25 @@ impl Session {
                     .field("layers")
                     .hint("fewer layers, fins false, or a coarser mesh"),
             ),
+            // Scene graph: transforms, links and cameras add no faces.
+            // `make_single_user` and `scatter` with output mesh check the
+            // exact count themselves, before building; `import_ply` its
+            // header's.
+            Command::Parent { .. }
+            | Command::Unparent { .. }
+            | Command::AddEmpty { .. }
+            | Command::SetTransform { .. }
+            | Command::SetOrigin { .. }
+            | Command::Collection { .. }
+            | Command::MakeSingleUser { .. }
+            | Command::SetLinkedEdit { .. }
+            | Command::Scatter { .. }
+            | Command::SetCamera { .. }
+            | Command::SetLight { .. }
+            | Command::ExportObj { .. }
+            | Command::ExportPly { .. }
+            | Command::Export3mf { .. }
+            | Command::ImportPly { .. } => None,
             // Seams and pins change flags only.
             Command::MarkSeam { .. } | Command::UvPin { .. } => None,
             // Shading: flags or normals only.
@@ -959,6 +979,23 @@ impl Session {
             }
             // Dissolving only merges faces.
             Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
+            // Merging adds no faces.
+            Command::Bridge { merge: true, .. } => None,
+            Command::Bridge {
+                object,
+                chains: Some([a, b]),
+                cuts,
+                ..
+            } => {
+                let m = mesh(object)?;
+                // (A chain the command will refuse needs no budget.)
+                let len = |c: &[u32]| {
+                    super::edit_fill::chain_through(m, object, c).ok().map(|c| c.len())
+                };
+                let add = crate::ops::predict_bridge_faces(len(a)?, len(b)?, cuts.unwrap_or(0));
+                let f = (m.num_faces() as u64).saturating_add(add);
+                Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
+            }
             Command::Bridge {
                 object,
                 faces: Some(fs),
@@ -1137,6 +1174,8 @@ impl Session {
             | Command::MergeByDistance { .. }
             | Command::DeleteFaces { .. }
             | Command::Transform { .. }
+            | Command::EdgeSlide { .. }
+            | Command::VertexSlide { .. }
             | Command::Select { .. }
             | Command::Query { .. }
             | Command::ExportGlb { .. }
@@ -1229,6 +1268,10 @@ impl Session {
     /// Faces of one object for the session total: its own faces, or the
     /// predicted size of its evaluated modifier stack.
     fn object_total_faces(&self, o: &super::SessionObject) -> u64 {
+        if let Some((s, _)) = o.shared() {
+            // Stored once, however many copies show it.
+            return s.mesh.num_faces() as u64;
+        }
         if o.modifiers.is_empty() {
             o.mesh.num_faces() as u64
         } else {
@@ -1259,8 +1302,10 @@ impl Session {
     /// limits); objects with modifiers count with their predicted evaluated
     /// size.
     pub fn total_faces(&self) -> u64 {
+        let mut seen = std::collections::HashSet::new();
         self.objects
             .iter()
+            .filter(|o| o.shared().is_none_or(|(s, _)| seen.insert(Arc::as_ptr(s))))
             .map(|o| self.object_total_faces(o))
             .fold(0, u64::saturating_add)
     }

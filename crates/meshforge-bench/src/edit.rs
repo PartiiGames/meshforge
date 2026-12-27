@@ -130,6 +130,15 @@ fn grid_sets(p: &Value, input: &Value) -> Result<Sel, String> {
                     .collect(),
             ))
         }
+        Some("verts_every_border") => {
+            let k = u(p, "every")? as usize;
+            Ok(Sel::Verts(
+                (0..=n)
+                    .step_by(k)
+                    .flat_map(|j| (0..=n).step_by(k).map(move |i| j * (n + 1) + i))
+                    .collect(),
+            ))
+        }
         r => Err(format!("unknown rule {r:?}")),
     }
 }
@@ -170,6 +179,7 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
             let opts = BridgeOptions {
                 cuts: p.get("cuts").and_then(Value::as_u64).unwrap_or(0) as u32,
                 twist: p.get("twist").and_then(Value::as_i64).unwrap_or(0) as i32,
+                ..Default::default()
             };
             Ok((
                 "meshforge::ops::bridge_loops".into(),
@@ -235,6 +245,7 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
             let opts = BridgeOptions {
                 cuts: p.get("cuts").and_then(Value::as_u64).unwrap_or(0) as u32,
                 twist: p.get("twist").and_then(Value::as_i64).unwrap_or(0) as i32,
+                ..Default::default()
             };
             let block = p.get("block").and_then(Value::as_f64).unwrap_or(0.5) as f32;
             let axis = p.get("axis").and_then(Value::as_u64).unwrap_or(2) as usize;

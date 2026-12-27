@@ -718,6 +718,7 @@ fn command_json_roundtrip() {
             rotate_deg: Some([0.0, 90.0, 0.0]),
             scale: Some(ScaleArg::PerAxis([1.0, 2.0, 1.0])),
             pivot: Some(Pivot::Named(PivotKind::BboxCenter)),
+            proportional: None,
         },
         Command::Transform {
             object: "p".into(),
@@ -728,6 +729,7 @@ fn command_json_roundtrip() {
             rotate_deg: None,
             scale: Some(ScaleArg::Uniform(2.0)),
             pivot: Some(Pivot::Point([1.0, 0.0, 0.0])),
+            proportional: None,
         },
         Command::DeleteFaces {
             object: "p".into(),
@@ -760,6 +762,7 @@ fn command_json_roundtrip() {
             morph_normals: None,
             max_influences: None,
             include_hidden: None,
+            instancing: None,
         },
         Command::Displace {
             object: "p".into(),
@@ -924,6 +927,7 @@ fn doc_examples_run_in_sequence() {
         let expected = code == "not_implemented"
             || code == "unsupported_op"
             || (op["op"] == "import_gltf" && code == "invalid_argument")
+            || (op["op"] == "import_ply" && code == "invalid_argument")
             || (op["op"] == "load_font" && code == "invalid_argument")
             || (op["op"] == "load_image" && code == "invalid_argument");
         assert!(expected, "{ex} -> {out}");
