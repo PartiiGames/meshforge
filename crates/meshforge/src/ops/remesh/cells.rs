@@ -51,7 +51,7 @@ fn trace(mask: u8, flip: u8) -> Loops {
     for axis in 0..3 {
         for side in 0..2 {
             let (b, c) = (1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3));
-            let s = side << axis;
+            let s: usize = side << axis;
             // The face's corners, counter-clockwise from outside the cell.
             let k = if side == 1 {
                 [s, s | b, s | b | c, s | c]
