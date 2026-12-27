@@ -822,6 +822,9 @@ impl Session {
             } else {
                 // Not baked: any UVs will do for lighting; take none.
                 let tm = mesh.to_tri_mesh();
+                if tm.indices.is_empty() {
+                    continue; // nothing to light
+                }
                 let n = tm.positions.len();
                 Ok((
                     BakeSurface { normals: tm.normals.clone().unwrap_or_else(|| vec![[0.0; 3]; n]), tris: tm.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(), positions: tm.positions, uvs: Vec::new() },
