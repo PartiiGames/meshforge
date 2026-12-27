@@ -995,10 +995,18 @@ impl Builder {
         }
         if self.normals.iter().any(Option::is_some) {
             // Foliage brings its own normals; everything else keeps the
-            // auto smooth ones it would be exported with.
+            // auto smooth ones it would be exported with. Not
+            // `shaded_corner_normals`: its `acos` is the platform's, and
+            // the last bits differ between native and wasm32.
             crate::ops::ensure_shading(&mut mesh);
-            let mut layer =
-                crate::ops::shaded_corner_normals(&mesh, crate::ops::NormalMode::Smooth);
+            let mut layer = crate::ops::weighted_normals(
+                &mesh,
+                &crate::ops::WeightedNormalOptions {
+                    mode: crate::ops::WeightMode::CornerAngle,
+                    keep_sharp: true,
+                    ..Default::default()
+                },
+            );
             layer.resize(mesh.halfedge_slots(), [0.0, 1.0, 0.0]);
             let mut at = corners.iter();
             for (ns, idx) in self.normals.iter().zip(&self.faces) {
