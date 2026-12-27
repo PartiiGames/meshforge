@@ -1142,8 +1142,18 @@ fn expected(name: &str) -> Option<u64> {
 #[test]
 fn weights_bit_identical_across_runs_and_threads() {
     let print = std::env::var_os("MESHFORGE_PRINT_HASHES").is_some();
+    // MESHFORGE_DET_CASES=a,b: only the cases whose names start with one
+    // of these (slow emulated targets); unset runs every case.
+    let only: Option<Vec<String>> = std::env::var("MESHFORGE_DET_CASES")
+        .ok()
+        .map(|v| v.split(',').map(str::to_string).collect());
     let mut mismatched = Vec::new();
+    let mut ran = 0;
     for c in cases() {
+        if only.as_ref().is_some_and(|o| !o.iter().any(|p| c.name.starts_with(p.as_str()))) {
+            continue;
+        }
+        ran += 1;
         let h0 = (c.run)();
         let h1 = (c.run)();
         assert_eq!(h0, h1, "{}: two runs differ", c.name);
@@ -1165,6 +1175,7 @@ fn weights_bit_identical_across_runs_and_threads() {
             }
         }
     }
+    assert!(ran > 0, "MESHFORGE_DET_CASES matched no case");
     assert!(
         mismatched.is_empty(),
         "weights changed (if deliberate, update EXPECTED):\n{}",

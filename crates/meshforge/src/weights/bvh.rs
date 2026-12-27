@@ -350,9 +350,20 @@ impl Bvh {
     /// same bits, testing both children of a node in one pass over
     /// `pairs` ([`pair_boxes`](Self::pair_boxes) of this tree) when the ray
     /// allows it: a finite origin, a direction with no zero (or tiny)
-    /// component and no NaN in the range. Then no box value can be NaN, so
-    /// vector min/max give the scalar test's values (up to the sign of a
-    /// zero, which no comparison or `abs` below sees).
+    /// component and no NaN in the range.
+    ///
+    /// Why that gives the same bits: box bounds are never NaN (min/max
+    /// grown from infinities skip NaN), but they and `bound - o` can be
+    /// infinite. With every `1 / d` finite and non-zero, `(bound - o) / d`
+    /// is then never NaN, and the vector selects give the scalar test's
+    /// values (up to the sign of a zero, which no comparison or `abs`
+    /// sees). The one way to a NaN box value is an infinite direction
+    /// component (`1 / d` = 0, times an infinite `bound - o`, from an
+    /// infinite vertex or a huge origin). Such a ray hits nothing in
+    /// either walk: in `f64`, `d x e2` then has two components that are
+    /// infinite or NaN, so every triangle's `det` is non-finite and every
+    /// triangle test fails. Both walks return `None`, whatever the box
+    /// tests decided.
     #[cfg(feature = "modifiers")]
     pub(crate) fn intersect_closest_padded_pairs(
         &self,
@@ -1313,11 +1324,13 @@ impl PairRay {
     /// max side), each `(bound - o) * inv` as there, then per child the
     /// lesser and greater of `a` and `b`, the entry and exit over the axes,
     /// the pad and the comparison, in the scalar test's order. Written as
-    /// 4-lane array code so it compiles to one SIMD pass. With no NaN in
-    /// the ray (the caller's check) and none in the boxes (built by min/max
-    /// from infinities, so never NaN), these selects give the values of the
-    /// scalar selects and `f32::max`/`min`; a tie of +0 and -0 may keep the
-    /// other zero, which changes no comparison, `abs` or sum below.
+    /// 4-lane array code so it compiles to one SIMD pass. While no lane
+    /// is NaN these selects give the values of the scalar selects and
+    /// `f32::max`/`min`; a tie of +0 and -0 may keep the other zero, which
+    /// changes no comparison, `abs` or sum below. A lane is NaN only for
+    /// an infinite direction component times an infinite `bound - o`
+    /// (see [`Bvh::intersect_closest_padded_pairs`]): such a ray hits no
+    /// triangle, so the walk's result is `None` either way.
     #[inline(always)]
     fn test(&self, p: &PairNode, t_min: f32, t_max: f32) -> (Option<f32>, Option<f32>) {
         let mut t0 = [t_min; 4];
@@ -1870,7 +1883,10 @@ mod tests {
     /// parallel-slab boxes, batched leaves, skipped re-tests) gives the
     /// bits of the one-by-one walk on rays that cross edges and corners of
     /// a grid box (many exact ties), rays along the axes (infinite slabs),
-    /// rays from on the surface, capped rays, and random rays at a sphere.
+    /// rays from on the surface, capped rays, rays with infinite direction
+    /// components (some from huge origins), random rays at a sphere, and
+    /// rays at [`odd_soup`] (duplicate, zero-area, far-off and non-finite
+    /// triangles).
     #[cfg(feature = "modifiers")]
     #[test]
     fn padded_walk_is_the_reference_walk() {
@@ -1943,6 +1959,34 @@ mod tests {
         ] {
             check(&bvh, o, d, tn, tx);
         }
+        // Infinite direction components (1 / d = 0: the only way to a NaN
+        // in the paired box test, with an infinite `bound - o`), with
+        // plain, huge and infinite-box (the soup's) targets.
+        let soup = odd_soup();
+        let sb = Bvh::new(&soup.0, &soup.1);
+        let inf = f32::INFINITY;
+        for o in [[0.1f32, 0.2, 2.0], [3e38, -3e38, 1.0], [0.25, 0.3, -3e38], [1e6, 1e6, 1e6], [0.0, 0.0, 0.0]] {
+            for d in [[inf, 0.0, 0.0], [0.0, -inf, 0.0], [0.1, 0.2, inf], [inf, -inf, 1.0], [inf, inf, inf], [-1.0, 0.5, 0.25], [1e-30, 0.0, -1.0]] {
+                for (tn, tx) in [(-1e-6, inf), (0.0, 1.0), (-inf, inf)] {
+                    check(&bvh, o, d, tn, tx);
+                    check(&sb, o, d, tn, tx);
+                }
+            }
+        }
+        // Rays at the soup: through its duplicate, zero-area, far-off and
+        // non-finite triangles.
+        let pts = points(2000);
+        for w in pts.chunks_exact(2) {
+            check(&sb, w[0], sub(w[1], w[0]), -1e-6, inf);
+            check(&sb, [w[0][0], w[0][1], 5.0], [0.0, 0.0, -1.0], -1e-6, inf);
+        }
+        for t in &soup.1 {
+            let c: Point3 = std::array::from_fn(|k| (soup.0[t[0] as usize][k] + soup.0[t[1] as usize][k] + soup.0[t[2] as usize][k]) / 3.0);
+            for d in [[0.0, 0.0, -1.0], [0.3, -0.2, -1.0], [-0.1, 0.0, 1.0]] {
+                let o = [c[0] - d[0], c[1] - d[1], c[2] - d[2]];
+                check(&sb, o, d, -1e-6, inf);
+            }
+        }
         // Random rays at the box and at a sphere.
         let pts = points(2000);
         let (spos, stris) = sphere();
@@ -1956,8 +2000,8 @@ mod tests {
     }
 
     /// The paired closest-point walk gives the bits of the one-box walk,
-    /// for points inside, outside and on a sphere, with distance caps, and
-    /// for points with a NaN or an infinite coordinate.
+    /// for points inside, outside and on a sphere, with distance caps, for
+    /// points with a NaN or an infinite coordinate, and on [`odd_soup`].
     #[cfg(feature = "modifiers")]
     #[test]
     fn paired_closest_is_the_reference_walk() {
@@ -1975,6 +2019,52 @@ mod tests {
                 assert_eq!(hb(bvh.closest_point_f64_pairs(&pairs, p, cap)), hb(bvh.closest_point_f64(p, cap)), "{p:?} {cap}");
             }
         }
+        // The soup: duplicate, zero-area, far-off and non-finite triangles,
+        // queried at random points, at its own vertices and far away.
+        let (spos, stris) = odd_soup();
+        let sb = Bvh::new(&spos, &stris);
+        let sp = sb.pair_boxes();
+        let mut qs = points(600);
+        qs.extend(spos.iter().copied());
+        qs.extend([[1e6, 1e6, 1e6], [-3e38, 0.0, 3e38], [f32::NAN; 3], [f32::INFINITY, 0.0, 0.0]]);
+        for p in qs {
+            for cap in [f32::INFINITY, 1.0, 1e-4, 0.0] {
+                assert_eq!(hb(sb.closest_point_f64_pairs(&sp, p, cap)), hb(sb.closest_point_f64(p, cap)), "{p:?} {cap}");
+            }
+        }
+    }
+
+    /// A triangle soup of odd cases for the paired walks' tests: a grid of
+    /// ordinary triangles, each also listed twice (duplicates), zero-area
+    /// triangles (collinear and all corners equal), triangles far from the
+    /// origin (1e6 and near f32::MAX) and triangles with an infinite or a
+    /// NaN corner.
+    #[cfg(feature = "modifiers")]
+    fn odd_soup() -> (Vec<Point3>, Vec<[u32; 3]>) {
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        let mut tri = |pos: &mut Vec<Point3>, t: [Point3; 3]| {
+            let b = pos.len() as u32;
+            pos.extend(t);
+            tris.push([b, b + 1, b + 2]);
+        };
+        for j in 0..6 {
+            for i in 0..6 {
+                let (x, y) = (-0.6 + 0.2 * i as f32, -0.6 + 0.2 * j as f32);
+                let t = [[x, y, 0.0], [x + 0.2, y, 0.0], [x, y + 0.2, 0.05]];
+                tri(&mut pos, t);
+                tri(&mut pos, t);
+            }
+        }
+        tri(&mut pos, [[0.0, 0.0, 0.5], [0.5, 0.5, 0.5], [1.0, 1.0, 0.5]]);
+        tri(&mut pos, [[0.2, 0.2, 0.3]; 3]);
+        tri(&mut pos, [[-0.4, 0.1, 0.2], [-0.4, 0.1, 0.2], [0.4, 0.1, 0.2]]);
+        tri(&mut pos, [[1e6, 1e6, 0.0], [1e6 + 1.0, 1e6, 0.0], [1e6, 1e6 + 1.0, 0.0]]);
+        tri(&mut pos, [[3e38, -3e38, 1.0], [-3e38, 3e38, 1.0], [3e38, 3e38, -1.0]]);
+        tri(&mut pos, [[f32::INFINITY, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        tri(&mut pos, [[0.0, f32::NEG_INFINITY, 0.1], [0.3, 0.0, 0.1], [0.0, 0.3, 0.1]]);
+        tri(&mut pos, [[f32::NAN, 0.0, 0.0], [0.1, 0.1, -0.2], [0.2, -0.1, -0.2]]);
+        tri(&mut pos, [[f32::NAN; 3], [f32::NAN; 3], [f32::NAN; 3]]);
+        (pos, tris)
     }
 
     #[test]
