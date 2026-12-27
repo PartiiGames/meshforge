@@ -41,6 +41,8 @@ const MAX_RAYS: u64 = 1 << 27;
 pub const MAX_SECONDS: u64 = 60;
 /// Resident memory, KiB (Linux only, where the process can read its own).
 const MAX_RSS_KIB: u64 = 2 << 20;
+/// Seconds for trying fixes, after the model is written.
+const TRIAL_SECONDS: u64 = 20;
 
 /// A file name from any text: letters, digits, `-` and `_`.
 fn file_name(s: &str) -> CliResult<String> {
@@ -684,23 +686,28 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
     })
 }
 
+type Build = fn(&mut Recipe) -> CliResult<Made>;
+
 /// Time for trying fixes: none is started that would likely end after
 /// `until`, going by the longest so far.
 struct Tries {
     until: Instant,
     longest: std::cell::Cell<Duration>,
+    build: Build,
 }
 
 impl Tries {
-    /// `from` until now is how long one build took.
-    fn new(from: Instant, limit: Duration) -> Tries {
+    /// `one` is how long a build takes.
+    fn new(one: Duration, limit: Duration, build: Build) -> Tries {
         Tries {
-            until: from + limit,
-            longest: std::cell::Cell::new(from.elapsed()),
+            until: Instant::now() + limit,
+            longest: std::cell::Cell::new(one),
+            build,
         }
     }
 
-    /// The check result of `r` with other commands.
+    /// The check result of `r` with other commands. A panic is a fix that
+    /// does not work.
     fn check(&self, r: &Recipe, commands: &[Value]) -> Option<Value> {
         let start = Instant::now();
         if start + self.longest.get() > self.until {
@@ -710,7 +717,7 @@ impl Tries {
         t.commands = commands.to_vec();
         t.sent = Vec::new();
         t.seed = None;
-        let m = assemble(&mut t).ok();
+        let m = no_panic(|| (self.build)(&mut t)).ok();
         self.longest.set(self.longest.get().max(start.elapsed()));
         Some(m?.reply)
     }
@@ -745,12 +752,14 @@ fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
             .clone()
             .or_else(|| field_fix(&r.commands[0], &|c| passes(c, goal)))
             .or_else(|| {
-                let (_, repair) = m.repairs.iter().find(|x| x.0 == *id)?;
-                let commands = [&r.commands[..], repair].concat();
-                passes(&commands, goal).then(|| {
-                    let recipe = json!({"name": r.name, "budget": r.budget_arg, "commands": commands});
-                    format!("no field of this kind changes this; send the model as commands: {recipe}")
-                })
+                let commands = m
+                    .repairs
+                    .iter()
+                    .filter(|x| x.0 == *id)
+                    .map(|x| [&r.commands[..], &x.1].concat())
+                    .find(|c| passes(c, goal))?;
+                let recipe = json!({"name": r.name, "budget": r.budget_arg, "commands": commands});
+                Some(format!("no field of this kind changes this; send the model as commands: {recipe}"))
             })
             .unwrap_or_else(|| {
                 let words = words_of(&m.reply, id);
@@ -864,115 +873,211 @@ fn no_panic<T>(f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
     })
 }
 
+/// What one `make` may take.
+struct Limits {
+    time: Duration,
+    rss_kib: u64,
+}
+
+/// Building: past a limit the process ends with exit 1, nothing written.
 const WORKING: u8 = 0;
+/// Writing files: this is let finish.
 const WRITING: u8 = 1;
-const STOPPED: u8 = 2;
+/// Trying fixes: past a limit the process ends with the result as written.
+const TRYING: u8 = 2;
+const DONE: u8 = 3;
+const STOPPED: u8 = 4;
 
 /// What the work has taken too much of.
-fn over(time: Duration, seconds: u64, rss_kib: u64) -> Option<String> {
-    if time >= Duration::from_secs(seconds) {
-        Some(format!("the recipe takes more than {seconds} seconds"))
-    } else if rss_kib > MAX_RSS_KIB {
-        let gb = MAX_RSS_KIB >> 20;
+fn over(time: Duration, rss_kib: u64, l: &Limits) -> Option<String> {
+    if time >= l.time {
+        let s = l.time.as_secs();
+        Some(format!("the recipe takes more than {s} seconds"))
+    } else if rss_kib > l.rss_kib {
+        let gb = l.rss_kib >> 20;
         Some(format!("the recipe takes more than {gb} GB of memory"))
     } else {
         None
     }
 }
 
-/// Ends the process with exit 1 if the work takes too long or too much
-/// memory. Nothing has been written then: [`Watch::writing`] stops it first.
-struct Watch(Arc<AtomicU8>);
+/// The model as written, for when trying fixes must be given up.
+struct Written {
+    until: Instant,
+    print: String,
+    code: u8,
+}
+
+struct Watched {
+    state: AtomicU8,
+    written: Mutex<Option<Written>>,
+}
+
+/// Ends the process when the work takes too long or too much memory, which
+/// nothing inside it could be made to do.
+struct Watch(Arc<Watched>);
 
 impl Watch {
-    fn start(seconds: u64) -> Watch {
-        let state = Arc::new(AtomicU8::new(WORKING));
-        let s = state.clone();
-        let from = Instant::now();
-        std::thread::spawn(move || {
-            while s.load(Ordering::SeqCst) == WORKING {
-                std::thread::sleep(Duration::from_millis(20));
-                let rss = crate::alloc::rss_kib().map_or(0, |r| r.0);
-                let Some(what) = over(from.elapsed(), seconds, rss) else {
-                    continue;
-                };
-                if s.compare_exchange(WORKING, STOPPED, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_err()
-                {
-                    return;
-                }
-                let e = too_much(what, "nothing was written; use fewer faces, fewer or smaller images and bakes, and fewer steps");
-                if JSON.load(Ordering::SeqCst) {
-                    crate::print_stdout(&format!("{}\n", e.to_json()));
-                }
-                eprintln!("{e}");
-                std::process::exit(i32::from(e.exit.code()));
-            }
+    fn start(limits: Limits) -> Watch {
+        let shared = Arc::new(Watched {
+            state: AtomicU8::new(WORKING),
+            written: Mutex::new(None),
         });
-        Watch(state)
+        let w = shared.clone();
+        let from = Instant::now();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let state = w.state.load(Ordering::SeqCst);
+            match state {
+                WRITING => continue,
+                WORKING | TRYING => {}
+                _ => return,
+            }
+            let rss = crate::alloc::rss_kib().map_or(0, |r| r.0);
+            let what = over(from.elapsed(), rss, &limits);
+            let written = w.written.lock().ok().and_then(|mut x| {
+                let late = x.as_ref().is_some_and(|x| Instant::now() >= x.until);
+                (state == TRYING && (late || what.is_some())).then(|| x.take())?
+            });
+            if written.is_none() && (state == TRYING || what.is_none()) {
+                continue;
+            }
+            let stop = w
+                .state
+                .compare_exchange(state, STOPPED, Ordering::SeqCst, Ordering::SeqCst);
+            if stop.is_err() {
+                continue;
+            }
+            if let Some(x) = written {
+                crate::print_stdout(&x.print);
+                std::process::exit(i32::from(x.code));
+            }
+            let e = too_much(what.unwrap_or_default(), "nothing was written; use fewer faces, fewer or smaller images and bakes, and fewer steps");
+            if JSON.load(Ordering::SeqCst) {
+                crate::print_stdout(&format!("{}\n", e.to_json()));
+            }
+            eprintln!("{e}");
+            std::process::exit(i32::from(e.exit.code()));
+        });
+        Watch(shared)
     }
 
-    /// From here on the work is let finish.
-    fn writing(&self) {
-        let w = self
-            .0
-            .compare_exchange(WORKING, WRITING, Ordering::SeqCst, Ordering::SeqCst);
-        if w == Err(STOPPED) {
+    fn enter(&self, state: u8) {
+        let set = |old: u8| (old != STOPPED).then_some(state);
+        let s = &self.0.state;
+        if s.fetch_update(Ordering::SeqCst, Ordering::SeqCst, set)
+            .is_err()
+        {
             // The process is ending.
             loop {
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
     }
+
+    /// From here on the work is let finish.
+    fn writing(&self) {
+        self.enter(WRITING);
+    }
+
+    /// From here on `out` is the result if `limit` passes.
+    fn trying(&self, out: &Out, code: u8, limit: Duration) {
+        let print = if JSON.load(Ordering::SeqCst) {
+            format!("{}\n", out.json)
+        } else {
+            out.text.clone()
+        };
+        if let Ok(mut w) = self.0.written.lock() {
+            *w = Some(Written {
+                until: Instant::now() + limit,
+                print,
+                code,
+            });
+        }
+        self.enter(TRYING);
+    }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.writing();
+        self.enter(DONE);
     }
 }
 
 /// `meshforge make RECIPE -o DIR`.
 pub fn make(recipe: &str, dir: &str, seconds: u64) -> CliResult<(Out, u8)> {
     let (text, origin) = run::read_commands(recipe)?;
-    let watch = Watch::start(seconds);
-    no_panic(|| make_in(run::parse_json(&text, &origin)?, dir, seconds, &watch))
+    let trials = Duration::from_secs(TRIAL_SECONDS);
+    let watch = Watch::start(Limits {
+        time: Duration::from_secs(seconds),
+        rss_kib: MAX_RSS_KIB,
+    });
+    no_panic(|| {
+        let recipe = run::parse_json(&text, &origin)?;
+        make_in(recipe, dir, trials, &watch, assemble)
+    })
 }
 
-fn make_in(recipe: Value, dir: &str, seconds: u64, watch: &Watch) -> CliResult<(Out, u8)> {
+/// `build` makes the models that fixes are tried on.
+fn make_in(
+    recipe: Value,
+    dir: &str,
+    trials: Duration,
+    watch: &Watch,
+    build: Build,
+) -> CliResult<(Out, u8)> {
     let start = Instant::now();
     let mut r = parse(recipe)?;
     let mut m = assemble(&mut r)?;
-    // Half the time, so that the picture still fits.
-    let tries = Tries::new(start, Duration::from_secs(seconds) / 2);
-    fixes(&r, &mut m, &tries);
+    let one = start.elapsed();
 
     let mut opts = render::RenderOptions::default_preview();
     opts.style = render::Style::Beauty;
     opts.depth_cue = false;
     let png = render::render_session(&m.session, &visible(&m.session), &opts)?;
-    let mut j = m.reply;
-    if let Some(w) = j["warnings"].as_array_mut() {
-        w.extend(png.warnings.iter().map(|w| json!(w)));
-    }
     let dir = Path::new(dir);
     let path = |tail: &str| dir.join(format!("{}{tail}", r.name));
     let show = |p: PathBuf| p.to_string_lossy().into_owned();
-    j["files"] = json!({
+    if let Some(w) = m.reply["warnings"].as_array_mut() {
+        w.extend(png.warnings.iter().map(|w| json!(w)));
+    }
+    m.reply["files"] = json!({
         "glb": show(path(".glb")), "far_glb": show(path("_far.glb")),
         "png": show(path(".png")), "json": show(path(".json")),
     });
+    let json_file = |j: &Value| (path(".json"), format!("{j}\n").into_bytes());
+    let mut j = m.reply.clone();
+    let ok = failed(&j).is_empty();
+    if !ok {
+        if let Some(w) = j["warnings"].as_array_mut() {
+            w.push(json!("the fixes are words only: trying them took too long"));
+        }
+    }
     watch.writing();
     write_all(
         dir,
         &[
-            (path(".glb"), m.glb),
-            (path("_far.glb"), m.far_glb),
+            (path(".glb"), std::mem::take(&mut m.glb)),
+            (path("_far.glb"), std::mem::take(&mut m.far_glb)),
             (path(".png"), png.bytes),
-            (path(".json"), format!("{j}\n").into_bytes()),
+            json_file(&j),
         ],
     )?;
-    Ok(check::finish(j))
+    if ok {
+        return Ok(check::finish(j));
+    }
+    // The model is safe now: whatever a trial does, this is the result.
+    let (words, code) = check::finish(j);
+    watch.trying(&words, code, trials);
+    let tried = no_panic(|| {
+        fixes(&r, &mut m, &Tries::new(one, trials, build));
+        Ok(m.reply)
+    });
+    watch.writing();
+    match tried {
+        Ok(j) if write_all(dir, &[json_file(&j)]).is_ok() => Ok(check::finish(j)),
+        _ => Ok((words, code)),
+    }
 }
 
 #[cfg(test)]
@@ -1120,7 +1225,7 @@ mod tests {
     }
 
     fn no_hurry() -> Tries {
-        Tries::new(Instant::now(), Duration::from_secs(3600))
+        Tries::new(Duration::ZERO, Duration::from_secs(3600), assemble)
     }
 
     /// Runs a recipe, picture aside.
@@ -1240,9 +1345,7 @@ mod tests {
             assert_eq!(failed(&m.reply), ids);
             let mut all = r.commands.clone();
             for id in &ids {
-                let (_, c) = m.repairs.iter().find(|x| x.0 == *id).unwrap();
-                assert!(fix(&m, id).contains(&c[0].to_string()), "{}", fix(&m, id));
-                all.extend(c.iter().cloned());
+                all.extend(run_of(&fix(&m, id)));
             }
             let (_, m) = made(json!({"commands": all})).unwrap_or_else(|e| panic!("{}", e.message));
             assert!(m.reply["ok"] == json!(true), "{ids:?}: {}", m.reply);
@@ -1255,9 +1358,7 @@ mod tests {
         let paint =
             |n: &str, m: &str| json!({"op":"set_material","object":n,"name":m,"color":[1,0,0]});
         let follow = |r: &Recipe, m: &Made, id: &str| {
-            let (_, c) = m.repairs.iter().find(|x| x.0 == id).unwrap();
-            assert!(fix(m, id).contains(" Run "), "{}", fix(m, id));
-            let all = [&r.commands[..], c].concat();
+            let all = [&r.commands[..], &run_of(&fix(m, id))].concat();
             let (_, m) = made(json!({ "commands": all })).unwrap();
             assert!(m.reply["ok"] == json!(true), "{}", m.reply);
             m
@@ -1383,9 +1484,13 @@ mod tests {
     #[test]
     fn time_and_memory_have_a_limit() {
         let t = Duration::from_secs;
-        assert_eq!(over(t(59), 60, 2 << 20), None);
-        assert!(over(t(60), 60, 0).is_some_and(|w| w.contains("60 seconds")));
-        assert!(over(t(1), 60, (2 << 20) + 1).is_some_and(|w| w.contains("2 GB")));
+        let l = Limits {
+            time: t(60),
+            rss_kib: 2 << 20,
+        };
+        assert_eq!(over(t(59), 2 << 20, &l), None);
+        assert!(over(t(60), 0, &l).is_some_and(|w| w.contains("60 seconds")));
+        assert!(over(t(1), (2 << 20) + 1, &l).is_some_and(|w| w.contains("2 GB")));
     }
 
     #[test]
@@ -1576,5 +1681,251 @@ mod tests {
             cases.len(),
             bad.join("\n")
         );
+    }
+
+    /// The commands a fix says to run.
+    fn run_of(fix: &str) -> Vec<Value> {
+        let (_, run) = fix.split_once(" Run {").unwrap_or_else(|| panic!("{fix}"));
+        let run = format!("{{{run}").replace("} then {", "}\n{");
+        run.lines()
+            .map(|c| serde_json::from_str(c).unwrap_or_else(|e| panic!("{e}: {fix}")))
+            .collect()
+    }
+
+    fn block(n: &str, size: Value, center: Value) -> Value {
+        json!({"op":"create_primitive","kind":"cube","name":n,"size":size,"center":center})
+    }
+
+    fn red(n: &str) -> Value {
+        json!({"op":"set_material","object":n,"name":"red","color":[1,0,0]})
+    }
+
+    /// Each triangle's corners, position and UV, sorted.
+    fn corners(m: &Made) -> Vec<Vec<[i64; 5]>> {
+        let mesh = &m.session.objects()[0].mesh;
+        let uv = crate::render::material::corner_uvs(mesh, 0).unwrap();
+        let mm = |x: f32| (f64::from(x) * 1e3).round() as i64;
+        let mut all: Vec<Vec<[i64; 5]>> = mesh
+            .faces()
+            .map(|f| {
+                let mut c: Vec<[i64; 5]> = mesh
+                    .face_halfedges(f)
+                    .map(|h| {
+                        let (p, t) = (mesh.position(mesh.from_vertex(h)), uv[h.index()]);
+                        [mm(p[0]), mm(p[1]), mm(p[2]), mm(t[0]), mm(t[1])]
+                    })
+                    .collect();
+                c.sort_unstable();
+                c
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// Closing a hole in a textured box leaves the image where it was on
+    /// every other face; a fix never unwraps an object an image is on.
+    #[test]
+    fn a_fix_keeps_the_image_in_place() {
+        let wood = json!({"op":"generate_texture","preset":"wood","size":64,"object":"a","name":"wood","uv_scale":[4,4]});
+        let hole = [
+            json!({"op":"select","object":"a","select":{"faces_facing":[0,-1,0]}}),
+            json!({"op":"delete_faces","object":"a"}),
+        ];
+        let ball = json!({"op":"create_primitive","kind":"uv_sphere","name":"a","radius":0.5,"segments":32,"rings":16,"center":[0,0.5,0]});
+        let cube = block("a", json!([6, 3, 4]), json!([0, 1.5, 0]));
+        let one = json!({"op":"delete_faces","object":"a","faces":[200]});
+        // The ball's new face lies well among the UVs around it. The box's
+        // bottom would be squashed to a line: words.
+        for (c, easy) in [
+            (vec![ball, wood.clone(), one], true),
+            ([&[cube, wood][..], &hole].concat(), false),
+        ] {
+            let (r, m) = made(json!({ "commands": c })).unwrap();
+            assert_eq!(failed(&m.reply), ["open_surfaces"]);
+            let f = fix(&m, "open_surfaces");
+            assert!(!f.contains("uv_unwrap"), "{f}");
+            assert_eq!(f.contains(" Run {"), easy, "{f}");
+            let fill = vec![json!({"op":"fill","object":"a"})];
+            let run = if easy { run_of(&f) } else { fill.clone() };
+            assert_eq!(run, fill);
+            let all = [&r.commands[..], &run].concat();
+            let (_, after) = made(json!({ "commands": all })).unwrap();
+            let (old, new) = (corners(&m), corners(&after));
+            assert_eq!(old.len() + 1, new.len());
+            assert!(old.iter().all(|f| new.contains(f)), "{old:?}\n{new:?}");
+            if easy {
+                assert!(after.reply["ok"] == json!(true), "{}", after.reply);
+            } else {
+                // Squashed UVs under an image: words too.
+                assert_eq!(failed(&after.reply), ["uvs"]);
+                let f = fix(&after, "uvs");
+                assert!(f.contains("an image is on it") && !f.contains('{'), "{f}");
+            }
+        }
+    }
+
+    /// 600 boxes over the budget: `decimate` would make wedges of them.
+    #[test]
+    fn boxes_are_not_simplified_into_wedges() {
+        let grid = |n: u64, m: u64| json!({"op":"array","object":"a","count":n,"offset":[0.5,0,0],"count2":m,"offset2":[0,0,0.5]});
+        let boxes = [
+            block("a", json!(0.4), json!([0, 0.2, 0])),
+            red("a"),
+            grid(25, 24),
+        ];
+        let (_, m) = made(json!({ "commands": boxes })).unwrap();
+        assert!(failed(&m.reply).contains(&"triangles".to_string()));
+        let f = fix(&m, "triangles");
+        assert!(!f.contains("Run {") && !f.contains("\"op\""), "{f}");
+        assert!(f.contains("7200 triangles in 600 separate"), "{f}");
+        // The same as a kind: a field or words, never decimate.
+        let (_, m) = made(json!({"kind":"fence","panels":32,"pickets":16})).unwrap();
+        assert!(!fix(&m, "triangles").contains("decimate\""));
+        // Round things with triangles to spare still get it.
+        for (name, seg, rings, n) in [("ball", 80, 60, 1), ("balls", 32, 24, 4)] {
+            let ball = json!({"op":"create_primitive","kind":"uv_sphere","name":"a","radius":0.2,"segments":seg,"rings":rings,"center":[0,0.2,0]});
+            let (_, m) = made(json!({"commands": [ball, red("a"), grid(n, 1)]})).unwrap();
+            let f = fix(&m, "triangles");
+            assert_eq!(run_of(&f)[0]["op"], "decimate", "{name}: {f}");
+        }
+    }
+
+    #[test]
+    fn a_long_fix_is_words_with_a_count() {
+        for (n, words) in [(12, false), (13, true)] {
+            let mut c = Vec::new();
+            for i in 0..n {
+                let name = format!("b{i}");
+                c.push(block(&name, json!(0.5), json!([i, 1, 0])));
+                c.push(red(&name));
+            }
+            let (_, m) = made(json!({ "commands": c })).unwrap();
+            let f = fix(&m, "ground");
+            if words {
+                assert!(f.contains("13 commands") && !f.contains('{'), "{f}");
+            } else {
+                assert_eq!(run_of(&f).len(), 12, "{f}");
+            }
+        }
+    }
+
+    /// Images are refused by the size in their header, before they are read.
+    #[test]
+    fn too_many_pixels_are_refused() {
+        let c = json!([
+            block("a", json!(0.5), json!([0, 0.25, 0])),
+            {"op":"generate_texture","preset":"wood","size":16,"object":"a","name":"wood"}
+        ]);
+        let (_, m) = made(json!({ "commands": c })).unwrap();
+        assert!(refuse_images(&m.glb).is_ok());
+        let mut glb = m.glb;
+        let png = b"\x89PNG\r\n\x1a\n";
+        let at = glb.windows(8).position(|w| w == png).unwrap();
+        glb[at + 16..at + 20].copy_from_slice(&16_384u32.to_be_bytes());
+        glb[at + 20..at + 24].copy_from_slice(&8_192u32.to_be_bytes());
+        let e = refuse_images(&glb).unwrap_err();
+        assert_eq!((e.exit.code(), &e.code[..]), (1, "too_much_work"));
+        assert!(e.message.contains("pixels in all"), "{}", e.message);
+    }
+
+    /// A link waiting under a temporary file's name is not written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_a_temporary_name_is_left_alone() {
+        let d = std::env::temp_dir().join(format!("meshforge-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let other = d.join("other");
+        std::fs::write(&other, "mine").unwrap();
+        let mut links = Vec::new();
+        // One to a file, one to nothing.
+        for (n, to) in [(0, &other), (1, &d.join("nothing"))] {
+            for what in ["tmp", "old"] {
+                let l = d.join(format!(".a.{}-{n}.{what}", std::process::id()));
+                std::os::unix::fs::symlink(to, &l).unwrap();
+                links.push(l);
+            }
+        }
+        for t in ["one", "two"] {
+            write_all(&d, &[(d.join("a"), t.as_bytes().to_vec())]).unwrap();
+        }
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"two");
+        assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+        assert!(!d.join("nothing").exists());
+        assert!(links.iter().all(|l| l.is_symlink()));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 6);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    const TRIAL: &str = "MESHFORGE_TEST_TRIAL";
+
+    /// Not a test of its own: `make` with a trial that goes wrong, in a
+    /// process of its own because the watch ends it.
+    #[test]
+    #[ignore = "run by a_bad_trial_keeps_the_model"]
+    fn bad_trial() {
+        let Ok(how) = std::env::var(TRIAL) else {
+            return;
+        };
+        let (how, dir) = how.split_once(' ').unwrap();
+        let build: Build = match how {
+            "panic" => |_| panic!("oh no"),
+            "time" => |_| loop {
+                std::thread::sleep(Duration::from_secs(1));
+            },
+            _ => |_| {
+                let mut all = Vec::new();
+                loop {
+                    all.push(vec![1u8; 32 << 20]);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            },
+        };
+        let trials = Duration::from_secs(if how == "time" { 1 } else { 60 });
+        let watch = Watch::start(Limits {
+            time: Duration::from_secs(120),
+            rss_kib: 512 << 10,
+        });
+        let c = json!([block("a", json!(0.5), json!([0, 1, 0])), red("a")]);
+        let recipe = json!({"name": "box", "commands": c});
+        let (out, code) =
+            make_in(recipe, dir, trials, &watch, build).unwrap_or_else(|e| panic!("{}", e.message));
+        drop(watch);
+        crate::print_stdout(&format!("{}\n", out.json));
+        std::process::exit(i32::from(code));
+    }
+
+    #[test]
+    fn a_bad_trial_keeps_the_model() {
+        for how in ["panic", "time", "memory"] {
+            let d = std::env::temp_dir().join(format!("meshforge-{how}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let o = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "make::tests::bad_trial",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(TRIAL, format!("{how} {}", d.display()))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&o.stdout);
+            assert_eq!(o.status.code(), Some(3), "{how}: {text}");
+            let at = text.find("{\"").unwrap_or_else(|| panic!("{how}: {text}"));
+            let j: Value = serde_json::from_str(text[at..].trim()).unwrap();
+            assert_eq!(failed(&j), ["ground"], "{how}");
+            let f = j["checks"].as_array().unwrap().iter();
+            let f = f.filter_map(|c| c["fix"].as_str()).collect::<String>();
+            assert!(f.contains("lowest point") && !f.contains("Run {"), "{f}");
+            for tail in [".glb", "_far.glb", ".png", ".json"] {
+                assert!(d.join(format!("box{tail}")).is_file(), "{how} {tail}");
+            }
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "{how}");
+            let kept = std::fs::read_to_string(d.join("box.json")).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), j, "{how}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
     }
 }
