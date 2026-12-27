@@ -100,6 +100,8 @@ mod spin;
 mod symmetrize;
 pub mod revolve;
 mod rewind;
+#[cfg(test)]
+pub(crate) use rewind::rewind_undone;
 mod self_intersect;
 mod shading;
 pub mod shape_tags;

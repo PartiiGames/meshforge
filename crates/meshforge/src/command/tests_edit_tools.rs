@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::attr::{AttrData, AttrDomain, UV0};
-use crate::ops::{bridge_chains, bridge_faces, bridge_loops, BridgeOptions};
+use crate::ops::{bridge_chains, bridge_faces, bridge_loops, BridgeError, BridgeOptions};
 use crate::skin::{Influence, SkinWeights};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -539,10 +539,49 @@ proptest! {
         ok(&mut s, json!({"op":"undo"}));
         prop_assert_eq!(mesh(&s), &m0);
     }
+}
 
-    #[test]
-    fn random_bridges_stay_valid(
-        n in [2u32..7, 2u32..6], n2 in [1u32..6, 1u32..6], tri in any::<bool>(),
+/// What `random_bridge` got from the library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Refused,
+    /// Refused with the band or weld half done, so it had to be taken back.
+    TakenBack,
+    Bridged,
+    BridgedFaces,
+    Welded,
+}
+
+/// One random bridge. `plan` 0 to 2 takes everything as drawn; the others
+/// shape the input so that rare outcomes come up often: 3 welds two equal
+/// outlines or runs, 4 and 5 bridge patches inside larger sheets, 6 and 7
+/// two narrow holes (or patches) one cell apart, whose band would need the
+/// edges that are there already.
+#[derive(Clone, Debug)]
+struct RandomBridge {
+    plan: u8,
+    n: [u32; 2],
+    n2: [u32; 2],
+    tri: bool,
+    jit: Vec<(i8, i8, i8)>,
+    holes: Vec<u16>,
+    marks: Vec<u16>,
+    bones: Vec<u8>,
+    mode: u8,
+    picks: [u16; 4],
+    lens: [usize; 2],
+    cuts: u32,
+    curve: usize,
+    shape: usize,
+    twist: i32,
+    smooth: u32,
+    profile: i32,
+    merge: u32,
+}
+
+prop_compose! {
+    fn random_bridge_input()(
+        plan in 0u8..8, n in [2u32..7, 2u32..6], n2 in [1u32..6, 1u32..6], tri in any::<bool>(),
         jit in vec((-20i8..=20, -20i8..=20, -20i8..=20), 1..20),
         holes in vec(any::<u16>(), 0..12), marks in vec(any::<u16>(), 0..12),
         bones in vec(any::<u8>(), 1..12),
@@ -550,132 +589,290 @@ proptest! {
         lens in [1usize..7, 1usize..7],
         cuts in 0u32..=8, curve in 0usize..3, shape in 0usize..7, twist in -3i32..=3,
         smooth in 0u32..=20, profile in -10i32..=10, merge in 0u32..12,
-    ) {
-        let (mut pos, mut faces) = (Vec::new(), Vec::new());
-        sheet(&mut pos, &mut faces, n, tri, &jit, 0.0);
-        sheet(&mut pos, &mut faces, n2, false, &jit, 1.0);
-        let mut m0 = Mesh::from_polygons(&pos, &faces).unwrap();
-        for &h in &holes {
-            let _ = m0.delete_face(FaceId::new(h as u32 % faces.len() as u32), false);
-        }
-        prop_assume!(m0.num_faces() > 1);
-        set_uvs(&mut m0, |m, h| {
-            let p = m.position(m.from_vertex(h));
-            [p[0] + p[2], p[1]]
-        });
-        set_weights(&mut m0, &bones);
-        let es: Vec<crate::EdgeId> = m0.edges().collect();
-        for &e in &marks {
-            m0.set_seam(es[e as usize % es.len()], true);
-            m0.set_sharp(es[(e / 7) as usize % es.len()], true);
-        }
-        let name = |i: usize, l: &[&'static str]| l[i];
-        let welds = merge < 4;
-        let mut c = json!({
-            "op":"bridge","object":"g",
-            "interpolation": name(curve, &["linear", "path", "surface"]),
-            "smoothness": smooth as f32 * 0.1, "profile": profile as f32 * 0.1,
-            "profile_shape": name(shape, &["smooth", "sphere", "root", "inverse_square", "sharp", "linear", "constant"]),
-        });
-        if welds {
-            c["merge"] = json!(true);
-            c["merge_at"] = json!(merge as f32 / 3.0);
-        } else {
-            c["cuts"] = json!(cuts);
-        }
-        if mode != 1 {
-            c["twist"] = json!(twist);
-        }
-        let opts = BridgeOptions {
-            cuts: if welds { 0 } else { cuts },
-            twist,
-            curve: [crate::ops::BridgeCurve::Linear, crate::ops::BridgeCurve::Path, crate::ops::BridgeCurve::Surface][curve],
-            smoothness: smooth as f32 * 0.1,
-            profile: profile as f32 * 0.1,
-            merge: welds.then_some(merge as f32 / 3.0),
-            ..Default::default()
+    ) -> RandomBridge {
+        let mut b = RandomBridge {
+            plan, n, n2, tri, jit, holes, marks, bones, mode, picks, lens, cuts, curve, shape,
+            twist, smooth, profile, merge,
         };
-        let mut lib = m0.clone();
-        let loops = m0.boundary_loops();
-        let pick = |i: usize| picks[i] as usize;
-        let r = if mode == 2 {
-            // Two patches grown from two faces, off the borders if there are
-            // such faces (others are refused before anything is changed).
-            let inner = |f: FaceId| {
-                m0.is_face_alive(f) && !m0.face_vertices(f).any(|v| m0.is_boundary_vertex(v))
-            };
-            let mut live: Vec<FaceId> = m0.faces().filter(|&f| inner(f)).collect();
-            if live.len() < 2 {
-                live = m0.faces().collect();
+        match plan {
+            0..=2 => {}
+            3 => {
+                b.n2 = n;
+                b.holes.clear();
+                b.mode = mode.min(1);
+                b.lens[1] = lens[0];
+                b.merge = merge % 4;
             }
-            let mut fs: Vec<FaceId> = Vec::new();
-            for k in 0..2 {
-                let mut p = vec![live[pick(k) % live.len()]];
-                let mut i = 0;
-                while i < p.len() && p.len() < lens[k] {
-                    let near: Vec<FaceId> =
-                        m0.face_halfedges(p[i]).filter_map(|h| m0.face(h.twin())).collect();
-                    let new: Vec<FaceId> = near
-                        .into_iter()
-                        .filter(|f| live.contains(f) && !fs.contains(f) && !p.contains(f))
-                        .collect();
-                    p.extend(new);
-                    i += 1;
+            4 | 5 => {
+                b.n = n.map(|x| x + 2);
+                b.n2 = n2.map(|x| x + 2);
+                b.holes.truncate(2);
+                b.mode = 2;
+            }
+            _ => {
+                b.n = [n[0].max(5), n[1].max(4)];
+                b.holes.clear();
+                b.mode = if mode == 2 { 2 } else { 0 };
+                if cuts % 2 == 0 {
+                    b.cuts = 0;
                 }
-                p.truncate(lens[k]);
-                fs.extend(p);
+                if twist.abs() < 3 {
+                    b.twist = 0;
+                }
             }
-            fs.sort_unstable();
-            fs.dedup();
-            c["faces"] = json!(fs.iter().map(|f| f.raw()).collect::<Vec<_>>());
-            bridge_faces(&mut lib, &fs, &opts)
-        } else {
-            let run = |k: usize| -> Vec<crate::HalfEdgeId> {
-                let l = &loops[pick(k) % loops.len()];
-                (0..l.len()).map(|i| l[(i + pick(k + 2)) % l.len()]).collect()
-            };
-            let (a, b) = (run(0), run(1));
-            let from = |h: crate::HalfEdgeId| m0.from_vertex(h).raw();
-            if mode == 0 {
-                c["loops"] = json!([from(a[0]), from(b[0])]);
-                bridge_loops(&mut lib, a[0], b[0], &opts)
+        }
+        b
+    }
+}
+
+fn random_bridge(b: &RandomBridge) -> Result<Outcome, TestCaseError> {
+    let RandomBridge {
+        plan,
+        n,
+        n2,
+        tri,
+        mode,
+        picks,
+        lens,
+        cuts,
+        curve,
+        shape,
+        twist,
+        smooth,
+        profile,
+        merge,
+        ..
+    } = *b;
+    let (mut pos, mut faces) = (Vec::new(), Vec::new());
+    sheet(&mut pos, &mut faces, n, tri, &b.jit, 0.0);
+    let first = faces.len();
+    sheet(&mut pos, &mut faces, n2, false, &b.jit, 1.0);
+    let mut m0 = Mesh::from_polygons(&pos, &faces).unwrap();
+    for &h in &b.holes {
+        let _ = m0.delete_face(FaceId::new(h as u32 % faces.len() as u32), false);
+    }
+    // Plans 6 and 7: two inner patches of 1 x 2 cells, one cell apart; and
+    // a vertex of each.
+    let near = (plan > 5).then(|| {
+        let (i, j) = (
+            1 + picks[0] as u32 % (n[0] - 4),
+            1 + picks[1] as u32 % (n[1] - 3),
+        );
+        [i, i + 2].map(|i| {
+            let cells = [j * n[0] + i, (j + 1) * n[0] + i];
+            let fs: Vec<FaceId> = if tri {
+                cells
+                    .iter()
+                    .flat_map(|&c| [2 * c, 2 * c + 1])
+                    .map(FaceId::new)
+                    .collect()
             } else {
-                let cut = |l: &[crate::HalfEdgeId], n: usize| l[..n.min(l.len() - 1)].to_vec();
-                let (a, b) = (cut(&a, lens[0]), cut(&b, lens[1]));
-                let ends = |l: &[crate::HalfEdgeId]| -> Vec<u32> {
-                    let last = m0.to_vertex(l[l.len() - 1]).raw();
-                    l.iter().map(|&h| from(h)).chain([last]).collect()
-                };
-                c["chains"] = json!([ends(&a), ends(&b)]);
-                bridge_chains(&mut lib, &a, &b, &opts)
-            }
+                cells.map(FaceId::new).to_vec()
+            };
+            (fs, j * (n[0] + 1) + i)
+        })
+    });
+    if let (Some(near), true) = (&near, mode == 0) {
+        for &f in near.iter().flat_map(|(fs, _)| fs) {
+            m0.delete_face(f, false).unwrap();
+        }
+    }
+    prop_assume!(m0.num_faces() > 1);
+    set_uvs(&mut m0, |m, h| {
+        let p = m.position(m.from_vertex(h));
+        [p[0] + p[2], p[1]]
+    });
+    set_weights(&mut m0, &b.bones);
+    let es: Vec<crate::EdgeId> = m0.edges().collect();
+    for &e in &b.marks {
+        m0.set_seam(es[e as usize % es.len()], true);
+        m0.set_sharp(es[(e / 7) as usize % es.len()], true);
+    }
+    let name = |i: usize, l: &[&'static str]| l[i];
+    let welds = merge < 4;
+    let mut c = json!({
+        "op":"bridge","object":"g",
+        "interpolation": name(curve, &["linear", "path", "surface"]),
+        "smoothness": smooth as f32 * 0.1, "profile": profile as f32 * 0.1,
+        "profile_shape": name(shape, &["smooth", "sphere", "root", "inverse_square", "sharp", "linear", "constant"]),
+    });
+    if welds {
+        c["merge"] = json!(true);
+        c["merge_at"] = json!(merge as f32 / 3.0);
+    } else {
+        c["cuts"] = json!(cuts);
+    }
+    if mode != 1 {
+        c["twist"] = json!(twist);
+    }
+    let opts = BridgeOptions {
+        cuts: if welds { 0 } else { cuts },
+        twist,
+        curve: [
+            crate::ops::BridgeCurve::Linear,
+            crate::ops::BridgeCurve::Path,
+            crate::ops::BridgeCurve::Surface,
+        ][curve],
+        smoothness: smooth as f32 * 0.1,
+        profile: profile as f32 * 0.1,
+        merge: welds.then_some(merge as f32 / 3.0),
+        ..Default::default()
+    };
+    let mut lib = m0.clone();
+    let loops = m0.boundary_loops();
+    let pick = |i: usize| picks[i] as usize;
+    let undone = crate::ops::rewind_undone();
+    let r = if mode == 2 {
+        // Two patches grown from two faces, off the borders if there are
+        // such faces (others are refused before anything is changed).
+        let inner = |f: FaceId| {
+            m0.is_face_alive(f) && !m0.face_vertices(f).any(|v| m0.is_boundary_vertex(v))
         };
-        lib.validate().unwrap();
-        weights_sum_to_one(&lib);
-        if r.is_err() {
-            prop_assert_eq!(&lib, &m0, "refused with {:?}", r);
+        let mut live: Vec<FaceId> = m0.faces().filter(|&f| inner(f)).collect();
+        if live.len() < 2 {
+            live = m0.faces().collect();
         }
-        let mut s = session_of(&m0);
-        let cmd: Command = serde_json::from_value(c.clone()).unwrap();
-        let most = s.predict_faces(&cmd);
-        if run(&mut s, &c)["ok"] == true {
-            let m = mesh(&s);
-            m.validate().unwrap();
-            weights_sum_to_one(m);
-            for x in m.positions().iter().flatten() {
-                prop_assert!(x.is_finite());
+        let mut fs: Vec<FaceId> = Vec::new();
+        for k in 0..2 {
+            // Plan 4: one patch on each sheet.
+            let mine: Vec<FaceId> = live
+                .iter()
+                .copied()
+                .filter(|f| plan != 4 || (f.index() < first) == (k == 0))
+                .collect();
+            let start = if mine.is_empty() { &live } else { &mine };
+            let mut p = vec![start[pick(k) % start.len()]];
+            let mut i = 0;
+            while i < p.len() && p.len() < lens[k] {
+                let near: Vec<FaceId> = m0
+                    .face_halfedges(p[i])
+                    .filter_map(|h| m0.face(h.twin()))
+                    .collect();
+                let new: Vec<FaceId> = near
+                    .into_iter()
+                    .filter(|f| live.contains(f) && !fs.contains(f) && !p.contains(f))
+                    .collect();
+                p.extend(new);
+                i += 1;
             }
-            if !welds {
-                let most = most.expect("a bridge has a budget");
-                prop_assert!(m.num_faces() as u64 <= most, "{} faces, {} predicted", m.num_faces(), most);
-                for v in m0.vertices() {
-                    // (Vertices inside the two patches go with them.)
-                    prop_assert!(m.is_vertex_alive(v) || mode == 2);
-                    prop_assert_eq!(m.position(v), m0.position(v));
-                }
-            }
-            ok(&mut s, json!({"op":"undo"}));
+            p.truncate(lens[k]);
+            fs.extend(p);
         }
-        prop_assert_eq!(mesh(&s), &m0);
+        if let Some([a, b]) = &near {
+            fs = [&a.0[..], &b.0].concat();
+        }
+        fs.sort_unstable();
+        fs.dedup();
+        c["faces"] = json!(fs.iter().map(|f| f.raw()).collect::<Vec<_>>());
+        bridge_faces(&mut lib, &fs, &opts)
+    } else {
+        let run = |k: usize| -> Vec<crate::HalfEdgeId> {
+            let l = match &near {
+                // The hole at the vertex.
+                Some(x) => loops
+                    .iter()
+                    .find(|l| l.iter().any(|&h| m0.from_vertex(h).raw() == x[k].1))
+                    .unwrap(),
+                None if plan == 3 => &loops[k],
+                None => &loops[pick(k) % loops.len()],
+            };
+            (0..l.len())
+                .map(|i| l[(i + pick(k + 2)) % l.len()])
+                .collect()
+        };
+        let (a, b) = (run(0), run(1));
+        let from = |h: crate::HalfEdgeId| m0.from_vertex(h).raw();
+        if mode == 0 {
+            c["loops"] = json!([from(a[0]), from(b[0])]);
+            bridge_loops(&mut lib, a[0], b[0], &opts)
+        } else {
+            let cut = |l: &[crate::HalfEdgeId], n: usize| l[..n.min(l.len() - 1)].to_vec();
+            let (a, b) = (cut(&a, lens[0]), cut(&b, lens[1]));
+            let ends = |l: &[crate::HalfEdgeId]| -> Vec<u32> {
+                let last = m0.to_vertex(l[l.len() - 1]).raw();
+                l.iter().map(|&h| from(h)).chain([last]).collect()
+            };
+            c["chains"] = json!([ends(&a), ends(&b)]);
+            bridge_chains(&mut lib, &a, &b, &opts)
+        }
+    };
+    let outcome = match &r {
+        Err(BridgeError::Topology) if crate::ops::rewind_undone() > undone => Outcome::TakenBack,
+        Err(_) => Outcome::Refused,
+        Ok(r) if r.merged > 0 => Outcome::Welded,
+        Ok(_) if mode == 2 => Outcome::BridgedFaces,
+        Ok(_) => Outcome::Bridged,
+    };
+    lib.validate().unwrap();
+    weights_sum_to_one(&lib);
+    if r.is_err() {
+        prop_assert_eq!(&lib, &m0, "refused with {:?}", r);
+    }
+    let mut s = session_of(&m0);
+    let cmd: Command = serde_json::from_value(c.clone()).unwrap();
+    let most = s.predict_faces(&cmd);
+    if run(&mut s, &c)["ok"] == true {
+        let m = mesh(&s);
+        m.validate().unwrap();
+        weights_sum_to_one(m);
+        for x in m.positions().iter().flatten() {
+            prop_assert!(x.is_finite());
+        }
+        if !welds {
+            let most = most.expect("a bridge has a budget");
+            prop_assert!(
+                m.num_faces() as u64 <= most,
+                "{} faces, {} predicted",
+                m.num_faces(),
+                most
+            );
+            for v in m0.vertices() {
+                // (Vertices inside the two patches go with them.)
+                prop_assert!(m.is_vertex_alive(v) || mode == 2);
+                prop_assert_eq!(m.position(v), m0.position(v));
+            }
+        }
+        ok(&mut s, json!({"op":"undo"}));
+    }
+    prop_assert_eq!(mesh(&s), &m0);
+    Ok(outcome)
+}
+
+proptest! {
+    #![proptest_config(config(96))]
+    #[test]
+    fn random_bridges_stay_valid(b in random_bridge_input()) {
+        random_bridge(&b)?;
+    }
+}
+
+/// The same cases on every run (a fixed seed), so the outcomes they reach
+/// can be asserted.
+#[test]
+fn random_bridges_reach_every_outcome() {
+    use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
+    let rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
+    let config = config(96);
+    let cases = config.cases as usize;
+    let seen = std::cell::RefCell::new(Vec::new());
+    TestRunner::new_with_rng(config, rng)
+        .run(&random_bridge_input(), |b| {
+            seen.borrow_mut().push((b.plan, random_bridge(&b)?));
+            Ok(())
+        })
+        .unwrap();
+    let seen = seen.into_inner();
+    for o in [
+        Outcome::Refused,
+        Outcome::TakenBack,
+        Outcome::Bridged,
+        Outcome::BridgedFaces,
+        Outcome::Welded,
+    ] {
+        let by: [usize; 8] =
+            std::array::from_fn(|p| seen.iter().filter(|&&x| x == (p as u8, o)).count());
+        let k: usize = by.iter().sum();
+        println!("MIX {o:?}: {k} of {cases}, by plan {by:?}");
+        assert!(k > 0, "no case reaches {o:?}");
     }
 }
