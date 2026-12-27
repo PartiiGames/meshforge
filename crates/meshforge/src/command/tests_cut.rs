@@ -542,7 +542,9 @@ fn dissolving_a_sharp_chain_with_an_end_removed_or_a_branch_reports_it() {
         json!({"op":"dissolve","object":"g","vertices":[m1,m2]}),
     );
     assert!(
-        r["warnings"].to_string().contains("dropped 2 of the 2 sharp edges"),
+        r["warnings"]
+            .to_string()
+            .contains("dropped 2 of the 2 sharp edges"),
         "{r}"
     );
     assert_eq!(s.object("g").unwrap().mesh.num_sharp(), 0);
@@ -574,7 +576,9 @@ fn dissolving_a_sharp_chain_with_an_end_removed_or_a_branch_reports_it() {
         json!({"op":"dissolve","object":"g","vertices":[mid]}),
     );
     assert!(
-        r["warnings"].to_string().contains("dropped 3 of the 3 sharp edges"),
+        r["warnings"]
+            .to_string()
+            .contains("dropped 3 of the 3 sharp edges"),
         "{r}"
     );
 }
@@ -600,7 +604,8 @@ fn a_long_sharp_chain_dissolved_in_falling_order_is_carried_quickly() {
         m.set_sharp(e, true);
     }
     let mut snap = EditSnapshot::capture(&m);
-    snap.sharp.sort_by_key(|&(a, b, _, _)| std::cmp::Reverse(a.max(b)));
+    snap.sharp
+        .sort_by_key(|&(a, b, _, _)| std::cmp::Reverse(a.max(b)));
     let gone: Vec<VertId> = (3..n).rev().map(VertId::new).collect();
     crate::ops::dissolve_verts(&mut m, &gone);
     m.validate().unwrap();
@@ -636,4 +641,158 @@ fn a_long_sharp_chain_dissolved_in_falling_order_is_carried_quickly() {
     )
     .expect("a warning");
     assert!(w.contains("dropped 19998 of the 20000"), "{w}");
+}
+
+/// The tilted cut through a 20 x 10 torus that meets itself at vertex 63.
+fn saddle_cut(inner: bool) -> Value {
+    let n = crate::math::normalize([-0.21727008, 0.75950265, 0.09412519]);
+    json!({"op":"bisect","object":"t","point":n.map(|x| x * 0.10348985),"normal":n,
+        "clear_inner":inner,"clear_outer":!inner,"fill":true})
+}
+
+#[test]
+fn bisect_through_a_saddle_keeps_uvs_seams_and_sharp_edges_without_warnings() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"torus","name":"t","radius":1.0,"minor_radius":0.4,"segments":20,"rings":10}),
+    );
+    // Smooth all over, so that only the marked edges are sharp.
+    ok(&mut s, json!({"op":"shade_smooth","object":"t"}));
+    let n = crate::math::normalize([-0.21727008, 0.75950265, 0.09412519]);
+    let side = |p: Point3| crate::math::dot(p, n) - 0.10348985;
+    let hub = VertId::new(63);
+    let mut copies = 0;
+    for inner in [true, false] {
+        // The edges at the shared vertex that stay, sharp and seams.
+        let (at, edges) = {
+            let m = &s.object("t").unwrap().mesh;
+            let keep = |v: &VertId| {
+                (side(m.position(*v)) > 1e-4) == inner && side(m.position(*v)).abs() > 1e-4
+            };
+            let e: Vec<[u32; 2]> = m
+                .vertex_outgoing(hub)
+                .map(|h| m.to_vertex(h))
+                .filter(keep)
+                .map(|v| [63, v.raw()])
+                .collect();
+            (m.position(hub), e)
+        };
+        assert!(edges.len() >= 2, "{edges:?}");
+        ok(
+            &mut s,
+            json!({"op":"mark_sharp","object":"t","edges":edges}),
+        );
+        ok(&mut s, json!({"op":"mark_seam","object":"t","edges":edges}));
+        let r = ok(&mut s, full(saddle_cut(inner)));
+        assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+        let q = query(&mut s, "t");
+        assert_eq!(q["closed"], true, "{q}");
+        assert_eq!(q["validate"]["valid"], true, "{q}");
+        let m = &s.object("t").unwrap().mesh;
+        assert_eq!((m.num_sharp(), m.num_seams()), (edges.len(), edges.len()));
+        let hubs: Vec<VertId> = m.vertices().filter(|&v| m.position(v) == at).collect();
+        copies += hubs.len() - 1;
+        // Every sharp edge still starts at the shared vertex or its copy.
+        for e in m.sharp_edges() {
+            let h = e.halfedge(0);
+            assert!(hubs.contains(&m.from_vertex(h)) || hubs.contains(&m.to_vertex(h)));
+        }
+        // Kept faces keep their corners' UVs; the caps have UVs too.
+        let crate::attr::AttrData::Vec2(uv) = m
+            .attr(crate::attr::AttrDomain::Corner, crate::attr::UV0)
+            .unwrap()
+        else {
+            panic!("a UV layer");
+        };
+        for &v in &hubs {
+            for h in m.vertex_outgoing(v) {
+                assert!(uv[h.index()].iter().all(|x| x.is_finite()));
+            }
+        }
+        ok(&mut s, json!({"op":"undo","steps":3}));
+    }
+    assert_eq!(copies, 1);
+}
+
+#[test]
+fn a_sharp_edge_lost_beside_a_copied_vertex_is_still_reported() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"torus","name":"t","radius":1.0,"minor_radius":0.4,"segments":20,"rings":10}),
+    );
+    // Smooth all over, so that only the marked edges are sharp.
+    ok(&mut s, json!({"op":"shade_smooth","object":"t"}));
+    let edges: Vec<[u32; 2]> = {
+        let m = &s.object("t").unwrap().mesh;
+        m.vertex_outgoing(VertId::new(63))
+            .map(|h| [63, m.to_vertex(h).raw()])
+            .collect()
+    };
+    ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"t","edges":edges}),
+    );
+    for inner in [true, false] {
+        let r = ok(&mut s, saddle_cut(inner));
+        let left = s.object("t").unwrap().mesh.num_sharp();
+        assert!(left < 4, "one side goes");
+        let gone = format!("dropped {} of the 4 sharp edges", 4 - left);
+        assert!(r["warnings"].to_string().contains(&gone), "{left}: {r}");
+        ok(&mut s, json!({"op":"undo"}));
+    }
+}
+
+#[test]
+fn bisect_says_why_a_cut_loop_stays_open() {
+    let put = |s: &mut Session, outline: &[[f32; 2]]| {
+        let n = outline.len() as u32;
+        let mut p: Vec<[f32; 3]> = outline.iter().map(|q| [q[0], q[1], 0.0]).collect();
+        p.extend(outline.iter().map(|q| [q[0], q[1], 1.0]));
+        let mut f: Vec<Vec<u32>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+        f.extend((0..n).map(|i| vec![i, (i + 1) % n, (i + 1) % n + n, i + n]));
+        ok(s, json!({"op":"create_primitive","kind":"cube","name":"t"}));
+        s.obj_mut(0).mesh = Mesh::from_polygons(&p, &f).unwrap();
+    };
+    let cut = json!({"op":"bisect","object":"t","point":[0,0,0.5],"normal":[0,0,1],"clear_outer":true,"fill":true});
+    // Crosses itself.
+    let mut s = Session::new();
+    let o: Vec<[f32; 2]> = (0..300)
+        .map(|k| {
+            let t = std::f32::consts::TAU * (k as f32 + 0.5) / 300.0;
+            let r = 1.0 + 0.3 * t.sin();
+            [r * t.sin(), -r * (2.0 * t).sin()]
+        })
+        .collect();
+    put(&mut s, &o);
+    let r = ok(&mut s, cut.clone());
+    assert!(r["warnings"].to_string().contains("crosses itself"), "{r}");
+    // Too long to check.
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"set_limits","max_faces":1_000_000}));
+    let o: Vec<[f32; 2]> = (0..40_000)
+        .map(|k| {
+            let t = std::f32::consts::TAU * k as f32 / 40_000.0;
+            let r = if k % 2 == 0 { 0.98 } else { 1.0 };
+            [r * t.cos(), r * t.sin()]
+        })
+        .collect();
+    put(&mut s, &o);
+    let r = ok(&mut s, cut);
+    assert!(
+        r["warnings"].to_string().contains("to check for folds"),
+        "{r}"
+    );
+    // Runs into a hole: the sheet's own border.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"t","capped":false}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"bisect","object":"t","normal":[1,0,0],"clear_outer":true,"fill":true}),
+    );
+    assert!(r["warnings"].to_string().contains("run into a hole"), "{r}");
 }

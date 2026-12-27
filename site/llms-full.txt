@@ -5824,9 +5824,12 @@ interpolated), and every face across the plane is split along it.
 closes each cut loop with one face (an annulus, where loops nest, and a
 loop that touches itself, where the plane passes a saddle, are
 triangulated). Where parts of the kept side touch only at one vertex, each
-part gets its own copy of it, so the result stays closed. Fill faces are tagged `cap` and selected. Vertices within
-`threshold` (default 0.0001, Blender's default) of the plane count as on
-it, so a plane through existing vertices splits nothing there.
+part gets its own copy of it, so the result stays closed. Fill faces are
+tagged `cap` and selected. Vertices within `threshold` (default 0.0001,
+Blender's default) of the plane count as on it, so a plane through
+existing vertices splits nothing there. `threshold` is a distance in scene
+units, whatever the object's size: lower it for objects smaller than about
+0.01 (a centimetre), where 0.0001 is a visible part of the shape.
 
 ```json
 {"op":"bisect","object":"vase","point":[0,0.4,0],"normal":[0,1,0],"clear_outer":true,"fill":true}
@@ -5839,9 +5842,15 @@ it, so a plane through existing vertices splits nothing there.
 Warnings: a plane that misses the object (nothing changed), `fill`
 without exactly one cleared side (nothing filled), faces that could not be
 split (too far from flat, or lying in the plane with threshold 0), and cut
-loops that could not be filled without folds. The last two happen mostly
-with threshold 0 and a plane through existing vertices, where rounding
-decides on which side a vertex falls.
+loops left open: those that could not be filled without folds (the outline
+crosses itself, where the object passes through itself, or lies on top of
+itself), and those that run into a hole the object already had. Faces not
+split and folds in an object that does not pass through itself happen
+mostly with threshold 0 and a plane through existing vertices, where
+rounding decides on which side a vertex falls. The check for folds has a
+work limit: caps over non-convex outlines of several thousand vertices or
+more may be filled unchecked, with a warning. Loops are not checked
+against each other: where separate parts overlap, so do their caps.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 

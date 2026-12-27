@@ -87,10 +87,23 @@ impl Session {
                             r.unsplit_faces
                         ));
                     }
-                    if r.unfilled_loops > 0 {
+                    if r.loops_into_holes > 0 {
                         warnings.push(format!(
-                            "bisect: {} cut loop(s) could not be filled without folds (cut edges lie on top of each other within rounding, or a hole lies outside every outline); query validate shows the open boundary, and moving the plane slightly or raising threshold usually helps",
-                            r.unfilled_loops
+                            "bisect: {} cut loop(s) were left open because they run into a hole the object already had; fill the hole first, or close the loop with fill",
+                            r.loops_into_holes
+                        ));
+                    }
+                    if r.unchecked_caps > 0 {
+                        warnings.push(format!(
+                            "bisect: {} cap(s) have too many vertices to check for folds; look at the cap if the object passes through itself there",
+                            r.unchecked_caps
+                        ));
+                    }
+                    let unfilled = r.unfilled_loops - r.loops_into_holes;
+                    if unfilled > 0 {
+                        warnings.push(format!(
+                            "bisect: {} cut loop(s) could not be filled without folds (the outline crosses itself or lies on top of itself within rounding, or a hole lies outside every outline); query validate shows the open boundary. Where the object does not pass through itself, moving the plane slightly or raising threshold usually helps",
+                            unfilled
                         ));
                     }
                     Ok(OpOutcome {

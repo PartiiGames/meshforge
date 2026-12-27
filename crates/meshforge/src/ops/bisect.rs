@@ -44,7 +44,9 @@ pub struct BisectOptions {
     pub clear_inner: bool,
     /// Delete the faces in front of the plane (along the normal).
     pub clear_outer: bool,
-    /// Vertices closer than this to the plane count as on it (>= 0).
+    /// Vertices closer than this to the plane count as on it (>= 0). A
+    /// distance, whatever the size of the mesh: lower it for meshes smaller
+    /// than about 0.01.
     pub threshold: Scalar,
 }
 
@@ -76,8 +78,16 @@ pub struct BisectResult {
     /// Faces that cross the plane but could not be split (strongly
     /// non-planar faces); they are deleted with a cleared side.
     pub unsplit_faces: usize,
-    /// Cut loops `fill` could not close.
+    /// Cut loops `fill` left open: the ones it could not close without the
+    /// cap folding over itself, and `loops_into_holes`.
     pub unfilled_loops: usize,
+    /// Of `unfilled_loops`, those left open because they run along the edge
+    /// of a hole the mesh already had, or leave the plane.
+    pub loops_into_holes: usize,
+    /// Caps made without finding out whether they fold: their outlines are
+    /// not convex and so long (thousands of vertices) that checking them
+    /// all takes too much work.
+    pub unchecked_caps: usize,
 }
 
 /// Why [`bisect`] refused (the mesh is unchanged).
@@ -297,13 +307,16 @@ pub fn bisect(
             }
             if on_plane && fresh {
                 loops.push(l);
+            } else {
+                res.loops_into_holes += 1;
             }
         }
         // Remaining side in front (clear_inner): the cap faces backwards.
         let fill_n = if opts.clear_inner { scale(n, -1.0) } else { n };
         let fo = fill_loops(mesh, &loops, fill_n);
         res.fill_faces = fo.faces;
-        res.unfilled_loops = fo.unfilled;
+        res.unfilled_loops = fo.unfilled + res.loops_into_holes;
+        res.unchecked_caps = fo.unchecked;
         res.new_vertices.extend(fo.new_vertices);
     }
 

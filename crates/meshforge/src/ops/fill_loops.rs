@@ -10,12 +10,14 @@
 //! the text module's exact ear clipping (hole bridges after Eberly), on an
 //! integer grid so the result is the same on every platform.
 //!
-//! Loops may touch at a vertex: a plane through a saddle point of the
-//! surface cuts an outline and a hole that meet there, two outlines that
-//! meet there, or one loop passing it twice. [`separate_loops`] first
-//! rejoins the loops at such a vertex so that each one bounds a single
-//! connected piece of the cap; where the surface itself only holds
-//! together by that point, each part gets its own copy of the vertex.
+//! A cut's loops ([`fill_loops`]) may touch at a vertex: a plane through a
+//! saddle point of the surface cuts an outline and a hole that meet there,
+//! two outlines that meet there, or one loop passing it twice.
+//! [`separate_loops`] first rejoins the loops at such a vertex so that each
+//! one bounds a single connected piece of the cap; where the surface itself
+//! only holds together by that point, each part gets its own copy of the
+//! vertex. A cut's cap is also checked for folds ([`folds`]), and left out
+//! if it would lie on top of itself.
 
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, normalize, Point3, Vec3};
@@ -33,6 +35,9 @@ pub(crate) struct FillOutcome {
     /// New vertices: copies of vertices where parts of the surface touch at
     /// a point, and middles of cap edges the mesh already had.
     pub new_vertices: Vec<VertId>,
+    /// Outlines filled without knowing whether the cap folds: the checks
+    /// ran out of [`FOLD_WORK`].
+    pub unchecked: usize,
 }
 
 /// Fewest steps the exact ear clipping of one outline (with its holes)
@@ -182,9 +187,10 @@ struct Separated {
 /// cap, the cap lies left of each loop, so the wedge from a way out,
 /// counter-clockwise, to the next way in is one corner of the cap: these
 /// two are paired. Edges on top of each other (within rounding) count as a
-/// slit between two corners, not as a corner of no width. Faces around the vertex that no longer hang together by
-/// edges and cap corners are separate parts touching at a point; all but
-/// the first get their own copy of the vertex.
+/// slit between two corners, not as a corner of no width. Faces around the
+/// vertex that no longer hang together by edges and cap corners are
+/// separate parts touching at a point; all but the first get their own copy
+/// of the vertex.
 fn separate_loops(
     mesh: &mut Mesh,
     loops: &[Vec<VertId>],
@@ -366,10 +372,11 @@ pub(crate) struct FillStyle {
     /// smallest angle), never across the loops.
     pub beauty: bool,
     /// The loops are a plane's cut through the mesh, so a flat cap without
-    /// folds must fit them: triangles that fold back over others leave the
-    /// outline unfilled, and where the mesh already has an edge the
-    /// triangles need (it has faces in the plane), theirs gets a middle
-    /// vertex (up to two more triangles per edge).
+    /// folds should fit them: loops touching at a vertex are rejoined there
+    /// ([`separate_loops`]), loops without area get a face, an outline
+    /// whose cap would fold stays unfilled, and where the mesh already has
+    /// an edge the triangles need (it has faces in the plane), theirs gets
+    /// a middle vertex (up to two more triangles per edge).
     pub cut: bool,
 }
 
@@ -386,7 +393,11 @@ pub(crate) fn fill_loops_with(
     }
     let (u, v) = plane_basis(normalize(fill_normal));
     let proj = |p: Point3| -> [f64; 2] { [dot(p, u) as f64, dot(p, v) as f64] };
-    let separated = separate_loops(mesh, loops, &proj);
+    let separated = if style.cut {
+        separate_loops(mesh, loops, &proj)
+    } else {
+        None
+    };
     let (loops, touching) = match &separated {
         Some(s) => {
             out.new_vertices.clone_from(&s.split);
@@ -403,14 +414,18 @@ pub(crate) fn fill_loops_with(
     let areas: Vec<f64> = pts.iter().map(|p| area2(p)).collect();
     let mut outers: Vec<usize> = Vec::new();
     let mut holes: Vec<usize> = Vec::new();
-    // Loops too thin to tell which way they turn: a cut that only grazes the
-    // surface. They get a face of their own (as thin as they are).
+    // Loops of a cut too thin to tell which way they turn: it only grazes
+    // the surface there. They get a face of their own (as thin as they are).
     let mut slivers: Vec<usize> = Vec::new();
     for (i, &a) in areas.iter().enumerate() {
         if loops[i].len() < 3 {
             out.unfilled += 1;
         } else if a == 0.0 {
-            slivers.push(i);
+            if style.cut {
+                slivers.push(i);
+            } else {
+                out.unfilled += 1;
+            }
         } else if a > 0.0 {
             outers.push(i);
         } else {
@@ -418,11 +433,12 @@ pub(crate) fn fill_loops_with(
         }
     }
     // Each hole goes to the smallest outline containing its first point, or
-    // one of a few others (the first may touch the outline).
+    // for a cut one of a few others (the first may touch the outline).
     let mut owned: Vec<Vec<usize>> = vec![Vec::new(); outers.len()];
     for &h in &holes {
         let step = pts[h].len().div_ceil(8);
-        let best = pts[h].iter().step_by(step).find_map(|&q| {
+        let tries = if style.cut { 8 } else { 1 };
+        let best = pts[h].iter().step_by(step).take(tries).find_map(|&q| {
             outers
                 .iter()
                 .enumerate()
@@ -431,24 +447,41 @@ pub(crate) fn fill_loops_with(
         });
         match best {
             Some((k, _)) => owned[k].push(h),
-            None if -areas[h] <= area2_error(mesh, &loops[h], &pts[h]) => slivers.push(h),
+            None if style.cut && -areas[h] <= area2_error(mesh, &loops[h], &pts[h]) => {
+                slivers.push(h)
+            }
             None => out.unfilled += 1,
         }
     }
     owned.resize(outers.len() + slivers.len(), Vec::new());
     let first_sliver = outers.len();
     outers.extend(slivers);
+    let mut steps = Steps(FOLD_WORK);
     for (k, &o) in outers.iter().enumerate() {
+        // How the outline meets itself; `None`: not known, too much work.
+        let safe = !style.cut || convex(&pts[o]);
+        let meets = if safe {
+            Some(Meets::Apart)
+        } else {
+            self_meets(&pts[o], 4.0 * point_error(mesh, &loops[o]), &mut steps)
+        };
+        if meets == Some(Meets::Cross) {
+            out.unfilled += 1 + owned[k].len();
+            continue;
+        }
         if k >= first_sliver || (owned[k].is_empty() && !style.triangles && !touches(o)) {
             let Ok(f) = mesh.add_face(&loops[o]) else {
                 out.unfilled += 1;
                 continue;
             };
-            let err = area2_error(mesh, &loops[o], &pts[o]);
-            if !(style.cut
-                && may_fold(&pts[o], point_error(mesh, &loops[o]))
-                && ngon_folds(mesh, f, &proj, err))
-            {
+            let fold = if safe {
+                Some(false)
+            } else {
+                let err = area2_error(mesh, &loops[o], &pts[o]);
+                meets.and_then(|m| ngon_folds(mesh, f, &proj, &pts[o], m, err, &mut steps))
+            };
+            if fold != Some(true) {
+                out.unchecked += fold.is_none() as usize;
                 inherit_face_layers(mesh, f);
                 corners.apply(mesh, f);
                 out.faces.push(f);
@@ -508,6 +541,7 @@ pub(crate) fn fill_loops_with(
             out.unfilled += 1 + owned[k].len();
             continue;
         }
+        let mut unchecked = 0;
         if style.beauty || style.cut {
             let mut at: std::collections::HashMap<u32, [f64; 2]> = std::collections::HashMap::new();
             let mut err = 0.0f64;
@@ -520,9 +554,22 @@ pub(crate) fn fill_loops_with(
             if style.beauty {
                 beautify(&mut tris, &|v| at[&v]);
             }
-            if style.cut && turned_back(tris.iter().map(|t| t.map(|v| at[&v]))) > err {
-                out.unfilled += 1 + owned[k].len();
-                continue;
+            if style.cut {
+                let flat: Vec<_> = tris.iter().map(|t| t.map(|v| at[&v])).collect();
+                let all: Vec<&[[f64; 2]]> = std::iter::once(o)
+                    .chain(owned[k].iter().copied())
+                    .map(|i| &pts[i][..])
+                    .collect();
+                // Turned back triangles are found whatever the work.
+                let m = meets.unwrap_or(Meets::Touch);
+                match folds(&flat, &all, m, err, &mut steps) {
+                    Some(true) => {
+                        out.unfilled += 1 + owned[k].len();
+                        continue;
+                    }
+                    Some(false) => {}
+                    None => unchecked = 1,
+                }
             }
         }
         let faces = add_triangles(mesh, &corners, &tris, &[]).or_else(|| {
@@ -545,7 +592,10 @@ pub(crate) fn fill_loops_with(
             faces
         });
         match faces {
-            Some(f) => out.faces.extend(f),
+            Some(f) => {
+                out.faces.extend(f);
+                out.unchecked += unchecked;
+            }
             None => out.unfilled += 1 + owned[k].len(),
         }
     }
@@ -555,51 +605,182 @@ pub(crate) fn fill_loops_with(
 /// Twice the area of the triangles that turn clockwise. In a cap's
 /// triangulation these lie on top of others: the cap folds, if it is more
 /// than the outline's [`area2_error`].
-fn turned_back(tris: impl Iterator<Item = [[f64; 2]; 3]>) -> f64 {
-    tris.map(|t| (-area2(&t)).max(0.0)).sum()
+fn turned_back(tris: &[[[f64; 2]; 3]]) -> f64 {
+    tris.iter().map(|t| (-area2(t)).max(0.0)).sum()
 }
 
-/// Longest concave outline [`may_fold`] always has checked.
-const ALWAYS_CHECKED: usize = 256;
+/// Most steps (vertices or edges looked at) the fold checks of one
+/// [`fill_loops`] call may take, all loops together. Loops they do not get
+/// through are filled unchecked and counted.
+const FOLD_WORK: u64 = 1 << 26;
 
-/// Is it worth triangulating this outline to see whether it folds? Not when
-/// it is convex, and (as that takes time growing with the square of its
-/// vertices) not when it is long and no two of its vertices coincide.
-fn may_fold(p: &[[f64; 2]], err: f64) -> bool {
+/// Steps left for the fold checks.
+struct Steps(u64);
+
+impl Steps {
+    fn spend(&mut self, n: usize) -> bool {
+        match self.0.checked_sub(n as u64) {
+            Some(left) => self.0 = left,
+            None => self.0 = 0,
+        }
+        self.0 > 0
+    }
+}
+
+/// Is the outline convex: always turning left or going straight on, and
+/// only once round? It cannot fold then.
+fn convex(p: &[[f64; 2]]) -> bool {
     let n = p.len();
-    // Convex: always turning left or going straight on, and only once round
-    // (seen from the first vertex, no edge runs backwards).
-    let left_on = |k: usize| {
-        let (a, b, c) = (p[k], p[(k + 1) % n], p[(k + 2) % n]);
-        let turn = area2(&[a, b, c]);
-        let on = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]);
-        turn > 0.0 || (turn == 0.0 && on > 0.0)
+    let dir = |k: usize| {
+        let (a, b) = (p[k % n], p[(k + 1) % n]);
+        [b[0] - a[0], b[1] - a[1]]
     };
-    if (0..n).all(left_on) && (1..n - 1).all(|k| area2(&[p[0], p[k], p[k + 1]]) >= 0.0) {
-        return false;
+    // Directions in the lower half turn: they are entered once per round.
+    let low = |d: [f64; 2]| d[1] < 0.0 || (d[1] == 0.0 && d[0] < 0.0);
+    let mut rounds = 0;
+    for k in 0..n {
+        let (d, e) = (dir(k), dir(k + 1));
+        let turn = area2(&[p[k], p[(k + 1) % n], p[(k + 2) % n]]);
+        if !(turn > 0.0 || (turn == 0.0 && d[0] * e[0] + d[1] * e[1] > 0.0)) {
+            return false;
+        }
+        rounds += (low(e) && !low(d)) as usize;
     }
-    if n <= ALWAYS_CHECKED {
-        return true;
-    }
-    let near = 4.0 * err;
-    let mut by_x: Vec<[f64; 2]> = p.to_vec();
-    by_x.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    (0..n).any(|i| {
-        by_x[i + 1..]
-            .iter()
-            .take(16)
-            .take_while(|q| q[0] - by_x[i][0] <= near)
-            .any(|q| (q[1] - by_x[i][1]).abs() <= near)
-    })
+    rounds == 1 && (1..n - 1).all(|k| area2(&[p[0], p[k], p[k + 1]]) >= 0.0)
 }
 
-/// Do the triangles the mesh makes of n-gon `f` fold, by more than `err`
-/// ([`turned_back`])?
-fn ngon_folds(mesh: &Mesh, f: FaceId, proj: &dyn Fn(Point3) -> [f64; 2], err: f64) -> bool {
-    let mut tris = Vec::new();
-    mesh.triangulate_face_into(f, &mut tris, &mut Vec::new());
+/// How the edges of one loop lie to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meets {
+    /// Never closer than rounding.
+    Apart,
+    /// Somewhere on top of each other within rounding.
+    Touch,
+    /// Two of them cross.
+    Cross,
+}
+
+/// Do edges of the loop meet away from their common ends (`near`: how
+/// close counts as touching)? `None` when `steps` ran out.
+fn self_meets(p: &[[f64; 2]], near: f64, steps: &mut Steps) -> Option<Meets> {
+    let n = p.len();
+    let ends = |i: u32| (p[i as usize], p[(i as usize + 1) % n]);
+    let mut order: Vec<(f64, u32)> = (0..n as u32)
+        .map(|i| (ends(i).0[0].min(ends(i).1[0]), i))
+        .collect();
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut meets = Meets::Apart;
+    for (k, &(_, i)) in order.iter().enumerate() {
+        let (a, b) = ends(i);
+        let right = a[0].max(b[0]) + near;
+        let (lo, hi) = (a[1].min(b[1]) - near, a[1].max(b[1]) + near);
+        let rest = &order[k + 1..];
+        let reach = rest.iter().position(|e| e.0 > right).unwrap_or(rest.len());
+        if !steps.spend(reach + 1) {
+            return None;
+        }
+        for &(_, j) in &rest[..reach] {
+            let (c, d) = ends(j);
+            if c[1].max(d[1]) < lo || c[1].min(d[1]) > hi {
+                continue;
+            }
+            let apart = i.abs_diff(j);
+            if apart == 1 || apart as usize == n - 1 {
+                continue;
+            }
+            // On which side of a-b a point lies: 0 within `near`.
+            let side = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| -> i32 {
+                let (x, y) = (b[0] - a[0], b[1] - a[1]);
+                let t = x * (q[1] - a[1]) - y * (q[0] - a[0]);
+                let tol = near * (x * x + y * y).sqrt();
+                (t > tol) as i32 - (t < -tol) as i32
+            };
+            let (u, v) = (side(a, b, c), side(a, b, d));
+            let (w, x) = (side(c, d, a), side(c, d, b));
+            if u * v > 0 || w * x > 0 {
+                continue;
+            }
+            if u * v < 0 && w * x < 0 {
+                return Some(Meets::Cross);
+            }
+            meets = Meets::Touch;
+        }
+    }
+    Some(meets)
+}
+
+/// Does a triangle larger than `err` (twice its area) lie where the loops
+/// `all` do not go round exactly once? `None` when `steps` ran out.
+fn covers_twice(
+    tris: &[[[f64; 2]; 3]],
+    all: &[&[[f64; 2]]],
+    err: f64,
+    steps: &mut Steps,
+) -> Option<bool> {
+    for t in tris.iter().filter(|t| area2(&t[..]) > err) {
+        let q = [0, 1].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
+        let mut turns = 0i32;
+        for l in all {
+            if !steps.spend(l.len()) {
+                return None;
+            }
+            for k in 0..l.len() {
+                let (a, b) = (l[k], l[(k + 1) % l.len()]);
+                if (a[1] > q[1]) != (b[1] > q[1]) {
+                    let left = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+                    if b[1] > a[1] {
+                        turns += (left > 0.0) as i32;
+                    } else {
+                        turns -= (left < 0.0) as i32;
+                    }
+                }
+            }
+        }
+        if turns != 1 {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Does the cap made of `tris` lie on top of itself, by more than `err`
+/// (its loops' [`area2_error`])? `meets` is what [`self_meets`] said of its
+/// outline. `None` when `steps` ran out.
+fn folds(
+    tris: &[[[f64; 2]; 3]],
+    all: &[&[[f64; 2]]],
+    meets: Meets,
+    err: f64,
+    steps: &mut Steps,
+) -> Option<bool> {
+    if turned_back(tris) > err {
+        return Some(true);
+    }
+    match meets {
+        Meets::Apart => Some(false),
+        Meets::Touch => covers_twice(tris, all, err, steps),
+        Meets::Cross => Some(true),
+    }
+}
+
+/// Do the triangles the mesh makes of n-gon `f` over the outline `p` fold
+/// ([`folds`])?
+fn ngon_folds(
+    mesh: &Mesh,
+    f: FaceId,
+    proj: &dyn Fn(Point3) -> [f64; 2],
+    p: &[[f64; 2]],
+    meets: Meets,
+    err: f64,
+    steps: &mut Steps,
+) -> Option<bool> {
+    let mut tris = Vec::with_capacity(p.len());
+    if !mesh.triangulate_face_within(f, &mut tris, |n| steps.spend(n)) {
+        return None;
+    }
     let at = |h| proj(mesh.position(mesh.from_vertex(h)));
-    turned_back(tris.iter().map(|t| t.map(at))) > err
+    let flat: Vec<_> = tris.iter().map(|t| t.map(at)).collect();
+    folds(&flat, &[p], meets, err, steps)
 }
 
 /// The middle vertex of a cap edge, and the edge's ends.

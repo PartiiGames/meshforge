@@ -497,7 +497,7 @@ fn fill_leaves_a_cut_loop_that_runs_into_an_old_hole_open() {
     .unwrap();
     m.validate().unwrap();
     assert!(r.fill_faces.is_empty(), "{r:?}");
-    assert_eq!(r.unfilled_loops, 0);
+    assert_eq!((r.unfilled_loops, r.loops_into_holes), (1, 1));
     assert_eq!(m.num_faces(), 5, "bottom and the four lower sides");
     assert_eq!(m.boundary_loops().len(), 1, "the rim stays open");
     // Without the old hole the same cut is capped.
@@ -763,6 +763,240 @@ fn threshold_zero_through_vertices_reports_what_stays_open() {
         // The default threshold has no such trouble.
         assert_eq!(halves_fault(m, pt, n, DEFAULT_BISECT_THRESHOLD), None);
     }
+    // Cuts whose caps once folded without a word: now each is right, or
+    // says what is open.
+    let ring = Mesh::torus(1.0, 0.4, 20, 10);
+    for (pt, n) in [
+        (
+            [0.909017, 0.38042262, 0.6604395],
+            [0.08598901, -0.96202856, 0.25905043],
+        ),
+        (
+            [0.0, 0.38042262, 1.1236068],
+            [3.7390415e-9, -0.99999994, 2.3607413e-8],
+        ),
+        (
+            [0.8334995, 0.3804226, 0.27082038],
+            [-0.18716797, 0.9818805, -0.029644474],
+        ),
+        (
+            [0.6604395, 0.38042262, 0.909017],
+            [0.41416785, 0.8590214, -0.30091062],
+        ),
+        (
+            [1.2588247, -0.23511413, -0.40901703],
+            [0.08679309, 0.9171681, -0.38893425],
+        ),
+        (
+            [1.0686136, 0.38042262, 0.34721357],
+            [0.55617523, -0.81817675, 0.14579406],
+        ),
+    ] {
+        let f = halves_fault(&ring, pt, normalize(n), 0.0).unwrap_or_default();
+        assert!(!f.contains("fold") && !f.contains("invalid"), "{pt:?}: {f}");
+    }
+}
+
+/// A closed prism over `outline` (counter-clockwise), from z = 0 to 1.
+fn prism(outline: &[[f32; 2]]) -> Mesh {
+    let n = outline.len() as u32;
+    let mut p: Vec<Point3> = outline.iter().map(|q| [q[0], q[1], 0.0]).collect();
+    p.extend(outline.iter().map(|q| [q[0], q[1], 1.0]));
+    let mut faces: Vec<Vec<u32>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+    faces.extend((0..n).map(|i| {
+        let j = (i + 1) % n;
+        vec![i, j, j + n, i + n]
+    }));
+    Mesh::from_polygons(&p, &faces).unwrap()
+}
+
+/// Cuts the prism over `outline` in the middle, keeping the lower half.
+fn cut_prism(outline: &[[f32; 2]]) -> (Mesh, BisectResult) {
+    let mut m = prism(outline);
+    let o = opts(true, false, true);
+    let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &o).unwrap();
+    m.validate().unwrap();
+    assert_eq!(closed(&m), r.unfilled_loops == 0);
+    (m, r)
+}
+
+/// `n` points of a closed curve, `t` from 0 to 2 pi.
+fn curve(n: usize, f: impl Fn(f32) -> [f32; 2]) -> Vec<[f32; 2]> {
+    let step = std::f32::consts::TAU / n as f32;
+    (0..n).map(|k| f((k as f32 + 0.5) * step)).collect()
+}
+
+#[test]
+fn outlines_that_cross_themselves_stay_open_at_any_length() {
+    let eight = |t: f32| {
+        let s = 1.0 + 0.3 * t.sin();
+        [s * t.sin(), -s * (2.0 * t).sin()]
+    };
+    // Twice round, starting on the inner loop: turns left everywhere, and
+    // seen from its first point it never goes back.
+    let twice = |t: f32| {
+        let (t, r) = (t + 3.0, 1.0 + 2.0 * (t + 3.0).cos());
+        [r * t.cos(), r * t.sin()]
+    };
+    // A band bent round, growing, until its ends overlap: no triangle
+    // turns back.
+    let band = |t: f32| {
+        let (a, r) = if t < std::f32::consts::PI {
+            (2.2 * t, 2.0)
+        } else {
+            (2.2 * (std::f32::consts::TAU - t), 1.0)
+        };
+        let r = r + 0.1 * a;
+        [r * a.cos(), r * a.sin()]
+    };
+    for n in [30, 200, 300, 1000] {
+        for (what, o) in [
+            ("eight", curve(n, eight)),
+            ("twice", curve(n, twice)),
+            ("band", curve(n, band)),
+        ] {
+            let (_, r) = cut_prism(&o);
+            assert_eq!(r.unfilled_loops, 1, "{what} {n}");
+            assert!(r.fill_faces.is_empty(), "{what} {n}");
+            assert_eq!((r.unchecked_caps, r.loops_into_holes), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn a_fold_through_coincident_vertices_on_a_long_wall_is_found() {
+    // A big box and, from the middle of its left wall, a small triangle
+    // inside it: twice round without any two edges crossing. The wall's
+    // vertices all have the same x.
+    let mut o: Vec<[f32; 2]> = Vec::new();
+    let corners = [
+        [0.0, 0.0],
+        [0.0, -4.0],
+        [8.0, -4.0],
+        [8.0, 4.0],
+        [0.0, 4.0],
+        [0.0f32, 0.0],
+    ];
+    for c in corners.windows(2) {
+        o.extend((0..64).map(|k| {
+            let t = k as f32 / 64.0;
+            [0, 1].map(|x| c[0][x] + (c[1][x] - c[0][x]) * t)
+        }));
+    }
+    o.extend([[0.0, 0.0], [2.0, -1.0], [2.0, 1.0]]);
+    let (_, r) = cut_prism(&o);
+    assert_eq!((r.unfilled_loops, r.fill_faces.len()), (1, 0));
+}
+
+#[test]
+fn long_concave_outlines_fill_and_are_checked_up_to_a_limit() {
+    let gear = |n: usize| -> Vec<[f32; 2]> {
+        let mut o = curve(n, |t| [t.cos(), t.sin()]);
+        for q in o.iter_mut().step_by(2) {
+            *q = q.map(|x| x * 0.98);
+        }
+        o
+    };
+    let (_, r) = cut_prism(&gear(2000));
+    assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 0));
+    // Too long to check: still filled, and it says so.
+    let (_, r) = cut_prism(&gear(40_000));
+    assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 1));
+    assert_eq!(r.unfilled_loops, 0);
+    // Convex outlines need no check at any length.
+    let (_, r) = cut_prism(&curve(4000, |t| [900.0 * t.cos(), 900.0 * t.sin()]));
+    assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 0));
+}
+
+/// A closed body under a height field: rings of 12 points around the z
+/// axis (radius, height by index), a top centre at height `top`.
+fn heights(top: f32, rings: &[(f32, &dyn Fn(usize) -> f32)]) -> Mesh {
+    let mut p: Vec<Point3> = vec![[0.0, 0.0, top]];
+    for (r, z) in rings {
+        p.extend((0..12).map(|k| {
+            let a = (k as f32 + 0.5) * std::f32::consts::TAU / 12.0;
+            [r * a.cos(), r * a.sin(), z(k)]
+        }));
+    }
+    let below = p.len() as u32;
+    p.push([0.0, 0.0, -3.0]);
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    for k in 0..12u32 {
+        let l = (k + 1) % 12;
+        faces.push(vec![0, 1 + k, 1 + l]);
+        for r in 1..rings.len() as u32 {
+            let (a, b) = (12 * r - 11, 12 * r + 1);
+            faces.push(vec![a + k, b + k, b + l]);
+            faces.push(vec![a + k, b + l, a + l]);
+        }
+        let a = below - 12;
+        faces.push(vec![below, a + l, a + k]);
+    }
+    Mesh::from_polygons(&p, &faces).unwrap()
+}
+
+#[test]
+fn three_loops_at_one_vertex_each_get_a_cap() {
+    // Three hills around the centre, which lies in the plane.
+    let m = heights(0.0, &[(1.0, &|k| if k % 4 < 2 { 0.5 } else { -0.5 })]);
+    let (pt, n) = ([0.0; 3], [0.0, 0.0, 1.0]);
+    assert_eq!(halves_fault(&m, pt, n, 1e-4), None);
+    for (inner, outer, parts, copies) in [(true, false, 3, 2), (false, true, 1, 0)] {
+        let mut a = m.clone();
+        let nv = m.vertex_slots();
+        let r = bisect(&mut a, pt, n, &opts(true, inner, outer)).unwrap();
+        a.validate().unwrap();
+        assert_eq!(r.fill_faces.len(), 3);
+        assert_eq!(a.shells().len(), parts);
+        let at = |v: &&VertId| v.index() >= nv && a.position(**v) == [0.0; 3];
+        assert_eq!(r.new_vertices.iter().filter(at).count(), copies);
+    }
+}
+
+#[test]
+fn an_outline_touching_its_hole_fills_around_it() {
+    // A ring-shaped hill whose crest dips to the plane at one vertex: there
+    // the cut's outline and the hole inside it meet.
+    let crest = |k: usize| if k == 0 { 0.0 } else { 0.5 };
+    let m = heights(-1.0, &[(1.0, &crest), (2.0, &|_| -0.5)]);
+    let (pt, n) = ([0.0; 3], [0.0, 0.0, 1.0]);
+    assert_eq!(halves_fault(&m, pt, n, 1e-4), None);
+    for (inner, outer) in [(true, false), (false, true)] {
+        let mut a = m.clone();
+        let r = bisect(&mut a, pt, n, &opts(true, inner, outer)).unwrap();
+        a.validate().unwrap();
+        assert!(closed(&a) && r.unfilled_loops == 0);
+        assert!(!r.fill_faces.is_empty());
+    }
+}
+
+#[test]
+fn a_copied_vertex_keeps_its_skin_weights() {
+    use crate::skin::{Influence, SkinWeights};
+    let mut m = Mesh::torus(1.0, 0.4, 20, 10);
+    let mut w = SkinWeights::new(m.vertex_slots());
+    for v in 0..m.vertex_slots() {
+        let a = 0.25 + 0.5 * v as f32 / m.vertex_slots() as f32;
+        let infl = [(v as u16 % 7, a), (7 + v as u16 % 3, 1.0 - a)]
+            .map(|(bone, weight)| Influence { bone, weight });
+        w.set(v, &infl).unwrap();
+    }
+    m.weights = Some(w);
+    let n = normalize([-0.21727008, 0.75950265, 0.09412519]);
+    let pt = scale(n, 0.10348985);
+    let mut copies = 0;
+    for (inner, outer) in [(true, false), (false, true)] {
+        let mut a = m.clone();
+        let r = bisect(&mut a, pt, n, &opts(true, inner, outer)).unwrap();
+        let (new, old) = (a.weights.as_ref().unwrap(), m.weights.as_ref().unwrap());
+        for v in r.new_vertices {
+            if a.position(v) == m.position(VertId(63)) {
+                assert_eq!(new.get(v.index()), old.get(63));
+                copies += 1;
+            }
+        }
+    }
+    assert_eq!(copies, 1);
 }
 
 /// Many random cuts (`cargo test --release bisect_soak -- --ignored
