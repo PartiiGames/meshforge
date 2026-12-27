@@ -37,8 +37,7 @@ pub(super) struct Face {
     pub mouth: Vec<Vec3>,
 }
 
-/// Lid rows: (share of the lid's width, radius in lid thickness if on the
-/// ball, height over the skin). The first row is inside the ball.
+/// Lid rows, from inside the ball over the lid to under the skin and back.
 const ROWS: usize = 8;
 const AROUND: usize = 24;
 /// Triangles of the lids of both eyes.
@@ -104,19 +103,22 @@ pub(super) fn lids(l: &Layout, f: &Face) -> Lids {
         let line = f.t.line[1] + (f.t.line[0] - f.t.line[1]) * (3.0 * hi).min(1.0);
         let lid = f.t.lid;
         for j in 0..ROWS {
-            let w = [0.0f32, 0.0, 0.035, 0.13, 0.24, band * 0.78, band * 1.06, band * 1.06][j].min(band * 1.06);
+            let w = [0.0f32, 0.0, 0.035, 0.12, band * 0.55, band * 0.80, band * 1.06, band * 1.06][j].min(band * 1.06);
             let (x, y) = (e[0] + co * w, e[1] + s * w);
             let h = match j {
                 0 => ball(x, y, 0.93),
                 1 => ball(x, y, 1.0 + 0.40 * (lid - 1.0)),
                 2 => ball(x, y, 1.0 + 0.85 * (lid - 1.0)),
-                3 | 4 => height(x, y) + 0.05,
-                5 => height(x, y) + 0.02,
-                6 => height(x, y) - 0.09,
-                _ => height(x, y) - 0.40,
+                7 => height(x, y) - 0.40,
+                _ => height(x, y),
             };
+            // Over the skin near the eye, under it at the rim.
+            let over = [0.0, 0.0, 0.0, 0.05, 0.05, 0.02, -0.09, 0.0][j];
             let i = j * AROUND + k;
-            let p = at(x, y, h);
+            let mut p = at(x, y, h);
+            if over != 0.0 {
+                p = add(p, scale(skin.normal(p, 0.0045), over * r));
+            }
             let inward = add(scale(gx, -co), scale(gy, -s));
             out.pos[i] = p;
             out.nrm[i] = match j {

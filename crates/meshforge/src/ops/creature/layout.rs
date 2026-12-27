@@ -673,7 +673,9 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let er = h.eye.1 * spec.eye_size;
     let (sg, cg) = rot_x(h.gaze);
     let gaze_h = normalize([sg, 0.06, cg]);
-    let ec = h.eye.0;
+    // A small eye stays in front, a large one does not pop out.
+    let grown = h.eye.1 * (1.0 - spec.eye_size) * if h.face.is_none() { 0.0 } else if spec.eye_size < 1.0 { 1.0 } else { 0.4 };
+    let ec = add(h.eye.0, scale(gaze_h, grown));
     let gaze = head.dir(gaze_h);
     let rim_up = normalize([0.0, 1.0, 0.0]);
     let gx = normalize(crate::math::cross(head.dir(rim_up), gaze));

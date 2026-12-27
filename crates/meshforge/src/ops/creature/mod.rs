@@ -190,6 +190,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let skin_tris = tris.len();
     let mut nrm: Vec<Vec3> = map_n(skin_n, |i| l.field.normal(rest[i], NORMAL_STEP));
     settle(&mut rest, &mut nrm, &tris, Some(&raw), |_, p| l.field.normal(p, NORMAL_STEP));
+    untangle(&mut rest, &mut nrm, &tris, &raw, &l.field);
     let mut ao: Vec<f32> = map_n(skin_n, |i| coat::openness(&l.field, rest[i], nrm[i]));
     let mut pos = rest;
 
@@ -392,6 +393,62 @@ fn settle(
     }
 }
 
+/// Last resort for the few triangles [`settle`] leaves turned over: moves
+/// one corner at a time to the best of a few places nearby, best meaning
+/// fewest triangles around it that face into the body.
+fn untangle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]], raw: &[Vec3], field: &field::Field) {
+    let turned = |pos: &[Vec3], t: &[u32; 3]| {
+        let p = t.map(|i| pos[i as usize]);
+        let c = crate::math::cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        if dot(c, c) < 1e-14 {
+            return true;
+        }
+        let mid = field.project(scale(add(add(p[0], p[1]), p[2]), 1.0 / 3.0), 4, NORMAL_STEP);
+        let n = [p[0], p[1], p[2], mid].iter().fold([0.0; 3], |s, &q| add(s, field.normal(q, NORMAL_STEP)));
+        dot(c, n) <= 0.05 * dot(c, c).sqrt()
+    };
+    for _ in 0..4 {
+        let bad: Vec<usize> = {
+            let p = &*pos;
+            map_n(tris.len(), |i| turned(p, &tris[i])).iter().enumerate().filter(|(_, &b)| b).map(|(i, _)| i).collect()
+        };
+        if bad.is_empty() {
+            return;
+        }
+        for i in bad {
+            for v in tris[i] {
+                if !turned(pos, &tris[i]) {
+                    break;
+                }
+                let around: Vec<[u32; 3]> = tris.iter().filter(|t| t.contains(&v)).copied().collect();
+                let v = v as usize;
+                let was = pos[v];
+                let mut mean = [0.0; 3];
+                let mut places = vec![raw[v]];
+                for t in &around {
+                    for &o in t.iter().filter(|&&o| o as usize != v) {
+                        mean = add(mean, scale(pos[o as usize], 0.5 / around.len() as f32));
+                        places.push(scale(add(was, pos[o as usize]), 0.5));
+                    }
+                }
+                places.extend([mean, field.project(mean, 2, NORMAL_STEP), scale(add(mean, was), 0.5)]);
+                let mut best = (around.iter().filter(|t| turned(pos, t)).count(), was);
+                for q in places {
+                    pos[v] = q;
+                    let n = around.iter().filter(|t| turned(pos, t)).count();
+                    if n < best.0 {
+                        best = (n, q);
+                    }
+                }
+                pos[v] = best.1;
+                if best.1 != was {
+                    nrm[v] = field.normal(best.1, NORMAL_STEP);
+                }
+            }
+        }
+    }
+}
+
 /// Shading normals of the far version from the body itself; eyes and lids
 /// have theirs with them.
 fn shade_far(l: &Layout, far: &mut Mesh) {
@@ -581,7 +638,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
                 // Chest skin beside the leg stays with the chest, also where
                 // a deep chest hangs below the elbow.
                 let near = if low { step(0.040, 0.004, limb[i]) * if hand[j] { step(0.010, 0.060, chest - limb[i]) } else { step(-0.005, 0.030, chest - limb[i]) } } else { step(0.075, 0.005, mass[i]) };
-                near * step(-0.02, 0.02, p[0] * side)
+                near * if low { step(-0.02, 0.02, p[0] * side) } else { step(-0.035, 0.035, p[0] * side) }
             };
             let x = if limb_no == 0 {
                 x
