@@ -157,6 +157,24 @@ impl AttrData {
         each!(self, v => { let x = v[src]; v.push(x) })
     }
 
+    /// Writes `values[i]` to slot `to[i]` (what [`gather`](Self::gather)
+    /// with `to` read, back in place).
+    pub(crate) fn scatter(&mut self, to: &[u32], values: &AttrData) {
+        macro_rules! put {
+            ($($kind:ident),*) => {
+                match (self, values) {
+                    $((AttrData::$kind(d), AttrData::$kind(s)) => {
+                        for (&i, &x) in to.iter().zip(s) {
+                            d[i as usize] = x;
+                        }
+                    })*
+                    _ => unreachable!("values of the same layer"),
+                }
+            };
+        }
+        put!(F32, Vec2, Vec3, Vec4, I32)
+    }
+
     /// Copies value `src` into slot `dst`.
     pub fn copy_value(&mut self, src: usize, dst: usize) {
         each!(self, v => v[dst] = v[src])

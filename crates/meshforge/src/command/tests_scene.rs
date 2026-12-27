@@ -475,3 +475,160 @@ fn checkpoints_hold_the_scene() {
     assert!(n["parent"].is_null());
     assert_eq!(n["users"], 2);
 }
+
+/// A flat 4 x 4 grid under an empty that turns it about Z (its X runs along
+/// the scene's Y) and doubles it, so its cells are 2 wide; `kid` is a child
+/// of the grid.
+fn turned_grid() -> Session {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4,"size_x":4,"size_y":4}));
+    bx(&mut s, "kid", [1.0; 3], [0.0, 3.0, 0.0]);
+    ok(&mut s, json!({"op":"add_empty","name":"p"}));
+    ok(&mut s, json!({"op":"parent","objects":"g","to":"p"}));
+    ok(&mut s, json!({"op":"parent","objects":"kid","to":"g"}));
+    ok(&mut s, json!({"op":"set_transform","object":"p","translate":[5,1,-2],"rotate_deg":[0,0,90],"scale":[2,2,2]}));
+    s
+}
+
+fn spot(s: &Session, name: &str, v: u32) -> [f64; 3] {
+    let m = s.object(name).unwrap().world_mesh("test", u64::MAX).unwrap();
+    m.position(crate::VertId::new(v)).map(f64::from)
+}
+
+fn plus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+#[test]
+fn proportional_moves_and_slides_of_a_child_use_scene_space() {
+    let mut s = turned_grid();
+    let was = s.objects().to_vec();
+    let old: Vec<[f64; 3]> = (0..25).map(|v| spot(&s, "g", v)).collect();
+    let (frames, kid) = ([node(&mut s, "g"), node(&mut s, "kid")], center(&s, "kid"));
+    // One cell along the grid's X is 2 along the scene's Y.
+    near3(old[13], plus(old[12], [0.0, 2.0, 0.0]));
+    // Moves only `moved`, by that much; frames and children stay; undo.
+    // (`count` vertices are reported, all but those `moved` by nothing move.)
+    let mut check = |cmd: Value, count: usize, moved: &[(u32, [f64; 3])]| {
+        let r = ok(&mut s, cmd.clone());
+        assert_eq!(r["moved_vertices"], count, "{cmd}: {r}");
+        for &(v, d) in moved {
+            near3(spot(&s, "g", v), plus(old[v as usize], d));
+        }
+        let still = (0..25).filter(|&v| spot(&s, "g", v) == old[v as usize]).count();
+        let fixed = moved.iter().filter(|x| x.1 == [0.0; 3]).count();
+        assert_eq!(still, 25 - count + fixed, "{cmd}");
+        assert_eq!([node(&mut s, "g"), node(&mut s, "kid")], frames, "{cmd}");
+        assert_eq!(center(&s, "kid"), kid, "{cmd}");
+        ok(&mut s, json!({"op":"undo"}));
+        for (a, b) in was.iter().zip(s.objects()) {
+            assert!(a.mesh == b.mesh && a.node == b.node, "{cmd}: undo of {}", a.name);
+        }
+    };
+    // Neighbours are 2 away, a third of the radius from its end: smooth
+    // gives them 7/27. (In the grid's own units they would be 1 away.)
+    let w = 7.0 / 27.0;
+    for connected in [false, true] {
+        check(
+            json!({"op":"transform","object":"g","vertices":[12],"translate":[0,1,3],
+                "proportional":{"radius":3,"connected":connected}}),
+            9,
+            &[(12, [0.0, 1.0, 3.0]), (13, [0.0, w, 3.0 * w]), (17, [0.0, w, 3.0 * w])],
+        );
+    }
+    // A turn about the scene's Z, round a pivot in the scene: vertex 13 is
+    // 2 along Y from it and turns by its share of 90 degrees.
+    let a = w * std::f64::consts::FRAC_PI_2;
+    let turned = [-2.0 * libm::sin(a), 2.0 * libm::cos(a) - 2.0, 0.0];
+    // (Vertex 12 is the pivot and does not move.)
+    check(
+        json!({"op":"transform","object":"g","vertices":[12],"rotate_deg":[0,0,90],"pivot":old[12],
+            "proportional":{"radius":3}}),
+        9,
+        &[(12, [0.0; 3]), (13, turned)],
+    );
+    // Slides: `toward` is the scene's Y.
+    let up = [0.0, 1.0, 0.0];
+    check(
+        json!({"op":"edge_slide","object":"g","edges":[[2,7],[7,12],[12,17],[17,22]],"factor":0.5,"toward":up}),
+        5,
+        &[(2, up), (12, up), (22, up)],
+    );
+    check(
+        json!({"op":"vertex_slide","object":"g","vertices":[12],"factor":0.25,"toward":up}),
+        1,
+        &[(12, [0.0, 0.5, 0.0])],
+    );
+}
+
+#[test]
+fn a_proportional_move_of_a_whole_object_takes_its_children() {
+    let by = |object: &str, radius: f32| {
+        json!({"op":"transform","object":object,"target":"object","translate":[1,0,2],"proportional":{"radius":radius}})
+    };
+    let mut s = turned_grid();
+    ok(&mut s, json!({"op":"duplicate","object":"kid","name":"twin","linked":true,"translate":[0,0,9]}));
+    // A mesh, a linked copy and an empty: all as without proportional.
+    for object in ["g", "twin", "p"] {
+        let was = s.objects().to_vec();
+        let mut plain = by(object, 1.0);
+        plain.as_object_mut().unwrap().remove("proportional");
+        ok(&mut s, plain);
+        let want = (cloud(&s), node(&mut s, object), node(&mut s, "kid"));
+        ok(&mut s, json!({"op":"undo"}));
+        let r = ok(&mut s, by(object, 1.0));
+        assert!(r["warnings"].to_string().contains("proportional had no vertices"), "{r}");
+        assert_eq!((cloud(&s), node(&mut s, object), node(&mut s, "kid")), want, "{object}");
+        ok(&mut s, json!({"op":"undo"}));
+        for (a, b) in was.iter().zip(s.objects()) {
+            assert!(a.mesh == b.mesh && a.node == b.node, "undo of {}", a.name);
+        }
+        assert_eq!(err(&mut s, by(object, 0.0))["field"], "proportional.radius");
+    }
+}
+
+#[test]
+fn edit_tools_follow_the_rule_for_linked_copies() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4,"size_x":4,"size_y":4}));
+    ok(
+        &mut s,
+        json!({"op":"duplicate","object":"g","name":"h","linked":true,"translate":[9,0,0],"rotate_deg":[0,0,90],"scale":[2,2,2]}),
+    );
+    let first = s.object("g").unwrap().stored_mesh().clone();
+    let cmds = [
+        json!({"op":"transform","object":"h","vertices":[12],"translate":[0,1,3],"proportional":{"radius":3}}),
+        json!({"op":"edge_slide","object":"h","edges":[[2,7],[7,12],[12,17],[17,22]],"factor":0.5}),
+        json!({"op":"vertex_slide","object":"h","edges":[[12,13]],"factor":0.25}),
+        json!({"op":"bridge","object":"h","chains":[[0,20],[4,24]],"cuts":1}),
+        json!({"op":"dissolve","object":"h","vertices":[2,12]}),
+        json!({"op":"limited_dissolve","object":"h"}),
+    ];
+    let world = |s: &Session, name: &str| s.object(name).unwrap().world_mesh("test", u64::MAX).unwrap().into_owned();
+    for cmd in cmds {
+        // A link the user made: both copies change, and stay linked.
+        let was = s.objects().to_vec();
+        ok(&mut s, cmd.clone());
+        assert_eq!(node(&mut s, "h")["users"], 2, "{cmd}");
+        assert_ne!(s.object("g").unwrap().stored_mesh(), &first, "{cmd}");
+        assert_eq!(world(&s, "g").num_faces(), world(&s, "h").num_faces(), "{cmd}");
+        let all = world(&s, "h");
+        ok(&mut s, json!({"op":"undo"}));
+        for (a, b) in was.iter().zip(s.objects()) {
+            assert!(a.mesh == b.mesh && a.node == b.node, "{cmd}: undo of {}", a.name);
+        }
+        // `single_user`, as imported links are: only this copy changes, in
+        // the same way, and it gets a mesh of its own.
+        ok(&mut s, json!({"op":"set_linked_edit","object":"h","on_edit":"single_user"}));
+        let r = ok(&mut s, cmd.clone());
+        assert!(r["warnings"].to_string().contains("mesh of its own"), "{cmd}: {r}");
+        assert_eq!(s.object("g").unwrap().stored_mesh(), &first, "{cmd}");
+        let own = world(&s, "h");
+        assert_eq!((own.num_faces(), own.num_vertices()), (all.num_faces(), all.num_vertices()), "{cmd}");
+        for v in own.vertices() {
+            near3(own.position(v).map(f64::from), all.position(v).map(f64::from));
+        }
+        ok(&mut s, json!({"op":"undo"}));
+        ok(&mut s, json!({"op":"set_linked_edit","object":"h","on_edit":"all"}));
+    }
+}

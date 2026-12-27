@@ -141,6 +141,47 @@ For game code written against rc.1, the short upgrade guide is
     model has too stays: a room seen from inside, a lamp hung in the air.
   - New public fields: `PartIssue::faces` and `PartReport::cavities` (of
     `Session::part_report`).
+- **Edge slide and vertex slide** (`edge_slide`, `vertex_slide`;
+  `ops::{edge_slide, vertex_slide}`): slide chains, loops or single
+  vertices along the edges beside them with factor, even, flipped and
+  clamp; UVs, colours, weights and shape keys stay in place on the surface.
+- **Proportional editing** (`transform` with `proportional`;
+  `ops::{proportional_weights, proportional_transform, Falloff}`): radius,
+  seven falloffs, and connected-only distance measured over the surface.
+  Each vertex takes its share of every angle as given (270 degrees at half
+  weight turn it by 135, 360 by 180).
+- **Bridge**: open edge chains (`chains`), curved bands (`interpolation`
+  path or surface with `smoothness`), `profile`, `merge`, and cuts between
+  loops of different sizes. A refused bridge leaves the mesh exactly as it
+  was; `ops::bridge_faces` put the faces back under new ids and lost their seams
+  and sharp marks.
+- **`limited_dissolve` takes `delimit`** (normal, material, seam, sharp, uv;
+  `ops::limited_dissolve_with`).
+- **Changed output: `dissolve` takes out border vertices with three or more
+  edges** (`dissolve` with vertices, `ops::dissolve_verts`): it left a vertex
+  on an open border where it was; now the faces around it merge and the
+  border runs past it. The warning (`DissolveResult::skipped`) counts each
+  vertex that stays once.
+- **Changed output: dissolving at an open border keeps UVs** (`dissolve`
+  with faces, edges or vertices, `limited_dissolve` and their `ops`): where
+  the outline of a merged face ran along an open border, its corners there
+  came back with UV (0, 0) and all other corner values zeroed, and border
+  seams and sharp marks were lost. They now keep what they had, as the
+  docs always said. Topology, positions and faces away from open borders
+  are unchanged. The pin `edit/ops` moved for this.
+- **Changed (breaking for exhaustive matches and struct literals), Rust
+  only:** `Command` has the new variants `EdgeSlide` and `VertexSlide`, and
+  new fields in `Transform` (`proportional`), `Bridge` (`chains`,
+  `interpolation`, `smoothness`, `profile`, `profile_shape`, `merge`,
+  `merge_at`) and `LimitedDissolve` (`delimit`); `ops::BridgeOptions` has
+  the new fields `curve`, `smoothness`, `profile`, `profile_shape` and
+  `merge` and is no longer `Eq`; `ops::BridgeResult` has the new field
+  `merged`; `ops::BridgeError` has the new variants `MergeCounts`, `Chain`
+  and `NotFinite`. Matches need the new arms (or `..`), literals the new
+  fields (`None`, `false`, or `..Default::default()` for the `ops` structs).
+  Commands sent as JSON are not affected.
+- A `triangulate` over its work limit suggests `bisect`; it named a command
+  that does not exist.
 
 ## [0.6.0] - 2026-12-27
 

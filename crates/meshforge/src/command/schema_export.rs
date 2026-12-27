@@ -167,6 +167,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
             json!({"anyOf": [scalar("string", &plain), type_schema("string[]", &plain)]})
         }
         "int[2][]" => array(type_schema("int[2]", f), None, None),
+        "int[][2]" => array(type_schema("int[]", f), Some(2), Some(2)),
         "number[2]" => array(scalar("number", &plain), Some(2), Some(2)),
         "number[2][]" => array(type_schema("number[2]", &plain), None, None),
         "number[3][]" => array(type_schema("number[3]", &plain), None, None),
@@ -405,6 +406,10 @@ const PRIMITIVES: &[(&str, &str)] = &[
         "number3-list",
         r#""[" ws ( number3 ( ws "," ws number3 )* )? ws "]""#,
     ),
+    (
+        "int-list-pair",
+        r#""[" ws int-list ws "," ws int-list ws "]""#,
+    ),
     ("int2", r#""[" ws int ws "," ws int ws "]""#),
     ("int3", r#""[" ws int ws "," ws int ws "," ws int ws "]""#),
     (
@@ -531,6 +536,7 @@ impl Gbnf {
             "string[]" => "string-list".into(),
             "string | string[]" => self.add(here, "string | string-list".into()),
             "int[2][]" => "int2-list".into(),
+            "int[][2]" => "int-list-pair".into(),
             "number[2]" => "number2".into(),
             "number[2][]" => "number2-list".into(),
             "number[3][]" => "number3-list".into(),

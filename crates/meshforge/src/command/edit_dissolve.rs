@@ -5,14 +5,14 @@ use super::types::*;
 use super::{select, Domain, Saved, Session};
 use crate::handles::{FaceId, VertId};
 use crate::ops::{
-    dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, DissolveResult,
+    dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve_with, Delimit, DissolveResult,
 };
 
 fn outcome(r: DissolveResult, what: &str) -> OpOutcome {
     let mut warnings = Vec::new();
     if r.skipped > 0 {
         warnings.push(format!(
-            "dissolve: {} {what} left as they were (a group whose outline is not one loop, e.g. a ring around a hole; a boundary vertex; or a face that would keep fewer than 3 corners)",
+            "dissolve: {} {what} left as they were (a group whose outline is not one loop, e.g. a ring around a hole; a vertex where separate groups of faces touch; or a face that would keep fewer than 3 corners)",
             r.skipped
         ));
     }
@@ -101,7 +101,11 @@ impl Session {
                     Ok(outcome(dissolve_faces(m, &fs), "face groups"))
                 })
             }
-            Command::LimitedDissolve { object, angle_deg } => {
+            Command::LimitedDissolve {
+                object,
+                angle_deg,
+                delimit,
+            } => {
                 let idx = self.require(&object)?;
                 let a = angle_deg.unwrap_or(5.0);
                 if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
@@ -112,8 +116,19 @@ impl Session {
                         "5 merges faces that are flat to within 5 degrees",
                     ));
                 }
+                let mut keep = Delimit::default();
+                for d in delimit.unwrap_or_default() {
+                    match d {
+                        // Neighbours in a mesh here always agree.
+                        DissolveDelimit::Normal => {}
+                        DissolveDelimit::Material => keep.material = true,
+                        DissolveDelimit::Seam => keep.seam = true,
+                        DissolveDelimit::Sharp => keep.sharp = true,
+                        DissolveDelimit::Uv => keep.uv = true,
+                    }
+                }
                 self.run_edit(tx, op, idx, |m| {
-                    let r = limited_dissolve(m, a.to_radians());
+                    let r = limited_dissolve_with(m, a.to_radians(), &keep);
                     Ok(outcome(DissolveResult { skipped: 0, ..r }, "regions"))
                 })
             }

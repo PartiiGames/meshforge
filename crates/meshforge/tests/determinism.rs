@@ -237,6 +237,30 @@ fn edit_wave2_hash() -> u64 {
     h
 }
 
+#[cfg(feature = "command")]
+/// The wave-6 edit commands (edit-c): proportional `transform` (straight and
+/// connected distance), `edge_slide` (plain, even), `vertex_slide`,
+/// `bridge` with chains, a curve and a profile, border
+/// vertices dissolved and `limited_dissolve` with delimits, on grids. FNV-1a
+/// 64 over the objects' flat preview buffers (positions, UVs, indices).
+fn edit_wave6_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"grid","name":"g","nx":12,"ny":12,"size_x":2,"size_y":2},{"op":"transform","object":"g","vertices":[84],"translate":[0.05,0.02,0.6],"rotate_deg":[10,20,30],"scale":[1.2,1.1,1],"proportional":{"radius":0.8,"falloff":"smooth"}},{"op":"transform","object":"g","vertices":[30,31],"translate":[0,0,-0.3],"proportional":{"radius":0.5,"falloff":"sphere","connected":true}},{"op":"edge_slide","object":"g","edges":[[4,17],[17,30],[30,43],[43,56],[56,69]],"factor":0.4},{"op":"edge_slide","object":"g","edges":[[121,122],[122,123],[123,124]],"factor":-0.6,"even":true},{"op":"vertex_slide","object":"g","edges":[[60,61],[88,101]],"factor":0.3},{"op":"dissolve","object":"g","vertices":[1,2,6,168]},{"op":"create_primitive","kind":"grid","name":"b","nx":6,"ny":2,"size_x":6,"size_y":2},{"op":"bridge","object":"b","chains":[[0,14],[6,20]],"cuts":4,"interpolation":"surface","profile":0.3,"profile_shape":"sphere"},{"op":"create_primitive","kind":"grid","name":"d","nx":6,"ny":6},{"op":"mark_seam","object":"d","edges":[[2,9],[9,16],[16,23],[23,30],[30,37],[37,44]]},{"op":"limited_dissolve","object":"d","delimit":["seam","material","uv","sharp"]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["g", "b", "d"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 #[cfg(all(feature = "command", feature = "boolean"))]
 /// Live boolean modifiers (operands by name, with their own modifiers,
 /// moved after the modifier was added) on cubes and an ico sphere:
@@ -1010,6 +1034,11 @@ fn cases() -> Vec<Case> {
         name: "edit/wave2".to_string(),
         run: Box::new(edit_wave2_hash),
     });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "edit/wave6".to_string(),
+        run: Box::new(edit_wave6_hash),
+    });
     #[cfg(all(feature = "command", feature = "boolean"))]
     v.push(Case {
         name: "modifiers/boolean".to_string(),
@@ -1303,10 +1332,16 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // inputs: native and wasm32 (bench-weights --det-hash under node, boat
     // bx_ntz29yud at 9f66fd4), with and without rayon.
     ("edit/wave2", 0xcff83ca6cc540fdd, 0xcff83ca6cc540fdd),
+    // The wave-6 edit commands (proportional transform, slides, bridge
+    // chains with a curve and profile, border dissolve,
+    // delimits). Native value with rayon from boat bx_4h65m2nd at 038f8c3c;
+    // this test and bench-weights --det-hash ask wasm32 for the same.
+    ("edit/wave6", 0x04bbd3ac85edd7e3, 0x04bbd3ac85edd7e3),
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
-    // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
-    // without rayon.
-    ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
+    // dissolve; corners on an open border keep their values): native with
+    // rayon and wasm32 (bench-weights --det-hash under node, boat
+    // bx_vuqnewbz at cc00a537) measured equal.
+    ("edit/ops", 0x782114c95016d62c, 0x782114c95016d62c),
     // Live boolean modifiers (bevel, boolean with an arrayed operand,
     // subdivide; union, mirror, subdivide), operands moved after adding:
     // native (rayon and no-rayon) and wasm32 measured equal (bench-weights
