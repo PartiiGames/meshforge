@@ -1,6 +1,6 @@
 //! Barrel and crate.
 
-use super::build::{dir, sincos};
+use super::build::{board_tone, dir, sincos, BOARDS_TONE};
 use super::furniture::WOOD;
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
 use crate::ops::ShapeError;
@@ -80,6 +80,57 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         x - x.floor() - 0.5
     };
     let (thick, groove) = (0.1, 0.022);
+    if b.far {
+        // One solid: the staves are the sides, both ends sunk.
+        let n = n.min(16);
+        let rows = if bulge > 0.0 { 4 } else { 1 };
+        let (inner, rl) = (0.985 * r_end - thick, radius(0.045) - 0.6 * thick);
+        let mut prof = vec![[rl, 0.045 * h], [inner, 0.0], [0.985 * r_end, 0.0]];
+        prof.extend((1..rows).map(|i| {
+            let t = i as f32 / rows as f32;
+            [radius(t), t * h]
+        }));
+        prof.extend([[0.985 * r_end, h], [inner, h], [rl, 0.955 * h]]);
+        b.part(&["body"], WOOD);
+        let f0 = b.face_mark();
+        b.lathe(&prof, n, false, 0.0, 0.0, sx, sz);
+        let sides = (prof.len() - 1) * n as usize;
+        b.turn_uvs(f0..f0 + sides);
+        b.tone_by(f0, |f| {
+            if f < sides {
+                board_tone((f % n as usize) as f32)
+            } else {
+                0.76 * BOARDS_TONE
+            }
+        });
+        b.dress(f0 + sides + 1, &["body", "lid"], WOOD);
+        let fr = hoop_heights(hoops);
+        if !fr.is_empty() {
+            b.part(&["hoops"], METAL);
+        }
+        for f in fr {
+            let (y0, y1) = (
+                ((f - 0.0275) * h).max(0.01 * h),
+                ((f + 0.0275) * h).min(0.99 * h),
+            );
+            let (ra, rb) = (radius(y0 / h), radius(y1 / h));
+            b.lathe(
+                &[
+                    [ra + 0.028, y0],
+                    [rb + 0.028, y1],
+                    [0.5 * (ra + rb) - 0.04, 0.5 * (y0 + y1)],
+                ],
+                n,
+                true,
+                0.0,
+                0.0,
+                sx,
+                sz,
+            );
+        }
+        b.fill_box_since(vm, fm, [w, h, d]);
+        return Ok(());
+    }
     b.part(&["body"], WOOD);
     for k in 0..n {
         let edge = |k: u32| step * (k as f32 + 0.22 * wob(k, 0.618_034));
@@ -203,8 +254,16 @@ pub(crate) fn crate_box(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let ci = ft + 0.3 * fb;
     b.part(&["body"], WOOD_DARK);
     let f0 = b.face_mark();
-    b.cuboid([-hx + ci, ci, -hz + ci], [hx - ci, h - ci, hz - ci]);
+    let far = b.far;
+    // Far away its underside stands for the boards below it.
+    let bottom = if far { ft } else { ci };
+    b.cuboid([-hx + ci, bottom, -hz + ci], [hx - ci, h - ci, hz - ci]);
     b.tone_since(f0, 0.35);
+    if far {
+        // (The box's faces: -x, +x, -y, ...)
+        b.dress(f0 + 2, &["body"], WOOD);
+        b.tone_by(f0, |f| if f == 2 { BOARDS_TONE } else { 0.35 });
+    }
     b.part(&["body"], WOOD);
     let boards = 4;
     let gap = 0.02;
@@ -229,6 +288,9 @@ pub(crate) fn crate_box(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         split(e, h - e, &mut |b, a, c| {
             b.cuboid([x0, a, -hz + e], [x1, c, hz - e])
         });
+        if far && s < 0.0 {
+            continue;
+        }
         let (y0, y1) = if s < 0.0 {
             (ft, ft + ch)
         } else {
@@ -311,7 +373,11 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     // The order the tags are listed in.
     b.part(&["body", "lid", "bands", "lock"], WOOD);
     b.part(&["body"], WOOD);
-    let rows = 3;
+    // The far version has a solid lid unless the chest is open; the walls
+    // of an open one are single boards.
+    let hollow = !b.far || open > 0.0;
+    let rows = if b.far && hollow { 1 } else { 3 };
+    b.mixed = rows == 1;
     for i in 0..rows {
         let y = |k: f32| mt + (yl - mt) * k / rows as f32;
         let (y0, y1) = (y(i as f32 + 0.012), y(i as f32 + 0.988));
@@ -325,6 +391,7 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
             );
         }
     }
+    b.mixed = false;
     let f0 = b.face_mark();
     b.cuboid(
         [-bx + 0.5 * t, 0.5 * mt, -bz + 0.5 * t],
@@ -339,7 +406,11 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     for (y0, y1) in [(0.0, bw), (yl - bw, yl - 0.004 * h)] {
         for s in [-1.0f32, 1.0] {
             // The hinges lie on the upper band at the back.
-            let z = if s < 0.0 && y0 > 0.0 { hz - 0.07 * mt } else { hz };
+            let z = if s < 0.0 && y0 > 0.0 {
+                hz - 0.07 * mt
+            } else {
+                hz
+            };
             let (a, c) = (s * z, s * (hz - 1.6 * mt));
             b.cuboid([-hx, y0, a.min(c)], [hx, y1, a.max(c)]);
             let (a, c) = (s * (hx - 0.04 * mt), s * (hx - 1.6 * mt));
@@ -393,18 +464,23 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     // line, so the lid hangs on them at any angle.
     b.part(&["bands"], METAL);
     for x in [-0.8 * band_x, 0.8 * band_x] {
+        if b.far {
+            break;
+        }
         b.cuboid(
             [x - 0.5 * bw, yl - 2.6 * mt, -hz],
             [x + 0.5 * bw, yl + 0.9 * mt, -hz + 1.5 * mt],
         );
     }
     // A rod along the hinge line closes the gap behind an open lid.
-    b.tube(
-        &[[-0.93 * hx, yl, -hz + mt], [0.93 * hx, yl, -hz + mt]],
-        &[0.92 * mt, 0.92 * mt],
-        8,
-        [0.0, 1.0, 0.0],
-    );
+    if hollow {
+        b.tube(
+            &[[-0.93 * hx, yl, -hz + mt], [0.93 * hx, yl, -hz + mt]],
+            &[0.92 * mt, 0.92 * mt],
+            if b.far { 4 } else { 8 },
+            [0.0, 1.0, 0.0],
+        );
+    }
     // The lid: boards on a half ellipse from the front edge over to the
     // hinge, end panels, and arched bands over the boards.
     let lid = b.mark();
@@ -414,12 +490,25 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
         [c * (rz + k), yl + 0.004 * h + s * (ry + k)]
     };
     b.part(&["lid"], WOOD);
-    let n = 7;
+    let n = if b.far { 6 } else { 7 };
     let half = 0.5 * TAU;
     for i in 0..n {
+        if !hollow {
+            break;
+        }
         let (a0, a1) = (half * i as f32 / n as f32, half * (i + 1) as f32 / n as f32);
         let g = 0.012;
         let c = 0.12 * t;
+        if b.far {
+            let ring = |x: f32| -> Vec<[f32; 3]> {
+                [on(a0, 0.0), on(a1, 0.0), on(a1 - g, -t), on(a0 + g, -t)]
+                    .iter()
+                    .map(|q| [x, q[1], q[0]])
+                    .collect()
+            };
+            b.loft(&[ring(-bx), ring(bx)]);
+            continue;
+        }
         let ring = |x: f32| -> Vec<[f32; 3]> {
             [
                 on(a0 + g, -c),
@@ -440,12 +529,27 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     let arc = |k: f32, m: usize| -> Vec<[f32; 2]> {
         (0..=m).map(|i| on(half * i as f32 / m as f32, k)).collect()
     };
-    for s in [-1.0f32, 1.0] {
-        let (a, c) = (s * (bx - 0.1 * t), s * (bx - 0.9 * t));
-        b.prism_x(&arc(-0.8 * t, 14), None, a.min(c), a.max(c));
+    if hollow {
+        let m = if b.far { n } else { 14 };
+        for s in [-1.0f32, 1.0] {
+            let (a, c) = (s * (bx - 0.1 * t), s * (bx - 0.9 * t));
+            b.prism_x(&arc(-0.8 * t, m), None, a.min(c), a.max(c));
+        }
+    } else {
+        // One solid lid; its faces after the two ends are the boards.
+        let f0 = b.face_mark();
+        b.prism_x(&arc(0.0, n), None, -bx, bx);
+        b.grain_uvs(f0 + 2, [1.0, 0.0, 0.0], [0.0; 2]);
+        b.tone_by(f0, |f| match f {
+            0 | 1 => BOARDS_TONE,
+            _ => board_tone(f as f32),
+        });
     }
     b.part(&["lid", "bands"], METAL);
     for x in [-0.8 * band_x, 0.8 * band_x] {
+        if b.far {
+            break;
+        }
         b.cuboid(
             [x - 0.45 * bw, yl - 0.7 * mt, -hz + 0.05 * mt],
             [x + 0.45 * bw, yl + 2.6 * mt, -hz + 1.35 * mt],
@@ -453,7 +557,7 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     }
     let ends = hx - 0.5 * bw;
     for x in [-ends, -band_x, band_x, ends] {
-        let m = 14;
+        let m = if b.far { n } else { 14 };
         let e = if x.abs() == ends { 0.5 * bw } else { 0.45 * bw };
         let k = if x.abs() == ends { 1.0 } else { 0.85 } * mt;
         // An arched strap: a section swept over the half ellipse.
@@ -461,6 +565,10 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
             .map(|i| {
                 let a = half * i as f32 / m as f32;
                 let (o, q) = (on(a, k), on(a, -0.4 * mt));
+                if b.far {
+                    // Three-sided, its edge in the lid.
+                    return vec![[x, q[1], q[0]], [x - e, o[1], o[0]], [x + e, o[1], o[0]]];
+                }
                 vec![
                     [x - e, q[1], q[0]],
                     [x - e, o[1], o[0]],

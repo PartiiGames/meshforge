@@ -63,17 +63,24 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     b.bevel = 0.02;
     let sq = |y: f32, k: f32| ([0.0, y, 0.0], [k, k]);
     b.part(&["frame"], METAL);
-    b.post(&[sq(0.0, 0.5), sq(0.07, 0.5), sq(0.1, 0.44), sq(0.16, 0.42)]);
-    b.post(&[
-        sq(1.02, 0.42),
-        sq(1.05, 0.5),
-        sq(1.1, 0.5),
-        sq(1.26, 0.22),
-        sq(1.3, 0.2),
-        sq(1.38, 0.2),
-        sq(1.4, 0.26),
-        sq(1.44, 0.24),
-    ]);
+    if b.far {
+        // Their cut corners are part of the outline.
+        b.post_cut(&[sq(0.0, 0.5), sq(0.07, 0.5), sq(0.16, 0.42)], false);
+        let roof = [sq(1.02, 0.45), sq(1.1, 0.5), sq(1.26, 0.22), sq(1.44, 0.23)];
+        b.post_cut(&roof, false);
+    } else {
+        b.post(&[sq(0.0, 0.5), sq(0.07, 0.5), sq(0.1, 0.44), sq(0.16, 0.42)]);
+        b.post(&[
+            sq(1.02, 0.42),
+            sq(1.05, 0.5),
+            sq(1.1, 0.5),
+            sq(1.26, 0.22),
+            sq(1.3, 0.2),
+            sq(1.38, 0.2),
+            sq(1.4, 0.26),
+            sq(1.44, 0.24),
+        ]);
+    }
     for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (x, z) = (0.36 * x, 0.36 * z);
         b.post(&[
@@ -91,6 +98,21 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     let bevel = std::mem::take(&mut b.bevel);
     b.cuboid([-0.35, 0.14, -0.35], [0.35, 1.03, 0.35]);
     b.bevel = bevel;
+    if b.far {
+        b.part(&["candle"], CANVAS);
+        let wax = [[0.14, 0.15], [0.14, 0.52]];
+        b.lathe(&wax, 5, false, 0.0, 0.0, 1.0, 1.0);
+        b.part(&["flame"], FLAME);
+        let flame = [[0.04, 0.51], [0.105, 0.63], [0.01, 0.9]];
+        b.lathe(&flame, 4, false, 0.0, 0.0, 1.0, 1.0);
+        b.part(&["handle"], METAL);
+        let ring = arc([0.0, 1.45, 0.0], [0.24, 0.32], -0.25, PI + 0.25, 6);
+        b.tube(&ring, &[0.034; 7], 3, [0.0, 0.0, 1.0]);
+        b.fill_box_since(vm, fm, size);
+        let k = size[1] / 1.8;
+        b.scale_uvs(fm..b.face_mark(), [k, k]);
+        return Ok(());
+    }
     b.part(&["candle"], CANVAS);
     b.lathe(
         &[[0.14, 0.15], [0.14, 0.5], [0.1, 0.53]],
@@ -323,6 +345,9 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
     }
     // Battens under the counter's boards, from the back rail to the front.
     for x in [-0.7, 0.7] {
+        if b.far {
+            break;
+        }
         b.cuboid([x - 0.03, y - 0.05, -0.07], [x + 0.03, y + 0.008, 0.51]);
     }
     // Upright boards down the front, a rail behind them.
@@ -335,7 +360,9 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
             [x(i as f32 + 0.985), y + 0.01, 0.53],
         );
     }
-    b.cuboid([-0.99, 0.3, 0.44], [0.99, 0.37, 0.505]);
+    if !b.far {
+        b.cuboid([-0.99, 0.3, 0.44], [0.99, 0.37, 0.505]);
+    }
     b.cuboid([-0.98, y - 0.07, -0.08], [0.98, y + 0.01, -0.04]);
     for x in [-0.9, 0.9] {
         b.cuboid([x - 0.03, 0.0, -0.09], [x + 0.03, y - 0.01, -0.03]);
@@ -364,6 +391,13 @@ pub(crate) fn market_stall(b: &mut Builder, p: &AssetParams) -> Result<(), Shape
             (yh - 0.185, z_front + 0.016, 0.8, 0.0, 1.0),
             (yh - 0.21, z_front + 0.018, 0.4, 0.0, 1.0),
         ];
+        let simple = [
+            rows[0],
+            rows[2],
+            (yh - 0.15, z_front + 0.012, 1.0, 0.0, 1.0),
+            (yh - 0.205, z_front + 0.018, 0.5, 0.0, 1.0),
+        ];
+        let rows = if b.far { &simple[..] } else { &rows[..] };
         let secs: Vec<Vec<P3>> = rows
             .iter()
             .map(|&(y, z, k, ny, nz)| {
@@ -424,6 +458,9 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     // Built 1.6 x 2.2 x 1.6, then scaled.
     b.bevel = 0.012;
     b.part(&["stones"], STONE);
+    if b.far {
+        far_well_stones(b, &mut rng);
+    }
     // One curved block between two angles.
     let block = |b: &mut Builder, a0: f32, a1: f32, r0: f32, r1: f32, y0: f32, y1: f32, c: f32| {
         let am = 0.5 * (a0 + a1);
@@ -451,7 +488,7 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             ring(y1, c),
         ]);
     };
-    let courses = 4;
+    let courses = if b.far { 0 } else { 4 };
     let n = 11;
     for j in 0..courses {
         let y = |k: f32| 0.68 * k / courses as f32;
@@ -472,7 +509,7 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             b.tone_since(f0, rng.range(0.7, 1.0));
         }
     }
-    for i in 0..9 {
+    for i in 0..if b.far { 0 } else { 9 } {
         let a = |k: f32| TAU * k / 9.0;
         let f0 = b.face_mark();
         block(
@@ -487,16 +524,18 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         );
         b.tone_since(f0, rng.range(0.85, 1.0));
     }
-    b.part(&["water"], WATER);
-    b.lathe(
-        &[[0.482, 0.3], [0.482, 0.42]],
-        seg,
-        false,
-        0.0,
-        0.0,
-        1.0,
-        1.0,
-    );
+    if !b.far {
+        b.part(&["water"], WATER);
+        b.lathe(
+            &[[0.482, 0.3], [0.482, 0.42]],
+            seg,
+            false,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+        );
+    }
     b.part(&["posts"], WOOD_DARK);
     let px = 0.56;
     for x in [-px, px] {
@@ -519,11 +558,36 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.tube(
         &[[-px - 0.03, 1.3, 0.0], [px + 0.09, 1.3, 0.0]],
         &[0.055, 0.055],
-        10,
+        if b.far { 6 } else { 10 },
         [0.0, 0.0, 1.0],
     );
     b.part(&["windlass"], METAL);
     let cx = px + 0.1;
+    if b.far {
+        let crank = [
+            [cx - 0.05, 1.3, 0.0],
+            [cx + 0.03, 1.29, 0.01],
+            [cx + 0.04, 1.12, 0.105],
+            [cx + 0.13, 1.115, 0.11],
+        ];
+        b.tube(&crank, &[0.021; 4], 3, norm_side());
+        b.part(&["windlass"], ROPE);
+        let m = b.mark();
+        let wound = [[0.078, 0.0], [0.078, 0.19]];
+        b.lathe(&wound, 6, false, 0.0, 0.0, 1.0, 1.0);
+        b.map_from(m, |q| [0.1 - q[1], 1.3 + q[0], q[2]]);
+        let rope = [[0.0, 1.3, 0.07], [0.0, 1.12, 0.07]];
+        b.tube(&rope, &[0.014; 2], 3, [0.0, 0.0, 1.0]);
+        b.part(&["bucket"], METAL);
+        let grip = arc([0.0, 0.99, 0.07], [0.115, 0.14], 0.0, PI, 4);
+        b.tube(&grip, &[0.011; 5], 3, [0.0, 0.0, 1.0]);
+        b.part(&["bucket"], WOOD);
+        let pail = [[0.098, 0.79], [0.127, 1.0], [0.108, 1.0], [0.085, 0.83]];
+        b.lathe(&pail, 8, false, 0.0, 0.07, 1.0, 1.0);
+        well_roof(b);
+        b.fill_box_since(vm, fm, size);
+        return Ok(());
+    }
     b.tube(
         &[
             [cx - 0.05, 1.3, 0.0],
@@ -585,6 +649,38 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             1.0,
         );
     }
+    well_roof(b);
+    b.fill_box_since(vm, fm, size);
+    Ok(())
+}
+
+/// The far version's ring of stones, in one piece: a side is half a block,
+/// so that the courses are still laid in bond. The water closes it.
+fn far_well_stones(b: &mut Builder, rng: &mut Rng) {
+    let prof = [
+        [0.66, 0.0],
+        [0.664, 0.17],
+        [0.664, 0.34],
+        [0.664, 0.51],
+        [0.664, 0.677],
+        [0.73, 0.677],
+        [0.73, 0.78],
+        [0.43, 0.78],
+        [0.46, 0.42],
+    ];
+    let tones: Vec<f32> = (0..53).map(|_| rng.unit()).collect();
+    let f0 = b.face_mark();
+    b.lathe(&prof, 22, false, 0.0, 0.0, 1.0, 1.0);
+    b.tone_by(f0, |f| match (f / 22, f % 22) {
+        (j @ 0..=3, s) => 0.7 + 0.3 * tones[11 * j + (s + 22 - j % 2) % 22 / 2],
+        (4..=7, s) => 0.85 + 0.15 * tones[44 + (2 * s + 1) * 9 / 44],
+        _ => 1.0,
+    });
+    b.dress(f0 + 8 * 22 + 1, &["water"], WATER);
+}
+
+/// The well's roof and its two beams.
+fn well_roof(b: &mut Builder) {
     b.part(&["roof"], ROOF);
     let f0 = b.face_mark();
     let (rx, rz, ye, yr, t) = (0.8, 0.62, 1.7, 2.17, 0.05);
@@ -617,8 +713,6 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         0.035,
         0.03,
     );
-    b.fill_box_since(vm, fm, size);
-    Ok(())
 }
 
 /// A side vector no segment of the crank is parallel to.

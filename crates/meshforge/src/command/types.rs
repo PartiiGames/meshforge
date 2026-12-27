@@ -1577,6 +1577,9 @@ pub enum Command {
         /// Textured materials (default true); false: flat colours.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         textures: Option<bool>,
+        /// The simple version for a distance (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        far: Option<bool>,
     },
     /// A garment sewn from a pattern around a form (`tshirt`: front,
     /// back and two set-in sleeves with smooth outlines, welded seams,

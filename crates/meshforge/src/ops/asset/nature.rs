@@ -141,8 +141,8 @@ pub(crate) fn blob(
     jitter: f32,
     floor: Option<f32>,
 ) {
-    let (v, f) = icosphere(detail);
-    let pts: Vec<P3> = v
+    let (v, mut f) = icosphere(detail);
+    let mut pts: Vec<P3> = v
         .iter()
         .map(|p| {
             let k = 1.0 + rng.range(-jitter, jitter);
@@ -157,6 +157,18 @@ pub(crate) fn blob(
             q
         })
         .collect();
+    if b.far {
+        // Two pyramids on a ring of five.
+        let at = |x: f32, y: f32, z: f32| [c[0] + r[0] * x, c[1] + r[1] * y, c[2] + r[2] * z];
+        pts = vec![at(0.0, 1.0, 0.0), at(0.0, -1.0, 0.0)];
+        f.clear();
+        for i in 0..5 {
+            let (s, co) = sincos(TAU * i as f32 / 5.0);
+            pts.push(at(1.08 * s, 0.0, 1.08 * co));
+            let (p, q) = (2 + i, 2 + (i + 1) % 5);
+            f.extend([[p, q, 0], [q, p, 1]]);
+        }
+    }
     let faces: Vec<&[u32]> = f.iter().map(|t| t.as_slice()).collect();
     b.solid(&pts, &faces);
 }

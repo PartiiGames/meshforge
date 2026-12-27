@@ -393,14 +393,21 @@ fn sweep_sizes_and_parameters() {
         ),
         (Rock, vec![d.clone()]),
     ]);
-    for (_, ps) in &mut variants {
-        let more: Vec<AssetParams> = ps
+    for (k, ps) in &mut variants {
+        let mut more: Vec<AssetParams> = ps
             .iter()
             .map(|p| AssetParams {
                 textured: true,
                 ..p.clone()
             })
             .collect();
+        if k.fields().contains(&"far") {
+            more.extend(
+                more.clone()
+                    .into_iter()
+                    .map(|p| AssetParams { far: true, ..p }),
+            );
+        }
         ps.extend(more);
     }
     let sizes: [Option<[f32; 3]>; 9] = [
@@ -472,6 +479,48 @@ fn sweep_sizes_and_parameters() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// The version for a distance costs at most a quarter (or 300 triangles),
+/// has the model's parts and materials and nothing else, and its boxes and
+/// posts are as large.
+#[test]
+fn far_versions_are_the_same_prop_for_a_quarter() {
+    for kind in AssetKind::ALL {
+        let p = AssetParams {
+            textured: true,
+            ..AssetParams::default()
+        };
+        let far = AssetParams {
+            far: true,
+            ..p.clone()
+        };
+        if !kind.fields().contains(&"far") {
+            assert_eq!(asset(kind, &far).unwrap_err().field, "far");
+            continue;
+        }
+        let (a, b) = (asset(kind, &p).unwrap(), asset(kind, &far).unwrap());
+        check(&b);
+        fits(kind, &far, &b);
+        no_zero_area_faces(&b, kind.name());
+        let most = (tris(&a) / 4).max(300);
+        println!(
+            "{}: {} of {}, limit {most}",
+            kind.name(),
+            tris(&b),
+            tris(&a)
+        );
+        assert!(tris(&b) <= most, "{kind:?}: {} of {most}", tris(&b));
+        let sorted = |o: &AssetOutput| {
+            let mut t = o.tags.clone();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(sorted(&a), sorted(&b), "{kind:?}");
+        for m in &b.materials {
+            assert!(a.materials.contains(m), "{kind:?}: {}", m.name);
+        }
+    }
 }
 
 #[test]

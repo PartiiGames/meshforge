@@ -463,6 +463,39 @@ fn asset_kinds_hash() -> u64 {
     h
 }
 
+/// The version for a distance of every kind that has one, textured and flat,
+/// and of the shapes that are built another way.
+fn asset_far_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape, RoofStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let far = AssetParams {
+        far: true,
+        ..AssetParams::default()
+    };
+    let kinds = AssetKind::ALL.into_iter();
+    let kinds = kinds.filter(|k| k.fields().contains(&"far"));
+    let mut cases: Vec<(AssetKind, AssetParams)> = kinds.map(|k| (k, far.clone())).collect();
+    let mut add = |k: AssetKind, p: AssetParams| cases.push((k, p));
+    for shape in [Some(AssetShape::Rect), Some(AssetShape::Heater)] {
+        add(AssetKind::Shield, AssetParams { shape, ..far.clone() });
+    }
+    let round = Some(AssetShape::Round);
+    add(AssetKind::Table, AssetParams { shape: round, ..far.clone() });
+    add(AssetKind::Fence, AssetParams { panels: Some(9), ..far.clone() });
+    add(AssetKind::TreasureChest, AssetParams { open: Some(80.0), ..far.clone() });
+    for roof in [Some(RoofStyle::Hip), Some(RoofStyle::Flat)] {
+        add(AssetKind::House, AssetParams { roof, windows: Some(6), ..far.clone() });
+    }
+    add(AssetKind::Well, AssetParams { seed: Some(5), ..far.clone() });
+    for (kind, p) in cases {
+        for textured in [true, false] {
+            let p = AssetParams { textured, ..p.clone() };
+            asset_hash(&mut h, &asset(kind, &p).unwrap());
+        }
+    }
+    h
+}
+
 /// The assets' texture files, byte for byte.
 #[cfg(feature = "texgen")]
 fn asset_textures_hash() -> u64 {
@@ -960,6 +993,10 @@ fn cases() -> Vec<Case> {
         name: "asset/narrow_tree".to_string(),
         run: Box::new(asset_narrow_tree_hash),
     });
+    v.push(Case {
+        name: "asset/far".to_string(),
+        run: Box::new(asset_far_hash),
+    });
     #[cfg(feature = "texgen")]
     v.push(Case {
         name: "asset/textures".to_string(),
@@ -1247,6 +1284,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // (lindii-props, boat run f1).
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
+    ("asset/far", 0x0, 0x0),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 

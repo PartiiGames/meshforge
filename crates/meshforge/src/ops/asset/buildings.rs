@@ -68,6 +68,8 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         ));
     }
     let windows = p.windows.unwrap_or(2);
+    // Far away a house with many windows does without the smaller trim.
+    let plain = p.far && windows * floors > 8;
     if windows > 8 {
         return Err(err(
             "windows",
@@ -201,7 +203,7 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             );
         }
     }
-    if roof == RoofStyle::Gable {
+    if roof == RoofStyle::Gable && !plain {
         // A king post in each gable.
         for s in [-1.0f32, 1.0] {
             let (a, c) = (s * (hx + 0.7 * pr), s * (hx - tw));
@@ -247,6 +249,9 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             b.part(&["roof"], WOOD_DARK);
             let bt = (0.35 * (rx - hx)).max(0.2 * dp);
             for sx in [-1.0f32, 1.0] {
+                if plain {
+                    break;
+                }
                 let x = sx * (0.997 * rx - 0.5 * bt);
                 for sz in [-1.0f32, 1.0] {
                     // Along the slope, its upper half sunk in the slab; the
@@ -322,7 +327,16 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let dw = (0.45 * dh).min(0.25 * ww);
     // The room between the walls and the edge of the size.
     let out = o;
-    if door {
+    if door && b.far {
+        let (w, l) = (0.57 * dw, 0.44 * dw);
+        b.framed(
+            [-w, w, 0.0, 1.03 * dh],
+            [-l, l, 0.0, 0.965 * dh],
+            [hz - 0.1 * dp, hz + 1.4 * dp],
+            &["door"],
+            [WOOD_DARK, WOOD],
+        );
+    } else if door {
         b.part(&["door"], WOOD);
         let n = 4;
         let (l, y0) = (0.44 * dw, 0.02 * dh);
@@ -364,6 +378,8 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 hz + (1.8 * dp).min(0.9 * out),
             ],
         );
+    }
+    if door {
         b.part(&["door"], STONE);
         b.cuboid(
             [-0.75 * dw, 0.0, hz - dp],
@@ -480,6 +496,32 @@ fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, de
         b.cuboid([x0, y0, a.min(c)], [x1, y1, a.max(c)]);
     };
     let t = 0.13 * hw;
+    if b.far {
+        let (e, i) = (hw + 0.5 * t, hw - 0.6 * t);
+        b.framed(
+            [x - e, x + e, y - 0.7 * t, y + wh + 0.7 * t],
+            [x - i, x + i, y + 0.6 * t, y + wh - 0.6 * t],
+            [z - 0.1 * s * dp, z + s * dp],
+            &["windows"],
+            [WOOD_DARK, GLASS],
+        );
+        if matches!(detail, Window::Shutters | Window::Plain) {
+            b.part(&["windows"], WOOD_DARK);
+            let m = 0.4 * t;
+            slab(b, x - m, x + m, y + 0.02 * wh, y + 0.98 * wh, 1.15);
+            let c = y + 0.55 * wh;
+            slab(b, x - 0.96 * hw, x + 0.96 * hw, c - m, c + m, 1.1);
+        }
+        if full {
+            b.part(&["windows"], WOOD);
+            b.mixed = true;
+            for q in [-1.0f32, 1.0] {
+                let (a, c) = (x + q * (hw + 0.6 * t), x + q * (1.62 * hw + 0.6 * t));
+                slab(b, a.min(c), a.max(c), y + 0.02 * wh, y + 0.98 * wh, 0.6);
+            }
+        }
+        return;
+    }
     let bevel = std::mem::take(&mut b.bevel);
     if detail == Window::Simple {
         b.part(&["windows"], WOOD_DARK);

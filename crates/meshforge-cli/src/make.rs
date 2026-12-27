@@ -339,6 +339,11 @@ fn parse(v: Value) -> CliResult<Recipe> {
                 .ok_or_else(|| bad("\"kind\" must be a string"))?
                 .to_string();
             let name = file_name(name.as_deref().unwrap_or(&kind))?;
+            if o.get("far").is_some_and(|f| *f != json!(false)) {
+                return Err(bad(
+                    "leave out \"far\": make writes the far version beside the model",
+                ));
+            }
             let (mut c, default) = route(&kind, KINDS);
             c["name"] = json!(name);
             if let Some(c) = c.as_object_mut() {
@@ -500,13 +505,58 @@ fn triangles(s: &Session) -> Vec<(String, u64)> {
 /// to draw, and taking more only breaks the shape (a box has 12).
 const FAR_FLOOR: u64 = 300;
 
+/// The version for a distance that a ready-made kind builds itself, if it
+/// has one and the recipe is nothing but that kind.
+fn built_far(r: &Recipe) -> CliResult<Option<Vec<u8>>> {
+    let [c] = &r.commands[..] else {
+        return Ok(None);
+    };
+    let has = |k: &AssetKind| c["kind"] == json!(k.name()) && k.fields().contains(&"far");
+    if c["op"] != json!("asset") || !AssetKind::ALL.iter().any(has) {
+        return Ok(None);
+    }
+    let mut c = c.clone();
+    c["far"] = json!(true);
+    let mut s = Session::new();
+    if run::apply_reply(&mut s, &c)?["ok"] != json!(true) {
+        return Ok(None);
+    }
+    Ok(Some(run::export_glb(&mut s)?.0))
+}
+
 /// The far version of `glb`: a quarter of its triangles, UVs, materials and
-/// skin kept. If no attempt gets there whole, the one closest to it.
-fn far_version(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Vec<u8>, Far)> {
+/// skin kept. `built` is one that was built simply: it is taken as it is, or
+/// simplified further when it has too many. If no attempt gets there whole,
+/// the one closest to it.
+fn far_version(
+    glb: &[u8],
+    built: Option<&[u8]>,
+    name: &str,
+    budget: &Budget,
+) -> CliResult<(Vec<u8>, Far)> {
+    let size = |c: &[(String, u64)]| c.iter().map(|c| c.1).sum::<u64>();
+    let near = size(&triangles(&import(glb, name)?));
+    let target = (near / 4).max(FAR_FLOOR).min(near);
+    let mut best: Option<(Vec<u8>, Far)> = None;
+    for from in built.into_iter().chain([glb]) {
+        if simplify(from, name, target, budget, &mut best)? {
+            break;
+        }
+    }
+    Ok(best.expect("some attempt"))
+}
+
+/// Simplifies `glb` to `target` triangles, keeping the best attempt so far
+/// in `best`. True: it got there whole.
+fn simplify(
+    glb: &[u8],
+    name: &str,
+    target: u64,
+    budget: &Budget,
+    best: &mut Option<(Vec<u8>, Far)>,
+) -> CliResult<bool> {
     let counts = triangles(&import(glb, name)?);
     let total: u64 = counts.iter().map(|c| c.1).sum();
-    let target = (total / 4).max(FAR_FLOOR).min(total);
-    let mut best: Option<(Vec<u8>, Far)> = None;
     // First with every UV seam kept in place, then letting seams move.
     for keep_seams in [true, false] {
         let mut s = import(glb, name)?;
@@ -554,10 +604,10 @@ fn far_version(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Vec<u8>, F
             let done = far.triangles <= target && far.broken.is_empty();
             let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
             if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
-                best = Some((bytes, far));
+                *best = Some((bytes, far));
             }
             if done {
-                return Ok(best.expect("this attempt"));
+                return Ok(true);
             }
             if round == 2 || repairs.is_empty() {
                 break;
@@ -569,7 +619,7 @@ fn far_version(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Vec<u8>, F
             }
         }
     }
-    Ok(best.expect("some attempt"))
+    Ok(false)
 }
 
 /// Writes every file, or changes nothing: new files go to temporary names,
@@ -677,7 +727,8 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
         [one] => one.clone(),
         _ => r.name.clone(),
     };
-    let (far_glb, far) = far_version(&glb, &object, &r.budget)?;
+    let built = built_far(r)?;
+    let (far_glb, far) = far_version(&glb, built.as_deref(), &object, &r.budget)?;
     let (mut reply, repairs) = check::examine(
         &glb,
         glb.len() as u64,
@@ -819,7 +870,7 @@ fn field_fix(c: &Value, passes: &dyn Fn(&[Value]) -> bool) -> Option<String> {
     let own = || {
         spec.fields
             .iter()
-            .filter(|f| f.name != "seed" && f.name != "kind")
+            .filter(|f| !["seed", "kind", "far"].contains(&f.name))
     };
     // Counts: the highest that passes, of the field that loses the least.
     let mut best: Option<(f64, String)> = None;
@@ -1101,6 +1152,8 @@ fn make_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::material::decode_image;
+    use crate::render::{render_session, RenderOptions, Style, View};
 
     #[test]
     fn names_are_safe_file_names() {
@@ -1596,7 +1649,7 @@ mod tests {
     /// name, both ways of a switch (`height`: the default asset's).
     fn ends(f: &schema::Field, height: f64) -> Vec<Value> {
         match (f.name, f.range) {
-            ("kind" | "name" | "size" | "center", _) => vec![],
+            ("kind" | "name" | "size" | "center" | "far", _) => vec![],
             ("rotate_deg", _) => vec![json!(-37), json!(180)],
             // Its range is a share of the height.
             ("seat_height", _) => vec![json!(0.151 * height), json!(0.849 * height)],
@@ -1790,6 +1843,110 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// The model from eight sides, small, as a far version is seen.
+    fn shots(glb: &[u8]) -> Vec<Vec<[f32; 3]>> {
+        let opts = RenderOptions {
+            size: FAR_PIXELS as u32,
+            views: vec![View::ThreeQuarter],
+            labels: false,
+            style: Style::Beauty,
+            ..RenderOptions::default_preview()
+        };
+        let mut s = import(glb, "m").unwrap();
+        let turn = json!({"op":"transform","object":"m","target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
+        (0..8)
+            .map(|_| {
+                run::apply_reply(&mut s, &turn).unwrap();
+                let png = render_session(&s, &["m".into()], &opts).unwrap();
+                let (_, _, texels) = decode_image(&png.bytes).unwrap();
+                texels
+                    .iter()
+                    .map(|t| [0, 1, 2].map(|k| f32::from(t[k])))
+                    .collect()
+            })
+            .collect()
+    }
+
+    const FAR_PIXELS: usize = 64;
+    /// Side of a cell whose mean colours are compared, pixels.
+    const FAR_CELL: usize = 8;
+
+    /// How far `b` looks from `a`, the worst of the sides: the share of the
+    /// outline's pixels that differ, and the most a cell's mean colour does
+    /// (of 255).
+    fn look_apart(a: &[Vec<[f32; 3]>], b: &[Vec<[f32; 3]>]) -> (f32, f32) {
+        let apart =
+            |p: [f32; 3], q: [f32; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt();
+        let (mut outline, mut colour) = (0.0f32, 0.0f32);
+        for (a, b) in a.iter().zip(b) {
+            let ground = a[0];
+            let on = |p: &[f32; 3]| apart(*p, ground) > 4.0;
+            let area = a.iter().filter(|p| on(p)).count();
+            let differ = a.iter().zip(b).filter(|(p, q)| on(p) != on(q)).count();
+            outline = outline.max(differ as f32 / area as f32);
+            let cells = FAR_PIXELS / FAR_CELL;
+            let mean = |s: &[[f32; 3]], x: usize, y: usize| {
+                let mut m = [0.0f32; 3];
+                for i in 0..FAR_CELL * FAR_CELL {
+                    let (px, py) = (x * FAR_CELL + i % FAR_CELL, y * FAR_CELL + i / FAR_CELL);
+                    let p = s[py * FAR_PIXELS + px];
+                    m = [0, 1, 2].map(|k| m[k] + p[k] / (FAR_CELL * FAR_CELL) as f32);
+                }
+                m
+            };
+            for c in 0..cells * cells {
+                let (x, y) = (c % cells, c / cells);
+                colour = colour.max(apart(mean(a, x, y), mean(b, x, y)));
+            }
+        }
+        (outline, colour)
+    }
+
+    /// Most that a far version may look apart ([`look_apart`]). Simplified
+    /// instead of built, the house, the crate and the barrel visibly break:
+    /// their colours are 21 to 126 apart, those of the kinds that simplify
+    /// well up to 13. Thin parts move the outline of the good ones by up to
+    /// 13%.
+    const FAR_LOOK: (f32, f32) = (0.15, 16.0);
+
+    /// Seen small from eight sides, every far version looks like its model.
+    #[test]
+    fn far_versions_look_like_their_models() {
+        let mut cases: Vec<Value> = AssetKind::ALL
+            .iter()
+            .map(|k| json!({"kind": k.name()}))
+            .collect();
+        cases.extend([
+            json!({"kind":"barrel","hoops":8}),
+            json!({"kind":"chair","arms":true}),
+            json!({"kind":"crate","size":[1,1,1]}),
+            json!({"kind":"fence","panels":16}),
+            json!({"kind":"house","roof":"hip","floors":2}),
+            json!({"kind":"house","roof":"flat","windows":6}),
+            json!({"kind":"shield","shape":"heater"}),
+            json!({"kind":"table","shape":"round"}),
+            json!({"kind":"treasure_chest","open":100}),
+        ]);
+        all_pass(&cases, |recipe, out| {
+            let (_, m) = made(recipe.clone()).unwrap();
+            let (outline, colour) = look_apart(&shots(&m.glb), &shots(&m.far_glb));
+            println!("{recipe}: outline {outline:.3}, colour {colour:.1}");
+            if outline > FAR_LOOK.0 || colour > FAR_LOOK.1 {
+                out.push(format!(
+                    "{recipe}: outline {outline:.3}, colour {colour:.1}"
+                ));
+            }
+        });
+        // And the test sees what it is for: these far versions are broken.
+        for kind in ["house", "crate", "barrel"] {
+            let (r, m) = made(json!({ "kind": kind })).unwrap();
+            let far = far_version(&m.glb, None, kind, &r.budget).unwrap().0;
+            let (outline, colour) = look_apart(&shots(&m.glb), &shots(&far));
+            println!("{kind}, simplified: outline {outline:.3}, colour {colour:.1}");
+            assert!(colour > FAR_LOOK.1, "{kind}: {outline:.3} {colour:.1}");
+        }
     }
 
     /// The commands a fix says to run.

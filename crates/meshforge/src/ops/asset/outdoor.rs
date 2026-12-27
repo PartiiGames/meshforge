@@ -64,10 +64,32 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         b.bevel = 0.0;
     }
     b.part(&["posts"], WOOD_DARK);
+    // The far version: pointed boards for a short run, else flat ones, and
+    // fewer and wider ones when even those cost more than a quarter.
+    let quarter = (108 * (n + 1) + n * if b.bevel > 0.0 { 88 } else { 24 } + 20 * n * k) / 4;
+    let quarter = quarter.max(300);
+    let pointed = 20 * (n + 1) + 24 + 16 * n * k <= quarter;
+    let k = if b.far {
+        let mut k = k;
+        while k > 1 && 12 * (n + 1) + 24 + 12 * n * k > quarter {
+            k = k.div_ceil(2);
+        }
+        k
+    } else {
+        k
+    };
     // Posts with a pointed cap over a neck.
     let cap = (0.7 * pw).min(0.12 * h);
     for &x in &xs {
         let at = |y: f32, k: f32| ([x, y, 0.0], [0.5 * k * pw, k * hz]);
+        if b.far {
+            let mut post = vec![at(0.0, 0.95), at(h - 0.6 * cap, 0.95), at(h, 0.12)];
+            if !pointed {
+                post = vec![at(0.0, 0.92), at(h, 0.92)];
+            }
+            b.post(&post);
+            continue;
+        }
         b.post(&[
             at(0.0, 0.92),
             at(h - 1.5 * cap, 0.92),
@@ -81,8 +103,11 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let rh = (0.08 * h).min(0.5 * pitch).max(1e-3);
     let rz = 0.16 * d;
     b.part(&["rails"], WOOD);
-    for i in 0..n as usize {
-        let (x0, x1) = (xs[i] + 0.2 * pw, xs[i + 1] - 0.2 * pw);
+    // (Far: one right through the posts.)
+    let runs = if b.far { 1 } else { n as usize };
+    for i in 0..runs {
+        let to = if b.far { xs[n as usize] } else { xs[i + 1] };
+        let (x0, x1) = (xs[i] + 0.2 * pw, to - 0.2 * pw);
         for yc in [0.3 * h, 0.75 * h] {
             b.cuboid([x0, yc - 0.5 * rh, -rz], [x1, yc + 0.5 * rh, rz]);
         }
@@ -108,6 +133,18 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 let tip = (0.9 * half).min(0.1 * h);
                 let (zo, c) = (1.75 * pz, 0.35 * half);
                 let f0 = b.face_mark();
+                if b.far {
+                    let mut board = vec![[x - half, y0], [x + half, y0]];
+                    if pointed {
+                        board.extend([[x + half, y1 - tip], [x, y1], [x - half, y1 - tip]]);
+                    } else {
+                        let y1 = y1 - 0.4 * tip;
+                        board.extend([[x + half, y1], [x - half, y1]]);
+                    }
+                    b.prism_z(&board, None, 0.7 * pz, zo);
+                    b.grain_uvs(f0, [0.0, 1.0, 0.0], b.last_shift());
+                    continue;
+                }
                 b.prism_z(
                     &[
                         [x - half, y0],
@@ -140,8 +177,34 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         let p: Vec<[f32; 2]> = prof.iter().map(|q| [q[0], q[1] * h]).collect();
         b.lathe(&p, seg, false, 0.0, 0.0, sx, sz);
     };
+    let far = b.far;
     b.part(&["base"], METAL);
-    turned(
+    if far {
+        let base = [
+            [1.0, 0.0],
+            [1.0, 0.022],
+            [0.7, 0.05],
+            [0.42, 0.09],
+            [0.3, 0.145],
+        ];
+        turned(b, &base, seg.min(8));
+        b.part(&["pole"], METAL);
+        let pole = [
+            [0.24, 0.14],
+            [0.2, 0.2],
+            [0.14, 0.63],
+            [0.14, 0.735],
+            [0.48, 0.782],
+            [0.48, 0.79],
+        ];
+        turned(b, &pole, 6);
+    }
+    let near = |b: &mut Builder, prof: &[[f32; 2]], seg: u32| {
+        if !far {
+            turned(b, prof, seg);
+        }
+    };
+    near(
         b,
         &[
             [1.0, 0.0],
@@ -158,7 +221,7 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     );
     b.part(&["pole"], METAL);
     // Slim, with collars; it swells into the cup under the lantern.
-    turned(
+    near(
         b,
         &[
             [0.24, 0.14],
@@ -199,7 +262,15 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         b.beam(at(0.41, 0.785), at(0.62, 0.908), [c, 0.0, -s], k, k);
     }
     b.part(&["lamp_cap"], METAL);
-    turned(
+    if far {
+        turned(
+            b,
+            &[[0.74, 0.903], [0.74, 0.912], [0.24, 0.962], [0.08, 0.974]],
+            6,
+        );
+        turned(b, &[[0.05, 0.97], [0.11, 0.985], [0.02, 1.0]], 4);
+    }
+    near(
         b,
         &[
             [0.74, 0.903],
@@ -211,7 +282,7 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         ],
         6,
     );
-    turned(
+    near(
         b,
         &[
             [0.05, 0.97],
@@ -391,7 +462,12 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             .iter()
             .flat_map(|&x| {
                 let (y, hw) = (top(x), 0.3 * pw);
-                [[x, y, z - hw], [x, y, z + hw], [x, y - bh, z + hw], [x, y - bh, z - hw]]
+                [
+                    [x, y, z - hw],
+                    [x, y, z + hw],
+                    [x, y - bh, z + hw],
+                    [x, y - bh, z - hw],
+                ]
             })
             .collect();
         let end = 4 * (xs.len() as u32 - 1);
@@ -416,11 +492,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
                 continue;
             }
             let y0 = if end { 0.0 } else { curve(x) - tt - bh };
-            let y1 = if end {
-                end_top
-            } else {
-                curve(x) + rail_h
-            };
+            let y1 = if end { end_top } else { curve(x) + rail_h };
             b.cuboid(
                 [x - 0.5 * pw, y0, z - 0.5 * pw],
                 [x + 0.5 * pw, y1, z + 0.5 * pw],
