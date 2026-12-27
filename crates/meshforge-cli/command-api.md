@@ -2529,7 +2529,8 @@ takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 ### animal
 
-A four-legged animal in one call, ready to play: a dog, cat or fox
+A four-legged animal in one call, ready to play: a dog (cat and fox work
+too, but do not look as good yet)
 standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
 body with eyes, one material with one 1024 px coat texture, a skeleton, and
 the clips `idle` and `walk`. At most 9,600 triangles; a far version with a
@@ -2560,7 +2561,10 @@ give the same bytes; a later release may draw the same fields differently.
 It makes four things: the object `name` (default: the species), the hidden
 object `<name>_far` with a quarter of the triangles (same coat and skeleton,
 so it moves too), the skeleton `<name>_rig`, and the material `<name>_coat`.
-The reply's `creature` holds the triangle counts, the clip names and
+In a session with several animals the later clips are called `idle.1`,
+`walk.1` and so on; a file with one animal in it always names them `idle`
+and `walk`, and one with several keeps the session's names.
+The reply's `creature` holds the triangle counts, the session's clip names and
 `walk_speed_mps`: move the animal at that speed (times the clip's playback
 rate) and its feet do not slide.
 
@@ -2569,10 +2573,17 @@ Joints are named by what they do (`pelvis`, `spine.1`, `head`, `elbow.L`,
 four-legged animals" 1.0. The role is also written to each glTF joint node as
 `extras.role` and read back on import, so a renamed joint keeps it.
 
-The CLI writes two files beside an exported GLB that holds exactly one
-animal: `<file>_far.glb`, and `creature.json` with the joint roles, triangle
-counts, sizes in bytes, height, clips, walk speed and sources (see
-[cli.md](cli.md)).
+Exports leave the far version out, as it is hidden. Write it with
+`{"op":"export_glb","objects":["rex_far"],"include_hidden":true}`. The CLI's
+`make` writes both, and `creature.json` with the joint roles, sizes, height,
+clips, walk speed and sources (see [cli.md](cli.md)).
+
+`transform` moves the mesh only: the skeleton, clips and far version stay as
+built, and a warning says so. For another size give `height`; to stand the
+animal somewhere, move the exported model in your scene.
+
+If simplifying stops above the triangle counts here, or the legs cannot
+reach the ground where the walk needs them, a warning says that too.
 
 ```json
 {"op":"animal","species":"dog","leg_length":0.3,"ear_shape":"pointed","coat":"#3b2a22"}

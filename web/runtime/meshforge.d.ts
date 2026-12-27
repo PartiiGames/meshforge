@@ -150,6 +150,8 @@ declare module "meshforge" {
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
+    /** animal: triangles of the animal and of far_object, clips as the session names them (a file with one animal names them idle and walk), and the ground speed the walk is made for. */
+    creature?: { roles_version: string; species: string; spec_version: number; seed: number; skeleton: string; far_object: string; triangles: number; far_triangles: number; materials: number; texture_px: number; height_m: number; clips: string[]; walk_speed_mps: number };
     /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
     hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
     /** hair_fur: the shells object (and the fins object), the layers' alpha cutoffs, triangles [shells, fins], the materials (one per layer, then the fins') and the two textures. */
@@ -1799,6 +1801,55 @@ declare module "meshforge" {
     name?: string;
     /** Close both ends with flat polygons. Default true. */
     caps?: boolean;
+  }
+  /** A four-legged animal in one call, facing +z, standing on y = 0: one smooth skinned body with eyes, one 1024 px coat texture, a skeleton named by joint role (extras.role), clips idle and walk (made to move at creature.walk_speed_mps), and <name>_far (hidden, a quarter of the triangles, same texture and skeleton). Dials are 0..1 (0.5 = average); numbers out of range are clamped and named in warnings.
+   *  @example {"coat":"#3b2a22","ear_shape":"pointed","leg_length":0.3,"op":"animal","species":"dog"} */
+  export interface AnimalCommand {
+    op: "animal";
+    /** Object name. Default: the species, made unique. */
+    name?: string;
+    /** Spec version. Default 1. */
+    version?: number;
+    /** Which animal. Default "dog". */
+    species?: "dog" | "cat" | "fox";
+    /** Picks the coat pattern's variation. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Height at the withers, metres. Default: dog 0.55, cat 0.28, fox 0.38. Range >= 0.08, <= 3. */
+    height?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    leg_length?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    body_length?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    girth?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    chest_depth?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    neck_length?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    muzzle_length?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.6, <= 1.6. */
+    head_size?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.7, <= 1.5. */
+    eye_size?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.5, <= 1.8. */
+    ear_size?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.3, <= 1.8. */
+    tail_length?: number;
+    /** Default per species. */
+    ear_shape?: "pointed" | "round" | "floppy";
+    /** Amount, 0 = none. Default per species. Range >= 0, <= 1. */
+    tail_curl?: number;
+    /** Main colour, #rrggbb. Default per species. */
+    coat?: string;
+    /** Pattern colour, #rrggbb. Default per species. */
+    coat2?: string;
+    /** Coat pattern in coat2. Default: dog and fox belly, cat stripes. */
+    pattern?: "solid" | "belly" | "saddle" | "patches" | "spots" | "stripes" | "socks";
+    /** Amount, 0 = none. Default 1. Range >= 0, <= 1. */
+    pattern_amount?: number;
+    /** Iris, #rrggbb. */
+    eye_color?: string;
   }
   /** A whole prop in one call: closed parts on y = 0 filling size, metre UVs; tree, rock vary with seed. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield faces +z. Part tags (new_tags; {"tag":"legs"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks.
    *  @example {"kind":"house","op":"asset","size":[6,5.5,5],"windows":2} */
@@ -3665,6 +3716,7 @@ declare module "meshforge" {
     | PipeCommand
     | RevolveCommand
     | LoftCommand
+    | AnimalCommand
     | AssetCommand
     | GarmentCommand
     | CreateTextCommand

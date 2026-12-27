@@ -15,14 +15,21 @@ For game code written against rc.1, the short upgrade guide is
 
 Since 0.7.0.
 
-- **`animal`: a four-legged animal in one call** (`ops::creature`): dog,
-  cat or fox with shape dials, ear shapes, coat colours and seven
+- **`animal`: a four-legged animal in one call** (`ops::creature`): a dog
+  with shape dials, ear shapes, coat colours and seven
   patterns. One smooth skinned body (at most 9,600 triangles) with one
   1024 px coat texture, a skeleton named by joint role, weights, `idle` and
   `walk` clips whose planted feet do not slide at `walk_speed_mps`, and a
-  hidden far version with a quarter of the triangles. The CLI writes the far
-  GLB and `creature.json` beside the exported file. New determinism pin
-  `ops/animal`.
+  hidden far version with a quarter of the triangles. `species` also takes
+  cat and fox, which do not look as good yet. A file with one animal names
+  its clips `idle` and `walk`, however many the session has. `transform` on
+  an animal warns that only its mesh moves (use `height` for size). New
+  determinism pin `ops/animal`.
+- **`meshforge make '{"kind":"dog"}'`** (or `"animal"`): the animal, its own
+  far version, a picture, the check result with the `animal` budget, and
+  `creature.json` (joint roles, clips, sizes, walk speed). The result of
+  `make` and `check` has two new keys, `creature` and `files.creature` (null
+  for anything else), so its `schema_version` is now 2.
 - **Joint roles in glTF**: `Bone::role` is written to joint nodes as
   `extras.role` and read back. Files without roles are unchanged. (Rust: `Bone` has a new
   public field, `role`; add `role: None` to struct literals.)

@@ -11,7 +11,7 @@ JSON-command modelling kernel. More: AGENTS.md; any op's fields:
 ## Fastest path
 
 1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
-   below; else `{"name":"lamp","commands":[...]}`): GLB, far version,
+   below, `dog`; else `{"name":"lamp","commands":[...]}`): GLB, far version,
    picture, check result.
 2. Look at the PNG. Wrong? Edit the recipe, redo.
 3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
@@ -30,7 +30,7 @@ nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
   a prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
   (base), rotate_deg?. Fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
-- `animal` species dog|cat|fox: a finished character (skin, coat
+- `animal` species dog: a finished character (skin, coat
   texture, skeleton, idle and walk, far version). Dials 0..1, 0.5 =
   average: leg_length?, body_length?, girth?, muzzle_length?...; coat?,
   pattern?: `meshforge ops animal`. `{"op":"animal","species":"dog","leg_length":0.3}`
