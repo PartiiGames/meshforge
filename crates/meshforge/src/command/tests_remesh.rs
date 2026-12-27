@@ -90,7 +90,8 @@ fn skin_mesh_with_a_skeleton() {
     assert!(o.mesh.skin_weights().is_some());
     assert!(o.mesh.boundary_loops().is_empty());
     ok(&mut s, json!({"op":"pose","object":"critter","rotations":{"point_1":[0,0,30]}}));
-    fails(&mut s, c.clone(), "name", "critter");
+    let r = run(&mut s, c.clone());
+    assert_eq!(r["error"]["code"], "object_exists", "{r}");
     let mut d = c.clone();
     d["name"] = json!("other");
     fails(&mut s, d, "skeleton", "bones");

@@ -244,7 +244,7 @@ pub fn predict_voxel_faces(mesh: &Mesh, voxel_size: f32) -> u64 {
     let v = voxel_size as f64;
     if v > 0.0 && v.is_finite() {
         // Saturating for absurd sizes; NaN areas give 0.
-        (s / (v * v)) as u64
+        (s / (v * v)).round() as u64
     } else {
         0
     }
