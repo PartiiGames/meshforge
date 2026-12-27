@@ -150,3 +150,108 @@ fn axis_angle_round_trips() {
         }
     }
 }
+
+/// `cases` in the suite, `PROPTEST_CASES` when that is set.
+fn config(cases: u32) -> proptest::prelude::ProptestConfig {
+    let n = std::env::var("PROPTEST_CASES").ok();
+    proptest::prelude::ProptestConfig::with_cases(n.and_then(|x| x.parse().ok()).unwrap_or(cases))
+}
+
+use proptest::collection::vec;
+use proptest::prelude::*;
+
+const SHAPES: [Falloff; 7] = [
+    Falloff::Smooth,
+    Falloff::Sphere,
+    Falloff::Root,
+    Falloff::InverseSquare,
+    Falloff::Sharp,
+    Falloff::Linear,
+    Falloff::Constant,
+];
+
+proptest! {
+    #![proptest_config(config(128))]
+    /// Two uneven sheets 0.3 apart, vertices of the first one chosen.
+    #[test]
+    fn random_weights_match_brute_force(
+        n in [1u32..7, 1u32..7], tri in any::<bool>(),
+        jit in vec((-25i8..=25, -25i8..=25, -60i8..=60), 1..24),
+        picks in vec(any::<u16>(), 1..5), radius in 10u32..=600, shape in 0usize..7,
+    ) {
+        let k = n[0] + 1;
+        let one = k * (n[1] + 1);
+        let (mut pos, mut faces) = (Vec::new(), Vec::new());
+        for s in 0..2 {
+            for v in 0..one {
+                let d = jit[v as usize % jit.len()];
+                let d = [d.0, d.1, d.2].map(|x| x as f32 * 0.01);
+                pos.push([(v % k) as f32 + d[0], (v / k) as f32 + d[1], s as f32 * 0.3 + d[2]]);
+            }
+            for v in (0..one - k).filter(|v| v % k != n[0]) {
+                let q = [v, v + 1, v + k + 1, v + k].map(|x| x + s * one);
+                if tri {
+                    faces.push(vec![q[0], q[1], q[2]]);
+                    faces.push(vec![q[0], q[2], q[3]]);
+                } else {
+                    faces.push(q.to_vec());
+                }
+            }
+        }
+        let m = Mesh::from_polygons(&pos, &faces).unwrap();
+        let ids: Vec<VertId> = picks.iter().map(|&p| VertId(p as u32 % one)).collect();
+        let radius = radius as f32 * 0.01;
+        let r = radius as f64;
+        let dist = |a: u32, b: u32| -> f64 {
+            let (a, b) = (m.position(VertId(a)), m.position(VertId(b)));
+            (0..3).map(|k| (a[k] as f64 - b[k] as f64).powi(2)).sum::<f64>().sqrt()
+        };
+        let straight: Vec<f64> = (0..2 * one)
+            .map(|v| ids.iter().map(|i| dist(i.0, v)).fold(f64::INFINITY, f64::min))
+            .collect();
+        // Straight distance: the falloff at 1 - d / r, d within 1e-5 of it.
+        let w = proportional_weights(&m, &ids, radius, SHAPES[shape], false);
+        for (v, &d) in straight.iter().enumerate() {
+            let weigh = |d: f64| if d < r { SHAPES[shape].at((1.0 - d / r) as f32) } else { 0.0 };
+            let (lo, hi) = (weigh(d * (1.0 + 1e-5)), weigh(d * (1.0 - 1e-5)));
+            let x = at(&w, v as u32);
+            prop_assert!(x >= lo - 1e-6 && x <= hi + 1e-6, "vertex {v} at {d}: {x}, not {lo}..{hi}");
+        }
+        // Over the surface: never nearer than straight, never further than
+        // along the edges.
+        let mut path = straight.iter().map(|&d| if d == 0.0 { 0.0 } else { f64::INFINITY }).collect::<Vec<_>>();
+        loop {
+            let mut changed = false;
+            for e in m.edges() {
+                let (a, b) = m.edge_vertices(e);
+                let l = dist(a.0, b.0);
+                for (a, b) in [(a.index(), b.index()), (b.index(), a.index())] {
+                    if path[a] + l < path[b] {
+                        path[b] = path[a] + l;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let w = proportional_weights(&m, &ids, radius, Falloff::Linear, true);
+        for v in 0..2 * one {
+            let x = at(&w, v);
+            if v >= one {
+                prop_assert_eq!(x, 0.0, "vertex {} is on the other sheet", v);
+                continue;
+            }
+            let (s, p) = (straight[v as usize], path[v as usize]);
+            if x == 0.0 {
+                prop_assert!(p * (1.0 + 1e-5) >= r, "vertex {v}: no weight at {p}");
+                continue;
+            }
+            // (A weight is an f32: 1 - d / r to 1e-7.)
+            let (d, e) = (r * (1.0 - x as f64), r * 1e-7);
+            prop_assert!(d >= s * (1.0 - 1e-5) - e, "vertex {v}: {d}, straight {s}");
+            prop_assert!(d <= p * (1.0 + 1e-5) + e, "vertex {v}: {d}, along the edges {p}");
+        }
+    }
+}

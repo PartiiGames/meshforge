@@ -1,0 +1,611 @@
+//! Slides, proportional turns, bridges and dissolves: faces with very many
+//! corners, refusals, and random meshes (`PROPTEST_CASES` sets how many).
+
+use super::*;
+use crate::attr::{AttrData, AttrDomain, UV0};
+use crate::ops::{bridge_chains, bridge_faces, bridge_loops, BridgeOptions};
+use crate::skin::{Influence, SkinWeights};
+use proptest::collection::vec;
+use proptest::prelude::*;
+use serde_json::Value;
+
+fn run(s: &mut Session, cmd: &Value) -> Value {
+    serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
+}
+
+fn ok(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, &cmd);
+    assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
+    out["result"].clone()
+}
+
+fn mesh(s: &Session) -> &Mesh {
+    &s.objects()[0].mesh
+}
+
+/// `cases` in the suite, `PROPTEST_CASES` when that is set.
+fn config(cases: u32) -> ProptestConfig {
+    let n = std::env::var("PROPTEST_CASES").ok();
+    ProptestConfig {
+        cases: n.and_then(|x| x.parse().ok()).unwrap_or(cases),
+        max_global_rejects: 1 << 20,
+        ..Default::default()
+    }
+}
+
+// ----- faces with very many corners ------------------------------------
+
+/// One face (`rows` 1) or two facing ones (`rows` 2) of `4096 * count + 2`
+/// corners each, selected.
+fn long_faces(count: u32, rows: u32) -> Session {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":2048,"ny":1,"size_x":2048,"size_y":1}),
+    );
+    let mut a =
+        json!({"op":"array","object":"g","count":count,"offset":[2048,0,0],"merge_distance":0.001});
+    if rows > 1 {
+        a["count2"] = json!(rows);
+        a["offset2"] = json!([0, 0, 1]);
+    }
+    ok(&mut s, a);
+    ok(
+        &mut s,
+        json!({"op":"select","object":"g","select":{"all":true}}),
+    );
+    ok(&mut s, json!({"op":"dissolve","object":"g"}));
+    assert_eq!(mesh(&s).num_faces(), rows as usize);
+    s
+}
+
+fn slide_long(s: &mut Session) {
+    let r = ok(
+        s,
+        json!({"op":"edge_slide","object":"g","factor":0.1,"reply":"full"}),
+    );
+    assert_eq!(r["moved_vertices"], mesh(s).num_vertices(), "{r}");
+}
+
+fn bridge_long(s: &mut Session) {
+    let n = mesh(s).num_vertices() / 2;
+    ok(
+        s,
+        json!({"op":"bridge","object":"g","cuts":1,"interpolation":"surface"}),
+    );
+    // A band of two rows round the outline.
+    assert!(mesh(s).num_faces() >= 2 * n);
+}
+
+/// 397,314 corners: walking the face once per vertex takes 1.6e11 steps
+/// (minutes), once in all takes no time.
+#[test]
+fn slides_a_face_of_400_000_corners() {
+    slide_long(&mut long_faces(97, 1));
+}
+
+#[test]
+fn bridges_faces_of_100_000_corners() {
+    bridge_long(&mut long_faces(24, 2));
+}
+
+/// Times both at 6, 12 and 24 copies (release, `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn long_face_growth() {
+    for (what, rows, go) in [
+        ("slide", 1, slide_long as fn(&mut Session)),
+        ("bridge", 2, bridge_long),
+    ] {
+        let best = |count: u32| {
+            let s = long_faces(count, rows);
+            (0..3)
+                .map(|_| {
+                    let mut s = Session {
+                        objects: s.objects.clone(),
+                        ..Session::new()
+                    };
+                    let t = std::time::Instant::now();
+                    go(&mut s);
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let t = [6, 12, 24].map(best);
+        println!(
+            "GROWTH {what}: {:.1} {:.1} {:.1} ms at 6, 12, 24 copies: x{:.2}, x{:.2}",
+            t[0],
+            t[1],
+            t[2],
+            t[1] / t[0],
+            t[2] / t[1]
+        );
+    }
+}
+
+// ----- turns above 180 degrees -----------------------------------------
+
+/// Turns vertex 12 (the origin) of a 4 x 4 grid; vertex 13 at (1, 0, 0)
+/// follows at half weight. Returns where it goes.
+fn half_turn(deg: [f32; 3]) -> [f32; 3] {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4,"size_x":4,"size_y":4}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"g","vertices":[12],"rotate_deg":deg,"pivot":"origin","proportional":{"radius":2,"falloff":"linear"}}),
+    );
+    mesh(&s).position(VertId::new(13))
+}
+
+#[test]
+fn half_weight_turns_by_half_the_angle() {
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    for (deg, want) in [
+        ([0.0, 0.0, 90.0], [h, h, 0.0]),
+        ([0.0, 0.0, 180.0], [0.0, 1.0, 0.0]),
+        ([0.0, 0.0, 270.0], [-h, h, 0.0]),
+        ([0.0, 0.0, -270.0], [-h, -h, 0.0]),
+        ([0.0, 0.0, 360.0], [-1.0, 0.0, 0.0]),
+        ([0.0, 0.0, 450.0], [-h, -h, 0.0]),
+        ([0.0, 0.0, 720.0], [1.0, 0.0, 0.0]),
+        ([0.0, 270.0, 0.0], [-h, 0.0, -h]),
+    ] {
+        let p = half_turn(deg);
+        assert!(
+            (0..3).all(|k| (p[k] - want[k]).abs() < 1e-5),
+            "{deg:?}: {p:?}, not {want:?}"
+        );
+    }
+}
+
+/// Each angle counts by the weight, then X, Y, Z in turn: no jump when a
+/// second angle is not quite 0.
+#[test]
+fn several_axes_follow_one_rule() {
+    let p = half_turn([0.0, 90.0, 270.0]);
+    // (1,0,0) turned 45 about Y is (h, 0, -h); 135 about Z then.
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let want = [-0.5, 0.5, -h];
+    assert!((0..3).all(|k| (p[k] - want[k]).abs() < 1e-5), "{p:?}");
+    let (a, b) = (half_turn([0.0, 0.0, 270.0]), half_turn([0.001, 0.0, 270.0]));
+    assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-4), "{a:?} {b:?}");
+}
+
+// ----- warnings and budgets --------------------------------------------
+
+/// Two faces around border vertex 0 that also touch at vertex 3, round a
+/// hole: they cannot merge, and that is one vertex, not two.
+#[test]
+fn a_border_vertex_that_stays_counts_once() {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-0.5, 1.5, 0.0],
+        [0.0, 2.0, 0.0],
+        [-2.0, 1.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [0.5, 1.5, 0.0],
+    ];
+    let f: [&[u32]; 2] = [&[0, 1, 2, 3, 4], &[1, 0, 5, 3, 6]];
+    let mut m = Mesh::from_polygons(&p, &f).unwrap();
+    let m0 = m.clone();
+    let v = VertId::new(0);
+    let r = crate::ops::dissolve_verts(&mut m, &[v, v]);
+    assert_eq!((r.skipped, r.removed_vertices), (1, 0), "{r:?}");
+    assert_eq!(m, m0);
+}
+
+/// Only the chosen runs count, not every border of the object.
+#[test]
+fn a_short_bridge_on_long_borders_fits_the_budget() {
+    let mut s = Session::with_options(SessionOptions {
+        max_faces: 5_000,
+        ..Default::default()
+    });
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":500,"ny":2}),
+    );
+    // The two ends of the strip, two edges each.
+    let b =
+        |cuts: u32| json!({"op":"bridge","object":"g","chains":[[0,1002],[500,1502]],"cuts":cuts});
+    let c: Command = serde_json::from_value(b(20)).unwrap();
+    assert_eq!(s.predict_faces(&c), Some(1000 + 2 * 21));
+    ok(&mut s, b(20));
+    assert_eq!(mesh(&s).num_faces(), 1000 + 2 * 21);
+    ok(&mut s, json!({"op":"undo"}));
+    // A long one is still refused.
+    let out = run(
+        &mut s,
+        &json!({"op":"bridge","object":"g","chains":[[0,400],[1002,1402]],"cuts":20}),
+    );
+    assert_eq!(out["error"]["code"], "budget_exceeded", "{out}");
+}
+
+/// A refusal after faces were taken out puts back the same mesh: ids,
+/// seams, sharp edges, UVs.
+#[test]
+fn a_refused_bridge_leaves_the_mesh_as_it_was() {
+    let mut m = Mesh::grid(6, 4, 6.0, 4.0);
+    let es: Vec<crate::EdgeId> = m.edges().collect();
+    for &e in &es {
+        m.set_seam(e, e.raw() % 2 == 0);
+        m.set_sharp(e, e.raw() % 3 == 0);
+    }
+    let m0 = m.clone();
+    let weld = BridgeOptions {
+        merge: Some(0.5),
+        ..Default::default()
+    };
+    // Faces 7 and 8 against face 10: 6 corners and 4.
+    let fs = [7, 8, 10].map(FaceId::new);
+    assert_eq!(
+        bridge_faces(&mut m, &fs, &weld),
+        Err(crate::ops::BridgeError::MergeCounts(6, 4))
+    );
+    assert_eq!(m, m0);
+    // Two holes one face apart: the band's edges would exist twice.
+    let fs = [7, 9].map(FaceId::new);
+    for o in [BridgeOptions::default(), weld] {
+        assert_eq!(
+            bridge_faces(&mut m, &fs, &o),
+            Err(crate::ops::BridgeError::Topology)
+        );
+        assert_eq!(m, m0);
+    }
+}
+
+// ----- random meshes ---------------------------------------------------
+
+/// Appends an `nx` x `ny` sheet of quads or triangles, its vertices moved by
+/// up to 0.2 (`jit`, in hundredths).
+fn sheet(
+    pos: &mut Vec<[f32; 3]>,
+    faces: &mut Vec<Vec<u32>>,
+    [nx, ny]: [u32; 2],
+    tri: bool,
+    jit: &[(i8, i8, i8)],
+    z: f32,
+) {
+    let (b, k) = (pos.len() as u32, nx + 1);
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let d = jit[(j * k + i) as usize % jit.len()];
+            let d = [d.0, d.1, d.2].map(|x| x as f32 * 0.01);
+            pos.push([i as f32 + d[0], j as f32 + d[1], z + d[2]]);
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let q = [
+                j * k + i,
+                j * k + i + 1,
+                (j + 1) * k + i + 1,
+                (j + 1) * k + i,
+            ]
+            .map(|v| v + b);
+            if tri {
+                faces.push(vec![q[0], q[1], q[2]]);
+                faces.push(vec![q[0], q[2], q[3]]);
+            } else {
+                faces.push(q.to_vec());
+            }
+        }
+    }
+}
+
+fn set_uvs(m: &mut Mesh, f: impl Fn(&Mesh, crate::HalfEdgeId) -> [f32; 2]) {
+    let uv: Vec<[f32; 2]> = (0..m.halfedge_slots() as u32)
+        .map(|h| f(m, crate::HalfEdgeId::new(h)))
+        .collect();
+    m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
+        .unwrap();
+}
+
+fn set_weights(m: &mut Mesh, bones: &[u8]) {
+    let mut w = SkinWeights::new(m.vertex_slots());
+    for v in 0..m.vertex_slots() {
+        let x = bones[v % bones.len()] as f32 / 255.0;
+        let i = |bone: usize, weight: f32| Influence {
+            bone: (bone % 5) as u16,
+            weight,
+        };
+        w.set(v, &[i(v, x), i(v + 1, 1.0 - x)]).unwrap();
+    }
+    m.set_skin_weights(w).unwrap();
+}
+
+fn session_of(m: &Mesh) -> Session {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g"}),
+    );
+    s.obj_mut(0).mesh = m.clone();
+    s
+}
+
+fn weights_sum_to_one(m: &Mesh) {
+    for (v, i) in m.skin_weights().unwrap().iter() {
+        let s: f32 = i.iter().map(|x| x.weight).sum();
+        assert!((s - 1.0).abs() < 1e-5, "vertex {v}: {i:?}");
+    }
+}
+
+fn same_topology(a: &Mesh, b: &Mesh) {
+    assert_eq!((&a.he, &a.f_he, &a.v_he), (&b.he, &b.f_he, &b.v_he));
+}
+
+/// A path over the sheet's edges that meets no vertex twice (closed if it
+/// comes back to its start), 1 to `turns.len()` edges long.
+fn walk([nx, ny]: [u32; 2], tri: bool, start: u16, turns: &[u8]) -> Vec<u32> {
+    let k = nx + 1;
+    let at = |v: u32| ((v % k) as i32, (v / k) as i32);
+    let mut path = vec![start as u32 % (k * (ny + 1))];
+    for &t in turns {
+        let (i, j) = at(path[path.len() - 1]);
+        let d = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, -1)]
+            [t as usize % if tri { 6 } else { 4 }];
+        let (i, j) = (i + d.0, j + d.1);
+        if i < 0 || j < 0 || i > nx as i32 || j > ny as i32 {
+            continue;
+        }
+        let v = j as u32 * k + i as u32;
+        if path.len() > 2 && v == path[0] {
+            path.push(v);
+            return path;
+        }
+        if !path.contains(&v) {
+            path.push(v);
+        }
+    }
+    if path.len() == 1 {
+        let v = path[0];
+        path.push(if at(v).0 < nx as i32 { v + 1 } else { v - 1 });
+    }
+    path
+}
+
+fn dir(m: &Mesh, a: u32, b: u32) -> f64 {
+    let (p, q) = (m.position(VertId::new(a)), m.position(VertId::new(b)));
+    libm::atan2((q[1] - p[1]) as f64, (q[0] - p[0]) as f64)
+}
+
+/// `v` on its way to `w`, `f` of it.
+fn on_edge(m0: &Mesh, m: &Mesh, v: u32, w: u32, f: f32) {
+    let (a, b, p) = (
+        m0.position(VertId::new(v)),
+        m0.position(VertId::new(w)),
+        m.position(VertId::new(v)),
+    );
+    for k in 0..3 {
+        let want = a[k] as f64 + f as f64 * (b[k] as f64 - a[k] as f64);
+        assert!(
+            (p[k] as f64 - want).abs() < 1e-5,
+            "vertex {v} to {w} by {f}: {p:?}"
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(config(96))]
+    #[test]
+    fn random_slides_keep_values_in_place(
+        n in [2u32..7, 2u32..7], tri in any::<bool>(),
+        jit in vec((-20i8..=20, -20i8..=20, Just(0i8)), 1..20),
+        start in any::<u16>(), turns in vec(any::<u8>(), 1..14),
+        seam in 0u32..8, bones in vec(any::<u8>(), 1..12),
+        f in -100i32..=100, even in any::<bool>(), flipped in any::<bool>(),
+    ) {
+        let (mut pos, mut faces) = (Vec::new(), Vec::new());
+        sheet(&mut pos, &mut faces, n, tri, &jit, 0.0);
+        let mut m0 = Mesh::from_polygons(&pos, &faces).unwrap();
+        // UV = position; right of a seam another island, twice as large.
+        let per_col = if tri { 2 } else { 1 };
+        let right = |m: &Mesh, h: crate::HalfEdgeId| {
+            m.face(h).is_some_and(|x| x.raw() / per_col % n[0] >= seam)
+        };
+        let uv = |m: &Mesh, h: crate::HalfEdgeId| {
+            let p = m.position(m.from_vertex(h));
+            if right(m, h) { [10.0 + 2.0 * p[0], 2.0 * p[1]] } else { [p[0], p[1]] }
+        };
+        set_uvs(&mut m0, uv);
+        set_weights(&mut m0, &bones);
+        let f = f as f32 / 100.0;
+        let path = walk(n, tri, start, &turns);
+        let es: Vec<[u32; 2]> = path.windows(2).map(|w| [w[0], w[1]]).collect();
+        let mut s = session_of(&m0);
+        let check = |s: &Session, moving: &[u32]| {
+            let m = mesh(s);
+            m.validate().unwrap();
+            same_topology(m, &m0);
+            weights_sum_to_one(m);
+            for v in (0..m.vertex_slots() as u32).filter(|v| !moving.contains(v)) {
+                assert_eq!(m.position(VertId::new(v)), m0.position(VertId::new(v)));
+                let w = |m: &Mesh| m.skin_weights().unwrap().get(v as usize).to_vec();
+                assert_eq!(w(m), w(&m0));
+            }
+            let got = m.attr(AttrDomain::Corner, UV0).unwrap().as_vec2().unwrap();
+            for x in m.faces() {
+                for h in m.face_halfedges(x) {
+                    let (a, b) = (got[h.index()], uv(m, h));
+                    assert!(
+                        (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5,
+                        "corner {h:?} at {:?}: {a:?}, not {b:?}", m.from_vertex(h)
+                    );
+                }
+            }
+        };
+        ok(&mut s, json!({"op":"edge_slide","object":"g","edges":es,"factor":f,"even":even,"flipped":even && flipped}));
+        check(&s, &path);
+        if !even {
+            // The side it goes to: left of the path for f > 0, unless the
+            // whole path has nothing on its left.
+            let open = es.iter().all(|e| {
+                let h = m0.find_halfedge(VertId::new(e[0]), VertId::new(e[1])).unwrap();
+                m0.is_boundary_halfedge(h)
+            });
+            let left = (f > 0.0) != open;
+            let closed = path[0] == path[path.len() - 1];
+            let k = path.len();
+            for i in 0..k {
+                let (u, v, w) = match i {
+                    0 if closed => (path[k - 2], path[0], path[1]),
+                    _ if i == 0 || i == k - 1 => continue,
+                    _ => (path[i - 1], path[i], path[i + 1]),
+                };
+                let turn = |x: u32| (dir(&m0, v, x) - dir(&m0, v, w)).rem_euclid(std::f64::consts::TAU);
+                let side: Vec<u32> = m0
+                    .vertex_neighbors(VertId::new(v))
+                    .map(|x| x.raw())
+                    .filter(|&x| x != u && x != w && (turn(x) < turn(u)) == left)
+                    .collect();
+                if let [x] = side[..] {
+                    on_edge(&m0, mesh(&s), v, x, f.abs());
+                }
+            }
+        }
+        ok(&mut s, json!({"op":"undo"}));
+        prop_assert_eq!(mesh(&s), &m0);
+        // Every other vertex of the path along its edge.
+        let es: Vec<[u32; 2]> = es.into_iter().step_by(2).collect();
+        ok(&mut s, json!({"op":"vertex_slide","object":"g","edges":es,"factor":f.abs()}));
+        check(&s, &es.iter().map(|e| e[0]).collect::<Vec<_>>());
+        for e in &es {
+            on_edge(&m0, mesh(&s), e[0], e[1], f.abs());
+        }
+        ok(&mut s, json!({"op":"undo"}));
+        prop_assert_eq!(mesh(&s), &m0);
+    }
+
+    #[test]
+    fn random_bridges_stay_valid(
+        n in [2u32..7, 2u32..6], n2 in [1u32..6, 1u32..6], tri in any::<bool>(),
+        jit in vec((-20i8..=20, -20i8..=20, -20i8..=20), 1..20),
+        holes in vec(any::<u16>(), 0..12), marks in vec(any::<u16>(), 0..12),
+        bones in vec(any::<u8>(), 1..12),
+        mode in 0u8..3, picks in [any::<u16>(), any::<u16>(), any::<u16>(), any::<u16>()],
+        lens in [1usize..7, 1usize..7],
+        cuts in 0u32..=8, curve in 0usize..3, shape in 0usize..7, twist in -3i32..=3,
+        smooth in 0u32..=20, profile in -10i32..=10, merge in 0u32..12,
+    ) {
+        let (mut pos, mut faces) = (Vec::new(), Vec::new());
+        sheet(&mut pos, &mut faces, n, tri, &jit, 0.0);
+        sheet(&mut pos, &mut faces, n2, false, &jit, 1.0);
+        let mut m0 = Mesh::from_polygons(&pos, &faces).unwrap();
+        for &h in &holes {
+            let _ = m0.delete_face(FaceId::new(h as u32 % faces.len() as u32), false);
+        }
+        prop_assume!(m0.num_faces() > 1);
+        set_uvs(&mut m0, |m, h| {
+            let p = m.position(m.from_vertex(h));
+            [p[0] + p[2], p[1]]
+        });
+        set_weights(&mut m0, &bones);
+        let es: Vec<crate::EdgeId> = m0.edges().collect();
+        for &e in &marks {
+            m0.set_seam(es[e as usize % es.len()], true);
+            m0.set_sharp(es[(e / 7) as usize % es.len()], true);
+        }
+        let name = |i: usize, l: &[&'static str]| l[i];
+        let welds = merge < 4;
+        let mut c = json!({
+            "op":"bridge","object":"g",
+            "interpolation": name(curve, &["linear", "path", "surface"]),
+            "smoothness": smooth as f32 * 0.1, "profile": profile as f32 * 0.1,
+            "profile_shape": name(shape, &["smooth", "sphere", "root", "inverse_square", "sharp", "linear", "constant"]),
+        });
+        if welds {
+            c["merge"] = json!(true);
+            c["merge_at"] = json!(merge as f32 / 3.0);
+        } else {
+            c["cuts"] = json!(cuts);
+        }
+        if mode != 1 {
+            c["twist"] = json!(twist);
+        }
+        let opts = BridgeOptions {
+            cuts: if welds { 0 } else { cuts },
+            twist,
+            curve: [crate::ops::BridgeCurve::Linear, crate::ops::BridgeCurve::Path, crate::ops::BridgeCurve::Surface][curve],
+            smoothness: smooth as f32 * 0.1,
+            profile: profile as f32 * 0.1,
+            merge: welds.then_some(merge as f32 / 3.0),
+            ..Default::default()
+        };
+        let mut lib = m0.clone();
+        let loops = m0.boundary_loops();
+        let pick = |i: usize| picks[i] as usize;
+        let r = if mode == 2 {
+            // Two patches grown from two faces.
+            let live: Vec<FaceId> = m0.faces().collect();
+            let mut fs: Vec<FaceId> = Vec::new();
+            for k in 0..2 {
+                let mut p = vec![live[pick(k) % live.len()]];
+                let mut i = 0;
+                while i < p.len() && p.len() < lens[k] {
+                    let near: Vec<FaceId> =
+                        m0.face_halfedges(p[i]).filter_map(|h| m0.face(h.twin())).collect();
+                    p.extend(near.into_iter().filter(|f| !fs.contains(f)));
+                    i += 1;
+                }
+                p.truncate(lens[k]);
+                fs.extend(p);
+            }
+            fs.sort_unstable();
+            fs.dedup();
+            c["faces"] = json!(fs.iter().map(|f| f.raw()).collect::<Vec<_>>());
+            bridge_faces(&mut lib, &fs, &opts)
+        } else {
+            let run = |k: usize| -> Vec<crate::HalfEdgeId> {
+                let l = &loops[pick(k) % loops.len()];
+                (0..l.len()).map(|i| l[(i + pick(k + 2)) % l.len()]).collect()
+            };
+            let (a, b) = (run(0), run(1));
+            let from = |h: crate::HalfEdgeId| m0.from_vertex(h).raw();
+            if mode == 0 {
+                c["loops"] = json!([from(a[0]), from(b[0])]);
+                bridge_loops(&mut lib, a[0], b[0], &opts)
+            } else {
+                let cut = |l: &[crate::HalfEdgeId], n: usize| l[..n.min(l.len() - 1)].to_vec();
+                let (a, b) = (cut(&a, lens[0]), cut(&b, lens[1]));
+                let ends = |l: &[crate::HalfEdgeId]| -> Vec<u32> {
+                    let last = m0.to_vertex(l[l.len() - 1]).raw();
+                    l.iter().map(|&h| from(h)).chain([last]).collect()
+                };
+                c["chains"] = json!([ends(&a), ends(&b)]);
+                bridge_chains(&mut lib, &a, &b, &opts)
+            }
+        };
+        lib.validate().unwrap();
+        weights_sum_to_one(&lib);
+        if r.is_err() {
+            prop_assert_eq!(&lib, &m0, "refused with {:?}", r);
+        }
+        let mut s = session_of(&m0);
+        let cmd: Command = serde_json::from_value(c.clone()).unwrap();
+        let most = s.predict_faces(&cmd);
+        if run(&mut s, &c)["ok"] == true {
+            let m = mesh(&s);
+            m.validate().unwrap();
+            weights_sum_to_one(m);
+            for x in m.positions().iter().flatten() {
+                prop_assert!(x.is_finite());
+            }
+            if !welds {
+                let most = most.expect("a bridge has a budget");
+                prop_assert!(m.num_faces() as u64 <= most, "{} faces, {} predicted", m.num_faces(), most);
+                for v in m0.vertices() {
+                    // (Vertices inside the two patches go with them.)
+                    prop_assert!(m.is_vertex_alive(v) || mode == 2);
+                    prop_assert_eq!(m.position(v), m0.position(v));
+                }
+            }
+            ok(&mut s, json!({"op":"undo"}));
+        }
+        prop_assert_eq!(mesh(&s), &m0);
+    }
+}

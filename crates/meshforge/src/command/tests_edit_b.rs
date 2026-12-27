@@ -579,6 +579,8 @@ fn triangulate_big_ngons_fan_or_refuse() {
     let e = err(&mut s, json!({"op":"triangulate","object":"st","ngon_method":"clip"}));
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert_eq!(e["limit_kind"], "triangulate_work", "{e}");
+    let hint = e["hint"].as_str().unwrap();
+    assert!(hint.contains("bisect") && !hint.contains("knife"), "{hint}");
     assert_eq!(e["field"], "faces", "{e}");
     assert_eq!(s.objects[0].mesh.num_faces(), 1);
     // A small star still triangulates.

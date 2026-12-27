@@ -91,6 +91,8 @@ mod tests_cut;
 #[cfg(test)]
 mod tests_edit_c;
 #[cfg(test)]
+mod tests_edit_tools;
+#[cfg(test)]
 mod tests_fit;
 #[cfg(test)]
 mod tests_hair;
