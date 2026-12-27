@@ -78,25 +78,24 @@ pub(super) fn apply_with(
     order.sort_by_key(|&k| pieces[k as usize].face);
     // A refusal halfway needs a copy to go back to. No copy when even the
     // worst case stays within the limit. A lone piece from outline to
-    // outline just splits its face. Else k pieces make at most
-    // q = k * k + 2 * k new nodes, and each may need a helper edge, looked
-    // for in 3 passes among q * (q + n) pairs that take a few hundred steps
-    // per node (n corners) to rule out.
-    let worst = order
-        .chunk_by(|&a, &b| pieces[a as usize].face == pieces[b as usize].face)
-        .fold(0u64, |s, o| {
-            let p = &pieces[o[0] as usize];
-            let (k, n) = (o.len() as u64, mesh.face_degree(FaceId(p.face)) as u64);
-            let ends_inside = [p.a, p.b].iter().any(|x| matches!(x, End::Inside { .. }));
-            s.saturating_add(if k == 1 && !ends_inside {
-                256 * (n + 8)
-            } else {
-                let q = k.saturating_mul(k).saturating_add(2 * k);
-                let pairs = q.saturating_mul(q + n);
-                pairs.saturating_mul(pairs).saturating_mul(600)
-            })
-        });
-    let back = (worst > work.steps).then(|| mesh.clone());
+    // outline just splits its face. Else the new nodes are at most the q
+    // ends inside and crossings, and each may need a helper edge, looked for
+    // among q * (q + n) pairs that take a few hundred steps per node (n
+    // corners) to rule out.
+    // (Two pieces count at most 4 crossings.)
+    let (mut steps, mut crossings) = (0u64, 0u64);
+    for o in order.chunk_by(|&a, &b| pieces[a as usize].face == pieces[b as usize].face) {
+        let n = mesh.face_degree(FaceId(pieces[o[0] as usize].face)) as u64;
+        let k = o.len() as u64;
+        let ends = (o.iter()).flat_map(|&i| [pieces[i as usize].a, pieces[i as usize].b]);
+        let inside = ends.filter(|x| matches!(x, End::Inside { .. })).count() as u64;
+        let q = inside + k * (k - 1) / 2;
+        let pairs = q.saturating_mul(q + n);
+        let join = pairs.saturating_mul(pairs).saturating_mul(600);
+        steps = steps.saturating_add(join).saturating_add(256 * (k + n + 8));
+        crossings += 2 * k * (k - 1);
+    }
+    let back = (steps > work.steps || crossings > work.crossings).then(|| mesh.clone());
     let r = apply_pieces(mesh, &pieces, &order, thr, ends, &mut work);
     if r.is_err() {
         debug_assert!(back.is_some(), "the worst case was over the limit");

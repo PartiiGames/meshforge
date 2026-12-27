@@ -1081,6 +1081,23 @@ fn limits_timing() {
             println!("LIMIT grid {g} {what}: {:?} {r:?}", t.elapsed());
         }
     }
+    // A small cut in a large mesh, beside a copy of that mesh.
+    let g = grid(256);
+    for (what, p) in [
+        ("circle 256", circle(256, 0.8)),
+        ("star 9", star(9, 4, 0.8)),
+    ] {
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            knife_project(&mut g.clone(), &p, &DOWN).unwrap();
+        }
+        println!("LIMIT copy and {what}: {:?}", t.elapsed() / 20);
+    }
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        std::hint::black_box(g.clone());
+    }
+    println!("LIMIT copy alone: {:?}", t.elapsed() / 20);
     for k in [30u32, 100, 125] {
         let c = windows(k);
         let mut m = grid(1);
