@@ -1,7 +1,7 @@
 //! Seeded low-poly tree and rock. The `seed` picks the variation; the same
 //! seed always builds the same mesh (a small integer hash, plain `f32`).
 
-use super::build::{cross, norm, sincos};
+use super::build::{cross, dot, norm, sincos, sub};
 use super::buildings::STONE;
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder};
 use crate::ops::ShapeError;
@@ -238,12 +238,7 @@ fn trunk(b: &mut Builder, path: &[P3], r: &[f32], flare: f32, turn: f32) {
 /// (round), `leaves`, `coconuts` (palm).
 pub(crate) fn tree(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let shape = p.shape.unwrap_or(AssetShape::Round);
-    let size = match (p.size, shape) {
-        // A palm's crown is as wide as three quarters of its height.
-        (None, AssetShape::Palm) => [3.0, 4.0, 3.0],
-        (None, AssetShape::Cone) => [2.0, 4.0, 2.0],
-        _ => size_of(AssetKind::Tree, p),
-    };
+    let size = size_of(AssetKind::Tree, p);
     if !matches!(
         shape,
         AssetShape::Round | AssetShape::Cone | AssetShape::Palm
@@ -289,6 +284,104 @@ pub(crate) fn tree(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         b.box_uvs(leaves_from..b.face_mark());
     }
     Ok(())
+}
+
+/// A square leaf card: its middle, normal, the axes across it, half its side.
+struct Card {
+    at: P3,
+    n: P3,
+    a: P3,
+    b: P3,
+    h: f32,
+}
+
+impl Card {
+    fn new(at: P3, n: P3, up: P3, h: f32) -> Card {
+        let a = norm(cross(up, n));
+        let b = cross(n, a);
+        Card { at, n, a, b, h }
+    }
+
+    /// The point at `x`, `y` (-1..=1).
+    fn point(&self, x: f32, y: f32) -> P3 {
+        [0, 1, 2].map(|k| self.at[k] + self.h * (x * self.a[k] + y * self.b[k]))
+    }
+
+    /// A side of `o` passes through the card.
+    fn cut_by(&self, o: &Card) -> bool {
+        let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, y)| sub(o.point(x, y), self.at));
+        (0..4).any(|i| {
+            let (p, q) = (c[i], c[(i + 1) % 4]);
+            let (dp, dq) = (dot(p, self.n), dot(q, self.n));
+            if dp * dq >= 0.0 {
+                return false;
+            }
+            let t = dp / (dp - dq);
+            let x = [0, 1, 2].map(|k| p[k] + t * (q[k] - p[k]));
+            dot(x, self.a).abs() <= self.h && dot(x, self.b).abs() <= self.h
+        })
+    }
+
+    /// Part of the card is inside a core: triangles, star-shaped about a
+    /// middle.
+    fn in_core(&self, (c, tris): &(P3, Vec<[P3; 3]>)) -> bool {
+        let steps = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        steps.iter().any(|&x| {
+            steps.iter().any(|&y| {
+                let q = sub(self.point(x, y), *c);
+                tris.iter().any(|t| {
+                    let [u, v, w] = t.map(|p| sub(p, *c));
+                    dot(q, cross(u, v)) >= 0.0
+                        && dot(q, cross(v, w)) >= 0.0
+                        && dot(q, cross(w, u)) >= 0.0
+                        && dot(sub(q, u), cross(sub(v, u), sub(w, u))) <= 0.0
+                })
+            })
+        })
+    }
+}
+
+/// Every card ends up held by a core, itself or through other cards: one
+/// that is not moves in towards its clump's middle until it is. `part` gives
+/// a card and that middle.
+fn hold_cards<T>(
+    all: &mut [T],
+    part: impl Fn(&mut T) -> (&mut Card, P3),
+    cores: &[(P3, Vec<[P3; 3]>)],
+) {
+    let mut cards: Vec<(&mut Card, P3)> = all.iter_mut().map(part).collect();
+    let in_core = |c: &Card| cores.iter().any(|x| c.in_core(x));
+    let meet = |a: &Card, b: &Card| a.cut_by(b) || b.cut_by(a);
+    let mut held: Vec<bool> = cards.iter().map(|c| in_core(c.0)).collect();
+    let mut from: Vec<usize> = (0..held.len()).filter(|&i| held[i]).collect();
+    loop {
+        // What the held cards hold.
+        while let Some(i) = from.pop() {
+            for j in 0..cards.len() {
+                if !held[j] && meet(cards[i].0, cards[j].0) {
+                    held[j] = true;
+                    from.push(j);
+                }
+            }
+        }
+        let Some(i) = held.iter().position(|h| !h) else {
+            return;
+        };
+        // At the middle it is inside the core, so this ends.
+        for _ in 0..40 {
+            let c = cards[i].1;
+            let card = &mut *cards[i].0;
+            card.at = [0, 1, 2].map(|k| c[k] + 0.9 * (card.at[k] - c[k]));
+            if in_core(cards[i].0)
+                || (0..cards.len()).any(|j| held[j] && meet(cards[i].0, cards[j].0))
+            {
+                break;
+            }
+        }
+        held[i] = true;
+        from.push(i);
+    }
 }
 
 /// A crown clump: a faceted blob, or with cut-out leaves a dark core in a
@@ -492,6 +585,7 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
         .map(|(c, _)| [0, 1, 2].map(|k| 0.45 * c[k] + 0.55 * mid[k]))
         .collect();
     let (uw, uh) = (SOLID[2] - SOLID[0], SOLID[3] - SOLID[1]);
+    let mut cores = Vec::with_capacity(clumps.len());
     for (&(c, r), &heart) in clumps.iter().zip(&hearts) {
         // The dark inside, well behind the cards: gaps show at the edge.
         let (m, f0) = (b.mark(), b.face_mark());
@@ -516,6 +610,7 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
         });
         b.lit_from(f0, heart);
         b.shade_since(m, |_| 0.74);
+        cores.push((c, b.triangles_since(f0)));
     }
     // Cards go where the crown shows: evenly over the spots of a spiral
     // around each clump that are not inside its neighbours.
@@ -524,6 +619,7 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
         (0, _) => 19,
         _ => 34 / (k - 1),
     };
+    let mut cards = Vec::new();
     for (i, (&(c, r), &heart)) in clumps.iter().zip(&hearts).enumerate() {
         let n = count(i);
         let spots = 4 * n;
@@ -600,10 +696,15 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
                 up
             };
             let h = 0.18 * rng.range(0.88, 1.1);
-            let f0 = b.face_mark();
-            b.card(at, n, up, [h, h], LEAF_INNER, heart);
-            b.tone_since(f0, tone * rng.range(0.88, 1.0));
+            let tone = tone * rng.range(0.88, 1.0);
+            cards.push((Card::new(at, n, up, h), up, c, heart, tone));
         }
+    }
+    hold_cards(&mut cards, |c| (&mut c.0, c.2), &cores);
+    for (card, up, _, heart, tone) in cards {
+        let f0 = b.face_mark();
+        b.card(card.at, card.n, up, [card.h; 2], LEAF_INNER, heart);
+        b.tone_since(f0, tone);
     }
     // Lit tops, darker undersides, over the crown as a whole.
     b.shade_since(m, |q| 0.74 + 0.34 * ((q[1] - 0.4) / 0.55).clamp(0.0, 1.0));

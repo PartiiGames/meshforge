@@ -9,7 +9,7 @@ use std::f32::consts::TAU;
 
 type P3 = [f32; 3];
 
-fn sub(a: P3, b: P3) -> P3 {
+pub(super) fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -751,6 +751,15 @@ impl Builder {
         self.end_shell();
     }
 
+    /// The corners of the triangles since `f0`.
+    pub(crate) fn triangles_since(&self, f0: usize) -> Vec<[P3; 3]> {
+        self.faces[f0..]
+            .iter()
+            .filter(|f| f.len() == 3)
+            .map(|f| [f[0], f[1], f[2]].map(|v| self.pos[v as usize]))
+            .collect()
+    }
+
     /// A beam from `a` to `c` (its end faces centred on them): half
     /// height `hh` towards `up` (made square to the beam), half width `hw`
     /// across. `up` must not be parallel to the beam.
@@ -1042,7 +1051,7 @@ pub(crate) fn sincos(t: f32) -> (f32, f32) {
     (libm::sinf(t), libm::cosf(t))
 }
 
-fn dot(a: P3, b: P3) -> f32 {
+pub(super) fn dot(a: P3, b: P3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 

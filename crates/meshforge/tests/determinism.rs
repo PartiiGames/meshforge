@@ -386,11 +386,54 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
+/// Adds an asset: positions, corner colours, UVs, normals, and which
+/// material and tags each face has.
+fn asset_hash(h: &mut u64, o: &meshforge::ops::AssetOutput) {
+    use meshforge::attr::AttrDomain;
+    let mut f32s = |x: &[f32]| {
+        for x in x {
+            fnv(h, &x.to_bits().to_le_bytes());
+        }
+    };
+    f32s(o.mesh.positions().as_flattened());
+    if let Some(c) = o.mesh.attr(AttrDomain::Corner, "color0") {
+        f32s(c.as_vec4().unwrap().as_flattened());
+    }
+    let uv = o.mesh.attr(AttrDomain::Corner, "uv0").unwrap();
+    f32s(uv.as_vec2().unwrap().as_flattened());
+    if let Some(n) = o.mesh.attr(AttrDomain::Corner, "normal") {
+        f32s(n.as_vec3().unwrap().as_flattened());
+    }
+    fnv(h, &o.face_material);
+    for t in &o.face_tags {
+        fnv(h, &t.to_le_bytes());
+    }
+}
+
+/// The tree a narrow box gets, whose crown is built another way: textured,
+/// solid-leaved and flat, two seeds.
+fn asset_narrow_tree_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for seed in [None, Some(5)] {
+        for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+            let p = AssetParams {
+                size: Some([2.0, 4.0, 2.0]),
+                seed,
+                textured,
+                solid_leaves,
+                ..AssetParams::default()
+            };
+            asset_hash(&mut h, &asset(AssetKind::Tree, &p).unwrap());
+        }
+    }
+    h
+}
+
 /// Every asset kind (and tree shape), textured, solid-leaved and flat, and
 /// the ones that take a seed with a second one: positions, corner colours,
 /// UVs, normals, and which material and tags each face has.
 fn asset_kinds_hash() -> u64 {
-    use meshforge::attr::AttrDomain;
     use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape};
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut cases: Vec<(AssetKind, Option<AssetShape>)> =
@@ -413,25 +456,7 @@ fn asset_kinds_hash() -> u64 {
                     solid_leaves,
                     ..AssetParams::default()
                 };
-                let o = asset(kind, &p).unwrap();
-                let mut f32s = |x: &[f32]| {
-                    for x in x {
-                        fnv(&mut h, &x.to_bits().to_le_bytes());
-                    }
-                };
-                f32s(o.mesh.positions().as_flattened());
-                if let Some(c) = o.mesh.attr(AttrDomain::Corner, "color0") {
-                    f32s(c.as_vec4().unwrap().as_flattened());
-                }
-                let uv = o.mesh.attr(AttrDomain::Corner, "uv0").unwrap();
-                f32s(uv.as_vec2().unwrap().as_flattened());
-                if let Some(n) = o.mesh.attr(AttrDomain::Corner, "normal") {
-                    f32s(n.as_vec3().unwrap().as_flattened());
-                }
-                fnv(&mut h, &o.face_material);
-                for t in &o.face_tags {
-                    fnv(&mut h, &t.to_le_bytes());
-                }
+                asset_hash(&mut h, &asset(kind, &p).unwrap());
             }
         }
     }
@@ -931,6 +956,10 @@ fn cases() -> Vec<Case> {
         name: "asset/kinds".to_string(),
         run: Box::new(asset_kinds_hash),
     });
+    v.push(Case {
+        name: "asset/narrow_tree".to_string(),
+        run: Box::new(asset_narrow_tree_hash),
+    });
     #[cfg(feature = "texgen")]
     v.push(Case {
         name: "asset/textures".to_string(),
@@ -1213,10 +1242,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
     // Every `asset` kind (positions, colours, UVs, normals, face materials,
-    // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds) and
-    // the prop maps: native with rayon, without, and wasm32 measured equal
-    // (lindii-props, boat run n1).
+    // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds), the
+    // [2, 4, 2] tree and the prop maps: native with rayon, without, and wasm32 measured equal
+    // (lindii-props, boat run f1).
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
+    ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 

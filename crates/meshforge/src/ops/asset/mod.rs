@@ -481,7 +481,12 @@ pub(crate) fn fmt3(v: [f32; 3]) -> String {
 
 /// The size to build: the given one, else the kind's default.
 pub(crate) fn size_of(kind: AssetKind, p: &AssetParams) -> [f32; 3] {
-    p.size.unwrap_or(kind.default_size())
+    p.size.unwrap_or(match (kind, p.shape) {
+        // A palm's crown is as wide as three quarters of its height.
+        (AssetKind::Tree, Some(AssetShape::Palm)) => [3.0, 4.0, 3.0],
+        (AssetKind::Tree, Some(AssetShape::Cone)) => [2.0, 4.0, 2.0],
+        _ => kind.default_size(),
+    })
 }
 
 /// Builds an asset.

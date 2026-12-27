@@ -961,6 +961,12 @@ mod tests {
                 .map(|n| spec.fields.iter().find(|f| f.name == *n).unwrap())
                 .collect();
             for (i, a) in fields.iter().enumerate() {
+                // And flat, which builds other leaves.
+                for x in ends(a, height) {
+                    let mut r = json!({"kind": kind.name(), "textures": false});
+                    r[a.name] = x;
+                    cases.push((kind.name(), r));
+                }
                 for b in &fields[i + 1..] {
                     for x in ends(a, height) {
                         for y in ends(b, height) {

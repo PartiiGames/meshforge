@@ -3775,9 +3775,10 @@ leaves. They are session images named `asset_<preset>_<map>`, made once and
 used by every later asset; a GLB holds each one once. The pictures are
 neutral, so the material's `color` tints them: `set_material` with a new
 `color` recolours a textured prop. The pictures' mean is 0.65 (linear), and
-vertex colours add tone and shading: about 0.75 to 1 on open faces, 0.47 to
-0.55 at the lowest edges, and darker in the deepest corners (inside a crate
-or a chest, under a crown). So the prop looks darker than the colour you
+vertex colours add tone and shading: about 0.75 to 1 on open faces, 0.55 to
+0.7 at the lowest edges (a rock's 0.47, a tree trunk's 0.72), and darker in
+the deepest corners (0.58 inside a round crown, 0.42 under a pine's tiers,
+0.24 inside a crate, 0.12 inside a chest). So the prop looks darker than the colour you
 give: divide it by 0.65 to get it back (channels stop at 1, so nothing gets
 lighter than a light grey). For an exact or a white colour drop the picture
 too: `"color":[1,1,1],"clear_textures":["base_color"]`; the shading stays.

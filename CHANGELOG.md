@@ -45,11 +45,15 @@ For game code written against rc.1, the short upgrade guide is
   - **A round tree is wider by default:** `size` is now [3.4, 4, 3.4], was
     [2, 4, 2], so a recipe that leaves `size` out gets a broad crown and
     needs more room. `"size":[2,4,2]` gives the narrow tree; pines keep
-    [2, 4, 2].
+    [2, 4, 2]. An explicit `size` at least 0.64 times as wide as it is tall
+    (mean of x and z) gets the broad crown too: [3,4,3] does, [2.5,4,2.5]
+    does not.
+  - A palm is [3, 4, 3] by default and really 3 m wide; development builds
+    before this squeezed it to 2 m.
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
-  - New determinism pins `asset/kinds` and `asset/textures`; no existing
-    pin changed.
+  - New determinism pins `asset/kinds`, `asset/narrow_tree` and
+    `asset/textures`; no existing pin changed.
 - **`meshforge preview` draws textures** (both styles, sessions and model
   files): base colour maps with their UV transform, wrap modes and filter,
   times the material and vertex colour, with alpha cut-outs and blending.

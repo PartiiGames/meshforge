@@ -707,3 +707,35 @@ fn tree_materials_keep_their_order() {
         assert_eq!(names, [(0, "bark"), (1, "leaves")]);
     }
 }
+
+/// Every leaf card of a wide tree is held by the crown, itself or through
+/// other cards (crowns 2 with seed 55 and crowns 7 with seed 80 at [5, 4, 5]
+/// left one hanging about 0.1 m off).
+#[cfg(feature = "texgen")]
+#[test]
+fn no_leaf_card_floats_off_a_wide_tree() {
+    let work = |crowns: u32| {
+        let mut out = Vec::new();
+        let mut s = Session::new();
+        for seed in 0..100 {
+            for size in [json!([5, 4, 5]), json!([3.4, 4, 3.4])] {
+                ok(
+                    &mut s,
+                    json!({"op":"asset","kind":"tree","name":"t","crowns":crowns,"seed":seed,"size":size}),
+                );
+                assert!(cards(&s, "t") > 40);
+                let loose = s.part_report(0.002, &|_| false).floating.unwrap();
+                if !loose.is_empty() {
+                    out.push(format!("crowns {crowns} seed {seed} size {size}: {}", loose.len()));
+                }
+                ok(&mut s, json!({"op":"delete_object","object":"t"}));
+            }
+        }
+        out
+    };
+    let bad: Vec<String> = std::thread::scope(|t| {
+        let all: Vec<_> = (1..=8).map(|k| t.spawn(move || work(k))).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
