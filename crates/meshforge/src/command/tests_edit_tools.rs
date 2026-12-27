@@ -157,6 +157,47 @@ fn long_face_growth() {
     }
 }
 
+/// Times everyday sizes (release, `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn everyday_cost() {
+    let time = |m: &Mesh, go: &dyn Fn(&mut Mesh)| {
+        let mut t: Vec<f64> = (0..41)
+            .map(|_| {
+                let mut m = m.clone();
+                let t = std::time::Instant::now();
+                go(&mut m);
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        t.sort_by(f64::total_cmp);
+        t[20]
+    };
+    let mut tube = Mesh::cylinder(1.0, 1.0, 2048, false);
+    set_weights(&mut tube, &[80, 200, 13]);
+    let l: Vec<crate::HalfEdgeId> = tube.boundary_loops().iter().map(|l| l[0]).collect();
+    let bridge = |cuts: u32, m: &mut Mesh| {
+        let o = BridgeOptions {
+            cuts,
+            ..Default::default()
+        };
+        bridge_loops(m, l[0], l[1], &o).unwrap();
+    };
+    let sheet = Mesh::grid(256, 256, 1.0, 1.0);
+    let ball = Mesh::uv_sphere(1.0, 256, 128);
+    println!(
+        "COST bridge0 {:.4} bridge4 {:.4} limited_flat {:.4} limited_ball {:.4}",
+        time(&tube, &|m| bridge(0, m)),
+        time(&tube, &|m| bridge(4, m)),
+        time(&sheet, &|m| {
+            crate::ops::limited_dissolve(m, 0.1);
+        }),
+        time(&ball, &|m| {
+            crate::ops::limited_dissolve(m, 0.1);
+        }),
+    );
+}
+
 // ----- turns above 180 degrees -----------------------------------------
 
 /// Turns vertex 12 (the origin) of a 4 x 4 grid; vertex 13 at (1, 0, 0)
@@ -599,8 +640,15 @@ proptest! {
         let loops = m0.boundary_loops();
         let pick = |i: usize| picks[i] as usize;
         let r = if mode == 2 {
-            // Two patches grown from two faces.
-            let live: Vec<FaceId> = m0.faces().collect();
+            // Two patches grown from two faces, off the borders if there are
+            // such faces (others are refused before anything is changed).
+            let inner = |f: FaceId| {
+                m0.is_face_alive(f) && !m0.face_vertices(f).any(|v| m0.is_boundary_vertex(v))
+            };
+            let mut live: Vec<FaceId> = m0.faces().filter(|&f| inner(f)).collect();
+            if live.len() < 2 {
+                live = m0.faces().collect();
+            }
             let mut fs: Vec<FaceId> = Vec::new();
             for k in 0..2 {
                 let mut p = vec![live[pick(k) % live.len()]];
@@ -608,7 +656,11 @@ proptest! {
                 while i < p.len() && p.len() < lens[k] {
                     let near: Vec<FaceId> =
                         m0.face_halfedges(p[i]).filter_map(|h| m0.face(h.twin())).collect();
-                    p.extend(near.into_iter().filter(|f| !fs.contains(f)));
+                    let new: Vec<FaceId> = near
+                        .into_iter()
+                        .filter(|f| live.contains(f) && !fs.contains(f) && !p.contains(f))
+                        .collect();
+                    p.extend(new);
                     i += 1;
                 }
                 p.truncate(lens[k]);
