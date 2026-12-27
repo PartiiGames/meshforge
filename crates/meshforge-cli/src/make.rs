@@ -963,7 +963,7 @@ impl Watch {
         });
         Watch(shared)
     }
-
+    #[allow(deprecated)] // newer Rust renames fetch_update to try_update; our minimum, 1.85, lacks that
     fn enter(&self, state: u8) {
         let set = |old: u8| (old != STOPPED).then_some(state);
         let s = &self.0.state;
