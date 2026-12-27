@@ -16,7 +16,7 @@
 //! [`separate_loops`] first rejoins the loops at such a vertex so that each
 //! one bounds a single connected piece of the cap; where the surface itself
 //! only holds together by that point, each part gets its own copy of the
-//! vertex. A cut's cap is also checked for folds ([`folds`]), and left out
+//! vertex. A cut's cap is also checked for folds ([`cover`]), and left out
 //! if it would lie on top of itself.
 
 use crate::handles::{FaceId, HalfEdgeId, VertId};
@@ -36,7 +36,7 @@ pub(crate) struct FillOutcome {
     /// a point, and middles of cap edges the mesh already had.
     pub new_vertices: Vec<VertId>,
     /// Outlines filled without knowing whether the cap folds: the checks
-    /// ran out of [`FOLD_WORK`].
+    /// ran out of [`FOLD_WORK`], or edges lie too close together to tell.
     pub unchecked: usize,
 }
 
@@ -174,6 +174,9 @@ struct Separated {
     loops: Vec<Vec<VertId>>,
     /// Per loop: does it pass a vertex, or two copies of one, twice?
     touching: Vec<bool>,
+    /// Per loop: the first loop of those it is joined to by shared vertices
+    /// (itself when there is none before it).
+    group: Vec<usize>,
     split: Vec<VertId>,
 }
 
@@ -214,6 +217,13 @@ fn separate_loops(
             .vertex_outgoing(a)
             .find(|&h| mesh.is_boundary_halfedge(h) && mesh.to_vertex(h) == b)?;
         hs.extend(mesh.loop_halfedges(h0).map(|h| h.0));
+    }
+    // Two edges between the same two vertices (not a valid mesh) can lead
+    // two loops to one half-edge: leave those as they are.
+    let mut once = hs.clone();
+    once.sort_unstable();
+    if once.windows(2).any(|w| w[0] == w[1]) {
+        return None;
     }
     let err = loops
         .iter()
@@ -325,8 +335,11 @@ fn separate_loops(
     let mut out = Separated {
         loops: Vec::new(),
         touching: Vec::new(),
+        group: Vec::new(),
         split,
     };
+    // Which loop passes each shared vertex first.
+    let mut first_at: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     let mut seen = std::collections::HashSet::new();
     for h0 in hs {
         if seen.contains(&h0) {
@@ -347,6 +360,21 @@ fn separate_loops(
         o.sort_unstable();
         out.touching.push(o.windows(2).any(|w| w[0] == w[1]));
         out.loops.push(l);
+        let new = out.group.len();
+        out.group.push(new);
+        for v in o.iter().filter(|v| shared.binary_search(v).is_ok()) {
+            let (a, b) = (
+                out.group[*first_at.entry(*v).or_insert(new)],
+                out.group[new],
+            );
+            if a != b {
+                for g in &mut out.group {
+                    if *g == a.max(b) {
+                        *g = a.min(b);
+                    }
+                }
+            }
+        }
     }
     Some(out)
 }
@@ -457,31 +485,62 @@ pub(crate) fn fill_loops_with(
     let first_sliver = outers.len();
     outers.extend(slivers);
     let mut steps = Steps(FOLD_WORK);
+    // The points of the given outlines and of the holes in them, and how
+    // close to each other counts as touching.
+    let gather = |ks: &[usize]| -> (Vec<&[[f64; 2]]>, f64) {
+        let of = |&k: &usize| std::iter::once(outers[k]).chain(owned[k].iter().copied());
+        let near = ks.iter().flat_map(of);
+        let near = near.map(|i| 4.0 * point_error(mesh, &loops[i]));
+        let near = near.fold(0.0, f64::max);
+        (ks.iter().flat_map(of).map(|i| &pts[i][..]).collect(), near)
+    };
+    // Outlines joined at a vertex may have been one loop: they must not lie
+    // on each other.
+    let mut joined = vec![Cover::Simple; outers.len()];
+    if let Some(sep) = &separated {
+        let mut by_group: Vec<(usize, usize)> = (outers.iter().enumerate())
+            .map(|(k, &o)| (sep.group[o], k))
+            .collect();
+        by_group.sort_unstable();
+        for g in by_group.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
+            let ks: Vec<usize> = g.iter().map(|x| x.1).collect();
+            let (all, near) = gather(&ks);
+            let c = cover(&all, near, &mut steps);
+            for k in ks {
+                joined[k] = c;
+            }
+        }
+    }
+    let covers: Vec<Cover> = (0..outers.len())
+        .map(|k| {
+            if !style.cut || (owned[k].is_empty() && convex(&pts[outers[k]])) {
+                return Cover::Simple;
+            }
+            let (all, near) = gather(&[k]);
+            cover(&all, near, &mut steps)
+        })
+        .collect();
     for (k, &o) in outers.iter().enumerate() {
-        // How the outline meets itself; `None`: not known, too much work.
-        let safe = !style.cut || convex(&pts[o]);
-        let meets = if safe {
-            Some(Meets::Apart)
-        } else {
-            self_meets(&pts[o], 4.0 * point_error(mesh, &loops[o]), &mut steps)
-        };
-        if meets == Some(Meets::Cross) {
+        if covers[k] == Cover::Folds || joined[k] == Cover::Folds {
             out.unfilled += 1 + owned[k].len();
             continue;
         }
+        let unchecked = covers[k] == Cover::Unknown || joined[k] == Cover::Unknown;
         if k >= first_sliver || (owned[k].is_empty() && !style.triangles && !touches(o)) {
             let Ok(f) = mesh.add_face(&loops[o]) else {
                 out.unfilled += 1;
                 continue;
             };
-            let fold = if safe {
+            // Checked on simple outlines too: ears of corners in line can
+            // turn back there (rounding).
+            let fold = if !style.cut || convex(&pts[o]) {
                 Some(false)
             } else {
                 let err = area2_error(mesh, &loops[o], &pts[o]);
-                meets.and_then(|m| ngon_folds(mesh, f, &proj, &pts[o], m, err, &mut steps))
+                ngon_folds(mesh, f, &proj, err, &mut steps)
             };
             if fold != Some(true) {
-                out.unchecked += fold.is_none() as usize;
+                out.unchecked += (unchecked || fold.is_none()) as usize;
                 inherit_face_layers(mesh, f);
                 corners.apply(mesh, f);
                 out.faces.push(f);
@@ -541,7 +600,6 @@ pub(crate) fn fill_loops_with(
             out.unfilled += 1 + owned[k].len();
             continue;
         }
-        let mut unchecked = 0;
         if style.beauty || style.cut {
             let mut at: std::collections::HashMap<u32, [f64; 2]> = std::collections::HashMap::new();
             let mut err = 0.0f64;
@@ -554,22 +612,9 @@ pub(crate) fn fill_loops_with(
             if style.beauty {
                 beautify(&mut tris, &|v| at[&v]);
             }
-            if style.cut {
-                let flat: Vec<_> = tris.iter().map(|t| t.map(|v| at[&v])).collect();
-                let all: Vec<&[[f64; 2]]> = std::iter::once(o)
-                    .chain(owned[k].iter().copied())
-                    .map(|i| &pts[i][..])
-                    .collect();
-                // Turned back triangles are found whatever the work.
-                let m = meets.unwrap_or(Meets::Touch);
-                match folds(&flat, &all, m, err, &mut steps) {
-                    Some(true) => {
-                        out.unfilled += 1 + owned[k].len();
-                        continue;
-                    }
-                    Some(false) => {}
-                    None => unchecked = 1,
-                }
+            if style.cut && turned_back(tris.iter().map(|t| t.map(|v| at[&v]))) > err {
+                out.unfilled += 1 + owned[k].len();
+                continue;
             }
         }
         let faces = add_triangles(mesh, &corners, &tris, &[]).or_else(|| {
@@ -594,7 +639,7 @@ pub(crate) fn fill_loops_with(
         match faces {
             Some(f) => {
                 out.faces.extend(f);
-                out.unchecked += unchecked;
+                out.unchecked += unchecked as usize;
             }
             None => out.unfilled += 1 + owned[k].len(),
         }
@@ -605,8 +650,8 @@ pub(crate) fn fill_loops_with(
 /// Twice the area of the triangles that turn clockwise. In a cap's
 /// triangulation these lie on top of others: the cap folds, if it is more
 /// than the outline's [`area2_error`].
-fn turned_back(tris: &[[[f64; 2]; 3]]) -> f64 {
-    tris.iter().map(|t| (-area2(t)).max(0.0)).sum()
+fn turned_back(tris: impl Iterator<Item = [[f64; 2]; 3]>) -> f64 {
+    tris.map(|t| (-area2(&t)).max(0.0)).sum()
 }
 
 /// Most steps (vertices or edges looked at) the fold checks of one
@@ -649,138 +694,333 @@ fn convex(p: &[[f64; 2]]) -> bool {
     rounds == 1 && (1..n - 1).all(|k| area2(&[p[0], p[k], p[k + 1]]) >= 0.0)
 }
 
-/// How the edges of one loop lie to each other.
+/// How the loops of a cap cover the plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Meets {
-    /// Never closer than rounding.
-    Apart,
-    /// Somewhere on top of each other within rounding.
-    Touch,
-    /// Two of them cross.
-    Cross,
+enum Cover {
+    /// One loop, and no two of its edges come closer than rounding.
+    Simple,
+    /// Every place at most once, though edges touch or there are holes.
+    Once,
+    /// Some place twice, or the wrong way round.
+    Folds,
+    /// Too much work, or too close together to tell.
+    Unknown,
 }
 
-/// Do edges of the loop meet away from their common ends (`near`: how
-/// close counts as touching)? `None` when `steps` ran out.
-fn self_meets(p: &[[f64; 2]], near: f64, steps: &mut Steps) -> Option<Meets> {
-    let n = p.len();
-    let ends = |i: u32| (p[i as usize], p[(i as usize + 1) % n]);
-    let mut order: Vec<(f64, u32)> = (0..n as u32)
-        .map(|i| (ends(i).0[0].min(ends(i).1[0]), i))
+/// The edges of a cap's loops: edge `i` goes from `p[i]` to `p[next[i]]`.
+struct Edges {
+    p: Vec<[f64; 2]>,
+    next: Vec<u32>,
+    /// Length of the loop before each edge.
+    at: Vec<f64>,
+    /// First edge and number of edges of each loop.
+    loops: Vec<(usize, usize)>,
+    /// Loop of each edge.
+    of: Vec<u32>,
+    /// Points closer than this count as touching.
+    near: f64,
+}
+
+impl Edges {
+    fn new(loops: &[&[[f64; 2]]], near: f64) -> Self {
+        let mut e = Edges {
+            p: loops.concat(),
+            next: Vec::new(),
+            at: Vec::new(),
+            loops: Vec::new(),
+            of: Vec::new(),
+            near,
+        };
+        for (l, q) in loops.iter().enumerate() {
+            let (first, n) = (e.next.len(), q.len());
+            e.loops.push((first, n));
+            let mut at = 0.0;
+            for k in 0..n {
+                e.next.push((first + (k + 1) % n) as u32);
+                e.of.push(l as u32);
+                e.at.push(at);
+                at += dist(q[k], q[(k + 1) % n]);
+            }
+        }
+        e
+    }
+
+    fn ends(&self, i: usize) -> ([f64; 2], [f64; 2]) {
+        (self.p[i], self.p[self.next[i] as usize])
+    }
+
+    /// The way along their loop between edges `i` and `j` (infinite on
+    /// different loops).
+    fn way(&self, i: usize, j: usize) -> f64 {
+        if self.of[i] != self.of[j] {
+            return f64::INFINITY;
+        }
+        let (i, j) = (i.min(j), i.max(j));
+        let len = |k: usize| dist(self.ends(k).0, self.ends(k).1);
+        let (first, n) = self.loops[self.of[i] as usize];
+        let around = self.at[first + n - 1] + len(first + n - 1);
+        let d = self.at[j] - self.at[i];
+        (d - len(i)).min(around - d - len(j))
+    }
+
+    /// How many times the loops go round `q`, a point beside `m`. `None`
+    /// if it is too close to an edge to tell, or if one that does not run
+    /// through `m` lies between the two.
+    fn around(&self, m: [f64; 2], q: [f64; 2]) -> Option<i32> {
+        let (near, far) = (self.near, dist(m, q));
+        let n = [(q[0] - m[0]) / far, (q[1] - m[1]) / far];
+        let mut turns = 0;
+        for i in 0..self.p.len() {
+            let (a, b) = self.ends(i);
+            let clear = |x: usize| {
+                a[x].min(b[x]) > m[x].max(q[x]) + near || a[x].max(b[x]) < m[x].min(q[x]) - near
+            };
+            if !clear(0) && !clear(1) {
+                if to_edge(q, a, b) <= near {
+                    return None;
+                }
+                // Along the way from m to q, and across it.
+                let along = |c: [f64; 2]| (c[0] - m[0]) * n[0] + (c[1] - m[1]) * n[1];
+                let across = |c: [f64; 2]| (c[1] - m[1]) * n[0] - (c[0] - m[0]) * n[1];
+                let (u, v) = (across(a), across(b));
+                if (u > 0.0) != (v > 0.0) {
+                    let s = along(a) + (along(b) - along(a)) * u / (u - v);
+                    if s > near && s < far {
+                        return None;
+                    }
+                }
+            }
+            if (a[1] > q[1]) != (b[1] > q[1]) {
+                let left = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+                if b[1] > a[1] {
+                    turns += (left > 0.0) as i32;
+                } else {
+                    turns -= (left < 0.0) as i32;
+                }
+            }
+        }
+        Some(turns)
+    }
+}
+
+fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+    ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt()
+}
+
+/// Where along a-b (0..=1) the point nearest to `q` is.
+fn foot(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0] * d[0] + d[1] * d[1];
+    if l > 0.0 {
+        (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / l).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn mix(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+fn to_edge(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    dist(q, mix(a, b, foot(q, a, b)))
+}
+
+/// How a cap over `loops` (an outline and its holes, or outlines that share
+/// vertices) covers the plane; points closer than `near` count as touching.
+///
+/// Two edges that cross always make a fold. Where edges only touch, the
+/// loops are cut there: along what is left between two cuts, the number of
+/// times the loops go round stays the same on each side, so one point
+/// beside each stretch tells it for every part of the plane. It must be 0
+/// or 1 everywhere.
+fn cover(loops: &[&[[f64; 2]]], near: f64, steps: &mut Steps) -> Cover {
+    let e = Edges::new(loops, near);
+    let n = e.p.len();
+    let mut order: Vec<(f64, u32)> = (0..n)
+        .map(|i| (e.ends(i).0[0].min(e.ends(i).1[0]), i as u32))
         .collect();
     order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut meets = Meets::Apart;
+    let mut simple = loops.len() == 1;
+    // Where edges touch: edge, and how far along it.
+    let mut cuts: Vec<(u32, f64)> = Vec::new();
+    let cut = |i: usize, t: f64| {
+        if t < 1.0 {
+            (i as u32, t)
+        } else {
+            (e.next[i], 0.0)
+        }
+    };
+    // On which side of a-b a point lies: 0 within `near`.
+    let side = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| -> i32 {
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        let t = x * (q[1] - a[1]) - y * (q[0] - a[0]);
+        let tol = near * (x * x + y * y).sqrt();
+        (t > tol) as i32 - (t < -tol) as i32
+    };
     for (k, &(_, i)) in order.iter().enumerate() {
-        let (a, b) = ends(i);
+        let i = i as usize;
+        let (a, b) = e.ends(i);
         let right = a[0].max(b[0]) + near;
         let (lo, hi) = (a[1].min(b[1]) - near, a[1].max(b[1]) + near);
         let rest = &order[k + 1..];
         let reach = rest.iter().position(|e| e.0 > right).unwrap_or(rest.len());
         if !steps.spend(reach + 1) {
-            return None;
+            return Cover::Unknown;
         }
         for &(_, j) in &rest[..reach] {
-            let (c, d) = ends(j);
+            let j = j as usize;
+            let (c, d) = e.ends(j);
             if c[1].max(d[1]) < lo || c[1].min(d[1]) > hi {
                 continue;
             }
-            let apart = i.abs_diff(j);
-            if apart == 1 || apart as usize == n - 1 {
+            if e.next[i] as usize == j || e.next[j] as usize == i {
+                // Neighbours: do they run back along each other?
+                let (x, y, z) = if e.next[i] as usize == j {
+                    (a, b, d)
+                } else {
+                    (c, d, b)
+                };
+                let on = (y[0] - x[0]) * (z[0] - y[0]) + (y[1] - x[1]) * (z[1] - y[1]);
+                if side(x, y, z) == 0 && on <= 0.0 {
+                    simple = false;
+                    cuts.extend([(i, foot(c, a, b)), (i, foot(d, a, b))].map(|c| cut(c.0, c.1)));
+                    cuts.extend([(j, foot(a, c, d)), (j, foot(b, c, d))].map(|c| cut(c.0, c.1)));
+                }
                 continue;
             }
-            // On which side of a-b a point lies: 0 within `near`.
-            let side = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| -> i32 {
-                let (x, y) = (b[0] - a[0], b[1] - a[1]);
-                let t = x * (q[1] - a[1]) - y * (q[0] - a[0]);
-                let tol = near * (x * x + y * y).sqrt();
-                (t > tol) as i32 - (t < -tol) as i32
-            };
             let (u, v) = (side(a, b, c), side(a, b, d));
             let (w, x) = (side(c, d, a), side(c, d, b));
             if u * v > 0 || w * x > 0 {
                 continue;
             }
             if u * v < 0 && w * x < 0 {
-                return Some(Meets::Cross);
+                return Cover::Folds;
             }
-            meets = Meets::Touch;
+            simple = false;
+            // Edges a few roundings apart along the loop are always this
+            // close: what they enclose is within the rounding too.
+            if e.way(i, j) <= 4.0 * near {
+                continue;
+            }
+            if !steps.spend(512) {
+                return Cover::Unknown;
+            }
+            for (i, t) in [(i, 0.0), (i, 1.0), (i, foot(c, a, b)), (i, foot(d, a, b))]
+                .into_iter()
+                .chain([(j, 0.0), (j, 1.0), (j, foot(a, c, d)), (j, foot(b, c, d))])
+            {
+                cuts.push(cut(i, t));
+            }
         }
     }
-    Some(meets)
-}
-
-/// Does a triangle larger than `err` (twice its area) lie where the loops
-/// `all` do not go round exactly once? `None` when `steps` ran out.
-fn covers_twice(
-    tris: &[[[f64; 2]; 3]],
-    all: &[&[[f64; 2]]],
-    err: f64,
-    steps: &mut Steps,
-) -> Option<bool> {
-    for t in tris.iter().filter(|t| area2(&t[..]) > err) {
-        let q = [0, 1].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
-        let mut turns = 0i32;
-        for l in all {
-            if !steps.spend(l.len()) {
-                return None;
-            }
-            for k in 0..l.len() {
-                let (a, b) = (l[k], l[(k + 1) % l.len()]);
-                if (a[1] > q[1]) != (b[1] > q[1]) {
-                    let left = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
-                    if b[1] > a[1] {
-                        turns += (left > 0.0) as i32;
-                    } else {
-                        turns -= (left < 0.0) as i32;
-                    }
+    if simple {
+        return Cover::Simple;
+    }
+    if cuts.is_empty() && loops.len() == 1 {
+        return Cover::Once;
+    }
+    cuts.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    cuts.dedup();
+    let mut sure = true;
+    let mut pieces: Vec<(usize, f64, f64)> = Vec::new();
+    for &(first, len) in &e.loops {
+        let mine = &cuts[cuts.partition_point(|c| (c.0 as usize) < first)
+            ..cuts.partition_point(|c| (c.0 as usize) < first + len)];
+        let whole = [(first as u32, 0.0)];
+        let mine = if mine.is_empty() { &whole[..] } else { mine };
+        for (k, &(i, t)) in mine.iter().enumerate() {
+            let (j, end) = mine[(k + 1) % mine.len()];
+            // The stretch from (i, t) to (j, end), edge by edge.
+            pieces.clear();
+            if i == j && t < end {
+                pieces.push((i as usize, t, end));
+            } else {
+                pieces.push((i as usize, t, 1.0));
+                let mut h = e.next[i as usize];
+                while h != j {
+                    pieces.push((h as usize, 0.0, 1.0));
+                    h = e.next[h as usize];
                 }
+                pieces.push((j as usize, 0.0, end));
+            }
+            match beside(&e, &pieces, steps) {
+                Some(true) => {}
+                Some(false) => return Cover::Folds,
+                None => sure = false,
             }
         }
-        if turns != 1 {
-            return Some(true);
-        }
     }
-    Some(false)
+    if sure {
+        Cover::Once
+    } else {
+        Cover::Unknown
+    }
 }
 
-/// Does the cap made of `tris` lie on top of itself, by more than `err`
-/// (its loops' [`area2_error`])? `meets` is what [`self_meets`] said of its
-/// outline. `None` when `steps` ran out.
-fn folds(
-    tris: &[[[f64; 2]; 3]],
-    all: &[&[[f64; 2]]],
-    meets: Meets,
-    err: f64,
-    steps: &mut Steps,
-) -> Option<bool> {
-    if turned_back(tris) > err {
+/// Do the loops go round 0 or 1 times on both sides of a stretch no other
+/// edge touches? `None` if it can't be told anywhere along it.
+fn beside(e: &Edges, pieces: &[(usize, f64, f64)], steps: &mut Steps) -> Option<bool> {
+    let ends = |&(i, s, t): &(usize, f64, f64)| {
+        let (a, b) = e.ends(i);
+        (mix(a, b, s), mix(a, b, t))
+    };
+    let len = |k: usize| dist(ends(&pieces[k]).0, ends(&pieces[k]).1);
+    let n = pieces.len();
+    let long = (0..n).max_by(|&a, &b| len(a).total_cmp(&len(b)).then(b.cmp(&a)))?;
+    if len(long) == 0.0 {
         return Some(true);
     }
-    match meets {
-        Meets::Apart => Some(false),
-        Meets::Touch => covers_twice(tris, all, err, steps),
-        Meets::Cross => Some(true),
+    let places = [
+        (long, 0.5),
+        (n / 2, 0.5),
+        (n / 4, 0.5),
+        (3 * n / 4, 0.5),
+        (long, 0.1),
+        (long, 0.9),
+    ];
+    let mut sure = true;
+    for way in [1.0, -1.0] {
+        let mut told = false;
+        for &(k, t) in &places {
+            let ((a, b), l) = (ends(&pieces[k]), len(k));
+            if l == 0.0 {
+                continue;
+            }
+            if !steps.spend(e.p.len()) {
+                return None;
+            }
+            let m = mix(a, b, t);
+            let out = way * 4.0 * e.near / l;
+            let q = [m[0] - (b[1] - a[1]) * out, m[1] + (b[0] - a[0]) * out];
+            if let Some(w) = e.around(m, q) {
+                if w != 0 && w != 1 {
+                    return Some(false);
+                }
+                told = true;
+                break;
+            }
+        }
+        sure &= told;
     }
+    sure.then_some(true)
 }
 
-/// Do the triangles the mesh makes of n-gon `f` over the outline `p` fold
-/// ([`folds`])?
+/// Do triangles the mesh makes of n-gon `f` turn back, by more than `err`
+/// ([`turned_back`])? `None` when `steps` ran out.
 fn ngon_folds(
     mesh: &Mesh,
     f: FaceId,
     proj: &dyn Fn(Point3) -> [f64; 2],
-    p: &[[f64; 2]],
-    meets: Meets,
     err: f64,
     steps: &mut Steps,
 ) -> Option<bool> {
-    let mut tris = Vec::with_capacity(p.len());
+    let mut tris = Vec::new();
     if !mesh.triangulate_face_within(f, &mut tris, |n| steps.spend(n)) {
         return None;
     }
     let at = |h| proj(mesh.position(mesh.from_vertex(h)));
-    let flat: Vec<_> = tris.iter().map(|t| t.map(at)).collect();
-    folds(&flat, &[p], meets, err, steps)
+    Some(turned_back(tris.iter().map(|t| t.map(at))) > err)
 }
 
 /// The middle vertex of a cap edge, and the edge's ends.
@@ -1140,5 +1380,21 @@ mod tests {
                 assert!((c[k] - n[k]).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn a_check_out_of_steps_says_so() {
+        let bow: &[[f64; 2]] = &[[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [2.0, 2.0], [0.0, 2.0]];
+        let hole: &[[f64; 2]] = &[[0.2, 0.2], [0.2, 0.4], [0.4, 0.4], [0.4, 0.2]];
+        for (loops, all) in [(vec![bow], Cover::Simple), (vec![bow, hole], Cover::Once)] {
+            assert_eq!(cover(&loops, 1e-6, &mut Steps(FOLD_WORK)), all);
+            for n in 0..10 {
+                assert_eq!(cover(&loops, 1e-6, &mut Steps(n)), Cover::Unknown);
+            }
+        }
+        // A hole outside its outline.
+        let out: Vec<[f64; 2]> = hole.iter().map(|q| [q[0] + 5.0, q[1]]).collect();
+        let c = cover(&[bow, &out], 1e-6, &mut Steps(FOLD_WORK));
+        assert_eq!(c, Cover::Folds);
     }
 }

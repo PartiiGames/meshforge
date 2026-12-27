@@ -771,17 +771,12 @@ fn bisect_says_why_a_cut_loop_stays_open() {
     // Too long to check.
     let mut s = Session::new();
     ok(&mut s, json!({"op":"set_limits","max_faces":1_000_000}));
-    let o: Vec<[f32; 2]> = (0..40_000)
-        .map(|k| {
-            let t = std::f32::consts::TAU * k as f32 / 40_000.0;
-            let r = if k % 2 == 0 { 0.98 } else { 1.0 };
-            [r * t.cos(), r * t.sin()]
-        })
-        .collect();
+    let mut o = vec![[0.0, 0.0], [1.0, 0.0]];
+    o.extend((0..20_000).map(|k| [1.0 - k as f32 / 2e4, if k % 2 == 0 { 1.0 } else { 0.1 }]));
     put(&mut s, &o);
     let r = ok(&mut s, cut);
     assert!(
-        r["warnings"].to_string().contains("to check for folds"),
+        r["warnings"].to_string().contains("checked for folds"),
         "{r}"
     );
     // Runs into a hole: the sheet's own border.

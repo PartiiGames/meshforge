@@ -85,8 +85,8 @@ pub struct BisectResult {
     /// of a hole the mesh already had, or leave the plane.
     pub loops_into_holes: usize,
     /// Caps made without finding out whether they fold: their outlines are
-    /// not convex and so long (thousands of vertices) that checking them
-    /// all takes too much work.
+    /// too long to check, or have edges so close together that rounding
+    /// hides which side is inside.
     pub unchecked_caps: usize,
 }
 

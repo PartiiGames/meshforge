@@ -95,7 +95,7 @@ impl Session {
                     }
                     if r.unchecked_caps > 0 {
                         warnings.push(format!(
-                            "bisect: {} cap(s) have too many vertices to check for folds; look at the cap if the object passes through itself there",
+                            "bisect: {} cap(s) could not be checked for folds (too many vertices, or edges too close together to tell); look at the cap if the object passes through itself there",
                             r.unchecked_caps
                         ));
                     }

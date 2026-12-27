@@ -514,6 +514,105 @@ fn fill_leaves_a_cut_loop_that_runs_into_an_old_hole_open() {
     assert!(closed(&m));
 }
 
+/// Coordinates in the plane of `n` (counter-clockwise seen against it), in
+/// f64 and apart from the code under test.
+fn flat_on(n: Vec3) -> impl Fn(Point3) -> [f64; 2] {
+    let n = n.map(|x| x as f64);
+    let cross = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+        [0, 1, 2].map(|k| a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3])
+    };
+    let unit = |a: [f64; 3]| a.map(|x| x / a.iter().map(|x| x * x).sum::<f64>().sqrt());
+    let least = (0..3).min_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs()));
+    let mut e = [0.0; 3];
+    e[least.unwrap()] = 1.0;
+    let u = unit(cross(e, n));
+    let v = unit(cross(n, u));
+    move |p| [u, v].map(|a| (0..3).map(|k| a[k] * p[k] as f64).sum())
+}
+
+/// The triangles exports make of the cap's faces.
+fn cap_triangles(
+    m: &Mesh,
+    faces: &[FaceId],
+    flat: &dyn Fn(Point3) -> [f64; 2],
+) -> Vec<[[f64; 2]; 3]> {
+    let mut t = Vec::new();
+    for &f in faces {
+        m.triangulate_face_into(f, &mut t, &mut Vec::new());
+    }
+    t.iter()
+        .map(|t| t.map(|h| flat(m.position(m.from_vertex(h)))))
+        .collect()
+}
+
+/// The area these triangles share, pair by pair: each pair is clipped
+/// against each other.
+fn doubled(tris: &[[[f64; 2]; 3]]) -> f64 {
+    let turn = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let mut t: Vec<[[f64; 2]; 3]> = tris.to_vec();
+    for t in &mut t {
+        if turn(t[0], t[1], t[2]) < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+    let low = |t: &[[f64; 2]; 3], x: usize| t.iter().fold(f64::INFINITY, |a, p| a.min(p[x]));
+    let high = |t: &[[f64; 2]; 3], x: usize| t.iter().fold(-f64::INFINITY, |a, p| a.max(p[x]));
+    t.sort_by(|a, b| low(a, 0).total_cmp(&low(b, 0)));
+    let mut sum = 0.0;
+    let (mut poly, mut next) = (Vec::new(), Vec::new());
+    for (i, a) in t.iter().enumerate() {
+        let (right, lo, hi) = (high(a, 0), low(a, 1), high(a, 1));
+        for b in &t[i + 1..] {
+            if low(b, 0) >= right {
+                break;
+            }
+            if low(b, 1) >= hi || high(b, 1) <= lo {
+                continue;
+            }
+            poly.clear();
+            poly.extend_from_slice(b);
+            for k in 0..3 {
+                let (p, q) = (a[k], a[(k + 1) % 3]);
+                next.clear();
+                for m in 0..poly.len() {
+                    let (c, d): ([f64; 2], [f64; 2]) = (poly[m], poly[(m + 1) % poly.len()]);
+                    let (u, v) = (turn(p, q, c), turn(p, q, d));
+                    if u >= 0.0 {
+                        next.push(c);
+                    }
+                    if (u > 0.0 && v < 0.0) || (u < 0.0 && v > 0.0) {
+                        let s = u / (u - v);
+                        next.push([c[0] + (d[0] - c[0]) * s, c[1] + (d[1] - c[1]) * s]);
+                    }
+                }
+                std::mem::swap(&mut poly, &mut next);
+                if poly.len() < 3 {
+                    break;
+                }
+            }
+            if poly.len() >= 3 {
+                sum += (1..poly.len() - 1)
+                    .map(|k| turn(poly[0], poly[k], poly[k + 1]))
+                    .sum::<f64>()
+                    / 2.0;
+            }
+        }
+    }
+    sum
+}
+
+#[test]
+fn the_judge_measures_doubled_area() {
+    let a = [[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]];
+    let b = [[2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+    let c = [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0]];
+    assert_eq!(doubled(&[a, b]), 0.0);
+    assert_eq!(doubled(&[a, b, c]), 0.5);
+    assert_eq!(doubled(&[a, a]), 2.0);
+}
+
 /// Cuts `m0` with the filled plane both ways and says what is wrong with
 /// the two halves (`None`: both valid, closed, every loop filled, and their
 /// volumes add up to the whole).
@@ -547,8 +646,7 @@ fn halves_fault(m0: &Mesh, pt: Point3, n: Vec3, threshold: f32) -> Option<String
     // Every cap triangle faces along the cap's direction: one that turns
     // back lies on top of others. Allowed: what f32 rounding (4 steps at
     // the loop's distance) does to the area inside the loops.
-    let (u, v) = crate::ops::fill_loops::plane_basis(n);
-    let flat = |p: Point3| [dot(p, u) as f64, dot(p, v) as f64];
+    let flat = flat_on(n);
     let slack = |m: &Mesh, hs: &[HalfEdgeId]| -> f64 {
         let (mut around, mut far) = (0.0f64, 0.0f64);
         for &h in hs {
@@ -567,6 +665,14 @@ fn halves_fault(m0: &Mesh, pt: Point3, n: Vec3, threshold: f32) -> Option<String
         };
         bisect(&mut open, pt, n, &cut).unwrap();
         let mut left: f64 = open.boundary_loops().iter().map(|l| slack(&open, l)).sum();
+        let twice = 2.0 * doubled(&cap_triangles(m, &r.fill_faces, &flat));
+        // A triangle turned back lies on two others, which lie on each other:
+        // three pairs.
+        if twice > 3.003 * left + 1e-30 {
+            return Some(format!(
+                "cap doubled: {twice:.3e} lies on other parts, {left:.1e} is rounding"
+            ));
+        }
         let dir = if inner { -1.0 } else { 1.0 };
         let mut back_tris = 0.0f64;
         for &f in &r.fill_faces {
@@ -900,12 +1006,378 @@ fn long_concave_outlines_fill_and_are_checked_up_to_a_limit() {
     let (_, r) = cut_prism(&gear(2000));
     assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 0));
     // Too long to check: still filled, and it says so.
-    let (_, r) = cut_prism(&gear(40_000));
+    let mut comb = vec![[0.0, 0.0], [1.0, 0.0]];
+    comb.extend((0..20_000).map(|k| [1.0 - k as f32 / 2e4, if k % 2 == 0 { 1.0 } else { 0.1 }]));
+    let (_, r) = cut_prism(&comb);
     assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 1));
     assert_eq!(r.unfilled_loops, 0);
     // Convex outlines need no check at any length.
     let (_, r) = cut_prism(&curve(4000, |t| [900.0 * t.cos(), 900.0 * t.sin()]));
     assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 0));
+}
+
+/// Two edges of the loop lie on each other or meet at a point: the cap may
+/// lie on itself with no two edges crossing.
+const ON_ITSELF: [&[[f32; 2]]; 2] = [
+    &[
+        [7.0, 5.0],
+        [1.0, 5.0],
+        [1.0, 2.0],
+        [7.0, 5.0],
+        [1.0, 7.0],
+        [1.0, 4.0],
+    ],
+    &[
+        [3.0, 3.0],
+        [6.0, 7.0],
+        [7.0, 8.0],
+        [3.0, 7.0],
+        [2.0, 0.0],
+        [4.5, 5.0],
+        [4.0, 5.0],
+    ],
+];
+
+#[test]
+fn a_cap_partly_on_itself_is_found_wherever_the_overlap_lies() {
+    for o in ON_ITSELF {
+        let (_, r) = cut_prism(o);
+        assert_eq!((r.unfilled_loops, r.fill_faces.len()), (1, 0), "{o:?}");
+    }
+}
+
+#[test]
+fn a_fold_far_from_the_origin_is_found_or_reported() {
+    for n in [100, 800, 1000] {
+        let o = curve(n, |t| {
+            let r = (1.0 + 2.0 * t.cos()) / 3.0;
+            [1000.0 + r * t.cos(), 1000.0 + r * t.sin()]
+        });
+        let (_, r) = cut_prism(&o);
+        assert_eq!(r.unfilled_loops + r.unchecked_caps, 1, "{n}: {r:?}");
+    }
+}
+
+/// `a` and `b` as one mesh of separate parts.
+fn both(a: &Mesh, b: &Mesh) -> Mesh {
+    let mut p = a.positions().to_vec();
+    p.extend_from_slice(b.positions());
+    let k = a.positions().len() as u32;
+    let of = |m: &Mesh, k: u32| -> Vec<Vec<u32>> {
+        m.faces()
+            .map(|f| m.face_vertices(f).map(|v| v.0 + k).collect())
+            .collect()
+    };
+    let mut f = of(a, 0);
+    f.extend(of(b, k));
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn holes_that_fold_or_meet_leave_the_cap_open() {
+    let block = prism(&[[-4.0, -4.0], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]]);
+    let hole = |mut o: Vec<[f32; 2]>| {
+        o.reverse();
+        prism(&o)
+    };
+    let twice = curve(60, |t| {
+        let r = 1.0 + 2.0 * t.cos();
+        [r * t.cos() - 1.0, r * t.sin()]
+    });
+    let square = |x: f32| {
+        vec![
+            [x, -1.0],
+            [x + 2.0, -1.0],
+            [x + 2.0, 1.0 + 0.1 * x],
+            [x, 1.0 + 0.1 * x],
+        ]
+    };
+    let cut = |mut m: Mesh| {
+        let o = opts(true, false, true);
+        let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &o).unwrap();
+        m.validate().unwrap();
+        (r.unfilled_loops, r.fill_faces.is_empty(), r.unchecked_caps)
+    };
+    // A hole twice round its middle.
+    assert_eq!(cut(both(&block, &hole(twice))), (2, true, 0));
+    // Two holes that overlap, and two that don't.
+    let two = |a, b| both(&both(&block, &hole(square(a))), &hole(square(b)));
+    assert_eq!(cut(two(-1.0, 0.5)), (3, true, 0));
+    assert_eq!(cut(two(-3.0, 1.0)), (0, false, 0));
+}
+
+/// Walls hanging down from `outline`, whose equal points are one vertex,
+/// and its loops for `fill_loops`. `None` if no mesh can have them.
+fn walls(outline: &[[f32; 2]]) -> Option<(Mesh, Vec<Vec<VertId>>)> {
+    let n = outline.len() as u32;
+    let mut p: Vec<Point3> = Vec::new();
+    let mut top: Vec<u32> = Vec::new();
+    for q in outline {
+        let q = [q[0], q[1], 1.0];
+        let k = p.iter().position(|x| *x == q).unwrap_or_else(|| {
+            p.push(q);
+            p.len() - 1
+        });
+        top.push(k as u32);
+    }
+    let k = p.len() as u32;
+    p.extend(outline.iter().map(|q| [q[0], q[1], 0.0]));
+    let f: Vec<Vec<u32>> = (0..n)
+        .map(|i| (i, (i + 1) % n))
+        .map(|(i, j)| vec![top[j as usize], top[i as usize], k + i, k + j])
+        .collect();
+    let mut m = Mesh::from_polygons(&p, &f).ok()?;
+    // Building the mesh made a vertex for each part around a point: put them
+    // together again, as deleting the faces between them leaves it.
+    let slots = m.vertex_slots() as u32;
+    for v in 0..k {
+        let at = m.position(VertId(v));
+        let gaps: Vec<(u32, u32, u32)> = (0..slots)
+            .filter(|&w| m.is_vertex_alive(VertId(w)) && m.position(VertId(w)) == at)
+            .filter_map(|w| {
+                let out = m
+                    .vertex_outgoing(VertId(w))
+                    .find(|&h| m.is_boundary_halfedge(h))?;
+                Some((w, m.he[out.index()].prev, out.0))
+            })
+            .collect();
+        for (i, &(w, way_in, _)) in gaps.iter().enumerate() {
+            m.link(way_in, gaps[(i + 1) % gaps.len()].2);
+            if i > 0 {
+                for h in &mut m.he {
+                    if h.from == w {
+                        h.from = gaps[0].0;
+                    }
+                }
+                m.v_he[w as usize] = NONE;
+                m.delete_isolated_vertex(VertId(w)).unwrap();
+            }
+        }
+    }
+    // Not when that leaves two edges between the same two points.
+    let mut ways = std::collections::HashSet::new();
+    for h in 0..m.he.len() {
+        if m.he[h].from != DEAD && !ways.insert((m.he[h].from, m.he[h ^ 1].from)) {
+            return None;
+        }
+    }
+    m.validate().ok()?;
+    let loops: Vec<Vec<VertId>> = m
+        .boundary_loops()
+        .iter()
+        .map(|l| l.iter().map(|&h| m.from_vertex(h)).collect::<Vec<_>>())
+        .filter(|l| l.iter().all(|&v| m.position(v)[2] == 1.0))
+        .collect();
+    Some((m, loops))
+}
+
+#[test]
+fn a_loop_split_at_a_shared_vertex_does_not_become_two_caps_on_each_other() {
+    use crate::ops::fill_loops::fill_loops;
+    let big = [[0.0, 0.0], [0.0, -4.0], [8.0, -4.0], [8.0, 4.0], [0.0, 4.0]];
+    // From the big outline's left wall once round inside it, or outside it.
+    let twice = |x: f32| {
+        let mut o = big.to_vec();
+        o.extend([[0.0, 0.0], [x, -x / 2.0], [x, x / 2.0]]);
+        o
+    };
+    // Two parts side by side at the vertex, one with a corner in the other.
+    let across = vec![
+        [0.0, 0.0],
+        [4.0, -1.0],
+        [4.0, 1.0],
+        [0.0, 0.0],
+        [3.0, 2.0],
+        [3.5, 0.0],
+        [4.0, 3.0],
+        [0.0, 4.0],
+    ];
+    for (o, faces) in [(twice(2.0), 0), (twice(-2.0), 2), (across, 0)] {
+        let (mut m, loops) = walls(&o).unwrap();
+        let r = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
+        m.validate().unwrap();
+        assert_eq!(r.faces.len(), faces, "{o:?}");
+        assert_eq!(r.unfilled > 0, faces == 0, "{o:?}");
+        assert_eq!(r.unchecked, 0);
+    }
+}
+
+/// Random outlines that touch and cross themselves (`cargo test --release
+/// outline_soak -- --ignored --nocapture`): corners on a small grid, some
+/// with edges split up, some of them turned, and curves of many points; at
+/// the origin and far away; as a prism cut in the middle, and with equal
+/// points as one vertex. `MESHFORGE_SOAK` sets the number of outlines.
+#[test]
+#[ignore = "long: run by hand"]
+fn outline_soak() {
+    use crate::ops::fill_loops::fill_loops;
+    use std::collections::BTreeMap;
+    let count: u64 = std::env::var("MESHFORGE_SOAK")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100_000);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
+    let run = |t: u64| {
+        let mut out: BTreeMap<String, u64> = BTreeMap::new();
+        for i in (t..count).step_by(threads as usize) {
+            let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x0BAD_5EED;
+            let mut next = |n: u64| {
+                x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = x;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                (z ^ (z >> 31)) % n
+            };
+            let far = [0.0, 0.0, 30.0, 1000.0][next(4) as usize];
+            let (kind, mut o): (&str, Vec<[f64; 2]>) = if next(20) == 0 {
+                // Curves that go round more than once or cross themselves.
+                let n = [60, 300, 800][next(3) as usize];
+                let (a, b) = (1 + next(3), 2 + next(3));
+                let (r, start) = (next(9) as f64 / 4.0, next(100) as f64);
+                let o = (0..n).map(|k| {
+                    let t = std::f64::consts::TAU * (k as f64 + 0.5 * (n % 7) as f64 + start)
+                        / n as f64;
+                    let (s, u) = ((a as f64 * t).sin(), (a as f64 * t).cos());
+                    let (p, q) = ((b as f64 * t).sin(), (b as f64 * t).cos());
+                    [(u + r * q) / 3.0, (s + r * p) / 3.0]
+                });
+                ("curve", o.collect())
+            } else {
+                let (n, g) = (4 + next(9), 4 + next(5));
+                let mut o: Vec<[f64; 2]> = Vec::new();
+                while (o.len() as u64) < n {
+                    let q = [next(g) as f64, next(g) as f64];
+                    if o.last() != Some(&q) && !(o.len() as u64 == n - 1 && o[0] == q) {
+                        o.push(q);
+                    }
+                }
+                let split = [1, 1, 2, 5][next(4) as usize];
+                let m = o.len();
+                let o: Vec<[f64; 2]> = (0..m * split)
+                    .map(|k| {
+                        let (a, b) = (o[k / split], o[(k / split + 1) % m]);
+                        let t = (k % split) as f64 / split as f64;
+                        [0, 1].map(|x| a[x] + (b[x] - a[x]) * t)
+                    })
+                    .collect();
+                ("grid", o)
+            };
+            let turned = next(2) == 0;
+            if turned {
+                let (s, c) = (next(1000) as f64).sin_cos();
+                o = o
+                    .iter()
+                    .map(|q| [q[0] * c - q[1] * s, q[0] * s + q[1] * c])
+                    .collect();
+            }
+            let area: f64 = (0..o.len())
+                .map(|k| (o[k], o[(k + 1) % o.len()]))
+                .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                .sum();
+            if area < 0.0 {
+                o.reverse();
+            }
+            let o: Vec<[f32; 2]> = o.iter().map(|q| q.map(|x| (x + far) as f32)).collect();
+            let around: f64 = (0..o.len())
+                .map(|k| (o[k], o[(k + 1) % o.len()]))
+                .map(|(a, b)| ((a[0] - b[0]).abs() + (a[1] - b[1]).abs()) as f64)
+                .sum();
+            let most = o
+                .iter()
+                .flatten()
+                .fold(1.0f64, |a, x| a.max(x.abs() as f64));
+            let slack = 8.0 * f32::EPSILON as f64 * most * around;
+            let flat = |p: Point3| [p[0] as f64, p[1] as f64];
+            let mut judge = |way: &str, m: &Mesh, faces: &[FaceId], open: usize, unsure: usize| {
+                m.validate().unwrap();
+                let t = cap_triangles(m, faces, &flat);
+                let back: f64 = (t.iter())
+                    .map(|[p, q, w]| {
+                        let a = (q[0] - p[0]) * (w[1] - p[1]) - (q[1] - p[1]) * (w[0] - p[0]);
+                        (-a).max(0.0)
+                    })
+                    .sum();
+                // A triangle turned back lies on two others, which lie on
+                // each other: three pairs.
+                let bad = 2.0 * doubled(&t) > 3.003 * slack || back > 1.001 * slack;
+                let what = match (bad, open > 0, unsure > 0) {
+                    (true, false, false) => "SILENT",
+                    (true, true, false) => "SILENT beside an open loop",
+                    (true, _, true) => "folds, unchecked",
+                    (false, true, _) => "open",
+                    (false, false, true) => "fine, unchecked",
+                    _ => "fine",
+                };
+                if what.starts_with("SILENT") && way != "edges joined" {
+                    println!(
+                        "OUTLINE {i} {way} {what} {} of {slack:e}: {o:?}",
+                        2.0 * doubled(&t)
+                    );
+                }
+                let mut h = 0xcbf29ce484222325u64;
+                for &f in faces {
+                    for v in m.face_vertices(f) {
+                        h = (h ^ v.0 as u64).wrapping_mul(0x100000001b3);
+                    }
+                }
+                let id = 1_000_000_000 + 2 * i + (way != "cut") as u64;
+                if way != "edges joined" {
+                    println!(
+                        "CASE {id} outline {} {h:x} ({open}, 0, {unsure})",
+                        if bad {
+                            "folds"
+                        } else if open > 0 {
+                            "open"
+                        } else {
+                            "ok"
+                        }
+                    );
+                }
+                let key = format!("{way} | {kind} | at {far} | {what}");
+                *out.entry(key).or_default() += 1;
+            };
+            let mut m = prism(&o);
+            let c = opts(true, false, true);
+            let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &c).unwrap();
+            judge("cut", &m, &r.fill_faces, r.unfilled_loops, r.unchecked_caps);
+            if o.len() <= 60 {
+                if let Some((mut m, loops)) = walls(&o) {
+                    let r = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
+                    // An edge the outline runs along both ways joins two
+                    // walls: what is left can be loops that share nothing,
+                    // which are not checked against each other.
+                    let left: usize = loops.iter().map(Vec::len).sum();
+                    let way = if left == o.len() {
+                        "one vertex"
+                    } else {
+                        "edges joined"
+                    };
+                    judge(way, &m, &r.faces, r.unfilled, r.unchecked);
+                }
+            }
+        }
+        out
+    };
+    let mut all: BTreeMap<String, u64> = BTreeMap::new();
+    std::thread::scope(|s| {
+        let run = &run;
+        let hs: Vec<_> = (0..threads).map(|t| s.spawn(move || run(t))).collect();
+        for h in hs {
+            for (k, n) in h.join().unwrap() {
+                *all.entry(k).or_default() += n;
+            }
+        }
+    });
+    let mut silent = 0;
+    for (k, n) in &all {
+        println!("OUTLINES {k}: {n}");
+        silent += if k.contains("SILENT") && !k.starts_with("edges joined") {
+            *n
+        } else {
+            0
+        };
+    }
+    assert_eq!(silent, 0);
 }
 
 /// A closed body under a height field: rings of 12 points around the z

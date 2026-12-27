@@ -24,11 +24,11 @@ For game code written against rc.1, the short upgrade guide is
   a warning, and counts in `BisectResult::unfilled_loops`. A cut loop that
   runs into a hole the mesh already had is still left open, but now it is
   counted and warned about too (`loops_into_holes`). A sharp edge at a
-  copied vertex is no longer reported as dropped. Limits: a cap over a
-  non-convex outline of several thousand vertices or more may be too long
-  to check, which gives a warning (`unchecked_caps`); separate loops are
-  not checked against each other, so parts that overlap still get
-  overlapping caps; and with `threshold` 0 a plane through existing
+  copied vertex is no longer reported as dropped. Limits: a cap that
+  cannot be checked, because its outline is very long (tens of thousands
+  of vertices) or has edges closer together than rounding, is made with a
+  warning (`unchecked_caps`); separate loops are not checked against each
+  other, so parts that overlap still get overlapping caps; and with `threshold` 0 a plane through existing
   vertices can still leave loops open or faces unsplit, with a warning.
   `BisectResult` has two new public fields, `loops_into_holes` and
   `unchecked_caps` (breaking for struct literals). The `fill` command is

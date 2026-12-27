@@ -6126,10 +6126,11 @@ crosses itself, where the object passes through itself, or lies on top of
 itself), and those that run into a hole the object already had. Faces not
 split and folds in an object that does not pass through itself happen
 mostly with threshold 0 and a plane through existing vertices, where
-rounding decides on which side a vertex falls. The check for folds has a
-work limit: caps over non-convex outlines of several thousand vertices or
-more may be filled unchecked, with a warning. Loops are not checked
-against each other: where separate parts overlap, so do their caps.
+rounding decides on which side a vertex falls. A cap that cannot be
+checked for folds, because its outline is very long (tens of thousands of
+vertices) or has edges closer together than rounding, is made with a
+warning. Separate loops are not checked against each other: where separate
+parts overlap, so do their caps.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
