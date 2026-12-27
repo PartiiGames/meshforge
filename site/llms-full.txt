@@ -3716,7 +3716,7 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (steel, metal, leather) |
 | `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, leather, metal, steel) |
 | `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (wood, metal) |
-| `tree` | [2, 4, 2] (palm: [3, 4, 3]) | `shape` round / cone (or pine) / palm (round), `crowns` 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves`, `coconuts` (palm) (bark, leaves) |
+| `tree` | [3.4, 4, 3.4] (cone: [2, 4, 2]; palm: [3, 4, 3]) | `shape` round / cone (or pine) / palm (round), `crowns` 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves`, `coconuts` (palm) (bark, leaves) |
 | `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
 | `treasure_chest` | [0.8, 0.55, 0.5], lock on +Z | `open` 0..=110 (0: degrees the lid is turned open) | `body`, `lid` (all of the lid, its bands and hasp too), `bands`, `lock` (wood, metal) |
 | `lantern` | [0.2, 0.36, 0.2] | | `frame`, `panes`, `candle`, `flame`, `handle` (metal, lantern_glass: alpha 0.3, canvas, flame: emissive) |
@@ -3741,13 +3741,16 @@ builds the same mesh on every platform, a different one another shape with
 the same parts, filling the same size. Scatter a forest by giving each tree
 its own `seed` and `center`.
 
-A round tree's crown is a few overlapping leafy clumps, each in a shell of
+A round tree's crown fills the width of its `size`: one broad, lumpy mass, or
+in a box less than 0.64 times as wide as it is high (the mean of `x` and
+`z`; [2, 4, 2] for one) clumps stacked around a taller one. The crown is
+`crowns` overlapping leafy clumps, each in a shell of
 leaf cards: closed lenses of six triangles cut out by the texture's alpha
 (`alpha_mode` mask), with normals that light the crown as one round shape. A
 pine wears three skirts of drooping sprays a tier, and a palm's fronds have
 their leaflets, cut out the same way. With `textures` false all three are
 bare opaque shapes, with no alpha test (round: 552 triangles instead of
-864; pine: 180 instead of 384; palm: the same 1,188, its fronds plain
+858; pine: 180 instead of 384; palm: the same 1,188, its fronds plain
 leaves).
 
 The crown always suits the `leaves` material the tree really gets. If the

@@ -24,7 +24,11 @@ fn round_parts(kind: AssetKind, p: &AssetParams) -> (bool, bool) {
 /// Stands on `center`'s height, fills the size (round parts inside it),
 /// base centred on `center` (no turn).
 fn fits(kind: AssetKind, p: &AssetParams, o: &AssetOutput) {
-    let s = p.size.unwrap_or(kind.default_size());
+    let s = p.size.unwrap_or(match (kind, p.shape) {
+        (AssetKind::Tree, Some(AssetShape::Cone)) => [2.0, 4.0, 2.0],
+        (AssetKind::Tree, Some(AssetShape::Palm)) => [3.0, 4.0, 3.0],
+        _ => kind.default_size(),
+    });
     let (lo, hi) = bbox(&o.mesh);
     let c = p.center;
     let tol = 1e-4 * s[0].max(s[1]).max(s[2]).max(1.0) + 1e-4 * c[0].abs().max(c[2].abs());
@@ -203,7 +207,7 @@ fn defaults_pass_scorer_rules() {
         (Stool, 4, 5000, (0.35, 0.8), (0.25, 0.5), (0.25, 0.5)),
         (Staircase, 5, 5000, (2.0, 4.0), (2.0, 5.0), (0.6, 1.5)),
         (Bridge, 8, 5000, (1.0, 2.5), (3.0, 8.0), (1.0, 2.5)),
-        (Tree, 3, 5000, (3.0, 6.0), (1.5, 3.0), (1.5, 3.0)),
+        (Tree, 3, 5000, (3.0, 6.0), (1.5, 4.0), (1.5, 4.0)),
         (Rock, 1, 2000, (0.3, 1.0), (0.6, 1.4), (0.5, 1.2)),
         (TreasureChest, 5, 5000, (0.4, 0.8), (0.6, 1.1), (0.4, 0.7)),
         (Lantern, 5, 5000, (0.25, 0.5), (0.15, 0.3), (0.15, 0.3)),

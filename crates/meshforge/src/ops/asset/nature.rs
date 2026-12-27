@@ -1,11 +1,11 @@
 //! Seeded low-poly tree and rock. The `seed` picks the variation; the same
 //! seed always builds the same mesh (a small integer hash, plain `f32`).
 
-use super::build::{norm, sincos};
+use super::build::{cross, norm, sincos};
 use super::buildings::STONE;
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder};
 use crate::ops::ShapeError;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 pub(crate) const BARK: AssetMaterial = AssetMaterial {
     name: "bark",
@@ -238,6 +238,7 @@ pub(crate) fn tree(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = match (p.size, shape) {
         // A palm's crown is as wide as three quarters of its height.
         (None, AssetShape::Palm) => [3.0, 4.0, 3.0],
+        (None, AssetShape::Cone) => [2.0, 4.0, 2.0],
         _ => size_of(AssetKind::Tree, p),
     };
     if !matches!(
@@ -267,7 +268,16 @@ pub(crate) fn tree(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let leaves_from = match shape {
         AssetShape::Cone => pine(b, &mut rng, k),
         AssetShape::Palm => palm(b, &mut rng, k),
-        _ => round(b, &mut rng, k),
+        _ => {
+            // A crown as wide as the box allows: a narrow one is stacked,
+            // a wide one is one broad mass.
+            let wide = 0.25 * (size[0] + size[2]) / size[1];
+            if wide < 0.32 {
+                round(b, &mut rng, k)
+            } else {
+                broad(b, &mut rng, k, wide.min(0.55))
+            }
+        }
     };
     let s = b.fill_box_since(vm, fm, size);
     // Bark: `u` along the wood, `v` around it.
@@ -412,6 +422,180 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     if b.cards {
         b.shade_since(m, |q| 0.86 + 0.18 * (q[1] - 0.3) / 0.65);
     }
+    leaves_from
+}
+
+/// A broad round tree in a box of height 1 and half width `w`: a wide dome
+/// with `k - 1` lumps grown into its rim, their branches lost inside it.
+fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
+    let top = 0.72;
+    let lean = [rng.range(-0.03, 0.03), rng.range(-0.03, 0.03)];
+    let bend = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
+    let on = |y: f32| {
+        let t = y / top;
+        let q = t * (1.0 - t) * 4.0;
+        [lean[0] * t + bend[0] * q, y, lean[1] * t + bend[1] * q]
+    };
+    let ys = [0.0, 0.03, 0.07, 0.12, 0.22, 0.4, top];
+    let r = [0.066, 0.061, 0.056, 0.052, 0.047, 0.038, 0.014];
+    trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
+    let tip = on(top);
+    // The dome, lower and wider the more lumps carry the outline.
+    let mut clumps = vec![if k == 1 {
+        ([tip[0], 0.7, tip[2]], [0.92 * w, 0.29, 0.92 * w])
+    } else {
+        let q = w * (0.6 + 0.3 / k as f32);
+        ([tip[0], 0.735, tip[2]], [q, 0.25, q])
+    }];
+    let turn = rng.range(0.0, TAU);
+    for i in 1..k {
+        let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
+        let (s, c) = sincos(a);
+        let q = w * (0.54 - 0.02 * k as f32) * rng.range(0.9, 1.12);
+        let d = w * 0.96 - q;
+        let x = 0.618_034 * i as f32;
+        let y = 0.56 + 0.12 * (x - x.floor()) + rng.range(-0.01, 0.01);
+        clumps.push(([tip[0] + d * s, y, tip[2] + d * c], [q, 0.17, q]));
+    }
+    if k > 1 {
+        b.part(&["branches"], BARK);
+        for (i, &(c, _)) in clumps[1..].iter().enumerate() {
+            let from = on(0.25 + 0.07 * i as f32 / (k - 1) as f32);
+            let mid = [
+                from[0] + 0.5 * (c[0] - from[0]),
+                from[1] + 0.55 * (c[1] - from[1]),
+                from[2] + 0.5 * (c[2] - from[2]),
+            ];
+            b.tube(
+                &[from, mid, c],
+                &[0.028, 0.02, 0.008],
+                6,
+                norm([c[2] - from[2], 0.0, from[0] - c[0]]),
+            );
+        }
+    }
+    let leaves_from = b.face_mark();
+    b.part(&["leaves"], LEAVES);
+    if !b.cards {
+        for (c, r) in clumps {
+            blob(b, rng, c, r, 1, 0.12, None);
+        }
+        return leaves_from;
+    }
+    let m = b.mark();
+    let mid = [tip[0], 0.52, tip[2]];
+    let hearts: Vec<P3> = clumps
+        .iter()
+        .map(|(c, _)| [0, 1, 2].map(|k| 0.45 * c[k] + 0.55 * mid[k]))
+        .collect();
+    let (uw, uh) = (SOLID[2] - SOLID[0], SOLID[3] - SOLID[1]);
+    for (&(c, r), &heart) in clumps.iter().zip(&hearts) {
+        // The dark inside, well behind the cards: gaps show at the edge.
+        let (m, f0) = (b.mark(), b.face_mark());
+        blob(b, rng, c, r.map(|x| 0.74 * x), 1, 0.12, None);
+        // One picture wrapped from the side that shows (outward and up)
+        // around to the hidden one: no seam to stop a far version, and
+        // little stretch on the outside.
+        let pole = norm([c[0] - tip[0], 0.5 * w, c[2] - tip[2]]);
+        let ea = norm(if pole[1] > 0.99 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [pole[2], 0.0, -pole[0]]
+        });
+        let eb = cross(pole, ea);
+        b.uv_by_position(f0, |q| {
+            let d = norm([0, 1, 2].map(|k| (q[k] - c[k]) / r[k]));
+            let on = |e: P3| d[0] * e[0] + d[1] * e[1] + d[2] * e[2];
+            let (x, y) = (on(ea), on(eb));
+            let across = (x * x + y * y).sqrt().max(1e-6);
+            let k = 0.47 / PI * libm::atan2f(across, on(pole)) / across;
+            [SOLID[0] + uw * (0.5 + k * x), SOLID[1] + uh * (0.5 + k * y)]
+        });
+        b.lit_from(f0, heart);
+        b.shade_since(m, |_| 0.52);
+    }
+    // Cards go where the crown shows: evenly over the spots of a spiral
+    // around each clump that are not inside its neighbours.
+    let count = |i: usize| match (i, k) {
+        (0, 1) => 48,
+        (0, _) => 18,
+        _ => 34 / (k - 1),
+    };
+    for (i, (&(c, r), &heart)) in clumps.iter().zip(&hearts).enumerate() {
+        let n = count(i);
+        let spots = 4 * n;
+        let turn = rng.range(0.0, TAU);
+        let all: Vec<P3> = (0..spots)
+            .map(|j| {
+                let y = 1.0 - 2.0 * (j as f32 + 0.5) / spots as f32;
+                let (s, co) = sincos(turn + 2.399_963 * j as f32);
+                let q = (1.0 - y * y).sqrt();
+                [q * s, y, q * co]
+            })
+            .collect();
+        let shows = |d: &P3| {
+            let p = [0, 1, 2].map(|k| c[k] + d[k] * r[k]);
+            clumps.iter().enumerate().all(|(o, (c, r))| {
+                let e = [0, 1, 2].map(|k| (p[k] - c[k]) / r[k]);
+                o == i || e[0] * e[0] + e[1] * e[1] + e[2] * e[2] > 0.85
+            })
+        };
+        let mut at: Vec<P3> = all.iter().copied().filter(shows).collect();
+        if at.len() < n as usize {
+            at = all;
+        }
+        // `n` of them, each the farthest from those before it: no bare
+        // patch whatever the neighbours cover.
+        let mut gap = vec![f32::MAX; at.len()];
+        let mut chosen = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let mut j = 0;
+            for (q, g) in gap.iter().enumerate() {
+                if *g > gap[j] {
+                    j = q;
+                }
+            }
+            let d = at[j];
+            chosen.push(d);
+            for (g, p) in gap.iter_mut().zip(&at) {
+                let e = [p[0] - d[0], p[1] - d[1], p[2] - d[2]];
+                *g = g.min(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+            }
+        }
+        // A clump is lighter or darker as a whole.
+        let tone = rng.range(0.84, 1.0);
+        for (j, d) in chosen.into_iter().enumerate() {
+            let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
+            let side = [d[2] / flat, 0.0, -d[0] / flat];
+            let turned = rng.range(0.3, 0.65) * if j % 2 == 0 { 1.0 } else { -1.0 };
+            let (st, ct) = sincos(turned);
+            let n = norm([
+                ct * d[0] + st * side[0],
+                0.85 * ct * d[1],
+                ct * d[2] + st * side[2],
+            ]);
+            let deep = rng.range(0.78, 1.0);
+            let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * deep);
+            // Leaves point up and outward, each spray its own way.
+            let lean = rng.range(-1.0, 1.0);
+            let up = norm([
+                0.5 * d[0] + lean * side[0],
+                1.0,
+                0.5 * d[2] + lean * side[2],
+            ]);
+            let up = if (up[0] * n[0] + up[1] * n[1] + up[2] * n[2]).abs() > 0.95 {
+                side
+            } else {
+                up
+            };
+            let h = 0.15 * rng.range(0.88, 1.1);
+            let f0 = b.face_mark();
+            b.card(at, n, up, [h, h], LEAF, heart);
+            b.tone_since(f0, tone * rng.range(0.88, 1.0));
+        }
+    }
+    // Lit tops, darker undersides, over the crown as a whole.
+    b.shade_since(m, |q| 0.74 + 0.34 * ((q[1] - 0.4) / 0.55).clamp(0.0, 1.0));
     leaves_from
 }
 

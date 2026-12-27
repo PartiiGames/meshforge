@@ -25,7 +25,7 @@ For game code written against rc.1, the short upgrade guide is
   small neutral palette PNGs (`asset_*` images, made once per session and
   shared by every asset) that the material's colour tints.
   - `"textures":false` gives flat colours (no images, no vertex colours).
-  - Calls, kinds, fields and sizes are unchanged; the meshes, face and
+  - Calls, kinds, fields and sizes (but a round tree's) are unchanged; the meshes, face and
     part counts are not (a default chair has 828 triangles, was 72), and
     a rect or heater shield now has a `rim` tag too.
   - Every kind passes `meshforge make`'s checks: parts really touch what
@@ -42,6 +42,10 @@ For game code written against rc.1, the short upgrade guide is
     prop: see "Textures" in the command docs for exact colours.
   - A tree's crown follows the `leaves` material it gets: leaf cards for
     the cut-out atlas, solid clumps for any other `leaves` in the session.
+  - **A round tree is wider by default:** `size` is now [3.4, 4, 3.4], was
+    [2, 4, 2], so a recipe that leaves `size` out gets a broad crown and
+    needs more room. `"size":[2,4,2]` gives the narrow tree; pines keep
+    [2, 4, 2].
   - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
     `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
   - New determinism pins `asset/kinds` and `asset/textures`; no existing

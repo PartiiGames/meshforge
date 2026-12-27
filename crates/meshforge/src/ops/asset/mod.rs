@@ -180,7 +180,7 @@ impl AssetKind {
             AssetKind::Stool => [0.36, 0.45, 0.36],
             AssetKind::Staircase => [1.0, 3.0, 3.6],
             AssetKind::Bridge => [4.0, 1.6, 1.4],
-            AssetKind::Tree => [2.0, 4.0, 2.0],
+            AssetKind::Tree => [3.4, 4.0, 3.4],
             AssetKind::Rock => [1.0, 0.6, 0.8],
             AssetKind::TreasureChest => [0.8, 0.55, 0.5],
             AssetKind::Lantern => [0.2, 0.36, 0.2],

@@ -1808,7 +1808,7 @@ declare module "meshforge" {
     kind: "chair" | "table" | "stool" | "barrel" | "crate" | "house" | "fence" | "lamp_post" | "staircase" | "bridge" | "potion_bottle" | "sword" | "axe" | "shield" | "tree" | "rock" | "treasure_chest" | "lantern" | "boat" | "market_stall" | "well";
     /** Object name. Default: the kind, made unique. */
     name?: string;
-    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8], treasure_chest [0.8,0.55,0.5], lantern [0.2,0.36,0.2], boat [1.3,0.65,3.2], market_stall [2.2,2.3,1.7], well [1.6,2.2,1.5]. */
+    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [3.4,4,3.4] (cone [2,4,2], palm [3,4,3]), rock [1,0.6,0.8], treasure_chest [0.8,0.55,0.5], lantern [0.2,0.36,0.2], boat [1.3,0.65,3.2], market_stall [2.2,2.3,1.7], well [1.6,2.2,1.5]. */
     size?: Vec3;
     /** Where the base centre goes. Default [0,0,0]. */
     center?: Vec3;
