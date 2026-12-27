@@ -363,3 +363,33 @@ fn the_picture_is_painted_everywhere_it_is_used() {
         }
     }
 }
+
+/// Sliders between their ends, 200 times.
+#[test]
+fn sound_anywhere_between() {
+    let mut x = 0x2545_f491u32;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    for _ in 0..200 {
+        let v: [f32; 3] = std::array::from_fn(|k| {
+            let [a, b] = ENDS[k];
+            a + (b - a) * (next() % 1001) as f32 / 1000.0
+        });
+        let bits = next();
+        let style = VehicleStyle::ALL[bits as usize % VehicleStyle::ALL.len()];
+        let p = VehicleParams {
+            seed: bits >> 8,
+            roof_rack: bits & 16 != 0,
+            spoiler: bits & 32 != 0,
+            spare_wheel: bits & 64 != 0,
+            far: bits & 128 != 0,
+            ..with(style, v[0].min(ENDS[0][1]), v[1].min(ENDS[1][1]), v[2].min(ENDS[2][1]))
+        };
+        let n = whole(&p, &format!("{p:?}"));
+        assert!(n <= if p.far { 2_500 } else { 9_900 }, "{n}: {p:?}");
+    }
+}

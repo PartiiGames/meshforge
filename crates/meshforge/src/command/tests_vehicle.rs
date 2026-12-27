@@ -70,8 +70,14 @@ fn every_part_is_held_at_the_ends_of_the_sliders() {
                     let v = json!({"op":"vehicle","wheel_size":w,"cabin_height":c,"ride_height":r,"far":far,
                         "roof_rack":true,"spoiler":true,"spare_wheel":true});
                     ok(&mut s, v.clone());
+                    if !far {
+                        for o in PARTS {
+                            let q = ok(&mut s, json!({"op":"query","object":o,"include":["validate"]}));
+                            assert_eq!(q["query"]["validate"]["valid"], true, "{v} {o}: {}", q["query"]["validate"]["errors"]);
+                        }
+                    }
                     let report = s.part_report(0.01, &|_| false);
-                    assert_eq!(report.floating.map(|f| f.len()), Some(0), "{v}");
+                    assert_eq!(report.floating.as_ref().map(Vec::len), Some(0), "{v}: {report:?}");
                     assert!(report.inside_out.is_empty(), "{v}");
                 }
             }

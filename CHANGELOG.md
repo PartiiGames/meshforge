@@ -13,6 +13,11 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **New op `vehicle`: a ready-made car** as five objects (`body` and four
+  wheels), with sliders for length, wheels, cabin and ride height, a colour,
+  and a roof rack, a spoiler and a spare wheel to add. In the GLB each
+  wheel's node sits at its hub, so a game can roll and steer it.
+  `meshforge make '{"kind":"vehicle"}'` writes it with its far version.
 - **Better-looking `asset` props, textured by default, and five new
   kinds.** Every kind is rebuilt with chamfered boards, joined parts and
   slight variation: a barrel of separate staves with a sunk lid and

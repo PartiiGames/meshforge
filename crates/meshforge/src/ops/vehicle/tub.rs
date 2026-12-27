@@ -590,11 +590,15 @@ fn arch(b: &mut Shell, l: &Lay, w: usize, side: [usize; 2], ids: &[Vec<u32>], to
         })
         .collect();
     let mut rings: Vec<Vec<u32>> = Vec::new();
-    for &o in outs {
+    for (q, &o) in outs.iter().enumerate() {
+        // Never past the block's edge, which is near over the arch.
+        let share = [0.0, 0.35, 0.7][q];
         let ring = (0..n)
             .map(|k| {
                 let (s, c) = super::shell::sincos(ang[k]);
-                let rr = r + o;
+                let e = b.pos[edge[k] as usize];
+                let room = ((e[2] - zc) * (e[2] - zc) + (e[1] - yc) * (e[1] - yc)).sqrt() - r;
+                let rr = r + o.min(share * room.max(0.0));
                 let (z, y) = if k == 0 || k == n - 1 {
                     // Along the sill.
                     let h = half + o * r / half.max(0.5 * r);
