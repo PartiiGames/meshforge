@@ -2449,3 +2449,23 @@ The Rust side is `crates/meshforge-bench/src/sceneio.rs`. Both sides record what
 | `ply_import` | the same sphere as a binary PLY both sides write byte for byte (sha256 recorded) | read + `import_ply` | `bpy.ops.wm.ply_import` | meshes compared |
 
 3MF has no Blender counterpart (no importer or exporter ships with it).
+
+Measured on one boat VM (4 threads, Blender 5.0.1, commit `796bf096`, 3 rounds with the order
+alternating, median of the round medians; 1-minute load 0.44 at the start, 1.31 at the end; peak extra
+memory of the op):
+
+| case | ours ms | Blender ms | speed-up | ours MiB | Blender MiB | quality |
+|---|---:|---:|---:|---:|---:|---|
+| `scatter_random` | 9.4 | 11.1 | 1.19x | 10.6 | 18.0 | match (100,000 copies each) |
+| `scatter_poisson` | 84.6 | 253.9 | 3.00x | 32.8 | 30.6 | within tolerance (60,473 / 60,759 copies, closest pair 0.30000 both) |
+| `scatter_realize` | 24.0 | 25.0 | 1.04x (2 of 3 rounds) | 99.6 | 114.8 | within tolerance (1,280,000 / 1,285,888 faces) |
+| `hierarchy_move_linked` | 10.7 | 8.6 | **0.81x** | 2.8 | 0.0 | match |
+| `hierarchy_move_own` | 13.2 | 4.9 | **0.37x** | 55.4 | 0.0 | match |
+| `gltf_tree_export` | 2.7 | 422.0 | 157x | 4.7 | 99.0 | match (2,021 nodes, 1 mesh) |
+| `obj_export` | 62.6 | 71.3 | 1.14x | 40.1 | 24.4 | match |
+| `ply_export` | 20.2 | 10.1 | **0.50x** | 23.0 | 15.3 | match |
+| `ply_import` | 21.1 | 52.9 | 2.51x | 24.3 | 25.9 | match |
+
+Slower: the two hierarchy rows (every descendant's vertices or undo state change, where Blender updates
+matrices) and `ply_export` (the smooth normals are computed inside our time; Blender may reuse normals it
+cached in an earlier repeat of the same mesh).
