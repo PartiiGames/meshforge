@@ -209,7 +209,7 @@ fn trunk(b: &mut Builder, path: &[P3], r: &[f32], flare: f32, turn: f32) {
         .iter()
         .zip(r)
         .map(|(p, &r)| {
-            let low = (1.0 - p[1] / 0.13).max(0.0);
+            let low = (1.0 - p[1] / 0.12).max(0.0);
             (0..n)
                 .map(|j| {
                     let a = TAU * j as f32 / n as f32;
@@ -300,7 +300,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         } else {
             up
         };
-        let h = 0.62 * r[1] * rng.range(0.85, 1.15);
+        let h = 0.55 * r[0] * rng.range(0.85, 1.15);
         let (m, f0) = (b.mark(), b.face_mark());
         b.card(at, n, up, [h, h], LEAF, heart);
         b.tone_since(f0, rng.range(0.82, 1.0));
@@ -311,7 +311,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
 
 fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let top = 0.62;
-    let lean = [rng.range(-0.05, 0.05), rng.range(-0.05, 0.05)];
+    let lean = [rng.range(-0.035, 0.035), rng.range(-0.035, 0.035)];
     let bend = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
     let on = |y: f32| {
         let t = y / top;
@@ -319,7 +319,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         [lean[0] * t + bend[0] * w, y, lean[1] * t + bend[1] * w]
     };
     let ys = [0.0, 0.03, 0.08, 0.14, 0.3, 0.46, top];
-    let r = [0.052, 0.05, 0.047, 0.043, 0.037, 0.031, 0.022];
+    let r = [0.036, 0.034, 0.032, 0.029, 0.025, 0.021, 0.014];
     trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
     let tip = on(top);
     // Side crowns around the main one, each on a branch.
@@ -327,10 +327,10 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
-        let d = rng.range(0.2, 0.26);
+        let d = rng.range(0.11, 0.145);
         let (s, c) = sincos(a);
-        let c = [tip[0] + d * s, rng.range(0.53, 0.7), tip[2] + d * c];
-        side.push((c, rng.range(0.17, 0.22)));
+        let c = [tip[0] + d * s, rng.range(0.52, 0.72), tip[2] + d * c];
+        side.push((c, rng.range(0.105, 0.135)));
     }
     if !side.is_empty() {
         b.part(&["branches"], BARK);
@@ -345,7 +345,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             ];
             b.tube(
                 &[from, mid, c],
-                &[0.022, 0.016, 0.008],
+                &[0.015, 0.011, 0.005],
                 6,
                 norm([c[2] - from[2], 0.0, from[0] - c[0]]),
             );
@@ -354,14 +354,14 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
     let main_r = [
-        rng.range(0.29, 0.33),
-        rng.range(0.24, 0.28),
-        rng.range(0.29, 0.33),
+        rng.range(0.165, 0.19),
+        rng.range(0.19, 0.22),
+        rng.range(0.165, 0.19),
     ];
-    let heart = [tip[0], top - 0.05, tip[2]];
-    clump(b, rng, [tip[0], top + 0.12, tip[2]], main_r, 44, heart);
+    let heart = [tip[0], top - 0.03, tip[2]];
+    clump(b, rng, [tip[0], top + 0.14, tip[2]], main_r, 48, heart);
     for (c, r) in side {
-        clump(b, rng, c, [r, 0.85 * r, r], 24, heart);
+        clump(b, rng, c, [r, 0.9 * r, r], 26, heart);
     }
     leaves_from
 }
@@ -370,7 +370,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let lean = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
     let on = |y: f32| [lean[0] * y, y, lean[1] * y];
     let ys = [0.0, 0.03, 0.08, 0.14, 0.45, 0.85];
-    trunk(b, &ys.map(on), &[0.05, 0.048, 0.045, 0.042, 0.03, 0.012], 0.8, rng.range(0.0, TAU));
+    trunk(b, &ys.map(on), &[0.03, 0.029, 0.027, 0.025, 0.02, 0.008], 0.8, rng.range(0.0, TAU));
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
     // Tiers from 0.18 up to the apex at 1.0, each overlapping the next,
@@ -385,7 +385,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         } else {
             (y0 + span * rng.range(1.5, 1.8) / (k as f32 + 0.6)).min(0.97)
         };
-        let r = 0.42 * (1.0 - 0.72 * f) * rng.range(0.92, 1.0);
+        let r = 0.24 * (1.0 - 0.72 * f) * rng.range(0.92, 1.0);
         let turn = rng.range(0.0, TAU);
         let (m, f0) = (b.mark(), b.face_mark());
         let core = if b.textured { 0.62 } else { 1.0 };
@@ -405,9 +405,9 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             for i in 0..n {
                 let (s, c) = sincos(turn + TAU * (i as f32 + g + rng.range(-0.15, 0.15)) / n as f32);
                 let len = rr * rng.range(0.9, 1.08);
-                let drop = 0.42 * len + 0.02;
+                let drop = 0.5 * len + 0.02;
                 let root = [o[0] + 0.04 * len * s, yb + drop, o[2] + 0.04 * len * c];
-                let tip = [o[0] + len * s, yb - 0.06 * len, o[2] + len * c];
+                let tip = [o[0] + len * s, yb - 0.12 * len, o[2] + len * c];
                 let up = dir(root, tip);
                 // Across the stem, tilted a little: the spray lies along the cone.
                 let side = norm([c + 0.001, rng.range(-0.25, 0.25), -s]);
@@ -420,7 +420,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                         + (tip[2] - root[2]) * (tip[2] - root[2]))
                         .sqrt();
                 let (m, f0) = (b.mark(), b.face_mark());
-                b.card(mid, nn, up, [0.62 * half.max(0.09), half], PINE, heart);
+                b.card(mid, nn, up, [0.66 * half.max(0.05), half], PINE, heart);
                 b.tone_since(f0, rng.range(0.8, 1.0));
                 // Bright tips, dark at the trunk.
                 b.shade_since(m, |q| {
@@ -435,7 +435,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
 
 fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let (s, c) = sincos(rng.range(0.0, TAU));
-    let lean = rng.range(0.1, 0.17);
+    let lean = rng.range(0.05, 0.09);
     let top = 0.8;
     // Leaning out, then straightening up.
     let on = |y: f32| {
@@ -445,10 +445,10 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     };
     // Rings: a step in the radius at each old leaf scar.
     let rings = 9;
-    let (mut path, mut rad) = (vec![on(0.0), on(0.035)], vec![0.045, 0.04]);
+    let (mut path, mut rad) = (vec![on(0.0), on(0.035)], vec![0.034, 0.028]);
     for i in 1..=rings {
         let y = 0.035 + (top - 0.035) * i as f32 / rings as f32;
-        let r = 0.036 - 0.012 * i as f32 / rings as f32;
+        let r = 0.026 - 0.009 * i as f32 / rings as f32;
         path.push(on(y - 0.008));
         rad.push(1.14 * r);
         if i < rings {
@@ -466,11 +466,11 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         // Every other frond stands higher.
         let high = i % 2 == 1;
         let (s, c) = sincos(turn + TAU * (i as f32 + rng.range(-0.2, 0.2)) / n as f32);
-        let len = rng.range(0.4, 0.47) * if high { 0.85 } else { 1.0 };
-        let rise = if high { rng.range(0.17, 0.2) } else { rng.range(0.09, 0.13) };
-        let fall = if high { 0.24 } else { 0.4 };
+        let len = rng.range(0.27, 0.31) * if high { 0.88 } else { 1.0 };
+        let rise = if high { rng.range(0.13, 0.16) } else { rng.range(0.06, 0.09) };
+        let fall = if high { 0.06 } else { 0.15 };
         let m = 6;
-        let (textured, wide) = (b.textured, 0.088);
+        let (textured, wide) = (b.textured, 0.075);
         let secs: Vec<Vec<P3>> = (0..=m)
             .map(|j| {
                 let t = j as f32 / m as f32;
@@ -508,8 +508,8 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let m = b.mark();
     for i in 0..3 {
         let (s, c) = sincos(turn + TAU * i as f32 / 3.0);
-        let r = 0.026;
-        blob(b, rng, [tip[0] + 0.036 * s, tip[1] - 0.03, tip[2] + 0.036 * c], [r, r, r], 1, 0.03, None);
+        let r = 0.021;
+        blob(b, rng, [tip[0] + 0.028 * s, tip[1] - 0.025, tip[2] + 0.028 * c], [r, r, r], 1, 0.03, None);
     }
     b.shade_since(m, |_| 0.8);
     bark_to

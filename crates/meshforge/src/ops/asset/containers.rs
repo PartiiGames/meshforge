@@ -154,7 +154,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             for s in [-1.0f32, 1.0] {
                 let (s, c) = sincos(0.6 + 2.1 * i as f32 + 0.07 * s);
                 let r = 0.5 * (ra + rb) + ht;
-                let k = 0.016 * sx.min(sz).min(h);
+                let k = 0.02 * sx.min(sz).min(h);
                 b.obox(
                     [r * s * sx, f * h, r * c * sz],
                     [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]],

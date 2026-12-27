@@ -180,7 +180,7 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                     let a = j as f32 / n as f32;
                     let x = t * turns + a;
                     let ridge = (2.0 * (x - x.floor()) - 1.0).abs();
-                    let k = r * (1.0 - 0.13 * ridge * ridge);
+                    let k = r * (1.0 - 0.2 * ridge * ridge);
                     let (s, c) = sincos(TAU * a);
                     [k * s, y0 + t * (y1 - y0), k * c]
                 })
@@ -273,7 +273,10 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     }
     let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
     b.part(&["blade"], STEEL);
+    let f0 = b.face_mark();
     b.solid(&pts, &refs);
+    // Ground lengthwise: the scratches run along the blade.
+    b.turn_uvs(f0..b.face_mark());
     Ok(())
 }
 

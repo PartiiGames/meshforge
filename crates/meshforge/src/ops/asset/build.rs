@@ -97,21 +97,6 @@ impl Builder {
         };
     }
 
-    /// Adds `tag` to the faces `first..` of the current shell (e.g. a
-    /// barrel's lid on its top cap).
-    fn tag_faces(&mut self, first: usize, count: usize, tag: &'static str) {
-        let i = match self.tags.iter().position(|x| *x == tag) {
-            Some(i) => i,
-            None => {
-                self.tags.push(tag);
-                self.tags.len() - 1
-            }
-        };
-        for t in &mut self.face_tags[first..first + count] {
-            *t |= 1 << i;
-        }
-    }
-
     fn verts(&mut self, pts: &[P3]) -> u32 {
         let base = self.pos.len() as u32;
         self.pos.extend_from_slice(pts);
@@ -533,8 +518,7 @@ impl Builder {
     /// Solid of revolution about the Y axis through (`cx`, `cz`): the
     /// `profile` is `[r, y]` points (all `r > 0`), scaled by `sx` / `sz`
     /// across. An open profile gets flat caps on both ends; a `closed_loop`
-    /// profile makes a ring. Cylindrical UVs on the sides. Returns the
-    /// face index range of the top cap (open profiles only).
+    /// profile makes a ring. Cylindrical UVs on the sides.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lathe(
         &mut self,
@@ -545,7 +529,7 @@ impl Builder {
         cz: f32,
         sx: f32,
         sz: f32,
-    ) -> Option<usize> {
+    ) {
         let seg = segments as usize;
         let n = profile.len();
         let rmax = profile.iter().map(|p| p[0]).fold(0.0f32, f32::max);
@@ -585,22 +569,13 @@ impl Builder {
                 );
             }
         }
-        let mut top = None;
         if !closed_loop {
             // Ring 0 reversed, ring n-1 forward: consistent with the bands
             // (end_shell turns the whole shell outward).
-            let first_up = profile[n - 1][1] >= profile[0][1];
-            if !first_up {
-                top = Some(self.faces.len());
-            }
             self.face((0..seg).rev().map(|s| id(0, s)).collect());
-            if first_up {
-                top = Some(self.faces.len());
-            }
             self.face((0..seg).map(|s| id(n - 1, s)).collect());
         }
         self.end_shell();
-        top
     }
 
     /// Prism along X from `x0` to `x1` over a polygon of `[z, y]` points;
@@ -737,6 +712,13 @@ impl Builder {
         }
     }
 
+    /// Swaps the UVs' axes of `faces`.
+    pub(crate) fn turn_uvs(&mut self, faces: std::ops::Range<usize>) {
+        for q in self.uvs[faces].iter_mut().flatten() {
+            *q = [q[1], q[0]];
+        }
+    }
+
     /// Box-projects the UVs of `faces`, in metres.
     pub(crate) fn box_uvs(&mut self, faces: std::ops::Range<usize>) {
         for f in faces {
@@ -747,11 +729,6 @@ impl Builder {
             let n = newell(&pts);
             self.uvs[f] = pts.iter().map(|&p| box_uv(n, p)).collect();
         }
-    }
-
-    /// Tags the top cap a [`Builder::lathe`] reported.
-    pub(crate) fn tag_face(&mut self, face: usize, tag: &'static str) {
-        self.tag_faces(face, 1, tag);
     }
 
     /// Builds the mesh, turned by `rotate_deg` about +Y and moved by

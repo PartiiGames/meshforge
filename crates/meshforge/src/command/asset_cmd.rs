@@ -206,30 +206,35 @@ struct Look {
     tile: [f32; 2],
     normal: Option<f32>,
     orm: bool,
+    /// Factor on the material's colour (a lit texture reads paler than a
+    /// flat colour).
+    tint: f32,
 }
 
 #[cfg(feature = "texgen")]
 fn look(material: &str) -> Option<Look> {
-    let l = |preset, tile, normal, orm| {
+    let l = |preset, tile, normal, orm, tint| {
         Some(Look {
             preset,
             tile,
             normal,
             orm,
+            tint,
         })
     };
     match material {
-        "wood" | "wood_dark" => l("wood_grain", [1.2, 0.6], None, false),
-        "metal" | "steel" => l("iron", [0.5, 0.5], None, true),
-        "stone" => l("rock", [0.9, 0.9], Some(1.0), false),
-        "brick" => l("masonry", [0.75, 0.6], Some(1.0), false),
-        "roof" => l("roof_tiles", [1.8, 1.8], Some(1.0), false),
-        "wall" => l("plaster", [2.0, 2.0], None, false),
-        "glass" => l("glass", [1.0, 1.0], None, false),
-        "leather" => l("leather", [0.16, 0.16], Some(1.0), false),
-        "cork" => l("rock", [0.12, 0.12], None, false),
-        "bark" => l("bark", [0.9, 0.7], Some(1.0), false),
-        "leaves" => l("foliage", [1.0, 1.0], None, false),
+        "wood" | "wood_dark" => l("wood_grain", [1.2, 0.6], None, false, 0.85),
+        "metal" => l("iron", [0.5, 0.5], None, true, 1.0),
+        "steel" => l("iron", [1.4, 0.7], None, true, 1.0),
+        "stone" => l("rock", [0.9, 0.9], Some(1.0), false, 1.0),
+        "brick" => l("masonry", [0.75, 0.6], Some(1.0), false, 0.9),
+        "roof" => l("roof_tiles", [1.8, 1.8], Some(1.0), false, 0.62),
+        "wall" => l("plaster", [2.0, 2.0], None, false, 1.0),
+        "glass" => l("glass", [1.0, 1.0], None, false, 0.7),
+        "leather" => l("leather", [0.12, 0.12], Some(0.4), false, 0.6),
+        "cork" => l("rock", [0.12, 0.12], None, false, 0.8),
+        "bark" => l("bark", [0.7, 0.55], Some(1.0), false, 0.6),
+        "leaves" => l("foliage", [1.0, 1.0], None, false, 0.9),
         _ => None,
     }
 }
@@ -299,7 +304,7 @@ impl Session {
         };
         m.base_color_texture = slot("base_color", None);
         for c in &mut m.color[..3] {
-            *c = (*c / texture::NEUTRAL).min(1.0);
+            *c = (*c * look.tint / texture::NEUTRAL).min(1.0);
         }
         if let Some(s) = look.normal {
             m.normal_texture = slot("normal", (s != 1.0).then_some(s));

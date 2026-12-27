@@ -317,8 +317,8 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         for i in 0..n {
             let x = |k: f32| -l + 2.0 * l * k / n as f32;
             b.cuboid(
-                [x(i as f32 + 0.015), y0, hz - dp],
-                [x(i as f32 + 0.985), 0.965 * dh, hz + 0.7 * dp],
+                [x(i as f32 + 0.006), y0, hz - dp],
+                [x(i as f32 + 0.994), 0.965 * dh, hz + 0.7 * dp],
             );
         }
         b.part(&["door"], WOOD_DARK);
