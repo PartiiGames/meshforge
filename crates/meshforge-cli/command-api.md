@@ -754,8 +754,8 @@ outwards. Every vertex and face gets a new id.
 Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
 `points` (`[[x,y,z],...]`), `edges` (`[[a,b],...]` point indices; default a
 chain through the points in order) and half the tube's width: `radius`
-(0.25) for all points or `radii`, one per point. Ends get a flat cap one
-radius past the point, bends one mitred ring, and points with three or more
+(0.25) for all points or `radii`, one per point. Ends get a flat cap at
+the point, bends one mitred ring, and points with three or more
 edges a closed joint of mostly quads. `subdivide` (or a live `subdivide`
 modifier) makes it smooth: a quick base mesh for a creature or a tree.
 

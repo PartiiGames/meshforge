@@ -32,8 +32,8 @@ fn a_straight_tube() {
     let o = build(&params(vec![[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], None, 0.25));
     assert_eq!(o.mesh.num_faces(), 10);
     assert!(o.narrowed.is_empty());
-    // A box 0.5 x 0.5, 2 long plus a radius at each end.
-    assert!((signed_volume(&o.mesh) - 0.25 * 2.5).abs() < 1e-5);
+    // A box 0.5 x 0.5, 2 long: it ends at the points, as in Blender.
+    assert!((signed_volume(&o.mesh) - 0.25 * 2.0).abs() < 1e-5);
 }
 
 #[test]

@@ -13,7 +13,7 @@
 //!   allows; where a short edge leaves no room, the tube is narrowed at that
 //!   joint instead (reported).
 //! * **Bends** (points with two edges) get one mitred ring, **ends** a flat
-//!   cap one radius past the point, a point without edges a cube.
+//!   cap at the point, a point without edges a cube.
 //! * The hull's triangles are joined into quads where they pair up, so a
 //!   Catmull-Clark `subdivide` afterwards gives a smooth organic shape.
 //!
@@ -332,7 +332,7 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
                 } else {
                     [(up, 1.0), (up, 0.0)]
                 };
-                let q = b.ring(sub(c, scale(d, r)), corners(d, across[e], r), w);
+                let q = b.ring(c, corners(d, across[e], r), w);
                 b.faces.push(vec![q[3], q[2], q[1], q[0]]);
                 rings[e][end_of(e)] = about_edge(q, end_of(e));
             }

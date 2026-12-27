@@ -1,4 +1,4 @@
-DET=1
+DET=
 T="timeout 1200 cargo test --profile loop -p meshforge --features rayon --lib"
 $T --no-run > /tmp/b.log 2>&1 || { grep -E '^(error|warning)' -A9 /tmp/b.log | head -${EL:-140}; exit 1; }
 grep -E '^warning' -A6 /tmp/b.log | head -40
