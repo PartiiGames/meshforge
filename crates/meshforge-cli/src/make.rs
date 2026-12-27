@@ -1936,6 +1936,15 @@ mod tests {
     fn near_and_far_have_the_same_motion() {
         for linked in [false, true] {
             let mut c = cart(linked);
+            // Keyed where it was made, about its own centre, then put in place.
+            c.extend([
+                json!({"op":"create_primitive","kind":"uv_sphere","name":"spare","radius":0.3,"segments":32,"rings":16}),
+                red("spare"),
+                json!({"op":"keyframe","action":"spin","object":"spare","time":0,"transform":{"euler":[0,0,0]}}),
+                json!({"op":"keyframe","action":"spin","object":"spare","time":1,"transform":{"euler":[90,0,0]}}),
+                json!({"op":"set_transform","object":"spare","translate":[0.6,0.3,0]}),
+                json!({"op":"parent","objects":"spare","to":"body"}),
+            ]);
             // One wheel turns, and the body with the rest on it slides.
             for (t, a) in [(0, 0), (1, 90)] {
                 c.push(json!({"op":"keyframe","action":"roll","object":"wheel","time":t,"transform":{"euler":[a,0,0]}}));
@@ -1946,9 +1955,11 @@ mod tests {
             let (_, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
             let what = format!("animated, linked {linked}");
             same_nodes(&m, &what);
-            assert_eq!(motion(&m.glb).len(), 2, "{what}");
+            assert_eq!(motion(&m.glb).len(), 3, "{what}");
             assert!(m.reply["ok"] == json!(true), "{what}: {}", m.reply);
-            assert!(close(at(&m.far_glb, "wheel"), [0.6, 0.3, 0.7]), "{what}");
+            for glb in [&m.glb, &m.far_glb] {
+                assert!(close(at(glb, "spare"), [0.6, 0.3, 0.0]), "{what}");
+            }
         }
     }
 
