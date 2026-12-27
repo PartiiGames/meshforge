@@ -357,31 +357,59 @@ command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`, or any
 commands, `{"commands":[...]}`. Both take three optional keys:
 
 * `name`: the file name (letters, digits, `-`, `_`; others become `_`).
-  Default: the kind, or `model`.
+  Default: the kind, or `model`. A name with no letter a-z or digit, or
+  one that ends in `_far`, is refused.
 * `budget`: `prop`, `vehicle`, `animal` (see `check`), or limits of your
   own: `{"triangles":800,"bytes":200000,"texture":512,"materials":1}`.
 * `seed`: given to every command that takes one.
 
-A recipe reads and writes no file, so it may come from a model you do not
-trust: `load_image` and `load_font` take base64 `data` only (`path` and
-`uri` are refused, code `file_access`, and so is an imported file whose
-images are outside it), and `export_glb` / `export_stl` commands are skipped
-with a warning.
+A recipe names no file: `load_image` and `load_font` take base64 `data` only
+(`path` and `uri` are refused, code `file_access`, and so is an imported
+file whose images are outside it), and `export_glb` / `export_stl` commands
+are skipped with a warning. The only files written are the four below. This
+is not a sandbox: to run recipes written by strangers, also run `make` as a
+user, or in a container, that can reach nothing it should not.
+
+Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
+`budget_exceeded` for faces) with a hint, and writes nothing:
+
+| what | at most |
+|---|---|
+| faces | 200,000 per object, 400,000 in all (`set_limits` is refused) |
+| images it makes (`generate_texture`, `bake_*`, `hair_fur`) | 33,554,432 pixels in all: two of 4096 x 4096 |
+| all images of the model | 100,663,296 pixels in all |
+| `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
+| time | 60 seconds; `--max-seconds N` changes it |
+| memory | 2 GB resident (measured on Linux only) |
 
 It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
 of the triangles, or 300 when a quarter is less (UVs, materials and skin
-kept); `NAME.png`, four textured views; and `NAME.json`, the result, which
+kept, and the same checks of shape passed; there parts touch when they are
+within 1% of the model's size); `NAME.png`, four textured views; and `NAME.json`, the result, which
 is also printed.
 
-Each failed check's `fix` can be followed as it stands. For commands it
-names the commands to add. For a kind it names the field to change
-(`lower "panels" to 17 or fewer`), or, when no field helps, gives a whole
-recipe to send instead: the same model as `commands`, with the repair added.
-`make` has built what it suggests for a kind, and the check passes with it.
-Every kind passes every check as it comes, at any size and with any one
-field changed, except four that go over the triangle budget: a house of 4
-`floors`, a fence of more than 17 `panels`, a potion bottle of more than 97
-`segments` and a shield of more than 122.
+Each failed check's `fix` says what is wrong. When it also gives commands
+or a field to change, `make` has built that, the check passes with it and no other check
+gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
+change (`lower "panels" to 10 or fewer`) or, when no field helps, a whole
+recipe to send instead, the same model as `commands` with the repair added.
+It is words only when nothing `make` tried works, when it would take more
+than 12 commands, when simplifying would visibly bend the shapes, or when
+new UVs would move an image that is already on the object. Fixes are tried
+after the four files are written, for at most 20 seconds. If a trial fails
+or goes over a limit above, the files stay, the exit code is still 3 and
+the fixes are words.
+
+Every kind passes every check as it comes. Our tests also change one thing
+at a time: each field to both ends of its range and halfway, each side to
+half and double, and all sides to 1 cm up to 10 km. These fail:
+
+* a barrel of more than 92 `segments` and a potion bottle of more than 113:
+  over the triangle budget;
+* a fence of 11 or more `panels`: it is made of boxes only, so its far
+  version cannot reach the target;
+* a bridge 10 km on every side and a staircase 100 m on every side: the
+  far version loses its shape when simplified that far.
 
 | exit | meaning |
 |---|---|
@@ -401,6 +429,10 @@ meshforge check --schema            # JSON Schema of the result
 Is the model ready for a game? Takes what `info` takes. Exit 0: every check
 passed; 3: one failed; 1: the file cannot be read; 2: usage error.
 
+`check` has no time limit yet (`make` has): a file built to be slow can keep
+it busy for a long time. Do not run it unattended on files from strangers
+without a time and memory limit of your own around it.
+
 | budget | triangles | bytes | texture side | materials |
 |---|---|---|---|---|
 | `prop` (default) | 5,000 | 1,000,000 | 1,024 | any |
@@ -419,7 +451,7 @@ passed; 3: one failed; 1: the file cannot be read; 2: usage error.
 | `inside_out` | closed parts whose faces point inwards |
 | `finite` | positions, normals or UVs that are NaN or infinite |
 | `skin_weights`, `skin_influences` | skinned vertices whose weights do not sum to 1, or with more than 4 joints |
-| `far_triangles` | `make` only: the far version has more triangles than its target |
+| `far_triangles` | `make` only: the far version has more triangles than its target, or fails a check of shape that the model passes |
 
 The result of `check` and `make` has one shape; every key is always there
 (`null` when it does not apply), and `schema_version` changes if a key ever
@@ -540,9 +572,9 @@ A fail (exit 3), a lamp post with a moth in the air beside it,
     {"id": "texture_size", "ok": true, "value": 256, "limit": 1024, "fix": null},
     {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
-    {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15]}"},
+    {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15],\"target\":\"object\"}"},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
-    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches. Run {\"op\":\"select\",\"object\":\"moth\",\"select\":{\"in_box\":{\"min\":[0.469,2.569,-0.031],\"max\":[0.531,2.631,0.031]}}} then {\"op\":\"transform\",\"object\":\"moth\",\"translate\":[-0.3121,0.0975,0.0]}"},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3423,0.1485,0.0]}"},
     {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
     {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},

@@ -447,6 +447,9 @@ recipe is wrong, 2 usage error (then nothing is written).")]
         /// Folder for the files (created if missing).
         #[arg(long, short = 'o', value_name = "DIR", default_value = ".")]
         out: String,
+        /// Stop with exit 1, nothing written, when it takes longer.
+        #[arg(long, value_name = "N", default_value_t = make::MAX_SECONDS, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        max_seconds: u64,
     },
     /// Automatic skin weights (bone heat) for a mesh against a skeleton.
     #[command(after_help = "\
@@ -891,7 +894,11 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
                 .with([max_triangles, max_bytes, max_texture, max_materials]);
             return check::check(file.as_deref().unwrap_or_default(), &budget);
         }
-        Cmd::Make { recipe, out } => return make::make(&recipe, &out),
+        Cmd::Make {
+            recipe,
+            out,
+            max_seconds,
+        } => return make::make(&recipe, &out, max_seconds),
         Cmd::Apply {
             commands,
             exprs,
@@ -1173,6 +1180,7 @@ fn real_main() -> ExitCode {
         | Cmd::Ops { .. } => !cli.text,
         _ => cli.json,
     };
+    make::JSON.store(json_mode, std::sync::atomic::Ordering::SeqCst);
     match dispatch(cli.cmd) {
         Ok((out, code)) => {
             if json_mode {

@@ -8,11 +8,13 @@ use crate::load::{self, Format, ModelFile};
 use crate::render::material::{corner_uvs, decode_image};
 use crate::{run, Out};
 use meshforge::attr::{AttrDomain, MATERIAL};
-use meshforge::command::{AlphaModeArg, PartIssue, Session};
+use meshforge::command::{AlphaModeArg, FloatingGroup, PartIssue, Session};
 use meshforge::io::gltf;
 use meshforge::io::image::{sniff, ImageFormat};
+use meshforge::ops::{decimate, DecimateOptions, DecimateTarget};
 use meshforge::Mesh;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub const SCHEMA: &str = include_str!("check_schema.json");
 pub const SCHEMA_VERSION: u64 = 1;
@@ -68,6 +70,31 @@ pub struct Far {
     pub triangles: u64,
     pub target: u64,
     pub bytes: u64,
+    /// The checks of shape it fails: (id, what is wrong).
+    pub broken: Vec<(String, String)>,
+}
+
+/// The checks a far version must pass as the model does.
+const SHAPE: [&str; 7] = [
+    "uvs",
+    "materials",
+    "floating",
+    "ground",
+    "open_surfaces",
+    "inside_out",
+    "finite",
+];
+
+/// The checks of [`SHAPE`] that a far version fails: (id, its fix).
+pub fn broken_shape(glb: &[u8], name: &str, budget: &Budget) -> CliResult<Vec<(String, String)>> {
+    let reply = examine_touching(FAR_TOUCH, glb, glb.len() as u64, name, budget, None, None)?.0;
+    let list = reply["checks"].as_array().into_iter().flatten();
+    Ok(list
+        .filter(|c| c["ok"] == json!(false))
+        .filter_map(|c| Some((c["id"].as_str()?, c["fix"].as_str()?)))
+        .filter(|(id, _)| SHAPE.contains(id))
+        .map(|(id, fix)| (id.to_string(), fix.to_string()))
+        .collect())
 }
 
 fn r4(x: f32) -> f64 {
@@ -75,11 +102,18 @@ fn r4(x: f32) -> f64 {
     (x * 1e4).round() / 1e4 + 0.0
 }
 
-/// What to do about a failed check: words, and the commands that repair the
-/// model (none: only its maker can).
+/// What is wrong and what to do about it, in words; and commands that may
+/// repair the model ([`offer`] tries them).
 type Fix = (String, Vec<Value>);
 
-/// The commands that repair each failed check that has some.
+/// Most commands a fix gives; a longer one is words with a count.
+pub const MAX_FIX_COMMANDS: usize = 12;
+/// Most a `decimate` in a fix may move the surface, as a share of the
+/// smallest part's smallest side. Past it boxes turn into wedges.
+const MAX_SHAPE_ERROR: f64 = 0.03;
+
+/// The commands that may repair each failed check that has some. A check can
+/// be in it more than once: the first that works is taken.
 pub type Repairs = Vec<(String, Vec<Value>)>;
 
 #[derive(Default)]
@@ -93,10 +127,15 @@ impl Checks {
     fn add(&mut self, id: &str, ok: bool, value: Value, limit: Value, fix: impl FnOnce() -> Fix) {
         let fix = (!ok).then(|| {
             let (mut text, commands) = fix();
-            if !commands.is_empty() {
-                let c: Vec<String> = commands.iter().map(Value::to_string).collect();
-                text = format!("{text}. Run {}", c.join(" then "));
-                self.repairs.push((id.to_string(), commands));
+            match commands.len() {
+                0 => {}
+                1..=MAX_FIX_COMMANDS => self.repairs.push((id.to_string(), commands)),
+                n => {
+                    text += &format!(
+                        " ({n} commands to try, too many to list: {} on each)",
+                        commands[0]["op"].as_str().unwrap_or("one")
+                    );
+                }
             }
             text
         });
@@ -112,6 +151,118 @@ impl Checks {
     fn skip(&mut self, id: &str) {
         self.add(id, true, Value::Null, Value::Null, Fix::default);
     }
+}
+
+/// Ids of the failed checks.
+pub fn failed(reply: &Value) -> Vec<String> {
+    let f = reply["failed"].as_array().into_iter().flatten();
+    f.filter_map(|x| x.as_str().map(str::to_string)).collect()
+}
+
+/// Whether `after` passes every check in `goal`, and no other check got
+/// worse than in `before`.
+pub fn better(before: &Value, after: &Value, goal: &[String]) -> bool {
+    let list = |v: &Value| v["checks"].as_array().cloned().unwrap_or_default();
+    list(before).iter().zip(&list(after)).all(|(b, a)| {
+        let size = |v: &Value| v["value"].as_f64().unwrap_or(0.0).abs();
+        a["ok"] == json!(true)
+            || (b["ok"] == json!(false)
+                && !goal.iter().any(|g| b["id"] == json!(g))
+                && size(a) <= size(b))
+    })
+}
+
+/// Adds to each fix the commands that repair its check, if they do: `after`
+/// runs them on the model and checks it again.
+pub fn offer(reply: &mut Value, repairs: &Repairs, after: &dyn Fn(&[Value]) -> Option<Value>) {
+    let before = reply.clone();
+    for c in reply["checks"].as_array_mut().into_iter().flatten() {
+        let works = |x: &&(String, Vec<Value>)| {
+            c["id"] == json!(x.0)
+                && after(&x.1).is_some_and(|a| better(&before, &a, std::slice::from_ref(&x.0)))
+        };
+        if let Some((_, commands)) = repairs.iter().find(works) {
+            let run: Vec<String> = commands.iter().map(Value::to_string).collect();
+            let text = c["fix"].as_str().unwrap_or_default();
+            c["fix"] = json!(format!("{text}. Run {}", run.join(" then ")));
+        }
+    }
+}
+
+/// Most pixels of images decoded to see that they are whole.
+const MAX_READ_TEXELS: u64 = 1 << 28;
+/// Most faces a fix names one by one.
+const MAX_FACE_IDS: usize = 100;
+
+/// Commands that give the faces without a material a new one, and only
+/// them. None when they are too many to name.
+pub fn paint_bare(s: &Session) -> Vec<Value> {
+    let mats = s.materials();
+    let mut name = "paint".to_string();
+    let mut n = 1;
+    while mats.iter().any(|m| m.name == name) {
+        n += 1;
+        name = format!("paint_{n}");
+    }
+    let mut out = Vec::new();
+    for o in s.objects().iter().filter(|o| !o.hidden) {
+        let layer = o.mesh.attr(AttrDomain::Face, MATERIAL);
+        let layer = layer.and_then(|a| a.as_i32());
+        let mut bare: Vec<usize> = o.mesh.faces().map(|f| f.index()).collect();
+        let all = bare.len();
+        bare.retain(|&f| {
+            let k = layer.and_then(|l| usize::try_from(*l.get(f)?).ok());
+            k.is_none_or(|k| k >= mats.len())
+        });
+        let mut c = json!({"op": "set_material", "object": o.name, "name": name, "color": [0.5, 0.3, 0.15]});
+        match bare.len() {
+            0 => continue,
+            n if n == all => c["target"] = json!("object"),
+            n if n <= MAX_FACE_IDS => c["faces"] = json!(bare),
+            _ => return Vec::new(),
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What a floating group is, and the commands that move it until it touches.
+fn move_group(g: &FloatingGroup) -> (String, Vec<Value>) {
+    let mut t = g.parts.first().map(place).unwrap_or_default();
+    if g.parts.len() > 1 {
+        t.push_str(&format!(" with {} parts on it", g.parts.len() - 1));
+    }
+    let Some(offset) = g
+        .offset
+        .filter(|_| g.separable || g.whole.len() == g.parts.len())
+    else {
+        return (t, Vec::new());
+    };
+    let offset = offset.map(r4);
+    let mut out: Vec<Value> = g
+        .whole
+        .iter()
+        .map(|o| json!({"op": "transform", "object": o, "target": "object", "translate": offset}))
+        .collect();
+    let mut picked: Vec<&str> = Vec::new();
+    for p in g.parts.iter().filter(|p| !g.whole.contains(&p.object)) {
+        let edge = |side: f32| -> [f64; 3] {
+            std::array::from_fn(|k| r4(p.center[k] + side * (0.5 * p.size[k] + 0.001)))
+        };
+        let mut c = json!({"op": "select", "object": p.object, "select": {"in_box": {"min": edge(-1.0), "max": edge(1.0)}}});
+        if picked.contains(&p.object.as_str()) {
+            c["mode"] = json!("add");
+        } else {
+            picked.push(&p.object);
+        }
+        out.push(c);
+    }
+    for o in picked {
+        out.push(
+            json!({"op": "transform", "object": o, "target": "selection", "translate": offset}),
+        );
+    }
+    (t, out)
 }
 
 /// `make` for each object the parts belong to, once.
@@ -180,6 +331,85 @@ fn uv_areas(m: &Mesh, sets: &[u32]) -> (f64, f64) {
     (all, bad)
 }
 
+/// The first names of a list, and how many more there are.
+fn names<S: AsRef<str>>(list: &[S]) -> String {
+    let first: Vec<&str> = list.iter().take(8).map(AsRef::as_ref).collect();
+    match list.len().saturating_sub(8) {
+        0 => first.join(", "),
+        n => format!("{} and {n} more", first.join(", ")),
+    }
+}
+
+/// How many separate parts a mesh has (vertices at one position are one),
+/// and the smallest side of the smallest one's box. A flat part has two.
+fn smallest_part(m: &Mesh) -> (usize, f64) {
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut at: HashMap<[u32; 3], usize> = HashMap::new();
+    let mut up: Vec<usize> = (0..m.positions().len()).collect();
+    for v in m.vertices() {
+        let i = v.index();
+        // + 0.0: -0 is 0.
+        let first = *at
+            .entry(m.position(v).map(|x| (x + 0.0).to_bits()))
+            .or_insert(i);
+        up[i] = first;
+    }
+    for f in m.faces() {
+        let mut first = None;
+        for v in m.face_vertices(f) {
+            let r = root(&mut up, v.index());
+            up[r] = *first.get_or_insert(r);
+        }
+    }
+    let mut boxes: HashMap<usize, ([f32; 3], [f32; 3])> = HashMap::new();
+    for f in m.faces() {
+        for v in m.face_vertices(f) {
+            let p = m.position(v);
+            let b = boxes.entry(root(&mut up, v.index())).or_insert((p, p));
+            for (k, x) in p.into_iter().enumerate() {
+                b.0[k] = b.0[k].min(x);
+                b.1[k] = b.1[k].max(x);
+            }
+        }
+    }
+    let side = |b: &([f32; 3], [f32; 3])| {
+        let e: [f64; 3] = std::array::from_fn(|k| f64::from(b.1[k]) - f64::from(b.0[k]));
+        let long = e.iter().fold(0.0, |a: f64, &x| a.max(x));
+        let e = e.iter().filter(|&&x| x > 1e-3 * long);
+        e.fold(f64::INFINITY, |a, &x| a.min(x))
+    };
+    let least = boxes.values().map(side).fold(f64::INFINITY, f64::min);
+    (boxes.len(), least)
+}
+
+/// Whether `decimate` brings the mesh down to `n` triangles and it still
+/// looks the same: no part lost, and the surface moved by little.
+fn can_simplify(m: &Mesh, n: usize) -> bool {
+    let (parts, side) = smallest_part(m);
+    let Some(b) = m.bounding_box() else {
+        return false;
+    };
+    let size = (0..3).map(|k| f64::from(b.max[k] - b.min[k]).powi(2));
+    let size = size.sum::<f64>().sqrt();
+    let mut m = m.clone();
+    let r = decimate(
+        &mut m,
+        DecimateTarget::Triangles(n),
+        &DecimateOptions::default(),
+    );
+    r.is_ok_and(|r| {
+        r.triangles_after <= n
+            && f64::from(r.max_error) * size <= MAX_SHAPE_ERROR * side
+            && smallest_part(&m).0 == parts
+    })
+}
+
 /// Positions, normals and UVs that are not finite numbers.
 fn not_finite(m: &Mesh) -> u64 {
     let bad = |v: &[f32]| u64::from(v.iter().any(|x| !x.is_finite()));
@@ -202,15 +432,38 @@ fn not_finite(m: &Mesh) -> u64 {
     n
 }
 
+/// How close parts must be to touch, as a share of the model's size and
+/// within what limits, metres.
+type Touch = (f32, f32, f32);
+const TOUCH: Touch = (0.003, 0.0005, 0.02);
+/// In a far version, which is a few hundred pixels high at most: a gap of
+/// 1% is not seen.
+const FAR_TOUCH: Touch = (0.01, 0.0005, f32::MAX);
+
 /// Checks one binary glTF. `disk`: what it takes on disk. `file_name`
 /// names a single object. The reply's `files` is null (`make` fills it).
-/// Also returns the commands behind the fixes.
+/// The fixes are words; also returns commands that may repair the model
+/// (see [`offer`]). `source`: the session those commands will run in, when it
+/// is not the file itself.
 pub fn examine(
     glb: &[u8],
     disk: u64,
     file_name: &str,
     budget: &Budget,
     far: Option<&Far>,
+    source: Option<&Session>,
+) -> CliResult<(Value, Repairs)> {
+    examine_touching(TOUCH, glb, disk, file_name, budget, far, source)
+}
+
+fn examine_touching(
+    touch: Touch,
+    glb: &[u8],
+    disk: u64,
+    file_name: &str,
+    budget: &Budget,
+    far: Option<&Far>,
+    source: Option<&Session>,
 ) -> CliResult<(Value, Repairs)> {
     let file = ModelFile {
         path: file_name.to_string(),
@@ -228,21 +481,33 @@ pub fn examine(
 
     // Cost.
     let count = |m: &Mesh| -> usize { m.faces().map(|f| m.face_degree(f).saturating_sub(2)).sum() };
-    // Every object down by the same share, with a little to spare.
-    let simplify = |share: f64| -> Vec<Value> {
-        s.objects()
-            .iter()
-            .map(|o| {
-                let n = (count(&o.mesh) as f64 * share.min(1.0) * 0.95) as u64;
-                json!({"op": "decimate", "object": o.name, "triangles": n.max(4)})
-            })
-            .collect()
+    // Every object down by the same share, with a little to spare; words
+    // when that would change how it looks.
+    let simplify = |share: f64| -> Fix {
+        let goal = |m: &Mesh| ((count(m) as f64 * share.clamp(0.0, 1.0) * 0.95) as usize).max(4);
+        let o = s.objects();
+        if o.len() <= MAX_FIX_COMMANDS && o.iter().all(|o| can_simplify(&o.mesh, goal(&o.mesh))) {
+            let commands = o
+                .iter()
+                .map(|o| json!({"op": "decimate", "object": o.name, "triangles": goal(&o.mesh)}))
+                .collect();
+            return ("use fewer segments or parts, or simplify".into(), commands);
+        }
+        let most = o.iter().max_by_key(|o| count(&o.mesh));
+        let most = most.map_or(String::new(), |o| {
+            let (n, parts) = (count(&o.mesh), smallest_part(&o.mesh).0);
+            format!(
+                ". Most are in '{}': {n} triangles in {parts} separate part(s)",
+                o.name
+            )
+        });
+        (
+            format!("make fewer parts (a lower \"count\", fewer panels), or parts with fewer segments; decimate would bend the shapes{most}"),
+            vec![],
+        )
     };
     c.most("triangles", triangles, budget.triangles, || {
-        (
-            "use fewer segments or parts, or simplify".into(),
-            simplify(budget.triangles as f64 / triangles as f64),
-        )
+        simplify(budget.triangles as f64 / triangles as f64)
     });
     let image_bytes: usize = set
         .images
@@ -256,12 +521,14 @@ pub fn examine(
         } else {
             let mesh = (disk - image_bytes as u64) as f64;
             let room = budget.bytes.saturating_sub(image_bytes as u64) as f64;
-            ("fewer triangles make it smaller".into(), simplify(room / mesh))
+            let (text, commands) = simplify(room / mesh);
+            (format!("fewer triangles make it smaller: {text}"), commands)
         }
     });
 
     // Textures.
     let mut largest = (0u64, String::new());
+    let mut seen = 0u64;
     let mut unreadable: Vec<String> = Vec::new();
     for i in &set.images {
         let Some(d) = &i.data else {
@@ -278,7 +545,19 @@ pub fn examine(
                 largest = (side, i.name.clone());
             }
         }
+        let texels = h
+            .as_ref()
+            .map_or(0, |h| u64::from(h.width) * u64::from(h.height));
+        seen = seen.saturating_add(texels);
         let r = match h {
+            _ if seen > MAX_READ_TEXELS => {
+                warnings.push(json!(format!(
+                    "image '{}' was not read: the images have more than {} million pixels in all",
+                    i.name,
+                    MAX_READ_TEXELS / 1_000_000
+                )));
+                Ok(())
+            }
             // Engines read KTX2; this tool only reads its header.
             Some(h) if h.format == ImageFormat::Ktx2 && h.width > 0 => Ok(()),
             _ => decode_image(d).map(|_| ()),
@@ -310,7 +589,9 @@ pub fn examine(
     // UVs and materials.
     let mats = s.materials();
     let (mut area, mut bad_area) = (0.0, 0.0);
-    let mut no_uv: Vec<String> = Vec::new();
+    let mut no_uv: Vec<&str> = Vec::new();
+    // Objects that show an image: new UVs would move it on every face.
+    let mut pictured: Vec<&str> = Vec::new();
     let mut bare = 0u64;
     let mut bare_objects: Vec<&str> = Vec::new();
     let mut used = vec![false; mats.len()];
@@ -348,13 +629,16 @@ pub fn examine(
                 sets.push(t.transform_uv.unwrap_or(t.uv));
             }
         }
+        if sets.len() > 1 {
+            pictured.push(&o.name);
+        }
         sets.sort_unstable();
         sets.dedup();
         let (a, b) = uv_areas(m, &sets);
         area += a;
         bad_area += b;
         if b > 0.01 * a {
-            no_uv.push(o.name.clone());
+            no_uv.push(&o.name);
         }
         let k = not_finite(m);
         if k > 0 {
@@ -370,10 +654,17 @@ pub fn examine(
         json!(0.01),
         || match no_uv.len() {
             0 => ("the model has no surface".into(), vec![]),
+            _ if no_uv.iter().any(|o| pictured.contains(o)) => (
+                format!(
+                    "this share of the surface has no UVs or squashed ones ({}), and an image is on it: unwrap before the image is made or set, or build those faces so that they have UVs (uv_unwrap now would move the image on every face of the object)",
+                    names(&no_uv)
+                ),
+                vec![],
+            ),
             _ => (
                 format!(
                     "this share of the surface has no UVs or squashed ones ({}): unwrap it",
-                    no_uv.join(", ")
+                    names(&no_uv)
                 ),
                 no_uv
                     .iter()
@@ -386,12 +677,9 @@ pub fn examine(
         (
             format!(
                 "triangles without a material (in {}): give them one",
-                bare_objects.join(", ")
+                names(&bare_objects)
             ),
-            bare_objects
-                .iter()
-                .map(|o| json!({"op": "set_material", "object": o, "name": "paint", "color": [0.5, 0.3, 0.15]}))
-                .collect(),
+            paint_bare(source.unwrap_or(&s)),
         )
     });
     let n_mats = used.iter().filter(|&&u| u).count() as u64;
@@ -418,7 +706,7 @@ pub fn examine(
             (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt()
         });
     let size = if size.is_finite() { size } else { 1.0 };
-    let r = s.part_report((size * 0.003).clamp(0.0005, 0.02), &|k| {
+    let r = s.part_report((size * touch.0).clamp(touch.1, touch.2), &|k| {
         // Leaf cards and the like: both sides drawn, or cut out by alpha.
         k.is_some_and(|k| {
             mats[k].double_sided
@@ -430,23 +718,32 @@ pub fn examine(
     });
     match &r.floating {
         Some(f) => c.most("floating", f.len() as u64, 0, || {
-            let moves = f.iter().flat_map(|p| {
-                let edge = |side: f32| -> [f64; 3] {
-                    std::array::from_fn(|k| r4(p.center[k] + side * (0.5 * p.size[k] + 0.001)))
-                };
-                [
-                    json!({"op": "select", "object": p.object, "select": {"in_box": {"min": edge(-1.0), "max": edge(1.0)}}}),
-                    json!({"op": "transform", "object": p.object, "translate": p.offset.map(r4)}),
-                ]
-            });
+            let groups: Vec<(String, Vec<Value>)> = f.iter().take(3).map(move_group).collect();
+            let mut t: Vec<&str> = groups.iter().map(|g| g.0.as_str()).collect();
+            let more = format!("and {} more groups of parts", f.len().saturating_sub(3));
+            if f.len() > 3 {
+                t.push(&more);
+            }
+            // All of them, or the check would still fail.
+            let known = f.len() <= 3 && groups.iter().all(|g| !g.1.is_empty());
             (
-                format!("nothing holds these up: {}. Move each until it touches", places(f)),
-                moves.collect(),
+                format!(
+                    "nothing holds these up: {}. Move each until it touches, or connect it",
+                    t.join("; ")
+                ),
+                if known {
+                    groups.into_iter().flat_map(|g| g.1).collect()
+                } else {
+                    vec![]
+                },
             )
         }),
         None => {
             c.skip("floating");
-            warnings.push(json!(format!("{} separate parts are too many to look for floating ones", r.parts)));
+            warnings.push(json!(format!(
+                "{} separate parts are too many to look for floating ones",
+                r.parts
+            )));
         }
     }
     let ground = (size * 0.005).max(0.005);
@@ -458,7 +755,7 @@ pub fn examine(
         || {
             let up = [0.0, r4(-r.lowest), 0.0];
             (
-                format!("the lowest point is at y = {}: move every object", r4(r.lowest)),
+                format!("the lowest point is at y = {}: move every object by {up:?}", r4(r.lowest)),
                 s.objects()
                     .iter()
                     .map(|o| json!({"op": "transform", "object": o.name, "target": "object", "translate": up}))
@@ -466,31 +763,57 @@ pub fn examine(
             )
         },
     );
+    let (flipped, open): (Vec<PartIssue>, Vec<PartIssue>) =
+        r.open.iter().cloned().partition(|p| p.flipped);
+    let mut close = per_object(
+        &flipped,
+        |o| json!({"op": "recalculate_normals", "object": o}),
+    );
+    close.extend(per_object(&open, |o| json!({"op": "fill", "object": o})));
     c.most("open_surfaces", r.open.len() as u64, 0, || {
-        (
-            format!("holes show the inside: {}. Close them (thin sheets: solidify them, or make their material double-sided)", places(&r.open)),
-            [
-                // The new faces have no UVs yet.
-                per_object(&r.open, |o| json!({"op": "fill", "object": o})),
-                per_object(&r.open, |o| json!({"op": "uv_unwrap", "object": o})),
-            ]
-            .concat(),
-        )
+        let mut t = Vec::new();
+        if !open.is_empty() {
+            t.push(format!("holes show the inside: {}. Close them (thin sheets: solidify them, or make their material double-sided)", places(&open)));
+            if open.iter().any(|p| pictured.contains(&p.object.as_str())) {
+                t.push("If no command follows, do it before the image is made or set: new UVs now would move the image on every face".into());
+            }
+        }
+        if !flipped.is_empty() {
+            t.push(format!("some faces are turned against their neighbours: {}. Turn them round", places(&flipped)));
+        }
+        (t.join(". "), close.clone())
     });
-    c.most("inside_out", r.inside_out.len() as u64, 0, || {
-        (
-            format!("faces point inwards: {}. Turn them", places(&r.inside_out)),
-            per_object(
-                &r.inside_out,
-                |o| json!({"op": "recalculate_normals", "object": o}),
-            ),
-        )
-    });
+    // `fill` gives the new faces the UVs around them. Where that squashes
+    // them, the object is unwrapped again, unless an image is on it.
+    if !open.is_empty() && !open.iter().any(|p| pictured.contains(&p.object.as_str())) {
+        close.extend(per_object(
+            &open,
+            |o| json!({"op": "uv_unwrap", "object": o}),
+        ));
+        if close.len() <= MAX_FIX_COMMANDS {
+            c.repairs.push(("open_surfaces".into(), close));
+        }
+    }
+    match &r.inside_out {
+        Some(i) => c.most("inside_out", i.len() as u64, 0, || {
+            (
+                format!("faces point inwards: {}. Turn them", places(i)),
+                per_object(i, |o| json!({"op": "recalculate_normals", "object": o})),
+            )
+        }),
+        None => {
+            c.skip("inside_out");
+            warnings.push(json!(format!(
+                "{} separate parts are too many to look for inside-out ones",
+                r.parts
+            )));
+        }
+    }
     c.most("finite", nan, 0, || {
         (
             format!(
                 "numbers that are not finite (NaN) in {}: rebuild it",
-                nan_objects.join(", ")
+                names(&nan_objects)
             ),
             vec![],
         )
@@ -536,9 +859,28 @@ pub fn examine(
         }
     }
     match far {
-        Some(f) => c.most("far_triangles", f.triangles, f.target, || {
-            ("the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified".into(), vec![])
-        }),
+        Some(f) => {
+            // What it breaks that the model itself does not.
+            let lost: Vec<&str> = f
+                .broken
+                .iter()
+                .filter(|(id, _)| {
+                    c.list
+                        .iter()
+                        .any(|x| x["id"] == json!(id) && x["ok"] == json!(true))
+                })
+                .map(|x| x.1.as_str())
+                .collect();
+            let ok = f.triangles <= f.target && lost.is_empty();
+            c.add("far_triangles", ok, json!(f.triangles), json!(f.target), || {
+                let t = if lost.is_empty() {
+                    "the far version could not be made this simple without losing parts: build the model from fewer separate parts, or with rounder shapes that can be simplified".to_string()
+                } else {
+                    format!("made this simple, the far version breaks: {}. Build the model from fewer or thicker parts", lost.join("; "))
+                };
+                (t, vec![])
+            })
+        }
         None => c.skip("far_triangles"),
     }
 
@@ -648,5 +990,25 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
             }
         }
     };
-    Ok(finish(examine(&glb, disk, &name, budget, None)?.0))
+    let (mut reply, repairs) = examine(&glb, disk, &name, budget, None, None)?;
+    // Runs a fix on the file as `apply --in` would, and checks the result.
+    let after = |fix: &[Value]| -> Option<Value> {
+        let file = ModelFile {
+            path: name.clone(),
+            format: Format::Glb,
+            bytes: glb.clone(),
+        };
+        let mut s = Session::new();
+        crate::limits::apply(&mut s, Some(u64::MAX), Some(u64::MAX));
+        load::load_into(&mut s, &file, &name).ok()?;
+        let r = run::apply_reply(&mut s, &json!(fix)).ok()?;
+        if r["ok"] != json!(true) {
+            return None;
+        }
+        let glb = run::export_glb(&mut s).ok()?.0;
+        let n = glb.len() as u64;
+        Some(examine(&glb, n, &name, budget, None, None).ok()?.0)
+    };
+    offer(&mut reply, &repairs, &after);
+    Ok(finish(reply))
 }
