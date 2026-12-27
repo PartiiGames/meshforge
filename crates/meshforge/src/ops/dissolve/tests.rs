@@ -303,3 +303,181 @@ fn half_the_corners_of_a_huge_ngon_dissolve_in_linear_time() {
     assert_eq!(m.num_vertices(), 25_000);
     assert!(took.as_secs_f64() < 5.0, "dissolve_verts took {took:?}");
 }
+
+/// Counts measured on Blender 5.0.1 (Dissolve Vertices on a 4 x 4 grid).
+#[test]
+fn boundary_vertices_dissolve() {
+    use crate::attr::{AttrDomain, UV0};
+    for (vs, want) in [
+        (vec![2u32], (24, 38, 15)),
+        (vec![1, 3], (23, 36, 14)),
+        (vec![1, 2, 3], (22, 34, 13)),
+        (vec![0], (24, 39, 16)),
+        (vec![0, 1], (23, 37, 15)),
+        (vec![0, 1, 2, 3, 4], (20, 32, 13)),
+    ] {
+        let mut m = Mesh::grid(4, 4, 4.0, 4.0);
+        let at = |m: &Mesh| -> Vec<([u32; 3], [f32; 2])> {
+            let uv = m.attr(AttrDomain::Corner, UV0).unwrap().as_vec2().unwrap();
+            let mut v: Vec<_> = m
+                .faces()
+                .flat_map(|f| m.face_halfedges(f).collect::<Vec<_>>())
+                .map(|h| {
+                    (
+                        m.position(m.from_vertex(h)).map(f32::to_bits),
+                        uv[h.index()],
+                    )
+                })
+                .collect();
+            v.sort_by_key(|a| a.0);
+            v.dedup();
+            v
+        };
+        let before = at(&m);
+        let seam = m.find_halfedge(VertId(4), VertId(9)).unwrap().edge();
+        m.set_seam(seam, true);
+        let ids: Vec<VertId> = vs.iter().map(|&v| VertId(v)).collect();
+        let r = dissolve_verts(&mut m, &ids);
+        m.validate().unwrap();
+        assert_eq!(
+            (m.num_vertices(), m.num_edges(), m.num_faces()),
+            want,
+            "{vs:?}"
+        );
+        assert_eq!((r.removed_vertices, r.skipped), (vs.len(), 0), "{vs:?}");
+        // Every corner left has the UV its place had (one per vertex here).
+        for x in at(&m) {
+            assert!(before.contains(&x), "{vs:?}: {x:?}");
+        }
+        if !vs.contains(&4) {
+            assert_eq!(m.edges().filter(|&e| m.is_seam(e)).count(), 1, "{vs:?}");
+        }
+    }
+    // Two fans touching at one vertex: it stays.
+    let mut m = Mesh::grid(2, 2, 2.0, 2.0);
+    m.delete_face(FaceId(0), false).unwrap();
+    m.delete_face(FaceId(3), false).unwrap();
+    let before = m.clone();
+    let r = dissolve_verts(&mut m, &[VertId(4)]);
+    assert_eq!((r.skipped, m), (1, before));
+}
+
+#[test]
+fn limited_dissolve_delimits() {
+    use crate::attr::{AttrData, AttrDomain, MATERIAL, SHARP_FACE, UV0};
+    let base = Mesh::grid(4, 4, 4.0, 4.0);
+    let a = 0.1;
+    let run = |m: &Mesh, d: Delimit| {
+        let mut m = m.clone();
+        let r = limited_dissolve_with(&mut m, a, &d);
+        m.validate().unwrap();
+        assert!(!r.faces.is_empty());
+        (m.num_faces(), m.num_vertices(), m)
+    };
+    let none = Delimit::default();
+    let all = Delimit {
+        material: true,
+        seam: true,
+        sharp: true,
+        uv: true,
+    };
+    assert_eq!(run(&base, none).0, 1);
+    assert_eq!(run(&base, all).0, 1, "nothing to keep");
+    // Left and right halves differ; the middle line is x = 0 (vertex 2, ..).
+    let right = |m: &Mesh, f: FaceId| m.face_centroid(f)[0] > 0.0;
+    let mid: Vec<_> = (0..4)
+        .map(|j| {
+            base.find_halfedge(VertId(2 + 5 * j), VertId(7 + 5 * j))
+                .unwrap()
+                .edge()
+        })
+        .collect();
+    let ints = |m: &Mesh, name: &str| {
+        let mut m = m.clone();
+        let v = (0..m.face_slots() as u32)
+            .map(|f| right(&m, FaceId(f)) as i32)
+            .collect();
+        m.set_attr(AttrDomain::Face, name, AttrData::I32(v))
+            .unwrap();
+        m
+    };
+    let mat = ints(&base, MATERIAL);
+    let flat = ints(&base, SHARP_FACE);
+    let (mut seam, mut sharp) = (base.clone(), base.clone());
+    for &e in &mid {
+        seam.set_seam(e, true);
+        sharp.set_sharp(e, true);
+    }
+    let mut uv = base.clone();
+    let hs: Vec<_> = uv
+        .faces()
+        .filter(|&f| right(&uv, f))
+        .flat_map(|f| uv.face_halfedges(f).collect::<Vec<_>>())
+        .collect();
+    for h in hs {
+        uv.attr_mut(AttrDomain::Corner, UV0)
+            .unwrap()
+            .as_vec2_mut()
+            .unwrap()[h.index()][0] += 3.0;
+    }
+    for (m, d) in [
+        (
+            &mat,
+            Delimit {
+                material: true,
+                ..none
+            },
+        ),
+        (&seam, Delimit { seam: true, ..none }),
+        (
+            &sharp,
+            Delimit {
+                sharp: true,
+                ..none
+            },
+        ),
+        (
+            &flat,
+            Delimit {
+                sharp: true,
+                ..none
+            },
+        ),
+        (&uv, Delimit { uv: true, ..none }),
+    ] {
+        assert_eq!(run(m, none).0, 1, "{d:?}");
+        let (f, v, out) = run(m, d);
+        // Two halves sharing the middle line: its two ends stay corners.
+        assert_eq!((f, v), (2, 6), "{d:?}");
+        assert!(out.find_halfedge(VertId(2), VertId(22)).is_some(), "{d:?}");
+        assert_eq!(run(m, all).0, 2);
+    }
+    // The UVs of the halves are what they were at the corners.
+    let (_, _, out) = run(&uv, Delimit { uv: true, ..none });
+    let l = out
+        .attr(AttrDomain::Corner, UV0)
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    for f in out.faces() {
+        for h in out.face_halfedges(f) {
+            let p = out.position(out.from_vertex(h));
+            let u = [
+                (p[0] + 2.0) / 4.0 + if right(&out, f) { 3.0 } else { 0.0 },
+                1.0 - (p[2] + 2.0) / 4.0,
+            ];
+            let w = l[h.index()];
+            assert!((u[0] - w[0]).abs() < 1e-6, "{p:?}: {w:?}");
+        }
+    }
+    // A seam that turns a corner keeps the corner; one that stops inside a
+    // region has nothing to keep (its edges lie inside one face's reach).
+    let mut turn = base.clone();
+    for (x, y) in [(2, 7), (7, 12), (12, 13), (13, 14)] {
+        let e = turn.find_halfedge(VertId(x), VertId(y)).unwrap().edge();
+        turn.set_seam(e, true);
+    }
+    let (f, v, out) = run(&turn, Delimit { seam: true, ..none });
+    assert_eq!((f, v), (2, 7));
+    assert!(out.is_vertex_alive(VertId(12)));
+}

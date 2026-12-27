@@ -154,6 +154,10 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#hair_fur">hair_fur</a></li>
 <li class="l3"><a href="#texture-groom-maps">Texture groom maps</a></li>
 <li class="l3"><a href="#bisect">bisect</a></li>
+<li class="l3"><a href="#edge_slide">edge_slide</a></li>
+<li class="l3"><a href="#vertex_slide">vertex_slide</a></li>
+<li class="l3"><a href="#knife">knife</a></li>
+<li class="l3"><a href="#knife_project">knife_project</a></li>
 <li class="l3"><a href="#bridge">bridge</a></li>
 <li class="l3"><a href="#fill">fill</a></li>
 <li class="l3"><a href="#grid_fill">grid_fill</a></li>
@@ -596,7 +600,20 @@ area; use 0.001 to flatten).</p>
 <pre><code>{"op":"transform","object":"box","translate":[0,0.5,0]}</code></pre>
 <pre><code>{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}</code></pre>
 <pre><code>{"op":"transform","object":"box","faces":[3],"scale":0.5}</code></pre>
-<p>Result adds <code>moved_vertices</code>.</p>
+<p><code>proportional</code> (Blender's Proportional Editing) takes the vertices around
+along: <code>{"radius":r}</code> (default 1) with <code>falloff</code> <code>smooth</code> (default), <code>sphere</code>, <code>root</code>,
+<code>inverse_square</code>, <code>sharp</code>, <code>linear</code> or <code>constant</code>. A vertex at distance
+<code>d &lt; r</code> from the nearest chosen vertex gets the falloff at <code>1 - d/r</code> as its
+share of the scale, the angle and the translation. The distance is a
+straight line; with <code>"connected":true</code> it runs along the surface, so parts
+that are near but not joined stay (the way over the faces, not along the
+edges: on flat ground both distances agree).</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"dune","nx":12,"ny":12,"size_x":4,"size_y":4},
+  {"op":"transform","object":"dune","vertices":[84],"translate":[0,0,0.6],"proportional":{"radius":1.5}}
+]</code></pre>
+<p>Result adds <code>moved_vertices</code>. Errors: <code>invalid_argument</code> for a
+<code>proportional.radius</code> that is not above 0.</p>
 <h3 id="extrude">extrude</h3>
 <p>Region-extrudes faces (default: the face selection) along their normals by
 <code>distance</code> (negative = inwards). Selects the extruded caps. Selecting
@@ -4026,6 +4043,83 @@ without exactly one cleared side (nothing filled), faces too far from flat
 to split, and cut loops that could not be filled.
 Errors: <code>invalid_argument</code> for a zero or non-finite <code>normal</code>, a <code>point</code>
 outside ±1e9, or a <code>threshold</code> outside 0..=1e9.</p>
+<h3 id="edge_slide">edge_slide</h3>
+<p>Slides edges along the edges beside them without changing the topology,
+like Blender's Edge Slide. <code>edges</code> (vertex-id pairs; default the
+selection's edges, for a face selection its border) form chains or closed
+loops, at most two edges at a vertex. <code>factor</code> 1 takes the chain onto the
+neighbour loop on the positive side, -1 onto the one on the other side,
+0.5 half way. The positive side is the one towards <code>toward</code>; without it,
+left of the first edge seen from outside. <code>even</code> keeps one distance to
+the positive neighbour (<code>flipped</code>: the negative one), so the chain takes
+that loop's shape. <code>clamp</code> (default true) stops at the neighbours.
+UVs, colours, skin weights and shape keys stay where they are on the
+surface (<code>correct_uv</code>, default true), on each side of a UV seam by itself.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"panel","nx":4,"ny":4,"size_x":4,"size_y":4},
+  {"op":"edge_slide","object":"panel","edges":[[2,7],[7,12],[12,17],[17,22]],"factor":0.5,"toward":[1,0,0]}
+]</code></pre>
+<p>Result adds <code>moved_vertices</code>. Warnings: vertices with no face on that side
+(they stay). Errors: <code>invalid_argument</code> for <code>edges</code> (none, or more than two
+at a vertex), <code>factor</code> (outside ±1000), <code>toward</code> (zero) and <code>flipped</code>
+without <code>even</code>; <code>edge_not_found</code>.</p>
+<h3 id="vertex_slide">vertex_slide</h3>
+<p>Slides vertices along one of their edges, like Blender's Vertex Slide.
+Either <code>vertices</code> (default the selection's) with <code>toward</code>: each takes its
+edge pointing most that way; or <code>edges</code> as <code>[vertex, end]</code> pairs. <code>factor</code>
+0.5 goes half way to the edge's other end. <code>even</code> moves every vertex the
+same distance (<code>factor</code> times the first one's edge length); <code>clamp</code> and
+<code>correct_uv</code> as in <code>edge_slide</code>. An end that slides too does not matter:
+every vertex goes along its edge as it was.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"wedge"},
+  {"op":"vertex_slide","object":"wedge","edges":[[2,0],[6,4]],"factor":0.3}
+]</code></pre>
+<p>Result adds <code>moved_vertices</code>. Errors: <code>invalid_argument</code> for <code>vertices</code> or
+<code>toward</code> (missing, or given with <code>edges</code>), <code>edges</code> (a vertex with two
+ends) and <code>factor</code>; <code>edge_not_found</code>.</p>
+<h3 id="knife">knife</h3>
+<p>Cuts faces along a line of points, like Blender's Knife. Without
+<code>direction</code> the line runs over the surface: every point is moved to the
+nearest surface point, and between two points the cut goes straight on
+over the faces. With <code>direction</code> the line is projected as if drawn in that
+view, onto the visible faces, or with <code>"through":true</code> onto every layer.
+Crossed edges are split and crossed faces divided; the line may pass
+through vertices, run along edges, turn inside faces and cross itself
+(<code>threshold</code>: how close counts as on; default 5 millionths of the size).
+An end inside a face is trimmed back to the last crossing; with
+<code>"ends":"extend"</code> it is carried straight on to the face's outline, and
+with <code>"join"</code> it stays where it is, joined to the outline by a helper edge.
+<code>closed</code> joins the last point to the first and selects the faces inside
+(over the surface: the smaller side). A closed line inside one face cuts
+a hole in it, joined to the face's outline by helper edges, since a face
+has one outline. New vertices interpolate UVs, weights and shape keys;
+faces keep their material.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"crate"},
+  {"op":"knife","object":"crate","points":[[-0.2,0.5,-0.2],[0.2,0.5,-0.2],[0,0.5,0.2]],"closed":true}
+]</code></pre>
+<pre><code>{"op":"knife","object":"crate","points":[[-1,0.1,0],[1,0.2,0]],"direction":[0,0,-1],"through":true}</code></pre>
+<p>Result: <code>edges</code> along the line (new and existing), <code>new_vertices</code>,
+<code>new_faces</code>. Warnings: nothing cut, loose ends trimmed, faces that could
+not be cut. Errors: <code>invalid_argument</code> for <code>points</code> (fewer than 2, 3 when
+closed, over 65536, or a way over the surface that runs into an open
+border), <code>direction</code> (zero), <code>through</code> without <code>direction</code>, <code>threshold</code>.</p>
+<h3 id="knife_project">knife_project</h3>
+<p>Cuts an object along another object's outline seen along <code>direction</code>,
+like Blender's Knife Project: an open cutter's border edges, a closed
+one's silhouette. <code>through</code> cuts every layer instead of only the visible
+one. The faces inside the outline are selected (ready to extrude, tag or
+delete) and the cutter stays.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"door","size":[1,2,0.1]},
+  {"op":"create_primitive","kind":"cylinder","name":"window","radius":0.3,"height":1,"segments":24},
+  {"op":"transform","object":"window","target":"object","rotate_deg":[90,0,0]},
+  {"op":"knife_project","object":"door","cutter":"window","direction":[0,0,-1],"through":true}
+]</code></pre>
+<p>Result as for <code>knife</code>. Errors: <code>object_not_found</code>; <code>invalid_argument</code> for
+<code>cutter</code> (the object itself, or nothing to see from there), <code>direction</code>
+and <code>threshold</code>.</p>
 <h3 id="bridge">bridge</h3>
 <p>Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (<code>"loops":[a, b]</code>), or leave
@@ -4038,12 +4132,22 @@ Loops does with faces selected (a tunnel through a box, a handle). The band is o
 like the faces beside the first loop, so a tube cut in two closes again
 with outward normals. Loops with the same vertex count get quads, paired at
 the rotation with the least summed distance (<code>twist</code> shifts it); <code>cuts</code>
-adds that many rings between them, by straight interpolation. Loops of
-different sizes are zipped by arc length into quads and triangles (no
-cuts). The band is selected. Its corners take the UVs (and other corner
+adds that many rings between them. Loops of different sizes are zipped by
+arc length into triangles (quads between cut rings). The band is selected. Its corners take the UVs (and other corner
 values) of the faces beside the loops, edge by edge, so each side of a UV
 seam keeps its own; corners on cut rings interpolate between the two
 loops'.</p>
+<p><code>chains</code> joins two open runs of border edges instead of whole loops, each
+given by its two end vertices (the shorter way round), or by more of its
+vertices in order to say which way. <code>interpolation</code> shapes the cut rings:
+<code>linear</code> (default) is straight, <code>path</code> leaves each loop along its axis (an
+elbow between two pipe ends), <code>surface</code> goes on in the direction of the
+faces beside the loops; <code>smoothness</code> (default 1: circular arcs where they
+fit) sets how far they swing. <code>profile</code> grows the rings by that share of
+their size in the middle (0.5: half as big again; below 0 pinches them),
+rising as <code>profile_shape</code> says (the falloffs of <code>transform</code>'s
+<code>proportional</code>). <code>"merge":true</code> welds the two loops (equal vertex counts)
+instead, at <code>merge_at</code> (default 0.5: half way; 0 the first, 1 the second).</p>
 <pre><code>[
   {"op":"create_primitive","kind":"cylinder","name":"cuff","capped":false},
   {"op":"bridge","object":"cuff","cuts":3}
@@ -4058,12 +4162,18 @@ loops'.</p>
   {"op":"select","object":"block","select":{"in_box":{"min":[-0.4,-5,-0.4],"max":[0.4,5,0.4]}}},
   {"op":"bridge","object":"block","cuts":2}
 ]</code></pre>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"belt","nx":6,"ny":2,"size_x":6,"size_y":2},
+  {"op":"bridge","object":"belt","chains":[[0,14],[6,20]],"cuts":6,"interpolation":"surface"}
+]</code></pre>
 <p>Errors: <code>invalid_argument</code> for <code>loops</code> (a vertex not on an open loop, both
 on one loop, or neither loops nor a face selection while the object has
 other than two open loops), <code>faces</code> (given with <code>loops</code>; not two regions;
 a region touching an open edge, ringing a hole or touching itself) and
-<code>cuts</code> (above 64, or with loops of different sizes); <code>face_not_found</code>
-for a face id that is not alive.</p>
+<code>cuts</code> (above 64, or with <code>merge</code>), <code>chains</code> (fewer than two vertices, not
+on one border, out of order or a whole loop; with <code>twist</code>), <code>merge</code> (loops
+of different sizes), <code>merge_at</code>, <code>smoothness</code> and <code>profile</code>;
+<code>face_not_found</code> for a face id that is not alive.</p>
 <h3 id="fill">fill</h3>
 <p>Closes open boundary loops with faces, like Blender's Make Face (one
 n-gon per loop, the default) or Fill (<code>"mode":"triangles"</code>, with <code>beauty</code>,
@@ -4126,7 +4236,8 @@ becomes one face over the group's outline; inner vertices go.</li>
 <li><code>edges</code> (vertex-id pairs): the faces on both sides of each edge merge.</li>
 <li><code>vertices</code> (default when the selection is vertices): the faces around
 each vertex merge into one face without it; a vertex with only two
-edges is taken out of its faces' outlines instead (its edges join).</li>
+edges is taken out of its faces' outlines instead (its edges join). On
+an open border the border then runs straight past it.</li>
 </ul>
 <p>What happens to the layers: a merged face keeps the corners of the
 outline it is made of, so UVs, corner colours and custom normals stay as
@@ -4139,8 +4250,8 @@ theirs (shape-key offsets included). Where a two-edge vertex goes, its
 two edges join into one, which is a marked UV seam (a sharp edge) when
 both were; sharp edges that remain stay sharp. Merged faces are selected. A group
 whose outline is not a single
-loop (a ring around a hole) and boundary vertices are left as they were,
-with a warning.</p>
+loop (a ring around a hole) and vertices where separate groups of faces
+touch are left as they were, with a warning.</p>
 <pre><code>[
   {"op":"create_primitive","kind":"grid","name":"floor","nx":4,"ny":4,"size_x":4,"size_y":4},
   {"op":"dissolve","object":"floor","faces":[5,6,9,10]}
@@ -4155,12 +4266,23 @@ line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
 faces. Open boundary edges are never dissolved (Blender's "All
 Boundaries" off); straight two-edge vertices go wherever they are, on
-open boundaries too. Layers are kept as <code>dissolve</code> keeps them.</p>
+open boundaries too. Layers are kept as <code>dissolve</code> keeps them. <code>delimit</code>
+lists borders to keep: <code>material</code>, <code>seam</code>, <code>sharp</code> (sharp edges and the
+borders of flat-shaded faces), <code>uv</code> (where UVs or colours differ between
+the two sides); a straight vertex where such a border ends, or where a UV
+border bends, stays too. <code>normal</code> is accepted and always holds: faces
+that share an edge here always agree on their outside.</p>
 <pre><code>[
   {"op":"create_primitive","kind":"grid","name":"slab","nx":8,"ny":8,"size_x":2,"size_y":2},
   {"op":"limited_dissolve","object":"slab","angle_deg":5}
 ]</code></pre>
-<p>Errors: <code>invalid_argument</code> for an <code>angle_deg</code> outside 0..=180.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"mosaic","nx":4,"ny":4,"size_x":2,"size_y":2},
+  {"op":"mark_seam","object":"mosaic","edges":[[2,7],[7,12],[12,17],[17,22]]},
+  {"op":"limited_dissolve","object":"mosaic","delimit":["seam","material"]}
+]</code></pre>
+<p>Errors: <code>invalid_argument</code> for an <code>angle_deg</code> outside 0..=180; <code>bad_json</code>
+for an unknown <code>delimit</code> name.</p>
 <h2 id="batches">Batches</h2>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"a"},

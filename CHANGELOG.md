@@ -13,6 +13,28 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Edge slide and vertex slide** (`edge_slide`, `vertex_slide`;
+  `ops::{edge_slide, vertex_slide}`): slide chains, loops or single
+  vertices along the edges beside them with factor, even, flipped and
+  clamp; UVs, colours, weights and shape keys stay in place on the surface.
+- **Proportional editing** (`transform` with `proportional`;
+  `ops::{proportional_weights, proportional_transform, Falloff}`): radius,
+  seven falloffs, and connected-only distance measured over the surface.
+- **Knife and knife project** (`knife`, `knife_project`;
+  `ops::{knife_surface, knife_project, knife_project_mesh}`): cut faces
+  along a line over the surface or projected along a direction, or along
+  another object's outline; through vertices, along edges, ending inside
+  faces (trimmed or extended), visible faces only or the whole mesh.
+- **Bridge**: open edge chains (`chains`), curved bands (`interpolation`
+  path or surface with `smoothness`), `profile`, `merge`, and cuts between
+  loops of different sizes. `ops::BridgeOptions` has new fields (use
+  `..Default::default()`) and no longer implements `Eq`; `BridgeError`
+  has new variants.
+- **Dissolve**: `dissolve` now takes out vertices on open borders with
+  three or more edges (it skipped them), and `limited_dissolve` takes
+  `delimit` (normal, material, seam, sharp, uv;
+  `ops::limited_dissolve_with`).
+
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

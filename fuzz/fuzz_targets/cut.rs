@@ -155,6 +155,7 @@ fuzz_target!(|data: &[u8]| {
                         let o = BridgeOptions {
                             cuts: b.below(4) as u32,
                             twist: b.below(5) as i32 - 2,
+                            ..Default::default()
                         };
                         let (na, nb) = (
                             m.loop_halfedges(loops[0]).count(),
@@ -210,6 +211,7 @@ fuzz_target!(|data: &[u8]| {
                     let o = BridgeOptions {
                         cuts: b.below(3) as u32,
                         twist: b.below(5) as i32 - 2,
+                        ..Default::default()
                     };
                     let pred = predict_bridge_faces_regions(&m, &fs, o.cuts);
                     let snapshot = m.num_faces();

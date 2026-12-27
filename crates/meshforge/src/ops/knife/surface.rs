@@ -1,0 +1,370 @@
+//! Lines over the surface: from point to point, face by face.
+
+use super::super::poly2::{lerp2, nearest_on_seg, point_in_polygon, P2};
+use super::arrange::{edge_point, Frame};
+use super::{End, KnifeError, Piece};
+use crate::handles::{EdgeId, FaceId, VertId};
+use crate::math::Point3;
+use crate::mesh::{Mesh, NONE};
+use crate::weights::bvh::Bvh;
+
+type V = [f64; 3];
+
+fn vsub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn vdot(a: V, b: V) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn vcross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn vlen(a: V) -> f64 {
+    vdot(a, a).sqrt()
+}
+fn unit(a: V) -> V {
+    let l = vlen(a);
+    if l > 1e-300 {
+        a.map(|x| x / l)
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// A point on the surface.
+#[derive(Clone, Copy)]
+struct Loc {
+    end: End,
+    pos: V,
+    /// The face it lies in ([`End::Inside`]).
+    face: u32,
+}
+
+fn normal(mesh: &Mesh, f: u32) -> V {
+    unit(mesh.face_newell(FaceId(f)).map(|x| x as f64))
+}
+
+/// The faces at a point.
+fn faces_at(mesh: &Mesh, l: &Loc, out: &mut Vec<u32>) {
+    out.clear();
+    match l.end {
+        End::Inside { .. } => out.push(l.face),
+        End::Edge { e, .. } => {
+            for h in [2 * e as usize, 2 * e as usize + 1] {
+                if mesh.he[h].face != NONE {
+                    out.push(mesh.he[h].face);
+                }
+            }
+        }
+        End::Vert(v) => out.extend(mesh.vertex_faces(VertId(v)).map(|f| f.0)),
+    }
+}
+
+fn same(a: &End, b: &End, len: f64, thr: f64) -> bool {
+    match (a, b) {
+        (End::Vert(x), End::Vert(y)) => x == y,
+        (End::Edge { e: x, t: s }, End::Edge { e: y, t }) => x == y && (s - t).abs() * len <= thr,
+        (End::Inside { key: x, .. }, End::Inside { key: y, .. }) => x == y,
+        _ => false,
+    }
+}
+
+/// The pieces of the line through `points`.
+pub(super) fn pieces(
+    mesh: &Mesh,
+    points: &[Point3],
+    closed: bool,
+    thr: f64,
+) -> Result<Vec<Piece>, KnifeError> {
+    let tris = mesh.triangulate();
+    let ids: Vec<[u32; 3]> = tris
+        .iter()
+        .map(|t| t.map(|h| mesh.he[h.index()].from))
+        .collect();
+    let bvh = Bvh::new(mesh.positions(), &ids);
+    let mut locs: Vec<Loc> = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        let hit = bvh
+            .closest_point_f64(p, f32::INFINITY)
+            .ok_or(KnifeError::NoFaces)?;
+        let face = mesh.he[tris[hit.tri as usize][0].index()].face;
+        locs.push(locate(
+            mesh,
+            face,
+            hit.point.map(|x| x as f64),
+            i as u32,
+            thr,
+        ));
+    }
+    drop(bvh);
+    let mut out = Vec::new();
+    let n = locs.len();
+    for i in 0..if closed { n } else { n - 1 } {
+        walk(mesh, &locs[i], &locs[(i + 1) % n], thr, &mut out).ok_or(KnifeError::OffSurface(i))?;
+    }
+    Ok(out)
+}
+
+/// The vertex, edge or inside of `face` at `pos`.
+fn locate(mesh: &Mesh, face: u32, pos: V, key: u32, thr: f64) -> Loc {
+    let mut edge: Option<(f64, u32, f64)> = None;
+    for h in mesh.face_halfedges(FaceId(face)) {
+        let v = mesh.he[h.index()].from;
+        let p = mesh.pos[v as usize].map(|x| x as f64);
+        if vlen(vsub(p, pos)) <= thr {
+            return Loc {
+                end: End::Vert(v),
+                pos: p,
+                face,
+            };
+        }
+        let e = h.0 >> 1;
+        let (a, b) = (edge_point(mesh, e, 0.0), edge_point(mesh, e, 1.0));
+        let d = vsub(b, a);
+        let t = (vdot(vsub(pos, a), d) / vdot(d, d).max(1e-300)).clamp(0.0, 1.0);
+        let far = vlen(vsub(edge_point(mesh, e, t), pos));
+        if far <= thr && edge.is_none_or(|x| far < x.0) {
+            edge = Some((far, e, t));
+        }
+    }
+    match edge {
+        Some((_, e, t)) => Loc {
+            end: End::Edge { e, t },
+            pos: edge_point(mesh, e, t),
+            face,
+        },
+        None => Loc {
+            end: End::Inside { key, pos },
+            pos,
+            face,
+        },
+    }
+}
+
+/// One step through a face: where it ends and whether it ran along the
+/// outline.
+struct Step {
+    to: Loc,
+    along: bool,
+    dir: V,
+    arrived: bool,
+}
+
+/// Follows the plane through `p` and `q` that stands on the surface from
+/// `p` to `q`.
+fn walk(mesh: &Mesh, p: &Loc, q: &Loc, thr: f64, out: &mut Vec<Piece>) -> Option<()> {
+    let span = vsub(q.pos, p.pos);
+    if vlen(span) <= thr {
+        return Some(());
+    }
+    let mut fs = Vec::new();
+    let mut n = [0.0; 3];
+    for l in [p, q] {
+        faces_at(mesh, l, &mut fs);
+        let mut s = [0.0; 3];
+        for &f in &fs {
+            let m = normal(mesh, f);
+            s = [s[0] + m[0], s[1] + m[1], s[2] + m[2]];
+        }
+        let s = unit(s);
+        n = [n[0] + s[0], n[1] + s[1], n[2] + s[2]];
+    }
+    let dir = unit(span);
+    let mut plane = vcross(dir, n);
+    if vlen(plane) <= 1e-6 {
+        faces_at(mesh, p, &mut fs);
+        plane = vcross(dir, normal(mesh, fs[0]));
+    }
+    if vlen(plane) <= 1e-6 {
+        return None;
+    }
+    let plane = unit(plane);
+    let mut goal = Vec::new();
+    faces_at(mesh, q, &mut goal);
+    let mut at = *p;
+    let mut heading = dir;
+    let mut last = NONE;
+    for _ in 0..4 * mesh.num_faces() + 16 {
+        faces_at(mesh, &at, &mut fs);
+        let mut best: Option<(f64, u32, Step)> = None;
+        for &f in &fs {
+            if f == last {
+                continue;
+            }
+            let goal = goal.contains(&f).then_some(q);
+            let Some(s) = step(mesh, f, &at, p.pos, plane, goal, thr) else {
+                continue;
+            };
+            let d = vdot(s.dir, heading) + if s.arrived { 2.0 } else { 0.0 };
+            if best.as_ref().is_none_or(|b| d > b.0) {
+                best = Some((d, f, s));
+            }
+        }
+        let (_, f, s) = best?;
+        out.push(Piece {
+            face: f,
+            a: at.end,
+            b: s.to.end,
+            along: s.along,
+        });
+        if s.arrived {
+            return Some(());
+        }
+        at = s.to;
+        heading = s.dir;
+        last = if s.along { NONE } else { f };
+    }
+    None
+}
+
+/// From `at`, on through face `f` in `plane` (through `o`) to where the
+/// plane leaves the face or, if `goal` lies on the way, to it. `None` if the
+/// plane does not lead into the face from there.
+fn step(
+    mesh: &Mesh,
+    f: u32,
+    at: &Loc,
+    o: V,
+    plane: V,
+    goal: Option<&Loc>,
+    thr: f64,
+) -> Option<Step> {
+    let frame = Frame::of(mesh, f)?;
+    let dir = vcross(normal(mesh, f), plane);
+    if vlen(dir) <= 1e-6 {
+        return None;
+    }
+    let dir = unit(dir);
+    let hs: Vec<u32> = mesh.face_halfedges(FaceId(f)).map(|h| h.0).collect();
+    let n = hs.len();
+    let vs: Vec<u32> = hs.iter().map(|&h| mesh.he[h as usize].from).collect();
+    let ps: Vec<V> = vs
+        .iter()
+        .map(|&v| mesh.pos[v as usize].map(|x| x as f64))
+        .collect();
+    let side: Vec<f64> = ps
+        .iter()
+        .map(|&p| {
+            let d = vdot(vsub(p, o), plane);
+            if d.abs() <= thr {
+                0.0
+            } else {
+                d
+            }
+        })
+        .collect();
+    let poly: Vec<P2> = ps.iter().map(|&p| frame.p(p)).collect();
+    let mut hits: Vec<(f64, Loc, f64)> = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if side[i] == 0.0 {
+            hits.push((
+                vdot(vsub(ps[i], o), dir),
+                Loc {
+                    end: End::Vert(vs[i]),
+                    pos: ps[i],
+                    face: f,
+                },
+                0.0,
+            ));
+        }
+        if side[i] * side[j] < 0.0 {
+            let (a, b) = if hs[i] & 1 == 0 { (i, j) } else { (j, i) };
+            let t = side[a] / (side[a] - side[b]);
+            let e = hs[i] >> 1;
+            let pos = edge_point(mesh, e, t);
+            hits.push((
+                vdot(vsub(pos, o), dir),
+                Loc {
+                    end: End::Edge { e, t },
+                    pos,
+                    face: f,
+                },
+                vlen(vsub(ps[a], ps[b])),
+            ));
+        }
+    }
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let here = vdot(vsub(at.pos, o), dir);
+    let from = frame.p(at.pos);
+    let on_outline = |m: P2| (0..n).any(|i| nearest_on_seg(poly[i], poly[(i + 1) % n], m).1 <= thr);
+    // Straight to `to`: does the way lie in the face, and along its edge?
+    let way = |to: V| -> Option<bool> {
+        let m = lerp2(from, frame.p(to), 0.5);
+        if on_outline(m) {
+            Some(true)
+        } else {
+            point_in_polygon(&poly, m).then_some(false)
+        }
+    };
+    let next = hits
+        .iter()
+        .find(|x| x.0 > here && !same(&x.1.end, &at.end, x.2, thr));
+    if let Some(g) = goal {
+        let there = vdot(vsub(g.pos, o), dir);
+        if there > here - thr && next.is_none_or(|x| there <= x.0 + thr) {
+            if let Some(along) = way(g.pos) {
+                return Some(Step {
+                    to: *g,
+                    along,
+                    dir,
+                    arrived: true,
+                });
+            }
+        }
+    }
+    let next = next?;
+    let along = way(next.1.pos)?;
+    Some(Step {
+        to: next.1,
+        along,
+        dir,
+        arrived: false,
+    })
+}
+
+/// The faces on the smaller side (by area) of the closed line `edges`,
+/// ascending; none if the line does not separate the surface.
+pub(super) fn smaller_side(mesh: &Mesh, edges: &[EdgeId]) -> Vec<FaceId> {
+    let mut wall = vec![false; mesh.he.len() / 2];
+    for e in edges {
+        wall[e.index()] = true;
+    }
+    let mut part = vec![0u8; mesh.f_he.len()];
+    let mut sides: [(f64, Vec<FaceId>); 2] = Default::default();
+    for (s, side) in sides.iter_mut().enumerate() {
+        let mark = s as u8 + 1;
+        let mut stack: Vec<u32> = Vec::new();
+        // One side of the first edge; the other side of the same edge.
+        let Some(e) = edges.iter().find(|e| {
+            mesh.he[2 * e.index()].face != NONE && mesh.he[2 * e.index() + 1].face != NONE
+        }) else {
+            return Vec::new();
+        };
+        let f = mesh.he[2 * e.index() + s].face;
+        if part[f as usize] != 0 {
+            return Vec::new();
+        }
+        part[f as usize] = mark;
+        stack.push(f);
+        while let Some(f) = stack.pop() {
+            side.0 += mesh.face_area(FaceId(f)) as f64;
+            side.1.push(FaceId(f));
+            for h in mesh.face_halfedges(FaceId(f)) {
+                let g = mesh.he[h.index() ^ 1].face;
+                if g != NONE && !wall[h.index() >> 1] && part[g as usize] == 0 {
+                    part[g as usize] = mark;
+                    stack.push(g);
+                }
+            }
+        }
+    }
+    let [a, b] = sides;
+    let mut small = if a.0 <= b.0 { a.1 } else { b.1 };
+    small.sort_unstable();
+    small
+}

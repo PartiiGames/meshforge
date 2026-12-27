@@ -24,6 +24,7 @@ mod bake_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
+mod edit_c;
 mod edit_cut;
 mod edit_dissolve;
 mod edit_fill;
@@ -56,6 +57,7 @@ mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
 pub mod hints;
+mod knife_cmd;
 mod normals_cmd;
 mod ops_ext;
 mod place_cmd;
@@ -87,6 +89,8 @@ mod tests_cloth_moving;
 #[cfg(test)]
 mod tests_cut;
 #[cfg(test)]
+mod tests_edit_c;
+#[cfg(test)]
 mod tests_fit;
 #[cfg(test)]
 mod tests_hair;
@@ -96,6 +100,8 @@ mod tests_hair_texture;
 mod tests_hair_cards;
 #[cfg(test)]
 mod tests_hair_fur;
+#[cfg(test)]
+mod tests_knife;
 #[cfg(test)]
 mod tests_edit_b;
 #[cfg(test)]
@@ -2963,8 +2969,19 @@ impl Session {
                 rotate_deg,
                 scale: scl,
                 pivot,
+                proportional,
             } => self.transform(
-                tx, op, object, target, faces, vertices, translate, rotate_deg, scl, pivot,
+                tx,
+                op,
+                object,
+                target,
+                faces,
+                vertices,
+                translate,
+                rotate_deg,
+                scl,
+                pivot,
+                proportional,
             ),
             Command::Bevel {
                 object,
@@ -4580,6 +4597,10 @@ impl Session {
             c @ (Command::Bridge { .. } | Command::Fill { .. } | Command::GridFill { .. }) => {
                 self.fill_cmd(tx, op, c)
             }
+            c @ (Command::Knife { .. } | Command::KnifeProject { .. }) => self.knife_cmd(tx, op, c),
+            c @ (Command::EdgeSlide { .. } | Command::VertexSlide { .. }) => {
+                self.slide_cmd(tx, op, c)
+            }
             c @ (Command::Dissolve { .. } | Command::LimitedDissolve { .. }) => {
                 self.dissolve_cmd(tx, op, c)
             }
@@ -4703,6 +4724,7 @@ impl Session {
         rotate_deg: Option<[f32; 3]>,
         scl: Option<ScaleArg>,
         pivot: Option<Pivot>,
+        proportional: Option<Proportional>,
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         if translate.is_none() && rotate_deg.is_none() && scl.is_none() {
@@ -4780,6 +4802,14 @@ impl Session {
                 scale(sum, 1.0 / verts.len().max(1) as f32)
             }
         };
+        if let Some(p) = proportional {
+            let moved = self.transform_proportional(tx, idx, &verts, &p, pv, s, r, t)?;
+            let mut res = self.base_result(op, idx);
+            res.moved_vertices = Some(moved);
+            res.changed_objects = vec![object];
+            res.warnings = warnings;
+            return Ok(res);
+        }
         let rot = euler_xyz_deg(r);
         let mut lin = [[0.0f32; 3]; 3];
         for i in 0..3 {
@@ -5258,6 +5288,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::GridFill { object, .. }
         | Command::Dissolve { object, .. }
         | Command::LimitedDissolve { object, .. }
+        | Command::Knife { object, .. }
+        | Command::KnifeProject { object, .. }
+        | Command::EdgeSlide { object, .. }
+        | Command::VertexSlide { object, .. }
         | Command::Smooth { object, .. }
         | Command::Separate { object, .. }
         | Command::Triangulate { object, .. }

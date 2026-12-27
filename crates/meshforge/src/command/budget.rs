@@ -945,8 +945,84 @@ impl Session {
                         .hint("bisect a smaller mesh (decimate first), or clear one side"),
                 )
             }
+            // Over the surface only the line's own pieces are known here;
+            // the command checks the real count.
+            Command::Knife {
+                object,
+                points,
+                direction: None,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let f = m.num_faces() as u64 + points.len() as u64;
+                Some(Prediction::grow(m, f).field("points").hint("decimate the object first"))
+            }
+            Command::Knife {
+                object,
+                points,
+                closed,
+                direction: Some(d),
+                through,
+                threshold,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let o = crate::ops::KnifeProjectOptions {
+                    direction: *d,
+                    through: *through,
+                    closed: *closed,
+                    threshold: *threshold,
+                    ..Default::default()
+                };
+                let f = crate::ops::predict_knife_faces(m, Ok(points), &o)?;
+                Some(
+                    Prediction::grow(m, f)
+                        .field("points")
+                        .hint("cut a smaller mesh (decimate first)"),
+                )
+            }
+            Command::KnifeProject {
+                object,
+                cutter,
+                direction,
+                through,
+                threshold,
+            } => {
+                let m = mesh(object)?;
+                let o = crate::ops::KnifeProjectOptions {
+                    direction: *direction,
+                    through: *through,
+                    closed: true,
+                    threshold: *threshold,
+                    ..Default::default()
+                };
+                let f = crate::ops::predict_knife_faces(m, Err(mesh(cutter)?), &o)?;
+                Some(
+                    Prediction::grow(m, f)
+                        .field("cutter")
+                        .hint("use a simpler cutter, or decimate the object first"),
+                )
+            }
             // Dissolving only merges faces.
             Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
+            // Merging adds no faces.
+            Command::Bridge { merge: true, .. } => None,
+            Command::Bridge {
+                object,
+                chains: Some(_),
+                cuts,
+                ..
+            } => {
+                // At most every border edge gets a strip.
+                let m = mesh(object)?;
+                let n: usize = super::edit_fill::open_loops(m)
+                    .iter()
+                    .map(|&h| super::edit_fill::loop_len(m, h))
+                    .sum();
+                let add = (n as u64).saturating_mul(cuts.unwrap_or(0) as u64 + 1);
+                let f = (m.num_faces() as u64).saturating_add(add);
+                Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
+            }
             Command::Bridge {
                 object,
                 faces: Some(fs),
@@ -1125,6 +1201,8 @@ impl Session {
             | Command::MergeByDistance { .. }
             | Command::DeleteFaces { .. }
             | Command::Transform { .. }
+            | Command::EdgeSlide { .. }
+            | Command::VertexSlide { .. }
             | Command::Select { .. }
             | Command::Query { .. }
             | Command::ExportGlb { .. }

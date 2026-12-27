@@ -1,0 +1,182 @@
+//! `knife` and `knife_project`.
+
+use super::edit_c::direction;
+use super::edit_ops::OpOutcome;
+use super::types::*;
+use super::{finite3, Saved, Session};
+use crate::mesh::Mesh;
+use crate::ops::{
+    knife_project, knife_project_mesh, knife_surface, KnifeError, KnifeOptions,
+    KnifeProjectOptions, KnifeResult, MAX_KNIFE_POINTS,
+};
+
+const DIRECTION_HINT: &str = "the way you look, e.g. [0, -1, 0] from above";
+
+fn knife_error(e: KnifeError) -> CommandError {
+    match e {
+        KnifeError::PointCount(n) => CommandError::invalid_with(
+            "points",
+            format!("needs 2 to {MAX_KNIFE_POINTS} points (3 if closed), got {n}"),
+            format!("2..={MAX_KNIFE_POINTS} points"),
+            "the line runs from point to point; closed joins the last to the first",
+        ),
+        KnifeError::OffSurface(i) => CommandError::invalid_with(
+            "points",
+            format!("the way over the surface from point {i} to the next runs into an open border or a fold"),
+            "points joined over the surface",
+            "add points in between, or give direction to project the line instead",
+        ),
+        KnifeError::NoOutline => CommandError::invalid_with(
+            "cutter",
+            "has no outline seen from this direction (a flat cutter seen from its side)",
+            "a cutter facing along direction",
+            "turn the cutter or change direction",
+        ),
+        e => super::edit_ops::failed("knife", e),
+    }
+}
+
+impl Session {
+    pub(super) fn knife_cmd(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        match cmd {
+            Command::Knife {
+                object,
+                points,
+                closed,
+                direction: dir,
+                through,
+                ends,
+                threshold,
+            } => {
+                let idx = self.require(&object)?;
+                for p in &points {
+                    finite3("points", *p)?;
+                }
+                let threshold = check_threshold(threshold)?;
+                let ends = ends.unwrap_or_default().into();
+                match dir {
+                    Some(d) => {
+                        let o = KnifeProjectOptions {
+                            direction: direction("direction", d, DIRECTION_HINT)?,
+                            through,
+                            closed,
+                            ends,
+                            threshold,
+                        };
+                        self.knife_run(tx, op, idx, |m| knife_project(m, &points, &o))
+                    }
+                    None => {
+                        if through {
+                            return Err(CommandError::invalid_with(
+                                "through",
+                                "only applies with direction",
+                                "a direction to project along",
+                                "without direction the line runs over the surface",
+                            ));
+                        }
+                        let o = KnifeOptions {
+                            closed,
+                            ends,
+                            threshold,
+                        };
+                        self.knife_run(tx, op, idx, |m| knife_surface(m, &points, &o))
+                    }
+                }
+            }
+            Command::KnifeProject {
+                object,
+                cutter,
+                direction: dir,
+                through,
+                threshold,
+            } => {
+                let idx = self.require(&object)?;
+                let ci = self.require(&cutter)?;
+                if ci == idx {
+                    return Err(CommandError::invalid(
+                        "cutter",
+                        "must be another object than the one being cut",
+                    ));
+                }
+                let o = KnifeProjectOptions {
+                    direction: direction("direction", dir, DIRECTION_HINT)?,
+                    through,
+                    closed: true,
+                    threshold: check_threshold(threshold)?,
+                    ..Default::default()
+                };
+                let c = self.objects[ci].mesh.clone();
+                self.knife_run(tx, op, idx, |m| knife_project_mesh(m, &c, &o))
+            }
+            _ => unreachable!("knife_cmd gets knife or knife_project"),
+        }
+    }
+
+    /// Runs a cut, holding its real face count to the budget (the
+    /// prediction for a line over the surface is only a lower bound).
+    fn knife_run(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        idx: usize,
+        cut: impl FnOnce(&mut Mesh) -> Result<KnifeResult, KnifeError>,
+    ) -> Result<CommandResult, CommandError> {
+        let limit = self.max_faces();
+        self.run_edit(tx, op, idx, |m| {
+            let r = cut(m).map_err(knife_error)?;
+            let n = m.num_faces() as u64;
+            if n > limit && r.split_faces > 0 {
+                return Err(CommandError::BudgetExceeded {
+                    op: op.into(),
+                    estimated_faces: n,
+                    limit,
+                    limit_kind: None,
+                    field: Some(if op == "knife" { "points" } else { "cutter" }.into()),
+                    hint: "cut a smaller mesh (decimate first), or raise max_faces with set_limits"
+                        .into(),
+                });
+            }
+            let mut warnings = Vec::new();
+            if r.trimmed > 0 {
+                warnings.push(format!(
+                    "{op}: {} end(s) of the line inside a face were trimmed back to its last crossing (a face cannot hold a loose edge); ends: \"extend\" carries them on to the face's outline, \"join\" keeps them",
+                    r.trimmed
+                ));
+            }
+            if r.skipped > 0 {
+                warnings.push(format!(
+                    "{op}: {} piece(s) of the line could not be cut (faces without area, or outlines touching themselves)",
+                    r.skipped
+                ));
+            }
+            if r.split_faces == 0 {
+                warnings.push(format!(
+                    "{op}: no face was split (the line misses the object, runs along its edges, or stays inside one face)"
+                ));
+            }
+            Ok(OpOutcome {
+                select_faces: (!r.inside.is_empty()).then_some(r.inside),
+                edges: Some(r.cut_edges.len()),
+                warnings,
+                ..Default::default()
+            })
+        })
+    }
+}
+
+fn check_threshold(t: Option<f32>) -> Result<Option<f32>, CommandError> {
+    match t {
+        Some(t) if !(t.is_finite() && (0.0..=1e9).contains(&t)) => Err(CommandError::invalid_with(
+            "threshold",
+            format!("must be in 0..=1e9, got {t}"),
+            "0..=1e9",
+            "the default is 5 millionths of the object's size",
+        )),
+        t => Ok(t),
+    }
+}
