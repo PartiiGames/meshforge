@@ -2323,8 +2323,9 @@ Scales stay between 1e-30 and 1e30, also after repeated `transform`s.
 
 When a skinned mesh moves this way, or with its parent, its skeleton moves
 with it (with a warning naming it), so poses and actions play the same in
-the new place. If an object that does not move uses the same skeleton, the
-command is refused: parent them all to one object and move that.
+the new place. The command is refused when it would stretch or mirror a
+skinned mesh, or when an object that does not move uses the same skeleton
+(parent them all to one object and move that).
 `transform` on the skinned mesh itself moves the mesh alone.
 
 ```json

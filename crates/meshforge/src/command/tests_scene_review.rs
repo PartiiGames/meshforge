@@ -307,6 +307,8 @@ fn a_skeleton_something_else_uses_is_not_moved() {
     // Both under the parent: the rig moves once.
     let was = exported_pose(&mut s);
     ok(&mut s, json!({"op":"parent","objects":"sock","to":"e"}));
+    let e = err(&mut s, json!({"op":"set_transform","object":"e","scale":[1,2,1]}));
+    assert!(e.to_string().contains("evenly"), "{e}");
     ok(&mut s, json!({"op":"set_transform","object":"e","translate":[1,2,0]}));
     let a = s.object("e").unwrap().frame();
     same_cloud(&exported_pose(&mut s), &moved(&was, &a), 1e-4);

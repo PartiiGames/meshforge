@@ -1001,17 +1001,34 @@ impl Session {
     /// and poses are relative to the bind pose, so they come along. Refused
     /// when an object that did not move the same way uses the skeleton.
     fn move_rigs(&mut self, tx: &mut Vec<Saved>, moved: &Moved, r: &mut CommandResult) -> Result<(), CommandError> {
+        if moved.rigs.is_empty() {
+            return Ok(());
+        }
+        // An object moved twice (itself, then with its parent) adds up.
+        let mut by: std::collections::HashMap<usize, Affine> = Default::default();
+        for (i, a) in &moved.list {
+            by.entry(*i).and_modify(|x| *x = a.mul(x)).or_insert(*a);
+        }
         let mut done: Vec<String> = Vec::new();
         for &i in &moved.rigs {
             let Some(rig) = self.objects[i].skeleton.clone() else { continue };
             if done.contains(&rig) {
                 continue;
             }
-            let by = |k: usize| moved.list.iter().find(|x| x.0 == k).map(|x| x.1);
-            let a = by(i).expect("listed with rigs");
+            let a = by.get(&i).copied().unwrap_or_default();
+            // Joints turning under an uneven scale would shear, which no
+            // joint (or glTF node) can hold.
+            if !even(&a) {
+                return Err(CommandError::invalid_with(
+                    "object",
+                    format!("'{}' is skinned to the skeleton '{rig}', which can be moved, turned and scaled evenly, not stretched or mirrored", self.objects[i].name),
+                    "a move with one scale for all axes",
+                    "unparent it first, or scale the mesh before binding it (auto_weights)",
+                ));
+            }
             let other = (0..self.objects.len())
                 .filter(|&k| k != i && self.objects[k].skeleton.as_ref() == Some(&rig))
-                .find(|&k| !by(k).is_some_and(|b| same_move(&a, &b)));
+                .find(|&k| !by.get(&k).is_some_and(|b| same_move(&a, b)));
             if let Some(k) = other {
                 let (o, n) = (&self.objects[k].name, &self.objects[i].name);
                 return Err(CommandError::invalid_with(
@@ -1995,6 +2012,16 @@ pub(super) fn whole_frame(
             None => o.selection.is_empty(),
         };
     whole || o.is_node_only()
+}
+
+/// `a` is a rotation, one positive scale and a translation.
+fn even(a: &Affine) -> bool {
+    let col = |j: usize| -> [f64; 3] { std::array::from_fn(|i| a.m[i][j]) };
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+    let l = dot(col(0), col(0));
+    a.det() > 0.0
+        && (0..3).all(|j| (dot(col(j), col(j)) - l).abs() <= 1e-5 * l)
+        && [(0, 1), (0, 2), (1, 2)].iter().all(|&(i, j)| dot(col(i), col(j)).abs() <= 1e-5 * l)
 }
 
 /// Two moves that differ by rounding only.
