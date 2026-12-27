@@ -3896,12 +3896,20 @@ impl Session {
                     let names: Vec<String> = imported.iter().map(|x| x.0.clone()).collect();
                     self.place_tree(tx, t, name.as_deref(), &names, &mut res);
                 }
+                if res.created_objects.is_empty() {
+                    return Err(CommandError::Import {
+                        format: "gltf".into(),
+                        reason: "every node with a mesh is scaled to nothing or placed out of range".into(),
+                    });
+                }
                 let added =
                     self.add_imported_actions(tx, scene_actions, &skel_names, &imported, &mut res.warnings);
                 res.action = self.imported_actions_info(&added);
                 res.changed_objects = res.created_objects.clone();
-                if single {
-                    let r = self.base_result(op, self.objects.len() - 1);
+                // The mesh, not an empty made for a node above it.
+                let only = imported.first().filter(|_| single).and_then(|x| self.find(&x.0));
+                if let Some(i) = only {
+                    let r = self.base_result(op, i);
                     res.object = r.object;
                     res.counts = r.counts;
                 }

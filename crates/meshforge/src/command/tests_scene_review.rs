@@ -158,6 +158,37 @@ fn flattened_instances_are_reported() {
     assert!(r["warnings"].to_string().contains("instance"), "{r}");
 }
 
+#[test]
+fn a_file_whose_nodes_are_all_flat_is_an_error() {
+    let mut s = Session::new();
+    bx(&mut s, "a", [1.0; 3], [0.0; 3]);
+    let node = json!({"mesh":0,"scale":[0,0,0]});
+    let bin: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let doc = |nodes: Value, roots: Value| {
+        pack(
+            &json!({
+                "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":roots}],"nodes":nodes,
+                "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                "accessors":[{"componentType":5126,"type":"VEC3","count":3,"bufferView":0,"min":[0,0,0],"max":[1,1,0]}],
+                "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]
+            }),
+            &bin,
+        )
+    };
+    let flat = doc(json!([{"name":"r","children":[1,2]}, node, node]), json!([0]));
+    // The parent alone is left: an empty, and no mesh.
+    let r = run(&mut s, json!({"op":"import_gltf","data":flat}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["result"]["object"].is_null() && r["result"]["warnings"].to_string().contains("scaled to nothing"), "{r}");
+    let far = json!({"mesh":0,"translation":[1e30,0,0]});
+    let all = doc(json!([far, {"mesh":0,"translation":[1e30,0,0],"children":[2]}, {"camera":9}]), json!([0, 1]));
+    let _ = run(&mut s, json!({"op":"import_gltf","data":all}));
+    // One mesh under an empty: the reply is about the mesh.
+    let one = doc(json!([{"name":"r","children":[1]}, {"name":"m","mesh":0}]), json!([0]));
+    let mut t = Session::new();
+    assert_eq!(ok(&mut t, json!({"op":"import_gltf","data":one}))["object"], "m");
+}
+
 // ----- 3: every copy built only within the budget ------------------------
 
 #[test]
