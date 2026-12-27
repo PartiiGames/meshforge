@@ -1289,7 +1289,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // (lindii-props, boat run f1); the versions for a distance (run far5).
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
-    ("asset/far", 0x0, 0x0),
+    ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 
