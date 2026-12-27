@@ -469,7 +469,7 @@ fn assets_come_textured_and_share_their_images() {
     );
     assert_eq!(images(&s), first);
     // The pictures are small.
-    let bytes: usize = s.images.iter().map(|i| i.image.data.len()).sum();
+    let bytes: usize = s.images.iter().map(|i| i.image.data.as_ref().unwrap().len()).sum();
     assert!(bytes < 300_000, "{bytes}");
     // Recolour keeps the picture: the colour tints it.
     ok(
