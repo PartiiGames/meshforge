@@ -157,47 +157,6 @@ fn long_face_growth() {
     }
 }
 
-/// Times everyday sizes (release, `--ignored --nocapture`).
-#[test]
-#[ignore]
-fn everyday_cost() {
-    let time = |m: &Mesh, go: &dyn Fn(&mut Mesh)| {
-        let mut t: Vec<f64> = (0..41)
-            .map(|_| {
-                let mut m = m.clone();
-                let t = std::time::Instant::now();
-                go(&mut m);
-                t.elapsed().as_secs_f64() * 1e3
-            })
-            .collect();
-        t.sort_by(f64::total_cmp);
-        t[20]
-    };
-    let mut tube = Mesh::cylinder(1.0, 1.0, 2048, false);
-    set_weights(&mut tube, &[80, 200, 13]);
-    let l: Vec<crate::HalfEdgeId> = tube.boundary_loops().iter().map(|l| l[0]).collect();
-    let bridge = |cuts: u32, m: &mut Mesh| {
-        let o = BridgeOptions {
-            cuts,
-            ..Default::default()
-        };
-        bridge_loops(m, l[0], l[1], &o).unwrap();
-    };
-    let sheet = Mesh::grid(256, 256, 1.0, 1.0);
-    let ball = Mesh::uv_sphere(1.0, 256, 128);
-    println!(
-        "COST bridge0 {:.4} bridge4 {:.4} limited_flat {:.4} limited_ball {:.4}",
-        time(&tube, &|m| bridge(0, m)),
-        time(&tube, &|m| bridge(4, m)),
-        time(&sheet, &|m| {
-            crate::ops::limited_dissolve(m, 0.1);
-        }),
-        time(&ball, &|m| {
-            crate::ops::limited_dissolve(m, 0.1);
-        }),
-    );
-}
-
 // ----- turns above 180 degrees -----------------------------------------
 
 /// Turns vertex 12 (the origin) of a 4 x 4 grid; vertex 13 at (1, 0, 0)
