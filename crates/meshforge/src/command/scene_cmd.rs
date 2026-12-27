@@ -81,6 +81,12 @@ impl ObjectContent {
     }
 }
 
+/// A linked object's mesh and, for a scatter set, its copies.
+pub(super) type Shared<'a> = (&'a Arc<SharedMesh>, Option<&'a Arc<Vec<Trs>>>);
+
+/// The arguments of `transform` for a whole object.
+pub(super) type Move = (Option<[f32; 3]>, Option<[f32; 3]>, Option<ScaleArg>, Option<Pivot>);
+
 /// A linked object while a command works on its plain copy.
 pub(super) struct Lifted {
     name: String,
@@ -274,7 +280,7 @@ impl SessionObject {
     }
 
     /// The shared mesh and, for a scatter set, its copies.
-    pub(super) fn shared(&self) -> Option<(&Arc<SharedMesh>, Option<&Arc<Vec<Trs>>>)> {
+    pub(super) fn shared(&self) -> Option<Shared<'_>> {
         match self.content() {
             ObjectContent::Linked { shared, items, .. } => Some((shared, items.as_ref())),
             _ => None,
@@ -1278,7 +1284,7 @@ impl Session {
         name: &str,
         linked: bool,
         on_edit: Option<LinkedEdit>,
-        xf: (Option<[f32; 3]>, Option<[f32; 3]>, Option<ScaleArg>, Option<Pivot>),
+        xf: Move,
     ) -> Result<Option<CommandResult>, CommandError> {
         if on_edit.is_some() && !linked {
             return Err(CommandError::invalid("on_edit", "only applies with linked true"));
@@ -1488,6 +1494,7 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn put_device(
         &mut self,
         tx: &mut Vec<Saved>,

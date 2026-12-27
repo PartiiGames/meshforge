@@ -1172,6 +1172,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
+    // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
+    // copies as one mesh (scene-io track).
+    ("scene/scatter", 0x60cc555f8e9252d7, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {

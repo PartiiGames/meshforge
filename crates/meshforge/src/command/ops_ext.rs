@@ -711,7 +711,7 @@ impl Session {
             Posed(Box<Mesh>),
             Evaluated(crate::modifiers::EvaluationView<'a>),
             Cage(&'a Mesh),
-            Built(Mesh),
+            Built(Box<Mesh>),
         }
         let srcs: Vec<Src> = idxs
             .iter()
@@ -719,7 +719,7 @@ impl Session {
                 let o = &self.objects[i];
                 let shown = if posed { self.posed_of(o) } else { None };
                 match shown {
-                    _ if o.shared().is_some() => Src::Built(o.world_mesh().into_owned()),
+                    _ if o.shared().is_some() => Src::Built(Box::new(o.world_mesh().into_owned())),
                     Some(m) => Src::Posed(Box::new(m)),
                     None if apply_modifiers => Src::Evaluated(o.evaluated_view()),
                     None => Src::Cage(&o.mesh),

@@ -14,7 +14,7 @@
 use crate::anim::Trs;
 use crate::attr::{AttrData, AttrDomain, NORMAL, TANGENT};
 use crate::math::{Mat4, Point3};
-use crate::mesh::{HalfEdge, Mesh, DEAD, NONE};
+use crate::mesh::{HalfEdge, Mesh, DEAD};
 use std::sync::Arc;
 
 /// An affine map `p -> m p + t` (`m` row-major).
@@ -326,7 +326,7 @@ pub fn replicate(mesh: &Mesh, xfs: &[Affine]) -> Option<Mesh> {
     }
     let n = xfs.len();
     let (nv, nh, nf) = (src.v_he.len(), src.he.len(), src.f_he.len());
-    let fits = |k: usize| k.checked_mul(n).is_some_and(|x| x < (DEAD.min(NONE) as usize));
+    let fits = |k: usize| k.checked_mul(n).is_some_and(|x| x < (DEAD as usize));
     if !(fits(nv) && fits(nh) && fits(nf)) {
         return None;
     }
@@ -346,7 +346,7 @@ pub fn replicate(mesh: &Mesh, xfs: &[Affine]) -> Option<Mesh> {
         f_he: Vec::with_capacity(nf * n),
         ..Mesh::default()
     };
-    let shift = |x: u32, by: usize| if x >= DEAD.min(NONE) { x } else { x + by as u32 };
+    let shift = |x: u32, by: usize| if x >= DEAD { x } else { x + by as u32 };
     let ne = nh / 2;
     let flags = |f: &[bool]| -> Vec<bool> {
         if f.is_empty() {
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn a_mirror_keeps_the_outside() {
         let mut m = Mesh::cube(1.0);
-        let n = crate::ops::corner_normals(&m, 30.0);
+        let n = crate::ops::corner_normals(&m, crate::ops::NormalMode::Auto { angle_deg: 30.0 });
         m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(n)).unwrap();
         let v = crate::ops::signed_volume(&m);
         let mut t = m.clone();
@@ -685,7 +685,7 @@ mod tests {
     fn replicate_matches_transform_and_join() {
         let mut m = Mesh::cube(1.0);
         m.delete_face(crate::FaceId::new(2), true).unwrap();
-        let n = crate::ops::corner_normals(&m, 30.0);
+        let n = crate::ops::corner_normals(&m, crate::ops::NormalMode::Auto { angle_deg: 30.0 });
         m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(n)).unwrap();
         m.set_seam(m.edges().next().unwrap(), true);
         let xs = [
