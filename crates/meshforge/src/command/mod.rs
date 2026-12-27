@@ -444,6 +444,10 @@ pub struct Session {
     opts: SessionOptions,
     /// Whole-object moves of the running command (see `scene_cmd`).
     moves: Vec<(String, crate::scene_graph::Affine)>,
+    /// Linked objects the running command reads as empty (over the budget).
+    left_out: Vec<String>,
+    /// [`Session::total_faces`] before the running command.
+    faces_before: u64,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1211,6 +1215,7 @@ impl Session {
                 check_supported(&cmd)?;
                 self.check_hair_operands(&cmd)?;
                 self.moves.clear();
+                self.left_out.clear();
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
@@ -1222,6 +1227,7 @@ impl Session {
                 // coordinate check reads evaluated meshes.
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     self.settle_scene(&mut tx, &mut r, &lifted)?;
+                    self.drop_keys(&mut tx, &mut r);
                     if !left_out.is_empty() {
                         // Said once, and with the real reason.
                         r.warnings.retain(|w| {
@@ -3901,9 +3907,13 @@ impl Session {
                     }
                     res.created_objects.push(n);
                 }
+                // The objects the file's animations drive.
+                let mut keyed = imported.clone();
                 if let Some(t) = tree {
                     let names: Vec<String> = imported.iter().map(|x| x.0.clone()).collect();
-                    self.place_tree(tx, t, name.as_deref(), &names, &mut res);
+                    for (o, set) in self.place_tree(tx, t, name.as_deref(), &names, &mut res) {
+                        keyed[o].0 = set;
+                    }
                 }
                 if res.created_objects.is_empty() {
                     return Err(CommandError::Import {
@@ -3912,7 +3922,7 @@ impl Session {
                     });
                 }
                 let added =
-                    self.add_imported_actions(tx, scene_actions, &skel_names, &imported, &mut res.warnings);
+                    self.add_imported_actions(tx, scene_actions, &skel_names, &keyed, &mut res.warnings);
                 res.action = self.imported_actions_info(&added);
                 res.changed_objects = res.created_objects.clone();
                 // The mesh, not an empty made for a node above it.

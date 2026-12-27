@@ -75,7 +75,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Physics | rigid bodies (settle props), soft bodies | missing |
 | Placement | place on surface, align, contact / floating checks, shrinkwrap, snap | works |
 | Scene | per-object hide from export (render visibility: `set_visibility`; hidden cutters stay boolean operands; `include_hidden` on export) | works (no separate viewport flag: viewers choose) |
-| Scene | parenting (keep transform or not, cycles refused), empties, local and world transforms, origins, collections (flat, not nested), cameras and lights; kept in glTF export and import | works (skinned objects and objects with an animated transform are exported as roots, in place; hair has no transform) |
+| Scene | parenting (keep transform or not, cycles refused), empties, local and world transforms, origins, collections (flat, not nested), cameras and lights; kept in glTF export and import | works (skinned objects and objects with an animated transform are exported as roots, in place; an animated scatter set that was stretched loses its copies' shear in the file; hair has no transform) |
 | Files | glTF / OBJ / STL / PLY import; glTF (with `KHR_lights_punctual`, `EXT_mesh_gpu_instancing`), OBJ + MTL, PLY, STL, 3MF export | works (OBJ import reads no materials; OBJ, PLY and 3MF exports hold plain colours, no textures; PLY export takes twice as long as Blender's) |
 | Files | FBX (open readers only); USD | missing |
 | Session | undo/redo, checkpoints, tags, named selectors, budgets | works |

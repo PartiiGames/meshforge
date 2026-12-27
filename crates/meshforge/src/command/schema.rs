@@ -576,7 +576,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "delete_object",
-        summary: "Removes an object from the session (undoable).",
+        summary: "Removes an object and its transform and shape-key keys from the session (undoable).",
         fields: &[OBJECT],
         example: r#"{"op":"delete_object","object":"box"}"#,
     },
@@ -1865,7 +1865,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("interpolation", "string", "For new channels.").def("\"linear\"").enums(&["linear", "step", "cubic"]),
             Field::opt("joints", "joint transforms", "Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed."),
             Field::opt("shape_keys", "name weights", "Shape key -> weight."),
-            Field::opt("transform", "object", "The object's transform on top of its mesh, about the scene origin (after a move by a scene command: about where that moved it).").children(TRS_FIELDS),
+            Field::opt("transform", "object", "The object's transform on top of its mesh, about the scene origin (after the object is moved: about where that took it).").children(TRS_FIELDS),
             Field::opt("remove", "bool", "Delete the named channels' keys at this time (joints: {} removes all three parts).").def("false"),
         ],
         example: r#"{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}"#,

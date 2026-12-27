@@ -1402,6 +1402,40 @@ impl Session {
             .collect()
     }
 
+    /// Removes the transform and shape-key channels of the objects a command
+    /// deleted, so that a new object of the same name does not get them.
+    /// Undo brings them back with the object.
+    pub(super) fn drop_keys(&mut self, tx: &mut Vec<Saved>, r: &mut CommandResult) {
+        if self.actions.is_empty() {
+            return;
+        }
+        let gone: std::collections::BTreeSet<String> = tx
+            .iter()
+            .filter_map(|s| match s {
+                Saved::Object { name, state: Some(_), .. } if self.find(name).is_none() => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let of_gone = |c: &NamedChannel| match &c.target {
+            NamedTarget::Object(o) | NamedTarget::ShapeKey { object: o, .. } => gone.contains(o),
+            NamedTarget::Joint { .. } => false,
+        };
+        let n = self.actions.iter().flat_map(|a| &a.channels).filter(|c| of_gone(c)).count();
+        if n == 0 {
+            return;
+        }
+        let mut actions = self.actions.clone();
+        for a in &mut actions {
+            a.channels.retain(|c| !of_gone(c));
+        }
+        tx.push(Saved::Actions(std::mem::replace(&mut self.actions, actions)));
+        let names: Vec<String> = gone.into_iter().collect();
+        r.warnings.push(format!(
+            "the transform and shape-key keys of {} ({n} channel(s)) were removed with it; undo brings them back",
+            super::scene_cmd::quoted(&names)
+        ));
+    }
+
     /// Moves the transform keys (and the sampled transform) of moved objects
     /// with them. Refused when the move is uneven and the keys turn or scale
     /// the object: no keys of a rotation and a scale give that motion.
@@ -1411,9 +1445,8 @@ impl Session {
         for (i, a) in moved {
             by.entry(*i).and_modify(|x| *x = a.mul(x)).or_insert(*a);
         }
-        // Per object with keys: their frame, and an action that does more
-        // than move it.
-        let mut keyed: BTreeMap<String, (Affine, Option<String>)> = BTreeMap::new();
+        // Per object with keys: an action that does more than move it.
+        let mut keyed: BTreeMap<String, Option<String>> = BTreeMap::new();
         if self.actions.iter().any(|a| a.channels.iter().any(|c| matches!(c.target, NamedTarget::Object(_)))) {
             let names: std::collections::HashSet<&str> =
                 by.keys().map(|&i| self.objects[i].name.as_str()).collect();
@@ -1421,17 +1454,42 @@ impl Session {
                 for c in &a.channels {
                     let NamedTarget::Object(o) = &c.target else { continue };
                     if names.contains(o.as_str()) {
-                        let k = keyed.entry(o.clone()).or_insert((c.frame, None));
+                        let k = keyed.entry(o.clone()).or_insert(None);
                         if c.path != Path::Translation {
-                            k.1.get_or_insert_with(|| a.name.clone());
+                            k.get_or_insert_with(|| a.name.clone());
                         }
                     }
                 }
             }
         }
-        // New frame per object; with a linear map, that of its translations
-        // (whose frame is then the scene's).
-        let mut frames: BTreeMap<String, (Affine, Option<Affine>)> = BTreeMap::new();
+        // An uneven move of keys that only move the object: the frame's
+        // origin comes along, its axes and scale stay (one scale for all
+        // axes), and the keys take the stretch.
+        struct Next {
+            frame: Affine,
+            keys: Option<Affine>,
+        }
+        let next = |a: &Affine, f: &Affine, name: &str| -> Result<Next, CommandError> {
+            let to = a.mul(f);
+            let next = if a.is_even() {
+                Next { frame: to, keys: None }
+            } else {
+                let lin = Affine { t: [0.0; 3], ..*f };
+                let back = lin.inverse().unwrap_or_default();
+                let keys = back.mul(&Affine { t: [0.0; 3], ..to });
+                Next { frame: Affine { m: f.m, t: to.t }, keys: Some(keys) }
+            };
+            if !next.frame.is_usable() {
+                return Err(CommandError::invalid_with(
+                    "object",
+                    format!("moves the transform keys of '{name}' out of range"),
+                    "positions within ±1e9 and scales from 1e-30 to 1e30",
+                    super::COORD_HINT,
+                ));
+            }
+            Ok(next)
+        };
+        let mut moves: BTreeMap<String, Affine> = BTreeMap::new();
         for (i, a) in by {
             let o = &self.objects[i];
             let pose = o.pose.as_ref().and_then(|p| Some((p.transform?, p.frame)));
@@ -1439,21 +1497,9 @@ impl Session {
             if pose.is_none() && keys.is_none() {
                 continue;
             }
-            let next = |f: &Affine| -> Result<(Affine, Option<Affine>), CommandError> {
-                let to = a.mul(f);
-                if !to.is_usable() {
-                    return Err(CommandError::invalid_with(
-                        "object",
-                        format!("moves the transform keys of '{}' out of range", o.name),
-                        "positions within ±1e9 and scales from 1e-30 to 1e30",
-                        super::COORD_HINT,
-                    ));
-                }
-                Ok(if a.is_even() { (to, None) } else { (Affine::IDENTITY, Some(to)) })
-            };
             if !a.is_even() {
                 let posed = pose.is_some_and(|(t, _)| t.rotation != Trs::IDENTITY.rotation || t.scale != [1.0; 3]);
-                let by_what = match keys.and_then(|k| k.1.as_ref()) {
+                let by_what = match keys.and_then(|k| k.as_ref()) {
                     Some(action) => Some(format!("the action '{action}' turns or scales '{}'", o.name)),
                     None if posed => Some(format!("'{}' shows a sampled turn or scale", o.name)),
                     None => None,
@@ -1463,16 +1509,19 @@ impl Session {
                         "object",
                         format!("{what}, which cannot be stretched or mirrored: its keys could not hold that motion"),
                         "a move with one positive scale for all axes",
-                        format!("unparent '{}' first, or select all its faces and transform the selection (that edits the mesh alone); {{\"op\":\"pose\",\"object\":\"{}\",\"reset\":true}} clears a sampled transform", o.name, o.name),
+                        match keys.and_then(|k| k.as_ref()) {
+                            Some(action) => format!("delete_action {{\"action\":\"{action}\"}} if the motion is not needed; else unparent '{}' first, or select all its faces and transform the selection (that edits the mesh alone)", o.name),
+                            None => format!("{{\"op\":\"pose\",\"object\":\"{}\",\"reset\":true}} clears it", o.name),
+                        },
                     ));
                 }
             }
-            if let Some((f, _)) = keys {
-                frames.insert(o.name.clone(), next(f)?);
+            if keys.is_some() {
+                moves.insert(o.name.clone(), a);
             }
             if let Some((mut t, f)) = pose {
-                let (frame, lin) = next(&f)?;
-                if let Some(l) = lin {
+                let Next { frame, keys } = next(&a, &f, &o.name)?;
+                if let Some(l) = keys {
                     t.translation = l.vector(t.translation.map(f64::from)).map(|x| x as f32);
                 }
                 tx.push(Saved::Pose { name: o.name.clone(), pose: o.pose.clone() });
@@ -1480,15 +1529,16 @@ impl Session {
                 (p.transform, p.frame) = (Some(t), frame);
             }
         }
-        if frames.is_empty() {
+        if moves.is_empty() {
             return Ok(());
         }
         let mut actions = self.actions.clone();
         for c in actions.iter_mut().flat_map(|a| &mut a.channels) {
             let NamedTarget::Object(o) = &c.target else { continue };
-            let Some((frame, lin)) = frames.get(o) else { continue };
-            c.frame = *frame;
-            if let Some(l) = lin {
+            let Some(a) = moves.get(o) else { continue };
+            let Next { frame, keys } = next(a, &c.frame, o)?;
+            c.frame = frame;
+            if let Some(l) = keys {
                 for v in c.curve.values.chunks_exact_mut(3) {
                     let x = l.vector([v[0], v[1], v[2]].map(f64::from));
                     v.iter_mut().zip(x).for_each(|(v, x)| *v = x as f32);
@@ -1744,7 +1794,10 @@ impl Session {
                             joint: j,
                         })
                     }),
-                    Target::Object(o) => objects.get(o).map(|x| NamedTarget::Object(x.0.clone())),
+                    Target::Object(o) => objects
+                        .get(o)
+                        .filter(|x| self.find(&x.0).is_some())
+                        .map(|x| NamedTarget::Object(x.0.clone())),
                     Target::ShapeKey { object, key } => objects.get(object).and_then(|x| {
                         Some(NamedTarget::ShapeKey {
                             object: x.0.clone(),

@@ -17,12 +17,10 @@ For game code written against rc.1, the short upgrade guide is
   not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
   `collection`; `query` with `transform` gives local and world transforms.
   `export_glb` writes the node tree and `import_gltf` keeps it
-  (`"keep_nodes":false` flattens). Sessions without scene commands, and flat
-  files, export and import byte for byte as before. A skeleton moves with
-  its mesh's parent, or the move is refused when something else uses it. An
-  object's transform keys move with it too, exactly, also between keys and
-  in glTF; a move that would stretch or mirror a turning or scaling object
-  is refused and names the object and the action.
+  (`"keep_nodes":false` flattens). Sessions without scene commands or
+  actions, and flat files without animations, export and import byte for byte
+  as in 0.5.0. A skeleton moves with
+  its mesh's parent, or the move is refused when something else uses it.
 - **Behaviour change: `import_gltf` keeps the node tree by default.** A file
   with parents, empties, cameras, lights, shared or instanced meshes now
   gives those objects too, and shared meshes come in as linked duplicates,
@@ -31,12 +29,23 @@ For game code written against rc.1, the short upgrade guide is
   changes it). Links made with `duplicate` change together.
   `"keep_nodes":false` gives the old flat result. In the CLI, a command
   without `object` still means the only mesh, whatever empties are around it.
-- `import_gltf` reads transform animations of mesh nodes away from the origin
-  and under still parents (before: only unparented nodes at the origin); such
-  nodes get a mesh of their own.
-- `transform` on a skinned mesh warns that its skeleton stayed behind
-  (`set_transform` moves both).
-- `ObjectPose` has a private field now: build it with `..Default::default()`.
+- **Behaviour change: imported animations can refuse a move.** 0.5.0 left
+  animations out of an import; now they come in, as actions. A whole-object
+  move (`transform` with target `object`, `set_transform`, `place`, a parent's
+  move) takes the object's transform keys with it, exactly, also between keys
+  and in glTF. A stretch or mirror of an object whose keys turn or scale it,
+  which 0.5.0 allowed on the same file, is refused and names the object and
+  the action; `delete_action` lifts that.
+- `import_gltf` reads transform animations of unskinned mesh nodes and
+  instance sets under parents that stay still; such a node gets a mesh of its
+  own. Animations of empties and under animated parents are left out, with a
+  warning.
+- `transform` on a skinned mesh warns that its skeleton stays behind, which it
+  did silently in 0.5.0 (`set_transform` moves both).
+- Deleting an object deletes its transform and shape-key keys; undo restores
+  them.
+- For library users: `command::ObjectPose` has new fields, one of them
+  private: build it with `..Default::default()`.
 - Slower than Blender 5.0.1 on the same VM (bench-blender/README.md, phase
   `scene-io`): moving a tree of 1,000 objects with meshes of their own 0.35x
   and of 2,000 linked objects 0.81x, `export_ply` 0.52x. Random scatter,

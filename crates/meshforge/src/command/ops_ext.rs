@@ -449,7 +449,10 @@ impl Session {
                         ));
                     }
                     let link = t.links(k) || items.is_some();
-                    let known = shared_objs.iter().find(|(p, _)| *p == Arc::as_ptr(s)).map(|x| x.1);
+                    // The keys of an animated set drive a scene object, so
+                    // it gets one of its own: its mesh is then stored twice.
+                    let alone = items.is_some() && t.moved[k];
+                    let known = shared_objs.iter().filter(|_| !alone).find(|(p, _)| *p == Arc::as_ptr(s)).map(|x| x.1);
                     let object = known.unwrap_or(scene.objects.len());
                     if link {
                         if let Some(b) = object_bboxes(o).0 {
@@ -460,13 +463,24 @@ impl Session {
                             }));
                         }
                         t.tree.nodes[k].content = match items {
-                            Some(x) => NodeContent::Instances { object, items: t.items(k, &o.frame(), x) },
+                            Some(x) => {
+                                let (items, sheared) = t.items(k, &o.frame(), x);
+                                if sheared {
+                                    warnings.push(format!(
+                                        "'{}' is sheared, which a glTF node cannot hold: its copies are written without the shear",
+                                        o.name
+                                    ));
+                                }
+                                NodeContent::Instances { object, items }
+                            }
                             None => NodeContent::Object(object),
                         };
                         if known.is_some() {
                             continue;
                         }
-                        shared_objs.push((Arc::as_ptr(s), object));
+                        if !alone {
+                            shared_objs.push((Arc::as_ptr(s), object));
+                        }
                     }
                     link
                 }

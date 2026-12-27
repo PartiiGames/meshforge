@@ -776,7 +776,7 @@ declare module "meshforge" {
     /** circle: one polygon, or a centre vertex and a triangle fan. Default "ngon". */
     fill?: "ngon" | "triangle_fan";
   }
-  /** Removes an object from the session (undoable).
+  /** Removes an object and its transform and shape-key keys from the session (undoable).
    *  @example {"object":"box","op":"delete_object"} */
   export interface DeleteObjectCommand {
     op: "delete_object";
@@ -2590,7 +2590,7 @@ declare module "meshforge" {
     joints?: Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>;
     /** Shape key -> weight. */
     shape_keys?: Record<string, number>;
-    /** The object's transform on top of its mesh, about the scene origin (after a move by a scene command: about where that moved it). */
+    /** The object's transform on top of its mesh, about the scene origin (after the object is moved: about where that took it). */
     transform?: {
         /** [x, y, z]. */
         translation?: Vec3;

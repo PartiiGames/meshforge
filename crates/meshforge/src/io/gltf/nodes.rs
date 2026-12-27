@@ -466,6 +466,30 @@ impl Ctx<'_> {
         }
     }
 
+    /// Animated instance sets written as a node with one child per copy:
+    /// (node, object), where the copies are all that shows the object.
+    pub(super) fn moving_sets(&self, sharing: &Sharing, moving: &[bool]) -> Vec<(usize, usize)> {
+        let nodes = arr(self.doc, "nodes");
+        let mut shown = std::collections::HashMap::new();
+        for o in sharing.node_object.iter().flatten() {
+            *shown.entry(*o).or_insert(0usize) += 1;
+        }
+        let set = |i: usize| -> Option<(usize, usize)> {
+            let flagged = nodes[i].pointer(&format!("/extras/{INSTANCES_EXTRA}")).is_some();
+            if !(flagged && moving[i]) || nodes[i].get("mesh").is_some() {
+                return None;
+            }
+            let held: Vec<usize> = arr(&nodes[i], "children")
+                .iter()
+                .filter_map(|c| *sharing.node_object.get(c.as_u64()? as usize)?)
+                .collect();
+            let o = *held.first()?;
+            let copies = held.iter().filter(|&&x| x == o).count();
+            (shown.get(&o) == Some(&copies)).then_some((i, o))
+        };
+        (0..nodes.len()).filter_map(set).collect()
+    }
+
     /// Whether the transform channels of mesh node `n` can be read relative
     /// to its rest transform: nothing above it is animated, and it has one
     /// scale for all axes (its parents' together with its own as well).
@@ -473,7 +497,7 @@ impl Ctx<'_> {
         let nodes = arr(self.doc, "nodes");
         let ok = |a: &Affine| a.is_usable() && a.is_even();
         let mut at = Self::local(&nodes[n]);
-        if !ok(&at) || instancing(&nodes[n]).is_some() {
+        if !ok(&at) {
             return false;
         }
         let (mut up, mut steps) = (parent[n], 0);

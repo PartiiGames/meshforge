@@ -33,13 +33,22 @@ impl ExportTree {
     }
 
     /// The copies `items` of a set with the transform `frame`, in the space
-    /// of its node `k`.
-    pub(super) fn items(&self, k: usize, frame: &Affine, items: &Arc<Vec<Trs>>) -> Arc<Vec<Trs>> {
+    /// of its node `k`, and whether they lose a shear there.
+    pub(super) fn items(&self, k: usize, frame: &Affine, items: &Arc<Vec<Trs>>) -> (Arc<Vec<Trs>>, bool) {
         if !self.moved[k] {
-            return Arc::clone(items);
+            return (Arc::clone(items), false);
         }
         let a = self.world[k].inverse().unwrap_or_default().mul(frame);
-        Arc::new(items.iter().map(|x| a.mul(&Affine::from_trs(x)).decompose().0).collect())
+        let mut sheared = false;
+        let out = items
+            .iter()
+            .map(|x| {
+                let (t, err) = a.mul(&Affine::from_trs(x)).decompose();
+                sheared |= err > SHEAR_TOLERANCE * 10.0;
+                t
+            })
+            .collect();
+        (Arc::new(out), sheared)
     }
 }
 
@@ -149,6 +158,7 @@ impl Session {
 
     /// Puts an imported node tree in the session. `names`: the scene
     /// objects' meshes were inserted under these names, in node space.
+    /// Returns the sets that stand for a scene object under another name.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn place_tree(
         &mut self,
@@ -157,8 +167,9 @@ impl Session {
         prefix: Option<&str>,
         names: &[String],
         res: &mut CommandResult,
-    ) {
-        let Some(order) = tree.order() else { return };
+    ) -> Vec<(usize, String)> {
+        let mut sets = Vec::new();
+        let Some(order) = tree.order() else { return sets };
         let world = tree.world().expect("ordered");
         // How many nodes hold each object, and whether as a set.
         let mut uses = vec![0usize; names.len()];
@@ -254,6 +265,9 @@ impl Session {
                 let name = self.unique_name(&base);
                 self.insert_object(tx, name.clone(), Mesh::default(), None);
                 res.created_objects.push(name.clone());
+                if set && uses[o] == 2 {
+                    sets.push((o, name.clone()));
+                }
                 (self.objects.len() - 1, name)
             } else {
                 (i, names[o].clone())
@@ -277,6 +291,7 @@ impl Session {
                 quoted(&flat)
             ));
         }
+        sets
     }
 
     // ----- OBJ, PLY, 3MF ------------------------------------------------

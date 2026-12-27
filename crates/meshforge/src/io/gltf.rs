@@ -2344,6 +2344,13 @@ impl<'a> Ctx<'a> {
                 shape_keys,
             });
         }
+        if let Some(s) = &sharing {
+            for (n, object) in self.moving_sets(s, &moving) {
+                if matches!(roles[n], anim::NodeRole::None) {
+                    roles[n] = anim::NodeRole::Object { object, free: self.keyable(n, &parent, &moving) };
+                }
+            }
+        }
         scene.actions = self.read_actions(&scene, &roles, &mut warnings)?;
         let tree = match &sharing {
             Some(s) => Some(self.read_tree(s, &mut warnings)?),

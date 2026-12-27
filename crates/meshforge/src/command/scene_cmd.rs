@@ -588,6 +588,9 @@ impl Session {
             }
         }
         let (limit, total) = (self.max_faces(), self.max_total_faces());
+        if !idx.is_empty() {
+            self.faces_before = self.total_faces();
+        }
         let mut built = 0u64;
         let mut out: Vec<Lifted> = Vec::new();
         let mut left: Vec<String> = Vec::new();
@@ -615,11 +618,16 @@ impl Session {
                         if all { "max_total_faces" } else { "max_faces" }
                     ));
                     // Read as empty.
+                    self.left_out.push(self.objects[i].name.clone());
                     out.push(self.lift(i, Mesh::default()));
                     continue;
                 }
+                let mut e = copies_over(op, &k, n, max, all);
+                if let CommandError::BudgetExceeded { hint, .. } = &mut e {
+                    *hint = format!("'{}' does not fit: {hint}", orig.name);
+                }
                 self.restore_lifted(out);
-                return Err(copies_over(op, &k, n, max, all));
+                return Err(e);
             }
             built = sum;
             let world = match orig.world_mesh(op, u64::MAX) {
@@ -682,7 +690,7 @@ impl Session {
         for l in changed {
             self.settle_link(tx, r, l, false, &mut edited)?;
         }
-        if self.objects.iter().all(|o| o.node.is_none()) {
+        if moves.is_empty() && self.objects.iter().all(|o| o.node.is_none()) {
             return Ok(());
         }
         // Moves: the frame follows, and so does everything below it.
@@ -696,11 +704,7 @@ impl Session {
                 self.node_mut(tx, i).frame = to;
             }
             moved.list.push((i, a));
-            // Without a place in the scene graph the vertices move under the
-            // keys, as they did before there was one (old sessions replay).
-            if self.objects[i].node.is_some() {
-                moved.keys.push((i, a));
-            }
+            moved.keys.push((i, a));
             self.move_children(tx, &name, &a, &movers, &mut moved)?;
         }
         self.finish_moves(tx, moved, r)?;
@@ -813,8 +817,7 @@ impl Session {
         };
         if let Some(what) = own {
             if on_edit == LinkedEdit::SingleUser && items.is_none() {
-                r.warnings.push(format!("'{}' now has a mesh of its own (it was linked)", l.name));
-                return Ok(());
+                return self.split_off(r, &l.name);
             }
             return Err(CommandError::invalid_with(
                 "object",
@@ -833,8 +836,7 @@ impl Session {
                 ));
             }
             if on_edit == LinkedEdit::SingleUser {
-                r.warnings.push(format!("'{}' now has a mesh of its own (it was linked)", l.name));
-                return Ok(());
+                return self.split_off(r, &l.name);
             }
             return self.edit_shared(tx, r, i, l, &shared, edited);
         }
@@ -843,6 +845,24 @@ impl Session {
         o.uv0_generated = false;
         let n = o.node.get_or_insert_with(Default::default);
         n.content = ObjectContent::Linked { shared, items, on_edit };
+        Ok(())
+    }
+
+    /// Object `name` keeps the plain mesh a command gave it, and with that a
+    /// mesh of its own; refused when it takes the session over its budget.
+    fn split_off(&self, r: &mut CommandResult, name: &str) -> Result<(), CommandError> {
+        let (total, limit) = (self.total_faces(), self.max_total_faces());
+        if total > limit && total > self.faces_before {
+            return Err(CommandError::BudgetExceeded {
+                op: r.op.clone(),
+                estimated_faces: total,
+                limit,
+                limit_kind: Some("total".into()),
+                field: Some("object".into()),
+                hint: format!("'{name}' shares its mesh and would get one of its own: set_linked_edit with \"all\" changes every copy at once, or raise max_total_faces with set_limits"),
+            });
+        }
+        r.warnings.push(format!("'{name}' now has a mesh of its own (it was linked)"));
         Ok(())
     }
 

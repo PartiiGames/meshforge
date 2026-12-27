@@ -748,10 +748,21 @@ impl Session {
         let targets: Vec<usize> = match &a.objects {
             Some(n) if n.is_empty() => return Err(CommandError::invalid("objects", "must not be empty; omit it to bake every object")),
             Some(n) => n.iter().map(|x| self.require(x)).collect::<Result<_, _>>()?,
-            None => (0..self.objects.len()).filter(|&i| !self.objects[i].is_node_only()).collect(),
+            // What was left out over the budget is said in the warnings.
+            None => (0..self.objects.len())
+                .filter(|&i| !self.objects[i].is_node_only() && !self.left_out.contains(&self.objects[i].name))
+                .collect(),
         };
         if targets.is_empty() {
-            return Err(CommandError::invalid("objects", "the session has no mesh objects"));
+            return Err(match self.left_out.first() {
+                Some(n) => CommandError::invalid_with(
+                    "objects",
+                    format!("every mesh object is over the face budget ('{n}')"),
+                    "objects within max_faces and max_total_faces",
+                    "raise max_total_faces with set_limits",
+                ),
+                None => CommandError::invalid("objects", "the session has no mesh objects"),
+            });
         }
         // Every check that needs no mesh runs before any mesh is built.
         check_png_size("size", size, size, 3, depth)?;

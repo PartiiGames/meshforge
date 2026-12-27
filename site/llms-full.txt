@@ -1332,6 +1332,9 @@ still see hidden objects.
 {"op":"delete_object","object":"column"}
 ```
 
+Its transform and shape-key channels go with it (see `keyframe`). Undo
+restores both.
+
 ### select
 
 Sets the object's selection. `select` holds exactly one of:
@@ -2834,7 +2837,9 @@ holds the node tree: parents, empties, cameras and lights
 (`KHR_lights_punctual`), collections in `extras`, and each shared mesh once.
 A child whose parent is not exported goes to the nearest one that is, in
 place. Skinned objects, and objects with an animated transform, are written
-as roots in place (an animated linked copy with a mesh of its own). Linked
+as roots in place (an animated linked copy or scatter set with a mesh of its
+own; the copies of a set that was stretched lose their shear, with a
+warning). Linked
 copies that need a mesh of their own (that, or a shear no node can hold)
 count against `max_total_faces`. Scatter instances are one node per copy, or with
 `"instancing":"gpu"` one node with an `EXT_mesh_gpu_instancing` table (much
@@ -3271,7 +3276,9 @@ skinned mesh, or when an object that does not move uses the same skeleton
 An object's transform keys (see `keyframe`) move with it in the same way, so
 a wheel under a car keeps spinning about its axle when the car moves. A move
 that stretches or mirrors an object whose keys turn or scale it is refused,
-naming the object and the action.
+naming the object and the action (`delete_action` lifts that). This holds for
+every whole-object move, `transform` included, and for animations read from a
+file.
 
 ```json
 {"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}
@@ -3314,7 +3321,8 @@ edit of one of them does:
 * `all` (default): every object that shares the mesh changes; the reply
   names them.
 * `single_user`: the edited one gets a mesh of its own, the others stay.
-  This is what copies read by `import_gltf` do.
+  This is what copies read by `import_gltf` do. The new mesh counts against
+  `max_total_faces`.
 
 Linking a new copy to a `single_user` one (without `"on_edit":"single_user"`),
 or scattering it, takes that one out of its old group: it and its new copies
@@ -5215,11 +5223,11 @@ frame, on top of its bind (identity = bind pose). Each joint entry and
 (degrees, X then Y then Z) and `scale`; parts left out are not keyed.
 `object` keys its shape keys and transform (a transform on top of its
 mesh, about the scene origin), and its skeleton's joints when `skeleton` is
-not given. When the object is then moved by a scene command or with its
-parent, the keys act about the place that moved with it; so do keys added
-later (with a warning that says where), and keys read by `import_gltf` act
-about the object's own origin. (`transform` on an object without a place in
-the scene graph moves its vertices under the keys, as before.)
+not given. When the whole object is then moved (`transform` with target
+`object`, `set_transform`, `place`, with its parent, ...), its keys move with
+it and act about the place that moved along; so do keys added later (with a
+warning that says where), and keys read by `import_gltf` act about the
+object's own origin.
 `interpolation` (`linear`, `step` or `cubic`, a smooth spline with
 automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
 an existing channel with another one is refused. Rotations slerp the
@@ -5244,7 +5252,8 @@ Result: `action` `{name, fps, duration, channels, keys, targets, actions}`
 (`time` and `posed` from `sample_action`; `actions` lists every action),
 and `pose` for the first posed object. `query` without `object` lists
 `actions`. Renaming an object or shape key moves its channels with it;
-channels on deleted objects are skipped with a warning when sampled.
+deleting an object deletes its channels (with a warning; undo restores them),
+so a new object of the same name starts without keys.
 `export_glb` writes actions as glTF animations, `import_gltf` reads them.
 
 ### cloth_simulate
