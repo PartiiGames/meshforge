@@ -193,22 +193,29 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         ));
     }
     let apron = shape == AssetShape::Rect && p.apron.unwrap_or(true);
-    let tt = (0.05 * h).min(0.04 * w.min(d)).max(1e-3);
-    let lt = (0.075 * w.min(d)).min(0.1 * h).max(1e-3);
+    let tt = (0.06 * h).min(0.05 * w.min(d)).max(1e-3);
+    let lt = (0.09 * w.min(d)).min(0.1 * h).max(1e-3);
     let (hx, hz) = (0.5 * w, 0.5 * d);
     b.part(&["tabletop"], WOOD);
     let (lx, lz) = match shape {
         AssetShape::Rect | AssetShape::Heater | AssetShape::Cone | AssetShape::Palm => {
-            // Boards along the length.
+            // Boards along the length, held by a cross board at each end.
             let n = 5;
+            let end = (0.075 * w).min(0.14 * d);
+            for s in [-1.0f32, 1.0] {
+                let f0 = b.face_mark();
+                let (a, c) = (s * hx, s * (hx - end));
+                b.cuboid([a.min(c), h - tt, -hz], [a.max(c), h, hz]);
+                b.tone_since(f0, 0.8);
+            }
             for i in 0..n {
                 let z = |k: f32| -hz + d * k / n as f32;
                 let f0 = b.face_mark();
-                let first = if i == 0 { 0.0 } else { 0.018 };
-                let last = if i + 1 == n { 1.0 } else { 0.982 };
+                let first = if i == 0 { 0.02 } else { 0.03 };
+                let last = if i + 1 == n { 0.98 } else { 0.97 };
                 b.cuboid(
-                    [-hx, h - tt, z(i as f32 + first)],
-                    [hx, h, z(i as f32 + last)],
+                    [-hx + 0.6 * end, h - 0.94 * tt, z(i as f32 + first)],
+                    [hx - 0.6 * end, h - 0.04 * tt, z(i as f32 + last)],
                 );
                 b.tone_since(f0, [1.0, 0.8, 0.93, 0.76, 0.88][i]);
             }
@@ -231,7 +238,7 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             (0.45 * hx, 0.45 * hz)
         }
     };
-    b.part(&["legs"], WOOD);
+    b.part(&["legs"], WOOD_DARK);
     for (x, z) in [(-lx, lz), (lx, lz), (-lx, -lz), (lx, -lz)] {
         b.post(&[
             ([x, 0.0, z], [0.32 * lt, 0.32 * lt]),
@@ -244,13 +251,23 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         let at = 0.4 * lt;
         // Rails run into the legs and the top (no shared vertices).
         let (y0, y1) = (h - tt - ah, h - 0.5 * tt);
-        b.part(&["apron"], WOOD);
+        b.part(&["apron"], WOOD_DARK);
         for z in [-lz, lz] {
             b.cuboid([-lx, y0, z - 0.5 * at], [lx, y1, z + 0.5 * at]);
         }
         for x in [-lx, lx] {
             b.cuboid([x - 0.5 * at, y0, -lz], [x + 0.5 * at, y1, lz]);
         }
+        // Stretchers: one between each end's legs, one along the middle.
+        b.part(&["legs"], WOOD_DARK);
+        let (s0, s1) = (0.17 * h, 0.17 * h + 0.6 * lt);
+        for x in [-lx, lx] {
+            b.cuboid([x - 0.2 * lt, s0, -lz], [x + 0.2 * lt, s1, lz]);
+        }
+        b.cuboid(
+            [-lx, s0 + 0.08 * lt, -0.2 * lt],
+            [lx, s1 - 0.08 * lt, 0.2 * lt],
+        );
     }
     Ok(())
 }

@@ -901,6 +901,38 @@ impl Builder {
         }
     }
 
+    /// Flat UVs (metres) for cut stone: faces that look the same way share
+    /// one plane's axes, so nothing stretches on a slope and a facet has no
+    /// seams inside. Each facet gets its own tone.
+    pub(crate) fn facet_uvs(&mut self, faces: std::ops::Range<usize>) {
+        let mut planes: Vec<P3> = Vec::new();
+        for f in faces {
+            let pts: Vec<P3> = self.faces[f]
+                .iter()
+                .map(|&i| self.pos[i as usize])
+                .collect();
+            let n = norm(newell(&pts));
+            let i = planes
+                .iter()
+                .position(|&p| dot(p, n) > 0.94)
+                .unwrap_or_else(|| {
+                    planes.push(n);
+                    planes.len() - 1
+                });
+            let n = planes[i];
+            let level = if n[1].abs() > 0.9 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let u = norm(cross(level, n));
+            let v = cross(n, u);
+            self.uvs[f] = pts.iter().map(|&p| [dot(p, u), -dot(p, v)]).collect();
+            let k = i as f32 * 0.618_034;
+            self.tone[f] *= 0.84 + 0.16 * (k - k.floor());
+        }
+    }
+
     /// Builds the mesh, turned by `rotate_deg` about +Y and moved by
     /// `center`.
     pub(crate) fn finish(mut self, rotate_deg: f32, center: P3) -> AssetOutput {

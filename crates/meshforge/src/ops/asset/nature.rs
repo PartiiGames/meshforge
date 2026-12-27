@@ -335,7 +335,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         [lean[0] * t + bend[0] * w, y, lean[1] * t + bend[1] * w]
     };
     let ys = [0.0, 0.03, 0.08, 0.14, 0.3, 0.46, top];
-    let r = [0.036, 0.034, 0.032, 0.029, 0.025, 0.021, 0.014];
+    let r = [0.05, 0.047, 0.043, 0.039, 0.034, 0.027, 0.016];
     trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
     let tip = on(top);
     // Side crowns around the main one, each on a branch.
@@ -343,15 +343,15 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
-        let d = rng.range(0.125, 0.16);
+        let d = rng.range(0.12, 0.145);
         let (s, c) = sincos(a);
-        let c = [tip[0] + d * s, rng.range(0.57, 0.74), tip[2] + d * c];
-        side.push((c, rng.range(0.105, 0.135)));
+        let c = [tip[0] + d * s, rng.range(0.52, 0.6), tip[2] + d * c];
+        side.push((c, rng.range(0.125, 0.15)));
     }
     if !side.is_empty() {
         b.part(&["branches"], BARK);
         for (i, &(c, _)) in side.iter().enumerate() {
-            let y = 0.32 + 0.12 * i as f32 / side.len() as f32;
+            let y = 0.25 + 0.1 * i as f32 / side.len() as f32;
             let from = on(y);
             // Out, then up into the crown, ending at its heart.
             let mid = [
@@ -361,7 +361,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             ];
             b.tube(
                 &[from, mid, c],
-                &[0.015, 0.011, 0.005],
+                &[0.023, 0.016, 0.007],
                 6,
                 norm([c[2] - from[2], 0.0, from[0] - c[0]]),
             );
@@ -370,12 +370,12 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let leaves_from = b.face_mark();
     b.part(&["leaves"], LEAVES);
     let main_r = [
-        rng.range(0.165, 0.19),
-        rng.range(0.19, 0.22),
-        rng.range(0.165, 0.19),
+        rng.range(0.18, 0.2),
+        rng.range(0.22, 0.25),
+        rng.range(0.18, 0.2),
     ];
     let heart = [tip[0], top - 0.03, tip[2]];
-    clump(b, rng, [tip[0], top + 0.14, tip[2]], main_r, 22, heart);
+    clump(b, rng, [tip[0], top + 0.11, tip[2]], main_r, 22, heart);
     // The same number of cards in all, whatever the number of crowns.
     let each = (30 / (k - 1).max(1)).max(3);
     for (c, r) in side {
@@ -471,7 +471,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
 
 fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let (s, c) = sincos(rng.range(0.0, TAU));
-    let lean = rng.range(0.05, 0.09);
+    let lean = rng.range(0.1, 0.15);
     let top = 0.8;
     // Leaning out, then straightening up.
     let on = |y: f32| {
@@ -518,7 +518,7 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                 let y = tip[1] - 0.012 + rise * 2.2 * t - (rise * 1.2 + fall) * t * t;
                 let w = if textured {
                     // Narrow where the fronds meet.
-                    wide * (0.3 + 3.0 * t).min(1.0)
+                    wide * (0.14 + 2.0 * t).min(1.0)
                 } else {
                     wide * (0.12 + 3.2 * t * (1.0 - t)).min(0.75) * (1.0 - 0.6 * t)
                 };
@@ -549,11 +549,11 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let m = b.mark();
     for i in 0..3 {
         let (s, c) = sincos(turn + TAU * i as f32 / 3.0);
-        let r = 0.021;
+        let r = 0.027;
         blob(
             b,
             rng,
-            [tip[0] + 0.028 * s, tip[1] - 0.025, tip[2] + 0.028 * c],
+            [tip[0] + 0.036 * s, tip[1] - 0.034, tip[2] + 0.036 * c],
             [r, r, r],
             1,
             0.03,
@@ -593,7 +593,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         stone(b, &mut rng, [d * s, -0.3 + 0.55 * r, d * co], r, -0.3);
     }
     b.fill_box_since(vm, fm, size);
-    b.box_uvs(fm..b.face_mark());
+    b.facet_uvs(fm..b.face_mark());
     // Lighter on top, darker in the hollows below.
     b.shade_since(vm, |q| 0.7 + 0.3 * (q[1] / size[1]));
     Ok(())

@@ -344,10 +344,10 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Axe, p);
     let double = p.double.unwrap_or(false);
     let (hx, hz) = (0.5 * w, 0.5 * d);
-    let t = (0.12 * w).min(0.045 * h).min(0.9 * d);
-    let hzh = (0.4 * t).min(0.4 * d);
+    let t = (0.155 * w).min(0.06 * h).min(0.9 * d);
+    let hzh = (0.42 * t).min(0.42 * d);
     let he = (0.18 * h).min(0.9 * w);
-    let hb = (0.32 * h).min(1.2 * w).max(he);
+    let hb = (0.29 * h).min(1.2 * w).max(he);
     let xh = if double { 0.0 } else { -hx + 0.85 * t };
     // The handle: oval, swelling at the grip and curving forward a little.
     b.part(&["handle"], WOOD);
@@ -373,6 +373,35 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     })
     .collect();
     b.loft(&secs);
+    // Leather wound around the grip.
+    b.part(&["handle"], LEATHER);
+    let oval = |y: f32, k: f32| -> Vec<[f32; 3]> {
+        let u = y / top;
+        let o = if double {
+            0.0
+        } else {
+            0.1 - 0.24 * (u - 0.1) / 0.2
+        };
+        (0..10)
+            .map(|j| {
+                let (s, c) = sincos(TAU * j as f32 / 10.0);
+                [xh + t * (o + k * s), y, hzh * (k / 0.5) * c]
+            })
+            .collect()
+    };
+    let wrap: Vec<Vec<[f32; 3]>> = (0..=8)
+        .map(|i| {
+            let k = if i % 2 == 0 { 0.44 } else { 0.5 };
+            oval((0.11 + 0.17 * i as f32 / 8.0) * top, k)
+        })
+        .collect();
+    b.loft(&wrap);
+    // A steel wedge spreads the handle in the eye.
+    b.part(&["head"], STEEL);
+    b.cuboid(
+        [xh - 0.24 * t, h - 0.2 * he, -0.16 * hzh],
+        [xh + 0.24 * t, h, 0.16 * hzh],
+    );
     // The blade: level by the eye, flaring to `hb` high at the edge.
     let y = |u: f32| {
         let k = ((u - 0.24) / 0.76).max(0.0);
