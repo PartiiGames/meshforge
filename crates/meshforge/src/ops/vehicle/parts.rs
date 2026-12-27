@@ -90,7 +90,14 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
             let z = w[1] + 0.13;
             let y = l.shoulder.at(z) - 0.125;
             let x = l.width(z) - 0.016;
-            b.cube([x, y, z], [0.022, 0.014, 0.085], 0.011, chrome("handles"));
+            let ring = |z: f32, k: f32| -> Vec<P3> {
+                [[1.0, 0.45], [0.3, 1.0], [-1.0, 1.0], [-1.0, -1.0], [0.3, -1.0], [1.0, -0.45]]
+                    .iter()
+                    .map(|q| [x + 0.022 * q[0].min(k), y + 0.014 * q[1] * k, z])
+                    .collect()
+            };
+            let ends = [ring(z - 0.085, 0.5), ring(z - 0.070, 1.0), ring(z + 0.070, 1.0), ring(z + 0.085, 0.5)];
+            b.loft(&ends, chrome("handles"));
         }
     }
     // Axles: a beam from hub to hub and a post up into the body.
@@ -159,7 +166,7 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     let end = t.at(t.col_at(0.5, 2.0, true), 2.0).0[2];
     let y = t.at(t.col_at(0.5, 1.0, true), 1.0).0[1] + 0.052;
     let tip = |b: &mut Shell, z: f32, r: f32, look: Look| {
-        b.rod(&[[0.5, y, end + 0.18], [0.5, y, z]], r, 12, Y, look);
+        b.rod(&[[0.5, y, end + 0.15 + r], [0.5, y, z]], r, 10, Y, look);
     };
     tip(b, end - 0.030, 0.046, chrome("exhaust"));
     tip(b, end - 0.0325, 0.036, trim("exhaust", BLACK));

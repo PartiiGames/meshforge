@@ -264,7 +264,7 @@ fn side(c: &mut Canvas, l: &Lay) {
     c.seam(r, &bend(&q), false, 0.7);
     let q = [px(b - 0.01, 0.52), px(b - 0.18, 0.56), px(b - 0.30, 0.66)];
     c.seam(r, &bend(&q), false, 0.7);
-    let (m, k) = (px(b + 0.10, 0.815), l.scale());
+    let (m, k) = (px(b + 0.10, 0.775), l.scale());
     let flap = |p| rounded(p, m, [0.075 * k, 0.062 * k], 0.02 * k).abs() - 0.7;
     c.shade(r, 0.84, flap);
     // The dark foot of the body.
@@ -286,7 +286,7 @@ fn top(c: &mut Canvas, l: &Lay) {
     let q = [
         px(w + 0.01, s.belt_z[1] - 0.25),
         px(w - 0.01, s.axle[0] - 0.05),
-        px(lerp(w, end[0], 0.45), end[2] - 0.27),
+        px(lerp(w, end[0], 0.40), end[2] - 0.30),
         px(end[0], end[2]),
     ];
     c.seam(r, &bend(&q), false, 0.75);
