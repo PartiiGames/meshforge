@@ -289,7 +289,10 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         let d = norm([0, 1, 2].map(|k| (q[k] - c[k]) / r[k]));
         let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
         let k = 0.46 * (0.5 - 0.5 * d[1]).max(0.0).sqrt() / flat;
-        [SOLID[0] + w * (0.5 + k * d[0]), SOLID[1] + h * (0.5 + k * d[2])]
+        [
+            SOLID[0] + w * (0.5 + k * d[0]),
+            SOLID[1] + h * (0.5 + k * d[2]),
+        ]
     });
     b.lit_from(f0, heart);
     b.shade_since(m, |q| 0.42 + 0.2 * (q[1] - c[1]) / r[1]);
@@ -340,9 +343,9 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     let turn = rng.range(0.0, TAU);
     for i in 1..k {
         let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
-        let d = rng.range(0.11, 0.145);
+        let d = rng.range(0.125, 0.16);
         let (s, c) = sincos(a);
-        let c = [tip[0] + d * s, rng.range(0.52, 0.72), tip[2] + d * c];
+        let c = [tip[0] + d * s, rng.range(0.57, 0.74), tip[2] + d * c];
         side.push((c, rng.range(0.105, 0.135)));
     }
     if !side.is_empty() {
@@ -397,7 +400,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     // Tiers from 0.18 up to the apex at 1.0, each overlapping the next,
     // narrower going up.
     let span = 1.0 - 0.18;
-    let heart = on(0.4);
+    let heart = on(0.1);
     for j in 0..k {
         let f = j as f32 / k as f32;
         let y0 = 0.18 + span * f * 0.9;
@@ -501,7 +504,7 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let (s, c) = sincos(turn + TAU * (i as f32 + rng.range(-0.2, 0.2)) / n as f32);
         let len = rng.range(0.27, 0.31) * if high { 0.88 } else { 1.0 };
         let rise = if high {
-            rng.range(0.13, 0.16)
+            rng.range(0.095, 0.12)
         } else {
             rng.range(0.06, 0.09)
         };
@@ -514,7 +517,8 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
                 let d = 0.01 + len * t;
                 let y = tip[1] - 0.012 + rise * 2.2 * t - (rise * 1.2 + fall) * t * t;
                 let w = if textured {
-                    wide
+                    // Narrow where the fronds meet.
+                    wide * (0.3 + 3.0 * t).min(1.0)
                 } else {
                     wide * (0.12 + 3.2 * t * (1.0 - t)).min(0.75) * (1.0 - 0.6 * t)
                 };

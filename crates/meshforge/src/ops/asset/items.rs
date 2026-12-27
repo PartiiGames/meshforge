@@ -11,14 +11,14 @@ use std::f32::consts::TAU;
 
 const BOTTLE_GLASS: AssetMaterial = AssetMaterial {
     name: "bottle_glass",
-    color: [0.75, 0.9, 0.95, 0.22],
+    color: [0.09, 0.27, 0.24, 0.34],
     metallic: 0.0,
     roughness: 0.05,
     emissive: None,
 };
 const POTION: AssetMaterial = AssetMaterial {
     name: "potion",
-    color: [0.36, 0.03, 0.46, 1.0],
+    color: [0.30, 0.012, 0.40, 1.0],
     metallic: 0.0,
     roughness: 0.2,
     emissive: Some([0.05, 0.002, 0.07]),
@@ -106,25 +106,30 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
             }
         }
         b.part(&["liquid"], POTION);
+        let m = b.mark();
         b.lathe(&liq, seg, false, 0.0, 0.0, sx, sz);
+        // Deeper towards the bottom.
+        b.shade_since(m, |q| 0.45 + 0.55 * ((q[1] - y0) / (level - y0)).sqrt());
     }
     // A cord around the neck: three turns, tagged with the bottle.
     b.part(&["bottle"], LEATHER);
     let turn: Vec<[f32; 2]> = (0..3)
         .flat_map(|i| {
             let y = |k: f32| (0.655 + 0.02 * (i as f32 + k)) * h;
-            [[0.325, y(0.08)], [0.355, y(0.5)], [0.325, y(0.92)]]
+            [[0.31, y(0.08)], [0.35, y(0.5)], [0.31, y(0.92)]]
         })
-        .chain([[0.285, 0.71 * h], [0.285, 0.66 * h]])
+        .chain([[0.283, 0.71 * h], [0.283, 0.66 * h]])
         .collect();
     b.lathe(&turn, seg.min(24), true, 0.0, 0.0, sx, sz);
     b.part(&["cork"], CORK);
     b.lathe(
         &[
-            [0.24, 0.76 * h],
-            [0.26, 0.93 * h],
-            [0.3, 0.97 * h],
-            [0.27, h],
+            // Down past the cord: the neck is stopped, not hollow.
+            [0.27, 0.645 * h],
+            [0.27, 0.8 * h],
+            [0.28, 0.93 * h],
+            [0.32, 0.97 * h],
+            [0.29, h],
         ],
         seg,
         false,
@@ -296,7 +301,7 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
 fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)) {
     let section = |u: f32, thick: f32| -> Vec<[f32; 3]> {
         let (lo, hi) = y(u);
-        let rows = 4;
+        let rows = 6;
         let at = |i: usize, s: f32| {
             let v = i as f32 / rows as f32;
             // The edge is an arc: its ends lie behind its middle.
@@ -312,9 +317,12 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     b.part(&["head"], METAL);
     let f0 = b.face_mark();
     b.loft(&[
-        section(0.0, t),
-        section(0.24, 0.96 * t),
-        section(0.42, 0.55 * t),
+        section(0.0, 0.86 * t),
+        section(0.03, t),
+        section(0.18, 0.98 * t),
+        section(0.32, 0.68 * t),
+        section(0.46, 0.5 * t),
+        section(0.65, 0.42 * t),
         section(0.84, 0.36 * t),
     ]);
     b.box_uvs(f0..b.face_mark());
@@ -378,14 +386,8 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         head(b, -0.004 * hx, -hx, hz, y);
         head(b, 0.004 * hx, hx, 0.985 * hz, y);
     } else {
-        head(b, xh, hx, hz, y);
-        // The poll, square behind the eye.
-        b.part(&["head"], METAL);
-        let (y0, y1) = y(0.0);
-        b.cuboid(
-            [-hx, y0 + 0.06 * he, -0.9 * hz],
-            [xh + 0.1 * t, y1 - 0.06 * he, 0.9 * hz],
-        );
+        // One piece, from the poll behind the eye to the edge.
+        head(b, -hx, hx, hz, y);
     }
     Ok(())
 }

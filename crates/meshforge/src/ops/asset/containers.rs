@@ -266,17 +266,19 @@ pub(crate) fn crate_box(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     if braces {
         b.part(&["braces"], WOOD_DARK);
         let bw = 0.4 * fb;
-        let (ya, yb) = (fb, h - fb);
+        // Both ends run on into the frame's corners.
+        let e = 0.45 * fb;
+        let (ya, yb) = (e, h - e);
         // Front and back (in the XY plane), then left and right (ZY); each
         // sinks into the planks and stays inside the frame's outer faces.
         let (off, half) = (0.75 * ft, 0.45 * ft);
         for z in [hz - off, -hz + off] {
-            let (a, c) = ([-hx + fb, ya, z], [hx - fb, yb, z]);
-            brace(b, a, c, [0.0, 0.0, 1.0], bw, half, fb);
+            let (a, c) = ([-hx + e, ya, z], [hx - e, yb, z]);
+            brace(b, a, c, [0.0, 0.0, 1.0], bw, half);
         }
         for x in [hx - off, -hx + off] {
-            let (a, c) = ([x, ya, hz - fb], [x, yb, -hz + fb]);
-            brace(b, a, c, [1.0, 0.0, 0.0], bw, half, fb);
+            let (a, c) = ([x, ya, hz - e], [x, yb, -hz + e]);
+            brace(b, a, c, [1.0, 0.0, 0.0], bw, half);
         }
     }
     Ok(())
@@ -392,6 +394,13 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
             [x + 0.5 * bw, yl + 0.9 * mt, -hz + 1.5 * mt],
         );
     }
+    // A rod along the hinge line closes the gap behind an open lid.
+    b.tube(
+        &[[-0.93 * hx, yl, -hz + mt], [0.93 * hx, yl, -hz + mt]],
+        &[0.92 * mt, 0.92 * mt],
+        8,
+        [0.0, 1.0, 0.0],
+    );
     // The lid: boards on a half ellipse from the front edge over to the
     // hinge, end panels, and arched bands over the boards.
     let lid = b.mark();
@@ -481,7 +490,7 @@ pub(crate) const CHEST_HINGE: f32 = 0.56;
 
 /// A board from `a` to `c` (shortened by `inset` at both ends), lying in
 /// the plane with normal `n`: half width `hw`, half thickness `ht`.
-fn brace(b: &mut Builder, a: [f32; 3], c: [f32; 3], n: [f32; 3], hw: f32, ht: f32, inset: f32) {
+fn brace(b: &mut Builder, a: [f32; 3], c: [f32; 3], n: [f32; 3], hw: f32, ht: f32) {
     let ax = dir(a, c);
     let len = ((c[0] - a[0]).powi(2) + (c[1] - a[1]).powi(2) + (c[2] - a[2]).powi(2)).sqrt();
     let side = [
@@ -494,6 +503,6 @@ fn brace(b: &mut Builder, a: [f32; 3], c: [f32; 3], n: [f32; 3], hw: f32, ht: f3
         0.5 * (a[1] + c[1]),
         0.5 * (a[2] + c[2]),
     ];
-    let half = (0.5 * len - 0.5 * inset).max(hw);
+    let half = (0.5 * len - 0.4 * hw).max(hw);
     b.obox(mid, [ax, side, n], [half, hw, ht]);
 }

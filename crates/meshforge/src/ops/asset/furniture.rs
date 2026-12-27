@@ -194,7 +194,7 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     }
     let apron = shape == AssetShape::Rect && p.apron.unwrap_or(true);
     let tt = (0.05 * h).min(0.04 * w.min(d)).max(1e-3);
-    let lt = (0.06 * w.min(d)).min(0.1 * h).max(1e-3);
+    let lt = (0.075 * w.min(d)).min(0.1 * h).max(1e-3);
     let (hx, hz) = (0.5 * w, 0.5 * d);
     b.part(&["tabletop"], WOOD);
     let (lx, lz) = match shape {
@@ -203,12 +203,14 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             let n = 5;
             for i in 0..n {
                 let z = |k: f32| -hz + d * k / n as f32;
-                let first = if i == 0 { 0.0 } else { 0.008 };
-                let last = if i + 1 == n { 1.0 } else { 0.992 };
+                let f0 = b.face_mark();
+                let first = if i == 0 { 0.0 } else { 0.018 };
+                let last = if i + 1 == n { 1.0 } else { 0.982 };
                 b.cuboid(
                     [-hx, h - tt, z(i as f32 + first)],
                     [hx, h, z(i as f32 + last)],
                 );
+                b.tone_since(f0, [1.0, 0.8, 0.93, 0.76, 0.88][i]);
             }
             (hx - 1.5 * lt, hz - 1.5 * lt)
         }
