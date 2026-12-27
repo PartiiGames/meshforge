@@ -142,9 +142,10 @@ const GAP: f32 = 0.055;
 impl Lay {
     pub fn new(s: Style, k: Sliders, far: bool) -> Lay {
         let r = s.wheel_r * k.wheel;
-        // A larger wheel lifts the body so the arch top stays where it is.
-        let grow = 2.0 * (r - s.wheel_r);
-        let lift = grow + (k.ride - 1.0) * s.floor * 0.85;
+        // A larger wheel lifts the body so the arch top stays where it is;
+        // a smaller one lowers it a little and the arch comes down too.
+        let grow = (2.0 * (r - s.wheel_r)).max(-0.42 * s.floor);
+        let lift = (grow + (k.ride - 1.0) * s.floor * 0.85).max(-0.58 * s.floor);
         Lay {
             r,
             hub_y: r,
@@ -216,6 +217,11 @@ impl Lay {
             at::SIDE[0] + 6.0 + (self.nose() - z) * k,
             at::SIDE[1] + 4.0 + (1.08 - y).clamp(0.0, 0.98) * ky,
         ]
+    }
+
+    /// The `z` a column of pixels of the side view shows.
+    pub fn side_z(&self, u: f32) -> f32 {
+        self.nose() - (u - at::SIDE[0] - 6.0) / self.scale()
     }
 
     pub fn top_px(&self, x: f32, z: f32) -> P2 {

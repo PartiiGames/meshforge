@@ -15,7 +15,7 @@ fn metal(tag: &'static str, color: P3) -> Look {
         mat: Mat::Trim,
         tag,
         color,
-        uv: Uv::Flat(at::DISC, 60.0),
+        uv: Uv::Flat(at::DISC, 10.0),
     }
 }
 
@@ -68,6 +68,8 @@ pub(super) enum Detail {
     Mid,
     /// Far away.
     Far,
+    /// The spare, far away.
+    Least,
 }
 
 pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail) {
@@ -76,9 +78,14 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
     let step = |a: usize, m: usize, f: usize| match detail {
         Detail::Near => a,
         Detail::Mid => m,
-        Detail::Far => f,
+        Detail::Far | Detail::Least => f,
     };
-    let n = step(26, 14, 12);
+    let far_away = matches!(detail, Detail::Far | Detail::Least);
+    let n = if detail == Detail::Least {
+        8
+    } else {
+        step(26, 14, 12)
+    };
     // Tyre: from the outer bead over the tread to the inner bead.
     let rim = 0.72 * r;
     let full: &[P2] = &[
@@ -133,7 +140,7 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
             [lip, -0.6 * h],
         ]
     };
-    if detail != Detail::Far {
+    if !far_away {
         turned(b, dish, n, metal("rim", ALLOY), None);
     }
     // Its back wall and the brake disc in front of it.
@@ -157,21 +164,22 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
         // Side and lids agree; one test turns them all.
         b.outward(f0);
     };
-    let back = if detail == Detail::Far { 0.35 * h } else { -0.12 * h };
-    plate(b, 0.73 * r, -0.6 * h, back, step(14, 8, 8), trim("rim", BLACK));
+    let back = if far_away { 0.35 * h } else { -0.12 * h };
+    plate(b, 0.73 * r, -0.6 * h, back, step(14, 8, 6), trim("rim", BLACK));
     if near {
         plate(b, 0.46 * r, -0.2 * h, 0.08 * h, 16, metal("brake", STEEL));
     }
     // Hub and spokes.
-    plate(b, 0.135 * r, -0.2 * h, 0.66 * h, step(10, 6, 5), metal("rim", ALLOY));
+    plate(b, 0.135 * r, -0.25 * h, 0.66 * h, step(10, 6, 4), metal("rim", ALLOY));
     if near {
         plate(b, 0.075 * r, 0.5 * h, 0.72 * h, 8, trim("rim", BLACK));
     }
     let (count, split): (usize, f32) = match design % 3 {
-        0 if detail != Detail::Far => (5, 0.17),
+        0 if !far_away => (5, 0.17),
         0 => (5, 0.0),
+        _ if far_away => (if detail == Detail::Least { 4 } else { 5 }, 0.0),
         1 => (10, 0.0),
-        _ => (6, 0.0),
+        _ => (8, 0.0),
     };
     // Near: every spoke a tapered bar; split ones in pairs.
     let bars: Vec<(f32, f32)> = if split > 0.0 {
@@ -185,16 +193,18 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
         (0..count).map(|i| (TAU * i as f32 / count as f32, 0.0)).collect()
     };
     let wide: [f32; 2] = match design % 3 {
-        0 if detail == Detail::Far => [0.075, 0.12],
+        _ if far_away => [0.075, 0.12],
         0 => [0.050, 0.042],
         1 => [0.040, 0.048],
-        _ => [0.070, 0.105],
+        _ => [0.050, 0.085],
     };
-    for (a, off) in bars {
+    for (i, (a, off)) in bars.into_iter().enumerate() {
+        // Neighbours meet at the hub: not in one plane.
+        let back = if i % 2 == 1 { 0.015 * h } else { 0.0 };
         let ring = |rad: f32, da: f32, w: f32, x: f32, t: f32| -> Vec<P3> {
             let (s, c) = sincos(a + da);
             // Radial direction (y, z) = (c, s), tangent (-s, c).
-            let q = |u: f32, x: f32| [x, rad * c - u * s, rad * s + u * c];
+            let q = |u: f32, x: f32| [x - back, rad * c - u * s, rad * s + u * c];
             let k = 0.45 * w;
             if !near {
                 vec![q(-w, x), q(w, x), q(w, x - t), q(-w, x - t)]
@@ -210,7 +220,7 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
         let t = 0.26 * h;
         let mid = 0.9 * wide[0].min(wide[1]) * r;
         let mut rings = vec![
-            ring(0.10 * r, off * 0.4, wide[0] * r, 0.56 * h, t),
+            ring(0.115 * r, off * 0.4, wide[0] * r, 0.56 * h, t),
             ring(0.40 * r, off * 0.8, mid, 0.62 * h, t),
             ring(0.685 * r, off, wide[1] * r, 0.74 * h, t),
         ];

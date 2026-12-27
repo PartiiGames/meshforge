@@ -16,7 +16,7 @@ fn chrome(tag: &'static str) -> Look {
         mat: Mat::Trim,
         tag,
         color: CHROME,
-        uv: Uv::Flat(at::DISC, 60.0),
+        uv: Uv::Flat(at::DISC, 10.0),
     }
 }
 
@@ -188,7 +188,7 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
         vec![[w, y - 0.02, z], [0.3 * w, y + h, z - 0.35 * h], [-0.3 * w, y + h, z - 0.35 * h], [-w, y - 0.02, z]]
     };
     b.loft(
-        &[ring(z + 0.08, 0.008, 0.0), ring(z, 0.022, 0.030), ring(z - 0.06, 0.014, 0.036)],
+        &[ring(z + 0.08, 0.008, 0.0), ring(z, 0.022, 0.024), ring(z - 0.07, 0.016, 0.026)],
         paint("aerial", Uv::Flat(at::PLAIN, 24.0)),
     );
 }
@@ -231,15 +231,16 @@ pub(super) fn spoiler(b: &mut Shell, l: &Lay) {
         .map(|q| [x, y + q[1] * k, z + q[0] * k])
         .collect()
     };
-    b.loft(
-        &[
-            ring(-w, y - 0.03, 0.7),
-            ring(-w + 0.09, y, 1.0),
-            ring(w - 0.09, y, 1.0),
-            ring(w, y - 0.03, 0.7),
-        ],
-        look,
-    );
+    let mut rings = vec![
+        ring(-w, y - 0.03, 0.7),
+        ring(-w + 0.09, y, 1.0),
+        ring(w - 0.09, y, 1.0),
+        ring(w, y - 0.03, 0.7),
+    ];
+    if l.far {
+        rings = vec![ring(-w, y, 1.0), ring(w, y, 1.0)];
+    }
+    b.loft(&rings, look);
     for x in [-0.42, 0.42] {
         b.cube([x, y - 0.10, z], [0.011, 0.105, 0.045], if l.far { 0.0 } else { 0.006 }, trim("spoiler", PLASTIC));
     }
@@ -249,7 +250,7 @@ pub(super) fn spoiler(b: &mut Shell, l: &Lay) {
 pub(super) fn spare(b: &mut Shell, l: &Lay, design: u32, rack: bool) {
     let (v0, f0) = (b.pos.len(), b.faces.len());
     // The style's own size, whatever the road wheels: it must fit the roof.
-    let detail = if l.far { Detail::Far } else { Detail::Mid };
+    let detail = if l.far { Detail::Least } else { Detail::Mid };
     wheel(b, l, l.s.wheel_r, design, detail);
     let y = l.roof() + 0.5 * l.s.wheel_w + if rack { 0.06 } else { -0.012 };
     let z = 0.5 * (l.s.roof_z[0] + l.s.roof_z[1]);

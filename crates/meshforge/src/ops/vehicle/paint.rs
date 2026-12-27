@@ -91,7 +91,7 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
     // Nose and tail: dark below, the bumper's joint, the boot lid.
     let k = (at::FRONT[2] - 8.0) / 1.05;
     for r in [at::FRONT, at::REAR] {
-        let line = l.sill(l.nose()) + 0.055;
+        let line = l.sill(l.nose()) + 0.052;
         c.shade(r, 0.975, |p| (l.front_px([0.0, line, 0.0])[1] - at::FRONT[1]) - (p[1] - r[1]));
     }
     // A dark insert between the exhausts.
@@ -200,7 +200,12 @@ fn side(c: &mut Canvas, l: &Lay) {
     for (i, w) in s.doors.windows(2).enumerate() {
         let (a, e) = (w[0], w[1]);
         let last = i + 2 == s.doors.len();
-        let mut p: Vec<P2> = vec![[a - 0.03, top(a)], [a, 0.62], [a - 0.02, low]];
+        let mut p: Vec<P2> = vec![
+            [a - 0.02, top(a)],
+            [a, 0.62],
+            [a, low + 0.05],
+            [a - 0.05, low],
+        ];
         // The last door's rear edge follows the arch.
         let rear = s.axle[1] + l.arch_r + 0.075;
         if last && e < rear {
@@ -212,10 +217,11 @@ fn side(c: &mut Canvas, l: &Lay) {
                 }
             }
         } else {
-            p.push([e + 0.02, low]);
+            p.push([e + 0.04, low]);
+            p.push([e, low + 0.05]);
             p.push([e, 0.62]);
         }
-        p.push([e - 0.01, top(e)]);
+        p.push([e - 0.02, top(e)]);
         let q: Vec<P2> = p.iter().map(|p| px(p[0], p[1])).collect();
         c.seam(r, &q, false, 0.75);
     }
@@ -230,8 +236,10 @@ fn side(c: &mut Canvas, l: &Lay) {
     let flap = |p| rounded(p, m, [0.075 * k, 0.062 * k], 0.02 * k).abs() - 0.7;
     c.shade(r, 0.84, flap);
     // The dark foot of the body.
-    let line = px(0.0, s.floor + 0.05)[1];
-    c.shade(r, 0.975, |p| line - p[1]);
+    c.shade(r, 0.975, |p| {
+        let z = l.side_z(p[0]);
+        px(z, l.sill(z) + 0.052)[1] - p[1]
+    });
 }
 
 fn top(c: &mut Canvas, l: &Lay) {

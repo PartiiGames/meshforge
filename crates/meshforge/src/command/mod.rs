@@ -79,6 +79,8 @@ mod tests_anim;
 #[cfg(test)]
 mod tests_asset;
 #[cfg(test)]
+mod tests_vehicle;
+#[cfg(test)]
 mod tests_garment;
 #[cfg(test)]
 mod tests_checkpoints;

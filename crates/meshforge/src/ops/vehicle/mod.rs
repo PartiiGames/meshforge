@@ -298,8 +298,7 @@ fn surface(
                         Uv::Given => f.px[i],
                         Uv::Flat(r, s) => {
                             let a = n.map(f32::abs);
-                            // Mirrored parts look alike.
-                            let x = p[0].abs();
+                            let x = p[0];
                             let q = if a[1] >= a[0] && a[1] >= a[2] {
                                 [x, -p[2]]
                             } else if a[0] >= a[2] {

@@ -236,13 +236,14 @@ impl Tub {
 }
 
 /// Fills the top inside a ring of columns: `across` columns of the front
-/// and of the rear edge, the rest its side. `height(x, z, half width)`.
+/// and of the rear edge, the rest its side. `height(x, z, half width,
+/// distance to the front or rear edge)`.
 /// Between the two `hidden` z another part covers the middle: few faces.
 pub(super) fn cap(
     b: &mut Shell,
     ring: &[u32],
     across: usize,
-    height: impl Fn(f32, f32, f32) -> f32,
+    height: impl Fn(f32, f32, f32, f32) -> f32,
     hidden: P2,
     look: Look,
 ) {
@@ -271,7 +272,7 @@ pub(super) fn cap(
                     let x = lerp(lerp(side[0] * a, f[0], e0), r[0], e1);
                     // In step with the side, so rows never cross.
                     let z = lerp(f[2], r[2], (s0[2] - side[2]) / (s0[2] - s1[2]));
-                    [x, height(x, z, side[0]), z]
+                    [x, height(x, z, side[0], (f[2] - z).min(z - r[2])), z]
                 })
                 .collect(),
         );
@@ -342,32 +343,33 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
         // The openings of nose and tail narrow downwards.
         let k = if tail { n - 1 - i } else { i };
         let lean = 0.55 * (0.72 - v).clamp(-0.1, 0.5);
-        let (mut p, mut o) = (c.plan[i], c.out[i]);
+        let (mut p, o) = (c.plan[i], c.out[i]);
         if !l.far && k > 0 && k < c.nose {
             let j = if tail { i + 1 } else { i - 1 };
             let f = lean * if k + 4 >= c.nose { 1.0 } else { 0.5 };
             p = [lerp(p[0], c.plan[j][0], f), lerp(p[1], c.plan[j][1], f)];
-            o = [lerp(o[0], c.out[j][0], f), lerp(o[1], c.out[j][1], f)];
         }
-        let d = lerp(ins[0], if tail { ins[2] } else { ins[1] }, c.end[i]);
-        let zc = p[1] - o[1] * d;
+        let (x, zc) = if k <= c.nose {
+            // Nose and tail shrink towards their root: unlike a line moved
+            // inwards, their corners never fold.
+            let root = c.plan[if tail { n - 1 - c.nose } else { c.nose }];
+            let deep = l.nose() - root[1].abs();
+            let e = if tail { ins[2] } else { ins[1] };
+            (
+                p[0] * (root[0] - ins[0]) / root[0],
+                root[1] + (p[1] - root[1]) * (1.0 - e / deep),
+            )
+        } else {
+            (p[0] - o[0] * ins[0], p[1])
+        };
         let y = lerp(l.sill(p[1]), l.shoulder.at(zc), v);
-        let x = p[0] - o[0] * d;
         [if i == 0 || i == n - 1 { 0.0 } else { x }, y, zc]
     };
     let grid: Vec<Vec<P3>> = rows
         .iter()
         .map(|&r| {
             let r = ROWS[r];
-            let mut g: Vec<P3> = (0..n).map(|i| point(i, r[0], [r[1], r[2], r[3]])).collect();
-            // Where the skin leans in most the corner's columns must not
-            // pass each other.
-            for i in 1..=c.nose {
-                g[i][2] = g[i][2].min(g[i - 1][2] - 0.006);
-                let j = n - 1 - i;
-                g[j][2] = g[j][2].max(g[j + 1][2] + 0.006);
-            }
-            g
+            (0..n).map(|i| point(i, r[0], [r[1], r[2], r[3]])).collect()
         })
         .collect();
     let in_wheel = |i: usize| c.wheel.iter().any(|w| i > w[0] && i < w[1]);
@@ -418,7 +420,11 @@ pub(super) fn tub(b: &mut Shell, l: &Lay) -> Tub {
     let deck_look = paint("body", Uv::Top);
     // The glass house stands on all but its edge.
     let hidden = [l.s.belt_z[0] + 0.12, l.s.belt_z[1] - 0.14];
-    let height = |x, z, w| l.deck(x, z, w);
+    let height = |x, z, w, e| {
+        // Rises from the edges without a step.
+        let y = l.shoulder.at(z);
+        y + (l.deck(x, z, w) - y) * smooth(-0.02, 0.30, e)
+    };
     cap(b, &ids[rows.len() - 1], across, height, hidden, deck_look);
 
     // Underside: strips between the two sills; the wells cut in.

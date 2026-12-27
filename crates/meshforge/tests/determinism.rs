@@ -438,6 +438,49 @@ fn asset_kinds_hash() -> u64 {
     h
 }
 
+/// Vehicles near and far, at the default sliders and at both ends with
+/// every optional part: positions, normals, UVs, colours, faces, materials
+/// and tags, and the painted pictures.
+fn vehicle_hash() -> u64 {
+    use meshforge::ops::{vehicle, vehicle_atlas, vehicle_metal, VehicleParams, VehicleStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for style in VehicleStyle::ALL {
+        for (k, on) in [([1.0f32; 3], false), ([0.75, 1.4, 2.5], true), ([1.35, 0.7, 0.7], true)] {
+            for far in [false, true] {
+                let p = VehicleParams {
+                    style,
+                    wheel_size: k[0],
+                    cabin_height: k[1],
+                    ride_height: k[2],
+                    seed: u32::from(far) + u32::from(on),
+                    roof_rack: on,
+                    spoiler: on,
+                    spare_wheel: on,
+                    far,
+                    ..VehicleParams::default()
+                };
+                for o in vehicle(&p).unwrap() {
+                    let lists = [&o.normals, &o.colors];
+                    let all = o.positions.iter().chain(lists.into_iter().flatten().flatten());
+                    for x in all.flatten().chain(o.uvs.iter().flatten().flatten()) {
+                        fnv(&mut h, &x.to_bits().to_le_bytes());
+                    }
+                    for v in o.faces.iter().flatten() {
+                        fnv(&mut h, &v.to_le_bytes());
+                    }
+                    fnv(&mut h, &o.face_tag);
+                    for m in &o.materials {
+                        fnv(&mut h, &[*m as u8]);
+                    }
+                }
+                fnv(&mut h, vehicle_atlas(&p).unwrap().as_flattened());
+            }
+        }
+    }
+    fnv(&mut h, vehicle_metal().as_flattened());
+    h
+}
+
 /// The assets' texture files, byte for byte.
 #[cfg(feature = "texgen")]
 fn asset_textures_hash() -> u64 {
@@ -931,6 +974,10 @@ fn cases() -> Vec<Case> {
         name: "asset/kinds".to_string(),
         run: Box::new(asset_kinds_hash),
     });
+    v.push(Case {
+        name: "asset/vehicle".to_string(),
+        run: Box::new(vehicle_hash),
+    });
     #[cfg(feature = "texgen")]
     v.push(Case {
         name: "asset/textures".to_string(),
@@ -1217,6 +1264,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // the prop maps: native with rayon, without, and wasm32 measured equal
     // (lindii-props, boat run n1).
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
+    // Vehicles (see `vehicle_hash`): pin to be measured.
+    ("asset/vehicle", 0x0, 0x0),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 

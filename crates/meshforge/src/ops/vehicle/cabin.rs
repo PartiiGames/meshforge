@@ -22,7 +22,7 @@ pub(super) const GLASS: Look = Look {
     mat: Mat::Glass,
     tag: "glass",
     color: [1.0; 3],
-    uv: Uv::Flat(at::GLASS, 60.0),
+    uv: Uv::Flat(at::GLASS, 28.0),
 };
 
 pub(super) struct Cabin {
@@ -184,7 +184,7 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         b,
         &ids[nl - 1],
         across,
-        |x, z, w| {
+        |x, z, w, _| {
             let a = (x / w.max(1e-3)).clamp(0.0, 1.0);
             let (z1, z0) = (s.roof_z[1] - 0.09, s.roof_z[0] + 0.09);
             let e = ((z1 - z).min(z - z0) / 0.5).clamp(0.0, 1.0);
