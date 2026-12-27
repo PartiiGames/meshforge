@@ -47,7 +47,9 @@ pub(super) fn check(o: &AssetOutput) {
     let shells = m.shells();
     assert_eq!(shells.len(), o.shells, "shell count");
     for s in &shells {
-        assert!(shell_volume(m, s) > 0.0, "every shell faces outward");
+        let tag = o.tags[o.face_tags[s[0].index()].trailing_zeros() as usize];
+        let v = shell_volume(m, s);
+        assert!(v > 0.0, "every shell faces outward: {tag} {v}");
     }
     // No two parts share a vertex position (a scorer that welds by
     // position would merge them into one non-manifold piece).
