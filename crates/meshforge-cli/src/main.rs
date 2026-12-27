@@ -447,7 +447,7 @@ recipe is wrong, 2 usage error (then nothing is written).")]
         /// Folder for the files (created if missing).
         #[arg(long, short = 'o', value_name = "DIR", default_value = ".")]
         out: String,
-        /// Stop with exit 1, nothing written, when it takes longer.
+        /// Stop when it takes longer: exit 1, nothing written; while fixes are tried, exit 3, files kept.
         #[arg(long, value_name = "N", default_value_t = make::MAX_SECONDS, value_parser = clap::value_parser!(u64).range(1..=3600))]
         max_seconds: u64,
     },

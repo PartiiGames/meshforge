@@ -2029,8 +2029,9 @@ lumpy foliage, terrain. `noise`: `seed` (0), `amplitude` (0.1, world
 units, the peak offset), `frequency` (1, bumps per unit), `octaves` (1,
 up to 8; more = finer detail), `lacunarity` (2), `gain` (0.5). Acts on
 the whole object, or only on `faces` / `vertices` if given. The noise is
-gradient noise with an integer hash and only exact float arithmetic, so
-the same seed gives the same shape on every platform, wasm included.
+gradient noise with an integer hash, so the same seed gives the same shape
+on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 ```json
 {"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}
@@ -3676,9 +3677,10 @@ the bent one. The preview (CLI `preview`, the browser runtime's buffers),
 objects summary, which adds `"posed":true`) stays the bind pose, as plain
 `export_glb` writes it.
 The posed mesh is linear blend skinning of the evaluated stack
-(`p' = sum w_j * posed_j * bind_j^-1 * p`); the trigonometry is
-portable, so native and wasm give the same bits. A pose is one undo
-step, it survives edits (it applies to the edited mesh), and
+(`p' = sum w_j * posed_j * bind_j^-1 * p`), the same on every run and
+thread count of the same build; between platforms (x86-64, wasm32, ARM)
+the last bits can differ. A pose is one undo step, it survives edits (it
+applies to the edited mesh), and
 `"reset":true` returns to the bind pose exactly. `"merge":true` keeps the
 joints already posed and sets only the ones given; otherwise the
 rotations replace the whole pose. `join` keeps the pose when every part
@@ -3737,7 +3739,8 @@ returns `weights`: `vertices` (chosen), `changed`, `removed` and `added`
 (influences), `skipped` and `capped` when not 0, and for the whole object
 afterwards `max_influences`, `unnormalized` (weighted vertices whose
 weights do not sum to 1 within 1e-4) and `unweighted`. Results are the
-same bits on every target, with or without threads.
+same on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.
 
 - `weights_normalize`: scales each vertex's weights to sum to 1 (Normalize
   All). `lock` joints keep their weight and the others share what is

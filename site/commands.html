@@ -1729,8 +1729,9 @@ lumpy foliage, terrain. <code>noise</code>: <code>seed</code> (0), <code>amplitu
 units, the peak offset), <code>frequency</code> (1, bumps per unit), <code>octaves</code> (1,
 up to 8; more = finer detail), <code>lacunarity</code> (2), <code>gain</code> (0.5). Acts on
 the whole object, or only on <code>faces</code> / <code>vertices</code> if given. The noise is
-gradient noise with an integer hash and only exact float arithmetic, so
-the same seed gives the same shape on every platform, wasm included.</p>
+gradient noise with an integer hash, so the same seed gives the same shape
+on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.</p>
 <pre><code>{"op":"displace","object":"leaves","noise":{"seed":7,"amplitude":0.08,"frequency":2,"octaves":3}}</code></pre>
 <h3 id="set_material">set_material</h3>
 <p>Creates or updates a named material and assigns it. <code>name</code> defaults to
@@ -3040,9 +3041,10 @@ the bent one. The preview (CLI <code>preview</code>, the browser runtime's buffe
 objects summary, which adds <code>"posed":true</code>) stays the bind pose, as plain
 <code>export_glb</code> writes it.
 The posed mesh is linear blend skinning of the evaluated stack
-(<code>p' = sum w_j * posed_j * bind_j^-1 * p</code>); the trigonometry is
-portable, so native and wasm give the same bits. A pose is one undo
-step, it survives edits (it applies to the edited mesh), and
+(<code>p' = sum w_j * posed_j * bind_j^-1 * p</code>), the same on every run and
+thread count of the same build; between platforms (x86-64, wasm32, ARM)
+the last bits can differ. A pose is one undo step, it survives edits (it
+applies to the edited mesh), and
 <code>"reset":true</code> returns to the bind pose exactly. <code>"merge":true</code> keeps the
 joints already posed and sets only the ones given; otherwise the
 rotations replace the whole pose. <code>join</code> keeps the pose when every part
@@ -3081,7 +3083,8 @@ returns <code>weights</code>: <code>vertices</code> (chosen), <code>changed</cod
 (influences), <code>skipped</code> and <code>capped</code> when not 0, and for the whole object
 afterwards <code>max_influences</code>, <code>unnormalized</code> (weighted vertices whose
 weights do not sum to 1 within 1e-4) and <code>unweighted</code>. Results are the
-same bits on every target, with or without threads.</p>
+same on every run and thread count of the same build; between platforms
+(x86-64, wasm32, ARM) the last bits can differ.</p>
 <ul>
 <li><code>weights_normalize</code>: scales each vertex's weights to sum to 1 (Normalize
 All). <code>lock</code> joints keep their weight and the others share what is

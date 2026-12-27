@@ -379,7 +379,7 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | images it makes (`generate_texture`, `bake_*`, `hair_fur`) | 33,554,432 pixels in all: two of 4096 x 4096 |
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
-| time | 60 seconds; `--max-seconds N` changes it |
+| time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
 | memory | 2 GB resident (measured on Linux only) |
 
 It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter

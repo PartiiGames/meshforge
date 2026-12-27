@@ -406,7 +406,7 @@ user, or in a container, that can reach nothing it should not.</p>
 <tr><td>images it makes (<code>generate_texture</code>, <code>bake_*</code>, <code>hair_fur</code>)</td><td>33,554,432 pixels in all: two of 4096 x 4096</td></tr>
 <tr><td>all images of the model</td><td>100,663,296 pixels in all</td></tr>
 <tr><td><code>bake_*</code></td><td>134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + <code>bounces</code>, and times its objects)</td></tr>
-<tr><td>time</td><td>60 seconds; <code>--max-seconds N</code> changes it</td></tr>
+<tr><td>time</td><td>60 seconds; <code>--max-seconds N</code> changes it (once the files are written and fixes are being tried: exit 3, files kept)</td></tr>
 <tr><td>memory</td><td>2 GB resident (measured on Linux only)</td></tr>
 </tbody></table></div>
 <p>It writes <code>NAME.glb</code>; <code>NAME_far.glb</code>, the same model with at most a quarter
