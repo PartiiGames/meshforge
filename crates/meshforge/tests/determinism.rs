@@ -1172,8 +1172,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
-    // Curve objects: curve_to_mesh, a live curve_deform and text on a curve.
-    ("curves/ops", 0, 0),
+    // Curve objects: curve_to_mesh, a live curve_deform and text on a
+    // curve: native (no rayon) and wasm32 measured equal (bench-weights
+    // --det-hash, boat bx_gpw8chj8).
+    ("curves/ops", 0xf792298a920b304b, 0xf792298a920b304b),
 ];
 
 fn expected(name: &str) -> Option<u64> {

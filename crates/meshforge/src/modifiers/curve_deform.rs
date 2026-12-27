@@ -192,7 +192,7 @@ pub(crate) fn curve_deform_pos(
         }
         from = lo;
         size = hi - lo;
-        if p.stretch && !(size > 0.0) {
+        if p.stretch && size <= 0.0 {
             rep.warnings.push(
                 "the mesh has no length along the axis, so there is nothing to stretch".into(),
             );

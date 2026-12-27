@@ -775,13 +775,17 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
     build_placed(text, font, o, None)
 }
 
+/// Moves one glyph's vertices from the flat layout to their place; the
+/// number is the middle of the glyph's advance along the line.
+type Place<'a> = dyn Fn(&mut [Point3], f64) + 'a;
+
 /// [`build_text`]; `place` moves each glyph: called with the glyph's points
 /// and the x of its middle (half its advance, without the letter gap).
 fn build_placed(
     text: &str,
     font: &Font,
     o: &TextOptions,
-    place: Option<&dyn Fn(&mut [Point3], f64)>,
+    place: Option<&Place<'_>>,
 ) -> Result<TextBuild, TextError> {
     let size = o.size as f64;
     let scale = size / font.grid_per_cap();
