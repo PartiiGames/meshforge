@@ -75,6 +75,9 @@ For game code written against rc.1, the short upgrade guide is
   limited (faces, image pixels, bake samples, 60 seconds, 2 GB). The
   repairs a failed check suggests were tried first: the check passes with
   them.
+  - A far version that simplifying left with a sliver turned round, a part
+    hanging or a corner in the ground is repaired, where nothing moves by
+    more than 2% of the model's size.
 - **`asset` bridge**: an arched deck's planks now rest on its beams (one
   curved beam a side; they hovered over straight ones), and very large
   bridges stand on their end posts.

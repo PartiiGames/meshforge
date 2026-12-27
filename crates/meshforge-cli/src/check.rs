@@ -70,9 +70,12 @@ pub struct Far {
     pub triangles: u64,
     pub target: u64,
     pub bytes: u64,
-    /// The checks of shape it fails: (id, what is wrong).
-    pub broken: Vec<(String, String)>,
+    /// The checks of shape it fails.
+    pub broken: Broken,
 }
+
+/// Failed checks: (id, what is wrong).
+pub type Broken = Vec<(String, String)>;
 
 /// The checks a far version must pass as the model does.
 const SHAPE: [&str; 7] = [
@@ -85,16 +88,39 @@ const SHAPE: [&str; 7] = [
     "finite",
 ];
 
-/// The checks of [`SHAPE`] that a far version fails: (id, its fix).
-pub fn broken_shape(glb: &[u8], name: &str, budget: &Budget) -> CliResult<Vec<(String, String)>> {
-    let reply = examine_touching(FAR_TOUCH, glb, glb.len() as u64, name, budget, None, None)?.0;
+/// The checks of [`SHAPE`] that a far version fails: (id, its fix); and the
+/// commands that may repair them. None of those moves a part, or the model,
+/// further than is seen from afar.
+pub fn broken_shape(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Broken, Vec<Value>)> {
+    let (reply, repairs) =
+        examine_touching(FAR_TOUCH, glb, glb.len() as u64, name, budget, None, None)?;
     let list = reply["checks"].as_array().into_iter().flatten();
-    Ok(list
+    let broken: Broken = list
+        .clone()
         .filter(|c| c["ok"] == json!(false))
         .filter_map(|c| Some((c["id"].as_str()?, c["fix"].as_str()?)))
         .filter(|(id, _)| SHAPE.contains(id))
         .map(|(id, fix)| (id.to_string(), fix.to_string()))
-        .collect())
+        .collect();
+    // The ground check allows 0.5% of the size (at least 5 mm).
+    let limit = |id: &str| list.clone().find(|c| c["id"] == id)?["limit"].as_f64();
+    let far = FAR_MOVE / 0.005 * limit("ground").unwrap_or(0.0);
+    let near = |c: &Value| {
+        let by = c["translate"].as_array().into_iter().flatten();
+        by.filter_map(Value::as_f64).all(|x| x.abs() <= far)
+    };
+    let mut commands = Vec::new();
+    for id in ["inside_out", "floating", "ground"] {
+        if !broken.iter().any(|b| b.0 == id) {
+            continue;
+        }
+        if let Some((_, c)) = repairs.iter().find(|r| r.0 == id) {
+            if c.iter().all(near) {
+                commands.extend(c.iter().cloned());
+            }
+        }
+    }
+    Ok((broken, commands))
 }
 
 fn r4(x: f32) -> f64 {
@@ -439,6 +465,10 @@ const TOUCH: Touch = (0.003, 0.0005, 0.02);
 /// In a far version, which is a few hundred pixels high at most: a gap of
 /// 1% is not seen.
 const FAR_TOUCH: Touch = (0.01, 0.0005, f32::MAX);
+
+/// Most that repairing a far version may move something, as a share of the
+/// model's size.
+const FAR_MOVE: f64 = 0.02;
 
 /// Checks one binary glTF. `disk`: what it takes on disk. `file_name`
 /// names a single object. The reply's `files` is null (`make` fills it).

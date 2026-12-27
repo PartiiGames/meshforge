@@ -539,20 +539,34 @@ fn far_version(glb: &[u8], name: &str, budget: &Budget) -> CliResult<(Vec<u8>, F
                 .map_or(0, |x| count(&x.mesh));
             left = left.saturating_sub(now);
         }
-        let bytes = run::export_glb(&mut s)?.0;
-        let far = Far {
-            triangles: triangles(&s).iter().map(|c| c.1).sum(),
-            target,
-            bytes: bytes.len() as u64,
-            broken: check::broken_shape(&bytes, name, budget)?,
-        };
-        let done = far.triangles <= target && far.broken.is_empty();
-        let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
-        if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
-            best = Some((bytes, far));
-        }
-        if done {
-            break;
+        // Simplifying can turn a sliver round, leave a small part hanging or
+        // push a corner into the ground: repaired where that is not seen.
+        // Two rounds, as one repair can uncover another.
+        for round in 0..3 {
+            let bytes = run::export_glb(&mut s)?.0;
+            let (broken, repairs) = check::broken_shape(&bytes, name, budget)?;
+            let far = Far {
+                triangles: triangles(&s).iter().map(|c| c.1).sum(),
+                target,
+                bytes: bytes.len() as u64,
+                broken,
+            };
+            let done = far.triangles <= target && far.broken.is_empty();
+            let rank = |f: &Far| (f.triangles > target, f.broken.len(), f.triangles);
+            if best.as_ref().is_none_or(|b| rank(&far) < rank(&b.1)) {
+                best = Some((bytes, far));
+            }
+            if done {
+                return Ok(best.expect("this attempt"));
+            }
+            if round == 2 || repairs.is_empty() {
+                break;
+            }
+            for c in &repairs {
+                if run::apply_reply(&mut s, c)?["ok"] != json!(true) {
+                    break;
+                }
+            }
         }
     }
     Ok(best.expect("some attempt"))
@@ -1052,7 +1066,9 @@ fn make_in(
     let ok = failed(&j).is_empty();
     if !ok {
         if let Some(w) = j["warnings"].as_array_mut() {
-            w.push(json!("the fixes are words only: trying them failed or took too long"));
+            w.push(json!(
+                "the fixes are words only: trying them failed or took too long"
+            ));
         }
     }
     watch.writing();
@@ -1280,7 +1296,7 @@ mod tests {
                 "set \"center\" to [1,0,3]",
             ),
             (
-                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":120}}),
+                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":300}}),
                 "triangles",
                 "\"commands\":[{\"op\":\"asset\",\"kind\":\"rock\"",
             ),
@@ -1541,16 +1557,37 @@ mod tests {
         ("fence", "panels 32", &["triangles"]),
         ("potion_bottle", "segments 128", &["triangles"]),
         ("shield", "segments 128", &["triangles"]),
+        // Stretched to cubes of 10 m to 10 km: the simplified boards lose
+        // their shape.
+        ("barrel", "size 10", &["far_triangles"]),
+        ("crate", "size 100", &["far_triangles"]),
+        ("crate", "size 1000", &["far_triangles"]),
+        ("house", "size 1000", &["far_triangles"]),
+        ("house", "size 10000", &["far_triangles"]),
+        ("lamp_post", "size 10000", &["far_triangles"]),
+        ("lantern", "size 1000", &["far_triangles"]),
+        ("staircase", "size 10000", &["far_triangles"]),
+        ("treasure_chest", "size 100", &["far_triangles"]),
+        ("treasure_chest", "size 1000", &["far_triangles"]),
+        ("treasure_chest", "size 10000", &["far_triangles"]),
+        ("tree", "size 1000", &["far_triangles"]),
+        ("tree", "size 10000", &["far_triangles"]),
     ];
 
     /// Values the kind itself refuses: (kind, change). Fields it does not
     /// take at all are not listed.
     const SKIPPED: &[(&str, &str)] = &[
         ("shield", "shape \"cone\""),
+        ("shield", "shape \"palm\""),
+        ("shield", "shape \"pine\""),
         ("stool", "shape \"cone\""),
         ("stool", "shape \"heater\""),
+        ("stool", "shape \"palm\""),
+        ("stool", "shape \"pine\""),
         ("table", "shape \"cone\""),
         ("table", "shape \"heater\""),
+        ("table", "shape \"palm\""),
+        ("table", "shape \"pine\""),
         ("tree", "shape \"heater\""),
         ("tree", "shape \"rect\""),
     ];
@@ -1614,7 +1651,7 @@ mod tests {
     /// that names the field to lower.
     #[test]
     fn every_kind_passes_with_every_pair_of_fields() {
-        const MAY_COST: &[&str] = &["fence", "potion_bottle", "shield", "barrel"];
+        const MAY_COST: &[&str] = &["barrel", "fence", "house", "potion_bottle", "shield"];
         let spec = schema::op_spec("asset").unwrap();
         let mut cases: Vec<(&str, Value)> = Vec::new();
         for kind in meshforge::ops::AssetKind::ALL {
@@ -1724,7 +1761,8 @@ mod tests {
                         let why = why.join(" | ").chars().take(300).collect::<String>();
                         out.push(format!("{kind}, {what}: {f:?} {why}"));
                     }
-                    // The fix names a field and a value that passes.
+                    // The fix names a field and a value that passes, or
+                    // says that none was found (for a size alone).
                     if cost.is_some() {
                         fixes(&r, &mut m, &no_hurry());
                         for id in &f {
@@ -1732,7 +1770,8 @@ mod tests {
                             let ok = (fix.starts_with("lower \"") || fix.starts_with("set \""))
                                 && made(follow(recipe, &fix))
                                     .is_ok_and(|x| failed(&x.1.reply).is_empty());
-                            if !ok {
+                            let none = what.starts_with("size") && fix.contains("No single field");
+                            if !ok && !none {
                                 out.push(format!("{kind}, {what}: bad fix for {id}: {fix}"));
                             }
                         }
@@ -1802,7 +1841,12 @@ mod tests {
             .flat_map(|k| [(k.name(), "triangles"), (k.name(), "bytes")])
             .collect();
         all_pass(&cases, |(kind, what), out| {
-            let images = |m: &Made| m.glb.windows(8).filter(|w| w == b"\x89PNG\r\n\x1a\n").count();
+            let images = |m: &Made| {
+                m.glb
+                    .windows(8)
+                    .filter(|w| w == b"\x89PNG\r\n\x1a\n")
+                    .count()
+            };
             let (_, m) = made(json!({ "kind": kind })).unwrap();
             assert!(images(&m) > 0, "{kind}");
             let tight = m.reply[*what].as_u64().unwrap() * 7 / 10;

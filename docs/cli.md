@@ -385,13 +385,14 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
 of the triangles, or 300 when a quarter is less (UVs, materials and skin
 kept, and the same checks of shape passed; there parts touch when they are
-within 1% of the model's size); `NAME.png`, four textured views; and `NAME.json`, the result, which
+within 1% of the model's size, and a part or the model may be moved by up
+to 2% of it to touch or to stand on the ground); `NAME.png`, four textured views; and `NAME.json`, the result, which
 is also printed.
 
 Each failed check's `fix` says what is wrong. When it also gives commands
 or a field to change, `make` has built that, the check passes with it and no other check
 gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
-change (`lower "panels" to 10 or fewer`) or, when no field helps, a whole
+change (`lower "panels" to 23 or fewer`) or, when no field helps, a whole
 recipe to send instead, the same model as `commands` with the repair added.
 It is words only when nothing `make` tried works, when it would take more
 than 12 commands, when simplifying would visibly bend the shapes, or when
@@ -404,12 +405,16 @@ Every kind passes every check as it comes. Our tests also change one thing
 at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:
 
-* a barrel of more than 92 `segments` and a potion bottle of more than 113:
-  over the triangle budget;
-* a fence of 11 or more `panels`: it is made of boxes only, so its far
-  version cannot reach the target;
-* a bridge 10 km on every side and a staircase 100 m on every side: the
-  far version loses its shape when simplified that far.
+* a fence of more than 23 `panels`, a potion bottle of more than 97
+  `segments` and a shield of more than 122: over the triangle budget;
+* some kinds made into a cube far from their own shape: a barrel of 10 m on
+  every side, a crate or treasure chest of 100 m, a house, lantern or tree
+  of 1 km, a lamp post or staircase of 10 km. The far version loses its
+  shape when simplified that far.
+
+A few pairs of extremes fail too, such as a house of 2 floors and 8
+`windows` a side, or a barrel of 8 `hoops` and 67 `segments`; the fix then
+names a value that passes.
 
 | exit | meaning |
 |---|---|
@@ -574,7 +579,7 @@ A fail (exit 3), a lamp post with a moth in the air beside it,
     {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
     {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15],\"target\":\"object\"}"},
     {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
-    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3423,0.1485,0.0]}"},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3121,0.0975,0.0]}"},
     {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
     {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
     {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
