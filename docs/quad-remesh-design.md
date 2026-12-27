@@ -67,4 +67,21 @@ graph colouring, computed serially, with one colour at a time; the result
 then depends on the colouring, not on the threads. Matching and collapse
 order are sorted by value with the vertex ids as the tie-breaker.
 
-@RESULTS@
+## Prototype results
+
+One run on a 4-CPU VM (commit edcca84, `loop` profile, prototype serial, VM
+load not controlled, so times are rough). Blender 5.0.1's QuadriFlow at the
+same target through `bpy`. Distances are to the source, in % of its diagonal.
+
+| input, target | tool | faces | quads | valence 4 | Hausdorff | mean | time |
+|---|---|---|---|---|---|---|---|
+| lumpy ball, 5000 | prototype | 5026 | 96.7% | 96.2% | 0.070 | 0.0145 | 3.2 s |
+| | QuadriFlow | 4885 | 100% | 99.7% | 0.055 | 0.0126 | 1.9 s |
+| CC0 body, 5000 | prototype | 5021 | 93.9% | 90.4% | 0.962 | 0.0367 | 20.6 s |
+| | QuadriFlow | 3615 | 100% | 95.6% | 5.703 | 0.1150 | 3.7 s |
+
+All four are closed and manifold. The body's QuadriFlow result has 28% fewer
+faces than asked for, so its distances are not at an equal count. The
+prototype is slower and has fewer quads and regular vertices. On the body at
+12,000 it printed no result in either of two runs; the cause is not known.
+Sharp edges, all-quads, symmetry and open borders are not measured.
