@@ -805,6 +805,11 @@ impl Session {
                 continue;
             }
             stack.extend(self.children(&n));
+            if self.objects[i].skeleton.is_some() {
+                r.warnings.push(format!(
+                    "'{n}' is skinned: its mesh moved with its parent, its skeleton did not"
+                ));
+            }
             self.move_one(tx, i, a);
             if !r.changed_objects.contains(&n) {
                 r.changed_objects.push(n);

@@ -167,7 +167,12 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
                     let mut s = Session::new();
                     s.set_max_total_faces(u64::MAX);
                     command(&mut s, json!({"op":"add_empty","name":"root"}))?;
-                    s.insert("src", m.clone()).map_err(|e| e.to_string())?;
+                    // The case's input, made through the command API.
+                    command(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"src","segments":32,"rings":16,"radius":1.0}))?;
+                    let src = s.object("src").ok_or("no src")?;
+                    if src.mesh.positions() != m.positions() {
+                        return Err("hierarchy_move wants the uv_sphere input 32 x 16, radius 1".into());
+                    }
                     for i in 0..g {
                         let e = format!("g{i}");
                         command(&mut s, json!({"op":"add_empty","name":e,"parent":"root","translate":[0,3 * i,0]}))?;

@@ -687,7 +687,8 @@ mod tests {
         m.delete_face(crate::FaceId::new(2), true).unwrap();
         let n = crate::ops::corner_normals(&m, crate::ops::NormalMode::Auto { angle_deg: 30.0 });
         m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(n)).unwrap();
-        m.set_seam(m.edges().next().unwrap(), true);
+        let e = m.edges().next().unwrap();
+        m.set_seam(e, true);
         let xs = [
             Affine::IDENTITY,
             trs([2.0, 0.0, 0.0], [0.0, 30.0, 0.0], [1.0, 2.0, 1.0]),

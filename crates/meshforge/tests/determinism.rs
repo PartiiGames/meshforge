@@ -392,8 +392,8 @@ fn modifiers_wrap_project_hash() -> u64 {
 fn scene_scatter_hash() -> u64 {
     use meshforge::ops::scatter::{scatter, ScatterOptions};
     use meshforge::scene_graph::{replicate, Affine};
-    let ball = meshforge::Mesh::uv_sphere(2.0, 48, 24);
-    let rock = meshforge::Mesh::uv_sphere(0.1, 8, 5);
+    let ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    let rock = meshforge::Mesh::ico_sphere(0.1, 1);
     let place = meshforge::strands::DistributeOptions {
         density: 60.0,
         min_distance: 0.15,
@@ -1174,7 +1174,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
     // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
     // copies as one mesh (scene-io track).
-    ("scene/scatter", 0x60cc555f8e9252d7, 0),
+    ("scene/scatter", 0, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {

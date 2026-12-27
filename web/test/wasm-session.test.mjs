@@ -194,6 +194,26 @@ test('STL export and import through the wasm build', () => {
   assert.equal(r.result.counts.vertices, 8);
 });
 
+test('scene tree, scatter and GLB / PLY round trips through the wasm build', () => {
+  const s = new Session();
+  const ok = (sess, cmd) => {
+    const r = run(sess, cmd);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return r.result;
+  };
+  ok(s, { op: 'create_primitive', kind: 'grid', name: 'ground', nx: 4, ny: 4, size_x: 4, size_y: 4 });
+  ok(s, { op: 'create_primitive', kind: 'cube', name: 'rock', size: 0.1 });
+  ok(s, { op: 'add_empty', name: 'root' });
+  ok(s, { op: 'parent', objects: 'ground', to: 'root' });
+  ok(s, { op: 'scatter', objects: 'rock', on: 'ground', name: 'rocks', count: 50, seed: 1 });
+  const glb = ok(s, { op: 'export_glb' }).glb_base64;
+  const t = new Session();
+  ok(t, { op: 'import_gltf', data: glb });
+  assert.equal(ok(t, { op: 'export_stl', objects: ['rocks'] }).stats.tris, 600);
+  const ply = ok(s, { op: 'export_ply', objects: ['rock'] }).file_base64;
+  assert.equal(ok(t, { op: 'import_ply', data: ply, name: 'back' }).counts.faces, 6);
+});
+
 test('helix and thread through the wasm build', () => {
   const s = new Session();
   let r = run(s, { op: 'helix', name: 'spring', radius: 0.3, pitch: 0.15, turns: 2, tube_radius: 0.03 });

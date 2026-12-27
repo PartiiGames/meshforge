@@ -160,21 +160,3 @@ fn export_nodes_and_gpu() {
     let r = ok(&mut s, json!({"op":"export_stl","objects":["rocks"]}));
     assert_eq!(r["stats"]["tris"], 600);
 }
-
-/// Pins the instance transforms: the same bits on every platform.
-#[test]
-fn transforms_are_pinned() {
-    let mut s = Session::new();
-    ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":24,"rings":12,"radius":2.0}));
-    bx(&mut s, "rock", [0.2; 3], [0.0, 0.1, 0.0]);
-    ok(&mut s, json!({"op":"scatter","objects":"rock","on":"ball","name":"r","min_distance":0.3,"seed":3,"tilt_deg":[0,20],"scale":[0.5,2],"align_normal":0.7}));
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for x in items(&s, "r") {
-        for v in x.translation.iter().chain(&x.rotation).chain(&x.scale) {
-            for b in v.to_bits().to_le_bytes() {
-                h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
-            }
-        }
-    }
-    println!("scatter hash {h:#018x} n {}", items(&s, "r").len());
-}

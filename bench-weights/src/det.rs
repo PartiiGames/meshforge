@@ -710,8 +710,8 @@ fn anim_sample_hash() -> u64 {
 fn scene_scatter_hash() -> u64 {
     use meshforge::ops::scatter::{scatter, ScatterOptions};
     use meshforge::scene_graph::{replicate, Affine};
-    let ball = meshforge::Mesh::uv_sphere(2.0, 48, 24);
-    let rock = meshforge::Mesh::uv_sphere(0.1, 8, 5);
+    let ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    let rock = meshforge::Mesh::ico_sphere(0.1, 1);
     let place = meshforge::strands::DistributeOptions {
         density: 60.0,
         min_distance: 0.15,
