@@ -85,7 +85,7 @@ impl Rewind {
 
     /// Makes `mesh` what it was.
     pub(crate) fn undo(self, mesh: &mut Mesh) {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "command"))]
         UNDONE.set(UNDONE.get() + 1);
         let [nv, ne, nf] = self.slots;
         mesh.v_he.truncate(nv);
@@ -120,13 +120,13 @@ impl Rewind {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "command"))]
 thread_local! {
     static UNDONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many edits this thread has taken back.
-#[cfg(test)]
+#[cfg(all(test, feature = "command"))]
 pub(crate) fn rewind_undone() -> usize {
     UNDONE.get()
 }

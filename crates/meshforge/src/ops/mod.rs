@@ -101,7 +101,7 @@ mod spin;
 mod symmetrize;
 pub mod revolve;
 mod rewind;
-#[cfg(test)]
+#[cfg(all(test, feature = "command"))]
 pub(crate) use rewind::rewind_undone;
 pub mod scatter;
 mod self_intersect;
