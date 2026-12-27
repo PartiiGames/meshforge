@@ -186,7 +186,21 @@ class Smooth(_WeightsOp):
                                                   expand=0.0)
 
 
+class Adjust(_WeightsOp):
+    """Levels (offset, gain) or, with steps, Quantize."""
+
+    impl = "bpy.ops.object.vertex_group_levels or vertex_group_quantize (group_select_mode ALL)"
+
+    def call(self):
+        if "steps" in self.p:
+            return bpy.ops.object.vertex_group_quantize(group_select_mode="ALL", steps=int(self.p["steps"]))
+        return bpy.ops.object.vertex_group_levels(group_select_mode="ALL",
+                                                  offset=float(self.p.get("offset", 0.0)),
+                                                  gain=float(self.p.get("gain", 1.0)))
+
+
 OPS = {
+    "weights_adjust": {"default": Adjust},
     "weights_normalize": {"default": Normalize},
     "weights_limit": {"default": Limit},
     "weights_clean": {"default": Clean},

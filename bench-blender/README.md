@@ -1426,7 +1426,9 @@ against `meshforge::skin_edit` on the same weights. The input file
 and top) as one mesh, Catmull-Clark subdivided once, weighted by
 `auto_weights` against `skeleton.txt`, every weight then scaled by a fixed
 factor in 0.5..1 so the sums are off 1 (no weight above 1: Blender's groups
-clamp). Blender builds its vertex groups from the file untimed (one group
+clamp). `weights_levels_body` and `weights_quantize_body` time
+`vertex_group_levels` and `vertex_group_quantize` against `adjust_weights` the
+same way. Blender builds its vertex groups from the file untimed (one group
 per joint, joint order); smooth runs in edit mode with every vertex
 selected (the operator's poll needs edit or weight-paint mode). Numbers
 only: the body is never rendered.
