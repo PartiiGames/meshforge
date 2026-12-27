@@ -101,14 +101,14 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
     top(&mut c, l);
     // Nose and tail: dark below, the bumper's joint, the boot lid.
     let k = (at::FRONT[2] - 8.0) / 1.05;
-    for r in [at::FRONT, at::REAR] {
-        let line = l.sill(l.nose()) + 0.052;
+    for (r, z) in [(at::FRONT, l.nose()), (at::REAR, -l.nose())] {
+        let line = l.sill(z) + 0.052;
         c.shade(r, 0.975, |p| (l.front_px([0.0, line, 0.0])[1] - at::FRONT[1]) - (p[1] - r[1]));
     }
     // A dark insert around the exhausts; its ends slope down to the foot.
     let px = |x: f32, y: f32| l.rear_px([x, y, 0.0]);
-    let foot = l.sill(l.nose()) + 0.02;
-    let (o, p, q) = (px(0.0, 0.0)[0], px(0.58, foot + 0.165), px(0.74, foot));
+    let foot = l.sill(-l.nose()) + 0.02;
+    let (o, p, q) = (px(0.0, 0.0)[0], px(0.58, foot + 0.150), px(0.74, foot));
     c.shade(at::REAR, 0.975, |g| {
         // Below its top and inside its sloping end.
         let d = [q[0] - p[0], q[1] - p[1]];
@@ -118,7 +118,7 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
     });
     // The boot lid, down to the bumper's ledge.
     let w = LID;
-    let y = lerp(l.sill(l.nose()), l.shoulder.at(-l.nose()), 0.60);
+    let y = lerp(l.sill(-l.nose()), l.shoulder.at(-l.nose()), 0.595);
     let mut lid = vec![px(w, 0.95), px(w, y + 0.05)];
     lid.extend(corner([w, y + 0.05], [w, y], [w - 0.05, y]).map(|p| px(p[0], p[1])));
     lid.push(px(0.0, y));
