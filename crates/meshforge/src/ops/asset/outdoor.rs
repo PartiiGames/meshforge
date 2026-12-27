@@ -360,19 +360,33 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         let c = [x - 0.5 * tt * nrm[0], y - 0.5 * tt * nrm[1], 0.0];
         b.obox(c, [t, nrm, [0.0, 0.0, 1.0]], [0.425 * s, 0.5 * tt, z_post]);
     }
-    // A beam under each side, bent with the deck: the planks sink into it.
+    // Beams under the posts' line, one curved piece a side: bent at every
+    // plank's middle, where their top reaches a little into the plank.
     b.part(&["beams"], WOOD_DARK);
-    let m = if arch == 0.0 { 1 } else { (4 * ni).min(24) };
+    let mut xs = vec![x_post(0)];
+    if arch > 0.0 {
+        xs.extend((0..np).map(|i| -hx + pw + (i as f32 + 0.5) * s));
+    }
+    xs.push(x_post(ni));
     for z in [-z_post, z_post] {
-        let secs: Vec<Vec<[f32; 3]>> = (0..=m)
-            .map(|i| {
-                let x = x_post(0) + (x_post(ni) - x_post(0)) * i as f32 / m as f32;
-                let (y1, hw) = (curve(x) - 0.65 * tt, 0.3 * pw);
-                let y0 = curve(x) - tt - bh;
-                vec![[x, y0, z - hw], [x, y1, z - hw], [x, y1, z + hw], [x, y0, z + hw]]
+        let top = |x: f32| curve(x) - 0.7 * tt;
+        let pts: Vec<[f32; 3]> = xs
+            .iter()
+            .flat_map(|&x| {
+                let (y, hw) = (top(x), 0.3 * pw);
+                [[x, y, z - hw], [x, y, z + hw], [x, y - bh, z + hw], [x, y - bh, z - hw]]
             })
             .collect();
-        b.loft(&secs);
+        let end = 4 * (xs.len() as u32 - 1);
+        let mut faces = vec![[3, 2, 1, 0], [end, end + 1, end + 2, end + 3]];
+        for i in (0..end).step_by(4) {
+            for k in 0..4 {
+                let l = (k + 1) % 4;
+                faces.push([i + k, i + l, i + 4 + l, i + 4 + k]);
+            }
+        }
+        let faces: Vec<&[u32]> = faces.iter().map(|f| &f[..]).collect();
+        b.solid(&pts, &faces);
     }
     b.part(&["posts"], WOOD_DARK);
     for z in [-z_post, z_post] {
