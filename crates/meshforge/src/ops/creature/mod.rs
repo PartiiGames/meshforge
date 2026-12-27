@@ -159,7 +159,18 @@ pub fn animal(spec: &AnimalSpec) -> Result<AnimalOutput, ShapeError> {
     build(spec, TEXTURE_PX)
 }
 
+/// What [`build`] adds to its measurements (triangles, far triangles, feet)
+/// before it judges them: nothing, but tests use it to see each warning
+/// arrive.
+#[cfg(not(test))]
+fn missed() -> (usize, usize, f32) {
+    (0, 0, 0.0)
+}
+#[cfg(test)]
+use tests::missed;
+
 fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
+    let miss = missed();
     let (spec, mut warnings) = spec.validated()?;
     let l = layout::layout(&spec);
     let coat = coat::coat(&spec);
@@ -188,7 +199,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let skin_n = rest.len();
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
-    warnings.extend(too_many("the animal", skin_tris + eye_tris + lid_tris, NEAR_TRIANGLES));
+    warnings.extend(too_many("the animal", skin_tris + eye_tris + lid_tris + miss.0, NEAR_TRIANGLES));
     let mut nrm: Vec<Vec3> = map_n(skin_n, |i| l.field.normal(rest[i], NORMAL_STEP));
     settle(&mut rest, &mut nrm, &tris, Some(&raw), |_, p| l.field.normal(p, NORMAL_STEP));
     untangle(&mut rest, &mut nrm, &tris, &raw, &l.field);
@@ -292,12 +303,12 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     far.set_attr(AttrDomain::Vertex, "own", AttrData::Vec3(own)).map_err(|_| bad("far version", "vertex count"))?;
     let far_opts = DecimateOptions { hausdorff_guard: false, preserve_seams: false, max_influences: 4, ..Default::default() };
     decimate(&mut far, DecimateTarget::Triangles(FAR_TRIANGLES), &far_opts).map_err(|e| bad("far version", e))?;
-    warnings.extend(too_many("its far version", far.num_faces(), FAR_TRIANGLES));
+    warnings.extend(too_many("its far version", far.num_faces() + miss.1, FAR_TRIANGLES));
     corner_normals(&mut mesh, &nrm);
     shade_far(&l, &mut far);
 
     let g = gait::clips(&l);
-    warnings.extend(feet_miss(g.short, l.unit));
+    warnings.extend(feet_miss(g.short + miss.2, l.unit));
     Ok(AnimalOutput {
         mesh,
         far,

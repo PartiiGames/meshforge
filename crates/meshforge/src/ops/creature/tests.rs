@@ -445,6 +445,31 @@ fn misses_are_warned_about() {
     }
 }
 
+std::thread_local! {
+    static MISSED: std::cell::Cell<(usize, usize, f32)> = const { std::cell::Cell::new((0, 0, 0.0)) };
+}
+
+/// See the other `missed`.
+pub(super) fn missed() -> (usize, usize, f32) {
+    MISSED.get()
+}
+
+/// `build` passes on what the helpers above say.
+#[test]
+fn build_warns_about_misses() {
+    let dog = AnimalSpec::new(Species::Dog);
+    for (miss, says) in [
+        ((100_000, 0, 0.0), "the animal has 10"),
+        ((0, 100_000, 0.0), "its far version has 10"),
+        ((0, 0, 1.0), "feet miss their place"),
+    ] {
+        MISSED.set(miss);
+        let w = quick(&dog).warnings;
+        MISSED.set((0, 0, 0.0));
+        assert!(w.len() == 1 && w[0].contains(says), "{miss:?}: {w:?}");
+    }
+}
+
 #[test]
 fn clamps_and_refuses() {
     for (name, set, lo, hi) in &DIALS {
