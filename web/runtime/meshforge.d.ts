@@ -1283,7 +1283,7 @@ declare module "meshforge" {
     max_influences?: number;
     /** Also export hidden objects (set_visibility). Default false. */
     include_hidden?: boolean;
-    /** How scatter instances are written: nodes (one node per copy, read everywhere) or gpu (EXT_mesh_gpu_instancing: one node with a table, much smaller; needs a viewer with the extension, such as three.js). The mesh is stored once in both. Default "nodes". */
+    /** How scatter instances are written: nodes (one node per copy, read everywhere) or gpu (EXT_mesh_gpu_instancing: one node with a table, much smaller; needs a viewer with the extension, such as three.js). The mesh is stored once in both. nodes takes at most 65536 copies. Default "nodes". */
     instancing?: "nodes" | "gpu";
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
@@ -3648,7 +3648,7 @@ declare module "meshforge" {
     /** Parent object; the transform is then relative to it. */
     parent?: string;
   }
-  /** Sets an object's transform; its geometry and its children move with it. Parts left out keep their value. (transform moves by an amount; this sets the result.) query include ["transform"] reads it.
+  /** Sets an object's transform; its geometry, its children and the skeletons of skinned ones move with it. Parts left out keep their value. (transform moves by an amount; this sets the result.) query include ["transform"] reads it.
    *  @example {"object":"cart","op":"set_transform","rotate_deg":[0,90,0],"translate":[2,0,0]} */
   export interface SetTransformCommand {
     op: "set_transform";
@@ -3794,7 +3794,7 @@ declare module "meshforge" {
     /** Point to shine at, instead of rotate_deg. */
     look_at?: Vec3;
   }
-  /** Exports objects (default all) as Wavefront OBJ, polygons kept, with UVs, normals and face tags as groups; returned base64 in file_base64 (size in file_bytes), and the material library in mtl_base64 when a face has a material.
+  /** Exports objects (default all) as Wavefront OBJ, polygons kept, with UVs, normals and face tags as groups; returned base64 in file_base64 (size in file_bytes), and the material library in mtl_base64 when a face has a material (save it as mtl_name beside the OBJ).
    *  @example {"objects":["box"],"op":"export_obj","path":"out/box.obj"} */
   export interface ExportObjCommand {
     op: "export_obj";
