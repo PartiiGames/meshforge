@@ -116,6 +116,10 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
         let end = ((g[0] - p[0]) * d[1] - (g[1] - p[1]) * d[0]) / n;
         (p[1] - g[1]).max(end).max(o - 4.0 - g[0])
     });
+    // A slim dark strip across the bumper, with a reflector near each end.
+    let y = lerp(l.sill(-l.nose()), l.shoulder.at(-l.nose()), 0.38);
+    let (m, h) = (px(0.0, y), [0.75 * k, 0.019 * k]);
+    c.shade(at::REAR, 0.96, |g| rounded(g, m, h, 0.015 * k));
     // The boot lid, down to the bumper's ledge.
     let w = LID;
     let y = lerp(l.sill(-l.nose()), l.shoulder.at(-l.nose()), 0.595);

@@ -54,7 +54,7 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
     let mut post: Vec<bool> = vec![true];
     for &k in &keep {
         side.push(s.glass[k]);
-        post.push(posts.contains(&k) || k + 1 == s.glass.len());
+        post.push(posts.contains(&k) || Some(&k) == keep.last());
     }
     side.push([1.0, low, high]);
     let ns = side.len() - 1;

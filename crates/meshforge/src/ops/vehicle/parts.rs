@@ -10,7 +10,7 @@ use super::tub::{paint, trim, Tub, BLACK, CHROME, PLASTIC, WHITE};
 /// Middle of the lens patch in the atlas, pixels.
 const LENS: [f32; 2] = [at::LENS[0] + 44.0, at::LENS[1] + 22.0];
 
-const REFLECTOR: P3 = [0.34, 0.008, 0.006];
+const REFLECTOR: P3 = [0.60, 0.012, 0.008];
 
 const X: P3 = [1.0, 0.0, 0.0];
 const Y: P3 = [0.0, 1.0, 0.0];
@@ -77,7 +77,7 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
                 .map(|q| add(add(add(cm, ax, u), Y, y + q[1] * 0.066 * k), az, q[0] * 0.075 * k))
                 .collect()
         };
-        b.loft(&[ring(-0.23, -0.085, 0.35), ring(-0.055, 0.0, 1.0), ring(0.095, 0.0, 0.72)], look);
+        b.loft(&[ring(-0.23, -0.085, 0.30), ring(-0.085, 0.0, 1.0), ring(0.095, 0.0, 0.80)], look);
     } else {
         let rings = [
             pod(-0.100, 0.55, 0.60),
@@ -175,10 +175,10 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     };
     tip(b, end - 0.030, 0.046, chrome("exhaust"));
     tip(b, end - 0.0325, 0.036, trim("exhaust", BLACK));
-    // Reflectors break up the bumper.
-    let (p, n) = t.at(t.col_at(0.60, 3.0, true), 3.0);
+    // Reflectors in the bumper's dark strip.
+    let (p, n) = t.at(t.col_at(0.60, 3.3, true), 3.3);
     let u = norm(cross(Y, n));
-    b.block(p, [u, cross(n, u), n], [0.115, 0.016, 0.007], 0.0, trim("reflectors", REFLECTOR));
+    b.block(p, [u, cross(n, u), n], [0.115, 0.013, 0.007], 0.0, trim("reflectors", REFLECTOR));
     // Two lenses in each headlight.
     let m = t.nose as f32 - 3.0;
     for (s, r) in [(0.27f32, 0.037f32), (0.57, 0.033)] {
