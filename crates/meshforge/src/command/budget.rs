@@ -532,6 +532,11 @@ impl Session {
                 };
                 Some(Prediction::new_object(f).field(field).hint(hint))
             }
+            c @ Command::Vehicle { .. } => {
+                let f = crate::ops::predict_vehicle_faces(&super::vehicle_cmd::params_of(c)?)?;
+                let hint = "leave out roof_rack, spoiler and spare_wheel, or set far to true";
+                Some(Prediction::new_object(f).field("far").hint(hint))
+            }
             Command::Garment {
                 kind,
                 target_vertices,
@@ -1272,6 +1277,7 @@ impl Session {
             | Command::Revolve { .. }
             | Command::Loft { .. }
             | Command::Asset { .. }
+            | Command::Vehicle { .. }
             | Command::Garment { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }

@@ -1,0 +1,205 @@
+//! The glass house: a closed shell that stands in the lower body, with sunk
+//! windows, posts and a rounded roof.
+
+use super::layout::{at, Lay};
+use super::shell::{lerp, Look, Mat, Shell, Uv, P2, P3};
+use super::tub::{cap, outs, paint, quarter, trim, BLACK, CHROME};
+
+/// Levels: share of the height between belt and roof edge, and how far the
+/// skin lies inside the straight line between them.
+const LEVELS: [P2; 8] = [
+    [-0.16, 0.0],
+    [0.0, 0.0],
+    [0.05, 0.0],
+    [0.48, -0.016],
+    [0.875, 0.0],
+    [0.945, 0.008],
+    [0.982, 0.026],
+    [1.0, 0.055],
+];
+
+pub(super) const GLASS: Look = Look {
+    mat: Mat::Glass,
+    tag: "glass",
+    color: [1.0; 3],
+    uv: Uv::Flat(at::GLASS, 60.0),
+};
+
+pub(super) struct Cabin {
+    /// Skin `[level][column]`, before the windows sink.
+    pub grid: Vec<Vec<P3>>,
+}
+
+pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
+    let (v0, f0) = (b.pos.len(), b.faces.len());
+    let s = &l.s;
+    let roof = l.roof();
+    let crown = 0.045;
+    let across = l.n(4, 2);
+    let corner = l.n(2, 1);
+    let nq = across + corner;
+    // Shares along the side: posts and the glass between them.
+    let mut q: Vec<f32> = vec![s.glass[0]];
+    for p in s.posts.iter().take(l.n(s.posts.len(), 1)) {
+        q.extend([p[0] - p[1], p[0] + p[1]]);
+    }
+    q.push(s.glass[1]);
+    let fill = l.n(1, 0);
+    let mut side: Vec<f32> = vec![0.0];
+    let mut post: Vec<bool> = vec![true];
+    for (i, w) in q.windows(2).enumerate() {
+        side.push(w[0]);
+        let k = if i % 2 == 0 { fill } else { 0 };
+        for j in 1..=k {
+            side.push(lerp(w[0], w[1], j as f32 / (k + 1) as f32));
+        }
+        for _ in 0..=k {
+            post.push(i % 2 == 1);
+        }
+    }
+    side.push(s.glass[1]);
+    post.push(true);
+    side.push(1.0);
+    let ns = side.len() - 1;
+    let n = 2 * nq + ns + 1;
+
+    let levels: Vec<P2> = if l.far {
+        [0, 1, 2, 4, 6, 7].map(|i| LEVELS[i]).to_vec()
+    } else {
+        LEVELS.to_vec()
+    };
+    let grid: Vec<Vec<P3>> = levels
+        .iter()
+        .map(|&[t, inset]| {
+            let half = lerp(s.belt_half, s.roof_half, t);
+            let (zr, zf) = (
+                lerp(s.belt_z[0], s.roof_z[0], t),
+                lerp(s.belt_z[1], s.roof_z[1], t),
+            );
+            let (lf, lr) = (0.20, 0.17);
+            let mut plan: Vec<P2> = quarter(half, lf, 3.0, nq)
+                .iter()
+                .map(|p| [p[0], zf - lf + p[1]])
+                .collect();
+            let (a, e) = (zf - lf, zr + lr);
+            plan.extend(side[1..].iter().map(|&q| [half, lerp(a, e, q)]));
+            plan.extend(
+                quarter(half, lr, 3.4, nq)
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|p| [p[0], zr + lr - p[1]]),
+            );
+            let out = outs(&plan);
+            plan.iter()
+                .zip(&out)
+                .enumerate()
+                .map(|(i, (p, o))| {
+                    let x = p[0] - o[0] * inset;
+                    // The roof bends in more at its front and back edge.
+                    let z = p[1] - o[1] * inset * 1.6;
+                    let belt = l.deck(x, z, l.width(z) - 0.1) + 0.012;
+                    let y = lerp(belt, roof - crown, t);
+                    [if i == 0 || i == n - 1 { 0.0 } else { x }, y, z]
+                })
+                .collect()
+        })
+        .collect();
+
+    let ids: Vec<Vec<u32>> = grid.iter().map(|g| b.verts(g)).collect();
+    let nl = levels.len();
+    let win = |r: usize| levels[r][0] >= 0.05 && levels[r + 1][0] <= 0.88;
+    let (mut front, mut rear, mut sides) = (vec![], vec![], vec![Vec::new()]);
+    for r in 0..nl - 1 {
+        for i in 0..n - 1 {
+            let f = b.faces.len();
+            let sill = levels[r][0] >= 0.0 && levels[r + 1][0] <= 0.06;
+            let k = i.wrapping_sub(nq);
+            let is_post = k < ns && k > 0 && k < ns - 1 && post[k];
+            let look = if sill && k < ns {
+                Look {
+                    color: CHROME,
+                    ..trim("window_trim", BLACK)
+                }
+            } else if sill || (win(r) && is_post) {
+                trim("window_trim", BLACK)
+            } else {
+                paint("roof", Uv::Flat(at::PLAIN, 24.0))
+            };
+            b.face(
+                &[ids[r][i], ids[r][i + 1], ids[r + 1][i + 1], ids[r + 1][i]],
+                look,
+            );
+            if !win(r) {
+                continue;
+            }
+            if i < nq - 1 {
+                front.push(f);
+            } else if i >= n - 1 - (nq - 1) {
+                rear.push(f);
+            } else if k < ns && !post[k] {
+                // One region per pane.
+                let pane = post[..k].iter().filter(|&&p| p).count() - 1;
+                if sides.len() <= pane {
+                    sides.resize(pane + 1, Vec::new());
+                }
+                sides[pane].push(f);
+            }
+        }
+    }
+    // The panes show the dark cabin: atlas places by position.
+    for (region, k) in [(&front, 0), (&rear, 1)]
+        .into_iter()
+        .chain(sides.iter().map(|s| (s, 2)))
+    {
+        let r = at::PANES[k];
+        let on = |p: P3| if k < 2 { p[0] } else { -p[2] };
+        let ps = || region.iter().flat_map(|&f| b.faces[f].v.iter().map(|&v| b.pos[v as usize]));
+        let lo = ps().fold([f32::MAX; 2], |a, p| [a[0].min(on(p)), a[1].min(p[1])]);
+        let hi = ps().fold([f32::MIN; 2], |a, p| [a[0].max(on(p)), a[1].max(p[1])]);
+        for &f in region {
+            let px = b.faces[f].v.iter().map(|&v| {
+                let p = b.pos[v as usize];
+                let u = (on(p) - lo[0]) / (hi[0] - lo[0]);
+                let w = (hi[1] - p[1]) / (hi[1] - lo[1]);
+                [r[0] + 3.0 + u * (r[2] - 6.0), r[1] + 3.0 + w * (r[3] - 6.0)]
+            });
+            let px = px.collect();
+            b.faces[f].px = px;
+        }
+    }
+    let rim = trim("window_trim", BLACK);
+    let pane = Look {
+        uv: Uv::Given,
+        ..GLASS
+    };
+    b.recess(&front, 0.014, 0.012, pane, rim);
+    b.recess(&rear, 0.014, 0.012, pane, rim);
+    for p in sides.iter().filter(|p| !p.is_empty()) {
+        b.recess(p, 0.016, 0.010, pane, rim);
+    }
+    // Roof and floor.
+    let edge = roof - crown;
+    cap(
+        b,
+        &ids[nl - 1],
+        across,
+        |x, z, w| {
+            let a = (x / w.max(1e-3)).clamp(0.0, 1.0);
+            let (z1, z0) = (s.roof_z[1] - 0.09, s.roof_z[0] + 0.09);
+            let e = ((z1 - z).min(z - z0) / 0.5).clamp(0.0, 1.0);
+            edge + crown * (1.0 - a * a) * (e * (2.0 - e))
+        },
+        [0.0; 2],
+        paint("roof", Uv::Top),
+    );
+    let under = trim("underside", BLACK);
+    for i in 0..n / 2 {
+        let j = n - 1 - i;
+        if j > i + 1 {
+            b.face(&[ids[0][i], ids[0][j], ids[0][j - 1], ids[0][i + 1]], under);
+        }
+    }
+    b.mirror_since(v0, f0);
+    Cabin { grid }
+}

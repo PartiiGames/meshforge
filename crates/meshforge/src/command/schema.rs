@@ -1295,6 +1295,26 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"asset","kind":"house","size":[6,5.5,5],"windows":2}"#,
     },
     OpSpec {
+        op: "vehicle",
+        summary: "A ready-made vehicle, textured, standing on y = 0 and facing +z, as five objects: body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right. Left is +x. Each wheel's node in the GLB sits at its hub: rotate it about x to roll, about y to steer. Materials: paint (its color is the vehicle's), glass, trim, lights. Body tags (new_tags; {\"tag\":\"glass\"}): body, roof, glass, window_trim, headlights, taillights, grille, plates, mirrors, handles, wipers, aerial, exhaust, axles, wheel_wells, underside, roof_rack, spoiler, spare_wheel; wheel tags: tyre, rim, brake.",
+        fields: &[
+            Field::opt("style", "string", "Which vehicle.").def("\"car\"").enums(&["car"]),
+            Field::opt("name", "string", "Put before the objects' names: \"taxi\" gives taxi_body, taxi_wheel_front_left. Default: plain names."),
+            Field::opt("color", "string | number[3]", "Paint: red, blue, white, green, orange, silver, yellow, teal, black, grey, brown, purple, pink, gold, beige, \"#rrggbb\", or linear [r,g,b] 0..1. Default: picked by seed (0: red)."),
+            Field::opt("length", "number", "Bumper to bumper in metres; width and height follow. Defaults: car 4.6.").range(0.05, 100.0),
+            Field::opt("center", "number[3]", "Where the middle of its place on the ground goes (within 500 lengths).").def("[0,0,0]"),
+            Field::opt("wheel_size", "number", "Wheel radius, a factor.").def("1").range(0.75, 1.35),
+            Field::opt("cabin_height", "number", "Height of the cabin above the doors' top, a factor.").def("1").range(0.7, 1.4),
+            Field::opt("ride_height", "number", "Room under the body, a factor.").def("1").range(0.7, 2.5),
+            Field::opt("seed", "int", "Picks the wheel design and the default colour.").def("0").range(0.0, 4294967295.0),
+            Field::opt("roof_rack", "bool", "Rails and bars on the roof.").def("false"),
+            Field::opt("spoiler", "bool", "A rear wing.").def("false"),
+            Field::opt("spare_wheel", "bool", "A fifth wheel, on the roof.").def("false"),
+            Field::opt("far", "bool", "The version to show far away: a quarter of the triangles, same places and materials.").def("false"),
+        ],
+        example: r#"{"op":"vehicle","style":"car","color":"blue","roof_rack":true}"#,
+    },
+    OpSpec {
         op: "garment",
         summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).",
         fields: &[

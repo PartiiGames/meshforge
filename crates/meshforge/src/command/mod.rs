@@ -20,6 +20,7 @@
 
 mod anim_cmd;
 mod asset_cmd;
+mod vehicle_cmd;
 mod bake_cmd;
 mod budget;
 mod checkpoints;
@@ -262,6 +263,10 @@ pub struct SessionObject {
     /// `export_stl` leave the object out unless asked to include hidden
     /// objects. It stays a boolean operand and its stack still evaluates.
     pub hidden: bool,
+    /// `export_glb` writes the object's node at the middle of its bounds
+    /// (a vehicle's wheel: a game turns it about its hub). Vertices here
+    /// stay in scene space.
+    pub(crate) centred: bool,
     /// Stamp of this state (see [`Gen`]).
     pub(crate) gen: Gen,
 }
@@ -1892,6 +1897,7 @@ impl Session {
             hair: None,
             shape_keys: Vec::new(),
             hidden: false,
+            centred: false,
             gen: Gen::fresh(),
         }));
     }
@@ -1921,6 +1927,7 @@ impl Session {
             hair: None,
             shape_keys: Vec::new(),
             hidden: false,
+            centred: false,
             gen: Gen::fresh(),
         }));
     }
@@ -2856,6 +2863,7 @@ impl Session {
                 caps,
             } => self.loft_cmd(tx, op, &sections, name, caps),
             c @ Command::Asset { .. } => self.asset_cmd(tx, op, &c),
+            c @ Command::Vehicle { .. } => self.vehicle_cmd(tx, op, &c),
             c @ Command::Garment { .. } => self.garment_cmd(tx, op, &c),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
@@ -5207,6 +5215,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Revolve { name, .. }
         | Command::Loft { name, .. }
         | Command::Asset { name, .. }
+        | Command::Vehicle { name, .. }
         | Command::Garment { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::RenameObject { object, .. }

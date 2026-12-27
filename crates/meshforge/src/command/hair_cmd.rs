@@ -328,6 +328,7 @@ impl Session {
             hair: Some(Arc::new(hair)),
             shape_keys: Vec::new(),
             hidden: false,
+            centred: false,
             gen: super::Gen::fresh(),
         }));
         self.objects.len() - 1

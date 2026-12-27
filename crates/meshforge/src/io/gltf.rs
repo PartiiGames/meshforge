@@ -117,6 +117,9 @@ pub struct ExportOptions {
     pub images: Vec<Image>,
     /// Write `NORMAL` offsets with each morph target (default true).
     pub morph_normals: bool,
+    /// Per scene object (missing or `None`: the scene's origin): where its
+    /// node goes. The object's vertices are given relative to it.
+    pub origins: Vec<Option<[f32; 3]>>,
 }
 
 impl Default for ExportOptions {
@@ -129,6 +132,7 @@ impl Default for ExportOptions {
             lines: Vec::new(),
             images: Vec::new(),
             morph_normals: true,
+            origins: Vec::new(),
         }
     }
 }
@@ -1095,6 +1099,9 @@ fn build_document(
         let mut node = json!({ "name": obj.name, "mesh": meshes.len() - 1 });
         if weights.is_some() {
             node["skin"] = json!(skin.expect("weights imply skin"));
+        }
+        if let Some(o) = opts.origins.get(oi).copied().flatten() {
+            node["translation"] = json!(o);
         }
         nodes.push(node);
         scene_nodes.push(nodes.len() - 1);

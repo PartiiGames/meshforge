@@ -385,6 +385,7 @@ impl Session {
         let mut bbox: Option<crate::Aabb> = None;
         let idxs_for_clip = idxs.clone();
         let mut lines = Vec::new();
+        let mut origins = Vec::new();
         // Session name and shape keys of each scene object, in scene order.
         let mut scene_objs: Vec<(String, Vec<crate::shape_keys::ShapeKey>)> = Vec::new();
         for i in idxs {
@@ -461,6 +462,17 @@ impl Session {
                     .count();
             }
             let keys = self.export_shape_keys(o, &mut mesh, apply_modifiers, &mut warnings);
+            // Animated objects keep the scene's origin: keys act about it.
+            let origin = mesh
+                .bounding_box()
+                .map(|b| b.center())
+                .filter(|_| o.centred && sk.is_none() && self.actions.is_empty());
+            if let Some(c) = origin {
+                for p in mesh.positions_mut() {
+                    *p = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+                }
+            }
+            origins.push(origin);
             let k = scene.add_object(&o.name, mesh, sk);
             scene.objects[k].shape_keys = keys.clone();
             scene_objs.push((o.name.clone(), keys));
@@ -493,6 +505,7 @@ impl Session {
             pose_clip: clip,
             lines,
             morph_normals,
+            origins,
             max_influences: max_influences as usize,
         };
         if over > 0 {

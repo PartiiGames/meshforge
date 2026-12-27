@@ -49,7 +49,11 @@ struct Kind {
 
 /// One line per kind made by another op than `asset`. The kind's other
 /// fields go to the op as they are.
-const KINDS: &[Kind] = &[];
+const KINDS: &[Kind] = &[Kind {
+    kind: "vehicle",
+    op: "vehicle",
+    budget: "vehicle",
+}];
 
 /// The command `kind` starts as, and its default budget.
 fn route(kind: &str, table: &[Kind]) -> (Value, &'static str) {
@@ -197,7 +201,11 @@ fn parse(v: Value) -> CliResult<Recipe> {
                 .to_string();
             let name = file_name(name.as_deref().unwrap_or(&kind));
             let (mut c, default) = route(&kind, KINDS);
-            c["name"] = json!(name);
+            // A vehicle's parts have the same names in every file, so a game
+            // finds `wheel_front_left` whatever the model is called.
+            if c["op"] != json!("vehicle") {
+                c["name"] = json!(name);
+            }
             if let Some(c) = c.as_object_mut() {
                 o.remove("op");
                 o.remove("kind");
@@ -391,6 +399,35 @@ fn far_version(glb: &[u8], name: &str) -> CliResult<(Vec<u8>, Far)> {
     Ok((bytes, far))
 }
 
+/// The far version of a recipe that is one `vehicle`: the op builds its
+/// own, with the wheels still round and turning about their hubs.
+fn own_far(r: &Recipe, glb: &[u8]) -> CliResult<Option<(Vec<u8>, Far)>> {
+    let [c] = &r.commands[..] else {
+        return Ok(None);
+    };
+    if c["op"] != json!("vehicle") {
+        return Ok(None);
+    }
+    let mut c = c.clone();
+    c["far"] = json!(true);
+    let mut far = Recipe {
+        commands: vec![c],
+        ..r.clone()
+    };
+    let mut s = build(&mut far, &mut Vec::new())?;
+    let bytes = run::export_glb(&mut s)?.0;
+    let count = |b: &[u8]| {
+        gltf::estimate_triangles(b)
+            .map_err(|e| CliError::command("internal", format!("cannot count triangles: {e}")))
+    };
+    let far = Far {
+        triangles: count(&bytes)?,
+        target: (count(glb)? / 4).max(FAR_FLOOR),
+        bytes: bytes.len() as u64,
+    };
+    Ok(Some((bytes, far)))
+}
+
 /// Writes every file, or none: each goes to a temporary name first.
 fn write_all(dir: &Path, files: &[(PathBuf, Vec<u8>)]) -> CliResult<()> {
     let fresh = !dir.exists();
@@ -464,7 +501,10 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
         [one] => one.clone(),
         _ => r.name.clone(),
     };
-    let (far_glb, far) = far_version(&glb, &object)?;
+    let (far_glb, far) = match own_far(r, &glb)? {
+        Some(x) => x,
+        None => far_version(&glb, &object)?,
+    };
     let (mut reply, repairs) =
         check::examine(&glb, glb.len() as u64, &object, &r.budget, Some(&far))?;
     reply["name"] = json!(r.name);

@@ -1578,6 +1578,51 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         textures: Option<bool>,
     },
+    /// Builds a ready-made vehicle: a body and four wheels as separate
+    /// objects, standing on y = 0 and facing +Z, with materials, textures
+    /// and part tags. Each wheel is exported with its origin at its hub.
+    Vehicle {
+        /// Which vehicle (default car).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<VehicleStyleArg>,
+        /// Put before the objects' names: `taxi` gives `taxi_body`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Paint: a name, `#rrggbb` or linear RGB. Default: by `seed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<VehicleColor>,
+        /// Bumper to bumper, metres (default: the style's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Where the middle of its place on the ground goes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Wheel radius, a factor 0.75..=1.35 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wheel_size: Option<f32>,
+        /// Cabin height, a factor 0.7..=1.4 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cabin_height: Option<f32>,
+        /// Room under the body, a factor 0.7..=2.5 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ride_height: Option<f32>,
+        /// Picks wheel design and default colour (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Roof rack (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roof_rack: Option<bool>,
+        /// Rear wing (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoiler: Option<bool>,
+        /// Spare wheel (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spare_wheel: Option<bool>,
+        /// The version for far away, a quarter of the triangles (default
+        /// false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        far: Option<bool>,
+    },
     /// A garment sewn from a pattern around a form (`tshirt`: front,
     /// back and two set-in sleeves with smooth outlines, welded seams,
     /// even triangles; `cap`: a six- or five-panel cap crown, or any
@@ -4602,6 +4647,7 @@ pub const ALL_OPS: &[&str] = &[
     "revolve",
     "loft",
     "asset",
+    "vehicle",
     "garment",
     "create_text",
     "load_font",
@@ -4742,6 +4788,7 @@ impl Command {
             Command::Revolve { .. } => "revolve",
             Command::Loft { .. } => "loft",
             Command::Asset { .. } => "asset",
+            Command::Vehicle { .. } => "vehicle",
             Command::Garment { .. } => "garment",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
@@ -5304,6 +5351,25 @@ pub struct CapSeamInfo {
     pub flat_b: f32,
     /// Length on the cap.
     pub sewn: f32,
+}
+
+/// `vehicle` styles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleStyleArg {
+    /// Saloon car.
+    #[default]
+    Car,
+}
+
+/// `vehicle` paint colour.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum VehicleColor {
+    /// A colour name or `#rrggbb`.
+    Name(String),
+    /// Linear RGB, each 0..=1.
+    Rgb([f32; 3]),
 }
 
 /// `asset` kinds.
