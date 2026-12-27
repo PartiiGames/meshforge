@@ -339,13 +339,6 @@ pub fn replicate(mesh: &Mesh, xfs: &[Affine]) -> Option<Mesh> {
         );
         m
     });
-    let mut out = Mesh {
-        v_he: Vec::with_capacity(nv * n),
-        pos: Vec::with_capacity(nv * n),
-        he: Vec::with_capacity(nh * n),
-        f_he: Vec::with_capacity(nf * n),
-        ..Mesh::default()
-    };
     let shift = |x: u32, by: usize| if x >= DEAD { x } else { x + by as u32 };
     let ne = nh / 2;
     let flags = |f: &[bool]| -> Vec<bool> {
@@ -360,28 +353,47 @@ pub fn replicate(mesh: &Mesh, xfs: &[Affine]) -> Option<Mesh> {
         }
         v
     };
-    out.seams = flags(&src.seams);
-    out.sharp = flags(&src.sharp);
-    for (k, x) in xfs.iter().enumerate() {
-        let (from, y) = match (&flipped, x.det() < 0.0) {
-            // The template is already mirrored in X.
+    // Each copy's template (the mirrored one is already mirrored in X).
+    let of: Vec<(&Mesh, Affine)> = xfs
+        .iter()
+        .map(|x| match (&flipped, x.det() < 0.0) {
             (Some(f), true) => {
                 let mut y = *x;
                 y.m.iter_mut().for_each(|r| r[0] = -r[0]);
                 (f, y)
             }
             _ => (&src, *x),
-        };
-        out.v_he.extend(from.v_he.iter().map(|&h| shift(h, k * nh)));
-        out.pos.extend(from.pos.iter().map(|&p| y.point(p)));
-        out.he.extend(from.he.iter().map(|h| HalfEdge {
-            from: shift(h.from, k * nv),
-            next: shift(h.next, k * nh),
-            prev: shift(h.prev, k * nh),
-            face: shift(h.face, k * nf),
-        }));
-        out.f_he.extend(from.f_he.iter().map(|&h| shift(h, k * nh)));
-    }
+        })
+        .collect();
+    // Copy and slot within it of result slot `i` (all below 2^32).
+    let at = |i: usize, len: usize| ((i as u32 / len as u32) as usize, (i as u32 % len as u32) as usize);
+    let mut out = Mesh {
+        v_he: crate::ops::util::collect(nv * n, |i| {
+            let (k, j) = at(i, nv);
+            shift(of[k].0.v_he[j], k * nh)
+        }),
+        pos: crate::ops::util::collect(nv * n, |i| {
+            let (k, j) = at(i, nv);
+            of[k].1.point(of[k].0.pos[j])
+        }),
+        he: crate::ops::util::collect(nh * n, |i| {
+            let (k, j) = at(i, nh);
+            let h = &of[k].0.he[j];
+            HalfEdge {
+                from: shift(h.from, k * nv),
+                next: shift(h.next, k * nh),
+                prev: shift(h.prev, k * nh),
+                face: shift(h.face, k * nf),
+            }
+        }),
+        f_he: crate::ops::util::collect(nf * n, |i| {
+            let (k, j) = at(i, nf);
+            shift(of[k].0.f_he[j], k * nh)
+        }),
+        seams: flags(&src.seams),
+        sharp: flags(&src.sharp),
+        ..Mesh::default()
+    };
     // Attribute layers. A mirrored copy's layers come from the mirrored
     // template (tangents, dropped there, are dropped from the result).
     let any_flip = flipped.is_some();

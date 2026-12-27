@@ -411,13 +411,18 @@ impl Ctx<'_> {
     }
 
     fn local(n: &Value) -> Affine {
+        Self::trs(n).map_or_else(|| Affine::from_mat4(&Self::node_local(n)), |t| Affine::from_trs(&t))
+    }
+
+    /// The node's translation, rotation and scale (`None`: it has a matrix).
+    fn trs(n: &Value) -> Option<Trs> {
         if n.get("matrix").and_then(Value::as_array).is_some_and(|m| m.len() == 16) {
-            return Affine::from_mat4(&Self::node_local(n));
+            return None;
         }
         let f = |key: &str| arr(n, key);
         let get = |a: &[Value], i: usize, d: f32| a.get(i).and_then(Value::as_f64).map_or(d, |x| x as f32);
         let (t, r, s) = (f("translation"), f("rotation"), f("scale"));
-        Affine::from_trs(&Trs {
+        Some(Trs {
             translation: std::array::from_fn(|i| get(t, i, 0.0)),
             rotation: std::array::from_fn(|i| get(r, i, if i == 3 { 1.0 } else { 0.0 })),
             scale: std::array::from_fn(|i| get(s, i, 1.0)),
@@ -517,10 +522,13 @@ impl Ctx<'_> {
             }
             let mut items = Vec::with_capacity(cs.len());
             for &c in &cs {
-                let (t, err) = Self::local(&nodes[c]).decompose();
-                if err > SHEAR_TOLERANCE {
-                    break;
-                }
+                let t = match Self::trs(&nodes[c]) {
+                    Some(t) => t,
+                    None => match Self::local(&nodes[c]).decompose() {
+                        (t, err) if err <= SHEAR_TOLERANCE => t,
+                        _ => break,
+                    },
+                };
                 items.push(t);
             }
             if items.len() == cs.len() {

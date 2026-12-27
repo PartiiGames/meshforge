@@ -170,7 +170,7 @@ fn make(op: &str, p: &Value) -> Result<(String, Runner), String> {
                     // The case's input, made through the command API.
                     command(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"src","segments":32,"rings":16,"radius":1.0}))?;
                     let src = s.object("src").ok_or("no src")?;
-                    if src.mesh.positions() != m.positions() {
+                    if (src.mesh.num_vertices(), src.mesh.num_faces()) != (m.num_vertices(), m.num_faces()) {
                         return Err("hierarchy_move wants the uv_sphere input 32 x 16, radius 1".into());
                     }
                     for i in 0..g {

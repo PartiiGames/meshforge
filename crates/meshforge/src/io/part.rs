@@ -50,6 +50,77 @@ pub(crate) fn axes(p: [f32; 3], z_up: bool) -> [f32; 3] {
     }
 }
 
+/// Appends what `f(i, out)` writes for `i` in `0..n`, in order; blocks run in
+/// parallel with the `rayon` feature (the same bytes either way).
+pub(crate) fn lines<F: Fn(usize, &mut Vec<u8>) + Sync + Send>(out: &mut Vec<u8>, n: usize, f: F) {
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        // Blocks a thread writes at once; the blocks of one round are held
+        // in memory together.
+        const BLOCK: usize = 2048;
+        const ROUND: usize = 32 * BLOCK;
+        if n > BLOCK {
+            let mut at = 0;
+            while at < n {
+                let end = (at + ROUND).min(n);
+                let parts: Vec<Vec<u8>> = (0..(end - at).div_ceil(BLOCK))
+                    .into_par_iter()
+                    .map(|b| {
+                        let from = at + b * BLOCK;
+                        let mut v = Vec::with_capacity(BLOCK * 40);
+                        for i in from..(from + BLOCK).min(end) {
+                            f(i, &mut v);
+                        }
+                        v
+                    })
+                    .collect();
+                out.reserve(parts.iter().map(Vec::len).sum());
+                for p in &parts {
+                    out.extend_from_slice(p);
+                }
+                at = end;
+            }
+            return;
+        }
+    }
+    for i in 0..n {
+        f(i, out);
+    }
+}
+
+/// For each half-edge slot in a face, which distinct value of `l` its corner
+/// has (`corner(h)`: index into `l`), and the distinct values in the order
+/// the faces first use them. Bitwise: `-0.0` and `0.0` differ.
+pub(crate) fn distinct<const N: usize>(
+    m: &Mesh,
+    l: &[[f32; N]],
+    corner: impl Fn(crate::HalfEdgeId) -> usize,
+) -> (Vec<u32>, Vec<[f32; N]>) {
+    let mut id = vec![0u32; m.halfedge_slots()];
+    let mut vals: Vec<[f32; N]> = Vec::new();
+    let mut map: crate::hash::FxHashMap<[u32; N], u32> = Default::default();
+    // A corner mostly has the value of the last corner seen at its vertex.
+    let mut last: Vec<Option<([u32; N], u32)>> = vec![None; m.vertex_slots()];
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            let v = l[corner(h)];
+            let bits = v.map(f32::to_bits);
+            let at = &mut last[m.from_vertex(h).index()];
+            let k = match *at {
+                Some((b, k)) if b == bits => k,
+                _ => *map.entry(bits).or_insert_with(|| {
+                    vals.push(v);
+                    vals.len() as u32 - 1
+                }),
+            };
+            *at = Some((bits, k));
+            id[h.index()] = k;
+        }
+    }
+    (id, vals)
+}
+
 /// `v` written as the shortest text that reads back to the same `f32`.
 pub(crate) fn push_f32(out: &mut Vec<u8>, v: f32) {
     use std::io::Write;
@@ -110,6 +181,30 @@ pub(crate) fn to_unorm8(x: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_keep_the_order() {
+        for n in [0usize, 1, 2048, 2049, 70_000] {
+            let (mut a, mut b) = (b"x".to_vec(), b"x".to_vec());
+            lines(&mut a, n, |i, o| push_int(o, i as i64));
+            (0..n).for_each(|i| push_int(&mut b, i as i64));
+            assert!(a == b, "{n}");
+        }
+    }
+
+    #[test]
+    fn distinct_values_in_first_use_order() {
+        let m = Mesh::cube(1.0);
+        let l: Vec<[f32; 1]> = (0..m.halfedge_slots()).map(|h| [(h % 3) as f32]).collect();
+        let (id, vals) = distinct(&m, &l, |h| h.index());
+        assert_eq!(vals.len(), 3);
+        let mut seen = 0;
+        for h in m.faces().flat_map(|f| m.face_halfedges(f).collect::<Vec<_>>()) {
+            assert_eq!(vals[id[h.index()] as usize], l[h.index()]);
+            assert!(id[h.index()] <= seen);
+            seen = seen.max(id[h.index()] + 1);
+        }
+    }
 
     #[test]
     fn numbers_and_colours() {

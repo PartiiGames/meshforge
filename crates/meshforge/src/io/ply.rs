@@ -10,7 +10,7 @@
 //! The importer checks every count in the header against the bytes that
 //! follow it before it allocates anything.
 
-use super::part::{axes, from_srgb8, push_f32, push_int, to_srgb8, to_unorm8, Part};
+use super::part::{axes, from_srgb8, lines, push_f32, push_int, to_srgb8, to_unorm8, Part};
 use crate::attr::{AttrData, AttrDomain, COLOR0, NORMAL, UV0};
 use crate::hash::FxHashMap;
 use crate::mesh::{BuildError, BuildReport, Mesh, NONE};
@@ -115,7 +115,8 @@ pub fn export_ply(parts: &[Part], opts: &PlyOptions) -> Result<Vec<u8>, PlyError
         let uv = p.layer(UV0).and_then(|(d, l)| l.as_vec2().map(|l| (d, l)));
         let col = p.layer(COLOR0);
         let n = n.as_ref().and_then(|n| n.as_vec3());
-        for (&v, &c) in flat.vert_src.iter().zip(&flat.corner_src) {
+        lines(&mut out, flat.vert_src.len(), |i, out| {
+            let (v, c) = (flat.vert_src[i], flat.corner_src[i]);
             let at = |d: AttrDomain| match d {
                 AttrDomain::Vertex => Some(v as usize),
                 _ => (c != NONE).then_some(c as usize),
@@ -127,7 +128,7 @@ pub fn export_ply(parts: &[Part], opts: &PlyOptions) -> Result<Vec<u8>, PlyError
                         if out.len() > start {
                             out.push(b' ');
                         }
-                        push_f32(&mut out, x);
+                        push_f32(out, x);
                     } else {
                         out.extend_from_slice(&x.to_le_bytes());
                     }
@@ -153,7 +154,7 @@ pub fn export_ply(parts: &[Part], opts: &PlyOptions) -> Result<Vec<u8>, PlyError
                 if ascii {
                     for x in b {
                         out.push(b' ');
-                        push_int(&mut out, x as i64);
+                        push_int(out, x as i64);
                     }
                 } else {
                     out.extend_from_slice(&b);
@@ -162,33 +163,34 @@ pub fn export_ply(parts: &[Part], opts: &PlyOptions) -> Result<Vec<u8>, PlyError
             if ascii {
                 out.push(b'\n');
             }
-        }
+        });
     }
     let mut base = 0u32;
     for (p, flat) in parts.iter().zip(&flats) {
         let m = p.mesh;
-        for f in m.faces() {
-            let k = m.face_degree(f);
+        let faces: Vec<crate::FaceId> = m.faces().collect();
+        lines(&mut out, faces.len(), |i, out| {
+            let k = m.face_degree(faces[i]);
             if ascii {
-                push_int(&mut out, k as i64);
+                push_int(out, k as i64);
             } else if wide {
                 out.extend_from_slice(&(k as i32).to_le_bytes());
             } else {
                 out.push(k as u8);
             }
-            for h in m.face_halfedges(f) {
-                let i = base + flat.corner_out[h.index()];
+            for h in m.face_halfedges(faces[i]) {
+                let x = base + flat.corner_out[h.index()];
                 if ascii {
                     out.push(b' ');
-                    push_int(&mut out, i as i64);
+                    push_int(out, x as i64);
                 } else {
-                    out.extend_from_slice(&i.to_le_bytes());
+                    out.extend_from_slice(&x.to_le_bytes());
                 }
             }
             if ascii {
                 out.push(b'\n');
             }
-        }
+        });
         base += flat.vert_src.len() as u32;
     }
     Ok(out)

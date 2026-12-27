@@ -1,8 +1,7 @@
 //! Wavefront OBJ and MTL writer.
 
-use super::part::{axes, push_f32, push_int, Part};
+use super::part::{axes, distinct, lines, push_f32, push_int, Part};
 use crate::attr::{AttrData, AttrDomain, UV0};
-use crate::hash::FxHashMap;
 
 /// A material for the `.mtl` file.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,116 +73,93 @@ pub fn export_obj(parts: &[Part], materials: &[ObjMaterial], opts: &ObjOptions) 
     for p in parts {
         let m = p.mesh;
         out.extend_from_slice(format!("o {}\n", token(p.name)).as_bytes());
+        let verts: Vec<crate::VertId> = m.vertices().collect();
         let mut vid = vec![0i64; m.vertex_slots()];
-        for v in m.vertices() {
-            vid[v.index()] = v0;
-            v0 += 1;
-            out.extend_from_slice(b"v");
-            for x in axes(m.position(v), opts.z_up) {
+        for (k, v) in verts.iter().enumerate() {
+            vid[v.index()] = v0 + k as i64;
+        }
+        v0 += verts.len() as i64;
+        let vec3 = |out: &mut Vec<u8>, key: &[u8], v: [f32; 3]| {
+            out.extend_from_slice(key);
+            for x in axes(v, opts.z_up) {
                 out.push(b' ');
-                push_f32(&mut out, x);
+                push_f32(out, x);
             }
             out.push(b'\n');
-        }
-        let corner_index = |d: AttrDomain, h: crate::HalfEdgeId| match d {
-            AttrDomain::Vertex => m.from_vertex(h).index(),
-            _ => h.index(),
         };
-        // UVs: one line per distinct value.
+        lines(&mut out, verts.len(), |k, out| vec3(out, b"v", m.position(verts[k])));
+        // UVs and normals: one line per distinct value.
         let uv = match p.layer(UV0) {
-            Some((d, AttrData::Vec2(l))) => Some((d, l)),
+            Some((d, AttrData::Vec2(l))) => Some(distinct(m, l, |h| match d {
+                AttrDomain::Vertex => m.from_vertex(h).index(),
+                _ => h.index(),
+            })),
             _ => None,
         };
-        let mut tid: Vec<i64> = Vec::new();
-        if let Some((d, l)) = uv {
-            tid = vec![0; m.halfedge_slots()];
-            let mut map: FxHashMap<(u32, u32), i64> = FxHashMap::default();
-            for f in m.faces() {
-                for h in m.face_halfedges(f) {
-                    let [u, v] = l[corner_index(d, h)];
-                    let id = *map.entry((u.to_bits(), v.to_bits())).or_insert_with(|| {
-                        out.extend_from_slice(b"vt ");
-                        push_f32(&mut out, u);
-                        out.push(b' ');
-                        push_f32(&mut out, 1.0 - v);
-                        out.push(b'\n');
-                        t0 += 1;
-                        t0 - 1
-                    });
-                    tid[h.index()] = id;
-                }
+        if let Some((_, vals)) = &uv {
+            lines(&mut out, vals.len(), |k, out| {
+                out.extend_from_slice(b"vt ");
+                push_f32(out, vals[k][0]);
+                out.push(b' ');
+                push_f32(out, 1.0 - vals[k][1]);
+                out.push(b'\n');
+            });
+        }
+        let nor = p.normals.as_ref().map(|l| distinct(m, l, |h| h.index()));
+        if let Some((_, vals)) = &nor {
+            lines(&mut out, vals.len(), |k, out| vec3(out, b"vn", vals[k]));
+        }
+        let faces: Vec<crate::FaceId> = m.faces().collect();
+        let group = |k: usize| p.groups.as_ref().map(|(_, of)| of[faces[k].index()].as_slice());
+        let material = |k: usize| p.material(faces[k].index()).filter(|&x| x < materials.len());
+        if !materials.is_empty() {
+            for k in (0..faces.len()).filter_map(material) {
+                used[k] = true;
             }
         }
-        let mut nid: Vec<i64> = Vec::new();
-        if let Some(l) = &p.normals {
-            nid = vec![0; m.halfedge_slots()];
-            let mut map: FxHashMap<(u32, u32, u32), i64> = FxHashMap::default();
-            for f in m.faces() {
-                for h in m.face_halfedges(f) {
-                    let n = l[h.index()];
-                    let id = *map
-                        .entry((n[0].to_bits(), n[1].to_bits(), n[2].to_bits()))
-                        .or_insert_with(|| {
-                            out.extend_from_slice(b"vn");
-                            for x in axes(n, opts.z_up) {
-                                out.push(b' ');
-                                push_f32(&mut out, x);
-                            }
-                            out.push(b'\n');
-                            n0 += 1;
-                            n0 - 1
-                        });
-                    nid[h.index()] = id;
-                }
-            }
-        }
-        let mut cur_mat: Option<Option<usize>> = None;
-        let mut cur_group: Option<&[u32]> = None;
-        for f in m.faces() {
-            if let Some((gn, of)) = &p.groups {
-                let g = of[f.index()].as_slice();
-                if cur_group != Some(g) && !(cur_group.is_none() && g.is_empty()) {
+        lines(&mut out, faces.len(), |k, out| {
+            // `g` and `usemtl` lines where they change from the face before.
+            if let (Some((gn, _)), Some(g)) = (&p.groups, group(k)) {
+                let before = if k == 0 { &[] } else { group(k - 1).unwrap_or(&[]) };
+                if before != g {
                     out.extend_from_slice(b"g");
-                    for &k in g {
+                    for &x in g {
                         out.push(b' ');
-                        out.extend_from_slice(token(&gn[k as usize]).as_bytes());
+                        out.extend_from_slice(token(&gn[x as usize]).as_bytes());
                     }
                     if g.is_empty() {
                         out.extend_from_slice(b" default");
                     }
                     out.push(b'\n');
                 }
-                cur_group = Some(g);
             }
             if !materials.is_empty() {
-                let k = p.material(f.index()).filter(|&k| k < materials.len());
-                if cur_mat != Some(k) && !(cur_mat.is_none() && k.is_none()) {
+                let x = material(k);
+                if x != k.checked_sub(1).and_then(material) {
                     out.extend_from_slice(b"usemtl ");
-                    out.extend_from_slice(k.map_or("None", |k| names[k].as_str()).as_bytes());
+                    out.extend_from_slice(x.map_or("None", |x| names[x].as_str()).as_bytes());
                     out.push(b'\n');
                 }
-                if let Some(k) = k {
-                    used[k] = true;
-                }
-                cur_mat = Some(k);
             }
             out.push(b'f');
-            for h in m.face_halfedges(f) {
+            for h in m.face_halfedges(faces[k]) {
                 out.push(b' ');
-                push_int(&mut out, vid[m.from_vertex(h).index()]);
-                if uv.is_some() || p.normals.is_some() {
+                push_int(out, vid[m.from_vertex(h).index()]);
+                if uv.is_some() || nor.is_some() {
                     out.push(b'/');
                 }
-                if uv.is_some() {
-                    push_int(&mut out, tid[h.index()]);
+                if let Some((id, _)) = &uv {
+                    push_int(out, t0 + id[h.index()] as i64);
                 }
-                if p.normals.is_some() {
+                if let Some((id, _)) = &nor {
                     out.push(b'/');
-                    push_int(&mut out, nid[h.index()]);
+                    push_int(out, n0 + id[h.index()] as i64);
                 }
             }
             out.push(b'\n');
-        }
+        });
+        t0 += uv.map_or(0, |u| u.1.len() as i64);
+        n0 += nor.map_or(0, |n| n.1.len() as i64);
     }
     let mut mtl = Vec::new();
     if used.iter().any(|&u| u) {
