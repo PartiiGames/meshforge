@@ -386,6 +386,61 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
+fn fnv(h: &mut u64, bytes: &[u8]) {
+    for b in bytes {
+        *h ^= u64::from(*b);
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+/// Every asset kind (and tree shape) with its defaults, texture-ready:
+/// positions and corner colours.
+fn asset_kinds_hash() -> u64 {
+    use meshforge::attr::AttrDomain;
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut cases: Vec<(AssetKind, Option<AssetShape>)> =
+        AssetKind::ALL.iter().map(|&k| (k, None)).collect();
+    cases.push((AssetKind::Tree, Some(AssetShape::Cone)));
+    cases.push((AssetKind::Tree, Some(AssetShape::Palm)));
+    for (kind, shape) in cases {
+        let p = AssetParams {
+            shape,
+            textured: true,
+            ..AssetParams::default()
+        };
+        let o = asset(kind, &p).unwrap();
+        for x in o.mesh.positions().iter().flatten() {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        let c = o.mesh.attr(AttrDomain::Corner, "color0").unwrap();
+        for x in c.as_vec4().unwrap().iter().flatten() {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
+/// The assets' texture files, byte for byte.
+#[cfg(feature = "texgen")]
+fn asset_textures_hash() -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in [
+        "wood_grain", "bark", "roof_tiles", "leather", "glass", "plaster", "iron", "rock",
+        "masonry", "foliage",
+    ] {
+        let maps =
+            meshforge::texture::prop_maps(name, &["base_color", "normal", "orm"]).unwrap();
+        for (map, w, hh, png) in maps {
+            fnv(&mut h, map.as_bytes());
+            fnv(&mut h, &w.to_le_bytes());
+            fnv(&mut h, &hh.to_le_bytes());
+            fnv(&mut h, &png);
+        }
+    }
+    h
+}
+
 /// Simple deforms on a bar of 64 vertices a ring and 201 rings (12,864
 /// vertices: the limit range is scanned in more than one run) whose limit
 /// coordinate (z) starts at exactly -0.0: twist, bend about x with limits,
@@ -855,6 +910,15 @@ fn cases() -> Vec<Case> {
         name: "modifiers/deform_zero".to_string(),
         run: Box::new(modifiers_deform_zero_hash),
     });
+    v.push(Case {
+        name: "asset/kinds".to_string(),
+        run: Box::new(asset_kinds_hash),
+    });
+    #[cfg(feature = "texgen")]
+    v.push(Case {
+        name: "asset/textures".to_string(),
+        run: Box::new(asset_textures_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -1131,6 +1195,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
+    ("asset/kinds", 0, 0),
+    ("asset/textures", 0, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {

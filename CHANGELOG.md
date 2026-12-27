@@ -13,6 +13,25 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Better-looking `asset` props, textured by default, and five new
+  kinds.** Every kind is rebuilt with chamfered boards, joined parts and
+  slight variation: a barrel of separate staves with a sunk lid and
+  curved hoops; trees with a flared trunk, branches that end inside the
+  crown, leaf cards over a dark clump, and a third shape (`"shape":
+  "palm"`; `"pine"` is a new name for `cone`); a house with a stone
+  footing, timbers, framed windows, shutters and a tiled roof. New kinds:
+  `treasure_chest` (its lid is a tagged part on a hinge line; `open` turns
+  it), `lantern`, `boat`, `market_stall` and `well`. Materials come with
+  small neutral palette PNGs (`asset_*` images, made once per session and
+  shared by every asset) that the material's colour tints.
+  - `"textures":false` gives flat colours (no images, no vertex colours).
+  - Calls, kinds, fields and sizes are unchanged; the meshes, face and
+    part counts are not (a default chair has 828 triangles, was 72), and
+    a rect or heater shield now has a `rim` tag too.
+  - `generate_texture` gains ten presets: `wood_grain`, `bark`, `leaves`,
+    `roof_tiles`, `leather`, `glass`, `plaster`, `iron`, `rock`, `masonry`.
+  - New determinism pins `asset/kinds` and `asset/textures`; no existing
+    pin changed.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

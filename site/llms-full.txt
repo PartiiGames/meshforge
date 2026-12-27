@@ -263,8 +263,8 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
 
 ## Common ops (`?` optional, `=` default)
 
-- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
-  a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
+- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock|treasure_chest|lantern|boat|market_stall|well (seed?):
+  a whole textured prop (`textures:false`: flat), closed parts on y = 0; size? [x,y,z] = its bbox, center?
   (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
@@ -2661,7 +2661,7 @@ Result for a 2 m cube and an open grid:
 {"op":"query","objects":"*","include":["counts","tags"]}
 ```
 
-Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}`.
+Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}},{"name":"table","tris":572,"shells":13,"tags":{"apron":104,"legs":72,"tabletop":130}}]}`.
 
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}
@@ -3455,13 +3455,14 @@ takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 Builds a whole game prop in one call from a few parameters: `chair`,
 `table`, `stool`, `barrel`, `crate`, `house`, `fence`, `lamp_post`,
-`staircase`, `bridge`, `potion_bottle`, `sword`, `axe`, `shield`, `tree`
-or `rock`. The asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
+`staircase`, `bridge`, `potion_bottle`, `sword`, `axe`, `shield`, `tree`,
+`rock`, `treasure_chest`, `lantern`, `boat`, `market_stall` or `well`. The asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
 stands on y = 0 with its base centre at `center` (default origin), and is
 turned by `rotate_deg` about +Y. It is one object made of separate closed
 parts (never welded; parts touch or overlap, and no two share a vertex),
-with UVs in metres (box projection on flat parts, cylindrical on round
-ones: one UV unit is one metre, for tiling textures) and materials. Each
+with UVs in metres (box projection on flat parts, along the grain on wood,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and textured materials (see "Textures" below). Each
 part's faces carry a tag, listed in `new_tags`, so a follow-up edit
 selects a part with `{"tag":"legs"}`. An existing session material of the
 same name is reused as it is: `set_material` `wood` once and every later
@@ -3477,17 +3478,22 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `stool` | [0.36, 0.45, 0.36] | `shape` round / rect (round), `legs` 3..=6 (3), `rungs` (true), `segments` (32) | `seat`, `legs`, `rungs` (wood) |
 | `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
 | `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
-| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
-| `fence` | [3, 1, 0.08], along x | `panels` 1..=32 (3), `pickets` 0..=16 per panel (4; 0: rails only) | `posts`, `rails` (two per panel), `pickets` (wood) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls` (footing and timbers too), `roof`, `door`, `windows` (frames and shutters too), `chimney` (wall, roof, wood, wood_dark, glass, metal, brick, stone) |
+| `fence` | [3, 1, 0.08], along x | `panels` 1..=32 (3), `pickets` 0..=16 per panel (4; 0: rails only) | `posts`, `rails` (two per panel), `pickets` (wood_dark, wood) |
 | `lamp_post` | [0.5, 3, 0.5] | `segments` (32) | `base`, `pole`, `lamp`, `lamp_cap` (metal, lamp_light: emissive) |
 | `staircase` | [1, 3, 3.6], rising towards -Z | `steps` 2..=64 (about 18 cm each), `rails` (true) | `treads`, `stringers`, `posts`, `handrails` (wood, wood_dark) |
 | `bridge` | [4, 1.6, 1.4], spanning x | `rails` (true), `arch` 0..=0.8 (0.4; 0: flat) | `planks`, `beams`, `posts` (corner legs, and rail posts), `handrails` (wood, wood_dark) |
-| `potion_bottle` | [0.1, 0.18, 0.1] | `fill` 0 or 0.05..=1 (0.7; 0: empty), `segments` (32) | `bottle`, `liquid`, `cork` (bottle_glass: alpha 0.35, potion: emissive, cork) |
-| `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (metal, leather) |
+| `potion_bottle` | [0.1, 0.18, 0.1] | `fill` 0 or 0.05..=1 (0.7; 0: empty), `segments` (32) | `bottle` (its neck cord too), `liquid`, `cork` (bottle_glass: alpha 0.35, potion: emissive, cork, leather) |
+| `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (steel, metal, leather) |
 | `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, metal) |
-| `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (round only) (wood, metal) |
-| `tree` | [2, 4, 2] | `shape` round / cone (round: leafy; cone: pine), `crowns` 1..=8 (4: leaf clusters, or cones), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves` (bark, leaves) |
+| `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (wood, metal) |
+| `tree` | [2, 4, 2] | `shape` round / cone (or pine) / palm (round), `crowns` 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves`, `coconuts` (palm) (bark, leaves) |
 | `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
+| `treasure_chest` | [0.8, 0.55, 0.5], lock on +Z | `open` 0..=110 (0: degrees the lid is turned open) | `body`, `lid` (all of the lid, its bands and hasp too), `bands`, `lock` (wood, metal) |
+| `lantern` | [0.2, 0.36, 0.2] | | `frame`, `panes`, `candle`, `flame`, `handle` (metal, lantern_glass: alpha 0.3, canvas, lamp_light) |
+| `boat` | [1.3, 0.65, 3.2], bow at +Z | | `hull`, `gunwales`, `seats`, `oars` (wood, wood_dark) |
+| `market_stall` | [2.2, 2.3, 1.7], counter at +Z | `seed` (0) | `posts`, `counter`, `awning`, `goods` (wood, wood_dark, canvas, canvas_red, fruit, greens) |
+| `well` | [1.6, 2.2, 1.5] | `seed` (0), `segments` (32) | `stones`, `water`, `posts`, `windlass`, `bucket`, `roof` (stone, water, wood, wood_dark, metal, rope, roof) |
 
 House: without `size`'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
@@ -3501,12 +3507,34 @@ m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
 on its four corner legs; its deck rises by `arch` of its height to the
 middle.
 
-Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
-vary with `seed`: the same seed always builds the same mesh on a given
-platform (like every round part, they use `f32` sine and cosine, which
-may differ in the last bit between platforms), a different one another
-shape with the same parts, filling the same size. Scatter a
-forest by giving each tree its own `seed` and `center`.
+Tree, rock, market stall and well vary with `seed`: the same seed always
+builds the same mesh on every platform, a different one another shape with
+the same parts, filling the same size. Scatter a forest by giving each tree
+its own `seed` and `center`.
+
+A tree's crown is a dark clump inside a shell of leaf cards: closed lenses
+of six triangles cut out by the texture's alpha (`alpha_mode` mask), with
+normals that light the crown as one round shape. With `textures` false it
+is the bare clump, faceted and opaque, with a fifth to a half of the
+triangles and no alpha test.
+
+A treasure chest's lid turns about its hinge line: along x at the back,
+`y` = 0.56 of the height, `z` = -depth / 2 from the base centre. Build it
+closed, `separate` the faces tagged `lid`, and turn that object about the
+line in the game; or give `open` for a fixed pose (the size stays the closed
+chest's).
+
+**Textures.** Materials come textured: small tiling pictures (128 to 512
+px palette PNGs, 5 to 130 KB) for wood, wood_dark, metal, steel, stone,
+brick, roof, wall, glass, leather, cork and bark, and one 512 px atlas for
+leaves. They are session images named `asset_<preset>_<map>`, made once and
+used by every later asset; a GLB holds each one once. The pictures are
+neutral, so the material's `color` tints them: `set_material` with a new
+`color` recolours a textured prop, and `"clear_textures":["base_color"]` drops the
+picture. Boards also carry a little tone and shading as vertex colours.
+`"textures":false` gives flat colours: no images and no vertex colours. It
+applies to the materials this call creates; a material that exists is
+reused as it is.
 
 ```json
 {"op":"asset","kind":"chair","seat_height":0.45}
@@ -3528,6 +3556,10 @@ forest by giving each tree its own `seed` and `center`.
 {"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}
 ```
 
+```json
+{"op":"asset","kind":"treasure_chest","open":70,"center":[0,0,3]}
+```
+
 Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
 none is a built-in tag name, so `mirror` and edits leave them alone). A
 brief reply keeps the line (with `new_tags`, which the next edit selects
@@ -3542,7 +3574,7 @@ not finite or beyond half the coordinate limit (`center[0]`); a
 seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
 round table; a `shape` the kind does not have (heater on a table, cone
 on a shield, ...); `hoops`, `bulge`,
-`floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
+`open`, `floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
 `steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (`panels`, `pickets`).
 
@@ -3965,8 +3997,11 @@ image.
 Procedural PBR textures, made in the session: seeded and deterministic
 (same recipe and seed, same texels on every machine and thread count),
 seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
-`brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble`)
-or a `recipe` (below), optionally `size` (1..=4096 texels, presets 1024),
+`brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble` at
+1024 texels; `wood_grain`, `bark`, `leaves`, `roof_tiles`, `leather`,
+`glass`, `plaster`, `iron`, `rock`, `masonry` at 128 to 512, made for small
+props; `wood` is a floor of planks, `wood_grain` one board, grain along u)
+or a `recipe` (below), optionally `size` (1..=4096 texels),
 `seed` and `tileable`. The maps are stored as PNG images like
 `load_image` images (no undo step; at most 256 images, 512 MB in all):
 `<name>_base_color` (sRGB), `<name>_normal` (when the recipe has a

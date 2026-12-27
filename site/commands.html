@@ -1522,7 +1522,7 @@ size).</p>
 <p>Result for a 2 m cube and an open grid:
 <code>"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}</code>.</p>
 <pre><code>{"op":"query","objects":"*","include":["counts","tags"]}</code></pre>
-<p>Result for a default chair and table: <code>"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}</code>.</p>
+<p>Result for a default chair and table: <code>"query":{"scene":[{"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}},{"name":"table","tris":572,"shells":13,"tags":{"apron":104,"legs":72,"tabletop":130}}]}</code>.</p>
 <pre><code>{"op":"query","object":"chest","include":["modifiers"]}</code></pre>
 <pre><code>{"op":"query","object":"box","include":["volume"]}</code></pre>
 <p>Result for the 2 m cube: <code>"query":{"volume":8,"area":24,"closed":true}</code>.</p>
@@ -2088,13 +2088,14 @@ takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows
 <h3 id="asset">asset</h3>
 <p>Builds a whole game prop in one call from a few parameters: <code>chair</code>,
 <code>table</code>, <code>stool</code>, <code>barrel</code>, <code>crate</code>, <code>house</code>, <code>fence</code>, <code>lamp_post</code>,
-<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>shield</code>, <code>tree</code>
-or <code>rock</code>. The asset fills <code>size</code> (<code>[x, y, z]</code> in metres; round parts fit inside it),
+<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>shield</code>, <code>tree</code>,
+<code>rock</code>, <code>treasure_chest</code>, <code>lantern</code>, <code>boat</code>, <code>market_stall</code> or <code>well</code>. The asset fills <code>size</code> (<code>[x, y, z]</code> in metres; round parts fit inside it),
 stands on y = 0 with its base centre at <code>center</code> (default origin), and is
 turned by <code>rotate_deg</code> about +Y. It is one object made of separate closed
 parts (never welded; parts touch or overlap, and no two share a vertex),
-with UVs in metres (box projection on flat parts, cylindrical on round
-ones: one UV unit is one metre, for tiling textures) and materials. Each
+with UVs in metres (box projection on flat parts, along the grain on wood,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and textured materials (see "Textures" below). Each
 part's faces carry a tag, listed in <code>new_tags</code>, so a follow-up edit
 selects a part with <code>{"tag":"legs"}</code>. An existing session material of the
 same name is reused as it is: <code>set_material</code> <code>wood</code> once and every later
@@ -2110,17 +2111,22 @@ of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","t
 <tr><td><code>stool</code></td><td>[0.36, 0.45, 0.36]</td><td><code>shape</code> round / rect (round), <code>legs</code> 3..=6 (3), <code>rungs</code> (true), <code>segments</code> (32)</td><td><code>seat</code>, <code>legs</code>, <code>rungs</code> (wood)</td></tr>
 <tr><td><code>barrel</code></td><td>[0.6, 0.9, 0.6]</td><td><code>hoops</code> 0..=8 (4), <code>bulge</code> 0..=0.5 (0.15: middle radius / end radius - 1), <code>segments</code> (32)</td><td><code>body</code>, <code>lid</code> (the top cap, also <code>body</code>), <code>hoops</code> (wood, metal)</td></tr>
 <tr><td><code>crate</code></td><td>[0.6, 0.6, 0.6]</td><td><code>braces</code> (true)</td><td><code>body</code>, <code>frame</code>, <code>braces</code> (wood, wood_dark)</td></tr>
-<tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code>, <code>roof</code>, <code>door</code>, <code>windows</code>, <code>chimney</code> (wall, roof, wood, glass, stone)</td></tr>
-<tr><td><code>fence</code></td><td>[3, 1, 0.08], along x</td><td><code>panels</code> 1..=32 (3), <code>pickets</code> 0..=16 per panel (4; 0: rails only)</td><td><code>posts</code>, <code>rails</code> (two per panel), <code>pickets</code> (wood)</td></tr>
+<tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code> (footing and timbers too), <code>roof</code>, <code>door</code>, <code>windows</code> (frames and shutters too), <code>chimney</code> (wall, roof, wood, wood_dark, glass, metal, brick, stone)</td></tr>
+<tr><td><code>fence</code></td><td>[3, 1, 0.08], along x</td><td><code>panels</code> 1..=32 (3), <code>pickets</code> 0..=16 per panel (4; 0: rails only)</td><td><code>posts</code>, <code>rails</code> (two per panel), <code>pickets</code> (wood_dark, wood)</td></tr>
 <tr><td><code>lamp_post</code></td><td>[0.5, 3, 0.5]</td><td><code>segments</code> (32)</td><td><code>base</code>, <code>pole</code>, <code>lamp</code>, <code>lamp_cap</code> (metal, lamp_light: emissive)</td></tr>
 <tr><td><code>staircase</code></td><td>[1, 3, 3.6], rising towards -Z</td><td><code>steps</code> 2..=64 (about 18 cm each), <code>rails</code> (true)</td><td><code>treads</code>, <code>stringers</code>, <code>posts</code>, <code>handrails</code> (wood, wood_dark)</td></tr>
 <tr><td><code>bridge</code></td><td>[4, 1.6, 1.4], spanning x</td><td><code>rails</code> (true), <code>arch</code> 0..=0.8 (0.4; 0: flat)</td><td><code>planks</code>, <code>beams</code>, <code>posts</code> (corner legs, and rail posts), <code>handrails</code> (wood, wood_dark)</td></tr>
-<tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code>, <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.35, potion: emissive, cork)</td></tr>
-<tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (metal, leather)</td></tr>
+<tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code> (its neck cord too), <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.35, potion: emissive, cork, leather)</td></tr>
+<tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (steel, metal, leather)</td></tr>
 <tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, metal)</td></tr>
-<tr><td><code>shield</code></td><td>[0.6, 0.6, 0.08], facing +Z</td><td><code>shape</code> round / heater / rect (round; round is oval when x != y), <code>segments</code> (32)</td><td><code>board</code>, <code>boss</code>, <code>rim</code> (round only) (wood, metal)</td></tr>
-<tr><td><code>tree</code></td><td>[2, 4, 2]</td><td><code>shape</code> round / cone (round: leafy; cone: pine), <code>crowns</code> 1..=8 (4: leaf clusters, or cones), <code>seed</code> (0)</td><td><code>trunk</code>, <code>branches</code> (round, one per side crown), <code>leaves</code> (bark, leaves)</td></tr>
+<tr><td><code>shield</code></td><td>[0.6, 0.6, 0.08], facing +Z</td><td><code>shape</code> round / heater / rect (round; round is oval when x != y), <code>segments</code> (32)</td><td><code>board</code>, <code>boss</code>, <code>rim</code> (wood, metal)</td></tr>
+<tr><td><code>tree</code></td><td>[2, 4, 2]</td><td><code>shape</code> round / cone (or pine) / palm (round), <code>crowns</code> 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), <code>seed</code> (0)</td><td><code>trunk</code>, <code>branches</code> (round, one per side crown), <code>leaves</code>, <code>coconuts</code> (palm) (bark, leaves)</td></tr>
 <tr><td><code>rock</code></td><td>[1, 0.6, 0.8]</td><td><code>pieces</code> 1..=6 (1: a boulder; more: a pile), <code>seed</code> (0)</td><td><code>rocks</code> (stone)</td></tr>
+<tr><td><code>treasure_chest</code></td><td>[0.8, 0.55, 0.5], lock on +Z</td><td><code>open</code> 0..=110 (0: degrees the lid is turned open)</td><td><code>body</code>, <code>lid</code> (all of the lid, its bands and hasp too), <code>bands</code>, <code>lock</code> (wood, metal)</td></tr>
+<tr><td><code>lantern</code></td><td>[0.2, 0.36, 0.2]</td><td></td><td><code>frame</code>, <code>panes</code>, <code>candle</code>, <code>flame</code>, <code>handle</code> (metal, lantern_glass: alpha 0.3, canvas, lamp_light)</td></tr>
+<tr><td><code>boat</code></td><td>[1.3, 0.65, 3.2], bow at +Z</td><td></td><td><code>hull</code>, <code>gunwales</code>, <code>seats</code>, <code>oars</code> (wood, wood_dark)</td></tr>
+<tr><td><code>market_stall</code></td><td>[2.2, 2.3, 1.7], counter at +Z</td><td><code>seed</code> (0)</td><td><code>posts</code>, <code>counter</code>, <code>awning</code>, <code>goods</code> (wood, wood_dark, canvas, canvas_red, fruit, greens)</td></tr>
+<tr><td><code>well</code></td><td>[1.6, 2.2, 1.5]</td><td><code>seed</code> (0), <code>segments</code> (32)</td><td><code>stones</code>, <code>water</code>, <code>posts</code>, <code>windlass</code>, <code>bucket</code>, <code>roof</code> (stone, water, wood, wood_dark, metal, rope, roof)</td></tr>
 </tbody></table></div>
 <p>House: without <code>size</code>'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
@@ -2132,17 +2138,37 @@ staircase's and the bridge's heights include the handrails (staircase 0.9
 m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
 on its four corner legs; its deck rises by <code>arch</code> of its height to the
 middle.</p>
-<p>Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
-vary with <code>seed</code>: the same seed always builds the same mesh on a given
-platform (like every round part, they use <code>f32</code> sine and cosine, which
-may differ in the last bit between platforms), a different one another
-shape with the same parts, filling the same size. Scatter a
-forest by giving each tree its own <code>seed</code> and <code>center</code>.</p>
+<p>Tree, rock, market stall and well vary with <code>seed</code>: the same seed always
+builds the same mesh on every platform, a different one another shape with
+the same parts, filling the same size. Scatter a forest by giving each tree
+its own <code>seed</code> and <code>center</code>.</p>
+<p>A tree's crown is a dark clump inside a shell of leaf cards: closed lenses
+of six triangles cut out by the texture's alpha (<code>alpha_mode</code> mask), with
+normals that light the crown as one round shape. With <code>textures</code> false it
+is the bare clump, faceted and opaque, with a fifth to a half of the
+triangles and no alpha test.</p>
+<p>A treasure chest's lid turns about its hinge line: along x at the back,
+<code>y</code> = 0.56 of the height, <code>z</code> = -depth / 2 from the base centre. Build it
+closed, <code>separate</code> the faces tagged <code>lid</code>, and turn that object about the
+line in the game; or give <code>open</code> for a fixed pose (the size stays the closed
+chest's).</p>
+<p><strong>Textures.</strong> Materials come textured: small tiling pictures (128 to 512
+px palette PNGs, 5 to 130 KB) for wood, wood_dark, metal, steel, stone,
+brick, roof, wall, glass, leather, cork and bark, and one 512 px atlas for
+leaves. They are session images named <code>asset_&lt;preset&gt;_&lt;map&gt;</code>, made once and
+used by every later asset; a GLB holds each one once. The pictures are
+neutral, so the material's <code>color</code> tints them: <code>set_material</code> with a new
+<code>color</code> recolours a textured prop, and <code>"clear_textures":["base_color"]</code> drops the
+picture. Boards also carry a little tone and shading as vertex colours.
+<code>"textures":false</code> gives flat colours: no images and no vertex colours. It
+applies to the materials this call creates; a material that exists is
+reused as it is.</p>
 <pre><code>{"op":"asset","kind":"chair","seat_height":0.45}</code></pre>
 <pre><code>{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}</code></pre>
 <pre><code>{"op":"asset","kind":"fence","size":[6,1.1,0.1],"panels":4,"pickets":6}</code></pre>
 <pre><code>{"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}</code></pre>
 <pre><code>{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}</code></pre>
+<pre><code>{"op":"asset","kind":"treasure_chest","open":70,"center":[0,0,3]}</code></pre>
 <p>Result: <code>new_tags</code> lists the part tags in build order (<code>["seat","legs","backrest"]</code>;
 none is a built-in tag name, so <code>mirror</code> and edits leave them alone). A
 brief reply keeps the line (with <code>new_tags</code>, which the next edit selects
@@ -2156,7 +2182,7 @@ not finite or beyond half the coordinate limit (<code>center[0]</code>); a
 seat is then the top: set <code>size</code>'s y); <code>arms</code> without <code>back</code>; <code>apron</code> on a
 round table; a <code>shape</code> the kind does not have (heater on a table, cone
 on a shield, ...); <code>hoops</code>, <code>bulge</code>,
-<code>floors</code>, <code>windows</code>, <code>segments</code>, <code>panels</code>, <code>pickets</code>, <code>fill</code>, <code>legs</code>,
+<code>open</code>, <code>floors</code>, <code>windows</code>, <code>segments</code>, <code>panels</code>, <code>pickets</code>, <code>fill</code>, <code>legs</code>,
 <code>steps</code>, <code>arch</code>, <code>crowns</code> or <code>pieces</code> out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (<code>panels</code>, <code>pickets</code>).</p>
 <h3 id="garment">garment</h3>
@@ -2522,8 +2548,11 @@ image.</p>
 <p>Procedural PBR textures, made in the session: seeded and deterministic
 (same recipe and seed, same texels on every machine and thread count),
 seamless by default, multithreaded. Give a <code>preset</code> (<code>wood</code>, <code>stone</code>,
-<code>brick</code>, <code>metal</code>, <code>fabric</code>, <code>grass</code>, <code>dirt</code>, <code>rust</code>, <code>tiles</code>, <code>marble</code>)
-or a <code>recipe</code> (below), optionally <code>size</code> (1..=4096 texels, presets 1024),
+<code>brick</code>, <code>metal</code>, <code>fabric</code>, <code>grass</code>, <code>dirt</code>, <code>rust</code>, <code>tiles</code>, <code>marble</code> at
+1024 texels; <code>wood_grain</code>, <code>bark</code>, <code>leaves</code>, <code>roof_tiles</code>, <code>leather</code>,
+<code>glass</code>, <code>plaster</code>, <code>iron</code>, <code>rock</code>, <code>masonry</code> at 128 to 512, made for small
+props; <code>wood</code> is a floor of planks, <code>wood_grain</code> one board, grain along u)
+or a <code>recipe</code> (below), optionally <code>size</code> (1..=4096 texels),
 <code>seed</code> and <code>tileable</code>. The maps are stored as PNG images like
 <code>load_image</code> images (no undo step; at most 256 images, 512 MB in all):
 <code>&lt;name&gt;_base_color</code> (sRGB), <code>&lt;name&gt;_normal</code> (when the recipe has a
