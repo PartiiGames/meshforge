@@ -1,5 +1,6 @@
 //! Fence, lamp post, staircase and bridge.
 
+use super::build::sincos;
 use super::containers::{METAL, WOOD_DARK};
 use super::furniture::WOOD;
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
@@ -57,12 +58,27 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         ));
     }
     let xs: Vec<f32> = (0..=n).map(|i| -hx + 0.5 * pw + i as f32 * pitch).collect();
-    b.part(&["posts"], WOOD);
+    // A long run keeps its boards sharp: they are small on it.
+    if n * k > 160 {
+        b.bevel = 0.0;
+    }
+    b.part(&["posts"], WOOD_DARK);
+    // Posts with a pointed cap over a neck.
+    let cap = (0.7 * pw).min(0.12 * h);
     for &x in &xs {
-        b.cuboid([x - 0.5 * pw, 0.0, -hz], [x + 0.5 * pw, h, hz]);
+        let at = |y: f32, k: f32| ([x, y, 0.0], [0.5 * k * pw, k * hz]);
+        b.post(&[
+            at(0.0, 0.92),
+            at(h - 1.5 * cap, 0.92),
+            at(h - 1.35 * cap, 0.74),
+            at(h - 1.1 * cap, 0.74),
+            at(h - 0.95 * cap, 1.0),
+            at(h - 0.7 * cap, 1.0),
+            at(h, 0.12),
+        ]);
     }
     let rh = (0.08 * h).min(0.5 * pitch).max(1e-3);
-    let rz = 0.25 * d;
+    let rz = 0.16 * d;
     b.part(&["rails"], WOOD);
     for i in 0..n as usize {
         let (x0, x1) = (xs[i] + 0.2 * pw, xs[i + 1] - 0.2 * pw);
@@ -85,7 +101,24 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         let pz = 0.15 * d;
         for i in 0..n as usize {
             for x in spread(xs[i] + 0.5 * pw, xs[i + 1] - 0.5 * pw, k) {
-                b.cuboid([x - half, 0.08 * h, -pz], [x + half, 0.92 * h, pz]);
+                // Pointed boards, not all the same height.
+                let j = (b.face_mark() % 7) as f32 / 7.0;
+                let (y0, y1) = ((0.07 + 0.015 * j) * h, (0.9 + 0.025 * j) * h);
+                let tip = (0.9 * half).min(0.1 * h);
+                let (zo, c) = (1.75 * pz, 0.35 * half);
+                b.prism_z(
+                    &[
+                        [x - half, y0],
+                        [x + half, y0],
+                        [x + half, y1 - tip],
+                        [x + c, y1],
+                        [x - c, y1],
+                        [x - half, y1 - tip],
+                    ],
+                    None,
+                    0.7 * pz,
+                    zo,
+                );
             }
         }
     }
@@ -100,45 +133,75 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let seg = p.segments.unwrap_or(DEF_SEGMENTS);
     // Unit radius: the base fills the size across.
     let (sx, sz) = (0.5 * w, 0.5 * d);
+    let turned = |b: &mut Builder, prof: &[[f32; 2]], seg: u32| {
+        let p: Vec<[f32; 2]> = prof.iter().map(|q| [q[0], q[1] * h]).collect();
+        b.lathe(&p, seg, false, 0.0, 0.0, sx, sz);
+    };
     b.part(&["base"], METAL);
-    b.lathe(
-        &[[1.0, 0.0], [1.0, 0.04 * h], [0.6, 0.09 * h]],
+    turned(
+        b,
+        &[
+            [1.0, 0.0],
+            [1.0, 0.018],
+            [0.9, 0.026],
+            [0.78, 0.028],
+            [0.72, 0.05],
+            [0.5, 0.075],
+            [0.42, 0.09],
+            [0.4, 0.13],
+            [0.3, 0.145],
+        ],
         seg,
-        false,
-        0.0,
-        0.0,
-        sx,
-        sz,
     );
     b.part(&["pole"], METAL);
-    b.lathe(
-        &[[0.16, 0.08 * h], [0.16, 0.83 * h]],
-        seg,
-        false,
-        0.0,
-        0.0,
-        sx,
-        sz,
+    // Slim, with collars; it swells into the cup under the lantern.
+    turned(
+        b,
+        &[
+            [0.24, 0.14],
+            [0.24, 0.17],
+            [0.33, 0.178],
+            [0.33, 0.188],
+            [0.2, 0.198],
+            [0.15, 0.6],
+            [0.25, 0.608],
+            [0.25, 0.62],
+            [0.14, 0.63],
+            [0.13, 0.735],
+            [0.27, 0.745],
+            [0.33, 0.765],
+            [0.5, 0.782],
+            [0.5, 0.79],
+        ],
+        (seg / 2).max(6),
     );
+    // A six-sided lantern: panes leaning out, bars on their edges.
     b.part(&["lamp"], LAMP_LIGHT);
-    b.lathe(
-        &[[0.32, 0.8 * h], [0.42, 0.93 * h]],
-        seg,
-        false,
-        0.0,
-        0.0,
-        sx,
-        sz,
-    );
+    turned(b, &[[0.4, 0.786], [0.6, 0.905]], 6);
+    b.part(&["lamp"], METAL);
+    let k = 0.045 * sx.min(sz);
+    for i in 0..6 {
+        let (s, c) = sincos(std::f32::consts::TAU * i as f32 / 6.0);
+        let at = |r: f32, y: f32| [r * s * sx, y * h, r * c * sz];
+        b.beam(at(0.41, 0.785), at(0.62, 0.908), [c, 0.0, -s], k, k);
+    }
     b.part(&["lamp_cap"], METAL);
-    b.lathe(
-        &[[0.52, 0.92 * h], [0.08, 0.995 * h], [0.04, h]],
-        seg,
-        false,
-        0.0,
-        0.0,
-        sx,
-        sz,
+    turned(
+        b,
+        &[
+            [0.74, 0.903],
+            [0.74, 0.912],
+            [0.42, 0.945],
+            [0.24, 0.958],
+            [0.24, 0.966],
+            [0.08, 0.974],
+        ],
+        6,
+    );
+    turned(
+        b,
+        &[[0.05, 0.97], [0.1, 0.98], [0.11, 0.986], [0.07, 0.995], [0.02, 1.0]],
+        8,
     );
     Ok(())
 }

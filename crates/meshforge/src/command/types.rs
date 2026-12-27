@@ -1503,8 +1503,8 @@ pub enum Command {
         /// Chair: armrests (default false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arms: Option<bool>,
-        /// Table, stool, shield: outline; tree: round (leafy) or cone
-        /// (pine).
+        /// Table, stool, shield: outline; tree: round (leafy), cone (pine)
+        /// or palm.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape: Option<ShapeArg>,
         /// Table: rails under a rect top (default true).
@@ -1562,15 +1562,21 @@ pub enum Command {
         /// (default 0.4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arch: Option<f32>,
-        /// Tree: leaf clusters or cones, 1..=8 (default 4).
+        /// Tree: leaf clusters or tiers, 1..=8 (default 4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         crowns: Option<u32>,
         /// Rock: stones, 1..=6 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pieces: Option<u32>,
-        /// Tree, rock: variation (default 0).
+        /// Tree, rock, market stall, well: variation (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// Treasure chest: lid angle, degrees, 0..=110 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open: Option<f32>,
+        /// Textured materials (default true); false: flat colours.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        textures: Option<bool>,
     },
     /// A garment sewn from a pattern around a form (`tshirt`: front,
     /// back and two set-in sleeves with smooth outlines, welded seams,
@@ -5336,6 +5342,16 @@ pub enum AssetKindArg {
     Tree,
     /// Seeded rock.
     Rock,
+    /// Treasure chest, hinged lid.
+    TreasureChest,
+    /// Hand lantern.
+    Lantern,
+    /// Rowing boat.
+    Boat,
+    /// Market stall.
+    MarketStall,
+    /// Stone well.
+    Well,
 }
 
 /// `asset` outline of a table top, stool seat or shield.
@@ -5348,8 +5364,11 @@ pub enum ShapeArg {
     Round,
     /// Shield: flat top, pointed bottom.
     Heater,
-    /// Tree: a pine.
+    /// Tree: a pine (also `pine`).
+    #[serde(alias = "pine")]
     Cone,
+    /// Tree: a palm.
+    Palm,
 }
 
 /// `asset` house roof style.

@@ -1,11 +1,13 @@
 //! Hand-held items: potion bottle, sword, axe, shield.
 
+use super::build::sincos;
 use super::containers::METAL;
 use super::furniture::WOOD;
 use super::{
     err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder, DEF_SEGMENTS,
 };
 use crate::ops::ShapeError;
+use std::f32::consts::TAU;
 
 const BOTTLE_GLASS: AssetMaterial = AssetMaterial {
     name: "bottle_glass",
@@ -20,6 +22,13 @@ const POTION: AssetMaterial = AssetMaterial {
     metallic: 0.0,
     roughness: 0.2,
     emissive: Some([0.25, 0.02, 0.3]),
+};
+const STEEL: AssetMaterial = AssetMaterial {
+    name: "steel",
+    color: [0.62, 0.64, 0.67, 1.0],
+    metallic: 0.9,
+    roughness: 0.3,
+    emissive: None,
 };
 const CORK: AssetMaterial = AssetMaterial {
     name: "cork",
@@ -99,6 +108,16 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         b.part(&["liquid"], POTION);
         b.lathe(&liq, seg, false, 0.0, 0.0, sx, sz);
     }
+    // A cord around the neck: three turns, tagged with the bottle.
+    b.part(&["bottle"], LEATHER);
+    let turn: Vec<[f32; 2]> = (0..3)
+        .flat_map(|i| {
+            let y = |k: f32| (0.655 + 0.02 * (i as f32 + k)) * h;
+            [[0.325, y(0.08)], [0.355, y(0.5)], [0.325, y(0.92)]]
+        })
+        .chain([[0.285, 0.71 * h], [0.285, 0.66 * h]])
+        .collect();
+    b.lathe(&turn, seg.min(24), true, 0.0, 0.0, sx, sz);
     b.part(&["cork"], CORK);
     b.lathe(
         &[
@@ -143,71 +162,142 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         1.0,
         1.0,
     );
-    let (g0, gh) = (0.25 * h, 0.03 * h);
+    let (g0, gh) = (0.25 * h, 0.035 * h);
+    // The grip: leather wound around it, a ridge that climbs in a spiral.
     b.part(&["grip"], LEATHER);
     let gr = 0.7 * pr;
-    b.lathe(
-        &[[gr, 0.75 * ph], [gr, g0 + 0.5 * gh]],
-        seg,
-        false,
-        0.0,
-        0.0,
-        1.0,
-        1.0,
-    );
+    let n = (seg / 2).clamp(6, 16);
+    let (y0, y1) = (0.75 * ph, g0 + 0.4 * gh);
+    let turns = ((y1 - y0) / (1.1 * gr)).round().clamp(3.0, 9.0);
+    let rows = turns as u32 * 4;
+    let secs: Vec<Vec<[f32; 3]>> = (0..=rows)
+        .map(|i| {
+            let t = i as f32 / rows as f32;
+            // A little fuller in the middle.
+            let r = gr * (0.88 + 0.12 * 4.0 * t * (1.0 - t));
+            (0..n)
+                .map(|j| {
+                    let a = j as f32 / n as f32;
+                    let x = t * turns + a;
+                    let ridge = (2.0 * (x - x.floor()) - 1.0).abs();
+                    let k = r * (1.0 - 0.13 * ridge * ridge);
+                    let (s, c) = sincos(TAU * a);
+                    [k * s, y0 + t * (y1 - y0), k * c]
+                })
+                .collect()
+        })
+        .collect();
+    b.loft(&secs);
+    // The guard: a block around the blade, arms drooping towards the point
+    // and swelling at their ends.
     b.part(&["guard"], METAL);
-    b.cuboid([-hx, g0, -hz], [hx, g0 + gh, hz]);
-    // Blade: a diamond section (half width bw across x, half thickness bt
-    // across z) from inside the guard, narrowing to 0.8 of it where the
-    // point starts (one ratio for both, so every side is planar).
-    let (bw, bt) = (0.12 * w, 0.15 * d);
-    let y0 = g0 + 0.5 * gh;
-    let tip = (2.5 * bw).min(0.2 * (h - y0));
-    let y1 = h - tip;
-    let ring = |y: f32, k: f32| {
+    let yg = g0 + 0.5 * gh;
+    let secs: Vec<Vec<[f32; 3]>> = [
+        (-1.0f32, 0.36f32, 0.6f32),
+        (-0.96, 0.5, 0.82),
+        (-0.86, 0.5, 0.82),
+        (-0.78, 0.3, 0.5),
+        (-0.3, 0.36, 0.62),
+        (-0.2, 0.5, 1.0),
+        (0.2, 0.5, 1.0),
+        (0.3, 0.36, 0.62),
+        (0.78, 0.3, 0.5),
+        (0.86, 0.5, 0.82),
+        (0.96, 0.5, 0.82),
+        (1.0, 0.36, 0.6),
+    ]
+    .iter()
+    .map(|&(x, a, c)| {
+        let (y, a, c) = (yg + 0.55 * gh * x * x, a * gh, c * hz);
+        let k = 0.4;
         [
-            [k * bw, y, 0.0],
-            [0.0, y, k * bt],
-            [-k * bw, y, 0.0],
-            [0.0, y, -k * bt],
+            [-1.0, -k],
+            [-1.0, k],
+            [-k, 1.0],
+            [k, 1.0],
+            [1.0, k],
+            [1.0, -k],
+            [k, -1.0],
+            [-k, -1.0],
         ]
+        .iter()
+        .map(|q: &[f32; 2]| [x * hx, y + q[0] * a, q[1] * c])
+        .collect()
+    })
+    .collect();
+    b.loft(&secs);
+    // Blade: ground edges beside a raised middle with a groove (fuller)
+    // that runs out before the point.
+    let (bw, bt) = (0.14 * w, 0.17 * d);
+    let y0 = g0 + 0.5 * gh;
+    let tip = (3.2 * bw).min(0.2 * (h - y0));
+    let y1 = h - tip;
+    let yf = y0 + 0.68 * (y1 - y0);
+    let ring = |y: f32, k: f32, groove: f32| -> Vec<[f32; 3]> {
+        let (bw, bt) = (k * bw, k * bt);
+        let g = bt * (1.0 - 0.5 * groove);
+        [
+            [1.0, 0.0],
+            [0.56, 1.0],
+            [0.16, 2.0],
+            [-0.16, 2.0],
+            [-0.56, 1.0],
+            [-1.0, 0.0],
+            [-0.56, -1.0],
+            [-0.16, -2.0],
+            [0.16, -2.0],
+            [0.56, -1.0],
+        ]
+        .iter()
+        .map(|q: &[f32; 2]| {
+            let z = if q[1].abs() > 1.5 { g * q[1].signum() } else { bt * q[1] };
+            [q[0] * bw, y, z]
+        })
+        .collect()
     };
-    let mut pts: Vec<[f32; 3]> = ring(y0, 1.0).to_vec();
-    pts.extend(ring(y1, 0.8));
+    let rings = [
+        ring(y0, 1.0, 1.0),
+        ring(yf, 0.88, 1.0),
+        ring(yf + 0.12 * (y1 - y0), 0.86, 0.0),
+        ring(y1, 0.8, 0.0),
+    ];
+    let mut pts = rings.concat();
     pts.push([0.0, h, 0.0]);
-    let mut faces: Vec<Vec<u32>> = vec![vec![3, 2, 1, 0]];
-    for i in 0..4u32 {
-        let j = (i + 1) % 4;
-        faces.push(vec![i, j, j + 4, i + 4]);
-        faces.push(vec![i + 4, j + 4, 8]);
+    let mut faces: Vec<Vec<u32>> = vec![(0..10).rev().collect()];
+    for i in 0..10u32 {
+        let j = (i + 1) % 10;
+        for r in 0..3u32 {
+            faces.push(vec![r * 10 + i, r * 10 + j, r * 10 + 10 + j, r * 10 + 10 + i]);
+        }
+        faces.push(vec![30 + i, 30 + j, 40]);
     }
     let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
-    b.part(&["blade"], METAL);
+    b.part(&["blade"], STEEL);
     b.solid(&pts, &refs);
     Ok(())
 }
 
-/// A blade-like solid along x through three cross-sections `(x, half
-/// thickness in z, bottom y)`, flat on top at `top`.
-fn head(b: &mut Builder, sec: [(f32, f32, f32); 3], top: f32) {
-    let mut pts = Vec::with_capacity(12);
-    for (x, t, yb) in sec {
-        pts.extend([[x, top, -t], [x, top, t], [x, yb, t], [x, yb, -t]]);
-    }
-    b.solid(
-        &pts,
-        &[
-            &[0, 4, 8, 9, 5, 1],
-            &[3, 2, 6, 7],
-            &[7, 6, 10, 11],
-            &[1, 5, 6, 2],
-            &[5, 9, 10, 6],
-            &[0, 3, 7, 4],
-            &[4, 7, 11, 8],
-            &[0, 1, 2, 3],
-            &[8, 11, 10, 9],
-        ],
-    );
+/// An axe head: a solid along x through sections `(x, half thickness in z,
+/// bottom y, top y)`.
+fn head(b: &mut Builder, sec: &[(f32, f32, f32, f32)]) {
+    let secs: Vec<Vec<[f32; 3]>> = sec
+        .iter()
+        .map(|&(x, t, y0, y1)| {
+            // Corners cut a little, so the cheeks catch the light.
+            let k = 0.35 * t;
+            vec![
+                [x, y1, -t + k],
+                [x, y1, t - k],
+                [x, y1 - k, t],
+                [x, y0 + k, t],
+                [x, y0, t - k],
+                [x, y0, -t + k],
+                [x, y0 + k, -t],
+                [x, y1 - k, -t],
+            ]
+        })
+        .collect();
+    b.loft(&secs);
 }
 
 /// Axe standing on its handle, head at the top: a single head (butt at
@@ -222,40 +312,111 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let hzh = (0.4 * t).min(0.4 * d);
     let he = (0.18 * h).min(0.9 * w);
     let hb = (0.32 * h).min(1.2 * w).max(he);
-    let te = 0.12 * hz;
-    let (xh, sec) = if double {
-        (
-            0.0,
-            [(-hx, te, h - hb), (0.0, hz, h - he), (hx, te, h - hb)],
-        )
+    // Half thickness of the edge, and where its bevel starts.
+    let te = 0.06 * hz;
+    let (y1, dip) = (h, 0.16 * he);
+    let (xh, sec): (f32, Vec<(f32, f32, f32, f32)>) = if double {
+        let half = [
+            (0.0, hz, h - 0.9 * he, y1 - dip),
+            (0.45, 0.55 * hz, h - he, y1 - dip),
+            (0.82, 0.36 * hz, h - 0.8 * hb, y1 - 0.3 * dip),
+            (1.0, te, h - hb, y1),
+        ];
+        let left = half.iter().rev().take(3).map(|q| (-q.0 * hx, q.1, q.2, q.3));
+        let right = half.iter().map(|q| (q.0 * hx, q.1, q.2, q.3));
+        (0.0, left.chain(right).collect())
     } else {
+        let xs = -hx + 1.7 * t;
+        let x = |k: f32| xs + (hx - xs) * k;
         (
-            -hx + 0.8 * t,
-            [
-                (-hx, hz, h - he),
-                (-hx + 1.6 * t, hz, h - he),
-                (hx, te, h - hb),
+            -hx + 0.85 * t,
+            vec![
+                (-hx, 0.8 * hz, h - 0.86 * he, y1 - 1.3 * dip),
+                (-hx + 0.25 * t, hz, h - 0.92 * he, y1 - dip),
+                (xs, hz, h - 0.92 * he, y1 - dip),
+                (x(0.35), 0.52 * hz, h - 0.84 * he, y1 - 1.1 * dip),
+                (x(0.8), 0.34 * hz, h - 0.8 * hb, y1 - 0.35 * dip),
+                (hx, te, h - hb, y1),
             ],
         )
     };
+    // The handle: oval, swelling at the grip and curving forward a little.
     b.part(&["handle"], WOOD);
-    b.cuboid([xh - 0.5 * t, 0.0, -hzh], [xh + 0.5 * t, h - 0.3 * he, hzh]);
+    let top = h - 0.02 * he;
+    let secs: Vec<Vec<[f32; 3]>> = [
+        (0.0f32, 0.42f32, 0.25f32),
+        (0.02, 0.5, 0.28),
+        (0.1, 0.44, 0.1),
+        (0.3, 0.36, -0.14),
+        (0.55, 0.36, -0.12),
+        (0.8, 0.4, 0.0),
+        (1.0, 0.36, 0.0),
+    ]
+    .iter()
+    .map(|&(u, k, o)| {
+        let o = if double { 0.0 } else { o };
+        (0..10)
+            .map(|j| {
+                let (s, c) = sincos(TAU * j as f32 / 10.0);
+                [xh + t * (o + k * s), u * top, hzh * (k / 0.5).min(1.0) * c]
+            })
+            .collect()
+    })
+    .collect();
+    b.loft(&secs);
     b.part(&["head"], METAL);
-    head(b, sec, h);
+    head(b, &sec);
     Ok(())
+}
+
+/// A metal frame along a closed outline (`[x / hx, y / h]` points, counter-
+/// clockwise): one band of width `w` inside it from `z0` to `z1`, its front
+/// edges chamfered.
+fn frame(b: &mut Builder, outline: &[[f32; 2]], hx: f32, h: f32, w: f32, z0: f32, z1: f32) {
+    let n = outline.len();
+    let p: Vec<[f32; 2]> = outline.iter().map(|q| [q[0] * hx, q[1] * h]).collect();
+    // Inward offset at each corner (a mitre).
+    let inset = |i: usize, w: f32| {
+        let (a, c, e) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+        let nrm = |a: [f32; 2], c: [f32; 2]| {
+            let (dx, dy) = (c[0] - a[0], c[1] - a[1]);
+            let l = (dx * dx + dy * dy).sqrt();
+            [-dy / l, dx / l]
+        };
+        let (n0, n1) = (nrm(a, c), nrm(c, e));
+        let k = w / (1.0 + n0[0] * n1[0] + n0[1] * n1[1]).max(0.4);
+        [c[0] + k * (n0[0] + n1[0]), c[1] + k * (n0[1] + n1[1])]
+    };
+    let ch = (0.25 * w).min(0.3 * (z1 - z0));
+    let sec = [(0.0, z0), (0.0, z1 - ch), (ch, z1), (w - ch, z1), (w, z1 - ch), (w, z0)];
+    let m = sec.len();
+    let mut pts = Vec::with_capacity(n * m);
+    for i in 0..n {
+        for &(o, z) in &sec {
+            let q = inset(i, o);
+            pts.push([q[0], q[1], z]);
+        }
+    }
+    let id = |i: usize, k: usize| ((i % n) * m + k % m) as u32;
+    let faces: Vec<Vec<u32>> = (0..n)
+        .flat_map(|i| (0..m).map(move |k| (i, k)))
+        .map(|(i, k)| vec![id(i, k), id(i + 1, k), id(i + 1, k + 1), id(i, k + 1)])
+        .collect();
+    let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
+    b.solid(&pts, &refs);
 }
 
 /// Shield standing on its lower edge, facing +Z: a `round` (oval when
 /// width and height differ) board with a metal rim, a `heater` (flat top,
 /// pointed bottom) or a `rect` board, each with a domed boss reaching the
-/// front. Tags: `board`, `boss`, `rim` (round only).
+/// front. Tags: `board`, `boss`, `rim`.
 pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Shield, p);
     let shape = p.shape.unwrap_or(AssetShape::Round);
-    if shape == AssetShape::Cone {
+    if matches!(shape, AssetShape::Cone | AssetShape::Palm) {
         return Err(err(
             "shape",
-            "cone is a tree's shape",
+            "cone and palm are a tree's shapes",
             "shield shape: round, heater or rect",
             "use \"shape\":\"heater\" for a pointed shield",
         ));
@@ -276,21 +437,22 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     match shape {
         AssetShape::Round => {
             let m = b.mark();
-            b.lathe(
-                &[[0.92, -hz + 0.1 * bt], [0.92, -hz + bt]],
-                seg,
-                false,
-                0.0,
-                0.0,
-                hx,
-                hy,
-            );
+            b.plank_disc(0.94 * hx, 0.94 * hy, -hz + 0.1 * bt, -hz + bt, 5, seg);
             face_front(b, m, yc);
+            // Boards upright.
             b.part(&["rim"], METAL);
             let m = b.mark();
             let z1 = -hz + 1.3 * bt;
             b.lathe(
-                &[[0.88, -hz], [1.0, -hz], [1.0, z1], [0.88, z1]],
+                &[
+                    [0.87, -hz],
+                    [0.985, -hz],
+                    [1.0, -hz + 0.25 * bt],
+                    [1.0, z1 - 0.3 * bt],
+                    [0.975, z1],
+                    [0.89, z1],
+                    [0.87, z1 - 0.2 * bt],
+                ],
                 seg,
                 true,
                 0.0,
@@ -301,20 +463,69 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             face_front(b, m, yc);
         }
         AssetShape::Heater => {
-            let prof = [
-                [-hx, h],
-                [-hx, 0.6 * h],
-                [-0.8 * hx, 0.33 * h],
-                [-0.45 * hx, 0.13 * h],
+            // The outline on the left, top to point; mirrored on the right.
+            const SIDE: [[f32; 2]; 6] = [
+                [1.0, 1.0],
+                [1.0, 0.6],
+                [0.93, 0.43],
+                [0.8, 0.3],
+                [0.45, 0.12],
                 [0.0, 0.0],
-                [0.45 * hx, 0.13 * h],
-                [0.8 * hx, 0.33 * h],
-                [hx, 0.6 * h],
-                [hx, h],
             ];
-            b.prism_z(&prof, None, -hz, -hz + bt);
+            // Half width at height share `t`.
+            let half = |t: f32| {
+                for q in SIDE.windows(2) {
+                    if t >= q[1][1] {
+                        let k = (t - q[1][1]) / (q[0][1] - q[1][1]);
+                        return q[1][0] + (q[0][0] - q[1][0]) * k;
+                    }
+                }
+                0.0
+            };
+            // Upright boards, cut along the outline.
+            let n = 4;
+            for i in 0..n {
+                let x = |k: f32| -0.94 + 1.88 * k / n as f32;
+                let (a, c) = (x(i as f32 + 0.008), x(i as f32 + 0.992));
+                let mut xs = vec![a];
+                xs.extend([-0.93, -0.8, -0.45, 0.45, 0.8, 0.93].iter().filter(|&&q| q > a + 0.02 && q < c - 0.02));
+                xs.push(c);
+                // Lower outline at `x`: where the half width is |x|.
+                let low = |x: f32| {
+                    let (mut lo, mut hi) = (0.0f32, 0.62f32);
+                    for _ in 0..24 {
+                        let m = 0.5 * (lo + hi);
+                        if half(m) < x.abs() / 0.95 {
+                            lo = m;
+                        } else {
+                            hi = m;
+                        }
+                    }
+                    0.03 + 0.95 * hi
+                };
+                let mut prof: Vec<[f32; 2]> = xs.iter().map(|&x| [x * hx, low(x) * h]).collect();
+                prof.push([c * hx, 0.97 * h]);
+                prof.push([a * hx, 0.97 * h]);
+                b.prism_z(&prof, None, -hz + 0.1 * bt, -hz + bt);
+            }
+            b.part(&["rim"], METAL);
+            let mut loop_: Vec<[f32; 2]> = SIDE.iter().map(|q| [-q[0], q[1]]).collect();
+            loop_.extend(SIDE.iter().rev().skip(1));
+            frame(b, &loop_, hx, h, (0.09 * hx).min(0.09 * h), -hz, -hz + 1.3 * bt);
         }
-        AssetShape::Rect | AssetShape::Cone => b.cuboid([-hx, 0.0, -hz], [hx, h, -hz + bt]),
+        _ => {
+            let n = 5;
+            for i in 0..n {
+                let x = |k: f32| (-0.96 + 1.92 * k / n as f32) * hx;
+                b.cuboid(
+                    [x(i as f32 + 0.008), 0.02 * h, -hz + 0.1 * bt],
+                    [x(i as f32 + 0.992), 0.98 * h, -hz + bt],
+                );
+            }
+            b.part(&["rim"], METAL);
+            let r = [[-1.0, 1.0], [-1.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+            frame(b, &r, hx, h, (0.09 * hx).min(0.09 * h), -hz, -hz + 1.3 * bt);
+        }
     }
     let rb = match shape {
         AssetShape::Heater => 0.2 * hx.min(0.5 * h),
@@ -326,10 +537,14 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     let m = b.mark();
     b.lathe(
         &[
-            [rb, z0],
-            [rb, z0 + 0.3 * l],
-            [0.75 * rb, z0 + 0.7 * l],
-            [0.3 * rb, hz],
+            // A flange, then a dome.
+            [1.3 * rb, z0],
+            [1.3 * rb, z0 + 0.32 * l],
+            [1.22 * rb, z0 + 0.4 * l],
+            [rb, z0 + 0.42 * l],
+            [0.9 * rb, z0 + 0.66 * l],
+            [0.62 * rb, z0 + 0.88 * l],
+            [0.2 * rb, hz],
         ],
         seg,
         false,

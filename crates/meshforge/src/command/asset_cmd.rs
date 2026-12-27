@@ -44,6 +44,8 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
         crowns,
         pieces,
         seed,
+        open,
+        textures,
         ..
     } = cmd
     else {
@@ -66,6 +68,11 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
         AssetKindArg::Bridge => AssetKind::Bridge,
         AssetKindArg::Tree => AssetKind::Tree,
         AssetKindArg::Rock => AssetKind::Rock,
+        AssetKindArg::TreasureChest => AssetKind::TreasureChest,
+        AssetKindArg::Lantern => AssetKind::Lantern,
+        AssetKindArg::Boat => AssetKind::Boat,
+        AssetKindArg::MarketStall => AssetKind::MarketStall,
+        AssetKindArg::Well => AssetKind::Well,
     };
     Some((
         kind,
@@ -82,6 +89,7 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
                 ShapeArg::Round => AssetShape::Round,
                 ShapeArg::Heater => AssetShape::Heater,
                 ShapeArg::Cone => AssetShape::Cone,
+                ShapeArg::Palm => AssetShape::Palm,
             }),
             apron: *apron,
             hoops: *hoops,
@@ -108,6 +116,8 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
             crowns: *crowns,
             pieces: *pieces,
             seed: *seed,
+            open: *open,
+            textured: cfg!(feature = "texgen") && textures.unwrap_or(true),
         },
     ))
 }
@@ -133,6 +143,7 @@ impl Session {
         };
         // Session materials: reuse by name, else add the asset's.
         self.materials_snapshot(tx);
+        let mut warnings: Vec<String> = Vec::new();
         let mat_ids: Vec<i32> = out
             .materials
             .iter()
@@ -140,7 +151,7 @@ impl Session {
                 |m| match self.materials.iter().position(|x| x.name == m.name) {
                     Some(i) => i as i32,
                     None => {
-                        self.materials.push(MaterialInfo {
+                        let mut info = MaterialInfo {
                             name: m.name.to_string(),
                             index: self.materials.len(),
                             color: m.color,
@@ -148,7 +159,12 @@ impl Session {
                             roughness: m.roughness,
                             emissive: m.emissive,
                             ..Default::default()
-                        });
+                        };
+                        #[cfg(feature = "texgen")]
+                        if params.textured {
+                            warnings.extend(self.asset_textures(&mut info));
+                        }
+                        self.materials.push(info);
                         (self.materials.len() - 1) as i32
                     }
                 },
@@ -175,6 +191,129 @@ impl Session {
         res.changed_objects = vec![name];
         res.new_tags = out.tags.iter().map(|t| t.to_string()).collect();
         res.warnings = out.warnings;
+        res.warnings.append(&mut warnings);
         Ok(res)
+    }
+}
+
+/// The texture of an asset material: which preset at which size, how many
+/// metres one tile covers (`u` along the grain of wood and bark), which maps
+/// beside the base colour, and the bump strength.
+#[cfg(feature = "texgen")]
+struct Look {
+    /// Preset, or `foliage` for the leaf atlas.
+    preset: &'static str,
+    tile: [f32; 2],
+    normal: Option<f32>,
+    orm: bool,
+}
+
+#[cfg(feature = "texgen")]
+fn look(material: &str) -> Option<Look> {
+    let l = |preset, tile, normal, orm| {
+        Some(Look {
+            preset,
+            tile,
+            normal,
+            orm,
+        })
+    };
+    match material {
+        "wood" | "wood_dark" => l("wood_grain", [1.2, 0.6], None, false),
+        "metal" | "steel" => l("iron", [0.5, 0.5], None, true),
+        "stone" => l("rock", [0.9, 0.9], Some(1.0), false),
+        "brick" => l("masonry", [0.75, 0.6], Some(1.0), false),
+        "roof" => l("roof_tiles", [1.8, 1.8], Some(1.0), false),
+        "wall" => l("plaster", [2.0, 2.0], None, false),
+        "glass" => l("glass", [1.0, 1.0], None, false),
+        "leather" => l("leather", [0.16, 0.16], Some(1.0), false),
+        "cork" => l("rock", [0.12, 0.12], None, false),
+        "bark" => l("bark", [0.9, 0.7], Some(1.0), false),
+        "leaves" => l("foliage", [1.0, 1.0], None, false),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "texgen")]
+impl Session {
+    /// Gives a new asset material its texture maps. The base colour maps
+    /// are neutral (their mean is [`crate::texture::NEUTRAL`] grey), so the
+    /// material's colour still says what colour it is, two materials share
+    /// one picture, and `set_material` recolours a textured prop. Images are
+    /// named `asset_<preset>_<map>`; one that is there already is used as it
+    /// is. Materials without a texture stay flat, and so do all when the
+    /// images would not fit the session (a warning says so).
+    fn asset_textures(&mut self, m: &mut MaterialInfo) -> Option<String> {
+        use super::texture_cmd::{SessionImage, TextureSlot, MAX_IMAGES, MAX_TOTAL_IMAGE_BYTES};
+        use crate::io::gltf;
+        use crate::texture;
+        let look = look(&m.name)?;
+        let name = |map: &str| format!("asset_{}_{map}", look.preset);
+        let mut maps = vec!["base_color"];
+        if look.normal.is_some() {
+            maps.push("normal");
+        }
+        if look.orm {
+            maps.push("orm");
+        }
+        if maps.iter().any(|x| self.image_index(&name(x)).is_none()) {
+            let made = match texture::prop_maps(look.preset) {
+                Ok(x) => x,
+                Err(e) => return Some(format!("asset: material '{}' stays flat: {}", m.name, e.0)),
+            };
+            let new: Vec<_> = made
+                .into_iter()
+                .filter(|(map, ..)| maps.contains(map) && self.image_index(&name(map)).is_none())
+                .collect();
+            let bytes: usize = new.iter().map(|(.., png)| png.len()).sum();
+            if self.images.len() + new.len() > MAX_IMAGES
+                || self.total_image_bytes() + bytes > MAX_TOTAL_IMAGE_BYTES
+            {
+                return Some(format!(
+                    "asset: material '{}' stays flat: the session's image limits are reached",
+                    m.name
+                ));
+            }
+            for (map, width, height, png) in new {
+                self.images.push(SessionImage {
+                    name: name(map),
+                    image: gltf::Image {
+                        name: name(map),
+                        mime_type: "image/png".into(),
+                        data: Some(png.into()),
+                        uri: None,
+                    },
+                    width,
+                    height,
+                });
+            }
+        }
+        let atlas = look.preset == "foliage";
+        let slot = |map: &str, strength: Option<f32>| {
+            Some(TextureSlot {
+                image: name(map),
+                scale: (!atlas).then(|| look.tile.map(|t| 1.0 / t)),
+                strength,
+                ..Default::default()
+            })
+        };
+        m.base_color_texture = slot("base_color", None);
+        for c in &mut m.color[..3] {
+            *c = (*c / texture::NEUTRAL).min(1.0);
+        }
+        if let Some(s) = look.normal {
+            m.normal_texture = slot("normal", (s != 1.0).then_some(s));
+        }
+        if look.orm {
+            m.metallic_roughness_texture = slot("orm", None);
+            // The map carries both, relative to these.
+            m.metallic = 1.0;
+            m.roughness = (m.roughness / 0.5).min(1.0);
+        }
+        if atlas {
+            m.alpha_mode = Some(super::texture_cmd::AlphaModeArg::Mask);
+            m.alpha_cutoff = Some(0.4);
+        }
+        None
     }
 }

@@ -2,11 +2,12 @@
 //! seed always builds the same mesh (a small integer hash, plain `f32`).
 
 use super::buildings::STONE;
+use super::build::{dir, norm, sincos};
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder};
 use crate::ops::ShapeError;
 use std::f32::consts::TAU;
 
-const BARK: AssetMaterial = AssetMaterial {
+pub(crate) const BARK: AssetMaterial = AssetMaterial {
     name: "bark",
     color: [0.3, 0.18, 0.1, 1.0],
     metallic: 0.0,
@@ -23,15 +24,23 @@ const LEAVES: AssetMaterial = AssetMaterial {
 
 type P3 = [f32; 3];
 
+/// Pictures of the `leaves` atlas (`crate::texture::foliage`), as
+/// `[u0, v0, u1, v1]`: a leaf cluster, a pine spray (stem from the bottom
+/// up), opaque leaves, a palm frond (stem from left to right).
+const LEAF: [f32; 4] = [0.004, 0.004, 0.496, 0.496];
+const PINE: [f32; 4] = [0.504, 0.004, 0.996, 0.496];
+const SOLID: [f32; 4] = [0.01, 0.51, 0.49, 0.99];
+const PALM: [f32; 4] = [0.504, 0.504, 0.996, 0.996];
+
 /// SplitMix64: a tiny deterministic generator.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u32, salt: u64) -> Self {
+    pub(crate) fn new(seed: u32, salt: u64) -> Self {
         Rng(u64::from(seed) ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
     /// Uniform in `[0, 1)`.
-    fn unit(&mut self) -> f32 {
+    pub(crate) fn unit(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -40,7 +49,7 @@ impl Rng {
         (z >> 40) as f32 / (1u64 << 24) as f32
     }
     /// Uniform in `[a, b)`.
-    fn range(&mut self, a: f32, b: f32) -> f32 {
+    pub(crate) fn range(&mut self, a: f32, b: f32) -> f32 {
         a + (b - a) * self.unit()
     }
 }
@@ -119,7 +128,7 @@ fn icosphere(detail: u32) -> (Vec<P3>, Vec<[u32; 3]>) {
 /// `1 ± jitter` (star-shaped about its centre, so it never folds),
 /// scaled by `r` and moved to `c`; points below `floor` (if any) are
 /// lifted onto it.
-fn blob(
+pub(crate) fn blob(
     b: &mut Builder,
     rng: &mut Rng,
     c: P3,
@@ -148,14 +157,14 @@ fn blob(
     b.solid(&pts, &faces);
 }
 
-/// A low-poly cone: an `n`-gon base at `y0` (radius `r`, each corner
+/// A closed cone: an `n`-gon base at `y0` (radius `r`, each corner
 /// jittered, turned by `turn`) and an apex at `y1`.
 fn cone(b: &mut Builder, rng: &mut Rng, r: f32, y0: f32, y1: f32, n: u32, turn: f32) {
     let mut pts: Vec<P3> = (0..n)
         .map(|i| {
-            let t = turn + TAU * i as f32 / n as f32;
+            let (s, c) = sincos(turn + TAU * i as f32 / n as f32);
             let k = r * rng.range(0.85, 1.0);
-            [k * t.sin(), y0, k * t.cos()]
+            [k * s, y0, k * c]
         })
         .collect();
     pts.push([0.0, y1, 0.0]);
@@ -171,28 +180,78 @@ fn seed_of(p: &AssetParams) -> u32 {
     p.seed.unwrap_or(0)
 }
 
-/// Tree: a tapered trunk and low-poly foliage, scaled to fill the size.
-/// `round` (default): a lumpy crown on top and `crowns - 1` smaller ones
-/// around it, each held by a branch from the trunk. `cone`: a pine of
-/// `crowns` stacked cones. Tags: `trunk`, `branches` (round), `leaves`.
+/// Dresses the faces since `f0` (triangles) as opaque foliage: each shows
+/// its own bit of the atlas's leaf ground, and is lit as part of a crown
+/// around `heart`.
+fn leafy(b: &mut Builder, rng: &mut Rng, f0: usize, heart: P3) {
+    let spots: Vec<[f32; 2]> = (f0..b.face_mark())
+        .map(|_| [rng.unit(), rng.unit()])
+        .collect();
+    let (w, h) = (SOLID[2] - SOLID[0], SOLID[3] - SOLID[1]);
+    let side = 0.45;
+    b.paint_since(f0, |f, k| {
+        // The corners on a circle inside the picture.
+        let (s, c) = sincos(TAU * k as f32 / 3.0);
+        let o = spots[f];
+        [
+            SOLID[0] + w * (0.5 * side + o[0] * (1.0 - side) + 0.5 * side * s),
+            SOLID[1] + h * (0.5 * side + o[1] * (1.0 - side) + 0.5 * side * c),
+        ]
+    });
+    b.lit_from(f0, heart);
+}
+
+/// The trunk: level rings along `path`, flared into root lobes at the
+/// ground.
+fn trunk(b: &mut Builder, path: &[P3], r: &[f32], flare: f32, turn: f32) {
+    let n = 10;
+    let secs: Vec<Vec<P3>> = path
+        .iter()
+        .zip(r)
+        .map(|(p, &r)| {
+            let low = (1.0 - p[1] / 0.13).max(0.0);
+            (0..n)
+                .map(|j| {
+                    let a = TAU * j as f32 / n as f32;
+                    let (s, c) = sincos(a);
+                    let (l, _) = sincos(5.0 * a + turn);
+                    let k = r * (1.0 + flare * low * low * (0.75 + 0.45 * l));
+                    [p[0] + k * s, p[1], p[2] + k * c]
+                })
+                .collect()
+        })
+        .collect();
+    b.loft(&secs);
+}
+
+/// Tree: a bent, tapered trunk flared at the root, and foliage, scaled to
+/// fill the size. `round` (default): a crown on top and `crowns - 1`
+/// smaller ones around it, each held by a branch that ends inside it.
+/// `cone`: a pine of `crowns` tiers. `palm`: a leaning ringed trunk under
+/// `3 + 2 crowns` arched fronds, with coconuts. Plain crowns are faceted
+/// clumps; textured ones a dark clump inside a shell of leaf cards (closed
+/// lenses cut out by the texture's alpha). Tags: `trunk`, `branches`
+/// (round), `leaves`, `coconuts` (palm).
 pub(crate) fn tree(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = size_of(AssetKind::Tree, p);
     let shape = p.shape.unwrap_or(AssetShape::Round);
-    if !matches!(shape, AssetShape::Round | AssetShape::Cone) {
+    if !matches!(
+        shape,
+        AssetShape::Round | AssetShape::Cone | AssetShape::Palm
+    ) {
         return Err(err(
             "shape",
-            "a tree is round or cone",
-            "tree shape: round (leafy, the default) or cone (pine)",
-            "use \"shape\":\"round\" or \"cone\"",
+            "a tree is round, cone or palm",
+            "tree shape: round (leafy, the default), cone (pine) or palm",
+            "use \"shape\":\"round\", \"cone\" or \"palm\"",
         ));
     }
-    let pine = shape == AssetShape::Cone;
     let k = p.crowns.unwrap_or(4);
     if !(1..=8).contains(&k) {
         return Err(err(
             "crowns",
             format!("must be 1..=8, got {k}"),
-            "int, 1 <= crowns <= 8 (round: leaf clusters; cone: stacked cones)",
+            "int, 1 <= crowns <= 8 (round: leaf clusters; cone: tiers; palm: 3 + 2 crowns fronds)",
             "4 (the default) reads well at game distance",
         ));
     }
@@ -200,87 +259,263 @@ pub(crate) fn tree(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let (vm, fm) = (b.mark(), b.face_mark());
     // Built in a unit-ish box, then scaled to the size.
     b.part(&["trunk"], BARK);
-    let top = if pine { 0.85 } else { 0.62 };
-    let lean = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
-    let tm = b.mark();
-    b.lathe(&[[0.07, 0.0], [0.045, top]], 8, false, 0.0, 0.0, 1.0, 1.0);
-    // A slight lean: shear the trunk's top (a rotation would lift its
-    // foot off the ground). Shearing keeps the winding.
-    b.map_from(tm, |q| [q[0] + lean[0] * q[1], q[1], q[2] + lean[1] * q[1]]);
-    let tip = [lean[0] * top, top, lean[1] * top];
-    if pine {
-        b.part(&["leaves"], LEAVES);
-        // Layers from 0.22 up to the apex at 1.0, each overlapping the
-        // next, narrower going up.
-        let span = 1.0 - 0.22;
-        for j in 0..k {
-            let f = j as f32 / k as f32;
-            let y0 = 0.22 + span * f * 0.85;
-            let y1 = if j + 1 == k {
-                1.0
-            } else {
-                y0 + span * rng.range(0.38, 0.48)
-            };
-            let r = 0.42 * (1.0 - 0.6 * f) * rng.range(0.9, 1.0);
-            let turn = rng.range(0.0, TAU);
-            let m = b.mark();
-            cone(b, &mut rng, r, y0, y1, 8, turn);
-            let (dx, dz) = (lean[0] * y0, lean[1] * y0);
-            b.map_from(m, |q| [q[0] + dx, q[1], q[2] + dz]);
-        }
-    } else {
-        // Side crowns around the main one, each on a branch.
-        let mut side = Vec::new();
-        let turn = rng.range(0.0, TAU);
-        for i in 1..k {
-            let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
-            let d = rng.range(0.2, 0.26);
-            let c = [
-                tip[0] + d * a.sin(),
-                rng.range(0.55, 0.7),
-                tip[2] + d * a.cos(),
-            ];
-            let r = rng.range(0.17, 0.22);
-            side.push((c, r));
-        }
-        if !side.is_empty() {
-            b.part(&["branches"], BARK);
-            for (i, &(c, _)) in side.iter().enumerate() {
-                let y = 0.4 + 0.03 * i as f32;
-                let from = [lean[0] * y, y, lean[1] * y];
-                // Ends well inside the crown.
-                let to = [
-                    from[0] + 0.8 * (c[0] - from[0]),
-                    from[1] + 0.8 * (c[1] - from[1]),
-                    from[2] + 0.8 * (c[2] - from[2]),
-                ];
-                b.beam(from, to, [0.0, 1.0, 0.0], 0.018, 0.018);
-            }
-        }
-        b.part(&["leaves"], LEAVES);
-        let main_r = [
-            rng.range(0.3, 0.34),
-            rng.range(0.24, 0.28),
-            rng.range(0.3, 0.34),
-        ];
-        blob(
-            b,
-            &mut rng,
-            [tip[0], top + 0.12, tip[2]],
-            main_r,
-            1,
-            0.12,
-            None,
-        );
-        for (c, r) in side {
-            blob(b, &mut rng, c, [r, 0.85 * r, r], 1, 0.12, None);
-        }
+    let leaves_from = match shape {
+        AssetShape::Cone => pine(b, &mut rng, k),
+        AssetShape::Palm => palm(b, &mut rng, k),
+        _ => round(b, &mut rng, k),
+    };
+    let s = b.fill_box_since(vm, fm, size);
+    // Bark: `u` along the wood, `v` around it.
+    b.scale_uvs(fm..leaves_from, [s[1], 0.5 * (s[0] + s[2])]);
+    if !b.textured {
+        b.box_uvs(leaves_from..b.face_mark());
     }
-    b.fill_box_since(vm, fm, size);
     Ok(())
 }
 
-/// Rock: `pieces` lumpy stones (a big one and smaller ones beside it),
+/// A crown clump: a faceted blob, or with textures a dark core in a shell
+/// of `cards` leaf cards, lit as one round crown around `heart`.
+fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
+    if !b.textured {
+        blob(b, rng, c, r, 1, 0.12, None);
+        return;
+    }
+    let (m, f0) = (b.mark(), b.face_mark());
+    blob(b, rng, c, r.map(|x| 0.8 * x), 1, 0.1, None);
+    leafy(b, rng, f0, heart);
+    b.shade_since(m, |q| 0.42 + 0.2 * (q[1] - c[1]) / r[1]);
+    let turn = rng.range(0.0, TAU);
+    for i in 0..cards {
+        // A sunflower spiral covers the clump evenly.
+        let y = 1.0 - 2.0 * (i as f32 + 0.5) / cards as f32;
+        let (s, co) = sincos(turn + 2.399_963 * i as f32);
+        let q = (1.0 - y * y).sqrt();
+        let d = [q * s, y, q * co];
+        let at = [0, 1, 2].map(|k| c[k] + d[k] * r[k] * rng.range(0.74, 0.96));
+        let tilt = 0.75;
+        let n = norm([0, 1, 2].map(|k| d[k] + rng.range(-tilt, tilt)));
+        let up = norm([rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)]);
+        let up = if (up[0] * n[0] + up[1] * n[1] + up[2] * n[2]).abs() > 0.95 {
+            [n[1], n[2], -n[0]]
+        } else {
+            up
+        };
+        let h = 0.62 * r[1] * rng.range(0.85, 1.15);
+        let (m, f0) = (b.mark(), b.face_mark());
+        b.card(at, n, up, [h, h], LEAF, heart);
+        b.tone_since(f0, rng.range(0.82, 1.0));
+        // Lit tops, dark undersides: depth without any light.
+        b.shade_since(m, |q| 0.80 + 0.32 * (q[1] - c[1]) / r[1]);
+    }
+}
+
+fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
+    let top = 0.62;
+    let lean = [rng.range(-0.05, 0.05), rng.range(-0.05, 0.05)];
+    let bend = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
+    let on = |y: f32| {
+        let t = y / top;
+        let w = t * (1.0 - t) * 4.0;
+        [lean[0] * t + bend[0] * w, y, lean[1] * t + bend[1] * w]
+    };
+    let ys = [0.0, 0.03, 0.08, 0.14, 0.3, 0.46, top];
+    let r = [0.052, 0.05, 0.047, 0.043, 0.037, 0.031, 0.022];
+    trunk(b, &ys.map(on), &r, 1.0, rng.range(0.0, TAU));
+    let tip = on(top);
+    // Side crowns around the main one, each on a branch.
+    let mut side = Vec::new();
+    let turn = rng.range(0.0, TAU);
+    for i in 1..k {
+        let a = turn + TAU * (i - 1) as f32 / (k - 1) as f32 + rng.range(-0.3, 0.3);
+        let d = rng.range(0.2, 0.26);
+        let (s, c) = sincos(a);
+        let c = [tip[0] + d * s, rng.range(0.53, 0.7), tip[2] + d * c];
+        side.push((c, rng.range(0.17, 0.22)));
+    }
+    if !side.is_empty() {
+        b.part(&["branches"], BARK);
+        for (i, &(c, _)) in side.iter().enumerate() {
+            let y = 0.32 + 0.12 * i as f32 / side.len() as f32;
+            let from = on(y);
+            // Out, then up into the crown, ending at its heart.
+            let mid = [
+                from[0] + 0.55 * (c[0] - from[0]),
+                from[1] + 0.35 * (c[1] - from[1]),
+                from[2] + 0.55 * (c[2] - from[2]),
+            ];
+            b.tube(
+                &[from, mid, c],
+                &[0.022, 0.016, 0.008],
+                6,
+                norm([c[2] - from[2], 0.0, from[0] - c[0]]),
+            );
+        }
+    }
+    let leaves_from = b.face_mark();
+    b.part(&["leaves"], LEAVES);
+    let main_r = [
+        rng.range(0.29, 0.33),
+        rng.range(0.24, 0.28),
+        rng.range(0.29, 0.33),
+    ];
+    let heart = [tip[0], top - 0.05, tip[2]];
+    clump(b, rng, [tip[0], top + 0.12, tip[2]], main_r, 44, heart);
+    for (c, r) in side {
+        clump(b, rng, c, [r, 0.85 * r, r], 24, heart);
+    }
+    leaves_from
+}
+
+fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
+    let lean = [rng.range(-0.02, 0.02), rng.range(-0.02, 0.02)];
+    let on = |y: f32| [lean[0] * y, y, lean[1] * y];
+    let ys = [0.0, 0.03, 0.08, 0.14, 0.45, 0.85];
+    trunk(b, &ys.map(on), &[0.05, 0.048, 0.045, 0.042, 0.03, 0.012], 0.8, rng.range(0.0, TAU));
+    let leaves_from = b.face_mark();
+    b.part(&["leaves"], LEAVES);
+    // Tiers from 0.18 up to the apex at 1.0, each overlapping the next,
+    // narrower going up.
+    let span = 1.0 - 0.18;
+    let heart = on(0.4);
+    for j in 0..k {
+        let f = j as f32 / k as f32;
+        let y0 = 0.18 + span * f * 0.9;
+        let y1 = if j + 1 == k {
+            1.0
+        } else {
+            (y0 + span * rng.range(1.5, 1.8) / (k as f32 + 0.6)).min(0.97)
+        };
+        let r = 0.42 * (1.0 - 0.72 * f) * rng.range(0.92, 1.0);
+        let turn = rng.range(0.0, TAU);
+        let (m, f0) = (b.mark(), b.face_mark());
+        let core = if b.textured { 0.62 } else { 1.0 };
+        cone(b, rng, core * r, y0 + (1.0 - core) * 0.1, y1, 9, turn);
+        let o = on(y0);
+        b.map_from(m, |q| [q[0] + o[0], q[1], q[2] + o[2]]);
+        if !b.textured {
+            continue;
+        }
+        leafy(b, rng, f0, heart);
+        b.shade_since(m, |_| 0.42);
+        // Drooping sprays in two rows, stems at the trunk.
+        for row in 0..2 {
+            let g = 0.5 * row as f32;
+            let (rr, yb) = (r * (1.0 - 0.45 * g), y0 + g * (y1 - y0) * 0.75);
+            let n = if j + 1 == k { 7 } else { 10 };
+            for i in 0..n {
+                let (s, c) = sincos(turn + TAU * (i as f32 + g + rng.range(-0.15, 0.15)) / n as f32);
+                let len = rr * rng.range(0.9, 1.08);
+                let drop = 0.42 * len + 0.02;
+                let root = [o[0] + 0.04 * len * s, yb + drop, o[2] + 0.04 * len * c];
+                let tip = [o[0] + len * s, yb - 0.06 * len, o[2] + len * c];
+                let up = dir(root, tip);
+                // Across the stem, tilted a little: the spray lies along the cone.
+                let side = norm([c + 0.001, rng.range(-0.25, 0.25), -s]);
+                let nn = norm(super::build::cross(side, up));
+                let nn = if nn[1] < 0.0 { nn.map(|x| -x) } else { nn };
+                let mid = [0, 1, 2].map(|k| 0.5 * (root[k] + tip[k]));
+                let half = 0.5
+                    * ((tip[0] - root[0]) * (tip[0] - root[0])
+                        + (tip[1] - root[1]) * (tip[1] - root[1])
+                        + (tip[2] - root[2]) * (tip[2] - root[2]))
+                        .sqrt();
+                let (m, f0) = (b.mark(), b.face_mark());
+                b.card(mid, nn, up, [0.62 * half.max(0.09), half], PINE, heart);
+                b.tone_since(f0, rng.range(0.8, 1.0));
+                // Bright tips, dark at the trunk.
+                b.shade_since(m, |q| {
+                    let d = ((q[0] - o[0]) * (q[0] - o[0]) + (q[2] - o[2]) * (q[2] - o[2])).sqrt();
+                    0.55 + 0.45 * d / rr
+                });
+            }
+        }
+    }
+    leaves_from
+}
+
+fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
+    let (s, c) = sincos(rng.range(0.0, TAU));
+    let lean = rng.range(0.1, 0.17);
+    let top = 0.8;
+    // Leaning out, then straightening up.
+    let on = |y: f32| {
+        let t = y / top;
+        let d = lean * t * (2.0 - t);
+        [d * s, y, d * c]
+    };
+    // Rings: a step in the radius at each old leaf scar.
+    let rings = 9;
+    let (mut path, mut rad) = (vec![on(0.0), on(0.035)], vec![0.045, 0.04]);
+    for i in 1..=rings {
+        let y = 0.035 + (top - 0.035) * i as f32 / rings as f32;
+        let r = 0.036 - 0.012 * i as f32 / rings as f32;
+        path.push(on(y - 0.008));
+        rad.push(1.14 * r);
+        if i < rings {
+            path.push(on(y));
+            rad.push(0.94 * r);
+        }
+    }
+    trunk(b, &path, &rad, 0.6, 0.0);
+    let bark_to = b.face_mark();
+    let tip = on(top);
+    let n = 3 + 2 * k;
+    let turn = rng.range(0.0, TAU);
+    b.part(&["leaves"], LEAVES);
+    for i in 0..n {
+        // Every other frond stands higher.
+        let high = i % 2 == 1;
+        let (s, c) = sincos(turn + TAU * (i as f32 + rng.range(-0.2, 0.2)) / n as f32);
+        let len = rng.range(0.4, 0.47) * if high { 0.85 } else { 1.0 };
+        let rise = if high { rng.range(0.17, 0.2) } else { rng.range(0.09, 0.13) };
+        let fall = if high { 0.24 } else { 0.4 };
+        let m = 6;
+        let (textured, wide) = (b.textured, 0.088);
+        let secs: Vec<Vec<P3>> = (0..=m)
+            .map(|j| {
+                let t = j as f32 / m as f32;
+                let d = 0.01 + len * t;
+                let y = tip[1] - 0.012 + rise * 2.2 * t - (rise * 1.2 + fall) * t * t;
+                let w = if textured {
+                    wide
+                } else {
+                    wide * (0.12 + 3.2 * t * (1.0 - t)).min(0.75) * (1.0 - 0.6 * t)
+                };
+                let o = [tip[0] + d * s, y, tip[2] + d * c];
+                [
+                    [o[0] + w * c, o[1] - 0.45 * w, o[2] - w * s],
+                    o,
+                    [o[0] - w * c, o[1] - 0.45 * w, o[2] + w * s],
+                ]
+                .to_vec()
+            })
+            .collect();
+        let (v0, f0) = (b.mark(), b.face_mark());
+        b.loft(&secs);
+        if textured {
+            // Every face's corners in section order (see `Builder::loft`):
+            // a frond's sides are quads, its two ends hidden triangles.
+            b.frond_uvs(f0, v0, 3, m, PALM);
+            b.tone_since(f0, rng.range(0.82, 1.0));
+            b.lit_from(f0, [tip[0], tip[1] - 0.35, tip[2]]);
+        }
+        b.shade_since(v0, |q| {
+            let d = ((q[0] - tip[0]) * (q[0] - tip[0]) + (q[2] - tip[2]) * (q[2] - tip[2])).sqrt();
+            0.6 + 0.4 * d / len
+        });
+    }
+    b.part(&["coconuts"], BARK);
+    let m = b.mark();
+    for i in 0..3 {
+        let (s, c) = sincos(turn + TAU * i as f32 / 3.0);
+        let r = 0.026;
+        blob(b, rng, [tip[0] + 0.036 * s, tip[1] - 0.03, tip[2] + 0.036 * c], [r, r, r], 1, 0.03, None);
+    }
+    b.shade_since(m, |_| 0.8);
+    bark_to
+}
+
+/// Rock: `pieces` chiselled stones (a big one and smaller ones beside it),
 /// flattened where they meet the ground, scaled to fill the size. Tags:
 /// `rocks`.
 pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
@@ -297,15 +532,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let mut rng = Rng::new(seed_of(p), 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], STONE);
-    blob(
-        b,
-        &mut rng,
-        [0.0, 0.0, 0.0],
-        [0.5, 0.5, 0.5],
-        1,
-        0.18,
-        Some(-0.3),
-    );
+    stone(b, &mut rng, [0.0, 0.0, 0.0], 0.5, -0.3);
     let turn = rng.range(0.0, TAU);
     for i in 1..n {
         let a = turn + TAU * (i - 1) as f32 / (n - 1) as f32 + rng.range(-0.4, 0.4);
@@ -313,9 +540,44 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         let d = 0.45 + 0.6 * r;
         // Smaller stones sit lower: their flat bottoms are on the ground
         // too (where they overlap the big one, under it).
-        let c = [d * a.sin(), -0.3 + 0.55 * r, d * a.cos()];
-        blob(b, &mut rng, c, [r, r, r], 1, 0.2, Some(-0.3));
+        let (s, co) = sincos(a);
+        stone(b, &mut rng, [d * s, -0.3 + 0.55 * r, d * co], r, -0.3);
     }
     b.fill_box_since(vm, fm, size);
+    b.box_uvs(fm..b.face_mark());
+    // Lighter on top, darker in the hollows below.
+    b.shade_since(vm, |q| 0.7 + 0.3 * (q[1] / size[1]));
     Ok(())
+}
+
+/// A stone about `c`: a sphere cut by random planes (broad flat faces with
+/// clear edges between them), slightly rough; points below `floor` are
+/// lifted onto it.
+fn stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32) {
+    let (v, f) = icosphere(2);
+    let mut cuts: Vec<(P3, f32)> = Vec::new();
+    for i in 0..13 {
+        let y = 1.0 - 2.0 * (i as f32 + 0.5) / 13.0;
+        let (s, co) = sincos(2.399_963 * i as f32 + rng.range(-0.5, 0.5));
+        let q = (1.0 - y * y).sqrt();
+        let n = norm([q * s, y + rng.range(-0.2, 0.2), q * co]);
+        cuts.push((n, rng.range(0.68, 0.92)));
+    }
+    let pts: Vec<P3> = v
+        .iter()
+        .map(|d| {
+            // Star-shaped about the centre: it never folds.
+            let mut k = 1.0f32;
+            for (n, w) in &cuts {
+                let q = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+                if q > 1e-3 {
+                    k = k.min(w / q);
+                }
+            }
+            let k = r * k * (1.0 + rng.range(-0.018, 0.018));
+            [c[0] + d[0] * k, (c[1] + d[1] * k).max(floor), c[2] + d[2] * k]
+        })
+        .collect();
+    let faces: Vec<&[u32]> = f.iter().map(|t| t.as_slice()).collect();
+    b.solid(&pts, &faces);
 }

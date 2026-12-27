@@ -4,7 +4,8 @@
 
 use super::{AssetMaterial, AssetOutput};
 use crate::mesh::Mesh;
-use std::f32::consts::PI;
+use crate::attr::{AttrData, AttrDomain, COLOR0, NORMAL};
+use std::f32::consts::TAU;
 
 type P3 = [f32; 3];
 
@@ -51,6 +52,21 @@ pub(crate) struct Builder {
     mats: Vec<AssetMaterial>,
     cur_tags: u64,
     cur_mat: u8,
+    /// The current material is wood: boards get their UVs along the grain,
+    /// an own patch of the texture and an own tone.
+    grain: bool,
+    /// Per face: a tone its colour is multiplied by.
+    tone: Vec<f32>,
+    /// Per vertex: painted shading (missing: 1).
+    shade: Vec<f32>,
+    /// Per face: its corners' own normals (foliage).
+    normals: Vec<Option<Vec<P3>>>,
+    /// Largest edge chamfer of a box, metres (0: sharp boxes).
+    pub(crate) bevel: f32,
+    /// Offsets smaller than this would round away at the asset's place.
+    pub(crate) min_feature: f32,
+    /// Textured look: tones and shading as vertex colours, leaf cards.
+    pub(crate) textured: bool,
     shell_start: usize,
     shells: usize,
     pub(crate) warnings: Vec<String>,
@@ -71,6 +87,7 @@ impl Builder {
             bits |= 1 << i;
         }
         self.cur_tags = bits;
+        self.grain = mat.name.starts_with("wood");
         self.cur_mat = match self.mats.iter().position(|m| m.name == mat.name) {
             Some(i) => i as u8,
             None => {
@@ -106,6 +123,54 @@ impl Builder {
         self.uvs.push(uv);
         self.face_tags.push(self.cur_tags);
         self.face_mat.push(self.cur_mat);
+        self.tone.push(1.0);
+        self.normals.push(None);
+    }
+
+    /// A shift of the wood texture and a tone for the current shell, so
+    /// neighbouring boards differ.
+    fn board(&self) -> ([f32; 2], f32) {
+        if !self.grain {
+            return ([0.0; 2], 1.0);
+        }
+        let k = self.shells as f32;
+        let fr = |x: f32| x - x.floor();
+        (
+            [fr(k * 0.618_034) * 1.2, fr(k * 0.414_214) * 0.6],
+            0.76 + 0.24 * fr(k * 0.754_878),
+        )
+    }
+
+    /// Multiplies the tone of the faces since `mark` by `k`.
+    pub(crate) fn tone_since(&mut self, mark: usize, k: f32) {
+        for t in &mut self.tone[mark..] {
+            *t *= k;
+        }
+    }
+
+    /// Paints the vertices since `mark` with `f(position)` (0..=1).
+    pub(crate) fn shade_since(&mut self, mark: usize, f: impl Fn(P3) -> f32) {
+        self.shade.resize(self.pos.len(), 1.0);
+        for (s, p) in self.shade[mark..].iter_mut().zip(&self.pos[mark..]) {
+            *s *= f(*p).clamp(0.0, 1.0);
+        }
+    }
+
+    /// Recomputes the UVs of the faces since `mark` as `[p.a, p.b]` with
+    /// `a` along the horizontal of each face's plane and `b` down its slope
+    /// (roof tiles run level whatever the pitch).
+    pub(crate) fn slope_uvs_since(&mut self, mark: usize) {
+        for f in mark..self.faces.len() {
+            let pts: Vec<P3> = self.faces[f].iter().map(|&i| self.pos[i as usize]).collect();
+            let n = newell(&pts);
+            let h = (n[0] * n[0] + n[2] * n[2]).sqrt();
+            if h <= 1e-3 * n[1].abs() {
+                continue;
+            }
+            let a = [n[2] / h, 0.0, -n[0] / h];
+            let b = norm(cross(a, n));
+            self.uvs[f] = pts.iter().map(|&p| [dot(p, a), dot(p, b)]).collect();
+        }
     }
 
     /// A face with box-projected UVs.
@@ -145,7 +210,14 @@ impl Builder {
             for i in fs {
                 self.faces[i].reverse();
                 self.uvs[i].reverse();
+                if let Some(n) = &mut self.normals[i] {
+                    n.reverse();
+                }
             }
+        }
+        let (_, tone) = self.board();
+        for t in &mut self.tone[self.shell_start..] {
+            *t *= tone;
         }
         self.shell_start = self.faces.len();
         self.shells += 1;
@@ -166,30 +238,296 @@ impl Builder {
         self.obox(c, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], h);
     }
 
-    /// Box centred at `c` with orthonormal `axes` and half extents `h`.
+    /// Box centred at `c` with orthonormal `axes` and half extents `h`,
+    /// its edges chamfered by up to `bevel` (sharp when that would round
+    /// away). Wood runs its grain along the longest axis.
     pub(crate) fn obox(&mut self, c: P3, axes: [P3; 3], h: P3) {
-        let corner = |i: usize| {
-            let s = |b: usize, k: usize| if i & b != 0 { h[k] } else { -h[k] };
-            let (a, b2, d) = (s(1, 0), s(2, 1), s(4, 2));
-            [
-                c[0] + axes[0][0] * a + axes[1][0] * b2 + axes[2][0] * d,
-                c[1] + axes[0][1] * a + axes[1][1] * b2 + axes[2][1] * d,
-                c[2] + axes[0][2] * a + axes[1][2] * b2 + axes[2][2] * d,
-            ]
-        };
-        let pts: Vec<P3> = (0..8).map(corner).collect();
+        let lo = h[0].min(h[1]).min(h[2]);
+        let ch = self.bevel.min(0.25 * lo);
+        let sharp = ch <= self.min_feature.max(2e-5 * h[0].max(h[1]).max(h[2]));
+        let n = if sharp { 1 } else { 3 };
+        let mut local: Vec<P3> = Vec::with_capacity(8 * n);
+        for i in 0..8usize {
+            for k in 0..n {
+                local.push([0, 1, 2].map(|a| {
+                    let e = if sharp || a == k { h[a] } else { h[a] - ch };
+                    if i >> a & 1 == 1 {
+                        e
+                    } else {
+                        -e
+                    }
+                }));
+            }
+        }
+        let pts: Vec<P3> = local
+            .iter()
+            .map(|q| [0, 1, 2].map(|k| c[k] + axes[0][k] * q[0] + axes[1][k] * q[1] + axes[2][k] * q[2]))
+            .collect();
         let base = self.verts(&pts);
-        for f in [
-            [0, 2, 3, 1],
-            [4, 5, 7, 6],
-            [0, 1, 5, 4],
-            [2, 6, 7, 3],
-            [0, 4, 6, 2],
-            [1, 3, 7, 5],
-        ] {
-            self.face(f.iter().map(|&k| base + k).collect());
+        let id = |i: usize, k: usize| (i * n + if sharp { 0 } else { k }) as u32;
+        let mut faces: Vec<Vec<u32>> = Vec::with_capacity(26);
+        for k in 0..3 {
+            let (a, b) = (1usize << ((k + 1) % 3), 1usize << ((k + 2) % 3));
+            for s in [0, 1usize << k] {
+                let mut f = vec![id(s, k), id(s | a, k), id(s | a | b, k), id(s | b, k)];
+                if s == 0 {
+                    f.reverse();
+                }
+                faces.push(f);
+            }
+        }
+        if !sharp {
+            for k in 0..3 {
+                let (ka, kb, hi) = ((k + 1) % 3, (k + 2) % 3, 1usize << k);
+                for (sa, sb) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let i = sa << ka | sb << kb;
+                    let mut f = vec![id(i, kb), id(i | hi, kb), id(i | hi, ka), id(i, ka)];
+                    if sa != sb {
+                        f.reverse();
+                    }
+                    faces.push(f);
+                }
+            }
+            for i in 0..8usize {
+                let mut f = vec![id(i, 0), id(i, 1), id(i, 2)];
+                if i.count_ones() % 2 == 0 {
+                    f.reverse();
+                }
+                faces.push(f);
+            }
+        }
+        // The grain axis: the longest one.
+        let g = if h[0] >= h[1] && h[0] >= h[2] {
+            0
+        } else if h[1] >= h[2] {
+            1
+        } else {
+            2
+        };
+        let (off, _) = self.board();
+        for f in faces {
+            let idx: Vec<u32> = f.iter().map(|&i| base + i).collect();
+            if !self.grain {
+                self.face(idx);
+                continue;
+            }
+            let lp: Vec<P3> = f.iter().map(|&i| local[i as usize]).collect();
+            let nn = newell(&lp).map(f32::abs);
+            let (a, b) = ((g + 1) % 3, (g + 2) % 3);
+            // Across the grain: the other axis lying in the face.
+            let (ua, va) = if nn[g] > nn[a] && nn[g] > nn[b] {
+                (a, b)
+            } else if nn[a] > nn[b] {
+                (g, b)
+            } else {
+                (g, a)
+            };
+            let uv = lp.iter().map(|q| [q[ua] + off[0], q[va] + off[1]]).collect();
+            self.face_uv(idx, uv);
         }
         self.end_shell();
+    }
+
+    /// Closed skin over `sections` (rings with the same number of points,
+    /// in order along the part), capped flat at both ends. UVs: `u` along
+    /// the part, `v` around it, in metres.
+    pub(crate) fn loft(&mut self, sections: &[Vec<P3>]) {
+        let n = sections[0].len();
+        let (off, _) = self.board();
+        let mid = |r: &[P3]| {
+            let k = 1.0 / n as f32;
+            r.iter().fold([0.0f32; 3], |a, p| [a[0] + p[0] * k, a[1] + p[1] * k, a[2] + p[2] * k])
+        };
+        let mut around = vec![0.0f32; n + 1];
+        let widest = sections
+            .iter()
+            .max_by(|a, b| {
+                let l = |r: &[P3]| (0..n).map(|i| len3(sub(r[(i + 1) % n], r[i]))).sum::<f32>();
+                l(a).total_cmp(&l(b))
+            })
+            .unwrap_or(&sections[0]);
+        for i in 0..n {
+            around[i + 1] = around[i] + len3(sub(widest[(i + 1) % n], widest[i]));
+        }
+        let base = self.verts(&sections.concat());
+        let id = |s: usize, i: usize| base + (s * n + i % n) as u32;
+        let mut u = off[0];
+        for s in 0..sections.len() - 1 {
+            let u1 = u + len3(sub(mid(&sections[s + 1]), mid(&sections[s])));
+            for i in 0..n {
+                let (v0, v1) = (around[i] + off[1], around[i + 1] + off[1]);
+                self.face_uv(
+                    vec![id(s, i), id(s, i + 1), id(s + 1, i + 1), id(s + 1, i)],
+                    vec![[u, v0], [u, v1], [u1, v1], [u1, v0]],
+                );
+            }
+            u = u1;
+        }
+        let last = sections.len() - 1;
+        self.face((0..n).rev().map(|i| id(0, i)).collect());
+        self.face((0..n).map(|i| id(last, i)).collect());
+        self.end_shell();
+    }
+
+    /// A post with level ends through `at` (centre and half widths x, z),
+    /// bottom to top, its long edges chamfered.
+    pub(crate) fn post(&mut self, at: &[(P3, [f32; 2])]) {
+        let secs: Vec<Vec<P3>> = at
+            .iter()
+            .map(|&(p, h)| {
+                let k = 0.28 * h[0].min(h[1]);
+                [[1.0f32, 0.0f32], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+                    .iter()
+                    .flat_map(|d| {
+                        // The octagon's two corners on each side.
+                        [-1.0f32, 1.0].map(|s| {
+                            let x = d[0] * h[0] - d[1] * s * (h[0] - k);
+                            let z = d[1] * h[1] + d[0] * s * (h[1] - k);
+                            [p[0] + x, p[1], p[2] + z]
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        self.loft(&secs);
+    }
+
+    /// A round rod through `path` with a radius per point and `n` sides.
+    /// `side` must not be parallel to the path anywhere.
+    pub(crate) fn tube(&mut self, path: &[P3], r: &[f32], n: usize, side: P3) {
+        let m = path.len();
+        let secs: Vec<Vec<P3>> = (0..m)
+            .map(|i| {
+                let t = dir(path[i.saturating_sub(1)], path[(i + 1).min(m - 1)]);
+                let a = norm(cross(t, side));
+                let b = cross(t, a);
+                (0..n)
+                    .map(|j| {
+                        let (s, c) = sincos(TAU * j as f32 / n as f32);
+                        [0, 1, 2].map(|k| path[i][k] + r[i] * (c * a[k] + s * b[k]))
+                    })
+                    .collect()
+            })
+            .collect();
+        self.loft(&secs);
+    }
+
+    /// A round top of `boards` planks (an odd count) along x, radii `rx`
+    /// and `rz`, from `y0` to `y1`, with chamfered seams between them.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn plank_disc(&mut self, rx: f32, rz: f32, y0: f32, y1: f32, boards: u32, seg: u32) {
+        let gap = 0.004;
+        let m = ((seg as f32 / (2 * boards) as f32).ceil() as u32).max(1) * 2;
+        let c = 0.02f32.min(0.3 * (y1 - y0) / rx.max(rz));
+        for j in 0..boards {
+            let at = |k: u32| -1.0 + 2.0 * k as f32 / boards as f32;
+            let z0 = if j == 0 { -1.0 } else { at(j) + gap };
+            let z1 = if j + 1 == boards { 1.0 } else { at(j + 1) - gap };
+            let (a0, a1) = (libm::asinf(z0), libm::asinf(z1));
+            let mut ring: Vec<[f32; 2]> = Vec::new();
+            let mut left: Vec<[f32; 2]> = Vec::new();
+            for i in 0..=m {
+                // The middle board's middle sample is exactly at z = 0.
+                let (s, co) = sincos(a0 + (a1 - a0) * i as f32 / m as f32);
+                let z = if i == 0 { z0 } else if i == m { z1 } else { s };
+                if co > 1e-3 {
+                    ring.push([co, z]);
+                    left.push([-co, z]);
+                } else {
+                    ring.push([0.0, z]);
+                }
+            }
+            left.reverse();
+            ring.extend(left);
+            let lift = |y: f32, k: f32| -> Vec<P3> {
+                ring.iter()
+                    .map(|p| [p[0] * (1.0 - k) * rx, y, p[1].clamp(z0 + k, z1 - k) * rz])
+                    .collect()
+            };
+            let (off, _) = self.board();
+            let f0 = self.faces.len();
+            self.loft(&[lift(y0, 0.0), lift(y1 - c * rx.min(rz), 0.0), lift(y1, c)]);
+            // Straight grain along the board on its top and bottom.
+            for f in f0..self.faces.len() {
+                let pts: Vec<P3> = self.faces[f].iter().map(|&i| self.pos[i as usize]).collect();
+                let n = newell(&pts).map(f32::abs);
+                if n[1] > n[0].max(n[2]) {
+                    self.uvs[f] = pts.iter().map(|p| [p[0] + off[0], p[2] + off[1]]).collect();
+                }
+            }
+        }
+    }
+
+    /// A leaf card: `half` its half width and height, centred at `c`, facing `n`,
+    /// `up` the top of its picture; a closed lens (a low pyramid in
+    /// front, a flat back), so it shows from both sides without a
+    /// double-sided material. `rect` is its picture `[u0, v0, u1, v1]`;
+    /// every corner's normal points away from `heart`.
+    pub(crate) fn card(&mut self, c: P3, n: P3, up: P3, half: [f32; 2], rect: [f32; 4], heart: P3) {
+        let a = norm(cross(up, n));
+        let b = cross(n, a);
+        let at = |x: f32, y: f32, z: f32| {
+            [0, 1, 2].map(|k| c[k] + a[k] * x * half[0] + b[k] * y * half[1] + n[k] * z)
+        };
+        let lift = 0.22 * half[0].min(half[1]);
+        let pts = [
+            at(-1.0, -1.0, 0.0),
+            at(1.0, -1.0, 0.0),
+            at(1.0, 1.0, 0.0),
+            at(-1.0, 1.0, 0.0),
+            at(0.0, 0.0, lift),
+        ];
+        let uv = [
+            [rect[0], rect[3]],
+            [rect[2], rect[3]],
+            [rect[2], rect[1]],
+            [rect[0], rect[1]],
+            [0.5 * (rect[0] + rect[2]), 0.5 * (rect[1] + rect[3])],
+        ];
+        let base = self.verts(&pts);
+        for f in [&[0usize, 1, 4][..], &[1, 2, 4], &[2, 3, 4], &[3, 0, 4], &[3, 2, 1, 0]] {
+            self.face_uv(
+                f.iter().map(|&i| base + i as u32).collect(),
+                f.iter().map(|&i| uv[i]).collect(),
+            );
+            let last = self.normals.len() - 1;
+            self.normals[last] = Some(f.iter().map(|&i| dir(heart, pts[i])).collect());
+        }
+        self.end_shell();
+    }
+
+    /// UVs of a frond: a [`Builder::loft`] of `m + 1` sections of `n`
+    /// points begun at vertex `v0` and face `f0`, showing `rect` with `u`
+    /// along it and `v` across.
+    pub(crate) fn frond_uvs(&mut self, f0: usize, v0: usize, n: usize, m: usize, rect: [f32; 4]) {
+        for f in f0..self.faces.len() {
+            for (k, &v) in self.faces[f].iter().enumerate() {
+                let i = v as usize - v0;
+                let (s, a) = ((i / n) as f32 / m as f32, (i % n) as f32 / (n - 1) as f32);
+                self.uvs[f][k] = [
+                    rect[0] + (rect[2] - rect[0]) * s,
+                    rect[1] + (rect[3] - rect[1]) * a,
+                ];
+            }
+        }
+    }
+
+    /// Normals pointing away from `heart` for the faces since `f0`.
+    pub(crate) fn lit_from(&mut self, f0: usize, heart: P3) {
+        for f in f0..self.faces.len() {
+            let n = self.faces[f].iter().map(|&i| dir(heart, self.pos[i as usize])).collect();
+            self.normals[f] = Some(n);
+        }
+    }
+
+    /// Replaces the UVs of the faces since `mark` by `uv(face, corner)`,
+    /// both counted from 0.
+    pub(crate) fn paint_since(&mut self, mark: usize, uv: impl Fn(usize, usize) -> [f32; 2]) {
+        for f in mark..self.faces.len() {
+            for (k, q) in self.uvs[f].iter_mut().enumerate() {
+                *q = uv(f - mark, k);
+            }
+        }
     }
 
     /// Solid of revolution about the Y axis through (`cx`, `cz`): the
@@ -213,8 +551,7 @@ impl Builder {
         let rmax = profile.iter().map(|p| p[0]).fold(0.0f32, f32::max);
         let (sn, cs): (Vec<f32>, Vec<f32>) = (0..seg)
             .map(|s| {
-                let t = 2.0 * PI * s as f32 / seg as f32;
-                (t.sin(), t.cos())
+                sincos(TAU * s as f32 / seg as f32)
             })
             .unzip();
         let mut pts = Vec::with_capacity(n * seg);
@@ -231,7 +568,7 @@ impl Builder {
             let (a, b) = (profile[i], profile[(i + 1) % n]);
             vlen[i + 1] = vlen[i] + ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
         }
-        let circ = 2.0 * PI * rmax * 0.5 * (sx + sz);
+        let circ = TAU * rmax * 0.5 * (sx + sz);
         let u = |s: usize| circ * s as f32 / seg as f32;
         let bands = if closed_loop { n } else { n - 1 };
         for i in 0..bands {
@@ -368,9 +705,10 @@ impl Builder {
 
     /// Scales and moves every vertex added since `vmark` so together they
     /// fill `[w, h, d]` exactly with their base centre at the origin (each
-    /// axis scaled by a positive factor: the winding stays outward), then
-    /// box-projects the UVs of the faces since `fmark` again, in metres.
-    pub(crate) fn fill_box_since(&mut self, vmark: usize, fmark: usize, size: P3) {
+    /// axis scaled by a positive factor: the winding stays outward) and
+    /// returns the scale used. UVs stay as built: see
+    /// [`Builder::scale_uvs`] and [`Builder::box_uvs`].
+    pub(crate) fn fill_box_since(&mut self, vmark: usize, fmark: usize, size: P3) -> P3 {
         let mut lo = [f32::MAX; 3];
         let mut hi = [f32::MIN; 3];
         for p in &self.pos[vmark..] {
@@ -384,7 +722,24 @@ impl Builder {
         for p in &mut self.pos[vmark..] {
             *p = [0, 1, 2].map(|k| (p[k] - c[k]) * s[k]);
         }
-        for f in fmark..self.faces.len() {
+        for ns in self.normals[fmark..].iter_mut().flatten() {
+            for n in ns {
+                *n = norm([n[0] / s[0], n[1] / s[1], n[2] / s[2]]);
+            }
+        }
+        s
+    }
+
+    /// Scales the UVs of `faces`.
+    pub(crate) fn scale_uvs(&mut self, faces: std::ops::Range<usize>, k: [f32; 2]) {
+        for q in self.uvs[faces].iter_mut().flatten() {
+            *q = [q[0] * k[0], q[1] * k[1]];
+        }
+    }
+
+    /// Box-projects the UVs of `faces`, in metres.
+    pub(crate) fn box_uvs(&mut self, faces: std::ops::Range<usize>) {
+        for f in faces {
             let pts: Vec<P3> = self.faces[f]
                 .iter()
                 .map(|&i| self.pos[i as usize])
@@ -401,19 +756,59 @@ impl Builder {
 
     /// Builds the mesh, turned by `rotate_deg` about +Y and moved by
     /// `center`.
-    pub(crate) fn finish(self, rotate_deg: f32, center: P3) -> AssetOutput {
+    pub(crate) fn finish(mut self, rotate_deg: f32, center: P3) -> AssetOutput {
         let mut mesh = Mesh::from_polygons(&self.pos, &self.faces).expect("asset shells are valid");
         let uvs: Vec<[f32; 2]> = self.uvs.into_iter().flatten().collect();
         crate::primitives::assign_uvs(&mut mesh, &uvs);
+        // Per corner, in face order like the UVs.
+        let corners: Vec<usize> = mesh
+            .faces()
+            .flat_map(|f| mesh.face_halfedges(f).map(|h| h.index()).collect::<Vec<_>>())
+            .collect();
+        if self.textured {
+            // Tones and shading as vertex colours; the lowest part of the
+            // asset is a little darker, where it meets the ground.
+            let top = self.pos.iter().fold(0.0f32, |a, p| a.max(p[1]));
+            self.shade_since(0, |p| {
+                let t = (p[1] / (0.18 * top)).clamp(0.0, 1.0);
+                0.72 + 0.28 * t * (2.0 - t)
+            });
+            let mut layer = vec![[1.0f32; 4]; mesh.halfedge_slots()];
+            let mut at = corners.iter();
+            for (f, idx) in self.faces.iter().enumerate() {
+                for &v in idx {
+                    let k = self.tone[f] * self.shade[v as usize];
+                    layer[*at.next().expect("one per corner")] = [k, k, k, 1.0];
+                }
+            }
+            let _ = mesh.set_attr(AttrDomain::Corner, COLOR0, AttrData::Vec4(layer));
+        }
         let (s, c) = if rotate_deg == 0.0 {
             (0.0, 1.0)
         } else {
-            let t = rotate_deg.to_radians();
-            (t.sin(), t.cos())
+            sincos(rotate_deg.to_radians())
         };
         for p in mesh.positions_mut() {
             let (x, z) = (p[0] * c + p[2] * s, -p[0] * s + p[2] * c);
             *p = [x + center[0], p[1] + center[1], z + center[2]];
+        }
+        if self.normals.iter().any(Option::is_some) {
+            // Foliage brings its own normals; everything else keeps the
+            // auto smooth ones it would be exported with.
+            crate::ops::ensure_shading(&mut mesh);
+            let mut layer = crate::ops::shaded_corner_normals(&mesh, crate::ops::NormalMode::Smooth);
+            layer.resize(mesh.halfedge_slots(), [0.0, 1.0, 0.0]);
+            let mut at = corners.iter();
+            for (ns, idx) in self.normals.iter().zip(&self.faces) {
+                for k in 0..idx.len() {
+                    let h = *at.next().expect("one per corner");
+                    if let Some(ns) = ns {
+                        let n = ns[k];
+                        layer[h] = [n[0] * c + n[2] * s, n[1], -n[0] * s + n[2] * c];
+                    }
+                }
+            }
+            let _ = mesh.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(layer));
         }
         AssetOutput {
             mesh,
@@ -432,16 +827,25 @@ pub(crate) fn dir(a: P3, b: P3) -> P3 {
     norm(sub(b, a))
 }
 
+/// Sine and cosine, the same bits on every platform.
+pub(crate) fn sincos(t: f32) -> (f32, f32) {
+    (libm::sinf(t), libm::cosf(t))
+}
+
+fn dot(a: P3, b: P3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 fn len3(d: P3) -> f32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-fn norm(d: P3) -> P3 {
+pub(crate) fn norm(d: P3) -> P3 {
     let l = len3(d);
     [d[0] / l, d[1] / l, d[2] / l]
 }
 
-fn cross(a: P3, b: P3) -> P3 {
+pub(crate) fn cross(a: P3, b: P3) -> P3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
