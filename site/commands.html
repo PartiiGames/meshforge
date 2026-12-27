@@ -130,6 +130,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#loft">loft</a></li>
 <li class="l3"><a href="#asset">asset</a></li>
 <li class="l3"><a href="#garment">garment</a></li>
+<li class="l3"><a href="#curve_create-curve_edit-curve_to_mesh">curve_create / curve_edit / curve_to_mesh</a></li>
 <li class="l3"><a href="#create_text">create_text</a></li>
 <li class="l3"><a href="#load_font">load_font</a></li>
 <li class="l3"><a href="#load_image">load_image</a></li>
@@ -270,6 +271,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>limits</code></td><td><code>set_limits</code>: <code>{max_faces, max_total_faces, total_faces}</code></td></tr>
 <tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> plus any texture maps, <code>emissive</code>, <code>alpha_mode</code>, ... it has, and how many faces got it</td></tr>
 <tr><td><code>text</code></td><td><code>create_text</code>: <code>{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}</code></td></tr>
+<tr><td><code>curve</code></td><td><code>curve_create</code>, <code>curve_edit</code>, <code>query</code> of a curve object: <code>{length, spline_count, splines, flat, twist}</code></td></tr>
 <tr><td><code>font</code></td><td><code>load_font</code>: <code>{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}</code></td></tr>
 <tr><td><code>image</code></td><td><code>load_image</code> and the <code>bake_*</code> ops: <code>{name, mime, width, height, bytes, uri?, loaded}</code></td></tr>
 <tr><td><code>bake</code></td><td><code>bake_*</code>: <code>{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}</code> plus <code>mean</code> (AO, thickness), <code>misses</code>, <code>height_image</code>, <code>height_range</code> (normal) or <code>scale</code> (curvature)</td></tr>
@@ -872,6 +874,7 @@ optional <code>"enabled"</code> (default true):</p>
 <tr><td><code>wireframe</code></td><td><code>thickness</code> (0.02); <code>offset</code> (0), <code>even_thickness</code> (true), <code>relative_thickness</code> (false), <code>replace_original</code> (true), <code>boundary</code> (false)</td></tr>
 <tr><td><code>simple_deform</code></td><td><code>mode</code> (<code>twist</code>, <code>bend</code>, <code>taper</code>, <code>stretch</code>); <code>angle_deg</code> (45; twist, bend) or <code>factor</code> (0.785398; taper, stretch), <code>axis</code> (<code>x</code>), <code>limits</code> ([0,1]), <code>origin</code> ([0,0,0]), <code>origin_rotate_deg</code> ([0,0,0]), <code>lock</code> ([]; taper, stretch)</td></tr>
 <tr><td><code>lattice</code></td><td><code>resolution</code> ([2,2,2], 2..=64 each), <code>interpolation</code> (<code>bspline</code>; <code>linear</code>, <code>catmull_rom</code>, <code>cardinal</code>), <code>bounds_min</code>/<code>bounds_max</code> (the input's bounding box), <code>points</code> ([] of <code>{index:[i,j,k], offset:[x,y,z]}</code> or <code>{index, position:[x,y,z]}</code>), <code>strength</code> (1)</td></tr>
+<tr><td><code>curve_deform</code></td><td><code>curve</code> (a curve object); <code>axis</code> (<code>x</code>; <code>y</code>, <code>z</code>, <code>-x</code>, <code>-y</code>, <code>-z</code>), <code>stretch</code> (false), <code>bounds</code> (false), <code>radius</code> (true)</td></tr>
 <tr><td><code>wave</code></td><td><code>height</code> (0.5), <code>width</code> (1.5), <code>narrowness</code> (1.5), <code>speed</code> (0.25), <code>time</code> (0, a frame), <code>time_offset</code> (0), <code>lifetime</code> (0 = forever), <code>damping_time</code> (10), <code>falloff_radius</code> (0 = none), <code>start</code> ([0,0]), <code>motion_x</code>/<code>motion_y</code> (true), <code>cyclic</code> (true), <code>along_normals</code> (false), <code>normal_axes</code> (["x","y","z"])</td></tr>
 <tr><td><code>weld</code></td><td><code>distance</code> (0.001), <code>mode</code> (<code>all</code>, or <code>connected</code>: only along edges)</td></tr>
 <tr><td><code>smooth</code></td><td><code>factor</code> (0.5, -10 to 10), <code>repeat</code> (1, up to 1000), <code>axes</code> (<code>"xyz"</code>)</td></tr>
@@ -1057,6 +1060,18 @@ spread over it. <code>limits</code> (fractions of the extent, lower &lt;= upper)
 bound the part that deforms; the rest follows rigidly. <code>lock</code> keeps taper's or
 stretch's coordinates on the named axes. A mesh with no extent within
 the limits, or an angle or factor of 0, warns and passes through.</li>
+<li><code>curve_deform</code> lays the mesh along the first spline of a curve object
+(Blender's Curve modifier): the coordinate along <code>axis</code>, from the
+mesh's origin, becomes distance on the curve; the other two become
+offsets to the curve's left and up (<code>x</code>: y and z; <code>y</code>: z and x; <code>z</code>: x
+and y), turned by its tilt and scaled by its point radii (<code>radius</code>).
+<code>bounds</code> measures from the mesh's own start, <code>stretch</code> multiplies the
+coordinate by the curve's length; with both, the mesh fills the curve.
+Past an open end it goes on straight; on a cyclic curve it wraps (a
+cyclic Bezier starts at its last point, as in Blender). <code>curve_edit</code>
+updates it, renaming the curve too. The mesh needs edge loops along
+<code>axis</code> to bend. Example:
+<code>{"type":"curve_deform","curve":"rail","axis":"z","stretch":true,"bounds":true}</code>.</li>
 <li><code>lattice</code> spans <code>bounds_min</code>..<code>bounds_max</code> (default: the stage input's
 bounding box, so it follows earlier modifiers) with
 <code>resolution</code> points per axis, point <code>[i,j,k]</code> resting at
@@ -2384,6 +2399,94 @@ loop (or, named, one chain closed by free edges), or whose area cannot
 cover its band as a dome (0.2..4 x the band's radius high) (all
 <code>pattern</code>, naming the panel and edge); <code>form</code> or T-shirt sizes with
 <code>cap</code>, or cap fields with another kind (<code>kind</code>).</p>
+<h3 id="curve_create-curve_edit-curve_to_mesh">curve_create / curve_edit / curve_to_mesh</h3>
+<p>A curve object holds splines, not faces: rails, cables, horns, roads,
+logos. <code>curve_to_mesh</code> makes a mesh of it, a <code>curve_deform</code> modifier lays
+another mesh along it, and <code>create_text</code> with <code>curve</code> sets text on it. The
+curve stays, so you can move a point with <code>curve_edit</code> and make the mesh
+again; modifiers follow by themselves.</p>
+<p>A curve object undoes, renames, hides, checkpoints and deletes like any
+other. Mesh commands refuse it and <code>export_glb</code> leaves it out with a
+warning. <code>query</code> lists its splines and lengths.</p>
+<p><code>curve_create</code>: <code>splines</code> (required), <code>name</code> (<code>curve</code>, made unique),
+<code>resolution</code> (12: segments per span), <code>flat</code> (false), <code>twist</code> (<code>minimum</code>).
+Each spline:</p>
+<div class="table"><table>
+<thead><tr><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>points</code> (required)</td><td><code>[[x,y,z], ...]</code></td></tr>
+<tr><td><code>type</code></td><td><code>bezier</code> (default; smooth through the points), <code>poly</code> (straight) or <code>nurbs</code> (pulled towards the points)</td></tr>
+<tr><td><code>cyclic</code></td><td>the end joins the start</td></tr>
+<tr><td><code>handles</code>, <code>handles_right</code></td><td>Bezier handle types, one for all points or one per point: <code>auto</code> (default, smooth), <code>vector</code> (straight to the neighbour: a sharp corner), <code>aligned</code> (turned to lie opposite the other handle, length kept), <code>free</code>. <code>handles</code> sets both sides, <code>handles_right</code> the right side where it differs</td></tr>
+<tr><td><code>left</code>, <code>right</code></td><td>handle positions for <code>free</code> and <code>aligned</code>, one per point; with only one of them the other mirrors it. Giving either makes the default type <code>free</code></td></tr>
+<tr><td><code>tilt_deg</code></td><td>turn about the curve, one per point</td></tr>
+<tr><td><code>radius</code></td><td>size factor, one per point: scales bevel, extrusion and deformed meshes; 0 closes to a tip</td></tr>
+<tr><td><code>weights</code>, <code>order</code>, <code>endpoint</code></td><td>NURBS: pull per point (1), order 2..=6 (4 = cubic), reach the end points (true; false when <code>cyclic</code>)</td></tr>
+<tr><td><code>resolution</code></td><td>segments per span of this spline</td></tr>
+</tbody></table></div>
+<ul>
+<li><code>flat</code>: a 2D curve in the XY plane (z is read as 0). Closed splines are
+filled by <code>curve_to_mesh</code>; a loop inside a loop is a hole, a loop in a
+hole is filled again. Outlines that cross or touch are merged, with a
+warning.</li>
+<li><code>twist</code>: how the cross-section turns along the curve. <code>minimum</code> turns as
+little as it can (a cyclic spline spreads the leftover turn evenly);
+<code>z_up</code> and <code>y_up</code> keep its top towards that axis (roads, ribbons), and
+turn fast where the curve runs along the axis.</li>
+</ul>
+<p><code>curve_edit</code>: <code>object</code>, then any of <code>points</code> (<code>[{index, position | offset,
+left?, right?, handles?, handles_right?, tilt_deg?, radius?, weight?}]</code> on
+spline <code>spline</code>, default 0; handles move along with their point, and a
+handle placed by hand becomes <code>free</code>), <code>splines</code> (replaces them all),
+<code>cyclic</code>, <code>order</code>, <code>endpoint</code>, <code>resolution</code> (on <code>spline</code>, or on every
+spline when it is left out), <code>flat</code>, <code>twist</code>, <code>translate</code>.</p>
+<p><code>curve_to_mesh</code>: <code>object</code>, <code>name</code> (<code>&lt;object&gt;_mesh</code>, made unique) and the
+cross-section:</p>
+<ul>
+<li><code>bevel_depth</code> (0): a round tube of this radius with
+<code>2 x (bevel_resolution + 2)</code> sides (<code>bevel_resolution</code> 4, 0..=64).</li>
+<li><code>extrude</code> (0): a ribbon reaching this far up and down. With
+<code>bevel_depth</code>: a slab with rounded edges.</li>
+<li><code>profile</code>: any closed cross-section <code>[[right, up], ...]</code> instead, as seen
+looking along the curve; or <code>profile_object</code>, a curve object (x right,
+y up), whose open splines make open strips.</li>
+<li><code>taper</code>: a curve object whose height y, over its x extent, scales the
+section along the curve's length; <code>taper_mode</code> <code>override</code> (default: in
+place of the point radii), <code>multiply</code> or <code>add</code>.</li>
+<li><code>caps</code> (true) closes the ends of open splines. A closed section with caps
+is always one closed solid.</li>
+<li><code>fill</code> (<code>both</code>): for flat curves, which sides of the closed splines to
+fill (<code>both</code>, <code>front</code>, <code>back</code>), or <code>none</code> to sweep them as paths instead.
+<code>extrude</code> gives the plate its thickness (2 x <code>extrude</code>), <code>bevel_depth</code>
+rounds its rim outwards, <code>offset</code> moves the outline out (or in).</li>
+</ul>
+<p>Faces are tagged <code>side</code>, <code>cap</code> with <code>cap_start</code> / <code>cap_end</code>, and on filled
+plates <code>front</code>, <code>back</code>, <code>side</code> and <code>bevel</code>. UVs are generated: u around the
+section, v along the length (both 0..1), planar on the fills.</p>
+<p>Differences from Blender: tubes and plates are one closed manifold (its
+caps and fills are separate pieces); a scale of 0 makes one tip vertex
+(Blender keeps a ring of coincident ones); a taper is read by arc length
+(Blender: by point index), and below 0 counts as 0; mitred corners of flat
+open curves stop at 4 x the width; <code>aligned</code> next to <code>free</code> is really
+aligned.</p>
+<pre><code>{"op":"curve_create","name":"rail","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}</code></pre>
+<pre><code>{"op":"curve_edit","object":"rail","points":[{"index":1,"offset":[0,0.5,0]}]}</code></pre>
+<pre><code>{"op":"curve_to_mesh","object":"rail","name":"horn","bevel_depth":0.1}</code></pre>
+<p>A plate with a hole, 0.2 thick with a rounded rim:</p>
+<pre><code>{"op":"batch","commands":[
+  {"op":"curve_create","name":"washer","flat":true,"splines":[
+    {"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},
+    {"cyclic":true,"points":[[0.4,0,0],[0,0.4,0],[-0.4,0,0],[0,-0.4,0]]}]},
+  {"op":"curve_to_mesh","object":"washer","extrude":0.08,"bevel_depth":0.02,"bevel_resolution":1}
+]}</code></pre>
+<p>Result of the first (with <code>curve</code>): <code>{"op":"curve_create","object":"rail","created_objects":["rail"],...,"curve":{"length":3.9,"spline_count":1,"splines":[{"type":"bezier","points":4,"length":3.9}],"twist":"minimum"}}</code>
+(up to 16 splines are listed).</p>
+<p>Errors: <code>invalid_argument</code> names the entry (<code>splines[0].radius</code>,
+<code>points[2].index</code>): lists that are not one entry per point, fields of
+another spline type, no surface to make (<code>bevel_depth</code>), a flat-only option
+on a 3D curve (<code>fill</code>, <code>offset</code>), or a section that encloses no area
+(<code>profile</code>); <code>budget_exceeded</code> when the mesh would have more faces than
+<code>max_faces</code>.</p>
 <h3 id="create_text">create_text</h3>
 <p>Adds 3D text for signs, shop fronts, labels and titles: the string,
 extruded along Z into closed, manifold solids. The text reads along +X with
@@ -2436,6 +2539,15 @@ font, 16 per font unit in a loaded one): a
 bevel narrower than one step is left out, and a narrow bevel gets fewer
 rings, so that no two rings fall on the same grid point. Each warns
 (<code>bevel ... left out on ...</code>, <code>bevel_segments N lowered to M</code>).</li>
+<li><code>curve</code>: set the text along the first spline of this curve object
+(<code>curve_create</code>). Each letter keeps its shape, stands with the middle of
+its width on the curve to the left of the curve's direction, and faces
+the curve's up (+Z for a curve in the XY plane). <code>align</code> puts each line
+at the curve's start, middle or end, <code>curve_offset</code> (0) moves it on, and
+<code>valign</code> defaults to <code>baseline</code>. Text longer than an open curve goes on
+straight past its ends, with a warning; on a closed one it wraps.
+(Blender squeezes letters in tight bends and past the ends; here the
+spacing always follows the true length.)</li>
 <li><code>curve_segments</code> (8, 1..=64): straight pieces per curve of a loaded
 font's outlines (flat curves get 1). A glyph may have at most 50000
 points once flattened (composite glyphs count every part they use), a
@@ -2457,6 +2569,11 @@ with <code>per_glyph</code> all glyphs together count against <code>max_faces</c
 <pre><code>{"op":"create_text","text":"Bakery\nfresh daily","name":"shopfront","size":0.3,"depth":0.06,"align":"left","valign":"top","center":[-1.5,2.4,0.26]}</code></pre>
 <pre><code>{"op":"create_text","text":"WIN!","name":"title","per_glyph":true,"letter_spacing":0.1}</code></pre>
 <pre><code>{"op":"create_text","text":"Gift Shop","name":"plaque","size":0.2,"depth":0.04,"bevel":0.008,"bevel_segments":3}</code></pre>
+<p>Text on an arch:</p>
+<pre><code>{"op":"batch","commands":[
+  {"op":"curve_create","name":"arch","splines":[{"points":[[-1,0,0],[0,0.6,0],[1,0,0]]}]},
+  {"op":"create_text","text":"SALOON","name":"arch_sign","size":0.25,"depth":0.05,"curve":"arch"}
+]}</code></pre>
 <p>Result (582 bytes): <code>{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}</code>.
 <code>text.drawn</code> (the drawn characters in order) is sent only when it differs
 from the text without whitespace, i.e. when some characters are missing.</p>

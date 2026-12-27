@@ -52,6 +52,7 @@ mod fit_cmd;
 mod garment_cmd;
 mod hair_cards_cmd;
 mod hair_fur_cmd;
+mod curve_cmd;
 mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
@@ -84,6 +85,8 @@ mod tests_checkpoints;
 mod tests_cloth;
 #[cfg(test)]
 mod tests_cloth_moving;
+#[cfg(test)]
+mod tests_curve;
 #[cfg(test)]
 mod tests_cut;
 #[cfg(test)]
@@ -251,6 +254,9 @@ pub struct SessionObject {
     /// A hair object (`hair_generate`, `hair_interpolate`): its strands.
     /// Its `mesh` is then empty and mesh commands refuse it.
     pub hair: Option<Arc<HairObject>>,
+    /// A curve object (`curve_create`): its splines. Its `mesh` is then
+    /// empty and mesh commands refuse it.
+    pub(crate) curve: Option<Arc<crate::curve::Curve>>,
     /// Shape keys in order (their offsets are vertex layers of `mesh`, see
     /// [`crate::shape_keys`]).
     pub(crate) shape_keys: Vec<crate::shape_keys::ShapeKey>,
@@ -464,6 +470,7 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Object { state, .. } => state.as_ref().map_or(64, |o| {
             approx_mesh_bytes(&o.mesh)
                 + o.hair.as_ref().map_or(0, |h| h.approx_bytes())
+                + o.curve.as_ref().map_or(0, |c| c.bytes())
                 + o.selection.ids.len() * 4
                 + 64
         }),
@@ -1886,6 +1893,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: None,
+            curve: None,
             shape_keys: Vec::new(),
             hidden: false,
             gen: Gen::fresh(),
@@ -1915,6 +1923,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: None,
+            curve: None,
             shape_keys: Vec::new(),
             hidden: false,
             gen: Gen::fresh(),
@@ -4323,6 +4332,9 @@ impl Session {
                 name,
                 faces,
             } => self.tag(tx, op, object, name, faces, false),
+            c @ (Command::CurveCreate { .. }
+            | Command::CurveEdit { .. }
+            | Command::CurveToMesh { .. }) => self.curve_cmd(tx, op, c),
             c @ Command::CreateText { .. } => {
                 let args = text_cmd::TextArgs::of(&c).expect("create_text");
                 self.create_text(args, tx)
@@ -4858,6 +4870,18 @@ impl Session {
         let mut rows = Vec::with_capacity(idx.len());
         for i in idx {
             let o = &self.objects[i];
+            if let Some(c) = &o.curve {
+                rows.push(SceneRow {
+                    name: o.name.clone(),
+                    splines: Some(c.splines.len()),
+                    hidden: o.hidden,
+                    bbox: has(QueryItem::Bbox)
+                        .then(|| curve_cmd::curve_info(c).1.map(|b| [b.min, b.max]))
+                        .flatten(),
+                    ..Default::default()
+                });
+                continue;
+            }
             if let Some(h) = &o.hair {
                 rows.push(SceneRow {
                     name: o.name.clone(),
@@ -4935,6 +4959,35 @@ impl Session {
             Some(n) => Some(self.require(n)?),
             None => None,
         };
+        if let Some(c) = idx.and_then(|i| self.objects[i].curve.as_ref()) {
+            // A curve object has splines, not faces.
+            if let Some(bad) = include
+                .iter()
+                .find(|i| !matches!(i, QueryItem::Counts | QueryItem::Bbox | QueryItem::Selection))
+            {
+                let name = serde_json::to_value(bad).unwrap_or(Value::Null);
+                return Err(CommandError::invalid_with(
+                    "include",
+                    format!("{} is a curve object; {name} applies to meshes", object.unwrap_or_default()),
+                    "counts, bbox (a curve object reports its splines)",
+                    "drop include to get the curve summary; curve_to_mesh makes a mesh",
+                ));
+            }
+            if self.objects[idx.expect("curve object")].hidden {
+                res.query = Some(QueryOutput {
+                    hidden: true,
+                    ..Default::default()
+                });
+            }
+            let (info, bbox) = curve_cmd::curve_info(c);
+            res.object = object;
+            res.curve = Some(info);
+            res.stats = Some(Stats {
+                bbox: bbox.map(bbox_info),
+                ..Default::default()
+            });
+            return Ok(res);
+        }
         if let Some(h) = idx.and_then(|i| self.objects[i].hair.as_ref()) {
             // A hair object has strands, not faces: its summary and box.
             if let Some(bad) = include
@@ -4974,6 +5027,7 @@ impl Session {
                             skeleton: o.skeleton.clone(),
                             selected: o.selection.ids.len(),
                             strands: o.hair.as_ref().map(|h| h.curves.len()),
+                            splines: o.curve.as_ref().map(|c| c.splines.len()),
                             hidden: o.hidden,
                         })
                         .collect(),
@@ -5304,7 +5358,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Thread { name, .. }
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
+        | Command::CurveCreate { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
+        Command::CurveToMesh { name, object, .. } => name.as_deref().or(Some(object)),
+        Command::CurveEdit { object, .. } => Some(object),
         Command::HairGenerate { name, object, .. }
         | Command::HairInterpolate { name, object, .. }
         | Command::HairCards { name, object, .. }

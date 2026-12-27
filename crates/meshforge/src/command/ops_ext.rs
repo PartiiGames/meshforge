@@ -389,6 +389,13 @@ impl Session {
         let mut scene_objs: Vec<(String, Vec<crate::shape_keys::ShapeKey>)> = Vec::new();
         for i in idxs {
             let o = &self.objects[i];
+            if o.curve.is_some() {
+                warnings.push(format!(
+                    "'{}' is a curve and was left out (curve_to_mesh makes a mesh of it)",
+                    o.name
+                ));
+                continue;
+            }
             if let Some(h) = &o.hair {
                 if let Some(b) = h.curves.bounding_box() {
                     bbox = Some(match bbox {

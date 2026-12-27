@@ -13,6 +13,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Curves**: curve objects made of Bezier (auto, vector, aligned and free
+  handles), poly and NURBS splines (weights, order, endpoint, cyclic), with
+  tilt and radius per point and minimum, Z-up or Y-up twist
+  (`curve_create`, `curve_edit`; library: `meshforge::curve`).
+- **`curve_to_mesh`**: round bevel, extrude, custom profiles, taper, caps,
+  and filled plates with holes from flat curves; closed manifold results
+  with UVs along the length and face tags.
+- **`curve_deform` modifier**: lays a mesh along a curve object, live, as
+  Blender's Curve modifier (all six axes, stretch, bounds).
+- **Text on a curve**: `create_text` takes `curve` and `curve_offset`.
 - **Faster simple-deform bend and twist, and shrinkwrap project**
   (output bit-identical; every existing pinned hash unchanged): bend and
   twist reuse each ring's sine and cosine and scan their range in

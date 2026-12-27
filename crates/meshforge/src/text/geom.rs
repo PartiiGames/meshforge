@@ -697,6 +697,15 @@ pub(crate) fn inside(l: &[IP], p: IP) -> bool {
     c
 }
 
+/// Point inside polygon `l` or on its outline?
+pub(crate) fn inside_or_on(l: &[IP], p: IP) -> bool {
+    inside(l, p)
+        || (0..l.len()).any(|k| {
+            let a = l[k];
+            p == a || on_segment_interior(a, l[(k + 1) % l.len()], p)
+        })
+}
+
 /// Outer loops (counter-clockwise) collect the holes (clockwise) they
 /// contain; each hole goes to the smallest outer around it.
 fn nest(loops: Vec<Vec<IP>>, work: &mut Work) -> Vec<Shape> {

@@ -1033,6 +1033,7 @@ through JSON commands. The same contract works natively
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
+| `curve` | `curve_create`, `curve_edit`, `query` of a curve object: `{length, spline_count, splines, flat, twist}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `image` | `load_image` and the `bake_*` ops: `{name, mime, width, height, bytes, uri?, loaded}` |
 | `bake` | `bake_*`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO, thickness), `misses`, `height_image`, `height_range` (normal) or `scale` (curvature) |
@@ -1859,6 +1860,7 @@ optional `"enabled"` (default true):
 | `wireframe` | `thickness` (0.02); `offset` (0), `even_thickness` (true), `relative_thickness` (false), `replace_original` (true), `boundary` (false) |
 | `simple_deform` | `mode` (`twist`, `bend`, `taper`, `stretch`); `angle_deg` (45; twist, bend) or `factor` (0.785398; taper, stretch), `axis` (`x`), `limits` ([0,1]), `origin` ([0,0,0]), `origin_rotate_deg` ([0,0,0]), `lock` ([]; taper, stretch) |
 | `lattice` | `resolution` ([2,2,2], 2..=64 each), `interpolation` (`bspline`; `linear`, `catmull_rom`, `cardinal`), `bounds_min`/`bounds_max` (the input's bounding box), `points` ([] of `{index:[i,j,k], offset:[x,y,z]}` or `{index, position:[x,y,z]}`), `strength` (1) |
+| `curve_deform` | `curve` (a curve object); `axis` (`x`; `y`, `z`, `-x`, `-y`, `-z`), `stretch` (false), `bounds` (false), `radius` (true) |
 | `wave` | `height` (0.5), `width` (1.5), `narrowness` (1.5), `speed` (0.25), `time` (0, a frame), `time_offset` (0), `lifetime` (0 = forever), `damping_time` (10), `falloff_radius` (0 = none), `start` ([0,0]), `motion_x`/`motion_y` (true), `cyclic` (true), `along_normals` (false), `normal_axes` (["x","y","z"]) |
 | `weld` | `distance` (0.001), `mode` (`all`, or `connected`: only along edges) |
 | `smooth` | `factor` (0.5, -10 to 10), `repeat` (1, up to 1000), `axes` (`"xyz"`) |
@@ -2049,6 +2051,18 @@ headless Blender 5.0.1 to within float rounding:
   bound the part that deforms; the rest follows rigidly. `lock` keeps taper's or
   stretch's coordinates on the named axes. A mesh with no extent within
   the limits, or an angle or factor of 0, warns and passes through.
+- `curve_deform` lays the mesh along the first spline of a curve object
+  (Blender's Curve modifier): the coordinate along `axis`, from the
+  mesh's origin, becomes distance on the curve; the other two become
+  offsets to the curve's left and up (`x`: y and z; `y`: z and x; `z`: x
+  and y), turned by its tilt and scaled by its point radii (`radius`).
+  `bounds` measures from the mesh's own start, `stretch` multiplies the
+  coordinate by the curve's length; with both, the mesh fills the curve.
+  Past an open end it goes on straight; on a cyclic curve it wraps (a
+  cyclic Bezier starts at its last point, as in Blender). `curve_edit`
+  updates it, renaming the curve too. The mesh needs edge loops along
+  `axis` to bend. Example:
+  `{"type":"curve_deform","curve":"rail","axis":"z","stretch":true,"bounds":true}`.
 - `lattice` spans `bounds_min`..`bounds_max` (default: the stage input's
   bounding box, so it follows earlier modifiers) with
   `resolution` points per axis, point `[i,j,k]` resting at
@@ -3785,6 +3799,114 @@ cover its band as a dome (0.2..4 x the band's radius high) (all
 `pattern`, naming the panel and edge); `form` or T-shirt sizes with
 `cap`, or cap fields with another kind (`kind`).
 
+### curve_create / curve_edit / curve_to_mesh
+
+A curve object holds splines, not faces: rails, cables, horns, roads,
+logos. `curve_to_mesh` makes a mesh of it, a `curve_deform` modifier lays
+another mesh along it, and `create_text` with `curve` sets text on it. The
+curve stays, so you can move a point with `curve_edit` and make the mesh
+again; modifiers follow by themselves.
+
+A curve object undoes, renames, hides, checkpoints and deletes like any
+other. Mesh commands refuse it and `export_glb` leaves it out with a
+warning. `query` lists its splines and lengths.
+
+`curve_create`: `splines` (required), `name` (`curve`, made unique),
+`resolution` (12: segments per span), `flat` (false), `twist` (`minimum`).
+Each spline:
+
+| Key | Meaning |
+|---|---|
+| `points` (required) | `[[x,y,z], ...]` |
+| `type` | `bezier` (default; smooth through the points), `poly` (straight) or `nurbs` (pulled towards the points) |
+| `cyclic` | the end joins the start |
+| `handles`, `handles_right` | Bezier handle types, one for all points or one per point: `auto` (default, smooth), `vector` (straight to the neighbour: a sharp corner), `aligned` (turned to lie opposite the other handle, length kept), `free`. `handles` sets both sides, `handles_right` the right side where it differs |
+| `left`, `right` | handle positions for `free` and `aligned`, one per point; with only one of them the other mirrors it. Giving either makes the default type `free` |
+| `tilt_deg` | turn about the curve, one per point |
+| `radius` | size factor, one per point: scales bevel, extrusion and deformed meshes; 0 closes to a tip |
+| `weights`, `order`, `endpoint` | NURBS: pull per point (1), order 2..=6 (4 = cubic), reach the end points (true; false when `cyclic`) |
+| `resolution` | segments per span of this spline |
+
+* `flat`: a 2D curve in the XY plane (z is read as 0). Closed splines are
+  filled by `curve_to_mesh`; a loop inside a loop is a hole, a loop in a
+  hole is filled again. Outlines that cross or touch are merged, with a
+  warning.
+* `twist`: how the cross-section turns along the curve. `minimum` turns as
+  little as it can (a cyclic spline spreads the leftover turn evenly);
+  `z_up` and `y_up` keep its top towards that axis (roads, ribbons), and
+  turn fast where the curve runs along the axis.
+
+`curve_edit`: `object`, then any of `points` (`[{index, position | offset,
+left?, right?, handles?, handles_right?, tilt_deg?, radius?, weight?}]` on
+spline `spline`, default 0; handles move along with their point, and a
+handle placed by hand becomes `free`), `splines` (replaces them all),
+`cyclic`, `order`, `endpoint`, `resolution` (on `spline`, or on every
+spline when it is left out), `flat`, `twist`, `translate`.
+
+`curve_to_mesh`: `object`, `name` (`<object>_mesh`, made unique) and the
+cross-section:
+
+* `bevel_depth` (0): a round tube of this radius with
+  `2 x (bevel_resolution + 2)` sides (`bevel_resolution` 4, 0..=64).
+* `extrude` (0): a ribbon reaching this far up and down. With
+  `bevel_depth`: a slab with rounded edges.
+* `profile`: any closed cross-section `[[right, up], ...]` instead, as seen
+  looking along the curve; or `profile_object`, a curve object (x right,
+  y up), whose open splines make open strips.
+* `taper`: a curve object whose height y, over its x extent, scales the
+  section along the curve's length; `taper_mode` `override` (default: in
+  place of the point radii), `multiply` or `add`.
+* `caps` (true) closes the ends of open splines. A closed section with caps
+  is always one closed solid.
+* `fill` (`both`): for flat curves, which sides of the closed splines to
+  fill (`both`, `front`, `back`), or `none` to sweep them as paths instead.
+  `extrude` gives the plate its thickness (2 x `extrude`), `bevel_depth`
+  rounds its rim outwards, `offset` moves the outline out (or in).
+
+Faces are tagged `side`, `cap` with `cap_start` / `cap_end`, and on filled
+plates `front`, `back`, `side` and `bevel`. UVs are generated: u around the
+section, v along the length (both 0..1), planar on the fills.
+
+Differences from Blender: tubes and plates are one closed manifold (its
+caps and fills are separate pieces); a scale of 0 makes one tip vertex
+(Blender keeps a ring of coincident ones); a taper is read by arc length
+(Blender: by point index), and below 0 counts as 0; mitred corners of flat
+open curves stop at 4 x the width; `aligned` next to `free` is really
+aligned.
+
+```json
+{"op":"curve_create","name":"rail","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}
+```
+
+```json
+{"op":"curve_edit","object":"rail","points":[{"index":1,"offset":[0,0.5,0]}]}
+```
+
+```json
+{"op":"curve_to_mesh","object":"rail","name":"horn","bevel_depth":0.1}
+```
+
+A plate with a hole, 0.2 thick with a rounded rim:
+
+```json
+{"op":"batch","commands":[
+  {"op":"curve_create","name":"washer","flat":true,"splines":[
+    {"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},
+    {"cyclic":true,"points":[[0.4,0,0],[0,0.4,0],[-0.4,0,0],[0,-0.4,0]]}]},
+  {"op":"curve_to_mesh","object":"washer","extrude":0.08,"bevel_depth":0.02,"bevel_resolution":1}
+]}
+```
+
+Result of the first (with `curve`): `{"op":"curve_create","object":"rail","created_objects":["rail"],...,"curve":{"length":3.9,"spline_count":1,"splines":[{"type":"bezier","points":4,"length":3.9}],"twist":"minimum"}}`
+(up to 16 splines are listed).
+
+Errors: `invalid_argument` names the entry (`splines[0].radius`,
+`points[2].index`): lists that are not one entry per point, fields of
+another spline type, no surface to make (`bevel_depth`), a flat-only option
+on a 3D curve (`fill`, `offset`), or a section that encloses no area
+(`profile`); `budget_exceeded` when the mesh would have more faces than
+`max_faces`.
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,
@@ -3838,6 +3960,15 @@ That renders fine; for one clean solid (e.g. for 3D printing), use
   bevel narrower than one step is left out, and a narrow bevel gets fewer
   rings, so that no two rings fall on the same grid point. Each warns
   (`bevel ... left out on ...`, `bevel_segments N lowered to M`).
+* `curve`: set the text along the first spline of this curve object
+  (`curve_create`). Each letter keeps its shape, stands with the middle of
+  its width on the curve to the left of the curve's direction, and faces
+  the curve's up (+Z for a curve in the XY plane). `align` puts each line
+  at the curve's start, middle or end, `curve_offset` (0) moves it on, and
+  `valign` defaults to `baseline`. Text longer than an open curve goes on
+  straight past its ends, with a warning; on a closed one it wraps.
+  (Blender squeezes letters in tight bends and past the ends; here the
+  spacing always follows the true length.)
 * `curve_segments` (8, 1..=64): straight pieces per curve of a loaded
   font's outlines (flat curves get 1). A glyph may have at most 50000
   points once flattened (composite glyphs count every part they use), a
@@ -3870,6 +4001,15 @@ with `per_glyph` all glyphs together count against `max_faces`).
 
 ```json
 {"op":"create_text","text":"Gift Shop","name":"plaque","size":0.2,"depth":0.04,"bevel":0.008,"bevel_segments":3}
+```
+
+Text on an arch:
+
+```json
+{"op":"batch","commands":[
+  {"op":"curve_create","name":"arch","splines":[{"points":[[-1,0,0],[0,0.6,0],[1,0,0]]}]},
+  {"op":"create_text","text":"SALOON","name":"arch_sign","size":0.25,"depth":0.05,"curve":"arch"}
+]}
 ```
 
 Result (582 bytes): `{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}`.

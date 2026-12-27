@@ -3577,6 +3577,12 @@ import deform_bench  # noqa: E402
 OPS.update(deform_bench.OPS)
 GENERATORS.update(deform_bench.GENERATORS)
 
+# Curve rows (bench-blender/curve_bench.py).
+import curve_bench  # noqa: E402
+
+OPS.update(curve_bench.OPS)
+OPS["text_on_curve"] = {"default": curve_bench.text_on_curve_class()}
+
 # Weight editing rows (bench-blender/rig_weights_bench.py).
 import rig_weights_bench  # noqa: E402
 

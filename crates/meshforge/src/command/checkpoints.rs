@@ -30,6 +30,7 @@ pub(super) struct Checkpoint {
 pub(super) fn object_bytes(o: &SessionObject) -> usize {
     approx_mesh_bytes(&o.mesh)
         + o.hair.as_ref().map_or(0, |h| h.approx_bytes())
+        + o.curve.as_ref().map_or(0, |c| c.bytes())
         + o.modifiers
             .cached_meshes()
             .iter()

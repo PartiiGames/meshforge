@@ -24,8 +24,10 @@ pub mod builtin;
 pub mod fixture;
 pub mod font;
 pub(crate) mod geom;
+mod on_curve;
 
 pub use font::{Font, MAX_GLYPH_POINTS};
+pub use on_curve::{build_text_on_curve, CurveText};
 #[cfg(feature = "ttf")]
 pub use font::{FontError, TtfFont};
 
@@ -770,6 +772,17 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
 /// Fails only on a loaded font's outlines ([`TextError`]): too many points,
 /// too much work, or an outline that makes no valid mesh.
 pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild, TextError> {
+    build_placed(text, font, o, None)
+}
+
+/// [`build_text`]; `place` moves each glyph: called with the glyph's points
+/// and the x of its middle (half its advance, without the letter gap).
+fn build_placed(
+    text: &str,
+    font: &Font,
+    o: &TextOptions,
+    place: Option<&dyn Fn(&mut [Point3], f64)>,
+) -> Result<TextBuild, TextError> {
     let size = o.size as f64;
     let scale = size / font.grid_per_cap();
     let ls = o.letter_spacing as f64 * size;
@@ -867,6 +880,7 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
             let mut fresh = Soup::default();
             let target = if o.per_glyph { &mut fresh } else { &mut one };
             let before = target.faces();
+            let first = target.pos.len();
             if cells {
                 let Some(rows) = builtin::glyph(c) else {
                     continue; // never laid out (has() checked)
@@ -902,6 +916,13 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
             }
             if target.faces() == before {
                 continue; // a blank glyph (no outline)
+            }
+            if let Some(place) = place {
+                let adv = srcs
+                    .get(&c)
+                    .and_then(|s| s.as_ref())
+                    .map_or(0.0, |s| s.advance * scale - gap);
+                place(&mut target.pos[first..], x0 + pen + 0.5 * adv);
             }
             glyphs.push(GlyphInfo { ch: c, line: li });
             if o.per_glyph {

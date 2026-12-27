@@ -1,5 +1,6 @@
 //! Modifier operands in a session: each `boolean` modifier names another
-//! object (`with`), each `shrinkwrap` modifier one (`target`), and reads
+//! object (`with`), each `shrinkwrap` modifier one (`target`), each
+//! `curve_deform` modifier a curve object (`curve`), and reads
 //! that object's evaluated mesh (its own modifiers included). The session binds the names after every command
 //! (and after undo/redo), operands before the objects that use them, so a
 //! moved or edited operand shows in the host's evaluated mesh at once and
@@ -56,6 +57,8 @@ pub(super) fn face_tris(m: &Mesh) -> (u64, u64) {
 enum Candidate {
     Fixed(u64, String),
     Mesh(usize, u64),
+    /// A curve object (never over a size limit).
+    Curve(usize, u64),
 }
 
 /// Text every size refusal contains (see [`refusal`]).
@@ -248,13 +251,16 @@ impl Session {
                         "operand '{name}' is a hair object (strands, no faces); the stage passed its input through"
                     ),
                 ),
+                Some(j) if self.objects[j].curve.is_some() => {
+                    Candidate::Curve(j, self.operand_stamp(j))
+                }
                 Some(j) => Candidate::Mesh(j, self.operand_stamp(j)),
             };
             hs = mix(
                 hs,
                 match &c {
                     Candidate::Fixed(code, _) => *code,
-                    Candidate::Mesh(_, st) => *st,
+                    Candidate::Mesh(_, st) | Candidate::Curve(_, st) => *st,
                 },
             );
             cands.push(c);
@@ -272,6 +278,18 @@ impl Session {
             let (j, stamp) = match c {
                 Candidate::Fixed(_, why) => {
                     any |= host.modifiers.set_operand(name, Operand::Unavailable(why));
+                    continue;
+                }
+                Candidate::Curve(j, stamp) => {
+                    if host.modifiers.operand_source(name) != Some(stamp) {
+                        if let Some(c) = &self.objects[j].curve {
+                            any |= host.modifiers.set_operand_from(
+                                name,
+                                Operand::Curve(c.clone()),
+                                stamp,
+                            );
+                        }
+                    }
                     continue;
                 }
                 Candidate::Mesh(j, stamp) => (j, stamp),
@@ -424,7 +442,7 @@ impl Session {
             let names: Vec<&str> = self
                 .objects
                 .iter()
-                .filter(|o| o.name != *me && o.hair.is_none())
+                .filter(|o| o.name != *me && o.hair.is_none() && o.curve.is_none())
                 .map(|o| o.name.as_str())
                 .collect();
             if names.is_empty() {
@@ -442,6 +460,7 @@ impl Session {
                 continue;
             }
             let boolean = matches!(e.kind, ModifierKind::Boolean { .. });
+            let follows = matches!(e.kind, ModifierKind::CurveDeform(_));
             let f = format!("{}.{key}", field(k));
             if with == me {
                 return Err(CommandError::invalid_with(
@@ -459,6 +478,11 @@ impl Session {
                     },
                 ));
             }
+            if follows {
+                // Only a curve object, which has no modifiers: no cycle.
+                self.curve_named(&f, with)?;
+                continue;
+            }
             let Some(&j) = index.get(with) else {
                 return Err(CommandError::invalid_with(
                     &f,
@@ -471,6 +495,14 @@ impl Session {
                     },
                 ));
             };
+            if self.objects[j].curve.is_some() {
+                return Err(CommandError::invalid_with(
+                    &f,
+                    format!("'{with}' is a curve object (no faces)"),
+                    others(),
+                    "make a mesh of it first with curve_to_mesh, and name that",
+                ));
+            }
             if self.objects[j].hair.is_some() {
                 return Err(CommandError::invalid_with(
                     &f,
@@ -535,7 +567,11 @@ impl Session {
                         "'{}' modifier {i} ({}) used '{name}'; it now passes its input through (remove_modifier, or set_modifier with another {})",
                         o.name,
                         crate::modifiers::Modifier::type_name(&e.kind),
-                        if matches!(e.kind, ModifierKind::Boolean { .. }) { "operand" } else { "target" }
+                        match e.kind {
+                            ModifierKind::Boolean { .. } => "operand",
+                            ModifierKind::CurveDeform(_) => "curve",
+                            _ => "target",
+                        }
                     ));
                 }
             }
@@ -547,7 +583,7 @@ impl Session {
     /// such mesh object). Borrowed when the object has no modifiers.
     pub(super) fn operand_mesh(&self, name: &str) -> Option<OperandRef<'_>> {
         let o = self.objects.iter().find(|o| o.name == name)?;
-        if o.hair.is_some() {
+        if o.hair.is_some() || o.curve.is_some() {
             None
         } else if o.modifiers.is_empty() {
             Some(OperandRef::Cage(&o.mesh))

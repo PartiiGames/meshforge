@@ -196,6 +196,8 @@ impl BooleanModifierMode {
 pub enum Operand {
     /// The operand's mesh, in the same space as the stack's mesh.
     Mesh(Arc<Mesh>),
+    /// A curve (for a curve deform), in the same space.
+    Curve(Arc<crate::curve::Curve>),
     /// No usable mesh; the text says why (e.g. "no object named 'cutter'").
     /// The boolean stage reports it as its error and passes its input
     /// through.
@@ -512,6 +514,10 @@ pub enum ModifierKind {
     /// A sine-like wave over the surface (Blender's Wave; see
     /// [`super::deform`]).
     Wave(super::WaveParams),
+    /// Lays the mesh along another object, a curve (by name, like a
+    /// boolean's operand; Blender's Curve modifier; see
+    /// [`super::curve_deform`]). Topology is kept.
+    CurveDeform(super::CurveDeformParams),
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -596,6 +602,7 @@ fn check_stage(kind: &ModifierKind, m: &Mesh) -> Result<(), Vec<crate::mesh::Val
         | ModifierKind::Lattice(_)
         | ModifierKind::Wave(_)
         | ModifierKind::Shrinkwrap { .. }
+        | ModifierKind::CurveDeform(_)
         | ModifierKind::Smooth { .. }
         | ModifierKind::Cast { .. } => finite_positions(&m.v_he, &m.pos),
         _ => m.validate(),
@@ -762,6 +769,11 @@ impl ModifierKind {
                 }
                 self.wrap_options()?;
             }
+            ModifierKind::CurveDeform(p) => {
+                if p.curve.trim().is_empty() {
+                    return Err(bad("curve", "must name the curve object"));
+                }
+            }
             ModifierKind::Wireframe { .. } => {
                 self.wireframe_options()?;
             }
@@ -822,15 +834,17 @@ impl ModifierKind {
         match self {
             ModifierKind::Boolean { with, .. } => Some(with),
             ModifierKind::Shrinkwrap { target, .. } => Some(target),
+            ModifierKind::CurveDeform(p) => Some(&p.curve),
             _ => None,
         }
     }
 
-    /// The operand name's field (`"with"` or `"target"`).
+    /// The operand name's field (`"with"`, `"target"` or `"curve"`).
     pub fn operand_field(&self) -> Option<&'static str> {
         match self {
             ModifierKind::Boolean { .. } => Some("with"),
             ModifierKind::Shrinkwrap { .. } => Some("target"),
+            ModifierKind::CurveDeform(_) => Some("curve"),
             _ => None,
         }
     }
@@ -840,6 +854,7 @@ impl ModifierKind {
         match self {
             ModifierKind::Boolean { with, .. } => Some(with),
             ModifierKind::Shrinkwrap { target, .. } => Some(target),
+            ModifierKind::CurveDeform(p) => Some(&mut p.curve),
             _ => None,
         }
     }
@@ -1202,6 +1217,7 @@ impl Modifier for ModifierKind {
             ModifierKind::Shrinkwrap { .. } => "shrinkwrap",
             ModifierKind::Wireframe { .. } => "wireframe",
             ModifierKind::SimpleDeform(_) => "simple_deform",
+            ModifierKind::CurveDeform(_) => "curve_deform",
             ModifierKind::Lattice(_) => "lattice",
             ModifierKind::Wave(_) => "wave",
             ModifierKind::Custom(c) => c.type_name(),
@@ -1298,7 +1314,7 @@ impl Modifier for ModifierKind {
             // Depends on the operand: see `predict_boolean_faces`.
             ModifierKind::Boolean { .. } => None,
             // Moves vertices only.
-            ModifierKind::Shrinkwrap { .. } => Some(f),
+            ModifierKind::Shrinkwrap { .. } | ModifierKind::CurveDeform(_) => Some(f),
             ModifierKind::Wireframe {
                 boundary,
                 replace_original,
@@ -1483,6 +1499,12 @@ impl Modifier for ModifierKind {
                     "target: a shrinkwrap modifier reads its target '{target}' from its stack; evaluate it in a ModifierStack after set_operand"
                 ))
             }
+            ModifierKind::CurveDeform(p) => {
+                return Err(format!(
+                    "curve: a curve_deform modifier reads its curve '{}' from its stack; evaluate it in a ModifierStack after set_operand (or call modifiers::curve_deform)",
+                    p.curve
+                ))
+            }
             ModifierKind::Wireframe { .. } => {
                 let o = self.wireframe_options().map_err(|e| e.reason)?;
                 if mesh.num_faces() == 0 {
@@ -1511,7 +1533,7 @@ impl Modifier for ModifierKind {
 
 impl ModifierKind {
     /// True if this stage only moves vertices and runs on positions alone
-    /// ([`StageMesh`]): simple_deform, lattice, wave, smooth, cast and a
+    /// ([`StageMesh`]): simple_deform, lattice, wave, curve_deform, smooth, cast and a
     /// shrinkwrap with valid options. A wave along normals and a shrinkwrap
     /// projecting along them read the input's vertex normals, computed from
     /// its topology and positions (`ops::vertex_normals_at`, the same bits
@@ -1521,6 +1543,7 @@ impl ModifierKind {
             ModifierKind::SimpleDeform(_)
             | ModifierKind::Lattice(_)
             | ModifierKind::Wave(_)
+            | ModifierKind::CurveDeform(_)
             | ModifierKind::Smooth { .. }
             | ModifierKind::Cast { .. } => true,
             ModifierKind::Shrinkwrap { .. } => wrap_on_positions(self),
@@ -1651,6 +1674,7 @@ fn apply_boolean(
 ) -> Result<ModifierOutput, String> {
     let b = match operand {
         Operand::Mesh(b) => b,
+        Operand::Curve(_) => return Err(format!("with: '{with}' is a curve, not a mesh")),
         Operand::Unavailable(why) => return Err(format!("with: {why}")),
     };
     let mut out = ModifierOutput::default();
@@ -1783,6 +1807,27 @@ fn non_finite_input(v: usize) -> String {
     format!("vertex {v} of the input has a non-finite position; nothing welded")
 }
 
+/// Runs a curve deform on positions `pos` over topology `t`; the bool:
+/// stored normals go.
+fn curve_deform_stage(
+    p: &super::CurveDeformParams,
+    t: Topo<'_>,
+    pos: &mut [Point3],
+    operand: &Operand,
+) -> Result<(ModifierOutput, bool), String> {
+    let c = match operand {
+        Operand::Curve(c) => c,
+        Operand::Mesh(_) => return Err(format!("curve: '{}' is a mesh, not a curve", p.curve)),
+        Operand::Unavailable(why) => return Err(format!("curve: {why}")),
+    };
+    let r = super::curve_deform::curve_deform_pos(t, pos, c, p)?;
+    let out = ModifierOutput {
+        warnings: r.warnings,
+        ..ModifierOutput::default()
+    };
+    Ok((out, r.moved))
+}
+
 /// Runs a shrinkwrap stage onto `operand`, its target.
 fn apply_shrinkwrap(
     mesh: &mut Mesh,
@@ -1804,6 +1849,7 @@ fn shrinkwrap_stage(
         .map_err(|e| format!("{}: {}", e.field, e.reason))?;
     let t = match operand {
         Operand::Mesh(t) => t,
+        Operand::Curve(_) => return Err("target: a curve has no surface".into()),
         Operand::Unavailable(why) => return Err(format!("target: {why}")),
     };
     let name = kind.operand_name().unwrap_or("");
@@ -2305,6 +2351,12 @@ fn hash_items<T: Sync, const M: usize>(
 fn operand_key(o: &Operand) -> u64 {
     match o {
         Operand::Mesh(m) => mesh_content_hash(m),
+        Operand::Curve(c) => {
+            let mut h = FxHasher::default();
+            h.write_u8(0xfa);
+            c.hash_into(&mut h);
+            h.finish()
+        }
         Operand::Unavailable(why) => {
             let mut h = FxHasher::default();
             h.write_u8(0xfb);
@@ -2349,7 +2401,8 @@ impl ModifierStack {
         out
     }
 
-    /// True if any entry reads an operand (a boolean or a shrinkwrap).
+    /// True if any entry reads an operand (a boolean, a shrinkwrap or a
+    /// curve deform).
     pub fn has_operands(&self) -> bool {
         self.entries.iter().any(|e| e.kind.operand_name().is_some())
     }
@@ -2521,6 +2574,10 @@ impl ModifierStack {
             ModifierKind::Shrinkwrap { target, .. } => {
                 shrinkwrap_on_positions(kind, t, &mut pos, &self.operand(target).0, normals)
             }
+            ModifierKind::CurveDeform(p) => kind
+                .validate()
+                .map_err(|e| format!("{}: {}", e.field, e.reason))
+                .and_then(|()| curve_deform_stage(p, t, &mut pos, &self.operand(&p.curve).0)),
             k => k
                 .validate()
                 .map_err(|e| format!("{}: {}", e.field, e.reason))
@@ -2566,6 +2623,16 @@ impl ModifierStack {
             }
             ModifierKind::Shrinkwrap { target, .. } => {
                 apply_shrinkwrap(m, kind, &self.operand(target).0)?
+            }
+            ModifierKind::CurveDeform(p) => {
+                kind.validate()
+                    .map_err(|e| format!("{}: {}", e.field, e.reason))?;
+                let (t, pos) = split(m);
+                let (out, strip) = curve_deform_stage(p, t, pos, &self.operand(&p.curve).0)?;
+                if strip {
+                    strip_normals(m);
+                }
+                out
             }
             k => k.apply(m)?,
         };
