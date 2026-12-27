@@ -40,7 +40,11 @@ fn loop_at(m: &Mesh, name: &str, field: &str, v: u32) -> Result<HalfEdgeId, Comm
 
 /// The boundary half-edges of an open chain through the vertices `vs` in
 /// order, in boundary direction: whichever way round is shorter.
-pub(super) fn chain_through(m: &Mesh, name: &str, vs: &[u32]) -> Result<Vec<HalfEdgeId>, CommandError> {
+pub(super) fn chain_through(
+    m: &Mesh,
+    name: &str,
+    vs: &[u32],
+) -> Result<Vec<HalfEdgeId>, CommandError> {
     let bad = |reason: String| {
         CommandError::invalid_with(
             "chains",
