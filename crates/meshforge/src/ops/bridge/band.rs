@@ -242,8 +242,8 @@ pub(super) fn band(
     let np = pairs.len();
     let at = |p: (usize, usize)| (la[p.0 % la.len()], lb[p.1 % lb.len()]);
     let steps = if closed { np } else { np - 1 };
-    let before = Rewind::new(mesh, &[la, lb].concat(), &[]);
     mesh.reserve_grow(np * k, np * (2 * k + 1), steps * (k + 1));
+    let before = Rewind::new(mesh, &[la, lb].concat(), &[]);
     let old_faces = mesh.f_he.len();
     // Corner sources: every boundary half-edge of both chains, and the ones
     // that go on from an open chain (its last vertex starts no edge of it).

@@ -4,6 +4,37 @@ use crate::attr::AttrData;
 use crate::handles::{FaceId, VertId};
 use crate::mesh::{HalfEdge, Mesh};
 
+/// A set of vertices, one bit per vertex slot.
+pub(crate) struct Marks(Vec<u64>);
+
+impl Marks {
+    pub(crate) fn of(mesh: &Mesh, verts: impl Iterator<Item = VertId>) -> Self {
+        let mut m = vec![0u64; mesh.v_he.len() / 64 + 1];
+        for v in verts {
+            m[v.index() / 64] |= 1 << (v.0 % 64);
+        }
+        Marks(m)
+    }
+
+    fn has(&self, v: u32) -> bool {
+        self.0[v as usize / 64] >> (v % 64) & 1 == 1
+    }
+
+    /// The vertices, lowest first.
+    pub(crate) fn list(&self) -> Vec<u32> {
+        let n = self.0.iter().map(|x| x.count_ones() as usize).sum();
+        let mut l = Vec::with_capacity(n);
+        for (i, &x) in self.0.iter().enumerate() {
+            let mut x = x;
+            while x != 0 {
+                l.push(64 * i as u32 + x.trailing_zeros());
+                x &= x - 1;
+            }
+        }
+        l
+    }
+}
+
 /// The mesh around some vertices before an edit that only adds elements,
 /// deletes faces ([`Mesh::delete_face`], keeping vertices) and adds faces
 /// over those vertices.
@@ -24,10 +55,15 @@ impl Rewind {
     /// `verts`: every vertex the edit adds a face to or takes one from;
     /// `faces`: those it deletes.
     pub(crate) fn new(mesh: &Mesh, verts: &[u32], faces: &[FaceId]) -> Self {
-        let mut at: Vec<u32> = Vec::with_capacity(8 * verts.len());
+        // Each edge once: at the lower of two given vertices.
+        let given = Marks::of(mesh, verts.iter().map(|&v| VertId(v)));
+        let mut at: Vec<u32> = Vec::with_capacity(5 * verts.len());
         for &v in verts {
             for h in mesh.vertex_outgoing(VertId(v)) {
-                at.extend([h.0, h.0 ^ 1]);
+                let to = mesh.to_vertex(h).0;
+                if to > v || !given.has(to) {
+                    at.extend([h.0, h.0 ^ 1]);
+                }
             }
         }
         Rewind {

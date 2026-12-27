@@ -28,7 +28,7 @@ pub use band::bridge_chains;
 
 use super::fill_loops::{inherit_face_layers, CornerSources};
 use super::proportional::Falloff;
-use super::rewind::Rewind;
+use super::rewind::{Marks, Rewind};
 use super::util::{blend_weights, lerp_layers, lerp_value};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{add, length, scale, sub, Scalar};
@@ -279,14 +279,16 @@ pub fn bridge_loops(
         };
         return band::band(mesh, &la, &lb, &pairs, true, opts);
     }
-    let before = Rewind::new(mesh, &all, &[]);
-    // Grow every array once, to size (no doubling of large arrays).
+    // Grow every array once, to size (no doubling of large arrays), and
+    // before anything is allocated that could keep them from growing in
+    // place.
     if na == nb {
         let (n, k) = (na, opts.cuts as usize);
         mesh.reserve_grow(n * k, n * (2 * k + 1), n * (k + 1));
     } else {
         mesh.reserve_grow(0, na + nb, na + nb);
     }
+    let before = Rewind::new(mesh, &all, &[]);
     let mut res = BridgeResult::default();
     let corners = CornerSources::from_loops(mesh, [a, b]);
     let rings: Vec<Vec<u32>> = if na == nb {
@@ -561,13 +563,7 @@ pub fn bridge_faces(
     opts.check()?;
     let (ha, hb) = (oa[0], ob[0]);
     let members: Vec<FaceId> = regions.iter().flat_map(|r| r.0.iter().copied()).collect();
-    let mut verts: Vec<u32> = members
-        .iter()
-        .flat_map(|&f| mesh.face_vertices(f))
-        .map(|v| v.0)
-        .collect();
-    verts.sort_unstable();
-    verts.dedup();
+    let verts = Marks::of(mesh, members.iter().flat_map(|&f| mesh.face_vertices(f))).list();
     let before = Rewind::new(mesh, &verts, &members);
     for &f in &members {
         mesh.delete_face(f, false).expect("alive region face");
