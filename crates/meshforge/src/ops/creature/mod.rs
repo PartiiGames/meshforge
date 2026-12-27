@@ -184,7 +184,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
     let mut nrm: Vec<Vec3> = map_n(skin_n, |i| l.field.normal(rest[i], NORMAL_STEP));
-    settle(&mut rest, &mut nrm, &tris, Some(&raw));
+    settle(&mut rest, &mut nrm, &tris, Some(&raw), |p| l.field.normal(p, NORMAL_STEP));
     let mut ao: Vec<f32> = map_n(skin_n, |i| coat::openness(&l, rest[i], nrm[i]));
     let mut pos = rest;
 
@@ -283,13 +283,19 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
 /// them towards their neighbours, and at last shades them from the triangles around them. What is left
 /// (both sides of a thin blade share all their corners, so no one normal
 /// fits) is shaded flat by [`corner_normals`].
-fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]], raw: Option<&[Vec3]>) {
+fn settle(
+    pos: &mut [Vec3],
+    nrm: &mut [Vec3],
+    tris: &[[u32; 3]],
+    raw: Option<&[Vec3]>,
+    normal: impl Fn(Vec3) -> Vec3,
+) {
     let face = |pos: &[Vec3], t: &[u32; 3]| {
         let [a, b, c] = t.map(|i| pos[i as usize]);
         crate::math::cross(sub(b, a), sub(c, a))
     };
     // Rounds that move corners only, against the surface's own normals.
-    const MOVE: usize = 8;
+    const MOVE: usize = 12;
     for round in 0..MOVE + 6 {
         let mut hit = vec![false; pos.len()];
         for t in tris {
@@ -335,6 +341,11 @@ fn settle(pos: &mut [Vec3], nrm: &mut [Vec3], tris: &[[u32; 3]], raw: Option<&[V
             }
         }
         if round < MOVE {
+            for i in 0..pos.len() {
+                if hit[i] {
+                    nrm[i] = normal(pos[i]);
+                }
+            }
             continue;
         }
         let mut around = vec![[0.0f32; 3]; pos.len()];
@@ -358,17 +369,18 @@ fn shade_far(l: &Layout, far: &mut Mesh) {
     let u = l.unit;
     let (ec, er, _) = l.eye;
     let p: Vec<Vec3> = far.positions().iter().map(|&p| scale(p, 1.0 / u)).collect();
-    let mut n: Vec<Vec3> = map_n(p.len(), |i| {
-        let c = [if p[i][0] < 0.0 { -ec[0] } else { ec[0] }, ec[1], ec[2]];
-        let d = sub(p[i], c);
+    let normal = |p: Vec3| {
+        let c = [if p[0] < 0.0 { -ec[0] } else { ec[0] }, ec[1], ec[2]];
+        let d = sub(p, c);
         if (dot(d, d).sqrt() - er).abs() < 0.04 * er {
             normalize(d)
         } else {
-            l.field.normal(p[i], 2.0 * NORMAL_STEP)
+            l.field.normal(p, 2.0 * NORMAL_STEP)
         }
-    });
+    };
+    let mut n: Vec<Vec3> = map_n(p.len(), |i| normal(p[i]));
     let mut p = p;
-    settle(&mut p, &mut n, &far.to_triangles(), None);
+    settle(&mut p, &mut n, &far.to_triangles(), None, normal);
     for (d, p) in far.positions_mut().iter_mut().zip(&p) {
         *d = scale(*p, u);
     }
@@ -559,7 +571,8 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             row[trunk[i - 1]] += lost * (1.0 - f);
             row[trunk[i]] += lost * f;
         }
-        (row, lost + hair > 0.02)
+        // Where a leg leaves the trunk, or weight was moved.
+        (row, lost + hair > 0.002 || (chest < 0.05 && limb[0].min(limb[1]) < 0.08))
     });
     let (mut w, mut border): (Vec<Vec<f32>>, Vec<bool>) = cut.into_iter().unzip();
     let mut near: Vec<Vec<u32>> = vec![Vec::new(); heat.len()];
