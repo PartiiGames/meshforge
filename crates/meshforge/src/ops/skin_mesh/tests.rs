@@ -6,7 +6,7 @@ fn params(points: Vec<Point3>, edges: Option<Vec<[u32; 2]>>, radius: f32) -> Ski
         points,
         edges,
         radius,
-        radii: None,
+        ..Default::default()
     }
 }
 
@@ -30,7 +30,7 @@ fn build(p: &SkinParams) -> SkinMeshOutput {
 #[test]
 fn a_straight_tube() {
     let o = build(&params(vec![[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], None, 0.25));
-    assert_eq!(o.mesh.num_faces(), 10);
+    assert_eq!(o.mesh.num_faces(), 4 * 4 + 2);
     assert!(o.narrowed.is_empty());
     // A box 0.5 x 0.5, 2 long: it ends at the points, as in Blender.
     assert!((signed_volume(&o.mesh) - 0.25 * 2.0).abs() < 1e-5);
@@ -51,7 +51,8 @@ fn a_point_is_a_cube_and_a_ring_closes() {
     let edges = (0..n).map(|i| [i, (i + 1) % n]).collect();
     let o = build(&params(pts, Some(edges), 0.1));
     assert_eq!(o.mesh.euler_characteristic(), 0);
-    assert_eq!(o.mesh.num_faces(), 28);
+    // Each edge is 0.87 or longer and 0.2 wide.
+    assert!(o.mesh.num_faces() >= 28 * 4, "{}", o.mesh.num_faces());
 }
 
 #[test]
@@ -138,4 +139,19 @@ fn refuses_bad_skeletons() {
     let mut q = p(vec![[0, 1]]);
     q.radii = Some(vec![0.1]);
     bad(q, "radii", "one radius per point");
+}
+
+#[test]
+fn one_face_per_side_without_even() {
+    let mut p = params(vec![[0.0; 3], [0.0, 0.0, 9.0], [0.0, 3.0, 12.0]], None, 0.1);
+    p.even = false;
+    assert_eq!(build(&p).mesh.num_faces(), 10);
+    p.even = true;
+    let o = build(&p);
+    assert_eq!(o.mesh.num_faces() as u64, 4 * (45 + 21) + 2);
+    // Weights: along an edge its parent's joint alone.
+    let w = o.mesh.skin_weights().unwrap();
+    let v = o.mesh.vertices().find(|&v| (o.mesh.position(v)[2] - 5.0).abs() < 0.11).unwrap();
+    assert_eq!(w.get(v.index()).len(), 1);
+    assert_eq!(w.get(v.index())[0].bone, 0);
 }

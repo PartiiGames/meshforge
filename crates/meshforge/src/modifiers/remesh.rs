@@ -72,6 +72,10 @@ pub struct DecimateParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub preserve_seams: Option<bool>,
+    /// Also bound the largest error, as the `decimate` op does: several
+    /// times slower, for a final result (default false).
+    #[cfg_attr(feature = "command", serde(default))]
+    pub guard: bool,
 }
 
 type Check = Result<(), (&'static str, String)>;
@@ -185,6 +189,7 @@ pub(super) fn decimate_stage(p: &DecimateParams, m: &mut Mesh) -> Result<Modifie
         lock_boundary: p.lock_boundary,
         keep_shells: p.keep_shells,
         preserve_seams: p.preserve_seams.unwrap_or(true),
+        hausdorff_guard: p.guard,
         ..Default::default()
     };
     let r = decimate(m, target, &o).map_err(|e| e.to_string())?;

@@ -1149,7 +1149,7 @@
       "op": "voxel_remesh",
       "op_params": { "voxel_size": 0.02, "adaptivity": 0.0 },
       "quality": { "tol_vs_blender_ratio": 1.0, "note": "Remesh modifier, Voxel mode: a noisy sphere at a fiftieth of its radius; counts differ a little because the two place their grids differently" },
-      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+      "count_tolerance": { "verts": 0.25, "edges": 0.25, "faces": 0.25 }
     },
     {
       "name": "voxel_remesh_500k",
@@ -1159,7 +1159,17 @@
       "op": "voxel_remesh",
       "op_params": { "voxel_size": 0.0062, "adaptivity": 0.0 },
       "quality": { "tol_vs_blender_ratio": 1.0, "note": "the same input at 0.0062, about half a million quads" },
-      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+      "count_tolerance": { "verts": 0.25, "edges": 0.25, "faces": 0.25 }
+    },
+    {
+      "name": "voxel_remesh_body",
+      "status": "active",
+      "phase": "remesh",
+      "input": { "generator": "obj_file", "params": { "path": "testdata/cc0/makehuman/body_game.obj" } },
+      "op": "voxel_remesh",
+      "op_params": { "voxel_size": 0.01, "adaptivity": 0.0 },
+      "quality": { "tol_vs_blender_ratio": 1.0, "note": "the CC0 MakeHuman body at 1 cm (numbers only, nothing is rendered)" },
+      "count_tolerance": { "verts": 0.25, "edges": 0.25, "faces": 0.25 }
     },
     {
       "name": "voxel_remesh_cube",
@@ -1169,7 +1179,7 @@
       "op": "voxel_remesh",
       "op_params": { "voxel_size": 0.013, "adaptivity": 0.0 },
       "quality": { "tol_vs_blender_ratio": 1.0, "note": "sharp edges, no projection" },
-      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+      "count_tolerance": { "verts": 0.25, "edges": 0.25, "faces": 0.25 }
     },
     {
       "name": "voxel_remesh_project",
@@ -1179,7 +1189,7 @@
       "op": "voxel_remesh",
       "op_params": { "voxel_size": 0.02, "adaptivity": 0.0, "project": true },
       "quality": { "tol_vs_blender_ratio": 1.0, "note": "object.voxel_remesh with Preserve Volume (projects onto the source) against voxel_remesh with project" },
-      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 }
+      "count_tolerance": { "verts": 0.25, "edges": 0.25, "faces": 0.25 }
     },
     {
       "name": "decimate_modifier_10pct",

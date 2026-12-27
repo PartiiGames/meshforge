@@ -3415,6 +3415,9 @@ pub enum Command {
         /// One radius per point, instead of `radius`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radii: Option<Vec<f32>>,
+        /// Cut the tubes into about square faces (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        even: Option<bool>,
         /// Also create this skeleton, a joint per point (`point_<i>`), and
         /// weight the mesh to it.
         #[serde(default, skip_serializing_if = "Option::is_none")]

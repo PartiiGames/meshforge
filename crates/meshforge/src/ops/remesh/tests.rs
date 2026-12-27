@@ -44,14 +44,14 @@ fn cube_keeps_its_volume_and_place() {
     assert!(o.faces().all(|f| o.face_degree(f) == 4));
     assert_eq!(o.euler_characteristic(), 2);
     let v = signed_volume(&o);
-    assert!((v - 1.0).abs() < 0.035, "{v}");
+    assert!((v - 1.0).abs() < 1e-3, "{v}");
     let b = o.bounding_box().unwrap();
     for a in 0..3 {
         assert!((b.min[a] + 0.5).abs() < 1e-4 && (b.max[a] - 0.5).abs() < 1e-4, "{b:?}");
     }
-    let want = predict_voxel_faces(&m, 0.1);
-    assert_eq!(want, 600);
-    assert_eq!(o.num_faces(), 600);
+    // 11 layers of nodes a side: sharp edges and corners.
+    assert_eq!(o.num_faces(), 726);
+    assert_eq!(predict_voxel_faces(&m, 0.1), 726);
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn sphere_is_close_to_its_source() {
     }
     let n = o.num_faces() as f64;
     let p = predict_voxel_faces(&m, h) as f64;
-    assert!((n / p - 1.0).abs() < 0.03, "{n} faces, predicted {p}");
+    assert!((0.9..=1.0).contains(&(n / p)), "{n} faces, predicted {p}");
 }
 
 /// Grid nodes exactly on faces, edges and corners of the source.
@@ -119,7 +119,7 @@ fn open_input_is_closed() {
     let (o, r) = remesh(&m, 0.1);
     assert_eq!(r.closed_loops, 1);
     let v = signed_volume(&o);
-    assert!((v - 1.0).abs() < 0.035, "{v}");
+    assert!((v - 1.0).abs() < 1e-3, "{v}");
     // A flat sheet has no volume.
     let g = Mesh::grid(4, 4, 1.0, 1.0);
     let e = voxel_remesh(&g, &VoxelRemeshOptions::new(0.1)).unwrap_err();
@@ -141,7 +141,7 @@ fn unwelded_seams_are_not_holes() {
     assert_eq!(m.boundary_loops().len(), 6);
     let (o, r) = remesh(&m, 0.1);
     assert_eq!(r.closed_loops, 0);
-    assert_eq!(o.num_faces(), 600);
+    assert_eq!(o.num_faces(), 726);
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn limits_and_bad_options() {
     let Err(VoxelRemeshError::TooManyFaces { faces, voxel_size, .. }) = run(&|o| o.max_faces = Some(100)) else {
         panic!("not refused");
     };
-    assert_eq!(faces, 600);
+    assert_eq!(faces, 726);
     let n = run(&|o| {
         o.voxel_size = voxel_size;
         o.max_faces = Some(100);
@@ -274,12 +274,20 @@ fn limits_and_bad_options() {
         panic!("{e:?}");
     };
     assert!((6e-5..7e-5).contains(&min_voxel_size), "{min_voxel_size}");
-    // A box smaller than a voxel, between nodes.
-    let tiny = Mesh::cube(0.01);
-    assert_eq!(
-        voxel_remesh(&tiny, &VoxelRemeshOptions::new(1.0)),
-        Err(VoxelRemeshError::Empty { open_loops: 0 })
-    );
+    // A box and a plank thinner than a voxel keep their size.
+    for size in [[0.01, 0.01, 0.01], [2.0, 0.03, 3.0]] {
+        let mut m = Mesh::cube(1.0);
+        for p in m.positions_mut() {
+            for a in 0..3 {
+                p[a] *= size[a];
+            }
+        }
+        let (o, _) = remesh(&m, 1.0);
+        let b = o.bounding_box().unwrap().size();
+        for a in 0..3 {
+            assert!((b[a] - size[a]).abs() < 1e-4, "{b:?}");
+        }
+    }
 }
 
 /// Noise surfaces, random triangle soup and thin diagonal sheets: always
@@ -346,5 +354,5 @@ fn far_from_the_origin() {
     let m = moved(&Mesh::cube(1.0), [4000.0, -4000.0, 1000.0]);
     let (o, _) = remesh(&m, 0.1);
     assert_eq!(o.euler_characteristic(), 2);
-    assert!((o.num_faces() as i64 - 600).abs() < 150);
+    assert_eq!(o.num_faces(), 726);
 }

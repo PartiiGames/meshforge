@@ -62,6 +62,30 @@ pub struct SkinParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub radii: Option<Vec<f32>>,
+    /// Cut each tube along its length into about square faces, as Blender
+    /// does (default true). False: one long face per side and edge.
+    #[cfg_attr(feature = "command", serde(default = "yes"))]
+    pub even: bool,
+}
+
+impl Default for SkinParams {
+    fn default() -> Self {
+        SkinParams {
+            points: Vec::new(),
+            edges: None,
+            radius: 0.25,
+            radii: None,
+            even: true,
+        }
+    }
+}
+
+/// Most faces along one tube.
+const MAX_CUTS: f32 = 256.0;
+
+#[cfg(feature = "command")]
+fn yes() -> bool {
+    true
 }
 
 #[cfg(feature = "command")]
@@ -116,6 +140,15 @@ impl SkinParams {
 
     fn radius_of(&self, i: usize) -> f32 {
         self.radii.as_ref().map_or(self.radius, |r| r[i])
+    }
+
+    /// Faces along edge `[a, b]`'s tube when it is `len` long.
+    fn cuts(&self, [a, b]: [u32; 2], len: f32) -> usize {
+        if !self.even {
+            return 1;
+        }
+        let width = self.radius_of(a as usize) + self.radius_of(b as usize);
+        libm::roundf(len / width).clamp(1.0, MAX_CUTS) as usize
     }
 
     /// Checks the skeleton, naming the bad field.
@@ -184,14 +217,24 @@ impl SkinParams {
     }
 }
 
-/// Most faces [`skin_mesh`] makes: 4 per edge, and per point a hull of 4
-/// corners per edge there (or its caps).
+/// Most faces [`skin_mesh`] makes: 4 per cut of each edge, and per point a
+/// hull of 4 corners per edge there (or its caps). 0 for bad parameters.
 pub fn predict_skin_faces(p: &SkinParams) -> u64 {
-    let e = p.edges.as_ref().map_or(p.points.len().saturating_sub(1), Vec::len) as u64;
+    if p.validate().is_err() {
+        return 0;
+    }
+    let edges = p.edge_list();
+    let e = edges.len() as u64;
+    let tubes: u64 = edges
+        .iter()
+        .map(|&[a, b]| {
+            let d = sub(p.points[a as usize], p.points[b as usize]);
+            4 * p.cuts([a, b], length(d)) as u64
+        })
+        .sum();
     // A hull of 4k corners has 8k - 4 triangles, 2k of them inside the
     // tube ends; summed over the points, k adds to 2e. A cube has 6.
-    e.saturating_mul(16)
-        .saturating_add((p.points.len() as u64).saturating_mul(6))
+    tubes + 12 * e + 6 * p.points.len() as u64
 }
 
 /// `x` turned by the smallest rotation taking unit `a` to unit `b`.
@@ -321,7 +364,7 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
                 let q = corners(d, u, r);
                 let lo = b.ring(sub(c, scale(d, r)), q, own);
                 let hi = b.ring(add(c, scale(d, r)), q, own);
-                tube(&mut b.faces, lo, hi, 0);
+                tube(&mut b.faces, lo, hi);
                 b.faces.push(vec![lo[3], lo[2], lo[1], lo[0]]);
                 b.faces.push(hi.to_vec());
             }
@@ -366,7 +409,7 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
             }
         }
     }
-    for r in &rings {
+    for (r, &[a, z]) in rings.iter().zip(&edges) {
         // Join the corners that face each other best.
         let centre = |q: &[u32; 4]| {
             let s = q.iter().fold([0.0; 3], |s, &v| add(s, b.pos[v as usize]));
@@ -386,7 +429,26 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
                 best = (s, x);
             }
         }
-        tube(&mut b.faces, r[0], r[1], best.0);
+        // Rings in between belong to the bone along the edge.
+        let last: [u32; 4] = std::array::from_fn(|k| r[1][(k + best.0) % 4]);
+        let ends = [r[0], last].map(|q| q.map(|v| b.pos[v as usize]));
+        let cuts = p.cuts([a, z], length(sub(cb, ca)));
+        let mut from = r[0];
+        for i in 1..cuts {
+            let t = i as f32 / cuts as f32;
+            let w = if parent[z as usize] == a {
+                [(a, 1.0), (z, 0.0)]
+            } else if parent[a as usize] == z {
+                [(z, 1.0), (a, 0.0)]
+            } else {
+                [(a, 1.0 - t), (z, t)]
+            };
+            let q = std::array::from_fn(|k| add(scale(ends[0][k], 1.0 - t), scale(ends[1][k], t)));
+            let q = b.ring([0.0; 3], q, w);
+            tube(&mut b.faces, from, q);
+            from = q;
+        }
+        tube(&mut b.faces, from, last);
     }
     let (mut mesh, report) = Mesh::from_polygons_with_report(&b.pos, &b.faces)
         .map_err(|e| err("points", format!("the skin could not be built: {e}")))?;
@@ -429,11 +491,11 @@ fn about_edge(q: [u32; 4], reversed: usize) -> [u32; 4] {
 }
 
 /// Four quads from ring `a` to ring `z`, both counter-clockwise about the
-/// way from `a` to `z`; corner `k` meets corner `k + s`.
-fn tube(faces: &mut Vec<Vec<u32>>, a: [u32; 4], z: [u32; 4], s: usize) {
+/// way from `a` to `z`.
+fn tube(faces: &mut Vec<Vec<u32>>, a: [u32; 4], z: [u32; 4]) {
     for k in 0..4 {
         let j = (k + 1) % 4;
-        faces.push(vec![a[k], a[j], z[(j + s) % 4], z[(k + s) % 4]]);
+        faces.push(vec![a[k], a[j], z[j], z[k]]);
     }
 }
 

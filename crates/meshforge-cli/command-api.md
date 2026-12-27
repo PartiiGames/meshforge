@@ -717,16 +717,17 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 
 Rebuilds the object as an even grid of quads over the same volume (Blender's
 Voxel Remesh): the surface is sampled on a grid of `voxel_size`, the quads'
-approximate edge length. One clean skin comes out, whatever went in, for
+approximate edge length (it is adjusted a little along each axis, by up to
+half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
 sculpts, kitbashed parts and generated meshes: closed, manifold and facing
 outwards. Every vertex and face gets a new id.
 
 - `voxel_size` (required, > 0). A fiftieth of the object's size is a good
-  start; halving it makes four times the faces. Parts thinner than a voxel
-  can break up or vanish. Without `project`, sharp edges get a bevel about
-  a voxel wide.
+  start; halving it makes four times the faces. Details thinner than a voxel
+  can break up or vanish. Sharp edges stay sharp on the sides of the
+  bounding box; elsewhere they can get a bevel up to a voxel wide.
 - `project` (false) then moves every vertex onto the old surface (its
-  nearest point), so detail smaller than a voxel shows better.
+  nearest point), for a closer fit on coarse grids.
 - `adaptivity` (0, in 0..=1) then simplifies flat areas into triangles,
   with up to that many voxels of error.
 - Overlapping and self-intersecting parts become their union; parts wholly
@@ -756,7 +757,8 @@ Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
 chain through the points in order) and half the tube's width: `radius`
 (0.25) for all points or `radii`, one per point. Ends get a flat cap at
 the point, bends one mitred ring, and points with three or more
-edges a closed joint of mostly quads. `subdivide` (or a live `subdivide`
+edges a closed joint of mostly quads. The tubes are cut along their length
+into about square faces; `even: false` leaves one long face per side. `subdivide` (or a live `subdivide`
 modifier) makes it smooth: a quick base mesh for a creature or a tree.
 
 With `skeleton: "name"` it also creates that skeleton, a joint `point_<i>`
@@ -992,8 +994,8 @@ optional `"enabled"` (default true):
 | `shrinkwrap` | `target` (another object); `mode` (`nearest`, `project`, `nearest_vertex`), `snap` (`on_surface`), `offset` (0); project only: `axis` (each vertex's normal), `positive` (true), `negative` (false), `cull` (`off`), `invert_cull` (false), `limit` (0: none) |
 | `wireframe` | `thickness` (0.02); `offset` (0), `even_thickness` (true), `relative_thickness` (false), `replace_original` (true), `boundary` (false) |
 | `remesh` | `voxel_size` (required); `adaptivity` (0), `project` (false) |
-| `decimate` | exactly one of `ratio`, `triangles`, `error`; `feature_angle` (none), `lock_boundary` (false), `keep_shells` (false), `preserve_seams` (true) |
-| `skin` | `points` (required); `edges` (a chain), `radius` (0.25), `radii` (one per point) |
+| `decimate` | exactly one of `ratio`, `triangles`, `error`; `feature_angle` (none), `lock_boundary` (false), `keep_shells` (false), `preserve_seams` (true), `guard` (false) |
+| `skin` | `points` (required); `edges` (a chain), `radius` (0.25), `radii` (one per point), `even` (true) |
 | `simple_deform` | `mode` (`twist`, `bend`, `taper`, `stretch`); `angle_deg` (45; twist, bend) or `factor` (0.785398; taper, stretch), `axis` (`x`), `limits` ([0,1]), `origin` ([0,0,0]), `origin_rotate_deg` ([0,0,0]), `lock` ([]; taper, stretch) |
 | `lattice` | `resolution` ([2,2,2], 2..=64 each), `interpolation` (`bspline`; `linear`, `catmull_rom`, `cardinal`), `bounds_min`/`bounds_max` (the input's bounding box), `points` ([] of `{index:[i,j,k], offset:[x,y,z]}` or `{index, position:[x,y,z]}`), `strength` (1) |
 | `wave` | `height` (0.5), `width` (1.5), `narrowness` (1.5), `speed` (0.25), `time` (0, a frame), `time_offset` (0), `lifetime` (0 = forever), `damping_time` (10), `falloff_radius` (0 = none), `start` ([0,0]), `motion_x`/`motion_y` (true), `cyclic` (true), `along_normals` (false), `normal_axes` (["x","y","z"]) |
@@ -1145,7 +1147,9 @@ the mesh or an earlier modifier changes, so mirror, remesh and decimate can
 stack while the cage stays editable. `skin` adds its tubes to the faces it
 gets (a separate shell; follow it with `remesh` to merge them) and makes no
 skeleton. A remesh over the face limit leaves its input as it was and
-reports the error on its stage. `decimate` gives the same mesh as the op.
+reports the error on its stage. `decimate`
+leaves out the op's bound on the largest error, which costs several times
+the rest; `guard: true` turns it on for the op's exact result.
 
 A `wireframe` modifier turns every face edge into a thin four-sided strut,
 as Blender's Wireframe modifier: each vertex gets two shell vertices on its

@@ -30,12 +30,12 @@ fn voxel_remesh_and_undo() {
     ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"c","size":1}));
     let r = ok(&mut s, json!({"op":"voxel_remesh","object":"c","voxel_size":0.1,"reply":"full"}));
     assert!(r["warnings"].to_string().contains("uv_unwrap") || r["warnings"].is_null(), "{r}");
-    assert_eq!(faces(&s, "c"), 600);
+    assert_eq!(faces(&s, "c"), 726);
     assert!(s.object("c").unwrap().mesh.boundary_loops().is_empty());
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(faces(&s, "c"), 6);
     ok(&mut s, json!({"op":"redo"}));
-    assert_eq!(faces(&s, "c"), 600);
+    assert_eq!(faces(&s, "c"), 726);
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn skin_stage_joins_the_input() {
     ok(
         &mut s,
         json!({"op":"set_modifiers","object":"c","modifiers":[
-            {"type":"skin","points":[[0,0,0],[0,1,0],[1,2,0]],"radius":0.1},
+            {"type":"skin","points":[[0,0,0],[0,1,0],[1,2,0]],"radius":0.1,"even":false},
             {"type":"subdivide","levels":1}
         ]}),
     );

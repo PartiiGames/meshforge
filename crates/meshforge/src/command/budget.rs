@@ -1102,10 +1102,11 @@ impl Session {
                 edges,
                 radius,
                 radii,
+                even,
                 ..
             } => Some(
                 Prediction::new_object(crate::ops::predict_skin_faces(
-                    &super::remesh_cmd::skin_params(points, edges, *radius, radii),
+                    &super::remesh_cmd::skin_params(points, edges, *radius, radii, *even),
                 ))
                 .field("points")
                 .hint("use fewer points and edges"),

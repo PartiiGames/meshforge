@@ -14,12 +14,14 @@ pub(super) fn skin_params(
     edges: &Option<Vec<[u32; 2]>>,
     radius: Option<f32>,
     radii: &Option<Vec<f32>>,
+    even: Option<bool>,
 ) -> SkinParams {
     SkinParams {
         points: points.to_vec(),
         edges: edges.clone(),
         radius: radius.unwrap_or(0.25),
         radii: radii.clone(),
+        even: even.unwrap_or(true),
     }
 }
 
@@ -73,6 +75,7 @@ impl Session {
                 edges,
                 radius,
                 radii,
+                even,
                 skeleton,
             } => {
                 if let Some(n) = &name {
@@ -81,7 +84,7 @@ impl Session {
                 if let Some(s) = &skeleton {
                     self.check_new_skeleton("skeleton", s)?;
                 }
-                let p = skin_params(&points, &edges, radius, &radii);
+                let p = skin_params(&points, &edges, radius, &radii, even);
                 let out = skin_mesh(&p, skeleton.is_some())
                     .map_err(|e| CommandError::invalid(e.field, e.reason))?;
                 let name = name.unwrap_or_else(|| self.unique_name("skin"));

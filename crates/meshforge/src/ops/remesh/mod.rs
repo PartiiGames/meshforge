@@ -4,6 +4,11 @@
 //! # Method
 //! 1. **Close** the source on an integer lattice (1/65536 voxel): unwelded
 //!    seams cancel, open borders get a fan to their centre.
+//!    The grid is fitted to the bounding box, so that its sides fall just
+//!    outside a layer of nodes: box-shaped parts keep sharp edges there, a
+//!    symmetric mesh gets a symmetric result, and moving the mesh changes
+//!    nothing. That changes the voxel size along each axis by up to half a
+//!    voxel over the whole length.
 //! 2. **Cross** every grid line with the triangles, exactly.
 //! 3. A grid node is **inside** where the source's winding number is not
 //!    zero, so overlapping and self-intersecting parts become their union
@@ -231,23 +236,36 @@ pub struct VoxelRemeshReport {
 }
 
 /// About how many faces a remesh of `mesh` at `voxel_size` makes: the
-/// surface's projections along x, y and z, in voxels. Close for closed
-/// meshes; walls inside overlapping parts count too, holes do not.
+/// surface's projections along x, y and z, in voxels. Exact for a box and a
+/// little high for round shapes; walls inside overlapping parts count too,
+/// holes do not.
 pub fn predict_voxel_faces(mesh: &Mesh, voxel_size: f32) -> u64 {
-    let s: f64 = mesh
-        .faces()
-        .map(|f| {
-            let n = mesh.face_newell(f);
-            0.5 * (n[0].abs() as f64 + n[1].abs() as f64 + n[2].abs() as f64)
-        })
-        .sum();
     let v = voxel_size as f64;
-    if v > 0.0 && v.is_finite() {
-        // Saturating for absurd sizes; NaN areas give 0.
-        (s / (v * v)).round() as u64
-    } else {
-        0
+    let Some(b) = mesh.bounding_box() else {
+        return 0;
+    };
+    if !(v > 0.0 && v.is_finite()) {
+        return 0;
     }
+    let mut s = [0f64; 3];
+    for f in mesh.faces() {
+        let n = mesh.face_newell(f);
+        for a in 0..3 {
+            s[a] += 0.5 * n[a].abs() as f64;
+        }
+    }
+    // Node layers per length along each axis.
+    let size = b.size();
+    let per: [f64; 3] = std::array::from_fn(|a| {
+        let len = size[a] as f64;
+        if len > 0.0 {
+            ((len / v).round() + 1.0) / len
+        } else {
+            0.0
+        }
+    });
+    // Saturating for absurd sizes; NaN areas give 0.
+    (s[0] * per[1] * per[2] + s[1] * per[0] * per[2] + s[2] * per[0] * per[1]).round() as u64
 }
 
 /// A voxel size `grow` times `v`, rounded up to two digits.
@@ -625,7 +643,7 @@ fn project(s: &Soup, m: &Mesh, surf: &mut cells::Surface) -> Vec<[f32; 3]> {
     let mut pts = m.pos.clone();
     pts.extend(s.q[m.pos.len()..].iter().map(|q| s.point(q.map(|x| x as f64))));
     let bvh = crate::weights::bvh::Bvh::new(&pts, &s.tris);
-    let reach = (1.5 * s.h) as f32;
+    let reach = (1.5 * s.h.iter().fold(0.0f64, |x, &h| h.max(x))) as f32;
     let (pos, tri) = (&surf.pos, &surf.vert_tri);
     let hits = collect(pos.len(), |i| {
         match bvh.closest_point(pos[i], reach * reach) {

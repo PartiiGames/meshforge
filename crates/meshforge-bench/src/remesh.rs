@@ -44,6 +44,7 @@ fn creature(spine: u32, radius: f32) -> SkinParams {
         edges: Some(edges),
         radius,
         radii: Some(radii),
+        even: true,
     }
 }
 
@@ -70,6 +71,7 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
         }),
         "decimate_modifier" => ModifierKind::Decimate(DecimateParams {
             ratio: Some(num(p, "ratio", 0.5)),
+            guard: p.get("guard").and_then(Value::as_bool).unwrap_or(false),
             ..Default::default()
         }),
         "skin" => ModifierKind::Skin(creature(

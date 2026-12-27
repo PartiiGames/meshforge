@@ -14,12 +14,11 @@ use crate::{HalfEdgeId, Mesh};
 use std::collections::HashMap;
 
 pub(super) struct Soup {
-    /// Node 0 of the grid along each axis, in voxels (nodes sit at
-    /// `first + i + 0.5` voxels).
-    pub first: [i64; 3],
+    /// Node 0 of the grid.
+    pub org: [f64; 3],
+    /// Distance between nodes along each axis (see [`fit`]).
+    pub h: [f64; 3],
     pub dims: Dims,
-    /// Voxel size.
-    pub h: f64,
     /// Lattice position per vertex slot, then the cap centres.
     pub q: Vec<[i32; 3]>,
     /// Triangles over `q`; those from `cap0` on close border loops.
@@ -33,8 +32,31 @@ pub(super) struct Soup {
     pub loops: usize,
 }
 
+/// Air around the nodes in the bounding box, on each side.
+const PAD: usize = 2;
+
+/// How far outside the outermost node layers the bounding box's sides lie,
+/// in voxels. Where the surface passes a node this closely, the vertices
+/// beside a sharp edge land on it; half a voxel away they would cut it off.
+const LIP: f64 = 1.0 / 64.0;
+
+/// Fits the grid to an extent of `len` along one axis: the number of voxels
+/// between the outermost node layers inside it, and their size, which is
+/// `h` changed by at most half a voxel over the whole length. The grid
+/// follows the mesh, so moving it does not change the result and a
+/// symmetric mesh gets a symmetric grid.
+pub(super) fn fit(len: f64, h: f64) -> (usize, f64) {
+    let k = (len / h).round();
+    if k < 1.0 {
+        // One layer, in the middle.
+        (0, h)
+    } else {
+        (k as usize, len / (k + 2.0 * LIP))
+    }
+}
+
 impl Soup {
-    /// `None`: the grid would have more than [`MAX_DIM`] nodes along an axis
+    /// `Err`: the grid would have more than [`MAX_DIM`] nodes along an axis
     /// (the largest extent in voxels is returned).
     pub fn new(m: &Mesh, voxel: f32) -> Result<Soup, f64> {
         let h = voxel as f64;
@@ -48,37 +70,37 @@ impl Soup {
             for &v in t {
                 let p = m.pos[v as usize];
                 for a in 0..3 {
-                    let c = p[a] as f64 / h;
+                    let c = p[a] as f64;
                     lo[a] = lo[a].min(c);
                     hi[a] = hi[a].max(c);
                 }
             }
         }
-        let extent = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let len: [f64; 3] = std::array::from_fn(|a| hi[a] - lo[a]);
+        let extent = len.iter().fold(0.0, |x, &l| l.max(x)) / h;
         if extent > (MAX_DIM - 8) as f64 {
             return Err(extent);
         }
-        let mut first = [0i64; 3];
-        let mut dims = [0usize; 3];
-        for a in 0..3 {
-            // One full voxel of air on each side.
-            first[a] = (lo[a] - 0.5).floor() as i64 - 1;
-            dims[a] = ((hi[a] - 0.5).floor() as i64 + 2 - first[a] + 1) as usize;
-        }
-        let org: [f64; 3] = std::array::from_fn(|a| first[a] as f64 + 0.5);
+        let grid = len.map(|l| fit(l, h));
+        let dims = grid.map(|g| g.0 + 1 + 2 * PAD);
+        let h = grid.map(|g| g.1);
+        let org: [f64; 3] = std::array::from_fn(|a| {
+            let inside = grid[a].0 as f64 * h[a];
+            lo[a] + 0.5 * (len[a] - inside) - PAD as f64 * h[a]
+        });
         let mut q: Vec<[i32; 3]> = crate::ops::util::collect(m.pos.len(), |v| {
             if m.v_he[v] == crate::mesh::DEAD {
                 return [0; 3];
             }
             let p = m.pos[v];
             // Vertices without faces may lie outside the grid: `as` clamps.
-            std::array::from_fn(|a| ((p[a] as f64 / h - org[a]) * FRAC as f64).round() as i32)
+            std::array::from_fn(|a| ((p[a] as f64 - org[a]) / h[a] * FRAC as f64).round() as i32)
         });
         let cap0 = tris.len();
         let mut s = Soup {
-            first,
-            dims: Dims(dims),
+            org,
             h,
+            dims: Dims(dims),
             q: Vec::new(),
             tris,
             corners,
@@ -235,7 +257,7 @@ impl Soup {
 
     /// Lattice position (possibly fractional) to model space.
     pub fn point(&self, p: [f64; 3]) -> Point3 {
-        std::array::from_fn(|a| ((p[a] / FRAC as f64 + self.first[a] as f64 + 0.5) * self.h) as f32)
+        std::array::from_fn(|a| (self.org[a] + p[a] / FRAC as f64 * self.h[a]) as f32)
     }
 }
 

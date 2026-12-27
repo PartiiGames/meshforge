@@ -19,7 +19,8 @@ pub struct FaceQuality {
     pub angles: [f64; 4],
     /// Mean difference of a quad corner from 90 degrees (triangle: 60).
     pub angle_error: f64,
-    /// Longest over shortest edge of a face: mean, 95th percentile.
+    /// Longest over shortest edge of a face, at most 100: mean, 95th
+    /// percentile.
     pub aspect: [f64; 2],
 }
 
@@ -50,7 +51,8 @@ impl FaceQuality {
                 error += (x - ideal).abs();
                 angles.push(x);
             }
-            aspect.push(hi / lo.max(1e-300));
+            // Capped: Blender's results can hold edges of no length.
+            aspect.push((hi / lo.max(1e-300)).min(100.0));
         }
         edges.sort_unstable();
         edges.dedup();
