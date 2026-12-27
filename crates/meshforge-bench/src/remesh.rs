@@ -78,12 +78,13 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
         )),
         _ => return None,
     };
+    let op = op.to_string();
     Some((|| {
         let view = crate::deform::eval_view_mode(p)?;
         Ok((
             format!(
-                "meshforge::modifiers::ModifierStack: one {} stage; fresh stack, no cache; {}",
-                kind.type_name(),
+                "meshforge::modifiers::ModifierStack: {} as one live stage; fresh stack, no cache; {}",
+                op,
                 crate::deform::eval_timed(view)
             ),
             Box::new(move |m: Mesh| {
