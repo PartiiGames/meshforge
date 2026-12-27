@@ -2590,8 +2590,8 @@ leaf cards: closed lenses of six triangles cut out by the texture's alpha
 (`alpha_mode` mask), with normals that light the crown as one round shape. A
 pine wears three skirts of drooping sprays a tier, and a palm's fronds have
 their leaflets, cut out the same way. With `textures` false all three are
-bare opaque shapes, with no alpha test (round: @F@ triangles instead of
-1,100; pine: 180 instead of 384; palm: the same 1,188, its fronds plain
+bare opaque shapes, with no alpha test (round: 552 triangles instead of
+990; pine: 180 instead of 384; palm: the same 1,188, its fronds plain
 leaves).
 
 The crown always suits the `leaves` material the tree really gets. If the

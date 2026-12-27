@@ -3716,10 +3716,10 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (steel, metal, leather) |
 | `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, leather, metal, steel) |
 | `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (wood, metal) |
-| `tree` | [2, 4, 2] | `shape` round / cone (or pine) / palm (round), `crowns` 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves`, `coconuts` (palm) (bark, leaves) |
+| `tree` | [2, 4, 2] (palm: [3, 4, 3]) | `shape` round / cone (or pine) / palm (round), `crowns` 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves`, `coconuts` (palm) (bark, leaves) |
 | `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
 | `treasure_chest` | [0.8, 0.55, 0.5], lock on +Z | `open` 0..=110 (0: degrees the lid is turned open) | `body`, `lid` (all of the lid, its bands and hasp too), `bands`, `lock` (wood, metal) |
-| `lantern` | [0.2, 0.36, 0.2] | | `frame`, `panes`, `candle`, `flame`, `handle` (metal, lantern_glass: alpha 0.3, canvas, lamp_light) |
+| `lantern` | [0.2, 0.36, 0.2] | | `frame`, `panes`, `candle`, `flame`, `handle` (metal, lantern_glass: alpha 0.3, canvas, flame: emissive) |
 | `boat` | [1.3, 0.65, 3.2], bow at +Z | | `hull`, `gunwales`, `seats`, `oars` (wood, wood_dark) |
 | `market_stall` | [2.2, 2.3, 1.7], counter at +Z | `seed` (0) | `posts`, `counter`, `awning`, `goods` (wood, wood_dark, canvas, canvas_red, fruit, greens) |
 | `well` | [1.6, 2.2, 1.5] | `seed` (0), `segments` (32) | `stones`, `water`, `posts`, `windlass`, `bucket`, `roof` (stone, water, wood, wood_dark, metal, rope, roof) |
@@ -3741,13 +3741,21 @@ builds the same mesh on every platform, a different one another shape with
 the same parts, filling the same size. Scatter a forest by giving each tree
 its own `seed` and `center`.
 
-A round tree's crown is a dark leafy clump inside a shell of leaf cards:
-closed lenses of six triangles cut out by the texture's alpha (`alpha_mode`
-mask), with normals that light the crown as one round shape. A pine wears
-three skirts of drooping sprays a tier, cut out the same way. With
-`textures` false both are the bare opaque shapes, with no alpha test (round:
-552 triangles instead of 864; pine: 180 instead of 384). A palm's fronds are
-solid leaves in both looks (1,034).
+A round tree's crown is a few overlapping leafy clumps, each in a shell of
+leaf cards: closed lenses of six triangles cut out by the texture's alpha
+(`alpha_mode` mask), with normals that light the crown as one round shape. A
+pine wears three skirts of drooping sprays a tier, and a palm's fronds have
+their leaflets, cut out the same way. With `textures` false all three are
+bare opaque shapes, with no alpha test (round: 552 triangles instead of
+990; pine: 180 instead of 384; palm: the same 1,188, its fronds plain
+leaves).
+
+The crown always suits the `leaves` material the tree really gets. If the
+session has a `leaves` material already, it is reused as it is: one that
+still shows the cut-out leaf atlas gives leaf cards, any other (a flat one,
+your own) solid clumps, whatever `textures` says; a warning tells when that
+is not what was asked for. A session with no room for the atlas gets solid
+clumps too.
 
 A treasure chest's lid turns about its hinge line: along x at the back,
 `y` = 0.56 of the height, `z` = -depth / 2 from the base centre. Build it
@@ -3761,8 +3769,15 @@ brick, roof, wall, glass, leather, cork and bark, and one 512 px atlas for
 leaves. They are session images named `asset_<preset>_<map>`, made once and
 used by every later asset; a GLB holds each one once. The pictures are
 neutral, so the material's `color` tints them: `set_material` with a new
-`color` recolours a textured prop, and `"clear_textures":["base_color"]` drops the
-picture. Boards also carry a little tone and shading as vertex colours.
+`color` recolours a textured prop. The pictures' mean is 0.65 (linear), and
+vertex colours add a little tone and shading (0.7 to 1), so the prop looks
+darker than the colour you give: divide it by 0.65 to get it back (channels
+stop at 1, so nothing gets lighter than a light grey). For an exact or a
+white colour drop the picture too: `"color":[1,1,1],
+"clear_textures":["base_color"]`; the soft shading stays. With no shading at
+all: build with `"textures":false`. An image that has an `asset_...` name but
+shows something else is left alone: the asset's own is then called
+`asset_..._2`.
 `"textures":false` gives flat colours: no images and no vertex colours. It
 applies to the materials this call creates; a material that exists is
 reused as it is.
