@@ -127,7 +127,8 @@ pub(super) fn lids(l: &Layout, f: &Face) -> Lids {
                 _ => skin.normal(p, 0.0045),
             };
             if j >= 2 {
-                out.ao[i] = openness(&skin, p, out.nrm[i]);
+                // As open as the skin below, so that they match where they meet.
+                out.ao[i] = openness(&skin, sub(p, scale(out.nrm[i], skin.eval(p))), out.nrm[i]);
             }
             if (1..7).contains(&j) {
                 out.rim[i] = w - line;

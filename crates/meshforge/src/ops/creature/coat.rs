@@ -176,7 +176,12 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     // The second colour.
     let muzzle = step(l.muzzle[0] - 0.02, l.muzzle[0] + 0.06, h[2]) * on_head;
     let low_face = step(0.030, -0.012, h[1] + 0.05 * wob) * step(0.02, 0.08, h[2]) * on_head;
-    let front = step(0.25, 0.75, n[2]) * step(0.95, 0.55, t) * torso * step(0.30, 0.42, p[2]);
+    let front = if l.species == Species::Dog {
+        // A bib with a clear edge, none of it on the legs.
+        step(0.44, 0.54, n[2] + 0.25 * wob) * step(1.0, 0.9, t) * torso * step(0.25, 0.30, p[2]) * step(l.elbow_y - 0.01, l.elbow_y + 0.02, p[1] + 0.05 * wob)
+    } else {
+        step(0.25, 0.75, n[2]) * step(0.95, 0.55, t) * torso * step(0.30, 0.42, p[2])
+    };
     let m = match c.pattern {
         CoatPattern::Solid => 0.0,
         CoatPattern::Belly => {

@@ -149,8 +149,8 @@ const DOG: Table = Table {
         eye: ([0.058, 0.064, 0.160], 0.0345),
         gaze: 22.0,
         face: Some(FaceTable {
-            open: [0.88, 0.60, 0.62],
-            tilt: 9.0,
+            open: [0.88, 0.68, 0.62],
+            tilt: 20.0,
             lid: 1.15,
             line: [0.10, 0.035],
             iris: [0.76, 0.47],
@@ -762,7 +762,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         prims.push(blob([b[0] - 0.012, b[1] - 0.012, b[2] - 0.002], r, 0.045, true));
     }
     let ear = prims.len();
-    prims.push(Prim::sweep(&ear_st, side, 0.6, 0.8, 0.018 * hs, true));
+    prims.push(Prim::sweep(&ear_st, side, if shape == EarShape::Floppy { 0.3 } else { 0.6 }, 0.8, 0.018 * hs, true));
 
     // Mane: a crest with locks that fall to both sides, and a forelock.
     // Uneven lengths give it a ragged edge.
