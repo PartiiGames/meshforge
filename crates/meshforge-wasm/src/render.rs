@@ -587,10 +587,20 @@ mod tests {
             let sampler = &doc["samplers"][t["sampler"].as_u64().unwrap() as usize];
             json!([file, im["uri"], im["mimeType"], im["name"], sampler])
         };
-        let prims = doc["meshes"][0]["primitives"].as_array().unwrap();
-        assert_eq!(groups.len(), prims.len() * 3, "{object}: one group per primitive");
+        // The export lists materials as they first appear, the groups by
+        // session material: pair them by name.
+        let mut left: Vec<&Value> =
+            doc["meshes"][0]["primitives"].as_array().unwrap().iter().collect();
+        assert_eq!(groups.len(), left.len() * 3, "{object}: one group per primitive");
+        let of = |p: &Value| &doc["materials"][p["material"].as_u64().unwrap() as usize]["name"];
+        let mut prims = Vec::new();
+        for g in groups.chunks(3) {
+            let name = &mats[g[2] as usize]["name"];
+            let i = left.iter().position(|p| of(p) == name);
+            prims.push(left.remove(i.unwrap_or_else(|| panic!("{object}: no primitive {name}"))));
+        }
         let mut keys = Vec::new();
-        for (g, p) in groups.chunks(3).zip(prims) {
+        for (g, p) in groups.chunks(3).zip(&prims) {
             let m = &mats[g[2] as usize];
             let gltf = &m["gltf"];
             let want = &doc["materials"][p["material"].as_u64().unwrap() as usize];
