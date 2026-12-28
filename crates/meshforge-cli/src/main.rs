@@ -1203,12 +1203,15 @@ fn real_main() -> ExitCode {
             } else {
                 print_stdout(&out.text);
             }
+            // Said once is enough, whatever fails from here on.
+            wall::answer(None);
             ExitCode::from(code)
         }
         Err(e) => {
             if json_mode {
                 print_stdout(&format!("{}\n", e.to_json()));
             }
+            wall::answer(None);
             eprintln!("{e}");
             ExitCode::from(e.exit.code())
         }

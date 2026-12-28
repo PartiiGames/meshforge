@@ -1122,18 +1122,21 @@ fn make_stops_at_its_limits() {
 }
 
 /// Within every limit known beforehand, but not within 900 MB: two spheres
-/// of 193,600 faces, kept as they were at every step.
+/// of 193,600 faces, kept as they were at every step, and a big light bake.
 fn hungry() -> Value {
     let mut c = Vec::new();
     for n in ["a", "b"] {
         c.push(json!({"op":"create_primitive","kind":"uv_sphere","name":n,"radius":0.5,"segments":440,"rings":440,"center":[0,0.5,0]}));
     }
-    for i in 0..12 {
+    for i in 0..11 {
         for n in ["a", "b"] {
             c.push(json!({"op":"transform","object":n,"target":"object","translate":[0,0.001,0]}));
             c.push(json!({"op":"checkpoint","name":format!("{n}{i}")}));
         }
     }
+    c.push(cube("c", [1.0; 3], [3.0, 0.5, 0.0]));
+    c.push(json!({"op":"uv_lightmap","object":"c"}));
+    c.push(json!({"op":"bake_lightmap","objects":["c"],"size":2048,"samples":2,"bounces":1,"denoise":4,"lights":[{"type":"sun","direction":[0.3,0.5,-1]}]}));
     json!({ "commands": c })
 }
 
