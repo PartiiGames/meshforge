@@ -515,8 +515,152 @@ fn a_deleted_animal_leaves_nothing_behind() {
     ok(&mut s, json!({"op":"keyframe","action":"walk","object":"box","time":0,"transform":{"translation":[0,1,0]}}));
     let r = ok(&mut s, json!({"op":"delete_object","object":"rex"}));
     let w = r["warnings"].to_string();
-    assert!(w.contains("'idle'") && !w.contains("'walk'"), "{r}");
+    assert!(w.contains("clips 'idle' and its joint keys in 'walk';"), "{r}");
     assert_eq!(count(&s), (1, 0, 1));
+}
+
+/// The names of the skeletons and of the actions in the session.
+fn rigs_and_clips(s: &Session) -> (Vec<&str>, Vec<&str>) {
+    (
+        s.skeletons.iter().map(|k| k.name.as_str()).collect(),
+        s.actions.iter().map(|a| a.name.as_str()).collect(),
+    )
+}
+
+fn turn_head(action: &str, rig: &str, joint: &str) -> Value {
+    json!({"op":"keyframe","action":action,"skeleton":rig,"time":0,"joints":{joint:{"euler":[20,0,0]}}})
+}
+
+/// A skeleton the user made and bound the animal to is not the animal's.
+#[test]
+fn a_deleted_animal_leaves_the_users_skeleton() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    ok(&mut s, json!({"op":"create_skeleton","name":"my_rig","joints":[{"name":"low","head":[0,0,0]},{"name":"high","parent":"low","head":[0,0.3,0],"tail":[0,0.6,0]}]}));
+    ok(&mut s, turn_head("dance", "my_rig", "high"));
+    ok(&mut s, json!({"op":"auto_weights","objects":["rex"],"skeleton":"my_rig"}));
+    assert_eq!(s.object("rex").unwrap().skeleton.as_deref(), Some("my_rig"));
+    let dance = s.actions.iter().find(|a| a.name == "dance").unwrap().clone();
+    let r = ok(&mut s, json!({"op":"delete_object","object":"rex"}));
+    // What the animal brought is used by nothing any more, and goes.
+    assert_eq!(rigs_and_clips(&s), (vec!["my_rig"], vec!["dance"]), "{r}");
+    assert_eq!(s.actions[0], dance);
+    assert_eq!(r["deleted_objects"], json!(["rex", "rex_far"]), "{r}");
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'rex_rig'") && !w.contains("my_rig") && !w.contains("dance"), "{r}");
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(rigs_and_clips(&s), (vec!["rex_rig", "my_rig"], vec!["idle", "walk", "dance"]));
+}
+
+/// A clip the user made or changed stays, with the skeleton it moves.
+#[test]
+fn a_deleted_animal_leaves_the_users_clips() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    let hop = json!({"op":"keyframe","action":"walk","object":"rex","time":0,"transform":{"translation":[0,0.1,0]}});
+    // (what the user does, the clips that stay)
+    for (does, stay) in [
+        (vec![turn_head("wag", "rex_rig", "tail.1")], vec!["wag"]),
+        (vec![turn_head("walk", "rex_rig", "head")], vec!["walk"]),
+        (vec![turn_head("idle", "rex_rig", "head"), turn_head("wag", "rex_rig", "tail.1")], vec!["idle", "wag"]),
+        (vec![hop], vec!["walk"]),
+        // A clip of the same name, made anew.
+        (vec![json!({"op":"delete_action","action":"walk"}), turn_head("walk", "rex_rig", "head")], vec!["walk"]),
+        // A size and a place of its own do not change its clips.
+        (vec![json!({"op":"set_transform","object":"rex","translate":[1,0,0],"scale":2})], vec![]),
+    ] {
+        for c in &does {
+            ok(&mut s, c.clone());
+        }
+        let r = ok(&mut s, json!({"op":"delete_object","object":"rex"}));
+        let rigs = if stay.is_empty() { vec![] } else { vec!["rex_rig"] };
+        assert_eq!(rigs_and_clips(&s), (rigs, stay.clone()), "{does:?}: {r}");
+        assert!(s.objects().is_empty(), "{r}");
+        let why = r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).find(|w| w.contains("stays, with"));
+        assert_eq!(why.is_some(), !stay.is_empty(), "{r}");
+        for c in &stay {
+            assert!(why.unwrap().contains(&format!("'{c}'")) && why.unwrap().contains("'rex_rig'"), "{r}");
+            let a = s.actions.iter().find(|a| a.name == *c).unwrap();
+            assert!(a.channels.iter().any(|c| matches!(c.target, anim_cmd::NamedTarget::Joint { .. })), "{c} keeps its joint keys");
+        }
+        ok(&mut s, json!({"op":"undo","steps":does.len() + 1}));
+        assert_eq!(rigs_and_clips(&s), (vec!["rex_rig"], vec!["idle", "walk"]));
+    }
+    // The same for a copy, whose clips have other names.
+    ok(&mut s, json!({"op":"duplicate","object":"rex","name":"bo"}));
+    ok(&mut s, turn_head("walk.1", "bo_rig", "head"));
+    ok(&mut s, json!({"op":"delete_object","object":"bo"}));
+    assert_eq!(rigs_and_clips(&s), (vec!["rex_rig", "bo_rig"], vec!["idle", "walk", "walk.1"]));
+}
+
+/// Two animals on one skeleton: it stays until the last one goes.
+#[test]
+fn a_deleted_animal_leaves_a_skeleton_another_one_uses() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    ok(&mut s, json!({"op":"duplicate","object":"rex","name":"bo"}));
+    ok(&mut s, json!({"op":"transfer_weights","from":"rex","object":"bo"}));
+    let all = (vec!["rex_rig", "bo_rig"], vec!["idle", "walk", "idle.1", "walk.1"]);
+    assert_eq!(rigs_and_clips(&s), all);
+    // The one that walks on the other's skeleton: only its own things go.
+    let r = ok(&mut s, json!({"op":"delete_object","object":"bo"}));
+    assert_eq!(r["deleted_objects"], json!(["bo", "bo_far"]), "{r}");
+    assert_eq!(rigs_and_clips(&s), (vec!["rex_rig"], vec!["idle", "walk"]), "{r}");
+    ok(&mut s, json!({"op":"undo"}));
+    // The one whose skeleton both use.
+    let was = walked(&mut s, "bo", "walk");
+    let r = ok(&mut s, json!({"op":"delete_object","object":"rex"}));
+    assert_eq!(r["deleted_objects"], json!(["rex", "rex_far"]), "{r}");
+    assert_eq!(rigs_and_clips(&s), all, "{r}");
+    assert!(walked(&mut s, "bo", "walk") == was, "bo walks as before");
+}
+
+/// Checkpoints and redo hold everything a delete or a join of an animal
+/// changes.
+#[test]
+fn a_deleted_or_joined_animal_restores_and_redoes() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"collar","size":0.1,"center":[0,0.5,0.2]}));
+    ok(&mut s, json!({"op":"transfer_weights","from":"rex","object":"collar"}));
+    ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+    // All of it: objects and what they are, skeletons, clips.
+    let state = |s: &Session| {
+        let objects: Vec<_> = s.objects().iter().map(|o| (o.name.clone(), o.mesh.positions().to_vec(), o.skeleton.clone(), o.hidden, o.creature.clone())).collect();
+        let rigs: Vec<_> = s.skeletons.iter().map(|k| (k.name.clone(), k.skeleton.clone())).collect();
+        (objects, rigs, s.actions.clone())
+    };
+    let was = state(&s);
+    for (does, animal) in [
+        (vec![json!({"op":"delete_object","object":"collar"}), json!({"op":"delete_object","object":"rex"})], None),
+        (vec![json!({"op":"join","objects":["rex","collar"]})], Some("rex")),
+        (vec![json!({"op":"join","objects":["rex","collar"],"name":"both"})], Some("both")),
+    ] {
+        for c in &does {
+            ok(&mut s, c.clone());
+        }
+        let done = state(&s);
+        assert!(done != was, "{does:?}");
+        let is_animal = |s: &Session| {
+            for o in ["rex", "both"] {
+                assert_eq!(s.creature_report(o, &[o]).is_some(), animal == Some(o), "{o} after {does:?}");
+            }
+        };
+        is_animal(&s);
+        ok(&mut s, json!({"op":"undo","steps":does.len()}));
+        assert!(state(&s) == was, "undo of {does:?}");
+        ok(&mut s, json!({"op":"redo","steps":does.len()}));
+        assert!(state(&s) == done, "redo of {does:?}");
+        is_animal(&s);
+        ok(&mut s, json!({"op":"restore","name":"cp"}));
+        assert!(state(&s) == was, "restore after {does:?}");
+        assert!(s.creature_report("rex", &["rex"]).unwrap()["walk_speed_mps"].as_f64().unwrap() > 0.0);
+        // The restore is one step of its own.
+        ok(&mut s, json!({"op":"undo"}));
+        assert!(state(&s) == done, "undo of the restore after {does:?}");
+        ok(&mut s, json!({"op":"undo","steps":does.len()}));
+        assert!(state(&s) == was);
+    }
 }
 
 /// The walking speed is that of the walk the animal was made with.

@@ -1681,8 +1681,10 @@ still see hidden objects.
 ```
 
 Its transform and shape-key channels go with it (see `keyframe`). An `animal`
-also takes its far version, skeleton and clips along, unless something else
-uses them. Undo restores all of it.
+also takes along the far version, skeleton and clips it was made with, unless
+something else uses them. What you made stays: a skeleton you bound the animal
+to, and an action you added for its skeleton or a clip of its own you changed,
+both with that skeleton; a warning says so. Undo restores all of it.
 
 ### select
 
@@ -4241,7 +4243,8 @@ clips and far version, so it walks the same way in its new place. An even
 `scale` also scales `height_m` and `walk_speed_mps` (the reply's `creature`
 has the new ones); a stretch or mirror is refused. `duplicate` makes a second
 animal. The far version always has the animal's parent, transform and
-collections.
+collections. It goes by its name: a mesh of your own under that name, on the
+same skeleton, counts as the far version (moved, copied and deleted with it).
 
 If simplifying stops above the triangle counts here, or the legs cannot
 reach the ground where the walk needs them, a warning says that too.

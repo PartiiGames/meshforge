@@ -3,6 +3,7 @@
 //! image, the skeleton, the clips, and a hidden far version.
 
 use super::anim_cmd::NamedTarget;
+use super::scene_cmd::quoted;
 use super::types::{Command, CommandError, CommandResult};
 use super::{Saved, Session, SessionObject};
 use serde::Serialize;
@@ -38,9 +39,10 @@ pub struct CreatureInfo {
     /// Speed at which the walk's feet stay put, metres per second; `None`
     /// in a reply when the walk is no longer the one it was made with.
     pub walk_speed_mps: Option<f32>,
-    /// The walk's keys as they were made (see [`Session::walk_keys`]).
+    /// The keys of each of `clips` as they were made (see
+    /// [`Session::clip_keys`]).
     #[serde(skip)]
-    pub(crate) walk_keys: u64,
+    pub(crate) clip_keys: Vec<u64>,
 }
 
 /// An animal's clips as a file with one animal names them, in the order of
@@ -152,7 +154,7 @@ impl Session {
             materials: 1,
             texture_px: TEXTURE_PX,
             height_m: out.height,
-            walk_keys: self.walk_keys(&skel, clips.get(1)),
+            clip_keys: clips.iter().map(|c| self.clip_keys(&skel, Some(c))).collect(),
             clips,
             walk_speed_mps: Some(out.walk_speed),
         };
@@ -183,9 +185,10 @@ impl Session {
     }
 
     /// Fingerprint of the keys `clip` has for the joints of `rig` (0: none).
-    /// The feet stay put at the animal's walking speed only with the walk it
-    /// was made with, so any other fingerprint means that speed is unknown.
-    fn walk_keys(&self, rig: &str, clip: Option<&String>) -> u64 {
+    /// Another one than when the animal was made means that somebody changed
+    /// the clip: it is theirs now, and with a changed walk the speed at which
+    /// the feet stay put is unknown.
+    fn clip_keys(&self, rig: &str, clip: Option<&String>) -> u64 {
         let Some(a) = self.actions.iter().find(|a| Some(&a.name) == clip) else {
             return 0;
         };
@@ -213,7 +216,7 @@ impl Session {
     /// The walking speed, while the walk is the one the animal was made with.
     fn walk_speed(&self, c: &CreatureInfo) -> Option<f32> {
         c.walk_speed_mps
-            .filter(|_| self.walk_keys(&c.skeleton, c.clips.get(1)) == c.walk_keys)
+            .filter(|_| c.clip_keys.get(1) == Some(&self.clip_keys(&c.skeleton, c.clips.get(1))))
     }
 
     /// What a reply says about the animal `i`.
@@ -225,15 +228,21 @@ impl Session {
         })
     }
 
-    /// After `delete_object` of an animal: its far version, skeleton and
-    /// clips go too, as far as nothing else uses them.
+    /// After `delete_object` of an animal: the far version, skeleton and
+    /// clips it was made with go too, as far as nothing else uses them.
+    /// Nothing a user made goes: not a skeleton it was bound to later, not a
+    /// clip made or changed for its skeleton, and not the skeleton then.
     pub(super) fn delete_animal(&mut self, tx: &mut Vec<Saved>, gone: &SessionObject, res: &mut CommandResult) {
-        let (Some(info), Some(rig)) = (&gone.creature, &gone.skeleton) else {
-            return;
-        };
-        let mut names = vec![gone.name.clone()];
+        let Some(info) = &gone.creature else { return };
+        // The skeleton it was made with. It may be bound to another by now
+        // (`auto_weights`), and that one is not the animal's.
+        let rig = &info.skeleton;
+        let mut names = vec![&gone.name];
         let mut went = Vec::new();
-        let far = self.find(&info.far_object).filter(|&k| self.objects[k].skeleton == gone.skeleton);
+        let far = self.find(&info.far_object).filter(|&k| {
+            let on = &self.objects[k].skeleton;
+            on.as_ref() == Some(rig) || (on.is_some() && *on == gone.skeleton)
+        });
         if let Some(k) = far {
             let far = self.objects[k].name.clone();
             let child = |o: &SessionObject| o.node().is_some_and(|n| n.parent.as_ref() == Some(&far));
@@ -243,46 +252,74 @@ impl Session {
                 res.deleted_objects.push(far.clone());
                 res.changed_objects.push(far.clone());
                 went.push(format!("far version '{far}'"));
-                names.push(far);
+                names.push(&info.far_object);
             }
         }
+        let mut stays = None;
         let used = self.objects.iter().any(|o| o.skeleton.as_ref() == Some(rig));
         if let Some(at) = self.find_skeleton(rig).filter(|_| !used) {
-            tx.push(Saved::Skeleton {
-                name: rig.clone(),
-                index: at,
-                state: Some(self.skeletons.remove(at).skeleton),
-            });
-            went.push(format!("skeleton '{rig}'"));
+            let on_rig = |t: &NamedTarget| matches!(t, NamedTarget::Joint { skeleton, .. } if skeleton == rig);
             let of_gone = |t: &NamedTarget| match t {
-                NamedTarget::Joint { skeleton, .. } => skeleton == rig,
-                NamedTarget::Object(o) | NamedTarget::ShapeKey { object: o, .. } => names.contains(o),
+                NamedTarget::Joint { .. } => false,
+                NamedTarget::Object(o) | NamedTarget::ShapeKey { object: o, .. } => names.contains(&o),
             };
-            let mut actions = self.actions.clone();
-            let mut clips = Vec::new();
-            actions.retain_mut(|a| {
-                let n = a.channels.len();
-                a.channels.retain(|c| !of_gone(&c.target));
-                let keep = !a.channels.is_empty() || n == 0;
-                if !keep {
-                    clips.push(format!("'{}'", a.name));
+            // Clips that go, clips that only lose the animal's joints (they
+            // move something else too), and clips somebody made or changed.
+            let (mut clips, mut shared, mut theirs) = (Vec::new(), Vec::new(), Vec::new());
+            let mut actions = Vec::with_capacity(self.actions.len());
+            for a in &self.actions {
+                if !a.channels.iter().any(|c| on_rig(&c.target)) {
+                    actions.push(a.clone());
+                    continue;
                 }
-                keep
-            });
+                let made = info.clips.iter().position(|c| *c == a.name);
+                let as_made = made.is_some_and(|k| info.clip_keys.get(k) == Some(&self.clip_keys(rig, Some(&a.name))));
+                if !as_made || a.channels.iter().any(|c| of_gone(&c.target)) {
+                    theirs.push(a.name.clone());
+                    actions.push(a.clone());
+                    continue;
+                }
+                let mut rest = a.clone();
+                rest.channels.retain(|c| !on_rig(&c.target));
+                if rest.channels.is_empty() {
+                    clips.push(a.name.clone());
+                } else {
+                    shared.push(a.name.clone());
+                    actions.push(rest);
+                }
+            }
+            if theirs.is_empty() {
+                tx.push(Saved::Skeleton {
+                    name: rig.clone(),
+                    index: at,
+                    state: Some(self.skeletons.remove(at).skeleton),
+                });
+                went.push(format!("skeleton '{rig}'"));
+            } else {
+                stays = Some(format!(
+                    "the skeleton '{rig}' of the deleted animal '{}' stays, with the actions that move it and were made or changed after the animal: {}",
+                    gone.name,
+                    quoted(&theirs)
+                ));
+            }
             if actions != self.actions {
                 tx.push(Saved::Actions(std::mem::replace(&mut self.actions, actions)));
             }
             if !clips.is_empty() {
-                went.push(format!("clips {}", clips.join(", ")));
+                went.push(format!("clips {}", quoted(&clips)));
+            }
+            if !shared.is_empty() {
+                went.push(format!("joint keys in {}", quoted(&shared)));
             }
         }
-        if !went.is_empty() {
+        if let Some(last) = went.pop() {
+            let all = if went.is_empty() { last } else { format!("{} and its {last}", went.join(", ")) };
             res.warnings.push(format!(
-                "deleted with the animal '{}': its {}; undo brings all of it back",
-                gone.name,
-                went.join(", ")
+                "deleted with the animal '{}': its {all}; undo brings all of it back",
+                gone.name
             ));
         }
+        res.warnings.extend(stays);
     }
 
     /// After a join into the object `new`: with one animal among the parts,

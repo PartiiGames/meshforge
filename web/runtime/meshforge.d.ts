@@ -150,8 +150,8 @@ declare module "meshforge" {
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
-    /** animal: triangles of the animal and of far_object, clips as the session names them (a file with one animal names them idle and walk), and the ground speed the walk is made for. */
-    creature?: { roles_version: string; species: string; spec_version: number; seed: number; skeleton: string; far_object: string; triangles: number; far_triangles: number; materials: number; texture_px: number; height_m: number; clips: string[]; walk_speed_mps: number };
+    /** animal: triangles of the animal and of far_object, clips as the session names them (a file with one animal names them idle and walk), and the ground speed the walk is made for (null once the walk is changed or gone). */
+    creature?: { roles_version: string; species: string; spec_version: number; seed: number; skeleton: string; far_object: string; triangles: number; far_triangles: number; materials: number; texture_px: number; height_m: number; clips: string[]; walk_speed_mps: number | null };
     /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
     hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
     /** hair_fur: the shells object (and the fins object), the layers' alpha cutoffs, triangles [shells, fins], the materials (one per layer, then the fins') and the two textures. */
