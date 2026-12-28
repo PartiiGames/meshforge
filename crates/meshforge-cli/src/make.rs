@@ -2147,10 +2147,9 @@ mod tests {
             }
         }
         all_pass(&cases, |recipe, out| {
-            let (_, m) = made(recipe.clone()).unwrap();
+            let (r, m) = made(recipe.clone()).unwrap();
             // The hubs of the vehicle as the op builds it.
-            let c = parse(recipe.clone()).unwrap().commands;
-            let built = glb_of(json!(c));
+            let built = glb_of(json!(r.commands));
             hubs(&m, |w| at(&built, w), false, &recipe.to_string());
             println!(
                 "{recipe}: {} triangles, far {}, {} bytes",
@@ -2166,8 +2165,7 @@ mod tests {
                 out.push(format!("{recipe}: {} bytes", m.glb.len()));
             }
             // Taken as it was built, not simplified.
-            let parsed = parse(recipe.clone()).unwrap();
-            let own = import(&built_far(&parsed).unwrap(), "m").unwrap();
+            let own = import(&built_far(&r).unwrap(), "m").unwrap();
             if m.reply["far"]["triangles"] != json!(triangles(&own)) {
                 out.push(format!("{recipe}: the far version was simplified"));
             }
@@ -2631,11 +2629,15 @@ mod tests {
             ..RenderOptions::default_preview()
         };
         let mut s = import(&matte(glb), "m").unwrap();
-        let turn = json!({"op":"transform","object":"m","target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
+        let all: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
         (0..8)
             .map(|_| {
-                run::apply_reply(&mut s, &turn).unwrap();
-                let png = render_session(&s, &["m".into()], &opts).unwrap();
+                // Meshes are in scene space: each turns on its own.
+                for o in &all {
+                    let turn = json!({"op":"transform","object":o,"target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
+                    assert_eq!(run::apply_reply(&mut s, &turn).unwrap()["ok"], json!(true));
+                }
+                let png = render_session(&s, &all, &opts).unwrap();
                 let (_, _, texels) = decode_image(&png.bytes).unwrap();
                 texels
                     .iter()
