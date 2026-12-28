@@ -24,6 +24,11 @@ For game code written against rc.1, the short upgrade guide is
   All threads now share one heap there: small models take about half the
   address space (a chair 120 MB, was 240) and no more memory than before.
 
+### Tests
+
+- Session files that the released 0.7.0 saved open as they were
+  (`tests/sessions_070.rs`), as those of 0.6.0 do.
+
 ## [0.7.0] - 2026-12-28
 
 Release notes, with what can break an upgrade:

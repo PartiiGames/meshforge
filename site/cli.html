@@ -242,7 +242,7 @@ returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
 <p><strong>Older files open.</strong> Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; <code>tests/sessions_060.rs</code> checks files that 0.6.0
-wrote). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+wrote). So does every file 0.7.0 could save (<code>tests/sessions_070.rs</code>). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
 later version changed what a command does or refuses, the commands 0.6.0 logged
 replay by its rules: an object's transform keys and skeleton stay where they are when it is
 moved, stretched or deleted, an <code>asset</code> is the prop 0.6.0 built, <code>dissolve</code> and

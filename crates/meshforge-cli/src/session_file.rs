@@ -16,6 +16,13 @@
 //! ran: they replay by its rules (`Session::set_replay_060`), also after
 //! this version has added commands and saved the file. A file without the
 //! field was written by such a version: all of its commands do.
+//!
+//! The commands after those follow the rules of 0.7.0, and nothing in the
+//! file has to say so while no rule has changed since. The first version that
+//! changes one must write how many commands are 0.7.0's or older (say
+//! `log_070`; a file with `log_060` but without it: all of them), and raise
+//! [`VERSION`]: 0.7.0 would open its files, drop the field it does not know
+//! when it saves, and so pass new commands off as old ones.
 
 use crate::error::{read_file, CliError, CliResult};
 use meshforge::command::Session;
