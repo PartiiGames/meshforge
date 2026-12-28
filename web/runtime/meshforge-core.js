@@ -246,31 +246,34 @@ export function createApi(glue, cfg) {
           hint: available.length ? `objects in this session: ${available.join(', ')} (s.objects() lists them)` : 'the session is empty: create an object first, e.g. {"op":"create_primitive","kind":"cube","name":"box"}',
         });
       }
-      const g = d.groups();
-      const groups = [];
-      for (let i = 0; i < g.length; i += 3) groups.push({ start: g[i], count: g[i + 1], material: g[i + 2] });
-      const out = {
-        positions: d.positions(),
-        normals: d.normals(),
-        uvs: d.uvs() ?? null,
-        extraUvs: Array.from({ length: Math.max(0, d.uv_sets() - 1) }, (_, i) => d.uv_set(i + 1)),
-        colors: d.colors() ?? null,
-        tangents: d.tangents() ?? null,
-        indices: d.indices(),
-        triFaces: d.tri_faces(),
-        groups,
-        materials: JSON.parse(d.materials_json()),
-        textures: JSON.parse(d.textures_json()),
-        images: JSON.parse(d.images_json()),
-      };
-      const sent = new Set(have);
-      out.images.forEach((im, i) => {
-        im.bytes = sent.has(im.key) ? null : (d.image_bytes(i) ?? null);
-        sent.add(im.key);
-      });
-      d.free();
-      out.liveImages = s.image_keys();
-      return out;
+      try {
+        const g = d.groups();
+        const groups = [];
+        for (let i = 0; i < g.length; i += 3) groups.push({ start: g[i], count: g[i + 1], material: g[i + 2] });
+        const out = {
+          positions: d.positions(),
+          normals: d.normals(),
+          uvs: d.uvs() ?? null,
+          extraUvs: Array.from({ length: Math.max(0, d.uv_sets() - 1) }, (_, i) => d.uv_set(i + 1)),
+          colors: d.colors() ?? null,
+          tangents: d.tangents() ?? null,
+          indices: d.indices(),
+          triFaces: d.tri_faces(),
+          groups,
+          materials: JSON.parse(d.materials_json()),
+          textures: JSON.parse(d.textures_json()),
+          images: JSON.parse(d.images_json()),
+        };
+        const sent = new Set(have);
+        out.images.forEach((im, i) => {
+          im.bytes = sent.has(im.key) ? null : (d.image_bytes(i) ?? null);
+          sent.add(im.key);
+        });
+        out.liveImages = s.image_keys();
+        return out;
+      } finally {
+        d.free();
+      }
     }
     /** Binary glTF of the named objects (default: every object not hidden with set_visibility; includeHidden: true adds hidden ones). Throws MeshforgeError on failure. */
     exportGlb(names, { normals, angleDeg, applyModifiers, includeHidden } = {}) {
@@ -370,7 +373,16 @@ export function createApi(glue, cfg) {
 // three.js: materials and textures as three's GLTFLoader makes them from the
 // exported glb.
 
-const canDecode = (THREE) => typeof createImageBitmap === 'function' && !!THREE.Texture && !!THREE.Source;
+const NEEDS = [
+  'Texture', 'Source', 'Vector2', 'SRGBColorSpace', 'RepeatWrapping', 'ClampToEdgeWrapping', 'MirroredRepeatWrapping', 'NearestFilter', 'LinearFilter',
+  'NearestMipmapNearestFilter', 'LinearMipmapNearestFilter', 'NearestMipmapLinearFilter', 'LinearMipmapLinearFilter',
+];
+/** Why there are no textures here (then materials are plain, as in 0.6.0), or null. */
+const noTextures = (THREE) => {
+  const missing = NEEDS.filter((k) => THREE[k] === undefined);
+  if (missing.length) return `the THREE you passed has no ${missing.join(', ')}`;
+  return typeof createImageBitmap === 'function' || typeof Image === 'function' ? null : 'images cannot be decoded here (no createImageBitmap)';
+};
 
 /** Decodes an image file as GLTFLoader does: no premultiplied alpha, no colour profile. */
 async function decodeImage({ bytes, uri, mimeType }) {
@@ -381,7 +393,20 @@ async function decodeImage({ bytes, uri, mimeType }) {
     if (!r.ok) throw new Error(`${uri}: HTTP ${r.status}`);
     blob = await r.blob();
   }
-  return createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  try {
+    return await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  } catch (e) {
+    // Older Safari and Firefox lack it, or its options.
+    if (typeof Image !== 'function') throw e;
+    const img = new Image();
+    img.src = URL.createObjectURL(blob);
+    try {
+      await img.decode();
+    } finally {
+      URL.revokeObjectURL(img.src);
+    }
+    return img;
+  }
 }
 
 /**
@@ -510,19 +535,21 @@ const PHYSICAL = {
 
 /**
  * One material of `data`, and a promise when its textures are still being
- * decoded: they are set together once all are (until then it shows its
- * plain colour, or nothing if the texture cuts it out or blends it).
+ * decoded: they are set together once all are. Until then it shows the
+ * pictures of `old`, the material it replaces, or its plain colour, or
+ * nothing if the texture cuts it out or blends it.
  */
-function makeMaterial(THREE, data, m, override = {}) {
+function makeMaterial(THREE, data, m, options, old) {
+  const override = { ...options };
   const linear = (c) => new THREE.Color().setRGB(c[0], c[1], c[2], THREE.LinearSRGBColorSpace);
   const { pbrMetallicRoughness: pbr = {}, extensions: ext = {}, ...g } = m.gltf ?? {};
-  const unlit = !!ext.KHR_materials_unlit;
+  const unlit = ext.KHR_materials_unlit && THREE.MeshBasicMaterial;
   const mode = m.gltf ? (g.alphaMode ?? 'OPAQUE') : m.color[3] < 1 ? 'BLEND' : 'OPAQUE';
   const p = { color: linear(m.color) };
   if (m.color[3] < 1) p.opacity = m.color[3];
   if (mode === 'BLEND') Object.assign(p, { transparent: true, depthWrite: false });
   if (mode === 'MASK') p.alphaTest = g.alphaCutoff ?? 0.5;
-  if (g.doubleSided) p.side = THREE.DoubleSide;
+  if (g.doubleSided && THREE.DoubleSide !== undefined) p.side = THREE.DoubleSide;
   if (data.colors) p.vertexColors = true;
   const slots = [[['map'], pbr.baseColorTexture, true]];
   let Material = THREE.MeshStandardMaterial;
@@ -533,7 +560,7 @@ function makeMaterial(THREE, data, m, override = {}) {
     if (g.emissiveFactor) p.emissive = linear(g.emissiveFactor);
     const strength = ext.KHR_materials_emissive_strength?.emissiveStrength;
     if (strength !== undefined) p.emissiveIntensity = strength;
-    if (g.normalTexture) {
+    if (g.normalTexture && THREE.Vector2) {
       // Without vertex tangents three.js derives them with v pointing up.
       const k = g.normalTexture.scale ?? 1;
       p.normalScale = new THREE.Vector2(k, data.tangents ? k : -k);
@@ -552,7 +579,8 @@ function makeMaterial(THREE, data, m, override = {}) {
       Object.assign(p, PHYSICAL[name](e, linear));
     }
   }
-  const mat = new Material({ ...p, ...override });
+  Object.assign(p, override);
+  const mat = new Material(p);
   mat.name = m.name;
 
   // What the caller sets stays: a slot in `override` gets no texture.
@@ -561,47 +589,75 @@ function makeMaterial(THREE, data, m, override = {}) {
     .filter((s) => s.info && s.props.length);
   const failed = (name, error) => ({ material: m.name, image: name, error });
   if (!wanted.length) return { mat, state: { loaded: 0, failed: [] } };
-  if (!canDecode(THREE)) {
-    const error = fail('not_supported', 'images cannot be decoded here (no createImageBitmap)');
+  const why = noTextures(THREE);
+  if (why) {
+    const error = fail('not_supported', why);
     return { mat, state: { loaded: 0, failed: wanted.map((s) => failed(data.images[data.textures[s.info.index].image].name, error)) } };
   }
   const cache = cacheOf(THREE);
   const uses = wanted.map((s) => ({ ...s, ...cache.acquire(data, s.info, s.srgb) }));
+  const borrowed = []; // textures of `old` shown meanwhile
+  const giveBack = () => {
+    for (const u of uses) u.from = null;
+    for (const e of borrowed.splice(0)) cache.release(e);
+  };
   const release = () => {
     mat.removeEventListener('dispose', release);
+    giveBack();
     for (const u of uses) cache.release(u.entry);
   };
   mat.addEventListener('dispose', release);
+  // Puts `texture` on the material, unless the caller did so meanwhile.
+  const show = (u, texture) => {
+    for (const k of u.props) if (!mat[k] || mat[k] === u.shown) mat[k] = texture;
+    u.shown = texture;
+  };
+  const load = ({ texture, entry }) => {
+    const { source } = entry.image;
+    if (source && texture.source !== source) {
+      texture.source = source;
+      texture.version++; // uploads it; the shared source itself only once
+    }
+    return !!source;
+  };
   const settle = () => {
     const state = { loaded: 0, failed: [] };
-    for (const { props, texture, entry } of uses) {
-      const { source, error, name } = entry.image;
-      if (!source) {
-        state.failed.push(failed(name, error));
-        continue;
-      }
-      if (texture.source !== source) {
-        texture.source = source;
-        texture.version++; // uploads it; the shared source itself only once
-      }
-      for (const k of props) mat[k] ??= texture;
-      state.loaded++;
+    for (const u of uses) {
+      const ok = load(u);
+      if (ok) state.loaded++;
+      else state.failed.push(failed(u.entry.image.name, u.entry.image.error));
+      if (ok || u.shown) show(u, ok ? u.texture : null);
     }
+    giveBack();
     return state;
   };
+  usesOf.set(mat, uses);
   const pending = uses.filter((u) => !u.entry.image.source && !u.entry.image.error);
   if (!pending.length) return { mat, state: settle() };
-  const hide = mode !== 'OPAQUE' && pending.some((u) => u.props[0] === 'map') && !('visible' in override);
-  if (hide) mat.visible = false;
+  const before = usesOf.get(old) ?? [];
+  for (const u of uses) {
+    const o = before.find((x) => x.props[0] === u.props[0]);
+    // What `old` shows: its own texture, or one it borrowed itself.
+    const from = o && (o.entry.image.source ? o : o.from);
+    if (!from) continue;
+    u.from = { entry: from.entry, texture: from.texture };
+    from.entry.users++;
+    borrowed.push(from.entry);
+    show(u, load(u) ? u.texture : from.texture);
+  }
+  // A texture without its picture yet draws as clear black, so a cut-out or
+  // blended material does not show; clones of it get the picture as well.
+  const base = uses.find((u) => u.props[0] === 'map');
+  if (base && !base.shown && (load(base) || p.alphaTest > 0 || p.transparent)) show(base, base.texture);
   const ready = Promise.all(pending.map((u) => u.entry.image.done)).then(() => {
     const state = settle();
-    if (hide) mat.visible = true;
     mat.needsUpdate = true;
     return state;
   });
   return { mat, ready };
 }
 
+const usesOf = new WeakMap(); // material -> its texture uses
 const readiness = new WeakMap(); // mesh -> promise of its latest toThree()
 
 /**
@@ -647,11 +703,12 @@ export function toThree(THREE, data, { mesh, material } = {}) {
   geo.computeBoundingSphere();
   geo.computeBoundingBox();
   // New materials first: textures they share with the old ones stay loaded.
-  const made = data.materials.map((m) => makeMaterial(THREE, data, m, material));
+  const olds = [].concat(mesh?.material ?? []);
+  const made = data.materials.map((m) => makeMaterial(THREE, data, m, material, olds.find((o) => o?.name === m.name)));
   const mats = made.map((x) => x.mat);
   if (mesh) {
     mesh.geometry?.dispose();
-    for (const m of [].concat(mesh.material ?? [])) m?.dispose?.();
+    for (const m of olds) m?.dispose?.();
     mesh.geometry = geo;
     mesh.material = mats;
   } else {
