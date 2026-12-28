@@ -362,7 +362,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             head.to_body([c[0], c[1] + drop, c[2]])
         };
         let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.002, 0.74), (1.0, 0.0, 0.30)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
-        prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.030 * hs, true));
+        prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.045 * hs, true));
     }
     let nose = prims.len();
     let nc = [h.nose.0[0], h.nose.0[1], stretch(h.nose.0[2])];
@@ -408,7 +408,12 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let shape = spec.ear_shape.unwrap_or(h.ear_shape);
     let el = h.ear_len * spec.ear_size;
     let ew = h.ear_width * (0.5 + 0.5 * spec.ear_size);
-    let thick = if shape == EarShape::Floppy { 0.0150 } else if old { 0.0155 } else { 0.0190 };
+    let thick = match (shape == EarShape::Floppy, old) {
+        (true, true) => 0.0150,
+        (false, true) => 0.0155,
+        (true, false) => 0.0135,
+        (false, false) => 0.0160,
+    };
     let (ear_st, side, ear_tip): (Vec<Station>, Vec3, Vec3) = {
         let b = h.ear;
         // Points along the ear, its half width and thickness.
@@ -458,7 +463,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 let at = [-0.22f32, 0.10, 0.45, 0.75, 1.0];
                 (
                     (0..5)
-                        .map(|i| (add(b, scale(up, at[i] * el)), w[i], if old { [1.5, 1.2, 1.0, 0.95, 0.8] } else { [1.5, 1.2, 1.0, 0.85, 0.55] }[i]))
+                        .map(|i| (add(b, scale(up, at[i] * el)), w[i], if old { [1.5, 1.2, 1.0, 0.95, 0.8] } else { [1.5, 1.2, 1.0, 0.90, 0.70] }[i]))
                         .collect(),
                     // The opening faces forward and a little out.
                     head.dir(normalize([0.90, -0.27, -0.42])),

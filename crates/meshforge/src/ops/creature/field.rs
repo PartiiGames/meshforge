@@ -41,7 +41,8 @@ pub(super) enum Shape {
         segs: Vec<SegBox>,
         square: f32,
         cap: f32,
-        /// How far the edges bend across the section, in half widths.
+        /// How far the edges bend across the section, in half widths. A
+        /// bent sweep is a sheet of even thickness.
         cup: f32,
     },
     /// Ellipsoid with orthonormal axes.
@@ -83,6 +84,11 @@ fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32, ends: [bool; 2]) 
         rw = rw.min(0.8 * rv);
     }
     let (u, v) = bent(dot(d, s.side), dot(d, s.n), ru, cup);
+    if cup != 0.0 {
+        // A sheet of even thickness with a round edge: the thin edge of an
+        // ellipse falls between the points of the grid.
+        return quad([(u.abs() - (ru - rv).max(0.0)).max(0.0), v, over], [ru.min(rv), rv, rw], square);
+    }
     quad([u, v, over], [ru, rv, rw], square)
 }
 

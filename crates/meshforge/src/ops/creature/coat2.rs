@@ -50,7 +50,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     let root = l.tail[0][2];
     let tail = l.parts.tail.0;
     let on_tail = if p[2] < root + 0.05 { step(0.03, 0.0, (tail..l.parts.tail.1).map(prim).fold(f32::MAX, f32::min)) * step(root + 0.01, root - 0.04, p[2]) } else { 0.0 };
-    let tail_f = if on_tail > 0.0 { l.field.prims[tail].within(p)[2] } else { 0.0 };
+    let [tail_u, tail_v, tail_f] = if on_tail > 0.0 { l.field.prims[tail].within(p) } else { [0.0; 3] };
     // Distance from the eye, in its radii.
     let (eo, er, _) = l.eye;
     let eye = sub(p, [eo[0] * sx, eo[1], eo[2]]);
@@ -75,8 +75,9 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let low = step(0.004, -0.004, hy - line - 0.020 * wob);
         // A fox keeps its colour along the bridge of the nose.
         let low = if fox { low.max(step(0.030, 0.010, hy) * step(0.10, 0.16, hz) * step(0.80, 0.50, hn[1])) } else { low };
-        let from = if fox { -0.10 } else { 0.0 };
-        low * step(from, from + 0.06, h[2]) * on_head * if dog { step(1.50, 1.62, eye) } else { step(1.25, 1.50, eye) }
+        // The white of a fox's cheeks ends in points.
+        let from = if fox { -0.07 + 0.14 * (noise([hy * 26.0, 3.5, 0.5 + sx], c.seed ^ 27) - 0.5) } else { 0.0 };
+        low * step(from, from + if fox { 0.02 } else { 0.06 }, h[2]) * on_head * if dog { step(1.50, 1.62, eye) } else { step(1.25, 1.50, eye) }
     };
     let blaze = {
         // From the muzzle to a point on the forehead.
@@ -98,7 +99,14 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let top = if p[2] > 0.0 { l.wrist_y } else { l.ankle_y * 0.86 } * k;
         step(top + soft, top - soft, low)
     };
-    let tail_tip = |at: f32| step(at - 0.02, at + 0.02, tail_f + 0.05 * wob + if fox { 0.30 * (noise(scale(q, 26.0), c.seed ^ 23) - 0.5) } else { 0.0 }) * on_tail;
+    // Long points around a brush, each a line along the tail: no islands.
+    let locks = if fox && on_tail > 0.0 {
+        let e = scale([tail_u, tail_v, 0.0], 1.0 / (tail_u * tail_u + tail_v * tail_v).sqrt().max(1e-3));
+        0.26 * (noise(add(scale(e, 2.6), [7.0; 3]), c.seed ^ 23) - 0.5) + 0.10 * (noise(add(scale(e, 6.0), [9.0; 3]), c.seed ^ 26) - 0.5)
+    } else {
+        0.0
+    };
+    let tail_tip = |at: f32| step(at - 0.02, at + 0.02, tail_f + 0.05 * wob + locks) * on_tail;
 
     // The second colour.
     let m = match c.pattern {
@@ -147,7 +155,14 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     let floppy = l.ear_shape == EarShape::Floppy;
     // Ears keep the main colour.
     let m = if c.pattern == CoatPattern::Spots { m } else { m * (1.0 - on_ear) };
-    let mut k = mix(c.c1, c.c2, m * c.amount);
+    // A dog's back is darker, down to a ragged line on the flank.
+    let c1 = if dog && c.pattern == CoatPattern::Belly {
+        let hair = 0.34 * wob + 0.10 * (noise(scale(q, 60.0), c.seed ^ 28) - 0.5);
+        mix(c.c1, scale(c.c1, 0.40), 0.85 * step(0.60, 0.68, t + hair) * step(1.16, 1.04, t + hair) * torso * (1.0 - on_ear))
+    } else {
+        c.c1
+    };
+    let mut k = mix(c1, c.c2, m * c.amount);
     if cat && c.pattern == CoatPattern::Stripes {
         let pale = mix(c.c1, [1.0, 0.97, 0.92], 0.80);
         let ring = 0.55 * step(1.75, 1.35, eye);
@@ -192,7 +207,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
                 k = mix(k, scale(bare, 0.80 + 0.25 * f), inner);
                 strand *= 1.0 - 0.7 * inner;
                 if fox {
-                    k = mix(k, DARK, step(-0.05, -0.55, 0.42 * hn[0] + 0.90 * hn[2]) * step(0.42, 0.58, f + 0.06 * wob) * on_ear);
+                    k = mix(k, DARK, step(0.0, 0.35, v) * step(0.42, 0.58, f + 0.06 * wob) * on_ear);
                 }
             }
         }
@@ -230,7 +245,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
 pub(super) fn lid_color(k: Rgb, rim: f32, up: f32) -> Rgb {
     let upper = step(0.10, 0.50, up);
     // The upper lid is a little darker up to the fold above it.
-    let k = scale(k, 1.0 - upper * (0.16 * step(0.24, 0.16, rim) + 0.22 * step(0.060, 0.015, (rim - 0.19).abs())));
+    let k = scale(k, 1.0 - upper * (0.14 * step(0.24, 0.16, rim) + 0.14 * step(0.060, 0.015, (rim - 0.19).abs())));
     mix(k, [0.075, 0.050, 0.045], step(0.018, -0.018, rim))
 }
 
