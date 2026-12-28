@@ -30,10 +30,12 @@ For game code written against rc.1, the short upgrade guide is
   warning (`unchecked_caps`); separate loops are not checked against each
   other, so parts that overlap still get overlapping caps; and with
   `threshold` 0 a plane through existing vertices can still leave loops
-  open or faces unsplit, with a warning. The check costs time on long
-  concave outlines: a whole cut with a cap of 1,000 vertices takes about
-  1.5-1.9 ms instead of 0.13 ms, one of 8,000 vertices about 105 ms
-  instead of 1.6 ms (convex caps are not affected).
+  open or faces unsplit, with a warning. The check costs time, most
+  on long concave outlines: a whole cut with a cap of 1,000 vertices takes
+  about 1.2 ms instead of 0.1 ms, one of 8,000 vertices 64-70 ms instead of
+  0.9 ms. With a convex cap a cut takes about 10 % longer, and a sphere of
+  131,072 faces cut with a cap of 612 vertices about 20 % (6.0 ms instead
+  of 5.2 ms).
   `BisectResult` has two new public fields, `loops_into_holes` and
   `unchecked_caps` (breaking for struct literals). The `fill` command is
   unchanged.

@@ -1381,8 +1381,9 @@ fn a_saddle_in_the_plane_gets_a_cap_on_each_side_of_its_vertex() {
         let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &c).unwrap();
         m.validate().unwrap();
         assert_eq!((r.unfilled_loops, r.fill_faces.len()), (0, 2));
-        // The walls below only touch at the vertex.
-        assert_eq!(m.shells().len(), 2);
+        // The walls below hang together at the edges going down from the
+        // vertex, so it stays one part, open only at the bottom.
+        assert_eq!((m.shells().len(), m.boundary_loops().len()), (1, 1));
     }
 }
 
