@@ -5384,8 +5384,9 @@ itself), and those that run into a hole the object already had. Faces not
 split and folds in an object that does not pass through itself happen
 mostly with threshold 0 and a plane through existing vertices, where
 rounding decides on which side a vertex falls. A cap that cannot be
-checked for folds, because the cut has more than about 10,000 vertices in
-concave outlines (all loops together) or edges closer together than
+checked for folds, because its concave outlines are too long (from about
+8,000 to 11,000 vertices on, depending on the shape, all loops together)
+or it has edges closer together than
 rounding, is made with a warning. Rounding grows with the largest
 coordinate, so a tiny shape far from the origin (0.02 wide at height
 10,000, say) can overlap itself unnoticed: move it nearer the origin

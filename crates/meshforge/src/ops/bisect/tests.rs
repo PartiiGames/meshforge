@@ -1303,32 +1303,30 @@ fn saddle(outline: &[[f32; 2]], other_way: bool) -> Option<Mesh> {
     Some(m)
 }
 
-/// Goes from a corner along a line and back, passing the corner again, then
-/// on along the line it came in by.
-const SPIKE_AT_A_CORNER: [[f32; 2]; 10] = [
-    [0.0, 0.0],
-    [-1.0, -1.0],
-    [-3.0, -3.0],
-    [-2.0, -2.0],
-    [0.0, 0.0],
-    [2.0, 2.0],
-    [4.0, 4.0],
-    [4.0, 1.0],
-    [6.0, 6.0],
-    [5.0, 5.0],
+/// Passes (1, 3) twice, and its edge from (1, 4) down to (1, 0) runs through
+/// that point too, under the edge that comes back up to it. Rejoined at the
+/// vertex this stays open; the loops as `walls` has them fill.
+const EDGE_BACK_TO_A_CORNER: [[f32; 2]; 7] = [
+    [4.0, 0.0],
+    [1.0, 3.0],
+    [4.0, 2.0],
+    [1.0, 4.0],
+    [1.0, 0.0],
+    [1.0, 3.0],
+    [0.0, 1.0],
 ];
 
 #[test]
-fn a_spike_without_width_at_a_shared_vertex_does_not_keep_the_cap_open() {
+fn edges_on_each_other_at_a_shared_vertex_do_not_keep_the_cap_open() {
     use crate::ops::fill_loops::fill_loops;
-    let _limit = TimeLimit::new("spike", 60);
-    let (mut m, loops) = walls(&[&SPIKE_AT_A_CORNER]).unwrap();
+    let _limit = TimeLimit::new("edges on each other", 60);
+    let (mut m, loops) = walls(&[&EDGE_BACK_TO_A_CORNER]).unwrap();
     let alone = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
     m.validate().unwrap();
     assert_eq!(alone.unfilled, 0, "{alone:?}");
     // Nor when another part of the mesh has a loop that can't be filled.
     let crossed = [[20.0, 0.0], [24.0, 3.0], [24.0, 0.0], [20.0, 4.0]];
-    let (mut m, loops) = walls(&[&SPIKE_AT_A_CORNER, &crossed]).unwrap();
+    let (mut m, loops) = walls(&[&EDGE_BACK_TO_A_CORNER, &crossed]).unwrap();
     let r = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
     m.validate().unwrap();
     assert_eq!((r.unfilled, r.unchecked), (1, 0), "{r:?}");

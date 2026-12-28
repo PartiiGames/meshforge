@@ -25,8 +25,9 @@ For game code written against rc.1, the short upgrade guide is
   runs into a hole the mesh already had is still left open, but now it is
   counted and warned about too (`loops_into_holes`). A sharp edge at a
   copied vertex is no longer reported as dropped. Limits: a cap that
-  cannot be checked, because the cut has more than about 10,000 vertices in
-  concave outlines (all loops together) or edges closer together than
+  cannot be checked, because its concave outlines are too long
+  (from about 8,000 to 11,000 vertices on, depending on the shape, all
+  loops together) or it has edges closer together than
   rounding, is made with a warning (`unchecked_caps`); rounding grows with
   the largest coordinate, so a tiny shape far from the origin (0.02 wide at
   height 10,000, say) can overlap itself unnoticed; separate loops are not checked against each
