@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 
 # The one place for the limit. Raise it only with a change that is worth the
 # bytes, and say so in CHANGELOG.md.
-MAX_BYTES=21500000
+MAX_BYTES=19000000
 
 BIN=
 case "${1:-}" in
