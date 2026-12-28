@@ -202,13 +202,15 @@ pub enum Operand {
     Unavailable(String),
 }
 
+crate::wire::tagged_enum! {
+tag = "type", remote = "ModifierKind", cfg(feature = "command");
 /// The built-in modifier kinds. On the wire (feature `command`) each is a
 /// JSON object tagged by `"type"`, e.g.
 /// `{"type":"bevel","width":0.02,"segments":3,"angle_deg":30}`.
 #[derive(Clone, Debug)]
 #[cfg_attr(
     feature = "command",
-    derive(serde::Serialize, serde::Deserialize),
+    derive(serde::Serialize),
     serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)
 )]
 pub enum ModifierKind {
@@ -515,6 +517,7 @@ pub enum ModifierKind {
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
+}
 }
 
 impl PartialEq for ModifierKind {
@@ -1998,7 +2001,7 @@ impl<'de> serde::Deserialize<'de> for ModifierEntry {
             Some(serde_json::Value::Bool(b)) => b,
             Some(_) => return Err(D::Error::custom("enabled must be true or false")),
         };
-        let kind = ModifierKind::deserialize(v).map_err(D::Error::custom)?;
+        let kind = crate::wire::from_json::<ModifierKind>(&v).map_err(D::Error::custom)?;
         Ok(ModifierEntry { kind, enabled })
     }
 }

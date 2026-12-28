@@ -128,8 +128,10 @@ pub enum CurvatureModeArg {
     Cavity,
 }
 
+crate::wire::tagged_enum! {
+tag = "type", remote = "LightArg", cfg(feature = "command");
 /// A light for `bake_lightmap` (Cycles / Blender units).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LightArg {
     /// Parallel light (Blender's Sun).
@@ -154,6 +156,7 @@ pub enum LightArg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         color: Option<[f32; 3]>,
     },
+}
 }
 
 /// `bake_lightmap` arguments (after serde).

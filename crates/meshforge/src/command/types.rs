@@ -11,13 +11,15 @@ pub use super::texture_cmd::{
     TextureSlot, WrapArg,
 };
 
+crate::wire::tagged_enum! {
+tag = "op", remote = "Command", cfg(feature = "command");
 /// One command. Serialized with an `"op"` tag in snake_case, e.g.
 /// `{"op":"extrude","object":"a","distance":0.2}`. Unknown fields are
 /// rejected so a misspelled argument is an error, not a silent default.
 ///
 /// Fields named `faces` / `vertices` on edit commands are optional: when
 /// omitted, the object's current selection (from the last `select`) is used.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Adds a new object made from a primitive shape. Kind-specific
@@ -3963,6 +3965,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_hidden: Option<bool>,
     },
+}
 }
 
 /// What `separate` splits off.

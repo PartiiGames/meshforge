@@ -195,9 +195,11 @@ fn d_freq2() -> u32 {
     2
 }
 
+crate::wire::tagged_enum! {
+tag = "type", remote = "Pattern", cfg(feature = "texgen");
 /// One pattern. Serialized with a `"type"` tag, e.g.
 /// `{"type":"noise","scale":6,"detail":5}`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Pattern {
     /// Fractal gradient noise (Blender's Noise / Musgrave textures).
@@ -340,6 +342,7 @@ pub enum Pattern {
         /// The value.
         value: f32,
     },
+}
 }
 
 /// Most cells across the tile per axis.
