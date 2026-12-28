@@ -500,7 +500,8 @@ replay by its rules: an object's transform keys stay where they are when it is
 moved, stretched or deleted, an `asset` is the prop 0.6.0 built, `dissolve` and
 `limited_dissolve` treat open borders as they did, and `import_gltf` is flat.
 (`bisect` is the exception: it follows today's rules, which close some cuts
-that 0.6.0 left open and leave open some caps that overlapped.) Commands you
+that 0.6.0 left open and leave open some caps that overlapped. If a file went
+on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's `log_060` says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
 or by a development build before 0.7.0. The other way round is not promised: an

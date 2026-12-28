@@ -1039,6 +1039,7 @@ impl Session {
     ///   not check, counts as an empty mesh.
     ///
     /// `import_gltf` needs `"keep_nodes":false` for the flat import 0.6.0 had.
+    /// `bisect` with `fill` always follows today's rules.
     /// Undo works across the switch.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_060(&mut self, on: bool) {
