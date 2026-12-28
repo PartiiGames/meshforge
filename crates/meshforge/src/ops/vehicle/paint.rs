@@ -127,6 +127,12 @@ pub(super) fn atlas(l: &Lay) -> Vec<[u8; 4]> {
     lid.extend(corner([w, y + 0.05], [w, y], [w - 0.05, y]).map(|p| px(p[0], p[1])));
     lid.push(px(0.0, y));
     c.seam(at::REAR, &lid, false, 0.005 * k);
+    // The intake below the grille: only the far version shows it, up close a
+    // real one covers it.
+    let y = lerp(l.sill(l.nose()), l.shoulder.at(l.nose()), 0.26);
+    let m = l.front_px([0.0, y, 0.0]);
+    let h = [0.62 * k, 0.026 * k];
+    c.shade(at::FRONT, 0.90, |g| rounded(g, m, h, 0.01 * k));
     // The bonnet ends at the grille: its line meets the headlights.
     let [a, e] = super::tub::bonnet_corner(l);
     c.seam(at::FRONT, &[l.front_px(a), l.front_px(e)], false, 0.005 * k);

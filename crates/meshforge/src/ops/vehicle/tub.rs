@@ -66,6 +66,11 @@ const LOW: u8 = 1;
 const SIDE: u8 = 2;
 const SHOULDER: u8 = 3;
 
+/// The near version's columns of nose and tail, from the middle outwards, that
+/// the far one keeps: grille and lamps end at the same places.
+const FAR_NOSE: [usize; 5] = [0, 2, 4, 6, 7];
+const FAR_TAIL: [usize; 5] = [0, 3, 5, 6, 7];
+
 /// The columns' places.
 struct Cols {
     /// Plan `(x, z)` at the widest line.
@@ -147,10 +152,18 @@ pub(super) fn outs(plan: &[P2]) -> Vec<P2> {
 }
 
 fn cols(l: &Lay) -> Cols {
-    let nose = l.n(7, 4);
+    let nose = l.n(7, FAR_NOSE.len() - 1);
+    let ends = |x: f32, deep: f32, e: f32, keep: [usize; 5]| -> Vec<P2> {
+        let all = quarter(x, deep, e, 7);
+        if l.far {
+            keep.map(|i| all[i]).to_vec()
+        } else {
+            all
+        }
+    };
     let (b, ax) = (l.block, l.s.axle);
     let (zf, zr) = (ax[0] + b, ax[1] - b);
-    let mut plan: Vec<P2> = quarter(l.width(zf), l.nose() - zf, 2.7, nose)
+    let mut plan: Vec<P2> = ends(l.width(zf), l.nose() - zf, 2.7, FAR_NOSE)
         .into_iter()
         .map(|p| [p[0], zf + p[1]])
         .collect();
@@ -171,7 +184,7 @@ fn cols(l: &Lay) -> Cols {
             }
         }
     }
-    let tail: Vec<P2> = quarter(l.width(zr), l.nose() + zr, 3.0, nose)
+    let tail: Vec<P2> = ends(l.width(zr), l.nose() + zr, 3.0, FAR_TAIL)
         .into_iter()
         .rev()
         .skip(1)
@@ -563,9 +576,18 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
                 }
                 v.push(f);
                 if let Some(t) = to {
-                    // Columns count from the middle outwards.
+                    // Columns count from the middle outwards, as up close.
+                    let place = |j: usize| {
+                        let k = j.min(n - 1 - j);
+                        let k = match (l.far, j > n / 2) {
+                            (false, _) => k,
+                            (true, false) => FAR_NOSE[k],
+                            (true, true) => FAR_TAIL[k],
+                        };
+                        k as f32
+                    };
                     let u = |j: usize| {
-                        let s = (j - i[0]) as f32 / (i[1] - i[0]) as f32;
+                        let s = (place(j) - place(i[0])) / (place(i[1]) - place(i[0]));
                         let s = if j > n / 2 { 1.0 - s } else { s };
                         t[0] + 2.0 + s * (t[2] - 4.0)
                     };
@@ -594,10 +616,9 @@ fn features(b: &mut Shell, l: &Lay, c: &Cols, cell: &[Vec<usize>], rows: &[usize
     let vent = given(Mat::Trim, "grille", [0.07, 0.07, 0.075]);
     // Grille and headlights stand side by side, right under the bonnet.
     if l.far {
-        // Painted on, so the front reads the same as up close.
-        for f in pick(b, [5, 7], [0, m - 2], Some(at::VENT)) {
-            b.faces[f].look = vent;
-        }
+        // The intake below it is painted on, see `atlas`.
+        let grille = pick(b, [5, 7], [0, m - 2], Some(at::VENT));
+        b.recess(&grille, 0.045, 0.014, vent, trim("grille", CHROME));
     } else {
         let grille = pick(b, [5, 7], [0, m - 3], Some(at::VENT));
         b.recess(&grille, 0.045, 0.014, vent, trim("grille", CHROME));

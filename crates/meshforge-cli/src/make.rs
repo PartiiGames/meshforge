@@ -2630,10 +2630,12 @@ mod tests {
         };
         let mut s = import(&matte(glb), "m").unwrap();
         let all: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+        // What has a parent turns with it.
+        let top = |n: &&String| s.object(n).unwrap().node().is_none_or(|n| n.parent.is_none());
+        let top: Vec<String> = all.iter().filter(top).cloned().collect();
         (0..8)
             .map(|_| {
-                // Meshes are in scene space: each turns on its own.
-                for o in &all {
+                for o in &top {
                     let turn = json!({"op":"transform","object":o,"target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
                     assert_eq!(run::apply_reply(&mut s, &turn).unwrap()["ok"], json!(true));
                 }
