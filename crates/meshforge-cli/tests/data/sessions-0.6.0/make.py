@@ -5,7 +5,7 @@
 
 Each case is a list of batches, applied one after the other to one session.
 CASE.mfs is what 0.6.0 saved; expected.json holds what 0.6.0 says is in it
-(`info`) and what its GLB export holds. tests/sessions_060.rs opens each file
+(`info`, `query`) and what its GLB export holds, long lists as hashes. tests/sessions_060.rs opens each file
 with the current program and compares. Only our own generated shapes.
 """
 import base64
@@ -161,6 +161,7 @@ def skinned_file():
     return g.b64()
 
 
+INCLUDE = ["faces", "vertices", "tags", "seams", "shading", "modifiers", "bbox"]
 KINDS = ["chair", "table", "stool", "barrel", "crate", "house", "fence", "lamp_post", "staircase",
          "bridge", "potion_bottle", "sword", "axe", "shield", "tree", "rock"]
 OPTIONS = [
@@ -174,6 +175,10 @@ OPTIONS = [
 ]
 RIG = op("create_skeleton", name="rig", joints=[
     {"name": "low", "head": [0, -0.5, 0]}, {"name": "high", "parent": "low", "head": [0, 0, 0], "tail": [0, 0.5, 0]}])
+
+# Seams and sharp marks on the open border and beside it.
+BORDER = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 9], [9, 14], [0, 5]]
+MARKED = [grid("g", 4), op("mark_seam", object="g", edges=[*BORDER, [6, 7]]), op("mark_sharp", object="g", edges=[*BORDER[2:], [20, 21], [7, 12]])]
 
 CASES = {
     # Transform keys and whole-object moves.
@@ -237,6 +242,18 @@ CASES = {
                             [op("transform", object="g", vertices=[2], translate=[0, 0.3, 0])]],
     "dissolve_faces": [[grid("g", 4), op("mark_seam", object="g", edges=[[0, 1], [1, 2]]), op("dissolve", object="g", faces=[0, 1, 4, 5])],
                        [op("dissolve", object="g", edges=[[17, 18]])], [op("extrude", object="g", faces=[2], distance=0.1)], [op("uv_unwrap", object="g")]],
+    # 0.6.0 zeroes corner values along open borders and loses seams there.
+    "dissolve_decimate": [[grid("g", 8), op("displace", object="g", noise={"seed": 7, "amplitude": 0.08, "frequency": 2}), op("dissolve", object="g", faces=[0, 1, 2])],
+                          [op("decimate", object="g", triangles=3)], [op("extrude", object="g", faces=[2], distance=0.1)]],
+    "dissolve_colors": [[grid("g", 4), op("paint_vertex_colors", object="g", color=[1, 0, 0]), op("dissolve", object="g", faces=[0, 1, 2, 3])],
+                        [op("subdivide", object="g")]],
+    "dissolve_from_uv": [[grid("g", 4), op("dissolve", object="g", faces=[0, 1, 2, 3])], [op("mark_seam", object="g", from_uv="uv0")]],
+    "dissolve_marks_faces": [[*MARKED, op("dissolve", object="g", faces=[0, 1, 2, 3])]],
+    "dissolve_marks_edges": [[*MARKED, op("dissolve", object="g", edges=[[1, 6], [8, 13]])]],
+    "dissolve_marks_vertices": [[*MARKED, op("dissolve", object="g", vertices=[6, 18])], [op("dissolve", object="g", vertices=[0, 4, 1])]],
+    "dissolve_marks_limited": [[*MARKED, op("transform", object="g", vertices=[12], translate=[0, 0, 0.3]), op("limited_dissolve", object="g", angle_deg=3)]],
+    "dissolve_uv_layers": [[*MARKED, op("uv_lightmap", object="g"), op("paint_vertex_colors", object="g", gradient={"colors": [[1, 0, 0], [0, 0, 1]], "from": [0, -0.5, 0], "to": [0, 0.5, 0]}),
+                            op("dissolve", object="g", faces=[0, 1, 4, 5])], [op("dissolve", object="g", edges=[[18, 23]])], [op("triangulate", object="g"), op("tris_to_quads", object="g")]],
     "dissolve_limited": [[grid("g", 5), op("transform", object="g", vertices=[12, 13], translate=[0, 0.4, 0]), op("limited_dissolve", object="g", angle_deg=10)],
                          [op("extrude", object="g", distance=0.1)], [op("asset", kind="crate", center=[4, 0, 0]), op("limited_dissolve", object="crate")]],
     "bridge_loops": [[op("create_primitive", kind="cylinder", name="c", segments=8, capped=False), op("create_primitive", kind="cylinder", name="d", segments=8, capped=False, center=[0, 3, 0]),
@@ -250,6 +267,8 @@ CASES = {
                       [op("bake_ao", object="floor", size=16, samples=4, occluders=["head", "hair"], image="ao")]],
     "hair_scene": [[ball("head"), op("uv_lightmap", object="head"), op("hair_generate", object="head", name="hair", count=12, points=3, seed=1),
                     op("check_contacts"), op("hair_interpolate", object="hair", name="more", count=20, points=3)]],
+    "hair_guides": [[ball("head"), op("hair_generate", object="head", name="guides", count=4, points=3, seed=1), op("hair_generate", object="head", name="hair", count=20, points=3, seed=2),
+                     op("hair_clump", object="hair", guides="guides"), op("set_visibility", object="guides", hidden=True)]],
     # Bakes, limits, names, modifiers, history.
     "bakes": [[cube("a"), cube("b", center=[0, 1.2, 0]), op("uv_unwrap", object="a"), op("bake_ao", object="a", size=16, samples=4),
                op("uv_lightmap", object="a"), op("uv_lightmap", object="b"),
@@ -262,6 +281,10 @@ CASES = {
     "modifiers": [[cube("a"), ball("cut", radius=0.6), op("add_modifier", object="a", modifier={"type": "boolean", "with": "cut", "mode": "difference"}),
                    op("add_modifier", object="a", modifier={"type": "mirror", "axis": "x"}), move("cut", translate=[0.3, 0.3, 0.3]), *turn("cut"), move("cut", scale=[1, 2, 1])],
                   [op("duplicate", object="a", name="a2", translate=[3, 0, 0]), op("apply_modifier", object="a", all=True), op("join", objects=["a2", "cut"], name="cut")]],
+    "modifier_stack": [[cube("a"), ball("cut", radius=0.6, center=[0.3, 0.3, 0.3]), op("set_material", object="cut", name="red", color=[0.8, 0.1, 0.1], roughness=0.3),
+                        op("set_modifiers", object="a", modifiers=[{"type": "boolean", "with": "cut", "mode": "difference"}, {"type": "bevel", "width": 0.02, "segments": 2, "angle_deg": 30},
+                                                                   {"type": "mirror", "axis": "x"}, {"type": "array", "count": 2, "offset": [2, 0, 0]}]),
+                        op("set_modifier", object="a", index=1, enabled=False), op("set_visibility", object="cut", hidden=True)]],
     "rigged": [[cube("arm"), op("subdivide", object="arm", levels=2), RIG, op("auto_weights", objects=["arm"], skeleton="rig"),
                 op("keyframe", action="wave", skeleton="rig", time=0, joints={"high": {"euler": [0, 0, 0]}}), op("keyframe", action="wave", skeleton="rig", time=1, joints={"high": {"euler": [60, 0, 0]}})],
                [move("arm", translate=[1, 0, 0], scale=[1, 2, 1])], [cube("floor", size=[9, 0.2, 9], center=[0, -3, 0]), op("place", object="arm", on="floor")],
@@ -269,48 +292,87 @@ CASES = {
 }
 
 
-# ---- what a GLB holds -----------------------------------------------------
+# ---- what is in a session -------------------------------------------------
 
-def r5(x):
-    return round(x, 5) + 0.0
+def fnv(raw):
+    h = 0xCBF29CE484222325
+    for b in raw:
+        h = (h ^ b) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
 
 
-def summary(path):
+def ints(v):
+    """Whole numbers: how many, and a hash."""
+    return {"n": len(v), "hash": fnv(struct.pack("<%dI" % len(v), *v))}
+
+
+def g7(x):
+    return float("%.7g" % x)
+
+
+def floats(v):
+    """Numbers: how many, a hash of their f32 bits, their sum with a fixed
+    weight in -1..1 for each place (what other machines can compare, whose
+    last bits may differ), and the sum of their sizes (its tolerance)."""
+    raw = struct.pack("<%df" % len(v), *v)
+    v = struct.unpack("<%df" % len(v), raw)
+    mixed = sum(x * ((i * 2654435761 & 0xFFFFFFFF) / 2147483648 - 1) for i, x in enumerate(v))
+    return {"n": len(v), "bits": fnv(raw), "sum": g7(mixed), "size": g7(sum(map(abs, v)))}
+
+
+def glb(path):
     raw = open(path, "rb").read()
     n = struct.unpack("<I", raw[12:16])[0]
     d = json.loads(raw[20:20 + n])
     data = raw[28 + n:]
 
-    def floats(i):
-        a = d["accessors"][i]
-        v = d["bufferViews"][a["bufferView"]]
-        k = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]] * a["count"]
-        at = v.get("byteOffset", 0) + a.get("byteOffset", 0)
-        return [r5(x) for x in struct.unpack("<%df" % k, data[at:at + 4 * k])]
+    def view(i):
+        v = d["bufferViews"][i]
+        return data[v.get("byteOffset", 0):][:v["byteLength"]]
 
-    objects = []
-    for node in d["nodes"]:
-        if "mesh" not in node:
-            continue
-        ps = d["meshes"][node["mesh"]]["primitives"]
-        pos = [d["accessors"][p["attributes"]["POSITION"]] for p in ps]
-        tris = sum(d["accessors"][p["indices"]]["count"] // 3 for p in ps if p.get("mode", 4) == 4)
-        # The mean UV of its vertices.
-        uv = [x for p in ps if "TEXCOORD_0" in p["attributes"] for x in floats(p["attributes"]["TEXCOORD_0"])]
-        uv = [r5(sum(c) / len(c)) for c in (uv[0::2], uv[1::2])] if uv else []
-        objects.append({"name": node["name"], "triangles": tris, "uv": uv,
-                        "placed": {k: node[k] for k in ("translation", "rotation", "scale", "matrix", "children") if k in node},
-                        "min": [r5(min(c)) for c in zip(*(p["min"] for p in pos))],
-                        "max": [r5(max(c)) for c in zip(*(p["max"] for p in pos))]})
-    clips = []
-    for a in d.get("animations", []):
-        ch = []
-        for c in a["channels"]:
-            s = a["samplers"][c["sampler"]]
-            ch.append({"node": d["nodes"][c["target"]["node"]]["name"], "path": c["target"]["path"],
-                       "times": floats(s["input"]), "values": floats(s["output"])})
-        clips.append({"name": a["name"], "channels": ch})
-    return {"objects": objects, "clips": clips, "materials": [m.get("name") for m in d.get("materials", [])], "images": len(d.get("images", []))}
+    def acc(i):
+        a = d["accessors"][i]
+        wide = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[a["type"]]
+        c, size = {5121: ("B", 1), 5123: ("H", 2), 5125: ("I", 4), 5126: ("f", 4)}[a["componentType"]]
+        k = wide * a["count"]
+        v = [0] * k
+        if "bufferView" in a:
+            v = list(struct.unpack("<%d%s" % (k, c), view(a["bufferView"])[a.get("byteOffset", 0):][:k * size]))
+        if "sparse" in a:
+            sp = a["sparse"]
+            ic, isize = {5121: ("B", 1), 5123: ("H", 2), 5125: ("I", 4)}[sp["indices"]["componentType"]]
+            at = struct.unpack("<%d%s" % (sp["count"], ic), view(sp["indices"]["bufferView"])[:sp["count"] * isize])
+            to = struct.unpack("<%d%s" % (sp["count"] * wide, c), view(sp["values"]["bufferView"])[:sp["count"] * wide * size])
+            for j, x in enumerate(at):
+                v[x * wide:(x + 1) * wide] = to[j * wide:(j + 1) * wide]
+        return floats(v) if c == "f" else ints(v)
+
+    meshes = []
+    for m in d.get("meshes", []):
+        ps = [{"mode": p.get("mode", 4), "material": p.get("material"), "indices": acc(p["indices"]) if "indices" in p else None,
+               "attributes": {k: acc(i) for k, i in p["attributes"].items()},
+               "targets": [{k: acc(i) for k, i in t.items()} for t in p.get("targets", [])]} for p in m["primitives"]]
+        meshes.append({"name": m.get("name"), "weights": m.get("weights"), "primitives": ps})
+    clips = [{"name": a["name"], "channels": [
+        {"target": c["target"], "interpolation": a["samplers"][c["sampler"]].get("interpolation"), "times": acc(a["samplers"][c["sampler"]]["input"]),
+         "values": acc(a["samplers"][c["sampler"]]["output"])} for c in a["channels"]]} for a in d.get("animations", [])]
+    return {"nodes": d["nodes"], "meshes": meshes, "clips": clips, "materials": d.get("materials", []), "textures": d.get("textures", []),
+            "images": [{"name": i.get("name"), "bits": fnv(view(i["bufferView"]))} for i in d.get("images", [])],
+            "skins": [{"joints": s["joints"], "binds": acc(s["inverseBindMatrices"])} for s in d.get("skins", [])]}
+
+
+def detail(q, selection):
+    """One object's own mesh, from `query`."""
+    out = {"faces": ints([x for f in q["faces"] for x in (f["id"], len(f["vertices"]), *f["vertices"])]),
+           "face_tags": fnv(";".join("%d:%s" % (f["id"], ",".join(f.get("tags", []))) for f in q["faces"]).encode()),
+           "vertices": ints([v["id"] for v in q["vertices"]]), "positions": floats([x for v in q["vertices"] for x in v["position"]])}
+    for k in ("tags", "seams", "shading", "modifiers", "bbox", "cage_bbox", "pose"):
+        if k in q:
+            out[k] = dict(q[k])
+    for k in ("seams", "shading"):
+        out[k]["edges"] = ints([x for e in out[k].get("edges", []) for x in e])
+    out["selection"] = dict(selection, ids=ints(selection["ids"]))
+    return out
 
 
 def main():
@@ -324,7 +386,7 @@ def main():
         if only and name not in only:
             continue
         with tempfile.TemporaryDirectory() as t:
-            mfs, glb = os.path.join(t, name + ".mfs"), os.path.join(t, "o.glb")
+            mfs = os.path.join(t, name + ".mfs")
             for i, b in enumerate(batches):
                 r = subprocess.run([exe, "apply", "-", "--session", mfs], input=json.dumps(b), capture_output=True, text=True, cwd=t)
                 if r.returncode:
@@ -333,14 +395,33 @@ def main():
                     break
             if name in bad:
                 continue
-            info = subprocess.run([exe, "info", mfs], capture_output=True, text=True, check=True, cwd=t)
-            subprocess.run([exe, "apply", "--session", mfs, "-o", glb, "-e", '{"op":"query"}'], capture_output=True, check=True, cwd=t)
-            info = json.loads(info.stdout)
-            objects = [{"name": o["name"], "vertices": o["vertices"], "edges": o["edges"], "faces": o["faces"], "triangles": o["triangles"],
-                        "selected": o["selection"]["count"], **{k: [r5(x) for x in (o["bbox"] or {k: []})[k]] for k in ("min", "max")}}
-                       for o in info["object_details"]]
-            h = info["session"]["history"]
-            expected[name] = {"session": {"objects": objects, "undo": h["undo"], "redo": h["redo"]}, "glb": summary(glb)}
+            def ask(cmds):
+                r = subprocess.run([exe, "apply", "-", "--session", mfs, "--full"], input=json.dumps(cmds), capture_output=True, text=True, check=True, cwd=t)
+                return json.loads(r.stdout)
+
+            all_ = ask([op("query", include=["objects"]), op("query", include=["objects"])])["results"][0]
+            objects = all_["query"]["objects"]
+            info = json.loads(subprocess.run([exe, "info", mfs], capture_output=True, text=True, check=True, cwd=t).stdout)
+            info = {"history": info["session"]["history"], "max_faces": info["session"]["max_faces"], "max_total_faces": info["session"]["max_total_faces"]}
+            meshes = [o["name"] for o in objects if "strands" not in o]
+            two = op("query", include=["objects"])  # (Always a list of results.)
+            sel = ask([two] + [op("query", object=n, include=["selection"]) for n in meshes])["results"][1:]
+            # `query` lists the selected faces if there are any: ask a copy
+            # of the file with nothing selected.
+            own, mfs = mfs, os.path.join(t, "copy.mfs")
+            open(mfs, "w").write(open(own).read())
+            ask([two] + [op("select", object=n, select={"none": True}) for n in meshes])
+            q = ask([two] + [op("query", object=n, limit=10000000, include=INCLUDE) for n in meshes])["results"][1:]
+            mfs = own
+            out = {"info": info, "objects": all_["query"],
+                   "own": {n: detail(x["query"], y["query"]["selection"]) for n, x, y in zip(meshes, q, sel)}}
+            export = op("export_glb", include_hidden=True, max_influences=8, path="o.glb")
+            ask([export, op("query")])
+            out["glb"] = glb(os.path.join(t, "o.glb"))
+            if any(x["query"]["modifiers"]["stack"] for x in q):
+                ask([dict(export, apply_modifiers=False), op("query")])
+                out["cage_glb"] = glb(os.path.join(t, "o.glb"))
+            expected[name] = out
             open(os.path.join(HERE, name + ".mfs"), "w").write(open(mfs).read())
     if bad:
         sys.exit("not made: " + ", ".join(bad))

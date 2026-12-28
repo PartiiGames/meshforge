@@ -5,7 +5,8 @@ use super::types::*;
 use super::{select, Domain, Saved, Session};
 use crate::handles::{FaceId, VertId};
 use crate::ops::{
-    dissolve_edges, dissolve_faces, dissolve_verts_at, limited_dissolve_with, Delimit, DissolveResult,
+    dissolve_edges_as, dissolve_faces_as, dissolve_verts_as, limited_dissolve_as, Delimit,
+    DissolveResult,
 };
 
 fn outcome(r: DissolveResult, what: &str) -> OpOutcome {
@@ -33,6 +34,7 @@ impl Session {
         op: &str,
         cmd: Command,
     ) -> Result<CommandResult, CommandError> {
+        let old = self.as_060();
         match cmd {
             Command::Dissolve {
                 object,
@@ -69,7 +71,7 @@ impl Session {
                         ids.push(h.edge());
                     }
                     return self.run_edit(tx, op, idx, |m| {
-                        Ok(outcome(dissolve_edges(m, &ids), "edges"))
+                        Ok(outcome(dissolve_edges_as(m, &ids, old), "edges"))
                     });
                 }
                 let use_verts = vertices.is_some()
@@ -88,10 +90,8 @@ impl Session {
                         None => o.selection.vertex_ids(&o.mesh),
                     };
                     let vs: Vec<VertId> = vs.into_iter().map(VertId::new).collect();
-                    // 0.6.0 left the vertices on open borders.
-                    let borders = !self.as_060();
                     return self.run_edit(tx, op, idx, |m| {
-                        Ok(outcome(dissolve_verts_at(m, &vs, borders), "vertices"))
+                        Ok(outcome(dissolve_verts_as(m, &vs, old), "vertices"))
                     });
                 }
                 let fs: Vec<FaceId> = self
@@ -100,7 +100,7 @@ impl Session {
                     .map(FaceId::new)
                     .collect();
                 self.run_edit(tx, op, idx, |m| {
-                    Ok(outcome(dissolve_faces(m, &fs), "face groups"))
+                    Ok(outcome(dissolve_faces_as(m, &fs, old), "face groups"))
                 })
             }
             Command::LimitedDissolve {
@@ -130,7 +130,7 @@ impl Session {
                     }
                 }
                 self.run_edit(tx, op, idx, |m| {
-                    let r = limited_dissolve_with(m, a.to_radians(), &keep);
+                    let r = limited_dissolve_as(m, a.to_radians(), &keep, old);
                     Ok(outcome(DissolveResult { skipped: 0, ..r }, "regions"))
                 })
             }

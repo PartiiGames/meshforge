@@ -494,14 +494,15 @@ returns a row per object (see "query" in `docs/command-api.md`).
 **Older files open.** Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; `tests/sessions_060.rs` checks files that 0.6.0
-wrote). Where a later version changed what a command does or refuses, the
+wrote). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a later version changed what a command does or refuses, the
 commands 0.6.0 logged replay by its rules: an object's transform keys stay
 where they are when it is moved, stretched or deleted, an `asset` is the prop
-0.6.0 built, `dissolve` leaves the vertices of open borders, and `import_gltf`
-is flat. Commands you add follow today's rules. The file's `log_060` says how
+0.6.0 built, `dissolve` and `limited_dissolve` treat open borders as they
+did, and `import_gltf` is flat. (`bisect` is the exception: it follows today's
+rules, which close some cuts that 0.6.0 left open and leave open some caps
+that overlapped.) Commands you add follow today's rules. The file's `log_060` says how
 many commands at the start of the log are old ones; a file without it was
-written by 0.6.0 or older. One result differs on purpose: merged faces at an
-open border keep the UVs, seams and sharp marks there, which 0.6.0 lost.
+written by 0.6.0 or older, or by a development build before 0.7.0.
 The other way round is not promised: an older meshforge may not open a file
 that a newer one saved.
 

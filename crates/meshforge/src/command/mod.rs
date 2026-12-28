@@ -1025,14 +1025,16 @@ impl Session {
     /// Runs the following commands by meshforge 0.6.0's rules where later
     /// versions changed what a command does or refuses, until it is turned
     /// off again. For replaying a command log that 0.6.0 (or an older
-    /// version) recorded, so it gives what it gave then:
+    /// version) recorded, so it gives what 0.6.0 gives for it:
     ///
     /// * whole-object moves leave the object's transform keys about the
     ///   scene's origin, and may stretch or mirror an object they turn;
     /// * deleted and joined objects leave their keys behind, for the next
     ///   object of that name;
     /// * `asset` builds the props of 0.6.0, without textures;
-    /// * `dissolve` leaves vertices with three or more edges on open borders;
+    /// * `dissolve` leaves vertices with three or more edges on open borders,
+    ///   and it and `limited_dissolve` lose the corner values (UVs, colours),
+    ///   seams and sharp marks of merged faces along open borders;
     /// * a hair object named as an occluder, or in another field 0.6.0 did
     ///   not check, counts as an empty mesh.
     ///

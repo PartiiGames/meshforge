@@ -10,7 +10,8 @@
 //! and the undo/redo history. `query`, `export_glb` and `list_checkpoints` are not logged (they
 //! change nothing, and replaying an export would rewrite files).
 //!
-//! A file of an older meshforge opens to what it was when saved. `log_060`
+//! A file of meshforge 0.6.0 opens to what it was when saved, one of an older
+//! version to what 0.6.0 opened it to (`bisect` aside). `log_060`
 //! says how many commands at the start of the log meshforge 0.6.0 or older
 //! ran: they replay by its rules (`Session::set_replay_060`), also after
 //! this version has added commands and saved the file. A file without the
@@ -150,7 +151,19 @@ impl SessionFile {
             pin_legacy(cmd);
         }
         let n = sf.log.len();
-        sf.log_060 = v["log_060"].as_u64().map_or(n, |k| n.min(k as usize));
+        sf.log_060 = match v.get("log_060") {
+            None => n,
+            // (More than there are: all of them.)
+            Some(k) => match k.as_u64() {
+                Some(k) => usize::try_from(k).unwrap_or(usize::MAX).min(n),
+                None => {
+                    return Err(CliError::io(format!(
+                        "'{path}': log_060 must be a whole number of commands, not {k}"
+                    ))
+                    .hint("log_060 is written by meshforge: restore the file, or set it to how many commands at the start of the log meshforge 0.6.0 or older ran"))
+                }
+            },
+        };
         for (i, cmd) in sf.log.iter().enumerate() {
             session.set_replay_060(i < sf.log_060);
             let reply: Value =
