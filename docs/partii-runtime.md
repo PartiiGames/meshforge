@@ -567,14 +567,16 @@ once, is decoded once and is shared by all meshes, and an image you replace
 under the same name shows on the next refresh.
 
 ```js
-check(s.apply({ op: "asset", kind: "barrel", name: "barrel", center: [2, 0, 0] }));
-const barrelMesh = meshforge.toThree(THREE, s.meshData("barrel"));
+const props = meshforge.session({ maxFaces: 5000 });
+check(props.apply({ op: "asset", kind: "barrel", name: "barrel", center: [2, 0, 0] }));
+const barrelMesh = meshforge.toThree(THREE, props.meshData("barrel"));
 scene.add(barrelMesh);
 const textures = await meshforge.texturesReady(barrelMesh);
 console.log(textures.loaded > 0, textures.failed.length); // true 0
 
 // Your own material options win over the object's: this one is drawn without pictures.
-const plain = meshforge.toThree(THREE, s.meshData("barrel"), { material: { map: null, vertexColors: false } });
+const plain = meshforge.toThree(THREE, props.meshData("barrel"), { material: { map: null, vertexColors: false } });
+props.free(); // the meshes stay
 ```
 
 Where images cannot be decoded (Node), `toThree` still works, without

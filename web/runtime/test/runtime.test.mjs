@@ -275,18 +275,27 @@ test('meshData: textures, vertex colours and image files, each file sent once', 
   s.free();
 });
 
+test('generate_texture runs in the browser build', () => {
+  const s = meshforge.session();
+  must(s.apply({ op: 'create_primitive', kind: 'cube', name: 'box' }));
+  const r = must(s.apply({ op: 'generate_texture', name: 'w', preset: 'wood', size: 64, object: 'box' }));
+  assert.equal(r.result.texture.images.length, 3);
+  assert.equal(s.meshData('box').images.length, 3);
+  s.free();
+});
+
 test('toThree without a DOM: plain colours, no exception', async () => {
   assert.equal(typeof globalThis.createImageBitmap, 'undefined');
   const THREE = mockThree();
   const s = texturedBox();
   const m = meshforge.toThree(THREE, s.meshData('box'));
   const p = m.material[0].p;
-  assert.equal(p.alphaTest, 0.3);
+  assert.equal(p.alphaTest, Math.fround(0.3));
   assert.equal(p.side, THREE.DoubleSide);
   assert.equal(p.vertexColors, true);
   assert.equal(p.emissiveIntensity, 2);
   assert.deepEqual([p.normalScale.x, p.normalScale.y], [0.5, -0.5]);
-  assert.equal(p.aoMapIntensity, 0.4);
+  assert.equal(p.aoMapIntensity, Math.fround(0.4));
   assert.equal(m.geometry.attrs.color.size, 4);
   assert.equal(m.material[0].map, undefined);
   assert.notEqual(m.material[0].visible, false);

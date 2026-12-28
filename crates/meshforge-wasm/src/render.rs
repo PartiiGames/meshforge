@@ -659,7 +659,7 @@ mod tests {
             keys
         };
         let tree = all(r#"{"op":"asset","kind":"tree","name":"t"}"#);
-        has(&tree, &["baseColorTexture", "alphaMode", "doubleSided", "COLOR_0"]);
+        has(&tree, &["baseColorTexture", "normalTexture", "alphaMode", "COLOR_0"]);
         let barrel = all(r#"{"op":"asset","kind":"barrel","name":"b"}"#);
         has(&barrel, &["baseColorTexture", "TEXCOORD_0"]);
         let car = all(r#"{"op":"vehicle","name":"car"}"#);

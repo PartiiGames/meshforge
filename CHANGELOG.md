@@ -33,6 +33,9 @@ For game code written against rc.1, the short upgrade guide is
     draws without pictures and vertex colours.
   - For library users: `io::gltf::surface` (what the exporter writes for a
     mesh's surface and materials) and `Session::export_materials` are public.
+- **Fixed: `generate_texture` stopped the browser runtime** (a wasm trap; the
+  session was unusable afterwards), since 0.5.0: it read a clock browsers'
+  wasm doesn't have. Its result's `ms` is 0 there.
 - **`animal`: a four-legged animal in one call** (`ops::creature`): a dog
   with shape dials, ear shapes, coat colours and seven
   patterns. One smooth skinned body (at most 9,600 triangles) with one

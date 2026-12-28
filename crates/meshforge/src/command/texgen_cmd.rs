@@ -326,6 +326,8 @@ mod imp {
                 ));
             }
             let seamless = !tri && r.seamless().map_err(tex_err)?;
+            // Browsers' wasm has no clock in std: `now` traps there.
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             let t0 = std::time::Instant::now();
             let mut coverage = None;
             let maps = if let Some(surf) = &surf {
@@ -354,7 +356,10 @@ mod imp {
                 pngs.push(("normal", png::encode_normal(n).map_err(png_err)?));
             }
             pngs.push(("orm", png::encode_orm(&maps).map_err(png_err)?));
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            let ms = 0.0;
 
             // Image limits, checked before anything is stored.
             let names: Vec<String> = pngs.iter().map(|(m, _)| format!("{name}_{m}")).collect();
