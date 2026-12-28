@@ -87,8 +87,8 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     // A bib: from the chin down the chest, to a point between the legs.
     let front = {
         let d = ((0.85 - t) / 0.85).max(0.0);
-        let half = l.chest * 0.76 * (1.0 - d * d).max(0.0).sqrt() * (1.0 - 0.62 * step(0.85, 1.35, t));
-        step(0.005, -0.005, p[0].abs() + 0.05 * wob - half) * step(-0.05, 0.10, n[2]) * step(0.20, 0.26, p[2]) * (1.0 - on_ear)
+        let half = l.chest * 0.76 * (1.0 - d * d).max(0.0).sqrt() * (1.0 - 0.78 * step(0.78, 1.25, t));
+        step(0.005, -0.005, p[0].abs() + 0.05 * wob - half) * step(0.0, 0.25, n[2]) * step(0.20, 0.26, p[2]) * (1.0 - on_ear)
             * torso.max(step(-0.04, -0.06, hy))
     };
     let on_limb = l.parts.limbs.iter().chain(&l.parts.masses).map(|&i| prim(i)).fold(f32::MAX, f32::min);

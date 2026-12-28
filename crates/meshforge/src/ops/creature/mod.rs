@@ -203,6 +203,12 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     };
     let raw = rest;
     let mut rest = map_n(raw.len(), |i| l.field.project(raw[i], 2, NORMAL_STEP));
+    if !l.old {
+        // The edge of an ear is thinner than a triangle: all its corners on
+        // one line, or it looks like a saw.
+        let ear = &l.field.prims[l.parts.ear];
+        rest = map_n(rest.len(), |i| Some(rest[i]).filter(|&p| ear.eval(p) < 0.004 && clear_of_head(&l, p)).and_then(|p| ear.to_edge(p)).unwrap_or(rest[i]));
+    }
     let skin_n = rest.len();
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
@@ -331,10 +337,15 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     })
 }
 
+/// Whether an ear at `p` is well away from all else.
+fn clear_of_head(l: &Layout, p: Vec3) -> bool {
+    l.field.prims.iter().enumerate().all(|(i, s)| i == l.parts.ear || s.op == field::Op::Cut || s.eval(p) > 0.030)
+}
+
 /// Evens out the grid's steps along the thin edges of the ears.
 fn relax_ears(l: &Layout, pos: &mut [Vec3], tris: &[[u32; 3]]) {
     let ear = &l.field.prims[l.parts.ear];
-    let on = map_n(pos.len(), |i| ear.eval(pos[i]) < 0.004);
+    let on = map_n(pos.len(), |i| ear.eval(pos[i]) < 0.004 && clear_of_head(l, pos[i]));
     let mut slot = vec![u32::MAX; pos.len()];
     let ids: Vec<usize> = (0..pos.len()).filter(|&i| on[i]).collect();
     ids.iter().enumerate().for_each(|(k, &i)| slot[i] = k as u32);
@@ -676,8 +687,8 @@ fn weigh(
 /// A short edge between two very different weight rows tears long when the
 /// joints move apart. Pulls such rows together until no edge changes more
 /// than its length allows.
-fn limit_slope(w: &mut [Vec<f32>], tris: &[u32], len: &[[f32; 3]]) {
-    for _ in 0..60 {
+fn limit_slope(w: &mut [Vec<f32>], tris: &[u32], len: &[[f32; 3]], most: usize) {
+    for _ in 0..most {
         // Every inner edge comes up twice, once per triangle: harmless.
         let steep = map_n(len.len(), |i| {
             [0, 1, 2].map(|k| {
@@ -844,7 +855,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             })
         })
         .collect();
-    limit_slope(&mut w, tris, &len);
+    limit_slope(&mut w, tris, &len, if l.old { 60 } else { 200 });
     w.iter()
         .map(|row| {
             // Four bones at most. Dropping the rest outright makes neighbours

@@ -606,6 +606,24 @@ impl Prim {
         out
     }
 
+    /// `p`, if it lies along the edge of a sweep's sections, moved out to
+    /// where they are widest.
+    pub fn to_edge(&self, p: Vec3) -> Option<Vec3> {
+        let q = if self.mirrored { mirror(p) } else { p };
+        let Shape::Sweep { segs, square, cap, cup } = &self.shape else { return None };
+        let d = |s: &SegBox| seg_eval(&s.0, q, *square, *cap, *cup);
+        let s = segs.iter().min_by(|a, b| d(a).total_cmp(&d(b)))?.0;
+        let e = sub(q, s.a);
+        let f = dot(e, s.t) / s.len;
+        let ru = s.ra[0] + (s.rb[0] - s.ra[0]) * f.clamp(0.0, 1.0);
+        let u = dot(e, s.side);
+        if !(0.0..=1.0).contains(&f) || u.abs() < 0.86 * ru {
+            return None;
+        }
+        let out = scale(s.side, ru.copysign(u) - u);
+        Some(add(p, if self.mirrored && p[0] < 0.0 { [-out[0], out[1], out[2]] } else { out }))
+    }
+
     /// Share of the way from the root of a sweep straight to its tip.
     pub fn chord(&self, p: Vec3) -> f32 {
         let p = if self.mirrored { mirror(p) } else { p };
