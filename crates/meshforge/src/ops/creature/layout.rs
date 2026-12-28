@@ -210,7 +210,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let leg = leg0 * dial(spec.leg_length, 0.55, 1.35);
     let body = t.trunk[0] * dial(spec.body_length, 0.78, 1.35);
     let girth = t.trunk[1] * dial(spec.girth, 0.78, 1.35);
-    let depth = dial(spec.chest_depth, 0.80, 1.22);
+    let depth = dial(spec.chest_depth, if old { 0.80 } else { 0.86 }, 1.22);
     let neck_l = dial(spec.neck_length, 0.62, 1.5);
     let muz = dial(spec.muzzle_length, 0.55, 1.45);
 

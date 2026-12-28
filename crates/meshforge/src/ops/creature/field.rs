@@ -69,14 +69,19 @@ pub(super) struct Prim {
     hi: Vec3,
 }
 
-fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32) -> f32 {
+fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32, ends: [bool; 2]) -> f32 {
     let d = sub(p, s.a);
     let w = dot(d, s.t);
     let f = if s.len > 0.0 { (w / s.len).clamp(0.0, 1.0) } else { 0.0 };
     let over = w - f * s.len;
     let ru = s.ra[0] + (s.rb[0] - s.ra[0]) * f;
     let rv = s.ra[1] + (s.rb[1] - s.ra[1]) * f;
-    let rw = (0.5 * (ru + rv) * cap).max(1e-4);
+    let mut rw = (0.5 * (ru + rv) * cap).max(1e-4);
+    if cup != 0.0 && !ends[(over > 0.0) as usize] {
+        // Inside the chain a round cap would stand out where a flat part
+        // gets narrower, and make a saw of its edge.
+        rw = rw.min(0.8 * rv);
+    }
     let (u, v) = bent(dot(d, s.side), dot(d, s.n), ru, cup);
     quad([u, v, over], [ru, rv, rw], square)
 }
@@ -117,8 +122,8 @@ impl Shape {
         match self {
             Shape::Sweep { segs, square, cap, cup } => {
                 let mut d = f32::MAX;
-                for s in segs {
-                    d = d.min(seg_eval(&s.0, p, *square, *cap, *cup));
+                for (i, s) in segs.iter().enumerate() {
+                    d = d.min(seg_eval(&s.0, p, *square, *cap, *cup, [i == 0, i + 1 == segs.len()]));
                 }
                 d
             }
@@ -593,7 +598,7 @@ impl Prim {
         let Shape::Sweep { segs, square, cap, cup } = &self.shape else { return [0.0; 3] };
         let (mut best, mut out) = (f32::MAX, [0.0; 3]);
         for (i, s) in segs.iter().enumerate() {
-            let d = seg_eval(&s.0, p, *square, *cap, *cup);
+            let d = seg_eval(&s.0, p, *square, *cap, *cup, [i == 0, i + 1 == segs.len()]);
             if d < best {
                 best = d;
                 let (s, q) = (&s.0, sub(p, s.0.a));
@@ -604,24 +609,6 @@ impl Prim {
             }
         }
         out
-    }
-
-    /// `p`, if it lies along the edge of a sweep's sections, moved out to
-    /// where they are widest.
-    pub fn to_edge(&self, p: Vec3) -> Option<Vec3> {
-        let q = if self.mirrored { mirror(p) } else { p };
-        let Shape::Sweep { segs, square, cap, cup } = &self.shape else { return None };
-        let d = |s: &SegBox| seg_eval(&s.0, q, *square, *cap, *cup);
-        let s = segs.iter().min_by(|a, b| d(a).total_cmp(&d(b)))?.0;
-        let e = sub(q, s.a);
-        let f = dot(e, s.t) / s.len;
-        let ru = s.ra[0] + (s.rb[0] - s.ra[0]) * f.clamp(0.0, 1.0);
-        let u = dot(e, s.side);
-        if !(0.0..=1.0).contains(&f) || u.abs() < 0.86 * ru {
-            return None;
-        }
-        let out = scale(s.side, ru.copysign(u) - u);
-        Some(add(p, if self.mirrored && p[0] < 0.0 { [-out[0], out[1], out[2]] } else { out }))
     }
 
     /// Share of the way from the root of a sweep straight to its tip.

@@ -181,10 +181,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
 
     // Skin, simplified with the face magnified, back on the exact surface.
     let soup = field::extract(&l.field, CELL);
-    let (mut pos, tris) = largest_piece(soup.pos, soup.tris);
-    if !l.old {
-        relax_ears(&l, &mut pos, &tris);
-    }
+    let (pos, tris) = largest_piece(soup.pos, soup.tris);
     let lens = Lens::new(&l, 1.75);
     let warped: Vec<Vec3> = pos.iter().map(|&p| lens.apply(p)).collect();
     let flat: Vec<u32> = tris.iter().flatten().copied().collect();
@@ -203,12 +200,6 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     };
     let raw = rest;
     let mut rest = map_n(raw.len(), |i| l.field.project(raw[i], 2, NORMAL_STEP));
-    if !l.old {
-        // The edge of an ear is thinner than a triangle: all its corners on
-        // one line, or it looks like a saw.
-        let ear = &l.field.prims[l.parts.ear];
-        rest = map_n(rest.len(), |i| Some(rest[i]).filter(|&p| ear.eval(p) < 0.004 && clear_of_head(&l, p)).and_then(|p| ear.to_edge(p)).unwrap_or(rest[i]));
-    }
     let skin_n = rest.len();
     let mut tris = m.to_triangles();
     let skin_tris = tris.len();
@@ -335,40 +326,6 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
         height: l.unit * l.withers,
         warnings,
     })
-}
-
-/// Whether an ear at `p` is well away from all else.
-fn clear_of_head(l: &Layout, p: Vec3) -> bool {
-    l.field.prims.iter().enumerate().all(|(i, s)| i == l.parts.ear || s.op == field::Op::Cut || s.eval(p) > 0.030)
-}
-
-/// Evens out the grid's steps along the thin edges of the ears.
-fn relax_ears(l: &Layout, pos: &mut [Vec3], tris: &[[u32; 3]]) {
-    let ear = &l.field.prims[l.parts.ear];
-    let on = map_n(pos.len(), |i| ear.eval(pos[i]) < 0.004 && clear_of_head(l, pos[i]));
-    let mut slot = vec![u32::MAX; pos.len()];
-    let ids: Vec<usize> = (0..pos.len()).filter(|&i| on[i]).collect();
-    ids.iter().enumerate().for_each(|(k, &i)| slot[i] = k as u32);
-    let mut at = vec![([0.0f32; 3], 0.0f32); ids.len()];
-    for _ in 0..8 {
-        at.fill(([0.0; 3], 0.0));
-        for t in tris {
-            for k in 0..3 {
-                // Inner edges come up once from either side.
-                let s = slot[t[k] as usize] as usize;
-                if let Some((sum, n)) = at.get_mut(s) {
-                    *sum = add(*sum, pos[t[(k + 1) % 3] as usize]);
-                    *n += 1.0;
-                }
-            }
-        }
-        for (&i, (sum, n)) in ids.iter().zip(&at) {
-            pos[i] = scale(add(pos[i], scale(*sum, 1.0 / n.max(1.0))), 0.5);
-        }
-    }
-    // Smoothing thins them: back out onto the surface.
-    let back = map_n(ids.len(), |k| l.field.project(pos[ids[k]], 3, NORMAL_STEP));
-    ids.iter().zip(back).for_each(|(&i, p)| pos[i] = p);
 }
 
 /// The skin around an eye is shaded as if the socket under the lids were not
@@ -687,8 +644,8 @@ fn weigh(
 /// A short edge between two very different weight rows tears long when the
 /// joints move apart. Pulls such rows together until no edge changes more
 /// than its length allows.
-fn limit_slope(w: &mut [Vec<f32>], tris: &[u32], len: &[[f32; 3]], most: usize) {
-    for _ in 0..most {
+fn limit_slope(w: &mut [Vec<f32>], tris: &[u32], len: &[[f32; 3]]) {
+    for _ in 0..60 {
         // Every inner edge comes up twice, once per triangle: harmless.
         let steep = map_n(len.len(), |i| {
             [0, 1, 2].map(|k| {
@@ -855,7 +812,7 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
             })
         })
         .collect();
-    limit_slope(&mut w, tris, &len, if l.old { 60 } else { 200 });
+    limit_slope(&mut w, tris, &len);
     w.iter()
         .map(|row| {
             // Four bones at most. Dropping the rest outright makes neighbours
