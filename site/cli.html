@@ -238,8 +238,23 @@ The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
 <code>undo</code> works across calls. <code>query</code> and <code>export_glb</code> are not logged. To
 check a whole build in one call, <code>{"op":"query","objects":"*","include":["volume","closed"]}</code>
-returns a row per object (see "query" in <code>docs/command-api.md</code>).
-Loading replays the whole log; that is fast for props (milliseconds for a
+returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
+<p><strong>Older files open.</strong> Every session file that meshforge 0.6.0 could save opens
+in later versions, with the same objects, faces, ids, bounds, materials and
+animations (since 0.7.0; <code>tests/sessions_060.rs</code> checks files that 0.6.0
+wrote). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+later version changed what a command does or refuses, the commands 0.6.0 logged
+replay by its rules: an object's transform keys and skeleton stay where they are when it is
+moved, stretched or deleted, an <code>asset</code> is the prop 0.6.0 built, <code>dissolve</code> and
+<code>limited_dissolve</code> treat open borders as they did, and <code>import_gltf</code> is flat.
+(<code>bisect</code> is the exception: it follows today's rules, which close some cuts
+that 0.6.0 left open and leave open some caps that overlapped. If a file went
+on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
+add follow today's rules. The file's <code>log_060</code> says how many commands at the
+start of the log are old ones; a file without it was written by 0.6.0 or older,
+or by a development build before 0.7.0. The other way round is not promised: an
+older meshforge may not open a file that a newer one saved.</p>
+<p>Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a <code>Session</code> (objects, selections and the
 undo stack); the format's <code>version</code> field will mark the change.
@@ -250,7 +265,7 @@ stage counts (<code>stages</code>) and the <code>evaluated</code> counts (vertic
 triangles) next to the cage counts; <code>totals</code> adds <code>evaluated_faces</code> and
 <code>evaluated_triangles</code>. <code>--text</code> prints <code>modifiers: array -&gt; evaluated
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage</code>.</p>
-<pre><code>{"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
+<pre><code>{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
 <h3 id="preview-alias-render-preview">preview (alias: render-preview)</h3>
 <pre><code>meshforge preview &lt;file.mfs|file.glb|file.obj&gt; -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading object|auto|flat|smooth|keep [--angle-deg N]]

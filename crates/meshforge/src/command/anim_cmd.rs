@@ -1427,7 +1427,8 @@ impl Session {
     /// `remade`: an object replaced by a new one of its name. Undo brings the
     /// keys back with the object.
     pub(super) fn drop_keys(&mut self, tx: &mut Vec<Saved>, r: &mut CommandResult, remade: Option<String>) {
-        if self.actions.is_empty() {
+        // (0.6.0 kept them, for a new object of that name.)
+        if self.actions.is_empty() || self.as_060() {
             return;
         }
         let gone: std::collections::BTreeSet<String> = tx
@@ -1462,6 +1463,10 @@ impl Session {
     /// with them. Refused when the move is uneven and the keys turn or scale
     /// the object: no keys of a rotation and a scale give that motion.
     pub(super) fn move_keys(&mut self, tx: &mut Vec<Saved>, moved: &[(usize, Affine)]) -> Result<(), CommandError> {
+        if self.as_060() {
+            // 0.6.0 left the keys where they were, whatever the move.
+            return Ok(());
+        }
         // An object moved twice (itself, then with its parent) adds up.
         let mut by: BTreeMap<usize, Affine> = BTreeMap::new();
         for (i, a) in moved {

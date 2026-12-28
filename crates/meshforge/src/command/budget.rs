@@ -519,12 +519,12 @@ impl Session {
             c @ Command::Asset { .. } => {
                 let (kind, mut p) = super::asset_cmd::params_of(c)?;
                 // The crown it will really get: leaf cards have more faces.
-                if kind == crate::ops::AssetKind::Tree {
+                if kind == crate::ops::AssetKind::Tree && !self.as_060() {
                     let cards = self.tree_gets_cards(p.textured);
                     p.textured |= cards;
                     p.solid_leaves = !cards;
                 }
-                let f = crate::ops::predict_asset_faces(kind, &p)?;
+                let f = self.build_asset(kind, &p).ok()?.mesh.num_faces() as u64;
                 let (field, hint) = match kind {
                     crate::ops::AssetKind::Barrel => ("segments", "lower segments or hoops"),
                     crate::ops::AssetKind::Table

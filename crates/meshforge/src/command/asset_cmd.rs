@@ -138,14 +138,16 @@ impl Session {
         let Command::Asset { name, .. } = cmd else {
             unreachable!("asset_cmd takes an asset command")
         };
-        #[cfg_attr(not(feature = "texgen"), allow(unused_mut))]
         let (kind, mut params) = params_of(cmd).expect("asset command");
+        if self.as_060() {
+            params.textured = false;
+        }
         let mut warnings: Vec<String> = Vec::new();
         // Materials (and their images) this call adds; nothing is stored
         // before the asset is built.
         let mut new = NewMaterials::default();
         #[cfg(feature = "texgen")]
-        if kind == AssetKind::Tree {
+        if kind == AssetKind::Tree && !self.as_060() {
             // The crown's shape must suit the material it really gets: leaf
             // cards for the cut-out atlas, solid clumps for anything else.
             let wanted = params.textured;
@@ -168,7 +170,7 @@ impl Session {
             }
         }
         let textured = params.textured && !matches!(cmd, Command::Asset { textures: Some(false), .. });
-        let out = ops::asset(kind, &params)?;
+        let out = self.build_asset(kind, &params)?;
         let name = match name {
             Some(n) => {
                 self.check_new_name(n)?;
@@ -222,6 +224,19 @@ impl Session {
 }
 
 impl Session {
+    /// The asset, as 0.6.0 built it while [`Session::as_060`].
+    pub(super) fn build_asset(
+        &self,
+        kind: AssetKind,
+        p: &AssetParams,
+    ) -> Result<ops::AssetOutput, ops::ShapeError> {
+        #[cfg(feature = "replay-060")]
+        if self.as_060() {
+            return ops::asset::v060::asset(kind, p);
+        }
+        ops::asset(kind, p)
+    }
+
     /// Whether a tree built now gets leaf cards: the session's `leaves`
     /// decides, else `textured`, which is what the call asks for (a session
     /// with no room for the atlas gets solid leaves all the same: fewer

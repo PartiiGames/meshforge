@@ -29,6 +29,8 @@ mod items;
 mod nature;
 mod outdoor;
 mod props;
+#[cfg(feature = "replay-060")]
+pub(crate) mod v060;
 
 use crate::mesh::Mesh;
 use crate::ops::ShapeError;

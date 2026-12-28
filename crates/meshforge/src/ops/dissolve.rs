@@ -66,8 +66,15 @@ impl Dsu {
 
 /// Merges each region (faces with the same root) into one face. `member`
 /// marks faces taking part. An outline edge on an open border is made anew
-/// and gets the old one's corner values, seam and sharp flag.
-fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut DissolveResult) {
+/// and gets the old one's corner values, seam and sharp flag; with `old`
+/// (meshforge 0.6.0) it gets none of them.
+fn merge_regions(
+    mesh: &mut Mesh,
+    member: &[bool],
+    dsu: &mut Dsu,
+    res: &mut DissolveResult,
+    old: bool,
+) {
     let nf = mesh.f_he.len();
     // Faces per region, in face order (the root is the lowest id).
     let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
@@ -100,7 +107,7 @@ fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut Diss
         for &f in fs {
             for h in mesh.face_halfedges(FaceId(f)) {
                 let t = mesh.he[h.index() ^ 1].face;
-                open |= t == NONE;
+                open |= t == NONE && !old;
                 if t == NONE || t as usize >= nf || in_region[t as usize] != gi {
                     outline.push(h.0);
                 }
@@ -214,6 +221,12 @@ fn merge_regions(mesh: &mut Mesh, member: &[bool], dsu: &mut Dsu, res: &mut Diss
 
 /// Merges each connected region of `faces` into one face (see the module docs).
 pub fn dissolve_faces(mesh: &mut Mesh, faces: &[FaceId]) -> DissolveResult {
+    dissolve_faces_as(mesh, faces, false)
+}
+
+/// [`dissolve_faces`]; `old`: as meshforge 0.6.0 did, which lost corner
+/// values, seams and sharp marks along open borders.
+pub(crate) fn dissolve_faces_as(mesh: &mut Mesh, faces: &[FaceId], old: bool) -> DissolveResult {
     let nf = mesh.f_he.len();
     let mut member = vec![false; nf];
     for &f in faces {
@@ -235,13 +248,18 @@ pub fn dissolve_faces(mesh: &mut Mesh, faces: &[FaceId]) -> DissolveResult {
     }
     let before_dead = mesh.dead_v;
     let mut res = DissolveResult::default();
-    merge_regions(mesh, &member, &mut dsu, &mut res);
+    merge_regions(mesh, &member, &mut dsu, &mut res, old);
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     res
 }
 
 /// Merges the faces on both sides of each of `edges` (see the module docs).
 pub fn dissolve_edges(mesh: &mut Mesh, edges: &[EdgeId]) -> DissolveResult {
+    dissolve_edges_as(mesh, edges, false)
+}
+
+/// [`dissolve_edges`]; `old`: see [`dissolve_faces_as`].
+pub(crate) fn dissolve_edges_as(mesh: &mut Mesh, edges: &[EdgeId], old: bool) -> DissolveResult {
     let nf = mesh.f_he.len();
     let mut member = vec![false; nf];
     let mut dsu = Dsu((0..nf as u32).collect());
@@ -259,7 +277,7 @@ pub fn dissolve_edges(mesh: &mut Mesh, edges: &[EdgeId]) -> DissolveResult {
     }
     let before_dead = mesh.dead_v;
     let mut res = DissolveResult::default();
-    merge_regions(mesh, &member, &mut dsu, &mut res);
+    merge_regions(mesh, &member, &mut dsu, &mut res, old);
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     res
 }
@@ -268,8 +286,9 @@ pub fn dissolve_edges(mesh: &mut Mesh, edges: &[EdgeId]) -> DissolveResult {
 /// edges join), all in one rebuild of the faces they touch. A vertex stays
 /// if a face would drop below 3 corners or its joined edge already exists.
 /// Returns the vertices removed; rebuilt faces in `kept` are replaced by
-/// their new ids.
-fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -> usize {
+/// their new ids. With `old` (meshforge 0.6.0) only joined edges keep seams
+/// and sharp marks.
+fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId], old: bool) -> usize {
     let nv = mesh.v_he.len();
     let mut cand = vec![false; nv];
     for &v in cands {
@@ -378,6 +397,9 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -
                 // (An edge on an open border is made anew even when no
                 // vertex of it goes, so every edge is looked at.)
                 let mut g = HalfEdgeId(h);
+                if old && !cand[mesh.to_vertex(g).index()] {
+                    continue;
+                }
                 let (mut seam, mut sharp) = (true, true);
                 loop {
                     seam &= mesh.is_seam(g.edge());
@@ -487,6 +509,12 @@ fn copy_face_values(mesh: &mut Mesh, f: u32, nf: FaceId, src: &[u32]) {
 
 /// Dissolves `verts` (see the module docs).
 pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
+    dissolve_verts_as(mesh, verts, false)
+}
+
+/// [`dissolve_verts`]; `old`: see [`dissolve_faces_as`]. A vertex with three
+/// or more edges on an open border stays then, too.
+pub(crate) fn dissolve_verts_as(mesh: &mut Mesh, verts: &[VertId], old: bool) -> DissolveResult {
     let mut res = DissolveResult::default();
     let before_dead = mesh.dead_v;
     let mut two: Vec<VertId> = Vec::new();
@@ -510,7 +538,7 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
                 .vertex_outgoing(v)
                 .filter(|h| mesh.he[h.index()].face == NONE)
                 .count();
-            if gaps != 1 {
+            if gaps != 1 || old {
                 continue;
             }
             two.push(v);
@@ -535,11 +563,11 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
             }
         }
         let mut r = DissolveResult::default();
-        merge_regions(mesh, &member, &mut dsu, &mut r);
+        merge_regions(mesh, &member, &mut dsu, &mut r, old);
         res.faces.extend(r.faces);
         res.removed_faces += r.removed_faces;
     }
-    drop_two_edge_verts(mesh, &two, &mut res.faces);
+    drop_two_edge_verts(mesh, &two, &mut res.faces, old);
     res.skipped = given.iter().filter(|&&v| mesh.is_vertex_alive(v)).count();
     res.faces.retain(|&f| mesh.is_face_alive(f));
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
@@ -634,6 +662,16 @@ pub fn limited_dissolve_with(
     mesh: &mut Mesh,
     angle_limit: f32,
     delimit: &Delimit,
+) -> DissolveResult {
+    limited_dissolve_as(mesh, angle_limit, delimit, false)
+}
+
+/// [`limited_dissolve_with`]; `old`: see [`dissolve_faces_as`].
+pub(crate) fn limited_dissolve_as(
+    mesh: &mut Mesh,
+    angle_limit: f32,
+    delimit: &Delimit,
+    old: bool,
 ) -> DissolveResult {
     let keep = delimited(mesh, delimit);
     let fnorm = mesh.face_normals();
@@ -753,7 +791,7 @@ pub fn limited_dissolve_with(
     let member = vec![true; nf];
     let before_dead = mesh.dead_v;
     let mut res = DissolveResult::default();
-    merge_regions(mesh, &member, &mut dsu, &mut res);
+    merge_regions(mesh, &member, &mut dsu, &mut res, old);
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     let before_dead = mesh.dead_v;
     // Straight two-edge vertices.
@@ -784,7 +822,7 @@ pub fn limited_dissolve_with(
             length(d1) > 0.0 && length(d2) > 0.0 && dot(d1, d2) > 0.0 && angle(d1, d2) < angle_limit
         })
         .collect();
-    drop_two_edge_verts(mesh, &straight, &mut res.faces);
+    drop_two_edge_verts(mesh, &straight, &mut res.faces, old);
     res.faces.retain(|&f| mesh.is_face_alive(f));
     res.removed_vertices += (mesh.dead_v - before_dead) as usize;
     res

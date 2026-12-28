@@ -47,6 +47,17 @@ For game code written against rc.1, the short upgrade guide is
 - **Joint roles in glTF**: `Bone::role` is written to joint nodes as
   `extras.role` and read back. Files without roles are unchanged. (Rust: `Bone` has a new
   public field, `role`; add `role: None` to struct literals.)
+- **Session files (`.mfs`) of 0.6.0 open as they were**, and files of older
+  versions as 0.6.0 opened them. The commands they hold replay by 0.6.0's
+  rules where this version changed what a command does or refuses (transform
+  keys, skeletons, `asset`, `dissolve`, `limited_dissolve`, `import_gltf`, hair objects
+  as operands), also after this version has added to the file and saved it
+  (`log_060` in the file; "Session files" in `docs/cli.md`). For library
+  users: `Session::set_replay_060`, cargo feature `replay-060`.
+  - Files saved by development builds between 0.6.0 and this version have no
+    `log_060`, so all of their commands replay by 0.6.0's rules.
+- Changed: a glTF accessor without a `bufferView` that stands for more than
+  2^24 numbers is refused (0.6.0 filled up to 2^28 with zeros).
 - **Fixed: `bisect` with `fill` closes cuts whose loops touch**: a plane through a
   saddle vertex (a tilted cut through a ring, say) gives loops that meet
   at that vertex, and they were left open, with a warning. They are now
@@ -126,8 +137,8 @@ For game code written against rc.1, the short upgrade guide is
   `snap_to_surface`), so its actions play in the new place. In 0.6.0 the
   skeleton silently stayed behind. It still stays, now with a warning, when
   another object uses it too, and under a stretch or mirror, which a skeleton
-  cannot follow. (An `animal` is moved whole or not at all.) A saved session
-  (`.mfs`) with such a move replays the new way.
+  cannot follow. (An `animal` is moved whole or not at all.) Session files
+  (`.mfs`) of 0.6.0 replay as they were saved.
 - **Behaviour change: `make` refuses the name `creature`** for every model:
   its `NAME.json` would be `creature.json`, the file that describes an animal.
 - For library users: `command::ObjectPose` has a new private field: build it

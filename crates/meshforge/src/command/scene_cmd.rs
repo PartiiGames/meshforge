@@ -1092,10 +1092,15 @@ impl Session {
     /// Which skeletons come along with the objects a mesh command moved. One
     /// that something else uses stays (a garment is fitted by moving it over
     /// the body it shares a skeleton with), and so does any under a stretch
-    /// or mirror (sessions of 0.6.0 hold such commands and must replay), each
+    /// or mirror (where 0.6.0 moved the mesh alone, too), each
     /// with a warning. Animals are left to `move_rigs`, which refuses what
     /// would break them.
     fn free_rigs(&self, moved: &mut Moved, r: &mut CommandResult) {
+        if self.as_060() {
+            // 0.6.0 moved the mesh alone.
+            moved.loose.clear();
+            return;
+        }
         let by = sum_moves(&moved.list);
         moved.loose.sort_unstable();
         moved.loose.dedup();
