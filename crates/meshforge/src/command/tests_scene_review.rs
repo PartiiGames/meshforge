@@ -394,6 +394,8 @@ fn every_field_naming_an_object_is_known() {
         "material", "height_image", "skeleton", "exclude_joints", "lock", "group", "relative_to",
         "rename", "new_name", "action", "length_group", "tag", "vertex_group", "field",
         "paint_group", "axes",
+        // Colours of `animal`.
+        "coat", "coat2", "eye_color",
     ];
     // Read by the op itself, or a name of something else.
     const OTHER_IN: &[(&str, &str)] = &[("add_empty", "parent"), ("vertex_group_rename", "to")];
