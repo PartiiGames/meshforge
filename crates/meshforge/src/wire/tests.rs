@@ -3,7 +3,7 @@
 //! damaged ones.
 use super::{from_json, DerivedReader, TaggedEnum};
 use crate::command::schema::{MODIFIER_TYPES, OPS};
-use crate::command::types::{Command, LightArg};
+use crate::command::{Command, LightArg};
 use crate::modifiers::ModifierKind;
 use crate::texture::Pattern;
 use serde::Deserialize;
