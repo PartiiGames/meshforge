@@ -90,7 +90,7 @@ fn corpus() -> Vec<Value> {
             _ => {}
         }
     }
-    out.push(json!({"op":"bake_lightmap","object":"a","lights":[
+    out.push(json!({"op":"bake_lightmap","objects":["a"],"lights":[
         {"type":"sun","direction":[0,0,-1],"strength":2},
         {"type":"point","position":[1,2,3.5],"color":[1,0.5,0]}]}));
     for c in &mut out {
@@ -202,10 +202,10 @@ fn odd_forms_read_alike() {
         json!(["create_primitive", "cube"]), json!(["create_primitive"]),
         json!({"type": 0, "direction": [0, 0, -1]}), json!([0, [0, 0, -1]]),
         json!({"type": 99}), json!({"type": -1}), json!({"type": "sun"}),
-        json!({"op":"bake_lightmap","object":"a","lights":[{"type":0,"direction":[0,0,-1]}]}),
-        json!({"op":"bake_lightmap","object":"a","lights":[{"type":99}]}),
-        json!({"op":"bake_lightmap","object":"a","lights":[["sun",[0,0,-1]]]}),
-        json!({"op":"bake_lightmap","object":"a","lights":[[1,[0,0,-1],5,[1,1,1],7]]}),
+        json!({"op":"bake_lightmap","objects":["a"],"lights":[{"type":0,"direction":[0,0,-1]}]}),
+        json!({"op":"bake_lightmap","objects":["a"],"lights":[{"type":99}]}),
+        json!({"op":"bake_lightmap","objects":["a"],"lights":[["sun",[0,0,-1]]]}),
+        json!({"op":"bake_lightmap","objects":["a"],"lights":[[1,[0,0,-1],5,[1,1,1],7]]}),
     ] {
         check::<Command>(&v);
         check::<ModifierKind>(&v);
