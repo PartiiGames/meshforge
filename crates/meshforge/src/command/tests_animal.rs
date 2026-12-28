@@ -312,6 +312,28 @@ fn an_animal_is_not_stretched_mirrored_or_torn() {
     assert!(r["result"]["warnings"].to_string().contains("is an animal"), "{r}");
 }
 
+/// What is not an animal is moved without a word about animals or
+/// skeletons, in every way the warnings above can come up.
+#[test]
+fn a_plain_cube_gets_no_animal_warning() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    for c in [
+        json!({"op":"transform","object":"box","target":"object","scale":2}),
+        json!({"op":"transform","object":"box","target":"object","scale":[1,2,1]}),
+        json!({"op":"transform","object":"box","translate":[1,0,0]}),
+        json!({"op":"transform","object":"box","vertices":[0,1,2,3,4,5,6,7],"translate":[0,1,0]}),
+        json!({"op":"set_transform","object":"box","translate":[3,0,0]}),
+        json!({"op":"duplicate","object":"box","translate":[0,0,2]}),
+    ] {
+        let r = ok(&mut s, c.clone());
+        let w = r["warnings"].to_string();
+        assert!(!w.contains("animal") && !w.contains("skeleton"), "{c}: {w}");
+        assert!(r["creature"].is_null(), "{c}: {r}");
+    }
+}
+
 /// A duplicate is a second animal: its own skeleton, far version and clips,
 /// which move without the first.
 #[test]
