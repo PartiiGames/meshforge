@@ -9,7 +9,7 @@ use session_files::{ask, data, expected, open_all, open_all_again, run, run_with
 use std::path::Path;
 
 /// Files in the corpus.
-const CASES: usize = 42;
+const CASES: usize = 57;
 
 #[test]
 fn sessions_of_070_open_and_are_what_they_were() {
