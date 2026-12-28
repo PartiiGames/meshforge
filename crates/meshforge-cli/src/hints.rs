@@ -3,6 +3,7 @@
 //! this file only says how to run a command or raise a limit from the CLI.
 
 use meshforge::command::hints::{self, HintEnv};
+use meshforge::command::ALL_OPS;
 use serde_json::Value;
 
 /// Where session objects came from, to write runnable hint commands.
@@ -134,6 +135,7 @@ pub fn in_recipe(text: &str) -> String {
         ("max_total_faces", "the limit on all faces"),
         ("max_faces", "the limit per object"),
         ("the session limit", "the limit"),
+        ("hair_* ops, query, export_glb, ", "hair_* ops, "),
         ("the session has no objects", "nothing is made yet"),
         ("bring the session to", "bring the model to"),
         ("the session now has", "the model now has"),
@@ -152,14 +154,79 @@ pub fn in_recipe(text: &str) -> String {
     ] {
         t = t.replace(from, to);
     }
+    without_queries(t)
+}
+
+/// `t` without the clauses that advise a `query`: from the word, where it
+/// begins a sentence, a part of one or a parenthesis, to the end of that.
+fn without_queries(mut t: String) -> String {
+    const JOINS: [&str; 3] = ["; ", ". ", ", or "];
+    let joined = |s: &str| JOINS.into_iter().find(|j| s.ends_with(j));
+    let begins = |t: &str, at: usize| {
+        let before = &t[..at];
+        before.is_empty() || before.ends_with('(') || joined(before).is_some()
+    };
+    while let Some(at) = t
+        .match_indices("query ")
+        .map(|m| m.0)
+        .find(|&at| begins(&t, at))
+    {
+        let mut depth = 0;
+        let mut end = t.len();
+        for (i, c) in t[at..].char_indices() {
+            let rest = &t[at + i..];
+            match c {
+                '(' => depth += 1,
+                ')' if depth > 0 => depth -= 1,
+                _ if depth == 0 && (c == ')' || JOINS.iter().any(|j| rest.starts_with(j))) => {
+                    end = at + i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (before, after) = (&t[..at], &t[end..]);
+        let next = JOINS.into_iter().find(|j| after.starts_with(j));
+        let next = &after[next.map_or(0, str::len)..];
+        t = match (before.strip_suffix('('), after.strip_prefix(')')) {
+            // All of the parenthesis, or its first part.
+            (Some(b), Some(a)) => format!("{}{a}", b.trim_end()),
+            (Some(_), None) => format!("{before}{next}"),
+            (None, _) if before.is_empty() => next.to_string(),
+            (None, _) => {
+                let join = joined(before).map_or(0, str::len);
+                format!("{}{after}", &before[..at - join])
+            }
+        };
+    }
     t
+}
+
+/// How to come by the image that `err` misses, where none can be loaded.
+fn image_hint(err: &Value) -> String {
+    let field = err["field"].as_str().unwrap_or("");
+    let map = if field.starts_with("normal") {
+        "_normal"
+    } else if field.starts_with("metallic") || field.starts_with("occlusion") {
+        "_orm"
+    } else {
+        "_base_color"
+    };
+    let there = err["expected"].as_str().unwrap_or("");
+    let there = there.strip_prefix("one of: ").unwrap_or("");
+    let mut there = there.split(", ").filter(|n| !n.is_empty());
+    let first = there.clone().next();
+    match there.find(|n| n.ends_with(map)).or(first) {
+        Some(n) => format!("give the name of an image there is, such as \"image\":{}", Value::from(n)),
+        None => format!("put {{\"op\":\"generate_texture\",\"preset\":\"wood\"}} before this command and give \"image\":\"wood{map}\" here (it makes wood_base_color, wood_normal and wood_orm)"),
+    }
 }
 
 /// The error of a command API reply, as a recipe's writer can use it.
 pub fn error_in_recipe(err: &mut Value, agent: bool) {
     let old = err["hint"].as_str().unwrap_or("").to_string();
     let new = if agent && old.contains("load_image") {
-        "make the image first with {\"op\":\"generate_texture\",\"preset\":\"wood\",\"name\":\"NAME\"}, then give its name".into()
+        image_hint(err)
     } else if agent && old.contains("load_font") {
         "leave \"font\" out for the built-in font".into()
     } else {
@@ -172,7 +239,15 @@ pub fn error_in_recipe(err: &mut Value, agent: bool) {
         } else {
             m.replace(&old, &new)
         };
-        let m = in_recipe(&m);
+        let mut m = in_recipe(&m);
+        // The list of all ops, less those a recipe cannot use.
+        if m.contains("op: unknown variant") {
+            let env = RecipeEnv { agent };
+            for op in ALL_OPS.iter().filter(|o| !env.offers(o)) {
+                m = m.replace(&format!("`{op}`, "), "");
+                m = m.replace(&format!(", `{op}`"), "");
+            }
+        }
         err["message"] = Value::String(m.trim_end_matches([';', ' ']).into());
     }
     if err["hint"].is_string() {
@@ -218,6 +293,15 @@ mod tests {
                 "passed through (lower the detail)",
             ),
             ("raise the density or give a count", "raise the density or give a count"),
+            ("ids below 6 (some ids were deleted; query faces to list them)", "ids below 6 (some ids were deleted)"),
+            ("vertices of one face (query faces lists them)", "vertices of one face"),
+            ("tags are top; query with \"include\":[\"tags\"] lists the tags", "tags are top"),
+            ("query with include [\"counts\"] shows loops; delete faces first", "delete faces first"),
+            ("not filled (it crosses itself); query validate shows it. Move the plane", "not filled (it crosses itself). Move the plane"),
+            ("empty. Check the box; query bbox shows it (cage_bbox: the cage), or not", "empty. Check the box, or not"),
+            ("it crosses (query a (b) c; use clamp); d", "it crosses (use clamp); d"),
+            ("query a. query b", ""),
+            ("no object 'query a'; 3 queries per triangle", "no object 'query a'; 3 queries per triangle"),
         ] {
             assert_eq!(in_recipe(from), to, "{from}");
         }
@@ -266,6 +350,49 @@ mod tests {
             let mut n = 0;
             walk(&src, &mut n);
             assert!(n > 10, "{n} texts found");
+        }
+    }
+
+    /// No text of the library still advises a query. Those that name one in
+    /// another way are listed: a new one is looked at here.
+    #[test]
+    fn every_advice_to_query_can_be_cut() {
+        fn walk(d: &std::path::Path, n: &mut usize) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    walk(&p, n);
+                }
+                let tests = name.contains("tests") || name == "schema.rs";
+                if !name.ends_with(".rs") || tests {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap();
+                for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                    let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) else {
+                        continue;
+                    };
+                    let words = line[a..b].trim_start_matches('"').replace("\\\"", "\"");
+                    if !words.contains("query ") {
+                        continue;
+                    }
+                    *n += 1;
+                    let left = in_recipe(&words);
+                    assert!(
+                        // About a query the recipe itself holds.
+                        !left.contains("query ") || left.contains("a scene query (objects"),
+                        "{}: {words}\n{left}",
+                        p.display()
+                    );
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../meshforge/src/command");
+        if src.is_dir() {
+            let mut n = 0;
+            walk(&src, &mut n);
+            assert!(n >= 8, "{n} texts found");
         }
     }
 

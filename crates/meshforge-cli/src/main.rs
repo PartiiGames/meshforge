@@ -5,7 +5,8 @@
 //! and `transfer` print text, or JSON with `--json`. Diagnostics go to
 //! stderr. Exit codes:
 //! 0 ok, 1 command error, 2 usage error, 3 a model failed `check`. See docs/cli.md.
-// Unsafe only in alloc.rs (one glibc mallopt call).
+// Unsafe only in alloc.rs (one glibc mallopt call) and wall.rs (the global
+// allocator, an abort handler and a write that must not allocate).
 #![deny(unsafe_code)]
 
 mod alloc;
@@ -38,6 +39,7 @@ mod objwrite;
 mod render;
 mod run;
 mod session_file;
+mod wall;
 mod weights;
 
 use clap::{Parser, Subcommand};

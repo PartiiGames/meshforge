@@ -3826,7 +3826,7 @@ impl Session {
                     res.warnings.push(n);
                 } else if empty {
                     res.warnings.push(format!(
-                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box against query bbox (cage_bbox when the object has modifiers: selectors act on the cage)"
+                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box; query bbox shows the object's (cage_bbox when it has modifiers: selectors act on the cage)"
                     ));
                 }
                 Ok(res)

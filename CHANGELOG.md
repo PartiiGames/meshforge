@@ -32,12 +32,17 @@ For game code written against rc.1, the short upgrade guide is
 - **`meshforge make --agent`**, for tools that run `make` for an AI agent:
   `budget` by name only, no bytes of images, fonts or models in the recipe
   (new error code `raw_data`), a memory limit of 900 MB with an error that
-  says so (2 GB without the option), and hints that only speak of the recipe.
+  says so (2 GB without the option), images of at most 2048 x 2048 pixels,
+  sixteen of 1024 x 1024 in all, and hints that only speak of the recipe. If
+  the system refuses memory before that (`ulimit -v`), the reply is still an
+  error with exit code 1 (on Unix).
 - **Behaviour change: an `export_*` command in a recipe of `make` is an
   error** (`file_access`, with the command's name and `failed_index`; nothing
   is written). 0.6.0 skipped it with a warning.
 - **`make`: errors and warnings no longer give advice a recipe cannot
-  follow** (`set_limits`, `--max-faces`, `--in`, reading a `query`'s answer).
+  follow** (`set_limits`, `--max-faces`, `--in`, reading a `query`'s answer; the
+  error for a `set_limits` in the recipe still names it, and one for a
+  mistake in a `query` speaks of queries).
   Its search for fixes no longer tries fields that cannot help, so a kind
   that is over its budget whatever its fields say is answered sooner.
   Everywhere: a hint for `budget_exceeded` offers to raise the face limits

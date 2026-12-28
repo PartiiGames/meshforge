@@ -1121,19 +1121,31 @@ fn make_stops_at_its_limits() {
     assert_eq!(files(&d.join("out")).len(), 4);
 }
 
-/// Two images of 4096 pixels a side are within the caps, but not within
-/// 900 MB: our message, not the end of the process by someone else.
-#[test]
-#[cfg(target_os = "linux")]
-#[cfg_attr(debug_assertions, ignore = "slow without optimization")]
-fn make_for_an_agent_stops_at_900_mb() {
-    let d = tmp("memory");
+/// Within every limit known beforehand, but not within 900 MB: two spheres
+/// of 193,600 faces, kept as they were at every step.
+fn hungry() -> Value {
     let mut c = Vec::new();
     for n in ["a", "b"] {
-        c.push(cube(n, [1.0; 3], [0.0, 0.5, 0.0]));
-        c.push(json!({"op":"generate_texture","name":n,"preset":"wood","size":4096,"object":n}));
+        c.push(json!({"op":"create_primitive","kind":"uv_sphere","name":n,"radius":0.5,"segments":440,"rings":440,"center":[0,0.5,0]}));
     }
-    let r = run_make(&d, &json!({ "commands": c }), &["--agent"]);
+    for i in 0..12 {
+        for n in ["a", "b"] {
+            c.push(json!({"op":"transform","object":n,"target":"object","translate":[0,0.001,0]}));
+            c.push(json!({"op":"checkpoint","name":format!("{n}{i}")}));
+        }
+    }
+    json!({ "commands": c })
+}
+
+/// Our message, not the end of the process by someone else.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux tells a process how much memory it has"
+)]
+fn make_for_an_agent_stops_at_900_mb() {
+    let d = tmp("memory");
+    let r = run_make(&d, &hungry(), &["--agent"]);
     let j = r.json();
     assert_eq!(
         (r.code, &j["error"]["code"]),
@@ -1145,6 +1157,67 @@ fn make_for_an_agent_stops_at_900_mb() {
     let h = j["error"]["hint"].as_str().unwrap();
     assert!(h.contains("smaller images"), "{h}");
     assert_eq!(files(&d), ["r.json"]);
+    // Text, too, and nothing on stdout.
+    let r = run_make(&d, &hungry(), &["--agent", "--text"]);
+    assert_eq!((r.code, &r.out[..]), (1, ""));
+    assert!(
+        r.err.contains("900 MB of memory") && r.err.contains("fix: "),
+        "{}",
+        r.err
+    );
+}
+
+/// `make - --agent` as a tool runs it, with `kib` of address space.
+fn walled(d: &Path, recipe: &Value, kib: u64) -> Run {
+    let name = d.join("r.json");
+    std::fs::write(&name, recipe.to_string()).unwrap();
+    let o = Command::new("sh")
+        .args([
+            "-c",
+            &format!("ulimit -v {kib} && exec \"$0\" make - --agent -o out"),
+        ])
+        .arg(env!("CARGO_BIN_EXE_meshforge"))
+        .env("RAYON_NUM_THREADS", "4")
+        .env("MALLOC_ARENA_MAX", "2")
+        .stdin(std::fs::File::open(&name).unwrap())
+        .current_dir(d)
+        .output()
+        .unwrap();
+    Run {
+        code: o.status.code().unwrap_or(-1),
+        out: String::from_utf8_lossy(&o.stdout).into_owned(),
+        err: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+/// Where the system refuses memory before our limit, the process still ends
+/// with an answer.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux enforces ulimit -v")]
+fn make_for_an_agent_answers_when_memory_is_refused() {
+    let d = tmp("wall");
+    let images = json!({"commands": [cube("a", [1.0; 3], [0.0, 0.5, 0.0]),
+        {"op":"generate_texture","name":"t","preset":"wood","size":2048,"object":"a"}]});
+    for (what, recipe, kib) in [
+        ("spheres", hungry(), 1 << 20),
+        ("spheres", hungry(), 400 << 10),
+        ("images", images, 300 << 10),
+    ] {
+        let r = walled(&d, &recipe, kib);
+        assert_eq!(r.code, 1, "{what} {kib}: {}\n{}", r.out, r.err);
+        let j = r.json();
+        assert_eq!(j["error"]["code"], "too_much_work", "{what} {kib}: {j}");
+        let m = j["error"]["message"].as_str().unwrap();
+        assert!(m.contains("memory"), "{m}");
+        assert!(!j["error"]["hint"].as_str().unwrap().is_empty());
+        assert_eq!(files(&d), ["r.json"], "{what} {kib}");
+    }
+    // Models as they are asked for have room.
+    for k in ["barrel", "tree", "car", "dog"] {
+        let r = walled(&d, &json!({ "kind": k }), 1 << 20);
+        assert_eq!(r.code, 0, "{k}: {}\n{}", r.out, r.err);
+        valid(&r.json(), 0);
+    }
 }
 
 /// Big, but within the limits: made, and failed by its budget.

@@ -430,7 +430,7 @@ user, or in a container, that can reach nothing it should not.</p>
 <thead><tr><th>what</th><th>at most</th></tr></thead>
 <tbody>
 <tr><td>faces</td><td>200,000 per object, 400,000 in all, every linked copy and instance counted (<code>set_limits</code> is refused)</td></tr>
-<tr><td>images it makes (<code>generate_texture</code>, <code>bake_*</code>, <code>hair_fur</code>, an <code>animal</code>'s coat, a <code>vehicle</code>'s paint)</td><td>33,554,432 pixels in all: two of 4096 x 4096</td></tr>
+<tr><td>images it makes (<code>generate_texture</code>, <code>bake_*</code>, <code>hair_fur</code>, an <code>animal</code>'s coat, a <code>vehicle</code>'s paint)</td><td>33,554,432 pixels in all: two of 4096 x 4096. With <code>--agent</code> 2048 x 2048 each, and 16,777,216 pixels in all: sixteen of 1024 x 1024</td></tr>
 <tr><td>all images of the model</td><td>100,663,296 pixels in all</td></tr>
 <tr><td><code>bake_*</code></td><td>134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + <code>bounces</code>, and times its objects)</td></tr>
 <tr><td>time</td><td>60 seconds; <code>--max-seconds N</code> changes it (once the files are written and fixes are being tried: exit 3, files kept)</td></tr>
@@ -438,13 +438,17 @@ user, or in a container, that can reach nothing it should not.</p>
 </tbody></table></div>
 <p>An error's <code>message</code> and <code>hint</code> speak of what a recipe can change: fewer or
 simpler parts, fewer segments, smaller images, two recipes instead of one.
-They do not name <code>set_limits</code> or an option of the command line (only the
-error for a <code>set_limits</code> in the recipe does).</p>
+They do not name <code>set_limits</code> or an option of the command line, except in
+the error for a recipe that has a <code>set_limits</code>. The list of ops in the error
+for an unknown one leaves out those a recipe cannot use.</p>
 <p><code>--agent</code> is for a tool that runs <code>make</code> for an AI agent. The files, the
 exit codes and the keys of the result are the same. What differs:</p>
 <ul>
 <li><code>budget</code> is a name (<code>prop</code>, <code>vehicle</code>, <code>animal</code>); limits as an object are
 refused (code <code>recipe</code>, <code>field</code> <code>budget</code>), and no <code>fix</code> suggests them.</li>
+<li>Images are smaller (see the table), so that what is allowed fits into the
+memory limit; a texture <code>recipe</code> with very many fields is refused at a
+big size.</li>
 <li>No bytes of files in the recipe: <code>load_image</code>, <code>load_font</code>, every
 <code>import_*</code> and any <code>data:...;base64,...</code> text are refused (code
 <code>raw_data</code>, with the <code>field</code>). <code>generate_texture</code> makes images, and
@@ -452,6 +456,9 @@ refused (code <code>recipe</code>, <code>field</code> <code>budget</code>), and 
 <li>The memory limit is 900 MB, so that a tool that ends processes at 1 GB
 gets the reason (code <code>too_much_work</code>) instead of a dead process. It is
 measured every few milliseconds, so the peak can be somewhat higher.</li>
+<li>If the system refuses memory before that (<code>ulimit -v</code>, on Unix), the reply
+is an error of the same kind instead of an abort. Address space
+(<code>VmPeak</code>) is more than memory in use: see that such a limit leaves room.</li>
 <li>Hints do not refer to <code>meshforge ops</code>, which the agent cannot run.</li>
 </ul>
 <p>Give the recipe on stdin or in a file the tool wrote, not as an argument:
