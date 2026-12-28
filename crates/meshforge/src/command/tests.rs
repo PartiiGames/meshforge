@@ -910,6 +910,28 @@ fn every_command_has_a_parsing_doc_example() {
     }
 }
 
+/// Examples that carry on from one whose op this build lacks: the plate's
+/// drilled hole (`boolean`), the arm's skin (`weights`) and the fur grown
+/// from an image (`png`). Always false with those features on.
+fn builds_on_a_missing_op(ex: &str) -> bool {
+    let any = |keys: &[&str]| keys.iter().any(|k| ex.contains(k));
+    (cfg!(not(feature = "boolean"))
+        && any(&[
+            r#""object":"plate","select":{"tag":"cut_wall"}"#,
+            r#""op":"untag","object":"plate""#,
+        ]))
+        || (cfg!(not(feature = "weights"))
+            && any(&[
+                r#""op":"pose","object":"arm""#,
+                r#""op":"export_glb","objects":["arm"],"pose_clip":true"#,
+            ]))
+        || (cfg!(not(feature = "png"))
+            && any(&[
+                r#""op":"hair_clump","object":"fur""#,
+                r#""op":"hair_comb","object":"fur""#,
+            ]))
+}
+
 #[test]
 fn doc_examples_run_in_sequence() {
     // The examples are written to run top to bottom against one session.
@@ -931,10 +953,7 @@ fn doc_examples_run_in_sequence() {
             || (op["op"] == "import_ply" && code == "invalid_argument")
             || (op["op"] == "load_font" && code == "invalid_argument")
             || (op["op"] == "load_image" && code == "invalid_argument")
-            // Without `boolean` the plate has no drilled hole to select.
-            || (cfg!(not(feature = "boolean"))
-                && code == "empty_selection"
-                && ex.contains(r#""select":{"tag":"cut_wall"}"#));
+            || builds_on_a_missing_op(&ex);
         if !expected {
             failed.push(format!("{ex} -> {out}"));
         }

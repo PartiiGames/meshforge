@@ -430,6 +430,11 @@ mod reach {
                 });
             }
         }
+        // The mannequin's parts are joined with `boolean`; the CC0 bodies need
+        // no more than this module does.
+        if cfg!(not(feature = "boolean")) {
+            return v;
+        }
         // The demo mannequin, per part as the demo weights it.
         let text = include_str!("../../../../../testdata/synth/rig_mannequin.json");
         let mut s = crate::command::Session::new();
