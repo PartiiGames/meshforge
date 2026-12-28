@@ -21,6 +21,8 @@ For game code written against rc.1, the short upgrade guide is
   `"version":1` still gives the animals of 0.7.0, to the bit, and session files
   that 0.7.0 saved open with them. Rust: `ANIMAL_SPEC_VERSION` is 2, and
   `AnimalSpec::new` gives version 2; set `version` to 1 for the old look.
+- **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
+  they look as good.
 
 ## [0.7.0] - 2026-12-28
 

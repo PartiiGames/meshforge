@@ -252,7 +252,9 @@ that 0.6.0 left open and leave open some caps that overlapped. If a file went
 on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's <code>log_060</code> says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
-or by a development build before 0.7.0. The other way round is not promised: an
+or by a development build before 0.7.0. An <code>animal</code> keeps the look it was made
+with: it is logged with its <code>version</code>, and one without it, as 0.7.0 wrote it, is
+version 1, the same animal to the bit. The other way round is not promised: an
 older meshforge may not open a file that a newer one saved.</p>
 <p>Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
@@ -402,7 +404,7 @@ hint.</p>
 meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's recipes</code></pre>
 <p>(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
 command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; <code>car</code>
-or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>; <code>dog</code>,
+or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>; <code>dog</code>, <code>cat</code>, <code>fox</code>,
 or <code>animal</code> with a <code>species</code>, with the fields of the <code>animal</code> command,
 <code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
 <ul>

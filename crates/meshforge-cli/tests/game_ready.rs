@@ -1216,7 +1216,7 @@ fn make_for_an_agent_answers_when_memory_is_refused() {
         assert_eq!(files(&d), ["r.json"], "{what} {kib}");
     }
     // Models as they are asked for have room.
-    for k in ["barrel", "tree", "car", "dog"] {
+    for k in ["barrel", "tree", "car", "dog", "cat", "fox"] {
         let r = walled(&d, &json!({ "kind": k }), 1 << 20);
         assert_eq!(r.code, 0, "{k}: {}\n{}", r.out, r.err);
         valid(&r.json(), 0);

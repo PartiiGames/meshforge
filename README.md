@@ -55,7 +55,7 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 | Hair | strands on any mesh (`hair_generate`, `hair_interpolate`), grooming (trim, smooth, straighten, clump, frizz, curl, comb), brushes (`hair_stroke`), texture groom maps, game hair cards (`hair_cards`) and fur shells and fins (`hair_fur`) |
 | Assets | `asset`: a whole prop in one call (21 kinds: chair, table, barrel, crate, house, tree, rock, sword, treasure chest, boat, ...), closed parts with UVs, textured materials and part tags |
 | Vehicles | `vehicle`: a car in one call, from sliders, whose wheels turn about their hubs |
-| Animals | `animal`: a dog in one call, from sliders: skinned body, baked coat texture, skeleton with joint roles, idle and walk clips, far version |
+| Animals | `animal`: a dog, cat or fox in one call, from sliders: skinned body, baked coat texture, skeleton with joint roles, idle and walk clips, far version |
 | Shapes | primitives (`ico_sphere` and `circle` too); `sweep`, `pipe` / `tube`, `revolve` / `lathe`, `loft`; `helix`, `thread`; `create_text` (3D text in a built-in font, or a TrueType font via `load_font`; CFF fonts are refused) |
 | Booleans | union, difference, intersection; exact predicates, watertight output |
 | Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify, wireframe, live boolean, live shrinkwrap, simple deform, lattice, wave, weld, smooth, cast |

@@ -1858,7 +1858,7 @@ declare module "meshforge" {
     op: "animal";
     /** Object name. Default: the species, made unique. */
     name?: string;
-    /** Spec version. Default 1. */
+    /** The look: 2, or 1 for the animals of meshforge 0.7.0. Default 2. */
     version?: number;
     /** Which animal. Default "dog". */
     species?: "dog" | "cat" | "fox";

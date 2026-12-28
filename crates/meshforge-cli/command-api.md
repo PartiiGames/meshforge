@@ -2908,8 +2908,7 @@ takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 ### animal
 
-(since 0.7.0) A four-legged animal in one call, ready to play: a dog (cat and fox work
-too, but do not look as good yet)
+(since 0.7.0) A four-legged animal in one call, ready to play: a dog, cat or fox
 standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
 body with eyes, one material with one 1024 px coat texture, a skeleton, and
 the clips `idle` and `walk`. At most 9,600 triangles; a far version with a
@@ -2927,7 +2926,7 @@ quarter of them is made too.
 | `tail_curl` | amount, 0 = none | 0 to 1 | per species |
 | `ear_shape` | `pointed`, `round`, `floppy` | | per species |
 | `coat`, `coat2`, `eye_color` | `#rrggbb` | | per species |
-| `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly`, cat `stripes` |
+| `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly` (a dog's back is darker with it), cat `stripes` |
 | `pattern_amount` | amount, 0 = none | 0 to 1 | 1 |
 | `seed` | picks the pattern's variation | 0 to 4294967295 | 0 |
 | `version` | the look: 2, or 1 for the animals of meshforge 0.7.0 | 1, 2 | 2 |

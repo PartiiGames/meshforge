@@ -378,7 +378,7 @@ meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's re
 
 (since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
 command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `car`
-or `vehicle`, with the fields of the `vehicle` command, `{"kind":"car","color":"blue"}`; `dog`,
+or `vehicle`, with the fields of the `vehicle` command, `{"kind":"car","color":"blue"}`; `dog`, `cat`, `fox`,
 or `animal` with a `species`, with the fields of the `animal` command,
 `{"kind":"dog","leg_length":0.3}` (cars and animals since 0.7.0); or any commands, `{"commands":[...]}`. All take three optional keys:
 

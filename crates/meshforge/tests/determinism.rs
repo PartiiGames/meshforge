@@ -1487,7 +1487,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // texture, weights and clips. Version 1 is what meshforge 0.7.0 drew:
     // its session files need it, so this value never changes.
     ("ops/animal", 0x534f4377d026bc26, 0x534f4377d026bc26),
-    ("ops/animal_2", 0x0, 0x0),
+    ("ops/animal_2", 0x9b3805e5425a6401, 0x9b3805e5425a6401),
     // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
     // copies as one mesh (scene-io track).
     ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),

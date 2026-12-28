@@ -441,7 +441,7 @@ Examples:
   meshforge make - -o out --agent            a recipe from an AI agent, on stdin
 
 A recipe is {\"kind\":...} with that kind's fields ('meshforge ops asset'; for a car
-'meshforge ops vehicle', for a dog 'meshforge ops animal'), or {\"commands\":[...]}
+'meshforge ops vehicle', for a dog, cat or fox 'meshforge ops animal'), or {\"commands\":[...]}
 ('meshforge ops'), plus optional \"name\", \"budget\" (prop, vehicle, animal, or {\"triangles\",\"bytes\",
 \"texture\",\"materials\"}) and \"seed\". Writes NAME.glb, NAME_far.glb (a quarter of the triangles),
 NAME.png and NAME.json (what is printed: 'meshforge check --schema').

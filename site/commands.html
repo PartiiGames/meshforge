@@ -2390,8 +2390,7 @@ points, a repeated point, or no area (<code>sections[k].points</code>); a scale 
 the wrong shape is a <code>parse</code> error naming it (<code>sections[2].offset</code>: offset
 takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows a correct section.</p>
 <h3 id="animal">animal</h3>
-<p>(since 0.7.0) A four-legged animal in one call, ready to play: a dog (cat and fox work
-too, but do not look as good yet)
+<p>(since 0.7.0) A four-legged animal in one call, ready to play: a dog, cat or fox
 standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
 body with eyes, one material with one 1024 px coat texture, a skeleton, and
 the clips <code>idle</code> and <code>walk</code>. At most 9,600 triangles; a far version with a
@@ -2409,15 +2408,18 @@ quarter of them is made too.</p>
 <tr><td><code>tail_curl</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>per species</td></tr>
 <tr><td><code>ear_shape</code></td><td><code>pointed</code>, <code>round</code>, <code>floppy</code></td><td></td><td>per species</td></tr>
 <tr><td><code>coat</code>, <code>coat2</code>, <code>eye_color</code></td><td><code>#rrggbb</code></td><td></td><td>per species</td></tr>
-<tr><td><code>pattern</code></td><td><code>solid</code>, <code>belly</code>, <code>saddle</code>, <code>patches</code>, <code>spots</code>, <code>stripes</code>, <code>socks</code>, in <code>coat2</code></td><td></td><td>dog and fox <code>belly</code>, cat <code>stripes</code></td></tr>
+<tr><td><code>pattern</code></td><td><code>solid</code>, <code>belly</code>, <code>saddle</code>, <code>patches</code>, <code>spots</code>, <code>stripes</code>, <code>socks</code>, in <code>coat2</code></td><td></td><td>dog and fox <code>belly</code> (a dog's back is darker with it), cat <code>stripes</code></td></tr>
 <tr><td><code>pattern_amount</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>1</td></tr>
 <tr><td><code>seed</code></td><td>picks the pattern's variation</td><td>0 to 4294967295</td><td>0</td></tr>
-<tr><td><code>version</code></td><td>version of these fields</td><td>1</td><td>1</td></tr>
+<tr><td><code>version</code></td><td>the look: 2, or 1 for the animals of meshforge 0.7.0</td><td>1, 2</td><td>2</td></tr>
 </tbody></table></div>
 <p>A number out of range is moved to the nearest end and named in <code>warnings</code>.
 Unknown fields and names, bad colours and another <code>version</code> are errors, with
 the allowed values in <code>expected</code>. The same meshforge build, fields and seed
-give the same bytes; a later release may draw the same fields differently.</p>
+give the same bytes; a later release may draw the same fields differently,
+under a new <code>version</code>. <code>"version":1</code> gives the animals of meshforge 0.7.0, to the
+bit. Name it if you replay commands you saved with 0.7.0 yourself; a CLI session
+file does so on its own.</p>
 <p>It makes four things: the object <code>name</code> (default: the species), the hidden
 object <code>&lt;name&gt;_far</code> with a quarter of the triangles (same coat and skeleton,
 so it moves too), the skeleton <code>&lt;name&gt;_rig</code>, and the material <code>&lt;name&gt;_coat</code>.

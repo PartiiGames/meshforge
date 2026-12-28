@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fields ('meshforge ops asset' lists kinds and fields; for {\"kind\":\"car\"} or {\"kind\":\"vehicle\"}, 'meshforge ops vehicle'; for {\"kind\":\"dog\"} or {\"kind\":\"animal\"}, 'meshforge ops animal'), or {\"commands\":[...]} ('meshforge ops' lists them); both take \"name\", \"budget\" and \"seed\"";
+const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fields ('meshforge ops asset' lists kinds and fields; for {\"kind\":\"car\"} or {\"kind\":\"vehicle\"}, 'meshforge ops vehicle'; for {\"kind\":\"dog\"}, {\"kind\":\"cat\"}, {\"kind\":\"fox\"} or {\"kind\":\"animal\"}, 'meshforge ops animal'), or {\"commands\":[...]} ('meshforge ops' lists them); both take \"name\", \"budget\" and \"seed\"";
 
 /// [`RECIPE_HINT`] for `--agent`, whose reader has no command line.
 fn agent_hint() -> String {
@@ -146,8 +146,8 @@ const KINDS: &[Kind] = &[
     // The car is the only style so far; it stays what "car" means.
     alias("car", "vehicle", ("style", "car"), true),
     alias("dog", "animal", ("species", "dog"), true),
-    alias("cat", "animal", ("species", "cat"), false),
-    alias("fox", "animal", ("species", "fox"), false),
+    alias("cat", "animal", ("species", "cat"), true),
+    alias("fox", "animal", ("species", "fox"), true),
 ];
 
 /// The kinds on offer besides the assets, for a hint.
@@ -2274,7 +2274,7 @@ mod tests {
         let e = assemble(&mut r).err().unwrap();
         let hint = e.hint.unwrap_or_default();
         assert!(
-            hint.contains("\"dog\"") && hint.contains("\"car\"") && !hint.contains("\"cat\""),
+            ["dog", "cat", "fox", "car"].iter().all(|k| hint.contains(&format!("\"{k}\""))),
             "{hint}"
         );
     }
