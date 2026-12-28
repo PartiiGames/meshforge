@@ -11,6 +11,8 @@ pub use super::texture_cmd::{
     TextureSlot, WrapArg,
 };
 
+crate::wire::tagged_enum! {
+tag = "op", remote = "Command", cfg(feature = "command");
 /// One command. Serialized with an `"op"` tag in snake_case, e.g.
 /// `{"op":"extrude","object":"a","distance":0.2}`. Unknown fields are
 /// rejected so a misspelled argument is an error, not a silent default.
@@ -3964,6 +3966,7 @@ pub enum Command {
         include_hidden: Option<bool>,
     },
 }
+}
 
 /// What `separate` splits off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -5269,6 +5272,14 @@ pub const ALL_OPS: &[&str] = &[
 ];
 
 impl Command {
+    /// Reads a command from JSON in memory. The same as deserializing it
+    /// (what is accepted, refused and every error text), but without serde's
+    /// buffered copy: a program that reads its commands this way, or through
+    /// [`Session`](super::Session), is about 2.7 MB smaller.
+    pub fn from_json(v: &serde_json::Value) -> Result<Command, serde_json::Error> {
+        crate::wire::from_json(v)
+    }
+
     /// The `op` tag of this command.
     pub fn op_name(&self) -> &'static str {
         match self {

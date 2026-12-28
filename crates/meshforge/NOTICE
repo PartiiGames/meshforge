@@ -11,6 +11,10 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++; the optional 
   - serde_derive (MIT OR Apache-2.0), a compile-time proc macro using proc-macro2, quote,
     syn (MIT OR Apache-2.0) and unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0);
     none of their code is linked into the library
+  - crates/meshforge/src/wire/read.rs closely follows serde's own buffered reader
+    (`ContentDeserializer` in serde 1.0's private `de::content` module, MIT OR Apache-2.0, by
+    Erick Tryzelaar and David Tolnay), rewritten to read borrowed JSON: the same values,
+    refusals and error texts
 - ttf-parser 0.25 (MIT OR Apache-2.0), https://github.com/harfbuzz/ttf-parser  [feature "ttf",
   default; default-features = false, feature "std"; no dependencies]. Parses fonts the caller
   supplies; meshforge ships no font files. The built-in font in crates/meshforge/src/text/builtin.rs
