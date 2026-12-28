@@ -362,7 +362,7 @@ a viewer redraws the object under its new name); brief:
 
 (since 0.6.0) Hides an object from export, or shows it again: the per-object switch
 Blender calls render visibility. `"hidden":true` leaves the object out of
-`export_glb` and `export_stl` (unless they pass `"include_hidden":true`);
+every `export_*` command (unless it passes `"include_hidden":true`);
 `"hidden":false` shows it again. Nothing else changes: a hidden object
 stays in the session, its mesh and modifier stack still evaluate, it is
 still read as a `boolean` operand (command or modifier), and every other
@@ -389,7 +389,7 @@ brief reply's `objects` summary entry carries `"hidden":true` too.
 copy or a piece of a hidden cutter is still a hidden cutter); `join`
 makes a hidden object only when every source is hidden. Other ops that
 make new objects (imports, generators) make visible ones. The CLI's
-`--out` (`.glb`, `.stl`, `.obj`) and `--preview` leave hidden objects out
+`--out` (every format) and `--preview` leave hidden objects out
 too. Viewers decide themselves whether to draw hidden objects (the flag
 only governs export). Unlike Blender's render visibility, bakes (`bake_*`
 occluders and `bake_lightmap`'s scene), `place` and `check_contacts`
@@ -2908,7 +2908,7 @@ takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 ### animal
 
-A four-legged animal in one call, ready to play: a dog (cat and fox work
+(since 0.7.0) A four-legged animal in one call, ready to play: a dog (cat and fox work
 too, but do not look as good yet)
 standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
 body with eyes, one material with one 1024 px coat texture, a skeleton, and

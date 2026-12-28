@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.6.0.</strong> Features marked "since 0.6.0" are new in 0.6.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.7.0.</strong> Features marked "since 0.7.0" are new in 0.7.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#quickstart">Quickstart</a></li>
 <li class="l2"><a href="#output-and-exit-codes">Output and exit codes</a></li>
@@ -137,7 +137,7 @@ error: malformed JSON in &lt;stdin&gt; at line 3, column 11: expected value at l
   fix: JSON strings need double quotes ("), not single quotes</code></pre>
 <h2 id="commands">Commands</h2>
 <h3 id="apply-alias-run">apply (alias: run)</h3>
-<pre><code>meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
+<pre><code>meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|.obj|.ply|.stl|.3mf]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]</code></pre>
@@ -159,7 +159,7 @@ the session's only object if there is exactly one (empties, cameras and
 lights beside the only mesh do not count). (Asked from the API's
 deserializer, so this works for new ops too.)</li>
 <li><code>-o out.glb</code> writes every object after the batch (<code>export_glb</code> with its
-defaults: <code>normals</code> <code>auto</code>, hard edges above 30 degrees) and adds
+defaults: <code>normals</code> <code>object</code>, each object's own shading) and adds
 <code>glb_path</code>, <code>glb_bytes</code>, <code>triangles</code>, <code>vertices</code> (glTF vertices, split at
 hard edges and UV seams) and <code>bbox</code> to the reply. <code>-o out.obj</code> writes OBJ,
 which keeps quads (no skins or materials); <code>-o out.stl</code> writes binary STL

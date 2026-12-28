@@ -63,7 +63,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |
 | Sculpt | brushes, multires | missing |
-| Procedural | parametric props in one call: chair, table, stool, barrel, crate, house, fence, lamp post, staircase, bridge, potion bottle, sword, axe, shield, seeded tree and rock (no Blender built-in) | works |
+| Procedural | parametric props in one call: chair, table, stool, barrel, crate, house, fence, lamp post, staircase, bridge, potion bottle, sword, axe, shield, seeded tree and rock, treasure chest, lantern, boat, market stall, well; a car (`vehicle`) and a dog with skeleton, idle and walk (`animal`) (no Blender built-in) | works |
 | Procedural | scatter copies on a surface (random by area, Poisson-disk; seeded; density from vertex groups, tags or a selection; align to normal, spin, tilt, scale ranges; several sources with weights) as instances or one real mesh; linked duplicates (one mesh in memory and in glTF; an edit changes all or makes a single user) | works (no node graph: one command; previews and polygon files write every copy out, within the face budget; moving large hierarchies is slower than Blender: 0.81x with linked meshes, 0.35x with own ones) |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | shape keys: add (basis, mix, from another object), value / slider / mute / relative-to, apply, remove, mirror by position | works |

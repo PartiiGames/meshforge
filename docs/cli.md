@@ -78,7 +78,7 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 ### apply (alias: run)
 
 ```
-meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
+meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|.obj|.ply|.stl|.3mf]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]
@@ -101,7 +101,7 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   lights beside the only mesh do not count). (Asked from the API's
   deserializer, so this works for new ops too.)
 * `-o out.glb` writes every object after the batch (`export_glb` with its
-  defaults: `normals` `auto`, hard edges above 30 degrees) and adds
+  defaults: `normals` `object`, each object's own shading) and adds
   `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
   hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
   which keeps quads (no skins or materials); `-o out.stl` writes binary STL

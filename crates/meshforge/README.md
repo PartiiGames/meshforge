@@ -63,7 +63,7 @@ pick what you need:
 
 ```toml
 # auto skin weights, weight transfer and glTF only (the weights-only wasm build)
-meshforge = { version = "0.2", default-features = false, features = ["gltf", "weights"] }
+meshforge = { version = "0.7", default-features = false, features = ["gltf", "weights"] }
 ```
 
 | feature | default | what it adds | needs |

@@ -3,7 +3,7 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.6.0**.
+This page documents **meshforge 0.7.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
@@ -11,9 +11,45 @@ ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
 
-## Changes in 0.6.0 (upgrading from 0.5.0)
+## Changes in 0.7.0 (upgrading from 0.6.0)
 
 From an older version, read every "Changes in ..." part from yours up.
+
+New: a ready-made car (`vehicle`) and a dog with skeleton, idle and walk
+(`animal`); five more `asset` kinds, and `far: true` for a simple version of
+most props and of the car; parents, empties and collections (`parent`,
+`add_empty`, `set_transform`, `set_origin`, `collection`), linked copies
+(`duplicate` with `linked`), `scatter`, cameras and lights; `edge_slide`,
+`vertex_slide`, `transform` with `proportional`, more `bridge` options;
+`export_obj`, `export_ply`, `import_ply`, `export_3mf`. No command, field or
+JavaScript name was removed. What can break a 0.6.0 game:
+
+* **`asset` props are textured, and `toThree` draws no textures.** The same
+  call now builds another mesh (a default barrel has 3,288 triangles, was
+  1,724) with images and vertex colours. `meshData` and `toThree` pass on
+  neither, so a prop drawn with them has the wrong colours and a tree's
+  leaves are solid squares. Send `textures: false` for props you draw that
+  way, or load `exportGlb()` with GLTFLoader, which shows everything. The
+  same holds for `vehicle` and `animal`, which have no flat version.
+* **A round tree is wider:** its default `size` is `[3.4, 4, 3.4]`, was
+  `[2, 4, 2]`. Check your face budgets too: props have more faces.
+* **`import_gltf` keeps the node tree:** a file with parents, empties,
+  cameras, lights or shared meshes gives those objects as well, so
+  `created_objects` can be longer. `keep_nodes: false` gives the flat result.
+* **Keys and skeletons follow the object.** Moving a whole object takes its
+  transform keys along, and a skinned mesh takes its skeleton along; both
+  stayed behind in 0.6.0. Stretching or mirroring an object whose keys turn
+  or scale it is refused. Drop any command you sent to move them by hand.
+* **Deleting an object deletes its transform and shape-key keys** too, and so
+  does `join` for the objects it joins (a warning says so).
+* **`dissolve`** takes out vertices on an open border, and keeps the UVs there.
+* **`bisect` with `fill`** closes more cuts, and leaves a cut open with a
+  warning where the cap would overlap itself.
+* **A hair object** named in fields such as `occluders`, `colliders` or
+  `target_object` is refused; it counted as an empty mesh.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.7.0"`.
+
+## Changes in 0.6.0 (upgrading from 0.5.0)
 
 New: cloth frame by frame on a moving body (`meshforge.cloth()`, and
 `meshforge-cloth.js`, a small cloth-only build), garments sewn from
@@ -49,7 +85,7 @@ break a 0.5.0 game:
 * **A boolean over its work limit** is refused before or during the
   intersection, not after it, with the same `budget_exceeded`.
 * **The `asset` bridge** has another shape: its planks rest on the beams.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.6.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.6.0"`.
 
 ## Changes in 0.5.0 (upgrading from 0.4.0)
 
@@ -168,22 +204,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.6.0):
+the Rust crate inside, the same for 0.7.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.6.0" "0.6.0"
-console.log(meshforge.version === "0.6.0"); // true
+console.log(info.version, info.crateVersion); // "0.7.0" "0.7.0"
+console.log(meshforge.version === "0.7.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.6.0/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.6.0/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.7.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.7.0/meshforge-weights.js"
 ```
 
 ### If init fails
@@ -537,7 +573,11 @@ JSON Schema or GBNF for tool definitions: `meshforge ops --format json-schema|gb
 `meshData` returns indexed triangles (normals as in a glb export, grouped
 by material, modifiers applied; `unknown_object` throws). `toThree` makes a
 `THREE.Mesh` with one `MeshStandardMaterial` per group, from the THREE you
-pass in.
+pass in. Its materials have a colour, metalness and roughness only: no
+textures, vertex colours or cut-outs. Use `textures: false` for an `asset`
+drawn this way, and for textured objects load `exportGlb()` with GLTFLoader.
+`meshData` gives positions in the scene, not in the object's own frame: to
+turn a `vehicle`'s wheels about their hubs, use the nodes of the GLB.
 
 Light the scene from every side, or faces seen from below render black: a `HemisphereLight` with a light ground colour (e.g. `0xe6ebf5, 0x8c8a84`), a sun, a soft fill `DirectionalLight` from below and behind, and for metals an environment (`RoomEnvironment` through `PMREMGenerator`, where `three/addons/` is available), as `examples/partii-jam/game.js` and `web/app.js` do.
 

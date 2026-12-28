@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.6.0.</strong> Features marked "since 0.6.0" are new in 0.6.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.7.0.</strong> Features marked "since 0.7.0" are new in 0.7.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#how-it-works">How it works</a></li>
 <li class="l3"><a href="#conventions">Conventions</a></li>
@@ -494,7 +494,7 @@ a viewer redraws the object under its new name); brief:
 <h3 id="set_visibility">set_visibility</h3>
 <p>(since 0.6.0) Hides an object from export, or shows it again: the per-object switch
 Blender calls render visibility. <code>"hidden":true</code> leaves the object out of
-<code>export_glb</code> and <code>export_stl</code> (unless they pass <code>"include_hidden":true</code>);
+every <code>export_*</code> command (unless it passes <code>"include_hidden":true</code>);
 <code>"hidden":false</code> shows it again. Nothing else changes: a hidden object
 stays in the session, its mesh and modifier stack still evaluate, it is
 still read as a <code>boolean</code> operand (command or modifier), and every other
@@ -514,7 +514,7 @@ brief reply's <code>objects</code> summary entry carries <code>"hidden":true</co
 copy or a piece of a hidden cutter is still a hidden cutter); <code>join</code>
 makes a hidden object only when every source is hidden. Other ops that
 make new objects (imports, generators) make visible ones. The CLI's
-<code>--out</code> (<code>.glb</code>, <code>.stl</code>, <code>.obj</code>) and <code>--preview</code> leave hidden objects out
+<code>--out</code> (every format) and <code>--preview</code> leave hidden objects out
 too. Viewers decide themselves whether to draw hidden objects (the flag
 only governs export). Unlike Blender's render visibility, bakes (<code>bake_*</code>
 occluders and <code>bake_lightmap</code>'s scene), <code>place</code> and <code>check_contacts</code>
@@ -2390,7 +2390,7 @@ points, a repeated point, or no area (<code>sections[k].points</code>); a scale 
 the wrong shape is a <code>parse</code> error naming it (<code>sections[2].offset</code>: offset
 takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows a correct section.</p>
 <h3 id="animal">animal</h3>
-<p>A four-legged animal in one call, ready to play: a dog (cat and fox work
+<p>(since 0.7.0) A four-legged animal in one call, ready to play: a dog (cat and fox work
 too, but do not look as good yet)
 standing on y = 0 at the origin, facing +z, in metres. One smooth skinned
 body with eyes, one material with one 1024 px coat texture, a skeleton, and
