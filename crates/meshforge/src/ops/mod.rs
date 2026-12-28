@@ -143,6 +143,8 @@ pub use corner_normals::{corner_normals, corner_normals_with, NormalMode};
 #[cfg(feature = "decimate")]
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
+#[cfg(feature = "command")]
+pub(crate) use dissolve::dissolve_verts_at;
 pub use dissolve::{
     dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, limited_dissolve_with,
     Delimit, DissolveResult,

@@ -706,6 +706,14 @@ impl Session {
         // At any depth: placement targets, selectors.
         let names = super::scene_cmd::named_objects(cmd);
         for (k, n) in names {
+            // The fields 0.6.0 looked at; a hair object in any other counted
+            // as an empty mesh.
+            const KEYS_060: &[&str] = &[
+                "object", "objects", "target", "with", "from", "to", "ground", "source", "against", "on",
+            ];
+            if self.as_060() && !KEYS_060.contains(&k.as_str()) {
+                continue;
+            }
             if self.find(&n).is_some_and(|i| self.objects[i].hair.is_some()) {
                 return Err(CommandError::invalid_with(
                     &k,

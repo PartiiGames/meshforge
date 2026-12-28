@@ -13,6 +13,12 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Session files (`.mfs`) of 0.6.0 open as they were.** The commands 0.6.0
+  logged replay by its rules where this version changed what a command does
+  or refuses (transform keys, `asset`, `dissolve`, `import_gltf`, hair
+  objects as operands), also after this version has added to the file and
+  saved it (`log_060` in the file; "Session files" in `docs/cli.md`). For
+  library users: `Session::set_replay_060`, cargo feature `replay-060`.
 - **Scene graph.** `parent` / `unparent` (keeping the world transform or
   not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
   `collection`; `query` with `transform` gives local and world transforms.

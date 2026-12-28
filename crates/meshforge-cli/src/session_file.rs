@@ -2,13 +2,19 @@
 //! calls, so an agent can make many small edits.
 //!
 //! Format (JSON): `{"format":"meshforge-session","version":1,"meshforge":"0.1.0",
-//! "max_faces":N|null,"max_total_faces":N|null (optional),"log":[command, ...]}`. The log holds every state-changing
+//! "max_faces":N|null,"max_total_faces":N|null (optional),"log_060":N,"log":[command, ...]}`. The log holds every state-changing
 //! command applied so far (file imports are embedded as `import_gltf` /
 //! `import_obj` commands with their data), and loading replays it through
 //! `Session::apply_json`. The kernel is deterministic, so replay rebuilds the
 //! exact state: polygons (quads stay quads), names, face/vertex ids, selections
 //! and the undo/redo history. `query`, `export_glb` and `list_checkpoints` are not logged (they
 //! change nothing, and replaying an export would rewrite files).
+//!
+//! A file of an older meshforge opens to what it was when saved. `log_060`
+//! says how many commands at the start of the log meshforge 0.6.0 or older
+//! ran: they replay by its rules (`Session::set_replay_060`), also after
+//! this version has added commands and saved the file. A file without the
+//! field was written by such a version: all of its commands do.
 
 use crate::error::{read_file, CliError, CliResult};
 use meshforge::command::Session;
@@ -33,6 +39,9 @@ pub struct SessionFile {
     /// has something in it).
     pub existed: bool,
     pub log: Vec<Value>,
+    /// How many commands at the start of `log` replay by the rules of
+    /// meshforge 0.6.0.
+    log_060: usize,
     pub max_faces: Option<u64>,
     pub max_total_faces: Option<u64>,
 }
@@ -108,6 +117,7 @@ impl SessionFile {
             path: path.to_string(),
             existed: std::path::Path::new(path).exists(),
             log: Vec::new(),
+            log_060: 0,
             max_faces: None,
             max_total_faces: None,
         };
@@ -139,7 +149,10 @@ impl SessionFile {
         for cmd in &mut sf.log {
             pin_legacy(cmd);
         }
+        let n = sf.log.len();
+        sf.log_060 = v["log_060"].as_u64().map_or(n, |k| n.min(k as usize));
         for (i, cmd) in sf.log.iter().enumerate() {
+            session.set_replay_060(i < sf.log_060);
             let reply: Value =
                 serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
             if reply["ok"] != json!(true) {
@@ -153,6 +166,7 @@ impl SessionFile {
                 .hint(format!("the file was written by meshforge {} and this is {}; rebuild the session from your commands", v["meshforge"].as_str().unwrap_or("?"), env!("CARGO_PKG_VERSION"))));
             }
         }
+        session.set_replay_060(false);
         Ok((sf, session))
     }
 
@@ -166,7 +180,7 @@ impl SessionFile {
     pub fn save(&self) -> CliResult<()> {
         let v = json!({
             "format": FORMAT, "version": VERSION, "meshforge": env!("CARGO_PKG_VERSION"),
-            "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log": self.log,
+            "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log_060": self.log_060, "log": self.log,
         });
         let tmp = format!("{}.tmp{}", self.path, tmp_suffix());
         crate::error::write_file(&tmp, v.to_string().as_bytes())?;

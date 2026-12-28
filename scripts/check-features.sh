@@ -70,6 +70,7 @@ COMBOS=(
   "ttf|ttf"
   "bake|bake"
   "command-bake|command,bake"
+  "replay-060|replay-060"
   "png|png"
   "texgen|texgen"
   "texgen-rayon|texgen,rayon"
@@ -82,7 +83,7 @@ COMBOS=(
   "gpu|gpu"
   "gpu-weights|gpu,weights"
   "gpu-command|gpu,command,weights"
-  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,cloth,face,hair,rayon"
+  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,cloth,face,hair,replay-060,rayon"
 )
 
 # Lane assignment, computed the same way in every lane: the gpu groups

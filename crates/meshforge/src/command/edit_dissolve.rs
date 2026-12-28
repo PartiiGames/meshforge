@@ -5,7 +5,7 @@ use super::types::*;
 use super::{select, Domain, Saved, Session};
 use crate::handles::{FaceId, VertId};
 use crate::ops::{
-    dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve_with, Delimit, DissolveResult,
+    dissolve_edges, dissolve_faces, dissolve_verts_at, limited_dissolve_with, Delimit, DissolveResult,
 };
 
 fn outcome(r: DissolveResult, what: &str) -> OpOutcome {
@@ -88,8 +88,10 @@ impl Session {
                         None => o.selection.vertex_ids(&o.mesh),
                     };
                     let vs: Vec<VertId> = vs.into_iter().map(VertId::new).collect();
+                    // 0.6.0 left the vertices on open borders.
+                    let borders = !self.as_060();
                     return self.run_edit(tx, op, idx, |m| {
-                        Ok(outcome(dissolve_verts(m, &vs), "vertices"))
+                        Ok(outcome(dissolve_verts_at(m, &vs, borders), "vertices"))
                     });
                 }
                 let fs: Vec<FaceId> = self

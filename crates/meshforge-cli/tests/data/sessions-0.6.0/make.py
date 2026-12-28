@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Makes the session files here with the real meshforge 0.6.0.
+
+    python3 make.py path/to/meshforge-0.6.0
+
+Each case is a list of batches, applied one after the other to one session.
+CASE.mfs is what 0.6.0 saved; expected.json holds what 0.6.0 says is in it
+(`info`) and what its GLB export holds. tests/sessions_060.rs opens each file
+with the current program and compares. Only our own generated shapes.
+"""
+import base64
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OBJ = {"target": "object"}
+
+
+def op(_op, **k):
+    return dict(op=_op, **k)
+
+
+def cube(name, **k):
+    return op("create_primitive", kind="cube", name=name, **k)
+
+
+def grid(name, n=3, **k):
+    return op("create_primitive", kind="grid", name=name, nx=n, ny=n, **k)
+
+
+def ball(name, **k):
+    return op("create_primitive", kind="uv_sphere", name=name, segments=12, rings=6, **k)
+
+
+def key(action, obj, time, **t):
+    return op("keyframe", action=action, object=obj, time=time, transform=t)
+
+
+def turn(obj, action="turn"):
+    return [key(action, obj, 0, euler=[0, 0, 0]), key(action, obj, 1, euler=[0, 0, 90])]
+
+
+def slide(obj, action="slide"):
+    return [key(action, obj, 0, translation=[0, 0, 0]), key(action, obj, 1, translation=[0, 2, 1])]
+
+
+def move(obj, **k):
+    return op("transform", object=obj, target="object", **k)
+
+
+# ---- glTF files of our own ------------------------------------------------
+
+BOX = (
+    [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)],
+    [0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3],
+)
+TET = ([(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)], [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3])
+
+
+class Gltf:
+    def __init__(self):
+        self.bin = b""
+        self.d = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": []}], "nodes": [],
+                  "meshes": [], "accessors": [], "bufferViews": []}
+
+    def acc(self, rows, ty, fmt, comp):
+        flat = [x for r in rows for x in (r if isinstance(r, (tuple, list)) else [r])]
+        raw = struct.pack("<%d%s" % (len(flat), fmt), *flat)
+        while len(self.bin) % 4:
+            self.bin += b"\0"
+        self.d["bufferViews"].append({"buffer": 0, "byteOffset": len(self.bin), "byteLength": len(raw)})
+        self.bin += raw
+        a = {"bufferView": len(self.d["bufferViews"]) - 1, "componentType": comp, "count": len(rows), "type": ty}
+        if ty in ("VEC3", "SCALAR"):
+            r = [x if isinstance(x, (tuple, list)) else (x,) for x in rows]
+            a["min"], a["max"] = [min(c) for c in zip(*r)], [max(c) for c in zip(*r)]
+        self.d["accessors"].append(a)
+        return len(self.d["accessors"]) - 1
+
+    def mesh(self, name, shape, **attrs):
+        at = {"POSITION": self.acc(shape[0], "VEC3", "f", 5126), **attrs}
+        self.d["meshes"].append({"name": name, "primitives": [{"attributes": at, "indices": self.acc(shape[1], "SCALAR", "H", 5123)}]})
+        return len(self.d["meshes"]) - 1
+
+    def node(self, root=True, **n):
+        self.d["nodes"].append(n)
+        k = len(self.d["nodes"]) - 1
+        if root:
+            self.d["scenes"][0]["nodes"].append(k)
+        return k
+
+    def animate(self, name, node, path, times, values):
+        an = self.d.setdefault("animations", [])
+        a = next((a for a in an if a["name"] == name), None)
+        if a is None:
+            a = {"name": name, "channels": [], "samplers": []}
+            an.append(a)
+        ty = "VEC4" if path == "rotation" else "VEC3"
+        a["samplers"].append({"input": self.acc(times, "SCALAR", "f", 5126), "output": self.acc(values, ty, "f", 5126), "interpolation": "LINEAR"})
+        a["channels"].append({"sampler": len(a["samplers"]) - 1, "target": {"node": node, "path": path}})
+
+    def b64(self):
+        self.d["buffers"] = [{"byteLength": len(self.bin), "uri": "data:application/octet-stream;base64," + base64.b64encode(self.bin).decode()}]
+        return base64.b64encode(json.dumps(self.d, separators=(",", ":")).encode()).decode()
+
+
+R90 = [0, 0, 0.7071068, 0.7071068]
+
+
+def scene_file():
+    """Parents, an empty, a shared mesh, a camera, a light, one instanced mesh."""
+    g = Gltf()
+    g.d["cameras"] = [{"type": "perspective", "perspective": {"yfov": 0.8, "znear": 0.1}}]
+    g.d["extensionsUsed"] = ["KHR_lights_punctual", "EXT_mesh_gpu_instancing"]
+    g.d["extensions"] = {"KHR_lights_punctual": {"lights": [{"type": "point", "name": "bulb"}]}}
+    box, tet = g.mesh("box", BOX), g.mesh("tet", TET)
+    lid = g.node(False, name="lid", mesh=tet, translation=[0, 0.5, 0], rotation=R90)
+    body = g.node(False, name="body", mesh=box, scale=[1, 2, 1], children=[lid])
+    g.node(name="prop", translation=[3, 0, 0], children=[body])
+    g.node(name="left", mesh=box, translation=[-3, 0, 0])
+    g.node(name="right", mesh=box, translation=[-5, 0, 0], rotation=R90)
+    g.node(name="eye", camera=0, translation=[0, 0, 5])
+    g.node(name="lamp", extensions={"KHR_lights_punctual": {"light": 0}})
+    at = g.acc([(0, 0, 0), (0, 3, 0), (0, 6, 0)], "VEC3", "f", 5126)
+    g.node(name="row", mesh=tet, extensions={"EXT_mesh_gpu_instancing": {"attributes": {"TRANSLATION": at}}})
+    return g.b64()
+
+
+def moving_file():
+    """Animated nodes: at the origin, away from it, under a parent, an empty."""
+    g = Gltf()
+    box, tet = g.mesh("box", BOX), g.mesh("tet", TET)
+    free = g.node(name="free", mesh=box)
+    away = g.node(name="away", mesh=box, translation=[4, 0, 0])
+    kid = g.node(False, name="kid", mesh=tet, translation=[0, 1, 0])
+    g.node(name="still", translation=[0, 0, 3], children=[kid])
+    rider = g.node(False, name="rider", mesh=tet)
+    cart = g.node(name="cart", children=[rider])
+    for n in (free, away, kid, cart):
+        g.animate("go", n, "translation", [0, 1], [(0, 0, 0), (0, 1, 2)])
+        g.animate("go", n, "rotation", [0, 1], [(0, 0, 0, 1), tuple(R90)])
+    return g.b64()
+
+
+def skinned_file():
+    """Two meshes on one skeleton, with a clip."""
+    g = Gltf()
+    j = g.acc([(0, 1, 0, 0)] * 8, "VEC4", "B", 5121)
+    w = g.acc([(0.5, 0.5, 0, 0)] * 8, "VEC4", "f", 5126)
+    a, b = (g.mesh(n, BOX, JOINTS_0=j, WEIGHTS_0=w) for n in ("a", "b"))
+    tip = g.node(False, name="tip", translation=[0, 0.5, 0])
+    hip = g.node(name="hip", children=[tip])
+    g.d["skins"] = [{"joints": [hip, tip], "skeleton": hip}]
+    g.node(name="coat", mesh=a, skin=0)
+    g.node(name="shirt", mesh=b, skin=0)
+    g.animate("wave", tip, "rotation", [0, 1], [(0, 0, 0, 1), tuple(R90)])
+    return g.b64()
+
+
+KINDS = ["chair", "table", "stool", "barrel", "crate", "house", "fence", "lamp_post", "staircase",
+         "bridge", "potion_bottle", "sword", "axe", "shield", "tree", "rock"]
+OPTIONS = [
+    dict(kind="chair", arms=True, seat_height=0.4), dict(kind="table", shape="round", segments=12),
+    dict(kind="stool", shape="rect", legs=5, rungs=False), dict(kind="barrel", hoops=6, bulge=0.3, segments=64),
+    dict(kind="crate", braces=False, size=[1, 0.5, 2]), dict(kind="house", floors=2, roof="hip", windows=3, chimney=False),
+    dict(kind="fence", panels=5, pickets=0), dict(kind="lamp_post", segments=8), dict(kind="staircase", steps=5, rails=False),
+    dict(kind="bridge", arch=0), dict(kind="potion_bottle", fill=0, segments=16), dict(kind="sword", segments=6),
+    dict(kind="axe", double=True), dict(kind="shield", shape="heater"), dict(kind="tree", shape="cone", crowns=6, seed=4),
+    dict(kind="tree", crowns=2, seed=9, size=[3, 3, 3]), dict(kind="rock", pieces=4, seed=2), dict(kind="house", roof="flat", door=False),
+]
+RIG = op("create_skeleton", name="rig", joints=[
+    {"name": "low", "head": [0, -0.5, 0]}, {"name": "high", "parent": "low", "head": [0, 0, 0], "tail": [0, 0.5, 0]}])
+
+CASES = {
+    # Transform keys and whole-object moves.
+    "keys_stretch": [[cube("box"), *turn("box"), move("box", scale=[1, 3, 1])]],
+    "keys_mirror": [[cube("box"), *turn("box"), move("box", translate=[1, 0, 0]), move("box", scale=[-1, 1, 1], pivot="origin")]],
+    "keys_stretch_scale": [[cube("box"), key("grow", "box", 0, scale=[1, 1, 1]), key("grow", "box", 1, scale=[1, 2, 1]), move("box", scale=[2, 1, 1])]],
+    "keys_stretch_slide": [[cube("box"), *slide("box"), move("box", scale=[1, 3, 1], rotate_deg=[0, 0, 30])]],
+    "keys_stretch_sampled": [[cube("box"), *turn("box"), op("sample_action", action="turn", time=0.5), move("box", scale=[2, 1, 1])]],
+    "keys_stretch_selection": [[cube("box"), *turn("box"), op("transform", object="box", scale=[1, 2, 1])]],
+    "keys_moved": [[cube("box"), *turn("box"), move("box", translate=[3, 0, 0], rotate_deg=[0, 45, 0], scale=2)],
+                   [key("turn", "box", 2, euler=[0, 0, 180])]],
+    "keys_placed": [[cube("floor", size=[10, 0.2, 10]), cube("box", center=[0, 4, 0]), *turn("box"), op("place", object="box", on="floor"),
+                     cube("post", center=[3, 0, 0]), op("align", object="box", to="post", axis="x")]],
+    "keys_snapped": [[ball("ball"), cube("box", size=0.2, center=[3, 0.3, 0]), *turn("box"),
+                      op("snap_to_surface", object="box", target="ball", align_normal=True)]],
+    "keys_duplicate": [[cube("box"), *turn("box"), op("duplicate", object="box", name="twin", translate=[2, 0, 0], scale=[1, 2, 1]),
+                        op("rename_object", object="box", name="first")], [*turn("twin", "other"), move("twin", scale=[1, 1, 3])]],
+    "keys_deleted": [[cube("box"), *turn("box"), op("delete_object", object="box"), ball("box"), move("box", scale=[1, 2, 1])]],
+    "keys_deleted_edited": [[cube("box"), cube("rest"), *turn("box"), op("delete_object", object="box")], [cube("box", size=2)],
+                            [op("keyframe", action="turn", object="box", time=1, transform={"rotation": [0, 0, 0, 1]}, remove=True)],
+                            [op("sample_action", action="turn", time=0)]],
+    "keys_joined": [[cube("a"), cube("b", center=[2, 0, 0]), cube("c", center=[4, 0, 0]), *turn("a"), *slide("b"),
+                     op("join", objects=["a", "b", "c"], name="b")], [move("b", scale=[1, 2, 1])], [key("slide", "b", 2, translation=[1, 1, 1])]],
+    "keys_undo": [[cube("box"), *turn("box")], [op("checkpoint", name="c")], [move("box", scale=[1, 2, 1])], [op("undo")], [op("redo")],
+                  [op("delete_object", object="box")], [op("undo")], [cube("late", center=[4, 0, 0])], [op("restore", name="c")], [move("box", scale=[3, 1, 1])]],
+    "shape_keys_deleted": [[grid("face"), op("shape_key_add", object="face", name="up", value=0),
+                            op("keyframe", action="talk", object="face", time=0, shape_keys={"up": 0}),
+                            op("keyframe", action="talk", object="face", time=1, shape_keys={"up": 1}),
+                            op("delete_object", object="face"), grid("face"), op("shape_key_add", object="face", name="up"),
+                            op("keyframe", action="talk", object="face", time=1, shape_keys={"up": 1}, remove=True)]],
+    # Files with node trees, animations and skins.
+    "import_tree": [[op("import_gltf", data=scene_file())],
+                    [op("extrude", object="left", faces=[0], distance=0.5), op("delete_faces", object="right", faces=[1]), move("lid", scale=[1, 2, 1])],
+                    [op("duplicate", object="body", name="body2", translate=[0, 0, 4]), op("rename_object", object="lid", name="cap")]],
+    "import_named": [[op("import_gltf", data=scene_file(), name="set")]],
+    "import_moving": [[op("import_gltf", data=moving_file())], [move("free", scale=[1, 2, 1]), move("away", scale=[1, 2, 1]), move("kid", scale=[-1, 1, 1])]],
+    "import_skinned": [[op("import_gltf", data=skinned_file())], [move("coat", translate=[1, 0, 0], scale=[1, 2, 1])],
+                       [cube("post", center=[4, 0, 0]), op("align", object="shirt", to="post", axis="x")],
+                       [op("pose", object="coat", rotations={"tip": [40, 0, 0]})]],
+    # Asset props: other meshes, tags and materials than today's.
+    "asset_kinds": [[op("asset", kind=k, center=[8 * i, 0, 0]) for i, k in enumerate(KINDS)]],
+    "asset_options": [[op("asset", name="p%d" % i, center=[8 * i, 0, 0], rotate_deg=15 * i, **k) for i, k in enumerate(OPTIONS)]],
+    "asset_edited": [[op("asset", kind="chair")], [op("extrude", object="chair", faces=[30], distance=0.05), op("delete_faces", object="chair", faces=[3, 4])],
+                     [op("select", object="chair", select={"tag": "legs"}), op("extrude", object="chair", distance=0.01)],
+                     [op("separate", object="chair", by="loose")]],
+    "asset_loose": [[op("asset", kind="table")], [op("separate", object="table", by="loose")], [op("delete_object", object="table.4")],
+                    [op("transform", object="table.3", vertices=[0, 1, 2, 3], translate=[0, 0.1, 0])]],
+    "asset_decimated": [[op("asset", kind="rock")], [op("decimate", object="rock", triangles=20)], [op("asset", kind="barrel"), op("decimate", object="barrel", ratio=0.5)]],
+    "asset_boolean": [[op("asset", kind="rock"), ball("hole", radius=0.3, center=[0, 0.6, 0]), op("boolean", object="rock", **{"with": "hole"}, mode="difference")],
+                      [op("extrude", object="rock", faces=[60], distance=0.01)]],
+    "asset_limits": [[op("set_limits", max_faces=200, max_total_faces=400), op("asset", kind="chair"), op("asset", kind="table", center=[3, 0, 0]),
+                      op("asset", kind="crate", center=[6, 0, 0])]],
+    "asset_materials": [[cube("bush"), op("set_material", object="bush", name="leaves", color=[0.1, 0.4, 0.1]), op("asset", kind="tree", center=[4, 0, 0]),
+                         op("asset", kind="house", center=[12, 0, 0]), op("set_material", object="house", name="wood", color=[0.3, 0.1, 0.1])],
+                        [op("separate", object="tree", by="material")], [op("uv_unwrap", object="house")]],
+    "asset_undo": [[op("asset", kind="stool")], [op("asset", kind="lamp_post", center=[2, 0, 0])], [op("undo")], [op("subdivide", object="stool")],
+                   [op("undo", steps=2)], [op("asset", kind="stool", legs=4)], [op("inset", object="stool", faces=[30], thickness=0.001)]],
+    # Dissolve and bridge.
+    "dissolve_border": [[grid("g", 4), op("dissolve", object="g", vertices=[2])], [op("extrude", object="g", faces=[0, 1], distance=0.2)]],
+    "dissolve_border_ids": [[grid("g", 4), op("dissolve", object="g", vertices=[1, 2, 7])], [op("delete_faces", object="g", faces=[12])],
+                            [op("transform", object="g", vertices=[2], translate=[0, 0.3, 0])]],
+    "dissolve_faces": [[grid("g", 4), op("mark_seam", object="g", edges=[[0, 1], [1, 2]]), op("dissolve", object="g", faces=[0, 1, 4, 5])],
+                       [op("dissolve", object="g", edges=[[17, 18]])], [op("extrude", object="g", faces=[2], distance=0.1)], [op("uv_unwrap", object="g")]],
+    "dissolve_limited": [[grid("g", 5), op("transform", object="g", vertices=[12, 13], translate=[0, 0.4, 0]), op("limited_dissolve", object="g", angle_deg=10)],
+                         [op("extrude", object="g", distance=0.1)], [op("asset", kind="crate", center=[4, 0, 0]), op("limited_dissolve", object="crate")]],
+    "bridge_loops": [[op("create_primitive", kind="cylinder", name="c", segments=8, capped=False), op("create_primitive", kind="cylinder", name="d", segments=8, capped=False, center=[0, 3, 0]),
+                      op("join", objects=["c", "d"], name="tube")], [op("bridge", object="tube", loops=[8, 16], cuts=2, twist=1)], [op("extrude", object="tube", faces=[20], distance=0.2)]],
+    "bridge_uneven": [[op("create_primitive", kind="cylinder", name="c", segments=8, capped=False), op("create_primitive", kind="cylinder", name="d", segments=5, capped=False, center=[0, 3, 0]),
+                       op("join", objects=["c", "d"], name="tube")], [op("bridge", object="tube", loops=[8, 16])], [op("fill", object="tube"), op("extrude", object="tube", faces=[15], distance=0.1)]],
+    "bridge_faces": [[cube("box"), op("subdivide", object="box"), op("bridge", object="box", faces=[0, 23], cuts=1)], [op("triangulate", object="box")]],
+    # Hair objects as operands of mesh commands.
+    "hair_operands": [[ball("head"), op("hair_generate", object="head", name="hair", count=12, points=3, seed=1), grid("floor", 2, size_x=4, size_y=4, center=[0, -1, 0]),
+                       op("uv_unwrap", object="floor")],
+                      [op("bake_ao", object="floor", size=16, samples=4, occluders=["head", "hair"], image="ao")]],
+    "hair_scene": [[ball("head"), op("uv_lightmap", object="head"), op("hair_generate", object="head", name="hair", count=12, points=3, seed=1),
+                    op("check_contacts"), op("hair_interpolate", object="hair", name="more", count=20, points=3)]],
+    # Bakes, limits, names, modifiers, history.
+    "bakes": [[cube("a"), cube("b", center=[0, 1.2, 0]), op("uv_unwrap", object="a"), op("bake_ao", object="a", size=16, samples=4),
+               op("uv_lightmap", object="a"), op("uv_lightmap", object="b"),
+               op("bake_lightmap", size=16, samples=2, bounces=1, lights=[{"type": "sun", "direction": [0, -1, 0], "strength": 3}])]],
+    "limits": [[op("set_limits", max_faces=100, max_total_faces=130), cube("a"), op("subdivide", object="a", levels=2), cube("b", center=[2, 0, 0]),
+                op("add_modifier", object="b", modifier={"type": "array", "count": 5, "offset": [1.5, 0, 0]})]],
+    "names": [[cube("object"), cube("scene", center=[2, 0, 0]), cube("root", center=[4, 0, 0]), cube("Würfel 1/2", center=[6, 0, 0]), cube("a.b[0]", center=[8, 0, 0]),
+               move("object", translate=[0, 1, 0]), op("rename_object", object="root", name="asset_iron_orm"), op("check_contacts", objects="*")],
+              [op("generate_texture", name="asset_iron_orm", preset="metal", size=8, object="scene"), op("set_visibility", object="a.b[0]", hidden=True), op("export_stl")]],
+    "modifiers": [[cube("a"), ball("cut", radius=0.6), op("add_modifier", object="a", modifier={"type": "boolean", "with": "cut", "mode": "difference"}),
+                   op("add_modifier", object="a", modifier={"type": "mirror", "axis": "x"}), move("cut", translate=[0.3, 0.3, 0.3]), *turn("cut"), move("cut", scale=[1, 2, 1])],
+                  [op("duplicate", object="a", name="a2", translate=[3, 0, 0]), op("apply_modifier", object="a", all=True), op("join", objects=["a2", "cut"], name="cut")]],
+    "rigged": [[cube("arm"), op("subdivide", object="arm", levels=2), RIG, op("auto_weights", objects=["arm"], skeleton="rig"),
+                op("keyframe", action="wave", skeleton="rig", time=0, joints={"high": {"euler": [0, 0, 0]}}), op("keyframe", action="wave", skeleton="rig", time=1, joints={"high": {"euler": [60, 0, 0]}})],
+               [move("arm", translate=[1, 0, 0], scale=[1, 2, 1])], [cube("floor", size=[9, 0.2, 9], center=[0, -3, 0]), op("place", object="arm", on="floor")],
+               [op("sample_action", action="wave", time=0.5), op("duplicate", object="arm", name="arm2")], [op("delete_object", object="arm")]],
+}
+
+
+# ---- what a GLB holds -----------------------------------------------------
+
+def r5(x):
+    return round(x, 5) + 0.0
+
+
+def summary(path):
+    raw = open(path, "rb").read()
+    n = struct.unpack("<I", raw[12:16])[0]
+    d = json.loads(raw[20:20 + n])
+    data = raw[28 + n:]
+
+    def floats(i):
+        a = d["accessors"][i]
+        v = d["bufferViews"][a["bufferView"]]
+        k = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]] * a["count"]
+        at = v.get("byteOffset", 0) + a.get("byteOffset", 0)
+        return [r5(x) for x in struct.unpack("<%df" % k, data[at:at + 4 * k])]
+
+    objects = []
+    for node in d["nodes"]:
+        if "mesh" not in node:
+            continue
+        ps = d["meshes"][node["mesh"]]["primitives"]
+        pos = [d["accessors"][p["attributes"]["POSITION"]] for p in ps]
+        tris = sum(d["accessors"][p["indices"]]["count"] // 3 for p in ps if p.get("mode", 4) == 4)
+        # The mean UV of its vertices.
+        uv = [x for p in ps if "TEXCOORD_0" in p["attributes"] for x in floats(p["attributes"]["TEXCOORD_0"])]
+        uv = [r5(sum(c) / len(c)) for c in (uv[0::2], uv[1::2])] if uv else []
+        objects.append({"name": node["name"], "triangles": tris, "uv": uv,
+                        "placed": {k: node[k] for k in ("translation", "rotation", "scale", "matrix", "children") if k in node},
+                        "min": [r5(min(c)) for c in zip(*(p["min"] for p in pos))],
+                        "max": [r5(max(c)) for c in zip(*(p["max"] for p in pos))]})
+    clips = []
+    for a in d.get("animations", []):
+        ch = []
+        for c in a["channels"]:
+            s = a["samplers"][c["sampler"]]
+            ch.append({"node": d["nodes"][c["target"]["node"]]["name"], "path": c["target"]["path"],
+                       "times": floats(s["input"]), "values": floats(s["output"])})
+        clips.append({"name": a["name"], "channels": ch})
+    return {"objects": objects, "clips": clips, "materials": [m.get("name") for m in d.get("materials", [])], "images": len(d.get("images", []))}
+
+
+def main():
+    exe = os.path.abspath(sys.argv[1])
+    only = sys.argv[2:]
+    version = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    if version != "meshforge 0.6.0":
+        sys.exit("needs meshforge 0.6.0, got " + version)
+    expected, bad = {}, []
+    for name, batches in CASES.items():
+        if only and name not in only:
+            continue
+        with tempfile.TemporaryDirectory() as t:
+            mfs, glb = os.path.join(t, name + ".mfs"), os.path.join(t, "o.glb")
+            for i, b in enumerate(batches):
+                r = subprocess.run([exe, "apply", "-", "--session", mfs], input=json.dumps(b), capture_output=True, text=True, cwd=t)
+                if r.returncode:
+                    bad.append(name)
+                    print("%s: batch %d failed: %s" % (name, i, r.stderr[:600]))
+                    break
+            if name in bad:
+                continue
+            info = subprocess.run([exe, "info", mfs], capture_output=True, text=True, check=True, cwd=t)
+            subprocess.run([exe, "apply", "--session", mfs, "-o", glb, "-e", '{"op":"query"}'], capture_output=True, check=True, cwd=t)
+            info = json.loads(info.stdout)
+            objects = [{"name": o["name"], "vertices": o["vertices"], "edges": o["edges"], "faces": o["faces"], "triangles": o["triangles"],
+                        "selected": o["selection"]["count"], **{k: [r5(x) for x in (o["bbox"] or {k: []})[k]] for k in ("min", "max")}}
+                       for o in info["object_details"]]
+            h = info["session"]["history"]
+            expected[name] = {"session": {"objects": objects, "undo": h["undo"], "redo": h["redo"]}, "glb": summary(glb)}
+            open(os.path.join(HERE, name + ".mfs"), "w").write(open(mfs).read())
+    if bad:
+        sys.exit("not made: " + ", ".join(bad))
+    if not only:
+        with open(os.path.join(HERE, "expected.json"), "w") as f:
+            f.write("{\n" + ",\n".join(json.dumps(k) + ":" + json.dumps(v, separators=(",", ":")) for k, v in expected.items()) + "\n}\n")
+    print("%d cases" % len(expected))
+
+
+main()

@@ -189,6 +189,21 @@ object names, face and vertex ids, selections and the undo/redo history.
 `undo` works across calls. `query` and `export_glb` are not logged. To
 check a whole build in one call, `{"op":"query","objects":"*","include":["volume","closed"]}`
 returns a row per object (see "query" in `docs/command-api.md`).
+
+**Older files open.** Every session file that meshforge 0.6.0 could save opens
+in later versions, with the same objects, faces, ids, bounds, materials and
+animations (since 0.7.0; `tests/sessions_060.rs` checks files that 0.6.0
+wrote). Where a later version changed what a command does or refuses, the
+commands 0.6.0 logged replay by its rules: an object's transform keys stay
+where they are when it is moved, stretched or deleted, an `asset` is the prop
+0.6.0 built, `dissolve` leaves the vertices of open borders, and `import_gltf`
+is flat. Commands you add follow today's rules. The file's `log_060` says how
+many commands at the start of the log are old ones; a file without it was
+written by 0.6.0 or older. One result differs on purpose: merged faces at an
+open border keep the UVs, seams and sharp marks there, which 0.6.0 lost.
+The other way round is not promised: an older meshforge may not open a file
+that a newer one saved.
+
 Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a `Session` (objects, selections and the
@@ -202,7 +217,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage`.
 
 ```json
-{"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
+{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
 ```
 
 ### preview (alias: render-preview)

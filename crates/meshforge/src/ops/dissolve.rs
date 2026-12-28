@@ -487,6 +487,16 @@ fn copy_face_values(mesh: &mut Mesh, f: u32, nf: FaceId, src: &[u32]) {
 
 /// Dissolves `verts` (see the module docs).
 pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
+    dissolve_verts_at(mesh, verts, true)
+}
+
+/// [`dissolve_verts`]; without `borders`, a vertex with three or more edges
+/// on an open border stays (meshforge 0.6.0).
+pub(crate) fn dissolve_verts_at(
+    mesh: &mut Mesh,
+    verts: &[VertId],
+    borders: bool,
+) -> DissolveResult {
     let mut res = DissolveResult::default();
     let before_dead = mesh.dead_v;
     let mut two: Vec<VertId> = Vec::new();
@@ -510,7 +520,7 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
                 .vertex_outgoing(v)
                 .filter(|h| mesh.he[h.index()].face == NONE)
                 .count();
-            if gaps != 1 {
+            if gaps != 1 || !borders {
                 continue;
             }
             two.push(v);
