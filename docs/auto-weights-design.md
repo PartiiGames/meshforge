@@ -596,11 +596,9 @@ records. Sources of nondeterminism and what fixed them:
 - FMA: faer's supernodal Cholesky uses dense SIMD kernels with fused
   multiply-add on aarch64 and x86-64 but not on wasm. The weights solver
   forces the simplicial factorisation (`LltAnalysis::portable`,
-  `SupernodalThreshold::FORCE_SIMPLICIAL`), whose scalar loops round the same
-  everywhere. Every hlab body already factors simplicially under faer's own
+  `src/sparse_chol.rs`), whose scalar loops round the same everywhere. Every hlab body already factors simplicially under faer's own
   rule (full bodies up to 18.6k vertices: factor 4.6–4.8 ms, solve ~19 ms),
-  so the speed cost on hlab inputs is zero. The UV solver keeps faer's
-  choice.
+  so the speed cost on hlab inputs is zero. The UV solver does the same.
 
 Native aarch64 and wasm32-wasip1 (node, with and without simd128) give the
 same CC0 hashes (`bench-weights --det-hash`), and so does native x86-64
