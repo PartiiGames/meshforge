@@ -13,6 +13,14 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Changed
+
+- **A smaller program: the sparse solver no longer brings faer's dense
+  kernels along**, about 3 MB that weights and UV unwrapping never ran. Their
+  results are the same bits, and the public `LltAnalysis::new` still lets
+  faer choose. `scripts/size-check.sh`, part of the release check, fails if
+  the kernels come back or the program outgrows its limit.
+
 ## [0.7.0] - 2026-12-28
 
 Release notes, with what can break an upgrade:

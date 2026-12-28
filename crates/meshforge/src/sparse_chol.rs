@@ -7,7 +7,11 @@
 //! kernel it can reach, about 3 MB of a program that never runs it: we
 //! always force the simplicial path, whose bits are the same on every
 //! target. The steps, their order and so every bit of the result are the
-//! ones those entry points take on that path (`matches_faer` below).
+//! ones those entry points take on that path (`matches_faer` below):
+//! [`Simplicial::analyse`], [`Simplicial::factor`] and
+//! [`Simplicial::factor_scratch`] restate the bodies of faer 0.24's
+//! `factorize_symbolic_cholesky`, `factorize_numeric_llt` and
+//! `factorize_numeric_llt_scratch` (MIT, see NOTICE).
 
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::linalg::cholesky::llt::factor::{LltError, LltRegularization};
@@ -21,7 +25,7 @@ use faer::sparse::linalg::cholesky::simplicial::{
     prefactorize_symbolic_cholesky, prefactorize_symbolic_cholesky_scratch, SimplicialLltRef,
     SymbolicSimplicialCholesky,
 };
-use faer::sparse::utils::permute_self_adjoint_to_unsorted;
+use faer::sparse::utils::{permute_self_adjoint_scratch, permute_self_adjoint_to_unsorted};
 use faer::sparse::{FaerError, SparseColMatRef, SymbolicSparseColMatRef};
 use faer::traits::{ComplexField, Symbolic};
 use faer::{Conj, MatMut, Par, Side};
@@ -65,7 +69,7 @@ impl Simplicial {
             )?;
         }
         let mut mem = buffer(StackReq::any_of(&[
-            StackReq::new::<u32>(n), // the permutation's
+            permute_self_adjoint_scratch::<u32>(n),
             prefactorize_symbolic_cholesky_scratch::<u32>(n, a_nnz),
             factorize_simplicial_symbolic_cholesky_scratch::<u32>(n),
         ]))?;
@@ -120,7 +124,7 @@ impl Simplicial {
             StackReq::new::<u32>(n + 1),
             StackReq::new::<u32>(self.a_nnz),
             StackReq::or(
-                StackReq::new::<u32>(n),
+                permute_self_adjoint_scratch::<u32>(n),
                 factorize_simplicial_numeric_llt_scratch::<u32, T>(n),
             ),
         ])
@@ -135,7 +139,7 @@ impl Simplicial {
     ) -> Result<(), FactorError> {
         let n = self.fwd.len();
         let mut mem = buffer(StackReq::or(
-            StackReq::new::<u32>(n),
+            permute_self_adjoint_scratch::<u32>(n),
             factorize_simplicial_numeric_llt_scratch::<u32, T>(n),
         ))?;
         let stack = MemStack::new(&mut mem);
@@ -275,6 +279,7 @@ mod tests {
         idx: &[u32],
         val: &[T],
         rhs: &[T],
+        k: usize,
         bits: impl Fn(&[T]) -> Vec<u64>,
     ) {
         let n = ptr.len() - 1;
@@ -321,7 +326,6 @@ mod tests {
             _ => panic!("one fails, the other does not"),
         }
         assert_eq!(bits(&l0), bits(&l1));
-        let k = rhs.len() / n;
         let (mut x0, mut x1) = (rhs.to_vec(), rhs.to_vec());
         LltRef::new(&theirs, &l0).solve_in_place_with_conj(
             Conj::No,
@@ -354,14 +358,32 @@ mod tests {
                         .map(|i| c64::new((i * 7919 % 1013) as f64 / 97.0 - 5.0, (i % 5) as f64))
                         .collect();
                     let re = |v: &[c64]| v.iter().map(|z| z.re).collect::<Vec<f64>>();
-                    check(&ptr, &idx, &val, &rhs, cbits);
-                    check(&ptr, &idx, &re(&val), &re(&rhs), rbits);
+                    check(&ptr, &idx, &val, &rhs, k, cbits);
+                    check(&ptr, &idx, &re(&val), &re(&rhs), k, rbits);
                 }
                 // Not positive definite: the same pivot is named.
                 let mut bad = val.clone();
                 bad[ptr[n / 2] as usize] = c64::new(-3.0, 0.0);
-                check(&ptr, &idx, &bad, &vec![c64::new(1.0, 0.0); n], cbits);
+                let one = vec![c64::new(1.0, 0.0); n];
+                check(&ptr, &idx, &bad, &one, 1, cbits);
+                // Not a number: on the diagonal, off it, in the right-hand side.
+                let nan = c64::new(f64::NAN, 0.0);
+                for at in [ptr[n / 2] as usize, idx.len() - 1, idx.len() / 2, ptr[1] as usize - 1] {
+                    let mut bad = val.clone();
+                    bad[at] = nan;
+                    check(&ptr, &idx, &bad, &one, 1, cbits);
+                    let re = |v: &[c64]| v.iter().map(|z| z.re).collect::<Vec<f64>>();
+                    check(&ptr, &idx, &re(&bad), &re(&one), 1, rbits);
+                }
+                let mut bad = one.clone();
+                bad[n / 2] = nan;
+                check(&ptr, &idx, &val, &bad, 1, cbits);
             }
+        }
+        // No unknowns at all.
+        for k in [0, 1, 3] {
+            check::<c64>(&[0], &[], &[], &[], k, cbits);
+            check::<f64>(&[0], &[], &[], &[], k, rbits);
         }
     }
 }

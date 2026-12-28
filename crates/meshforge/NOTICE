@@ -43,7 +43,11 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++; the optional 
   Shewchuk's adaptive-precision orient3d and orient2d predicates (Shewchuk 1997, public domain)
   for the exact convex hull in crates/meshforge/src/ops/hull.rs
 - faer 0.24 (MIT), https://github.com/sarah-quinones/faer-rs  [always on; default-features = false,
-  features "std", "sparse-linalg"; sparse Cholesky for crates/meshforge/src/weights]
+  features "std", "sparse-linalg"; sparse Cholesky for crates/meshforge/src/weights and
+  crates/meshforge/src/uv]
+  - crates/meshforge/src/sparse_chol.rs restates the bodies of faer's
+    `factorize_symbolic_cholesky`, `factorize_numeric_llt` and `factorize_numeric_llt_scratch`
+    (src/sparse/linalg/cholesky.rs, MIT, by Sarah Quiñones) for the simplicial path alone
   - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,
     nano-gemm-core, nano-gemm-f32, nano-gemm-f64, nano-gemm-c32, nano-gemm-c64, pulp,
     pulp-wasm-simd-flag, dyn-stack, dyn-stack-macros, equator, equator-macro, reborrow, qd,
