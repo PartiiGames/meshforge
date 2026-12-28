@@ -134,6 +134,7 @@ pub fn in_recipe(text: &str) -> String {
         ("max_total_faces", "the limit on all faces"),
         ("max_faces", "the limit per object"),
         ("the session limit", "the limit"),
+        ("the session has no objects", "nothing is made yet"),
         ("bring the session to", "bring the model to"),
         ("the session now has", "the model now has"),
         ("; checkpoints live only as long as the session", ""),
