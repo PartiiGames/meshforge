@@ -1223,6 +1223,37 @@ fn make_for_an_agent_answers_when_memory_is_refused() {
     }
 }
 
+/// The main thread's stack only takes the arguments and gives the answer.
+/// Where it cannot grow the process dies without a word, so the work must
+/// not need more of it than the refusal of a recipe does.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "ulimit -s is Linux's")]
+fn make_for_an_agent_does_not_need_the_main_stack() {
+    let d = tmp("stack");
+    let run = |kib: u32, recipe: &str| {
+        let o = Command::new("sh")
+            .args([
+                "-c",
+                &format!("ulimit -s {kib} && exec \"$0\" make \"$1\" --agent -o out"),
+            ])
+            .args([env!("CARGO_BIN_EXE_meshforge"), recipe])
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        let answered = serde_json::from_slice::<Value>(&o.stdout).is_ok();
+        (o.status.code().filter(|_| answered), o)
+    };
+    let least = (128..4096)
+        .step_by(8)
+        .find(|&kib| run(kib, r#"{"kind":"nothing"}"#).0 == Some(1))
+        .expect("a stack that will do");
+    for kind in ["chair", "dog"] {
+        let (code, o) = run(least + 8, &json!({ "kind": kind }).to_string());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(code, Some(0), "{kind}, {} KiB: {:?} {err}", least + 8, o.status);
+    }
+}
+
 /// Big, but within the limits: made, and failed by its budget.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow without optimization")]

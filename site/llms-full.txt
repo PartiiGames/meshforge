@@ -745,7 +745,8 @@ exit codes and the keys of the result are the same. What differs:
   gets the reason (code `too_much_work`) instead of a dead process. It is
   measured every few milliseconds, so the peak can be somewhat higher.
 * If the system refuses memory before that (`ulimit -v`, on Unix), the reply
-  is an error of the same kind instead of an abort. Address space
+  is an error of the same kind instead of an abort. The work has a stack of
+  8 MB of its own, so that this holds for the stack too. Address space
   (`VmPeak`) is more than memory in use: see that such a limit leaves room.
 * Hints do not refer to `meshforge ops`, which the agent cannot run.
 

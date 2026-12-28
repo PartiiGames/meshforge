@@ -13,6 +13,17 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Fixed
+
+- `meshforge make --agent` under a limit on address space (`ulimit -v`) could
+  still end in SIGSEGV without a reply, when the main thread's stack had no
+  room to grow. The work now runs on a stack of its own that is set aside
+  before it starts. Any other abort, such as a full stack, is answered too:
+  an error with the code `internal` and exit code 1, or the model as it was
+  written before the fixes were tried.
+  All threads now share one heap there: small models take about half the
+  address space (a chair 120 MB, was 240) and no more memory than before.
+
 ## [0.7.0] - 2026-12-28
 
 Release notes, with what can break an upgrade:

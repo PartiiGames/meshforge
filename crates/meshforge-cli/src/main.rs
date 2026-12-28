@@ -1192,7 +1192,16 @@ fn real_main() -> ExitCode {
         _ => cli.json,
     };
     make::JSON.store(json_mode, std::sync::atomic::Ordering::SeqCst);
-    match dispatch(cli.cmd) {
+    let done = dispatch(cli.cmd);
+    if wall::answers() {
+        // The one reply, and the end, also if a thread fails just now.
+        match done {
+            Ok((out, code)) => wall::Answer::result(&out, code, json_mode),
+            Err(e) => wall::Answer::error(&e, json_mode),
+        }
+        .give();
+    }
+    match done {
         Ok((out, code)) => {
             if json_mode {
                 let mut j = out.json;
@@ -1203,15 +1212,12 @@ fn real_main() -> ExitCode {
             } else {
                 print_stdout(&out.text);
             }
-            // Said once is enough, whatever fails from here on.
-            wall::answer(None);
             ExitCode::from(code)
         }
         Err(e) => {
             if json_mode {
                 print_stdout(&format!("{}\n", e.to_json()));
             }
-            wall::answer(None);
             eprintln!("{e}");
             ExitCode::from(e.exit.code())
         }
