@@ -405,7 +405,7 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | what | at most |
 |---|---|
 | faces | 200,000 per object, 400,000 in all, every linked copy and instance counted (`set_limits` is refused) |
-| images it makes (`generate_texture`, `bake_*`, `hair_fur`, an `animal`'s coat, a `vehicle`'s paint) | 33,554,432 pixels in all: two of 4096 x 4096. With `--agent` 2048 x 2048 each, and 16,777,216 pixels in all: sixteen of 1024 x 1024 |
+| images it makes (`generate_texture`, `bake_*`, `hair_fur`, `hair_cards`, an `animal`'s coat, a `vehicle`'s paint) | 33,554,432 pixels in all: two of 4096 x 4096. With `--agent` 2048 x 2048 each, and 16,777,216 pixels in all: sixteen of 1024 x 1024 |
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
 | time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |

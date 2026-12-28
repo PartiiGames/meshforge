@@ -179,9 +179,13 @@ mod sys {
         let p = a.map_or(null_mut(), |a| Box::into_raw(Box::new(a)));
         // The old one is leaked: another thread may be reading it.
         ANSWER.store(p, Ordering::SeqCst);
-        // SAFETY: `aborted` only reads atomics and a constant-initialized
-        // thread local, writes to files and exits: all allowed in a handler.
-        unsafe { signal(SIGABRT, aborted) };
+        if !p.is_null() {
+            // SAFETY: `aborted` reads atomics and a thread local, writes to
+            // files and exits. A thread local may allocate when a thread
+            // first uses it (macOS); the threads this is for have set theirs
+            // before they abort.
+            unsafe { signal(SIGABRT, aborted) };
+        }
     }
 
     /// Gives the last [`answer`], if there is one.

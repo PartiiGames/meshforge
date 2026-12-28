@@ -215,7 +215,7 @@ fn image_hint(err: &Value) -> String {
     } else {
         "_base_color"
     };
-    let there = err["expected"].as_str().unwrap_or("");
+    let there = err["valid_range"].as_str().unwrap_or("");
     let there = there.strip_prefix("one of: ").unwrap_or("");
     let mut there = there.split(", ").filter(|n| !n.is_empty());
     let first = there.clone().next();

@@ -307,8 +307,10 @@ fn texture_work(c: &Value, objects: u64) -> (u64, u64) {
         "vehicle" => (1024 * 1024 + 256 * 256, 0),
         "hair_fur" => {
             let s = c["texture"]["size"].as_u64().unwrap_or(256);
-            (s.saturating_mul(s), 0)
+            // The shells' image and the fins', half as high.
+            (s.saturating_mul(s.saturating_add((s / 2).max(16))), 0)
         }
+        "hair_cards" => (card_pixels(c).saturating_mul(3), 0),
         op if op.starts_with("bake_") => {
             let lightmap = op == "bake_lightmap";
             let s = size(if lightmap { 512 } else { 1024 });
@@ -341,13 +343,24 @@ fn too_much(what: String, hint: &str) -> CliError {
     CliError::command("too_much_work", what).hint(hint)
 }
 
+/// Pixels of each of the three images that `hair_cards` with "bake" makes.
+fn card_pixels(c: &Value) -> u64 {
+    if !c["bake"].is_object() {
+        return 0;
+    }
+    let side = |i: usize, or: u64| c["bake"]["size"][i].as_u64().unwrap_or(or);
+    side(0, 1024).saturating_mul(side(1, 512))
+}
+
 /// Pixels of the largest image a command makes.
 fn image_pixels(c: &Value) -> u64 {
-    if c["op"] == "bake_lightmap" {
-        let s = c["size"].as_u64().unwrap_or(512);
-        return s.saturating_mul(s);
+    let square = |s: &Value, or: u64| s.as_u64().unwrap_or(or).saturating_pow(2);
+    match c["op"].as_str().unwrap_or("") {
+        "bake_lightmap" => square(&c["size"], 512),
+        "hair_fur" => square(&c["texture"]["size"], 256),
+        "hair_cards" => card_pixels(c),
+        _ => texture_work(c, 1).0,
     }
-    texture_work(c, 1).0
 }
 
 /// About how much memory the texture recipe of a command takes, if it has
@@ -1399,6 +1412,9 @@ fn for_the_writer(mut e: CliError, agent: bool) -> CliError {
         ("io", _) if e.message.contains("UTF-8") => {
             "send the recipe as JSON text in UTF-8".into()
         }
+        ("io", _) if e.message.contains("memory") => {
+            "nothing was written; send a shorter recipe".into()
+        }
         ("io", _) if agent => {
             "the recipe is not the cause: whoever runs meshforge must make its folder readable and writable".into()
         }
@@ -1989,8 +2005,8 @@ impl Drop for Watch {
 }
 
 fn no_threads(e: &dyn std::fmt::Display) -> CliError {
-    let what = format!("there is too little memory to start ({e})");
-    too_much(what, "nothing was written; whoever runs meshforge must allow it more memory or fewer threads (RAYON_NUM_THREADS)")
+    let what = format!("the threads of make cannot be started ({e})");
+    too_much(what, "nothing was written; whoever runs meshforge must allow it threads and more memory, or set RAYON_NUM_THREADS lower")
 }
 
 /// Starts the threads that share the work, which otherwise the first
@@ -2265,6 +2281,14 @@ mod tests {
     #[test]
     fn an_animals_coat_is_counted_and_its_species_kept() {
         assert_eq!(texture_work(&json!({"op":"animal"}), 1), (1 << 20, 0));
+        let cards = |c: Value| texture_work(&c, 1);
+        assert_eq!(
+            cards(json!({"op":"hair_cards","bake":{"size":[4096,2048]}})),
+            (3 << 23, 0)
+        );
+        assert_eq!(cards(json!({"op":"hair_cards","bake":{}})), (3 << 19, 0));
+        assert_eq!(cards(json!({"op":"hair_cards"})), (0, 0));
+        assert_eq!(cards(json!({"op":"hair_fur"})), (3 << 15, 0));
         let herd = vec![json!({"op":"animal"}); 33];
         let e = refuse_work(&herd, false).unwrap_err();
         assert_eq!(
@@ -3716,6 +3740,15 @@ mod tests {
             let h = for_the_writer(e, agent).hint.unwrap();
             assert!(h.contains("UTF-8"), "{h}");
         }
+        let full = std::io::Error::from(std::io::ErrorKind::OutOfMemory);
+        for m in [
+            full.to_string(),
+            "Cannot allocate memory (os error 12)".into(),
+        ] {
+            let e = CliError::io(format!("cannot read commands from stdin: {m}"));
+            let h = for_the_writer(e, true).hint.unwrap();
+            assert!(h.contains("shorter recipe"), "{h}");
+        }
         let e = for_the_writer(CliError::io("cannot write 'x': no space"), true);
         assert!(e.hint.unwrap().contains("not the cause"));
     }
@@ -3760,6 +3793,30 @@ mod tests {
                 Value::from(vec![wood(1024); 17]),
                 false,
                 "sixteen of 1024 x 1024",
+            ),
+            // Three images each.
+            (
+                json!([{"op":"hair_cards","object":"h","bake":{"size":[4096,2048]}}]),
+                false,
+                "2048 x 2048",
+            ),
+            (
+                json!([{"op":"hair_cards","object":"h","bake":{"size":[2048,2048]}}]),
+                true,
+                "",
+            ),
+            (
+                Value::from(vec![
+                    json!({"op":"hair_cards","object":"h","bake":{"size":[2048,1024]}});
+                    3
+                ]),
+                false,
+                "sixteen of 1024 x 1024",
+            ),
+            (
+                json!([{"op":"hair_fur","object":"a","texture":{"size":2048}}]),
+                true,
+                "",
             ),
             (many(2048), false, "too much memory"),
             (many(1024), true, ""),
