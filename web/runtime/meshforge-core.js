@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The release this file ships in ("0.6.0"); scripts/partii-release.sh
+// The release this file ships in ("0.7.0"); scripts/partii-release.sh
 // writes it into the release copy. null in the source tree.
 const RELEASE = null;
 
@@ -321,7 +321,7 @@ export function createApi(glue, cfg) {
     get info() {
       return info;
     },
-    /** The release version ("0.6.0"), known before init(). */
+    /** The release version ("0.7.0"), known before init(). */
     version: RELEASE,
     MeshforgeError,
   };
