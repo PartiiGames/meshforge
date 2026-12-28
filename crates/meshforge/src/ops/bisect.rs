@@ -86,10 +86,10 @@ pub struct BisectResult {
     pub loops_into_holes: usize,
     /// Caps made without finding out whether they fold: the cut's concave
     /// outlines are too long to check (from about 8,000 to 11,000 vertices on,
-    /// depending on the shape, all loops together), or have edges so close together that rounding hides
-    /// which side is inside. What counts as rounding grows with the largest
-    /// coordinate: a shape 0.02 wide at height 10,000 can overlap itself
-    /// without being noticed or counted here.
+    /// depending on the shape, all loops together), or have edges so close
+    /// together that rounding hides which side is inside. What counts as
+    /// rounding grows with the largest coordinate: a shape 0.02 wide at
+    /// height 10,000 can overlap itself without being noticed or counted here.
     pub unchecked_caps: usize,
 }
 
