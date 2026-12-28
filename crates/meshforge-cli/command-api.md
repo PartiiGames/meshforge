@@ -1792,6 +1792,9 @@ Imports `.glb` or `.gltf` (embedded buffers) given as base64 (a
 `data:...;base64,` prefix is fine). Each mesh node becomes an object, each
 skin a skeleton. `name` names a single object, or prefixes several
 (`name/node`); default: the node names.
+A name that is taken gets a number (`wheel.1`): one the session has, or one
+several nodes have, which the first in the file keeps (nodes with a mesh come
+before the others). `created_objects` lists what they are called.
 
 A file with a node tree (parents above its meshes, empties, cameras,
 `KHR_lights_punctual` lights, or `EXT_mesh_gpu_instancing`) keeps it: see

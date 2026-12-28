@@ -3583,7 +3583,10 @@ fn a_0_6_0_session_that_stretched_an_animated_rig_opens() {
     let p = d.join("s.mfs");
     let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
     v["meshforge"] = serde_json::json!("0.6.0");
-    assert!(v.as_object_mut().unwrap().remove("log_060").is_some());
+    v["version"] = serde_json::json!(1);
+    for later in ["log_060", "log_070"] {
+        assert!(v.as_object_mut().unwrap().remove(later).is_some());
+    }
     let log = v["log"].to_string();
     assert!(log.contains("import_gltf") && log.matches("\"transform\"").count() == 2, "{}", log.len());
     std::fs::write(&p, v.to_string()).unwrap();
