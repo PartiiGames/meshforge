@@ -567,7 +567,7 @@ fn selector_moved_in(cmd: Option<&Value>, key: &str) -> Option<String> {
     fixed.insert("select".into(), Value::Object(inner));
     // Never suggest a command that fails the same way.
     let fixed = Value::Object(fixed);
-    serde_json::from_value::<super::Command>(fixed.clone()).ok()?;
+    super::Command::from_json(&fixed).ok()?;
     Some(fixed.to_string())
 }
 

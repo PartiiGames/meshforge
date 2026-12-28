@@ -1,11 +1,9 @@
-//! The reader against the serde derive it replaces: the same values, the same
-//! refusals, the same error texts, for every documented command and many
-//! damaged ones.
-use super::{from_json, DerivedReader, TaggedEnum};
+//! The reader against the serde derive: the same values, the same refusals,
+//! the same error texts, for every documented command and many damaged ones.
+use super::{from_json, TaggedEnum};
 use crate::command::schema::{MODIFIER_TYPES, OPS};
-use crate::command::{Command, LightArg};
+use crate::command::Command;
 use crate::modifiers::ModifierKind;
-use crate::texture::Pattern;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fmt::Debug;
@@ -18,38 +16,21 @@ fn text<T: Debug, E: std::fmt::Display>(r: Result<T, E>) -> (bool, String) {
     }
 }
 
-/// Reads `v` as `T` in every way there is; true if it was accepted.
+/// Reads `v` as `T` both ways; true if it was accepted.
 fn check<T>(v: &Value) -> bool
 where
-    T: TaggedEnum + DerivedReader + Debug + for<'de> Deserialize<'de>,
+    T: TaggedEnum + Debug + for<'de> Deserialize<'de>,
 {
-    let old = text(T::derived(v));
-    assert_eq!(text(from_json::<T>(v)), old, "from_json: {v}");
-    assert_eq!(text(T::deserialize(v)), old, "&Value: {v}");
-    check_text::<T>(&v.to_string());
-    old.0
-}
-
-/// The same from text, where a repeated key is still seen and errors carry a
-/// line and column.
-fn check_text<T>(s: &str) -> (bool, String)
-where
-    T: DerivedReader + Debug + for<'de> Deserialize<'de>,
-{
-    let old = text(T::derived(&mut serde_json::Deserializer::from_str(s)));
-    let new = text(T::deserialize(&mut serde_json::Deserializer::from_str(s)));
-    assert_eq!(new, old, "text: {s}");
-    old
+    let derive = text(T::deserialize(v));
+    assert_eq!(text(from_json::<T>(v)), derive, "{v}");
+    derive.0
 }
 
 fn check_all(v: &Value) -> bool {
     let c = check::<Command>(v);
     each_object(v, &mut |o| {
         if o.contains_key("type") {
-            let o = Value::Object(o.clone());
-            check::<ModifierKind>(&o);
-            check::<LightArg>(&o);
-            check::<Pattern>(&o);
+            check::<ModifierKind>(&Value::Object(o.clone()));
         }
     });
     c
@@ -209,47 +190,81 @@ fn odd_forms_read_alike() {
     ] {
         check::<Command>(&v);
         check::<ModifierKind>(&v);
-        check::<LightArg>(&v);
-        check::<Pattern>(&v);
     }
-    // What only text can say: repeated keys, numbers past u64, broken JSON,
-    // too much nesting.
-    let deep = |n: usize| {
-        format!(r#"{{"op":"select","object":"a","select":{}1{}}}"#, "[".repeat(n), "]".repeat(n))
-    };
-    let mut seen = Vec::new();
-    for s in [
-        r#"{"op":"undo","op":"undo"}"#,
-        r#"{"op":"undo","op":"redo","steps":1}"#,
-        r#"{"op":"undo","steps":1,"steps":2}"#,
-        r#"{"steps":1,"steps":2,"op":"undo"}"#,
-        r#"{"op":"undo","x":1,"x":2}"#,
-        r#"{"op":"extrude","object":"a","distance":1,"distance":2}"#,
-        r#"{"op":"undo","steps":18446744073709551616}"#,
-        r#"{"op":"undo","steps":-9223372036854775809}"#,
-        r#"{"op":"undo","steps":1.0}"#,
-        r#"{"op":"extrude","object":"a","distance":123456789012345678901234567890}"#,
-        r#"{"op":"extrude","object":"a","distance":1e-400}"#,
-        r#"{"op":"extrude","object":"a","distance":1e400}"#,
-        r#"{"op":"nope","steps":}"#,
-        r#"{"op":"undo","steps":}"#,
-        r#"{"op":"undo""#,
-        r#"{"op":"undo"} trailing"#,
-        r#"{"op":"und\u006f"}"#,
-        r#"["undo",1"#,
-        r#"{"type":"sun","type":"sun","direction":[0,0,1]}"#,
-        r#"{"type":"sun","direction":[0,0,1],"direction":[0,0,1]}"#,
-        &deep(20),
-        &deep(200),
+    for number in [
+        "18446744073709551615", "18446744073709551616", "-9223372036854775808",
+        "-9223372036854775809", "123456789012345678901234567890", "1.0", "-0", "-0.0", "1e-400",
+        "3.4028235677973366e38", "1e300", "16777217",
     ] {
-        seen.push(check_text::<Command>(s));
-        check_text::<ModifierKind>(s);
-        check_text::<LightArg>(s);
-        check_text::<Pattern>(s);
+        for s in [
+            format!(r#"{{"op":"undo","steps":{number}}}"#),
+            format!(r#"{{"op":"extrude","object":"a","distance":{number}}}"#),
+            format!(r#"{{"op":{number}}}"#),
+        ] {
+            check::<Command>(&serde_json::from_str(&s).unwrap());
+        }
     }
-    let errors: Vec<&str> = seen.iter().filter(|s| !s.0).map(|s| s.1.as_str()).collect();
-    for want in ["duplicate field `op`", "duplicate field `steps`", "recursion limit exceeded"] {
-        assert!(errors.iter().any(|e| e.contains(want)), "{want}: {errors:#?}");
+}
+
+/// Every variant of every `tagged_enum!` is written with the key its reader
+/// looks for (the two are given separately) and reads back the same, with the
+/// derive too.
+#[test]
+fn every_variant_round_trips() {
+    fn all<T>(objects: &[Value])
+    where
+        T: TaggedEnum + serde::Serialize + Debug + for<'de> Deserialize<'de>,
+    {
+        // The names, from the refusal of an unknown one.
+        let nope = from_json::<T>(&json!({T::TAG: "no such name"})).unwrap_err().to_string();
+        let names: Vec<&str> = nope.split('`').skip(3).step_by(2).collect();
+        assert!(names.len() > 1, "{nope}");
+        let good: Vec<&Value> = objects.iter().filter(|o| from_json::<T>(o).is_ok()).collect();
+        for name in names {
+            // An example of it, or its defaults, or (an alias) an example of
+            // the variant it stands for.
+            let mut named = good.iter().map(|o| {
+                let mut o = (*o).clone();
+                o[T::TAG] = json!(name);
+                o
+            });
+            let v = good
+                .iter()
+                .find(|o| o[T::TAG] == name)
+                .map(|o| (*o).clone())
+                .or_else(|| Some(json!({T::TAG: name})).filter(|o| from_json::<T>(o).is_ok()))
+                .or_else(|| named.find(|o| from_json::<T>(o).is_ok()))
+                .unwrap_or_else(|| panic!("no example of {} {name}", T::TAG));
+            let x = from_json::<T>(&v).unwrap();
+            let w = serde_json::to_value(&x).unwrap();
+            assert!(w[T::TAG].is_string(), "{w}");
+            let same = format!("{x:?}");
+            assert_eq!(format!("{:?}", from_json::<T>(&w).unwrap()), same);
+            assert_eq!(format!("{:?}", T::deserialize(&w).unwrap()), same);
+        }
+    }
+    let mut objects = Vec::new();
+    for v in corpus() {
+        each_object(&v, &mut |o| objects.push(Value::Object(o.clone())));
+    }
+    all::<Command>(&objects);
+    all::<ModifierKind>(&objects);
+}
+
+/// A number past `f64` is refused through a session, never infinity: by the
+/// JSON parser, or with serde_json's "arbitrary_precision" by the reader.
+#[test]
+fn numbers_past_f64_are_refused() {
+    let mut s = crate::command::Session::new();
+    for (cmd, ok) in [
+        (r#"{"op":"create_primitive","kind":"cube","name":"a"}"#, true),
+        (r#"{"op":"extrude","object":"a","distance":1e400,"faces":[0]}"#, false),
+        (r#"{"op":"extrude","object":"a","distance":-1e400,"faces":[0]}"#, false),
+        (r#"{"op":"transform","object":"a","translate":[0,1e400,0]}"#, false),
+        (r#"{"op":"extrude","object":"a","distance":0.5,"faces":[0]}"#, true),
+    ] {
+        let r = s.apply_json(cmd);
+        assert_eq!(r.starts_with(r#"{"ok":true"#), ok, "{cmd}: {r}");
     }
 }
 

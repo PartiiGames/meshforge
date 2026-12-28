@@ -19,7 +19,7 @@ tag = "op", remote = "Command", cfg(feature = "command");
 ///
 /// Fields named `faces` / `vertices` on edit commands are optional: when
 /// omitted, the object's current selection (from the last `select`) is used.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Adds a new object made from a primitive shape. Kind-specific
@@ -5272,6 +5272,14 @@ pub const ALL_OPS: &[&str] = &[
 ];
 
 impl Command {
+    /// Reads a command from JSON in memory. The same as deserializing it
+    /// (what is accepted, refused and every error text), but without serde's
+    /// buffered copy: a program that reads its commands this way, or through
+    /// [`Session`](super::Session), is about 2.7 MB smaller.
+    pub fn from_json(v: &serde_json::Value) -> Result<Command, serde_json::Error> {
+        crate::wire::from_json(v)
+    }
+
     /// The `op` tag of this command.
     pub fn op_name(&self) -> &'static str {
         match self {

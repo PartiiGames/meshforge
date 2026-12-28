@@ -1239,7 +1239,7 @@ impl Session {
     }
 
     fn apply_command_value(&mut self, v: Value) -> Result<CommandResult, CommandError> {
-        let cmd = match crate::wire::from_json::<Command>(&v) {
+        let cmd = match Command::from_json(&v) {
             Ok(c) => c,
             Err(e) => {
                 let detail = e.to_string();

@@ -1,27 +1,29 @@
 //! Reads the enums that carry their variant's name in a key of the object
-//! (`{"op": "extrude", ...fields}`, `{"type": "bevel", ...}`).
+//! (`{"op": "extrude", ...fields}`, `{"type": "bevel", ...}`) from JSON in
+//! memory.
 //!
 //! `#[serde(tag = "op")]` first copies the whole object into serde's private
 //! buffer and then reads the fields from that: about 2 MB of code for
 //! [`crate::command::Command`] alone, and a second copy of a large mesh in
-//! memory. [`tagged_enum!`] keeps that derive for writing and reads through
-//! [`Node`], a borrowed view of the JSON, with one reader for all enums.
+//! memory. [`from_json`] reads through [`Node`], a borrowed view of the JSON,
+//! with one reader for all enums. The derived `Deserialize` stays for callers
+//! that have something else than a `serde_json::Value`; a program that never
+//! calls it does not contain it.
 //!
 //! What is accepted, what is refused and every error text are those of the
-//! derive (serde 1.0.229, `serde::private::de::content`): the derive itself is
-//! kept in test builds and compared (`wire/tests.rs`).
+//! derive (serde 1.0.229, `serde::private::de::content`): `wire/tests.rs`
+//! compares the two.
 
-#[cfg(any(feature = "command", feature = "texgen"))]
+#[cfg(feature = "command")]
 mod read;
-#[cfg(any(feature = "command", feature = "texgen"))]
+#[cfg(feature = "command")]
 pub(crate) use read::*;
-#[cfg(all(test, feature = "command", feature = "texgen"))]
+#[cfg(all(test, feature = "command"))]
 mod tests;
 
-/// Declares `pub enum $name` as written (it derives `Serialize` with
-/// `#[serde(tag = $tag, rename_all = "snake_case", deny_unknown_fields)]`
-/// itself) and adds its `Deserialize`. `$remote` is the enum's name as text;
-/// `$gate` is the `cfg` under which its fields can be read.
+/// Declares `pub enum $name` as written, with its derives, and makes it a
+/// `TaggedEnum`. `$tag` repeats its `#[serde(tag)]`, `$remote` is its name as
+/// text; `$gate` is the `cfg` under which it derives `Deserialize`.
 #[allow(unused_macros)]
 macro_rules! tagged_enum {
     (
@@ -47,26 +49,6 @@ macro_rules! tagged_enum {
                 #[inline(never)]
                 fn read(t: crate::wire::Tagged<'_>) -> Result<Self, serde_json::Error> {
                     Wire::deserialize(t)
-                }
-            }
-
-            impl<'de> serde::Deserialize<'de> for $name {
-                fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                    crate::wire::deserialize(d)
-                }
-            }
-
-            /// The derive this replaces, to compare with.
-            #[cfg(test)]
-            #[derive(serde::Deserialize)]
-            #[serde(remote = $remote, tag = $tag, rename_all = "snake_case", deny_unknown_fields)]
-            #[allow(dead_code, clippy::large_enum_variant)]
-            enum Derived { $($body)* }
-
-            #[cfg(test)]
-            impl crate::wire::DerivedReader for $name {
-                fn derived<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                    Derived::deserialize(d)
                 }
             }
         };
