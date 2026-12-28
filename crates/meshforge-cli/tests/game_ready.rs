@@ -1204,7 +1204,9 @@ fn make_for_an_agent_answers_when_memory_is_refused() {
     for (what, recipe, kib) in [
         ("spheres", hungry(), 1 << 20),
         ("spheres", hungry(), 400 << 10),
-        ("images", images, 300 << 10),
+        // Less than the 288 MB it uses: a build without a pool of threads has
+        // room for it at 300.
+        ("images", images, 240 << 10),
     ] {
         let r = walled(&d, &recipe, kib);
         assert_eq!(r.code, 1, "{what} {kib}: {}\n{}", r.out, r.err);
