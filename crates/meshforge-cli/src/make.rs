@@ -1680,9 +1680,10 @@ fn can_help(c: &Value, f: &schema::Field, goal: &[String]) -> bool {
         return false;
     }
     if c["op"] == "animal" {
-        // Its mesh and coat have one size whatever the fields say; but a
-        // plainer coat can be a smaller file, and so can other ears.
-        return goal == ["file_size"] && ["pattern", "ear_shape"].contains(&f.name);
+        // Its mesh and coat have one size whatever the fields say; a
+        // plainer coat can be a smaller image. (Other ears save 2 % of the
+        // file: too little to change how it looks.)
+        return goal == ["file_size"] && f.name == "pattern";
     }
     // An asset takes the fields of its kind, and "textures".
     let kind = AssetKind::ALL.iter().find(|k| c["kind"] == json!(k.name()));
@@ -4100,7 +4101,10 @@ mod tests {
             n.fetch_add(1, Ordering::SeqCst);
             let was = costs(c).unwrap();
             for &i in ids {
-                if now[i] < was[i] {
+                // Left out on purpose, see `can_help`.
+                let ears = ALL[i] == "file_size" && with["ear_shape"].is_string();
+                let least = if ears { was[i] * 0.97 } else { was[i] };
+                if now[i] < least {
                     bad.push(format!("{with}: {} {} -> {}", ALL[i], was[i], now[i]));
                 }
             }
