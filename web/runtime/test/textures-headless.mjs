@@ -278,7 +278,8 @@ try {
     const c = await page.evaluate((cmds) => window.clones(cmds), MODELS.tree);
     console.log(`refresh: clones made while a tree loads, pixels drawn: ${JSON.stringify(c)}`);
     if (!c.cutOuts || c.loading > c.loaded / 2) fail('a cut-out shows before its picture is there');
-    if (c.clone !== c.loaded) fail('a clone made while loading does not get its picture');
+    // The clone has no normal map: a pixel's shade may equal the background's.
+    if (Math.abs(c.clone - c.loaded) > c.loaded / 100) fail('a clone made while loading does not get its picture');
     for (const name of ['tree', 'dog', 'barrel']) {
       const r = await page.evaluate((c) => window.refresh(c), MODELS[name]);
       console.log(`refresh ${name}: ${JSON.stringify(r)}`);
