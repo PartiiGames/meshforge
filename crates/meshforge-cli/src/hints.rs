@@ -101,7 +101,9 @@ impl HintEnv for RecipeEnv {
     }
     fn offers(&self, op: &str) -> bool {
         let bytes = op.starts_with("import_") || op.starts_with("load_");
-        op != "set_limits" && !op.starts_with("export_") && !(self.agent && bytes)
+        // The last three only answer, and nobody sees that.
+        let no = ["set_limits", "query", "list_checkpoints", "sample_action"];
+        !no.contains(&op) && !op.starts_with("export_") && !(self.agent && bytes)
     }
 }
 
@@ -403,6 +405,9 @@ mod tests {
     fn a_recipe_is_offered_what_it_can_use() {
         for (agent, op, ok) in [
             (false, "set_limits", false),
+            (false, "query", false),
+            (false, "list_checkpoints", false),
+            (false, "checkpoint", true),
             (false, "export_glb", false),
             (false, "load_image", true),
             (true, "load_image", false),

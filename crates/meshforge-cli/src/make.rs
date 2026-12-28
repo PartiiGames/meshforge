@@ -1680,9 +1680,9 @@ fn can_help(c: &Value, f: &schema::Field, goal: &[String]) -> bool {
         return false;
     }
     if c["op"] == "animal" {
-        // Its mesh and coat have one size whatever the fields say; a
-        // plainer coat can be a smaller image.
-        return goal == ["file_size"] && f.name == "pattern";
+        // Its mesh and coat have one size whatever the fields say; but a
+        // plainer coat can be a smaller file, and so can other ears.
+        return goal == ["file_size"] && ["pattern", "ear_shape"].contains(&f.name);
     }
     // An asset takes the fields of its kind, and "textures".
     let kind = AssetKind::ALL.iter().find(|k| c["kind"] == json!(k.name()));
