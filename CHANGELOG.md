@@ -33,6 +33,9 @@ For game code written against rc.1, the short upgrade guide is
   faer choose. `scripts/size-check.sh`, part of the release check, fails if
   the kernels come back or the program outgrows its limit, and the release
   check has a limit for the full browser wasm as well.
+- NOTICE carries the licence of the AMD ordering inside faer and the notices
+  inside libm, and `scripts/licenses.mjs` now fails on a licence file in a
+  dependency that neither its Cargo.toml nor NOTICE names.
 
 ## [0.7.0] - 2026-12-28
 
