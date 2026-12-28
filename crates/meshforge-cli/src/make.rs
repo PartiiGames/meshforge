@@ -69,6 +69,11 @@ fn file_name(s: &str) -> CliResult<String> {
     if out.to_ascii_lowercase().ends_with("_far") {
         return refuse("ends in _far, which is how the far version of another model is named");
     }
+    // The only file whose name does not start with the model's.
+    if out.eq_ignore_ascii_case("creature") {
+        return refuse("would write its result over creature.json, which describes an animal")
+            .map_err(|e: CliError| e.hint("take another name, such as \"name\":\"my_creature\""));
+    }
     Ok(out.into())
 }
 
@@ -399,7 +404,9 @@ fn parse(v: Value) -> CliResult<Recipe> {
                 .as_str()
                 .ok_or_else(|| bad("\"kind\" must be a string"))?
                 .to_string();
-            let name = file_name(name.as_deref().unwrap_or(&kind))?;
+            // {"kind":"creature"} is told that there is no such kind.
+            let from_kind = if kind == "creature" { "model" } else { &kind };
+            let name = file_name(name.as_deref().unwrap_or(from_kind))?;
             if o.remove("far")
                 .is_some_and(|f| !f.is_null() && f != json!(false))
             {
@@ -1005,11 +1012,13 @@ fn animal_far(r: &Recipe, session: &mut Session) -> CliResult<Option<Vec<u8>>> {
         return Ok(None);
     };
     let one = one.to_string();
-    // These act on both versions.
+    // These act on both versions, when they act on the animal.
+    let own = |c: &Value| c["object"] == json!(one);
     let both = |c: &Value| match c["op"].as_str() {
-        Some("set_transform" | "place" | "align" | "snap_to_surface" | "delete_action") => true,
+        Some("delete_action") => true,
+        Some("set_transform" | "place" | "align" | "snap_to_surface") => own(c),
         Some("transform") => {
-            c["target"] == "object" && c["faces"].is_null() && c["vertices"].is_null()
+            own(c) && c["target"] == "object" && c["faces"].is_null() && c["vertices"].is_null()
         }
         _ => false,
     };
@@ -1097,11 +1106,6 @@ fn creature(
     let Some(mut c) = reports.pop() else {
         return Ok(Value::Null);
     };
-    if r.name.eq_ignore_ascii_case("creature") {
-        let mut e = bad("an animal cannot be named 'creature': creature.json is a file of its own");
-        e.fields.insert("field".into(), json!("name"));
-        return Err(e);
-    }
     let joints: Vec<&Value> = c["roles"]
         .as_object()
         .into_iter()
@@ -1976,9 +1980,43 @@ mod tests {
         let w = m.reply["warnings"].to_string();
         assert!(w.contains("2 animals"), "{w}");
 
-        let mut r = parse(json!({"kind":"dog","name":"Creature"})).unwrap();
-        let e = assemble(&mut r).err().unwrap();
-        assert_eq!(e.fields["field"], "name");
+        // Not the name of any model: its .json would be creature.json.
+        for r in [
+            json!({"kind":"dog","name":"Creature"}),
+            json!({"kind":"crate","name":"creature"}),
+            json!({"commands":[{"op":"animal"}],"name":" creature!"}),
+        ] {
+            let e = parse(r.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{r} parsed"));
+            assert_eq!(e.fields["field"], "name", "{r}");
+            assert!(
+                e.hint.as_ref().is_some_and(|h| h.contains("my_creature")),
+                "{r}"
+            );
+        }
+        assert!(parse(json!({"kind":"crate","name":"my_creature"})).is_ok());
+        // No kind of that name: the usual answer.
+        let e = assemble(&mut parse(json!({"kind":"creature"})).unwrap())
+            .err()
+            .unwrap();
+        assert!(
+            e.hint.unwrap_or_default().contains("\"dog\""),
+            "{}",
+            e.message
+        );
+
+        // Only what moves the animal itself moves both of its versions.
+        let far = |c: Value| {
+            let commands = json!([{"op":"animal","name":"rex"}, c]);
+            let mut r = parse(json!({"budget":"animal","commands":commands})).unwrap();
+            let mut s = build(&mut r, &mut Vec::new()).unwrap();
+            animal_far(&r, &mut s).unwrap().is_some()
+        };
+        for (object, own) in [("rex", true), ("rex_far", false)] {
+            let t = json!({"op":"transform","object":object,"target":"object","translate":[1,0,0]});
+            assert_eq!(far(t), own, "{object}");
+        }
     }
 
     /// Fields whose words speak of files or paths but that name none

@@ -396,12 +396,13 @@ of the triangles, or 300 when a quarter is less; `NAME.png`, four textured views
 is also printed.
 
 A model with one animal in it also gets `creature.json`: joint roles, clips,
-height, walk speed (null when the recipe deleted the walk), materials,
+height, walk speed (null when the recipe deleted, changed or replaced the walk), materials,
 texture size, and the triangles and bytes of both GLBs. Sizes and clips are
 those of the written files, with everything else in the model; height and
-walk speed follow the animal when it is scaled. The result's
+walk speed follow the animal when it is scaled as a whole, but not when its
+vertices are scaled by hand. The result's
 `creature` holds the same. The file name is always `creature.json`, so give
-each animal a folder of its own. With several animals in one model there is
+each animal a folder of its own; no model can be named `creature`. With several animals in one model there is
 none, and a warning says so. A `creature.json` left by an earlier animal of
 the same `name` is not deleted when something else takes its place: a
 warning names it.
@@ -558,7 +559,7 @@ does:
         "texture_px": {"type": ["integer", "null"], "description": "Longest side of the largest image; null: no image."},
         "height_m": {"type": "number", "description": "At the withers."},
         "clips": {"type": "array", "items": {"type": "string"}, "description": "The clips in the file that move its skeleton, as the file names them."},
-        "walk_speed_mps": {"type": ["number", "null"], "description": "Move it at this speed and its feet do not slide; null: its walk clip is gone."},
+        "walk_speed_mps": {"type": ["number", "null"], "description": "Move it at this speed and its feet do not slide; null: its walk clip is gone, or no longer the one it was made with."},
         "far": {
           "type": "object",
           "additionalProperties": false,

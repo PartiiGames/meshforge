@@ -3561,3 +3561,32 @@ fn instance_sets_over_the_budget_are_refused() {
     assert_ne!(r.code, 0, "{}", r.stdout);
     assert_eq!(r.json()["error"]["code"], "budget_exceeded", "{}", r.stdout);
 }
+
+/// 0.6.0 let a mesh on an animated skeleton be stretched and mirrored, so a
+/// session saved by it holds such commands, and must open.
+#[test]
+fn a_0_6_0_session_that_stretched_an_animated_rig_opens() {
+    let d = tmpdir("old-stretch");
+    let rig = r#"[{"op":"create_primitive","kind":"cube","name":"leg","size":[0.4,2,0.4],"center":[0,1,0]},
+        {"op":"subdivide","object":"leg","levels":2},
+        {"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[
+            {"name":"hip","head":[0,0,0]},{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}]},
+        {"op":"keyframe","action":"kick","skeleton":"rig","time":0,"joints":{"knee":{"euler":[0,0,0]}}},
+        {"op":"keyframe","action":"kick","skeleton":"rig","time":1,"joints":{"knee":{"euler":[70,0,0]}}}]"#;
+    let r = run_in(&d, &["apply", "-e", rig, "-o", "leg.glb"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let stretch = r#"[{"op":"transform","object":"leg","target":"object","scale":[1,2,1]},
+        {"op":"transform","object":"leg","target":"object","scale":[-1,1,1]}]"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "--in", "leg.glb", "-e", stretch], None);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    // The file as 0.6.0 wrote it.
+    let p = d.join("s.mfs");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    v["meshforge"] = serde_json::json!("0.6.0");
+    let log = v["log"].to_string();
+    assert!(log.contains("import_gltf") && log.matches("\"transform\"").count() == 2, "{}", log.len());
+    std::fs::write(&p, v.to_string()).unwrap();
+    let query = r#"{"op":"sample_action","action":"kick","time":1}"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", query], None);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+}

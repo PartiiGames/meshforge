@@ -401,8 +401,9 @@ still see hidden objects.
 {"op":"delete_object","object":"column"}
 ```
 
-Its transform and shape-key channels go with it (see `keyframe`). Undo
-restores both.
+Its transform and shape-key channels go with it (see `keyframe`). An `animal`
+also takes its far version, skeleton and clips along, unless something else
+uses them. Undo restores all of it.
 
 ### select
 
@@ -2289,7 +2290,10 @@ Merges two or more `objects` into one object `name` (default: the first
 one's name). The parts stay separate shells (nothing is welded) and keep
 their materials, UVs and other attributes. The sources are removed unless
 `keep_sources` is true. Keys of a source go with it (undo restores them);
-those of the first one stay when the result has its name. The result is hidden (`set_visibility`) only when
+those of the first one stay when the result has its name. With one `animal`
+among the parts (a collar joined to a dog) the result is that animal; its far
+version does not get the other parts, and a warning says so. Two animals make
+an ordinary object, also with a warning. The result is hidden (`set_visibility`) only when
 every source is.
 
 ```json
@@ -2382,8 +2386,8 @@ skinned mesh, or when an object that does not move uses the same skeleton
 `transform` with target `object`, `place`, `align` and `snap_to_surface` take
 the skeleton along too when nothing else uses it. When something else does (a
 garment moved over the body it is bound with), only the mesh moves, with a
-warning. A stretch or mirror is refused when an action moves the skeleton;
-otherwise it changes the mesh alone, with a warning. An `animal` always moves
+warning. So does a stretch or mirror, which no skeleton can follow: poses and
+actions then no longer fit the mesh. An `animal` always moves
 whole, or the command is refused.
 
 An object's transform keys (see `keyframe`) move with it in the same way, so
@@ -2939,7 +2943,8 @@ In a session with several animals the later clips are called `idle.1`,
 and `walk`, and one with several keeps the session's names.
 The reply's `creature` holds the triangle counts, the session's clip names and
 `walk_speed_mps`: move the animal at that speed (times the clip's playback
-rate) and its feet do not slide.
+rate) and its feet do not slide. It is null once the walk is changed or
+replaced.
 
 Joints are named by what they do (`pelvis`, `spine.1`, `head`, `elbow.L`,
 `ankle.R`...; `.L` is the animal's own left, +x), following "joint roles for

@@ -225,7 +225,7 @@ fn a_moved_animal_walks_in_its_new_place() {
     let was = ["rex", "rex_far"].map(|o| walked(&mut s, o, "walk"));
     let facts = |s: &Session| {
         let c = s.object("rex").unwrap().creature.clone().unwrap();
-        (c.height_m, c.walk_speed_mps)
+        (c.height_m, c.walk_speed_mps.unwrap())
     };
     let (height, speed) = facts(&s);
     let turned = |t: [f64; 3], deg: [f32; 3], k: f64| super::scene_cmd::trs_affine(t, deg, [k; 3]);
@@ -236,6 +236,8 @@ fn a_moved_animal_walks_in_its_new_place() {
             vec![json!({"op":"transform","object":"rex","target":"object","translate":[2,0.5,-1],"rotate_deg":[0,120,0],"scale":1.5,"pivot":"origin"})],
             Some(turned([2.0, 0.5, -1.0], [0.0, 120.0, 0.0], 1.5)),
         ),
+        // Without a target, as nothing is selected.
+        (vec![json!({"op":"transform","object":"rex","translate":[2,0,0]})], Some(turned([2.0, 0.0, 0.0], [0.0; 3], 1.0))),
         (
             vec![json!({"op":"set_transform","object":"rex","translate":[-1,0,2],"rotate_deg":[10,40,0],"scale":0.5})],
             Some(turned([-1.0, 0.0, 2.0], [10.0, 40.0, 0.0], 0.5)),
@@ -404,6 +406,149 @@ fn a_placed_animals_keys_go_with_each_copy() {
     let by = Affine::translation([5.0, 1.0, -5.0]);
     assert!(gap(&shown(&mut s, "bo", "spin.1"), &to(&rex, &by)) < 2e-4);
     assert!(gap(&shown(&mut s, "rex", "spin"), &rex) < 1e-6);
+}
+
+/// The faces of a copy count per object, and all of them for the session.
+#[test]
+fn a_duplicate_counts_its_far_version_apart() {
+    let mut s = Session::new();
+    let c = ok(&mut s, json!({"op":"animal","name":"rex"}))["creature"].clone();
+    let (near, far) = (c["triangles"].as_u64().unwrap(), c["far_triangles"].as_u64().unwrap());
+    let copy = json!({"op":"duplicate","object":"rex","name":"bo"});
+    for (limits, fits) in [
+        (json!({"op":"set_limits","max_faces":near - 1}), false),
+        (json!({"op":"set_limits","max_faces":near}), true),
+        (json!({"op":"set_limits","max_total_faces":2 * (near + far) - 1}), false),
+        (json!({"op":"set_limits","max_total_faces":2 * (near + far)}), true),
+    ] {
+        ok(&mut s, limits.clone());
+        let r = run(&mut s, copy.clone());
+        assert_eq!(r["ok"], fits, "{limits}: {r}");
+        if fits {
+            ok(&mut s, json!({"op":"undo"}));
+        } else {
+            assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+        }
+    }
+}
+
+/// A collar joined to the animal is part of the animal.
+#[test]
+fn a_join_with_one_animal_is_that_animal() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    let was = walked(&mut s, "rex_far", "walk");
+    let faces = s.object("rex").unwrap().mesh.num_faces();
+    let speed = s.creature_report("rex", &["rex"]).unwrap()["walk_speed_mps"].clone();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"collar","size":0.1,"center":[0,0.5,0.2]}));
+    ok(&mut s, json!({"op":"transfer_weights","from":"rex","object":"collar"}));
+    for (order, name) in [(["rex", "collar"], "rex"), (["collar", "rex"], "bo")] {
+        let r = ok(&mut s, json!({"op":"join","objects":order,"name":name}));
+        let w = r["warnings"].to_string();
+        assert!(w.contains("still an animal") && w.contains("'rex_far' does not have"), "{r}");
+        assert_eq!(r["creature"]["species"], "dog", "{r}");
+        assert!(s.object(name).unwrap().mesh.num_faces() > faces);
+        let c = s.creature_report(name, &[name]).unwrap();
+        assert_eq!((&c["walk_speed_mps"], &c["far_object"]), (&speed, &json!("rex_far")));
+        // It still moves as one, and the file has its clips.
+        ok(&mut s, json!({"op":"transform","object":name,"target":"object","translate":[1,0,0]}));
+        walks_moved(&walked(&mut s, "rex_far", "walk"), &was, &crate::scene_graph::Affine::translation([1.0, 0.0, 0.0]), name);
+        assert_eq!(clips_of(&mut s, json!([name])), ["idle", "walk"]);
+        ok(&mut s, json!({"op":"undo","steps":2}));
+    }
+    // The parts stay: so does the animal.
+    let r = ok(&mut s, json!({"op":"join","objects":["rex","collar"],"name":"both","keep_sources":true}));
+    assert!(r["warnings"].to_string().contains("the animal is still 'rex'") && r["creature"].is_null(), "{r}");
+    assert!(s.creature_report("both", &["both"]).is_none() && s.creature_report("rex", &["rex"]).is_some());
+    ok(&mut s, json!({"op":"undo"}));
+    // Two animals (on one skeleton, or they cannot be joined at all).
+    ok(&mut s, json!({"op":"duplicate","object":"rex","name":"bo"}));
+    ok(&mut s, json!({"op":"transfer_weights","from":"rex","object":"bo"}));
+    let r = ok(&mut s, json!({"op":"join","objects":["rex","bo"],"name":"pack"}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'rex', 'bo' were animals") && w.contains("ordinary object"), "{r}");
+    assert!(s.creature_report("pack", &["pack"]).is_none());
+    // Without an animal, nothing is said.
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"b"}));
+    let r = ok(&mut s, json!({"op":"join","objects":["a","b"]}));
+    assert!(!r["warnings"].to_string().contains("animal"), "{r}");
+}
+
+/// Everything an animal brought goes with it, and comes back with it; the
+/// next one of that name is the same as the first.
+#[test]
+fn a_deleted_animal_leaves_nothing_behind() {
+    let mut s = Session::new();
+    let make = json!({"op":"animal","name":"rex"});
+    ok(&mut s, make.clone());
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    ok(&mut s, json!({"op":"set_material","object":"box","name":"red","color":[1,0,0,1]}));
+    let file = |s: &mut Session| ok(s, json!({"op":"export_glb","objects":["rex","rex_far"],"include_hidden":true}))["glb_base64"].clone();
+    let was = file(&mut s);
+    let r = ok(&mut s, json!({"op":"delete_object","object":"rex"}));
+    assert_eq!(r["deleted_objects"], json!(["rex", "rex_far"]), "{r}");
+    let w = r["warnings"].to_string();
+    assert!(w.contains("rex_rig") && w.contains("'idle', 'walk'"), "{r}");
+    let count = |s: &Session| (s.objects().len(), s.skeletons.len(), s.actions.len());
+    assert_eq!(count(&s), (1, 0, 0));
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(count(&s), (3, 1, 2));
+    assert!(file(&mut s) == was, "undo brings all of it back");
+    ok(&mut s, json!({"op":"redo"}));
+    assert_eq!(count(&s), (1, 0, 0));
+    let r = ok(&mut s, make);
+    assert_eq!(r["created_objects"], json!(["rex", "rex_far"]), "{r}");
+    assert_eq!((&r["creature"]["skeleton"], &r["creature"]["clips"]), (&json!("rex_rig"), &json!(["idle", "walk"])), "{r}");
+    let names: Vec<&str> = s.materials.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["rex_coat", "red"]);
+    assert!(file(&mut s) == was, "the same animal again");
+
+    // What something else uses stays: the skeleton of a collar, and a clip
+    // that moves the box too.
+    ok(&mut s, json!({"op":"duplicate","object":"rex_far","name":"collar"}));
+    let r = ok(&mut s, json!({"op":"delete_object","object":"rex"}));
+    assert_eq!(r["deleted_objects"], json!(["rex", "rex_far"]), "{r}");
+    assert_eq!(count(&s), (2, 1, 2));
+    assert!(!r["warnings"].to_string().contains("rex_rig"), "{r}");
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    ok(&mut s, json!({"op":"keyframe","action":"walk","object":"box","time":0,"transform":{"translation":[0,1,0]}}));
+    let r = ok(&mut s, json!({"op":"delete_object","object":"rex"}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'idle'") && !w.contains("'walk'"), "{r}");
+    assert_eq!(count(&s), (1, 0, 1));
+}
+
+/// The walking speed is that of the walk the animal was made with.
+#[test]
+fn a_changed_walk_has_no_known_speed() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    let speed = |s: &Session, o: &str| s.creature_report(o, &[o]).unwrap()["walk_speed_mps"].clone();
+    let was = speed(&s, "rex");
+    assert!(was.as_f64().unwrap() > 0.0);
+    let nod = json!({"op":"keyframe","action":"walk","skeleton":"rex_rig","time":0,"joints":{"head":{"euler":[20,0,0]}}});
+    let wag = json!({"op":"keyframe","action":"wag","skeleton":"rex_rig","time":0,"joints":{"head":{"euler":[20,0,0]}}});
+    let gone = json!({"op":"delete_action","action":"walk"});
+    // (what is done, whether it is still that walk)
+    for (commands, same) in [
+        (vec![wag], true),
+        (vec![json!({"op":"set_transform","object":"rex","translate":[1,0,0]})], true),
+        (vec![nod.clone()], false),
+        (vec![gone.clone()], false),
+        (vec![gone, nod], false),
+    ] {
+        for c in &commands {
+            ok(&mut s, c.clone());
+        }
+        assert_eq!(speed(&s, "rex"), if same { was.clone() } else { Value::Null }, "{commands:?}");
+        // A copy has the same walk, and says the same.
+        let r = ok(&mut s, json!({"op":"duplicate","object":"rex","name":"bo"}));
+        assert_eq!(r["creature"]["walk_speed_mps"].is_null(), !same, "{commands:?}: {r}");
+        assert_eq!(speed(&s, "bo").is_null(), !same, "{commands:?}");
+        ok(&mut s, json!({"op":"undo","steps":commands.len() + 1}));
+        assert_eq!(speed(&s, "rex"), was);
+    }
 }
 
 /// The far version has its animal's place in the scene and follows a new

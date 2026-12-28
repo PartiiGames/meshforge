@@ -1091,10 +1091,10 @@ impl Session {
 
     /// Which skeletons come along with the objects a mesh command moved. One
     /// that something else uses stays (a garment is fitted by moving it over
-    /// the body it shares a skeleton with), and so does an unused one under
-    /// a stretch, each with a warning. Animals, and stretches of a skeleton
-    /// that is animated, are left to `move_rigs`, which refuses what would
-    /// break them.
+    /// the body it shares a skeleton with), and so does any under a stretch
+    /// or mirror (sessions of 0.6.0 hold such commands and must replay), each
+    /// with a warning. Animals are left to `move_rigs`, which refuses what
+    /// would break them.
     fn free_rigs(&self, moved: &mut Moved, r: &mut CommandResult) {
         let by = sum_moves(&moved.list);
         moved.loose.sort_unstable();
@@ -1103,11 +1103,7 @@ impl Session {
             let (o, a) = (&self.objects[i], by.get(&i).copied().unwrap_or_default());
             let Some(rig) = o.skeleton.as_ref().filter(|_| !a.is_identity()) else { continue };
             let other = self.off_the_move(i, &a, &by).map(|k| &self.objects[k].name);
-            let driven = || {
-                let mut c = self.actions.iter().flat_map(|a| &a.channels);
-                c.any(|c| matches!(&c.target, anim_cmd::NamedTarget::Joint { skeleton, .. } if skeleton == rig))
-            };
-            if o.creature.is_some() || (other.is_none() && (a.is_even() || driven())) {
+            if o.creature.is_some() || (other.is_none() && a.is_even()) {
                 moved.rigs.push(i);
                 continue;
             }
@@ -1152,9 +1148,9 @@ impl Session {
             if let Some(c) = &mut self.obj_mut(i).creature {
                 let c = Arc::make_mut(c);
                 c.height_m = (f64::from(c.height_m) * s) as f32;
-                c.walk_speed_mps = (f64::from(c.walk_speed_mps) * s) as f32;
-                r.creature = Some(c.clone());
+                c.walk_speed_mps = c.walk_speed_mps.map(|v| (f64::from(v) * s) as f32);
             }
+            r.creature = self.creature_now(i);
         }
     }
 

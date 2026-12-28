@@ -2700,15 +2700,17 @@ impl Session {
                 self.require(&object)?;
                 self.save_object(tx, &object);
                 let i = self.require(&object)?;
-                self.objects.remove(i);
-                Ok(CommandResult {
+                let gone = self.objects.remove(i);
+                let mut res = CommandResult {
                     op: op.into(),
                     object: Some(object.clone()),
                     warnings: self.operand_users(&object),
                     deleted_objects: vec![object.clone()],
                     changed_objects: vec![object],
                     ..Default::default()
-                })
+                };
+                self.delete_animal(tx, &gone, &mut res);
+                Ok(res)
             }
             Command::Parent { objects, to, keep_world } => {
                 self.set_parent(tx, op, objects, Some(to), keep_world.unwrap_or(true))

@@ -986,16 +986,14 @@ fn a_moved_skinned_mesh_takes_its_skeleton_along() {
     assert!(down.t[1] < -2.0);
     same_cloud(&exported_pose(&mut s), &moved(&was, &down.mul(&a)), 1e-4);
 
-    // An animated skeleton cannot follow a stretch; an idle one stays, and
-    // that is said.
-    let stretch = json!({"op":"transform","object":"leg","target":"object","scale":[1,2,1]});
-    let e = err(&mut s, stretch.clone());
-    assert!(e.to_string().contains("evenly"), "{e}");
-    ok(&mut s, json!({"op":"delete_action","action":"kick"}));
+    // A skeleton cannot follow a stretch or a mirror: it stays, animated or
+    // not, and that is said. (0.6.0 did so, and its sessions must open.)
     let rig = s.skeleton("rig").unwrap().clone();
-    let r = ok(&mut s, stretch);
-    assert!(r["warnings"].to_string().contains("stretched"), "{r}");
-    assert_eq!(*s.skeleton("rig").unwrap(), rig);
+    for scale in [json!([1, 2, 1]), json!([-1, 1, 1])] {
+        let r = ok(&mut s, json!({"op":"transform","object":"leg","target":"object","scale":scale}));
+        assert!(r["warnings"].to_string().contains("stretched or mirrored"), "{r}");
+        assert_eq!(*s.skeleton("rig").unwrap(), rig);
+    }
 }
 
 /// A garment is fitted by moving it over the body whose skeleton it shares:

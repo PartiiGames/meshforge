@@ -73,9 +73,11 @@ For game code written against rc.1, the short upgrade guide is
   along** (`transform` with target `object`, `place`, `align`,
   `snap_to_surface`), so its actions play in the new place. In 0.6.0 the
   skeleton silently stayed behind. It still stays, now with a warning, when
-  another object uses it too. Stretching or mirroring a mesh whose skeleton an
-  action moves is refused. A saved session (`.mfs`) with such a move replays
-  the new way.
+  another object uses it too, and under a stretch or mirror, which a skeleton
+  cannot follow. (An `animal` is moved whole or not at all.) A saved session
+  (`.mfs`) with such a move replays the new way.
+- **Behaviour change: `make` refuses the name `creature`** for every model:
+  its `NAME.json` would be `creature.json`, the file that describes an animal.
 - For library users: `command::ObjectPose` has a new private field: build it
   with `..Default::default()`.
 - **`meshforge make` and `check` with node trees.** The far version keeps

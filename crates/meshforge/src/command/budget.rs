@@ -92,6 +92,9 @@ pub(crate) struct Prediction {
     pub faces: u64,
     /// Faces of that object now (0 for a new object).
     pub current: u64,
+    /// Faces of the smaller objects made beside it: they count for the
+    /// session's total only, as the other limit is per object.
+    pub beside: u64,
     /// Argument that drives the count.
     pub field: Option<&'static str>,
     /// What to change.
@@ -104,6 +107,7 @@ impl Prediction {
         Prediction {
             faces,
             current: 0,
+            beside: 0,
             field: None,
             hint: "make it smaller",
         }
@@ -581,10 +585,12 @@ impl Session {
                 // An animal's far version is copied too.
                 let far = self.find(object).and_then(|i| self.far_of(i));
                 let far = far.map_or(0, |k| self.objects[k].mesh.num_faces());
-                Some(
-                    Prediction::new_object((m.num_faces() + far) as u64)
-                        .hint("the copy alone is over the limit; reduce the source first"),
-                )
+                let (near, far) = (m.num_faces().max(far), m.num_faces().min(far));
+                Some(Prediction {
+                    beside: far as u64,
+                    ..Prediction::new_object(near as u64)
+                        .hint("the copy alone is over the limit; reduce the source first")
+                })
             }
             Command::Join { objects, .. } => {
                 let f = objects
@@ -1227,7 +1233,10 @@ impl Session {
             });
         }
         let total_now = self.total_faces();
-        let total = total_now.saturating_sub(removed).saturating_add(p.faces);
+        let total = total_now
+            .saturating_sub(removed)
+            .saturating_add(p.faces)
+            .saturating_add(p.beside);
         let tlimit = self.max_total_faces();
         if total > tlimit && total > total_now {
             return Err(CommandError::BudgetExceeded {

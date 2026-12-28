@@ -1236,7 +1236,7 @@ impl Session {
         res.moved_vertices = None;
         res.created_objects = std::iter::once(name).chain(far).collect();
         res.changed_objects = res.created_objects.clone();
-        res.creature = self.objects[new].creature.as_deref().cloned();
+        res.creature = self.creature_now(new);
         Ok(res)
     }
 
@@ -1411,6 +1411,12 @@ impl Session {
             }
             None
         };
+        let animals: Vec<String> = objects
+            .iter()
+            .filter(|n| self.object(n).is_some_and(|o| o.creature.is_some()))
+            .cloned()
+            .collect();
+        let animal = animals.first().and_then(|n| self.object(n)?.creature.clone());
         if !keep_sources {
             for n in &objects {
                 self.save_object(tx, n);
@@ -1428,6 +1434,7 @@ impl Session {
         self.obj_mut(new).shape_keys = keys;
         self.obj_mut(new).hidden = hidden;
         self.copy_placement(&first, new);
+        self.join_animal(new, &animals, animal, keep_sources, &mut res);
         let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;

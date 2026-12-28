@@ -4,7 +4,7 @@
 
 use super::anim_cmd::NamedTarget;
 use super::types::{Command, CommandError, CommandResult};
-use super::{Saved, Session};
+use super::{Saved, Session, SessionObject};
 use serde::Serialize;
 
 /// What an animal is made of: the facts `creature.json` holds.
@@ -35,8 +35,12 @@ pub struct CreatureInfo {
     /// Clip names in the session, `idle` first (`idle.1` if that was
     /// taken). A file with one animal in it names them `idle` and `walk`.
     pub clips: Vec<String>,
-    /// Speed at which the walk's feet stay put, metres per second.
-    pub walk_speed_mps: f32,
+    /// Speed at which the walk's feet stay put, metres per second; `None`
+    /// in a reply when the walk is no longer the one it was made with.
+    pub walk_speed_mps: Option<f32>,
+    /// The walk's keys as they were made (see [`Session::walk_keys`]).
+    #[serde(skip)]
+    pub(crate) walk_keys: u64,
 }
 
 /// An animal's clips as a file with one animal names them, in the order of
@@ -62,7 +66,7 @@ impl Session {
         cmd: &Command,
     ) -> Result<CommandResult, CommandError> {
         use super::texture_cmd::SessionImage;
-        use super::types::{MaterialInfo, SkeletonInfo, TextureSlot};
+        use super::types::SkeletonInfo;
         use crate::attr::{AttrData, AttrDomain, MATERIAL};
         use crate::io::gltf::Image;
         use crate::ops::creature::{self, Species, ROLES_VERSION, TEXTURE_PX};
@@ -90,9 +94,13 @@ impl Session {
             n
         };
         let skel = unique(format!("{name}_rig"), &|n| self.find_skeleton(n).is_some());
-        let coat = unique(format!("{name}_coat"), &|n| {
-            self.materials.iter().any(|m| m.name == n)
-        });
+        let coat = format!("{name}_coat");
+        // The coat a deleted animal of this name left: nothing wears it.
+        let free = self.free_coat(&coat);
+        let coat = match free {
+            Some(_) => coat,
+            None => unique(coat, &|n| self.materials.iter().any(|m| m.name == n)),
+        };
 
         let out = creature::animal(&spec)?;
         // An undone animal leaves its image behind: the same bytes under
@@ -123,19 +131,12 @@ impl Session {
         }
         let mut warnings = out.warnings;
         self.materials_snapshot(tx);
-        let mat = self.materials.len();
-        self.materials.push(MaterialInfo {
-            name: coat,
-            index: mat,
-            color: [1.0; 4],
-            metallic: 0.0,
-            roughness: 0.75,
-            base_color_texture: Some(TextureSlot {
-                image,
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+        let mat = free.unwrap_or(self.materials.len());
+        let coat = coat_material(coat, mat, image);
+        match free {
+            Some(i) => self.materials[i] = coat,
+            None => self.materials.push(coat),
+        }
         let joints = out.skeleton.len();
         self.add_skeleton(tx, &skel, out.skeleton);
         let clips = self.add_imported_actions(tx, out.actions, std::slice::from_ref(&skel), &[], &mut warnings);
@@ -151,8 +152,9 @@ impl Session {
             materials: 1,
             texture_px: TEXTURE_PX,
             height_m: out.height,
+            walk_keys: self.walk_keys(&skel, clips.get(1)),
             clips,
-            walk_speed_mps: out.walk_speed,
+            walk_speed_mps: Some(out.walk_speed),
         };
         let mut at = 0;
         for (n, mut mesh, far) in [(&name, out.mesh, false), (&far_name, out.far, true)] {
@@ -178,6 +180,162 @@ impl Session {
         res.creature = Some(info);
         res.warnings = warnings;
         Ok(res)
+    }
+
+    /// Fingerprint of the keys `clip` has for the joints of `rig` (0: none).
+    /// The feet stay put at the animal's walking speed only with the walk it
+    /// was made with, so any other fingerprint means that speed is unknown.
+    fn walk_keys(&self, rig: &str, clip: Option<&String>) -> u64 {
+        let Some(a) = self.actions.iter().find(|a| Some(&a.name) == clip) else {
+            return 0;
+        };
+        // FNV-1a.
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut add = |bytes: &[u8]| {
+            for &b in bytes {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for c in &a.channels {
+            let NamedTarget::Joint { skeleton, joint } = &c.target else { continue };
+            if skeleton != rig {
+                continue;
+            }
+            add(joint.as_bytes());
+            add(&[0xff, c.path as u8, c.curve.interpolation as u8]);
+            for x in c.curve.times.iter().chain(&c.curve.values) {
+                add(&x.to_bits().to_le_bytes());
+            }
+        }
+        h
+    }
+
+    /// The walking speed, while the walk is the one the animal was made with.
+    fn walk_speed(&self, c: &CreatureInfo) -> Option<f32> {
+        c.walk_speed_mps
+            .filter(|_| self.walk_keys(&c.skeleton, c.clips.get(1)) == c.walk_keys)
+    }
+
+    /// What a reply says about the animal `i`.
+    pub(super) fn creature_now(&self, i: usize) -> Option<CreatureInfo> {
+        let c = self.objects[i].creature.as_deref()?;
+        Some(CreatureInfo {
+            walk_speed_mps: self.walk_speed(c),
+            ..c.clone()
+        })
+    }
+
+    /// After `delete_object` of an animal: its far version, skeleton and
+    /// clips go too, as far as nothing else uses them.
+    pub(super) fn delete_animal(&mut self, tx: &mut Vec<Saved>, gone: &SessionObject, res: &mut CommandResult) {
+        let (Some(info), Some(rig)) = (&gone.creature, &gone.skeleton) else {
+            return;
+        };
+        let mut names = vec![gone.name.clone()];
+        let mut went = Vec::new();
+        let far = self.find(&info.far_object).filter(|&k| self.objects[k].skeleton == gone.skeleton);
+        if let Some(k) = far {
+            let far = self.objects[k].name.clone();
+            let child = |o: &SessionObject| o.node().is_some_and(|n| n.parent.as_ref() == Some(&far));
+            if !self.objects.iter().any(|o| child(o)) && self.operand_users(&far).is_empty() {
+                self.save_object(tx, &far);
+                self.objects.remove(k);
+                res.deleted_objects.push(far.clone());
+                res.changed_objects.push(far.clone());
+                went.push(format!("far version '{far}'"));
+                names.push(far);
+            }
+        }
+        let used = self.objects.iter().any(|o| o.skeleton.as_ref() == Some(rig));
+        if let Some(at) = self.find_skeleton(rig).filter(|_| !used) {
+            tx.push(Saved::Skeleton {
+                name: rig.clone(),
+                index: at,
+                state: Some(self.skeletons.remove(at).skeleton),
+            });
+            went.push(format!("skeleton '{rig}'"));
+            let of_gone = |t: &NamedTarget| match t {
+                NamedTarget::Joint { skeleton, .. } => skeleton == rig,
+                NamedTarget::Object(o) | NamedTarget::ShapeKey { object: o, .. } => names.contains(o),
+            };
+            let mut actions = self.actions.clone();
+            let mut clips = Vec::new();
+            actions.retain_mut(|a| {
+                let n = a.channels.len();
+                a.channels.retain(|c| !of_gone(&c.target));
+                let keep = !a.channels.is_empty() || n == 0;
+                if !keep {
+                    clips.push(format!("'{}'", a.name));
+                }
+                keep
+            });
+            if actions != self.actions {
+                tx.push(Saved::Actions(std::mem::replace(&mut self.actions, actions)));
+            }
+            if !clips.is_empty() {
+                went.push(format!("clips {}", clips.join(", ")));
+            }
+        }
+        if !went.is_empty() {
+            res.warnings.push(format!(
+                "deleted with the animal '{}': its {}; undo brings all of it back",
+                gone.name,
+                went.join(", ")
+            ));
+        }
+    }
+
+    /// After a join into the object `new`: with one animal among the parts,
+    /// the result is that animal; with several, or when the animal itself
+    /// stays (`kept`), an ordinary object.
+    pub(super) fn join_animal(
+        &mut self,
+        new: usize,
+        animals: &[String],
+        info: Option<std::sync::Arc<CreatureInfo>>,
+        kept: bool,
+        res: &mut CommandResult,
+    ) {
+        let name = self.objects[new].name.clone();
+        let list = animals.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
+        match animals {
+            [] => {}
+            [_] if kept => res.warnings.push(format!(
+                "join: '{name}' is an ordinary object; the animal is still {list}"
+            )),
+            [_] => {
+                self.obj_mut(new).creature = info;
+                res.creature = self.creature_now(new);
+                res.warnings.push(match self.far_of(new) {
+                    Some(k) => format!(
+                        "join: '{name}' is still an animal, with its skeleton and clips, but its far version '{}' does not have what was joined to it",
+                        self.objects[k].name
+                    ),
+                    None => format!("join: '{name}' is still an animal, with its skeleton and clips, but has no far version"),
+                });
+            }
+            _ => res.warnings.push(format!(
+                "join: {list} were animals; '{name}' is an ordinary object from now on, without a height, a walking speed or a far version{}",
+                if kept { " (they stay as they are)" } else { "" }
+            )),
+        }
+    }
+
+    /// The material `name` if it is the coat of an animal that is gone:
+    /// exactly as `animal` makes one, and on no face.
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+    fn free_coat(&self, name: &str) -> Option<usize> {
+        use crate::attr::{AttrDomain, MATERIAL};
+        let i = self.materials.iter().position(|m| m.name == name)?;
+        let image = self.materials[i].base_color_texture.as_ref()?.image.clone();
+        let own = image == name || image.strip_prefix(name).is_some_and(|r| r.starts_with('.'));
+        let worn = |o: &SessionObject| {
+            let m = o.stored_mesh();
+            let l = m.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32());
+            l.is_some_and(|l| m.faces().any(|f| l.get(f.index()) == Some(&(i as i32))))
+        };
+        let same = self.materials[i] == coat_material(name.into(), i, image);
+        (own && same && !self.objects.iter().any(|o| worn(o))).then_some(i)
     }
 
     /// Animals whose far version was called `from` now know it as `to`.
@@ -341,8 +499,8 @@ impl Session {
     /// triangles, materials, texture and clips. The writer of the files
     /// reads those from them, as later commands can change them all.
     /// `file`: every object written to the same file. `walk_clip` is the
-    /// name the walk has there, if it still exists; `walk_speed_mps` holds
-    /// only if it does. `None` if `object` is not an animal, or its skeleton
+    /// name the walk has there, if it still exists; `walk_speed_mps` is null
+    /// unless it is the walk the animal was made with. `None` if `object` is not an animal, or its skeleton
     /// is gone.
     pub fn creature_report(&self, object: &str, file: &[&str]) -> Option<serde_json::Value> {
         let o = self.object(object)?;
@@ -364,13 +522,30 @@ impl Session {
             "roles": roles,
             "height_m": c.height_m,
             "walk_clip": walk,
-            "walk_speed_mps": c.walk_speed_mps,
+            "walk_speed_mps": self.walk_speed(c),
             "far_object": c.far_object,
             "sources": [
                 { "what": "shape, proportions, texture, weights and clips", "from": "generated by meshforge from its own numbers; no scans, photos or imported models", "licence": "MIT OR Apache-2.0" },
                 { "what": "joint roles", "from": "Joint roles for four-legged animals 1.0", "licence": "facts, no licence" }
             ],
         }))
+    }
+}
+
+/// The material of an animal's coat.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+fn coat_material(name: String, index: usize, image: String) -> super::types::MaterialInfo {
+    super::types::MaterialInfo {
+        name,
+        index,
+        color: [1.0; 4],
+        metallic: 0.0,
+        roughness: 0.75,
+        base_color_texture: Some(super::types::TextureSlot {
+            image,
+            ..Default::default()
+        }),
+        ..Default::default()
     }
 }
 
