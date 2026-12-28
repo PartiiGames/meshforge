@@ -13,6 +13,22 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+Release notes, with what can break an upgrade:
+[docs/releases/0.7.0.md](docs/releases/0.7.0.md). "The same bits" and
+determinism pins describe tests on x86-64 Linux and wasm32, not a promise
+for other platforms. The smooth normals in an exported GLB can differ in the
+last bits even between those two.
+
+### Added
+
+- **New op `vehicle`: a ready-made car** as five objects, `body` and its
+  children, the four wheels, with sliders for length, wheels, cabin and ride
+  height, a colour, and a roof rack, a spoiler and a spare wheel to add. Each
+  wheel's origin is its hub, in the session and in glTF, near and far, so it
+  can be rolled, steered and keyed as it is.
+  `meshforge make '{"kind":"car"}'` (or `"vehicle"`) writes it with its far version.
 - **`animal`: a four-legged animal in one call** (`ops::creature`): a dog
   with shape dials, ear shapes, coat colours and seven
   patterns. One smooth skinned body (at most 9,600 triangles) with one
@@ -26,9 +42,7 @@ For game code written against rc.1, the short upgrade guide is
 - **`meshforge make '{"kind":"dog"}'`** (or `"animal"`): the animal, its own
   far version, a picture, the check result with the `animal` budget, and
   `creature.json` (joint roles, clips, sizes, walk speed, as the written files
-  have them). The result of
-  `make` and `check` has two new keys, `creature` and `files.creature` (null
-  for anything else), so its `schema_version` is now 2.
+  have them).
 - **`meshforge make --agent`**, for tools that run `make` for an AI agent:
   `budget` by name only, no bytes of images, fonts or models in the recipe
   (new error code `raw_data`), a memory limit of 900 MB with an error that
@@ -36,151 +50,6 @@ For game code written against rc.1, the short upgrade guide is
   sixteen of 1024 x 1024 in all, and hints that only speak of the recipe. If
   the system refuses memory before that (`ulimit -v`), the reply is still an
   error with exit code 1 (on Unix).
-- **Behaviour change: an `export_*` command in a recipe of `make` is an
-  error** (`file_access`, with the command's name and `failed_index`; nothing
-  is written). 0.6.0 skipped it with a warning.
-- **`make`: errors and warnings no longer give advice a recipe cannot
-  follow** (`set_limits`, `--max-faces`, `--in`, reading a `query`'s answer; the
-  error for a `set_limits` in the recipe still names it, and one for a
-  mistake in a `query` speaks of queries).
-  Its search for fixes no longer tries fields that cannot help, so a kind
-  that is over its budget whatever its fields say is answered sooner.
-  Everywhere: a hint for `budget_exceeded` offers to raise the face limits
-  only when faces are what is over (not for hair points, cloth work, shape
-  keys and the like). (Rust: `HintEnv` has three new methods with defaults,
-  `more`, `sees_replies` and `offers`.)
-- **Joint roles in glTF**: `Bone::role` is written to joint nodes as
-  `extras.role` and read back. Files without roles are unchanged. (Rust: `Bone` has a new
-  public field, `role`; add `role: None` to struct literals.)
-- **Session files (`.mfs`) of 0.6.0 open as they were**, and files of older
-  versions as 0.6.0 opened them. The commands they hold replay by 0.6.0's
-  rules where this version changed what a command does or refuses (transform
-  keys, skeletons, `asset`, `dissolve`, `limited_dissolve`, `import_gltf`, hair objects
-  as operands), also after this version has added to the file and saved it
-  (`log_060` in the file; "Session files" in `docs/cli.md`). For library
-  users: `Session::set_replay_060`, cargo feature `replay-060`.
-  - Files saved by development builds between 0.6.0 and this version have no
-    `log_060`, so all of their commands replay by 0.6.0's rules.
-- Changed: a glTF accessor without a `bufferView` that stands for more than
-  2^24 numbers is refused (0.6.0 filled up to 2^28 with zeros).
-- **Fixed: `bisect` with `fill` closes cuts whose loops touch**: a plane through a
-  saddle vertex (a tilted cut through a ring, say) gives loops that meet
-  at that vertex, and they were left open, with a warning. They are now
-  rejoined there and filled; where the kept side only holds together at
-  that point, each part gets its own copy of the vertex. Cuts that only
-  graze the surface, and caps over faces already lying in the plane, close
-  too. Caps are now checked for folds: a loop whose cap would lie on top
-  of itself (the object passes through itself there, say) stays open, with
-  a warning, and counts in `BisectResult::unfilled_loops`. A cut loop that
-  runs into a hole the mesh already had is still left open, but now it is
-  counted and warned about too (`loops_into_holes`). A sharp edge at a
-  copied vertex is no longer reported as dropped. Limits: a cap that
-  cannot be checked, because its concave outlines are too long
-  (from about 8,000 to 11,000 vertices on, depending on the shape, all
-  loops together) or it has edges closer together than
-  rounding, is made with a warning (`unchecked_caps`); rounding grows with
-  the largest coordinate, so a tiny shape far from the origin (0.02 wide at
-  height 10,000, say) can overlap itself unnoticed; separate loops are not checked against each
-  other, so parts that overlap still get overlapping caps; and with
-  `threshold` 0 a plane through existing vertices can still leave loops
-  open or faces unsplit, with a warning. The check costs time, most
-  on long concave outlines: a whole cut with a cap of 1,000 vertices takes
-  about 1.2 ms instead of 0.1 ms, one of 8,000 vertices 64-70 ms instead of
-  0.9 ms. With a convex cap a cut takes about 10 % longer, and a sphere of
-  131,072 faces cut with a cap of 612 vertices about 20 % (6.0 ms instead
-  of 5.2 ms). Where cut loops share a vertex, `bisect` works on a second
-  copy of the mesh for a moment, which adds the size of the mesh to its
-  peak memory.
-  `BisectResult` has two new public fields, `loops_into_holes` and
-  `unchecked_caps` (breaking for struct literals). The `fill` command is
-  unchanged.
-- **New op `vehicle`: a ready-made car** as five objects, `body` and its
-  children, the four wheels, with sliders for length, wheels, cabin and ride
-  height, a colour, and a roof rack, a spoiler and a spare wheel to add. Each
-  wheel's origin is its hub, in the session and in glTF, near and far, so it
-  can be rolled, steered and keyed as it is.
-  `meshforge make '{"kind":"car"}'` (or `"vehicle"`) writes it with its far version.
-- **Scene graph.** `parent` / `unparent` (keeping the world transform or
-  not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
-  `collection`; `query` with `transform` gives local and world transforms.
-  `export_glb` writes the node tree and `import_gltf` keeps it
-  (`"keep_nodes":false` flattens). Sessions without scene commands or
-  actions, and flat files without animations, export and import byte for byte
-  as in 0.6.0. A skeleton moves with
-  its mesh's parent, or the move is refused when something else uses it.
-- **Behaviour change: `import_gltf` keeps the node tree by default.** A file
-  with parents, empties, cameras, lights, shared or instanced meshes now
-  gives those objects too, and shared meshes come in as linked duplicates,
-  stored once. Editing one of those, or giving it a modifier, still changes
-  only that one, as in 0.6.0 (`on_edit` is `single_user`; `set_linked_edit`
-  changes it). Links made with `duplicate` change together.
-  `"keep_nodes":false` gives the old flat result. In the CLI, a command
-  without `object` still means the only mesh, whatever empties are around it.
-- **Behaviour change: an object's transform keys move with it.** In 0.6.0,
-  `transform` of a whole object moved its vertices and left its transform keys
-  acting about the scene's origin. Now every whole-object move (`transform`
-  with target `object`, `set_transform`, `place`, a parent's move) takes the
-  keys along, exactly, also between keys and in glTF. A stretch or mirror of
-  an object whose keys turn or scale it, which 0.6.0 allowed, is refused and
-  names the object and the action, also when the animation came from a file;
-  `delete_action` lifts that.
-- Transform keys of an object with a transform of its own (parented, placed
-  with `set_transform`, given an origin, or read with its node) act about its
-  own origin and axes, so a wheel placed on a hub and then keyed turns there.
-  Objects without one use the scene's origin, as in 0.6.0.
-- **Behaviour change: deleting an object deletes its transform and shape-key
-  keys**, with a warning, and so does `join` for its sources (the first one's
-  stay when the result has its name); undo restores them. In 0.6.0 they
-  stayed, and a new object of that name got them.
-- `import_gltf` reads the transform animations of more nodes: unskinned mesh
-  nodes and instance sets anywhere in the scene under parents that stay still
-  (0.6.0: only nodes without a parent and at the origin). Such a node
-  gets a mesh of its own. Animations of empties and under animated parents
-  are still left out, with a warning.
-- **Behaviour change: a skinned mesh moved as a whole takes its skeleton
-  along** (`transform` with target `object`, `place`, `align`,
-  `snap_to_surface`), so its actions play in the new place. In 0.6.0 the
-  skeleton silently stayed behind. It still stays, now with a warning, when
-  another object uses it too, and under a stretch or mirror, which a skeleton
-  cannot follow. (An `animal` is moved whole or not at all.) Session files
-  (`.mfs`) of 0.6.0 replay as they were saved.
-- **Behaviour change: `make` refuses the name `creature`** for every model:
-  its `NAME.json` would be `creature.json`, the file that describes an animal.
-- For library users: `command::ObjectPose` has a new private field: build it
-  with `..Default::default()`.
-- **`meshforge make` and `check` with node trees.** The far version keeps
-  every node's name, parent, place and animation, and
-  objects that share a mesh share the simpler one. Linked copies and instances are counted and
-  checked one by one, and `make` counts them against its face limit. `make`
-  skips every `export_*` command. `Session::part_report` sees them too.
-- Slower than Blender 5.0.1 on the same VM (bench-blender/README.md, phase
-  `scene-io`): moving a tree of 1,000 objects with meshes of their own 0.35x
-  and of 2,000 linked objects 0.81x, `export_ply` 0.52x. Random scatter,
-  instances made real and `export_obj` tie; Poisson scatter 2.95x,
-  `import_ply` 2.92x and glTF tree export 15.4x are faster.
-- **Linked duplicates.** `duplicate` with `"linked":true` shares the mesh:
-  stored once, written once in glTF. `on_edit` (`all` or `single_user`,
-  `set_linked_edit`) says what an edit does; `make_single_user` unlinks.
-- **Scatter.** `scatter` spreads copies over a surface, at random by area or
-  Poisson-disk, seeded and deterministic (see its docs for wasm32), with density from
-  vertex groups, tags or a selection, and align, spin, tilt and scale ranges.
-  Instances by default (plain glTF nodes, or `"instancing":"gpu"` for
-  `EXT_mesh_gpu_instancing`), or one real mesh.
-- **Cameras and lights.** `set_camera` and `set_light`, in glTF as cameras
-  and `KHR_lights_punctual`, both ways.
-- **Files.** `export_obj` (MTL, UVs, normals, groups), `export_ply` and
-  `import_ply` (ASCII and binary, normals, UVs, colours), `export_3mf`. The
-  CLI reads `.ply` and writes `.ply` and `.3mf`.
-- glTF import checks accessor counts against their buffers before
-  allocating.
-- For library users: `SessionObject::mesh` is empty for a linked duplicate or
-  a scatter set (use `stored_mesh`, or `world_mesh(op, max_faces)`, which
-  builds the copies within a limit); `Session::preview_buffers` and
-  `display_mesh` give `None` for a set over the budget
-  (`Session::check_copies` gives the error). `io::gltf::ExportOptions` has
-  new fields `tree` and `instancing`: build it with `..Default::default()`.
-  In the wasm package, `mesh_buffers`, `cage_buffers`, `render_data` and
-  `selected_vertex_positions` throw for such a set.
 - **Better-looking `asset` props, textured by default, and five new
   kinds.** Every kind is rebuilt with chamfered boards, joined parts and
   slight variation: a barrel of separate staves with a sunk lid and
@@ -236,8 +105,34 @@ For game code written against rc.1, the short upgrade guide is
     hanging or a corner in the ground is repaired, where nothing moves by
     more than 2% of the model's size (its bounding box's diagonal). What the
     model has too stays: a room seen from inside, a lamp hung in the air.
-  - New public fields: `PartIssue::faces` and `PartReport::cavities` (of
-    `Session::part_report`).
+- **Scene graph.** `parent` / `unparent` (keeping the world transform or
+  not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
+  `collection`; `query` with `transform` gives local and world transforms.
+  `export_glb` writes the node tree and `import_gltf` keeps it
+  (`"keep_nodes":false` flattens). Sessions without scene commands or
+  actions, and flat files without animations, export and import byte for byte
+  as in 0.6.0. `parent` and
+  `set_transform` take a skinned mesh's skeleton along, or refuse the move
+  when something else uses it.
+- **Linked duplicates.** `duplicate` with `"linked":true` shares the mesh:
+  stored once, written once in glTF. `on_edit` (`all` or `single_user`,
+  `set_linked_edit`) says what an edit does; `make_single_user` unlinks.
+- **Scatter.** `scatter` spreads copies over a surface, at random by area or
+  Poisson-disk, seeded and deterministic (see its docs for wasm32), with density from
+  vertex groups, tags or a selection, and align, spin, tilt and scale ranges.
+  Instances by default (plain glTF nodes, or `"instancing":"gpu"` for
+  `EXT_mesh_gpu_instancing`), or one real mesh.
+- **Cameras and lights.** `set_camera` and `set_light`, in glTF as cameras
+  and `KHR_lights_punctual`, both ways.
+- **Files.** `export_obj` (MTL, UVs, normals, groups), `export_ply` and
+  `import_ply` (ASCII and binary, normals, UVs, colours), `export_3mf`. The
+  CLI reads `.ply` and writes `.ply` and `.3mf`.
+- **`meshforge make` and `check` with node trees.** The far version keeps
+  every node's name, parent, place and animation, and
+  objects that share a mesh share the simpler one. Linked copies and instances are counted and
+  checked one by one, and `make` counts them against its face limit. `check`
+  refuses a model that draws more than 20,000,000 faces with its copies
+  (`too_much_work`). `Session::part_report` sees the copies too.
 - **Edge slide and vertex slide** (`edge_slide`, `vertex_slide`;
   `ops::{edge_slide, vertex_slide}`): slide chains, loops or single
   vertices along the edges beside them with factor, even, flipped and
@@ -249,11 +144,71 @@ For game code written against rc.1, the short upgrade guide is
   weight turn it by 135, 360 by 180).
 - **Bridge**: open edge chains (`chains`), curved bands (`interpolation`
   path or surface with `smoothness`), `profile`, `merge`, and cuts between
-  loops of different sizes. A refused bridge leaves the mesh exactly as it
-  was; `ops::bridge_faces` put the faces back under new ids and lost their seams
-  and sharp marks.
+  loops of different sizes.
 - **`limited_dissolve` takes `delimit`** (normal, material, seam, sharp, uv;
   `ops::limited_dissolve_with`).
+- **Joint roles in glTF**: `Bone::role` is written to joint nodes as
+  `extras.role` and read back. Files without roles are unchanged.
+- `import_gltf` reads the transform animations of more nodes: unskinned mesh
+  nodes and instance sets anywhere in the scene under parents that stay still
+  (0.6.0: only nodes without a parent and at the origin). Such a node
+  gets a mesh of its own. Animations of empties and under animated parents
+  are still left out, with a warning.
+
+### Changed
+
+- **`schema_version` of the results of `make` and `check` is 2** (was 1). Two
+  new keys, always there: `creature` (what `creature.json` holds, for a model
+  with one animal; else null) and `files.creature` (its file name or null).
+  Nothing was removed or renamed; `check` always gives `creature: null`.
+- **`asset` props are textured by default.** The same call as in 0.6.0 gives
+  another mesh, session images (`asset_*`), vertex colours and a bigger GLB
+  (a default barrel 274 KB, was 59 KB). `"textures":false` gives flat colours
+  without images, not the old shapes. **In the browser runtime, `meshData` and
+  `toThree` pass on neither textures nor vertex colours**: there a textured
+  prop has the wrong colours (too light) and a tree's leaf cards are solid
+  squares. Send `"textures":false` for props drawn that way, or load
+  `exportGlb()` with GLTFLoader.
+- **Behaviour change: an `export_*` command in a recipe of `make` is an
+  error** (`file_access`, with the command's name and `failed_index`; nothing
+  is written). 0.6.0 skipped it with a warning.
+- **Behaviour change: `make` refuses the name `creature`** for every model:
+  its `NAME.json` would be `creature.json`, the file that describes an animal.
+- **Behaviour change: `import_gltf` keeps the node tree by default.** A file
+  with parents, empties, cameras, lights, shared or instanced meshes now
+  gives those objects too, and shared meshes come in as linked duplicates,
+  stored once. Editing one of those, or giving it a modifier, still changes
+  only that one, as in 0.6.0 (`on_edit` is `single_user`; `set_linked_edit`
+  changes it). Links made with `duplicate` change together.
+  `"keep_nodes":false` gives the old flat result. In the CLI, a command
+  without `object` still means the only mesh, whatever empties are around it.
+- **Behaviour change: an object's transform keys move with it.** In 0.6.0,
+  `transform` of a whole object moved its vertices and left its transform keys
+  acting about the scene's origin. Now every whole-object move (`transform`
+  with target `object`, `set_transform`, `place`, a parent's move) takes the
+  keys along, exactly, also between keys and in glTF. A stretch or mirror of
+  an object whose keys turn or scale it, which 0.6.0 allowed, is refused and
+  names the object and the action, also when the animation came from a file;
+  `delete_action` lifts that.
+- Transform keys of an object with a transform of its own (parented, placed
+  with `set_transform`, given an origin, or read with its node) act about its
+  own origin and axes, so a wheel placed on a hub and then keyed turns there.
+  Objects without one use the scene's origin, as in 0.6.0.
+- **Behaviour change: deleting an object deletes its transform and shape-key
+  keys**, with a warning, and so does `join` for its sources (the first one's
+  stay when the result has its name); undo restores them. In 0.6.0 they
+  stayed, and a new object of that name got them.
+- **Behaviour change: a skinned mesh moved as a whole takes its skeleton
+  along** (`transform` with target `object`, `place`, `align`,
+  `snap_to_surface`), so its actions play in the new place. In 0.6.0 the
+  skeleton silently stayed behind. It still stays, now with a warning, when
+  another object uses it too, and under a stretch or mirror, which a skeleton
+  cannot follow. (An `animal` is moved whole or not at all.)
+- **Behaviour change: more fields refuse a hair object.** `occluders`,
+  `colliders`, `union_colliders`, `pin_to`, `rest_object`, `target_object`,
+  `from_object`, `form` and `guides` of ops that work on meshes now answer
+  `invalid_argument` ("NAME is a hair object; OP works on meshes"). 0.6.0 took
+  a hair object there for an empty mesh.
 - **Changed output: `dissolve` takes out border vertices with three or more
   edges** (`dissolve` with vertices, `ops::dissolve_verts`): it left a vertex
   on an open border where it was; now the faces around it merge and the
@@ -266,21 +221,123 @@ For game code written against rc.1, the short upgrade guide is
   seams and sharp marks were lost. They now keep what they had, as the
   docs always said. Topology, positions and faces away from open borders
   are unchanged. The pin `edit/ops` moved for this.
-- **Changed (breaking for exhaustive matches and struct literals), Rust
-  only:** `Command` has the new variants `EdgeSlide` and `VertexSlide`, and
-  new fields in `Transform` (`proportional`), `Bridge` (`chains`,
-  `interpolation`, `smoothness`, `profile`, `profile_shape`, `merge`,
-  `merge_at`) and `LimitedDissolve` (`delimit`); `ops::BridgeOptions` has
-  the new fields `curve`, `smoothness`, `profile`, `profile_shape` and
-  `merge` and is no longer `Eq`; `ops::BridgeResult` has the new field
-  `merged`; `ops::BridgeError` has the new variants `MergeCounts`, `Chain`
-  and `NotFinite`. Matches need the new arms (or `..`), literals the new
-  fields (`None`, `false`, or `..Default::default()` for the `ops` structs).
-  Commands sent as JSON are not affected.
+- **`make`: errors and warnings no longer give advice a recipe cannot
+  follow** (`set_limits`, `--max-faces`, `--in`, reading a `query`'s answer; the
+  error for a `set_limits` in the recipe still names it, and one for a
+  mistake in a `query` speaks of queries).
+  Its search for fixes no longer tries fields that cannot help, so a kind
+  that is over its budget whatever its fields say is answered sooner.
+  Everywhere: a hint for `budget_exceeded` offers to raise the face limits
+  only when faces are what is over (not for hair points, cloth work, shape
+  keys and the like).
+- CLI: a write with `-o` that is over the face budget fails with the code
+  `budget_exceeded` (was `export`); the exit code is still 1.
+- Replies: `query`'s `objects` listing and `meshforge info` have a new key
+  `kind`, and `parent` and `collections` where set. Objects without a mesh
+  (empties, cameras, lights) and instance sets have their own short form in
+  the `objects` summary of a brief reply.
+- Changed: a glTF accessor without a `bufferView` that stands for more than
+  2^24 numbers is refused (0.6.0 filled up to 2^28 with zeros).
+- Slower than Blender 5.0.1 on the same VM (bench-blender/README.md, phase
+  `scene-io`): moving a tree of 1,000 objects with meshes of their own 0.35x
+  and of 2,000 linked objects 0.81x, `export_ply` 0.52x. Random scatter,
+  instances made real and `export_obj` tie; Poisson scatter 2.95x,
+  `import_ply` 2.92x and glTF tree export 15.4x are faster.
+
+### Fixed
+
+- **Session files (`.mfs`) of 0.6.0 open as they were**, and files of older
+  versions as 0.6.0 opened them. The commands they hold replay by 0.6.0's
+  rules where this version changed what a command does or refuses (transform
+  keys, skeletons, `asset`, `dissolve`, `limited_dissolve`, `import_gltf`, hair objects
+  as operands), also after this version has added to the file and saved it
+  (`log_060` in the file; "Session files" in `docs/cli.md`). The exception is `bisect`: its cuts
+  follow this version's rules (next entry), so a file that went on to edit the
+  faces of a cut that is capped differently now may open differently, or not
+  at all.
+  - Files saved by development builds between 0.6.0 and this version have no
+    `log_060`, so all of their commands replay by 0.6.0's rules.
+- **Fixed: `bisect` with `fill` closes cuts whose loops touch**: a plane through a
+  saddle vertex (a tilted cut through a ring, say) gives loops that meet
+  at that vertex, and they were left open, with a warning. They are now
+  rejoined there and filled; where the kept side only holds together at
+  that point, each part gets its own copy of the vertex. Cuts that only
+  graze the surface, and caps over faces already lying in the plane, close
+  too. Caps are now checked for folds: a loop whose cap would lie on top
+  of itself (the object passes through itself there, say) stays open, with
+  a warning, and counts in `BisectResult::unfilled_loops`. A cut loop that
+  runs into a hole the mesh already had is still left open, but now it is
+  counted and warned about too (`loops_into_holes`). A sharp edge at a
+  copied vertex is no longer reported as dropped. Limits: a cap that
+  cannot be checked, because its concave outlines are too long
+  (from about 8,000 to 11,000 vertices on, depending on the shape, all
+  loops together) or it has edges closer together than
+  rounding, is made with a warning (`unchecked_caps`); rounding grows with
+  the largest coordinate, so a tiny shape far from the origin (0.02 wide at
+  height 10,000, say) can overlap itself unnoticed; separate loops are not checked against each
+  other, so parts that overlap still get overlapping caps; and with
+  `threshold` 0 a plane through existing vertices can still leave loops
+  open or faces unsplit, with a warning. The check costs time, most
+  on long concave outlines: a whole cut with a cap of 1,000 vertices takes
+  about 1.2 ms instead of 0.1 ms, one of 8,000 vertices 64-70 ms instead of
+  0.9 ms. With a convex cap a cut takes about 10 % longer, and a sphere of
+  131,072 faces cut with a cap of 612 vertices about 20 % (6.0 ms instead
+  of 5.2 ms). Where cut loops share a vertex, `bisect` works on a second
+  copy of the mesh for a moment, which adds the size of the mesh to its
+  peak memory. The `fill` command is
+  unchanged.
+- A refused `bridge` leaves the mesh exactly as it was; `ops::bridge_faces`
+  put the faces back under new ids and lost their seams and sharp marks.
+- glTF import checks accessor counts against their buffers before
+  allocating.
 - A `triangulate` over its work limit suggests `bisect`; it named a command
   that does not exist.
 - Builds with the `gpu` feature: the command schema lists `cloth_simulate`'s
   `backend`, which the parser already took.
+
+### For library users (breaking for exhaustive matches and struct literals)
+
+Commands sent as JSON are not affected. No public item was removed. Matches
+need the new arms (or `..`), literals the new fields (`None`, `false`, or
+`..Default::default()` where the type has it).
+
+- `command::Command`, new variants: `AddEmpty`, `Animal`, `Collection`,
+  `EdgeSlide`, `Export3mf`, `ExportObj`, `ExportPly`, `ImportPly`,
+  `MakeSingleUser`, `Parent`, `Scatter`, `SetCamera`, `SetLight`,
+  `SetLinkedEdit`, `SetOrigin`, `SetTransform`, `Unparent`, `Vehicle` and
+  `VertexSlide`. New fields: `Transform` (`proportional`), `Bridge` (`chains`,
+  `interpolation`, `smoothness`, `profile`, `profile_shape`, `merge`,
+  `merge_at`), `LimitedDissolve` (`delimit`), `ImportGltf` (`keep_nodes`),
+  `ExportGlb` (`instancing`), `Duplicate` (`linked`, `on_edit`) and `Asset`
+  (`open`, `textures`, `far`).
+- Other `command` types: `QueryItem` has the variant `Transform`,
+  `AssetKindArg` the five new kinds and `ShapeArg` `Palm`. New fields:
+  `CommandResult` (`creature`, `node`, `instances`, `file_bytes`,
+  `file_base64`, `mtl_base64`, `mtl_name`), `QueryOutput` (`node`), `SceneRow`
+  (`node`), `ObjectSummary` (`kind`, `parent`, `collections`), `PartIssue`
+  (`faces`) and `PartReport` (`cavities`). `ObjectPose` has a new private
+  field: build it with `..Default::default()`.
+- `ops`: `AssetKind` has five new variants (`ALL` has 21 entries, was 16),
+  `AssetShape` has `Palm`, `AssetParams` the fields `open`, `far`, `textured`
+  and `solid_leaves`. `BisectResult` has `loops_into_holes` and
+  `unchecked_caps`. `BridgeOptions` has `curve`, `smoothness`, `profile`,
+  `profile_shape` and `merge` and is no longer `Eq`; `BridgeResult` has
+  `merged`; `BridgeError` has `MergeCounts`, `Chain` and `NotFinite`.
+- `Bone` has the field `role`; `io::gltf::ExportOptions` has `tree` and
+  `instancing`.
+- `command::hints::HintEnv` has three new methods with defaults (`more`,
+  `sees_replies`, `offers`).
+- `SessionObject::mesh` is empty for a linked duplicate or
+  a scatter set (use `stored_mesh`, or `world_mesh(op, max_faces)`, which
+  builds the copies within a limit); `Session::preview_buffers` and
+  `display_mesh` give `None` for a set over the budget
+  (`Session::check_copies` gives the error).
+- `meshforge-wasm`: `mesh_buffers`, `cage_buffers`, `render_data` and
+  `selected_vertex_positions` throw for such a set. In Rust the first two
+  return `Result<Option<MeshBuffers>, JsError>` and the last
+  `Result<Vec<f32>, JsError>`.
+- New: `Session::set_replay_060` behind the cargo feature `replay-060`, which
+  replays command logs that 0.6.0 recorded.
 
 ## [0.6.0] - 2026-12-27
 
