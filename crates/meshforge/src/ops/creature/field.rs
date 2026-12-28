@@ -606,6 +606,15 @@ impl Prim {
         out
     }
 
+    /// Share of the way from the root of a sweep straight to its tip.
+    pub fn chord(&self, p: Vec3) -> f32 {
+        let p = if self.mirrored { mirror(p) } else { p };
+        let Shape::Sweep { segs, .. } = &self.shape else { return 0.0 };
+        let (Some(a), Some(b)) = (segs.first(), segs.last()) else { return 0.0 };
+        let d = sub(add(b.0.a, scale(b.0.t, b.0.len)), a.0.a);
+        (dot(sub(p, a.0.a), d) / dot(d, d)).clamp(0.0, 1.0)
+    }
+
     /// Half sizes of an ellipsoid.
     pub fn radii(&self) -> Vec3 {
         match &self.shape {

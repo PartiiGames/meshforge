@@ -167,6 +167,8 @@ pub(super) struct Layout {
     pub ankle_y: f32,
     /// Lowest and highest torso points at mid body, for the belly line.
     pub mid: [f32; 2],
+    /// Half width of the chest.
+    pub chest: f32,
     /// Tail stations for the coat.
     pub tail: Vec<Vec3>,
     /// Muzzle: where it starts and ends along the face, head units.
@@ -357,7 +359,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             let c: Vec3 = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
             head.to_body([c[0], c[1] + drop, c[2]])
         };
-        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.006, 0.68), (1.0, 0.0, 0.20)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
+        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.006, 0.72), (1.0, 0.0, 0.26)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
         prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.030 * hs, true));
     }
     let nose = prims.len();
@@ -404,7 +406,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let shape = spec.ear_shape.unwrap_or(h.ear_shape);
     let el = h.ear_len * spec.ear_size;
     let ew = h.ear_width * (0.5 + 0.5 * spec.ear_size);
-    let thick = if shape == EarShape::Floppy { 0.0150 } else if old { 0.0155 } else { 0.0175 };
+    let thick = if shape == EarShape::Floppy { 0.0150 } else if old { 0.0155 } else { 0.0190 };
     let (ear_st, side, ear_tip): (Vec<Station>, Vec3, Vec3) = {
         let b = h.ear;
         // Points along the ear, its half width and thickness.
@@ -477,7 +479,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let ear = prims.len();
     // Any species can have any ear: a hanging one bends the other way.
     let cup = if (shape == EarShape::Floppy) == (h.ear_cup > 0.0) { h.ear_cup } else { -0.8 * h.ear_cup };
-    prims.push(Prim::sweep(&ear_st, side, if shape == EarShape::Floppy { 0.3 } else { 0.6 }, 0.8, 0.018 * hs, true).cup(cup));
+    prims.push(Prim::sweep(&ear_st, side, if shape == EarShape::Floppy { 0.3 } else if old { 0.6 } else { 0.85 }, 0.8, 0.018 * hs, true).cup(cup));
 
     // Mane: a crest with locks that fall to both sides, and a forelock.
     // Uneven lengths give it a ragged edge.
@@ -574,8 +576,11 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     prims.push(Prim::sweep(&tail_st, x, 0.0, 0.9, 0.035, false));
     if t.brush {
         // Locks that leave the brush sideways, for an uneven outline.
-        for (from, side, up) in [(0.34f32, 0.0f32, 1.0f32), (0.42, 0.0, -1.0), (0.46, 0.90, 0.35), (0.56, 0.72, -0.70), (0.62, 0.0, 1.0), (0.68, 0.0, -1.0), (0.72, 0.85, 0.30)] {
+        for (from, side, up) in [(0.24f32, 0.0f32, 1.0f32), (0.30, 0.0, -1.0), (0.34, 0.92, 0.35), (0.42, 0.75, -0.65), (0.46, 0.0, 1.0), (0.52, 0.0, -1.0), (0.56, 0.92, 0.30)] {
             let at = |f: f32, out: f32, r: f32| {
+                // Just out of the brush, however thick it is there.
+                let g = (f * 2.0 - 1.0).max(0.0);
+                let out = out * (1.0 + (rad[2] / rad[1] - 1.0) * g * g);
                 let q = (f * n as f32).min(n as f32 - 0.01);
                 let i = q as usize;
                 let d = sub(pts[i + 1], pts[i]);
@@ -583,7 +588,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 let off = add([side, 0.0, 0.0], scale(o, up));
                 Station { c: add(add(pts[i], scale(d, q - i as f32)), scale(off, out * rad[1])), ru: r * rad[1], rv: r * rad[1] }
             };
-            let st = [at(from, 0.45, 0.46), at(from + 0.13, 0.76, 0.34), at(from + 0.26, 0.98, 0.09)];
+            let st = [at(from, 0.50, 0.42), at(from + 0.13, 0.78, 0.30), at(from + 0.25, 1.12, 0.09)];
             prims.push(Prim::sweep(&st, x, 0.0, 0.8, 0.030, side != 0.0));
         }
     }
@@ -668,6 +673,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         wrist_y: my(t.fore_joints[2][1]),
         ankle_y: my(t.hind_joints[2][1]),
         mid,
+        chest: t.torso[5][3] * girth,
         tail: pts,
         muzzle: [z0, stretch(h.muzzle.last().expect("muzzle")[0])],
         muzzle_stretch: muz,

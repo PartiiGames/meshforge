@@ -71,10 +71,10 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         } else {
             -0.022 + 0.42 * (hz - 0.12) - 0.25 * hx
         };
-        let low = step(0.012, -0.006, hy - line - 0.020 * wob);
+        let low = step(0.004, -0.004, hy - line - 0.020 * wob);
         // A fox keeps its colour along the bridge of the nose.
         let low = if fox { low.max(step(0.030, 0.010, hy) * step(0.10, 0.16, hz) * step(0.80, 0.50, hn[1])) } else { low };
-        low * step(0.0, 0.06, h[2]) * on_head * step(1.25, 1.50, eye)
+        low * step(0.0, 0.06, h[2]) * on_head * if dog { step(1.50, 1.62, eye) } else { step(1.25, 1.50, eye) }
     };
     let blaze = {
         // From the muzzle to a point on the forehead.
@@ -82,15 +82,15 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let half = 0.019 * (1.0 - up * up) * (1.0 - 0.35 * up) + 0.006 * wob;
         step(0.0025, -0.0025, hx - half) * step(0.02, 0.05, hy) * step(0.07, 0.10, h[2]) * on_head
     };
-    // Broad at the throat, narrow between the legs.
-    let bib = 0.40 + 0.34 * step(1.0, 0.1, t);
-    let front = step(bib, bib + 0.10, n[2] + 0.22 * wob) * step(1.75, 1.45, t) * step(0.22, 0.28, p[2])
-        * step(l.elbow_y - 0.005, l.elbow_y + 0.03, p[1] + 0.05 * wob)
-        * torso.max(step(-0.05, -0.09, hy));
-    let throat = step(0.15, -0.35, n[1]) * step(0.18, 0.30, p[2]) * step(l.elbow_y, l.elbow_y + 0.08, p[1]) * (1.0 - on_ear);
+    // A bib: from the chin down the chest, to a point between the legs.
+    let front = {
+        let d = ((0.85 - t) / 0.85).max(0.0);
+        let half = l.chest * 0.76 * (1.0 - d * d).max(0.0).sqrt();
+        step(0.005, -0.005, p[0].abs() + 0.05 * wob - half) * step(-0.05, 0.10, n[2]) * step(0.20, 0.26, p[2]) * (1.0 - on_ear)
+            * torso.max(step(-0.04, -0.06, hy))
+    };
     let on_limb = l.parts.limbs.iter().chain(&l.parts.masses).map(|&i| prim(i)).fold(f32::MAX, f32::min);
-    let belly = step(0.30, 0.12, t + 0.18 * wob) * step(-0.50, -0.75, n[1] + 0.12 * wob) * torso * (1.0 - leg)
-        * (1.0 - step(0.10, 0.45, n[0] * sx) * step(0.05, 0.02, on_limb));
+    let belly = step(0.30, 0.12, t + 0.18 * wob) * step(-0.50, -0.75, n[1] + 0.12 * wob) * torso * step(0.01, 0.03, on_limb);
     let low = p[1] + 0.045 * wob;
     let sock = |k: f32, soft: f32| {
         let top = if p[2] > 0.0 { l.wrist_y } else { l.ankle_y * 0.86 } * k;
@@ -103,7 +103,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         CoatPattern::Solid => 0.0,
         CoatPattern::Belly => {
             let own = if dog { blaze.max(sock(0.84, 0.007)).max(tail_tip(0.74)) } else if fox { tail_tip(0.66) } else { sock(0.74, 0.007) };
-            face_low.max(front).max(throat).max(belly).max(own)
+            face_low.max(front).max(belly).max(own)
         }
         CoatPattern::Saddle => {
             let back = step(0.44, 0.56, t + 0.30 * wob) * (1.0 - leg) * torso;
@@ -145,14 +145,14 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     if cat && c.pattern == CoatPattern::Stripes {
         let pale = mix(c.c1, [1.0, 0.97, 0.92], 0.80);
         let ring = 0.55 * step(1.75, 1.35, eye);
-        k = mix(k, pale, face_low.max(front).max(throat).max(belly).max(sock(0.62, 0.006)).max(ring) * (1.0 - on_ear));
+        k = mix(k, pale, face_low.max(front).max(belly).max(sock(0.62, 0.006)).max(ring) * (1.0 - on_ear));
     }
     if fox {
         k = mix(k, DARK, sock(1.32, 0.030));
     }
 
     // Darker along the back, lighter below; a richer crown.
-    let back = 0.86 + 0.18 * step(1.0, 0.35, t).max(leg);
+    let back = 0.82 + 0.22 * step(1.0, 0.35, t).max(leg);
     k = scale(k, back * torso + (1.03 - 0.10 * step(0.10, 0.17, hy)) * on_head);
     let mut strand = 0.24;
 
@@ -172,10 +172,11 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     if near_head {
         if on_ear > 0.0 {
             let [u, v, f] = ears.within(p);
+            let f = if floppy { f } else { ears.chord(p) };
             if floppy {
                 // Darker towards the tip; the side to the cheek is bare.
                 let inner = step(0.25, 0.65, v) * step(0.95, 0.75, u.abs()) * step(0.25, 0.45, f);
-                k = scale(k, 1.0 - (0.14 + 0.22 * step(0.10, 0.85, f)) * on_ear);
+                k = scale(k, 1.0 - (0.24 + 0.20 * step(0.10, 0.85, f)) * on_ear);
                 k = mix(k, mix(PINK, c.c1, 0.35), inner * on_ear * 0.8);
             } else {
                 // The hollow opens forward: bare skin inside a rim of fur.
