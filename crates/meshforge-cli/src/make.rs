@@ -305,6 +305,11 @@ fn texture_work(c: &Value, objects: u64) -> (u64, u64) {
     }
 }
 
+/// How to have many vehicles with the pictures of one.
+const CAR_COPIES: &str = "each vehicle brings pictures of its own. Build one, and copy its five objects, which share them: {\"op\":\"duplicate\",\"object\":\"body\",\"name\":\"body_2\",\"translate\":[3,0,0]}, the same for wheel_front_left, wheel_front_right, wheel_rear_left and wheel_rear_right, then {\"op\":\"parent\",\"objects\":[\"wheel_front_left_2\",\"wheel_front_right_2\",\"wheel_rear_left_2\",\"wheel_rear_right_2\"],\"to\":\"body_2\"}";
+/// The same for animals.
+const ANIMAL_COPIES: &str = "each animal brings a picture of its own. Build one, and copy it, which shares it: {\"op\":\"duplicate\",\"object\":\"dog\",\"name\":\"dog_2\",\"translate\":[1,0,0]}";
+
 fn too_much(what: String, hint: &str) -> CliError {
     CliError::command("too_much_work", what).hint(hint)
 }
@@ -332,8 +337,20 @@ fn refuse_work(commands: &[Value]) -> CliResult<()> {
         px = px.saturating_add(p);
         rays = rays.saturating_add(r);
         if px > MAX_PIXELS {
+            let what = format!(
+                "command {i} ({op}): the recipe's images have more than {MAX_PIXELS} pixels in all"
+            );
+            // Their pictures have one size, which no field changes.
+            let copy = match op {
+                "vehicle" => Some(CAR_COPIES),
+                "animal" => Some(ANIMAL_COPIES),
+                _ => None,
+            };
+            if let Some(hint) = copy {
+                return fail(too_much(what, hint));
+            }
             return fail(too_much(
-                format!("command {i} ({op}): the recipe's images have more than {MAX_PIXELS} pixels in all"),
+                what,
                 "make fewer or smaller images: 512 or 1024 is plenty for a game model, and several objects can use one (set_material with \"base_color_texture\")",
             ));
         }
@@ -2083,6 +2100,68 @@ mod tests {
             (e.code.as_str(), &e.body["failed_index"]),
             ("too_much_work", &json!(32))
         );
+        // A car's two pictures.
+        let side = |n: u32| u64::from(n) * u64::from(n);
+        let car = side(meshforge::ops::VEHICLE_ATLAS) + side(meshforge::ops::VEHICLE_METAL);
+        assert_eq!(texture_work(&json!({"op":"vehicle"}), 1), (car, 0));
+        // Neither has a smaller picture to ask for: the way out is a copy.
+        for op in ["vehicle", "animal"] {
+            let e = refuse_work(&vec![json!({"op": op}); 33]).unwrap_err();
+            let hint = e.hint.unwrap_or_default();
+            assert!(
+                hint.contains("\"op\":\"duplicate\"") && !hint.contains("smaller"),
+                "{hint}"
+            );
+        }
+        // Followed to the letter, it gives a second one beside the first.
+        let copies = |hint: &str| -> Vec<Value> {
+            let first = hint.find('{').unwrap();
+            let mut all = Vec::new();
+            let mut rest = &hint[first..];
+            while let Some(i) = rest.find('{') {
+                let mut it = serde_json::Deserializer::from_str(&rest[i..]).into_iter();
+                all.push(it.next().unwrap().unwrap());
+                rest = &rest[i + it.byte_offset()..];
+            }
+            all
+        };
+        let mut car = vec![json!({"op":"vehicle"})];
+        let [body, parent] = &copies(CAR_COPIES)[..] else {
+            panic!("{CAR_COPIES}")
+        };
+        car.push(body.clone());
+        for w in ["front_left", "front_right", "rear_left", "rear_right"] {
+            let (w, mut c) = (format!("wheel_{w}"), body.clone());
+            assert!(CAR_COPIES.contains(&w));
+            c["object"] = json!(w);
+            c["name"] = json!(format!("{w}_2"));
+            car.push(c);
+        }
+        car.push(parent.clone());
+        let mut dog = vec![json!({"op":"animal"})];
+        dog.extend(copies(ANIMAL_COPIES));
+        for (c, one, by) in [(car, 5, 3.0), (dog, 1, 1.0)] {
+            let mut r =
+                parse(json!({"commands": c, "budget": {"triangles": 30000, "bytes": 9000000}}))
+                    .unwrap();
+            let m = assemble(&mut r).unwrap_or_else(|e| panic!("{}", e.message));
+            assert_eq!(failed(&m.reply), Vec::<String>::new(), "{}", m.reply);
+            let names = visible(&m.session);
+            assert_eq!(names.len(), 2 * one, "{names:?}");
+            for n in names.iter().filter(|n| !n.ends_with("_2")) {
+                let x = |n: &str| {
+                    let o = m.session.object(n).unwrap();
+                    let mesh = o.world_mesh("test", u64::MAX).unwrap();
+                    mesh.bounding_box().unwrap().min[0]
+                };
+                let copy = format!("{n}_2");
+                assert!((x(&copy) - x(n) - by).abs() < 1e-3, "{n}");
+                let parent = |n: &str| m.session.object(n)?.node()?.parent.clone();
+                assert_eq!(parent(&copy), parent(n).map(|p| p + "_2"), "{n}");
+            }
+        }
+        let e = refuse_work(&[json!({"op":"generate_texture","size":8192})]).unwrap_err();
+        assert!(e.hint.unwrap_or_default().contains("smaller images"));
         // Whatever a fix tries, a dog stays a dog, and only what can help
         // is tried.
         let c = json!({"op":"animal","species":"dog","name":"rex"});
@@ -3315,9 +3394,11 @@ mod tests {
                     followable(&e, agent, &c.to_string());
                 } else {
                     // The parser's message lists every op there is.
+                    let (hint, body) = (e.hint.clone(), e.body.clone());
                     let e = CliError {
-                        message: String::new(),
-                        ..e
+                        hint,
+                        body,
+                        ..CliError::command(code, "")
                     };
                     followable(&e, agent, &c.to_string());
                 }

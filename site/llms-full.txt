@@ -738,8 +738,9 @@ is also printed.
 
 A model with one animal in it also gets `creature.json`: joint roles, clips,
 height, walk speed (null when the recipe deleted, changed or replaced the walk), materials,
-texture size, and the triangles and bytes of both GLBs. Sizes and clips are
-those of the written files, with everything else in the model; height and
+texture size, and the triangles and bytes of both GLBs. With a car or other
+parts in the recipe, triangles, bytes, materials and texture size are those
+of the whole file; height, joints and clips are the animal's. Height and
 walk speed follow the animal when it is scaled as a whole, but not when its
 vertices are scaled by hand. The result's
 `creature` holds the same. The file name is always `creature.json`, so give

@@ -919,7 +919,10 @@ fn make_for_an_agent() {
     let d = tmp("agent");
     for (recipe, code) in [
         (r#"{"kind":"barrel","budget":"prop"}"#, 0),
-        (r#"{"kind":"barrel","segments":128}"#, 3),
+        (
+            r#"{"name":"barrel","commands":[{"op":"create_primitive","kind":"cube"}]}"#,
+            3,
+        ),
     ] {
         let run = |more: &[&str]| {
             let r = mf(&d, &[&["make", recipe, "-o", "out"], more].concat());
