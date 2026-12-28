@@ -688,6 +688,8 @@ mod tests {
         );
         let r = ok(&mut s, r#"{"op":"hair_cards","object":"hair","name":"c","cards":[20]}"#);
         let card = r["result"]["created_objects"][0].as_str().unwrap();
+        // Without a material the export writes none, and the preview is grey.
+        ok(&mut s, &format!(r#"{{"op":"set_material","object":"{card}","name":"hair"}}"#));
         has(&same_as_export(&mut s, card), &["TANGENT"]);
     }
 
