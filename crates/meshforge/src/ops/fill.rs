@@ -106,7 +106,11 @@ pub fn fill_holes(
         taken.extend(mesh.loop_halfedges(h));
         ls.push(l);
     }
-    let style = FillStyle { triangles, beauty };
+    let style = FillStyle {
+        triangles,
+        beauty,
+        ..Default::default()
+    };
     let mut res = FillResult::default();
     let groups = match super::fill_groups::groups(mesh, &ls) {
         super::fill_groups::Grouping::Groups { groups, open } => {

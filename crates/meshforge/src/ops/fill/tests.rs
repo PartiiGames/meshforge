@@ -736,6 +736,49 @@ fn two_long_loops_sharing_a_long_run_from_outside_fill_apart() {
     let (a, b) = (strip(0.0, 1.0), strip(1.0, 1.9));
     assert_eq!((a.len(), b.len()), (2000, 2000));
     let (g, t) = group_2d(&[&a, &b]);
-    assert_eq!(g.len(), 2, "{:?}", g.iter().map(|x| &x.0).collect::<Vec<_>>());
+    assert_eq!(
+        g.len(),
+        2,
+        "{:?}",
+        g.iter().map(|x| &x.0).collect::<Vec<_>>()
+    );
     assert!(t.is_empty(), "{t:?}");
+}
+
+#[test]
+fn fill_leaves_loops_without_area_open_and_adds_no_vertices() {
+    // A flat bow-tie: its two halves cancel out.
+    let p = [
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let mut q = p.to_vec();
+    q.extend(p.map(|a| [a[0], a[1], -1.0]));
+    let faces: Vec<Vec<u32>> = (0..4u32)
+        .map(|i| vec![i + 4, (i + 1) % 4 + 4, (i + 1) % 4, i])
+        .collect();
+    let mut m = Mesh::from_polygons(&q, &faces).unwrap();
+    let hs: Vec<_> = m.boundary_loops().iter().map(|l| l[0]).collect();
+    let r = fill_holes(&mut m, &hs, false, false).unwrap();
+    assert_eq!((r.faces.len(), r.unfilled), (0, 2));
+    // The open halves of a ring cut through a saddle: `fill` does not
+    // rejoin loops there (`bisect` does) or copy the vertex they share.
+    let n = crate::math::normalize([-0.21727008, 0.75950265, 0.09412519]);
+    for inner in [true, false] {
+        let mut m = Mesh::torus(1.0, 0.4, 20, 10);
+        let o = crate::ops::BisectOptions {
+            clear_inner: inner,
+            clear_outer: !inner,
+            ..Default::default()
+        };
+        crate::ops::bisect(&mut m, n.map(|x| x * 0.10348985), n, &o).unwrap();
+        let nv = m.vertex_slots();
+        let hs: Vec<_> = m.boundary_loops().iter().map(|l| l[0]).collect();
+        let r = fill_holes(&mut m, &hs, false, false).unwrap();
+        m.validate().unwrap();
+        assert!(r.new_vertices.is_empty());
+        assert_eq!(m.vertex_slots(), nv);
+    }
 }

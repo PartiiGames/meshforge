@@ -5794,7 +5794,9 @@ fn seam_drop_warning(
 /// a-m1-...-mk-b whose inner vertices the op all removed (dissolve; each
 /// mi had just the two sharp edges of the chain), now one sharp edge (or
 /// such a chain) a-b that was not an edge before (`spans` lists the pairs
-/// that were). `old_verts` is the vertex alive bitmap before the op.
+/// that were). An edge whose end the op gave to a copy of its vertex, at the
+/// same place (bisect, where parts touch at a point), is carried too.
+/// `old_verts` is the vertex alive bitmap before the op.
 fn carry_sharp(
     op: &str,
     m: &mut Mesh,
@@ -5830,6 +5832,14 @@ fn carry_sharp(
         None => m.is_vertex_alive(v).then_some(v),
     };
     let mut missing = 0usize;
+    // Sharp edges with a new end, by the positions of both ends: made when
+    // first needed.
+    type Ends = [[u32; 3]; 2];
+    let ends = |a: Point3, b: Point3| -> Ends {
+        let (a, b) = (key(a), key(b));
+        [a.min(b), a.max(b)]
+    };
+    let mut at_new: Option<std::collections::HashSet<Ends, crate::hash::FxBuild>> = None;
     // Sharp edges that lost one end: the removed (old) vertex -> the other
     // ends (old ids).
     let mut lost_mid: std::collections::BTreeMap<u32, Vec<VertId>> = Default::default();
@@ -5860,6 +5870,18 @@ fn carry_sharp(
             }
             None => match (ma, mb) {
                 (Some(x), Some(y)) if sharp_chain(m, x, y, &old) => {}
+                // Still there, but at a copy of its vertex.
+                (Some(_), Some(_))
+                    if at_new
+                        .get_or_insert_with(|| {
+                            let new = |v: VertId| !old.get(v.index()).copied().unwrap_or(false);
+                            (m.sharp_edges().iter())
+                                .map(|e| (m.from_vertex(e.halfedge(0)), m.to_vertex(e.halfedge(0))))
+                                .filter(|&(a, b)| new(a) || new(b))
+                                .map(|(a, b)| ends(m.position(a), m.position(b)))
+                                .collect()
+                        })
+                        .contains(&ends(pa, pb)) => {}
                 (Some(_), None) => lost_mid.entry(b.0).or_default().push(a),
                 (None, Some(_)) => lost_mid.entry(a.0).or_default().push(b),
                 (None, None) => lost_both.push((a.0, b.0)),
