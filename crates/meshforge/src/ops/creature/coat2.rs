@@ -102,7 +102,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     // Long points around a brush, each a line along the tail: no islands.
     let locks = if fox && on_tail > 0.0 {
         let e = scale([tail_u, tail_v, 0.0], 1.0 / (tail_u * tail_u + tail_v * tail_v).sqrt().max(1e-3));
-        0.22 * (noise(add(scale(e, 2.6), [7.0; 3]), c.seed ^ 23) - 0.5) + 0.07 * (noise(add(scale(e, 5.0), [9.0; 3]), c.seed ^ 26) - 0.5)
+        0.26 * (noise(add(scale(e, 2.6), [7.0; 3]), c.seed ^ 23) - 0.5) + 0.12 * (noise(add(scale(e, 7.0), [9.0; 3]), c.seed ^ 26) - 0.5)
     } else {
         0.0
     };

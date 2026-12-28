@@ -604,14 +604,16 @@ impl Prim {
     /// and the share of the way along it.
     pub fn within(&self, p: Vec3) -> Vec3 {
         let p = if self.mirrored { mirror(p) } else { p };
-        let Shape::Sweep { segs, square, cap, cup } = &self.shape else { return [0.0; 3] };
+        let Shape::Sweep { segs, cup, .. } = &self.shape else { return [0.0; 3] };
         let (mut best, mut out) = (f32::MAX, [0.0; 3]);
         for (i, s) in segs.iter().enumerate() {
-            let d = seg_eval(&s.0, p, *square, *cap, *cup, [i == 0, i + 1 == segs.len()]);
+            let (s, q) = (&s.0, sub(p, s.0.a));
+            let f = (dot(q, s.t) / s.len).clamp(0.0, 1.0);
+            // The nearest place on the middle line: moves evenly along it.
+            let e = sub(q, scale(s.t, f * s.len));
+            let d = dot(e, e);
             if d < best {
                 best = d;
-                let (s, q) = (&s.0, sub(p, s.0.a));
-                let f = (dot(q, s.t) / s.len).clamp(0.0, 1.0);
                 let (ru, rv) = (s.ra[0] + (s.rb[0] - s.ra[0]) * f, s.ra[1] + (s.rb[1] - s.ra[1]) * f);
                 let (u, v) = bent(dot(q, s.side), dot(q, s.n), ru, *cup);
                 out = [u / ru, v / rv, (i as f32 + f) / segs.len() as f32];
