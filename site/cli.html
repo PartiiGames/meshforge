@@ -242,7 +242,7 @@ returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
 <p><strong>Older files open.</strong> Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; <code>tests/sessions_060.rs</code> checks files that 0.6.0
-wrote). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+wrote). So does every file 0.7.0 could save (<code>tests/sessions_070.rs</code>). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
 later version changed what a command does or refuses, the commands 0.6.0 logged
 replay by its rules: an object's transform keys and skeleton stay where they are when it is
 moved, stretched or deleted, an <code>asset</code> is the prop 0.6.0 built, <code>dissolve</code> and
@@ -457,7 +457,12 @@ big size.</li>
 gets the reason (code <code>too_much_work</code>) instead of a dead process. It is
 measured every few milliseconds, so the peak can be somewhat higher.</li>
 <li>If the system refuses memory before that (<code>ulimit -v</code>, on Unix), the reply
-is an error of the same kind instead of an abort. Address space
+is an error of the same kind instead of an abort. The work has a stack of
+8 MB of its own, so that this holds for the stack too. Most other aborts
+(a full stack, no memory for a thread, a bug) are answered on Unix as well,
+with the code <code>internal</code> instead of <code>too_much_work</code>. An abort before the
+recipe is read, or while the reply is being written, can still end without
+a whole reply: a tool should treat that as a failure too. Address space
 (<code>VmPeak</code>) is more than memory in use: see that such a limit leaves room.</li>
 <li>Hints do not refer to <code>meshforge ops</code>, which the agent cannot run.</li>
 </ul>
@@ -956,7 +961,8 @@ directly; the same work is also available as JSON commands
 do not fault their arrays in again; a long session stays near its peak
 resident memory. Since 0.5.0: <code>MESHFORGE_MALLOC_RETAIN=0</code> keeps glibc's defaults;
 <code>MESHFORGE_REPORT_RSS=1</code> prints <code>rss_end_kib</code> and <code>rss_peak_kib</code> on stderr
-at exit. See bench-blender/README.md "Allocator".</li>
+at exit (not for <code>make --agent</code>, which ends right after its reply). See
+bench-blender/README.md "Allocator".</li>
 <li>Units are metres, Y is up, the front of a model faces +Z.</li>
 </ul>
 </main>

@@ -1783,12 +1783,16 @@ fn no_panic<T>(f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
     let hook = std::panic::take_hook();
     let t = text.clone();
     std::panic::set_hook(Box::new(move |i| {
+        let i = i.to_string();
+        // Said on stderr if this one cannot be caught.
+        wall::panicked(Some(&i));
         if let Ok(mut t) = t.lock() {
-            *t = i.to_string();
+            *t = i;
         }
     }));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     std::panic::set_hook(hook);
+    wall::panicked(None);
     r.unwrap_or_else(|_| {
         let t = text.lock().map(|t| t.clone()).unwrap_or_default();
         Err(CliError::command("internal", format!("meshforge has a bug: {}", t.replace('\n', " ")))
@@ -1881,14 +1885,23 @@ fn stopped(what: String) -> Answer {
     Answer::error(&too_much(what, hint), JSON.load(Ordering::SeqCst))
 }
 
+/// From here on the process has an answer when it would otherwise abort: for
+/// want of memory, or for another reason, such as a stack that is full.
+fn arm() {
+    wall::small_steps();
+    let aborted = CliError::command(
+        "internal",
+        "the work was aborted (a full stack, no memory for a thread, or a bug in meshforge)",
+    )
+    .hint("nothing was written; make fewer or simpler parts, or build the model another way");
+    wall::answer(Some([
+        stopped("the recipe takes more memory than this process may use".into()),
+        Answer::error(&aborted, JSON.load(Ordering::SeqCst)),
+    ]));
+}
+
 impl Watch {
     fn start(limits: Limits, wall: bool) -> CliResult<Watch> {
-        if wall {
-            wall::small_steps();
-            wall::answer(Some(stopped(
-                "the recipe takes more memory than this process may use".into(),
-            )));
-        }
         let no_time = stopped(in_words(Past::Time, &limits));
         let no_memory = stopped(in_words(Past::Memory, &limits));
         let memory = wall::Memory::open();
@@ -1969,18 +1982,9 @@ impl Watch {
     /// The files are there: `out` is the result, whatever fails now.
     fn written(&self, out: &Out, code: u8) -> Answer {
         let json = JSON.load(Ordering::SeqCst);
-        let text = if json {
-            let mut j = out.json.clone();
-            if let Some(o) = j.as_object_mut() {
-                o.entry("ok").or_insert(json!(true));
-            }
-            format!("{j}\n")
-        } else {
-            out.text.clone()
-        };
-        let a = Answer::new(text, code);
+        let a = Answer::result(out, code, json);
         if self.wall {
-            wall::answer(Some(a.clone()));
+            wall::answer(Some([a.clone(), a.clone()]));
             wall::spare(false);
         }
         a
@@ -2032,6 +2036,9 @@ pub fn make(recipe: &str, dir: &str, seconds: u64, agent: bool) -> CliResult<(Ou
 }
 
 fn make_limited(recipe: &str, dir: &str, seconds: u64, agent: bool) -> CliResult<(Out, u8)> {
+    if agent {
+        arm();
+    }
     let (text, origin) = run::read_commands(recipe).map_err(|e| {
         e.hint("pass the recipe as a .json file, as JSON text, or on stdin with '-'")
     })?;
@@ -2043,13 +2050,17 @@ fn make_limited(recipe: &str, dir: &str, seconds: u64, agent: bool) -> CliResult
         },
         agent,
     )?;
-    if agent {
-        start_threads()?;
+    let work = || {
+        no_panic(|| {
+            let recipe = run::parse_json(&text, &origin)?;
+            make_in(parse_for(recipe, agent)?, dir, trials, &watch, assemble)
+        })
+    };
+    if !agent {
+        return work();
     }
-    no_panic(|| {
-        let recipe = run::parse_json(&text, &origin)?;
-        make_in(parse_for(recipe, agent)?, dir, trials, &watch, assemble)
-    })
+    start_threads()?;
+    wall::on_fixed_stack(work).unwrap_or_else(|e| Err(no_threads(&e)))
 }
 
 /// The warning for a `creature.json` in `dir` that an earlier animal called
@@ -4930,6 +4941,28 @@ mod tests {
                 std::hint::black_box(vec![1u8; 1 << 60]);
                 panic!("there was room")
             },
+            // Its stack runs full.
+            #[cfg(unix)]
+            "deep" => |_| {
+                #[allow(unconditional_recursion)]
+                fn down(n: u64) -> u64 {
+                    let a = std::hint::black_box([n; 64]);
+                    std::hint::black_box(down as fn(u64) -> u64)(n + 1) + a[(n % 64) as usize]
+                }
+                Err(bad(down(0).to_string()))
+            },
+            // A panic that cannot be caught.
+            #[cfg(unix)]
+            "twice" => |_| {
+                struct Again;
+                impl Drop for Again {
+                    fn drop(&mut self) {
+                        panic!("the second");
+                    }
+                }
+                let _again = Again;
+                panic!("the first")
+            },
             // Code that copes with a refusal goes on.
             #[cfg(unix)]
             "reserved" => |_| {
@@ -4940,7 +4973,10 @@ mod tests {
             },
             _ => panic!("{how}: not a trial"),
         };
-        let wall = ["refused", "reserved"].contains(&how);
+        let wall = ["refused", "reserved", "deep", "twice"].contains(&how);
+        if wall {
+            arm();
+        }
         let trials = Duration::from_secs(if how == "time" { 1 } else { 60 });
         let watch = Watch::start(
             Limits {
@@ -4970,6 +5006,10 @@ mod tests {
             "refused",
             #[cfg(unix)]
             "reserved",
+            #[cfg(unix)]
+            "deep",
+            #[cfg(unix)]
+            "twice",
         ] {
             let d = std::env::temp_dir().join(format!("meshforge-{how}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
@@ -4987,6 +5027,9 @@ mod tests {
             assert_eq!(o.status.code(), Some(3), "{how}: {text}");
             let err = String::from_utf8_lossy(&o.stderr);
             assert_eq!(err.contains("went on"), how == "reserved", "{how}: {err}");
+            for said in ["the first", "the second"] {
+                assert_eq!(err.contains(said), how == "twice", "{how}: {err}");
+            }
             let at = text.find("{\"").unwrap_or_else(|| panic!("{how}: {text}"));
             let j: Value = serde_json::from_str(text[at..].trim()).unwrap();
             assert_eq!(failed(&j), ["ground"], "{how}");
