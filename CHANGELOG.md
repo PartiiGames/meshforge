@@ -17,20 +17,22 @@ For game code written against rc.1, the short upgrade guide is
 
 - `Command::from_json(&serde_json::Value)` reads a command from JSON in
   memory without serde's buffered copy: the same values, refusals and error
-  texts as `Deserialize`, which stays as it was.
+  texts as `Deserialize`, which stays as it was. Only numbers differ, and only
+  if another crate turns on serde_json's `arbitrary_precision` (see its docs).
 
 ### Changed
 
 - **A smaller program: commands are read straight from the JSON** instead of
   through serde's buffered copy of it. What is accepted, what is refused and
   every error text stay the same, and saved sessions open as before. A Rust
-  program gets the smaller size too if it reads its commands through
+  program gets the smaller size too (about 2.7 MB) if it reads its commands through
   `Session` or `Command::from_json` and not through `Deserialize`.
 - **A smaller program: the sparse solver no longer brings faer's dense
   kernels along**, about 3 MB that weights and UV unwrapping never ran. Their
   results are the same bits, and the public `LltAnalysis::new` still lets
   faer choose. `scripts/size-check.sh`, part of the release check, fails if
-  the kernels come back or the program outgrows its limit.
+  the kernels come back or the program outgrows its limit, and the release
+  check has a limit for the full browser wasm as well.
 
 ## [0.7.0] - 2026-12-28
 

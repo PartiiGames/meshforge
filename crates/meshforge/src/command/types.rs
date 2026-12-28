@@ -5272,10 +5272,18 @@ pub const ALL_OPS: &[&str] = &[
 ];
 
 impl Command {
-    /// Reads a command from JSON in memory. The same as deserializing it
-    /// (what is accepted, refused and every error text), but without serde's
-    /// buffered copy: a program that reads its commands this way, or through
-    /// [`Session`](super::Session), is about 2.7 MB smaller.
+    /// Reads a command from JSON in memory, without serde's buffered copy. It
+    /// accepts and refuses what deserializing the same [`serde_json::Value`]
+    /// does, with the same error texts, and a program that reads its commands
+    /// this way, or through [`Session`](super::Session), is smaller.
+    ///
+    /// A `Value` has already dropped repeated keys: the last one won.
+    ///
+    /// The two differ if a crate in the build turns on serde_json's
+    /// `arbitrary_precision`: `from_json` then still reads numbers such as
+    /// `0.10`, `1e2` or a 30-digit integer, which deserializing refuses, and
+    /// it refuses a number past `f64` (`1e400`) everywhere, which
+    /// deserializing keeps in a field that holds any JSON.
     pub fn from_json(v: &serde_json::Value) -> Result<Command, serde_json::Error> {
         crate::wire::from_json(v)
     }

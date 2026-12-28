@@ -12,7 +12,9 @@
 //!
 //! What is accepted, what is refused and every error text are those of the
 //! derive (serde 1.0.229, `serde::private::de::content`): `wire/tests.rs`
-//! compares the two.
+//! compares the two. That holds for serde_json as meshforge builds it; with
+//! `arbitrary_precision`, turned on by another crate, numbers differ (see
+//! [`crate::command::Command::from_json`]).
 
 #[cfg(feature = "command")]
 mod read;
