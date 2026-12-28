@@ -2930,12 +2930,15 @@ quarter of them is made too.
 | `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly`, cat `stripes` |
 | `pattern_amount` | amount, 0 = none | 0 to 1 | 1 |
 | `seed` | picks the pattern's variation | 0 to 4294967295 | 0 |
-| `version` | version of these fields | 1 | 1 |
+| `version` | the look: 2, or 1 for the animals of meshforge 0.7.0 | 1, 2 | 2 |
 
 A number out of range is moved to the nearest end and named in `warnings`.
 Unknown fields and names, bad colours and another `version` are errors, with
 the allowed values in `expected`. The same meshforge build, fields and seed
-give the same bytes; a later release may draw the same fields differently.
+give the same bytes; a later release may draw the same fields differently,
+under a new `version`. `"version":1` gives the animals of meshforge 0.7.0, to the
+bit. Name it if you replay commands you saved with 0.7.0 yourself; a CLI session
+file does so on its own.
 
 It makes four things: the object `name` (default: the species), the hidden
 object `<name>_far` with a quarter of the triangles (same coat and skeleton,

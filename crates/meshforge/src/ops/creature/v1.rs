@@ -95,7 +95,6 @@ pub(super) const DOG: Table = Table {
     },
     tail: ([0.890, -0.475], 0.46, [0.043, 0.036, 0.018], 4.0, 0.42),
     mane: false,
-    brush: false,
     legs: [1.20, 1.55, 0.84],
     trunk: [0.90, 1.16],
 };
@@ -175,7 +174,6 @@ pub(super) const CAT: Table = Table {
     },
     tail: ([0.88, -0.575], 0.85, [0.040, 0.036, 0.026], 5.0, 0.55),
     mane: false,
-    brush: false,
     legs: [1.10, 1.14, 1.0],
     trunk: [1.0, 1.0],
 };
@@ -256,7 +254,6 @@ pub(super) const FOX: Table = Table {
     },
     tail: ([0.88, -0.50], 0.72, [0.046, 0.118, 0.030], 34.0, 0.16),
     mane: false,
-    brush: false,
     legs: [1.22, 1.32, 1.0],
     trunk: [1.0, 1.0],
 };
@@ -340,7 +337,6 @@ pub(super) const HORSE: Table = Table {
     },
     tail: ([0.93, -0.52], 0.70, [0.034, 0.046, 0.020], 76.0, 0.0),
     mane: true,
-    brush: false,
     legs: [1.16, 1.36, 1.0],
     trunk: [1.0, 1.0],
 };

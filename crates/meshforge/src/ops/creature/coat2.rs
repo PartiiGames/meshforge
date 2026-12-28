@@ -11,10 +11,11 @@ use crate::math::{add, dot, normalize, scale, sub, Vec3};
 const DARK: Rgb = [0.14, 0.10, 0.09];
 const PINK: Rgb = [0.86, 0.60, 0.53];
 
-/// 1 on a band around every whole number of `x`, `w` (0..1) of the way wide.
+/// 1 on a band around every whole number of `x`, `w` (0..1) of the way wide;
+/// none where `w` is 0.
 fn bands(x: f32, w: f32) -> f32 {
     let tri = ((x - x.floor()) * 2.0 - 1.0).abs();
-    step(1.0 - w - 0.07, 1.0 - w + 0.07, tri)
+    step(1.0 - w, 1.0 - w + 0.13, tri)
 }
 
 /// Colour of the skin at `p` with normal `n` and openness `ao` (0..1).
@@ -86,7 +87,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     // A bib: from the chin down the chest, to a point between the legs.
     let front = {
         let d = ((0.85 - t) / 0.85).max(0.0);
-        let half = l.chest * 0.76 * (1.0 - d * d).max(0.0).sqrt() * (1.0 - 0.45 * step(0.95, 1.40, t));
+        let half = l.chest * 0.76 * (1.0 - d * d).max(0.0).sqrt() * (1.0 - 0.62 * step(0.85, 1.35, t));
         step(0.005, -0.005, p[0].abs() + 0.05 * wob - half) * step(-0.05, 0.10, n[2]) * step(0.20, 0.26, p[2]) * (1.0 - on_ear)
             * torso.max(step(-0.04, -0.06, hy))
     };
@@ -97,7 +98,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let top = if p[2] > 0.0 { l.wrist_y } else { l.ankle_y * 0.86 } * k;
         step(top + soft, top - soft, low)
     };
-    let tail_tip = |at: f32| step(at - 0.025, at + 0.025, tail_f + 0.05 * wob) * on_tail;
+    let tail_tip = |at: f32| step(at - 0.02, at + 0.02, tail_f + 0.05 * wob + if fox { 0.30 * (noise(scale(q, 26.0), c.seed ^ 23) - 0.5) } else { 0.0 }) * on_tail;
 
     // The second colour.
     let m = match c.pattern {
@@ -118,14 +119,18 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         }
         CoatPattern::Spots => spots(p, c.seed) * (1.0 - face_low),
         CoatPattern::Stripes => {
-            // Broken bands that end above the belly, each a little different.
-            let warp = 0.50 * (noise(scale(p, 5.0), c.seed ^ 7) - 0.5);
-            let gap = noise([p[0] * 3.0, p[1] * 9.0, p[2] * 7.0], c.seed ^ 8);
-            let wide = (0.12 + 0.34 * step(0.10, 1.0, t)) * step(0.16, 0.42, gap + 0.35 * step(0.55, 0.95, t));
-            let flank = bands(p[2] * 7.2 + 0.9 * p[1] + warp, wide) * step(0.10, 0.35, t) * (1.0 - leg) * torso * (1.0 - on_tail);
+            // Bands from the spine down to a point, each of its own length
+            // and width, with an edge of short hairs.
+            let warp = 0.60 * (noise(scale(p, 5.0), c.seed ^ 7) - 0.5);
+            let hairs = 0.16 * (noise(scale(p, 70.0), c.seed ^ 24) - 0.5) + 0.30 * wob * step(0.9, 0.4, t);
+            let along = p[2] * 7.2 + 0.9 * p[1] + warp;
+            let own = |salt: u32| noise([(along + 0.5).floor() * 1.37 + 0.5, 0.5 + sx, 0.5], c.seed ^ salt);
+            let end = 0.02 + 0.55 * own(8);
+            let wide = (0.34 + 0.22 * own(25)) * step(end, end + 0.75, t).sqrt();
+            let flank = bands(along + 0.35 * hairs, wide) * (1.0 - leg) * torso * (1.0 - on_tail);
             let spine = step(0.034, 0.022, p[0].abs()) * step(0.88, 0.98, t) * torso * (1.0 - on_tail);
-            let legs = bands(p[1] * 9.5 + 0.6 * warp, 0.34) * leg * step(-0.35, 0.10, n[0] * sx) * step(0.10, 0.16, p[1]);
-            let rings = bands(tail_f * 5.5 + 0.35, 0.42).max(step(0.84, 0.88, tail_f)) * on_tail;
+            let legs = bands(p[1] * 9.5 + 0.6 * warp + 0.6 * n[2] * n[2] + 0.35 * hairs, 0.42 * step(-1.1, 0.3, n[0] * sx)) * leg * step(0.10, 0.16, p[1]);
+            let rings = bands(tail_f * 5.5 + 0.35 + 0.35 * hairs, 0.46).max(step(0.84, 0.88, tail_f)) * on_tail;
             // The forehead: a line from each eye and one between them.
             let up = ((hy - 0.095) / 0.09).clamp(0.0, 1.0);
             let line = |x: f32, w: f32| step(0.0025, -0.0025, (hx - x).abs() - w * (0.35 + 0.65 * up));

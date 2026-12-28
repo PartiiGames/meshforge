@@ -181,7 +181,10 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
 
     // Skin, simplified with the face magnified, back on the exact surface.
     let soup = field::extract(&l.field, CELL);
-    let (pos, tris) = largest_piece(soup.pos, soup.tris);
+    let (mut pos, tris) = largest_piece(soup.pos, soup.tris);
+    if !l.old {
+        relax_ears(&l, &mut pos, &tris);
+    }
     let lens = Lens::new(&l, 1.75);
     let warped: Vec<Vec3> = pos.iter().map(|&p| lens.apply(p)).collect();
     let flat: Vec<u32> = tris.iter().flatten().copied().collect();
@@ -326,6 +329,35 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
         height: l.unit * l.withers,
         warnings,
     })
+}
+
+/// Evens out the grid's steps along the thin edges of the ears.
+fn relax_ears(l: &Layout, pos: &mut [Vec3], tris: &[[u32; 3]]) {
+    let ear = &l.field.prims[l.parts.ear];
+    let on = map_n(pos.len(), |i| ear.eval(pos[i]) < 0.004);
+    let mut slot = vec![u32::MAX; pos.len()];
+    let ids: Vec<usize> = (0..pos.len()).filter(|&i| on[i]).collect();
+    ids.iter().enumerate().for_each(|(k, &i)| slot[i] = k as u32);
+    let mut at = vec![([0.0f32; 3], 0.0f32); ids.len()];
+    for _ in 0..8 {
+        at.fill(([0.0; 3], 0.0));
+        for t in tris {
+            for k in 0..3 {
+                // Inner edges come up once from either side.
+                let s = slot[t[k] as usize] as usize;
+                if let Some((sum, n)) = at.get_mut(s) {
+                    *sum = add(*sum, pos[t[(k + 1) % 3] as usize]);
+                    *n += 1.0;
+                }
+            }
+        }
+        for (&i, (sum, n)) in ids.iter().zip(&at) {
+            pos[i] = scale(add(pos[i], scale(*sum, 1.0 / n.max(1.0))), 0.5);
+        }
+    }
+    // Smoothing thins them: back out onto the surface.
+    let back = map_n(ids.len(), |k| l.field.project(pos[ids[k]], 3, NORMAL_STEP));
+    ids.iter().zip(back).for_each(|(&i, p)| pos[i] = p);
 }
 
 /// The skin around an eye is shaded as if the socket under the lids were not

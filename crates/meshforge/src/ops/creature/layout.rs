@@ -48,8 +48,6 @@ pub(super) struct Table {
     /// degrees below the horizontal; curl default.
     pub tail: ([f32; 2], f32, [f32; 3], f32, f32),
     pub mane: bool,
-    /// A bushy tail.
-    pub brush: bool,
     /// How far apart the legs stand and how wide they are below the elbow,
     /// times the numbers above; then their length.
     pub legs: [f32; 3],
@@ -241,7 +239,11 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let limb_w = 0.8 + 0.2 * girth;
     let place = |p: Vec3| [p[0] * width * stance, my(p[1]), mz(p[2])];
     // Full width of the lower leg, none of it in the thigh.
-    let bulk = |y: f32| 1.0 + (bulk - 1.0) * ((0.66 - y) / 0.20).clamp(0.0, 1.0);
+    let bulk = |y: f32| {
+        // Since version 2 it tapers towards the paw.
+        let taper = if old { 0.0 } else { 0.32 * ((0.46 - y) / 0.22).clamp(0.0, 1.0) };
+        1.0 + (bulk - 1.0) * (((0.66 - y) / 0.20).clamp(0.0, 1.0) - taper)
+    };
 
     let mut prims: Vec<Prim> = Vec::new();
     let x = [1.0, 0.0, 0.0];
@@ -359,7 +361,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             let c: Vec3 = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
             head.to_body([c[0], c[1] + drop, c[2]])
         };
-        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.004, 0.66), (1.0, 0.0, 0.17)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
+        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.002, 0.74), (1.0, 0.0, 0.30)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
         prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.030 * hs, true));
     }
     let nose = prims.len();
@@ -415,16 +417,18 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 // A soft triangle: broad where it folds over, narrow at the
                 // tip, which comes forward beside the cheek.
                 vec![
-                    ([b[0] - 0.032, b[1] - 0.026, b[2] - 0.006], 0.62, 1.45),
-                    ([b[0] - 0.004, b[1] + 0.010, b[2] - 0.002], 0.92, 1.30),
-                    ([b[0] + 0.024, b[1] + 0.018, b[2] + 0.004], 1.08, 1.12),
-                    ([b[0] + 0.046, b[1] - 0.004 - 0.06 * el, b[2] + 0.012], 1.12, 1.00),
-                    ([b[0] + 0.063, b[1] - 0.010 - 0.34 * el, b[2] + 0.022], 1.02, 0.95),
-                    ([b[0] + 0.068, b[1] - 0.010 - 0.62 * el, b[2] + 0.032], 0.80, 0.92),
-                    ([b[0] + 0.066, b[1] - 0.010 - 0.86 * el, b[2] + 0.040], 0.50, 0.92),
-                    ([b[0] + 0.063, b[1] - 0.010 - 1.00 * el, b[2] + 0.044], 0.24, 0.90),
+                    ([b[0] - 0.036, b[1] - 0.030, b[2] - 0.022], 0.60, 1.45),
+                    ([b[0] - 0.008, b[1] + 0.004, b[2] - 0.008], 0.88, 1.35),
+                    ([b[0] + 0.022, b[1] + 0.012, b[2] + 0.008], 1.04, 1.22),
+                    ([b[0] + 0.047, b[1] - 0.008 - 0.06 * el, b[2] + 0.021], 1.08, 1.08),
+                    ([b[0] + 0.061, b[1] - 0.012 - 0.34 * el, b[2] + 0.029], 1.00, 1.00),
+                    ([b[0] + 0.066, b[1] - 0.012 - 0.62 * el, b[2] + 0.035], 0.80, 0.95),
+                    ([b[0] + 0.065, b[1] - 0.012 - 0.86 * el, b[2] + 0.039], 0.50, 0.92),
+                    ([b[0] + 0.062, b[1] - 0.012 - 1.00 * el, b[2] + 0.041], 0.24, 0.90),
                 ],
-                head.dir(normalize([-0.75, 0.12, 1.0])),
+                // Square to the way it leaves the skull, so that the fold is
+                // one clean roll.
+                head.dir(normalize([-0.55, 0.0, 1.0])),
             ),
             EarShape::Floppy => (
                 // Up out of the skull, over a round fold, and down beside
@@ -574,24 +578,6 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         .collect();
     let tail = prims.len();
     prims.push(Prim::sweep(&tail_st, x, 0.0, 0.9, 0.035, false));
-    if t.brush {
-        // Locks that leave the brush sideways, for an uneven outline.
-        for (from, side, up) in [(0.48f32, 0.0f32, 1.0f32), (0.55, 0.0, -1.0), (0.52, 0.95, 0.10)] {
-            let at = |f: f32, out: f32, r: f32| {
-                // Just out of the brush, however thick it is there.
-                let g = (f * 2.0 - 1.0).max(0.0);
-                let out = out * (1.0 + (rad[2] / rad[1] - 1.0) * g * g);
-                let q = (f * n as f32).min(n as f32 - 0.01);
-                let i = q as usize;
-                let d = sub(pts[i + 1], pts[i]);
-                let o = normalize([0.0, -d[2], d[1]]);
-                let off = add([side, 0.0, 0.0], scale(o, up));
-                Station { c: add(add(pts[i], scale(d, q - i as f32)), scale(off, out * rad[1])), ru: r * rad[1], rv: r * rad[1] }
-            };
-            let st = [at(from, 0.48, 0.44), at(from + 0.16, 0.74, 0.29), at(from + 0.30, 1.22, 0.07)];
-            prims.push(Prim::sweep(&st, x, 0.0, 0.8, 0.030, side != 0.0));
-        }
-    }
     if t.mane {
         // Locks fanned around the tail, of uneven length.
         for (fx, fz, end, mirrored) in [

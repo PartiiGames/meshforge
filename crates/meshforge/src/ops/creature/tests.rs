@@ -491,7 +491,7 @@ fn clamps_and_refuses() {
             assert_eq!(s.validated().unwrap_err().field, *name);
         }
     }
-    for v in [0, 2, u32::MAX] {
+    for v in [0, 3, u32::MAX] {
         let mut s = AnimalSpec::new(Species::Cat);
         s.version = v;
         assert_eq!(s.validated().unwrap_err().field, "version");

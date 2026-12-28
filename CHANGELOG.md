@@ -13,6 +13,15 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Changed
+
+- **`animal`: better looking animals, as `"version":2`, the new default.** The
+  cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
+  with their own proportions; all three have a new coat with clean borders.
+  `"version":1` still gives the animals of 0.7.0, to the bit, and session files
+  that 0.7.0 saved open with them. Rust: `ANIMAL_SPEC_VERSION` is 2, and
+  `AnimalSpec::new` gives version 2; set `version` to 1 for the old look.
+
 ## [0.7.0] - 2026-12-28
 
 Release notes, with what can break an upgrade:

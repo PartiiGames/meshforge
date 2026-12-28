@@ -203,7 +203,9 @@ that 0.6.0 left open and leave open some caps that overlapped. If a file went
 on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's `log_060` says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
-or by a development build before 0.7.0. The other way round is not promised: an
+or by a development build before 0.7.0. An `animal` keeps the look it was made
+with: it is logged with its `version`, and one without it, as 0.7.0 wrote it, is
+version 1, the same animal to the bit. The other way round is not promised: an
 older meshforge may not open a file that a newer one saved.
 
 Loading replays the whole log; that is fast for props (milliseconds for a
