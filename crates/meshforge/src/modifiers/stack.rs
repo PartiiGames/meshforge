@@ -209,7 +209,7 @@ pub enum Operand {
 #[cfg_attr(
     feature = "command",
     derive(serde::Serialize, serde::Deserialize),
-    serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)
+    serde(remote = "Self", rename_all = "snake_case", deny_unknown_fields)
 )]
 pub enum ModifierKind {
     /// Catmull-Clark subdivision.
@@ -1975,6 +1975,9 @@ impl ModifierEntry {
 }
 
 #[cfg(feature = "command")]
+crate::wire::tagged!(ModifierKind, "type");
+
+#[cfg(feature = "command")]
 impl serde::Serialize for ModifierEntry {
     /// The kind's object with an extra `"enabled"` key.
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -1998,7 +2001,7 @@ impl<'de> serde::Deserialize<'de> for ModifierEntry {
             Some(serde_json::Value::Bool(b)) => b,
             Some(_) => return Err(D::Error::custom("enabled must be true or false")),
         };
-        let kind = ModifierKind::deserialize(v).map_err(D::Error::custom)?;
+        let kind = <ModifierKind as serde::Deserialize>::deserialize(v).map_err(D::Error::custom)?;
         Ok(ModifierEntry { kind, enabled })
     }
 }

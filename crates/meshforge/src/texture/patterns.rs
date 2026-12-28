@@ -198,7 +198,7 @@ fn d_freq2() -> u32 {
 /// One pattern. Serialized with a `"type"` tag, e.g.
 /// `{"type":"noise","scale":6,"detail":5}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Pattern {
     /// Fractal gradient noise (Blender's Noise / Musgrave textures).
     Noise {
@@ -843,3 +843,5 @@ fn noise_sum(
         }
     })
 }
+
+crate::wire::tagged!(Pattern, "type");

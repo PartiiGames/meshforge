@@ -5,49 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-// Size experiment: the wire form stays `{"op": ..., fields}`, but the derived
-// code reads `{op: {fields}}` from one deserializer (serde_json::Value), not
-// from serde's buffered `Content` for every variant and field.
-impl<'de> Deserialize<'de> for Command {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        command_from_value(serde_json::Value::deserialize(d)?).map_err(serde::de::Error::custom)
-    }
-}
-
-fn command_from_value(v: serde_json::Value) -> Result<Command, serde_json::Error> {
-    use serde::de::Error;
-    let serde_json::Value::Object(mut m) = v else {
-        return Err(Error::custom("invalid type: a command is a JSON object with an `op`"));
-    };
-    let op = match m.remove("op") {
-        Some(serde_json::Value::String(s)) => s,
-        Some(_) => return Err(Error::custom("invalid type: `op` is a string")),
-        None => return Err(Error::custom("missing field `op`")),
-    };
-    let mut outer = serde_json::Map::new();
-    outer.insert(op, serde_json::Value::Object(m));
-    Command::deserialize(serde_json::Value::Object(outer))
-}
-
-impl Serialize for Command {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        command_to_value(self).map_err(serde::ser::Error::custom)?.serialize(s)
-    }
-}
-
-fn command_to_value(c: &Command) -> Result<serde_json::Value, serde_json::Error> {
-    let v = Command::serialize(c, serde_json::value::Serializer)?;
-    let mut out = serde_json::Map::new();
-    if let serde_json::Value::Object(m) = v {
-        for (op, fields) in m {
-            out.insert("op".into(), serde_json::Value::String(op));
-            if let serde_json::Value::Object(f) = fields {
-                out.extend(f);
-            }
-        }
-    }
-    Ok(serde_json::Value::Object(out))
-}
+crate::wire::tagged!(Command, "op");
 
 pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, LightArg, LightmapInfo, NormalSpaceArg};
 pub use super::texture_cmd::{

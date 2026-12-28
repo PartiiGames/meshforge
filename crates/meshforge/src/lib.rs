@@ -73,6 +73,8 @@ pub mod text;
 #[cfg(feature = "texgen")]
 pub mod texture;
 pub mod trimesh;
+#[cfg(any(feature = "command", feature = "texgen"))]
+mod wire;
 #[cfg(feature = "uv")]
 pub mod uv;
 #[cfg(feature = "weights")]
