@@ -897,9 +897,11 @@ impl Session {
         Some(name)
     }
 
-    /// The export's materials and images: `used` session materials in
-    /// order, with the images they use renumbered from 0.
-    pub(super) fn export_materials(
+    /// The materials and images an export writes: the `used` session
+    /// materials (indices into [`Session::materials`](super::Session::materials);
+    /// panics past its end) in order, with the images they use renumbered
+    /// from 0. Embedded bytes are shared, not copied.
+    pub fn export_materials(
         &self,
         used: &[usize],
     ) -> (Vec<gltf::Material>, Vec<gltf::Image>) {

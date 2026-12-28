@@ -49,6 +49,7 @@ use std::fmt;
 
 mod anim;
 mod nodes;
+pub mod surface;
 mod tex;
 #[cfg(feature = "command")]
 pub(crate) use anim::rest_to_node;
@@ -57,6 +58,7 @@ pub use nodes::{
     import_nodes, outline, GltfOutline, InstanceExport, NodeImport, COLLECTIONS_EXTRA,
     INSTANCES_EXTRA, TREE_EXTRA,
 };
+use surface::{color_at, find_layer, surface_layers, Src, SurfaceLayers};
 use tex::TexWriter;
 pub use tex::{
     AlphaMode, Image, Sampler, TextureRef, TextureTransform, FILTER_LINEAR, FILTER_NEAREST,
@@ -635,19 +637,6 @@ impl Bin {
     }
 }
 
-/// Exported attribute source: corner layer or vertex layer.
-enum Src<'a> {
-    Corner(&'a AttrData),
-    Vertex(&'a AttrData),
-}
-
-fn find_layer<'a>(m: &'a Mesh, name: &str) -> Option<Src<'a>> {
-    if let Some(a) = m.attr(AttrDomain::Corner, name) {
-        return Some(Src::Corner(a));
-    }
-    m.attr(AttrDomain::Vertex, name).map(Src::Vertex)
-}
-
 fn build_document(
     scene: &Scene,
     opts: &ExportOptions,
@@ -798,39 +787,11 @@ fn build_document(
                 )
             }),
         };
-        let mut uvs: Vec<Src> = Vec::new();
-        for n in 0..8 {
-            match find_layer(m, &attr::uv_name(n)) {
-                Some(s @ (Src::Corner(AttrData::Vec2(_)) | Src::Vertex(AttrData::Vec2(_)))) => {
-                    uvs.push(s)
-                }
-                _ => break,
-            }
-        }
-        let color = find_layer(m, attr::COLOR0).filter(|s| {
-            matches!(
-                s,
-                Src::Corner(AttrData::Vec4(_) | AttrData::Vec3(_))
-                    | Src::Vertex(AttrData::Vec4(_) | AttrData::Vec3(_))
-            )
-        });
-        // Tangents (`xyz` along +u, `w` = ±1) only with normals and UVs, as
-        // glTF requires, and only when every one is a unit vector with w ±1
-        // (an edit that added corners without tangents leaves zeros: the
-        // layer is then left out rather than written wrong).
-        let unit = |t: &[f32; 4]| {
-            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
-            (0.98..=1.02).contains(&l) && t[3].abs() == 1.0
-        };
-        let tangent = find_layer(m, attr::TANGENT)
-            .filter(|s| match s {
-                Src::Corner(AttrData::Vec4(t)) => {
-                    m.faces().flat_map(|f| m.face_halfedges(f)).all(|h| t.get(h.index()).is_some_and(unit))
-                }
-                Src::Vertex(AttrData::Vec4(t)) => m.vertices().all(|v| t.get(v.index()).is_some_and(unit)),
-                _ => false,
-            })
-            .filter(|_| normal.is_some() && !uvs.is_empty());
+        let SurfaceLayers {
+            uvs,
+            color,
+            tangent,
+        } = surface_layers(m, normal.is_some());
         let mut corner_layers: Vec<&AttrData> = Vec::new();
         for s in normal.iter().chain(uvs.iter()).chain(color.iter()).chain(tangent.iter()) {
             if let Src::Corner(a) = s {
@@ -940,11 +901,7 @@ fn build_document(
                 if c == u32::MAX as usize {
                     return [1.0; 4];
                 }
-                match a {
-                    AttrData::Vec4(v) => v[c],
-                    AttrData::Vec3(v) => [v[c][0], v[c][1], v[c][2], 1.0],
-                    _ => [1.0; 4],
-                }
+                color_at(a, c)
             };
             let vals: Vec<[f32; 4]> = (0..nout).map(|o| get(pick(s, o))).collect();
             attrs.insert(

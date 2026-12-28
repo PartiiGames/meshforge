@@ -7700,7 +7700,12 @@ JSON Schema or GBNF for tool definitions: `meshforge ops --format json-schema|gb
 `meshData` returns indexed triangles (normals as in a glb export, grouped
 by material, modifiers applied; `unknown_object` throws). `toThree` makes a
 `THREE.Mesh` with one `MeshStandardMaterial` per group, from the THREE you
-pass in.
+pass in. The mesh looks like the same object exported with `exportGlb()` and
+loaded with GLTFLoader: textures, leaf cut-outs and blending, vertex colours,
+double-sided faces and glow included (since 0.7.0; before, plain colours
+only). Two differences: a face without a material is light grey, where
+GLTFLoader shows its white metal, and KTX2 images are not decoded.
+Positions are in the scene, not in the object's own frame.
 
 Light the scene from every side, or faces seen from below render black: a `HemisphereLight` with a light ground colour (e.g. `0xe6ebf5, 0x8c8a84`), a sun, a soft fill `DirectionalLight` from below and behind, and for metals an environment (`RoomEnvironment` through `PMREMGenerator`, where `three/addons/` is available), as `examples/partii-jam/game.js` and `web/app.js` do.
 
@@ -7714,6 +7719,32 @@ check(s.apply({ op: "select", object: "crate", select: { faces_facing: [0, 1, 0]
 check(s.apply({ op: "extrude", object: "crate", distance: 0.05 }));
 meshforge.toThree(THREE, s.meshData("crate"), { mesh: crateMesh });
 ```
+
+**Textures** are decoded in the background: `toThree` returns at once with
+plain colours (a cut-out or see-through material stays hidden), and each
+material gets its textures when they are ready. `texturesReady(mesh)` waits
+for that, say before a loading screen goes away or a screenshot is taken. It
+never rejects; `failed` lists images that could not be read. Later calls with
+the same images have their textures at once: each image file leaves wasm
+once, is decoded once and is shared by all meshes, and an image you replace
+under the same name shows on the next refresh.
+
+```js
+check(s.apply({ op: "asset", kind: "barrel", name: "barrel", center: [2, 0, 0] }));
+const barrelMesh = meshforge.toThree(THREE, s.meshData("barrel"));
+scene.add(barrelMesh);
+const textures = await meshforge.texturesReady(barrelMesh);
+console.log(textures.loaded > 0, textures.failed.length); // true 0
+
+// Your own material options win over the object's: this one is drawn without pictures.
+const plain = meshforge.toThree(THREE, s.meshData("barrel"), { material: { map: null, vertexColors: false } });
+```
+
+Where images cannot be decoded (Node), `toThree` still works, without
+textures. For your own renderer, `meshData` carries it all: `materials[i].gltf`
+is the glTF material, its texture indices point into `textures`, those into
+`images` (`bytes`: the PNG or JPEG file, shared between calls, so do not
+change or transfer it), and `colors`, `tangents` and `extraUvs` are vertex data.
 
 **Picking a face:** `mesh.userData.triFaces[hit.faceIndex]` is the
 meshforge face id. With modifiers, pick on `s.meshData(name, { cage: true })`.
@@ -7753,7 +7784,8 @@ The worker starts as a same-origin `blob:` module, so it works from Partii's sha
 
 The garbage collector frees neither meshforge memory nor three.js GPU
 buffers. Dispose a removed mesh's geometry and materials (`toThree(..., {
-mesh })` does it when it replaces them), `s.free()` sessions (using one
+mesh })` does it when it replaces them; textures go with the last material
+that uses them, so do not dispose those yourself), `s.free()` sessions (using one
 afterwards throws `freed`), `mf.terminate()` workers. Wasm memory never
 shrinks but freed memory is reused; `meshforge.memoryBytes()` shows leaks.
 

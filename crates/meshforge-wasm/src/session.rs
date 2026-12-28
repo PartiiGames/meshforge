@@ -1,5 +1,8 @@
 //! The JSON command session and preview buffers (`command` feature).
 
+use std::cell::RefCell;
+
+use crate::render::ImageKeys;
 use meshforge::command;
 use meshforge::command::hints::{self, HintEnv};
 use wasm_bindgen::prelude::*;
@@ -49,6 +52,7 @@ fn runtime_options(max_faces: u64, max_total_faces: u64) -> command::SessionOpti
 #[wasm_bindgen]
 pub struct Session {
     inner: command::Session,
+    images: RefCell<ImageKeys>,
 }
 
 impl Default for Session {
@@ -64,6 +68,7 @@ impl Session {
     pub fn new() -> Session {
         Session {
             inner: command::Session::with_options(runtime_options(0, 0)),
+            images: RefCell::default(),
         }
     }
 
@@ -82,6 +87,7 @@ impl Session {
                 n(max_faces),
                 n(max_total_faces),
             )),
+            images: RefCell::default(),
         }
     }
 
@@ -119,18 +125,24 @@ impl Session {
         let Some(o) = self.inner.object(object) else {
             return Ok(None);
         };
-        Ok(Some({
-            let mats = self.inner.materials();
-            if cage || (o.modifiers.is_empty() && o.pose().is_none()) {
-                crate::render::render_data(&*self.world(o)?, mats, mode)
-            } else {
-                let m = self
-                    .inner
-                    .display_mesh(object)
-                    .unwrap_or_else(|| o.evaluated());
-                crate::render::render_data(&m, mats, mode)
-            }
-        }))
+        let mut keys = self.images.borrow_mut();
+        keys.prune();
+        let d = if cage || (o.modifiers.is_empty() && o.pose().is_none()) {
+            crate::render::render_data(&*self.world(o)?, &self.inner, mode, &mut keys)
+        } else {
+            let m = self
+                .inner
+                .display_mesh(object)
+                .unwrap_or_else(|| o.evaluated());
+            crate::render::render_data(&m, &self.inner, mode, &mut keys)
+        };
+        d.map(Some).map_err(|e| JsError::new(&e))
+    }
+
+    /// Content keys of the image files `render_data` has named that the
+    /// session still holds (JS lets go of its copies of the others).
+    pub fn image_keys(&self) -> Vec<String> {
+        self.images.borrow().keys()
     }
 
     /// Applies a JSON command (or array of commands) and returns the JSON
@@ -139,6 +151,7 @@ impl Session {
     /// failed: "command 2 (boolean) failed: ...").
     pub fn apply_json(&mut self, json: &str) -> String {
         let out = self.inner.apply_json(json);
+        self.images.get_mut().prune(); // frees replaced images at once
         // Cheap pre-check; annotate_failure reads the real top-level "ok".
         if !out.contains(r#""ok":false"#) {
             return out;
