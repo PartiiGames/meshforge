@@ -1099,6 +1099,7 @@ fn deleting_an_object_leaves_the_rest_of_its_action() {
     assert_eq!(shown(&mut s, "b", "kick", 1.0), b1);
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn two_split_copies_count_once_each() {
     let mut s = Session::new();
