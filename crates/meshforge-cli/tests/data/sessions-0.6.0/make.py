@@ -375,60 +375,90 @@ def detail(q, selection):
     return out
 
 
-def main():
-    exe = os.path.abspath(sys.argv[1])
-    only = sys.argv[2:]
-    version = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True).stdout.strip()
-    if version != "meshforge 0.6.0":
-        sys.exit("needs meshforge 0.6.0, got " + version)
+def make(exe, version, here, cases, only=(), start={}, then={}):
+    """Writes the files of `cases` and `expected.json` to `here`. For later
+    corpora: `start` names the file a case goes on from, and `then` holds
+    commands to give a copy of the finished file, to see what is left.
+    After 0.6.0, the scene graph and the checkpoints are looked at too."""
+    exe = os.path.abspath(exe)
+    said = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    if said != "meshforge " + version:
+        sys.exit("needs meshforge %s, got %s" % (version, said))
+    scene = version != "0.6.0"
     expected, bad = {}, []
-    for name, batches in CASES.items():
+
+    def look(t, mfs):
+        """What the session at `mfs` holds."""
+        def ask(cmds):
+            r = subprocess.run([exe, "apply", "-", "--session", mfs, "--full"], input=json.dumps(cmds), capture_output=True, text=True, check=True, cwd=t)
+            return json.loads(r.stdout)
+
+        all_ = ask([op("query", include=["objects"]), op("query", include=["objects"])])["results"][0]
+        objects = all_["query"]["objects"]
+        info = json.loads(subprocess.run([exe, "info", mfs], capture_output=True, text=True, check=True, cwd=t).stdout)
+        info = {"history": info["session"]["history"], "max_faces": info["session"]["max_faces"], "max_total_faces": info["session"]["max_total_faces"]}
+        meshes = [o["name"] for o in objects if "strands" not in o and o.get("kind") not in ("empty", "camera", "light")]
+        copies = [o["name"] for o in objects if o.get("kind") == "instances"]
+        two = op("query", include=["objects"])  # (Always a list of results.)
+        sel = ask([two] + [op("query", object=n, include=["selection"]) for n in meshes])["results"][1:]
+        # `query` lists the selected faces if there are any: ask a copy
+        # of the file with nothing selected.
+        own, mfs = mfs, os.path.join(t, "copy.mfs")
+        open(mfs, "w").write(open(own).read())
+        ask([two] + [op("select", object=n, select={"none": True}) for n in meshes if n not in copies])
+        q = ask([two] + [op("query", object=n, limit=10000000, include=INCLUDE) for n in meshes])["results"][1:]
+        mfs = own
+        out = {"info": info, "objects": all_["query"],
+               "own": {n: detail(x["query"], y["query"]["selection"]) for n, x, y in zip(meshes, q, sel)}}
+        if scene:
+            names = [o["name"] for o in objects if "strands" not in o]
+            r = ask([two, op("list_checkpoints")] + [op("query", object=n, include=["transform"]) for n in names])["results"]
+            out["checkpoints"] = [[c["name"], c["objects"]] for c in r[1]["checkpoints"]["list"]]
+            out["nodes"] = {n: x["query"]["node"] for n, x in zip(names, r[2:])}
+        export = op("export_glb", include_hidden=True, max_influences=8, path="o.glb")
+        ask([export, op("query")])
+        out["glb"] = glb(os.path.join(t, "o.glb"))
+        if any(x["query"]["modifiers"]["stack"] for x in q):
+            ask([dict(export, apply_modifiers=False), op("query")])
+            out["cage_glb"] = glb(os.path.join(t, "o.glb"))
+        return out
+
+    def run(t, mfs, batch):
+        r = subprocess.run([exe, "apply", "-", "--session", mfs], input=json.dumps(batch), capture_output=True, text=True, cwd=t)
+        if r.returncode:
+            raise RuntimeError(r.stderr[:600])
+
+    for name, batches in cases.items():
         if only and name not in only:
             continue
         with tempfile.TemporaryDirectory() as t:
             mfs = os.path.join(t, name + ".mfs")
-            for i, b in enumerate(batches):
-                r = subprocess.run([exe, "apply", "-", "--session", mfs], input=json.dumps(b), capture_output=True, text=True, cwd=t)
-                if r.returncode:
-                    bad.append(name)
-                    print("%s: batch %d failed: %s" % (name, i, r.stderr[:600]))
-                    break
-            if name in bad:
+            if name in start:
+                open(mfs, "w").write(open(os.path.join(here, start[name])).read())
+            try:
+                for b in batches:
+                    run(t, mfs, b)
+                out = look(t, mfs)
+                if name in then:
+                    later = os.path.join(t, "then.mfs")
+                    out["then"] = []
+                    for b in then[name]:
+                        open(later, "w").write(open(mfs).read())
+                        run(t, later, b)
+                        out["then"].append({"run": b, "holds": look(t, later)})
+            except (RuntimeError, subprocess.CalledProcessError, KeyError) as e:
+                bad.append(name)
+                print("%s: %r %s" % (name, e, (getattr(e, "stderr", "") or "")[:600]))
                 continue
-            def ask(cmds):
-                r = subprocess.run([exe, "apply", "-", "--session", mfs, "--full"], input=json.dumps(cmds), capture_output=True, text=True, check=True, cwd=t)
-                return json.loads(r.stdout)
-
-            all_ = ask([op("query", include=["objects"]), op("query", include=["objects"])])["results"][0]
-            objects = all_["query"]["objects"]
-            info = json.loads(subprocess.run([exe, "info", mfs], capture_output=True, text=True, check=True, cwd=t).stdout)
-            info = {"history": info["session"]["history"], "max_faces": info["session"]["max_faces"], "max_total_faces": info["session"]["max_total_faces"]}
-            meshes = [o["name"] for o in objects if "strands" not in o]
-            two = op("query", include=["objects"])  # (Always a list of results.)
-            sel = ask([two] + [op("query", object=n, include=["selection"]) for n in meshes])["results"][1:]
-            # `query` lists the selected faces if there are any: ask a copy
-            # of the file with nothing selected.
-            own, mfs = mfs, os.path.join(t, "copy.mfs")
-            open(mfs, "w").write(open(own).read())
-            ask([two] + [op("select", object=n, select={"none": True}) for n in meshes])
-            q = ask([two] + [op("query", object=n, limit=10000000, include=INCLUDE) for n in meshes])["results"][1:]
-            mfs = own
-            out = {"info": info, "objects": all_["query"],
-                   "own": {n: detail(x["query"], y["query"]["selection"]) for n, x, y in zip(meshes, q, sel)}}
-            export = op("export_glb", include_hidden=True, max_influences=8, path="o.glb")
-            ask([export, op("query")])
-            out["glb"] = glb(os.path.join(t, "o.glb"))
-            if any(x["query"]["modifiers"]["stack"] for x in q):
-                ask([dict(export, apply_modifiers=False), op("query")])
-                out["cage_glb"] = glb(os.path.join(t, "o.glb"))
             expected[name] = out
-            open(os.path.join(HERE, name + ".mfs"), "w").write(open(mfs).read())
+            open(os.path.join(here, name + ".mfs"), "w").write(open(mfs).read())
     if bad:
         sys.exit("not made: " + ", ".join(bad))
     if not only:
-        with open(os.path.join(HERE, "expected.json"), "w") as f:
+        with open(os.path.join(here, "expected.json"), "w") as f:
             f.write("{\n" + ",\n".join(json.dumps(k) + ":" + json.dumps(v, separators=(",", ":")) for k, v in expected.items()) + "\n}\n")
     print("%d cases" % len(expected))
 
 
-main()
+if __name__ == "__main__":
+    make(sys.argv[1], "0.6.0", HERE, CASES, sys.argv[2:])

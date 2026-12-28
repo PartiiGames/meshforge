@@ -1,0 +1,1 @@
+{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"grid","name":"belt","nx":6,"ny":6,"size_x":6,"size_y":2},{"op":"bridge","object":"belt","chains":[[0,42],[6,48]],"cuts":6,"interpolation":"surface"}]}

@@ -193,7 +193,7 @@ returns a row per object (see "query" in `docs/command-api.md`).
 **Older files open.** Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; `tests/sessions_060.rs` checks files that 0.6.0
-wrote). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+wrote). So does every file 0.7.0 could save (`tests/sessions_070.rs`). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
 later version changed what a command does or refuses, the commands 0.6.0 logged
 replay by its rules: an object's transform keys and skeleton stay where they are when it is
 moved, stretched or deleted, an `asset` is the prop 0.6.0 built, `dissolve` and
@@ -433,7 +433,8 @@ exit codes and the keys of the result are the same. What differs:
   gets the reason (code `too_much_work`) instead of a dead process. It is
   measured every few milliseconds, so the peak can be somewhat higher.
 * If the system refuses memory before that (`ulimit -v`, on Unix), the reply
-  is an error of the same kind instead of an abort. Address space
+  is an error of the same kind instead of an abort. The work has a stack of
+  8 MB of its own, so that this holds for the stack too. Address space
   (`VmPeak`) is more than memory in use: see that such a limit leaves room.
 * Hints do not refer to `meshforge ops`, which the agent cannot run.
 
