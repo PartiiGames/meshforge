@@ -186,7 +186,7 @@ fn walked(s: &mut Session, object: &str, clip: &str) -> Vec<Vec<crate::math::Poi
     let r = ok(s, json!({"op":"export_glb","objects":[object],"include_hidden":true}));
     let mut t = Session::new();
     ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"],"name":"it"}));
-    let mut out = Vec::new();
+    let mut out: Vec<Vec<crate::math::Point3>> = Vec::new();
     for time in [0.0, 0.11, 0.26, 0.4, 0.63] {
         ok(&mut t, json!({"op":"sample_action","action":clip,"time":time}));
         let m = t.display_mesh("it").unwrap();
