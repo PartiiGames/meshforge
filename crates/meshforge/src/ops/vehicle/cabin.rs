@@ -74,19 +74,29 @@ pub(super) fn cabin(b: &mut Shell, l: &Lay) -> Cabin {
         )
     };
     let (lf, lr) = (0.23f32, 0.24f32);
+    // The far version keeps some of the near one's columns, so that its
+    // windscreen and rear window end at the same posts.
+    let arc = |half: f32, l0: f32| -> Vec<P2> {
+        let all = quarter(half, l0, 2.9, 6);
+        if l.far {
+            [0, 3, 5, 6].map(|i| all[i]).to_vec()
+        } else {
+            all
+        }
+    };
     let mut grid: Vec<Vec<P3>> = levels
         .iter()
         .map(|&[t, _]| {
             let half = lerp(s.belt_half, s.roof_half, t);
             let (zr, zf) = ends(t);
             let (a, e) = (zf - lf, zr + lr);
-            let mut plan: Vec<P2> = quarter(half, lf, 2.9, nq)
+            let mut plan: Vec<P2> = arc(half, lf)
                 .iter()
                 .map(|p| [p[0], zf - lf + p[1]])
                 .collect();
             plan.extend(side[1..].iter().map(|q| [half, lerp(a, e, q[0])]));
             plan.extend(
-                quarter(half, lr, 2.9, nq)
+                arc(half, lr)
                     .iter()
                     .rev()
                     .skip(1)

@@ -4337,7 +4337,7 @@ by part (`new_tags`, which a `brief` reply keeps): `body`, `roof`, `glass`,
 writes the car and its far version: there `name` only names the files, and `far` is refused.
 
 ```json
-{"op":"vehicle","color":"blue"}
+{"op":"vehicle","name":"car","color":"blue"}
 ```
 
 ```json
