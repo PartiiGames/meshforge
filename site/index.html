@@ -65,7 +65,7 @@ main{overflow-wrap:break-word}
 <h2>Against headless Blender</h2>
 <ul class="stats">
 <li><b>5.05x</b><span><a href="https://github.com/PartiiGames/meshforge#board-note">faster on average</a> (geometric mean over 37 operations); faster on 32 of them</span></li>
-<li><b>100.8x</b><span>smaller installed CLI: 11.31 MB against 1139.90 MB</span></li>
+<li><b>47x</b><span>smaller installed CLI: 24.2 MB (0.7.0, Linux x86-64) against 1139.9 MB; it was 11.3 MB when this board was measured</span></li>
 <li><b>61x</b><span>less memory at start-up: 4.5 MB against 274.8 MB</span></li>
 <li><b>1.62x</b><span>less memory per operation on average; less on 26 of 36</span></li>
 </ul>
@@ -135,7 +135,7 @@ meshforge preview crate.glb -o crate.png --style beauty</code></pre>
 
 <section id="browser">
 <h2>In the browser</h2>
-<p>The same JSON commands run as WebAssembly, on the CPU, with no GPU needed: <a href="https://github.com/PartiiGames/meshforge/tree/main/crates/meshforge-wasm"><code>meshforge-wasm</code></a> (wasm-bindgen; <code>cargo add meshforge-wasm</code>) and an ES-module runtime with workers and three.js buffers in <a href="https://github.com/PartiiGames/meshforge/tree/main/web/runtime"><code>web/runtime</code></a>. The main wasm module is about 5.9 MB, 2.1 MB gzipped. A batch that works in the CLI runs unchanged in a browser tab. Guide: <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/partii-runtime.md">browser and node runtime</a>.</p>
+<p>The same JSON commands run as WebAssembly, on the CPU, with no GPU needed: <a href="https://github.com/PartiiGames/meshforge/tree/main/crates/meshforge-wasm"><code>meshforge-wasm</code></a> (wasm-bindgen; <code>cargo add meshforge-wasm</code>) and an ES-module runtime with workers and three.js buffers in <a href="https://github.com/PartiiGames/meshforge/tree/main/web/runtime"><code>web/runtime</code></a>. The main wasm module is about 7.7 MB, 2.4 MB gzipped. A batch that works in the CLI runs unchanged in a browser tab. Guide: <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/partii-runtime.md">browser and node runtime</a>.</p>
 </section>
 
 <section id="licence">

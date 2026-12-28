@@ -7221,6 +7221,9 @@ most props and of the car; parents, empties and collections (`parent`,
 `export_obj`, `export_ply`, `import_ply`, `export_3mf`. No command, field or
 JavaScript name was removed. What can break a 0.6.0 game:
 
+* **Bigger download:** the full wasm is about 2.4 MB gzip (7.7 MB;
+  0.6.0: 2.1 MB gzip, 5.9 MB). The weights-only one is 0.31 MB gzip, the
+  cloth-only one 0.32 MB.
 * **`asset` props are textured.** The same call now builds another mesh (a
   default barrel has 3,288 triangles, was 1,724) with images and vertex
   colours. `textures: false` gives flat colours, not the old shapes.
