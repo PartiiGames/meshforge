@@ -444,6 +444,8 @@ pub(crate) struct FileNodes {
     pub tree: Vec<usize>,
     /// Per node in the file: it has a name.
     pub named: Vec<bool>,
+    /// Per node in the file: it has a mesh itself.
+    pub mesh: Vec<bool>,
 }
 
 /// [`import_nodes`] (`keep`) or [`super::import_full`], and where in the file

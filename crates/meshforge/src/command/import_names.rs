@@ -2,10 +2,13 @@
 //!
 //! Every node keeps the name it has in the file, also where nodes share a
 //! mesh and in whatever order they are written. Only a name that is taken
-//! changes (`name.1`): one the session has, or, of several nodes with the
-//! same name, all but the first. "First" goes by the file's list of nodes,
-//! nodes with a mesh before the others. Nodes without a name take what is
-//! left: the first with a mesh is called as the mesh.
+//! changes (`name.1`): one the session has, or a repeated one, which the
+//! first keeps. The order: nodes with a mesh, as in the file; meshes no node
+//! has; all other nodes, parents first. Nodes without a name take what is
+//! left: `node5`, or with a mesh of their own that mesh's name.
+//!
+//! A file in which no nodes share a mesh gets the names 0.7.0 gave it, but
+//! for the exceptions in the changelog of 0.8.0.
 
 use super::*;
 use crate::io::gltf::FileNodes;
@@ -22,6 +25,9 @@ pub(super) struct ImportNames {
     /// with it are objects of their own, linked to its mesh. `None`: none;
     /// where nodes have it all the same, the object goes when they are there.
     pub holder: Vec<Option<usize>>,
+    /// The file has one object, and it is to be called exactly as the
+    /// command says.
+    pub exact: bool,
 }
 
 /// How many nodes hold each of `n` objects; a set of copies counts as two.
@@ -35,13 +41,6 @@ pub(super) fn uses(tree: &NodeTree, n: usize) -> Vec<usize> {
         }
     }
     uses
-}
-
-fn held(c: &NodeContent) -> Option<usize> {
-    match c {
-        NodeContent::Object(o) | NodeContent::Instances { object: o, .. } => Some(*o),
-        _ => None,
-    }
 }
 
 /// What asks for a name.
@@ -72,6 +71,7 @@ impl Session {
             objects: vec![String::new(); scene.len()],
             nodes: vec![String::new(); tree.nodes.len()],
             holder: vec![None; scene.len()],
+            exact: false,
         };
         let full = |own: &str, alone: bool| match prefix {
             Some(p) if alone => p.to_string(),
@@ -87,58 +87,77 @@ impl Session {
             }
         };
 
-        // Who asks, with which name, and whether the file says so.
-        let mut asks: Vec<(For, String, bool)> = Vec::new();
+        // Who asks, with which name, and whether the file says so; first the
+        // place in the order.
+        const UNUSED: usize = usize::MAX - 1;
+        const OTHERS: usize = usize::MAX;
+        let mut asks: Vec<(usize, For, String, bool)> = Vec::new();
+        let one = scene.len() == 1;
         // Nodes placed nowhere are left out, unless a mesh would be lost.
-        let mut kept: Vec<usize> = order
-            .into_iter()
-            .filter(|&k| {
-                world[k].is_usable()
-                    || matches!(tree.nodes[k].content, NodeContent::Object(o) if uses[o] == 1)
-            })
-            .collect();
-        // (Stable: the others stay parents first.)
-        kept.sort_by_key(|&k| held(&tree.nodes[k].content).map_or(usize::MAX, |_| from.tree[k]));
+        let kept = order.into_iter().filter(|&k| {
+            world[k].is_usable()
+                || matches!(tree.nodes[k].content, NodeContent::Object(o) if uses[o] == 1)
+        });
         for k in kept {
             let (n, file) = (&tree.nodes[k], from.tree[k]);
             let mut own = or(&n.name, "node");
             let mut alone = tree.nodes.len() == 1;
-            if let Some(o) = held(&n.content) {
-                let first = from.objects[o] == Some(file);
-                if first && !named(file) {
-                    own = or(&scene[o].name, "object");
+            match n.content {
+                NodeContent::Object(o) => {
+                    let first = from.objects[o] == Some(file);
+                    if first && !named(file) {
+                        own = or(&scene[o].name, "object");
+                    }
+                    if first || uses[o] == 1 {
+                        out.holder[o] = Some(k);
+                    }
+                    alone = one && uses[o] == 1;
                 }
-                if uses[o] == 1 || first {
-                    out.holder[o] = Some(k);
+                // A set is the object where they are called the same; else it
+                // comes after the others.
+                NodeContent::Instances { object: o, .. } => {
+                    let first = from.objects[o] == Some(file);
+                    if first && full(&own, alone) == full(&or(&scene[o].name, "object"), one) {
+                        out.holder[o] = Some(k);
+                    }
                 }
-                alone |= scene.len() == 1 && uses[o] == 1;
+                _ => {}
             }
-            asks.push((For::Node(k), full(&own, alone), alone || named(file)));
+            let place = if from.mesh[file] { file } else { OTHERS };
+            asks.push((place, For::Node(k), full(&own, alone), alone || named(file)));
+            out.exact |= one && alone;
         }
-        // Meshes without a node in the tree.
+        // Meshes without a node in the tree. (Where the nodes with one are
+        // objects of their own, its name is only needed on the way.)
+        let mut gone = Vec::new();
         for (o, x) in scene
             .iter()
             .enumerate()
             .filter(|(o, _)| out.holder[*o].is_none())
         {
-            let alone = scene.len() == 1 && uses[o] == 0;
-            let named = uses[o] == 0 && from.objects[o].is_some_and(named);
-            asks.push((
-                For::Object(o),
-                full(&or(&x.name, "object"), alone),
-                alone || named,
-            ));
+            let alone = one && uses[o] == 0;
+            let name = full(&or(&x.name, "object"), alone);
+            if uses[o] == 0 {
+                let own = from.objects[o].is_none_or(named);
+                asks.push((from.objects[o].unwrap_or(UNUSED), For::Object(o), name, own));
+                out.exact |= alone;
+            } else {
+                gone.push((For::Object(o), name));
+            }
         }
+        // (Stable: the others stay parents first.)
+        asks.sort_by_key(|a| a.0);
 
         let mut taken: HashSet<String> = self.objects.iter().map(|o| o.name.clone()).collect();
         let mut late = Vec::new();
-        for (who, name, own) in asks {
+        for (_, who, name, own) in asks {
             if own && taken.insert(name.clone()) {
                 out.give(who, name);
             } else {
                 late.push((who, name));
             }
         }
+        late.extend(gone);
         // The number to try next, per name.
         let mut next: HashMap<String, usize> = HashMap::new();
         for (who, base) in late {

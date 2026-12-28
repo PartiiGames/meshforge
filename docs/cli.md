@@ -208,10 +208,12 @@ or by a development build before 0.7.0. `log_070` says the same of 0.7.0, whose
 the names they gave, so that later ones find their objects. A session you go on
 with keeps each command's own rules.
 
-The other way round does not work: an older meshforge may not open a file that
-a newer one saved. Files are format 2 since 0.8.0, and 0.7.0 refuses them
-("session format version 2, this meshforge reads 1"). Saving an older file
-makes it format 2 too, so keep a copy if you need it in 0.7.0.
+A file without `log_070` is format 1, and all its commands count as 0.7.0's or
+older. The other way round is not promised: an older meshforge may not open a
+file that a newer one saved. A file becomes format 2 with the first command it
+logs since 0.8.0, and 0.7.0 refuses it from then on, also after `undo` (which
+is logged too): "session format version 2, this meshforge reads 1". Keep a
+copy of a file you still need in 0.7.0. Queries leave it format 1.
 
 Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are

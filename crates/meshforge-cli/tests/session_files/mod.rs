@@ -525,6 +525,22 @@ pub fn open_all_again(
             || -> Value { serde_json::from_slice(&std::fs::read(d.join(file)).unwrap()).unwrap() };
         let before = log();
         let n = before["log"].as_array().unwrap().len();
+        // Only looked at, it stays a file of the old format: all that was in
+        // it, and nothing more.
+        let look = json!([{"op": "query"}, {"op": "list_checkpoints"}]).to_string();
+        run_with(d, &["apply", "-", "--session", file], &look)?;
+        let (mut then, mut now) = (before.clone(), log());
+        for v in [&mut then, &mut now] {
+            v.as_object_mut().unwrap().remove("meshforge");
+        }
+        if version == "0.6.0" {
+            // (It had no such field, and fewer fields in some commands.)
+            then["log_060"] = json!(n);
+            now["log"] = then["log"].clone();
+        }
+        if then != now {
+            return Err("a query changed the file".into());
+        }
         let apply = |c: &Value| run_with(d, &["apply", "-", "--session", file], &c.to_string());
         if apart {
             apply(&json!([add[0]]))?;

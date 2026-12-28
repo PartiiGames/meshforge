@@ -7,6 +7,12 @@ use super::*;
 /// and 1 `tet` are one triangle each, with its corner at the origin; `skins`
 /// and mesh 2 `coat` are there if a node has a skin.
 fn file(nodes: Value, animations: Value) -> String {
+    file_of(nodes, animations, &[])
+}
+
+/// With `meshes`, one triangle each, instead, used or not. Accessor 5 holds
+/// two places.
+fn file_of(nodes: Value, animations: Value, meshes: &[String]) -> String {
     let mut bin: Vec<u8> = Vec::new();
     let (mut views, mut accs) = (Vec::new(), Vec::new());
     let mut acc = |raw: Vec<u8>, ty: &str, comp: u32, count: usize| {
@@ -66,22 +72,29 @@ fn file(nodes: Value, animations: Value) -> String {
         d["animations"] =
             json!([{"name":"go","channels":moved,"samplers":[{"input":times,"output":path}]}]);
     }
-    // (A mesh no node has would be an object too.)
     let mut nodes = nodes;
-    let used: Vec<u64> = (0..3)
-        .filter(|m| nodes.as_array().unwrap().iter().any(|n| n["mesh"] == *m))
-        .collect();
-    for n in nodes.as_array_mut().unwrap() {
-        if let Some(m) = n["mesh"].as_u64() {
-            n["mesh"] = json!(used.iter().position(|u| *u == m));
-        } else {
-            n.as_object_mut().unwrap().remove("mesh");
+    if meshes.is_empty() {
+        // (A mesh no node has would be an object too.)
+        let used: Vec<u64> = (0..3)
+            .filter(|m| nodes.as_array().unwrap().iter().any(|n| n["mesh"] == *m))
+            .collect();
+        for n in nodes.as_array_mut().unwrap() {
+            if let Some(m) = n["mesh"].as_u64() {
+                n["mesh"] = json!(used.iter().position(|u| *u == m));
+            } else {
+                n.as_object_mut().unwrap().remove("mesh");
+            }
         }
+        d["meshes"] = used
+            .iter()
+            .map(|&m| d["meshes"][m as usize].clone())
+            .collect();
+    } else {
+        let all = meshes.iter().map(
+            |m| json!({"name":m,"primitives":[{"attributes":{"POSITION":tri},"indices":index}]}),
+        );
+        d["meshes"] = all.collect();
     }
-    d["meshes"] = used
-        .iter()
-        .map(|&m| d["meshes"][m as usize].clone())
-        .collect();
     d["nodes"] = nodes;
     base64::encode(d.to_string().as_bytes())
 }
@@ -283,7 +296,63 @@ fn a_name_for_one_mesh() {
     );
     // One mesh, but several objects.
     let both = json!([mesh("a", 0, 1), mesh("b", 0, 2), {"name":"up","children":[0]}]);
-    check(both, true, Some("hero"), "hero/a@1 hero/b@2 hero/up@0");
+    check(
+        both.clone(),
+        true,
+        Some("hero"),
+        "hero/a@1 hero/b@2 hero/up@0",
+    );
+    // Nothing would be called `hero`, so it may be there.
+    let there = json!({"op":"create_primitive","kind":"cube","name":"hero"});
+    let into = |nodes: &Value, name: &str| {
+        let mut s = Session::new();
+        ok(&mut s, there.clone());
+        let c = json!({"op":"import_gltf","data":file(nodes.clone(), json!([])),"name":name});
+        let out: Value = serde_json::from_str(&s.apply_json(&c.to_string())).unwrap();
+        (out, places(&s).into_iter().map(|x| x.0).collect::<Vec<_>>())
+    };
+    let (out, names) = into(&both, "hero");
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(names, ["hero", "hero/a", "hero/b", "hero/up"]);
+    let (out, names) = into(&json!([mesh("a", 0, 1)]), "hero");
+    assert_eq!(
+        (&out["error"]["code"], names.len()),
+        (&json!("object_exists"), 1)
+    );
+    assert_eq!(into(&both, " ").0["error"]["field"], "name");
+}
+
+/// One node with a mesh and keys, and a mesh no node has: two objects.
+#[test]
+fn a_mesh_without_a_node_counts_as_an_object() {
+    let mut s = Session::new();
+    let data = file_of(
+        json!([mesh("a", 0, 1)]),
+        json!([0]),
+        &["m".into(), "spare".into()],
+    );
+    ok(
+        &mut s,
+        json!({"op":"import_gltf","data":data,"name":"hero"}),
+    );
+    let names: Vec<&str> = s.objects().iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["hero/a", "hero/spare"]);
+    // It keeps its name ahead of a node without a mesh.
+    let nodes = json!([{"name":"spare","children":[1]}, mesh("a", 0, 1)]);
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"import_gltf","data":file_of(nodes, json!([]), &["m".into(), "spare".into()])}),
+    );
+    let names: Vec<&str> = s.objects().iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["a", "spare", "spare.1"]);
+}
+
+/// A set without a name is called as its node, not as its mesh.
+#[test]
+fn a_set_without_a_name() {
+    let set = json!([{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":5}}}}]);
+    check(set, true, None, "node0@0");
 }
 
 /// The node that brought the mesh is scaled to nothing: the others stay, and
@@ -432,6 +501,95 @@ fn every_name_is_kept_in_random_files() {
             }
         }
     }
+}
+
+/// Places of all objects, in order, after an import by the rules of 0.7.0 or
+/// today's.
+#[cfg(feature = "replay-060")]
+fn both(data: &str, keep: bool, name: Option<&str>) -> [Vec<(String, i64)>; 2] {
+    [true, false].map(|old| {
+        let mut s = Session::new();
+        s.set_replay_070(old);
+        let mut c = json!({"op":"import_gltf","data":data,"keep_nodes":keep});
+        if let Some(n) = name {
+            c["name"] = json!(n);
+        }
+        ok(&mut s, c);
+        places(&s)
+    })
+}
+
+/// Where no nodes share a mesh nothing has changed, the order of the objects
+/// included. (The names here cannot clash with made-up ones, and a set's is
+/// its own: see the changelog of 0.8.0 for what is left out.)
+#[cfg(feature = "replay-060")]
+#[test]
+fn files_without_shared_meshes_keep_the_names_of_070() {
+    let mut seed = 5u32;
+    let mut rnd = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % n
+    };
+    let pool = ["a", "b", "c", "wheel"];
+    let mut trees = 0;
+    for round in 0..1500 {
+        let n = 1 + rnd(6);
+        let mut order: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            order.swap(i, rnd(i + 1));
+        }
+        let mut nodes = vec![json!({}); n];
+        let (mut meshes, mut moving) = (Vec::new(), Vec::new());
+        for (i, &k) in order.iter().enumerate() {
+            nodes[k]["translation"] = json!([1 + rnd(1000), 0, 0]);
+            if i > 0 && rnd(2) == 0 {
+                let p = order[rnd(i)];
+                if nodes[p]["children"].is_null() {
+                    nodes[p]["children"] = json!([]);
+                }
+                nodes[p]["children"].as_array_mut().unwrap().push(json!(k));
+            }
+            if rnd(4) > 0 {
+                nodes[k]["name"] = json!(pool[rnd(4)]);
+            }
+            if rnd(3) > 0 {
+                nodes[k]["mesh"] = json!(meshes.len());
+                meshes.push(format!("m{}", rnd(3)));
+                match rnd(8) {
+                    0 => {
+                        nodes[k]["extensions"] =
+                            json!({"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":5}}});
+                        if !nodes[k]["name"].is_null() {
+                            nodes[k]["name"] = json!(format!("set{k}"));
+                        }
+                    }
+                    1 => moving.push(k),
+                    2 => nodes[k]["scale"] = json!([0, 0, 0]),
+                    _ => {}
+                }
+            }
+        }
+        if meshes.is_empty() || rnd(4) == 0 {
+            meshes.push(pool[rnd(4)].into());
+        }
+        let data = file_of(json!(nodes), json!(moving), &meshes);
+        let keep = rnd(4) > 0;
+        let name = (rnd(3) == 0).then_some("hero");
+        // (An import that leaves nothing is refused by both.)
+        let nothing = nodes
+            .iter()
+            .all(|x| !x["scale"].is_null() && !x["extensions"].is_null());
+        if nothing {
+            continue;
+        }
+        let [was, now] = both(&data, keep, name);
+        assert_eq!(
+            was, now,
+            "round {round} keep {keep} {name:?} {meshes:?} {nodes:?}"
+        );
+        trees += usize::from(keep && was.len() > 1);
+    }
+    assert!(trees > 500, "{trees}");
 }
 
 /// What 0.7.0 made of it, for its logs.

@@ -20,6 +20,16 @@ For game code written against rc.1, the short upgrade guide is
   results are the same bits, and the public `LltAnalysis::new` still lets
   faer choose. `scripts/size-check.sh`, part of the release check, fails if
   the kernels come back or the program outgrows its limit.
+- **Session files (`.mfs`) are format 2** once they hold a command of this
+  version, with a new field `log_070`; meshforge 0.7.0 and older refuse them.
+  Files of 0.6.0 and 0.7.0 open as they were, and each command in them keeps
+  the rules of the version that ran it. One that is only queried stays format
+  1, which 0.7.0 opens. New for that: `Session::set_replay_070` (cargo feature
+  `replay-060`).
+- **Programs that keep their own logs of commands** and replay them through
+  `Session` or the wasm build get the new import names. In Rust,
+  `set_replay_070(true)` replays with those of 0.7.0; the wasm build has no
+  such switch, so there correct the names in the log.
 
 ### Fixed
 
@@ -35,21 +45,23 @@ For game code written against rc.1, the short upgrade guide is
   address space (a chair 120 MB, was 240) and no more memory than before.
 - `import_gltf` with a node tree gave nodes that share a mesh each other's
   names, so that a command for `body` could edit `left`. Now every node keeps
-  its own name, in any order of the file. Only a name that is taken changes
-  (`body.1`): one the session has, or a repeated one, whose first node in the
-  file keeps it (nodes with a mesh before the others). A changed name no longer
-  takes the name of another node, with `keep_nodes` false neither, and a node
-  without a name (called as its mesh) does not take that of one that has it.
-  With `name` and one mesh on several nodes, all are called `name/node`; the
-  first used to be `name`.
+  the name it has in the file. **What to do:** a script that edited `left`
+  through the name `body`, or used `body.1`, now uses the file's own names;
+  read `created_objects` to see what an import made. Files in which no nodes
+  share a mesh get the names 0.7.0 gave them, but for these:
+  - A changed or made-up name no longer takes the name of a node that is
+    called so (also with `keep_nodes` false). Of nodes `a`, `a`, `a.1` the
+    second is now `a.2`; a node without a name, called as its mesh, gets a
+    number if another node has that name. So names of nodes without a name, and
+    numbers, can differ.
+  - An instance set whose name is taken gets the next number (`row.1`;
+    it was `row.2`), and its place in the list of objects can differ.
+  - With `name`, a node whose name is `""` is `name/object` or `name/node`,
+    not `name/`.
 
-### Changed
-
-- **Session files (`.mfs`) are format 2**, with a new field `log_070`.
-  meshforge 0.7.0 and older refuse them. Files of 0.6.0 and 0.7.0 open as they
-  were, and saving one makes it format 2; each command in it keeps the rules of
-  the version that ran it. New for that: `Session::set_replay_070` (cargo
-  feature `replay-060`).
+  Where one mesh is on several nodes and `name` is given, all are called
+  `name/node`; the first used to be `name`, and an object of that name no
+  longer stops the import.
 
 ### Tests
 

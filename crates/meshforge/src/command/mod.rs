@@ -1076,11 +1076,13 @@ impl Session {
     /// As [`Session::set_replay_060`], by the rules of meshforge 0.7.0, for
     /// the commands of a log that 0.7.0 ran:
     ///
-    /// * `import_gltf` gives nodes that share a mesh each other's names, and
-    ///   a name that a repeated or missing one was changed to can take that
-    ///   of a later node.
+    /// * `import_gltf` with a node tree gives nodes that share a mesh each
+    ///   other's names;
+    /// * with or without one, a name that it changes or makes up can take
+    ///   that of a later node.
     ///
-    /// 0.6.0 had these rules too: with both on, 0.6.0's hold.
+    /// 0.6.0 had only the second: its import was flat, and every node with a
+    /// mesh kept its name. With both on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_070(&mut self, on: bool) {
         self.replay_070 = on;
@@ -3928,9 +3930,6 @@ impl Session {
                     });
                 }
                 let single = scene.objects.len() == 1;
-                if let (Some(n), true) = (&name, single) {
-                    self.check_new_name(n)?;
-                }
                 // Materials never fail an import that read its geometry: a
                 // problem reading them is a warning (faces keep placeholders).
                 let (file_set, set_error) = match gltf::read_material_set(&bytes, None) {
@@ -3942,6 +3941,11 @@ impl Session {
                 };
                 let plan = (!self.as_070())
                     .then(|| self.import_names(&scene.objects, tree.as_ref(), &from, name.as_deref()));
+                // (Where nodes share the one mesh, nothing is called just `name`.)
+                let exact = plan.as_ref().is_none_or(|p| p.exact);
+                if let Some(n) = name.as_ref().filter(|n| single && (exact || n.trim().is_empty())) {
+                    self.check_new_name(n)?;
+                }
                 let mut skel_names = Vec::new();
                 for s in scene.skeletons {
                     let n = self.unique_skeleton_name(name.as_deref().unwrap_or("skeleton"));

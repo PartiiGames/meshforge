@@ -2336,7 +2336,8 @@ impl<'a> Ctx<'a> {
             .iter()
             .map(|n| n.get("name").and_then(Value::as_str).is_some_and(|n| !n.is_empty()))
             .collect();
-        let from = nodes::FileNodes { objects: made_by, tree: tree_nodes, named };
+        let mesh = nodes.iter().map(|n| n.get("mesh").is_some()).collect();
+        let from = nodes::FileNodes { objects: made_by, tree: tree_nodes, named, mesh };
         Ok((NodeImport { scene, stats, warnings, tree }, from))
     }
 

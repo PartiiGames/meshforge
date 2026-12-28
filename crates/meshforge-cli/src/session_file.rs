@@ -19,9 +19,11 @@
 //!
 //! `log_070` says the same of 0.7.0: the commands from `log_060` up to there
 //! replay by its rules (`Session::set_replay_070`), later ones by today's.
-//! 0.7.0 did not write it: format 1 files are all 0.7.0's or older. 0.7.0
-//! refuses format 2, which it would save without the field, and so pass new
-//! commands off as its own.
+//! 0.7.0 did not write it: the commands of a format 1 file are all 0.7.0's or
+//! older. 0.7.0 refuses format 2, which it would save without the field, and
+//! so pass new commands off as its own. A file stays format 1 until it logs
+//! its first command by today's rules, so that 0.7.0 can still open one that
+//! was only looked at.
 //!
 //! The next version that changes a rule must add a count of its own and
 //! raise [`VERSION`] again, for the same reason.
@@ -223,11 +225,16 @@ impl SessionFile {
 
     /// Writes the file atomically (temp file + rename).
     pub fn save(&self) -> CliResult<()> {
-        let v = json!({
+        let mut v = json!({
             "format": FORMAT, "version": VERSION, "meshforge": env!("CARGO_PKG_VERSION"),
             "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log_060": self.log_060,
             "log_070": self.log_070, "log": self.log,
         });
+        if self.log_070 == self.log.len() {
+            // Nothing in it is newer than 0.7.0: as that wrote it.
+            v["version"] = json!(1);
+            v.as_object_mut().expect("an object").remove("log_070");
+        }
         let tmp = format!("{}.tmp{}", self.path, tmp_suffix());
         crate::error::write_file(&tmp, v.to_string().as_bytes())?;
         std::fs::rename(&tmp, &self.path).map_err(|e| {
