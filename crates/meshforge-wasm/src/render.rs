@@ -514,7 +514,7 @@ mod tests {
     fn export(s: &mut Session, object: &str) -> (serde_json::Value, Vec<u8>) {
         let r = ok(
             s,
-            &format!(r#"{{"op":"export_glb","objects":["{object}"]}}"#),
+            &format!(r#"{{"op":"export_glb","objects":["{object}"],"include_hidden":true}}"#),
         );
         let digit = |c: u8| match c {
             b'A'..=b'Z' => c - b'A',
