@@ -83,7 +83,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         // From the muzzle to a point on the forehead.
         let up = ((hy - 0.050) / 0.108).clamp(0.0, 1.0);
         let half = 0.019 * (1.0 - up * up) * (1.0 - 0.35 * up) + 0.006 * wob;
-        step(0.0025, -0.0025, hx - half) * step(0.02, 0.05, hy) * step(0.07, 0.10, h[2]) * on_head
+        step(0.0025, -0.0025, hx - half) * step(0.02, 0.05, hy) * step(0.166, 0.150, hy) * step(0.07, 0.10, h[2]) * on_head
     };
     // A bib: from the chin down the chest, to a point between the legs.
     let front = {
@@ -102,7 +102,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     // Long points around a brush, each a line along the tail: no islands.
     let locks = if fox && on_tail > 0.0 {
         let e = scale([tail_u, tail_v, 0.0], 1.0 / (tail_u * tail_u + tail_v * tail_v).sqrt().max(1e-3));
-        0.26 * (noise(add(scale(e, 2.6), [7.0; 3]), c.seed ^ 23) - 0.5) + 0.10 * (noise(add(scale(e, 6.0), [9.0; 3]), c.seed ^ 26) - 0.5)
+        0.22 * (noise(add(scale(e, 2.6), [7.0; 3]), c.seed ^ 23) - 0.5) + 0.07 * (noise(add(scale(e, 5.0), [9.0; 3]), c.seed ^ 26) - 0.5)
     } else {
         0.0
     };
@@ -158,7 +158,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     // A dog's back is darker, down to a ragged line on the flank.
     let c1 = if dog && c.pattern == CoatPattern::Belly {
         let hair = 0.34 * wob + 0.10 * (noise(scale(q, 60.0), c.seed ^ 28) - 0.5);
-        mix(c.c1, scale(c.c1, 0.40), 0.85 * step(0.60, 0.68, t + hair) * step(1.16, 1.04, t + hair) * torso * (1.0 - on_ear))
+        mix(c.c1, scale(c.c1, 0.40), 0.85 * step(0.60, 0.68, t + hair) * step(1.30, 1.18, t + hair) * torso * (1.0 - on_ear))
     } else {
         c.c1
     };

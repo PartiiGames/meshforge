@@ -75,13 +75,16 @@ fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32, ends: [bool; 2]) 
     let w = dot(d, s.t);
     let f = if s.len > 0.0 { (w / s.len).clamp(0.0, 1.0) } else { 0.0 };
     let over = w - f * s.len;
-    let ru = s.ra[0] + (s.rb[0] - s.ra[0]) * f;
-    let rv = s.ra[1] + (s.rb[1] - s.ra[1]) * f;
+    let mut ru = s.ra[0] + (s.rb[0] - s.ra[0]) * f;
+    let mut rv = s.ra[1] + (s.rb[1] - s.ra[1]) * f;
     let mut rw = (0.5 * (ru + rv) * cap).max(1e-4);
     if cup != 0.0 && !ends[(over > 0.0) as usize] {
         // Inside the chain a round cap would stand out where a flat part
-        // gets narrower, and make a saw of its edge.
+        // gets narrower, and make a saw of its edge: it goes on as before.
         rw = rw.min(0.8 * rv);
+        let e = (over / s.len).clamp(-1.0, 1.0);
+        ru = (ru + (s.rb[0] - s.ra[0]) * e).max(0.5 * ru);
+        rv = (rv + (s.rb[1] - s.ra[1]) * e).max(0.5 * rv);
     }
     let (u, v) = bent(dot(d, s.side), dot(d, s.n), ru, cup);
     if cup != 0.0 {
