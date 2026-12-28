@@ -1,0 +1,1 @@
+{"format":"meshforge-session","version":1,"meshforge":"0.6.0","max_faces":null,"max_total_faces":null,"log":[{"op":"asset","kind":"rock"},{"op":"decimate","object":"rock","triangles":20},{"op":"asset","kind":"barrel"},{"op":"decimate","object":"barrel","ratio":0.5}]}
