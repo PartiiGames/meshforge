@@ -1545,9 +1545,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // its session files need it, so these two values never change. The
     // second: the defaults and three animals far from them.
     ("ops/animal", 0x534f4377d026bc26, 0x534f4377d026bc26),
-    ("ops/animal_070", 0x0, 0x0),
+    ("ops/animal_070", 0x8fe10f2253d649f6, 0x8fe10f2253d649f6),
     ("ops/animal_2", 0x9b3805e5425a6401, 0x9b3805e5425a6401),
-    ("ops/animal_plain_2", 0x0, 0x0),
+    ("ops/animal_plain_2", 0xdb63c2a73f91c854, 0xdb63c2a73f91c854),
     // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
     // copies as one mesh (scene-io track).
     ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),
