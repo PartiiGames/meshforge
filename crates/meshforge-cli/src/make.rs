@@ -56,7 +56,8 @@ const MAX_RSS_KIB: u64 = 2 << 20;
 /// which would lose the reason.
 const AGENT_RSS_KIB: u64 = 900_000_000 / 1024;
 /// With `--agent`: pixels of one image, so that what is allowed fits into
-/// that memory. Making an image takes the most, up to 65 bytes a pixel.
+/// that memory. Making one takes up to 70 bytes a pixel (`generate_texture`),
+/// 125 for a `bake_lightmap` with `denoise`.
 const AGENT_IMAGE_PIXELS: u64 = 2048 * 2048;
 /// The same for all images together, [`MAX_PIXELS`] without it.
 const AGENT_PIXELS: u64 = 1 << 24;
@@ -1831,7 +1832,7 @@ fn in_words(p: Past, l: &Limits) -> String {
 
 /// What helps against what [`over`] says.
 fn stop_hint(what: &str) -> &'static str {
-    if what.ends_with("memory") {
+    if what.contains("memory") {
         "nothing was written; make fewer or simpler parts and fewer or smaller images (1024 pixels a side is plenty), or split the model into two recipes"
     } else {
         "nothing was written; use fewer faces, fewer or smaller images and bakes, and fewer steps, or split the model into two recipes"
@@ -1868,7 +1869,7 @@ impl Watch {
         if wall {
             wall::small_steps();
             wall::answer(Some(stopped(
-                "the recipe takes more than there is of memory".into(),
+                "the recipe takes more memory than this process may use".into(),
             )));
         }
         let no_time = stopped(in_words(Past::Time, &limits));
@@ -2265,7 +2266,7 @@ mod tests {
     fn an_animals_coat_is_counted_and_its_species_kept() {
         assert_eq!(texture_work(&json!({"op":"animal"}), 1), (1 << 20, 0));
         let herd = vec![json!({"op":"animal"}); 33];
-        let e = refuse_work(&herd).unwrap_err();
+        let e = refuse_work(&herd, false).unwrap_err();
         assert_eq!(
             (e.code.as_str(), &e.body["failed_index"]),
             ("too_much_work", &json!(32))
@@ -2276,7 +2277,7 @@ mod tests {
         assert_eq!(texture_work(&json!({"op":"vehicle"}), 1), (car, 0));
         // Neither has a smaller picture to ask for: the way out is a copy.
         for op in ["vehicle", "animal"] {
-            let e = refuse_work(&vec![json!({"op": op}); 33]).unwrap_err();
+            let e = refuse_work(&vec![json!({"op": op}); 33], false).unwrap_err();
             let hint = e.hint.unwrap_or_default();
             assert!(
                 hint.contains("\"op\":\"duplicate\"") && !hint.contains("smaller"),
@@ -2330,7 +2331,7 @@ mod tests {
                 assert_eq!(parent(&copy), parent(n).map(|p| p + "_2"), "{n}");
             }
         }
-        let e = refuse_work(&[json!({"op":"generate_texture","size":8192})]).unwrap_err();
+        let e = refuse_work(&[json!({"op":"generate_texture","size":8192})], false).unwrap_err();
         assert!(e.hint.unwrap_or_default().contains("smaller images"));
         // Whatever a fix tries, a dog stays a dog, and only what can help
         // is tried.
@@ -3444,6 +3445,7 @@ mod tests {
             "list_checkpoints",
             "session",
             "resend the whole batch",
+            "\"path\":",
         ];
         if agent {
             no.extend(["--", "meshforge ops", "load_image, then", "base64"]);
@@ -3566,6 +3568,17 @@ mod tests {
                 "",
                 json!([cube, {"op":"set_material","object":"a","name":"m","base_color_texture":{"image":"i"}}]),
             ),
+            // With --agent the bytes themselves are refused, before that.
+            (
+                "invalid_argument",
+                "data",
+                json!([{"op":"load_image","name":"i","data":"AAAA"}]),
+            ),
+            (
+                "invalid_argument",
+                "data",
+                json!([{"op":"load_font","name":"f","data":"AAAA"}]),
+            ),
             (
                 "too_much_work",
                 "",
@@ -3585,6 +3598,10 @@ mod tests {
                     .unwrap_or_else(|| panic!("{c} was made"));
                 let e = for_the_writer(e, agent);
                 println!("{agent} {c}\n  {}\n  {:?}", e.message, e.hint);
+                let code = match field {
+                    "data" if agent => "raw_data",
+                    _ => code,
+                };
                 assert_eq!(e.code, code, "{c}: {}", e.message);
                 if !field.is_empty() {
                     assert_eq!(e.fields["field"], field, "{c}");

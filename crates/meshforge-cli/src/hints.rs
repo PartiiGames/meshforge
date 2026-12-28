@@ -147,6 +147,9 @@ pub fn in_recipe(text: &str) -> String {
         (" (the CLI also takes \"path\")", ""),
         (", or \"path\" with the CLI", ""),
         ("data (base64) or path", "data (base64)"),
+        // Examples.
+        ("\"path\":\"textures/wood.png\"", "\"data\":\"BASE64\""),
+        ("\"path\":\"fonts/MyFont.ttf\"", "\"data\":\"BASE64\""),
         (
             "{\"op\":\"query\"} lists skeletons",
             "a skeleton is called by the \"name\" in the command that made it",
