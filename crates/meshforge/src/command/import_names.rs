@@ -4,8 +4,9 @@
 //! mesh and in whatever order they are written. Only a name that is taken
 //! changes (`name.1`): one the session has, or a repeated one, which the
 //! first keeps. The order: nodes with a mesh, as in the file; meshes no node
-//! has; all other nodes, parents first. Nodes without a name take what is
-//! left: `node5`, or with a mesh of their own that mesh's name.
+//! has; all other nodes (sets that are not their mesh's object too), parents
+//! first. Nodes without a name take what is left: `node5`, or with a mesh of
+//! their own that mesh's name.
 //!
 //! A file in which no nodes share a mesh gets the names 0.7.0 gave it, but
 //! for the exceptions in the changelog of 0.8.0.
@@ -102,6 +103,7 @@ impl Session {
             let (n, file) = (&tree.nodes[k], from.tree[k]);
             let mut own = or(&n.name, "node");
             let mut alone = tree.nodes.len() == 1;
+            let mut place = if from.mesh[file] { file } else { OTHERS };
             match n.content {
                 NodeContent::Object(o) => {
                     let first = from.objects[o] == Some(file);
@@ -119,28 +121,46 @@ impl Session {
                     let first = from.objects[o] == Some(file);
                     if first && full(&own, alone) == full(&or(&scene[o].name, "object"), one) {
                         out.holder[o] = Some(k);
+                    } else {
+                        place = OTHERS;
                     }
                 }
                 _ => {}
             }
-            let place = if from.mesh[file] { file } else { OTHERS };
-            asks.push((place, For::Node(k), full(&own, alone), alone || named(file)));
+            let given = named(file) || alone && prefix.is_some();
+            asks.push((place, For::Node(k), full(&own, alone), given));
             out.exact |= one && alone;
         }
         // Meshes without a node in the tree. (Where the nodes with one are
-        // objects of their own, its name is only needed on the way.)
+        // objects of their own, its name is only needed on the way. That of a
+        // mesh only one set has is asked for in the file's order all the
+        // same, as in 0.7.0: nodes without a name get the numbers they had.)
+        let mut lone = vec![false; scene.len()];
+        for n in &tree.nodes {
+            if let NodeContent::Instances { object, .. } = n.content {
+                lone[object] = uses[object] == 2;
+            }
+        }
         let mut gone = Vec::new();
         for (o, x) in scene
             .iter()
             .enumerate()
             .filter(|(o, _)| out.holder[*o].is_none())
         {
-            let alone = one && uses[o] == 0;
+            let alone = one && (uses[o] == 0 || lone[o]);
             let name = full(&or(&x.name, "object"), alone);
             if uses[o] == 0 {
-                let own = from.objects[o].is_none_or(named);
-                asks.push((from.objects[o].unwrap_or(UNUSED), For::Object(o), name, own));
+                let given = from.called[o] || alone && prefix.is_some();
+                asks.push((
+                    from.objects[o].unwrap_or(UNUSED),
+                    For::Object(o),
+                    name,
+                    given,
+                ));
                 out.exact |= alone;
+            } else if lone[o] {
+                let place = from.objects[o].unwrap_or(UNUSED);
+                asks.push((place, For::Object(o), name, false));
             } else {
                 gone.push((For::Object(o), name));
             }

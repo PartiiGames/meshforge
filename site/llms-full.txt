@@ -3154,7 +3154,8 @@ skin a skeleton. `name` names a single object, or prefixes several
 (`name/node`); default: the node names.
 A name that is taken gets a number (`wheel.1`): one the session has, or one
 several nodes have, which the first in the file keeps (nodes with a mesh come
-first, then meshes no node has, then the other nodes, parents first). `created_objects` lists what they are called.
+first, then meshes no node has, then the other nodes and some instance sets,
+parents first). `created_objects` lists what they are called.
 
 A file with a node tree (parents above its meshes, empties, cameras,
 `KHR_lights_punctual` lights, or `EXT_mesh_gpu_instancing`) keeps it: see

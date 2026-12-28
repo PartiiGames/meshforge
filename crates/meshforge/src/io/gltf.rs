@@ -2250,6 +2250,7 @@ impl<'a> Ctx<'a> {
         let mut stats = Vec::new();
         let mut warnings = Vec::new();
         let mut made_by = Vec::new();
+        let mut called = Vec::new();
         let mut sharing = keep_tree.then(|| self.sharing());
         let moving = nodes::moving(self.doc);
         for (node, mi) in instances {
@@ -2310,6 +2311,8 @@ impl<'a> Ctx<'a> {
                 }
             }
             made_by.push(node);
+            let named = node.map_or(&meshes[mi], |n| &nodes[n]).get("name").and_then(Value::as_str);
+            called.push(named.is_some_and(|n| !n.is_empty()));
             scene.objects.push(Object {
                 name,
                 mesh,
@@ -2337,7 +2340,7 @@ impl<'a> Ctx<'a> {
             .map(|n| n.get("name").and_then(Value::as_str).is_some_and(|n| !n.is_empty()))
             .collect();
         let mesh = nodes.iter().map(|n| n.get("mesh").is_some()).collect();
-        let from = nodes::FileNodes { objects: made_by, tree: tree_nodes, named, mesh };
+        let from = nodes::FileNodes { objects: made_by, called, tree: tree_nodes, named, mesh };
         Ok((NodeImport { scene, stats, warnings, tree }, from))
     }
 
