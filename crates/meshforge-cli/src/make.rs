@@ -1303,10 +1303,16 @@ fn nothing_made(e: CliError, s: &Session) -> CliError {
     if e.code != "export" {
         return e;
     }
-    e.hint(if s.objects().iter().any(|o| o.hidden) {
-        "every object is hidden: leave out set_visibility, or show one with {\"op\":\"set_visibility\",\"object\":\"NAME\",\"hidden\":false}"
+    let hidden = s.objects().iter().any(|o| o.hidden);
+    let what = if hidden {
+        "every object the recipe makes is hidden"
     } else {
-        "the recipe makes no object: add a command that does, such as {\"op\":\"create_primitive\",\"kind\":\"cube\",\"name\":\"box\"}"
+        "the recipe makes no object"
+    };
+    CliError::command("export", what).hint(if hidden {
+        "leave out set_visibility, or show one with {\"op\":\"set_visibility\",\"object\":\"NAME\",\"hidden\":false}"
+    } else {
+        "add a command that does, such as {\"op\":\"create_primitive\",\"kind\":\"cube\",\"name\":\"box\"}"
     })
 }
 
@@ -1331,6 +1337,16 @@ fn for_the_writer(mut e: CliError, agent: bool) -> CliError {
         hint
     });
     e
+}
+
+/// The same for the warnings of a model that was made.
+fn warnings_for_the_writer(mut warnings: Vec<Value>) -> Vec<Value> {
+    for w in &mut warnings {
+        if let Some(t) = w.as_str() {
+            *w = json!(in_recipe(t));
+        }
+    }
+    warnings
 }
 
 /// Builds and checks a recipe. `r` keeps the commands as they ran.
@@ -1375,12 +1391,7 @@ fn assemble(r: &mut Recipe) -> CliResult<Made> {
     reply["name"] = json!(r.name);
     if let Some(w) = reply["warnings"].as_array_mut() {
         warnings.append(w);
-        for x in &mut warnings {
-            if let Some(t) = x.as_str() {
-                *x = json!(in_recipe(t));
-            }
-        }
-        *w = warnings;
+        *w = warnings_for_the_writer(warnings);
     }
     Ok(Made {
         session,
@@ -3197,7 +3208,7 @@ mod tests {
             for c in [json!({"op": op, "path": "stolen"}), json!({"op": op})] {
                 let c = json!([block("a", json!(0.5), json!([0, 0.25, 0])), c]);
                 let mut r = parse(json!({ "commands": c })).unwrap();
-                let e = build(&mut r, &mut Vec::new()).err().expect(op);
+                let e = build(&mut r, &mut Vec::new()).map(|_| ()).expect_err(op);
                 assert_eq!((e.exit.code(), &e.code[..]), (1, "file_access"), "{op}");
                 assert_eq!(e.body["failed_index"], 1, "{op}");
                 assert!(
@@ -3266,14 +3277,17 @@ mod tests {
             "set_limits",
             "max_faces",
             "max_total_faces",
-            "--",
+            "--max",
+            "--in ",
+            "--object",
+            "include_hidden",
             "\"op\":\"query\"",
             "list_checkpoints",
             "session",
             "resend the whole batch",
         ];
         if agent {
-            no.extend(["meshforge ops", "load_image, then", "base64"]);
+            no.extend(["--", "meshforge ops", "load_image, then", "base64"]);
         }
         let body = Value::Object((*e.body).clone()).to_string();
         for w in no {
@@ -3436,18 +3450,17 @@ mod tests {
     /// Warnings of a model that was made, too.
     #[test]
     fn warnings_are_for_whoever_writes_the_recipe() {
-        let c = json!([block("a", json!(0.5), json!([0, 0.25, 0])), red("a"),
-            {"op":"add_modifier","object":"a","modifier":{"type":"subsurf","levels":2}},
-            {"op":"add_modifier","object":"a","modifier":{"type":"array","count":5000,"offset":[1,0,0]}}]);
-        let mut r = parse(json!({ "commands": c })).unwrap();
-        match assemble(&mut r) {
-            Ok(m) => {
-                let w = m.reply["warnings"].to_string();
-                assert!(w.contains("passed its input through"), "{w}");
-                assert!(!w.contains("set_limits") && !w.contains("max_faces"), "{w}");
-            }
-            Err(e) => followable(&for_the_writer(e, false), false, "modifiers"),
-        }
+        let w = warnings_for_the_writer(vec![
+            json!("the array modifier would make 9 faces, over max_faces 5; it passed its input through (lower this modifier's count, or raise max_faces with set_limits)"),
+            json!("as it is"),
+        ]);
+        assert_eq!(
+            w,
+            [
+                json!("the array modifier would make 9 faces, over the limit per object 5; it passed its input through (lower this modifier's count)"),
+                json!("as it is"),
+            ]
+        );
     }
 
     /// `--agent`: budgets by name, and no bytes.

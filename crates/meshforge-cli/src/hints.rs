@@ -138,6 +138,10 @@ pub fn in_recipe(text: &str) -> String {
         ("bring the session to", "bring the model to"),
         ("the session now has", "the model now has"),
         ("; checkpoints live only as long as the session", ""),
+        (
+            "like {\"op\":\"query\"}",
+            "like {\"op\":\"create_primitive\",\"kind\":\"cube\"}",
+        ),
         (" (the CLI also takes \"path\")", ""),
         (", or \"path\" with the CLI", ""),
         ("data (base64) or path", "data (base64)"),
