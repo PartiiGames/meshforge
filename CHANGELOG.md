@@ -25,9 +25,11 @@ For game code written against rc.1, the short upgrade guide is
   runs into a hole the mesh already had is still left open, but now it is
   counted and warned about too (`loops_into_holes`). A sharp edge at a
   copied vertex is no longer reported as dropped. Limits: a cap that
-  cannot be checked, because its outline is very long (tens of thousands
-  of vertices) or has edges closer together than rounding, is made with a
-  warning (`unchecked_caps`); separate loops are not checked against each
+  cannot be checked, because the cut has more than about 10,000 vertices in
+  concave outlines (all loops together) or edges closer together than
+  rounding, is made with a warning (`unchecked_caps`); rounding grows with
+  the largest coordinate, so a tiny shape far from the origin (0.02 wide at
+  height 10,000, say) can overlap itself unnoticed; separate loops are not checked against each
   other, so parts that overlap still get overlapping caps; and with
   `threshold` 0 a plane through existing vertices can still leave loops
   open or faces unsplit, with a warning. The check costs time, most
@@ -35,7 +37,9 @@ For game code written against rc.1, the short upgrade guide is
   about 1.2 ms instead of 0.1 ms, one of 8,000 vertices 64-70 ms instead of
   0.9 ms. With a convex cap a cut takes about 10 % longer, and a sphere of
   131,072 faces cut with a cap of 612 vertices about 20 % (6.0 ms instead
-  of 5.2 ms).
+  of 5.2 ms). Where cut loops share a vertex, `bisect` works on a second
+  copy of the mesh for a moment, which adds the size of the mesh to its
+  peak memory.
   `BisectResult` has two new public fields, `loops_into_holes` and
   `unchecked_caps` (breaking for struct literals). The `fill` command is
   unchanged.

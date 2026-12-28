@@ -1039,9 +1039,15 @@ fn long_concave_outlines_fill_and_are_checked_up_to_a_limit() {
         }
         o
     };
-    let (_, r) = cut_prism(&gear(2000));
-    assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 0));
-    // Too long to check: still filled, and it says so.
+    for n in [2000, 8000] {
+        let (_, r) = cut_prism(&gear(n));
+        assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 0));
+    }
+    // Too long to check, a gear as well as a comb: still filled, and it
+    // says so.
+    let (_, r) = cut_prism(&gear(40_000));
+    assert_eq!((r.fill_faces.len(), r.unchecked_caps), (1, 1));
+    assert_eq!(r.unfilled_loops, 0);
     let mut comb = vec![[0.0, 0.0], [1.0, 0.0]];
     comb.extend((0..20_000).map(|k| [1.0 - k as f32 / 2e4, if k % 2 == 0 { 1.0 } else { 0.1 }]));
     let (_, r) = cut_prism(&comb);
@@ -1143,13 +1149,20 @@ fn holes_that_fold_or_meet_leave_the_cap_open() {
     assert_eq!(cut(two(-3.0, 1.0)), (0, false, 0));
 }
 
-/// Walls hanging down from `outline`, whose equal points are one vertex,
-/// and its loops for `fill_loops`. `None` if no mesh can have them.
-fn walls(outline: &[[f32; 2]]) -> Option<(Mesh, Vec<Vec<VertId>>)> {
-    let n = outline.len() as u32;
+/// Walls hanging down from `outlines`, whose equal points are one vertex,
+/// and their loops for `fill_loops`. `None` if no mesh can have them.
+fn walls(outlines: &[&[[f32; 2]]]) -> Option<(Mesh, Vec<Vec<VertId>>)> {
+    let outline = outlines.concat();
+    // The point after each one, on its own outline.
+    let mut next: Vec<u32> = Vec::new();
+    for o in outlines {
+        let first = next.len() as u32;
+        next.extend((1..o.len() as u32).map(|i| first + i));
+        next.push(first);
+    }
     let mut p: Vec<Point3> = Vec::new();
     let mut top: Vec<u32> = Vec::new();
-    for q in outline {
+    for q in &outline {
         let q = [q[0], q[1], 1.0];
         let k = p.iter().position(|x| *x == q).unwrap_or_else(|| {
             p.push(q);
@@ -1159,8 +1172,8 @@ fn walls(outline: &[[f32; 2]]) -> Option<(Mesh, Vec<Vec<VertId>>)> {
     }
     let k = p.len() as u32;
     p.extend(outline.iter().map(|q| [q[0], q[1], 0.0]));
-    let f: Vec<Vec<u32>> = (0..n)
-        .map(|i| (i, (i + 1) % n))
+    let f: Vec<Vec<u32>> = (0u32..)
+        .zip(next)
         .map(|(i, j)| vec![top[j as usize], top[i as usize], k + i, k + j])
         .collect();
     let mut m = Mesh::from_polygons(&p, &f).ok()?;
@@ -1231,7 +1244,7 @@ fn a_loop_split_at_a_shared_vertex_does_not_become_two_caps_on_each_other() {
         [0.0, 4.0],
     ];
     for (o, faces) in [(twice(2.0), 0), (twice(-2.0), 2), (across, 0)] {
-        let (mut m, loops) = walls(&o).unwrap();
+        let (mut m, loops) = walls(&[&o]).unwrap();
         let r = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
         m.validate().unwrap();
         assert_eq!(r.faces.len(), faces, "{o:?}");
@@ -1309,10 +1322,24 @@ const SPIKE_AT_A_CORNER: [[f32; 2]; 10] = [
 fn a_spike_without_width_at_a_shared_vertex_does_not_keep_the_cap_open() {
     use crate::ops::fill_loops::fill_loops;
     let _limit = TimeLimit::new("spike", 60);
-    let (mut m, loops) = walls(&SPIKE_AT_A_CORNER).unwrap();
+    let (mut m, loops) = walls(&[&SPIKE_AT_A_CORNER]).unwrap();
+    let alone = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
+    m.validate().unwrap();
+    assert_eq!(alone.unfilled, 0, "{alone:?}");
+    // Nor when another part of the mesh has a loop that can't be filled.
+    let crossed = [[20.0, 0.0], [24.0, 3.0], [24.0, 0.0], [20.0, 4.0]];
+    let (mut m, loops) = walls(&[&SPIKE_AT_A_CORNER, &crossed]).unwrap();
     let r = fill_loops(&mut m, &loops, [0.0, 0.0, 1.0]);
     m.validate().unwrap();
-    assert_eq!(r.unfilled, 0, "{r:?}");
+    assert_eq!((r.unfilled, r.unchecked), (1, 0), "{r:?}");
+    assert_eq!(r.faces.len(), alone.faces.len());
+    let open: Vec<f32> = (m.boundary_loops().iter().flatten())
+        .map(|&h| m.position(m.from_vertex(h)))
+        .filter(|p| p[2] == 1.0)
+        .map(|p| p[0])
+        .collect();
+    assert_eq!(open.len(), 4, "only the crossed outline");
+    assert!(open.iter().all(|&x| x >= 20.0));
 }
 
 /// Of the cap `faces`: twice the area lying on other parts, and twice the
@@ -1363,24 +1390,27 @@ fn by_joined_loops(m: &Mesh, faces: &[FaceId], loops: &[Vec<VertId>]) -> Vec<Vec
 }
 
 #[test]
-fn a_saddle_in_the_plane_gets_a_cap_on_each_side_of_its_vertex() {
-    // Two squares that meet at the origin, passed one after the other.
+fn a_saddle_in_the_plane_gets_a_cap_for_each_corner_at_its_vertex() {
+    // Three triangles that meet at the origin, one after the other: the
+    // walls above can join their corners in two ways.
     let o = [
         [0.0, 0.0],
         [2.0, 0.0],
-        [2.0, 2.0],
-        [0.0, 2.0],
+        [2.0, 1.0],
         [0.0, 0.0],
-        [-2.0, 0.0],
-        [-2.0, -2.0],
-        [0.0, -2.0],
+        [-1.0, 2.0],
+        [-2.0, 1.0],
+        [0.0, 0.0],
+        [-1.0, -2.0],
+        [1.0, -2.0],
     ];
+    assert_ne!(saddle(&o, false), saddle(&o, true));
     for other_way in [false, true] {
         let mut m = saddle(&o, other_way).unwrap();
         let c = opts(true, false, true);
         let r = bisect(&mut m, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], &c).unwrap();
         m.validate().unwrap();
-        assert_eq!((r.unfilled_loops, r.fill_faces.len()), (0, 2));
+        assert_eq!((r.unfilled_loops, r.fill_faces.len()), (0, 3));
         // The walls below hang together at the edges going down from the
         // vertex, so it stays one part, open only at the bottom.
         assert_eq!((m.shells().len(), m.boundary_loops().len()), (1, 1));
@@ -1489,7 +1519,7 @@ fn outline_soak() {
                 if let Some(m) = saddle(&o, i % 2 == 0) {
                     cases.push(("saddle", m, None));
                 }
-                if let Some((m, loops)) = walls(&o) {
+                if let Some((m, loops)) = walls(&[&o]) {
                     let left: usize = loops.iter().map(Vec::len).sum();
                     let way = if left == o.len() {
                         "one vertex"

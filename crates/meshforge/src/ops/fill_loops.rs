@@ -21,7 +21,7 @@
 
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, normalize, Point3, Vec3};
-use crate::mesh::{Mesh, NONE};
+use crate::mesh::{Mesh, DEAD, NONE};
 use crate::text::geom::{self, Work, IP};
 
 /// What [`fill_loops`] did.
@@ -419,10 +419,16 @@ pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Ve
     }
     // Edges on top of each other at a shared vertex (a wall folded flat, as
     // thin as nothing) do not tell which way in belongs to which way out:
-    // the loops as the mesh has them may fill where these do not.
+    // the loops as the mesh has them may fill where these do not. Whichever
+    // leaves fewer edges open is kept: another part of the mesh may have a
+    // loop that fills neither way.
     let sep = Separated::new(loops.to_vec(), Vec::new(), &shared, |v| v);
     let other = fill_separated(&mut as_is, loops, Some(&sep), fill_normal, style);
-    if other.unfilled == 0 {
+    let open = |m: &Mesh| {
+        let open = m.he.iter().filter(|h| h.from != DEAD && h.face == NONE);
+        open.count()
+    };
+    if open(&as_is) < open(mesh) {
         *mesh = as_is;
         return other;
     }

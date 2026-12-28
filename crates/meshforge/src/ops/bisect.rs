@@ -84,9 +84,12 @@ pub struct BisectResult {
     /// Of `unfilled_loops`, those left open because they run along the edge
     /// of a hole the mesh already had, or leave the plane.
     pub loops_into_holes: usize,
-    /// Caps made without finding out whether they fold: their outlines are
-    /// too long to check, or have edges so close together that rounding
-    /// hides which side is inside.
+    /// Caps made without finding out whether they fold: the cut's concave
+    /// outlines are too long to check (more than about 10,000 vertices, all
+    /// loops together), or have edges so close together that rounding hides
+    /// which side is inside. What counts as rounding grows with the largest
+    /// coordinate: a shape 0.02 wide at height 10,000 can overlap itself
+    /// without being noticed or counted here.
     pub unchecked_caps: usize,
 }
 
