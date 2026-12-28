@@ -265,7 +265,8 @@ fn sessions_of_060_open_and_are_what_they_were() {
 #[test]
 fn sessions_of_060_open_again_after_this_version_saved_them() {
     let d = tmpdir("again");
-    let add = r#"{"op":"create_primitive","kind":"cube","name":"added now"}"#;
+    // (No faces: one of the files is near its face limit.)
+    let add = r#"{"op":"create_skeleton","name":"added now","joints":[{"name":"j","head":[0,0,0]}]}"#;
     let mut bad = Vec::new();
     for (name, mut was) in expected() {
         let file = format!("{name}.mfs");
@@ -286,7 +287,7 @@ fn sessions_of_060_open_again_after_this_version_saved_them() {
         if saved["log"].as_array().unwrap().len() != n + 2 || saved["log_060"] != json!(n) {
             bad.push(format!("{name}: log_060 {} of {n}", saved["log_060"]));
         }
-        // The added object is there to redo.
+        // The added skeleton is there to redo.
         was["session"]["redo"] = json!(1);
         match check(&d, &file, &was) {
             Err(e) => bad.push(format!("{name}: {e}")),
