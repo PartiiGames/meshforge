@@ -248,6 +248,8 @@ For game code written against rc.1, the short upgrade guide is
   Commands sent as JSON are not affected.
 - A `triangulate` over its work limit suggests `bisect`; it named a command
   that does not exist.
+- Builds with the `gpu` feature: the command schema lists `cloth_simulate`'s
+  `backend`, which the parser already took.
 
 ## [0.6.0] - 2026-12-27
 

@@ -5,6 +5,7 @@ use super::*;
 use crate::io::base64;
 use serde_json::Value;
 
+#[cfg(feature = "boolean")]
 const MANNEQUIN_JSON: &str = include_str!("../../../../testdata/synth/mannequin.json");
 const MANNEQUIN_OBJ: &str = include_str!("../../../../testdata/synth/mannequin.obj");
 
@@ -466,6 +467,7 @@ const FIT_POS_FNV: &str = "4e9523856822b92a";
 
 /// The committed mannequin is the one the batch builds: closed, valid,
 /// under 10k triangles.
+#[cfg(feature = "boolean")]
 #[test]
 fn mannequin_is_closed_and_regenerates() {
     let mut s = Session::new();

@@ -8,6 +8,7 @@
 #
 #   scripts/check-features.sh          # the matrix (clippy + wasm32 check)
 #   scripts/check-features.sh --test   # also `cargo test --lib` per combination
+#   scripts/check-features.sh --test-only   # only the `cargo test` steps (the daily check; the gate runs clippy)
 #   scripts/check-features.sh --list   # print "lane<TAB>step" for every step, run nothing
 #   scripts/check-features.sh --test --list   # the same, with the test steps (either order)
 #
@@ -18,8 +19,8 @@
 # once per lane), the rest to the least-loaded lane in list order, weighted
 # by step count. The union of all lanes is the full matrix; with --list the
 # assignment can be checked without building anything. Every lane of one
-# matrix must use the same --test flag: --test changes the step weights, so
-# lanes run with and without it would split the combinations differently.
+# matrix must use the same --test / --test-only flag: they change the step
+# weights, so lanes run with and without it would split the combinations differently.
 # A lane that gets no steps (N larger than the number of groups) fails.
 #
 # Run it after adding a feature or a cfg; CI-style, exits non-zero on the
@@ -28,13 +29,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 RUN_TESTS=0
+RUN_CLIPPY=1
 LIST=0
 for arg in "$@"; do
   case "$arg" in
     --test) RUN_TESTS=1 ;;
+    --test-only)
+      RUN_TESTS=1
+      RUN_CLIPPY=0
+      ;;
     --list) LIST=1 ;;
     *)
-      echo "check-features: unknown argument '$arg' (expected --test and/or --list)" >&2
+      echo "check-features: unknown argument '$arg' (expected --test or --test-only, and/or --list)" >&2
       exit 2
       ;;
   esac
@@ -90,6 +96,10 @@ COMBOS=(
 # cloth-gpu) are preloaded on lane N; each other group takes the
 # least-loaded lane (lowest index on ties). Weight = steps in the group.
 group_weight() { # <feats> <kind: mf|wasm|threads>
+  if [ "$RUN_CLIPPY" = 0 ]; then
+    [ "$2" = threads ] && echo 0 || echo 1
+    return
+  fi
   local w=1
   if [ "$2" = mf ]; then [[ "$1" != *rayon* ]] && w=$((w + 1)); fi
   [ "$2" = wasm ] && w=2
@@ -123,6 +133,7 @@ MINE=0 # steps assigned to this lane
 step() {
   local what=$1
   shift
+  [ "$RUN_CLIPPY" = 0 ] && [[ "$what" == *clippy* ]] && return 0
   [ "$GROUP_LANE" = "$LANE" ] && MINE=$((MINE + 1))
   if [ "$LIST" = 1 ]; then
     printf '%s\t%s\n' "$GROUP_LANE" "$what"
