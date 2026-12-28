@@ -281,7 +281,7 @@ pub(crate) fn render_data(
     mesh: &Mesh,
     session: &command::Session,
     normals: Normals,
-    keys: &mut ImageKeys,
+    files: &mut ImageKeys,
 ) -> Result<RenderData, String> {
     let tris = mesh.triangulate();
     let pos = mesh.positions();
@@ -432,7 +432,7 @@ pub(crate) fn render_data(
         indices,
         tri_faces,
         groups,
-        tables: tables(&group_keys, session, keys)?,
+        tables: tables(&group_keys, session, files)?,
     })
 }
 
