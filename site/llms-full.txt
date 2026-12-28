@@ -665,6 +665,7 @@ hint.
 
 ```
 meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)
+meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's recipes
 ```
 
 (since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
@@ -686,8 +687,9 @@ or `animal` with a `species`, with the fields of the `animal` command,
 
 A recipe names no file: `load_image` and `load_font` take base64 `data` only
 (`path` and `uri` are refused, code `file_access`, and so is an imported
-file whose images are outside it), and `export_*` commands
-are skipped with a warning. The only files written are those below. This
+file whose images are outside it), and an `export_*` command is refused
+with the same code (`failed_index` says which; 0.6.0 skipped it): `make`
+writes the model itself. The only files written are those below. This
 is not a sandbox: to run recipes written by strangers, also run `make` as a
 user, or in a container, that can reach nothing it should not.
 
@@ -701,7 +703,29 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
 | time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
-| memory | 2 GB resident (measured on Linux only) |
+| memory | 2 GB resident, 900 MB with `--agent` (measured on Linux only) |
+
+An error's `message` and `hint` speak of what a recipe can change: fewer or
+simpler parts, fewer segments, smaller images, two recipes instead of one.
+They do not name `set_limits` or an option of the command line (only the
+error for a `set_limits` in the recipe does).
+
+`--agent` is for a tool that runs `make` for an AI agent. The files, the
+exit codes and the keys of the result are the same. What differs:
+
+* `budget` is a name (`prop`, `vehicle`, `animal`); limits as an object are
+  refused (code `recipe`, `field` `budget`), and no `fix` suggests them.
+* No bytes of files in the recipe: `load_image`, `load_font`, every
+  `import_*` and any `data:...;base64,...` text are refused (code
+  `raw_data`, with the `field`). `generate_texture` makes images, and
+  `create_text` has a font of its own.
+* The memory limit is 900 MB, so that a tool that ends processes at 1 GB
+  gets the reason (code `too_much_work`) instead of a dead process. It is
+  measured every few milliseconds, so the peak can be somewhat higher.
+* Hints do not refer to `meshforge ops`, which the agent cannot run.
+
+Give the recipe on stdin or in a file the tool wrote, not as an argument:
+an argument that is not JSON is taken for a file name.
 
 `make` has not been checked in the WebAssembly (WASI) build of the CLI, the
 one `npx meshforge` runs. It starts a thread, so it probably does not work
@@ -745,7 +769,8 @@ gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
 change (`lower "panels" to 23 or fewer`) or, when no field helps, a whole
 recipe to send instead, the same model as `commands` with the repair added.
 It is words only when nothing `make` tried works, when it would take more
-than 12 commands, for an `animal` over its budget (its triangles and
+than 12 commands, when no field of the kind can lower what is over its
+limit (nothing is tried then), for an `animal` over its budget (its triangles and
 texture have one size: raise the budget, or send the recipe it gives for a
 simpler one), when simplifying would visibly bend the shapes, or when
 new UVs would move an image that is already on the object. Fixes are tried

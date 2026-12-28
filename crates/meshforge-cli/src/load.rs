@@ -249,7 +249,7 @@ pub fn import_with(session: &mut Session, file: &ModelFile, cmd: &Value) -> CliR
             .hint(format!("give it another name: --in other_name={path}")),
         "budget_exceeded" => {
             let mut e = CliError::command(code, format!("cannot import '{path}': {msg}"))
-                .hint(crate::hints::for_api_error(err, Some(cmd), &Default::default()));
+                .hint(crate::hints::for_api_error(err, Some(cmd), &crate::hints::HintCtx::default()));
             if let Value::Object(m) = err {
                 for (k, v) in m {
                     if k != "message" && k != "code" {

@@ -436,6 +436,7 @@ Examples:
   meshforge make '{\"kind\":\"car\",\"color\":\"blue\"}' -o out
   meshforge make '{\"kind\":\"dog\",\"leg_length\":0.3}' -o out     an animal: walks, and writes creature.json too
   meshforge make lantern.json -o out         {\"name\":\"lantern\",\"commands\":[...]}
+  meshforge make - -o out --agent            a recipe from an AI agent, on stdin
 
 A recipe is {\"kind\":...} with that kind's fields ('meshforge ops asset'; for a car
 'meshforge ops vehicle', for a dog 'meshforge ops animal'), or {\"commands\":[...]}
@@ -453,6 +454,10 @@ recipe is wrong, 2 usage error (then nothing is written).")]
         /// Stop when it takes longer: exit 1, nothing written; while fixes are tried, exit 3, files kept.
         #[arg(long, value_name = "N", default_value_t = make::MAX_SECONDS, value_parser = clap::value_parser!(u64).range(1..=3600))]
         max_seconds: u64,
+        /// For a tool that passes on an agent's recipes: "budget" by name only, no bytes of images, fonts or
+        /// models in the recipe, at most 900 MB of memory (else 2 GB), and errors that speak of the recipe only.
+        #[arg(long)]
+        agent: bool,
     },
     /// Automatic skin weights (bone heat) for a mesh against a skeleton.
     #[command(after_help = "\
@@ -901,7 +906,8 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
             recipe,
             out,
             max_seconds,
-        } => return make::make(&recipe, &out, max_seconds),
+            agent,
+        } => return make::make(&recipe, &out, max_seconds, agent),
         Cmd::Apply {
             commands,
             exprs,

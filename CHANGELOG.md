@@ -29,6 +29,21 @@ For game code written against rc.1, the short upgrade guide is
   have them). The result of
   `make` and `check` has two new keys, `creature` and `files.creature` (null
   for anything else), so its `schema_version` is now 2.
+- **`meshforge make --agent`**, for tools that run `make` for an AI agent:
+  `budget` by name only, no bytes of images, fonts or models in the recipe
+  (new error code `raw_data`), a memory limit of 900 MB with an error that
+  says so (2 GB without the option), and hints that only speak of the recipe.
+- **Behaviour change: an `export_*` command in a recipe of `make` is an
+  error** (`file_access`, with the command's name and `failed_index`; nothing
+  is written). 0.6.0 skipped it with a warning.
+- **`make`: errors and warnings no longer give advice a recipe cannot
+  follow** (`set_limits`, `--max-faces`, `--in`, reading a `query`'s answer).
+  Its search for fixes no longer tries fields that cannot help, so a kind
+  that is over its budget whatever its fields say is answered sooner.
+  Everywhere: a hint for `budget_exceeded` offers to raise the face limits
+  only when faces are what is over (not for hair points, cloth work, shape
+  keys and the like). (Rust: `HintEnv` has three new methods with defaults,
+  `more`, `sees_replies` and `offers`.)
 - **Joint roles in glTF**: `Bone::role` is written to joint nodes as
   `extras.role` and read back. Files without roles are unchanged. (Rust: `Bone` has a new
   public field, `role`; add `role: None` to struct literals.)

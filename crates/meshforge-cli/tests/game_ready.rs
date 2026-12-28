@@ -854,12 +854,31 @@ fn make_reads_and_writes_no_file_a_recipe_names() {
         assert!(j["error"]["hint"].is_string());
         assert!(!d.join("out").exists());
     }
-    // Bytes are fine; an export command writes nothing and says so.
+    // An export command is a mistake, wherever it is, and writes nothing.
+    for (at, op) in [(0, "export_glb"), (1, "export_stl"), (2, "export_obj")] {
+        let mut c = vec![
+            cube("a", [1.0; 3], [0.0, 0.5, 0.0]),
+            cube("b", [1.0; 3], [2.0, 0.5, 0.0]),
+        ];
+        c.insert(at, json!({"op":op,"path":"stolen.glb"}));
+        let r = mf(
+            &d,
+            &["make", &json!({"commands":c}).to_string(), "-o", "out"],
+        );
+        let j = r.json();
+        assert_eq!(
+            (r.code, &j["error"]["code"], &j["failed_index"]),
+            (1, &json!("file_access"), &json!(at)),
+            "{j}"
+        );
+        let m = j["error"]["message"].as_str().unwrap();
+        assert!(m.contains(&format!("command {at} ({op})")), "{m}");
+        assert_eq!(files(&d), ["real.png"]);
+    }
+    // Bytes are fine.
     let mut c = vec![
         cube("a", [1.0; 3], [0.0, 0.5, 0.0]),
         json!({"op":"load_image","name":"i","data":b64(&std::fs::read(d.join("real.png")).unwrap())}),
-        json!({"op":"export_glb","path":"stolen.glb"}),
-        json!({"op":"export_stl","path":"stolen.stl"}),
     ];
     c.extend(finish("a"));
     c.push(
@@ -872,11 +891,68 @@ fn make_reads_and_writes_no_file_a_recipe_names() {
     let j = r.json();
     valid(&j, r.code);
     assert_eq!(r.code, 0, "{j}");
-    assert!(
-        j["warnings"][0].as_str().unwrap().contains("skipped"),
+    assert_eq!(files(&d), ["out", "real.png"]);
+    // Not for an agent.
+    let r = mf(
+        &d,
+        &[
+            "make",
+            "--agent",
+            &json!({"commands":c}).to_string(),
+            "-o",
+            "no",
+        ],
+    );
+    let j = r.json();
+    assert_eq!(
+        (r.code, &j["error"]["code"], &j["error"]["field"]),
+        (1, &json!("raw_data"), &json!("data")),
         "{j}"
     );
+    assert_eq!(j["failed_index"], 1);
     assert_eq!(files(&d), ["out", "real.png"]);
+}
+
+/// `--agent` makes the same files and the same result.
+#[test]
+fn make_for_an_agent() {
+    let d = tmp("agent");
+    for (recipe, code) in [
+        (r#"{"kind":"barrel","budget":"prop"}"#, 0),
+        (r#"{"kind":"barrel","segments":128}"#, 3),
+    ] {
+        let run = |more: &[&str]| {
+            let r = mf(&d, &[&["make", recipe, "-o", "out"], more].concat());
+            assert_eq!(r.code, code, "{}", r.out);
+            valid(&r.json(), code);
+            (r.json(), std::fs::read(d.join("out/barrel.glb")).unwrap())
+        };
+        assert!(run(&[]) == run(&["--agent"]), "{recipe}");
+    }
+    let r = mf(
+        &d,
+        &[
+            "make",
+            "--agent",
+            r#"{"kind":"barrel","budget":{"triangles":9000}}"#,
+            "-o",
+            "no",
+        ],
+    );
+    assert_eq!((r.code, &r.json()["error"]["field"]), (1, &json!("budget")));
+    // Neither text of a refused size names a limit to raise.
+    for more in [&[][..], &["--agent"]] {
+        let big = json!({"commands":[{"op":"create_primitive","kind":"uv_sphere","segments":2000,"rings":2000}]});
+        let r = run_make(&d, &big, more);
+        assert_eq!(
+            (r.code, &r.json()["error"]["code"]),
+            (1, &json!("budget_exceeded"))
+        );
+        for w in ["set_limits", "max_faces", "max-faces"] {
+            assert!(!r.out.contains(w) && !r.err.contains(w), "{w}: {}", r.out);
+        }
+    }
+    assert!(!d.join("no").exists());
 }
 
 fn b64(b: &[u8]) -> String {
@@ -1040,6 +1116,32 @@ fn make_stops_at_its_limits() {
     );
     assert_eq!(std::fs::read(d.join("out/x.glb")).unwrap(), old);
     assert_eq!(files(&d.join("out")).len(), 4);
+}
+
+/// Two images of 4096 pixels a side are within the caps, but not within
+/// 900 MB: our message, not the end of the process by someone else.
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(debug_assertions, ignore = "slow without optimization")]
+fn make_for_an_agent_stops_at_900_mb() {
+    let d = tmp("memory");
+    let mut c = Vec::new();
+    for n in ["a", "b"] {
+        c.push(cube(n, [1.0; 3], [0.0, 0.5, 0.0]));
+        c.push(json!({"op":"generate_texture","name":n,"preset":"wood","size":4096,"object":n}));
+    }
+    let r = run_make(&d, &json!({ "commands": c }), &["--agent"]);
+    let j = r.json();
+    assert_eq!(
+        (r.code, &j["error"]["code"]),
+        (1, &json!("too_much_work")),
+        "{j}"
+    );
+    let m = j["error"]["message"].as_str().unwrap();
+    assert!(m.contains("900 MB of memory"), "{m}");
+    let h = j["error"]["hint"].as_str().unwrap();
+    assert!(h.contains("smaller images"), "{h}");
+    assert_eq!(files(&d), ["r.json"]);
 }
 
 /// Big, but within the limits: made, and failed by its budget.

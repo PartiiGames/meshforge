@@ -9,6 +9,7 @@ use crate::load;
 use crate::render;
 use crate::session_file::SessionFile;
 use crate::{b64, Out};
+use meshforge::command::hints::HintEnv;
 use meshforge::command::{Command, Session};
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -1048,7 +1049,13 @@ pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
     export_with(session, "export_stl", "stl_base64", json!({}))
 }
 
-pub fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool) -> CliError {
+pub fn api_failure(
+    reply: Value,
+    cmds: &Value,
+    lone: bool,
+    ctx: &dyn HintEnv,
+    full: bool,
+) -> CliError {
     let err = reply["error"].clone();
     let code = err["code"].as_str().unwrap_or("error").to_string();
     let api_msg = err["message"]
