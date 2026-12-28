@@ -5443,10 +5443,15 @@ sides is split where it crosses (UVs, colours and skin weights are
 interpolated), and every face across the plane is split along it.
 `clear_inner` deletes the part behind the plane (against the normal),
 `clear_outer` the part in front; with exactly one of them, `"fill":true`
-closes each cut loop with one face (an annulus, where loops nest, is
-triangulated). Fill faces are tagged `cap` and selected. Vertices within
-`threshold` (default 0.0001, Blender's default) of the plane count as on
-it, so a plane through existing vertices splits nothing there.
+closes each cut loop with one face (an annulus, where loops nest, and a
+loop that touches itself, where the plane passes a saddle, are
+triangulated). Where parts of the kept side touch only at one vertex, each
+part gets its own copy of it, so the result stays closed. Fill faces are
+tagged `cap` and selected. Vertices within `threshold` (default 0.0001,
+Blender's default) of the plane count as on it, so a plane through
+existing vertices splits nothing there. `threshold` is a distance in scene
+units, whatever the object's size: lower it for objects smaller than about
+0.01 (a centimetre), where 0.0001 is a visible part of the shape.
 
 ```json
 {"op":"bisect","object":"vase","point":[0,0.4,0],"normal":[0,1,0],"clear_outer":true,"fill":true}
@@ -5457,12 +5462,21 @@ it, so a plane through existing vertices splits nothing there.
 ```
 
 Warnings: a plane that misses the object (nothing changed), `fill`
-without exactly one cleared side (nothing filled), faces too far from flat
-to split, and cut loops that could not be filled.
-Known limits: `bisect` with `fill` can leave a cut loop open when the plane
-passes exactly through existing vertices or lies on flat faces; the reply
-warns when it does. In rare cases the cap can overlap itself, and nothing
-warns about that.
+without exactly one cleared side (nothing filled), faces that could not be
+split (too far from flat, or lying in the plane with threshold 0), and cut
+loops left open: those that could not be filled without folds (the outline
+crosses itself, where the object passes through itself, or lies on top of
+itself), and those that run into a hole the object already had. Faces not
+split and folds in an object that does not pass through itself happen
+mostly with threshold 0 and a plane through existing vertices, where
+rounding decides on which side a vertex falls. A cap that cannot be
+checked for folds, because its concave outlines are too long (from about
+8,000 to 11,000 vertices on, depending on the shape, all loops together)
+or it has edges closer together than rounding, is made with a warning.
+Rounding grows with the largest coordinate, so a tiny shape far from the origin (0.02 wide at height
+10,000, say) can overlap itself unnoticed: move it nearer the origin
+before cutting. Separate loops are not checked against each other: where separate
+parts overlap, so do their caps.
 Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
 outside ±1e9, or a `threshold` outside 0..=1e9.
 
