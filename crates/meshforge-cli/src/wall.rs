@@ -9,9 +9,9 @@
 //! How: a failed allocation returns null to whoever asked. Code that copes
 //! (`try_reserve`, reading a file) goes on as ever; all other code ends in
 //! `handle_alloc_error`, which aborts, and the handler of that signal finds
-//! that this thread's last failure was memory. Rust aborts on a full stack
-//! too; that has an answer of its own. Only on Unix; elsewhere the process
-//! aborts as it always did.
+//! that this thread was refused memory. Rust also aborts on a full stack, or
+//! on a panic that cannot be caught; those share a second answer. Only on
+//! Unix; elsewhere the process aborts as it always did.
 //!
 //! One end has no answer: the main thread's stack grows as it is used, and
 //! where the limit leaves it no room the kernel sends SIGSEGV. So the work
@@ -90,7 +90,7 @@ pub fn on_fixed_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<
     })
 }
 
-pub use sys::{answer, answers, give_up, small_steps, spare, Memory};
+pub use sys::{answer, answers, give_up, panicked, small_steps, spare, Memory};
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -113,14 +113,18 @@ mod sys {
     const SIGABRT: i32 = 6;
 
     pub fn end(out: &[u8], err: &[u8], code: u8) -> ! {
-        for (fd, text) in [(1, out), (2, err)] {
-            // SAFETY: stdout and stderr stay open as long as the process,
-            // and ManuallyDrop keeps this from closing them.
-            let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
-            let _ = f.write_all(text);
-        }
+        say(1, out);
+        say(2, err);
         // SAFETY: takes a number and does not return.
         unsafe { _exit(i32::from(code)) }
+    }
+
+    /// Writes to stdout (1) or stderr (2). Allocates nothing.
+    fn say(fd: i32, text: &[u8]) {
+        // SAFETY: stdout and stderr stay open as long as the process, and
+        // ManuallyDrop keeps this from closing them.
+        let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+        let _ = f.write_all(text);
     }
 
     /// The system's allocator; only what happens at a null is added.
@@ -138,6 +142,8 @@ mod sys {
     static ANSWER: AtomicPtr<[Answer; 2]> = AtomicPtr::new(null_mut());
     /// There has been one.
     static ANSWERS: AtomicBool = AtomicBool::new(false);
+    /// The panics nobody has caught yet, as text; null: none.
+    static PANICS: AtomicPtr<String> = AtomicPtr::new(null_mut());
     /// Memory kept for when there is no other.
     static SPARE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
     const SPARE_LAYOUT: Layout = match Layout::from_size_align(4 << 20, 16) {
@@ -203,7 +209,24 @@ mod sys {
     /// Runs on SIGABRT, on the thread that aborts. Returning lets the abort
     /// go on.
     extern "C" fn aborted(_: i32) {
-        give(usize::from(!REFUSED.try_with(Cell::get).unwrap_or(false)));
+        let refused = REFUSED.try_with(Cell::get).unwrap_or(false);
+        // SAFETY: null, or a box that `panicked` leaked.
+        if let (false, Some(p)) = (refused, unsafe { PANICS.load(Ordering::SeqCst).as_ref() }) {
+            say(2, p.as_bytes());
+        }
+        give(usize::from(!refused));
+    }
+
+    /// Notes a panic, in case it ends in an abort; `None`: all were caught.
+    pub fn panicked(text: Option<&str>) {
+        let new = text.map_or(null_mut(), |t| {
+            // SAFETY: null, or a box that this function leaked.
+            let old = unsafe { PANICS.load(Ordering::SeqCst).as_ref() };
+            let old = old.map_or("", |s| s.as_str());
+            Box::into_raw(Box::new(format!("{old}{t}\n")))
+        });
+        // The old one is leaked: another thread may be reading it.
+        PANICS.store(new, Ordering::SeqCst);
     }
 
     /// From here on the first is given if the process would end for want of
@@ -216,9 +239,13 @@ mod sys {
         if !p.is_null() {
             ANSWERS.store(true, Ordering::SeqCst);
             // SAFETY: `aborted` reads atomics and a thread local, writes to
-            // files and exits. A thread local may allocate when a thread
-            // first uses it (macOS); the threads this is for have set theirs
-            // before they abort.
+            // files and exits. The thread local has no destructor. On Linux
+            // it is part of the thread's own block and reading it is a load.
+            // On macOS a thread's first use of it calls malloc: a thread
+            // that was refused memory has used it, but one whose stack ran
+            // full may not have. If that happened inside malloc, the
+            // handler can hang or abort again there; the time limit then
+            // ends the process, or it ends without a reply.
             unsafe { signal(SIGABRT, aborted) };
         }
     }
@@ -317,6 +344,7 @@ mod sys {
     pub fn answers() -> bool {
         false
     }
+    pub fn panicked(_: Option<&str>) {}
     pub fn spare(_: bool) -> bool {
         true
     }

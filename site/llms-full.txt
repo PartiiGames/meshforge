@@ -746,7 +746,11 @@ exit codes and the keys of the result are the same. What differs:
   measured every few milliseconds, so the peak can be somewhat higher.
 * If the system refuses memory before that (`ulimit -v`, on Unix), the reply
   is an error of the same kind instead of an abort. The work has a stack of
-  8 MB of its own, so that this holds for the stack too. Address space
+  8 MB of its own, so that this holds for the stack too. Most other aborts
+  (a full stack, no memory for a thread, a bug) are answered on Unix as well,
+  with the code `internal` instead of `too_much_work`. An abort before the
+  recipe is read, or while the reply is being written, can still end without
+  a whole reply: a tool should treat that as a failure too. Address space
   (`VmPeak`) is more than memory in use: see that such a limit leaves room.
 * Hints do not refer to `meshforge ops`, which the agent cannot run.
 
@@ -1333,7 +1337,8 @@ hair against Blender Cycles and Blender's hair node groups (method in
   do not fault their arrays in again; a long session stays near its peak
   resident memory. Since 0.5.0: `MESHFORGE_MALLOC_RETAIN=0` keeps glibc's defaults;
   `MESHFORGE_REPORT_RSS=1` prints `rss_end_kib` and `rss_peak_kib` on stderr
-  at exit. See bench-blender/README.md "Allocator".
+  at exit (not for `make --agent`, which ends right after its reply). See
+  bench-blender/README.md "Allocator".
 * Units are metres, Y is up, the front of a model faces +Z.
 
 
