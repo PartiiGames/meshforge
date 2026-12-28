@@ -167,13 +167,14 @@ pub(super) fn wheel(b: &mut Shell, l: &Lay, r: f32, design: u32, detail: Detail)
     let back = if far_away { 0.35 * h } else { -0.12 * h };
     // Far away the wall has the mean colour of what is left out between the
     // spokes: brake disc, dish and the dark behind them.
-    let wall = if detail == Detail::Far { [0.11, 0.115, 0.125] } else { BLACK };
+    let wall = if far_away { [0.11, 0.115, 0.125] } else { BLACK };
     plate(b, 0.73 * r, -0.6 * h, back, step(14, 8, 6), trim("rim", wall));
     if near {
         plate(b, 0.46 * r, -0.2 * h, 0.08 * h, 16, metal("brake", STEEL));
     }
     // Hub and spokes.
-    plate(b, 0.135 * r, -0.25 * h, 0.66 * h, step(10, 6, 4), metal("rim", ALLOY));
+    let round = if detail == Detail::Least { 3 } else { step(10, 6, 4) };
+    plate(b, 0.135 * r, -0.25 * h, 0.66 * h, round, metal("rim", ALLOY));
     if near {
         plate(b, 0.075 * r, 0.5 * h, 0.72 * h, 8, trim("rim", BLACK));
     }

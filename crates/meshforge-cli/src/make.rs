@@ -2631,7 +2631,12 @@ mod tests {
         let mut s = import(&matte(glb), "m").unwrap();
         let all: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
         // What has a parent turns with it.
-        let top = |n: &&String| s.object(n).unwrap().node().is_none_or(|n| n.parent.is_none());
+        let top = |n: &&String| {
+            s.object(n)
+                .unwrap()
+                .node()
+                .is_none_or(|n| n.parent.is_none())
+        };
         let top: Vec<String> = all.iter().filter(top).cloned().collect();
         (0..8)
             .map(|_| {
