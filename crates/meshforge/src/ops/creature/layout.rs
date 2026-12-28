@@ -361,8 +361,8 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             let c: Vec3 = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
             head.to_body([c[0], c[1] + drop, c[2]])
         };
-        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.002, 0.74), (1.0, 0.0, 0.30)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
-        prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.045 * hs, true));
+        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.002, 0.74), (1.0, 0.0, 0.18)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
+        prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.030 * hs, true));
     }
     let nose = prims.len();
     let nc = [h.nose.0[0], h.nose.0[1], stretch(h.nose.0[2])];
@@ -411,7 +411,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let thick = match (shape == EarShape::Floppy, old) {
         (true, true) => 0.0150,
         (false, true) => 0.0155,
-        (true, false) => 0.0135,
+        (true, false) => 0.0120,
         (false, false) => 0.0160,
     };
     let (ear_st, side, ear_tip): (Vec<Station>, Vec3, Vec3) = {
@@ -422,18 +422,18 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 // A soft triangle: broad where it folds over, narrow at the
                 // tip, which comes forward beside the cheek.
                 vec![
-                    ([b[0] - 0.036, b[1] - 0.030, b[2] - 0.022], 0.60, 1.45),
+                    ([b[0] - 0.036, b[1] - 0.030, b[2] - 0.020], 0.62, 1.45),
                     ([b[0] - 0.008, b[1] + 0.004, b[2] - 0.008], 0.88, 1.35),
-                    ([b[0] + 0.022, b[1] + 0.012, b[2] + 0.008], 1.04, 1.22),
-                    ([b[0] + 0.047, b[1] - 0.008 - 0.06 * el, b[2] + 0.021], 1.08, 1.08),
-                    ([b[0] + 0.061, b[1] - 0.012 - 0.34 * el, b[2] + 0.029], 1.00, 1.00),
-                    ([b[0] + 0.066, b[1] - 0.012 - 0.62 * el, b[2] + 0.035], 0.80, 0.95),
-                    ([b[0] + 0.065, b[1] - 0.012 - 0.86 * el, b[2] + 0.039], 0.50, 0.92),
-                    ([b[0] + 0.062, b[1] - 0.012 - 1.00 * el, b[2] + 0.041], 0.24, 0.90),
+                    ([b[0] + 0.022, b[1] + 0.012, b[2] + 0.004], 1.04, 1.22),
+                    ([b[0] + 0.047, b[1] - 0.008 - 0.06 * el, b[2] + 0.013], 1.08, 1.05),
+                    ([b[0] + 0.064, b[1] - 0.012 - 0.34 * el, b[2] + 0.020], 1.02, 0.95),
+                    ([b[0] + 0.071, b[1] - 0.012 - 0.62 * el, b[2] + 0.027], 0.80, 0.95),
+                    ([b[0] + 0.070, b[1] - 0.012 - 0.86 * el, b[2] + 0.033], 0.50, 0.92),
+                    ([b[0] + 0.066, b[1] - 0.012 - 1.00 * el, b[2] + 0.036], 0.24, 0.90),
                 ],
                 // Square to the way it leaves the skull, so that the fold is
                 // one clean roll.
-                head.dir(normalize([-0.55, 0.0, 1.0])),
+                head.dir(normalize([-0.36, 0.0, 1.0])),
             ),
             EarShape::Floppy => (
                 // Up out of the skull, over a round fold, and down beside
@@ -459,7 +459,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 } else {
                     [0.80, 1.0, 1.05, 0.92, 0.55]
                 };
-                let w = if old || shape == EarShape::Round { w } else { [0.80, 0.98, 0.82, 0.50, 0.14] };
+                let w = if old || shape == EarShape::Round { w } else { [1.02, 1.00, 0.80, 0.48, 0.14] };
                 let at = [-0.22f32, 0.10, 0.45, 0.75, 1.0];
                 (
                     (0..5)

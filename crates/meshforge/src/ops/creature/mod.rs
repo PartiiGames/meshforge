@@ -182,7 +182,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     // Skin, simplified with the face magnified, back on the exact surface.
     let soup = field::extract(&l.field, CELL);
     let (pos, tris) = largest_piece(soup.pos, soup.tris);
-    let lens = Lens::new(&l, 1.75);
+    let lens = Lens::new(&l, if l.old { 1.75 } else { 2.1 });
     let warped: Vec<Vec3> = pos.iter().map(|&p| lens.apply(p)).collect();
     let flat: Vec<u32> = tris.iter().flatten().copied().collect();
     let mut m = Mesh::from_triangles(&warped, &flat).map_err(|e| bad("skin", e))?;
