@@ -13,6 +13,13 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Added
+
+- `Command::from_json(&serde_json::Value)` reads a command from JSON in
+  memory without serde's buffered copy: the same values, refusals and error
+  texts as `Deserialize`, which stays as it was. Only numbers differ, and only
+  if another crate turns on serde_json's `arbitrary_precision` (see its docs).
+
 ### Changed
 
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
@@ -24,11 +31,20 @@ For game code written against rc.1, the short upgrade guide is
   version 2 the default `coat2` goes by `pattern`.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.
+- **A smaller program: commands are read straight from the JSON** instead of
+  through serde's buffered copy of it. What is accepted, what is refused and
+  every error text stay the same, and saved sessions open as before. A Rust
+  program gets the smaller size too (about 2.7 MB) if it reads its commands through
+  `Session` or `Command::from_json` and not through `Deserialize`.
 - **A smaller program: the sparse solver no longer brings faer's dense
   kernels along**, about 3 MB that weights and UV unwrapping never ran. Their
   results are the same bits, and the public `LltAnalysis::new` still lets
   faer choose. `scripts/size-check.sh`, part of the release check, fails if
-  the kernels come back or the program outgrows its limit.
+  the kernels come back or the program outgrows its limit, and the release
+  check has a limit for the full browser wasm as well.
+- NOTICE carries the licence of the AMD ordering inside faer and the notices
+  inside libm, and `scripts/licenses.mjs` now fails on a licence file in a
+  dependency that neither its Cargo.toml nor NOTICE names.
 - **Session files (`.mfs`) are format 2** once they hold a command of this
   version, with a new field `log_070`; meshforge 0.7.0 and older refuse them.
   Files of 0.6.0 and 0.7.0 open as they were, and each command in them keeps

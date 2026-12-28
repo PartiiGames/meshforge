@@ -11,6 +11,8 @@ pub use super::texture_cmd::{
     TextureSlot, WrapArg,
 };
 
+crate::wire::tagged_enum! {
+tag = "op", remote = "Command", cfg(feature = "command");
 /// One command. Serialized with an `"op"` tag in snake_case, e.g.
 /// `{"op":"extrude","object":"a","distance":0.2}`. Unknown fields are
 /// rejected so a misspelled argument is an error, not a silent default.
@@ -3965,6 +3967,7 @@ pub enum Command {
         include_hidden: Option<bool>,
     },
 }
+}
 
 /// What `separate` splits off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -5270,6 +5273,22 @@ pub const ALL_OPS: &[&str] = &[
 ];
 
 impl Command {
+    /// Reads a command from JSON in memory, without serde's buffered copy. It
+    /// accepts and refuses what deserializing the same [`serde_json::Value`]
+    /// does, with the same error texts, and a program that reads its commands
+    /// this way, or through [`Session`](super::Session), is smaller.
+    ///
+    /// A `Value` has already dropped repeated keys: the last one won.
+    ///
+    /// The two differ if a crate in the build turns on serde_json's
+    /// `arbitrary_precision`: `from_json` then still reads numbers such as
+    /// `0.10`, `1e2` or a 30-digit integer, which deserializing refuses, and
+    /// it refuses a number past `f64` (`1e400`) everywhere, which
+    /// deserializing keeps in a field that holds any JSON.
+    pub fn from_json(v: &serde_json::Value) -> Result<Command, serde_json::Error> {
+        crate::wire::from_json(v)
+    }
+
     /// The `op` tag of this command.
     pub fn op_name(&self) -> &'static str {
         match self {

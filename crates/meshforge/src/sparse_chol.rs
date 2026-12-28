@@ -95,7 +95,8 @@ impl Simplicial {
         if col_counts.iter().map(|&c| c as u64).sum::<u64>() > i32::MAX as u64 {
             return Err(FaerError::IndexOverflow);
         }
-        let l = factorize_simplicial_symbolic_cholesky(upper.symbolic(), etree, &col_counts, stack)?;
+        let l =
+            factorize_simplicial_symbolic_cholesky(upper.symbolic(), etree, &col_counts, stack)?;
         Ok(Simplicial { l, fwd, inv, a_nnz })
     }
 
@@ -368,7 +369,12 @@ mod tests {
                 check(&ptr, &idx, &bad, &one, 1, cbits);
                 // Not a number: on the diagonal, off it, in the right-hand side.
                 let nan = c64::new(f64::NAN, 0.0);
-                for at in [ptr[n / 2] as usize, idx.len() - 1, idx.len() / 2, ptr[1] as usize - 1] {
+                for at in [
+                    ptr[n / 2] as usize,
+                    idx.len() - 1,
+                    idx.len() / 2,
+                    ptr[1] as usize - 1,
+                ] {
                     let mut bad = val.clone();
                     bad[at] = nan;
                     check(&ptr, &idx, &bad, &one, 1, cbits);

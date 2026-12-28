@@ -11,6 +11,10 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++; the optional 
   - serde_derive (MIT OR Apache-2.0), a compile-time proc macro using proc-macro2, quote,
     syn (MIT OR Apache-2.0) and unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0);
     none of their code is linked into the library
+  - crates/meshforge/src/wire/read.rs closely follows serde's own buffered reader
+    (`ContentDeserializer` in serde 1.0's private `de::content` module, MIT OR Apache-2.0, by
+    Erick Tryzelaar and David Tolnay), rewritten to read borrowed JSON: the same values,
+    refusals and error texts
 - ttf-parser 0.25 (MIT OR Apache-2.0), https://github.com/harfbuzz/ttf-parser  [feature "ttf",
   default; default-features = false, feature "std"; no dependencies]. Parses fonts the caller
   supplies; meshforge ships no font files. The built-in font in crates/meshforge/src/text/builtin.rs
@@ -26,8 +30,18 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++; the optional 
   hash is C. Wellons' lowbias32 (public domain).
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
-- libm 0.2 (MIT OR Apache-2.0), https://github.com/rust-lang/libm  [always on; portable
+- libm 0.2 (MIT), https://github.com/rust-lang/libm  [always on; portable
   sin/cos/atan2 for ops/sweep and the weights code, so native and wasm32 give the same bits]
+  - libm: LICENSE.txt has these copyrights: (c) 2018 Jorge Aparicio; (c) 2005-2020 Rich Felker,
+    et al. (musl libc); (c) 2021-2022 Alexei Sibidanov (cbrt, from CORE-MATH); all MIT, the text
+    of LICENSE-MIT. (Contributions are offered under Apache-2.0 as well.) Most functions
+    meshforge calls come from FreeBSD's msun and carry this notice:
+
+      Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+      Developed at SunPro, a Sun Microsystems, Inc. business.
+      Permission to use, copy, modify, and distribute this software is freely
+      granted, provided that this notice is preserved.
+
 - multiversion 0.8 (MIT OR Apache-2.0), https://github.com/calebzulawski/multiversion  [feature
   "bake", default; pinned below 0.9, which needs Rust 1.86]: run-time CPU dispatch for the AO
   ray loop (baseline x86-64 or AVX2; one plain copy on other targets). The multiversion macro
@@ -48,6 +62,49 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++; the optional 
   - crates/meshforge/src/sparse_chol.rs restates the bodies of faer's
     `factorize_symbolic_cholesky`, `factorize_numeric_llt` and `factorize_numeric_llt_scratch`
     (src/sparse/linalg/cholesky.rs, MIT, by Sarah Quiñones) for the simplicial path alone
+  - faer holds code ported from other projects, under licences its Cargo.toml does not name:
+    - faer: COPYING.SUITE_SPARSE.AMD.BSD, the AMD ordering (src/sparse/linalg/amd.rs) that
+      every weights solve and UV unwrap runs, so it is in the programs and wasm builds:
+
+      AMD, Copyright (c), 1996-2022, Timothy A. Davis,
+      Patrick R. Amestoy, and Iain S. Duff.  All Rights Reserved.
+
+      Availability:
+
+          http://www.suitesparse.com
+
+      -------------------------------------------------------------------------------
+      AMD License: BSD 3-clause:
+      -------------------------------------------------------------------------------
+
+          Redistribution and use in source and binary forms, with or without
+          modification, are permitted provided that the following conditions are met:
+              * Redistributions of source code must retain the above copyright
+                notice, this list of conditions and the following disclaimer.
+              * Redistributions in binary form must reproduce the above copyright
+                notice, this list of conditions and the following disclaimer in the
+                documentation and/or other materials provided with the distribution.
+              * Neither the name of the organizations to which the authors are
+                affiliated, nor the names of its contributors may be used to endorse
+                or promote products derived from this software without specific prior
+                written permission.
+
+          THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+          AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+          IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+          ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
+          DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+          (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+          SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+          CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+          LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+          OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+          DAMAGE.
+
+    - faer: COPYING.SUITE_SPARSE.COLAMD.BSD (COLAMD ordering, for sparse LU and QR),
+      faer: COPYING.LAPACK.BSD (rotations, pivoted factorizations, Schur and Hessenberg forms)
+      and faer: COPYING.EIGEN.MPL2 (divide-and-conquer SVD): meshforge calls none of this code
+      and it is not in the program; scripts/size-check.sh fails if it gets there
   - MIT: faer-traits, gemm, gemm-common, gemm-f32, gemm-f64, gemm-c32, gemm-c64, nano-gemm,
     nano-gemm-core, nano-gemm-f32, nano-gemm-f64, nano-gemm-c32, nano-gemm-c64, pulp,
     pulp-wasm-simd-flag, dyn-stack, dyn-stack-macros, equator, equator-macro, reborrow, qd,
@@ -121,6 +178,8 @@ licence for each release target from `cargo metadata`; all permissive):
   (Zlib OR Apache-2.0 OR MIT), zerocopy, zerocopy-derive (BSD-2-Clause OR Apache-2.0 OR MIT),
   thiserror-impl (MIT OR Apache-2.0, macOS builds)
 - rayon: crossbeam-channel, crossbeam-queue (MIT OR Apache-2.0)
+  - crossbeam-channel: LICENSE-THIRD-PARTY covers only its examples and tests (Creative Commons
+    Attribution, BSD-3-Clause, MIT/Apache-2.0), which are not compiled into meshforge
 - build time only: autocfg (Apache-2.0 OR MIT), version_check (MIT OR Apache-2.0)
 - Windows builds: windows-sys, windows_x86_64_gnu (MIT OR Apache-2.0)
 - npm package: the CLI compiled to wasm32-wasip1 contains the same crates as meshforge-cli without

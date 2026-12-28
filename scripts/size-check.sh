@@ -9,6 +9,9 @@
 # - the program contains faer's supernodal Cholesky or the dense gemm kernels
 #   it calls (about 3 MB; weights and UV use the simplicial path only,
 #   crates/meshforge/src/sparse_chol.rs), or
+# - it contains faer's sparse LU/QR ordering, SVD, eigenvalue or pivoted
+#   factorizations: ported code under licences that NOTICE names but does not
+#   carry in full, because meshforge does not ship it, or
 # - it is larger than MAX_BYTES once stripped, as it ships.
 # A build's symbols are read before stripping; a program without them fails.
 set -euo pipefail
@@ -16,7 +19,7 @@ cd "$(dirname "$0")/.."
 
 # The one place for the limit. Raise it only with a change that is worth the
 # bytes, and say so in CHANGELOG.md.
-MAX_BYTES=21500000
+MAX_BYTES=19000000
 
 BIN=
 case "${1:-}" in
@@ -48,11 +51,18 @@ if [ "$dense" -ne 0 ]; then
   grep -m 5 -E 'supernodal|gemm' "$TMP/symbols" >&2
   bad=1
 fi
+PORTED='4faer.*(6linalg(6colamd|6jacobi|3svd|3evd|4gevd|2qr|2lu)|12llt_pivoting)'
+ported=$(grep -cE "$PORTED" "$TMP/symbols" || true)
+if [ "$ported" -ne 0 ]; then
+  echo "size-check: $ported symbols of faer code whose licence NOTICE does not carry in full:" >&2
+  grep -m 5 -E "$PORTED" "$TMP/symbols" >&2
+  bad=1
+fi
 strip -s -o "$TMP/stripped" "$BIN"
 bytes=$(wc -c < "$TMP/stripped")
 if [ "$bytes" -gt "$MAX_BYTES" ]; then
   echo "size-check: $bytes bytes stripped, over the limit of $MAX_BYTES" >&2
   bad=1
 fi
-echo "size-check: $bytes bytes stripped (limit $MAX_BYTES), $dense supernodal or gemm symbols, $known meshforge symbols"
+echo "size-check: $bytes bytes stripped (limit $MAX_BYTES), $dense supernodal or gemm symbols, $ported other faer symbols, $known meshforge symbols"
 exit $bad
