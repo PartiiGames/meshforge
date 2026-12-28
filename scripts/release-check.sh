@@ -10,7 +10,8 @@
 # wasm32-wasip1 hashes), the preview page's lighting in headless Chromium
 # (Playwright, installed when missing), the npm package (+ WASI CLI smoke), the release
 # folder, crate file lists (no hlab data), cargo publish dry runs, licences,
-# and the CLI's long-session memory (scripts/session-rss.sh).
+# the CLI's long-session memory (scripts/session-rss.sh) and its size
+# (scripts/size-check.sh).
 #
 # Farm (Linux x86_64):
 #   --needs "rust@1.100.1+target:wasm32-unknown-unknown+target:wasm32-wasip1,node@22"
@@ -172,6 +173,12 @@ session_rss() {
   scripts/session-rss.sh --bin "$TD/release/meshforge" --runs 3
 }
 
+# The program's size and what must not be linked into it (Linux x86-64).
+program_size() {
+  if [ "$(uname -sm)" != "Linux x86_64" ]; then echo "program-size: skipped (Linux x86-64 only)"; return 0; fi
+  scripts/size-check.sh
+}
+
 # The commit under test: MESHFORGE_SHA when set (a `git archive` source has
 # no .git), else git's HEAD.
 HEAD_SHA=${MESHFORGE_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
@@ -199,6 +206,7 @@ step publish-dry-run publish_dry_run
 step publish-dry-run-single publish_dry_run_single
 step licenses node scripts/licenses.mjs
 step session-rss session_rss
+step program-size program_size
 
 echo
 echo "release-check $VER at ${HEAD_SHA:-unknown}:"
