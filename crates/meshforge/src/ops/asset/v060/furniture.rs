@@ -116,7 +116,7 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let (hx, hz) = (0.5 * w, 0.5 * d);
     b.part(&["tabletop"], WOOD);
     let (lx, lz) = match shape {
-        AssetShape::Rect | AssetShape::Heater | AssetShape::Cone => {
+        AssetShape::Rect | AssetShape::Heater | AssetShape::Cone | AssetShape::Palm => {
             b.cuboid([-hx, h - tt, -hz], [hx, h, hz]);
             (hx - 1.5 * lt, hz - 1.5 * lt)
         }
