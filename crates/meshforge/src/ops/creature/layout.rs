@@ -483,7 +483,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let ear = prims.len();
     // Any species can have any ear: a hanging one bends the other way.
     let cup = if (shape == EarShape::Floppy) == (h.ear_cup > 0.0) { h.ear_cup } else { -0.8 * h.ear_cup };
-    prims.push(Prim::sweep(&ear_st, side, if shape == EarShape::Floppy { 0.3 } else if old { 0.6 } else { 0.85 }, 0.8, 0.018 * hs, true).cup(cup));
+    prims.push(Prim::sweep(&ear_st, side, if old && shape != EarShape::Floppy { 0.6 } else { 0.3 }, 0.8, 0.018 * hs, true).cup(cup));
 
     // Mane: a crest with locks that fall to both sides, and a forelock.
     // Uneven lengths give it a ragged edge.
