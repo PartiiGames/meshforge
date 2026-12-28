@@ -81,6 +81,7 @@ fn same_bits_every_run() {
     assert_eq!(go(), go());
 }
 
+#[cfg(feature = "weights")]
 #[test]
 fn skinned_body_keys_a_pose() {
     let mut s = Session::new();

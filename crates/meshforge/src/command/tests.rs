@@ -914,6 +914,7 @@ fn every_command_has_a_parsing_doc_example() {
 fn doc_examples_run_in_sequence() {
     // The examples are written to run top to bottom against one session.
     let mut s = Session::new();
+    let mut failed = Vec::new();
     for ex in doc_examples() {
         let out: Value = serde_json::from_str(&s.apply_json(&ex)).unwrap();
         if out["ok"] == true {
@@ -929,9 +930,16 @@ fn doc_examples_run_in_sequence() {
             || (op["op"] == "import_gltf" && code == "invalid_argument")
             || (op["op"] == "import_ply" && code == "invalid_argument")
             || (op["op"] == "load_font" && code == "invalid_argument")
-            || (op["op"] == "load_image" && code == "invalid_argument");
-        assert!(expected, "{ex} -> {out}");
+            || (op["op"] == "load_image" && code == "invalid_argument")
+            // Without `boolean` the plate has no drilled hole to select.
+            || (cfg!(not(feature = "boolean"))
+                && code == "empty_selection"
+                && ex.contains(r#""select":{"tag":"cut_wall"}"#));
+        if !expected {
+            failed.push(format!("{ex} -> {out}"));
+        }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[cfg(feature = "boolean")]

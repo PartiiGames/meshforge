@@ -632,6 +632,7 @@ fn stl_import_export_commands() {
         &mut s,
         json!({"op":"create_primitive","kind":"cube","name":"block","size":0.8}),
     );
+    #[cfg(feature = "boolean")]
     ok(
         &mut s,
         json!({"op":"boolean","object":"block","with":"back","mode":"difference"}),
@@ -721,6 +722,7 @@ fn helix_and_thread_commands() {
         &mut s,
         json!({"op":"create_primitive","kind":"cylinder","name":"head","radius":0.18,"height":0.1,"segments":6,"center":[0,0.34,0]}),
     );
+    #[cfg(feature = "boolean")]
     ok(
         &mut s,
         json!({"op":"boolean","object":"bolt","with":"head","mode":"union"}),
@@ -763,6 +765,7 @@ fn helix_and_thread_commands() {
 
 /// Winding number of `q` against the object's surface (fan-triangulated
 /// faces): about 1 inside the solid, 0 outside.
+#[cfg(feature = "boolean")]
 fn winding(s: &Session, name: &str, q: [f32; 3]) -> f64 {
     let m = &s.object(name).unwrap().mesh;
     let mut w = 0.0f64;
@@ -793,6 +796,7 @@ fn winding(s: &Session, name: &str, q: [f32; 3]) -> f64 {
 
 /// The agent benchmark's L bracket (ms_bracket start file: 12 vertices,
 /// 20 triangles), as object `bracket`.
+#[cfg(feature = "boolean")]
 fn bench_bracket(s: &mut Session) {
     let p: Vec<[f32; 3]> = vec![
         [-40.0, 0.0, -30.0],
@@ -835,6 +839,7 @@ fn bench_bracket(s: &mut Session) {
 /// the holes' and the slot's rim facets (their walls face +z), whose tiny
 /// edges cannot take 4 mm; the clamp used to shrink every edge to 3.5%,
 /// the 80 mm top edge included. Now only those rims are clamped.
+#[cfg(feature = "boolean")]
 #[test]
 fn bevel_clamp_is_local_bench_bracket() {
     let mut s = Session::new();
@@ -903,6 +908,7 @@ fn bevel_clamp_is_local_bench_bracket() {
 /// Minimal case: an L bracket with one small square hole through the
 /// upright. The hole's floor rim (2.8 mm and 1.2 mm edges) is selected with
 /// the top edge; it is clamped, the top edge is not.
+#[cfg(feature = "boolean")]
 #[test]
 fn bevel_clamp_is_local_square_hole() {
     let mut s = Session::new();

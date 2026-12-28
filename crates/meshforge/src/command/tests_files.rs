@@ -35,6 +35,8 @@ fn bx(s: &mut Session, name: &str, size: [f32; 3], center: [f32; 3]) {
 fn scene() -> Session {
     let mut s = Session::new();
     bx(&mut s, "box", [1.0, 2.0, 3.0], [0.0, 1.0, 0.0]);
+    // Without `uv` the box keeps the UVs it was made with.
+    #[cfg(feature = "uv")]
     ok(&mut s, json!({"op":"uv_unwrap","object":"box"}));
     ok(&mut s, json!({"op":"set_material","object":"box","name":"red","color":[1,0,0,1],"roughness":0.4}));
     ok(&mut s, json!({"op":"tag","object":"box","name":"lid","faces":[0,1]}));

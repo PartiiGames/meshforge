@@ -204,6 +204,7 @@ fn parse_errors_name_the_nested_field() {
     assert!(out["error"].get("field").is_none());
 }
 
+#[cfg(feature = "boolean")]
 #[test]
 fn boolean_with_open_operand_is_invalid_argument() {
     let mut s = Session::new();
@@ -228,6 +229,7 @@ fn boolean_with_open_operand_is_invalid_argument() {
     );
 }
 
+#[cfg(feature = "boolean")]
 #[test]
 fn boolean_box_minus_cylinder_validates() {
     let mut s = Session::new();
@@ -405,6 +407,7 @@ fn selector_typos_name_the_key() {
     assert_eq!(e["field"], "select.max_angle_deg", "{e}");
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn uv_unwrap_replaces_primitive_uvs_quietly() {
     let mut s = Session::new();
