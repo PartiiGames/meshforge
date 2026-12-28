@@ -1941,6 +1941,37 @@ declare module "meshforge" {
     /** The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, axe, rock, boat and trees but the palm: decimate those. Default false. */
     far?: boolean;
   }
+  /** A ready-made vehicle, textured, standing on y = 0 and facing +z, as five objects: body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right. Left is +x. Each wheel is a child of the body with its origin at its hub: rotate it about x to roll, about y to steer (three.js: rotation.order = 'YXZ' for both). Materials: paint (its color is the vehicle's), glass, trim, lights. Body tags (new_tags; {"tag":"glass"}): body, roof, glass, window_trim, headlights, taillights, reflectors, grille, plates, mirrors, handles, wipers, aerial, exhaust, axles, wheel_wells, underside, roof_rack, spoiler, spare_wheel; wheel tags: tyre, rim, brake.
+   *  @example {"color":"blue","op":"vehicle","roof_rack":true,"style":"car"} */
+  export interface VehicleCommand {
+    op: "vehicle";
+    /** Which vehicle. Default "car". */
+    style?: "car";
+    /** Put before the objects' names: "taxi" gives taxi_body, taxi_wheel_front_left. Default: plain names. */
+    name?: string;
+    /** Paint: red, blue, white, green, orange, silver, yellow, teal, black, grey, brown, purple, pink, gold, beige, "#rrggbb", or linear [r,g,b] 0..1. Default: picked by seed (0: red). */
+    color?: string | Vec3;
+    /** Bumper to bumper in metres; width and height follow. Defaults: car 4.6. Range >= 0.05, <= 100. */
+    length?: number;
+    /** Where the middle of its place on the ground goes (within 500 lengths). Default [0,0,0]. */
+    center?: Vec3;
+    /** Wheel radius, a factor. Default 1. Range >= 0.75, <= 1.35. */
+    wheel_size?: number;
+    /** Height of the cabin above the doors' top, a factor. Default 1. Range >= 0.7, <= 1.4. */
+    cabin_height?: number;
+    /** Room under the body, a factor; wheel_size below 0.92 stops it at up to 0.82 (warned). Default 1. Range >= 0.7, <= 2.5. */
+    ride_height?: number;
+    /** Picks the wheel design and the default colour. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Rails and bars on the roof. Default false. */
+    roof_rack?: boolean;
+    /** A rear wing. Default false. */
+    spoiler?: boolean;
+    /** A fifth wheel, on the roof. Default false. */
+    spare_wheel?: boolean;
+    /** The version to show far away: a quarter of the triangles, same places and materials. Default false. */
+    far?: boolean;
+  }
   /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
   export interface GarmentCommand {
@@ -4046,6 +4077,7 @@ declare module "meshforge" {
     | LoftCommand
     | AnimalCommand
     | AssetCommand
+    | VehicleCommand
     | GarmentCommand
     | CreateTextCommand
     | LoadFontCommand

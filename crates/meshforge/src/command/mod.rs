@@ -21,6 +21,7 @@
 mod anim_cmd;
 mod animal_cmd;
 mod asset_cmd;
+mod vehicle_cmd;
 mod bake_cmd;
 mod budget;
 mod checkpoints;
@@ -84,6 +85,8 @@ mod tests_anim;
 mod tests_animal;
 #[cfg(test)]
 mod tests_asset;
+#[cfg(test)]
+mod tests_vehicle;
 #[cfg(test)]
 mod tests_garment;
 #[cfg(test)]
@@ -3026,6 +3029,7 @@ impl Session {
             } => self.loft_cmd(tx, op, &sections, name, caps),
             c @ Command::Animal { .. } => self.animal_cmd(tx, op, &c),
             c @ Command::Asset { .. } => self.asset_cmd(tx, op, &c),
+            c @ Command::Vehicle { .. } => self.vehicle_cmd(tx, op, &c),
             c @ Command::Garment { .. } => self.garment_cmd(tx, op, &c),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
@@ -5573,6 +5577,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Loft { name, .. }
         | Command::Animal { name, .. }
         | Command::Asset { name, .. }
+        | Command::Vehicle { name, .. }
         | Command::Garment { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::RenameObject { object, .. }

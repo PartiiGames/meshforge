@@ -385,15 +385,20 @@ hint.</p>
 <h3 id="make">make</h3>
 <pre><code>meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)</code></pre>
 <p>(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
-command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; <code>dog</code>,
+command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; <code>car</code>
+or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>; <code>dog</code>,
 or <code>animal</code> with a <code>species</code>, with the fields of the <code>animal</code> command,
-<code>{"kind":"dog","leg_length":0.3}</code>; or any commands, <code>{"commands":[...]}</code>. Both take three optional keys:</p>
+<code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
 <ul>
 <li><code>name</code>: the file name (letters, digits, <code>-</code>, <code>_</code>; others become <code>_</code>).
 Default: the kind, or <code>model</code>. A name with no letter a-z or digit, or
-one that ends in <code>_far</code>, is refused.</li>
-<li><code>budget</code>: <code>prop</code>, <code>vehicle</code>, <code>animal</code> (see <code>check</code>), or limits of your
-own: <code>{"triangles":800,"bytes":200000,"texture":512,"materials":1}</code>.</li>
+one that ends in <code>_far</code>, is refused. It also names the object of an
+<code>asset</code>; the objects of a <code>vehicle</code> keep their plain names (<code>body</code>,
+<code>wheel_front_left</code>, ...).</li>
+<li><code>budget</code>: <code>prop</code>, <code>vehicle</code>, <code>animal</code> (see <code>check</code>; default <code>prop</code>, for a
+car or an animal by <code>kind</code> its own), or limits of your
+own: <code>{"triangles":800,"bytes":200000,"texture":512,"materials":1}</code>. A car
+and a dog in one model need about <code>{"triangles":20000,"bytes":4000000}</code>.</li>
 <li><code>seed</code>: given to every command that takes one.</li>
 </ul>
 <p>A recipe names no file: <code>load_image</code> and <code>load_font</code> take base64 <code>data</code> only
@@ -408,7 +413,7 @@ user, or in a container, that can reach nothing it should not.</p>
 <thead><tr><th>what</th><th>at most</th></tr></thead>
 <tbody>
 <tr><td>faces</td><td>200,000 per object, 400,000 in all, every linked copy and instance counted (<code>set_limits</code> is refused)</td></tr>
-<tr><td>images it makes (<code>generate_texture</code>, <code>bake_*</code>, <code>hair_fur</code>, an <code>animal</code>'s coat)</td><td>33,554,432 pixels in all: two of 4096 x 4096</td></tr>
+<tr><td>images it makes (<code>generate_texture</code>, <code>bake_*</code>, <code>hair_fur</code>, an <code>animal</code>'s coat, a <code>vehicle</code>'s paint)</td><td>33,554,432 pixels in all: two of 4096 x 4096</td></tr>
 <tr><td>all images of the model</td><td>100,663,296 pixels in all</td></tr>
 <tr><td><code>bake_*</code></td><td>134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + <code>bounces</code>, and times its objects)</td></tr>
 <tr><td>time</td><td>60 seconds; <code>--max-seconds N</code> changes it (once the files are written and fixes are being tried: exit 3, files kept)</td></tr>
@@ -431,7 +436,8 @@ each animal a folder of its own; no model can be named <code>creature</code>. Wi
 none, and a warning says so. A <code>creature.json</code> left by an earlier animal of
 the same <code>name</code> is not deleted when something else takes its place: a
 warning names it.</p>
-<p>The far version of most kinds is built simply (<code>"far":true</code> of <code>asset</code>),
+<p>The far version of most kinds is built simply (<code>"far":true</code> of <code>asset</code> and
+<code>vehicle</code>; a recipe with <code>far</code> is refused, as <code>make</code> writes both),
 an <code>animal</code> brings its own (also when the recipe goes on to move it as a
 whole or delete a clip),
 that of the other kinds and of commands is the model simplified: UVs,
@@ -458,7 +464,8 @@ new UVs would move an image that is already on the object. Fixes are tried
 after the files are written, for at most 20 seconds. If a trial fails
 or goes over a limit above, the files stay, the exit code is still 3 and
 the fixes are words.</p>
-<p>Every kind passes every check as it comes. For the <code>asset</code> kinds our tests
+<p>Every kind passes every check as it comes. (For <code>vehicle</code> our tests cover its
+smallest and largest <code>length</code> and all ends of its other sliders together.) For the <code>asset</code> kinds our tests
 also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:</p>
 <ul>

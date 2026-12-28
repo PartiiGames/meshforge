@@ -398,7 +398,7 @@ fn every_field_naming_an_object_is_known() {
         "coat", "coat2", "eye_color",
     ];
     // Read by the op itself, or a name of something else.
-    const OTHER_IN: &[(&str, &str)] = &[("add_empty", "parent"), ("vertex_group_rename", "to")];
+    const OTHER_IN: &[(&str, &str)] = &[("add_empty", "parent"), ("vertex_group_rename", "to"), ("vehicle", "color")];
     let mut missing = Vec::new();
     let mut check = |op: &str, f: &schema::Field, cmd: &dyn Fn(Value) -> Value| {
         if !f.ty.starts_with("string") {

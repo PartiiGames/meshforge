@@ -127,6 +127,8 @@ voids old ids, so select again.
 | op | fields |
 |---|---|
 | `asset` | `kind` `chair`\|`table`\|`barrel`\|`crate`\|`house`: a whole prop, closed parts on y = 0 with UVs and materials. `size?` [x,y,z] (its bbox), `center?` (base), `rotate_deg?`. chair `seat_height?`, `back?`=true, `arms?`; table `shape?`=`rect`\|`round`, `apron?`; barrel `hoops?`=4, `bulge?`=0.15; crate `braces?`; house `floors?`=1, `roof?`=`gable`\|`hip`\|`flat`, `door?`, `windows?`=2 per floor front and back, `chimney?`. Each part is a tag (`{"tag":"legs"}`): see `meshforge ops asset`. |
+| `vehicle` | A textured car facing +Z: `body` and its children `wheel_front_left`, `wheel_front_right`, `wheel_rear_left`, `wheel_rear_right`, each with its origin at its hub (rotate about x to roll). `color?` name\|`"#rrggbb"`, `length?`=4.6, `wheel_size?`, `cabin_height?`, `ride_height?` (factors), `roof_rack?`, `spoiler?`, `spare_wheel?`, `seed?`, `name?`. `{"op":"vehicle","color":"blue"}` |
+| `animal` | `species` `dog`: a finished character facing +Z: skinned body, coat texture, skeleton `NAME_rig`, clips `idle` and `walk`, hidden far version `NAME_far`. Dials 0..1, 0.5 = average: `leg_length?`, `body_length?`, `girth?`, `muzzle_length?`, ...; `coat?` `"#rrggbb"`, `pattern?`, `seed?`, `name?`: see `meshforge ops animal`. `{"op":"animal","species":"dog","leg_length":0.3}` |
 | `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
 | `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
 | `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |
@@ -253,7 +255,7 @@ JSON-command modelling kernel. More: AGENTS.md; any op's fields:
 ## Fastest path
 
 1. Make: `meshforge make '{"kind":"barrel"}' -o out` (kinds: `asset`
-   below, `dog`; else `{"name":"lamp","commands":[...]}`): GLB, far version,
+   below, `car` (`vehicle`), `dog` (`animal`); else `{"name":"lamp","commands":[...]}`): GLB, far version,
    picture, check result. `make` makes the far version by itself: no `far`.
 2. Look at the PNG. Wrong? Edit the recipe, redo.
 3. Exit 3: follow each `fix`. Exit 1: nothing written, see `error.hint`.
@@ -272,6 +274,10 @@ nothing. `-o out.glb` exports. Look: `meshforge preview S.mfs -o v.png`
   a whole textured prop (`textures:false`: flat), closed parts on y = 0; size? [x,y,z] = its bbox, center?
   (base), rotate_deg?. Fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
+- `vehicle` color? "red"|"#rrggbb", length?=4.6, wheel_size?, cabin_height?,
+  ride_height?, seed?, roof_rack?, spoiler?, spare_wheel?: a textured car
+  facing +Z: `body` and its children `wheel_front_left` ... with their
+  origins at the hubs. `{"op":"vehicle","color":"blue"}`
 - `animal` species dog: a finished character (skin, coat
   texture, skeleton, idle and walk, far version). Dials 0..1, 0.5 =
   average: leg_length?, body_length?, girth?, muzzle_length?...; coat?,
@@ -662,15 +668,20 @@ meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (s
 ```
 
 (since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
-command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `dog`,
+command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `car`
+or `vehicle`, with the fields of the `vehicle` command, `{"kind":"car","color":"blue"}`; `dog`,
 or `animal` with a `species`, with the fields of the `animal` command,
-`{"kind":"dog","leg_length":0.3}`; or any commands, `{"commands":[...]}`. Both take three optional keys:
+`{"kind":"dog","leg_length":0.3}` (cars and animals since 0.7.0); or any commands, `{"commands":[...]}`. All take three optional keys:
 
 * `name`: the file name (letters, digits, `-`, `_`; others become `_`).
   Default: the kind, or `model`. A name with no letter a-z or digit, or
-  one that ends in `_far`, is refused.
-* `budget`: `prop`, `vehicle`, `animal` (see `check`), or limits of your
-  own: `{"triangles":800,"bytes":200000,"texture":512,"materials":1}`.
+  one that ends in `_far`, is refused. It also names the object of an
+  `asset`; the objects of a `vehicle` keep their plain names (`body`,
+  `wheel_front_left`, ...).
+* `budget`: `prop`, `vehicle`, `animal` (see `check`; default `prop`, for a
+  car or an animal by `kind` its own), or limits of your
+  own: `{"triangles":800,"bytes":200000,"texture":512,"materials":1}`. A car
+  and a dog in one model need about `{"triangles":20000,"bytes":4000000}`.
 * `seed`: given to every command that takes one.
 
 A recipe names no file: `load_image` and `load_font` take base64 `data` only
@@ -686,7 +697,7 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | what | at most |
 |---|---|
 | faces | 200,000 per object, 400,000 in all, every linked copy and instance counted (`set_limits` is refused) |
-| images it makes (`generate_texture`, `bake_*`, `hair_fur`, an `animal`'s coat) | 33,554,432 pixels in all: two of 4096 x 4096 |
+| images it makes (`generate_texture`, `bake_*`, `hair_fur`, an `animal`'s coat, a `vehicle`'s paint) | 33,554,432 pixels in all: two of 4096 x 4096 |
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
 | time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
@@ -712,7 +723,8 @@ none, and a warning says so. A `creature.json` left by an earlier animal of
 the same `name` is not deleted when something else takes its place: a
 warning names it.
 
-The far version of most kinds is built simply (`"far":true` of `asset`),
+The far version of most kinds is built simply (`"far":true` of `asset` and
+`vehicle`; a recipe with `far` is refused, as `make` writes both),
 an `animal` brings its own (also when the recipe goes on to move it as a
 whole or delete a clip),
 that of the other kinds and of commands is the model simplified: UVs,
@@ -741,7 +753,8 @@ after the files are written, for at most 20 seconds. If a trial fails
 or goes over a limit above, the files stay, the exit code is still 3 and
 the fixes are words.
 
-Every kind passes every check as it comes. For the `asset` kinds our tests
+Every kind passes every check as it comes. (For `vehicle` our tests cover its
+smallest and largest `length` and all ends of its other sliders together.) For the `asset` kinds our tests
 also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:
 
@@ -4418,6 +4431,74 @@ on a shield, ...); `hoops`, `bulge`,
 `open`, `floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
 `steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (`panels`, `pickets`).
+
+### vehicle
+
+(since 0.7.0) Builds a whole car in one call: a shaped body with wheel arches, sunk
+windows, lamps, bumpers, door lines and a blank number plate, and four
+wheels with tread and rims. It stands on y = 0, faces +z and has its left
+side at +x. It is five closed objects, so a game can turn the wheels:
+
+| Object | What it is |
+|---|---|
+| `body` | everything but the wheels; its origin is `center`, on the ground |
+| `wheel_front_left`, `wheel_front_right` | rotate about x to roll, about y to steer |
+| `wheel_rear_left`, `wheel_rear_right` | rotate about x to roll |
+
+Each wheel is a child of the body with its origin at its hub, in the session
+and in glTF, in the near and the far version alike. So moving or turning
+`body` takes the wheels along, `keyframe` turns a wheel about its axle, and in
+three.js `wheel.rotation.x += speed / radius * dt` rolls it. A wheel that is
+also steered must turn about y last. In three.js set the order once, as its
+default (`"XYZ"`) makes a rolled wheel tumble:
+
+```js
+for (const w of [frontLeft, frontRight]) w.rotation.order = "YXZ";
+w.rotation.y = steer; // left is positive
+w.rotation.x += (speed / radius) * dt;
+```
+
+(Elsewhere: a steering node above the wheel that turns about y only.) The
+wheel wells leave room for 30 degrees either way at every `wheel_size`.
+A wheel with keys of its own is written without its parent, still at its hub:
+key the wheels and let the game move the whole car, or key only the body.
+With only the body keyed, `sample_action` in the session does not move the
+wheels along; in the exported GLB they follow it.
+
+`name` goes before the objects' names (`"taxi"` gives `taxi_body`); without
+it a second vehicle in the session is `vehicle2_...`.
+
+| Field | Default | |
+|---|---|---|
+| `style` | `"car"` | |
+| `color` | by `seed`; 0 is red | a name (`"blue"`), `"#rrggbb"` or linear `[r,g,b]` |
+| `length` | 4.6 | metres, 0.05 to 100; width and height follow |
+| `center` | `[0,0,0]` | middle of its place on the ground |
+| `wheel_size` | 1 | factor, 0.75 to 1.35 |
+| `cabin_height` | 1 | factor, 0.7 to 1.4 |
+| `ride_height` | 1 | factor, 0.7 to 2.5; with a `wheel_size` below 0.92 the body stops coming down earlier, at most at 0.82 (a warning says so) |
+| `seed` | 0 | wheel design and default colour |
+| `roof_rack`, `spoiler`, `spare_wheel` | `false` | parts to add |
+| `far` | `false` | the version for a distance: at most a quarter of the triangles |
+
+Under 10,000 triangles with every part on. Four materials, `paint` (its
+colour is the vehicle's), `glass`, `trim` and `lights`, share two session
+images, `vehicle` (1024 px) and `vehicle_metal` (256 px). Faces are tagged
+by part (`new_tags`, which a `brief` reply keeps): `body`, `roof`, `glass`,
+`window_trim`, `headlights`, `taillights`, `reflectors`, `grille`, `plates`,
+`mirrors`, `handles`, `wipers`, `aerial`, `exhaust`, `axles`, `wheel_wells`,
+`underside`, `roof_rack`, `spoiler`, `spare_wheel`; on the wheels `tyre`,
+`rim`, `brake`.
+`meshforge make '{"kind":"vehicle","color":"blue"}'` (or `"kind":"car"`)
+writes the car and its far version: there `name` only names the files, and `far` is refused.
+
+```json
+{"op":"vehicle","name":"car","color":"blue"}
+```
+
+```json
+{"op":"vehicle","name":"taxi","color":"yellow","roof_rack":true,"wheel_size":1.1,"center":[3,0,0]}
+```
 
 ### garment
 

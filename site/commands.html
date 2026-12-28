@@ -147,6 +147,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#loft">loft</a></li>
 <li class="l3"><a href="#animal">animal</a></li>
 <li class="l3"><a href="#asset">asset</a></li>
+<li class="l3"><a href="#vehicle">vehicle</a></li>
 <li class="l3"><a href="#garment">garment</a></li>
 <li class="l3"><a href="#create_text">create_text</a></li>
 <li class="l3"><a href="#load_font">load_font</a></li>
@@ -2583,6 +2584,61 @@ on a shield, ...); <code>hoops</code>, <code>bulge</code>,
 <code>open</code>, <code>floors</code>, <code>windows</code>, <code>segments</code>, <code>panels</code>, <code>pickets</code>, <code>fill</code>, <code>legs</code>,
 <code>steps</code>, <code>arch</code>, <code>crowns</code> or <code>pieces</code> out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (<code>panels</code>, <code>pickets</code>).</p>
+<h3 id="vehicle">vehicle</h3>
+<p>(since 0.7.0) Builds a whole car in one call: a shaped body with wheel arches, sunk
+windows, lamps, bumpers, door lines and a blank number plate, and four
+wheels with tread and rims. It stands on y = 0, faces +z and has its left
+side at +x. It is five closed objects, so a game can turn the wheels:</p>
+<div class="table"><table>
+<thead><tr><th>Object</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td><code>body</code></td><td>everything but the wheels; its origin is <code>center</code>, on the ground</td></tr>
+<tr><td><code>wheel_front_left</code>, <code>wheel_front_right</code></td><td>rotate about x to roll, about y to steer</td></tr>
+<tr><td><code>wheel_rear_left</code>, <code>wheel_rear_right</code></td><td>rotate about x to roll</td></tr>
+</tbody></table></div>
+<p>Each wheel is a child of the body with its origin at its hub, in the session
+and in glTF, in the near and the far version alike. So moving or turning
+<code>body</code> takes the wheels along, <code>keyframe</code> turns a wheel about its axle, and in
+three.js <code>wheel.rotation.x += speed / radius * dt</code> rolls it. A wheel that is
+also steered must turn about y last. In three.js set the order once, as its
+default (<code>"XYZ"</code>) makes a rolled wheel tumble:</p>
+<pre><code>for (const w of [frontLeft, frontRight]) w.rotation.order = "YXZ";
+w.rotation.y = steer; // left is positive
+w.rotation.x += (speed / radius) * dt;</code></pre>
+<p>(Elsewhere: a steering node above the wheel that turns about y only.) The
+wheel wells leave room for 30 degrees either way at every <code>wheel_size</code>.
+A wheel with keys of its own is written without its parent, still at its hub:
+key the wheels and let the game move the whole car, or key only the body.
+With only the body keyed, <code>sample_action</code> in the session does not move the
+wheels along; in the exported GLB they follow it.</p>
+<p><code>name</code> goes before the objects' names (<code>"taxi"</code> gives <code>taxi_body</code>); without
+it a second vehicle in the session is <code>vehicle2_...</code>.</p>
+<div class="table"><table>
+<thead><tr><th>Field</th><th>Default</th><th></th></tr></thead>
+<tbody>
+<tr><td><code>style</code></td><td><code>"car"</code></td><td></td></tr>
+<tr><td><code>color</code></td><td>by <code>seed</code>; 0 is red</td><td>a name (<code>"blue"</code>), <code>"#rrggbb"</code> or linear <code>[r,g,b]</code></td></tr>
+<tr><td><code>length</code></td><td>4.6</td><td>metres, 0.05 to 100; width and height follow</td></tr>
+<tr><td><code>center</code></td><td><code>[0,0,0]</code></td><td>middle of its place on the ground</td></tr>
+<tr><td><code>wheel_size</code></td><td>1</td><td>factor, 0.75 to 1.35</td></tr>
+<tr><td><code>cabin_height</code></td><td>1</td><td>factor, 0.7 to 1.4</td></tr>
+<tr><td><code>ride_height</code></td><td>1</td><td>factor, 0.7 to 2.5; with a <code>wheel_size</code> below 0.92 the body stops coming down earlier, at most at 0.82 (a warning says so)</td></tr>
+<tr><td><code>seed</code></td><td>0</td><td>wheel design and default colour</td></tr>
+<tr><td><code>roof_rack</code>, <code>spoiler</code>, <code>spare_wheel</code></td><td><code>false</code></td><td>parts to add</td></tr>
+<tr><td><code>far</code></td><td><code>false</code></td><td>the version for a distance: at most a quarter of the triangles</td></tr>
+</tbody></table></div>
+<p>Under 10,000 triangles with every part on. Four materials, <code>paint</code> (its
+colour is the vehicle's), <code>glass</code>, <code>trim</code> and <code>lights</code>, share two session
+images, <code>vehicle</code> (1024 px) and <code>vehicle_metal</code> (256 px). Faces are tagged
+by part (<code>new_tags</code>, which a <code>brief</code> reply keeps): <code>body</code>, <code>roof</code>, <code>glass</code>,
+<code>window_trim</code>, <code>headlights</code>, <code>taillights</code>, <code>reflectors</code>, <code>grille</code>, <code>plates</code>,
+<code>mirrors</code>, <code>handles</code>, <code>wipers</code>, <code>aerial</code>, <code>exhaust</code>, <code>axles</code>, <code>wheel_wells</code>,
+<code>underside</code>, <code>roof_rack</code>, <code>spoiler</code>, <code>spare_wheel</code>; on the wheels <code>tyre</code>,
+<code>rim</code>, <code>brake</code>.
+<code>meshforge make '{"kind":"vehicle","color":"blue"}'</code> (or <code>"kind":"car"</code>)
+writes the car and its far version: there <code>name</code> only names the files, and <code>far</code> is refused.</p>
+<pre><code>{"op":"vehicle","name":"car","color":"blue"}</code></pre>
+<pre><code>{"op":"vehicle","name":"taxi","color":"yellow","roof_rack":true,"wheel_size":1.1,"center":[3,0,0]}</code></pre>
 <h3 id="garment">garment</h3>
 <p>(since 0.6.0) A garment sewn from a pattern, as a new object. <code>kind</code>:</p>
 <ul>

@@ -357,15 +357,20 @@ meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (s
 ```
 
 (since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
-command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `dog`,
+command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `car`
+or `vehicle`, with the fields of the `vehicle` command, `{"kind":"car","color":"blue"}`; `dog`,
 or `animal` with a `species`, with the fields of the `animal` command,
-`{"kind":"dog","leg_length":0.3}`; or any commands, `{"commands":[...]}`. Both take three optional keys:
+`{"kind":"dog","leg_length":0.3}` (cars and animals since 0.7.0); or any commands, `{"commands":[...]}`. All take three optional keys:
 
 * `name`: the file name (letters, digits, `-`, `_`; others become `_`).
   Default: the kind, or `model`. A name with no letter a-z or digit, or
-  one that ends in `_far`, is refused.
-* `budget`: `prop`, `vehicle`, `animal` (see `check`), or limits of your
-  own: `{"triangles":800,"bytes":200000,"texture":512,"materials":1}`.
+  one that ends in `_far`, is refused. It also names the object of an
+  `asset`; the objects of a `vehicle` keep their plain names (`body`,
+  `wheel_front_left`, ...).
+* `budget`: `prop`, `vehicle`, `animal` (see `check`; default `prop`, for a
+  car or an animal by `kind` its own), or limits of your
+  own: `{"triangles":800,"bytes":200000,"texture":512,"materials":1}`. A car
+  and a dog in one model need about `{"triangles":20000,"bytes":4000000}`.
 * `seed`: given to every command that takes one.
 
 A recipe names no file: `load_image` and `load_font` take base64 `data` only
@@ -381,7 +386,7 @@ Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
 | what | at most |
 |---|---|
 | faces | 200,000 per object, 400,000 in all, every linked copy and instance counted (`set_limits` is refused) |
-| images it makes (`generate_texture`, `bake_*`, `hair_fur`, an `animal`'s coat) | 33,554,432 pixels in all: two of 4096 x 4096 |
+| images it makes (`generate_texture`, `bake_*`, `hair_fur`, an `animal`'s coat, a `vehicle`'s paint) | 33,554,432 pixels in all: two of 4096 x 4096 |
 | all images of the model | 100,663,296 pixels in all |
 | `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
 | time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
@@ -407,7 +412,8 @@ none, and a warning says so. A `creature.json` left by an earlier animal of
 the same `name` is not deleted when something else takes its place: a
 warning names it.
 
-The far version of most kinds is built simply (`"far":true` of `asset`),
+The far version of most kinds is built simply (`"far":true` of `asset` and
+`vehicle`; a recipe with `far` is refused, as `make` writes both),
 an `animal` brings its own (also when the recipe goes on to move it as a
 whole or delete a clip),
 that of the other kinds and of commands is the model simplified: UVs,
@@ -436,7 +442,8 @@ after the files are written, for at most 20 seconds. If a trial fails
 or goes over a limit above, the files stay, the exit code is still 3 and
 the fixes are words.
 
-Every kind passes every check as it comes. For the `asset` kinds our tests
+Every kind passes every check as it comes. (For `vehicle` our tests cover its
+smallest and largest `length` and all ends of its other sliders together.) For the `asset` kinds our tests
 also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:
 

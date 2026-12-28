@@ -659,6 +659,35 @@ fn make_builds_a_dog_and_its_creature_json() {
     assert_eq!(j["creature"]["walk_speed_mps"], Value::Null);
 }
 
+/// A car and a dog in one recipe: all files, and well under 1 GB of memory.
+#[test]
+fn make_builds_a_car_and_a_dog_together() {
+    let d = tmp("street");
+    let recipe = r#"{"name":"street","budget":{"triangles":20000,"bytes":4000000},"commands":[{"op":"vehicle"},{"op":"animal"},{"op":"set_transform","object":"dog","translate":[2,0,0]}]}"#;
+    let o = Command::new(env!("CARGO_BIN_EXE_meshforge"))
+        .args([&["make", recipe, "-o", "out"][..], &SLOW[..]].concat())
+        .env("MESHFORGE_REPORT_RSS", "1")
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    let j: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {err}"));
+    valid(&j, o.status.code().unwrap());
+    assert_eq!(j["ok"], true, "{j}");
+    let mut all = named("street");
+    all.insert(0, "creature.json".into());
+    assert_eq!(files(&d.join("out")), all);
+    let c = std::fs::read(d.join("out/creature.json")).unwrap();
+    let c: Value = serde_json::from_slice(&c).unwrap();
+    assert_eq!((&c, &c["file"]), (&j["creature"], &json!("street.glb")));
+    if cfg!(target_os = "linux") {
+        let peak = err.split_once("rss_peak_kib=").expect("peak memory").1;
+        let peak: u64 = peak.split_whitespace().next().unwrap().parse().unwrap();
+        println!("peak memory of a car and a dog: {} MB", peak / 1024);
+        assert!(peak < 900 * 1024, "{peak} KiB");
+    }
+}
+
 /// An animal placed by the recipe: both files have it there, creature.json
 /// has its new size, and two animals have none.
 #[test]

@@ -589,6 +589,49 @@ fn asset_kinds_hash() -> u64 {
     h
 }
 
+/// Vehicles near and far, at the default sliders and at both ends with
+/// every optional part: positions, normals, UVs, colours, faces, materials
+/// and tags, and the painted pictures.
+fn vehicle_hash() -> u64 {
+    use meshforge::ops::{vehicle, vehicle_atlas, vehicle_metal, VehicleParams, VehicleStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for style in VehicleStyle::ALL {
+        for (k, on) in [([1.0f32; 3], false), ([0.75, 1.4, 2.5], true), ([1.35, 0.7, 0.7], true)] {
+            for far in [false, true] {
+                let p = VehicleParams {
+                    style,
+                    wheel_size: k[0],
+                    cabin_height: k[1],
+                    ride_height: k[2],
+                    seed: u32::from(far) + u32::from(on),
+                    roof_rack: on,
+                    spoiler: on,
+                    spare_wheel: on,
+                    far,
+                    ..VehicleParams::default()
+                };
+                for o in vehicle(&p).unwrap() {
+                    let lists = [&o.normals, &o.colors];
+                    let all = o.positions.iter().chain(lists.into_iter().flatten().flatten());
+                    for x in all.flatten().chain(o.uvs.iter().flatten().flatten()) {
+                        fnv(&mut h, &x.to_bits().to_le_bytes());
+                    }
+                    for v in o.faces.iter().flatten() {
+                        fnv(&mut h, &v.to_le_bytes());
+                    }
+                    fnv(&mut h, &o.face_tag);
+                    for m in &o.materials {
+                        fnv(&mut h, &[*m as u8]);
+                    }
+                }
+                fnv(&mut h, vehicle_atlas(&p).unwrap().as_flattened());
+            }
+        }
+    }
+    fnv(&mut h, vehicle_metal().as_flattened());
+    h
+}
+
 /// The version for a distance of every kind that has one, textured and flat,
 /// and of the shapes that are built another way.
 fn asset_far_hash() -> u64 {
@@ -1136,6 +1179,10 @@ fn cases() -> Vec<Case> {
         run: Box::new(asset_kinds_hash),
     });
     v.push(Case {
+        name: "asset/vehicle".to_string(),
+        run: Box::new(vehicle_hash),
+    });
+    v.push(Case {
         name: "asset/narrow_tree".to_string(),
         run: Box::new(asset_narrow_tree_hash),
     });
@@ -1443,6 +1490,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
+    // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
+    // measured equal (lindii-vehicle, boat run m3).
+    ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 

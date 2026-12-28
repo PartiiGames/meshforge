@@ -3140,6 +3140,74 @@ on a shield, ...); `hoops`, `bulge`,
 `steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (`panels`, `pickets`).
 
+### vehicle
+
+(since 0.7.0) Builds a whole car in one call: a shaped body with wheel arches, sunk
+windows, lamps, bumpers, door lines and a blank number plate, and four
+wheels with tread and rims. It stands on y = 0, faces +z and has its left
+side at +x. It is five closed objects, so a game can turn the wheels:
+
+| Object | What it is |
+|---|---|
+| `body` | everything but the wheels; its origin is `center`, on the ground |
+| `wheel_front_left`, `wheel_front_right` | rotate about x to roll, about y to steer |
+| `wheel_rear_left`, `wheel_rear_right` | rotate about x to roll |
+
+Each wheel is a child of the body with its origin at its hub, in the session
+and in glTF, in the near and the far version alike. So moving or turning
+`body` takes the wheels along, `keyframe` turns a wheel about its axle, and in
+three.js `wheel.rotation.x += speed / radius * dt` rolls it. A wheel that is
+also steered must turn about y last. In three.js set the order once, as its
+default (`"XYZ"`) makes a rolled wheel tumble:
+
+```js
+for (const w of [frontLeft, frontRight]) w.rotation.order = "YXZ";
+w.rotation.y = steer; // left is positive
+w.rotation.x += (speed / radius) * dt;
+```
+
+(Elsewhere: a steering node above the wheel that turns about y only.) The
+wheel wells leave room for 30 degrees either way at every `wheel_size`.
+A wheel with keys of its own is written without its parent, still at its hub:
+key the wheels and let the game move the whole car, or key only the body.
+With only the body keyed, `sample_action` in the session does not move the
+wheels along; in the exported GLB they follow it.
+
+`name` goes before the objects' names (`"taxi"` gives `taxi_body`); without
+it a second vehicle in the session is `vehicle2_...`.
+
+| Field | Default | |
+|---|---|---|
+| `style` | `"car"` | |
+| `color` | by `seed`; 0 is red | a name (`"blue"`), `"#rrggbb"` or linear `[r,g,b]` |
+| `length` | 4.6 | metres, 0.05 to 100; width and height follow |
+| `center` | `[0,0,0]` | middle of its place on the ground |
+| `wheel_size` | 1 | factor, 0.75 to 1.35 |
+| `cabin_height` | 1 | factor, 0.7 to 1.4 |
+| `ride_height` | 1 | factor, 0.7 to 2.5; with a `wheel_size` below 0.92 the body stops coming down earlier, at most at 0.82 (a warning says so) |
+| `seed` | 0 | wheel design and default colour |
+| `roof_rack`, `spoiler`, `spare_wheel` | `false` | parts to add |
+| `far` | `false` | the version for a distance: at most a quarter of the triangles |
+
+Under 10,000 triangles with every part on. Four materials, `paint` (its
+colour is the vehicle's), `glass`, `trim` and `lights`, share two session
+images, `vehicle` (1024 px) and `vehicle_metal` (256 px). Faces are tagged
+by part (`new_tags`, which a `brief` reply keeps): `body`, `roof`, `glass`,
+`window_trim`, `headlights`, `taillights`, `reflectors`, `grille`, `plates`,
+`mirrors`, `handles`, `wipers`, `aerial`, `exhaust`, `axles`, `wheel_wells`,
+`underside`, `roof_rack`, `spoiler`, `spare_wheel`; on the wheels `tyre`,
+`rim`, `brake`.
+`meshforge make '{"kind":"vehicle","color":"blue"}'` (or `"kind":"car"`)
+writes the car and its far version: there `name` only names the files, and `far` is refused.
+
+```json
+{"op":"vehicle","name":"car","color":"blue"}
+```
+
+```json
+{"op":"vehicle","name":"taxi","color":"yellow","roof_rack":true,"wheel_size":1.1,"center":[3,0,0]}
+```
+
 ### garment
 
 (since 0.6.0) A garment sewn from a pattern, as a new object. `kind`:

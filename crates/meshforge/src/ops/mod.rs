@@ -118,6 +118,7 @@ mod slide;
 mod subdivide;
 pub mod sweep;
 pub mod triangulate;
+pub mod vehicle;
 pub(crate) mod util;
 mod vertex_color;
 
@@ -126,6 +127,10 @@ pub(crate) use asset::LEAVES as ASSET_LEAVES;
 pub use asset::{
     asset, predict_asset_faces, AssetKind, AssetMaterial, AssetOutput, AssetParams, AssetShape,
     RoofStyle,
+};
+pub use vehicle::{
+    lowest_vehicle_ride, predict_vehicle_faces, vehicle, vehicle_atlas, vehicle_metal, VehicleMat, VehicleObject,
+    VehicleParams, VehicleStyle, VEHICLE_ATLAS, VEHICLE_METAL,
 };
 #[cfg(feature = "bevel")]
 pub use bevel::{

@@ -63,6 +63,12 @@ For game code written against rc.1, the short upgrade guide is
   `BisectResult` has two new public fields, `loops_into_holes` and
   `unchecked_caps` (breaking for struct literals). The `fill` command is
   unchanged.
+- **New op `vehicle`: a ready-made car** as five objects, `body` and its
+  children, the four wheels, with sliders for length, wheels, cabin and ride
+  height, a colour, and a roof rack, a spoiler and a spare wheel to add. Each
+  wheel's origin is its hub, in the session and in glTF, near and far, so it
+  can be rolled, steered and keyed as it is.
+  `meshforge make '{"kind":"car"}'` (or `"vehicle"`) writes it with its far version.
 - **Scene graph.** `parent` / `unparent` (keeping the world transform or
   not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
   `collection`; `query` with `transform` gives local and world transforms.

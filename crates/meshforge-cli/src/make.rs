@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fields ('meshforge ops asset' lists kinds and fields; for {\"kind\":\"dog\"} or {\"kind\":\"animal\"}, 'meshforge ops animal'), or {\"commands\":[...]} ('meshforge ops' lists them); both take \"name\", \"budget\" and \"seed\"";
+const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fields ('meshforge ops asset' lists kinds and fields; for {\"kind\":\"car\"} or {\"kind\":\"vehicle\"}, 'meshforge ops vehicle'; for {\"kind\":\"dog\"} or {\"kind\":\"animal\"}, 'meshforge ops animal'), or {\"commands\":[...]} ('meshforge ops' lists them); both take \"name\", \"budget\" and \"seed\"";
 
 fn bad(m: impl Into<String>) -> CliError {
     CliError::command("recipe", m).hint(RECIPE_HINT)
@@ -100,13 +100,18 @@ const fn of_op(name: &'static str) -> Kind {
     }
 }
 
-/// An `animal` of one species.
-const fn species(kind: &'static str, listed: bool) -> Kind {
+/// Another name for one form of `op`: `sets` is the field that makes it so.
+const fn alias(
+    kind: &'static str,
+    op: &'static str,
+    sets: (&'static str, &'static str),
+    listed: bool,
+) -> Kind {
     Kind {
         kind,
-        op: "animal",
-        budget: "animal",
-        sets: Some(("species", kind)),
+        op,
+        budget: op,
+        sets: Some(sets),
         listed,
     }
 }
@@ -114,10 +119,13 @@ const fn species(kind: &'static str, listed: bool) -> Kind {
 /// One line per kind made by another op than `asset`. The kind's other
 /// fields go to the op as they are.
 const KINDS: &[Kind] = &[
+    of_op("vehicle"),
     of_op("animal"),
-    species("dog", true),
-    species("cat", false),
-    species("fox", false),
+    // The car is the only style so far; it stays what "car" means.
+    alias("car", "vehicle", ("style", "car"), true),
+    alias("dog", "animal", ("species", "dog"), true),
+    alias("cat", "animal", ("species", "cat"), false),
+    alias("fox", "animal", ("species", "fox"), false),
 ];
 
 /// The kinds on offer besides the assets, for a hint.
@@ -192,6 +200,8 @@ fn texture_work(c: &Value, objects: u64) -> (u64, u64) {
         }
         // The coat, always this size.
         "animal" => (1024 * 1024, 0),
+        // Its two pictures.
+        "vehicle" => (1024 * 1024 + 256 * 256, 0),
         "hair_fur" => {
             let s = c["texture"]["size"].as_u64().unwrap_or(256);
             (s.saturating_mul(s), 0)
@@ -415,7 +425,11 @@ fn parse(v: Value) -> CliResult<Recipe> {
                 ));
             }
             let (mut c, default) = route(&kind, KINDS);
-            c["name"] = json!(name);
+            // A vehicle is several objects, which keep their plain names
+            // (body, wheel_front_left): here the name is the files'.
+            if c["op"] != json!("vehicle") {
+                c["name"] = json!(name);
+            }
             if let Some(c) = c.as_object_mut() {
                 o.remove("op");
                 o.remove("kind");
@@ -760,7 +774,12 @@ fn built_far(r: &Recipe) -> Option<Vec<u8>> {
         return None;
     };
     let has = |k: &AssetKind| c["kind"] == json!(k.name()) && k.fields().contains(&"far");
-    if c["op"] != json!("asset") || !AssetKind::ALL.iter().any(has) {
+    let builds = match c["op"].as_str() {
+        Some("asset") => AssetKind::ALL.iter().any(has),
+        Some("vehicle") => true,
+        _ => false,
+    };
+    if !builds {
         return None;
     }
     let mut c = c.clone();
@@ -1737,12 +1756,16 @@ mod tests {
             (json!({"kind":"barrel","budget":{"tris":5}}), "no 'tris'"),
             (json!({"kind":"tree","seed":-1}), "seed"),
             (json!({"kind":"barrel","far":true}), "leave out \"far\""),
+            (json!({"kind":"vehicle","far":true}), "leave out \"far\""),
         ] {
             let e = parse(r.clone())
                 .err()
                 .unwrap_or_else(|| panic!("{r} parsed"));
             assert!(e.message.contains(says), "{r}: {}", e.message);
         }
+        let e = parse(json!({})).err().unwrap();
+        let hint = e.hint.unwrap_or_default();
+        assert!(hint.contains("\"kind\":\"vehicle\""), "{hint}");
         for r in [
             json!({"kind":"barrel","commands":null}),
             json!({"kind":"barrel","far":null}),
@@ -1754,6 +1777,17 @@ mod tests {
         assert_eq!((r.budget.triangles, r.budget.bytes), (800, 1_000_000));
         let c = json!({"op":"asset","kind":"barrel","name":"barrel","hoops":2});
         assert_eq!(r.commands, [c]);
+        // The name of a vehicle is the files' alone.
+        let r = parse(json!({"kind":"vehicle","name":"Red taxi","color":"red"})).unwrap();
+        assert_eq!((&r.name[..], r.budget.triangles), ("Red_taxi", 10_000));
+        assert_eq!(r.commands, [json!({"op":"vehicle","color":"red"})]);
+        // By its other name.
+        let r = parse(json!({"kind":"car","color":"red"})).unwrap();
+        assert_eq!((&r.name[..], r.budget.triangles), ("car", 10_000));
+        assert_eq!(
+            r.commands,
+            [json!({"op":"vehicle","style":"car","color":"red"})]
+        );
     }
 
     #[test]
@@ -1784,6 +1818,11 @@ mod tests {
                 assert_eq!(named, k.listed, "{}: {text}", k.kind);
             }
         }
+        let (c, budget) = route("car", KINDS);
+        assert_eq!(
+            (c, budget),
+            (json!({"op":"vehicle","style":"car"}), "vehicle")
+        );
         for (kind, species) in [("dog", "dog"), ("cat", "cat"), ("fox", "fox")] {
             let (c, budget) = route(kind, KINDS);
             assert_eq!((c["species"].as_str(), budget), (Some(species), "animal"));
@@ -1801,7 +1840,7 @@ mod tests {
         let e = assemble(&mut r).err().unwrap();
         let hint = e.hint.unwrap_or_default();
         assert!(
-            hint.contains("\"dog\"") && !hint.contains("\"cat\""),
+            hint.contains("\"dog\"") && hint.contains("\"car\"") && !hint.contains("\"cat\""),
             "{hint}"
         );
     }
@@ -2590,6 +2629,220 @@ mod tests {
         }
     }
 
+    const WHEELS: [&str; 4] = [
+        "wheel_front_left",
+        "wheel_front_right",
+        "wheel_rear_left",
+        "wheel_rear_right",
+    ];
+
+    /// The middle of an object's vertices' box, in the scene.
+    fn middle(glb: &[u8], name: &str) -> [f64; 3] {
+        let s = import(glb, "m").unwrap();
+        let m = s.object(name).unwrap().world_mesh("test", u64::MAX);
+        let b = m.unwrap().bounding_box().unwrap();
+        [0, 1, 2].map(|k| 0.5 * (f64::from(b.min[k]) + f64::from(b.max[k])))
+    }
+
+    /// The far version passes its own checks: simple enough and not broken.
+    fn far_is_whole(m: &Made, what: &str) {
+        let bad = failed(&m.reply);
+        assert!(
+            !bad.iter().any(|f| f.starts_with("far")),
+            "{what}: {}",
+            m.reply
+        );
+    }
+
+    /// Every wheel is a node under the body with its origin at its hub, where
+    /// `want` has it, in both files. `simplified`: the far version's shapes
+    /// are, so the middle of a wheel's box may lie a little off its hub.
+    fn hubs(m: &Made, want: impl Fn(&str) -> [f64; 3], simplified: bool, what: &str) {
+        same_nodes(m, what);
+        for (glb, loose) in [(&m.glb, false), (&m.far_glb, simplified)] {
+            let all = nodes(glb);
+            assert!(all.iter().any(|n| n.0 == "body"), "{what}: {all:?}");
+            for w in WHEELS {
+                let n = all.iter().find(|n| n.0 == w).unwrap();
+                assert_eq!(n.2.as_deref(), Some("body"), "{what}: {w}");
+                let (hub, mid, to) = (at(glb, w), middle(glb, w), want(w));
+                let size = to[1];
+                let off = |a: [f64; 3], k: usize, b: [f64; 3]| (a[k] - b[k]).abs() / size;
+                assert!(
+                    (0..3).all(|k| off(hub, k, to) < 1e-5),
+                    "{what}: {w} at {hub:?}, not {to:?}"
+                );
+                // Along the axle a tyre reaches further out than in.
+                let most = if loose { [0.2; 3] } else { [0.02, 1e-3, 1e-3] };
+                assert!(
+                    (0..3).all(|k| off(mid, k, hub) < most[k]),
+                    "{what}: {w} at {hub:?}, its middle {mid:?}"
+                );
+            }
+        }
+    }
+
+    /// A vehicle from end to end, at its defaults and at the ends of its
+    /// sliders: every check passes, and both files have their wheels on
+    /// nodes of their own at the hubs.
+    #[test]
+    fn a_vehicle_is_made_with_wheels_that_turn() {
+        let parts = |o: Value| {
+            let mut r =
+                json!({"kind":"vehicle","roof_rack":true,"spoiler":true,"spare_wheel":true});
+            r.as_object_mut()
+                .unwrap()
+                .extend(o.as_object().unwrap().clone());
+            r
+        };
+        let mut cases = vec![
+            json!({"kind":"vehicle"}),
+            json!({"kind":"car"}),
+            json!({"kind":"vehicle","name":"taxi","color":"yellow","length":3.6,"seed":2}),
+            parts(json!({})),
+            parts(json!({"length":0.05})),
+            parts(json!({"length":100})),
+        ];
+        for w in [0.75, 1.35] {
+            for c in [0.7, 1.4] {
+                for r in [0.7, 2.5] {
+                    cases.push(parts(
+                        json!({"wheel_size":w,"cabin_height":c,"ride_height":r,"seed":1}),
+                    ));
+                }
+            }
+        }
+        all_pass(&cases, |recipe, out| {
+            let (r, m) = made(recipe.clone()).unwrap();
+            // The hubs of the vehicle as the op builds it.
+            let built = glb_of(json!(r.commands));
+            hubs(&m, |w| at(&built, w), false, &recipe.to_string());
+            println!(
+                "{recipe}: {} triangles, far {}, {} bytes",
+                m.reply["triangles"],
+                m.reply["far"]["triangles"],
+                m.glb.len()
+            );
+            if m.reply["ok"] != json!(true) {
+                out.push(format!("{recipe}: {:?} {}", failed(&m.reply), m.reply));
+            }
+            // Well inside the budget of 2,000,000 bytes.
+            if m.glb.len() > 1_000_000 {
+                out.push(format!("{recipe}: {} bytes", m.glb.len()));
+            }
+            // Taken as it was built, not simplified.
+            let own = import(&built_far(&r).unwrap(), "m").unwrap();
+            if m.reply["far"]["triangles"] != json!(triangles(&own)) {
+                out.push(format!("{recipe}: the far version was simplified"));
+            }
+        });
+    }
+
+    /// A car and a dog in one model: both files hold both, the wheels on
+    /// their hubs and the dog on its skeleton, and `creature` is the dog's.
+    #[test]
+    fn a_car_and_a_dog_share_a_model() {
+        let car = json!({"op":"vehicle","color":"blue"});
+        let dog = json!({"op":"animal","name":"rex"});
+        let beside = json!({"op":"set_transform","object":"rex","translate":[2,0,0]});
+        let alone = glb_of(json!([car]));
+        let model = |budget: Value, c: Value| {
+            let recipe = json!({"name":"street","budget":budget,"commands":c});
+            let mut r = parse(recipe).unwrap();
+            assemble(&mut r).unwrap()
+        };
+        for c in [json!([car, dog, beside]), json!([dog, beside, car])] {
+            let m = model(json!({"triangles":20000,"bytes":4000000}), c.clone());
+            println!("{} {}", m.reply["triangles"], m.reply["far"]);
+            assert_eq!(failed(&m.reply), Vec::<String>::new(), "{c}: {}", m.reply);
+            hubs(&m, |w| at(&alone, w), true, "with a dog");
+            for f in [&m.glb, &m.far_glb] {
+                let x = middle(f, "rex")[0];
+                assert!((x - 2.0).abs() < 0.1, "{c}: rex at {x}");
+                let s = import(f, "m").unwrap();
+                assert!(s.object("rex").unwrap().skeleton.is_some(), "{c}");
+                let clips: Vec<String> = motion(f).into_iter().map(|m| m.0).collect();
+                assert_eq!(clips, ["\"idle\"", "\"walk\""], "{c}");
+            }
+            let creature = &m.reply["creature"];
+            assert_eq!(creature["species"], "dog");
+            assert_eq!(creature["clips"], json!(["idle", "walk"]));
+            assert!(creature["walk_speed_mps"].as_f64().unwrap() > 0.0);
+            assert_eq!(creature["triangles"], m.reply["triangles"]);
+            assert_eq!(creature["far"]["triangles"], m.reply["far"]["triangles"]);
+        }
+        // Each budget is for one of them.
+        for budget in ["vehicle", "animal"] {
+            let m = model(json!(budget), json!([car, dog, beside]));
+            assert!(
+                failed(&m.reply).contains(&"triangles".to_string()),
+                "{budget}"
+            );
+        }
+    }
+
+    /// The far version made by simplifying keeps the hubs too: a vehicle
+    /// among other commands, read from a file, or already animated.
+    #[test]
+    fn a_vehicle_among_others_keeps_its_hubs() {
+        let car = json!({"op":"vehicle","color":"blue"});
+        let sign = json!({"op":"create_primitive","kind":"cube","name":"sign","size":[0.3,1,0.1],"center":[2,0.5,0]});
+        let glb = glb_of(json!([car]));
+        for (what, c) in [
+            ("with a sign", json!([car, sign, red("sign")])),
+            (
+                "from a file",
+                json!([{"op":"import_gltf","data":crate::b64::encode(&glb)}]),
+            ),
+            (
+                "placed",
+                json!([car, {"op":"set_transform","object":"body","translate":[1,0,2]}]),
+            ),
+            (
+                "another action",
+                json!([car, sign, red("sign"),
+                    {"op":"keyframe","action":"wave","object":"sign","time":0,"transform":{"euler":[0,0,0]}},
+                    {"op":"keyframe","action":"wave","object":"sign","time":1,"transform":{"euler":[0,45,0]}}]),
+            ),
+        ] {
+            let (_, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
+            let by = if what == "placed" {
+                [1.0, 0.0, 2.0]
+            } else {
+                [0.0; 3]
+            };
+            let want = |w: &str| {
+                let h = at(&glb, w);
+                [h[0] + by[0], h[1], h[2] + by[2]]
+            };
+            hubs(&m, want, true, what);
+            far_is_whole(&m, what);
+        }
+        // Wheels placed first and keyed afterwards: on their own in both
+        // files, each still at its hub.
+        let mut c = vec![
+            car,
+            json!({"op":"set_transform","object":"body","translate":[1,0,2]}),
+        ];
+        for w in WHEELS {
+            for (t, a) in [(0, 0), (1, 90)] {
+                c.push(json!({"op":"keyframe","action":"roll","object":w,"time":t,"transform":{"euler":[a,0,0]}}));
+            }
+        }
+        let (_, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
+        same_nodes(&m, "keyed");
+        far_is_whole(&m, "keyed");
+        assert_eq!(motion(&m.glb), [("\"roll\"".to_string(), 4)]);
+        for w in WHEELS {
+            let mut hub = at(&glb, w);
+            hub[0] += 1.0;
+            hub[2] += 2.0;
+            for f in [&m.glb, &m.far_glb] {
+                assert!(close(at(f, w), hub), "{w}: {:?}, not {hub:?}", at(f, w));
+            }
+        }
+    }
+
     #[test]
     fn instances_are_counted_checked_and_kept() {
         let ground = json!({"op":"create_primitive","kind":"cube","name":"ground","size":[10,0.2,10],"center":[0,0.1,0]});
@@ -2985,11 +3238,22 @@ mod tests {
             ..RenderOptions::default_preview()
         };
         let mut s = import(&matte(glb), "m").unwrap();
-        let turn = json!({"op":"transform","object":"m","target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
+        let all: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+        // What has a parent turns with it.
+        let top = |n: &&String| {
+            s.object(n)
+                .unwrap()
+                .node()
+                .is_none_or(|n| n.parent.is_none())
+        };
+        let top: Vec<String> = all.iter().filter(top).cloned().collect();
         (0..8)
             .map(|_| {
-                run::apply_reply(&mut s, &turn).unwrap();
-                let png = render_session(&s, &["m".into()], &opts).unwrap();
+                for o in &top {
+                    let turn = json!({"op":"transform","object":o,"target":"object","rotate_deg":[0,45,0],"pivot":"origin"});
+                    assert_eq!(run::apply_reply(&mut s, &turn).unwrap()["ok"], json!(true));
+                }
+                let png = render_session(&s, &all, &opts).unwrap();
                 let (_, _, texels) = decode_image(&png.bytes).unwrap();
                 texels
                     .iter()
@@ -3069,6 +3333,8 @@ mod tests {
             json!({"kind":"shield","shape":"heater"}),
             json!({"kind":"table","shape":"round"}),
             json!({"kind":"treasure_chest","open":100}),
+            json!({"kind":"vehicle"}),
+            json!({"kind":"vehicle","roof_rack":true,"spoiler":true,"spare_wheel":true}),
         ]);
         all_pass(&cases, |recipe, out| {
             let (_, m) = made(recipe.clone()).unwrap();
