@@ -56,25 +56,35 @@ fn roll(s: &mut Session, name: &str) {
     turns(s, name);
 }
 
-/// In the action `roll`, `name` turns about its own origin, which is the
-/// middle of the wheel.
+/// In the action `roll`, `name` turns about its own x axis through its own
+/// origin, which is the middle of the wheel.
 fn turns(s: &mut Session, name: &str) {
-    let c = origin(s, name).map(|x| x as f32);
+    let f = s.object(name).unwrap().frame();
+    let c = f.t.map(|x| x as f32);
+    let along = |v: [f64; 3]| f.vector(v).map(|x| x as f32);
+    let (x, y, z) = (along([1.0, 0.0, 0.0]), along([0.0, 1.0, 0.0]), along([0.0, 0.0, 1.0]));
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // One scale for all axes, and the wheel's own coordinates of a point.
+    let k2 = dot(x, x);
+    let own = |p: &[f32; 3]| {
+        let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+        [dot(d, x) / k2, dot(d, y) / k2, dot(d, z) / k2]
+    };
     let mut at = |t: f32| {
         ok(s, json!({"op":"sample_action","action":"roll","time":t}));
-        s.display_mesh(name).unwrap().positions().to_vec()
+        let m = s.display_mesh(name).unwrap();
+        m.positions().iter().map(own).collect::<Vec<_>>()
     };
     let rest = at(0.0);
     for k in [1, 2] {
         let lo = rest.iter().map(|p| p[k]).fold(f32::MAX, f32::min);
         let hi = rest.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
-        assert!((0.5 * (lo + hi) - c[k]).abs() < 1e-3, "{name}: {lo} {hi} {c:?}");
+        assert!((lo + hi).abs() < 2e-3 && hi > 0.1, "{name}: {lo} {hi}");
     }
     for t in [0.5f32, 1.0] {
         let (sn, cs) = (90.0 * t).to_radians().sin_cos();
         for (p, q) in rest.iter().zip(at(t)) {
-            let (y, z) = (p[1] - c[1], p[2] - c[2]);
-            let want = [p[0], c[1] + y * cs - z * sn, c[2] + y * sn + z * cs];
+            let want = [p[0], p[1] * cs - p[2] * sn, p[1] * sn + p[2] * cs];
             assert!((0..3).all(|k| (q[k] - want[k]).abs() < 1e-4), "{name} at {t}: {q:?}, not {want:?}");
         }
     }
@@ -107,7 +117,7 @@ fn five_objects_four_materials_and_tags() {
     }
     let report = s.part_report(0.01, &|_| false);
     assert_eq!(report.floating.as_ref().map(Vec::len), Some(0), "{report:?}");
-    assert!(report.open.is_empty() && report.inside_out.is_empty(), "{report:?}");
+    assert!(report.open.is_empty() && report.inside_out == Some(vec![]), "{report:?}");
     assert!(report.lowest.abs() < 1e-3);
 }
 
@@ -131,7 +141,7 @@ fn every_part_is_held_at_the_ends_of_the_sliders() {
                         }
                     }
                     let report = s.part_report(0.01, &|_| false);
-                    if report.floating.as_ref().map(Vec::len) != Some(0) || !report.inside_out.is_empty() {
+                    if report.floating.as_ref().map(Vec::len) != Some(0) || report.inside_out != Some(vec![]) {
                         bad.push(format!("{v}: {report:?}"));
                     }
                 }
@@ -280,6 +290,90 @@ fn hubs_come_back_from_a_file() {
     }
     roll(&mut t, PARTS[2]);
     turns(&mut read(&file(&mut t)), PARTS[2]);
+}
+
+/// Read into a session that has a `body` and an action already: the car's
+/// body gets another name, its wheels stay with it and at their hubs.
+#[test]
+fn hubs_come_into_a_session_in_use() {
+    let mut car = Session::new();
+    ok(&mut car, json!({"op":"vehicle","center":[2,0,1]}));
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"body","center":[-3,0.5,0]}));
+    for (t, a) in [(0, 0), (1, 40)] {
+        ok(&mut s, json!({"op":"keyframe","action":"sway","object":"body","time":t,"transform":{"euler":[0,a,0]}}));
+    }
+    let r = ok(&mut s, json!({"op":"import_gltf","data":file(&mut car)}));
+    let new = r["created_objects"].as_array().unwrap();
+    let body = new.iter().filter_map(Value::as_str).find(|n| n.starts_with("body")).unwrap();
+    assert_ne!(body, "body");
+    assert!(close(origin(&s, body), origin(&car, "body")));
+    for n in &PARTS[1..] {
+        assert!(close(origin(&s, n), origin(&car, n)), "{n}");
+        assert_eq!(s.object(n).unwrap().node().unwrap().parent.as_deref(), Some(body), "{n}");
+    }
+    roll(&mut s, PARTS[1]);
+    let mut t = read(&file(&mut s));
+    assert!(close(origin(&t, PARTS[1]), origin(&car, PARTS[1])));
+    turns(&mut t, PARTS[1]);
+}
+
+/// A car that is scaled or turned, before or after its wheel is keyed: the
+/// wheel turns about its own axle at its own hub, in the session and the file.
+#[test]
+fn wheels_roll_on_a_turned_and_scaled_car() {
+    for place in [
+        json!({"translate":[1,0,2],"rotate_deg":[0,90,0]}),
+        json!({"scale":2.5}),
+        json!({"translate":[-4,1,0.5],"rotate_deg":[10,-35,5],"scale":0.6}),
+    ] {
+        for keyed_first in [false, true] {
+            let mut s = Session::new();
+            ok(&mut s, json!({"op":"vehicle"}));
+            let home = PARTS.map(|n| origin(&s, n));
+            if keyed_first {
+                roll(&mut s, PARTS[1]);
+            }
+            let mut c = place.clone();
+            c["op"] = json!("set_transform");
+            c["object"] = json!("body");
+            ok(&mut s, c);
+            if keyed_first {
+                turns(&mut s, PARTS[1]);
+            } else {
+                roll(&mut s, PARTS[1]);
+            }
+            // Where the body's transform takes the hubs.
+            let f = s.object("body").unwrap().frame();
+            let mut t = read(&file(&mut s));
+            for (n, h) in PARTS.iter().zip(home) {
+                let to = f.apply(h);
+                assert!(close(origin(&s, n), to), "{place} {keyed_first} {n}");
+                assert!(close(origin(&t, n), to), "{place} {keyed_first} {n}: {:?}, not {to:?}", origin(&t, n));
+            }
+            turns(&mut t, PARTS[1]);
+        }
+    }
+}
+
+/// At the largest size a gap of half a millimetre on a life-size car is a
+/// centimetre, which `check` calls floating: every part really touches.
+#[test]
+fn every_part_touches_at_the_largest_size() {
+    let mut bad = Vec::new();
+    for (w, c, r) in [(1.0, 1.0, 1.0), (0.75, 0.7, 0.7), (1.35, 1.4, 2.5), (0.75, 1.4, 2.5), (1.35, 0.7, 0.7)] {
+        for far in [false, true] {
+            let mut s = Session::new();
+            let v = json!({"op":"vehicle","length":100,"wheel_size":w,"cabin_height":c,"ride_height":r,"far":far,
+                "roof_rack":true,"spoiler":true,"spare_wheel":true});
+            ok(&mut s, v.clone());
+            let report = s.part_report(0.01, &|_| false);
+            if report.floating.as_ref().map(Vec::len) != Some(0) {
+                bad.push(format!("{v}: {:?}", report.floating));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// A copy of a wheel, linked or not, has its own hub.

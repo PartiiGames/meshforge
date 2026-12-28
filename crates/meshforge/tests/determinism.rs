@@ -1430,7 +1430,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
-    // measured equal (lindii-vehicle, boat run r9).
+    // measured equal (lindii-vehicle, boat run m2).
     ("asset/vehicle", 0x0e89a476f46c6a04, 0x0e89a476f46c6a04),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];

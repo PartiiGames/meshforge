@@ -2532,7 +2532,9 @@ w.rotation.x += (speed / radius) * dt;</code></pre>
 <p>(Elsewhere: a steering node above the wheel that turns about y only.) The
 wheel wells leave room for 30 degrees either way at every <code>wheel_size</code>.
 A wheel with keys of its own is written without its parent, still at its hub:
-key the wheels and let the game move the whole car, or key only the body.</p>
+key the wheels and let the game move the whole car, or key only the body.
+With only the body keyed, <code>sample_action</code> in the session does not move the
+wheels along; in the exported GLB they follow it.</p>
 <p><code>name</code> goes before the objects' names (<code>"taxi"</code> gives <code>taxi_body</code>); without
 it a second vehicle in the session is <code>vehicle2_...</code>.</p>
 <div class="table"><table>
@@ -2557,8 +2559,8 @@ by part (<code>new_tags</code>, which a <code>brief</code> reply keeps): <code>b
 <code>mirrors</code>, <code>handles</code>, <code>wipers</code>, <code>aerial</code>, <code>exhaust</code>, <code>axles</code>, <code>wheel_wells</code>,
 <code>underside</code>, <code>roof_rack</code>, <code>spoiler</code>, <code>spare_wheel</code>; on the wheels <code>tyre</code>,
 <code>rim</code>, <code>brake</code>.
-<code>meshforge make '{"kind":"vehicle","color":"blue"}'</code> writes the car and its
-far version: there <code>name</code> only names the files, and <code>far</code> is refused.</p>
+<code>meshforge make '{"kind":"vehicle","color":"blue"}'</code> (or <code>"kind":"car"</code>)
+writes the car and its far version: there <code>name</code> only names the files, and <code>far</code> is refused.</p>
 <pre><code>{"op":"vehicle","color":"blue"}</code></pre>
 <pre><code>{"op":"vehicle","name":"taxi","color":"yellow","roof_rack":true,"wheel_size":1.1,"center":[3,0,0]}</code></pre>
 <h3 id="garment">garment</h3>

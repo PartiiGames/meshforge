@@ -358,7 +358,7 @@ meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (s
 
 (since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
 command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; a car,
-`{"kind":"vehicle"}` with the fields of the `vehicle` command (since 0.7.0);
+`{"kind":"vehicle"}` or `{"kind":"car"}` with the fields of the `vehicle` command (since 0.7.0);
 or any commands, `{"commands":[...]}`. All take three optional keys:
 
 * `name`: the file name (letters, digits, `-`, `_`; others become `_`).

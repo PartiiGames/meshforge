@@ -386,7 +386,7 @@ hint.</p>
 <pre><code>meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)</code></pre>
 <p>(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
 command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; a car,
-<code>{"kind":"vehicle"}</code> with the fields of the <code>vehicle</code> command (since 0.7.0);
+<code>{"kind":"vehicle"}</code> or <code>{"kind":"car"}</code> with the fields of the <code>vehicle</code> command (since 0.7.0);
 or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
 <ul>
 <li><code>name</code>: the file name (letters, digits, <code>-</code>, <code>_</code>; others become <code>_</code>).

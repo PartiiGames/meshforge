@@ -219,18 +219,22 @@ pub(super) fn parts(b: &mut Shell, l: &Lay, t: &Tub, c: &Cabin) {
     let g = &c.grid;
     for (i, x) in [(0usize, 0.02f32), (1, -0.56)] {
         // Along the foot of the windscreen, just off the glass.
-        let q = |x: f32, h: f32| -> P3 {
+        let q = |[r0, r1]: [usize; 2], x: f32, h: f32, off: f32| -> P3 {
             let a = x.abs();
-            let j = (0..g[2].len() - 1)
-                .find(|&j| g[2][j + 1][0] >= a)
+            let (low, up) = (&g[r0], &g[r1]);
+            let j = (0..low.len() - 1)
+                .find(|&j| low[j + 1][0] >= a)
                 .unwrap_or(0);
-            let u = (a - g[2][j][0]) / (g[2][j + 1][0] - g[2][j][0]).max(1e-4);
-            let low = super::shell::mix(g[2][j], g[2][j + 1], u);
-            let up = super::shell::mix(g[3][j], g[3][j + 1], u);
+            let u = (a - low[j][0]) / (low[j + 1][0] - low[j][0]).max(1e-4);
+            let low = super::shell::mix(low[j], low[j + 1], u);
+            let up = super::shell::mix(up[j], up[j + 1], u);
             let p = super::shell::mix(low, up, h);
-            [x, p[1] + 0.004, p[2] + 0.004]
+            [x, p[1] + off, p[2] + off]
         };
-        let path = [q(x, 0.02), q(x + 0.27, 0.09), q(x + 0.54, 0.12)];
+        // It starts inside the frame under the glass, which holds it: the
+        // glass itself is sunk and the arm hangs over it.
+        let foot = q([1, 2], x - 0.03, 0.5, -0.004);
+        let path = [foot, q([2, 3], x + 0.27, 0.09, 0.004), q([2, 3], x + 0.54, 0.12, 0.004)];
         b.rod(&path, 0.007, 4, Y, trim("wipers", BLACK));
         let _ = i;
     }

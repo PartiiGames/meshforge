@@ -77,20 +77,37 @@ struct Kind {
     kind: &'static str,
     op: &'static str,
     budget: &'static str,
+    /// A field of the op this kind stands for, and its value.
+    sets: Option<(&'static str, &'static str)>,
 }
 
 /// One line per kind made by another op than `asset`. The kind's other
 /// fields go to the op as they are.
-const KINDS: &[Kind] = &[Kind {
-    kind: "vehicle",
-    op: "vehicle",
-    budget: "vehicle",
-}];
+const KINDS: &[Kind] = &[
+    Kind {
+        kind: "vehicle",
+        op: "vehicle",
+        budget: "vehicle",
+        sets: None,
+    },
+    Kind {
+        kind: "car",
+        op: "vehicle",
+        budget: "vehicle",
+        sets: Some(("style", "car")),
+    },
+];
 
 /// The command `kind` starts as, and its default budget.
 fn route(kind: &str, table: &[Kind]) -> (Value, &'static str) {
     match table.iter().find(|k| k.kind == kind) {
-        Some(k) => (json!({"op": k.op}), k.budget),
+        Some(k) => {
+            let mut c = json!({"op": k.op});
+            if let Some((field, value)) = k.sets {
+                c[field] = json!(value);
+            }
+            (c, k.budget)
+        }
         None => (json!({"op": "asset", "kind": kind}), "prop"),
     }
 }
@@ -1442,6 +1459,13 @@ mod tests {
         let r = parse(json!({"kind":"vehicle","name":"Red taxi","color":"red"})).unwrap();
         assert_eq!((&r.name[..], r.budget.triangles), ("Red_taxi", 10_000));
         assert_eq!(r.commands, [json!({"op":"vehicle","color":"red"})]);
+        // By its other name.
+        let r = parse(json!({"kind":"car","color":"red"})).unwrap();
+        assert_eq!((&r.name[..], r.budget.triangles), ("car", 10_000));
+        assert_eq!(
+            r.commands,
+            [json!({"op":"vehicle","style":"car","color":"red"})]
+        );
     }
 
     #[test]
@@ -1450,6 +1474,7 @@ mod tests {
             kind: "animal",
             op: "animal",
             budget: "animal",
+            sets: None,
         }];
         assert_eq!(route("animal", &table), (json!({"op":"animal"}), "animal"));
         assert_eq!(
@@ -1459,6 +1484,11 @@ mod tests {
         for k in KINDS {
             assert!(schema::op_spec(k.op).is_some(), "{}", k.op);
             assert!(Budget::named(k.budget).is_some(), "{}", k.budget);
+            if let Some((field, value)) = k.sets {
+                let op = schema::op_spec(k.op).unwrap();
+                let f = op.fields.iter().find(|f| f.name == field).unwrap();
+                assert!(f.enum_values.contains(&value), "{field} {value}");
+            }
         }
     }
 
@@ -2048,22 +2078,40 @@ mod tests {
         [0, 1, 2].map(|k| 0.5 * (f64::from(b.min[k]) + f64::from(b.max[k])))
     }
 
-    /// Every wheel is a node under the body with its origin at its hub, at
-    /// the same place in both files.
-    fn hubs(m: &Made, what: &str) {
+    /// The far version passes its own checks: simple enough and not broken.
+    fn far_is_whole(m: &Made, what: &str) {
+        let bad = failed(&m.reply);
+        assert!(
+            !bad.iter().any(|f| f.starts_with("far")),
+            "{what}: {}",
+            m.reply
+        );
+    }
+
+    /// Every wheel is a node under the body with its origin at its hub, where
+    /// `want` has it, in both files. `simplified`: the far version's shapes
+    /// are, so the middle of a wheel's box may lie a little off its hub.
+    fn hubs(m: &Made, want: impl Fn(&str) -> [f64; 3], simplified: bool, what: &str) {
         same_nodes(m, what);
-        for glb in [&m.glb, &m.far_glb] {
+        for (glb, loose) in [(&m.glb, false), (&m.far_glb, simplified)] {
             let all = nodes(glb);
             assert!(all.iter().any(|n| n.0 == "body"), "{what}: {all:?}");
             for w in WHEELS {
                 let n = all.iter().find(|n| n.0 == w).unwrap();
                 assert_eq!(n.2.as_deref(), Some("body"), "{what}: {w}");
-                let (hub, mid) = (at(glb, w), middle(glb, w));
-                assert!(hub[1] > 0.0 && hub[0].abs() > 0.0, "{what}: {w} {hub:?}");
-                // Roughly: a tyre reaches further out than in, and simplifying
-                // takes a little off its rim.
-                let near = (0..3).all(|k| (hub[k] - mid[k]).abs() < 0.06 * hub[1]);
-                assert!(near, "{what}: {w} at {hub:?}, its middle {mid:?}");
+                let (hub, mid, to) = (at(glb, w), middle(glb, w), want(w));
+                let size = to[1];
+                let off = |a: [f64; 3], k: usize, b: [f64; 3]| (a[k] - b[k]).abs() / size;
+                assert!(
+                    (0..3).all(|k| off(hub, k, to) < 1e-5),
+                    "{what}: {w} at {hub:?}, not {to:?}"
+                );
+                // Along the axle a tyre reaches further out than in.
+                let most = if loose { [0.2; 3] } else { [0.02, 1e-3, 1e-3] };
+                assert!(
+                    (0..3).all(|k| off(mid, k, hub) < most[k]),
+                    "{what}: {w} at {hub:?}, its middle {mid:?}"
+                );
             }
         }
     }
@@ -2083,6 +2131,7 @@ mod tests {
         };
         let mut cases = vec![
             json!({"kind":"vehicle"}),
+            json!({"kind":"car"}),
             json!({"kind":"vehicle","name":"taxi","color":"yellow","length":3.6,"seed":2}),
             parts(json!({})),
             parts(json!({"length":0.05})),
@@ -2099,7 +2148,10 @@ mod tests {
         }
         all_pass(&cases, |recipe, out| {
             let (_, m) = made(recipe.clone()).unwrap();
-            hubs(&m, &recipe.to_string());
+            // The hubs of the vehicle as the op builds it.
+            let c = parse(recipe.clone()).unwrap().commands;
+            let built = glb_of(json!(c));
+            hubs(&m, |w| at(&built, w), false, &recipe.to_string());
             println!(
                 "{recipe}: {} triangles, far {}, {} bytes",
                 m.reply["triangles"],
@@ -2147,7 +2199,17 @@ mod tests {
             ),
         ] {
             let (_, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
-            hubs(&m, what);
+            let by = if what == "placed" {
+                [1.0, 0.0, 2.0]
+            } else {
+                [0.0; 3]
+            };
+            let want = |w: &str| {
+                let h = at(&glb, w);
+                [h[0] + by[0], h[1], h[2] + by[2]]
+            };
+            hubs(&m, want, true, what);
+            far_is_whole(&m, what);
         }
         // Wheels placed first and keyed afterwards: on their own in both
         // files, each still at its hub.
@@ -2162,6 +2224,7 @@ mod tests {
         }
         let (_, m) = made(json!({"budget":"vehicle","commands":c})).unwrap();
         same_nodes(&m, "keyed");
+        far_is_whole(&m, "keyed");
         assert_eq!(motion(&m.glb), [("\"roll\"".to_string(), 4)]);
         for w in WHEELS {
             let mut hub = at(&glb, w);

@@ -3084,6 +3084,8 @@ w.rotation.x += (speed / radius) * dt;
 wheel wells leave room for 30 degrees either way at every `wheel_size`.
 A wheel with keys of its own is written without its parent, still at its hub:
 key the wheels and let the game move the whole car, or key only the body.
+With only the body keyed, `sample_action` in the session does not move the
+wheels along; in the exported GLB they follow it.
 
 `name` goes before the objects' names (`"taxi"` gives `taxi_body`); without
 it a second vehicle in the session is `vehicle2_...`.
@@ -3109,8 +3111,8 @@ by part (`new_tags`, which a `brief` reply keeps): `body`, `roof`, `glass`,
 `mirrors`, `handles`, `wipers`, `aerial`, `exhaust`, `axles`, `wheel_wells`,
 `underside`, `roof_rack`, `spoiler`, `spare_wheel`; on the wheels `tyre`,
 `rim`, `brake`.
-`meshforge make '{"kind":"vehicle","color":"blue"}'` writes the car and its
-far version: there `name` only names the files, and `far` is refused.
+`meshforge make '{"kind":"vehicle","color":"blue"}'` (or `"kind":"car"`)
+writes the car and its far version: there `name` only names the files, and `far` is refused.
 
 ```json
 {"op":"vehicle","color":"blue"}
