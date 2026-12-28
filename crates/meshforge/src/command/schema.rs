@@ -1322,7 +1322,7 @@ pub const OPS: &[OpSpec] = &[
         summary: "A four-legged animal in one call, facing +z, standing on y = 0: one smooth skinned body with eyes, one 1024 px coat texture, a skeleton named by joint role (extras.role), clips idle and walk (made to move at creature.walk_speed_mps), and <name>_far (hidden, a quarter of the triangles, same texture and skeleton). Dials are 0..1 (0.5 = average); numbers out of range are clamped and named in warnings.",
         fields: &[
             Field::opt("name", "string", "Object name. Default: the species, made unique."),
-            Field::opt("version", "int", "Spec version.").def("1"),
+            Field::opt("version", "int", "The look: 2, or 1 for the animals of meshforge 0.7.0.").def("2"),
             Field::opt("species", "string", "Which animal.").enums(&["dog", "cat", "fox"]).def("\"dog\""),
             Field::opt("seed", "int", "Picks the coat pattern's variation.").def("0").range(0.0, 4294967295.0),
             Field::opt("height", "number", "Height at the withers, metres. Default: dog 0.55, cat 0.28, fox 0.38.").range(animal::HEIGHT.0, animal::HEIGHT.1),

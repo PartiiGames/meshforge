@@ -66,7 +66,7 @@ pub fn is_logged(cmd: &Value) -> bool {
 /// The command as logged: defaults that a later meshforge version may
 /// change are written in, so a saved session replays to the same result.
 /// `uv_unwrap` without `quality` logs the quality it ran with, and
-/// `import_gltf` that it kept the node tree.
+/// `import_gltf` that it kept the node tree, `animal` the version it drew.
 pub fn pin_defaults(cmd: &Value) -> Value {
     let mut c = cmd.clone();
     if c.get("op").and_then(Value::as_str) == Some("uv_unwrap") {
@@ -80,6 +80,11 @@ pub fn pin_defaults(cmd: &Value) -> Value {
             o.entry("keep_nodes").or_insert_with(|| Value::from(true));
         }
     }
+    if c.get("op").and_then(Value::as_str) == Some("animal") {
+        if let Some(o) = c.as_object_mut() {
+            pin_version(o, meshforge::ops::creature::ANIMAL_SPEC_VERSION);
+        }
+    }
     c
 }
 
@@ -89,7 +94,8 @@ pub fn pin_defaults(cmd: &Value) -> Value {
 /// earlier, version in the file's `meshforge` field), whose unwrap is
 /// today's `quality: "high"`: replay it that way so old sessions keep their
 /// layouts (and are saved with the quality written in). Likewise an
-/// `import_gltf` without `keep_nodes` predates node trees.
+/// `import_gltf` without `keep_nodes` predates node trees, and an `animal`
+/// without `version` is one of meshforge 0.7.0: version 1.
 fn pin_legacy(cmd: &mut Value) {
     if cmd.get("op").and_then(Value::as_str) == Some("uv_unwrap") {
         if let Some(o) = cmd.as_object_mut() {
@@ -100,6 +106,18 @@ fn pin_legacy(cmd: &mut Value) {
         if let Some(o) = cmd.as_object_mut() {
             o.entry("keep_nodes").or_insert_with(|| Value::from(false));
         }
+    }
+    if cmd.get("op").and_then(Value::as_str) == Some("animal") {
+        if let Some(o) = cmd.as_object_mut() {
+            pin_version(o, 1);
+        }
+    }
+}
+
+/// Writes the version of an `animal` that names none (or null).
+fn pin_version(animal: &mut serde_json::Map<String, Value>, version: u32) {
+    if animal.get("version").is_none_or(Value::is_null) {
+        animal.insert("version".into(), version.into());
     }
 }
 

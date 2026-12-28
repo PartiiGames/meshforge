@@ -1,13 +1,14 @@
 //! Coat: the colour of a point of the skin or the eye, and its bake into
 //! the one texture.
 
+use super::coat2;
 use super::face;
 use super::field::{map_n, Field};
 use super::layout::{Foot, Layout};
 use super::spec::{AnimalSpec, CoatPattern, EarShape, Species};
 use crate::math::{add, cross, dot, normalize, scale, sub, Vec3};
 
-type Rgb = [f32; 3];
+pub(super) type Rgb = [f32; 3];
 
 fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     let mut h = (x as u32)
@@ -24,7 +25,7 @@ fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
 }
 
 /// Value noise, 0..1.
-fn noise(p: Vec3, seed: u32) -> f32 {
+pub(super) fn noise(p: Vec3, seed: u32) -> f32 {
     let f = p.map(f32::floor);
     let t = [0, 1, 2].map(|i| {
         let u = p[i] - f[i];
@@ -40,12 +41,12 @@ fn noise(p: Vec3, seed: u32) -> f32 {
     v
 }
 
-fn step(a: f32, b: f32, x: f32) -> f32 {
+pub(super) fn step(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(super) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
 }
 
@@ -53,16 +54,37 @@ fn rgb(c: [u8; 3]) -> Rgb {
     c.map(|x| x as f32 / 255.0)
 }
 
+/// Patchy noise, 0..1.
+pub(super) fn patches(p: Vec3, seed: u32) -> f32 {
+    noise(scale(p, 3.6), seed ^ 5) * 0.75 + noise(scale(p, 9.0), seed ^ 6) * 0.25
+}
+
+/// 1 on small round spots.
+pub(super) fn spots(p: Vec3, seed: u32) -> f32 {
+    let g = scale(p, 11.0);
+    let f = g.map(|x| x.floor() as i32);
+    let mut m = 0.0f32;
+    for i in 0..27 {
+        let k = [f[0] + i % 3 - 1, f[1] + i / 3 % 3 - 1, f[2] + i / 9 - 1];
+        let r = |s: u32| hash3(k[0], k[1], k[2], seed ^ s);
+        let o = [k[0] as f32 + r(1), k[1] as f32 + r(2), k[2] as f32 + r(3)];
+        let d = sub(g, o);
+        let rad = 0.22 + 0.24 * r(4);
+        m = m.max(step(rad, rad * 0.8, dot(d, d).sqrt()));
+    }
+    m
+}
+
 /// Colours resolved from the spec.
 pub(super) struct Coat {
-    c1: Rgb,
-    c2: Rgb,
-    eye: Rgb,
+    pub c1: Rgb,
+    pub c2: Rgb,
+    pub eye: Rgb,
     hair: Rgb,
-    nose: Rgb,
-    pattern: CoatPattern,
-    amount: f32,
-    seed: u32,
+    pub nose: Rgb,
+    pub pattern: CoatPattern,
+    pub amount: f32,
+    pub seed: u32,
 }
 
 pub(super) fn coat(spec: &AnimalSpec) -> Coat {
@@ -72,18 +94,27 @@ pub(super) fn coat(spec: &AnimalSpec) -> Coat {
         Species::Fox => ([0xd8, 0x69, 0x25], [0xfa, 0xf0, 0xe2], [0xb8, 0x74, 0x22], CoatPattern::Belly),
         Species::Horse => ([0x8a, 0x4f, 0x2a], [0xf2, 0xea, 0xdf], [0x3a, 0x22, 0x14], CoatPattern::Socks),
     };
+    let pattern = spec.pattern.unwrap_or(pattern);
     let c1 = rgb(spec.coat.unwrap_or(c1));
+    let mut c2 = rgb(c2);
+    if !spec.is_old() {
+        // Dark markings on the main colour, or pale parts beside it.
+        c2 = match pattern {
+            CoatPattern::Stripes | CoatPattern::Saddle | CoatPattern::Spots => [c1[0] * 0.55, c1[1] * 0.46, c1[2] * 0.42],
+            _ => rgb([0xf0, 0xe4, 0xd0]),
+        };
+    }
     let hair = scale(c1, 0.30);
     Coat {
         c1,
-        c2: rgb(spec.coat2.unwrap_or(c2)),
+        c2: spec.coat2.map_or(c2, rgb),
         eye: rgb(spec.eye_color.unwrap_or(eye)),
         hair,
         nose: match spec.species {
             Species::Cat => [0.72, 0.42, 0.40],
             _ => [0.12, 0.10, 0.10],
         },
-        pattern: spec.pattern.unwrap_or(pattern),
+        pattern,
         amount: spec.pattern_amount,
         seed: spec.seed,
     }
@@ -94,10 +125,15 @@ pub(super) fn eye_color(l: &Layout, c: &Coat, p: Vec3) -> Rgb {
     let sx = if p[0] < 0.0 { -1.0 } else { 1.0 };
     let (o, r, g) = l.eye;
     let (o, g) = ([o[0] * sx, o[1], o[2]], [g[0] * sx, g[1], g[2]]);
+    // The eyes look ahead, more than the sockets do.
+    let g = if l.old || l.face.is_none() { g } else { normalize(add(scale(g, 0.45), scale(l.head.z, 0.55))) };
     let v = scale(sub(p, o), 1.0 / r);
     let gx = normalize(cross([0.0, 1.0, 0.0], g));
     let gy = cross(g, gx);
     let (x, y, z) = (dot(v, gx), dot(v, gy), dot(v, g));
+    if let (false, Some(f)) = (l.old, &l.face) {
+        return coat2::eye_color(c, l.species == Species::Cat, f.t.iris, x, y, z > 0.0);
+    }
     let rad = (x * x + y * y).sqrt() + if z < 0.0 { 1.0 } else { 0.0 };
     let pupil = match l.species {
         Species::Cat => ((x / 0.20) * (x / 0.20) + (y / 0.60) * (y / 0.60)).sqrt(),
@@ -122,7 +158,7 @@ pub(super) fn eye_color(l: &Layout, c: &Coat, p: Vec3) -> Rgb {
     k
 }
 
-/// Colour of the skin at `p` with normal `n` and openness `ao` (0..1).
+/// Colour of the skin of version 1 at `p` with normal `n` and openness `ao` (0..1).
 pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb {
     let seed = c.seed;
     let sx = if p[0] < 0.0 { -1.0f32 } else { 1.0 };
@@ -215,7 +251,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             back.max(on_tail * step(-0.6, 0.1, n[1])).max(0.8 * step(0.06, 0.10, h[1]) * on_head * step(0.12, 0.05, h[2]))
         }
         CoatPattern::Patches => {
-            let v = noise(scale(p, 3.6), seed ^ 5) * 0.75 + noise(scale(p, 9.0), seed ^ 6) * 0.25;
+            let v = patches(p, seed);
             // The face gets a mask with a blaze, not a patch edge.
             let snout = muzzle * step(0.050, 0.020, h[1]);
             let half = 0.015 + 0.010 * step(0.0, 0.10, h[1]);
@@ -223,20 +259,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
             let v = v + 0.05 * wob + (0.35 + 0.35 * mask - v) * on_head;
             step(0.505, 0.555, v)
         }
-        CoatPattern::Spots => {
-            let g = scale(p, 11.0);
-            let f = g.map(|x| x.floor() as i32);
-            let mut m = 0.0f32;
-            for i in 0..27 {
-                let k = [f[0] + i % 3 - 1, f[1] + i / 3 % 3 - 1, f[2] + i / 9 - 1];
-                let r = |s: u32| hash3(k[0], k[1], k[2], seed ^ s);
-                let o = [k[0] as f32 + r(1), k[1] as f32 + r(2), k[2] as f32 + r(3)];
-                let d = sub(g, o);
-                let rad = 0.22 + 0.24 * r(4);
-                m = m.max(step(rad, rad * 0.8, dot(d, d).sqrt()));
-            }
-            m * (1.0 - 0.8 * muzzle)
-        }
+        CoatPattern::Spots => spots(p, seed) * (1.0 - 0.8 * muzzle),
         CoatPattern::Stripes => {
             let warp = 0.55 * (noise(scale(p, 5.0), seed ^ 7) - 0.5);
             let tri = |x: f32| ((x - x.floor()) * 2.0 - 1.0).abs();
@@ -470,12 +493,19 @@ pub(super) fn bake(l: &Layout, c: &Coat, tris: &[[BakeCorner; 3]], eyes: std::op
                 let col = if !eyes.contains(&(o as usize)) {
                     let n = normalize(mixv(&|k| k.n));
                     let ao = t[0].ao * b[0] + t[1].ao * b[1] + t[2].ao * b[2];
-                    let k = skin_color(l, c, p, n, ao);
+                    let k = if l.old { skin_color(l, c, p, n, ao) } else { coat2::skin_color(l, c, p, n, ao) };
                     if (o as usize) < eyes.start {
                         k
                     } else {
                         let rim = t[0].rim * b[0] + t[1].rim * b[1] + t[2].rim * b[2];
-                        mix(k, [0.075, 0.050, 0.045], step(0.015, -0.015, rim))
+                        match &l.face {
+                            Some(f) if !l.old => {
+                                let (o, r, ax) = f.eye;
+                                let d = sub([p[0].abs(), p[1], p[2]], o);
+                                coat2::lid_color(k, rim, dot(d, ax[1]) / r)
+                            }
+                            _ => mix(k, [0.075, 0.050, 0.045], step(0.015, -0.015, rim)),
+                        }
                     }
                 } else {
                     eye_color(l, c, p)

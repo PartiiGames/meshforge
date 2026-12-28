@@ -414,7 +414,7 @@ fn modifiers_wrap_project_hash() -> u64 {
 /// normals and UVs, weights and both clips' keys as bits, and the texture
 /// PNG's bytes. FNV-1a 64.
 #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
-fn animal_hash() -> u64 {
+fn animal_hash(version: u32) -> u64 {
     use meshforge::ops::creature::{animal, AnimalSpec, CoatPattern, Species};
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut eat = |b: &[u8]| {
@@ -425,6 +425,7 @@ fn animal_hash() -> u64 {
     let pats = [CoatPattern::Patches, CoatPattern::Spots, CoatPattern::Socks, CoatPattern::Belly];
     for (i, &sp) in Species::ALL.iter().enumerate() {
         let mut s = AnimalSpec::new(sp);
+        s.version = version;
         s.seed = 7 + i as u32;
         s.pattern = Some(pats[i]);
         s.leg_length = 0.2 + 0.2 * i as f32;
@@ -1168,7 +1169,12 @@ fn cases() -> Vec<Case> {
     #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
     v.push(Case {
         name: "ops/animal".to_string(),
-        run: Box::new(animal_hash),
+        run: Box::new(|| animal_hash(1)),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_2".to_string(),
+        run: Box::new(|| animal_hash(2)),
     });
     v.push(Case {
         name: "scene/scatter".to_string(),
@@ -1478,8 +1484,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
     // One animal per species on offer (dog, cat, fox): skin, far version,
-    // texture, weights and clips.
+    // texture, weights and clips. Version 1 is what meshforge 0.7.0 drew:
+    // its session files need it, so this value never changes.
     ("ops/animal", 0x534f4377d026bc26, 0x534f4377d026bc26),
+    ("ops/animal_2", 0x0, 0x0),
     // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
     // copies as one mesh (scene-io track).
     ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),

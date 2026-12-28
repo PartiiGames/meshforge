@@ -5,6 +5,7 @@
 use super::face::{self, Face, FaceTable};
 use super::field::{Field, Prim, Station};
 use super::spec::{AnimalSpec, EarShape, Species};
+use super::{tables, v1};
 use crate::math::{add, normalize, scale, sub, Vec3};
 
 /// Foot style.
@@ -15,401 +16,79 @@ pub(super) enum Foot {
 }
 
 /// (z, top, bottom, half width).
-type Torso = [f32; 4];
+pub(super) type Torso = [f32; 4];
 /// (x, y, z, half width across, half depth front to back).
-type Limb = [f32; 5];
+pub(super) type Limb = [f32; 5];
 
 /// Numbers of one species, before the dials.
-struct Table {
-    height: f32,
-    torso: &'static [Torso],
+pub(super) struct Table {
+    pub height: f32,
+    pub torso: &'static [Torso],
     /// Pelvis, then the spine joints: (y, z).
-    pelvis: [f32; 2],
-    spine: &'static [[f32; 2]],
+    pub pelvis: [f32; 2],
+    pub spine: &'static [[f32; 2]],
     /// Neck stations: (y, z, half width, half depth); the first is inside
     /// the chest, the last is the head joint.
-    neck: &'static [[f32; 4]],
-    fore: &'static [Limb],
+    pub neck: &'static [[f32; 4]],
+    pub fore: &'static [Limb],
     /// shoulder, elbow, wrist, toes: (x, y, z).
-    fore_joints: [Vec3; 4],
-    scapula: Vec3,
-    hind: &'static [Limb],
+    pub fore_joints: [Vec3; 4],
+    pub scapula: Vec3,
+    pub hind: &'static [Limb],
     /// hip, knee, ankle, toes.
-    hind_joints: [Vec3; 4],
+    pub hind_joints: [Vec3; 4],
     /// Shoulder and thigh muscle: centre, radii, turn about X (degrees).
-    fore_mass: (Vec3, Vec3, f32),
-    hind_mass: (Vec3, Vec3, f32),
-    foot: Foot,
+    pub fore_mass: (Vec3, Vec3, f32),
+    pub hind_mass: (Vec3, Vec3, f32),
+    pub foot: Foot,
     /// Width, height, length of the paw (half sizes) or hoof.
-    foot_size: Vec3,
-    head: Head,
+    pub foot_size: Vec3,
+    pub head: Head,
     /// Tail root (y, z), length, radii at root, middle, tip; hang angle in
     /// degrees below the horizontal; curl default.
-    tail: ([f32; 2], f32, [f32; 3], f32, f32),
-    mane: bool,
+    pub tail: ([f32; 2], f32, [f32; 3], f32, f32),
+    pub mane: bool,
+    /// A bushy tail.
+    pub brush: bool,
     /// How far apart the legs stand and how wide they are below the elbow,
     /// times the numbers above; then their length.
-    legs: [f32; 3],
+    pub legs: [f32; 3],
     /// Length and girth of the trunk, times the numbers above.
-    trunk: [f32; 2],
+    pub trunk: [f32; 2],
 }
 
 /// Head in its own frame: origin at the head joint, +Z along the face.
-struct Head {
+pub(super) struct Head {
     /// Overall scale.
-    size: f32,
+    pub size: f32,
     /// Face angle below the horizontal, degrees.
-    pitch: f32,
-    skull: (Vec3, Vec3),
-    cheek: (Vec3, Vec3),
-    brow: (Vec3, Vec3),
+    pub pitch: f32,
+    pub skull: (Vec3, Vec3),
+    pub cheek: (Vec3, Vec3),
+    pub brow: (Vec3, Vec3),
     /// Upper muzzle: (z, y, half width, half height).
-    muzzle: &'static [[f32; 4]],
-    jaw: &'static [[f32; 4]],
+    pub muzzle: &'static [[f32; 4]],
+    pub jaw: &'static [[f32; 4]],
     /// Upper lips that hang over the jaw: centre and radii.
-    flews: Option<(Vec3, Vec3)>,
-    square: f32,
-    nose: (Vec3, Vec3),
-    eye: (Vec3, f32),
+    pub flews: Option<(Vec3, Vec3)>,
+    pub square: f32,
+    pub nose: (Vec3, Vec3),
+    pub eye: (Vec3, f32),
     /// Eye gaze: how far to the side, degrees.
-    gaze: f32,
+    pub gaze: f32,
     /// Shaped lids and mouth; without one, a round socket and the crease
     /// between muzzle and jaw.
-    face: Option<FaceTable>,
-    ear: Vec3,
-    ear_len: f32,
-    ear_width: f32,
-    ear_shape: EarShape,
+    pub face: Option<FaceTable>,
+    pub ear: Vec3,
+    pub ear_len: f32,
+    pub ear_width: f32,
+    pub ear_shape: EarShape,
+    /// How far the ear's edges bend out of its plane, in half widths:
+    /// forward below 0 (an upright ear opens), towards the head above it.
+    pub ear_cup: f32,
+    /// Tufts of fur at the cheeks: root, tip, radius at the root.
+    pub tufts: &'static [(Vec3, Vec3, f32)],
 }
-
-const DOG: Table = Table {
-    height: 0.55,
-    torso: &[
-        [-0.505, 0.875, 0.725, 0.070],
-        [-0.44, 0.940, 0.645, 0.120],
-        [-0.31, 0.962, 0.605, 0.142],
-        [-0.12, 0.960, 0.555, 0.156],
-        [0.08, 0.960, 0.490, 0.170],
-        [0.25, 0.968, 0.445, 0.178],
-        [0.37, 0.955, 0.460, 0.166],
-        [0.46, 0.900, 0.525, 0.134],
-        [0.515, 0.810, 0.625, 0.080],
-    ],
-    pelvis: [0.86, -0.36],
-    spine: &[[0.87, -0.18], [0.86, 0.02], [0.87, 0.22]],
-    neck: &[
-        [0.80, 0.330, 0.125, 0.150],
-        [0.905, 0.405, 0.124, 0.138],
-        [0.985, 0.448, 0.120, 0.126],
-        [1.035, 0.472, 0.116, 0.116],
-    ],
-    fore: &[
-        [0.105, 0.700, 0.405, 0.058, 0.086],
-        [0.112, 0.600, 0.365, 0.060, 0.086],
-        [0.112, 0.515, 0.313, 0.050, 0.078],
-        [0.108, 0.400, 0.336, 0.041, 0.054],
-        [0.105, 0.270, 0.342, 0.037, 0.046],
-        [0.104, 0.195, 0.348, 0.039, 0.049],
-        [0.104, 0.125, 0.358, 0.038, 0.047],
-        [0.104, 0.060, 0.372, 0.041, 0.050],
-    ],
-    fore_joints: [[0.105, 0.665, 0.43], [0.112, 0.515, 0.315], [0.104, 0.200, 0.348], [0.104, 0.045, 0.388]],
-    scapula: [0.07, 0.90, 0.30],
-    hind: &[
-        [0.085, 0.800, -0.360, 0.070, 0.130],
-        [0.108, 0.660, -0.335, 0.072, 0.120],
-        [0.112, 0.530, -0.305, 0.058, 0.090],
-        [0.108, 0.410, -0.345, 0.044, 0.068],
-        [0.105, 0.310, -0.395, 0.037, 0.055],
-        [0.104, 0.235, -0.425, 0.037, 0.052],
-        [0.104, 0.150, -0.422, 0.037, 0.047],
-        [0.104, 0.060, -0.405, 0.040, 0.049],
-    ],
-    hind_joints: [[0.085, 0.80, -0.37], [0.112, 0.530, -0.290], [0.102, 0.240, -0.438], [0.103, 0.045, -0.395]],
-    fore_mass: ([0.112, 0.735, 0.360], [0.060, 0.165, 0.090], -14.0),
-    hind_mass: ([0.098, 0.710, -0.350], [0.072, 0.175, 0.126], -8.0),
-    foot: Foot::Paw,
-    foot_size: [0.077, 0.054, 0.094],
-    head: Head {
-        size: 1.42,
-        pitch: 9.0,
-        skull: ([0.0, 0.062, 0.078], [0.112, 0.102, 0.122]),
-        cheek: ([0.062, -0.004, 0.092], [0.050, 0.060, 0.076]),
-        brow: ([0.047, 0.113, 0.150], [0.036, 0.018, 0.030]),
-        muzzle: &[
-            [0.115, -0.004, 0.076, 0.058],
-            [0.170, -0.012, 0.072, 0.058],
-            [0.210, -0.014, 0.068, 0.056],
-            [0.240, -0.013, 0.060, 0.050],
-        ],
-        jaw: &[[0.08, -0.050, 0.060, 0.036], [0.165, -0.062, 0.050, 0.026], [0.219, -0.060, 0.040, 0.021]],
-        flews: Some(([0.034, -0.040, 0.202], [0.036, 0.034, 0.050])),
-        square: 0.40,
-        nose: ([0.0, 0.013, 0.272], [0.034, 0.022, 0.022]),
-        eye: ([0.058, 0.064, 0.160], 0.0345),
-        gaze: 22.0,
-        face: Some(FaceTable {
-            open: [0.88, 0.68, 0.62],
-            tilt: 20.0,
-            lid: 1.15,
-            line: [0.10, 0.035],
-            iris: [0.76, 0.47],
-            mouth: &[
-                [0.000, -0.032, 0.284],
-                [0.016, -0.043, 0.274],
-                [0.036, -0.047, 0.250],
-                [0.054, -0.044, 0.220],
-                [0.064, -0.036, 0.192],
-                [0.068, -0.023, 0.168],
-            ],
-        }),
-        ear: [0.088, 0.126, 0.040],
-        ear_len: 0.175,
-        ear_width: 0.062,
-        ear_shape: EarShape::Floppy,
-    },
-    tail: ([0.890, -0.475], 0.46, [0.043, 0.036, 0.018], 4.0, 0.42),
-    mane: false,
-    legs: [1.20, 1.55, 0.84],
-    trunk: [0.90, 1.16],
-};
-
-const CAT: Table = Table {
-    height: 0.28,
-    torso: &[
-        [-0.60, 0.84, 0.68, 0.070],
-        [-0.52, 0.93, 0.60, 0.122],
-        [-0.38, 0.97, 0.555, 0.148],
-        [-0.14, 0.965, 0.54, 0.155],
-        [0.10, 0.955, 0.52, 0.155],
-        [0.30, 0.975, 0.51, 0.148],
-        [0.42, 0.955, 0.54, 0.130],
-        [0.51, 0.88, 0.60, 0.098],
-        [0.56, 0.81, 0.67, 0.060],
-    ],
-    pelvis: [0.86, -0.44],
-    spine: &[[0.87, -0.22], [0.86, 0.02], [0.87, 0.26]],
-    neck: &[
-        [0.80, 0.34, 0.115, 0.145],
-        [0.90, 0.46, 0.105, 0.130],
-        [0.99, 0.55, 0.095, 0.115],
-        [1.07, 0.62, 0.092, 0.100],
-    ],
-    fore: &[
-        [0.095, 0.70, 0.42, 0.050, 0.070],
-        [0.100, 0.60, 0.40, 0.050, 0.070],
-        [0.102, 0.49, 0.365, 0.046, 0.056],
-        [0.100, 0.36, 0.37, 0.041, 0.045],
-        [0.098, 0.25, 0.375, 0.037, 0.038],
-        [0.098, 0.18, 0.38, 0.037, 0.038],
-        [0.098, 0.12, 0.385, 0.036, 0.036],
-        [0.099, 0.06, 0.400, 0.040, 0.040],
-    ],
-    fore_joints: [[0.095, 0.665, 0.455], [0.102, 0.505, 0.355], [0.098, 0.175, 0.38], [0.099, 0.045, 0.415]],
-    scapula: [0.06, 0.90, 0.33],
-    hind: &[
-        [0.085, 0.78, -0.43, 0.065, 0.120],
-        [0.108, 0.63, -0.39, 0.064, 0.115],
-        [0.112, 0.48, -0.345, 0.052, 0.080],
-        [0.106, 0.37, -0.41, 0.040, 0.058],
-        [0.102, 0.27, -0.495, 0.033, 0.044],
-        [0.100, 0.21, -0.54, 0.031, 0.038],
-        [0.100, 0.13, -0.53, 0.032, 0.034],
-        [0.101, 0.06, -0.505, 0.038, 0.039],
-    ],
-    hind_joints: [[0.085, 0.78, -0.45], [0.112, 0.485, -0.33], [0.100, 0.215, -0.54], [0.101, 0.045, -0.49]],
-    fore_mass: ([0.095, 0.735, 0.385], [0.056, 0.165, 0.090], -14.0),
-    hind_mass: ([0.098, 0.690, -0.425], [0.068, 0.180, 0.140], -10.0),
-    foot: Foot::Paw,
-    foot_size: [0.048, 0.036, 0.058],
-    head: Head {
-        size: 1.0,
-        pitch: 6.0,
-        skull: ([0.0, 0.070, 0.105], [0.150, 0.125, 0.140]),
-        cheek: ([0.075, 0.015, 0.135], [0.066, 0.062, 0.080]),
-        brow: ([0.055, 0.120, 0.185], [0.042, 0.026, 0.034]),
-        muzzle: &[
-            [0.15, 0.034, 0.078, 0.046],
-            [0.215, 0.015, 0.062, 0.040],
-            [0.262, 0.012, 0.047, 0.034],
-        ],
-        jaw: &[[0.10, -0.028, 0.060, 0.036], [0.18, -0.034, 0.044, 0.026], [0.236, -0.030, 0.030, 0.019]],
-        flews: None,
-        square: 0.1,
-        nose: ([0.0, 0.034, 0.281], [0.017, 0.012, 0.012]),
-        eye: ([0.070, 0.066, 0.204], 0.0360),
-        gaze: 24.0,
-        face: None,
-        ear: [0.088, 0.160, 0.085],
-        ear_len: 0.118,
-        ear_width: 0.074,
-        ear_shape: EarShape::Pointed,
-    },
-    tail: ([0.88, -0.575], 0.85, [0.040, 0.036, 0.026], 5.0, 0.55),
-    mane: false,
-    legs: [1.10, 1.14, 1.0],
-    trunk: [1.0, 1.0],
-};
-
-const FOX: Table = Table {
-    height: 0.38,
-    torso: &[
-        [-0.53, 0.85, 0.69, 0.065],
-        [-0.46, 0.925, 0.63, 0.115],
-        [-0.33, 0.955, 0.60, 0.138],
-        [-0.12, 0.95, 0.59, 0.140],
-        [0.08, 0.95, 0.55, 0.148],
-        [0.25, 0.97, 0.51, 0.152],
-        [0.38, 0.955, 0.53, 0.140],
-        [0.47, 0.90, 0.58, 0.112],
-        [0.53, 0.82, 0.66, 0.066],
-    ],
-    pelvis: [0.86, -0.38],
-    spine: &[[0.87, -0.19], [0.86, 0.02], [0.87, 0.23]],
-    neck: &[
-        [0.80, 0.31, 0.118, 0.150],
-        [0.91, 0.43, 0.120, 0.146],
-        [1.02, 0.52, 0.120, 0.134],
-        [1.11, 0.590, 0.118, 0.116],
-    ],
-    fore: &[
-        [0.092, 0.70, 0.395, 0.046, 0.070],
-        [0.098, 0.60, 0.370, 0.046, 0.068],
-        [0.098, 0.49, 0.335, 0.038, 0.050],
-        [0.095, 0.37, 0.335, 0.031, 0.037],
-        [0.092, 0.25, 0.340, 0.027, 0.030],
-        [0.091, 0.19, 0.345, 0.029, 0.031],
-        [0.091, 0.12, 0.352, 0.027, 0.028],
-        [0.092, 0.055, 0.368, 0.031, 0.032],
-    ],
-    fore_joints: [[0.092, 0.665, 0.42], [0.098, 0.505, 0.325], [0.092, 0.195, 0.345], [0.092, 0.040, 0.380]],
-    scapula: [0.06, 0.90, 0.30],
-    hind: &[
-        [0.080, 0.79, -0.38, 0.058, 0.110],
-        [0.100, 0.65, -0.345, 0.056, 0.100],
-        [0.104, 0.52, -0.305, 0.045, 0.068],
-        [0.099, 0.41, -0.365, 0.034, 0.050],
-        [0.094, 0.31, -0.445, 0.026, 0.037],
-        [0.092, 0.24, -0.495, 0.025, 0.033],
-        [0.092, 0.15, -0.490, 0.025, 0.028],
-        [0.093, 0.055, -0.465, 0.030, 0.031],
-    ],
-    hind_joints: [[0.080, 0.79, -0.39], [0.104, 0.525, -0.29], [0.092, 0.245, -0.495], [0.093, 0.040, -0.450]],
-    fore_mass: ([0.095, 0.735, 0.350], [0.055, 0.165, 0.090], -14.0),
-    hind_mass: ([0.092, 0.695, -0.365], [0.062, 0.170, 0.122], -8.0),
-    foot: Foot::Paw,
-    foot_size: [0.040, 0.031, 0.054],
-    head: Head {
-        size: 1.14,
-        pitch: 8.0,
-        skull: ([0.0, 0.054, 0.095], [0.134, 0.102, 0.130]),
-        cheek: ([0.098, -0.006, 0.092], [0.074, 0.066, 0.088]),
-        brow: ([0.044, 0.096, 0.172], [0.036, 0.022, 0.034]),
-        muzzle: &[
-            [0.13, 0.024, 0.096, 0.058],
-            [0.20, 0.012, 0.070, 0.048],
-            [0.27, 0.005, 0.048, 0.037],
-            [0.33, 0.004, 0.035, 0.028],
-        ],
-        jaw: &[[0.09, -0.040, 0.066, 0.034], [0.19, -0.040, 0.046, 0.023], [0.285, -0.029, 0.029, 0.015]],
-        flews: None,
-        square: 0.1,
-        nose: ([0.0, 0.021, 0.355], [0.023, 0.018, 0.017]),
-        eye: ([0.061, 0.058, 0.182], 0.0280),
-        gaze: 30.0,
-        face: None,
-        ear: [0.086, 0.130, 0.060],
-        ear_len: 0.132,
-        ear_width: 0.068,
-        ear_shape: EarShape::Pointed,
-    },
-    tail: ([0.88, -0.50], 0.72, [0.046, 0.118, 0.030], 34.0, 0.16),
-    mane: false,
-    legs: [1.22, 1.32, 1.0],
-    trunk: [1.0, 1.0],
-};
-
-const HORSE: Table = Table {
-    height: 1.55,
-    torso: &[
-        [-0.545, 0.86, 0.70, 0.060],
-        [-0.48, 0.955, 0.60, 0.125],
-        [-0.34, 0.995, 0.545, 0.165],
-        [-0.12, 0.955, 0.495, 0.172],
-        [0.08, 0.935, 0.475, 0.172],
-        [0.24, 0.985, 0.485, 0.158],
-        [0.35, 0.985, 0.52, 0.142],
-        [0.44, 0.90, 0.565, 0.118],
-        [0.495, 0.82, 0.63, 0.070],
-    ],
-    pelvis: [0.88, -0.38],
-    spine: &[[0.88, -0.19], [0.86, 0.01], [0.87, 0.22]],
-    neck: &[
-        [0.78, 0.30, 0.105, 0.185],
-        [0.94, 0.44, 0.086, 0.158],
-        [1.11, 0.55, 0.074, 0.130],
-        [1.27, 0.635, 0.068, 0.110],
-        [1.36, 0.685, 0.064, 0.094],
-    ],
-    fore: &[
-        [0.095, 0.70, 0.375, 0.050, 0.085],
-        [0.102, 0.60, 0.350, 0.052, 0.080],
-        [0.100, 0.50, 0.325, 0.043, 0.056],
-        [0.094, 0.39, 0.325, 0.032, 0.040],
-        [0.090, 0.30, 0.328, 0.030, 0.034],
-        [0.089, 0.24, 0.326, 0.021, 0.025],
-        [0.089, 0.15, 0.324, 0.020, 0.024],
-        [0.089, 0.095, 0.330, 0.024, 0.029],
-        [0.089, 0.055, 0.350, 0.024, 0.026],
-    ],
-    fore_joints: [[0.095, 0.66, 0.41], [0.100, 0.535, 0.315], [0.090, 0.300, 0.328], [0.089, 0.085, 0.332]],
-    scapula: [0.05, 0.93, 0.26],
-    hind: &[
-        [0.090, 0.82, -0.40, 0.066, 0.130],
-        [0.108, 0.68, -0.375, 0.064, 0.118],
-        [0.108, 0.56, -0.355, 0.050, 0.084],
-        [0.100, 0.46, -0.400, 0.036, 0.058],
-        [0.093, 0.375, -0.455, 0.028, 0.044],
-        [0.090, 0.31, -0.475, 0.025, 0.034],
-        [0.089, 0.20, -0.468, 0.021, 0.026],
-        [0.089, 0.10, -0.460, 0.025, 0.031],
-        [0.089, 0.055, -0.440, 0.025, 0.027],
-    ],
-    hind_joints: [[0.090, 0.80, -0.40], [0.108, 0.570, -0.325], [0.091, 0.365, -0.465], [0.089, 0.090, -0.458]],
-    fore_mass: ([0.098, 0.720, 0.330], [0.058, 0.170, 0.100], -14.0),
-    hind_mass: ([0.102, 0.745, -0.385], [0.074, 0.185, 0.145], -6.0),
-    foot: Foot::Hoof,
-    foot_size: [0.050, 0.066, 0.060],
-    head: Head {
-        size: 1.08,
-        pitch: 48.0,
-        skull: ([0.0, 0.020, 0.070], [0.068, 0.072, 0.105]),
-        cheek: ([0.036, -0.038, 0.095], [0.036, 0.078, 0.088]),
-        brow: ([0.044, 0.056, 0.135], [0.022, 0.018, 0.034]),
-        muzzle: &[
-            [0.09, 0.014, 0.062, 0.068],
-            [0.19, 0.004, 0.052, 0.060],
-            [0.29, -0.004, 0.044, 0.050],
-            [0.36, -0.010, 0.047, 0.048],
-            [0.395, -0.016, 0.042, 0.041],
-        ],
-        jaw: &[[0.10, -0.062, 0.038, 0.044], [0.23, -0.056, 0.031, 0.030], [0.365, -0.056, 0.032, 0.022]],
-        flews: None,
-        square: 0.25,
-        nose: ([0.0, -0.002, 0.410], [0.028, 0.022, 0.016]),
-        eye: ([0.058, 0.034, 0.138], 0.0215),
-        gaze: 62.0,
-        face: None,
-        ear: [0.036, 0.074, 0.012],
-        ear_len: 0.115,
-        ear_width: 0.026,
-        ear_shape: EarShape::Pointed,
-    },
-    tail: ([0.93, -0.52], 0.70, [0.034, 0.046, 0.020], 76.0, 0.0),
-    mane: true,
-    legs: [1.16, 1.36, 1.0],
-    trunk: [1.0, 1.0],
-};
 
 /// Blend between locks of hair: wide enough for the extraction grid to
 /// follow the crease (narrower ones fold).
@@ -467,6 +146,8 @@ impl Frame {
 
 pub(super) struct Layout {
     pub species: Species,
+    /// Drawn as meshforge 0.7.0 did (spec version 1; the horse always).
+    pub old: bool,
     pub field: Field,
     pub parts: Parts,
     pub joints: Vec<Joint>,
@@ -490,6 +171,8 @@ pub(super) struct Layout {
     pub tail: Vec<Vec3>,
     /// Muzzle: where it starts and ends along the face, head units.
     pub muzzle: [f32; 2],
+    /// How much longer than usual the muzzle is.
+    pub muzzle_stretch: f32,
     pub foot: Foot,
 }
 
@@ -507,18 +190,22 @@ fn rot_x(deg: f32) -> (f32, f32) {
     (libm::sinf(r), libm::cosf(r))
 }
 
-fn table(s: Species) -> &'static Table {
-    match s {
-        Species::Dog => &DOG,
-        Species::Cat => &CAT,
-        Species::Horse => &HORSE,
-        Species::Fox => &FOX,
+fn table(s: Species, old: bool) -> &'static Table {
+    match (s, old) {
+        (Species::Dog, true) => &v1::DOG,
+        (Species::Cat, true) => &v1::CAT,
+        (Species::Fox, true) => &v1::FOX,
+        (Species::Horse, _) => &v1::HORSE,
+        (Species::Dog, false) => &tables::DOG,
+        (Species::Cat, false) => &tables::CAT,
+        (Species::Fox, false) => &tables::FOX,
     }
 }
 
 /// Builds the body of `spec` (already validated).
 pub(super) fn layout(spec: &AnimalSpec) -> Layout {
-    let t = table(spec.species);
+    let old = spec.is_old();
+    let t = table(spec.species, old);
     let [stance, bulk, leg0] = t.legs;
     let leg = leg0 * dial(spec.leg_length, 0.55, 1.35);
     let body = t.trunk[0] * dial(spec.body_length, 0.78, 1.35);
@@ -665,6 +352,14 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         prims.push(blob([c[0], c[1], stretch(c[2])], r, 0.026, true));
     }
     prims.push(blob(h.brow.0, h.brow.1, 0.035, true));
+    for &(a, b, r) in h.tufts {
+        let at = |f: f32, drop: f32| {
+            let c: Vec3 = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
+            head.to_body([c[0], c[1] + drop, c[2]])
+        };
+        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.006, 0.68), (1.0, 0.0, 0.20)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
+        prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.030 * hs, true));
+    }
     let nose = prims.len();
     let nc = [h.nose.0[0], h.nose.0[1], stretch(h.nose.0[2])];
     prims.push(blob(nc, h.nose.1, 0.010, false));
@@ -709,11 +404,26 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let shape = spec.ear_shape.unwrap_or(h.ear_shape);
     let el = h.ear_len * spec.ear_size;
     let ew = h.ear_width * (0.5 + 0.5 * spec.ear_size);
-    let thick = if shape == EarShape::Floppy { 0.0150 } else { 0.0155 };
+    let thick = if shape == EarShape::Floppy { 0.0150 } else if old { 0.0155 } else { 0.0175 };
     let (ear_st, side, ear_tip): (Vec<Station>, Vec3, Vec3) = {
         let b = h.ear;
         // Points along the ear, its half width and thickness.
         let (pts, side): (Vec<(Vec3, f32, f32)>, Vec3) = match shape {
+            EarShape::Floppy if !old => (
+                // A soft triangle: broad where it folds over, narrow at the
+                // tip, which comes forward beside the cheek.
+                vec![
+                    ([b[0] - 0.032, b[1] - 0.026, b[2] - 0.006], 0.62, 1.45),
+                    ([b[0] - 0.004, b[1] + 0.010, b[2] - 0.002], 0.92, 1.30),
+                    ([b[0] + 0.024, b[1] + 0.018, b[2] + 0.004], 1.08, 1.12),
+                    ([b[0] + 0.046, b[1] - 0.004 - 0.06 * el, b[2] + 0.012], 1.12, 1.00),
+                    ([b[0] + 0.063, b[1] - 0.010 - 0.34 * el, b[2] + 0.022], 1.02, 0.95),
+                    ([b[0] + 0.068, b[1] - 0.010 - 0.62 * el, b[2] + 0.032], 0.80, 0.92),
+                    ([b[0] + 0.066, b[1] - 0.010 - 0.86 * el, b[2] + 0.040], 0.50, 0.92),
+                    ([b[0] + 0.063, b[1] - 0.010 - 1.00 * el, b[2] + 0.044], 0.24, 0.90),
+                ],
+                head.dir(normalize([-0.75, 0.12, 1.0])),
+            ),
             EarShape::Floppy => (
                 // Up out of the skull, over a round fold, and down beside
                 // the cheek with air between.
@@ -738,6 +448,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 } else {
                     [0.80, 1.0, 1.05, 0.92, 0.55]
                 };
+                let w = if old || shape == EarShape::Round { w } else { [0.80, 0.98, 0.82, 0.50, 0.18] };
                 let at = [-0.22f32, 0.10, 0.45, 0.75, 1.0];
                 (
                     (0..5)
@@ -764,7 +475,9 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         prims.push(blob([b[0] - 0.012, b[1] - 0.012, b[2] - 0.002], r, 0.045, true));
     }
     let ear = prims.len();
-    prims.push(Prim::sweep(&ear_st, side, if shape == EarShape::Floppy { 0.3 } else { 0.6 }, 0.8, 0.018 * hs, true));
+    // Any species can have any ear: a hanging one bends the other way.
+    let cup = if (shape == EarShape::Floppy) == (h.ear_cup > 0.0) { h.ear_cup } else { -0.8 * h.ear_cup };
+    prims.push(Prim::sweep(&ear_st, side, if shape == EarShape::Floppy { 0.3 } else { 0.6 }, 0.8, 0.018 * hs, true).cup(cup));
 
     // Mane: a crest with locks that fall to both sides, and a forelock.
     // Uneven lengths give it a ragged edge.
@@ -859,6 +572,21 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         .collect();
     let tail = prims.len();
     prims.push(Prim::sweep(&tail_st, x, 0.0, 0.9, 0.035, false));
+    if t.brush {
+        // Locks that leave the brush sideways, for an uneven outline.
+        for (from, side, up) in [(0.34f32, 0.0f32, 1.0f32), (0.42, 0.0, -1.0), (0.46, 0.90, 0.35), (0.56, 0.72, -0.70), (0.62, 0.0, 1.0), (0.68, 0.0, -1.0), (0.72, 0.85, 0.30)] {
+            let at = |f: f32, out: f32, r: f32| {
+                let q = (f * n as f32).min(n as f32 - 0.01);
+                let i = q as usize;
+                let d = sub(pts[i + 1], pts[i]);
+                let o = normalize([0.0, -d[2], d[1]]);
+                let off = add([side, 0.0, 0.0], scale(o, up));
+                Station { c: add(add(pts[i], scale(d, q - i as f32)), scale(off, out * rad[1])), ru: r * rad[1], rv: r * rad[1] }
+            };
+            let st = [at(from, 0.45, 0.46), at(from + 0.13, 0.76, 0.34), at(from + 0.26, 0.98, 0.09)];
+            prims.push(Prim::sweep(&st, x, 0.0, 0.8, 0.030, side != 0.0));
+        }
+    }
     if t.mane {
         // Locks fanned around the tail, of uneven length.
         for (fx, fz, end, mirrored) in [
@@ -926,6 +654,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     let withers = my(t.torso[5][1]);
     Layout {
         species: spec.species,
+        old,
         field: Field { prims },
         parts: Parts { masses: [2, 3], limbs: [4, 5], nose, ear, ear_root, tail, mane, muzzle, feet },
         joints,
@@ -941,6 +670,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
         mid,
         tail: pts,
         muzzle: [z0, stretch(h.muzzle.last().expect("muzzle")[0])],
+        muzzle_stretch: muz,
         foot: t.foot,
     }
 }

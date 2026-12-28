@@ -1494,7 +1494,7 @@ pub enum Command {
         /// Object name. Default: the species, made unique.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// Spec version this was written for (1, default).
+        /// Which look: 2 (default), or 1 for the animals of meshforge 0.7.0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u32>,
         /// `dog` (default), `cat` or `fox`.

@@ -12,20 +12,24 @@
 //! kept on the face, put back onto the exact surface and shaded with the
 //! field's own normals.
 //!
-//! The same build, spec and seed give the same bytes. A later version may
-//! draw the same spec differently.
+//! The same build, spec and seed give the same bytes. A later release may
+//! draw the same spec differently, but [`AnimalSpec::version`] 1 always gives
+//! the animals of meshforge 0.7.0, to the bit.
 //!
 //! Joint roles follow the shared "joint roles for four-legged animals" 1.0:
 //! a dog's front "knee" is its `wrist`, its hock is its `ankle`.
 
 mod coat;
+mod coat2;
 mod face;
 mod field;
 mod gait;
 mod layout;
 mod spec;
+mod tables;
 #[cfg(test)]
 mod tests;
+mod v1;
 
 pub use spec::{parse_hex_color, AnimalSpec, CoatPattern, EarShape, Species, ANIMAL_SPEC_VERSION};
 
@@ -205,6 +209,9 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     untangle(&mut rest, &mut nrm, &tris, &raw, &l.field);
     let mut ao: Vec<f32> = map_n(skin_n, |i| coat::openness(&l.field, rest[i], nrm[i]));
     let mut pos = rest;
+    if !l.old {
+        blend_into_lids(&l, &pos, &mut nrm, &mut ao);
+    }
 
     // Eyes.
     let (ec, er, eg) = l.eye;
@@ -319,6 +326,29 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
         height: l.unit * l.withers,
         warnings,
     })
+}
+
+/// The skin around an eye is shaded as if the socket under the lids were not
+/// there, just as the lids are: else their outer edge shows as a ring.
+fn blend_into_lids(l: &Layout, pos: &[Vec3], nrm: &mut [Vec3], ao: &mut [f32]) {
+    let Some(f) = &l.face else { return };
+    let whole = face::whole(l);
+    let (c, r, _) = f.eye;
+    let new = map_n(pos.len(), |i| {
+        let p = pos[i];
+        let d = sub([p[0].abs(), p[1], p[2]], c);
+        // In the socket it stays as it is: nobody sees it.
+        let near = dot(d, d) < (2.6 * r) * (2.6 * r) && whole.eval(p).abs() < 0.0025;
+        near.then(|| {
+            let n = whole.normal(p, NORMAL_STEP);
+            (n, coat::openness(&whole, p, n))
+        })
+    });
+    for (i, v) in new.into_iter().enumerate() {
+        if let Some((n, a)) = v {
+            (nrm[i], ao[i]) = (n, a);
+        }
+    }
 }
 
 /// The warning when simplifying stopped above `most` triangles.

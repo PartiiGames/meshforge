@@ -41,6 +41,8 @@ pub(super) enum Shape {
         segs: Vec<SegBox>,
         square: f32,
         cap: f32,
+        /// How far the edges bend across the section, in half widths.
+        cup: f32,
     },
     /// Ellipsoid with orthonormal axes.
     Blob { c: Vec3, r: Vec3, ax: [Vec3; 3] },
@@ -67,7 +69,7 @@ pub(super) struct Prim {
     hi: Vec3,
 }
 
-fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32) -> f32 {
+fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32) -> f32 {
     let d = sub(p, s.a);
     let w = dot(d, s.t);
     let f = if s.len > 0.0 { (w / s.len).clamp(0.0, 1.0) } else { 0.0 };
@@ -75,7 +77,19 @@ fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32) -> f32 {
     let ru = s.ra[0] + (s.rb[0] - s.ra[0]) * f;
     let rv = s.ra[1] + (s.rb[1] - s.ra[1]) * f;
     let rw = (0.5 * (ru + rv) * cap).max(1e-4);
-    quad([dot(d, s.side), dot(d, s.n), over], [ru, rv, rw], square)
+    let (u, v) = bent(dot(d, s.side), dot(d, s.n), ru, cup);
+    quad([u, v, over], [ru, rv, rw], square)
+}
+
+/// A point of a section bent by `cup`, as if it were flat.
+fn bent(u: f32, v: f32, ru: f32, cup: f32) -> (f32, f32) {
+    if cup == 0.0 {
+        return (u, v);
+    }
+    // Distances grow with the slope: taken back out, so that steps towards
+    // the surface do not overshoot.
+    let x = (u / ru).clamp(-1.5, 1.5);
+    (u, (v - cup * ru * x * x) / (1.0 + 4.0 * cup * cup * x * x).sqrt())
 }
 
 /// First-order distance to an ellipsoid (or its boxier cousin).
@@ -101,10 +115,10 @@ fn quad(q: Vec3, r: Vec3, square: f32) -> f32 {
 impl Shape {
     fn eval(&self, p: Vec3) -> f32 {
         match self {
-            Shape::Sweep { segs, square, cap } => {
+            Shape::Sweep { segs, square, cap, cup } => {
                 let mut d = f32::MAX;
                 for s in segs {
-                    d = d.min(seg_eval(&s.0, p, *square, *cap));
+                    d = d.min(seg_eval(&s.0, p, *square, *cap, *cup));
                 }
                 d
             }
@@ -195,7 +209,7 @@ impl Prim {
                 rb: [w[1].ru, w[1].rv],
             }));
         }
-        Prim::finish(Shape::Sweep { segs, square, cap }, k, Op::Add, mirrored)
+        Prim::finish(Shape::Sweep { segs, square, cap, cup: 0.0 }, k, Op::Add, mirrored)
     }
 
     /// Ellipsoid turned by `rx` (radians) about X.
@@ -206,6 +220,19 @@ impl Prim {
 
     pub fn blob_axes(c: Vec3, r: Vec3, ax: [Vec3; 3], k: f32, mirrored: bool) -> Prim {
         Prim::finish(Shape::Blob { c, r, ax }, k, Op::Add, mirrored)
+    }
+
+    /// Bends the sections of a sweep (see [`Shape::Sweep`]).
+    pub fn cup(mut self, by: f32) -> Prim {
+        if let (Shape::Sweep { cup, segs, .. }, true) = (&mut self.shape, by != 0.0) {
+            *cup = by;
+            let wide = segs.iter().map(|s| s.0.ra[0].max(s.0.rb[0])).fold(0.0, f32::max);
+            for i in 0..3 {
+                self.lo[i] -= wide * by.abs();
+                self.hi[i] += wide * by.abs();
+            }
+        }
+        self
     }
 
     pub fn cut(mut self) -> Prim {
@@ -553,6 +580,36 @@ impl Prim {
     pub fn center(&self) -> Vec3 {
         match &self.shape {
             Shape::Blob { c, .. } => *c,
+            Shape::Sweep { .. } => [0.0; 3],
+        }
+    }
+}
+
+impl Prim {
+    /// Where `p` lies in a sweep: across it and through it (-1..1 inside),
+    /// and the share of the way along it.
+    pub fn within(&self, p: Vec3) -> Vec3 {
+        let p = if self.mirrored { mirror(p) } else { p };
+        let Shape::Sweep { segs, square, cap, cup } = &self.shape else { return [0.0; 3] };
+        let (mut best, mut out) = (f32::MAX, [0.0; 3]);
+        for (i, s) in segs.iter().enumerate() {
+            let d = seg_eval(&s.0, p, *square, *cap, *cup);
+            if d < best {
+                best = d;
+                let (s, q) = (&s.0, sub(p, s.0.a));
+                let f = (dot(q, s.t) / s.len).clamp(0.0, 1.0);
+                let (ru, rv) = (s.ra[0] + (s.rb[0] - s.ra[0]) * f, s.ra[1] + (s.rb[1] - s.ra[1]) * f);
+                let (u, v) = bent(dot(q, s.side), dot(q, s.n), ru, *cup);
+                out = [u / ru, v / rv, (i as f32 + f) / segs.len() as f32];
+            }
+        }
+        out
+    }
+
+    /// Half sizes of an ellipsoid.
+    pub fn radii(&self) -> Vec3 {
+        match &self.shape {
+            Shape::Blob { r, .. } => *r,
             Shape::Sweep { .. } => [0.0; 3],
         }
     }

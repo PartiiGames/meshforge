@@ -13,8 +13,10 @@ use crate::ops::asset::err;
 use crate::ops::creature_ranges::{DIAL, EAR_SIZE, EYE_SIZE, HEAD_SIZE, HEIGHT, TAIL_LENGTH};
 use crate::ops::ShapeError;
 
-/// The version of [`AnimalSpec`] this build reads.
-pub const ANIMAL_SPEC_VERSION: u32 = 1;
+/// The newest version of [`AnimalSpec`]. The fields are those of version 1;
+/// the animals look better. This build reads both: version 1 draws the
+/// animals of meshforge 0.7.0, to the bit.
+pub const ANIMAL_SPEC_VERSION: u32 = 2;
 
 macro_rules! names {
     ($(#[$m:meta])* $t:ident { $($(#[$vm:meta])* $v:ident = $n:literal),+ $(,)? }) => {
@@ -130,7 +132,7 @@ names! {
 /// A four-legged animal. `None` = the species' own value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimalSpec {
-    /// [`ANIMAL_SPEC_VERSION`].
+    /// 1 or 2, see [`ANIMAL_SPEC_VERSION`].
     pub version: u32,
     /// Which animal.
     pub species: Species,
@@ -202,16 +204,21 @@ impl AnimalSpec {
         }
     }
 
+    /// Drawn as in version 1? The horse has no other look yet.
+    pub(super) fn is_old(&self) -> bool {
+        self.version == 1 || self.species == Species::Horse
+    }
+
     /// The spec with every number in its range, and a note per number that
     /// was moved.
     pub fn validated(&self) -> Result<(AnimalSpec, Vec<String>), ShapeError> {
         let mut s = self.clone();
         let mut notes = Vec::new();
-        if s.version != ANIMAL_SPEC_VERSION {
+        if !(1..=ANIMAL_SPEC_VERSION).contains(&s.version) {
             return Err(err(
                 "version",
                 format!("this build does not read version {}", s.version),
-                format!("{ANIMAL_SPEC_VERSION}"),
+                "1 (as meshforge 0.7.0 drew them) or 2",
                 format!("use \"version\":{ANIMAL_SPEC_VERSION} or leave it out"),
             ));
         }
