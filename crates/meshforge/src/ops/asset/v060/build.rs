@@ -448,19 +448,3 @@ fn cross(a: P3, b: P3) -> P3 {
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-
-/// Twice the area of a polygon, in f64 (tests: no zero-area faces).
-#[cfg(test)]
-pub(crate) fn newell_f64(pts: &[P3]) -> f64 {
-    let mut n = [0.0f64; 3];
-    for i in 0..pts.len() {
-        let (a, b) = (
-            pts[i].map(f64::from),
-            pts[(i + 1) % pts.len()].map(f64::from),
-        );
-        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
-        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
-        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
-    }
-    (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
-}
