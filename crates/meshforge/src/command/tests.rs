@@ -911,7 +911,7 @@ fn every_command_has_a_parsing_doc_example() {
 }
 
 /// Examples that carry on from one whose op this build lacks: the plate's
-/// drilled hole (`boolean`), the arm's skin (`weights`) and the fur grown
+/// drilled hole (`boolean`), the arm's and sleeve's skin (`weights`) and the fur grown
 /// from an image (`png`). Always false with those features on.
 fn builds_on_a_missing_op(ex: &str) -> bool {
     let any = |keys: &[&str]| keys.iter().any(|k| ex.contains(k));
@@ -924,6 +924,13 @@ fn builds_on_a_missing_op(ex: &str) -> bool {
             && any(&[
                 r#""op":"pose","object":"arm""#,
                 r#""op":"export_glb","objects":["arm"],"pose_clip":true"#,
+                r#""op":"pose","skeleton":"arm_rig""#,
+                r#""op":"weights_smooth","object":"arm","factor""#,
+                r#""op":"weights_limit","object":"arm""#,
+                r#""op":"weights_normalize","object":"arm""#,
+                r#""op":"weights_clean","object":"arm""#,
+                r#""op":"vertex_group_assign","object":"sleeve""#,
+                r#""op":"vertex_group_remove_from","object":"sleeve""#,
             ]))
         || (cfg!(not(feature = "png"))
             && any(&[
