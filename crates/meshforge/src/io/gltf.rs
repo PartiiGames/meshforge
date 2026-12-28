@@ -58,6 +58,8 @@ pub use nodes::{
     import_nodes, outline, GltfOutline, InstanceExport, NodeImport, COLLECTIONS_EXTRA,
     INSTANCES_EXTRA, TREE_EXTRA,
 };
+#[cfg(feature = "command")]
+pub(crate) use nodes::{import_with_nodes, FileNodes};
 use surface::{color_at, find_layer, surface_layers, Src, SurfaceLayers};
 use tex::TexWriter;
 pub use tex::{
@@ -1439,7 +1441,7 @@ pub fn import_full(
     let doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
     let ctx = Ctx::new(&doc, glb_bin, resolver)?;
-    ctx.run(opts, false).map(|(s, st, w, _)| (s, st, w))
+    ctx.run(opts, false).map(|(r, _)| (r.scene, r.stats, r.warnings))
 }
 
 /// Predicts how many triangles [`import`] would read, from the glTF JSON
@@ -2091,13 +2093,11 @@ impl<'a> Ctx<'a> {
 
     /// Reads the file; `keep_tree`: with its node tree (see
     /// [`import_nodes`]), else every mesh baked to scene space.
-    #[allow(clippy::type_complexity)]
     fn run(
         &self,
         opts: &ImportOptions,
         keep_tree: bool,
-    ) -> Result<(Scene, Vec<ImportStats>, Vec<String>, Option<crate::scene_graph::NodeTree>), GltfError>
-    {
+    ) -> Result<(NodeImport, nodes::FileNodes), GltfError> {
         let nodes = arr(self.doc, "nodes");
         let nn = nodes.len();
         let mut parent: Vec<Option<usize>> = vec![None; nn];
@@ -2249,6 +2249,7 @@ impl<'a> Ctx<'a> {
         }
         let mut stats = Vec::new();
         let mut warnings = Vec::new();
+        let mut made_by = Vec::new();
         let mut sharing = keep_tree.then(|| self.sharing());
         let moving = nodes::moving(self.doc);
         for (node, mi) in instances {
@@ -2308,6 +2309,7 @@ impl<'a> Ctx<'a> {
                     };
                 }
             }
+            made_by.push(node);
             scene.objects.push(Object {
                 name,
                 mesh,
@@ -2323,11 +2325,19 @@ impl<'a> Ctx<'a> {
             }
         }
         scene.actions = self.read_actions(&scene, &roles, &mut warnings)?;
-        let tree = match &sharing {
-            Some(s) => Some(self.read_tree(s, &mut warnings)?),
-            None => None,
+        let (tree, tree_nodes) = match &sharing {
+            Some(s) => {
+                let (t, at) = self.read_tree(s, &mut warnings)?;
+                (Some(t), at)
+            }
+            None => (None, Vec::new()),
         };
-        Ok((scene, stats, warnings, tree))
+        let named = nodes
+            .iter()
+            .map(|n| n.get("name").and_then(Value::as_str).is_some_and(|n| !n.is_empty()))
+            .collect();
+        let from = nodes::FileNodes { objects: made_by, tree: tree_nodes, named };
+        Ok((NodeImport { scene, stats, warnings, tree }, from))
     }
 
     fn import_mesh(

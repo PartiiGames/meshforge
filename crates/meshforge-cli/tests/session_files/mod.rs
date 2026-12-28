@@ -505,7 +505,9 @@ pub fn open_all(version: &str, cases: Vec<(String, Value)>) -> String {
 }
 
 /// The same after this version has added a command to each file, taken it
-/// back and saved: the old commands keep replaying by the old rules.
+/// back and saved: the old commands keep replaying by the old rules. (For
+/// 0.6.0 it is taken back after the file was opened anew; the larger files of
+/// 0.7.0 are opened once for both.)
 /// `log_060` of the file must be `old(its log_060, length of its log)`.
 pub fn open_all_again(
     version: &str,
@@ -516,18 +518,29 @@ pub fn open_all_again(
     let add = json!([
         {"op": "create_skeleton", "name": "added now", "joints": [{"name": "j", "head": [0, 0, 0]}]},
         {"op": "undo"}
-    ])
-    .to_string();
+    ]);
+    let apart = version == "0.6.0";
     on_each(version, cases, |d, file, mut was| {
         let log =
             || -> Value { serde_json::from_slice(&std::fs::read(d.join(file)).unwrap()).unwrap() };
         let before = log();
         let n = before["log"].as_array().unwrap().len();
-        run_with(d, &["apply", "-", "--session", file], &add)?;
+        let apply = |c: &Value| run_with(d, &["apply", "-", "--session", file], &c.to_string());
+        if apart {
+            apply(&json!([add[0]]))?;
+            apply(&json!([add[1]]))?;
+        } else {
+            apply(&add)?;
+        }
         let saved = log();
         let want = old(&before["log_060"], n);
         if saved["log"].as_array().unwrap().len() != n + 2 || saved["log_060"] != want {
             return Err(format!("log_060 {}, not {want}", saved["log_060"]));
+        }
+        // All that was there is 0.7.0's or older, in a file 0.7.0 refuses.
+        if saved["log_070"] != json!(n) || saved["version"] != json!(2) {
+            let (at, v) = (&saved["log_070"], &saved["version"]);
+            return Err(format!("log_070 {at} of {n}, version {v}"));
         }
         // The added skeleton is there to redo, and nothing else is.
         was["info"]["history"]["redo"] = json!(1);

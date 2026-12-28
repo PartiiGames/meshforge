@@ -1,5 +1,6 @@
 //! Scene trees in and out of glTF, and the OBJ, PLY and 3MF commands.
 
+use super::import_names::{self, ImportNames};
 use super::scene_cmd::{quoted, ObjectContent, ObjectNode, SharedMesh};
 use super::*;
 use crate::anim::Trs;
@@ -158,6 +159,7 @@ impl Session {
 
     /// Puts an imported node tree in the session. `names`: the scene
     /// objects' meshes were inserted under these names, in node space.
+    /// `plan`: the names of the nodes; without it, 0.7.0's.
     /// Returns the sets that stand for a scene object under another name.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn place_tree(
@@ -166,20 +168,13 @@ impl Session {
         tree: NodeTree,
         prefix: Option<&str>,
         names: &[String],
+        plan: Option<&ImportNames>,
         res: &mut CommandResult,
     ) -> Vec<(usize, String)> {
         let mut sets = Vec::new();
         let Some(order) = tree.order() else { return sets };
         let world = tree.world().expect("ordered");
-        // How many nodes hold each object, and whether as a set.
-        let mut uses = vec![0usize; names.len()];
-        for n in &tree.nodes {
-            match n.content {
-                NodeContent::Object(o) => uses[o] += 1,
-                NodeContent::Instances { object, .. } => uses[object] += 2,
-                _ => {}
-            }
-        }
+        let uses = import_names::uses(&tree, names.len());
         let mut shared: Vec<Option<Arc<SharedMesh>>> = vec![None; names.len()];
         let mut taken = vec![false; names.len()];
         let mut name_of: Vec<Option<String>> = vec![None; tree.nodes.len()];
@@ -222,8 +217,9 @@ impl Session {
                 None if n.name.is_empty() => "node".into(),
                 None => n.name.clone(),
             };
+            let new_name = |s: &Self| plan.map_or_else(|| s.unique_name(&base), |p| p.nodes[k].clone());
             let Some(o) = object else {
-                let name = self.unique_name(&base);
+                let name = new_name(self);
                 self.insert_object(tx, name.clone(), Mesh::default(), None);
                 let last = self.objects.len() - 1;
                 self.obj_mut(last).node = Some(Box::new(node));
@@ -260,9 +256,18 @@ impl Session {
             // An instance set has its own name, not that of its first copy;
             // the object holding the mesh goes once no node is left on it.
             let set = matches!(&node.content, ObjectContent::Linked { items: Some(_), .. });
-            let own_name = if set && names[o] != base { true } else { std::mem::replace(&mut taken[o], true) };
+            let own_name = match plan {
+                Some(p) if p.holder[o] == Some(k) => {
+                    taken[o] = true;
+                    false
+                }
+                Some(_) => true,
+                // 0.7.0 gave the first node, parents before children, the
+                // object and with it the name of the first in the file.
+                None => set && names[o] != base || std::mem::replace(&mut taken[o], true),
+            };
             let (i, name) = if own_name {
-                let name = self.unique_name(&base);
+                let name = new_name(self);
                 self.insert_object(tx, name.clone(), Mesh::default(), None);
                 res.created_objects.push(name.clone());
                 if set && uses[o] == 2 {

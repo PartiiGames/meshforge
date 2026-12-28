@@ -252,8 +252,14 @@ that 0.6.0 left open and leave open some caps that overlapped. If a file went
 on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's <code>log_060</code> says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
-or by a development build before 0.7.0. The other way round is not promised: an
-older meshforge may not open a file that a newer one saved.</p>
+or by a development build before 0.7.0. <code>log_070</code> says the same of 0.7.0, whose
+<code>import_gltf</code> mixed up the names of nodes that share a mesh: its commands keep
+the names they gave, so that later ones find their objects. A session you go on
+with keeps each command's own rules.</p>
+<p>The other way round does not work: an older meshforge may not open a file that
+a newer one saved. Files are format 2 since 0.8.0, and 0.7.0 refuses them
+("session format version 2, this meshforge reads 1"). Saving an older file
+makes it format 2 too, so keep a copy if you need it in 0.7.0.</p>
 <p>Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a <code>Session</code> (objects, selections and the
@@ -265,7 +271,7 @@ stage counts (<code>stages</code>) and the <code>evaluated</code> counts (vertic
 triangles) next to the cage counts; <code>totals</code> adds <code>evaluated_faces</code> and
 <code>evaluated_triangles</code>. <code>--text</code> prints <code>modifiers: array -&gt; evaluated
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage</code>.</p>
-<pre><code>{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
+<pre><code>{"format":"meshforge-session","version":2,"meshforge":"0.8.0","max_faces":null,"max_total_faces":null,"log_060":0,"log_070":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
 <h3 id="preview-alias-render-preview">preview (alias: render-preview)</h3>
 <pre><code>meshforge preview &lt;file.mfs|file.glb|file.obj&gt; -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading object|auto|flat|smooth|keep [--angle-deg N]]

@@ -203,8 +203,15 @@ that 0.6.0 left open and leave open some caps that overlapped. If a file went
 on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's `log_060` says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
-or by a development build before 0.7.0. The other way round is not promised: an
-older meshforge may not open a file that a newer one saved.
+or by a development build before 0.7.0. `log_070` says the same of 0.7.0, whose
+`import_gltf` mixed up the names of nodes that share a mesh: its commands keep
+the names they gave, so that later ones find their objects. A session you go on
+with keeps each command's own rules.
+
+The other way round does not work: an older meshforge may not open a file that
+a newer one saved. Files are format 2 since 0.8.0, and 0.7.0 refuses them
+("session format version 2, this meshforge reads 1"). Saving an older file
+makes it format 2 too, so keep a copy if you need it in 0.7.0.
 
 Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
@@ -219,7 +226,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage`.
 
 ```json
-{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
+{"format":"meshforge-session","version":2,"meshforge":"0.8.0","max_faces":null,"max_total_faces":null,"log_060":0,"log_070":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
 ```
 
 ### preview (alias: render-preview)

@@ -25,11 +25,29 @@ For game code written against rc.1, the short upgrade guide is
   a whole reply.
   All threads now share one heap there: small models take about half the
   address space (a chair 120 MB, was 240) and no more memory than before.
+- `import_gltf` with a node tree gave nodes that share a mesh each other's
+  names, so that a command for `body` could edit `left`. Now every node keeps
+  its own name, in any order of the file. Only a name that is taken changes
+  (`body.1`): one the session has, or a repeated one, whose first node in the
+  file keeps it (nodes with a mesh before the others). A changed name no longer
+  takes the name of another node, with `keep_nodes` false neither, and a node
+  without a name (called as its mesh) does not take that of one that has it.
+  With `name` and one mesh on several nodes, all are called `name/node`; the
+  first used to be `name`.
+
+### Changed
+
+- **Session files (`.mfs`) are format 2**, with a new field `log_070`.
+  meshforge 0.7.0 and older refuse them. Files of 0.6.0 and 0.7.0 open as they
+  were, and saving one makes it format 2; each command in it keeps the rules of
+  the version that ran it. New for that: `Session::set_replay_070` (cargo
+  feature `replay-060`).
 
 ### Tests
 
 - Session files that the released 0.7.0 saved open as they were
   (`tests/sessions_070.rs`), as those of 0.6.0 do.
+- `make.py` of both takes only the released program, by its SHA-256.
 
 ## [0.7.0] - 2026-12-28
 

@@ -431,9 +431,33 @@ pub fn import_nodes(
     let doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
     let ctx = Ctx::new(&doc, glb_bin, resolver)?;
-    let keep = has_tree(&doc);
-    let (scene, stats, warnings, tree) = ctx.run(opts, keep)?;
-    Ok(NodeImport { scene, stats, warnings, tree })
+    ctx.run(opts, has_tree(&doc)).map(|r| r.0)
+}
+
+/// Which nodes of the file an import came from, by their place in `nodes`.
+#[cfg_attr(not(feature = "command"), allow(dead_code))]
+pub(crate) struct FileNodes {
+    /// Per object of the scene, the node it was read for (the first with a
+    /// shared mesh). `None`: a mesh no node has.
+    pub objects: Vec<Option<usize>>,
+    /// Per node of the tree, the node in the file.
+    pub tree: Vec<usize>,
+    /// Per node in the file: it has a name.
+    pub named: Vec<bool>,
+}
+
+/// [`import_nodes`] (`keep`) or [`super::import_full`], and where in the file
+/// it all was.
+#[cfg(feature = "command")]
+pub(crate) fn import_with_nodes(
+    bytes: &[u8],
+    keep: bool,
+) -> Result<(NodeImport, FileNodes), GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let ctx = Ctx::new(&doc, glb_bin, None)?;
+    ctx.run(&ImportOptions::default(), keep && has_tree(&doc))
 }
 
 /// Mesh uses while a tree import runs.
@@ -629,12 +653,13 @@ impl Ctx<'_> {
             .collect())
     }
 
-    /// Builds the tree once every mesh node has its object.
+    /// Builds the tree once every mesh node has its object. Also returns, per
+    /// node of the tree, the node in the file.
     pub(super) fn read_tree(
         &self,
         sharing: &Sharing,
         warnings: &mut Vec<String>,
-    ) -> Result<NodeTree, GltfError> {
+    ) -> Result<(NodeTree, Vec<usize>), GltfError> {
         let nodes = arr(self.doc, "nodes");
         let nn = nodes.len();
         let (parent, joint) = (parents(self.doc), joints(self.doc));
@@ -677,6 +702,7 @@ impl Ctx<'_> {
             world[i] = parent[i].map_or(l, |p| world[p].mul(&l));
         }
         let mut id: Vec<Option<usize>> = vec![None; nn];
+        let mut at = Vec::new();
         let mut tree = NodeTree::default();
         let (mut loose, mut copies) = (0usize, 0usize);
         for &i in &order {
@@ -701,6 +727,7 @@ impl Ctx<'_> {
                 // A skinned mesh ignores its node's transform.
                 node.content = NodeContent::Object(sharing.node_object[i].expect("skinned object"));
                 id[i] = Some(tree.nodes.len());
+                at.push(i);
                 tree.nodes.push(node);
                 continue;
             }
@@ -759,6 +786,7 @@ impl Ctx<'_> {
                 warnings.push(format!("'{}' holds more than one of mesh, camera and light; only the first was read", node.name));
             }
             id[i] = Some(tree.nodes.len());
+            at.push(i);
             tree.nodes.push(node);
         }
         if loose > 0 {
@@ -766,7 +794,7 @@ impl Ctx<'_> {
                 "{loose} node(s) are parented to a skeleton's joint: they keep their place but do not follow it"
             ));
         }
-        Ok(tree)
+        Ok((tree, at))
     }
 }
 

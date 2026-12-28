@@ -1,8 +1,8 @@
 //! The `.mfs` session file: state that persists between `meshforge apply`
 //! calls, so an agent can make many small edits.
 //!
-//! Format (JSON): `{"format":"meshforge-session","version":1,"meshforge":"0.1.0",
-//! "max_faces":N|null,"max_total_faces":N|null (optional),"log_060":N,"log":[command, ...]}`. The log holds every state-changing
+//! Format (JSON): `{"format":"meshforge-session","version":2,"meshforge":"0.8.0",
+//! "max_faces":N|null,"max_total_faces":N|null (optional),"log_060":N,"log_070":N,"log":[command, ...]}`. The log holds every state-changing
 //! command applied so far (file imports are embedded as `import_gltf` /
 //! `import_obj` commands with their data), and loading replays it through
 //! `Session::apply_json`. The kernel is deterministic, so replay rebuilds the
@@ -17,19 +17,21 @@
 //! this version has added commands and saved the file. A file without the
 //! field was written by such a version: all of its commands do.
 //!
-//! The commands after those follow the rules of 0.7.0, and nothing in the
-//! file has to say so while no rule has changed since. The first version that
-//! changes one must write how many commands are 0.7.0's or older (say
-//! `log_070`; a file with `log_060` but without it: all of them), and raise
-//! [`VERSION`]: 0.7.0 would open its files, drop the field it does not know
-//! when it saves, and so pass new commands off as old ones.
+//! `log_070` says the same of 0.7.0: the commands from `log_060` up to there
+//! replay by its rules (`Session::set_replay_070`), later ones by today's.
+//! 0.7.0 did not write it: format 1 files are all 0.7.0's or older. 0.7.0
+//! refuses format 2, which it would save without the field, and so pass new
+//! commands off as its own.
+//!
+//! The next version that changes a rule must add a count of its own and
+//! raise [`VERSION`] again, for the same reason.
 
 use crate::error::{read_file, CliError, CliResult};
 use meshforge::command::Session;
 use serde_json::{json, Value};
 
 pub const FORMAT: &str = "meshforge-session";
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 /// Ops that never change session state (skipped in the log).
 const READ_ONLY: &[&str] = &[
@@ -50,6 +52,8 @@ pub struct SessionFile {
     /// How many commands at the start of `log` replay by the rules of
     /// meshforge 0.6.0.
     log_060: usize,
+    /// How many (those included) by the rules of 0.7.0 or older.
+    log_070: usize,
     pub max_faces: Option<u64>,
     pub max_total_faces: Option<u64>,
 }
@@ -126,6 +130,7 @@ impl SessionFile {
             existed: std::path::Path::new(path).exists(),
             log: Vec::new(),
             log_060: 0,
+            log_070: 0,
             max_faces: None,
             max_total_faces: None,
         };
@@ -142,12 +147,20 @@ impl SessionFile {
             return Err(CliError::io(format!("'{path}' is not a meshforge session file"))
                 .hint("pass a .mfs file written by 'meshforge apply --session', or a new path to start one"));
         }
-        if v["version"].as_u64() != Some(VERSION) {
+        let version = v["version"].as_u64();
+        if !version.is_some_and(|n| (1..=VERSION).contains(&n)) {
+            let hint = match v["meshforge"].as_str() {
+                Some(m) if version > Some(VERSION) => {
+                    format!("open it with meshforge {m}, which saved it, or a later one")
+                }
+                _ => "rebuild the session from its source commands with this meshforge version"
+                    .into(),
+            };
             return Err(CliError::io(format!(
-                "'{path}' is session format version {}, this meshforge reads {VERSION}",
+                "'{path}' is session format version {}, this meshforge reads 1 to {VERSION}",
                 v["version"]
             ))
-            .hint("rebuild the session from its source commands with this meshforge version"));
+            .hint(hint));
         }
         sf.max_faces = v["max_faces"].as_u64();
         sf.max_total_faces = v["max_total_faces"].as_u64();
@@ -158,21 +171,32 @@ impl SessionFile {
             pin_legacy(cmd);
         }
         let n = sf.log.len();
-        sf.log_060 = match v.get("log_060") {
-            None => n,
+        let old = |key: &str, last: &str| match v.get(key) {
+            // Format 1 without it: older than the field.
+            None if version == Some(1) => Ok(n),
             // (More than there are: all of them.)
-            Some(k) => match k.as_u64() {
-                Some(k) => usize::try_from(k).unwrap_or(usize::MAX).min(n),
-                None => {
-                    return Err(CliError::io(format!(
-                        "'{path}': log_060 must be a whole number of commands, not {k}"
-                    ))
-                    .hint("log_060 is written by meshforge: restore the file, or set it to how many commands at the start of the log meshforge 0.6.0 or older ran"))
-                }
-            },
+            Some(k) if k.is_u64() => Ok(k
+                .as_u64()
+                .map_or(n, |k| usize::try_from(k).map_or(n, |k| k.min(n)))),
+            k => Err(CliError::io(format!(
+                "'{path}': {key} must be a whole number of commands, not {}",
+                k.unwrap_or(&Value::Null)
+            ))
+            .hint(format!(
+                "{key} is written by meshforge: restore the file, or set it to how many \
+                 commands at the start of the log meshforge {last} or older ran"
+            ))),
+        };
+        sf.log_060 = old("log_060", "0.6.0")?;
+        // (0.7.0 kept no such field: in its files nobody wrote it.)
+        sf.log_070 = if version == Some(1) {
+            n
+        } else {
+            old("log_070", "0.7.0")?
         };
         for (i, cmd) in sf.log.iter().enumerate() {
             session.set_replay_060(i < sf.log_060);
+            session.set_replay_070(i < sf.log_070);
             let reply: Value =
                 serde_json::from_str(&session.apply_json(&cmd.to_string())).unwrap_or(Value::Null);
             if reply["ok"] != json!(true) {
@@ -187,6 +211,7 @@ impl SessionFile {
             }
         }
         session.set_replay_060(false);
+        session.set_replay_070(false);
         Ok((sf, session))
     }
 
@@ -200,7 +225,8 @@ impl SessionFile {
     pub fn save(&self) -> CliResult<()> {
         let v = json!({
             "format": FORMAT, "version": VERSION, "meshforge": env!("CARGO_PKG_VERSION"),
-            "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log_060": self.log_060, "log": self.log,
+            "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log_060": self.log_060,
+            "log_070": self.log_070, "log": self.log,
         });
         let tmp = format!("{}.tmp{}", self.path, tmp_suffix());
         crate::error::write_file(&tmp, v.to_string().as_bytes())?;
