@@ -75,11 +75,11 @@ pub mod text;
 #[cfg(feature = "texgen")]
 pub mod texture;
 pub mod trimesh;
-mod wire;
 #[cfg(feature = "uv")]
 pub mod uv;
 #[cfg(feature = "weights")]
 pub mod weights;
+mod wire;
 /// Without `weights`, booleans, decimate's quality metrics, the cloth and
 /// the fitting ops (`ops::cloth`, `ops::fit`, the command API) use the BVH,
 /// and UV the sparse solver, from `src/weights/`; build just those,

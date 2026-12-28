@@ -147,8 +147,11 @@ mod auto {
         fn perm(&self) -> (&[u32], &[u32]);
         fn is_supernodal(&self) -> bool;
         fn factor_scratch_bytes(&self) -> usize;
-        fn factor(&self, l: &mut [f64], a: SparseColMatRef<'_, u32, f64>)
-            -> Result<(), FactorError>;
+        fn factor(
+            &self,
+            l: &mut [f64],
+            a: SparseColMatRef<'_, u32, f64>,
+        ) -> Result<(), FactorError>;
         fn solve_permuted(&self, l: &[f64], rhs: MatMut<'_, f64>);
     }
 
@@ -213,14 +216,22 @@ mod auto {
                 SymbolicCholeskyRaw::Simplicial(sym) => {
                     let mut mem = MemBuffer::new(sym.solve_in_place_scratch::<f64>(k));
                     let stack = MemStack::new(&mut mem);
-                    SimplicialLltRef::new(sym, l)
-                        .solve_in_place_with_conj(Conj::No, rhs, Par::Seq, stack);
+                    SimplicialLltRef::new(sym, l).solve_in_place_with_conj(
+                        Conj::No,
+                        rhs,
+                        Par::Seq,
+                        stack,
+                    );
                 }
                 SymbolicCholeskyRaw::Supernodal(sym) => {
                     let mut mem = MemBuffer::new(sym.solve_in_place_scratch::<f64>(k, Par::Seq));
                     let stack = MemStack::new(&mut mem);
-                    SupernodalLltRef::new(sym, l)
-                        .solve_in_place_with_conj(Conj::No, rhs, Par::Seq, stack);
+                    SupernodalLltRef::new(sym, l).solve_in_place_with_conj(
+                        Conj::No,
+                        rhs,
+                        Par::Seq,
+                        stack,
+                    );
                 }
             }
         }
@@ -351,13 +362,9 @@ impl SpdSolver for FaerLlt {
         if n == 0 || ncols == 0 {
             return;
         }
-        for_each_batch(
-            rhs,
-            n,
-            |chunk, k, scratch: &mut Option<Vec<f64>>| {
-                self.solve_batch(chunk, k, scratch.get_or_insert_with(Vec::new));
-            },
-        );
+        for_each_batch(rhs, n, |chunk, k, scratch: &mut Option<Vec<f64>>| {
+            self.solve_batch(chunk, k, scratch.get_or_insert_with(Vec::new));
+        });
     }
 
     fn memory_bytes(&self) -> usize {

@@ -115,22 +115,51 @@ fn damaged(v: &Value) -> Vec<Value> {
             out.push(w);
         };
         for x in [
-            json!(null), json!(true), json!(0), json!(1), json!(-1), json!(2.5), json!(-0.0),
-            json!(1e300), json!(u64::MAX), json!(i64::MIN), json!(4294967296u64), json!(1e20),
-            json!(""), json!("x"), json!("cube"), json!([]), json!({}), json!([1, 2]),
-            json!([1, 2, 3]), json!([1, 2, 3, 4]), json!([here]), json!({ "x": here }),
-            json!({"cube": null}), json!({"cube": {}}), json!({"cube": 1, "x": 2}),
+            json!(null),
+            json!(true),
+            json!(0),
+            json!(1),
+            json!(-1),
+            json!(2.5),
+            json!(-0.0),
+            json!(1e300),
+            json!(u64::MAX),
+            json!(i64::MIN),
+            json!(4294967296u64),
+            json!(1e20),
+            json!(""),
+            json!("x"),
+            json!("cube"),
+            json!([]),
+            json!({}),
+            json!([1, 2]),
+            json!([1, 2, 3]),
+            json!([1, 2, 3, 4]),
+            json!([here]),
+            json!({ "x": here }),
+            json!({"cube": null}),
+            json!({"cube": {}}),
+            json!({"cube": 1, "x": 2}),
         ] {
             put(x);
         }
         if let Value::String(s) = &here {
-            for x in [json!({ s: null }), json!({ s: {} }), json!({ s: [] }), json!({ s: 1 })] {
+            for x in [
+                json!({ s: null }),
+                json!({ s: {} }),
+                json!({ s: [] }),
+                json!({ s: 1 }),
+            ] {
                 put(x);
             }
         }
         if let Value::Array(a) = &here {
             put(json!(a[..a.len().saturating_sub(1)]));
-            put(json!(a.iter().cloned().chain([json!(1)]).collect::<Vec<_>>()));
+            put(json!(a
+                .iter()
+                .cloned()
+                .chain([json!(1)])
+                .collect::<Vec<_>>()));
         }
         if let Value::Object(m) = &here {
             for k in m.keys() {
@@ -146,7 +175,11 @@ fn damaged(v: &Value) -> Vec<Value> {
             // The fields as a list, the tag first.
             let tag = ["op", "type"].into_iter().find(|t| m.contains_key(*t));
             let rest = m.iter().filter(|(k, _)| Some(k.as_str()) != tag);
-            let list: Vec<&Value> = tag.map(|t| &m[t]).into_iter().chain(rest.map(|(_, v)| v)).collect();
+            let list: Vec<&Value> = tag
+                .map(|t| &m[t])
+                .into_iter()
+                .chain(rest.map(|(_, v)| v))
+                .collect();
             put(json!(list));
         }
     }
@@ -176,13 +209,29 @@ fn reads_what_the_derive_reads() {
 #[test]
 fn odd_forms_read_alike() {
     for v in [
-        json!(null), json!(3), json!("undo"), json!([]), json!({}), json!([null]), json!(["undo"]),
-        json!(["undo", 3]), json!(["undo", 3, 4]), json!(["list_checkpoints"]),
-        json!(["list_checkpoints", 1]), json!([5]), json!({"op": 5}), json!({"op": null}),
-        json!({"op": "nope", "x": 1}), json!({"op": "undo", "steps": 1, "more": 2}),
-        json!(["create_primitive", "cube"]), json!(["create_primitive"]),
-        json!({"type": 0, "direction": [0, 0, -1]}), json!([0, [0, 0, -1]]),
-        json!({"type": 99}), json!({"type": -1}), json!({"type": "sun"}),
+        json!(null),
+        json!(3),
+        json!("undo"),
+        json!([]),
+        json!({}),
+        json!([null]),
+        json!(["undo"]),
+        json!(["undo", 3]),
+        json!(["undo", 3, 4]),
+        json!(["list_checkpoints"]),
+        json!(["list_checkpoints", 1]),
+        json!([5]),
+        json!({"op": 5}),
+        json!({"op": null}),
+        json!({"op": "nope", "x": 1}),
+        json!({"op": "undo", "steps": 1, "more": 2}),
+        json!(["create_primitive", "cube"]),
+        json!(["create_primitive"]),
+        json!({"type": 0, "direction": [0, 0, -1]}),
+        json!([0, [0, 0, -1]]),
+        json!({"type": 99}),
+        json!({"type": -1}),
+        json!({"type": "sun"}),
         json!({"op":"bake_lightmap","objects":["a"],"lights":[{"type":0,"direction":[0,0,-1]}]}),
         json!({"op":"bake_lightmap","objects":["a"],"lights":[{"type":99}]}),
         json!({"op":"bake_lightmap","objects":["a"],"lights":[["sun",[0,0,-1]]]}),
@@ -192,9 +241,18 @@ fn odd_forms_read_alike() {
         check::<ModifierKind>(&v);
     }
     for number in [
-        "18446744073709551615", "18446744073709551616", "-9223372036854775808",
-        "-9223372036854775809", "123456789012345678901234567890", "1.0", "-0", "-0.0", "1e-400",
-        "3.4028235677973366e38", "1e300", "16777217",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775808",
+        "-9223372036854775809",
+        "123456789012345678901234567890",
+        "1.0",
+        "-0",
+        "-0.0",
+        "1e-400",
+        "3.4028235677973366e38",
+        "1e300",
+        "16777217",
     ] {
         for s in [
             format!(r#"{{"op":"undo","steps":{number}}}"#),
@@ -216,10 +274,15 @@ fn every_variant_round_trips() {
         T: TaggedEnum + serde::Serialize + Debug + for<'de> Deserialize<'de>,
     {
         // The names, from the refusal of an unknown one.
-        let nope = from_json::<T>(&json!({T::TAG: "no such name"})).unwrap_err().to_string();
+        let nope = from_json::<T>(&json!({T::TAG: "no such name"}))
+            .unwrap_err()
+            .to_string();
         let names: Vec<&str> = nope.split('`').skip(3).step_by(2).collect();
         assert!(names.len() > 1, "{nope}");
-        let good: Vec<&Value> = objects.iter().filter(|o| from_json::<T>(o).is_ok()).collect();
+        let good: Vec<&Value> = objects
+            .iter()
+            .filter(|o| from_json::<T>(o).is_ok())
+            .collect();
         for name in names {
             // An example of it, or its defaults, or (an alias) an example of
             // the variant it stands for.
@@ -257,11 +320,26 @@ fn every_variant_round_trips() {
 fn numbers_past_f64_are_refused() {
     let mut s = crate::command::Session::new();
     for (cmd, ok) in [
-        (r#"{"op":"create_primitive","kind":"cube","name":"a"}"#, true),
-        (r#"{"op":"extrude","object":"a","distance":1e400,"faces":[0]}"#, false),
-        (r#"{"op":"extrude","object":"a","distance":-1e400,"faces":[0]}"#, false),
-        (r#"{"op":"transform","object":"a","translate":[0,1e400,0]}"#, false),
-        (r#"{"op":"extrude","object":"a","distance":0.5,"faces":[0]}"#, true),
+        (
+            r#"{"op":"create_primitive","kind":"cube","name":"a"}"#,
+            true,
+        ),
+        (
+            r#"{"op":"extrude","object":"a","distance":1e400,"faces":[0]}"#,
+            false,
+        ),
+        (
+            r#"{"op":"extrude","object":"a","distance":-1e400,"faces":[0]}"#,
+            false,
+        ),
+        (
+            r#"{"op":"transform","object":"a","translate":[0,1e400,0]}"#,
+            false,
+        ),
+        (
+            r#"{"op":"extrude","object":"a","distance":0.5,"faces":[0]}"#,
+            true,
+        ),
     ] {
         let r = s.apply_json(cmd);
         assert_eq!(r.starts_with(r#"{"ok":true"#), ok, "{cmd}: {r}");

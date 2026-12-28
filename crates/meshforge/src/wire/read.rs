@@ -169,7 +169,10 @@ impl<'a> Fields<'a> {
             Fields::Tagged(m, tag) => (m, Some(tag)),
             Fields::All(m) => (m, None),
         };
-        FieldsIter { fields: m.iter(), tag }
+        FieldsIter {
+            fields: m.iter(),
+            tag,
+        }
     }
 }
 
