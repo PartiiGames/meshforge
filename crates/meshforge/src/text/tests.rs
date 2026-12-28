@@ -32,6 +32,21 @@ fn euler(m: &Mesh) -> i64 {
 
 /// Closed, manifold, no pinched vertices, outward, tagged, front faces +Z.
 fn check_solid(m: &Mesh, what: &str) {
+    check_solid_min_area(m, what, 1e-9);
+}
+
+/// The smallest area a face of built-in text `size` tall may have. Every ring
+/// point sits on the font's integer grid (7168 units per cap height), so a
+/// real triangle covers at least half a grid square; half of that is left for
+/// f32 rounding. A fixed limit in m2 would refuse the thin but real caps a
+/// bevel just under half the stroke width leaves on small text.
+fn min_face_area(size: f32) -> f32 {
+    let unit = size / 7168.0;
+    0.25 * unit * unit
+}
+
+/// [`check_solid`] with the smallest face area allowed.
+fn check_solid_min_area(m: &Mesh, what: &str, min_area: f32) {
     m.validate()
         .unwrap_or_else(|e| panic!("{what}: invalid mesh: {e:?}"));
     for e in m.edges() {
@@ -64,7 +79,8 @@ fn check_solid(m: &Mesh, what: &str) {
             ),
             _ => panic!("{what}: face {f:?} has tag {t}"),
         }
-        assert!(m.face_area(f) > 1e-9, "{what}: zero-area face {f:?}");
+        let area = m.face_area(f);
+        assert!(area > min_area, "{what}: zero-area face {f:?} ({area:e} m2)");
     }
 }
 
@@ -498,6 +514,29 @@ fn sub_grid_bevels_leave_no_vertical_bevel_faces() {
     assert_eq!(bevel_segments_for(1000.0, 16), 16);
 }
 
+/// Found by the random test below (feature run of 2026-12-28): the bevel is a
+/// hair under the stroke width, so half of it leaves a cap two grid units wide
+/// on the dot of the "!". Thin, but closed and real.
+#[test]
+fn bevel_of_almost_half_the_stroke_leaves_a_thin_real_cap() {
+    for (size, depth, bevel) in [
+        (0.05, 0.01714189, 0.0071313875),
+        (0.13246503, 0.04541402, 0.01889319),
+    ] {
+        let o = TextOptions {
+            size,
+            depth,
+            bevel,
+            bevel_segments: 1,
+            letter_spacing: 0.005105386,
+            ..opts()
+        };
+        let b = bt("!", &Font::Builtin, &o);
+        assert_eq!(b.bevel_reduced, ['!']);
+        check_solid_min_area(&b.meshes[0], "thin cap", min_face_area(size));
+    }
+}
+
 /// Reproducible proptest config: `PROPTEST_CASES` (default 48) sets the case
 /// count, `PROPTEST_RNG_SEED` the seed. Without a seed one is drawn and
 /// printed, so a failing run's log says how to replay it exactly.
@@ -548,7 +587,7 @@ proptest::proptest! {
         };
         let b = bt(&t, &Font::Builtin, &o);
         if let Some(m) = b.meshes.first() {
-            check_solid(m, &format!("{t:?} {o:?}"));
+            check_solid_min_area(m, &format!("{t:?} {o:?}"), min_face_area(size));
             proptest::prop_assert!(m.num_faces() as u64 <= pf(&t, &Font::Builtin, &o));
             proptest::prop_assert_eq!(b.forced_triangles, 0);
         }
