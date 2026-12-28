@@ -1204,7 +1204,9 @@ fn make_for_an_agent_answers_when_memory_is_refused() {
     for (what, recipe, kib) in [
         ("spheres", hungry(), 1 << 20),
         ("spheres", hungry(), 400 << 10),
-        ("images", images, 300 << 10),
+        // Less than the 288 MB it uses: a build without a pool of threads has
+        // room for it at 300.
+        ("images", images, 240 << 10),
     ] {
         let r = walled(&d, &recipe, kib);
         assert_eq!(r.code, 1, "{what} {kib}: {}\n{}", r.out, r.err);
@@ -1220,6 +1222,39 @@ fn make_for_an_agent_answers_when_memory_is_refused() {
         let r = walled(&d, &json!({ "kind": k }), 1 << 20);
         assert_eq!(r.code, 0, "{k}: {}\n{}", r.out, r.err);
         valid(&r.json(), 0);
+    }
+}
+
+/// The main thread's stack only takes the arguments and gives the answer.
+/// Where it cannot grow the process dies without a word, so the work must
+/// not need more of it than the refusal of a recipe does.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "ulimit -s is Linux's")]
+fn make_for_an_agent_does_not_need_the_main_stack() {
+    let d = tmp("stack");
+    let run = |kib: u32, recipe: &str| {
+        let o = Command::new("sh")
+            .args([
+                "-c",
+                &format!("ulimit -s {kib} && exec \"$0\" make \"$1\" --agent -o out"),
+            ])
+            .args([env!("CARGO_BIN_EXE_meshforge"), recipe])
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        let answered = serde_json::from_slice::<Value>(&o.stdout).is_ok();
+        (o.status.code().filter(|_| answered), o)
+    };
+    let least = (128..4096)
+        .step_by(8)
+        .find(|&kib| run(kib, r#"{"kind":"nothing"}"#).0 == Some(1))
+        .expect("a stack that will do");
+    // Where the stack starts is random: two runs do not need quite the same.
+    let kib = least + 16;
+    for kind in ["chair", "dog"] {
+        let (code, o) = run(kib, &json!({ "kind": kind }).to_string());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(code, Some(0), "{kind}, {kib} KiB: {:?} {err}", o.status);
     }
 }
 

@@ -9,8 +9,13 @@
 //! How: a failed allocation returns null to whoever asked. Code that copes
 //! (`try_reserve`, reading a file) goes on as ever; all other code ends in
 //! `handle_alloc_error`, which aborts, and the handler of that signal finds
-//! that this thread's last failure was memory. Only on Unix; elsewhere a
-//! failed allocation aborts as it always did.
+//! that this thread was refused memory. Rust also aborts on a full stack, or
+//! on a panic that cannot be caught; those share a second answer. Only on
+//! Unix; elsewhere the process aborts as it always did.
+//!
+//! One end has no answer: the main thread's stack grows as it is used, and
+//! where the limit leaves it no room the kernel sends SIGSEGV. So the work
+//! runs on a stack that is all there from the start ([`on_fixed_stack`]).
 
 use crate::error::CliError;
 
@@ -30,6 +35,18 @@ impl Answer {
             err: Vec::new(),
             code,
         }
+    }
+
+    /// What a command replies when it is done.
+    pub fn result(out: &crate::Out, code: u8, json: bool) -> Answer {
+        if !json {
+            return Answer::new(out.text.clone(), code);
+        }
+        let mut j = out.json.clone();
+        if let Some(o) = j.as_object_mut() {
+            o.entry("ok").or_insert(serde_json::Value::Bool(true));
+        }
+        Answer::new(format!("{j}\n"), code)
     }
 
     pub fn error(e: &CliError, json: bool) -> Answer {
@@ -58,7 +75,22 @@ impl Answer {
     }
 }
 
-pub use sys::{answer, give_up, small_steps, spare, Memory};
+/// As much as the main thread usually may take (`ulimit -s`). Address space:
+/// only what is used becomes memory.
+const STACK: usize = 8 << 20;
+
+/// Runs `f` on a thread whose whole stack is set aside before it starts.
+/// The error: there is no room for that thread.
+pub fn on_fixed_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    std::thread::scope(|s| {
+        let t = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(s, f)?;
+        Ok(t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+    })
+}
+
+pub use sys::{answer, answers, give_up, panicked, small_steps, spare, Memory};
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -72,7 +104,7 @@ mod sys {
     use std::os::fd::FromRawFd;
     use std::os::unix::fs::FileExt;
     use std::ptr::null_mut;
-    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
     unsafe extern "C" {
         fn _exit(code: i32) -> !;
@@ -81,14 +113,18 @@ mod sys {
     const SIGABRT: i32 = 6;
 
     pub fn end(out: &[u8], err: &[u8], code: u8) -> ! {
-        for (fd, text) in [(1, out), (2, err)] {
-            // SAFETY: stdout and stderr stay open as long as the process,
-            // and ManuallyDrop keeps this from closing them.
-            let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
-            let _ = f.write_all(text);
-        }
+        say(1, out);
+        say(2, err);
         // SAFETY: takes a number and does not return.
         unsafe { _exit(i32::from(code)) }
+    }
+
+    /// Writes to stdout (1) or stderr (2). Allocates nothing.
+    fn say(fd: i32, text: &[u8]) {
+        // SAFETY: stdout and stderr stay open as long as the process, and
+        // ManuallyDrop keeps this from closing them.
+        let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+        let _ = f.write_all(text);
     }
 
     /// The system's allocator; only what happens at a null is added.
@@ -101,8 +137,13 @@ mod sys {
         /// This thread was refused memory.
         static REFUSED: Cell<bool> = const { Cell::new(false) };
     }
-    /// What to say if that ends the process; null: nothing.
-    static ANSWER: AtomicPtr<Answer> = AtomicPtr::new(null_mut());
+    /// What to say if that ends the process, and if something else aborts it;
+    /// null: nothing.
+    static ANSWER: AtomicPtr<[Answer; 2]> = AtomicPtr::new(null_mut());
+    /// There has been one.
+    static ANSWERS: AtomicBool = AtomicBool::new(false);
+    /// The panics nobody has caught yet, as text; null: none.
+    static PANICS: AtomicPtr<String> = AtomicPtr::new(null_mut());
     /// Memory kept for when there is no other.
     static SPARE: AtomicPtr<u8> = AtomicPtr::new(null_mut());
     const SPARE_LAYOUT: Layout = match Layout::from_size_align(4 << 20, 16) {
@@ -168,31 +209,62 @@ mod sys {
     /// Runs on SIGABRT, on the thread that aborts. Returning lets the abort
     /// go on.
     extern "C" fn aborted(_: i32) {
-        if REFUSED.try_with(Cell::get).unwrap_or(false) {
-            give_up();
+        let refused = REFUSED.try_with(Cell::get).unwrap_or(false);
+        // SAFETY: null, or a box that `panicked` leaked.
+        if let (false, Some(p)) = (refused, unsafe { PANICS.load(Ordering::SeqCst).as_ref() }) {
+            say(2, p.as_bytes());
         }
+        give(usize::from(!refused));
     }
 
-    /// From here on `a` is given if the process would end for want of
-    /// memory. `None`: it aborts, as without this.
-    pub fn answer(a: Option<Answer>) {
+    /// Notes a panic, in case it ends in an abort; `None`: all were caught.
+    pub fn panicked(text: Option<&str>) {
+        let new = text.map_or(null_mut(), |t| {
+            // SAFETY: null, or a box that this function leaked.
+            let old = unsafe { PANICS.load(Ordering::SeqCst).as_ref() };
+            let old = old.map_or("", |s| s.as_str());
+            Box::into_raw(Box::new(format!("{old}{t}\n")))
+        });
+        // The old one is leaked: another thread may be reading it.
+        PANICS.store(new, Ordering::SeqCst);
+    }
+
+    /// From here on the first is given if the process would end for want of
+    /// memory, the second if it would abort for another reason. `None`: it
+    /// aborts, as without this.
+    pub fn answer(a: Option<[Answer; 2]>) {
         let p = a.map_or(null_mut(), |a| Box::into_raw(Box::new(a)));
         // The old one is leaked: another thread may be reading it.
         ANSWER.store(p, Ordering::SeqCst);
         if !p.is_null() {
+            ANSWERS.store(true, Ordering::SeqCst);
             // SAFETY: `aborted` reads atomics and a thread local, writes to
-            // files and exits. A thread local may allocate when a thread
-            // first uses it (macOS); the threads this is for have set theirs
-            // before they abort.
+            // files and exits. The thread local has no destructor. On Linux
+            // it is part of the thread's own block and reading it is a load.
+            // On macOS a thread's first use of it calls malloc: a thread
+            // that was refused memory has used it, but one whose stack ran
+            // full may not have. If that happened inside malloc, the
+            // handler can hang or abort again there; the time limit then
+            // ends the process, or it ends without a reply.
             unsafe { signal(SIGABRT, aborted) };
         }
     }
 
-    /// Gives the last [`answer`], if there is one.
+    /// Whether [`answer`] is in use: then the last word is an [`Answer`] too,
+    /// so that there is only one.
+    pub fn answers() -> bool {
+        ANSWERS.load(Ordering::SeqCst)
+    }
+
+    /// Gives the last [`answer`] for want of memory, if there is one.
     pub fn give_up() {
+        give(0);
+    }
+
+    fn give(which: usize) {
         // SAFETY: null, or a box that `answer` leaked.
         if let Some(a) = unsafe { ANSWER.load(Ordering::SeqCst).as_ref() } {
-            a.give();
+            a[which].give();
         }
     }
 
@@ -221,7 +293,10 @@ mod sys {
 
     /// Has the heap grow in steps of 4 MB instead of the 64 MB that
     /// `alloc::configure` sets: near a limit on address space a big step
-    /// fails where the memory asked for would fit.
+    /// fails where the memory asked for would fit. And one heap for all
+    /// threads: glibc sets 64 MB of address space aside for each further
+    /// one, and the work would no longer use the main thread's. To be called
+    /// before there are threads.
     pub fn small_steps() {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         {
@@ -229,8 +304,12 @@ mod sys {
                 fn mallopt(param: i32, value: i32) -> i32;
             }
             const M_TOP_PAD: i32 = -2;
+            const M_ARENA_MAX: i32 = -8;
             // SAFETY: mallopt takes no pointers, and locks what it changes.
-            unsafe { mallopt(M_TOP_PAD, 4 << 20) };
+            unsafe {
+                mallopt(M_TOP_PAD, 4 << 20);
+                mallopt(M_ARENA_MAX, 1);
+            }
         }
     }
 
@@ -261,7 +340,11 @@ mod sys {
         let _ = std::io::stderr().write_all(err);
         std::process::exit(i32::from(code))
     }
-    pub fn answer(_: Option<Answer>) {}
+    pub fn answer(_: Option<[Answer; 2]>) {}
+    pub fn answers() -> bool {
+        false
+    }
+    pub fn panicked(_: Option<&str>) {}
     pub fn spare(_: bool) -> bool {
         true
     }

@@ -68,6 +68,8 @@ pub mod scene_graph;
 pub mod shape_keys;
 pub mod skin;
 pub mod skin_edit;
+#[cfg(any(feature = "weights", feature = "uv"))]
+mod sparse_chol;
 pub mod strands;
 pub mod text;
 #[cfg(feature = "texgen")]

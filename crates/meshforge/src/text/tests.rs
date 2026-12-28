@@ -87,6 +87,68 @@ fn check_solid_min_area(m: &Mesh, what: &str, min_area: f32) {
     }
 }
 
+/// The caps of `c` at `inset` grid units, on the grid: every triangle must
+/// turn left, exactly (`f32` normals and areas depend on the size). Returns
+/// the width of the narrowest shape's cap.
+fn check_caps_on_the_grid(c: char, inset: f64, what: &str) -> i64 {
+    let Some(src) = Font::Builtin.glyph(c, 8).unwrap() else {
+        return i64::MAX;
+    };
+    let g = glyph_geom(&src, inset, &mut geom::Work::new(u64::MAX));
+    assert_eq!(g.forced, 0, "{what} '{c}'");
+    let mut narrowest = i64::MAX;
+    for sh in &g.shapes {
+        // The cap ring as `add_glyph_geom` places it.
+        let ring: Vec<IP> = (sh.loops.iter().zip(&sh.miters))
+            .flat_map(|(l, m)| l.iter().zip(m))
+            .map(|(p, d)| inset_point(p, d, g.inset).map(|x| x as i64))
+            .collect();
+        assert_eq!(
+            sh.tris.len(),
+            ring.len() + 2 * (sh.loops.len() - 1) - 2,
+            "{what} '{c}'"
+        );
+        let (mut sum, mut loops) = (0, 0);
+        for t in &sh.tris {
+            let t = t.map(|i| ring[i as usize]);
+            let a = geom::area2(&t);
+            assert!(a > 0, "{what} '{c}' inset {}: cap triangle {t:?}", g.inset);
+            sum += a;
+        }
+        let mut at = 0;
+        for l in &sh.loops {
+            loops += geom::area2(&ring[at..at + l.len()]);
+            at += l.len();
+        }
+        assert_eq!(sum, loops, "{what} '{c}': the cap's area");
+        for k in 0..2 {
+            let along = || ring.iter().map(|p| p[k]);
+            narrowest = narrowest.min(along().max().unwrap() - along().min().unwrap());
+        }
+    }
+    narrowest
+}
+
+/// [`check_caps_on_the_grid`] for every letter of `t` as `o` makes it.
+fn check_text_caps_on_the_grid(t: &str, o: &TextOptions) -> i64 {
+    let inset = grid_inset(o, o.size as f64 / Font::Builtin.grid_per_cap());
+    t.chars()
+        .map(|c| check_caps_on_the_grid(c, inset, &format!("{t:?} {o:?}")))
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn every_cap_triangle_turns_left_on_the_grid() {
+    for (c, _) in builtin::GLYPHS {
+        for inset in [
+            0.0, 1.0, 7.3, 100.0, 255.6, 400.0, 511.0, 511.2, 700.0, 1022.4,
+        ] {
+            check_caps_on_the_grid(*c, inset, "glyph");
+        }
+    }
+}
+
 #[test]
 fn glyph_table_is_well_formed() {
     let mut seen = std::collections::HashSet::new();
@@ -537,6 +599,7 @@ fn bevel_of_almost_half_the_stroke_leaves_a_thin_real_cap() {
         let b = bt("!", &Font::Builtin, &o);
         assert_eq!(b.bevel_reduced, ['!']);
         check_solid_min_area(&b.meshes[0], "thin cap", min_face_area(size));
+        assert_eq!(check_text_caps_on_the_grid("!", &o), 2, "grid units wide");
     }
 }
 
@@ -588,6 +651,7 @@ proptest::proptest! {
             letter_spacing: spacing,
             ..opts()
         };
+        check_text_caps_on_the_grid(&t, &o);
         let b = bt(&t, &Font::Builtin, &o);
         if let Some(m) = b.meshes.first() {
             check_solid_min_area(m, &format!("{t:?} {o:?}"), min_face_area(size));
