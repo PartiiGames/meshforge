@@ -191,6 +191,10 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     }
 
     if near_head {
+        if floppy {
+            // The shadow of a hanging ear on the cheek beside it.
+            k = scale(k, 1.0 - 0.42 * step(0.034, 0.004, ear) * (1.0 - on_ear) * step(0.16, 0.10, hy));
+        }
         if on_ear > 0.0 {
             let [u, v, f] = ears.within(p);
             let f = if floppy { f } else { ears.chord(p) };

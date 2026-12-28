@@ -60,7 +60,7 @@ pub(super) const DOG: Table = Table {
         ear: [0.092, 0.114, 0.036],
         ear_len: 0.198,
         ear_width: 0.061,
-        ear_cup: 0.35,
+        ear_cup: 0.12,
         ..v1::DOG.head
     },
     tail: ([0.888, -0.475], 0.46, [0.042, 0.044, 0.022], 0.0, 0.42),
