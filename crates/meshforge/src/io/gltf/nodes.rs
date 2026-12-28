@@ -440,6 +440,9 @@ pub(crate) struct FileNodes {
     /// Per object of the scene, the node it was read for (the first with a
     /// shared mesh). `None`: a mesh no node has.
     pub objects: Vec<Option<usize>>,
+    /// Per object of the scene: the file states its name (its node's, or that
+    /// of a mesh no node has).
+    pub called: Vec<bool>,
     /// Per node of the tree, the node in the file.
     pub tree: Vec<usize>,
     /// Per node in the file: it has a name.

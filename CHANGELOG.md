@@ -52,8 +52,10 @@ For game code written against rc.1, the short upgrade guide is
   - A changed or made-up name no longer takes the name of a node, or of a mesh
     no node has, that is called so (also with `keep_nodes` false). Of nodes `a`, `a`, `a.1` the
     second is now `a.2`; a node without a name, called as its mesh, gets a
-    number if another node has that name. So names of nodes without a name, and
-    numbers, can differ.
+    number if another node has that name, also where it has the only mesh: of
+    a node `Chair` over a node without a name with the mesh `Chair`, the first
+    now stays `Chair`. So names of nodes without a name, and numbers, can
+    differ, and two made-up names can swap theirs (`node1.1`, `node1.2`).
   - An instance set whose name is taken gets the next number (`row.1`;
     it was `row.2`), and its place in the list of objects can differ.
   - With `name`, a node or a mesh no node has whose name is `""`, and a node
@@ -63,9 +65,10 @@ For game code written against rc.1, the short upgrade guide is
   Where one mesh is on several nodes and `name` is given, all are called
   `name/node`; the first used to be `name`. An object of that name stops the
   import only if something in the file would be called just `name`.
-- `import_gltf` of a file whose only mesh is that of an instance set called
-  otherwise than the mesh (or its first copy) now gives the set's `object` and
-  `counts` in its reply, as for any file with one object; 0.7.0 left them out.
+- `import_gltf` of a file whose only mesh is that of an instance set always
+  gives the set's `object` and `counts` in its reply, as for any file with one
+  object. 0.7.0 left them out if the set is called otherwise than the mesh (or
+  its first copy) or, with `name`, if the file has other nodes.
 
 ### Tests
 

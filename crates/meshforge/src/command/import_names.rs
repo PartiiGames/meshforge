@@ -4,9 +4,9 @@
 //! mesh and in whatever order they are written. Only a name that is taken
 //! changes (`name.1`): one the session has, or a repeated one, which the
 //! first keeps. The order: nodes with a mesh, as in the file; meshes no node
-//! has; all other nodes (sets without a name too), parents first. Nodes
-//! without a name take what is left: `node5`, or with a mesh of their own
-//! that mesh's name.
+//! has; all other nodes (sets that are not their mesh's object too), parents
+//! first. Nodes without a name take what is left: `node5`, or with a mesh of
+//! their own that mesh's name.
 //!
 //! A file in which no nodes share a mesh gets the names 0.7.0 gave it, but
 //! for the exceptions in the changelog of 0.8.0.
@@ -121,14 +121,14 @@ impl Session {
                     let first = from.objects[o] == Some(file);
                     if first && full(&own, alone) == full(&or(&scene[o].name, "object"), one) {
                         out.holder[o] = Some(k);
-                    }
-                    if !named(file) {
+                    } else {
                         place = OTHERS;
                     }
                 }
                 _ => {}
             }
-            asks.push((place, For::Node(k), full(&own, alone), alone || named(file)));
+            let given = named(file) || alone && prefix.is_some();
+            asks.push((place, For::Node(k), full(&own, alone), given));
             out.exact |= one && alone;
         }
         // Meshes without a node in the tree. (Where the nodes with one are
@@ -150,8 +150,13 @@ impl Session {
             let alone = one && (uses[o] == 0 || lone[o]);
             let name = full(&or(&x.name, "object"), alone);
             if uses[o] == 0 {
-                let own = from.objects[o].is_none_or(named) && !x.name.is_empty();
-                asks.push((from.objects[o].unwrap_or(UNUSED), For::Object(o), name, own));
+                let given = from.called[o] || alone && prefix.is_some();
+                asks.push((
+                    from.objects[o].unwrap_or(UNUSED),
+                    For::Object(o),
+                    name,
+                    given,
+                ));
                 out.exact |= alone;
             } else if lone[o] {
                 let place = from.objects[o].unwrap_or(UNUSED);

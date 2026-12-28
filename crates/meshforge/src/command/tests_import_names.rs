@@ -355,27 +355,64 @@ fn a_set_without_a_name() {
     check(set.clone(), true, None, "node0@0");
     // On the way its mesh has the mesh's name, so that another node without a
     // name gets the next one: as in 0.7.0, whatever the order of the two.
-    let with = |nodes: Value, meshes: [&str; 2], name: Option<&str>| {
+    let set = |name: Option<&str>| {
+        let mut n = json!({"mesh":0,"translation":[1, 0, 0],"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":5}}}});
+        if let Some(name) = name {
+            n["name"] = json!(name);
+        }
+        n
+    };
+    let with = |nodes: Value, meshes: &[&str], name: Option<&str>, want: &str| {
+        let meshes: Vec<String> = meshes.iter().map(|m| m.to_string()).collect();
+        let data = file_of(nodes.clone(), json!([]), &meshes);
+        #[cfg(feature = "replay-060")]
+        {
+            let [was, now] = both(&data, true, name);
+            assert_eq!(was, now, "{nodes}");
+        }
         let mut s = Session::new();
-        let data = file_of(nodes, json!([]), &meshes.map(String::from));
         let mut c = json!({"op":"import_gltf","data":data});
         if let Some(n) = name {
             c["name"] = json!(n);
         }
         ok(&mut s, c);
-        let mut names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
-        names.sort();
-        names.join(" ")
+        let mut now: Vec<String> = places(&s).iter().map(|(n, x)| format!("{n}@{x}")).collect();
+        now.sort();
+        assert_eq!(now.join(" "), want, "{nodes}");
     };
-    let two = json!([set[0], {"mesh":1}]);
-    assert_eq!(with(two, ["m", "m"], None), "m.1 node0");
-    let turned = json!([{"mesh":1}, set[0]]);
-    assert_eq!(with(turned, ["m", "m"], None), "m node1");
-    // A mesh called as the set's node, or as nothing.
-    let two = json!([set[0], {"mesh":1}]);
-    assert_eq!(with(two, ["m", "node0"], None), "node0 node0.1");
-    let two = json!([{"mesh":0,"name":""}]);
-    assert_eq!(with(two, ["m", ""], None), "object object.1");
+    let other = json!({"mesh":1,"translation":[2, 0, 0]});
+    let two = json!([set(None), other]);
+    with(two.clone(), &["m", "m"], None, "m.1@2 node0@1");
+    with(json!([other, set(None)]), &["m", "m"], None, "m@2 node1@1");
+    // The other mesh is called as the set's node, or both are.
+    with(two.clone(), &["m", "node0"], None, "node0.1@1 node0@2");
+    with(two, &["node0", "node0"], None, "node0.1@2 node0@1");
+    // An empty called as the set, which is not just `hero`: parents first.
+    let empty = json!({"name":"c","translation":[3, 0, 0]});
+    let up = json!([empty, set(Some("c"))]);
+    with(up, &["m"], Some("hero"), "hero/c.1@1 hero/c@3");
+    let down = json!([set(Some("c")), empty]);
+    with(down, &["m"], Some("hero"), "hero/c.1@3 hero/c@1");
+    // A node and a mesh called nothing.
+    let blank = json!([{"mesh":0,"name":"","translation":[1, 0, 0]}]);
+    with(blank, &["m", ""], None, "object.1@0 object@1");
+}
+
+/// A made-up name does not take that of a node, not even for the only mesh.
+#[test]
+fn the_only_mesh_leaves_a_node_its_name() {
+    let nodes = json!([{"mesh":0,"translation":[1, 0, 0]}, {"name":"box","children":[0]}]);
+    check(nodes.clone(), true, None, "box.1@1 box@0");
+    check(nodes, true, Some("hero"), "hero@1 hero/box@0");
+    // Nor does a mesh no node has.
+    let nodes = json!([{"name":"object","translation":[3, 0, 0],"children":[1]}, mesh("a", 0, 1)]);
+    let data = file_of(nodes, json!([]), &["m".into(), String::new()]);
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"import_gltf","data":data}));
+    let mut now = places(&s);
+    now.sort();
+    let want = [("a", 4), ("object", 3), ("object.1", 0)];
+    assert_eq!(now, want.map(|(n, x)| (n.to_string(), x)));
 }
 
 /// The reply names the only object also where that is a set called otherwise
