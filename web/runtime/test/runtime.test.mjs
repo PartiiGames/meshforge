@@ -222,6 +222,7 @@ test('toThree builds a mesh with groups (mock THREE)', () => {
 // A textured prop, two materials on one image, all through one session.
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP439AAAASBAgC7qZxcAAAAAElFTkSuQmCC';
 const DOTS = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR42mNw+A8AAYIBQDpIoLQAAAAASUVORK5CYII=';
+const GREY = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==';
 const must = (r) => (assert.equal(r.ok, true, JSON.stringify(r.error)), r);
 const texturedBox = () => {
   const s = meshforge.session();
@@ -298,7 +299,6 @@ test('toThree without a DOM: plain colours, no exception', async () => {
   assert.equal(p.aoMapIntensity, Math.fround(0.4));
   assert.equal(m.geometry.attrs.color.size, 4);
   assert.equal(m.material[0].map, undefined);
-  assert.notEqual(m.material[0].visible, false);
   const st = await meshforge.texturesReady(m);
   assert.equal(st.loaded, 0);
   assert.equal(st.failed[0].error.code, 'not_supported');
@@ -317,12 +317,16 @@ test('toThree: textures are decoded once, shared, kept on refresh and disposed w
     const cache = _textureCache(THREE);
     const s = texturedBox();
     const a = meshforge.toThree(THREE, s.meshData('box'));
-    assert.equal(a.material[0].map, undefined);
-    assert.equal(a.material[0].visible, false, 'a cut-out is not shown solid while it loads');
+    // The empty texture (three.js draws it clear) keeps a cut-out from showing solid.
+    const empty = a.material[0].map;
+    assert.equal(empty.version, 0);
+    assert.equal(a.material[0].normalMap, undefined);
+    assert.notEqual(a.material[0].visible, false);
     await dec.go();
     assert.deepEqual(await meshforge.texturesReady(a), { loaded: 3, failed: [] });
     const { map, normalMap, aoMap } = a.material[0];
-    assert.equal(a.material[0].visible, true);
+    assert.equal(map, empty, 'a clone made meanwhile has the picture too');
+    assert.equal(map.version, 1);
     assert.ok(map && normalMap && aoMap && map !== normalMap);
     assert.equal(normalMap, aoMap, 'same file, sampler and colour space: one texture');
     assert.equal(map.source, normalMap.source, 'one decoded picture');
@@ -345,10 +349,12 @@ test('toThree: textures are decoded once, shared, kept on refresh and disposed w
     // The image changes under its name: the mesh gets the new one.
     must(s.apply({ op: 'load_image', name: 'pic', data: DOTS }));
     meshforge.toThree(THREE, s.meshData('box'), { mesh: b });
-    assert.equal(map.disposed, 1);
+    assert.equal(b.material[0].map, map, 'the old picture shows until the new one is there');
+    assert.equal(map.disposed, 0);
     await dec.go();
     await meshforge.texturesReady(b);
     assert.notEqual(b.material[0].map, map);
+    assert.equal(map.disposed, 1);
     assert.equal(dec.calls, 2);
     assert.equal(cache.images.size, 1);
     // The caller's material options win.
@@ -374,11 +380,99 @@ test('toThree: textures are decoded once, shared, kept on refresh and disposed w
     console.warn = warn;
     assert.equal(st.failed.length, 3);
     assert.equal(st.failed[0].image, 'pic');
-    assert.equal(e.material[0].visible, true);
+    assert.equal(e.material[0].map, null, 'plain colours');
     assert.equal(warned.length, 1);
     s.free();
   } finally {
     dec.off();
+  }
+});
+
+test('toThree: refresh while decoding, a freed session, two sessions with one image', async () => {
+  const dec = fakeDecoder();
+  try {
+    const THREE = mockThree();
+    const cache = _textureCache(THREE);
+    const [s, t] = [texturedBox(), texturedBox()];
+    const a = meshforge.toThree(THREE, s.meshData('box'));
+    const first = meshforge.texturesReady(a);
+    meshforge.toThree(THREE, s.meshData('box'), { mesh: a });
+    const b = meshforge.toThree(THREE, t.meshData('box'));
+    assert.equal(b.material[0].map, a.material[0].map, 'shared between sessions');
+    s.free();
+    t.free();
+    await dec.go();
+    assert.equal(dec.calls, 1);
+    for (const st of [first, meshforge.texturesReady(a), meshforge.texturesReady(b)]) assert.deepEqual(await st, { loaded: 3, failed: [] });
+    assert.ok(a.material[0].map.source && a.material[0].normalMap);
+
+    // Two changes in a row: the picture shown stays until the last is there.
+    const u = texturedBox();
+    const shown = a.material[0].map;
+    for (const data of [DOTS, GREY]) {
+      must(u.apply({ op: 'load_image', name: 'pic', data }));
+      meshforge.toThree(THREE, u.meshData('box'), { mesh: a });
+      assert.equal(a.material[0].map, shown);
+    }
+    b.material[0].dispose();
+    assert.equal(shown.disposed, 0);
+    await dec.go();
+    await meshforge.texturesReady(a);
+    assert.notEqual(a.material[0].map, shown);
+    assert.equal(shown.disposed, 1);
+    // Disposed while the next one is decoded.
+    must(u.apply({ op: 'load_image', name: 'pic', data: PIXEL }));
+    meshforge.toThree(THREE, u.meshData('box'), { mesh: a });
+    a.material[0].dispose();
+    assert.equal(cache.textures.size + cache.images.size, 0);
+    await dec.go();
+    assert.equal(cache.textures.size + cache.images.size, 0);
+    u.free();
+  } finally {
+    dec.off();
+  }
+});
+
+test('toThree takes material null and false, as 0.6.0 did', () => {
+  const s = texturedBox();
+  must(s.apply({ op: 'create_primitive', kind: 'cube', name: 'plain' }));
+  for (const name of ['plain', 'box']) {
+    for (const material of [null, false, undefined]) {
+      const m = meshforge.toThree(mockThree(), s.meshData(name), { material });
+      assert.equal(m.material.length, 1);
+    }
+  }
+  s.free();
+});
+
+test('toThree with a hand-picked THREE: plain materials, as 0.6.0 made', async () => {
+  const dec = fakeDecoder();
+  const s = texturedBox();
+  try {
+    for (const k of ['Texture', 'Source', 'Vector2', 'SRGBColorSpace', 'RepeatWrapping', 'ClampToEdgeWrapping', 'LinearMipmapLinearFilter', 'DoubleSide']) {
+      const THREE = mockThree();
+      delete THREE[k];
+      const m = meshforge.toThree(THREE, s.meshData('box'));
+      const { p } = m.material[0];
+      assert.ok(!Object.values(p).includes(undefined), k);
+      if (k === 'DoubleSide') continue;
+      assert.equal(m.material[0].map, undefined, k);
+      const st = await meshforge.texturesReady(m);
+      assert.equal(st.failed.length, 3);
+      assert.match(st.failed[0].error.message, new RegExp(`no ${k}`));
+    }
+    // Without MeshBasicMaterial an unlit material is lit.
+    must(s.apply({ op: 'create_primitive', kind: 'cube', name: 'lamp' }));
+    const d = s.meshData('lamp');
+    d.materials[0].gltf.extensions = { KHR_materials_unlit: {} };
+    const THREE = mockThree();
+    const { p } = meshforge.toThree(THREE, d).material[0];
+    assert.equal(p.roughness, d.materials[0].roughness);
+    THREE.MeshBasicMaterial = class extends THREE.MeshStandardMaterial {};
+    assert.ok(meshforge.toThree(THREE, d).material[0] instanceof THREE.MeshBasicMaterial);
+  } finally {
+    dec.off();
+    s.free();
   }
 });
 
@@ -517,6 +611,15 @@ function mockThree() {
   T.Color = class { setRGB(r, g, b, cs) { Object.assign(this, { r, g, b, cs }); return this; } };
   T.SRGBColorSpace = 'srgb';
   T.DoubleSide = 2;
+  T.RepeatWrapping = 1000;
+  T.ClampToEdgeWrapping = 1001;
+  T.MirroredRepeatWrapping = 1002;
+  T.NearestFilter = 1003;
+  T.NearestMipmapNearestFilter = 1004;
+  T.NearestMipmapLinearFilter = 1005;
+  T.LinearFilter = 1006;
+  T.LinearMipmapNearestFilter = 1007;
+  T.LinearMipmapLinearFilter = 1008;
   T.Vector2 = class { constructor(x, y) { Object.assign(this, { x, y }); } };
   T.Source = class { constructor(data) { this.data = data; } };
   T.Texture = class {

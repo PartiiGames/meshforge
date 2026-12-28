@@ -76,10 +76,10 @@ const shoot = (scene, camera) => {
   return c.getImageData(0, 0, W, H);
 };
 const ok = (r) => { if (!r.ok) throw new Error(JSON.stringify(r.error)); return r; };
-const draw = async (datas) => {
+const draw = async (datas, T = THREE) => {
   const g = new THREE.Group();
   for (const d of datas) {
-    const m = mf.toThree(THREE, d);
+    const m = mf.toThree(T, d);
     const st = await mf.texturesReady?.(m);
     if (st?.failed.length) throw new Error('textures failed: ' + st.failed.map((f) => f.image + ' ' + f.error));
     g.add(m);
@@ -99,7 +99,10 @@ window.compare = async (cmds, worker) => {
     datas = await Promise.all(near(s).map((n) => ws.meshData(n)));
     w.terminate();
   }
-  const glb = await viaGlb(s), mine = await draw(datas);
+  const glb = await viaGlb(s);
+  window.refuse?.(true);
+  const mine = await draw(datas, window.fresh);
+  window.refuse?.(false);
   const camera = frame(glb);
   const a = shoot(stage(mine), camera), b = shoot(stage(glb), camera), bg = shoot(stage(), camera);
   const out = new OffscreenCanvas(W * 3, H), c = out.getContext('2d');
@@ -128,6 +131,37 @@ window.compare = async (cmds, worker) => {
   s.free();
   const tris = datas.reduce((t, d) => t + d.triFaces.length, 0);
   return { mean: sum / n, off: off / n, max, covers: n / (W * H), tris, png: btoa(bin) };
+};
+
+// Browsers without createImageBitmap's options: pictures through an Image,
+// in a THREE namespace of its own (so nothing is cached yet).
+window.compareImage = async (cmds) => {
+  const bitmaps = window.createImageBitmap;
+  window.fresh = { ...THREE };
+  let refused = 0;
+  window.refuse = (on) => { window.createImageBitmap = on ? async () => { refused++; throw new TypeError('no options'); } : bitmaps; };
+  try {
+    return { ...(await window.compare(cmds)), refused };
+  } finally {
+    window.refuse(false);
+    delete window.refuse;
+    delete window.fresh;
+  }
+};
+
+// A cut-out while its picture loads, and clones made meanwhile: pixels drawn.
+window.clones = async (cmds) => {
+  const s = mf.session();
+  ok(s.apply(cmds));
+  const mesh = mf.toThree({ ...THREE }, s.meshData(near(s)[0]));
+  s.free();
+  const camera = frame(mesh), bg = shoot(stage(), camera).data;
+  const pixels = (m) => shoot(stage(m), camera).data.reduce((n, x, i) => n + (i % 4 === 0 && x !== bg[i]), 0);
+  const cards = mesh.material.map((m) => m.alphaTest > 0);
+  const clone = new THREE.Mesh(mesh.geometry, mesh.material.map((m) => m.clone()));
+  const loading = pixels(mesh);
+  await mf.texturesReady(mesh);
+  return { cutOuts: cards.filter(Boolean).length, loading, loaded: pixels(mesh), clone: pixels(clone) };
 };
 
 window.refresh = async (cmds) => {
@@ -229,8 +263,9 @@ try {
   if (shots) await mkdir(shots, { recursive: true });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
-  const compare = async (name, cmds, worker = false) => {
-    const { png, ...r } = await page.evaluate(([c, w]) => window.compare(c, w), [cmds, worker]);
+  const compare = async (name, cmds, { worker = false, image = false } = {}) => {
+    const { png, ...r } = await page.evaluate(([c, w, i]) => (i ? window.compareImage(c) : window.compare(c, w)), [cmds, worker, image]);
+    if (image && !r.refused) fail(`${name}: createImageBitmap was never asked`);
     console.log(`${name.padEnd(12)} triangles ${r.tris}, mean difference ${r.mean.toFixed(3)}/255, off by more than 8: ${(100 * r.off).toFixed(3)}% of the model, largest ${r.max}, covers ${(100 * r.covers).toFixed(0)}%`);
     if (shots) await writeFile(join(shots, `${name}.png`), Buffer.from(png, 'base64'));
     if (r.covers < 0.05) fail(`${name}: only ${r.covers} of the picture is model`);
@@ -238,7 +273,12 @@ try {
   };
   for (const [name, cmds] of Object.entries(MODELS)) await compare(name, cmds);
   if (!core) {
-    await compare('car-worker', MODELS.car, true);
+    await compare('car-worker', MODELS.car, { worker: true });
+    for (const name of ['tree', 'barrel', 'kit']) await compare(`${name}-image`, MODELS[name], { image: true });
+    const c = await page.evaluate((cmds) => window.clones(cmds), MODELS.tree);
+    console.log(`refresh: clones made while a tree loads, pixels drawn: ${JSON.stringify(c)}`);
+    if (!c.cutOuts || c.loading > c.loaded / 2) fail('a cut-out shows before its picture is there');
+    if (c.clone !== c.loaded) fail('a clone made while loading does not get its picture');
     for (const name of ['tree', 'dog', 'barrel']) {
       const r = await page.evaluate((c) => window.refresh(c), MODELS[name]);
       console.log(`refresh ${name}: ${JSON.stringify(r)}`);

@@ -7699,8 +7699,9 @@ JSON Schema or GBNF for tool definitions: `meshforge ops --format json-schema|gb
 
 `meshData` returns indexed triangles (normals as in a glb export, grouped
 by material, modifiers applied; `unknown_object` throws). `toThree` makes a
-`THREE.Mesh` with one `MeshStandardMaterial` per group, from the THREE you
-pass in. The mesh looks like the same object exported with `exportGlb()` and
+`THREE.Mesh` with one material per group, from the THREE you pass in: a
+`MeshStandardMaterial`, a `MeshBasicMaterial` for an unlit material, or a
+`MeshPhysicalMaterial` for one with extension factors (clearcoat, sheen, ...). The mesh looks like the same object exported with `exportGlb()` and
 loaded with GLTFLoader: textures, leaf cut-outs and blending, vertex colours,
 double-sided faces and glow included (since 0.7.0; before, plain colours
 only). Two differences: a face without a material is light grey, where
@@ -7727,7 +7728,12 @@ for that, say before a loading screen goes away or a screenshot is taken. It
 never rejects; `failed` lists images that could not be read. Later calls with
 the same images have their textures at once: each image file leaves wasm
 once, is decoded once and is shared by all meshes, and an image you replace
-under the same name shows on the next refresh.
+under the same name shows on the next refresh (`toThree(..., { mesh })`): the
+old picture stays until the new one is decoded.
+
+**Cloning:** await `texturesReady(mesh)` before you clone its materials. A
+clone made earlier gets no textures, except the base colour picture of a
+cut-out or see-through material.
 
 ```js
 const props = meshforge.session({ maxFaces: 5000 });
@@ -7742,8 +7748,9 @@ const plain = meshforge.toThree(THREE, props.meshData("barrel"), { material: { m
 props.free(); // the meshes stay
 ```
 
-Where images cannot be decoded (Node), `toThree` still works, without
-textures. For your own renderer, `meshData` carries it all: `materials[i].gltf`
+Where images cannot be decoded (Node), or if you pass a hand-picked THREE
+without `Texture`, `Source`, `Vector2`, `SRGBColorSpace` or the wrap and filter
+constants, `toThree` still works, without textures (`failed` says why). For your own renderer, `meshData` carries it all: `materials[i].gltf`
 is the glTF material, its texture indices point into `textures`, those into
 `images` (`bytes`: the PNG or JPEG file, shared between calls, so do not
 change or transfer it), and `colors`, `tangents` and `extraUvs` are vertex data.

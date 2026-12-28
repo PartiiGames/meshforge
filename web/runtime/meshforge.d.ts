@@ -274,7 +274,7 @@ declare module "meshforge" {
   export interface ToThreeOptions {
     /** Update this mesh in place (its old geometry and materials are disposed; textures the new ones share stay loaded). */
     mesh?: any;
-    /** Extra MeshStandardMaterial parameters for every material (e.g. {flatShading: true}). They win over the object's own: {map: null, vertexColors: false} draws plain colours. */
+    /** Extra material parameters for every material (e.g. {flatShading: true}). They win over the object's own: {map: null, vertexColors: false} draws plain colours. */
     material?: Record<string, unknown>;
   }
 
@@ -321,7 +321,7 @@ declare module "meshforge" {
   export function memoryBytes(): number;
   /** THREE.Mesh from meshData() (pass your THREE namespace), drawn as the exported glb: textures, cut-outs, vertex colours, double-sidedness. Returns at once; textures appear when decoded (texturesReady). Throws invalid_argument without THREE or meshData. */
   export function toThree(THREE: any, data: MeshData, opts?: ToThreeOptions): any;
-  /** Resolves when the textures of a mesh made by toThree() are decoded and on its materials. Never rejects. */
+  /** Resolves when the textures of a mesh made by toThree() are decoded and on its materials. Never rejects. Await it before you clone the mesh's materials: a clone made earlier gets no textures, except the base colour picture of a cut-out or see-through material. */
   export function texturesReady(mesh: any): Promise<TexturesState>;
   /** The same API in a module Worker, every call async. */
   export function worker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;

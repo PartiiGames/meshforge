@@ -29,7 +29,9 @@ For game code written against rc.1, the short upgrade guide is
   - Changed output for games written for 0.6.0: painted vertex colours,
     textures, glow and `double_sided` now show, a see-through material no
     longer writes depth (as in GLTFLoader), and `alpha_mode` `opaque` ignores
-    alpha. `toThree(THREE, data, { material: { map: null, vertexColors: false } })`
+    alpha. An unlit material is a `MeshBasicMaterial` and one with extension
+    factors a `MeshPhysicalMaterial`, no longer a `MeshStandardMaterial`.
+    `toThree(THREE, data, { material: { map: null, vertexColors: false } })`
     draws without pictures and vertex colours.
   - For library users: `io::gltf::surface` (what the exporter writes for a
     mesh's surface and materials) and `Session::export_materials` are public.
