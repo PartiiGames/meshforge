@@ -352,7 +352,54 @@ fn a_mesh_without_a_node_counts_as_an_object() {
 #[test]
 fn a_set_without_a_name() {
     let set = json!([{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":5}}}}]);
-    check(set, true, None, "node0@0");
+    check(set.clone(), true, None, "node0@0");
+    // On the way its mesh has the mesh's name, so that another node without a
+    // name gets the next one: as in 0.7.0, whatever the order of the two.
+    let with = |nodes: Value, meshes: [&str; 2], name: Option<&str>| {
+        let mut s = Session::new();
+        let data = file_of(nodes, json!([]), &meshes.map(String::from));
+        let mut c = json!({"op":"import_gltf","data":data});
+        if let Some(n) = name {
+            c["name"] = json!(n);
+        }
+        ok(&mut s, c);
+        let mut names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+        names.sort();
+        names.join(" ")
+    };
+    let two = json!([set[0], {"mesh":1}]);
+    assert_eq!(with(two, ["m", "m"], None), "m.1 node0");
+    let turned = json!([{"mesh":1}, set[0]]);
+    assert_eq!(with(turned, ["m", "m"], None), "m node1");
+    // A mesh called as the set's node, or as nothing.
+    let two = json!([set[0], {"mesh":1}]);
+    assert_eq!(with(two, ["m", "node0"], None), "node0 node0.1");
+    let two = json!([{"mesh":0,"name":""}]);
+    assert_eq!(with(two, ["m", ""], None), "object object.1");
+}
+
+/// The reply names the only object also where that is a set called otherwise
+/// than its mesh.
+#[test]
+fn the_reply_names_a_set() {
+    let set = json!([
+        {"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":5}}}},
+        {"name":"up","children":[0]},
+    ]);
+    for (name, want) in [(None, "node0"), (Some("hero"), "hero/node0")] {
+        // The mesh is called as the set's node: that costs it no name.
+        for mesh in ["m", "node0"] {
+            let mut s = Session::new();
+            let data = file_of(set.clone(), json!([]), &[mesh.into()]);
+            let mut c = json!({"op":"import_gltf","data":data});
+            if let Some(n) = name {
+                c["name"] = json!(n);
+            }
+            let r = ok(&mut s, c);
+            assert_eq!(r["object"], want, "{mesh}: {r}");
+            assert_eq!(r["counts"]["faces"], 2, "{mesh}: {r}");
+        }
+    }
 }
 
 /// The node that brought the mesh is scaled to nothing: the others stay, and

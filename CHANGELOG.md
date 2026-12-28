@@ -49,19 +49,23 @@ For game code written against rc.1, the short upgrade guide is
   through the name `body`, or used `body.1`, now uses the file's own names;
   read `created_objects` to see what an import made. Files in which no nodes
   share a mesh get the names 0.7.0 gave them, but for these:
-  - A changed or made-up name no longer takes the name of a node that is
-    called so (also with `keep_nodes` false). Of nodes `a`, `a`, `a.1` the
+  - A changed or made-up name no longer takes the name of a node, or of a mesh
+    no node has, that is called so (also with `keep_nodes` false). Of nodes `a`, `a`, `a.1` the
     second is now `a.2`; a node without a name, called as its mesh, gets a
     number if another node has that name. So names of nodes without a name, and
     numbers, can differ.
   - An instance set whose name is taken gets the next number (`row.1`;
     it was `row.2`), and its place in the list of objects can differ.
-  - With `name`, a node whose name is `""` is `name/object` or `name/node`,
+  - With `name`, a node or a mesh no node has whose name is `""`, and a node
+    without a name whose mesh is called `""`, is `name/object` or `name/node`,
     not `name/`.
 
   Where one mesh is on several nodes and `name` is given, all are called
-  `name/node`; the first used to be `name`, and an object of that name no
-  longer stops the import.
+  `name/node`; the first used to be `name`. An object of that name stops the
+  import only if something in the file would be called just `name`.
+- `import_gltf` of a file whose only mesh is that of an instance set called
+  otherwise than the mesh (or its first copy) now gives the set's `object` and
+  `counts` in its reply, as for any file with one object; 0.7.0 left them out.
 
 ### Tests
 
