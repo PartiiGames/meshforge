@@ -252,10 +252,18 @@ that 0.6.0 left open and leave open some caps that overlapped. If a file went
 on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's <code>log_060</code> says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
-or by a development build before 0.7.0. An <code>animal</code> keeps the look it was made
-with: it is logged with its <code>version</code>, and one without it, as 0.7.0 wrote it, is
-version 1, the same animal to the bit. The other way round is not promised: an
-older meshforge may not open a file that a newer one saved.</p>
+or by a development build before 0.7.0. <code>log_070</code> says the same of 0.7.0, whose
+<code>import_gltf</code> mixed up the names of nodes that share a mesh: its commands keep
+the names they gave, so that later ones find their objects. An <code>animal</code> of
+those files keeps its look too: one logged without a <code>version</code> is version 1 there,
+the same animal to the bit, and a new one is logged with its <code>version</code>. A session
+you go on with keeps each command's own rules.</p>
+<p>A file without <code>log_070</code> is format 1, and all its commands count as 0.7.0's or
+older. The other way round is not promised: an older meshforge may not open a
+file that a newer one saved. A file becomes format 2 with the first command it
+logs since 0.8.0, and 0.7.0 refuses it from then on, also after <code>undo</code> (which
+is logged too): "session format version 2, this meshforge reads 1". Keep a
+copy of a file you still need in 0.7.0. Queries leave it format 1.</p>
 <p>Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a <code>Session</code> (objects, selections and the
@@ -267,7 +275,7 @@ stage counts (<code>stages</code>) and the <code>evaluated</code> counts (vertic
 triangles) next to the cage counts; <code>totals</code> adds <code>evaluated_faces</code> and
 <code>evaluated_triangles</code>. <code>--text</code> prints <code>modifiers: array -&gt; evaluated
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage</code>.</p>
-<pre><code>{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
+<pre><code>{"format":"meshforge-session","version":2,"meshforge":"0.8.0","max_faces":null,"max_total_faces":null,"log_060":0,"log_070":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
 <h3 id="preview-alias-render-preview">preview (alias: render-preview)</h3>
 <pre><code>meshforge preview &lt;file.mfs|file.glb|file.obj&gt; -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading object|auto|flat|smooth|keep [--angle-deg N]]
@@ -406,7 +414,7 @@ meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's re
 command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; <code>car</code>
 or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>; <code>dog</code>, <code>cat</code>, <code>fox</code>,
 or <code>animal</code> with a <code>species</code>, with the fields of the <code>animal</code> command,
-<code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
+<code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0, <code>cat</code> and <code>fox</code> by name since 0.8.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
 <ul>
 <li><code>name</code>: the file name (letters, digits, <code>-</code>, <code>_</code>; others become <code>_</code>).
 Default: the kind, or <code>model</code>. A name with no letter a-z or digit, or

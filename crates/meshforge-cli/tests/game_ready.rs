@@ -628,7 +628,7 @@ fn make_builds_a_dog_and_its_creature_json() {
     assert!(bin(&own) == bin(&far));
     same_nodes(&read("rex.glb"), &far);
 
-    // By species; the kinds not on offer work too.
+    // By species, and by a kind of its own.
     for (recipe, out) in [
         (r#"{"kind":"animal","species":"cat","seed":4}"#, "animal"),
         (r#"{"kind":"fox"}"#, "fox"),

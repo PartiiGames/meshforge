@@ -75,6 +75,9 @@ pub(super) fn spots(p: Vec3, seed: u32) -> f32 {
     m
 }
 
+/// The pale second colour of version 2.
+pub(super) const PALE: Rgb = [240.0 / 255.0, 228.0 / 255.0, 208.0 / 255.0];
+
 /// Colours resolved from the spec.
 pub(super) struct Coat {
     pub c1: Rgb,
@@ -101,7 +104,7 @@ pub(super) fn coat(spec: &AnimalSpec) -> Coat {
         // Dark markings on the main colour, or pale parts beside it.
         c2 = match pattern {
             CoatPattern::Stripes | CoatPattern::Saddle | CoatPattern::Spots => [c1[0] * 0.55, c1[1] * 0.46, c1[2] * 0.42],
-            _ => rgb([0xf0, 0xe4, 0xd0]),
+            _ => PALE,
         };
     }
     let hair = scale(c1, 0.30);
@@ -126,7 +129,7 @@ pub(super) fn eye_color(l: &Layout, c: &Coat, p: Vec3) -> Rgb {
     let (o, r, g) = l.eye;
     let (o, g) = ([o[0] * sx, o[1], o[2]], [g[0] * sx, g[1], g[2]]);
     // The eyes look ahead, more than the sockets do.
-    let g = if l.old || l.face.is_none() { g } else { normalize(add(scale(g, 0.45), scale(l.head.z, 0.55))) };
+    let g = if l.old { g } else { normalize(add(scale(g, 0.45), scale(l.head.z, 0.55))) };
     let v = scale(sub(p, o), 1.0 / r);
     let gx = normalize(cross([0.0, 1.0, 0.0], g));
     let gy = cross(g, gx);

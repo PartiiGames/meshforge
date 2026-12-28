@@ -203,10 +203,19 @@ that 0.6.0 left open and leave open some caps that overlapped. If a file went
 on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's `log_060` says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
-or by a development build before 0.7.0. An `animal` keeps the look it was made
-with: it is logged with its `version`, and one without it, as 0.7.0 wrote it, is
-version 1, the same animal to the bit. The other way round is not promised: an
-older meshforge may not open a file that a newer one saved.
+or by a development build before 0.7.0. `log_070` says the same of 0.7.0, whose
+`import_gltf` mixed up the names of nodes that share a mesh: its commands keep
+the names they gave, so that later ones find their objects. An `animal` of
+those files keeps its look too: one logged without a `version` is version 1 there,
+the same animal to the bit, and a new one is logged with its `version`. A session
+you go on with keeps each command's own rules.
+
+A file without `log_070` is format 1, and all its commands count as 0.7.0's or
+older. The other way round is not promised: an older meshforge may not open a
+file that a newer one saved. A file becomes format 2 with the first command it
+logs since 0.8.0, and 0.7.0 refuses it from then on, also after `undo` (which
+is logged too): "session format version 2, this meshforge reads 1". Keep a
+copy of a file you still need in 0.7.0. Queries leave it format 1.
 
 Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
@@ -221,7 +230,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage`.
 
 ```json
-{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
+{"format":"meshforge-session","version":2,"meshforge":"0.8.0","max_faces":null,"max_total_faces":null,"log_060":0,"log_070":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
 ```
 
 ### preview (alias: render-preview)
@@ -380,7 +389,7 @@ meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's re
 command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `car`
 or `vehicle`, with the fields of the `vehicle` command, `{"kind":"car","color":"blue"}`; `dog`, `cat`, `fox`,
 or `animal` with a `species`, with the fields of the `animal` command,
-`{"kind":"dog","leg_length":0.3}` (cars and animals since 0.7.0); or any commands, `{"commands":[...]}`. All take three optional keys:
+`{"kind":"dog","leg_length":0.3}` (cars and animals since 0.7.0, `cat` and `fox` by name since 0.8.0); or any commands, `{"commands":[...]}`. All take three optional keys:
 
 * `name`: the file name (letters, digits, `-`, `_`; others become `_`).
   Default: the kind, or `model`. A name with no letter a-z or digit, or

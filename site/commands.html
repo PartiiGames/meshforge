@@ -1583,7 +1583,10 @@ size).</p>
 <p>Imports <code>.glb</code> or <code>.gltf</code> (embedded buffers) given as base64 (a
 <code>data:...;base64,</code> prefix is fine). Each mesh node becomes an object, each
 skin a skeleton. <code>name</code> names a single object, or prefixes several
-(<code>name/node</code>); default: the node names.</p>
+(<code>name/node</code>); default: the node names.
+A name that is taken gets a number (<code>wheel.1</code>): one the session has, or one
+several nodes have, which the first in the file keeps (nodes with a mesh come
+first, then meshes no node has, then the other nodes, parents first). <code>created_objects</code> lists what they are called.</p>
 <p>A file with a node tree (parents above its meshes, empties, cameras,
 <code>KHR_lights_punctual</code> lights, or <code>EXT_mesh_gpu_instancing</code>) keeps it: see
 "Scene graph". Nodes that share a mesh become linked duplicates: stored
@@ -2407,19 +2410,22 @@ quarter of them is made too.</p>
 <tr><td><code>tail_length</code></td><td>scale</td><td>0.3 to 1.8</td><td>1</td></tr>
 <tr><td><code>tail_curl</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>per species</td></tr>
 <tr><td><code>ear_shape</code></td><td><code>pointed</code>, <code>round</code>, <code>floppy</code></td><td></td><td>per species</td></tr>
-<tr><td><code>coat</code>, <code>coat2</code>, <code>eye_color</code></td><td><code>#rrggbb</code></td><td></td><td>per species</td></tr>
-<tr><td><code>pattern</code></td><td><code>solid</code>, <code>belly</code>, <code>saddle</code>, <code>patches</code>, <code>spots</code>, <code>stripes</code>, <code>socks</code>, in <code>coat2</code></td><td></td><td>dog and fox <code>belly</code> (a dog's back is darker with it), cat <code>stripes</code></td></tr>
+<tr><td><code>coat</code>, <code>eye_color</code></td><td><code>#rrggbb</code></td><td></td><td>per species</td></tr>
+<tr><td><code>coat2</code></td><td><code>#rrggbb</code></td><td></td><td>by <code>pattern</code>: a darker <code>coat</code> for <code>stripes</code>, <code>saddle</code> and <code>spots</code>, else pale (version 1: per species)</td></tr>
+<tr><td><code>pattern</code></td><td><code>solid</code>, <code>belly</code>, <code>saddle</code>, <code>patches</code>, <code>spots</code>, <code>stripes</code>, <code>socks</code>, in <code>coat2</code></td><td></td><td>dog and fox <code>belly</code> (a dog's back is darker with it, tinted by <code>coat2</code>), cat <code>stripes</code></td></tr>
 <tr><td><code>pattern_amount</code></td><td>amount, 0 = none</td><td>0 to 1</td><td>1</td></tr>
 <tr><td><code>seed</code></td><td>picks the pattern's variation</td><td>0 to 4294967295</td><td>0</td></tr>
-<tr><td><code>version</code></td><td>the look: 2, or 1 for the animals of meshforge 0.7.0</td><td>1, 2</td><td>2</td></tr>
+<tr><td><code>version</code></td><td>the look: 2 (since 0.8.0), or 1 for the animals of meshforge 0.7.0</td><td>1, 2</td><td>2</td></tr>
 </tbody></table></div>
 <p>A number out of range is moved to the nearest end and named in <code>warnings</code>.
 Unknown fields and names, bad colours and another <code>version</code> are errors, with
 the allowed values in <code>expected</code>. The same meshforge build, fields and seed
 give the same bytes; a later release may draw the same fields differently,
 under a new <code>version</code>. <code>"version":1</code> gives the animals of meshforge 0.7.0, to the
-bit. Name it if you replay commands you saved with 0.7.0 yourself; a CLI session
-file does so on its own.</p>
+bit. Name it in commands you saved with 0.7.0 and replay yourself: without it the
+animal has other vertices, numbers and weights, and a later <code>select</code> by id picks
+other places. A CLI session file does so on its own; in Rust,
+<code>Session::set_replay_070(true)</code> does too.</p>
 <p>It makes four things: the object <code>name</code> (default: the species), the hidden
 object <code>&lt;name&gt;_far</code> with a quarter of the triangles (same coat and skeleton,
 so it moves too), the skeleton <code>&lt;name&gt;_rig</code>, and the material <code>&lt;name&gt;_coat</code>.

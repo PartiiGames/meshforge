@@ -73,7 +73,7 @@ impl Session {
         use crate::io::gltf::Image;
         use crate::ops::creature::{self, Species, ROLES_VERSION, TEXTURE_PX};
 
-        let spec = spec_of(cmd)?;
+        let spec = spec_of(cmd, self.as_070())?;
         let Command::Animal { name, .. } = cmd else {
             unreachable!("animal_cmd takes an animal command")
         };
@@ -587,9 +587,11 @@ fn coat_material(name: String, index: usize, image: String) -> super::types::Mat
 }
 
 #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
-pub(super) fn spec_of(cmd: &Command) -> Result<crate::ops::creature::AnimalSpec, CommandError> {
+pub(super) fn spec_of(cmd: &Command, as_070: bool) -> Result<crate::ops::creature::AnimalSpec, CommandError> {
     use super::types::{AnimalSpeciesArg, CoatPatternArg, EarShapeArg};
-    use crate::ops::creature::{parse_hex_color, AnimalSpec, CoatPattern, EarShape, Species};
+    use crate::ops::creature::{
+        parse_hex_color, AnimalSpec, CoatPattern, EarShape, Species, ANIMAL_SPEC_VERSION,
+    };
     let Command::Animal {
         name: _,
         version,
@@ -624,7 +626,7 @@ pub(super) fn spec_of(cmd: &Command) -> Result<crate::ops::creature::AnimalSpec,
     };
     let color = |f: &str, c: &Option<String>| c.as_deref().map(|c| parse_hex_color(f, c)).transpose();
     let mut s = AnimalSpec::new(species);
-    s.version = version.unwrap_or(s.version);
+    s.version = version.unwrap_or(if as_070 { 1 } else { ANIMAL_SPEC_VERSION });
     s.seed = seed.unwrap_or(0);
     s.height = *height;
     for (to, v) in [

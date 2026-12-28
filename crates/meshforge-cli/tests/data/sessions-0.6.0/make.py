@@ -9,6 +9,7 @@ CASE.mfs is what 0.6.0 saved; expected.json holds what 0.6.0 says is in it
 with the current program and compares. Only our own generated shapes.
 """
 import base64
+import hashlib
 import json
 import os
 import struct
@@ -18,6 +19,12 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OBJ = {"target": "object"}
+# SHA-256 of `meshforge` in meshforge-VERSION-x86_64-unknown-linux-gnu.tar.gz
+# of the GitHub release (whose own sum is in its SHA256SUMS).
+RELEASED = {
+    "0.6.0": "f374cfb662774b5ebf9a468f1e7b9e15a2bd9a2f226f2e8456ec15c76330f173",
+    "0.7.0": "b7dc65a1edfc10031095b75bcfddbe8f156809f0ead0a84490652b0ff6cd190c",
+}
 
 
 def op(_op, **k):
@@ -381,9 +388,10 @@ def make(exe, version, here, cases, only=(), start={}, then={}):
     commands to give a copy of the finished file, to see what is left.
     After 0.6.0, the scene graph and the checkpoints are looked at too."""
     exe = os.path.abspath(exe)
-    said = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True).stdout.strip()
-    if said != "meshforge " + version:
-        sys.exit("needs meshforge %s, got %s" % (version, said))
+    # Not its --version: the source tree calls itself like the last release
+    # until the next one.
+    if hashlib.sha256(open(exe, "rb").read()).hexdigest() != RELEASED[version]:
+        sys.exit("%s is not the released meshforge %s for x86-64 Linux" % (exe, version))
     scene = version != "0.6.0"
     expected, bad = {}, []
 

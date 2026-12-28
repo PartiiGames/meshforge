@@ -60,6 +60,7 @@ mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
 pub mod hints;
+mod import_names;
 mod normals_cmd;
 mod ops_ext;
 mod parts;
@@ -125,6 +126,8 @@ mod tests_mod_boolean;
 mod tests_mod_weld;
 #[cfg(test)]
 mod tests_mod_deform;
+#[cfg(test)]
+mod tests_import_names;
 #[cfg(test)]
 mod tests_scene;
 #[cfg(test)]
@@ -488,6 +491,9 @@ pub struct Session {
     /// See [`Session::set_replay_060`].
     #[cfg(feature = "replay-060")]
     replay_060: bool,
+    /// See [`Session::set_replay_070`].
+    #[cfg(feature = "replay-060")]
+    replay_070: bool,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -1060,6 +1066,35 @@ impl Session {
         #[cfg(feature = "replay-060")]
         {
             self.replay_060
+        }
+        #[cfg(not(feature = "replay-060"))]
+        {
+            false
+        }
+    }
+
+    /// As [`Session::set_replay_060`], by the rules of meshforge 0.7.0, for
+    /// the commands of a log that 0.7.0 ran:
+    ///
+    /// * `import_gltf` with a node tree gives nodes that share a mesh each
+    ///   other's names;
+    /// * with or without one, a name that it changes or makes up can take
+    ///   that of a later node;
+    /// * `animal` without a `version` is version 1, the look of 0.7.0.
+    ///
+    /// 0.6.0 had only the second: its import was flat, and every node with a
+    /// mesh kept its name. With both on, 0.6.0's rules hold.
+    #[cfg(feature = "replay-060")]
+    pub fn set_replay_070(&mut self, on: bool) {
+        self.replay_070 = on;
+    }
+
+    /// Whether commands run by the rules 0.7.0 still had
+    /// ([`Session::set_replay_070`]).
+    pub(crate) fn as_070(&self) -> bool {
+        #[cfg(feature = "replay-060")]
+        {
+            self.replay_060 || self.replay_070
         }
         #[cfg(not(feature = "replay-060"))]
         {
@@ -3883,23 +3918,12 @@ impl Session {
                         "the file is too large for this session; decimate it first",
                     )?;
                 }
-                let read = if keep {
-                    gltf::import_nodes(&bytes, &gltf::ImportOptions::default(), None)
-                } else {
-                    gltf::import_full(&bytes, &gltf::ImportOptions::default(), None).map(
-                        |(scene, stats, warnings)| gltf::NodeImport {
-                            scene,
-                            stats,
-                            warnings,
-                            tree: None,
-                        },
-                    )
-                };
-                let gltf::NodeImport { scene, stats, warnings: import_warnings, tree } =
-                    read.map_err(|e| CommandError::Import {
+                let (read, from) =
+                    gltf::import_with_nodes(&bytes, keep).map_err(|e| CommandError::Import {
                         format: "gltf".into(),
                         reason: e.to_string(),
                     })?;
+                let gltf::NodeImport { scene, stats, warnings: import_warnings, tree } = read;
                 if scene.objects.is_empty() && tree.as_ref().is_none_or(|t| t.nodes.is_empty()) {
                     return Err(CommandError::Import {
                         format: "gltf".into(),
@@ -3907,9 +3931,6 @@ impl Session {
                     });
                 }
                 let single = scene.objects.len() == 1;
-                if let (Some(n), true) = (&name, single) {
-                    self.check_new_name(n)?;
-                }
                 // Materials never fail an import that read its geometry: a
                 // problem reading them is a warning (faces keep placeholders).
                 let (file_set, set_error) = match gltf::read_material_set(&bytes, None) {
@@ -3919,6 +3940,13 @@ impl Session {
                         Some(format!("materials not read ({e}); faces keep placeholder materials")),
                     ),
                 };
+                let plan = (!self.as_070())
+                    .then(|| self.import_names(&scene.objects, tree.as_ref(), &from, name.as_deref()));
+                // (Where nodes share the one mesh, nothing is called just `name`.)
+                let exact = plan.as_ref().is_none_or(|p| p.exact);
+                if let Some(n) = name.as_ref().filter(|n| single && (exact || n.trim().is_empty())) {
+                    self.check_new_name(n)?;
+                }
                 let mut skel_names = Vec::new();
                 for s in scene.skeletons {
                     let n = self.unique_skeleton_name(name.as_deref().unwrap_or("skeleton"));
@@ -3951,18 +3979,20 @@ impl Session {
                 // File image index -> session image name (interned on first use).
                 let mut file_images: Vec<Option<Option<String>>> =
                     vec![None; file_set.images.len()];
-                for (o, st) in scene
+                for (i, (o, st)) in scene
                     .objects
                     .into_iter()
                     .zip(stats.iter().map(Some).chain(std::iter::repeat(None)))
+                    .enumerate()
                 {
-                    let base = match (&name, single) {
-                        (Some(n), true) => n.clone(),
-                        (Some(n), false) => format!("{n}/{}", o.name),
-                        (None, _) if o.name.is_empty() => "object".into(),
-                        (None, _) => o.name.clone(),
+                    let n = match (&plan, &name, single) {
+                        (Some(p), _, _) => p.objects[i].clone(),
+                        // 0.7.0's names.
+                        (None, Some(n), true) => self.unique_name(n),
+                        (None, Some(n), false) => self.unique_name(&format!("{n}/{}", o.name)),
+                        (None, None, _) if o.name.is_empty() => self.unique_name("object"),
+                        (None, None, _) => self.unique_name(&o.name),
                     };
-                    let n = self.unique_name(&base);
                     if let Some(st) = st {
                         if st.split_vertices + st.nonmanifold_edges + st.dropped_faces > 0 {
                             res.warnings.push(format!(
@@ -3995,7 +4025,7 @@ impl Session {
                 let mut keyed = imported.clone();
                 if let Some(t) = tree {
                     let names: Vec<String> = imported.iter().map(|x| x.0.clone()).collect();
-                    for (o, set) in self.place_tree(tx, t, name.as_deref(), &names, &mut res) {
+                    for (o, set) in self.place_tree(tx, t, name.as_deref(), &names, plan.as_ref(), &mut res) {
                         keyed[o].0 = set;
                     }
                 }
@@ -4010,7 +4040,7 @@ impl Session {
                 res.action = self.imported_actions_info(&added);
                 res.changed_objects = res.created_objects.clone();
                 // The mesh, not an empty made for a node above it.
-                let only = imported.first().filter(|_| single).and_then(|x| self.find(&x.0));
+                let only = keyed.first().filter(|_| single).and_then(|x| self.find(&x.0));
                 if let Some(i) = only {
                     let r = self.base_result(op, i);
                     res.object = r.object;

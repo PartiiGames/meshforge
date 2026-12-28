@@ -1858,7 +1858,7 @@ declare module "meshforge" {
     op: "animal";
     /** Object name. Default: the species, made unique. */
     name?: string;
-    /** The look: 2, or 1 for the animals of meshforge 0.7.0. Default 2. */
+    /** The look: 2 (since 0.8.0), or 1 for the animals of meshforge 0.7.0. Default 2. */
     version?: number;
     /** Which animal. Default "dog". */
     species?: "dog" | "cat" | "fox";
@@ -1892,7 +1892,7 @@ declare module "meshforge" {
     tail_curl?: number;
     /** Main colour, #rrggbb. Default per species. */
     coat?: string;
-    /** Pattern colour, #rrggbb. Default per species. */
+    /** Pattern colour, #rrggbb. Default by pattern: a darker coat for stripes, saddle and spots, else pale; per species in version 1. */
     coat2?: string;
     /** Coat pattern in coat2. Default: dog and fox belly, cat stripes. */
     pattern?: "solid" | "belly" | "saddle" | "patches" | "spots" | "stripes" | "socks";

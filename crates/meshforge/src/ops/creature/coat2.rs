@@ -2,7 +2,7 @@
 //! the main colour, markings that follow the head. [`super::coat`] holds
 //! what both versions share, and the coat of version 1.
 
-use super::coat::{mix, noise, patches, spots, step, Coat, Rgb};
+use super::coat::{mix, noise, patches, spots, step, Coat, Rgb, PALE};
 use super::face;
 use super::layout::Layout;
 use super::spec::{CoatPattern, EarShape, Species};
@@ -155,10 +155,12 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     let floppy = l.ear_shape == EarShape::Floppy;
     // Ears keep the main colour.
     let m = if c.pattern == CoatPattern::Spots { m } else { m * (1.0 - on_ear) };
-    // A dog's back is darker, down to a ragged line on the flank.
+    // A dog's back is darker, down to a ragged line on the flank. It is part
+    // of the pattern: as strong, and tinted as `coat2` is beside its default.
     let c1 = if dog && c.pattern == CoatPattern::Belly {
         let hair = 0.34 * wob + 0.10 * (noise(scale(q, 60.0), c.seed ^ 28) - 0.5);
-        mix(c.c1, scale(c.c1, 0.40), 0.85 * step(0.60, 0.68, t + hair) * step(1.30, 1.18, t + hair) * torso * (1.0 - on_ear))
+        let shade = [0, 1, 2].map(|i| c.c1[i] * 0.40 * (c.c2[i] / PALE[i]));
+        mix(c.c1, shade, 0.85 * step(0.60, 0.68, t + hair) * step(1.30, 1.18, t + hair) * torso * (1.0 - on_ear) * c.amount)
     } else {
         c.c1
     };

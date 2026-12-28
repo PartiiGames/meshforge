@@ -3583,11 +3583,56 @@ fn a_0_6_0_session_that_stretched_an_animated_rig_opens() {
     let p = d.join("s.mfs");
     let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
     v["meshforge"] = serde_json::json!("0.6.0");
-    assert!(v.as_object_mut().unwrap().remove("log_060").is_some());
+    v["version"] = serde_json::json!(1);
+    for later in ["log_060", "log_070"] {
+        assert!(v.as_object_mut().unwrap().remove(later).is_some());
+    }
     let log = v["log"].to_string();
     assert!(log.contains("import_gltf") && log.matches("\"transform\"").count() == 2, "{}", log.len());
     std::fs::write(&p, v.to_string()).unwrap();
     let query = r#"{"op":"sample_action","action":"kick","time":1}"#;
     let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", query], None);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+}
+
+/// `--in` of a file with one node (which has keys) and a second mesh that no
+/// node has: two objects, called after the file.
+#[test]
+fn a_loaded_file_with_a_mesh_without_a_node() {
+    let d = tmpdir("spare");
+    let mut bin: Vec<u8> = Vec::new();
+    for x in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0] {
+        bin.extend(x.to_le_bytes());
+    }
+    let mesh = |n: &str| serde_json::json!({"name":n,"primitives":[{"attributes":{"POSITION":0}}]});
+    let doc = serde_json::json!({
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"name":"a","mesh":0,"translation":[1,0,0]}],
+        "meshes":[mesh("m"),mesh("spare")],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR"},
+            {"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}],
+        "bufferViews":[
+            {"buffer":0,"byteOffset":0,"byteLength":36},
+            {"buffer":0,"byteOffset":36,"byteLength":8},
+            {"buffer":0,"byteOffset":44,"byteLength":24}],
+        "animations":[{"name":"go","samplers":[{"input":1,"output":2}],
+            "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],
+        "buffers":[{"byteLength":bin.len(),"uri":"data.bin"}]});
+    std::fs::write(d.join("data.bin"), &bin).unwrap();
+    std::fs::write(d.join("hero.gltf"), doc.to_string()).unwrap();
+    let query = r#"[{"op":"query"},{"op":"query","include":["objects"]}]"#;
+    for file in ["hero.gltf", "hero=hero.gltf"] {
+        let r = run_in(&d, &["apply", "--in", file, "-e", query, "--full"], None);
+        assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+        let j = r.json();
+        let names: Vec<&str> = j["results"][0]["query"]["scene"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["hero/a", "hero/spare"], "{file}");
+    }
 }

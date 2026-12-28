@@ -313,6 +313,61 @@ fn every_dial_at_both_ends() {
     check_all(v);
 }
 
+/// The same for every species, with every ear shape too: 81 animals. In the
+/// normal run each dial end meets one species, or it would take minutes.
+#[test]
+#[ignore = "slow: run it when a shape changes"]
+fn every_dial_of_every_species() {
+    let mut v = Vec::new();
+    for &sp in Species::ALL {
+        for (name, set, lo, hi) in &DIALS {
+            for x in [*lo, *hi] {
+                let mut s = AnimalSpec::new(sp);
+                set(&mut s, x);
+                v.push((format!("{} {name} {x}", sp.name()), s));
+            }
+        }
+        for &ears in EarShape::ALL {
+            let mut s = AnimalSpec::new(sp);
+            s.ear_shape = Some(ears);
+            v.push((format!("{} {} ears", sp.name(), ears.name()), s));
+        }
+    }
+    assert_eq!(v.len(), 81);
+    check_all(v);
+}
+
+/// A dog's dark back is part of its pattern: gone at amount 0, tinted by
+/// `coat2`, and the same when the default `coat2` is said outright.
+#[test]
+fn a_dogs_dark_back_follows_its_pattern() {
+    let dog = AnimalSpec::new(Species::Dog);
+    let l = layout::layout(&dog);
+    // Added up over a few places high on the trunk, facing up.
+    let at = |s: &AnimalSpec| {
+        let y = l.mid[0] + 0.9 * (l.mid[1] - l.mid[0]);
+        let c = coat::coat(s);
+        [-0.3, -0.2, -0.1, 0.0, 0.1].iter().fold([0.0; 3], |sum, &z| {
+            add(sum, coat2::skin_color(&l, &c, [0.0, y, z], [0.0, 1.0, 0.0], 1.0))
+        })
+    };
+    let light = |c: [f32; 3]| c.iter().sum::<f32>();
+    let with = |f: &dyn Fn(&mut AnimalSpec)| {
+        let mut s = dog.clone();
+        f(&mut s);
+        at(&s)
+    };
+    let own = at(&dog);
+    let plain = with(&|s| s.pattern = Some(CoatPattern::Solid));
+    assert!(light(own) < 0.7 * light(plain), "{own:?} {plain:?}");
+    assert_eq!(with(&|s| s.pattern_amount = 0.0), plain);
+    let half = light(with(&|s| s.pattern_amount = 0.5));
+    assert!(light(own) < half && half < light(plain));
+    assert_eq!(with(&|s| s.coat2 = Some([0xf0, 0xe4, 0xd0])), own);
+    let blue = with(&|s| s.coat2 = Some([0x20, 0x40, 0xd0]));
+    assert!(blue[0] < 0.7 * own[0] && blue[2] == own[2], "{blue:?} {own:?}");
+}
+
 #[test]
 fn all_dials_low_or_high() {
     let mut v = Vec::new();

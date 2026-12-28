@@ -27,7 +27,7 @@ const RECIPE_HINT: &str = "a recipe is {\"kind\":\"barrel\"} plus that kind's fi
 /// [`RECIPE_HINT`] for `--agent`, whose reader has no command line.
 fn agent_hint() -> String {
     let assets = AssetKind::ALL.iter().map(|k| k.name());
-    let kinds = assets.chain(KINDS.iter().filter(|k| k.listed).map(|k| k.kind));
+    let kinds = assets.chain(KINDS.iter().map(|k| k.kind));
     format!(
         "a recipe is {{\"kind\":\"barrel\"}} plus that kind's fields, or {{\"commands\":[...]}} for anything else; both take \"name\", \"budget\" and \"seed\". Kinds: {}",
         kinds.collect::<Vec<_>>().join(", ")
@@ -106,9 +106,6 @@ struct Kind {
     budget: &'static str,
     /// A field of the op this kind stands for, and its value.
     sets: Option<(&'static str, &'static str)>,
-    /// Named in hints and docs. The others work, but are not good enough
-    /// yet to be offered.
-    listed: bool,
 }
 
 /// The kind named like its op and its budget.
@@ -118,23 +115,16 @@ const fn of_op(name: &'static str) -> Kind {
         op: name,
         budget: name,
         sets: None,
-        listed: true,
     }
 }
 
 /// Another name for one form of `op`: `sets` is the field that makes it so.
-const fn alias(
-    kind: &'static str,
-    op: &'static str,
-    sets: (&'static str, &'static str),
-    listed: bool,
-) -> Kind {
+const fn alias(kind: &'static str, op: &'static str, sets: (&'static str, &'static str)) -> Kind {
     Kind {
         kind,
         op,
         budget: op,
         sets: Some(sets),
-        listed,
     }
 }
 
@@ -144,16 +134,15 @@ const KINDS: &[Kind] = &[
     of_op("vehicle"),
     of_op("animal"),
     // The car is the only style so far; it stays what "car" means.
-    alias("car", "vehicle", ("style", "car"), true),
-    alias("dog", "animal", ("species", "dog"), true),
-    alias("cat", "animal", ("species", "cat"), true),
-    alias("fox", "animal", ("species", "fox"), true),
+    alias("car", "vehicle", ("style", "car")),
+    alias("dog", "animal", ("species", "dog")),
+    alias("cat", "animal", ("species", "cat")),
+    alias("fox", "animal", ("species", "fox")),
 ];
 
 /// The kinds on offer besides the assets, for a hint.
 fn listed_kinds() -> String {
-    let names = KINDS.iter().filter(|k| k.listed);
-    let names: Vec<String> = names.map(|k| format!("\"{}\"", k.kind)).collect();
+    let names: Vec<String> = KINDS.iter().map(|k| format!("\"{}\"", k.kind)).collect();
     names.join(", ")
 }
 
@@ -2242,7 +2231,6 @@ mod tests {
             op: "animal",
             budget: "animal",
             sets: None,
-            listed: true,
         }];
         assert_eq!(route("animal", &table), (json!({"op":"animal"}), "animal"));
         assert_eq!(
@@ -2257,10 +2245,10 @@ mod tests {
                 let f = op.fields.iter().find(|f| f.name == field).unwrap();
                 assert!(f.enum_values.contains(&value), "{field} {value}");
             }
-            // Only what is good enough is offered.
+            // All are offered.
             for text in [RECIPE_HINT.to_string(), listed_kinds()] {
                 let named = text.contains(&format!("\"{}\"", k.kind));
-                assert_eq!(named, k.listed, "{}: {text}", k.kind);
+                assert!(named, "{}: {text}", k.kind);
             }
         }
         let (c, budget) = route("car", KINDS);
@@ -2285,7 +2273,9 @@ mod tests {
         let e = assemble(&mut r).err().unwrap();
         let hint = e.hint.unwrap_or_default();
         assert!(
-            ["dog", "cat", "fox", "car"].iter().all(|k| hint.contains(&format!("\"{k}\""))),
+            ["dog", "cat", "fox", "car"]
+                .iter()
+                .all(|k| hint.contains(&format!("\"{k}\""))),
             "{hint}"
         );
     }
@@ -3682,7 +3672,7 @@ mod tests {
             }
         }
         for k in KINDS {
-            assert_eq!(agent_hint().contains(k.kind), k.listed, "{}", k.kind);
+            assert!(agent_hint().contains(k.kind), "{}", k.kind);
         }
     }
 

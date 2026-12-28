@@ -1494,7 +1494,7 @@ pub enum Command {
         /// Object name. Default: the species, made unique.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// Which look: 2 (default), or 1 for the animals of meshforge 0.7.0.
+        /// Which look: 2 (default, since 0.8.0), or 1 for the animals of meshforge 0.7.0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u32>,
         /// `dog` (default), `cat` or `fox`.
@@ -1545,7 +1545,8 @@ pub enum Command {
         /// Main coat colour, `#rrggbb` (default per species).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         coat: Option<String>,
-        /// Second coat colour, `#rrggbb`.
+        /// Second coat colour, `#rrggbb` (default by pattern: a darker `coat`
+        /// for stripes, saddle and spots, else pale; per species in version 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         coat2: Option<String>,
         /// `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes` or

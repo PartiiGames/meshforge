@@ -1792,6 +1792,9 @@ Imports `.glb` or `.gltf` (embedded buffers) given as base64 (a
 `data:...;base64,` prefix is fine). Each mesh node becomes an object, each
 skin a skeleton. `name` names a single object, or prefixes several
 (`name/node`); default: the node names.
+A name that is taken gets a number (`wheel.1`): one the session has, or one
+several nodes have, which the first in the file keeps (nodes with a mesh come
+first, then meshes no node has, then the other nodes, parents first). `created_objects` lists what they are called.
 
 A file with a node tree (parents above its meshes, empties, cameras,
 `KHR_lights_punctual` lights, or `EXT_mesh_gpu_instancing`) keeps it: see
@@ -2925,19 +2928,22 @@ quarter of them is made too.
 | `tail_length` | scale | 0.3 to 1.8 | 1 |
 | `tail_curl` | amount, 0 = none | 0 to 1 | per species |
 | `ear_shape` | `pointed`, `round`, `floppy` | | per species |
-| `coat`, `coat2`, `eye_color` | `#rrggbb` | | per species |
-| `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly` (a dog's back is darker with it), cat `stripes` |
+| `coat`, `eye_color` | `#rrggbb` | | per species |
+| `coat2` | `#rrggbb` | | by `pattern`: a darker `coat` for `stripes`, `saddle` and `spots`, else pale (version 1: per species) |
+| `pattern` | `solid`, `belly`, `saddle`, `patches`, `spots`, `stripes`, `socks`, in `coat2` | | dog and fox `belly` (a dog's back is darker with it, tinted by `coat2`), cat `stripes` |
 | `pattern_amount` | amount, 0 = none | 0 to 1 | 1 |
 | `seed` | picks the pattern's variation | 0 to 4294967295 | 0 |
-| `version` | the look: 2, or 1 for the animals of meshforge 0.7.0 | 1, 2 | 2 |
+| `version` | the look: 2 (since 0.8.0), or 1 for the animals of meshforge 0.7.0 | 1, 2 | 2 |
 
 A number out of range is moved to the nearest end and named in `warnings`.
 Unknown fields and names, bad colours and another `version` are errors, with
 the allowed values in `expected`. The same meshforge build, fields and seed
 give the same bytes; a later release may draw the same fields differently,
 under a new `version`. `"version":1` gives the animals of meshforge 0.7.0, to the
-bit. Name it if you replay commands you saved with 0.7.0 yourself; a CLI session
-file does so on its own.
+bit. Name it in commands you saved with 0.7.0 and replay yourself: without it the
+animal has other vertices, numbers and weights, and a later `select` by id picks
+other places. A CLI session file does so on its own; in Rust,
+`Session::set_replay_070(true)` does too.
 
 It makes four things: the object `name` (default: the species), the hidden
 object `<name>_far` with a quarter of the triangles (same coat and skeleton,

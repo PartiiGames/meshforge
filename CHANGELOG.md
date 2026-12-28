@@ -20,7 +20,8 @@ For game code written against rc.1, the short upgrade guide is
   with their own proportions; all three have a new coat with clean borders.
   `"version":1` still gives the animals of 0.7.0, to the bit, and session files
   that 0.7.0 saved open with them. Rust: `ANIMAL_SPEC_VERSION` is 2, and
-  `AnimalSpec::new` gives version 2; set `version` to 1 for the old look.
+  `AnimalSpec::new` gives version 2; set `version` to 1 for the old look. In
+  version 2 the default `coat2` goes by `pattern`.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.
 - **A smaller program: the sparse solver no longer brings faer's dense
@@ -28,6 +29,22 @@ For game code written against rc.1, the short upgrade guide is
   results are the same bits, and the public `LltAnalysis::new` still lets
   faer choose. `scripts/size-check.sh`, part of the release check, fails if
   the kernels come back or the program outgrows its limit.
+- **Session files (`.mfs`) are format 2** once they hold a command of this
+  version, with a new field `log_070`; meshforge 0.7.0 and older refuse them.
+  Files of 0.6.0 and 0.7.0 open as they were, and each command in them keeps
+  the rules of the version that ran it. One that is only queried stays format
+  1, which 0.7.0 opens. New for that: `Session::set_replay_070` (cargo feature
+  `replay-060`).
+- **Programs that keep their own logs of commands** and replay them through
+  `Session` or the wasm build get the new import names. In Rust,
+  `set_replay_070(true)` replays with those of 0.7.0; the wasm build has no
+  such switch, so there correct the names in the log.
+- **They also get the new animals**, as does a script that you run again: an
+  `animal` without a `version` has another shape, other face and vertex
+  numbers and other weights than in 0.7.0, so a later `select` by id picks
+  other places. **What to do:** write `"version":1` into those commands. In
+  Rust `set_replay_070(true)` does the same; for the wasm build `"version":1`
+  is the only way.
 
 ### Fixed
 
@@ -41,11 +58,31 @@ For game code written against rc.1, the short upgrade guide is
   a whole reply.
   All threads now share one heap there: small models take about half the
   address space (a chair 120 MB, was 240) and no more memory than before.
+- `import_gltf` with a node tree gave nodes that share a mesh each other's
+  names, so that a command for `body` could edit `left`. Now every node keeps
+  the name it has in the file. **What to do:** a script that edited `left`
+  through the name `body`, or used `body.1`, now uses the file's own names;
+  read `created_objects` to see what an import made. Files in which no nodes
+  share a mesh get the names 0.7.0 gave them, but for these:
+  - A changed or made-up name no longer takes the name of a node that is
+    called so (also with `keep_nodes` false). Of nodes `a`, `a`, `a.1` the
+    second is now `a.2`; a node without a name, called as its mesh, gets a
+    number if another node has that name. So names of nodes without a name, and
+    numbers, can differ.
+  - An instance set whose name is taken gets the next number (`row.1`;
+    it was `row.2`), and its place in the list of objects can differ.
+  - With `name`, a node whose name is `""` is `name/object` or `name/node`,
+    not `name/`.
+
+  Where one mesh is on several nodes and `name` is given, all are called
+  `name/node`; the first used to be `name`, and an object of that name no
+  longer stops the import.
 
 ### Tests
 
 - Session files that the released 0.7.0 saved open as they were
   (`tests/sessions_070.rs`), as those of 0.6.0 do.
+- `make.py` of both takes only the released program, by its SHA-256.
 
 ## [0.7.0] - 2026-12-28
 

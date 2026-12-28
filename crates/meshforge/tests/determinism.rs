@@ -410,27 +410,74 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
-/// One animal of each species, with dials off their defaults: positions,
-/// normals and UVs, weights and both clips' keys as bits, and the texture
-/// PNG's bytes. FNV-1a 64.
+/// One animal of each species, with dials off their defaults.
 #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
-fn animal_hash(version: u32) -> u64 {
-    use meshforge::ops::creature::{animal, AnimalSpec, CoatPattern, Species};
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut eat = |b: &[u8]| {
-        for &x in b {
-            h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
-        }
-    };
+fn animals_mixed(version: u32) -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{AnimalSpec, CoatPattern, Species};
     let pats = [CoatPattern::Patches, CoatPattern::Spots, CoatPattern::Socks, CoatPattern::Belly];
-    for (i, &sp) in Species::ALL.iter().enumerate() {
+    let one = |(i, &sp): (usize, &Species)| {
         let mut s = AnimalSpec::new(sp);
         s.version = version;
         s.seed = 7 + i as u32;
         s.pattern = Some(pats[i]);
         s.leg_length = 0.2 + 0.2 * i as f32;
         s.girth = 0.9 - 0.2 * i as f32;
-        let o = animal(&s).unwrap();
+        s
+    };
+    Species::ALL.iter().enumerate().map(one).collect()
+}
+
+/// The dog, the cat and the fox as they come.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_plain(version: u32) -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{AnimalSpec, Species};
+    let one = |&sp: &Species| {
+        let mut s = AnimalSpec::new(sp);
+        s.version = version;
+        s
+    };
+    Species::ALL.iter().map(one).collect()
+}
+
+/// Version 1 as it comes, and once per species far from that.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_070() -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{CoatPattern, EarShape};
+    let mut all = animals_plain(1);
+    let [mut dog, mut cat, mut fox] = [0, 1, 2].map(|i| all[i].clone());
+    dog.leg_length = 0.0;
+    dog.girth = 1.0;
+    dog.muzzle_length = 1.0;
+    dog.ear_shape = Some(EarShape::Pointed);
+    dog.pattern = Some(CoatPattern::Patches);
+    dog.seed = 7;
+    cat.eye_size = 1.5;
+    cat.ear_shape = Some(EarShape::Floppy);
+    cat.pattern = Some(CoatPattern::Spots);
+    cat.seed = 3;
+    cat.tail_curl = Some(1.0);
+    fox.chest_depth = 0.0;
+    fox.neck_length = 1.0;
+    fox.ear_shape = Some(EarShape::Round);
+    fox.pattern = Some(CoatPattern::Saddle);
+    fox.height = Some(0.9);
+    all.extend([dog, cat, fox]);
+    all
+}
+
+/// Animals with their hidden far versions: positions, normals and UVs,
+/// weights and both clips' keys as bits, and the texture PNG's bytes.
+/// FNV-1a 64.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animal_hash(specs: &[meshforge::ops::creature::AnimalSpec]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |b: &[u8]| {
+        for &x in b {
+            h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    for s in specs {
+        let o = meshforge::ops::creature::animal(s).unwrap();
         for m in [&o.mesh, &o.far] {
             for p in m.positions().iter().flatten() {
                 eat(&p.to_bits().to_le_bytes());
@@ -1169,12 +1216,22 @@ fn cases() -> Vec<Case> {
     #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
     v.push(Case {
         name: "ops/animal".to_string(),
-        run: Box::new(|| animal_hash(1)),
+        run: Box::new(|| animal_hash(&animals_mixed(1))),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_070".to_string(),
+        run: Box::new(|| animal_hash(&animals_070())),
     });
     #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
     v.push(Case {
         name: "ops/animal_2".to_string(),
-        run: Box::new(|| animal_hash(2)),
+        run: Box::new(|| animal_hash(&animals_mixed(2))),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_plain_2".to_string(),
+        run: Box::new(|| animal_hash(&animals_plain(2))),
     });
     v.push(Case {
         name: "scene/scatter".to_string(),
@@ -1485,9 +1542,12 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
     // One animal per species on offer (dog, cat, fox): skin, far version,
     // texture, weights and clips. Version 1 is what meshforge 0.7.0 drew:
-    // its session files need it, so this value never changes.
+    // its session files need it, so these two values never change. The
+    // second: the defaults and three animals far from them.
     ("ops/animal", 0x534f4377d026bc26, 0x534f4377d026bc26),
+    ("ops/animal_070", 0x0, 0x0),
     ("ops/animal_2", 0x9b3805e5425a6401, 0x9b3805e5425a6401),
+    ("ops/animal_plain_2", 0x0, 0x0),
     // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
     // copies as one mesh (scene-io track).
     ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),

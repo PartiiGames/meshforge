@@ -735,8 +735,38 @@ fn animal_schema_ranges_are_the_clamps() {
             let mut c = json!({"op":"animal"});
             c[f.name] = json!(v);
             let c: Command = serde_json::from_value(c).unwrap();
-            let (_, notes) = animal_cmd::spec_of(&c).unwrap().validated().unwrap();
+            let (_, notes) = animal_cmd::spec_of(&c, false).unwrap().validated().unwrap();
             assert!(notes.len() == 1 && notes[0].ends_with(&format!("used {}", to as f32)), "{}: {notes:?}", f.name);
         }
     }
+}
+
+/// Replaying a log of 0.7.0, an `animal` without a `version` (or with null)
+/// is version 1; one that names its version always gets that.
+#[cfg(feature = "replay-060")]
+#[test]
+fn logs_of_070_get_its_animals() {
+    let mut s = Session::new();
+    let made = |s: &mut Session, version: Option<Value>| {
+        let mut c = json!({"op":"animal","name":"rex"});
+        if let Some(v) = version {
+            c["version"] = v;
+        }
+        let v = ok(s, c)["creature"]["spec_version"].clone();
+        let p = s.object("rex").unwrap().mesh.positions().to_vec();
+        ok(s, json!({"op":"undo"}));
+        (v, p)
+    };
+    let new = made(&mut s, None);
+    let old = made(&mut s, Some(json!(1)));
+    assert_eq!((&new.0, &old.0), (&json!(2), &json!(1)));
+    assert!(new.1 != old.1);
+    s.set_replay_070(true);
+    assert!(made(&mut s, None) == old);
+    assert!(made(&mut s, Some(Value::Null)) == old);
+    assert!(made(&mut s, Some(json!(1))) == old);
+    assert!(made(&mut s, Some(json!(2))) == new);
+    s.set_replay_070(false);
+    assert!(made(&mut s, None) == new);
+    assert!(made(&mut s, Some(Value::Null)) == new);
 }

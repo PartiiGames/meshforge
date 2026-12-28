@@ -1,5 +1,7 @@
-//! The numbers of the animals as meshforge 0.7.0 drew them (spec version 1),
-//! for the session files it wrote. Frozen: change nothing here.
+//! The numbers of the dog, cat and fox as meshforge 0.7.0 drew them (spec
+//! version 1), for the session files it wrote. Frozen: change nothing there.
+//! The horse at the end is not: it was never released, and only waits here
+//! for a look of its own.
 
 use super::face::FaceTable;
 use super::layout::{Foot, Head, Table};
