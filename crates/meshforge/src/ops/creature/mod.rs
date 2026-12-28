@@ -813,29 +813,38 @@ fn trunk_weights(l: &Layout, pos: &[Vec3], tris: &[u32], heat: &[([u16; 4], [f32
         })
         .collect();
     limit_slope(&mut w, tris, &len);
-    w.iter()
-        .map(|row| {
-            // Four bones at most. Dropping the rest outright makes neighbours
-            // that drop different bones jump apart, so everyone gives up as
-            // much as the fifth has: that fades to nothing where the fifth
-            // and the fourth trade places.
-            let mut top = row.clone();
-            top.sort_by(|a, b| b.total_cmp(a));
-            let fifth = if top[0] > top[4] { top[4] } else { 0.0 };
-            let mut inf: Vec<Influence> = row
-                .iter()
-                .enumerate()
-                .filter(|(_, &x)| x > fifth)
-                .map(|(j, &x)| Influence { bone: j as u16, weight: x - fifth })
-                .collect();
-            let n = crate::skin::prune_top_k(&mut inf, 4);
-            inf.truncate(n);
-            // Specks cost a slot and move nothing.
-            let sum: f32 = inf.iter().map(|i| i.weight).sum();
-            inf.retain(|i| i.weight >= 0.004 * sum);
-            let sum: f32 = inf.iter().map(|i| i.weight).sum();
-            inf.iter_mut().for_each(|i| i.weight /= sum);
-            inf
-        })
-        .collect()
+    let four = |row: &Vec<f32>| {
+        // Four bones at most. Dropping the rest outright makes neighbours
+        // that drop different bones jump apart, so everyone gives up as
+        // much as the fifth has: that fades to nothing where the fifth
+        // and the fourth trade places.
+        let mut top = row.clone();
+        top.sort_by(|a, b| b.total_cmp(a));
+        let fifth = if top[0] > top[4] { top[4] } else { 0.0 };
+        let mut inf: Vec<Influence> = row
+            .iter()
+            .enumerate()
+            .filter(|(_, &x)| x > fifth)
+            .map(|(j, &x)| Influence { bone: j as u16, weight: x - fifth })
+            .collect();
+        let n = crate::skin::prune_top_k(&mut inf, 4);
+        inf.truncate(n);
+        // Specks cost a slot and move nothing.
+        let sum: f32 = inf.iter().map(|i| i.weight).sum();
+        inf.retain(|i| i.weight >= 0.004 * sum);
+        let sum: f32 = inf.iter().map(|i| i.weight).sum();
+        inf.iter_mut().for_each(|i| i.weight /= sum);
+        inf
+    };
+    // Giving some up makes slopes steeper again. Taking turns settles both
+    // (version 1 did not).
+    for _ in 0..if l.old { 0 } else { 4 } {
+        for row in &mut w {
+            let inf = four(row);
+            row.fill(0.0);
+            inf.iter().for_each(|i| row[i.bone as usize] = i.weight);
+        }
+        limit_slope(&mut w, tris, &len);
+    }
+    w.iter().map(four).collect()
 }
