@@ -29,6 +29,26 @@ last bits even between those two.
   wheel's origin is its hub, in the session and in glTF, near and far, so it
   can be rolled, steered and keyed as it is.
   `meshforge make '{"kind":"car"}'` (or `"vehicle"`) writes it with its far version.
+- **Browser runtime: `toThree` draws an object like its exported glb.**
+  Textures (base colour, metalness and roughness, normal, occlusion, glow,
+  anisotropy) with their sampling and UV transforms, cut-outs and blending,
+  vertex colours, double-sided faces, tangents, further UV sets and the
+  factors of the glTF material extensions three.js knows. 0.6.0 passed on
+  colour, metalness and roughness only.
+  - `meshData` has new fields: `colors`, `tangents`, `extraUvs`, `textures`,
+    `images`, and `materials[i].gltf`, the glTF material as the exporter
+    writes it. An image file is copied out of wasm once per session, also
+    from the worker.
+  - `toThree` still returns at once; textures appear when decoded, and
+    `meshforge.texturesReady(mesh)` waits for them. Meshes share textures; one
+    is disposed with the last material that uses it.
+  - Changed output for games written for 0.6.0: painted vertex colours,
+    textures, glow and `double_sided` now show, a see-through material no
+    longer writes depth (as in GLTFLoader), and `alpha_mode` `opaque` ignores
+    alpha. `toThree(THREE, data, { material: { map: null, vertexColors: false } })`
+    draws without pictures and vertex colours.
+  - For library users: `io::gltf::surface` (what the exporter writes for a
+    mesh's surface and materials) and `Session::export_materials` are public.
 - **`animal`: a four-legged animal in one call** (`ops::creature`): a dog
   with shape dials, ear shapes, coat colours and seven
   patterns. One smooth skinned body (at most 9,600 triangles) with one
@@ -164,11 +184,7 @@ last bits even between those two.
 - **`asset` props are textured by default.** The same call as in 0.6.0 gives
   another mesh, session images (`asset_*`), vertex colours and a bigger GLB
   (a default barrel 274 KB, was 59 KB). `"textures":false` gives flat colours
-  without images, not the old shapes. **In the browser runtime, `meshData` and
-  `toThree` pass on neither textures nor vertex colours**: there a textured
-  prop has the wrong colours (too light) and a tree's leaf cards are solid
-  squares. Send `"textures":false` for props drawn that way, or load
-  `exportGlb()` with GLTFLoader.
+  without images, not the old shapes.
 - **Behaviour change: an `export_*` command in a recipe of `make` is an
   error** (`file_access`, with the command's name and `failed_index`; nothing
   is written). 0.6.0 skipped it with a warning.
@@ -246,6 +262,9 @@ last bits even between those two.
 
 ### Fixed
 
+- **Fixed: `generate_texture` stopped the browser runtime** (a wasm trap; the
+  session was unusable afterwards), since 0.5.0: it read a clock browsers'
+  wasm doesn't have. Its result's `ms` is 0 there.
 - **Session files (`.mfs`) of 0.6.0 open as they were**, and files of older
   versions as 0.6.0 opened them. The commands they hold replay by 0.6.0's
   rules where this version changed what a command does or refuses (transform

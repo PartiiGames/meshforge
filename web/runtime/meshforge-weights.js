@@ -7,7 +7,7 @@
 // Docs: docs/partii-runtime.md. Types: meshforge.d.ts.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import * as glue from './meshforge-weights_glue.js';
-import { createApi, toThree, MeshforgeError } from './meshforge-core.js';
+import { createApi, toThree, texturesReady, MeshforgeError } from './meshforge-core.js';
 
 const api = createApi(glue, {
   variant: 'weights',
@@ -17,4 +17,4 @@ const api = createApi(glue, {
 
 export default api;
 export const { init, session, cloth, registerClothBackend, clothBackends, clothPresets, garment, autoWeights, transferWeights, decimate, schema, worker, createWorker, version } = api;
-export { toThree, MeshforgeError };
+export { toThree, texturesReady, MeshforgeError };
