@@ -1249,10 +1249,12 @@ fn make_for_an_agent_does_not_need_the_main_stack() {
         .step_by(8)
         .find(|&kib| run(kib, r#"{"kind":"nothing"}"#).0 == Some(1))
         .expect("a stack that will do");
+    // Where the stack starts is random: two runs do not need quite the same.
+    let kib = least + 16;
     for kind in ["chair", "dog"] {
-        let (code, o) = run(least + 8, &json!({ "kind": kind }).to_string());
+        let (code, o) = run(kib, &json!({ "kind": kind }).to_string());
         let err = String::from_utf8_lossy(&o.stderr);
-        assert_eq!(code, Some(0), "{kind}, {} KiB: {:?} {err}", least + 8, o.status);
+        assert_eq!(code, Some(0), "{kind}, {kib} KiB: {:?} {err}", o.status);
     }
 }
 

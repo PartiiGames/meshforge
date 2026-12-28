@@ -1783,12 +1783,16 @@ fn no_panic<T>(f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
     let hook = std::panic::take_hook();
     let t = text.clone();
     std::panic::set_hook(Box::new(move |i| {
+        let i = i.to_string();
+        // Said on stderr if this one cannot be caught.
+        wall::panicked(Some(&i));
         if let Ok(mut t) = t.lock() {
-            *t = i.to_string();
+            *t = i;
         }
     }));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     std::panic::set_hook(hook);
+    wall::panicked(None);
     r.unwrap_or_else(|_| {
         let t = text.lock().map(|t| t.clone()).unwrap_or_default();
         Err(CliError::command("internal", format!("meshforge has a bug: {}", t.replace('\n', " ")))
@@ -1887,7 +1891,7 @@ fn arm() {
     wall::small_steps();
     let aborted = CliError::command(
         "internal",
-        "the work was aborted: its stack was full, or a thread had no memory to start",
+        "the work was aborted (a full stack, no memory for a thread, or a bug in meshforge)",
     )
     .hint("nothing was written; make fewer or simpler parts, or build the model another way");
     wall::answer(Some([
@@ -4947,6 +4951,18 @@ mod tests {
                 }
                 Err(bad(down(0).to_string()))
             },
+            // A panic that cannot be caught.
+            #[cfg(unix)]
+            "twice" => |_| {
+                struct Again;
+                impl Drop for Again {
+                    fn drop(&mut self) {
+                        panic!("the second");
+                    }
+                }
+                let _again = Again;
+                panic!("the first")
+            },
             // Code that copes with a refusal goes on.
             #[cfg(unix)]
             "reserved" => |_| {
@@ -4957,7 +4973,7 @@ mod tests {
             },
             _ => panic!("{how}: not a trial"),
         };
-        let wall = ["refused", "reserved", "deep"].contains(&how);
+        let wall = ["refused", "reserved", "deep", "twice"].contains(&how);
         if wall {
             arm();
         }
@@ -4992,6 +5008,8 @@ mod tests {
             "reserved",
             #[cfg(unix)]
             "deep",
+            #[cfg(unix)]
+            "twice",
         ] {
             let d = std::env::temp_dir().join(format!("meshforge-{how}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
@@ -5009,6 +5027,9 @@ mod tests {
             assert_eq!(o.status.code(), Some(3), "{how}: {text}");
             let err = String::from_utf8_lossy(&o.stderr);
             assert_eq!(err.contains("went on"), how == "reserved", "{how}: {err}");
+            for said in ["the first", "the second"] {
+                assert_eq!(err.contains(said), how == "twice", "{how}: {err}");
+            }
             let at = text.find("{\"").unwrap_or_else(|| panic!("{how}: {text}"));
             let j: Value = serde_json::from_str(text[at..].trim()).unwrap();
             assert_eq!(failed(&j), ["ground"], "{how}");
