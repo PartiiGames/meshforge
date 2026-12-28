@@ -993,6 +993,7 @@ dependencies = [
  "meshforge",
  "miniz_oxide",
  "rayon",
+ "serde",
  "serde_json",
  "zune-jpeg",
 ]

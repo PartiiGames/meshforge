@@ -109,7 +109,7 @@ fn inject_object(cmd: &mut Value, default: &str) -> bool {
     if map.contains_key("object") || !map.contains_key("op") {
         return false;
     }
-    match serde_json::from_value::<Command>(cmd.clone()) {
+    match <Command as serde::Deserialize>::deserialize(&*cmd) {
         Err(e) if e.to_string().contains("missing field `object`") => {
             cmd["object"] = json!(default);
             true

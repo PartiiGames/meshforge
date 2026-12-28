@@ -7,6 +7,7 @@ use serde::de::{
 };
 use serde::forward_to_deserialize_any;
 use serde_json::{Error, Map, Value};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::marker::PhantomData;
 
@@ -94,7 +95,9 @@ impl<'de> EnumAccess<'de> for Tagged<'de> {
     ) -> Result<(S::Value, Self::Variant), Error> {
         let variant = seed.deserialize(self.tag)?;
         if let Some(k) = self.known {
+            // Only the name was asked about: stop before the fields.
             k.set(true);
+            return Err(Error::custom(""));
         }
         Ok((variant, TaggedFields(self.rest)))
     }
@@ -150,7 +153,7 @@ pub(crate) enum Node<'a> {
 #[derive(Clone, Copy)]
 pub(crate) enum Items<'a> {
     Json(&'a [Value]),
-    Copied(&'a [Copied]),
+    Copied(&'a [Copied<'a>]),
 }
 
 /// The keys and values of an object, without the tag's key.
@@ -158,7 +161,7 @@ pub(crate) enum Items<'a> {
 pub(crate) enum Fields<'a> {
     Json(&'a Map<String, Value>, &'static str),
     All(&'a Map<String, Value>),
-    Copied(&'a [(String, Copied)]),
+    Copied(&'a [(Copied<'a>, Copied<'a>)]),
 }
 
 impl<'a> From<&'a Value> for Node<'a> {
@@ -180,7 +183,7 @@ impl<'a> From<&'a Value> for Node<'a> {
 
 pub(crate) enum ItemsIter<'a> {
     Json(std::slice::Iter<'a, Value>),
-    Copied(std::slice::Iter<'a, Copied>),
+    Copied(std::slice::Iter<'a, Copied<'a>>),
 }
 
 impl<'a> Items<'a> {
@@ -212,7 +215,7 @@ impl<'a> Iterator for ItemsIter<'a> {
 
 pub(crate) enum FieldsIter<'a> {
     Json(serde_json::map::Iter<'a>, Option<&'static str>),
-    Copied(std::slice::Iter<'a, (String, Copied)>),
+    Copied(std::slice::Iter<'a, (Copied<'a>, Copied<'a>)>),
 }
 
 impl<'a> Fields<'a> {
@@ -238,7 +241,7 @@ impl<'a> Iterator for FieldsIter<'a> {
                 }
                 return Some((Node::Str(k), Node::from(v)));
             },
-            FieldsIter::Copied(i) => i.next().map(|(k, v)| (Node::Str(k), v.node())),
+            FieldsIter::Copied(i) => i.next().map(|(k, v)| (k.node(), v.node())),
         }
     }
 
@@ -555,19 +558,19 @@ impl<'de> VariantAccess<'de> for PlainValue<'de> {
     }
 }
 
-/// A value copied out of any deserializer.
-pub(crate) enum Copied {
+/// A value copied out of any deserializer; text it lends out stays borrowed.
+pub(crate) enum Copied<'de> {
     Null,
     Bool(bool),
     U64(u64),
     I64(i64),
     F64(f64),
-    Str(String),
-    Seq(Vec<Copied>),
-    Map(Vec<(String, Copied)>),
+    Str(Cow<'de, str>),
+    Seq(Vec<Copied<'de>>),
+    Map(Vec<(Copied<'de>, Copied<'de>)>),
 }
 
-impl Copied {
+impl Copied<'_> {
     fn node(&self) -> Node<'_> {
         match self {
             Copied::Null => Node::Null,
@@ -582,7 +585,7 @@ impl Copied {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for Copied {
+impl<'de> serde::Deserialize<'de> for Copied<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         d.deserialize_any(CopyVisitor)
     }
@@ -590,63 +593,72 @@ impl<'de> serde::Deserialize<'de> for Copied {
 
 struct CopyVisitor;
 
+/// Room for the elements a list or an object says it has, within reason.
+fn room<T>(hint: Option<usize>) -> Vec<T> {
+    Vec::with_capacity(hint.unwrap_or(0).min((1 << 20) / std::mem::size_of::<T>()))
+}
+
 impl<'de> Visitor<'de> for CopyVisitor {
-    type Value = Copied;
+    type Value = Copied<'de>;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("any value")
     }
 
-    fn visit_bool<E>(self, v: bool) -> Result<Copied, E> {
+    fn visit_bool<E>(self, v: bool) -> Result<Copied<'de>, E> {
         Ok(Copied::Bool(v))
     }
 
-    fn visit_i64<E>(self, v: i64) -> Result<Copied, E> {
+    fn visit_i64<E>(self, v: i64) -> Result<Copied<'de>, E> {
         Ok(Copied::I64(v))
     }
 
-    fn visit_u64<E>(self, v: u64) -> Result<Copied, E> {
+    fn visit_u64<E>(self, v: u64) -> Result<Copied<'de>, E> {
         Ok(Copied::U64(v))
     }
 
-    fn visit_f64<E>(self, v: f64) -> Result<Copied, E> {
+    fn visit_f64<E>(self, v: f64) -> Result<Copied<'de>, E> {
         Ok(Copied::F64(v))
     }
 
-    fn visit_str<E>(self, v: &str) -> Result<Copied, E> {
-        Ok(Copied::Str(v.into()))
+    fn visit_str<E>(self, v: &str) -> Result<Copied<'de>, E> {
+        Ok(Copied::Str(Cow::Owned(v.into())))
     }
 
-    fn visit_string<E>(self, v: String) -> Result<Copied, E> {
-        Ok(Copied::Str(v))
+    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Copied<'de>, E> {
+        Ok(Copied::Str(Cow::Borrowed(v)))
     }
 
-    fn visit_unit<E>(self) -> Result<Copied, E> {
+    fn visit_string<E>(self, v: String) -> Result<Copied<'de>, E> {
+        Ok(Copied::Str(Cow::Owned(v)))
+    }
+
+    fn visit_unit<E>(self) -> Result<Copied<'de>, E> {
         Ok(Copied::Null)
     }
 
-    fn visit_none<E>(self) -> Result<Copied, E> {
+    fn visit_none<E>(self) -> Result<Copied<'de>, E> {
         Ok(Copied::Null)
     }
 
-    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Copied, D::Error> {
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Copied<'de>, D::Error> {
         d.deserialize_any(self)
     }
 
-    fn visit_newtype_struct<D: Deserializer<'de>>(self, d: D) -> Result<Copied, D::Error> {
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, d: D) -> Result<Copied<'de>, D::Error> {
         d.deserialize_any(self)
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Copied, A::Error> {
-        let mut out = Vec::new();
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Copied<'de>, A::Error> {
+        let mut out = room(seq.size_hint());
         while let Some(v) = seq.next_element()? {
             out.push(v);
         }
         Ok(Copied::Seq(out))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Copied, A::Error> {
-        let mut out = Vec::new();
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Copied<'de>, A::Error> {
+        let mut out = room(map.size_hint());
         while let Some(e) = map.next_entry()? {
             out.push(e);
         }
@@ -658,7 +670,7 @@ impl<'de> Visitor<'de> for CopyVisitor {
 struct TaggedVisitor<T>(PhantomData<T>);
 
 impl<'de, T: TaggedEnum> Visitor<'de> for TaggedVisitor<T> {
-    type Value = (Copied, Copied);
+    type Value = (Copied<'de>, Copied<'de>);
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(T::EXPECTING)
@@ -673,9 +685,9 @@ impl<'de, T: TaggedEnum> Visitor<'de> for TaggedVisitor<T> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut tag = None;
-        let mut fields = Vec::new();
-        while let Some(k) = map.next_key::<String>()? {
-            if k != T::TAG {
+        let mut fields = room(map.size_hint());
+        while let Some(k) = map.next_key::<Copied>()? {
+            if !matches!(&k, Copied::Str(s) if s == T::TAG) {
                 fields.push((k, map.next_value()?));
             } else if tag.is_some() {
                 return Err(A::Error::duplicate_field(T::TAG));
@@ -695,7 +707,7 @@ impl<'de, T: TaggedEnum> Visitor<'de> for TaggedVisitor<T> {
 struct Tag<T>(PhantomData<T>);
 
 impl<T: TaggedEnum> Tag<T> {
-    fn check(tag: Copied) -> Result<Copied, Error> {
+    fn check(tag: Copied<'_>) -> Result<Copied<'_>, Error> {
         let known = Cell::new(false);
         let read = T::read(Tagged {
             tag: tag.node(),
@@ -710,25 +722,29 @@ impl<T: TaggedEnum> Tag<T> {
 }
 
 impl<'de, T: TaggedEnum> DeserializeSeed<'de> for Tag<T> {
-    type Value = Copied;
+    type Value = Copied<'de>;
 
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Copied, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Copied<'de>, D::Error> {
         d.deserialize_identifier(self)
     }
 }
 
 impl<'de, T: TaggedEnum> Visitor<'de> for Tag<T> {
-    type Value = Copied;
+    type Value = Copied<'de>;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("variant identifier")
     }
 
-    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Copied, E> {
+    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Copied<'de>, E> {
         Self::check(Copied::U64(v)).map_err(E::custom)
     }
 
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Copied, E> {
-        Self::check(Copied::Str(v.into())).map_err(E::custom)
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Copied<'de>, E> {
+        Self::check(Copied::Str(Cow::Owned(v.into()))).map_err(E::custom)
+    }
+
+    fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Copied<'de>, E> {
+        Self::check(Copied::Str(Cow::Borrowed(v))).map_err(E::custom)
     }
 }

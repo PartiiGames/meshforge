@@ -27,6 +27,7 @@ experimental = ["meshforge/face", "meshforge/hair"]
 [dependencies]
 meshforge = { path = "../meshforge", version = "=0.7.0", features = ["command", "replay-060"] }
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive"] }
+serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 miniz_oxide = "0.8"
 # Parallel hair render bands (`parallel`; MIT OR Apache-2.0).
