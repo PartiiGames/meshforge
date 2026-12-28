@@ -13,12 +13,48 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
-- **Session files (`.mfs`) of 0.6.0 open as they were.** The commands 0.6.0
-  logged replay by its rules where this version changed what a command does
-  or refuses (transform keys, `asset`, `dissolve`, `import_gltf`, hair
-  objects as operands), also after this version has added to the file and
-  saved it (`log_060` in the file; "Session files" in `docs/cli.md`). For
-  library users: `Session::set_replay_060`, cargo feature `replay-060`.
+- **Session files (`.mfs`) of 0.6.0 open as they were**, and files of older
+  versions as 0.6.0 opened them. The commands they hold replay by 0.6.0's
+  rules where this version changed what a command does or refuses (transform
+  keys, `asset`, `dissolve`, `limited_dissolve`, `import_gltf`, hair objects
+  as operands), also after this version has added to the file and saved it
+  (`log_060` in the file; "Session files" in `docs/cli.md`). For library
+  users: `Session::set_replay_060`, cargo feature `replay-060`.
+  - Files saved by development builds between 0.6.0 and this version have no
+    `log_060`, so all of their commands replay by 0.6.0's rules.
+- Changed: a glTF accessor without a `bufferView` that stands for more than
+  2^24 numbers is refused (0.6.0 filled up to 2^28 with zeros).
+- **Fixed: `bisect` with `fill` closes cuts whose loops touch**: a plane through a
+  saddle vertex (a tilted cut through a ring, say) gives loops that meet
+  at that vertex, and they were left open, with a warning. They are now
+  rejoined there and filled; where the kept side only holds together at
+  that point, each part gets its own copy of the vertex. Cuts that only
+  graze the surface, and caps over faces already lying in the plane, close
+  too. Caps are now checked for folds: a loop whose cap would lie on top
+  of itself (the object passes through itself there, say) stays open, with
+  a warning, and counts in `BisectResult::unfilled_loops`. A cut loop that
+  runs into a hole the mesh already had is still left open, but now it is
+  counted and warned about too (`loops_into_holes`). A sharp edge at a
+  copied vertex is no longer reported as dropped. Limits: a cap that
+  cannot be checked, because its concave outlines are too long
+  (from about 8,000 to 11,000 vertices on, depending on the shape, all
+  loops together) or it has edges closer together than
+  rounding, is made with a warning (`unchecked_caps`); rounding grows with
+  the largest coordinate, so a tiny shape far from the origin (0.02 wide at
+  height 10,000, say) can overlap itself unnoticed; separate loops are not checked against each
+  other, so parts that overlap still get overlapping caps; and with
+  `threshold` 0 a plane through existing vertices can still leave loops
+  open or faces unsplit, with a warning. The check costs time, most
+  on long concave outlines: a whole cut with a cap of 1,000 vertices takes
+  about 1.2 ms instead of 0.1 ms, one of 8,000 vertices 64-70 ms instead of
+  0.9 ms. With a convex cap a cut takes about 10 % longer, and a sphere of
+  131,072 faces cut with a cap of 612 vertices about 20 % (6.0 ms instead
+  of 5.2 ms). Where cut loops share a vertex, `bisect` works on a second
+  copy of the mesh for a moment, which adds the size of the mesh to its
+  peak memory.
+  `BisectResult` has two new public fields, `loops_into_holes` and
+  `unchecked_caps` (breaking for struct literals). The `fill` command is
+  unchanged.
 - **Scene graph.** `parent` / `unparent` (keeping the world transform or
   not; cycles refused), `add_empty`, `set_transform`, `set_origin` and
   `collection`; `query` with `transform` gives local and world transforms.

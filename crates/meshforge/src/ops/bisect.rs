@@ -17,7 +17,10 @@
 //!    normal), `clear_outer` those in front; faces lying in the plane stay.
 //! 5. `fill` (with exactly one side cleared) closes each new boundary loop
 //!    lying in the plane with a face: one n-gon per loop, or triangles when
-//!    loops nest (a cut through a hollow part).
+//!    loops nest (a cut through a hollow part) or a loop touches itself (a
+//!    cut through a saddle point). Parts of the remaining side that only
+//!    touch at a point there each get their own copy of that vertex, so
+//!    the result stays closed and manifold.
 //!
 //! The mesh is edited in place: existing handles stay valid (deleted faces
 //! become tombstones), new elements are appended.
@@ -41,7 +44,9 @@ pub struct BisectOptions {
     pub clear_inner: bool,
     /// Delete the faces in front of the plane (along the normal).
     pub clear_outer: bool,
-    /// Vertices closer than this to the plane count as on it (>= 0).
+    /// Vertices closer than this to the plane count as on it (>= 0). A
+    /// distance, whatever the size of the mesh: lower it for meshes smaller
+    /// than about 0.01.
     pub threshold: Scalar,
 }
 
@@ -59,7 +64,10 @@ impl Default for BisectOptions {
 /// What [`bisect`] changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BisectResult {
-    /// Vertices created where edges crossed the plane (alive ones).
+    /// Vertices created where edges crossed the plane (alive ones), then
+    /// those `fill` added: copies of vertices where two parts of the
+    /// remaining side touch at a point, and middles of cap edges the mesh
+    /// already had.
     pub new_vertices: Vec<VertId>,
     /// Edges created across faces along the plane (alive ones).
     pub cut_edges: Vec<EdgeId>,
@@ -70,8 +78,19 @@ pub struct BisectResult {
     /// Faces that cross the plane but could not be split (strongly
     /// non-planar faces); they are deleted with a cleared side.
     pub unsplit_faces: usize,
-    /// Cut loops `fill` could not close.
+    /// Cut loops `fill` left open: the ones it could not close without the
+    /// cap folding over itself, and `loops_into_holes`.
     pub unfilled_loops: usize,
+    /// Of `unfilled_loops`, those left open because they run along the edge
+    /// of a hole the mesh already had, or leave the plane.
+    pub loops_into_holes: usize,
+    /// Caps made without finding out whether they fold: the cut's concave
+    /// outlines are too long to check (from about 8,000 to 11,000 vertices on,
+    /// depending on the shape, all loops together), or have edges so close
+    /// together that rounding hides which side is inside. What counts as
+    /// rounding grows with the largest coordinate: a shape 0.02 wide at
+    /// height 10,000 can overlap itself without being noticed or counted here.
+    pub unchecked_caps: usize,
 }
 
 /// Why [`bisect`] refused (the mesh is unchanged).
@@ -291,13 +310,17 @@ pub fn bisect(
             }
             if on_plane && fresh {
                 loops.push(l);
+            } else {
+                res.loops_into_holes += 1;
             }
         }
         // Remaining side in front (clear_inner): the cap faces backwards.
         let fill_n = if opts.clear_inner { scale(n, -1.0) } else { n };
         let fo = fill_loops(mesh, &loops, fill_n);
         res.fill_faces = fo.faces;
-        res.unfilled_loops = fo.unfilled;
+        res.unfilled_loops = fo.unfilled + res.loops_into_holes;
+        res.unchecked_caps = fo.unchecked;
+        res.new_vertices.extend(fo.new_vertices);
     }
 
     res.new_vertices.retain(|&v| mesh.is_vertex_alive(v));
