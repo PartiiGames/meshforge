@@ -308,7 +308,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     // Eyes and lids are not in the field: they bring their normals along.
     let own = (0..mesh.vertex_slots()).map(|i| if i < skin_n { [0.0; 3] } else { nrm[i] }).collect();
     far.set_attr(AttrDomain::Vertex, "own", AttrData::Vec3(own)).map_err(|_| bad("far version", "vertex count"))?;
-    let far_opts = DecimateOptions { hausdorff_guard: false, preserve_seams: false, max_influences: 4, ..Default::default() };
+    let far_opts = DecimateOptions { hausdorff_guard: false, preserve_seams: !l.old, max_influences: 4, ..Default::default() };
     decimate(&mut far, DecimateTarget::Triangles(FAR_TRIANGLES), &far_opts).map_err(|e| bad("far version", e))?;
     warnings.extend(too_many("its far version", far.num_faces() + miss.1, FAR_TRIANGLES));
     corner_normals(&mut mesh, &nrm);
