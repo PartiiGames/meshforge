@@ -359,7 +359,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
             let c: Vec3 = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
             head.to_body([c[0], c[1] + drop, c[2]])
         };
-        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.006, 0.72), (1.0, 0.0, 0.26)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
+        let st = [(0.0f32, 0.0f32, 1.0f32), (0.55, 0.004, 0.66), (1.0, 0.0, 0.17)].map(|(f, d, k)| Station { c: at(f, d), ru: r * k * hs, rv: 0.80 * r * k * hs });
         prims.push(Prim::sweep(&st, head.dir([0.0, 1.0, 0.0]), 0.0, 0.8, 0.030 * hs, true));
     }
     let nose = prims.len();
@@ -450,11 +450,11 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 } else {
                     [0.80, 1.0, 1.05, 0.92, 0.55]
                 };
-                let w = if old || shape == EarShape::Round { w } else { [0.80, 0.98, 0.82, 0.50, 0.18] };
+                let w = if old || shape == EarShape::Round { w } else { [0.80, 0.98, 0.82, 0.50, 0.14] };
                 let at = [-0.22f32, 0.10, 0.45, 0.75, 1.0];
                 (
                     (0..5)
-                        .map(|i| (add(b, scale(up, at[i] * el)), w[i], [1.5, 1.2, 1.0, 0.95, 0.8][i]))
+                        .map(|i| (add(b, scale(up, at[i] * el)), w[i], if old { [1.5, 1.2, 1.0, 0.95, 0.8] } else { [1.5, 1.2, 1.0, 0.85, 0.55] }[i]))
                         .collect(),
                     // The opening faces forward and a little out.
                     head.dir(normalize([0.90, -0.27, -0.42])),
@@ -576,7 +576,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
     prims.push(Prim::sweep(&tail_st, x, 0.0, 0.9, 0.035, false));
     if t.brush {
         // Locks that leave the brush sideways, for an uneven outline.
-        for (from, side, up) in [(0.24f32, 0.0f32, 1.0f32), (0.30, 0.0, -1.0), (0.34, 0.92, 0.35), (0.42, 0.75, -0.65), (0.46, 0.0, 1.0), (0.52, 0.0, -1.0), (0.56, 0.92, 0.30)] {
+        for (from, side, up) in [(0.48f32, 0.0f32, 1.0f32), (0.55, 0.0, -1.0), (0.52, 0.95, 0.10)] {
             let at = |f: f32, out: f32, r: f32| {
                 // Just out of the brush, however thick it is there.
                 let g = (f * 2.0 - 1.0).max(0.0);
@@ -588,7 +588,7 @@ pub(super) fn layout(spec: &AnimalSpec) -> Layout {
                 let off = add([side, 0.0, 0.0], scale(o, up));
                 Station { c: add(add(pts[i], scale(d, q - i as f32)), scale(off, out * rad[1])), ru: r * rad[1], rv: r * rad[1] }
             };
-            let st = [at(from, 0.50, 0.42), at(from + 0.13, 0.78, 0.30), at(from + 0.25, 1.12, 0.09)];
+            let st = [at(from, 0.48, 0.44), at(from + 0.16, 0.74, 0.29), at(from + 0.30, 1.22, 0.07)];
             prims.push(Prim::sweep(&st, x, 0.0, 0.8, 0.030, side != 0.0));
         }
     }

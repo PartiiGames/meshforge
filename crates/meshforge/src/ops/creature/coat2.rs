@@ -74,7 +74,8 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
         let low = step(0.004, -0.004, hy - line - 0.020 * wob);
         // A fox keeps its colour along the bridge of the nose.
         let low = if fox { low.max(step(0.030, 0.010, hy) * step(0.10, 0.16, hz) * step(0.80, 0.50, hn[1])) } else { low };
-        low * step(0.0, 0.06, h[2]) * on_head * if dog { step(1.50, 1.62, eye) } else { step(1.25, 1.50, eye) }
+        let from = if fox { -0.10 } else { 0.0 };
+        low * step(from, from + 0.06, h[2]) * on_head * if dog { step(1.50, 1.62, eye) } else { step(1.25, 1.50, eye) }
     };
     let blaze = {
         // From the muzzle to a point on the forehead.
@@ -85,7 +86,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
     // A bib: from the chin down the chest, to a point between the legs.
     let front = {
         let d = ((0.85 - t) / 0.85).max(0.0);
-        let half = l.chest * 0.76 * (1.0 - d * d).max(0.0).sqrt();
+        let half = l.chest * 0.76 * (1.0 - d * d).max(0.0).sqrt() * (1.0 - 0.45 * step(0.95, 1.40, t));
         step(0.005, -0.005, p[0].abs() + 0.05 * wob - half) * step(-0.05, 0.10, n[2]) * step(0.20, 0.26, p[2]) * (1.0 - on_ear)
             * torso.max(step(-0.04, -0.06, hy))
     };
@@ -186,7 +187,7 @@ pub(super) fn skin_color(l: &Layout, c: &Coat, p: Vec3, n: Vec3, ao: f32) -> Rgb
                 k = mix(k, scale(bare, 0.80 + 0.25 * f), inner);
                 strand *= 1.0 - 0.7 * inner;
                 if fox {
-                    k = mix(k, DARK, step(-0.25, 0.25, v) * step(0.42, 0.58, f + 0.06 * wob) * on_ear);
+                    k = mix(k, DARK, step(-0.05, -0.55, 0.42 * hn[0] + 0.90 * hn[2]) * step(0.42, 0.58, f + 0.06 * wob) * on_ear);
                 }
             }
         }
