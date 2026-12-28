@@ -80,7 +80,10 @@ fn check_solid_min_area(m: &Mesh, what: &str, min_area: f32) {
             _ => panic!("{what}: face {f:?} has tag {t}"),
         }
         let area = m.face_area(f);
-        assert!(area > min_area, "{what}: zero-area face {f:?} ({area:e} m2)");
+        assert!(
+            area > min_area,
+            "{what}: zero-area face {f:?} ({area:e} m2)"
+        );
     }
 }
 
