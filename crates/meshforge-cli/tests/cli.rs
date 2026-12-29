@@ -3508,6 +3508,29 @@ fn apply_writes_an_animal_and_nothing_beside_it() {
     assert_eq!(clips("both.glb"), ["idle", "walk", "idle.1", "walk.1"]);
 }
 
+/// `info` says which version of the `animal` fields an animal in a session
+/// file is made from; other objects and a glb have none.
+#[test]
+fn info_says_an_animals_version() {
+    let d = tmpdir("animal info");
+    let batch = r#"[{"op":"animal","name":"rex","version":1},{"op":"create_primitive","kind":"cube","name":"box"},{"op":"export_glb","path":"both.glb"}]"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", batch], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let made = |f: &str, name: &str| {
+        let r = run_in(&d, &["info", f], None);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        let j = r.json();
+        let mut all = j["object_details"].as_array().unwrap().iter();
+        let o = all.find(|o| o["name"] == name).unwrap();
+        assert!(o.as_object().unwrap().contains_key("animal"), "{o}");
+        o["animal"].clone()
+    };
+    assert_eq!(made("s.mfs", "rex"), serde_json::json!({"species": "dog", "spec_version": 1}));
+    assert!(made("s.mfs", "box").is_null() && made("both.glb", "rex").is_null());
+    let r = run_in(&d, &["info", "s.mfs", "--text"], None);
+    assert!(r.stdout.contains("animal: dog, version 1"), "{}", r.stdout);
+}
+
 /// The library an OBJ names is the file written beside it, and writing
 /// over one is reported.
 #[test]

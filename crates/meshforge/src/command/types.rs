@@ -8021,6 +8021,9 @@ pub struct QueryOutput {
     /// The object's rig constraints (only when it has some).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub constraints: Option<ConstraintsInfo>,
+    /// What an object made by `animal` was made from (only for one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animal: Option<super::animal_cmd::AnimalMade>,
     /// Actions in the session (scene query, only when there are some).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,

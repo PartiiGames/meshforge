@@ -870,12 +870,15 @@ impl Session {
         name
     }
 
+    /// The reply. `bends`: the constraint whose chain is new, which gets a
+    /// warning if nothing says to which side it bends.
     fn constraint_result(
         &self,
         op: &str,
         object: Option<String>,
         idx: &[usize],
         changed: Vec<String>,
+        bends: Option<&str>,
     ) -> CommandResult {
         let o = &self.objects[idx[0]];
         let mut info = self.constraints_info(o).unwrap_or_else(|| ConstraintsInfo {
@@ -915,6 +918,11 @@ impl Session {
                 ));
             }
         }
+        if let Some(name) = bends.filter(|n| self.bends_freely(o, n)) {
+            res.warnings.push(format!(
+                "ik '{name}' has no pole and its limb is straight, so the side it bends to follows from the joints' axes and can differ from limb to limb (left and right too): set \"pole\" to a joint or point on the side the middle joint should go to"
+            ));
+        }
         let mut gone: BTreeMap<&str, Option<bool>> = BTreeMap::new();
         for c in o.pose.iter().flat_map(|p| &p.constraints) {
             for n in [&c.settings.target_object, &c.settings.pole_object]
@@ -946,6 +954,27 @@ impl Session {
         res.constraints = Some(info);
         res.changed_objects = changed;
         res
+    }
+
+    /// Whether the `ik` constraint `name` of `o` was given a straight limb
+    /// and nothing that says to which side it bends.
+    fn bends_freely(&self, o: &SessionObject, name: &str) -> bool {
+        let found = || {
+            let pose = o.pose.as_ref()?;
+            let at = pose.constraints.iter().position(|c| c.name == name)?;
+            let s = &pose.constraints[at].settings;
+            // A pole object without a place has a warning of its own.
+            if s.kind != Some(ConstraintType::Ik) || s.pole_object.is_some() {
+                return None;
+            }
+            let (_, posed) = self.constrained_pose(pose, self.skeleton(o.skeleton.as_deref()?)?)?;
+            posed
+                .ik
+                .iter()
+                .find(|r| r.constraint == at)
+                .map(|r| r.free_side)
+        };
+        found().unwrap_or(false)
     }
 
     /// The name and the bind length of the chain of each of `o`'s
@@ -1254,7 +1283,7 @@ impl Session {
         for (&i, list) in idx.iter().zip(lists) {
             changed.push(self.store_constraints(tx, i, list));
         }
-        Ok(self.constraint_result(op, object, &idx, changed))
+        Ok(self.constraint_result(op, object, &idx, changed, Some(&name)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1364,7 +1393,10 @@ impl Session {
             changed.push(self.store_constraints(tx, i, list));
             done.push(i);
         }
-        Ok(self.constraint_result(op, object, &done, changed))
+        // Only if the change is one of the chain itself.
+        let chain = set.is_some_and(|s| s.chain_length.is_some() || s.limits.is_some());
+        let now = rename.as_ref().unwrap_or(&name);
+        Ok(self.constraint_result(op, object, &done, changed, chain.then_some(now)))
     }
 
     fn no_constraint(&self, i: usize, name: &str) -> CommandError {
@@ -1431,12 +1463,12 @@ impl Session {
             if let Some(n) = &name {
                 return Err(self.no_constraint(idx[0], n));
             }
-            let mut res = self.constraint_result(op, object, &idx, changed);
+            let mut res = self.constraint_result(op, object, &idx, changed, None);
             res.warnings
                 .push("constraint_remove: there are no constraints; nothing changed".into());
             return Ok(res);
         }
-        Ok(self.constraint_result(op, object, &done, changed))
+        Ok(self.constraint_result(op, object, &done, changed, None))
     }
 
     /// Constraints that aim at object `from` aim at `to` (`rename_object`).

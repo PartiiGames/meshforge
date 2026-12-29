@@ -250,6 +250,7 @@ pub fn info(path: &str) -> CliResult<Out> {
             "closed": c["boundary_loops"] == json!(0),
             "bbox": q["bbox"],
             "cage_bbox": q["cage_bbox"],
+            "animal": q["animal"],
             "attributes": attr_layers(o.stored_mesh()),
             "materials": mats.len(),
             "selection": {"domain": o.selection.domain, "count": o.selection.ids.len()},
@@ -359,6 +360,12 @@ pub fn info(path: &str) -> CliResult<Out> {
             o["triangles"],
             o["shells"]
         ));
+        if let Some(species) = o["animal"]["species"].as_str() {
+            t.push_str(&format!(
+                "      animal: {species}, version {} of its fields\n",
+                o["animal"]["spec_version"]
+            ));
+        }
         if let Some(st) = o["modifiers"]["stack"].as_array() {
             let types: Vec<&str> = st.iter().filter_map(|m| m["type"].as_str()).collect();
             let ev = &o["modifiers"]["evaluated"];
