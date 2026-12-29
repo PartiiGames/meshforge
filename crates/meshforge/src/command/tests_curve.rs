@@ -727,7 +727,7 @@ fn extreme_sizes_are_refused_or_quick() {
         &mut s,
         json!({"op":"curve_to_mesh","object":"long","extrude":1,"taper":"long"}),
     );
-    assert_eq!(r["counts"]["faces"].as_u64().unwrap() > 80_000, true, "{r}");
+    assert!(r["counts"]["faces"].as_u64().unwrap() > 80_000, "{r}");
     // All points in one place.
     let same = vec![json!([3, 3, 3]); 50_000];
     ok(

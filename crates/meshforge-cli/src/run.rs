@@ -668,11 +668,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 write_stl(&mut session, path)?
             } else {
                 let (bytes, stats) = if is_obj {
-                    let shown = session.objects().iter().filter(|o| !o.hidden).count();
+                    let shown = session.objects().iter().filter(|o| !o.hidden && o.curve().is_none()).count();
                     if shown == 0 && !session.objects().is_empty() {
+                        let what = if only_curves(&session) { "only curves" } else { "every object is hidden" };
                         return Err(CliError::command(
                             "export",
-                            format!("cannot write output: every object is hidden; nothing to write to {path}"),
+                            format!("cannot write output: {what}; nothing to write to {path}"),
                         )
                         .hint(no_output_hint(&session)));
                     }
@@ -951,10 +952,18 @@ fn export_with(
     Ok((bytes, reply["result"]["stats"].clone()))
 }
 
+/// Every visible object is a curve, and there is one.
+fn only_curves(session: &Session) -> bool {
+    let mut shown = session.objects().iter().filter(|o| !o.hidden).peekable();
+    shown.peek().is_some() && shown.all(|o| o.curve().is_some())
+}
+
 /// Why `--out` has nothing to write: an empty session, or every object
 /// hidden (`set_visibility`).
 fn no_output_hint(session: &Session) -> String {
-    if !session.objects().is_empty() && session.objects().iter().all(|o| o.hidden) {
+    if only_curves(session) {
+        "curves have no faces; {\"op\":\"curve_to_mesh\",\"object\":\"NAME\",\"bevel_depth\":0.05} makes a tube along one".into()
+    } else if !session.objects().is_empty() && session.objects().iter().all(|o| o.hidden) {
         "every object is hidden (set_visibility); show one with {\"op\":\"set_visibility\",\"object\":\"NAME\",\"hidden\":false}, or export them with {\"op\":\"export_glb\",\"include_hidden\":true,\"path\":\"out.glb\"}".into()
     } else {
         "the session has no objects to export; load one with --in or create one with create_primitive".into()
@@ -967,8 +976,8 @@ fn no_output_hint(session: &Session) -> String {
 /// holding the file (or its base64) in memory. Returns the bytes written
 /// and the stats.
 fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
-    if session.objects().iter().all(|o| o.hidden) {
-        // The API's error, with the hint for an empty or all-hidden session.
+    if session.objects().iter().all(|o| o.hidden || o.curve().is_some()) {
+        // The API's error, with the hint for a session with nothing to write.
         export_stl(session)?;
     }
     let shown: Vec<&meshforge::command::SessionObject> = session
