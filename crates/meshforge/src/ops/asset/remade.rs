@@ -191,8 +191,9 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let (y0, y1) = (rise + yr, top + yr);
     let bw = 0.2 * pw;
     for x in [-xp, xp] {
+        let far = b.far;
         let mut stick = |z: f32, a: f32, c: f32| {
-            if b.far {
+            if far {
                 // Three-sided.
                 let r = 1.2 * bw;
                 let at = |y: f32| vec![[x - r, y, z + r], [x + r, y, z + r], [x, y, z - r]];
@@ -201,13 +202,13 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
                 b.post(&[([x, a, z], [bw, bw]), ([x, c, z], [bw, bw])]);
             }
         };
-        let every = if n > 24 { 4 } else { 1 } * if b.far { 2 } else { 1 };
+        let every = if n > 24 { 4 } else { 1 } * if far { 2 } else { 1 };
         for i in (1..n - 1).step_by(every) {
             let z = hz - (i as f32 + 0.45) * run;
             let u = (z - zn) / (zf - zn);
             stick(z, (i + 1) as f32 * rise - 0.5 * tt, y0 + (y1 - y0) * u);
         }
-        for q in if b.far {
+        for q in if far {
             &[0.5f32][..]
         } else {
             &[0.25, 0.5, 0.75]
