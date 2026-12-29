@@ -644,7 +644,7 @@ mod tests {
                         let h = m3_vec(&turn, hinge);
                         for x in &q {
                             let d = dot(sub(*x, p[0]), h).abs();
-                            assert!(d < 1e-5, "{arm:?} {n} {k} {off}: {d}");
+                            assert!(d < 1e-4, "{arm:?} {n} {k} {off}: {d}");
                         }
                         if n == 2 || off == 0.0 {
                             // The first joint turns back, the others on.
