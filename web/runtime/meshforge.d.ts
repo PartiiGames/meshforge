@@ -3,12 +3,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 declare module "meshforge" {
   export type Vec3 = [number, number, number];
+  /** Bezier handle type of a curve point. */
+  export type HandleType = 'auto' | 'vector' | 'aligned' | 'free';
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.5.0". */
+    /** The release (the folder in the URL), e.g. "0.7.0". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.5.0". */
+    /** The meshforge crate version inside it, e.g. "0.7.0". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -124,8 +126,8 @@ declare module "meshforge" {
     skeleton?: { name: string; joints: number; tips?: string[] };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
-    /** weights_normalize, weights_limit, weights_clean, weights_smooth, vertex_group_*: what changed; max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
-    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
+    /** weights_normalize, weights_limit, weights_clean, weights_adjust, weights_mirror, weights_smooth, vertex_group_*: what changed (unmatched: vertices weights_mirror found no partner for); max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
+    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; unmatched?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
@@ -144,12 +146,16 @@ declare module "meshforge" {
     shape_keys?: { keys: { name: string; value: number; relative_to?: string; slider: [number, number]; mute?: true; max_offset: number; moved_vertices: number }[]; blend_max_offset: number; mirrored?: number; unmatched?: number };
     /** keyframe, sample_action, delete_action, import_gltf: the action (time and posed from sample_action; actions lists every action). */
     action?: { name: string; fps: number; duration: number; channels: number; keys: number; targets: string[]; time?: number; posed?: string[]; actions: string[] };
+    /** constraint_add, constraint_set, constraint_remove, query of an object: its rig constraints (order: names as they run; joints: world positions now; distance: what an ik misses its target by). */
+    constraints?: { skeleton: string; list: { name: string; joint: string; constraint: Constraint; distance?: number; iterations?: number }[]; order: string[]; joints: Record<string, Vec3>; objects?: string[] };
     /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
     hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
+    /** animal: triangles of the animal and of far_object, clips as the session names them (a file with one animal names them idle and walk), and the ground speed the walk is made for (null once the walk is changed or gone). */
+    creature?: { roles_version: string; species: string; spec_version: number; seed: number; skeleton: string; far_object: string; triangles: number; far_triangles: number; materials: number; texture_px: number; height_m: number; clips: string[]; walk_speed_mps: number | null };
     /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
     hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
     /** hair_fur: the shells object (and the fins object), the layers' alpha cutoffs, triangles [shells, fins], the materials (one per layer, then the fins') and the two textures. */
@@ -181,6 +187,19 @@ declare module "meshforge" {
     color: [number, number, number, number];
     metallic: number;
     roughness: number;
+    /** The whole glTF 2.0 material as exportGlb writes it (textures, alphaMode, doubleSided, emissiveFactor, extensions, ...); a texture's index is one of MeshData.textures. */
+    gltf: Record<string, any>;
+  }
+
+  /** An image file of a material. Its bytes are copied out of wasm once and shared by later meshData() calls: do not change or transfer them. */
+  export interface ImageFile {
+    /** Equal keys are equal files. */
+    key: string;
+    name: string;
+    mimeType: string | null;
+    /** The PNG, JPEG or WebP file; null for an image referenced by uri. */
+    bytes: Uint8Array | null;
+    uri: string | null;
   }
 
   /** Indexed triangles, ready for a THREE.BufferGeometry. */
@@ -188,12 +207,21 @@ declare module "meshforge" {
     positions: Float32Array;
     normals: Float32Array;
     uvs: Float32Array | null;
+    /** UV sets 1, 2, ... (glTF TEXCOORD_1, ...), usually none. */
+    extraUvs: Float32Array[];
+    /** Vertex colours, linear RGBA (glTF COLOR_0: they multiply the material's colour). */
+    colors: Float32Array | null;
+    /** Tangents x, y, z, w, when the export writes them. */
+    tangents: Float32Array | null;
     indices: Uint32Array;
     /** meshforge face id per triangle (index into it with a raycast's faceIndex). */
     triFaces: Uint32Array;
     /** start/count in index entries; material indexes `materials`. */
     groups: Array<{ start: number; count: number; material: number }>;
     materials: MaterialData[];
+    /** An index into images, and a glTF sampler. */
+    textures: Array<{ image: number; sampler: { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number } }>;
+    images: ImageFile[];
   }
 
   export interface ExportOptions {
@@ -248,10 +276,17 @@ declare module "meshforge" {
   export interface DecimateOptions { [key: string]: unknown }
 
   export interface ToThreeOptions {
-    /** Update this mesh in place (its old geometry and materials are disposed). */
+    /** Update this mesh in place (its old geometry and materials are disposed; textures the new ones share stay loaded). */
     mesh?: any;
-    /** Extra MeshStandardMaterial parameters for every material (e.g. {flatShading: true}). */
+    /** Extra material parameters for every material (e.g. {flatShading: true}). They win over the object's own: {map: null, vertexColors: false} draws plain colours. */
     material?: Record<string, unknown>;
+  }
+
+  /** What texturesReady() resolves to. */
+  export interface TexturesState {
+    /** Texture uses on the mesh's materials. */
+    loaded: number;
+    failed: Array<{ material: string; image: string; error: Error }>;
   }
 
   export interface WorkerApi {
@@ -262,6 +297,7 @@ declare module "meshforge" {
     decimate(glb: Uint8Array | ArrayBuffer, opts?: DecimateOptions): Promise<GlbReply>;
     schema(): Promise<any>;
     toThree: typeof toThree;
+    texturesReady: typeof texturesReady;
     terminate(): void;
   }
 
@@ -274,7 +310,7 @@ declare module "meshforge" {
     others?: { collider: number; error: MeshforgeError }[];
   }
 
-  /** The release version, e.g. "0.5.0" (null in a source checkout). */
+  /** The release version, e.g. "0.7.0" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from `src`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */
@@ -287,8 +323,10 @@ declare module "meshforge" {
   export function schema(): any;
   /** Bytes of wasm memory held: it grows and never shrinks; memory of freed sessions is reused. */
   export function memoryBytes(): number;
-  /** THREE.Mesh from meshData() (pass your THREE namespace). Throws invalid_argument without THREE or meshData. */
+  /** THREE.Mesh from meshData() (pass your THREE namespace), drawn as the exported glb: textures, cut-outs, vertex colours, double-sidedness. Returns at once; textures appear when decoded (texturesReady). Throws invalid_argument without THREE or meshData. */
   export function toThree(THREE: any, data: MeshData, opts?: ToThreeOptions): any;
+  /** Resolves when the textures of a mesh made by toThree() are decoded and on its materials. Never rejects. Await it before you clone the mesh's materials: a clone made earlier gets no textures, except the base colour picture of a cut-out or see-through material. */
+  export function texturesReady(mesh: any): Promise<TexturesState>;
   /** The same API in a module Worker, every call async. */
   export function worker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;
   /** Alias of worker(). */
@@ -731,6 +769,7 @@ declare module "meshforge" {
     schema: typeof schema;
     memoryBytes: typeof memoryBytes;
     toThree: typeof toThree;
+    texturesReady: typeof texturesReady;
     worker: typeof worker;
     createWorker: typeof createWorker;
     readonly info: BuildInfo | null;
@@ -776,7 +815,7 @@ declare module "meshforge" {
     /** circle: one polygon, or a centre vertex and a triangle fan. Default "ngon". */
     fill?: "ngon" | "triangle_fan";
   }
-  /** Removes an object from the session (undoable).
+  /** Removes an object and its transform and shape-key keys from the session (undoable).
    *  @example {"object":"box","op":"delete_object"} */
   export interface DeleteObjectCommand {
     op: "delete_object";
@@ -792,7 +831,7 @@ declare module "meshforge" {
     /** The new name: not empty, not taken by another object (object_exists). The same name is a no-op with a warning. */
     name: string;
   }
-  /** Hides an object from export_glb and export_stl, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.
+  /** Hides an object from the exports, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.
    *  @example {"hidden":true,"object":"cutter","op":"set_visibility"} */
   export interface SetVisibilityCommand {
     op: "set_visibility";
@@ -893,7 +932,7 @@ declare module "meshforge" {
     preserve_seams?: boolean;
   }
   /** Scales, then rotates (Euler degrees, X then Y then Z), then translates vertices about a pivot. Give at least one of translate, rotate_deg, scale.
-   *  @example {"object":"box","op":"transform","pivot":"origin","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
+   *  @example {"object":"box","op":"transform","rotate_deg":[0,45,0],"scale":[1,2,1],"target":"object"} */
   export interface TransformCommand {
     op: "transform";
     /** Object name. */
@@ -912,6 +951,15 @@ declare module "meshforge" {
     scale?: number | Vec3;
     /** Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point. Default "centroid". */
     pivot?: "centroid" | "bbox_center" | "origin" | Vec3;
+    /** Proportional editing: the vertices around come along, less the further away they are: a vertex of weight 0.5 gets half the translation, scale and angles (270 degrees turn it by 135, 360 by 180). */
+    proportional?: {
+        /** Distance from the moved vertices at which the influence reaches 0 (> 0). Default 1. */
+        radius?: number;
+        /** Shape of the influence. Default "smooth". */
+        falloff?: "smooth" | "sphere" | "root" | "inverse_square" | "sharp" | "linear" | "constant";
+        /** Measure along the surface; parts that are not joined to the moved vertices stay. Default false. */
+        connected?: boolean;
+      };
   }
   /** Rounds or chamfers edges (or cuts off vertices) into strips of segments faces with corner patches. Name the target with exactly one of edges, faces (their region's border), vertices or select; default: the current selection. Selects the new faces.
    *  @example {"object":"chest","op":"bevel","segments":3,"select":{"sharper_than_deg":30},"width":0.05} */
@@ -1231,7 +1279,7 @@ declare module "meshforge" {
     /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default ["bbox","closed"]). ["counts","tags"] checks every asset's parts in one call. */
     objects?: string | string[];
     /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. shading: {flat_faces, smooth_faces, sharp_edges, custom_normals, winding_conflicts, edges (sharp, vertex id pairs)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams" | "shading">;
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams" | "shading" | "transform">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */
@@ -1247,6 +1295,8 @@ declare module "meshforge" {
     data: string;
     /** Name of a single object, or prefix (name/node) for several. Default: the node names. */
     name?: string;
+    /** Keep the file's node tree: parents, empties, cameras, lights, shared meshes (as linked duplicates; editing one leaves the others) and instances. false: one plain mesh object per mesh node, in place. A flat file (every mesh node a root, no cameras, lights or instances) reads the same either way. Default true. */
+    keep_nodes?: boolean;
   }
   /** Imports Wavefront OBJ text given as base64, as one object (quads stay quads).
    *  @example {"data":"diAwIDAgMAp2IDEgMCAwCnYgMSAxIDAKdiAwIDEgMApmIDEgMiAzIDQK","name":"quad","op":"import_obj"} */
@@ -1281,6 +1331,8 @@ declare module "meshforge" {
     max_influences?: number;
     /** Also export hidden objects (set_visibility). Default false. */
     include_hidden?: boolean;
+    /** How scatter instances are written: nodes (one node per copy, read everywhere) or gpu (EXT_mesh_gpu_instancing: one node with a table, much smaller; needs a viewer with the extension, such as three.js). The mesh is stored once in both. nodes takes at most 65536 copies. Default "nodes". */
+    instancing?: "nodes" | "gpu";
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -1322,7 +1374,7 @@ declare module "meshforge" {
     /** Inset each face on its own instead of the faces as one region. Default false. */
     individual?: boolean;
   }
-  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); deterministic on every platform.
+  /** Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); the same seed gives the same shape on every run.
    *  @example {"noise":{"amplitude":0.08,"frequency":2,"octaves":3,"seed":7},"object":"rock","op":"displace"} */
   export interface DisplaceCommand {
     op: "displace";
@@ -1561,6 +1613,10 @@ declare module "meshforge" {
     scale?: number | Vec3;
     /** Pivot for scale and rotation. Default "centroid". */
     pivot?: "centroid" | "bbox_center" | "origin" | Vec3;
+    /** Share the source's mesh instead of copying it: stored once in memory and in glTF. Default false. */
+    linked?: boolean;
+    /** With linked: what a later edit of one of them does: all (every object sharing the mesh changes) or single_user (the edited one gets a mesh of its own). See set_linked_edit. Default "all". */
+    on_edit?: "all" | "single_user";
   }
   /** Merges two or more objects into one (parts stay separate shells and keep materials, UVs and attributes); the sources are removed unless keep_sources.
    *  @example {"name":"crates","objects":["crate","crate2"],"op":"join"} */
@@ -1800,21 +1856,70 @@ declare module "meshforge" {
     /** Close both ends with flat polygons. Default true. */
     caps?: boolean;
   }
-  /** A whole prop in one call: closed parts on y = 0 filling size, metre UVs; tree, rock vary with seed. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield faces +z. Part tags (new_tags; {"tag":"legs"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks.
+  /** A four-legged animal in one call, facing +z, standing on y = 0: one smooth skinned body with eyes, one 1024 px coat texture, a skeleton named by joint role (extras.role), clips idle and walk (made to move at creature.walk_speed_mps), and <name>_far (hidden, a quarter of the triangles, same texture and skeleton). Dials are 0..1 (0.5 = average); numbers out of range are clamped and named in warnings.
+   *  @example {"coat":"#3b2a22","ear_shape":"pointed","leg_length":0.3,"op":"animal","species":"dog"} */
+  export interface AnimalCommand {
+    op: "animal";
+    /** Object name. Default: the species, made unique. */
+    name?: string;
+    /** The look: 2 (since 0.8.0), or 1 for the animals of meshforge 0.7.0. Default 2. */
+    version?: number;
+    /** Which animal. Default "dog". */
+    species?: "dog" | "cat" | "fox";
+    /** Picks the coat pattern's variation. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Height at the withers, metres. Default: dog 0.55, cat 0.28, fox 0.38. Range >= 0.08, <= 3. */
+    height?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    leg_length?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    body_length?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    girth?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    chest_depth?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    neck_length?: number;
+    /** Dial, 0.5 = average. Default 0.5. Range >= 0, <= 1. */
+    muzzle_length?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.6, <= 1.6. */
+    head_size?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.7, <= 1.5. */
+    eye_size?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.5, <= 1.8. */
+    ear_size?: number;
+    /** Scale, 1 = unchanged. Default 1. Range >= 0.3, <= 1.8. */
+    tail_length?: number;
+    /** Default per species. */
+    ear_shape?: "pointed" | "round" | "floppy";
+    /** Amount, 0 = none. Default per species. Range >= 0, <= 1. */
+    tail_curl?: number;
+    /** Main colour, #rrggbb. Default per species. */
+    coat?: string;
+    /** Pattern colour, #rrggbb. Default by pattern: a darker coat for stripes, saddle and spots, else pale; per species in version 1. */
+    coat2?: string;
+    /** Coat pattern in coat2. Default: dog and fox belly, cat stripes. */
+    pattern?: "solid" | "belly" | "saddle" | "patches" | "spots" | "stripes" | "socks";
+    /** Amount, 0 = none. Default 1. Range >= 0, <= 1. */
+    pattern_amount?: number;
+    /** Iris, #rrggbb. */
+    eye_color?: string;
+  }
+  /** A whole textured prop in one call: closed parts on y = 0 filling size, metre UVs. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield, chest and stall face +z, boat bow +z. Part tags (new_tags; {"tag":"legs"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves/coconuts, rock rocks, treasure_chest body/lid/bands/lock, lantern frame/panes/candle/flame/handle, boat hull/gunwales/seats/oars, market_stall posts/counter/awning/goods, well stones/water/posts/windlass/bucket/roof.
    *  @example {"kind":"house","op":"asset","size":[6,5.5,5],"windows":2} */
   export interface AssetCommand {
     op: "asset";
     /** What to build. */
-    kind: "chair" | "table" | "stool" | "barrel" | "crate" | "house" | "fence" | "lamp_post" | "staircase" | "bridge" | "potion_bottle" | "sword" | "axe" | "shield" | "tree" | "rock";
+    kind: "chair" | "table" | "stool" | "barrel" | "crate" | "house" | "fence" | "lamp_post" | "staircase" | "bridge" | "potion_bottle" | "sword" | "axe" | "shield" | "tree" | "rock" | "treasure_chest" | "lantern" | "boat" | "market_stall" | "well";
     /** Object name. Default: the kind, made unique. */
     name?: string;
-    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8]. */
+    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [3.4,4,3.4] (cone [2,4,2], palm [3,4,3]), rock [1,0.6,0.8], treasure_chest [0.8,0.55,0.5], lantern [0.2,0.36,0.2], boat [1.3,0.65,3.2], market_stall [2.2,2.3,1.7], well [1.6,2.2,1.5]. */
     size?: Vec3;
     /** Where the base centre goes. Default [0,0,0]. */
     center?: Vec3;
     /** Turn about +Y, degrees. Default 0. */
     rotate_deg?: number;
-    /** barrel, table, stool, lamp_post, potion_bottle, sword, shield: steps around round parts (other kinds have none and reject it). Default 32. Range >= 6, <= 128. */
+    /** barrel, table, stool, lamp_post, potion_bottle, sword, shield, well: steps around round parts (other kinds have none and reject it). Default 32. Range >= 6, <= 128. */
     segments?: number;
     /** chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height. */
     seat_height?: number;
@@ -1822,8 +1927,8 @@ declare module "meshforge" {
     back?: boolean;
     /** chair: armrests (needs back). Default false. */
     arms?: boolean;
-    /** table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone: a pine). Defaults: table rect, stool round, shield round, tree round. */
-    shape?: "rect" | "round" | "heater" | "cone";
+    /** table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone (or pine): a pine; palm: a palm). Defaults: table rect, stool round, shield round, tree round. */
+    shape?: "rect" | "round" | "heater" | "cone" | "pine" | "palm";
     /** table: rails under a rect top. Default true. */
     apron?: boolean;
     /** barrel: metal hoops. Default 4. Range >= 0, <= 8. */
@@ -1860,12 +1965,49 @@ declare module "meshforge" {
     rails?: boolean;
     /** bridge: the deck's rise to the middle as a share of its height (0: flat). Default 0.4. Range >= 0, <= 0.8. */
     arch?: number;
-    /** tree: leaf clusters (round, each but the top one on a branch) or stacked cones (cone). Default 4. Range >= 1, <= 8. */
+    /** tree: leaf clusters (round, each but the top one on a branch) or tiers (cone); a palm has 3 + 2 crowns fronds. Default 4. Range >= 1, <= 8. */
     crowns?: number;
     /** rock: stones (1: a boulder; more: a pile). Default 1. Range >= 1, <= 6. */
     pieces?: number;
-    /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
+    /** tree, rock, market_stall, well: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
+    /** treasure_chest: degrees the lid is turned open (size is the closed chest's). Default 0. Range >= 0, <= 110. */
+    open?: number;
+    /** Textured materials (small images named asset_*, shared by every asset of the session); false: flat colours. Default true. */
+    textures?: boolean;
+    /** The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, axe, rock, boat and trees but the palm: decimate those. Default false. */
+    far?: boolean;
+  }
+  /** A ready-made vehicle, textured, standing on y = 0 and facing +z, as five objects: body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right. Left is +x. Each wheel is a child of the body with its origin at its hub: rotate it about x to roll, about y to steer (three.js: rotation.order = 'YXZ' for both). Materials: paint (its color is the vehicle's), glass, trim, lights. Body tags (new_tags; {"tag":"glass"}): body, roof, glass, window_trim, headlights, taillights, reflectors, grille, plates, mirrors, handles, wipers, aerial, exhaust, axles, wheel_wells, underside, roof_rack, spoiler, spare_wheel; wheel tags: tyre, rim, brake.
+   *  @example {"color":"blue","op":"vehicle","roof_rack":true,"style":"car"} */
+  export interface VehicleCommand {
+    op: "vehicle";
+    /** Which vehicle. Default "car". */
+    style?: "car";
+    /** Put before the objects' names: "taxi" gives taxi_body, taxi_wheel_front_left. Default: plain names. */
+    name?: string;
+    /** Paint: red, blue, white, green, orange, silver, yellow, teal, black, grey, brown, purple, pink, gold, beige, "#rrggbb", or linear [r,g,b] 0..1. Default: picked by seed (0: red). */
+    color?: string | Vec3;
+    /** Bumper to bumper in metres; width and height follow. Defaults: car 4.6. Range >= 0.05, <= 100. */
+    length?: number;
+    /** Where the middle of its place on the ground goes (within 500 lengths). Default [0,0,0]. */
+    center?: Vec3;
+    /** Wheel radius, a factor. Default 1. Range >= 0.75, <= 1.35. */
+    wheel_size?: number;
+    /** Height of the cabin above the doors' top, a factor. Default 1. Range >= 0.7, <= 1.4. */
+    cabin_height?: number;
+    /** Room under the body, a factor; wheel_size below 0.92 stops it at up to 0.82 (warned). Default 1. Range >= 0.7, <= 2.5. */
+    ride_height?: number;
+    /** Picks the wheel design and the default colour. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Rails and bars on the roof. Default false. */
+    roof_rack?: boolean;
+    /** A rear wing. Default false. */
+    spoiler?: boolean;
+    /** A fifth wheel, on the roof. Default false. */
+    spare_wheel?: boolean;
+    /** The version to show far away: a quarter of the triangles, same places and materials. Default false. */
+    far?: boolean;
   }
   /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
@@ -1954,6 +2096,81 @@ declare module "meshforge" {
     bevel_segments?: number;
     /** Straight pieces per curve of a loaded font's outlines. Default 8. Range >= 1, <= 64. */
     curve_segments?: number;
+    /** Set the text along this curve object (first spline): letters keep their shape and stand to the left of the curve's direction, front towards its up (+Z for a curve in the XY plane); align puts each line at the curve's start, middle or end; valign defaults to baseline. */
+    curve?: string;
+    /** With curve: move the text on along it (default 0). */
+    curve_offset?: number;
+  }
+  /** Adds a curve object made of bezier, poly and nurbs splines. It has no faces and is not exported: curve_to_mesh makes a mesh of it, a curve_deform modifier lays a mesh along it (and follows curve_edit live), create_text sets text on it. Returns curve {length, splines}.
+   *  @example {"name":"path","op":"curve_create","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5]],"radius":[1,0.6,0.2]}]} */
+  export interface CurveCreateCommand {
+    op: "curve_create";
+    /** The splines, each {points, type?, cyclic?, handles?, left?, right?, tilt_deg?, radius?, weights?, order?, endpoint?, resolution?}. */
+    splines: Array<{ points: Vec3[]; type?: "bezier" | "poly" | "nurbs"; cyclic?: boolean; handles?: HandleType | HandleType[]; handles_right?: HandleType | HandleType[]; left?: Vec3[]; right?: Vec3[]; tilt_deg?: number[]; radius?: number[]; weights?: number[]; order?: number; endpoint?: boolean; resolution?: number }>;
+    /** Object name (must be new). Default: curve, made unique. */
+    name?: string;
+    /** Segments per span of bezier and nurbs splines without their own. Default 12. Range >= 1, <= 1024. */
+    resolution?: number;
+    /** A 2D curve in the XY plane (z is ignored): curve_to_mesh fills its closed splines, loops inside loops are holes. Default false. */
+    flat?: boolean;
+    /** How its frame turns: minimum (least turning), z_up or y_up (up stays towards that axis: roads, ribbons). Default "minimum". */
+    twist?: "minimum" | "z_up" | "y_up";
+  }
+  /** Changes a curve object in place: points, whole splines, or settings. Modifiers that follow the curve update. Returns curve {length, splines}.
+   *  @example {"object":"path","op":"curve_edit","points":[{"index":1,"offset":[0,0.5,0]}]} */
+  export interface CurveEditCommand {
+    op: "curve_edit";
+    /** Curve object. */
+    object: string;
+    /** Replaces every spline (as in curve_create). */
+    splines?: Array<{ points: Vec3[]; type?: "bezier" | "poly" | "nurbs"; cyclic?: boolean; handles?: HandleType | HandleType[]; handles_right?: HandleType | HandleType[]; left?: Vec3[]; right?: Vec3[]; tilt_deg?: number[]; radius?: number[]; weights?: number[]; order?: number; endpoint?: boolean; resolution?: number }>;
+    /** The spline that points and the settings below apply to. Default: points on spline 0, settings on every spline. */
+    spline?: number;
+    /** Point changes, each {index, position | offset, left?, right?, handles?, handles_right?, tilt_deg?, radius?, weight?}. */
+    points?: Array<{ index: number; position?: Vec3; offset?: Vec3; left?: Vec3; right?: Vec3; handles?: HandleType; handles_right?: HandleType; tilt_deg?: number; radius?: number; weight?: number }>;
+    /** Join the end to the start. */
+    cyclic?: boolean;
+    /** nurbs: degree + 1. Range >= 2, <= 6. */
+    order?: number;
+    /** nurbs: start and end at the end points. */
+    endpoint?: boolean;
+    /** Segments per span. Range >= 1, <= 1024. */
+    resolution?: number;
+    /** Make it 2D, or 3D again. */
+    flat?: boolean;
+    /** minimum, z_up or y_up. */
+    twist?: "minimum" | "z_up" | "y_up";
+    /** Move every point, after the other changes. */
+    translate?: Vec3;
+  }
+  /** Adds a mesh made of a curve object: bevel_depth makes a round tube, extrude a ribbon, both a rounded slab, profile any cross-section; point radius, tilt and taper apply along it. Closed splines of a flat curve become filled plates (inner loops are holes), extruded along Z and bevelled outwards. Closed sections with caps give closed solids; a scale of 0 makes a tip. UVs run along the length. Faces are tagged side, cap, cap_start, cap_end, front, back, bevel. The curve stays; run it again after an edit.
+   *  @example {"bevel_depth":0.1,"name":"horn","object":"path","op":"curve_to_mesh"} */
+  export interface CurveToMeshCommand {
+    op: "curve_to_mesh";
+    /** Curve object. */
+    object: string;
+    /** Name of the mesh (must be new). Default: <object>_mesh, made unique. */
+    name?: string;
+    /** Radius of the round bevel. Default 0. Range >= 0, <= 1000000000. */
+    bevel_depth?: number;
+    /** Roundness: a tube has 2 x (bevel_resolution + 2) sides. Default 4. Range >= 0, <= 64. */
+    bevel_resolution?: number;
+    /** Half height along the curve's up (a filled plate is 2 x extrude thick). Default 0. Range >= 0, <= 1000000000. */
+    extrude?: number;
+    /** Filled plates: move the outline outwards (negative: inwards). Range >= -1000000000, <= 1000000000. */
+    offset?: number;
+    /** Closed cross-section [[right, up], ...] as seen looking along the curve, instead of bevel_depth and extrude. */
+    profile?: Array<[number, number]>;
+    /** A curve object as cross-section (x right, y up); its open splines make open strips. */
+    profile_object?: string;
+    /** A curve object whose height y, over its x extent, scales the section along the curve's length. */
+    taper?: string;
+    /** The taper replaces, multiplies or adds to the point radii. Default "override". */
+    taper_mode?: "override" | "multiply" | "add";
+    /** Close the ends of open splines. Default true. */
+    caps?: boolean;
+    /** Flat curves: sides to fill, both, front (+Z), back, or none (sweep closed splines instead). Default both. */
+    fill?: "both" | "front" | "back" | "none";
   }
   /** Loads a TrueType font (.ttf, or .otf with TrueType outlines; CFF outlines are refused) for create_text's font field. Fonts stay in the session (no undo step); at most 8 fonts of at most 32 MB each. Returns font {name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}.
    *  @example {"name":"sign","op":"load_font","path":"fonts/MyFont.ttf"} */
@@ -1979,17 +2196,17 @@ declare module "meshforge" {
     /** External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded. */
     uri?: string;
   }
-  /** Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).
+  /** Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble, bark, leather, ...) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).
    *  @example {"object":"box","op":"generate_texture","preset":"wood","seed":3,"size":1024,"uv_scale":[2,2]} */
   export interface GenerateTextureCommand {
     op: "generate_texture";
     /** Image name prefix (1..=64 bytes). Default: the preset name, or texture. */
     name?: string;
-    /** Built-in recipe: wood, stone, brick, metal, fabric, grass, dirt, rust, tiles or marble. Give preset or recipe. */
+    /** Built-in recipe: wood (planks), wood_grain (one board), stone, rock, brick, masonry, metal, iron, fabric, leather, grass, dirt, bark, leaves, rust, tiles, roof_tiles, marble, plaster or glass. Give preset or recipe. */
     preset?: string;
     /** A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md). */
     recipe?: Record<string, unknown>;
-    /** Texture side in texels. Default: the recipe's (presets: 1024). Range >= 1, <= 4096. */
+    /** Texture side in texels. Default: the recipe's (presets: 1024, the small ones for props 128 to 512). Range >= 1, <= 4096. */
     size?: number;
     /** Seed; same seed, same texels. Default: the recipe's. Range >= 0, <= 4294967295. */
     seed?: number;
@@ -2409,6 +2626,44 @@ declare module "meshforge" {
     /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
     select?: Selector;
   }
+  /** Changes weights by a curve (Blender's Levels, Invert, Quantize), in this order: (weight + offset) x gain clamped to 0..1, invert, round to steps. Every joint's existing weights, or one group (a joint, where a vertex without it counts 0, or a weight layer). Weights at 0 are removed. Returns weights like weights_normalize.
+   *  @example {"gain":2,"group":"mask","object":"body","offset":-0.25,"op":"weights_adjust"} */
+  export interface WeightsAdjustCommand {
+    op: "weights_adjust";
+    /** The object. */
+    object: string;
+    /** Only this group (a joint or a weight layer). Default: every joint. */
+    group?: string;
+    /** Levels: added first. Default 0. Range >= -1, <= 1. */
+    offset?: number;
+    /** Levels: multiplies the sum. Default 1. Range >= 0, <= 1000. */
+    gain?: number;
+    /** 1 - weight; needs group. Default false. */
+    invert?: boolean;
+    /** Quantize: 1 gives 0 or 1, 4 gives 0, 0.25, ... 1. Range >= 1, <= 1000. */
+    steps?: number;
+    /** Scale each vertex's weights to sum to 1 afterwards. Default false. */
+    normalize?: boolean;
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+  }
+  /** Mirrors weights across the scene's plane axis = 0: each vertex takes the weights of the one at its mirrored position, left joints becoming right ones by name (arm_l / arm_r, hand.L, LeftArm). The sides swap, or from copies one side to the other. Every joint, or one weight layer. Vertices without a partner stay (unmatched, warned). Returns weights like weights_normalize.
+   *  @example {"from":"positive","object":"body","op":"weights_mirror"} */
+  export interface WeightsMirrorCommand {
+    op: "weights_mirror";
+    /** The object. */
+    object: string;
+    /** The mirror plane's normal. Default "x". */
+    axis?: "x" | "y" | "z";
+    /** Copy this side to the other (vertices on the plane become symmetric). Default: the sides swap. */
+    from?: "positive" | "negative";
+    /** Only this weight layer. Default: every joint. */
+    group?: string;
+    /** How far off its mirrored position a vertex may be. Default 0.0001. Range > 0, <= 1. */
+    tolerance?: number;
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+  }
   /** Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 only where the neighbours' do too (one group: normalize after). Over 8 joints: every joint keeps its 8 largest; one group does not enter that vertex (capped, last pass, warned). Returns weights like weights_normalize.
    *  @example {"factor":0.5,"object":"body","op":"weights_smooth","repeat":3} */
   export interface WeightsSmoothCommand {
@@ -2582,7 +2837,7 @@ declare module "meshforge" {
     joints?: Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>;
     /** Shape key -> weight. */
     shape_keys?: Record<string, number>;
-    /** The object's transform on top of its mesh. */
+    /** The object's transform on top of its mesh, about its own origin and axes (the scene's, when it has no transform of its own; see set_origin). Set by its first key; it moves with the object. */
     transform?: {
         /** [x, y, z]. */
         translation?: Vec3;
@@ -2613,6 +2868,76 @@ declare module "meshforge" {
     op: "delete_action";
     /** Action name. */
     action: string;
+  }
+  /** Constrains a joint, live on top of the pose. constraint.type: ik (joint reaches target; chain_length joints above turn, default 2; pole, limits, max_stretch), copy_location / copy_rotation / copy_scale / copy_transforms (axes, invert, offset, mix), limit_location / limit_rotation / limit_scale (x, y, z: [min,max]), damped_track, track_to, stretch_to (track_axis), child_of. target: a joint or [x,y,z]; or target_object. All: influence 0..1, mute; copy and limit: space world|pose|local. --long lists every key. Loops are refused. glTF has none: constraint_bake before export. Returns constraints {skeleton, list, order, joints (positions now)}.
+   *  @example {"constraint":{"chain_length":2,"target":[0.4,1.2,0.3],"type":"ik"},"joint":"hand","object":"arm","op":"constraint_add"} */
+  export interface ConstraintAddCommand {
+    op: "constraint_add";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Every object bound to this skeleton (a body and its clothes). */
+    skeleton?: string;
+    /** The joint it moves; for ik the one that reaches the target (the hand, not the forearm). */
+    joint: string;
+    /** Type and settings, e.g. {"type":"ik","target":"hand_ctrl","chain_length":2,"pole":[0,1,-1]}. */
+    constraint: Constraint;
+    /** Default: <type>_<joint>, made unique. */
+    name?: string;
+    /** Place in the object's list (a joint's constraints run in list order). Default: last. Range >= 0. */
+    index?: number;
+  }
+  /** Changes settings of a constraint (set: only the keys given; the type stays), renames it or moves it in the list. Returns constraints.
+   *  @example {"name":"ik_hand","object":"arm","op":"constraint_set","set":{"influence":0.5}} */
+  export interface ConstraintSetCommand {
+    op: "constraint_set";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Every object bound to this skeleton that has the constraint. */
+    skeleton?: string;
+    /** The constraint. */
+    name: string;
+    /** Settings to change, e.g. {"influence":0.5} or {"mute":true}. */
+    set?: Partial<Constraint>;
+    /** New name. */
+    rename?: string;
+    /** New place in the list. Range >= 0. */
+    index?: number;
+  }
+  /** Removes a constraint (name) or every one (all); the joints go back to the pose. Returns constraints.
+   *  @example {"name":"ik_hand","object":"arm","op":"constraint_remove"} */
+  export interface ConstraintRemoveCommand {
+    op: "constraint_remove";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Every object bound to this skeleton. */
+    skeleton?: string;
+    /** The constraint. */
+    name?: string;
+    /** Remove every constraint. Default false. */
+    all?: boolean;
+  }
+  /** Samples the constrained joints every step frames from start to end into a new keyframed action (linear joint channels), so the motion exports to glTF without constraints. from: the action they run on (its joints, object targets and own transform are sampled; its other channels are copied); without it the pose now is baked. Returns action.
+   *  @example {"action":"reach_baked","from":"reach","object":"arm","op":"constraint_bake","remove":true} */
+  export interface ConstraintBakeCommand {
+    op: "constraint_bake";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Objects bound to this skeleton (the first with constraints is baked). */
+    skeleton?: string;
+    /** Action to write: a new name, or from's to replace it. */
+    action: string;
+    /** Source action. Default: the pose now. */
+    from?: string;
+    /** First frame. Default 0. */
+    start?: number;
+    /** Last frame (always keyed). Default: from's last key. */
+    end?: number;
+    /** Frames between keys. Default 1. */
+    step?: number;
+    /** Default: from's, else 24. Range >= 0, <= 1000. */
+    fps?: number;
+    /** Take the constraints off afterwards, so sampling the action does not apply them twice. Default false. */
+    remove?: boolean;
   }
   /** Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
@@ -3269,7 +3594,7 @@ declare module "meshforge" {
     /** Vertices this close to the plane count as on it (not split around). Default 0.0001. Range >= 0, <= 1000000000. */
     threshold?: number;
   }
-  /** Joins two open boundary loops (or the holes left by deleting two face regions, given as faces) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.
+  /** Joins two open boundary loops, the holes left by deleting two face regions (faces), or two open runs of border edges (chains) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first; equal loops get quads paired at the closest rotation, others triangles. cuts adds rings, which interpolation curves and profile bulges; merge welds the loops instead. Selects the band.
    *  @example {"cuts":3,"object":"sleeve","op":"bridge"} */
   export interface BridgeCommand {
     op: "bridge";
@@ -3279,10 +3604,24 @@ declare module "meshforge" {
     loops?: [number, number];
     /** Instead of loops: faces forming two regions, deleted and their holes bridged (a tunnel through a box). */
     faces?: number[];
-    /** Rings added between the loops (equal vertex counts only). Default 0. Range >= 0, <= 64. */
+    /** Instead of loops: two open runs of border edges, each as its two end vertices, or more in order to say which way round. */
+    chains?: [number[], number[]];
+    /** Rings added between the loops. Default 0. Range >= 0, <= 64. */
     cuts?: number;
-    /** Extra rotation of the pairing, in vertices (fixes a twisted band). */
+    /** Extra rotation of the pairing, in vertices (fixes a twisted band; equal loops only). */
     twist?: number;
+    /** Path of the cut rings: straight; path leaves each loop along its axis (an elbow between pipes); surface goes on along the faces beside the loops. Default "linear". */
+    interpolation?: "linear" | "path" | "surface";
+    /** How far path and surface curves swing out (1: circular arcs where they fit, 0: straight). Default 1. Range >= 0, <= 100. */
+    smoothness?: number;
+    /** Grows the cut rings by this share of their size in the middle; below 0 pinches them. Default 0. Range >= -100, <= 100. */
+    profile?: number;
+    /** How profile rises from the loops to the middle. Default "smooth". */
+    profile_shape?: "smooth" | "sphere" | "root" | "inverse_square" | "sharp" | "linear" | "constant";
+    /** Weld the two loops (equal vertex counts) instead of adding faces. Default false. */
+    merge?: boolean;
+    /** With merge: where the welded vertices go, 0 the first loop, 1 the second. Default 0.5. Range >= 0, <= 1. */
+    merge_at?: number;
   }
   /** Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, triangles (beauty: even shapes; loops inside other loops stay holes) or a fan around a new centre vertex. Corners take the UVs of the faces around. Selects the new faces.
    *  @example {"loops":[0],"mode":"triangles","object":"pot","op":"fill"} */
@@ -3310,7 +3649,7 @@ declare module "meshforge" {
     /** Shifts where the first side starts, in vertices. Default 0. */
     offset?: number;
   }
-  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.
+  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines; on an open border the border then runs past it). Selects the merged faces.
    *  @example {"faces":[0,1,2,3],"object":"floor","op":"dissolve"} */
   export interface DissolveCommand {
     op: "dissolve";
@@ -3331,6 +3670,50 @@ declare module "meshforge" {
     object: string;
     /** Faces meeting at less than this merge; vertices within it of a straight line go. Default 5. Range >= 0, <= 180. */
     angle_deg?: number;
+    /** Borders to keep: between materials, seams, sharp edges (and flat-shaded faces), UV islands. normal is accepted and always holds. */
+    delimit?: Array<"normal" | "material" | "seam" | "sharp" | "uv">;
+  }
+  /** Slides an edge loop or chain along the edges beside it without changing the topology (Blender's Edge Slide): factor 0.5 goes half way to the neighbour loop, -0.5 half way to the other. UVs, colours, weights and shape keys stay in place on the surface.
+   *  @example {"edges":[[8,9],[9,10]],"factor":0.4,"object":"arm","op":"edge_slide","toward":[0,1,0]} */
+  export interface EdgeSlideCommand {
+    op: "edge_slide";
+    /** Object name. */
+    object: string;
+    /** Edges as vertex-id pairs, forming chains or loops (at most two at a vertex). Default: the selection's (a face selection's border). */
+    edges?: Array<[number, number]>;
+    /** How far: 1 onto the neighbour loop on the positive side, -1 onto the one on the other side. Range >= -1000, <= 1000. */
+    factor: number;
+    /** The positive side is the one towards this direction. Default: left of the first edge, seen from outside. */
+    toward?: Vec3;
+    /** Keep one distance to the positive neighbour loop, so the chain takes its shape (the first edge's first vertex sets the distance). Default false. */
+    even?: boolean;
+    /** With even: follow the negative neighbour loop. Default false. */
+    flipped?: boolean;
+    /** Stop at the neighbours; false slides past them. Default true. */
+    clamp?: boolean;
+    /** Keep UVs, colours, weights and shape keys where they are on the surface. Default true. */
+    correct_uv?: boolean;
+  }
+  /** Slides vertices along one of their edges (Blender's Vertex Slide). Name the edges with toward (each vertex takes its edge pointing most that way) or as [vertex, end] pairs. UVs and other data stay in place on the surface.
+   *  @example {"factor":0.25,"object":"box","op":"vertex_slide","toward":[0,1,0],"vertices":[2]} */
+  export interface VertexSlideCommand {
+    op: "vertex_slide";
+    /** Object name. */
+    object: string;
+    /** Vertices to slide, with toward (default: the selection's). */
+    vertices?: number[];
+    /** Direction choosing each vertex's edge. */
+    toward?: Vec3;
+    /** Instead of vertices and toward: [vertex, end] pairs. */
+    edges?: Array<[number, number]>;
+    /** How far along the edge: 0.5 half way, 1 its other end. Range >= -1000, <= 1000. */
+    factor: number;
+    /** Move all the same distance: factor times the first vertex's edge length. Default false. */
+    even?: boolean;
+    /** Stay on the edges; false slides past either end. Default true. */
+    clamp?: boolean;
+    /** As in edge_slide. Default true. */
+    correct_uv?: boolean;
   }
   /** Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.
    *  @example {"object":"box","op":"shade_smooth"} */
@@ -3605,6 +3988,253 @@ declare module "meshforge" {
     /** Steps per turn (at most 4096 in all). Default 12. Range >= 1, <= 4096. */
     steps?: number;
   }
+  /** Makes objects children of another object (mesh, empty, camera or light): they follow its transforms, and export_glb writes them under its node. Cycles are refused.
+   *  @example {"objects":["wheel_l","wheel_r"],"op":"parent","to":"cart"} */
+  export interface ParentCommand {
+    op: "parent";
+    /** Child object(s). */
+    objects: string | string[];
+    /** The parent object. */
+    to: string;
+    /** true: the children stay where they are. false: their transform is read in the parent's space instead, so they move. Default true. */
+    keep_world?: boolean;
+  }
+  /** Clears the parent of objects.
+   *  @example {"objects":"wheel_l","op":"unparent"} */
+  export interface UnparentCommand {
+    op: "unparent";
+    /** Child object(s). */
+    objects: string | string[];
+    /** true: they stay where they are. false: their local transform becomes the scene one, so they move. Default true. */
+    keep_world?: boolean;
+  }
+  /** Adds an empty: a named transform without geometry, to group and pivot other objects (parent them to it).
+   *  @example {"name":"cart","op":"add_empty","translate":[0,0.5,0]} */
+  export interface AddEmptyCommand {
+    op: "add_empty";
+    /** New object name. Default: empty, made unique. */
+    name?: string;
+    /** Position. Default [0,0,0]. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. Default [0,0,0]. */
+    rotate_deg?: Vec3;
+    /** Scale. Default 1. */
+    scale?: number | Vec3;
+    /** Parent object; the transform is then relative to it. */
+    parent?: string;
+  }
+  /** Sets an object's transform; its geometry, its children and the skeletons of skinned ones move with it. Parts left out keep their value. (transform moves by an amount; this sets the result.) query include ["transform"] reads it.
+   *  @example {"object":"cart","op":"set_transform","rotate_deg":[0,90,0],"translate":[2,0,0]} */
+  export interface SetTransformCommand {
+    op: "set_transform";
+    /** Object name. */
+    object: string;
+    /** Position. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. */
+    rotate_deg?: Vec3;
+    /** Scale (not 0). */
+    scale?: number | Vec3;
+    /** Rotation as a quaternion, instead of rotate_deg. */
+    quaternion?: [number, number, number, number];
+    /** local: relative to the parent (the scene without one); world: in the scene. Default "local". */
+    space?: "local" | "world";
+  }
+  /** Moves an object's origin (the zero of its transform and its glTF node) without moving its geometry or its children.
+   *  @example {"object":"box","op":"set_origin","to":"bottom"} */
+  export interface SetOriginCommand {
+    op: "set_origin";
+    /** Object name. */
+    object: string;
+    /** A point in the scene, or centroid (mean of the vertices), bbox_center, bottom (centre of the box's underside) or world (0, 0, 0). */
+    to: "centroid" | "bbox_center" | "bottom" | "world" | Vec3;
+    /** Also set the rotation and scale to none, keeping the geometry in place (Blender's apply rotation and scale). Default false. */
+    reset_axes?: boolean;
+  }
+  /** Puts objects in a named collection, or takes them out. An object can be in several; a collection exists while it has objects. Kept in glTF node extras.
+   *  @example {"name":"props","objects":["box","tri"],"op":"collection"} */
+  export interface CollectionCommand {
+    op: "collection";
+    /** Collection name. */
+    name: string;
+    /** Object(s); "*" for all. */
+    objects: string | string[];
+    /** add or remove. Default "add". */
+    action?: "add" | "remove";
+  }
+  /** Gives linked duplicates or scatter instances an ordinary mesh of their own (instances become one mesh with every copy).
+   *  @example {"objects":"rocks","op":"make_single_user"} */
+  export interface MakeSingleUserCommand {
+    op: "make_single_user";
+    /** Object(s); "*" for all. */
+    objects: string | string[];
+  }
+  /** Sets what an edit of a linked duplicate does, for every object that shares its mesh.
+   *  @example {"object":"chair.1","on_edit":"single_user","op":"set_linked_edit"} */
+  export interface SetLinkedEditCommand {
+    op: "set_linked_edit";
+    /** Any object that shares the mesh. */
+    object: string;
+    /** all: every object sharing the mesh changes; single_user: the edited one gets a mesh of its own. */
+    on_edit: "all" | "single_user";
+  }
+  /** Scatters copies of objects over a surface (like Blender's Distribute Points on Faces + Instance on Points): random by area, or Poisson-disk with min_distance; seeded and deterministic. The result is an object of instances whose mesh is stored once (one per source, name/source, with several), or one real mesh. Copies stand on their source's origin with +Y up (see set_origin). Returns instances, the number of copies.
+   *  @example {"density":4,"min_distance":0.3,"name":"plants","objects":["rock","bush"],"on":"ground","op":"scatter","scale":[0.7,1.2]} */
+  export interface ScatterCommand {
+    op: "scatter";
+    /** Object(s) to copy; with several, each point picks one. */
+    objects: string | string[];
+    /** Surface object. */
+    on: string;
+    /** Chance of each object, in order. Default: equal. */
+    weights?: number[];
+    /** Name of the result. Default: scatter, made unique. */
+    name?: string;
+    /** How many copies (before min_distance). Range >= 0, <= 4294967295. */
+    count?: number;
+    /** Copies per square unit of (masked) surface, instead of count. Range > 0. */
+    density?: number;
+    /** No two copies closer than this (Poisson-disk; fewer than count may remain). Alone, it fills the surface. Range >= 0, <= 1000000000. */
+    min_distance?: number;
+    /** Random seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Only on these faces of the surface. */
+    faces?: number[];
+    /** Only on faces carrying this tag (top, side, cap, ... or a user tag). */
+    tag?: string;
+    /** Only on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton. */
+    vertex_group?: string;
+    /** Turns each copy's +Y to the surface normal: 0 keeps it upright, 1 stands it on the surface. Default 1. Range >= 0, <= 1. */
+    align_normal?: number;
+    /** Random turn about the copy's own up axis, degrees [min, max]. Default [0,360]. */
+    spin_deg?: [number, number];
+    /** Random tilt away from the up axis, degrees [min, max]. Default [0,0]. */
+    tilt_deg?: [number, number];
+    /** Random uniform scale [min, max]. Default [1,1]. */
+    scale?: [number, number];
+    /** Moves each copy along its up axis (negative: sunk in). Default 0. */
+    offset?: number;
+    /** instances (stored once; export_glb writes plain nodes, or a table with instancing gpu) or mesh (one real mesh). Default "instances". */
+    output?: "instances" | "mesh";
+  }
+  /** Adds a camera or changes one (parts left out keep their value). It looks along its -Z axis; look_at aims it. Kept in glTF.
+   *  @example {"fov_deg":40,"look_at":[0,0.5,0],"name":"shot","op":"set_camera","translate":[3,2,4]} */
+  export interface SetCameraCommand {
+    op: "set_camera";
+    /** An existing camera is changed, a new name adds one. Default "camera". */
+    name?: string;
+    /** Projection. Default "perspective". */
+    projection?: "perspective" | "orthographic";
+    /** Perspective: vertical field of view, over 0 and under 180. Default 50. Range >= 0, <= 180. */
+    fov_deg?: number;
+    /** Orthographic: height of the view. Default 5. Range > 0. */
+    height?: number;
+    /** Width over height. Default: the viewer's (16:9 for orthographic). Range > 0. */
+    aspect?: number;
+    /** Near plane. Default 0.1. Range >= 0, <= 1000000000. */
+    near?: number;
+    /** Far plane, over near. Default 1000. Range > 0. */
+    far?: number;
+    /** Position in the scene. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. */
+    rotate_deg?: Vec3;
+    /** Point to look at, instead of rotate_deg. */
+    look_at?: Vec3;
+  }
+  /** Adds a light or changes one (parts left out keep their value). A sun or spot shines along its -Z axis; look_at aims it. Written to glTF as KHR_lights_punctual.
+   *  @example {"intensity":300,"kind":"spot","look_at":[0,0,0],"name":"lamp","op":"set_light","translate":[0,3,0]} */
+  export interface SetLightCommand {
+    op: "set_light";
+    /** An existing light is changed, a new name adds one. Default "light". */
+    name?: string;
+    /** sun (parallel), point or spot. Default "point". */
+    kind?: "sun" | "point" | "spot";
+    /** Linear RGB, 0 to 1. Default [1,1,1]. Range >= 0, <= 1. */
+    color?: Vec3;
+    /** sun: lux (default 3); point and spot: candela (default 100). Range >= 0, <= 1000000000. */
+    intensity?: number;
+    /** point, spot: distance where the light ends. Default: no end. Range > 0. */
+    range?: number;
+    /** spot: full cone angle, over 0 up to 180. Default 45. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** spot: soft part of the cone, 0 (hard edge) to 1. Default 0.15. Range >= 0, <= 1. */
+    blend?: number;
+    /** Position in the scene. */
+    translate?: Vec3;
+    /** Rotation, Euler degrees X then Y then Z. */
+    rotate_deg?: Vec3;
+    /** Point to shine at, instead of rotate_deg. */
+    look_at?: Vec3;
+  }
+  /** Exports objects (default all) as Wavefront OBJ, polygons kept, with UVs, normals and face tags as groups; returned base64 in file_base64 (size in file_bytes), and the material library in mtl_base64 when a face has a material (save it as mtl_name beside the OBJ).
+   *  @example {"objects":["box"],"op":"export_obj","path":"out/box.obj"} */
+  export interface ExportObjCommand {
+    op: "export_obj";
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Normals written, as in export_glb. Default "object". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
+    /** auto (and object, for objects without shading): the hard-edge angle. Default 30. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Write Z-up: (x, y, z) -> (x, -z, y). Default false. */
+    z_up?: boolean;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the OBJ there and the MTL beside it (and drops the base64). */
+    path?: string;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
+  }
+  /** Exports objects (default all) as one PLY, polygons kept, with normals, UVs and vertex colours; returned base64 in file_base64, size in file_bytes.
+   *  @example {"format":"ascii","objects":["box"],"op":"export_ply","path":"out/box.ply"} */
+  export interface ExportPlyCommand {
+    op: "export_ply";
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Normals written, as in export_glb. Default "object". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
+    /** auto (and object, for objects without shading): the hard-edge angle. Default 30. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** binary (little-endian) or ascii. Default "binary". */
+    format?: "binary" | "ascii";
+    /** Write Z-up: (x, y, z) -> (x, -z, y). Default false. */
+    z_up?: boolean;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the file there (and drops the base64). */
+    path?: string;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
+  }
+  /** Imports a PLY file (ASCII or binary of either byte order) given as base64: one object with its normals, UVs and vertex colours.
+   *  @example {"data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan","op":"import_ply"} */
+  export interface ImportPlyCommand {
+    op: "import_ply";
+    /** The file bytes. */
+    data: string;
+    /** Object name. Default: ply, made unique. */
+    name?: string;
+    /** The file is Z-up (Blender's default for PLY). Default false. */
+    z_up?: boolean;
+  }
+  /** Exports objects (default all) as a 3MF package for 3D printing: Z-up millimetres, one 3MF object each, base colours; returned base64 in file_base64, size in file_bytes. Warns about meshes that are not closed.
+   *  @example {"mm_per_unit":10,"objects":["box"],"op":"export_3mf","path":"out/box.3mf"} */
+  export interface Export3mfCommand {
+    op: "export_3mf";
+    /** Object names. Default: all objects. Hidden objects (set_visibility) are left out. */
+    objects?: string[];
+    /** Export the meshes with their modifier stacks evaluated (false: the cage meshes). Default true. */
+    apply_modifiers?: boolean;
+    /** Millimetres per scene unit (1000: 1 unit is 1 metre). Default 1000. Range > 0. */
+    mm_per_unit?: number;
+    /** Where to write the file. The core echoes it; the meshforge CLI writes the file there (and drops the base64). */
+    path?: string;
+    /** Also export hidden objects (set_visibility). Default false. */
+    include_hidden?: boolean;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -3665,9 +4295,14 @@ declare module "meshforge" {
     | PipeCommand
     | RevolveCommand
     | LoftCommand
+    | AnimalCommand
     | AssetCommand
+    | VehicleCommand
     | GarmentCommand
     | CreateTextCommand
+    | CurveCreateCommand
+    | CurveEditCommand
+    | CurveToMeshCommand
     | LoadFontCommand
     | LoadImageCommand
     | GenerateTextureCommand
@@ -3690,6 +4325,8 @@ declare module "meshforge" {
     | WeightsNormalizeCommand
     | WeightsLimitCommand
     | WeightsCleanCommand
+    | WeightsAdjustCommand
+    | WeightsMirrorCommand
     | WeightsSmoothCommand
     | VertexGroupAddCommand
     | VertexGroupRenameCommand
@@ -3704,6 +4341,10 @@ declare module "meshforge" {
     | KeyframeCommand
     | SampleActionCommand
     | DeleteActionCommand
+    | ConstraintAddCommand
+    | ConstraintSetCommand
+    | ConstraintRemoveCommand
+    | ConstraintBakeCommand
     | ClothSimulateCommand
     | HairGenerateCommand
     | HairInterpolateCommand
@@ -3724,6 +4365,8 @@ declare module "meshforge" {
     | GridFillCommand
     | DissolveCommand
     | LimitedDissolveCommand
+    | EdgeSlideCommand
+    | VertexSlideCommand
     | ShadeSmoothCommand
     | ShadeFlatCommand
     | ShadeAutoSmoothCommand
@@ -3740,7 +4383,22 @@ declare module "meshforge" {
     | SymmetrizeCommand
     | ConvexHullCommand
     | SpinCommand
-    | ScrewCommand;
+    | ScrewCommand
+    | ParentCommand
+    | UnparentCommand
+    | AddEmptyCommand
+    | SetTransformCommand
+    | SetOriginCommand
+    | CollectionCommand
+    | MakeSingleUserCommand
+    | SetLinkedEditCommand
+    | ScatterCommand
+    | SetCameraCommand
+    | SetLightCommand
+    | ExportObjCommand
+    | ExportPlyCommand
+    | ImportPlyCommand
+    | Export3mfCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
@@ -3981,6 +4639,22 @@ declare module "meshforge" {
     /** Scales the displacement. Default 1. */
     strength?: number;
   }
+  /** Lays the mesh along a curve object (Blender's Curve modifier): the coordinate along axis becomes distance on the curve's first spline, the others become offsets to its left and up. Follows curve_edit live. Give the mesh enough edge loops along axis to bend. */
+  export interface CurveDeformModifier {
+    type: "curve_deform";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Curve object (curve_create). */
+    curve: string;
+    /** Mesh axis that follows the curve; a minus sign runs it backwards. Default "x". */
+    axis?: "x" | "y" | "z" | "-x" | "-y" | "-z";
+    /** Multiply the coordinate by the curve's length; with bounds the mesh fills the whole curve. Default false. */
+    stretch?: boolean;
+    /** Measure from the mesh's own start instead of the scene's origin. Default false. */
+    bounds?: boolean;
+    /** Scale the offsets by the curve's point radii. Default true. */
+    radius?: boolean;
+  }
   /** A travelling wave along +Z (or the normals) from start, at frame time (Blender's Wave). */
   export interface WaveModifier {
     type: "wave";
@@ -4034,9 +4708,81 @@ declare module "meshforge" {
     | WireframeModifier
     | SimpleDeformModifier
     | LatticeModifier
+    | CurveDeformModifier
     | WaveModifier;
   /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */
   export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };
+  /** A constraint's settings. Every type takes influence and mute, plus the keys listed under types; another key is an error. */
+  export interface Constraint {
+    /** What it does (constraint_add needs it). */
+    type?: "copy_location" | "copy_rotation" | "copy_scale" | "copy_transforms" | "limit_location" | "limit_rotation" | "limit_scale" | "damped_track" | "track_to" | "stretch_to" | "child_of" | "ik";
+    /** A joint of the same skeleton, or a world point. */
+    target?: string | Vec3;
+    /** Instead of target: another object (the centre of its box, an empty's origin; with its rotation, scale and keyed transform). */
+    target_object?: string;
+    /** Rotation of a point target, degrees (X, then Y, then Z). */
+    target_euler?: Vec3;
+    /** 0 (no effect) to 1. Default 1. Range >= 0, <= 1. */
+    influence?: number;
+    /** Switched off. Default false. */
+    mute?: boolean;
+    /** Space the joint is written or limited in: world, pose (the skeleton's, before the object's transform), local (relative to bind under the posed parent). Default: world; limit_rotation and limit_scale local. */
+    space?: "world" | "pose" | "local";
+    /** Space the target is read in. Default: space. */
+    target_space?: "world" | "pose" | "local";
+    /** Axes copied. Default: all. */
+    axes?: Array<"x" | "y" | "z">;
+    /** Axes negated. Default: none. */
+    invert?: Array<"x" | "y" | "z">;
+    /** copy_location: add to the joint's own position; copy_scale: multiply its own scale. Default false. */
+    offset?: boolean;
+    /** copy_rotation, copy_transforms: replace; before (target * own, like a parent); after (own * target, like a child); add (Euler angles, rotation only). Default "replace". */
+    mix?: "replace" | "add" | "before" | "after";
+    /** copy_scale: exponent of the target's scale. Default 1. Range >= -100, <= 100. */
+    power?: number;
+    /** copy_scale: one factor of the same volume. Default false. */
+    uniform?: boolean;
+    /** limit_*: [min, max] on X (rotation: degrees). */
+    x?: [number, number];
+    /** limit_*: [min, max] on Y. */
+    y?: [number, number];
+    /** limit_*: [min, max] on Z. */
+    z?: [number, number];
+    /** damped_track, track_to, stretch_to: the joint's axis that points at the target. Default "y". */
+    track_axis?: "x" | "y" | "z" | "-x" | "-y" | "-z";
+    /** track_to: the joint's axis kept upright. Default "z". */
+    up_axis?: "x" | "y" | "z";
+    /** track_to: world direction of up. Default [0,1,0]. */
+    up?: Vec3;
+    /** stretch_to: distance at which nothing stretches. Default: joint to target in bind pose. */
+    rest_length?: number;
+    /** stretch_to: 1 keeps the volume (thins as it stretches), 0 keeps the width. Default 1. Range >= 0, <= 100. */
+    bulge?: number;
+    /** child_of: keep holds the joint where it is now; none applies the target's whole transform. Default "keep". */
+    inverse?: "keep" | "none";
+    /** child_of: follow the position. Default true. */
+    use_location?: boolean;
+    /** child_of: follow the rotation. Default true. */
+    use_rotation?: boolean;
+    /** child_of: follow the scale. Default true. */
+    use_scale?: boolean;
+    /** ik: joints above this one that turn; 0: all, up to the root. Default 2. Range >= 0. */
+    chain_length?: number;
+    /** ik: a joint or world point the chain bends towards (its first joint must have no limits). */
+    pole?: string | Vec3;
+    /** ik: instead of pole, an object. */
+    pole_object?: string;
+    /** ik: extra turn about the line from the first joint to the target, degrees. Default 0. */
+    pole_angle?: number;
+    /** ik: most solver steps (two free joints take none). Default 100. Range >= 1, <= 1000. */
+    iterations?: number;
+    /** ik: distance accepted. Default: 1e-5 of the chain's length. */
+    tolerance?: number;
+    /** ik: angle ranges of chain joints relative to bind, degrees. */
+    limits?: Record<string, { x?: [number, number]; y?: [number, number]; z?: [number, number] }>;
+    /** ik: how far the chain may lengthen (joints move apart) when the target is out of reach; not with limits. Default 1. Range >= 1, <= 1000000. */
+    max_stretch?: number;
+  }
   /** The value of select's "select": exactly one key plus that key's options. */
   export type Selector =
     /** Every face (or vertex, with domain). Must be true. */

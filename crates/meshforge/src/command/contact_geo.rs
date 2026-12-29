@@ -52,7 +52,8 @@ impl Geo {
         Self::from_parts(pos, tris, closed)
     }
 
-    fn from_parts(pos: Vec<Point3>, tris: Vec<[u32; 3]>, closed: bool) -> Option<Geo> {
+    /// A surface from its triangles; `closed`: no boundary edges.
+    pub fn from_parts(pos: Vec<Point3>, tris: Vec<[u32; 3]>, closed: bool) -> Option<Geo> {
         if tris.is_empty() {
             return None;
         }
@@ -87,6 +88,16 @@ impl Geo {
 
     pub fn p(&self, v: u32) -> V {
         d3(self.pos[v as usize])
+    }
+
+    /// Corners of every triangle.
+    pub fn triangles(&self) -> impl Iterator<Item = [V; 3]> + '_ {
+        (0..self.tris.len() as u32).map(|t| self.tri(t))
+    }
+
+    /// Every used vertex.
+    pub fn points(&self) -> impl Iterator<Item = V> + '_ {
+        self.verts.iter().map(|&v| self.p(v))
     }
 
     fn tri(&self, t: u32) -> [V; 3] {

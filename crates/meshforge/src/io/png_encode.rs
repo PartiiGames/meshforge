@@ -45,7 +45,7 @@ impl std::fmt::Display for PngEncodeError {
 
 impl std::error::Error for PngEncodeError {}
 
-fn crc32(data: &[&[u8]]) -> u32 {
+pub(crate) fn crc32(data: &[&[u8]]) -> u32 {
     let mut table = [0u32; 256];
     for (n, t) in table.iter_mut().enumerate() {
         let mut c = n as u32;
@@ -67,7 +67,7 @@ fn crc32(data: &[&[u8]]) -> u32 {
     c ^ 0xffff_ffff
 }
 
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+pub(crate) fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(data);
@@ -161,6 +161,57 @@ pub fn encode_depth(
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[depth, color.code(), 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
+    for part in z.chunks(IDAT_MAX) {
+        chunk(&mut out, b"IDAT", part);
+    }
+    chunk(&mut out, b"IEND", &[]);
+    Ok(out)
+}
+
+/// Encodes an 8-bit palette PNG: `index` holds `width * height` indices
+/// into `palette` (1..=256 RGBA colours; alpha is written only when one is
+/// not opaque).
+pub fn encode_indexed(
+    width: u32,
+    height: u32,
+    palette: &[[u8; 4]],
+    index: &[u8],
+) -> Result<Vec<u8>, PngEncodeError> {
+    if width == 0 || height == 0 || width > 1 << 16 || height > 1 << 16 {
+        return Err(PngEncodeError(format!(
+            "size {width}x{height} out of range 1..=65536"
+        )));
+    }
+    if !(1..=256).contains(&palette.len()) {
+        return Err(PngEncodeError(format!("{} palette colours, not 1..=256", palette.len())));
+    }
+    if Some(index.len()) != (width as usize).checked_mul(height as usize)
+        || index.iter().any(|&i| i as usize >= palette.len())
+    {
+        return Err(PngEncodeError(format!(
+            "{} indices for {width}x{height}, or one outside the palette",
+            index.len()
+        )));
+    }
+    let mut raw = Vec::with_capacity(index.len() + height as usize);
+    for r in index.chunks(width as usize) {
+        raw.push(0);
+        raw.extend_from_slice(r);
+    }
+    let z = zlib(&raw);
+    let mut out = Vec::with_capacity(z.len() + 1024);
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 3, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    let rgb: Vec<u8> = palette.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
+    chunk(&mut out, b"PLTE", &rgb);
+    if palette.iter().any(|c| c[3] != 255) {
+        let a: Vec<u8> = palette.iter().map(|c| c[3]).collect();
+        chunk(&mut out, b"tRNS", &a);
+    }
     for part in z.chunks(IDAT_MAX) {
         chunk(&mut out, b"IDAT", part);
     }

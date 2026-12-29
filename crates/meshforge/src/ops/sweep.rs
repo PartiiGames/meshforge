@@ -961,7 +961,7 @@ fn sweep_with(o: &SweepOptions, reference: bool) -> Result<SweepResult, SweepErr
 
 /// What closes the ends of an open sweep.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CapKind {
+pub(crate) enum CapKind {
     None,
     /// One n-gon per end.
     Solid,
@@ -973,12 +973,12 @@ enum CapKind {
 /// rows of `n` side quads (outer corners `[a, b, c, d]` = ring i point k,
 /// ring i point k+1, ring i+1 point k+1, ring i+1 point k; inner ones in the
 /// reverse order `[a, d, c, b]`), then the caps.
-struct Grid {
-    n: usize,
-    segs: usize,
-    loops: usize,
-    closed: bool,
-    caps: CapKind,
+pub(crate) struct Grid {
+    pub n: usize,
+    pub segs: usize,
+    pub loops: usize,
+    pub closed: bool,
+    pub caps: CapKind,
 }
 
 impl Grid {
@@ -1076,7 +1076,7 @@ impl Grid {
 /// soup (edges numbered in corner order, each vertex's fan walked from its
 /// first corner) with the edge pairing taken from [`Grid::partners`] instead
 /// of a sort, so the result is identical to [`reference_mesh`].
-fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]], g: &Grid) -> Mesh {
+pub(crate) fn grid_mesh(pos: Vec<Point3>, corners: &[u32], offsets: &[u32], uvs: &[[f32; 2]], g: &Grid) -> Mesh {
     let nc = corners.len();
     let nv = pos.len();
     let nf = offsets.len() - 1;

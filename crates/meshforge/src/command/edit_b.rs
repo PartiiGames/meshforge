@@ -106,7 +106,7 @@ impl Session {
                     limit: MAX_TRIANGULATE_WORK,
                     limit_kind: Some("triangulate_work".into()),
                     field: Some("faces".into()),
-                    hint: "a non-convex face has too many corners to clip in one call; split it first (knife or a dissolve that keeps fewer corners), or decimate".into(),
+                    hint: "a non-convex face has too many corners to clip in one call; split it first (bisect, once or more), or decimate".into(),
                 })
             }
             _ => Ok(()),
@@ -834,6 +834,7 @@ impl Session {
             o.shape_keys = src.shape_keys.clone();
             // A split hidden cutter is still a cutter: the pieces stay hidden.
             o.hidden = src.hidden;
+            self.copy_placement(&src, new);
             created.push(n);
         }
         let mut res = self.base_result(op, idx);

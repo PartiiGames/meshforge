@@ -3560,6 +3560,12 @@ import edit_b_bench  # noqa: E402
 OPS.update(edit_b_bench.OPS)
 GENERATORS.update(edit_b_bench.GENERATORS)
 
+# Wave-6 edit rows (bench-blender/edit_c_bench.py).
+import edit_c_bench  # noqa: E402
+
+OPS.update(edit_c_bench.OPS)
+GENERATORS.update(edit_c_bench.GENERATORS)
+
 # Modifier-stack rows (bench-blender/modstack_bench.py).
 import modstack_bench  # noqa: E402
 
@@ -3570,6 +3576,11 @@ GENERATORS.update(modstack_bench.GENERATORS)
 import modwrap_bench  # noqa: E402
 
 OPS.update(modwrap_bench.OPS)
+
+# Scatter, hierarchy and OBJ / PLY rows (bench-blender/sceneio_bench.py).
+import sceneio_bench  # noqa: E402
+
+OPS.update(sceneio_bench.OPS)
 
 # Voxel remesh, live decimate and skin rows (bench-blender/remesh_bench.py).
 import remesh_bench  # noqa: E402
@@ -3582,11 +3593,22 @@ import deform_bench  # noqa: E402
 OPS.update(deform_bench.OPS)
 GENERATORS.update(deform_bench.GENERATORS)
 
+# Curve rows (bench-blender/curve_bench.py).
+import curve_bench  # noqa: E402
+
+OPS.update(curve_bench.OPS)
+OPS["text_on_curve"] = {"default": curve_bench.text_on_curve_class()}
+
 # Weight editing rows (bench-blender/rig_weights_bench.py).
 import rig_weights_bench  # noqa: E402
 
 OPS.update(rig_weights_bench.OPS)
 GENERATORS.update(rig_weights_bench.GENERATORS)
+
+# Rig constraint rows (bench-blender/rig_constraints_bench.py).
+import rig_constraints_bench  # noqa: E402
+
+OPS.update(rig_constraints_bench.OPS)
 
 # Weld, Smooth and Cast modifier rows (bench-blender/mod_weld_bench.py).
 import mod_weld_bench  # noqa: E402
@@ -3753,6 +3775,21 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
         out_counts, extra = op.finish()
         if i >= warmup:
             times.append(dt)
+    zeros = []
+    if repeat and hasattr(op, "zero"):
+        # The same operator with (as good as) nothing to do, on the same
+        # mesh: what a call costs before its own work (README).
+        for i in range(warmup + repeat):
+            op.prepare_zero(i)
+            gc.collect()
+            gc.disable()
+            t = time.perf_counter()
+            op.zero()
+            dt = (time.perf_counter() - t) * 1000.0
+            gc.enable()
+            op.finish_zero()
+            if i >= warmup:
+                zeros.append(dt)
     if hasattr(op, "close"):
         op.close()
 
@@ -3771,6 +3808,8 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
         "times_ms": times,
     }
     res.update(summarize(times))
+    if zeros:
+        res["zero_effect"] = {"what": op.zero_what, "median_ms": statistics.median(zeros), "times_ms": zeros}
     if case.get("count_tolerance"):
         res["count_tolerance"] = case["count_tolerance"]
     exp = case.get("expect")

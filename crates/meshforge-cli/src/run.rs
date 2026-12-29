@@ -1,12 +1,15 @@
 //! `meshforge run`: load files into a command Session, apply JSON commands,
 //! write outputs.
 
-use crate::error::{read_file, read_file_max, write_file, write_file_with, CliError, CliResult};
+use crate::error::{
+    api_error, read_file, read_file_max, write_file, write_file_with, CliError, CliResult,
+};
 use crate::hints::{self, HintCtx};
 use crate::load;
 use crate::render;
 use crate::session_file::SessionFile;
 use crate::{b64, Out};
+use meshforge::command::hints::HintEnv;
 use meshforge::command::{Command, Session};
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -64,7 +67,7 @@ pub fn parse_json(text: &str, origin: &str) -> CliResult<Value> {
         let src_line = text.lines().nth(line.saturating_sub(1)).unwrap_or("");
         let (snippet, caret) = snippet(src_line, col);
         let msg = e.to_string();
-        let mut hint = String::from("commands must be one JSON object {\"op\":...} or an array of them");
+        let mut hint = String::from("commands must be one JSON object like {\"op\":\"query\"}, or an array of them");
         if msg.contains("trailing comma") {
             hint = "JSON does not allow a comma before ] or }; remove it".into();
         } else if src_line.contains('\'') {
@@ -106,7 +109,7 @@ fn inject_object(cmd: &mut Value, default: &str) -> bool {
     if map.contains_key("object") || !map.contains_key("op") {
         return false;
     }
-    match serde_json::from_value::<Command>(cmd.clone()) {
+    match Command::from_json(cmd) {
         Err(e) if e.to_string().contains("missing field `object`") => {
             cmd["object"] = json!(default);
             true
@@ -115,13 +118,16 @@ fn inject_object(cmd: &mut Value, default: &str) -> bool {
     }
 }
 
-/// Replaces `glb_base64` / `stl_base64` strings (they can be megabytes)
+/// Replaces `glb_base64` / `stl_base64` / `file_base64` strings (they can be megabytes)
 /// with a note.
 pub fn elide_base64(v: &mut Value) {
     match v {
         Value::Object(m) => {
             for (k, x) in m.iter_mut() {
-                if k == "glb_base64" || k == "stl_base64" {
+                if matches!(
+                    k.as_str(),
+                    "glb_base64" | "stl_base64" | "file_base64" | "mtl_base64"
+                ) {
                     if let Value::String(s) = x {
                         *s = format!(
                             "<elided {} base64 chars; give the export a \"path\", use --out FILE, or --keep-base64>",
@@ -312,7 +318,31 @@ pub fn summarize(r: &Value) -> String {
     out
 }
 
-fn apply_reply(session: &mut Session, cmds: &Value) -> CliResult<Value> {
+/// load_font / load_image "path": the CLI reads the file and sends its
+/// bytes as "data" (the library never touches the filesystem).
+pub fn inline_files(cmds: &mut [Value]) -> CliResult<()> {
+    for c in cmds.iter_mut() {
+        // Same size limits as the library (load_font 32 MB, load_image 64 MB).
+        let (what, max) = match c.get("op").and_then(Value::as_str) {
+            Some("load_font") => (
+                "load_font \"path\" must name a readable .ttf or .otf file",
+                32u64 << 20,
+            ),
+            Some("load_image") => (
+                "load_image \"path\" must name a readable .png, .jpg, .webp or .ktx2 file",
+                64u64 << 20,
+            ),
+            _ => continue,
+        };
+        if let Some(Value::String(p)) = c.as_object_mut().and_then(|o| o.remove("path")) {
+            let bytes = read_file_max(&p, max).map_err(|e| e.hint(format!("{what}, got '{p}'")))?;
+            c["data"] = json!(b64::encode(&bytes));
+        }
+    }
+    Ok(())
+}
+
+pub fn apply_reply(session: &mut Session, cmds: &Value) -> CliResult<Value> {
     serde_json::from_str(&session.apply_json(&cmds.to_string()))
         .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))
 }
@@ -413,35 +443,20 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
         }
     }
     // Objects already in the session (from --session) can also be the default.
-    let default_object = a.object.clone().or_else(|| match session.objects() {
-        [o] => Some(o.name.clone()),
-        _ => None,
+    // Empties, cameras, lights and curves around it do not count.
+    let default_object = a.object.clone().or_else(|| {
+        let mut own = session.objects().iter().filter(|o| !o.is_node_only() && o.curve().is_none());
+        match (own.next(), own.next(), session.objects()) {
+            (Some(o), None, _) | (None, None, [o]) => Some(o.name.clone()),
+            _ => None,
+        }
     });
     if let Some(d) = &default_object {
         for c in cmds.iter_mut() {
             inject_object(c, d);
         }
     }
-    // load_font / load_image "path": the CLI reads the file and sends its
-    // bytes as "data" (the library never touches the filesystem).
-    for c in cmds.iter_mut() {
-        // Same size limits as the library (load_font 32 MB, load_image 64 MB).
-        let (what, max) = match c.get("op").and_then(Value::as_str) {
-            Some("load_font") => (
-                "load_font \"path\" must name a readable .ttf or .otf file",
-                32u64 << 20,
-            ),
-            Some("load_image") => (
-                "load_image \"path\" must name a readable .png, .jpg, .webp or .ktx2 file",
-                64u64 << 20,
-            ),
-            _ => continue,
-        };
-        if let Some(Value::String(p)) = c.as_object_mut().and_then(|o| o.remove("path")) {
-            let bytes = read_file_max(&p, max).map_err(|e| e.hint(format!("{what}, got '{p}'")))?;
-            c["data"] = json!(b64::encode(&bytes));
-        }
-    }
+    inline_files(&mut cmds)?;
     // export_glb "path": the core echoes it in the result; the CLI writes the file.
     let mut paths: Vec<Option<String>> = vec![None; cmds.len()];
     for (i, c) in cmds.iter().enumerate() {
@@ -466,12 +481,12 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     } else {
         session.set_reply_mode(meshforge::command::ReplyMode::Brief);
     }
-    // The CLI writes export_glb's / export_stl's bytes itself, so it always asks for them
+    // The CLI writes the exports' bytes itself, so it always asks for them
     // (a brief line elides them); the base64 is dropped from the reply below.
     for c in cmds.iter_mut() {
         if matches!(
             c.get("op").and_then(Value::as_str),
-            Some("export_glb" | "export_stl")
+            Some("export_glb" | "export_stl" | "export_obj" | "export_ply" | "export_3mf")
         ) {
             if let Some(m) = c.as_object_mut() {
                 m.insert("reply".into(), json!("full"));
@@ -513,19 +528,25 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             _ => Vec::new(),
         };
         for (i, r) in results.into_iter().enumerate() {
-            let (kind, b64s) = match (
-                r.get("glb_base64").and_then(Value::as_str),
-                r.get("stl_base64").and_then(Value::as_str),
-            ) {
-                (Some(b), _) => ("glb", b.to_string()),
-                (None, Some(b)) => ("stl", b.to_string()),
-                _ => continue,
+            let Some((b64_key, bytes_key, path_key, b64s)) = [
+                ("glb_base64", "glb_bytes", "glb_path"),
+                ("stl_base64", "stl_bytes", "stl_path"),
+                ("file_base64", "file_bytes", "file_path"),
+            ]
+            .into_iter()
+            .find_map(|(k, b, p)| Some((k, b, p, r.get(k)?.as_str()?.to_string()))) else {
+                continue;
             };
-            let (b64_key, bytes_key, path_key) = if kind == "glb" {
-                ("glb_base64", "glb_bytes", "glb_path")
-            } else {
-                ("stl_base64", "stl_bytes", "stl_path")
-            };
+            // An OBJ's material library goes beside it.
+            let mtl = r
+                .get("mtl_base64")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let mtl_name = r
+                .get("mtl_name")
+                .and_then(Value::as_str)
+                .unwrap_or("model.mtl")
+                .to_string();
             // `paths` is per command; a collapsed brief batch drops lines,
             // so a kept line names its command in `index`.
             let i = r
@@ -540,10 +561,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             match path {
                 Some(p) if !a.dry_run => {
                     let bytes = b64::decode(&b64s).ok_or_else(|| {
-                        CliError::command(
-                            "internal",
-                            format!("export_{kind} returned invalid base64"),
-                        )
+                        CliError::command("internal", format!("invalid base64 in {b64_key}"))
                     })?;
                     write_file(&p, &bytes)?;
                     if let Some(m) = r.as_object_mut() {
@@ -551,11 +569,39 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                         m.insert(bytes_key.into(), json!(bytes.len()));
                         m.insert(path_key.into(), json!(p));
                     }
+                    if let Some(b) = mtl {
+                        let bytes = b64::decode(&b).ok_or_else(|| {
+                            CliError::command("internal", "invalid base64 in mtl_base64")
+                        })?;
+                        // The name the OBJ's mtllib line has.
+                        let lib = beside(&p, &mtl_name);
+                        let replaced = std::path::Path::new(&lib).exists();
+                        write_file(&lib, &bytes)?;
+                        if let Some(m) = r.as_object_mut() {
+                            if replaced {
+                                let w = format!("replaced {lib} (the material library of {p})");
+                                eprintln!("warning: {w}");
+                                if let Some(l) = m
+                                    .entry("warnings")
+                                    .or_insert_with(|| json!([]))
+                                    .as_array_mut()
+                                {
+                                    l.push(json!(w));
+                                }
+                            }
+                            m.remove("mtl_base64");
+                            m.insert("mtl_path".into(), json!(lib));
+                        }
+                        written.push(p);
+                        written.push(lib);
+                        continue;
+                    }
                     written.push(p);
                 }
                 Some(p) => {
                     if let Some(m) = r.as_object_mut() {
                         m.remove(b64_key);
+                        m.remove("mtl_base64");
                         m.insert(path_key.into(), json!(p));
                         m.insert("written".into(), json!(false));
                     }
@@ -610,15 +656,24 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             let lower = path.to_ascii_lowercase();
             let is_obj = lower.ends_with(".obj");
             let is_stl = lower.ends_with(".stl");
-            let (nbytes, stats) = if is_stl {
+            let api = [(".ply", "export_ply"), (".3mf", "export_3mf")]
+                .into_iter()
+                .find(|(e, _)| lower.ends_with(e))
+                .map(|x| x.1);
+            let (nbytes, stats) = if let Some(op) = api {
+                let (bytes, stats) = export_with(&mut session, op, "file_base64", json!({}))?;
+                write_file(path, &bytes)?;
+                (bytes.len(), stats)
+            } else if is_stl {
                 write_stl(&mut session, path)?
             } else {
                 let (bytes, stats) = if is_obj {
-                    let shown = session.objects().iter().filter(|o| !o.hidden).count();
+                    let shown = session.objects().iter().filter(|o| !o.hidden && o.curve().is_none()).count();
                     if shown == 0 && !session.objects().is_empty() {
+                        let what = if only_curves(&session) { "only curves" } else { "every object is hidden" };
                         return Err(CliError::command(
                             "export",
-                            format!("cannot write output: every object is hidden; nothing to write to {path}"),
+                            format!("cannot write output: {what}; nothing to write to {path}"),
                         )
                         .hint(no_output_hint(&session)));
                     }
@@ -627,13 +682,17 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                         "note: {path} holds {shown} objects; importing an OBJ gives one merged object"
                     );
                     }
-                    if session.objects().iter().any(|o| !o.hidden && !o.modifiers.is_empty()) {
+                    if session
+                        .objects()
+                        .iter()
+                        .any(|o| !o.hidden && !o.modifiers.is_empty())
+                    {
                         eprintln!(
                         "note: {path}: OBJ holds each object's own mesh (the cage); modifier stacks are not written (apply_modifier bakes them, or write .glb)"
                     );
                     }
                     let stats = session_stats(&mut session, true)?;
-                    (crate::objwrite::write_obj(&session).into_bytes(), stats)
+                    (crate::objwrite::write_obj(&session)?.into_bytes(), stats)
                 } else {
                     export_glb(&mut session)?
                 };
@@ -641,7 +700,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 (bytes.len(), stats)
             };
             eprintln!("wrote {path} ({nbytes} bytes)");
-            let (pk, bk) = if is_obj || is_stl {
+            let (pk, bk) = if is_obj || is_stl || api.is_some() {
                 ("out_path", "out_bytes")
             } else {
                 ("glb_path", "glb_bytes")
@@ -681,6 +740,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                     }
                 );
             }
+            for w in &png.warnings {
+                eprintln!("warning: {path}: {w}");
+            }
             let mut pv = json!({"path": path, "width": png.width, "height": png.height,
                 "shading": opts.shading.name(), "angle_deg": opts.shading.angle_deg(),
                 "highlight": opts.highlight, "wireframe": opts.wireframe,
@@ -688,6 +750,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 "style": opts.style.name()});
             if let Some(o) = pv.as_object_mut() {
                 o.extend(png.back_faces_json());
+                if !png.warnings.is_empty() {
+                    o.insert("warnings".into(), json!(png.warnings));
+                }
             }
             extra.insert("preview_path".into(), json!(path));
             extra.insert("preview".into(), pv);
@@ -755,15 +820,25 @@ fn join_strs(v: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// `name` in the directory of the file at `path`.
+fn beside(path: &str, name: &str) -> String {
+    let at = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    format!("{}{name}", &path[..at])
+}
+
 /// `run --out`: .glb (everything, triangles), .obj (polygons kept, no
-/// skin) or .stl (binary, triangles only).
+/// skin), .ply (polygons, colours), .3mf (printing) or .stl (binary,
+/// triangles only).
 pub fn check_out_path(p: &str) -> CliResult<()> {
     let l = p.to_ascii_lowercase();
-    if l.ends_with(".glb") || l.ends_with(".obj") || l.ends_with(".stl") {
+    if [".glb", ".obj", ".ply", ".3mf", ".stl"]
+        .iter()
+        .any(|e| l.ends_with(e))
+    {
         Ok(())
     } else {
         Err(CliError::usage(format!("--out '{p}': unsupported output type"))
-            .hint(format!("use .glb (binary glTF; triangles, skins), .obj (keeps quads for further editing) or .stl (binary STL for printing/CAD), e.g. --out {}.glb", load::stem(p))))
+            .hint(format!("use .glb (binary glTF; triangles, skins), .obj (keeps quads for further editing), .ply (quads and vertex colours), .3mf (3D printing) or .stl (binary STL for printing/CAD), e.g. --out {}.glb", load::stem(p))))
     }
 }
 
@@ -829,28 +904,67 @@ fn session_stats(session: &mut Session, cage: bool) -> CliResult<Value> {
 /// Exports every visible session object through the API's `export_glb` (default
 /// normals). Returns the bytes and the export's `stats`.
 pub fn export_glb(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
-    let reply: Value =
-        serde_json::from_str(&session.apply_json(r#"{"op":"export_glb","reply":"full"}"#))
-            .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
+    export_with(session, "export_glb", "glb_base64", json!({}))
+}
+
+/// One object as a binary glTF, hidden or not.
+pub fn export_object(session: &mut Session, name: &str) -> CliResult<Vec<u8>> {
+    let only = json!({"objects": [name], "include_hidden": true});
+    Ok(export_with(session, "export_glb", "glb_base64", only)?.0)
+}
+
+/// Runs export `op` with `fields`: the bytes under `key` and the stats.
+fn export_with(
+    session: &mut Session,
+    op: &str,
+    key: &str,
+    fields: Value,
+) -> CliResult<(Vec<u8>, Value)> {
+    let mut cmd = fields;
+    cmd["op"] = json!(op);
+    cmd["reply"] = json!("full");
+    let reply: Value = serde_json::from_str(&session.apply_json(&cmd.to_string()))
+        .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
     if reply["ok"] != json!(true) {
         let msg = reply["error"]["message"]
             .as_str()
             .unwrap_or("export failed")
             .to_string();
-        return Err(CliError::command("export", format!("cannot write output: {msg}"))
-            .hint(no_output_hint(session)));
+        if reply["error"]["code"] == "budget_exceeded" {
+            return Err(CliError::command(
+                "budget_exceeded",
+                format!("cannot write output: {msg}"),
+            )
+            .hint(
+                reply["error"]["hint"]
+                    .as_str()
+                    .unwrap_or("export fewer objects"),
+            ));
+        }
+        return Err(
+            CliError::command("export", format!("cannot write output: {msg}"))
+                .hint(no_output_hint(session)),
+        );
     }
-    let s = reply["result"]["glb_base64"].as_str().unwrap_or("");
+    let s = reply["result"][key].as_str().unwrap_or("");
     let bytes = b64::decode(s)
-        .ok_or_else(|| CliError::command("internal", "export_glb returned invalid base64"))?;
+        .ok_or_else(|| CliError::command("internal", format!("{op} returned invalid base64")))?;
     Ok((bytes, reply["result"]["stats"].clone()))
+}
+
+/// Every visible object is a curve, and there is one.
+fn only_curves(session: &Session) -> bool {
+    let mut shown = session.objects().iter().filter(|o| !o.hidden).peekable();
+    shown.peek().is_some() && shown.all(|o| o.curve().is_some())
 }
 
 /// Why `--out` has nothing to write: an empty session, or every object
 /// hidden (`set_visibility`).
 fn no_output_hint(session: &Session) -> String {
-    if !session.objects().is_empty() && session.objects().iter().all(|o| o.hidden) {
-        "every object is hidden (set_visibility); show one with {\"op\":\"set_visibility\",\"object\":NAME,\"hidden\":false}, or export them with {\"op\":\"export_glb\",\"include_hidden\":true,\"path\":...}".into()
+    if only_curves(session) {
+        "curves have no faces; {\"op\":\"curve_to_mesh\",\"object\":\"NAME\",\"bevel_depth\":0.05} makes a tube along one".into()
+    } else if !session.objects().is_empty() && session.objects().iter().all(|o| o.hidden) {
+        "every object is hidden (set_visibility); show one with {\"op\":\"set_visibility\",\"object\":\"NAME\",\"hidden\":false}, or export them with {\"op\":\"export_glb\",\"include_hidden\":true,\"path\":\"out.glb\"}".into()
     } else {
         "the session has no objects to export; load one with --in or create one with create_primitive".into()
     }
@@ -862,33 +976,58 @@ fn no_output_hint(session: &Session) -> String {
 /// holding the file (or its base64) in memory. Returns the bytes written
 /// and the stats.
 fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
-    if session.objects().iter().all(|o| o.hidden) {
-        // The API's error, with the hint for an empty or all-hidden session.
+    if session.objects().iter().all(|o| o.hidden || o.curve().is_some()) {
+        // The API's error, with the hint for a session with nothing to write.
         export_stl(session)?;
     }
-    let shown: Vec<&meshforge::command::SessionObject> =
-        session.objects().iter().filter(|o| !o.hidden).map(|o| &**o).collect();
+    let shown: Vec<&meshforge::command::SessionObject> = session
+        .objects()
+        .iter()
+        .filter(|o| !o.hidden && !o.is_node_only() && o.curve().is_none())
+        .map(|o| &**o)
+        .collect();
+    // Linked duplicates and instances: built from the mesh stored once.
+    let names: Vec<&str> = shown.iter().map(|o| o.name.as_str()).collect();
+    session
+        .check_copies("export_stl", &names)
+        .map_err(api_error)?;
+    let built: Vec<_> = shown
+        .iter()
+        .map(|o| o.world_mesh("export_stl", u64::MAX))
+        .collect::<Result<_, _>>()
+        .map_err(api_error)?;
     // The evaluated stacks read in place (no mesh built for them).
     let evaluated: Vec<Option<meshforge::modifiers::EvaluationView>> = shown
         .iter()
         .map(|o| (!o.modifiers.is_empty()).then(|| o.evaluated_view()))
         .collect();
-    let meshes: Vec<meshforge::MeshView> = shown
+    let meshes: Vec<meshforge::MeshView> = built
         .iter()
         .zip(&evaluated)
-        .map(|(o, e)| e.as_ref().map_or(meshforge::MeshView::of(&o.mesh), |v| v.mesh_view()))
+        .map(|(m, e)| {
+            e.as_ref()
+                .map_or(meshforge::MeshView::of(m), |v| v.mesh_view())
+        })
         .collect();
     let tops: Vec<&meshforge::Mesh> = meshes.iter().map(|v| v.topology()).collect();
     // Refuse before the output file is created (or truncated); same wording
     // as the API path's error.
     let n = meshforge::io::stl::stl_triangles_checked(&tops).map_err(|e| {
         let fix = match e {
-            meshforge::io::stl::StlError::TooLarge { .. } => "export fewer objects or decimate them",
+            meshforge::io::stl::StlError::TooLarge { .. } => {
+                "export fewer objects or decimate them"
+            }
             _ => "validate the objects (query with include [\"validate\"]) and rebuild the bad one",
         };
-        CliError::command("export", format!("cannot write output: export failed: {e}; {fix}")).hint(fix)
+        CliError::command(
+            "export",
+            format!("cannot write output: export failed: {e}; {fix}"),
+        )
+        .hint(fix)
     })?;
-    let nbytes = write_file_with(path, |f| meshforge::io::stl::export_stl_views_to(&meshes, false, f))?;
+    let nbytes = write_file_with(path, |f| {
+        meshforge::io::stl::export_stl_views_to(&meshes, false, f)
+    })?;
     let mut bbox: Option<meshforge::Aabb> = None;
     let mut vertices = 0;
     for m in &meshes {
@@ -916,24 +1055,16 @@ fn write_stl(session: &mut Session, path: &str) -> CliResult<(usize, Value)> {
 /// Exports every visible session object through the API's `export_stl`. Returns
 /// the bytes and the export's `stats`.
 pub fn export_stl(session: &mut Session) -> CliResult<(Vec<u8>, Value)> {
-    let reply: Value =
-        serde_json::from_str(&session.apply_json(r#"{"op":"export_stl","reply":"full"}"#))
-            .map_err(|e| CliError::command("internal", format!("unreadable API reply: {e}")))?;
-    if reply["ok"] != json!(true) {
-        let msg = reply["error"]["message"]
-            .as_str()
-            .unwrap_or("export failed")
-            .to_string();
-        return Err(CliError::command("export", format!("cannot write output: {msg}"))
-            .hint(no_output_hint(session)));
-    }
-    let s = reply["result"]["stl_base64"].as_str().unwrap_or("");
-    let bytes = b64::decode(s)
-        .ok_or_else(|| CliError::command("internal", "export_stl returned invalid base64"))?;
-    Ok((bytes, reply["result"]["stats"].clone()))
+    export_with(session, "export_stl", "stl_base64", json!({}))
 }
 
-fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool) -> CliError {
+pub fn api_failure(
+    reply: Value,
+    cmds: &Value,
+    lone: bool,
+    ctx: &dyn HintEnv,
+    full: bool,
+) -> CliError {
     let err = reply["error"].clone();
     let code = err["code"].as_str().unwrap_or("error").to_string();
     let api_msg = err["message"]

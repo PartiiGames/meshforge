@@ -24,8 +24,10 @@ pub mod builtin;
 pub mod fixture;
 pub mod font;
 pub(crate) mod geom;
+mod on_curve;
 
 pub use font::{Font, MAX_GLYPH_POINTS};
+pub use on_curve::{build_text_on_curve, CurveText};
 #[cfg(feature = "ttf")]
 pub use font::{FontError, TtfFont};
 
@@ -384,6 +386,17 @@ fn bevel_segments_for(inset: f64, wanted: u32) -> usize {
     segs
 }
 
+/// Where an outline point goes at inset `w`: a grid point again.
+#[inline]
+fn inset_point(p: &[f64; 2], miter: &[f64; 2], w: f64) -> [f64; 2] {
+    [(p[0] + miter[0] * w).round(), (p[1] + miter[1] * w).round()]
+}
+
+/// The bevel's inset in grid units of `scale`, before it is narrowed to fit.
+fn grid_inset(o: &TextOptions, scale: f64) -> f64 {
+    (o.bevel as f64).min(0.45 * o.depth as f64).max(0.0) / scale
+}
+
 /// The glyph's caps, loops and bevel insets; stops early (with a partial
 /// result) once `work` is spent.
 fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphGeom {
@@ -424,12 +437,7 @@ fn glyph_geom(src: &font::GlyphSrc, inset: f64, work: &mut geom::Work) -> GlyphG
                 s.loops.iter().zip(&s.miters).map(move |(l, m)| {
                     l.iter()
                         .zip(m)
-                        .map(|(p, d)| {
-                            [
-                                (p[0] + d[0] * w).round() as i64,
-                                (p[1] + d[1] * w).round() as i64,
-                            ]
-                        })
+                        .map(|(p, d)| inset_point(p, d, w).map(|x| x as i64))
                         .collect::<Vec<IP>>()
                 })
             })
@@ -698,8 +706,9 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
                 for (p, d) in l.iter().zip(m) {
                     // On the grid, as triangulated: unrounded points could
                     // flip a sliver cap triangle.
-                    let x = ox + (p[0] + d[0] * ins).round() * scale;
-                    let y = oy + (p[1] + d[1] * ins).round() * scale;
+                    let q = inset_point(p, d, ins);
+                    let x = ox + q[0] * scale;
+                    let y = oy + q[1] * scale;
                     s.pos.push([x as f32, y as f32, z as f32]);
                     xy.push([x, y]);
                 }
@@ -770,6 +779,21 @@ fn add_glyph_geom(s: &mut Soup, g: &GlyphGeom, ox: f64, oy: f64, scale: f64, o: 
 /// Fails only on a loaded font's outlines ([`TextError`]): too many points,
 /// too much work, or an outline that makes no valid mesh.
 pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild, TextError> {
+    build_placed(text, font, o, None)
+}
+
+/// Moves one glyph's vertices from the flat layout to their place; the
+/// number is the middle of the glyph's advance along the line.
+type Place<'a> = dyn Fn(&mut [Point3], f64) + 'a;
+
+/// [`build_text`]; `place` moves each glyph: called with the glyph's points
+/// and the x of its middle (half its advance, without the letter gap).
+fn build_placed(
+    text: &str,
+    font: &Font,
+    o: &TextOptions,
+    place: Option<&Place<'_>>,
+) -> Result<TextBuild, TextError> {
     let size = o.size as f64;
     let scale = size / font.grid_per_cap();
     let ls = o.letter_spacing as f64 * size;
@@ -782,7 +806,7 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
     } else {
         0.0
     };
-    let inset = (o.bevel as f64).min(0.45 * o.depth as f64).max(0.0) / scale;
+    let inset = grid_inset(o, scale);
     let mut missing: Vec<char> = Vec::new();
     // Each distinct character's outline, read once (None = not drawable),
     // its points charged to the call's allowance.
@@ -867,6 +891,7 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
             let mut fresh = Soup::default();
             let target = if o.per_glyph { &mut fresh } else { &mut one };
             let before = target.faces();
+            let first = target.pos.len();
             if cells {
                 let Some(rows) = builtin::glyph(c) else {
                     continue; // never laid out (has() checked)
@@ -902,6 +927,13 @@ pub fn build_text(text: &str, font: &Font, o: &TextOptions) -> Result<TextBuild,
             }
             if target.faces() == before {
                 continue; // a blank glyph (no outline)
+            }
+            if let Some(place) = place {
+                let adv = srcs
+                    .get(&c)
+                    .and_then(|s| s.as_ref())
+                    .map_or(0.0, |s| s.advance * scale - gap);
+                place(&mut target.pos[first..], x0 + pen + 0.5 * adv);
             }
             glyphs.push(GlyphInfo { ch: c, line: li });
             if o.per_glyph {

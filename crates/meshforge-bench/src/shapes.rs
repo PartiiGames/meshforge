@@ -196,13 +196,13 @@ fn font_path(p: &Value) -> Result<std::path::PathBuf, String> {
     Ok(root.join(p["font"].as_str().ok_or("op_params.font missing")?))
 }
 
-fn load_font(p: &Value) -> Result<Font, String> {
+pub fn load_font(p: &Value) -> Result<Font, String> {
     let path = font_path(p)?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Font::Ttf(TtfFont::parse(bytes).map_err(|e| e.to_string())?))
 }
 
-fn text_options(p: &Value, curve_segments: u32) -> TextOptions {
+pub fn text_options(p: &Value, curve_segments: u32) -> TextOptions {
     TextOptions {
         size: f(p, "cap_height", 1.0) as f32,
         depth: f(p, "depth", 0.2) as f32,

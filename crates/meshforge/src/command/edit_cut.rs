@@ -83,14 +83,27 @@ impl Session {
                     }
                     if r.unsplit_faces > 0 {
                         warnings.push(format!(
-                            "bisect: {} face(s) cross the plane but are too far from flat to split; they were left whole (or deleted with a cleared side)",
+                            "bisect: {} face(s) cross the plane but could not be split (too far from flat, or lying in the plane with threshold 0); they were left whole (or deleted with a cleared side)",
                             r.unsplit_faces
                         ));
                     }
-                    if r.unfilled_loops > 0 {
+                    if r.loops_into_holes > 0 {
                         warnings.push(format!(
-                            "bisect: {} cut loop(s) could not be filled (a loop touching itself, or a hole outside every outline); query validate shows the open boundary",
-                            r.unfilled_loops
+                            "bisect: {} cut loop(s) were left open because they run into a hole the object already had; fill the hole first, or close the loop with fill",
+                            r.loops_into_holes
+                        ));
+                    }
+                    if r.unchecked_caps > 0 {
+                        warnings.push(format!(
+                            "bisect: {} cap(s) could not be checked for folds (too many vertices, or edges too close together to tell); look at the cap if the object passes through itself there, and move a small object that is far from the origin nearer to it",
+                            r.unchecked_caps
+                        ));
+                    }
+                    let unfilled = r.unfilled_loops - r.loops_into_holes;
+                    if unfilled > 0 {
+                        warnings.push(format!(
+                            "bisect: {} cut loop(s) could not be filled without folds (the outline crosses itself or lies on top of itself within rounding, or a hole lies outside every outline); query validate shows the open boundary. Where the object does not pass through itself, moving the plane slightly or raising threshold usually helps",
+                            unfilled
                         ));
                     }
                     Ok(OpOutcome {

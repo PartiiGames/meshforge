@@ -65,6 +65,8 @@ voids old ids, so select again.
 | op | fields |
 |---|---|
 | `asset` | `kind` `chair`\|`table`\|`barrel`\|`crate`\|`house`: a whole prop, closed parts on y = 0 with UVs and materials. `size?` [x,y,z] (its bbox), `center?` (base), `rotate_deg?`. chair `seat_height?`, `back?`=true, `arms?`; table `shape?`=`rect`\|`round`, `apron?`; barrel `hoops?`=4, `bulge?`=0.15; crate `braces?`; house `floors?`=1, `roof?`=`gable`\|`hip`\|`flat`, `door?`, `windows?`=2 per floor front and back, `chimney?`. Each part is a tag (`{"tag":"legs"}`): see `meshforge ops asset`. |
+| `vehicle` | A textured car facing +Z: `body` and its children `wheel_front_left`, `wheel_front_right`, `wheel_rear_left`, `wheel_rear_right`, each with its origin at its hub (rotate about x to roll). `color?` name\|`"#rrggbb"`, `length?`=4.6, `wheel_size?`, `cabin_height?`, `ride_height?` (factors), `roof_rack?`, `spoiler?`, `spare_wheel?`, `seed?`, `name?`. `{"op":"vehicle","color":"blue"}` |
+| `animal` | `species` `dog`, `cat` or `fox`: a finished character facing +Z: skinned body, coat texture, skeleton `NAME_rig`, clips `idle` and `walk`, hidden far version `NAME_far`. Dials 0..1, 0.5 = average: `leg_length?`, `body_length?`, `girth?`, `muzzle_length?`, ...; `coat?` `"#rrggbb"`, `pattern?`, `seed?`, `name?`: see `meshforge ops animal`. `{"op":"animal","species":"dog","leg_length":0.3}` |
 | `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
 | `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
 | `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |
@@ -152,10 +154,12 @@ skinned.glb backpack.glb -o backpack_skinned.glb`), the library
 (`meshforge::weights::{auto_weights, transfer_weights}`) or the runtime
 (`meshforge.autoWeights`, `meshforge.transferWeights`). Weights are
 edited like Blender's vertex groups: `weights_normalize`, `weights_limit`,
-`weights_clean`, `weights_smooth` and `vertex_group_assign` /
+`weights_clean`, `weights_adjust`, `weights_mirror`, `weights_smooth` and `vertex_group_assign` /
 `vertex_group_remove_from` (a joint is a group; `vertex_group_add` makes a
 weight layer; `vertex_group_assign` with `skeleton` rigs a prop to one
-joint).
+joint). `constraint_add` puts live constraints on joints (`ik`, `copy_*`,
+`limit_*`, `damped_track`, `track_to`, `stretch_to`, `child_of`);
+`constraint_bake` turns them into a keyframed action before a glTF export.
 
 ## Working on meshforge
 

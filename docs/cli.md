@@ -14,6 +14,7 @@ single-threaded, without the experimental subcommands).
 ## Quickstart
 
 ```sh
+meshforge make '{"kind":"barrel"}' -o out        # a finished prop: GLB, far version, picture, check result
 meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
@@ -36,7 +37,7 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
   `Session::apply_json`, unchanged, except that exported files are written to
   disk and reported as `glb_path` (plus `glb_bytes`) instead of a base64
   blob. Logs (one line per command, warnings) go to **stderr**.
-* `info`, `validate` and `ops` also print one JSON object by default; pass
+* `info`, `validate`, `check`, `make` and `ops` also print one JSON object by default; pass
   `--text` for a human-readable version. (`--json` is still accepted.)
 * `preview`, `weights` and `transfer` print text by default, or one JSON
   object with `--json`.
@@ -52,6 +53,7 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
 | 0 | ok |
 | 1 | a command failed, or a file could not be read, decoded or written (`code` says which: `parse`, `face_not_found`, `io`, ...). The JSON error is on stdout. |
 | 2 | usage error: unknown flag, bad `--views`, wrong output extension, ... |
+| 3 | `check` and `make` only: the model was read (or made and written), but failed a check. The result is on stdout. |
 
 Every error says how to fix it. Examples:
 
@@ -76,7 +78,7 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 ### apply (alias: run)
 
 ```
-meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
+meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|.obj|.ply|.stl|.3mf]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]
@@ -91,18 +93,20 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   before `failed_index` returned.)
 * `--in chair.glb` loads a file first, as object `chair` (the file stem);
   `--in seat=chair.glb` names it `seat`. A glTF with several meshes keeps
-  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj` and `.stl`
+  its node names. `.glb`, `.gltf` (with its `.bin`), `.obj`, `.ply` and `.stl`
   (binary or ASCII, through `import_stl` with its defaults: corners welded
   within 1e-5, axes kept) are read.
 * A command that needs `"object"` and leaves it out gets `--object NAME`, or
-  the session's only object if there is exactly one. (Asked from the API's
+  the session's only object if there is exactly one (empties, cameras and
+  lights beside the only mesh do not count). (Asked from the API's
   deserializer, so this works for new ops too.)
 * `-o out.glb` writes every object after the batch (`export_glb` with its
-  defaults: `normals` `auto`, hard edges above 30 degrees) and adds
+  defaults: `normals` `object`, each object's own shading) and adds
   `glb_path`, `glb_bytes`, `triangles`, `vertices` (glTF vertices, split at
   hard edges and UV seams) and `bbox` to the reply. `-o out.obj` writes OBJ,
   which keeps quads (no skins or materials); `-o out.stl` writes binary STL
-  (`export_stl` with its defaults: evaluated stacks, axes kept). Both report `out_path`,
+  (`export_stl` with its defaults: evaluated stacks, axes kept);
+  `-o out.ply` and `-o out.3mf` run `export_ply` / `export_3mf`. These report `out_path`,
   `out_bytes`, `triangles`, `vertices` and `bbox`. The GLB `bbox` is the
   evaluated modifier stacks (what the file holds); OBJ holds each object's
   own mesh (the cage, modifiers not written; stderr notes it), so its `bbox`
@@ -110,7 +114,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
 * `{"op":"export_glb","path":"out/x.glb"}` writes that file; the result has
   `glb_path`, `glb_bytes` and the export's `stats`. An `export_glb` without `path` has its base64
   elided unless `--keep-base64`. `export_stl` with a `path` works the same
-  way, reporting `stl_path` and `stl_bytes`.
+  way, reporting `stl_path` and `stl_bytes`, and so do `export_obj` (its
+  `.mtl` goes beside it, as `mtl_path`), `export_ply` and `export_3mf`
+  (`file_path`, `file_bytes`).
 * `{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}` reads the
   font file and sends its bytes as `data`, so `create_text` can use
   `"font":"sign"` (a session file logs the bytes, so replays need no file).
@@ -183,6 +189,34 @@ object names, face and vertex ids, selections and the undo/redo history.
 `undo` works across calls. `query` and `export_glb` are not logged. To
 check a whole build in one call, `{"op":"query","objects":"*","include":["volume","closed"]}`
 returns a row per object (see "query" in `docs/command-api.md`).
+
+**Older files open.** Every session file that meshforge 0.6.0 could save opens
+in later versions, with the same objects, faces, ids, bounds, materials and
+animations (since 0.7.0; `tests/sessions_060.rs` checks files that 0.6.0
+wrote). So does every file 0.7.0 could save (`tests/sessions_070.rs`). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+later version changed what a command does or refuses, the commands 0.6.0 logged
+replay by its rules: an object's transform keys and skeleton stay where they are when it is
+moved, stretched or deleted, an `asset` is the prop 0.6.0 built, `dissolve` and
+`limited_dissolve` treat open borders as they did, and `import_gltf` is flat.
+(`bisect` is the exception: it follows today's rules, which close some cuts
+that 0.6.0 left open and leave open some caps that overlapped. If a file went
+on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
+add follow today's rules. The file's `log_060` says how many commands at the
+start of the log are old ones; a file without it was written by 0.6.0 or older,
+or by a development build before 0.7.0. `log_070` says the same of 0.7.0, whose
+`import_gltf` mixed up the names of nodes that share a mesh: its commands keep
+the names they gave, so that later ones find their objects. An `animal` of
+those files keeps its look too: one logged without a `version` is version 1 there,
+the same animal to the bit, and a new one is logged with its `version`. A session
+you go on with keeps each command's own rules.
+
+A file without `log_070` is format 1, and all its commands count as 0.7.0's or
+older. The other way round is not promised: an older meshforge may not open a
+file that a newer one saved. A file becomes format 2 with the first command it
+logs since 0.8.0, and 0.7.0 refuses it from then on, also after `undo` (which
+is logged too): "session format version 2, this meshforge reads 1". Keep a
+copy of a file you still need in 0.7.0. Queries leave it format 1.
+
 Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a `Session` (objects, selections and the
@@ -196,7 +230,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage`.
 
 ```json
-{"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
+{"format":"meshforge-session","version":2,"meshforge":"0.8.0","max_faces":null,"max_total_faces":null,"log_060":0,"log_070":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
 ```
 
 ### preview (alias: render-preview)
@@ -222,14 +256,14 @@ cue, view-relative lighting; everything below describes it.
 a thumbnail): no hatch (back faces are drawn in their material colour, lit
 from the side the camera sees), a key light from the upper left, a fill
 from the camera and a sky/ground hemisphere ambient (a face turned towards
-the camera never reads black), material base colours, 2×2 supersampling,
+the camera never reads black), every material map (below), 2×2 supersampling,
 no depth cue. Its JSON reply has the same fields, `"style":"beauty"` and
 `"depth_cue":false`; `apply --preview OUT.png --style beauty` renders the
 same way. Back faces are still counted
 (`back_faces_visible`, ...) the same way, only not drawn. Use the debug
 style to find inside-out faces; a beauty sheet hides them. **Transparency:**
-the beauty style blends faces whose material alpha is below 1 (glass at
-0.3) over what is behind them, back to front after every opaque face, so
+the beauty style blends faces whose alpha is below 1 (glass at 0.3, or a
+`blend` material's texture) over what is behind them, back to front after every opaque face, so
 a candle shows through a lantern's panes; they hide nothing, so back faces
 behind them still count. The see-through faces' own back faces are not
 counted in beauty (flipped glass would read as normal glass there); the
@@ -242,15 +276,27 @@ Y green, Z blue), tiled into one PNG (2×2 for four views). Views: `front`
 (camera on +Z), `back`, `side`/`right` (+X), `left`, `iso`/`three-quarter`,
 `top` (+Y), `bottom`. Faces are drawn in their **material colour**
 (`set_material` base colour, times the lighting); faces without a material
-stay grey. A **depth cue** keeps stacked parts apart in the flat views
+stay grey. **Textures** (since 0.6.0) are drawn in both styles, as a game would: the base
+colour map (UV set, `KHR_texture_transform`, repeat / clamp / mirror,
+nearest or smooth) times the material's colour and the vertex colours, with
+mipmaps and up to 8× anisotropic filtering, so a tiling texture does not
+shimmer when small. `mask` materials are cut out at `alpha_cutoff`; `blend`
+ones are see-through in beauty and cut out at half their alpha in debug.
+Beauty adds the normal, roughness/metallic, occlusion and emissive maps.
+PNG, JPEG and WebP are read. A texture that cannot be drawn (damaged, KTX2,
+outside the file, or the object has no such UV set) is listed in the reply's
+`warnings` and on stderr, and the faces keep the plain material colour.
+`--no-materials`, `--weights` and the selection highlight draw without
+textures. A **depth cue** keeps stacked parts apart in the flat views
 (top, front, ...): faces farther from the camera fade toward the
 background, and a dark outline is drawn where the depth jumps (a lid seen
 from above on a larger crate); a surface that is merely steep (a roof
 slope or a seat seen at a grazing angle) is continuous, so it is not
 outlined. `--no-depth-cue` turns it off.
 **Back faces are hatched magenta and black**, on any material: the
-diagonal stripes cannot come from a material (materials are flat colours),
-so an inside-out part reads even when it is painted red. They mean flipped
+diagonal stripes read as an inside-out part even when it is painted red.
+The back of a `double_sided` material (a leaf card) is drawn as it is, and
+not counted. They mean flipped
 normals (an inward extrusion's walls, a mirrored part), or open geometry
 seen from inside. A back face lying exactly on a front face wins the tie,
 so it shows as clean stripes, not flicker; on a silhouette edge (where a
@@ -331,6 +377,376 @@ inner edges faint, and faces with mirrored UVs red. UVs are drawn as stored
 lists the charts per object: `"uv":"uv0","objects":[{"object":"crate","layer":"uv0","charts":4}]`.
 An object without the layer fails with `no_uv_layer` and a `uv_unwrap`
 hint.
+
+### make
+
+```
+meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)
+meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's recipes
+```
+
+(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the `asset`
+command with its fields, `{"kind":"tree","seed":7,"size":[3,4,3]}`; `car`
+or `vehicle`, with the fields of the `vehicle` command, `{"kind":"car","color":"blue"}`; `dog`, `cat`, `fox`,
+or `animal` with a `species`, with the fields of the `animal` command,
+`{"kind":"dog","leg_length":0.3}` (cars and animals since 0.7.0, `cat` and `fox` by name since 0.8.0); or any commands, `{"commands":[...]}`. All take three optional keys:
+
+* `name`: the file name (letters, digits, `-`, `_`; others become `_`).
+  Default: the kind, or `model`. A name with no letter a-z or digit, or
+  one that ends in `_far`, is refused. It also names the object of an
+  `asset`; the objects of a `vehicle` keep their plain names (`body`,
+  `wheel_front_left`, ...).
+* `budget`: `prop`, `vehicle`, `animal` (see `check`; default `prop`, for a
+  car or an animal by `kind` its own), or limits of your
+  own: `{"triangles":800,"bytes":200000,"texture":512,"materials":1}`. A car
+  and a dog in one model need about `{"triangles":20000,"bytes":4000000}`.
+* `seed`: given to every command that takes one.
+
+A recipe names no file: `load_image` and `load_font` take base64 `data` only
+(`path` and `uri` are refused, code `file_access`, and so is an imported
+file whose images are outside it), and an `export_*` command is refused
+with the same code (`failed_index` says which; 0.6.0 skipped it): `make`
+writes the model itself. The only files written are those below. This
+is not a sandbox: to run recipes written by strangers, also run `make` as a
+user, or in a container, that can reach nothing it should not.
+
+Its work is limited. Over any of these it exits 1 (code `too_much_work`, or
+`budget_exceeded` for faces) with a hint, and writes nothing:
+
+| what | at most |
+|---|---|
+| faces | 200,000 per object, 400,000 in all, every linked copy and instance counted (`set_limits` is refused) |
+| images it makes (`generate_texture`, `bake_*`, `hair_fur`, `hair_cards`, an `animal`'s coat, a `vehicle`'s paint) | 33,554,432 pixels in all: two of 4096 x 4096. With `--agent` 2048 x 2048 each, and 16,777,216 pixels in all: sixteen of 1024 x 1024 |
+| all images of the model | 100,663,296 pixels in all |
+| `bake_*` | 134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + `bounces`, and times its objects) |
+| time | 60 seconds; `--max-seconds N` changes it (once the files are written and fixes are being tried: exit 3, files kept) |
+| memory | 2 GB resident, 900 MB with `--agent` (measured on Linux only) |
+
+An error's `message` and `hint` speak of what a recipe can change: fewer or
+simpler parts, fewer segments, smaller images, two recipes instead of one.
+They do not name `set_limits` or an option of the command line, except in
+the error for a recipe that has a `set_limits`. The list of ops in the error
+for an unknown one leaves out those a recipe cannot use.
+
+`--agent` is for a tool that runs `make` for an AI agent. The files, the
+exit codes and the keys of the result are the same. What differs:
+
+* `budget` is a name (`prop`, `vehicle`, `animal`); limits as an object are
+  refused (code `recipe`, `field` `budget`), and no `fix` suggests them.
+* Images are smaller (see the table), so that what is allowed fits into the
+  memory limit; a texture `recipe` with very many fields is refused at a
+  big size.
+* No bytes of files in the recipe: `load_image`, `load_font`, every
+  `import_*` and any `data:...;base64,...` text are refused (code
+  `raw_data`, with the `field`). `generate_texture` makes images, and
+  `create_text` has a font of its own.
+* The memory limit is 900 MB, so that a tool that ends processes at 1 GB
+  gets the reason (code `too_much_work`) instead of a dead process. It is
+  measured every few milliseconds, so the peak can be somewhat higher.
+* If the system refuses memory before that (`ulimit -v`, on Unix), the reply
+  is an error of the same kind instead of an abort. The work has a stack of
+  8 MB of its own, so that this holds for the stack too. Most other aborts
+  (a full stack, no memory for a thread, a bug) are answered on Unix as well,
+  with the code `internal` instead of `too_much_work`. An abort before the
+  recipe is read, or while the reply is being written, can still end without
+  a whole reply: a tool should treat that as a failure too. Address space
+  (`VmPeak`) is more than memory in use: see that such a limit leaves room.
+* Hints do not refer to `meshforge ops`, which the agent cannot run.
+
+Give the recipe on stdin or in a file the tool wrote, not as an argument:
+an argument that is not JSON is taken for a file name.
+
+`make` has not been checked in the WebAssembly (WASI) build of the CLI, the
+one `npx meshforge` runs. It starts a thread, so it probably does not work
+there: use a native binary.
+
+It writes `NAME.glb`; `NAME_far.glb`, the same model with at most a quarter
+of the triangles, or 300 when a quarter is less; `NAME.png`, four textured views; and `NAME.json`, the result, which
+is also printed.
+
+A model with one animal in it also gets `creature.json`: joint roles, clips,
+height, walk speed (null when the recipe deleted, changed or replaced the walk), materials,
+texture size, and the triangles and bytes of both GLBs. With a car or other
+parts in the recipe, triangles, bytes, materials and texture size are those
+of the whole file; height, joints and clips are the animal's. Height and
+walk speed follow the animal when it is scaled as a whole, but not when its
+vertices are scaled by hand. The result's
+`creature` holds the same. The file name is always `creature.json`, so give
+each animal a folder of its own; no model can be named `creature`. With several animals in one model there is
+none, and a warning says so. A `creature.json` left by an earlier animal of
+the same `name` is not deleted when something else takes its place: a
+warning names it.
+
+The far version of most kinds is built simply (`"far":true` of `asset` and
+`vehicle`; a recipe with `far` is refused, as `make` writes both),
+an `animal` brings its own (also when the recipe goes on to move it as a
+whole or delete a clip),
+that of the other kinds and of commands is the model simplified: UVs,
+materials and skin are kept, and the same checks of shape pass; there parts
+touch when they are within 1% of the model's size, and a part or the model
+may be moved by up to 2% of it to touch or to stand on the ground (the size
+is the diagonal of the bounding box). A check that the model itself fails is
+not repaired in the far version, so the two keep matching.
+A model simplified this way keeps its nodes: every object, empty, camera and
+light has the same name, parent, place and animation in both files, so a
+wheel turns about the same point. Objects that share a mesh share the
+simpler one. The mesh of a `scatter` set whose source is not in the file is
+not simplified.
+
+Each failed check's `fix` says what is wrong. When it also gives commands
+or a field to change, `make` has built that, the check passes with it and no other check
+gets worse: commands to add (`Run {...} then {...}`); for a kind, the field to
+change (`lower "panels" to 23 or fewer`) or, when no field helps, a whole
+recipe to send instead, the same model as `commands` with the repair added.
+It is words only when nothing `make` tried works, when it would take more
+than 12 commands, when no field of the kind can lower what is over its
+limit (nothing is tried then), for an `animal` over its budget (its triangles and
+texture have one size: raise the budget, or send the recipe it gives for a
+simpler one), when simplifying would visibly bend the shapes, or when
+new UVs would move an image that is already on the object. Fixes are tried
+after the files are written, for at most 20 seconds. If a trial fails
+or goes over a limit above, the files stay, the exit code is still 3 and
+the fixes are words.
+
+Every kind passes every check as it comes. (For `vehicle` our tests cover its
+smallest and largest `length` and all ends of its other sliders together.) For the `asset` kinds our tests
+also change one thing at a time: each field to both ends of its range and halfway, each side to
+half and double, and all sides to 1 cm up to 10 km. These fail:
+
+* a fence of more than 23 `panels`, a potion bottle of more than 97
+  `segments` and a shield of more than 122: over the triangle budget;
+* a tree made into a cube of 1 km or more: its far version loses its shape
+  when simplified.
+
+A few pairs of extremes fail too, such as a house of 2 floors and 8
+`windows` a side, or a barrel of 8 `hoops` and 67 `segments`; the fix then
+names a value that passes.
+
+| exit | meaning |
+|---|---|
+| 0 | made, and every check passed |
+| 3 | made, all four files written, but a check failed (`failed`; each has a `fix`). A far version over its target counts. |
+| 1 | the recipe or one of its commands is wrong: `{"ok":false,"error":{...}}`, nothing written |
+| 2 | usage error, nothing written |
+
+### check
+
+```
+meshforge check FILE [--budget prop|vehicle|animal] [--max-triangles N] [--max-bytes N]
+                [--max-texture N] [--max-materials N] [--text]
+meshforge check --schema            # JSON Schema of the result
+```
+
+(since 0.6.0) Is the model ready for a game? Takes what `info` takes. Exit 0: every check
+passed; 3: one failed; 1: the file cannot be read; 2: usage error.
+
+`check` has no time limit yet (`make` has): a file built to be slow can keep
+it busy for a long time. Do not run it unattended on files from strangers
+without a time and memory limit of your own around it. Linked copies and
+instances count, and are checked, one by one; a model that draws more than
+20,000,000 faces with them is refused (`too_much_work`).
+
+| budget | triangles | bytes | texture side | materials |
+|---|---|---|---|---|
+| `prop` (default) | 5,000 | 1,000,000 | 1,024 | any |
+| `vehicle` | 10,000 | 2,000,000 | 1,024 | any |
+| `animal` | 10,000 | 2,000,000 | 1,024 | 1 |
+
+| check | fails when |
+|---|---|
+| `triangles`, `file_size`, `texture_size`, `material_count` | over the limit |
+| `textures_readable` | an image is damaged or outside the file |
+| `uvs` | more than 1% of the surface has no UVs, or squashed ones (`value` is the share) |
+| `materials` | triangles without a material |
+| `floating` | parts that touch nothing which stands, directly or through others. Parts that touch or overlap pass, in one object or several. |
+| `ground` | the lowest point is not at y = 0 (within 0.5% of the model's size, at least 5 mm) |
+| `open_surfaces` | parts with holes; double-sided, `mask` and `blend` materials may be open |
+| `inside_out` | closed parts whose faces point inwards |
+| `finite` | positions, normals or UVs that are NaN or infinite |
+| `skin_weights`, `skin_influences` | skinned vertices whose weights do not sum to 1, or with more than 4 joints |
+| `far_triangles` | `make` only: the far version has more triangles than its target, or fails a check of shape that the model passes |
+
+The result of `check` and `make` has one shape; every key is always there
+(`null` when it does not apply), and `schema_version` changes if a key ever
+does:
+
+<!-- check-schema -->
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "meshforge check / make result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "creature", "files"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "ok": {"type": "boolean", "description": "Every check passed (exit 0); false: exit 3."},
+    "name": {"type": "string"},
+    "budget": {"enum": ["prop", "vehicle", "animal", "custom"], "description": "custom: a limit was given by hand."},
+    "triangles": {"type": "integer"},
+    "bytes": {"type": "integer", "description": "Size of the .glb (or of what a .mfs would export)."},
+    "far": {
+      "type": ["object", "null"],
+      "description": "make: the far version. null for check.",
+      "additionalProperties": false,
+      "required": ["triangles", "target", "bytes"],
+      "properties": {
+        "triangles": {"type": "integer"},
+        "target": {"type": "integer"},
+        "bytes": {"type": "integer"}
+      }
+    },
+    "failed": {"type": "array", "items": {"type": "string"}, "description": "Ids of the failed checks."},
+    "checks": {
+      "type": "array",
+      "description": "Always the same ids, in this order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "ok", "value", "limit", "fix"],
+        "properties": {
+          "id": {"enum": ["triangles", "file_size", "texture_size", "textures_readable", "uvs", "materials", "material_count", "floating", "ground", "open_surfaces", "inside_out", "finite", "skin_weights", "skin_influences", "far_triangles"]},
+          "ok": {"type": "boolean"},
+          "value": {"type": ["number", "null"], "description": "Measured; null: does not apply to this model (then ok is true)."},
+          "limit": {"type": ["number", "null"], "description": "Largest value that passes (ground: largest distance from y = 0); null: no limit."},
+          "fix": {"type": ["string", "null"], "description": "What to do, when it failed."}
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "creature": {
+      "type": ["object", "null"],
+      "description": "make: for a model with one animal, what creature.json holds. Else null.",
+      "additionalProperties": false,
+      "required": ["file", "bytes", "roles_version", "species", "spec_version", "seed", "roles", "triangles", "materials", "texture_px", "height_m", "clips", "walk_speed_mps", "far", "sources"],
+      "properties": {
+        "file": {"type": "string", "description": "The .glb it is about, in the same folder."},
+        "bytes": {"type": "integer"},
+        "roles_version": {"type": "string"},
+        "species": {"type": "string"},
+        "spec_version": {"type": "integer"},
+        "seed": {"type": "integer"},
+        "roles": {"type": "object", "description": "Joint role to node name, e.g. \"ankle.L\": \"ankle.L\"."},
+        "triangles": {"type": "integer"},
+        "materials": {"type": "integer"},
+        "texture_px": {"type": ["integer", "null"], "description": "Longest side of the largest image; null: no image."},
+        "height_m": {"type": "number", "description": "At the withers."},
+        "clips": {"type": "array", "items": {"type": "string"}, "description": "The clips in the file that move its skeleton, as the file names them."},
+        "walk_speed_mps": {"type": ["number", "null"], "description": "Move it at this speed and its feet do not slide; null: its walk clip is gone, or no longer the one it was made with."},
+        "far": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "triangles", "bytes"],
+          "properties": {
+            "file": {"type": "string"},
+            "triangles": {"type": "integer"},
+            "bytes": {"type": "integer"}
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["what", "from", "licence"],
+            "properties": {
+              "what": {"type": "string"},
+              "from": {"type": "string"},
+              "licence": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "type": ["object", "null"],
+      "description": "make: what was written. null for check.",
+      "additionalProperties": false,
+      "required": ["glb", "far_glb", "png", "json", "creature"],
+      "properties": {
+        "glb": {"type": "string"},
+        "far_glb": {"type": "string"},
+        "png": {"type": "string"},
+        "json": {"type": "string"},
+        "creature": {"type": ["string", "null"], "description": "creature.json, for an animal; else null."}
+      }
+    }
+  }
+}
+```
+
+A pass, `meshforge make '{"kind":"barrel"}' -o out`:
+
+<!-- make-pass -->
+```json
+{
+  "schema_version": 2,
+  "ok": true,
+  "name": "barrel",
+  "budget": "prop",
+  "triangles": 3288,
+  "bytes": 273992,
+  "far": {"triangles": 796, "target": 822, "bytes": 134804},
+  "failed": [],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 3288, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 273992, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 512, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0062, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 796, "limit": 822, "fix": null}
+  ],
+  "warnings": [],
+  "creature": null,
+  "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json", "creature": null}
+}
+```
+
+A fail (exit 3), a lamp post with a moth in the air beside it,
+`meshforge make '{"name":"lamp","commands":[{"op":"asset","kind":"lamp_post","name":"lamp"},{"op":"create_primitive","kind":"uv_sphere","name":"moth","radius":0.03,"center":[0.5,2.6,0]}]}' -o out`:
+
+<!-- make-fail -->
+```json
+{
+  "schema_version": 2,
+  "ok": false,
+  "name": "lamp",
+  "budget": "prop",
+  "triangles": 1668,
+  "bytes": 147320,
+  "far": {"triangles": 416, "target": 417, "bytes": 89992},
+  "failed": ["materials", "floating"],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 1668, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 147320, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 256, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15],\"target\":\"object\"}"},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3121,0.0975,0.0]}"},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 416, "limit": 417, "fix": null}
+  ],
+  "warnings": [],
+  "creature": null,
+  "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json", "creature": null}
+}
+```
 
 ### ops (alias: commands)
 
@@ -620,5 +1036,6 @@ hair against Blender Cycles and Blender's hair node groups (method in
   do not fault their arrays in again; a long session stays near its peak
   resident memory. Since 0.5.0: `MESHFORGE_MALLOC_RETAIN=0` keeps glibc's defaults;
   `MESHFORGE_REPORT_RSS=1` prints `rss_end_kib` and `rss_peak_kib` on stderr
-  at exit. See bench-blender/README.md "Allocator".
+  at exit (not for `make --agent`, which ends right after its reply). See
+  bench-blender/README.md "Allocator".
 * Units are metres, Y is up, the front of a model faces +Z.

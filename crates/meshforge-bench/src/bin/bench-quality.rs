@@ -2000,6 +2000,9 @@ fn checked_for(op: &str) -> &'static str {
         "stl_export" => {
             "both .stl read back: triangles, positions, winding and facet normals vs input; welded closedness; size"
         }
+        "scatter" => "copies (or faces) of both, closest pair against the asked minimum distance",
+        "hierarchy_move" => "object counts of both, and where the last object ended up",
+        "gltf_tree_export" => "node, mesh and root counts of both",
         "hair_generate" => {
             "strands of both: root distance to the surface, root-density evenness (CV), spacing, length vs target"
         }
@@ -2025,7 +2028,8 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back by meshforge's importer and posed (every action sampled) at 6 times vs the input file posed the same way: largest distance to the nearest input vertex, both ways; morph targets, channels, size"
         }
         "shape_key_blend" => "the blended positions: ours vs Blender (same vertex order), largest vertex difference",
-        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth" => {
+        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth"
+        | "weights_adjust" => {
             "skin weights ours vs Blender per (vertex, joint) (max and mean abs difference, a missing weight is 0); per side: vertices whose weights do not sum to 1 (1e-4), influences per vertex (max, total), vertices with a different joint set"
         }
         "gltf_roundtrip" => {
@@ -2138,6 +2142,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     if op == "bake_curvature" || op == "bake_thickness" {
         return scalar_map_case(case, &bdir, &mdir);
     }
+    if matches!(op, "scatter" | "hierarchy_move" | "gltf_tree_export") {
+        return scene_case(case, dir);
+    }
     let bpath = bdir.join(format!("{name}.mfbq"));
     let mpath = mdir.join(format!("{name}.mfbq"));
     for p in [&bpath, &mpath] {
@@ -2243,7 +2250,8 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         "cloth" => cloth_quality::cloth_case(case, dir, &input(case, &mdir, root)?, &b, &m, samples)?,
         "gltf_roundtrip" => roundtrip_case(dir, name, &bdir, &mdir, samples)?,
         "anim_export" => anim_export_case(dir, name, &bdir, &mdir)?,
-        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth" => {
+        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth"
+        | "weights_adjust" => {
             weights_case(op, name, &bdir, &mdir)?
         }
         "stl_export" => stl_case(
@@ -3511,6 +3519,67 @@ fn pearson(a: &[f64], b: &[f64]) -> f64 {
         sbb += (y - mb) * (y - mb);
     }
     sab / (saa * sbb).sqrt().max(1e-300)
+}
+
+/// scatter, hierarchy_move, gltf_tree_export: no single result mesh, so the
+/// numbers both sides wrote in their results files are compared. The random
+/// points differ by design (different generators): copy counts may differ
+/// by 2 %, and a minimum distance must hold on our side.
+fn scene_case(case: &Value, dir: &Path) -> Result<Value, String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let extra = |file: &str| -> Option<Value> {
+        let v: Value = serde_json::from_slice(&std::fs::read(dir.join(file)).ok()?).ok()?;
+        let c = v["cases"].as_array()?.iter().find(|c| c["name"].as_str() == Some(name))?;
+        c["extra"].is_object().then(|| c["extra"].clone())
+    };
+    let (Some(m), Some(b)) = (extra("meshforge.json"), extra("blender.json")) else {
+        return Ok(json!({ "name": name, "op": op, "status": "missing", "error": "a side has no result" }));
+    };
+    let (mut ok, mut exact, mut parts) = (true, true, Vec::new());
+    for key in ["instances", "result_faces", "objects", "nodes", "meshes", "roots"] {
+        let (x, y) = (m[key].as_f64(), b[key].as_f64());
+        let (x, y) = match (x, y) {
+            (None, None) => continue,
+            (Some(x), Some(y)) => (x, y),
+            _ => return Err(format!("{name}: only one side has {key}")),
+        };
+        let tol = if matches!(key, "instances" | "result_faces") { 0.02 * y } else { 0.0 };
+        ok &= (x - y).abs() <= tol;
+        exact &= x == y;
+        parts.push(format!("{key} {x} / {y}"));
+    }
+    if parts.is_empty() {
+        return Err(format!("{name}: nothing to compare"));
+    }
+    // Where the last object ended up.
+    let p = |v: &Value| v["last_at"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect::<Vec<_>>());
+    match (p(&m), p(&b)) {
+        (None, None) => {}
+        (Some(x), Some(y)) if x.len() == 3 && y.len() == 3 => {
+            let d = (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f64>().sqrt();
+            // f32 rounding on coordinates of a few hundred.
+            ok &= d <= 1e-3;
+            parts.push(format!("last object {d:.1e} apart"));
+        }
+        _ => return Err(format!("{name}: only one side has last_at")),
+    }
+    if let Some(r) = case["op_params"]["min_distance"].as_f64() {
+        let (x, y) = (m["min_spacing"].as_f64().unwrap_or(0.0), b["min_spacing"].as_f64().unwrap_or(0.0));
+        ok &= x >= r * 0.9999;
+        exact = false;
+        parts.push(format!("closest pair {x:.5} / {y:.5} (asked {r})"));
+    }
+    let verdict = match (ok, exact) {
+        (false, _) => "differs",
+        (true, true) => "match",
+        _ => "within tolerance",
+    };
+    Ok(json!({
+        "name": name, "op": op, "status": "ok", "checked": checked_for(op),
+        "summary": format!("{} (ours / Blender)", parts.join(" · ")), "verdict": verdict,
+        "notes": [if op == "scatter" { "counts only: the placement itself is random and is not compared" } else { "counts, and for a move the final position of the last object" }], "metrics": { "meshforge": m, "blender": b },
+    }))
 }
 
 fn scalar_map_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {

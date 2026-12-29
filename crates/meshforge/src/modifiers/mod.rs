@@ -9,6 +9,7 @@
 
 mod array;
 mod cast;
+pub mod curve_deform;
 pub mod deform;
 pub mod lattice;
 mod moved;
@@ -43,6 +44,7 @@ pub use shrinkwrap::{CullFace, SnapMode, WrapMethod, WrapOptions, WrapReport};
 ))]
 pub(crate) use solidify::{solidify_with, SHELL_SOURCE};
 pub use cast::{cast, CastOptions, CastResult, CastShape};
+pub use curve_deform::{curve_deform, CurveAxis, CurveDeformParams};
 pub use smooth::smooth;
 pub use weld::{weld, WeldMode};
 pub use deform::{

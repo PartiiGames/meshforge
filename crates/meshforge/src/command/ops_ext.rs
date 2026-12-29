@@ -3,14 +3,17 @@
 
 use super::budget::region_border_edges;
 use super::edit_ops::{failed, OpOutcome};
+use super::scene_cmd::ObjectContent;
 use super::types::*;
 use super::{
-    bbox_info, has_normals, select, strip_normals, texture_cmd, Saved, Selection, Session,
+    bbox_info, has_normals, object_bboxes, select, strip_normals, texture_cmd, Saved, Selection, Session,
     SessionObject,
 };
 use crate::attr::{AttrData, AttrDomain, MATERIAL};
 use crate::io::{base64, gltf};
 use crate::math::{length, sub};
+use crate::scene_graph::NodeContent;
+use std::sync::Arc;
 use crate::{FaceId, Mesh, Scene, VertId};
 
 /// Topology validation plus zero-area faces, zero-length edges, faces of one
@@ -223,6 +226,9 @@ fn finite(field: &str, x: f32) -> Result<f32, CommandError> {
     }
 }
 
+/// Most copies `export_glb` writes as nodes of their own.
+const MAX_COPY_NODES: usize = 1 << 16;
+
 impl Session {
     pub(super) fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
         tx.push(Saved::Materials(self.materials.clone()));
@@ -335,6 +341,7 @@ impl Session {
         morph_normals: bool,
         max_influences: Option<u32>,
         include_hidden: bool,
+        instancing: InstancingArg,
     ) -> Result<CommandResult, CommandError> {
         let max_influences = max_influences.unwrap_or(4);
         if max_influences != 4 && max_influences != 8 {
@@ -387,8 +394,103 @@ impl Session {
         let mut lines = Vec::new();
         // Session name and shape keys of each scene object, in scene order.
         let mut scene_objs: Vec<(String, Vec<crate::shape_keys::ShapeKey>)> = Vec::new();
-        for i in idxs {
+        let mut tree = self.export_tree(&idxs, animations, &mut warnings);
+        if matches!(instancing, InstancingArg::Nodes) {
+            let copies: usize = idxs
+                .iter()
+                .filter_map(|&i| self.objects[i].shared()?.1)
+                .map(|x| x.len())
+                .sum();
+            if copies > MAX_COPY_NODES {
+                return Err(CommandError::invalid_with(
+                    "instancing",
+                    format!("\"nodes\" writes one node per copy, and the sets have {copies} copies"),
+                    format!("at most {MAX_COPY_NODES} copies with \"nodes\""),
+                    "\"instancing\":\"gpu\" (EXT_mesh_gpu_instancing) stores any number compactly; or export fewer sets",
+                ));
+            }
+        }
+        // Linked copies and animated sets that get a mesh of their own,
+        // before any is built.
+        let own: u64 = idxs
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &i)| {
+                let (mesh, items) = self.objects[i].shared()?;
+                let place = tree.as_ref().and_then(|t| Some((t, t.node[at]?)));
+                let own = match items {
+                    None => !place.is_some_and(|(t, k)| t.links(k)),
+                    Some(_) => place.is_some_and(|(t, k)| t.moved[k]),
+                };
+                own.then_some(mesh.mesh.num_faces() as u64)
+            })
+            .fold(0, u64::saturating_add);
+        if own > self.max_total_faces() {
+            return Err(super::scene_cmd::copies_over(op, "objects", own, self.max_total_faces(), true));
+        }
+        // Scene object of each shared mesh written so far.
+        let mut shared_objs: Vec<(*const super::scene_cmd::SharedMesh, usize)> = Vec::new();
+        for (at, i) in idxs.into_iter().enumerate() {
             let o = &self.objects[i];
+            let place = tree.as_ref().and_then(|t| t.node[at]);
+            if let (Some(t), Some(k)) = (&mut tree, place) {
+                match o.content() {
+                    ObjectContent::Camera(c) => t.tree.nodes[k].content = NodeContent::Camera(*c),
+                    ObjectContent::Light(l) => t.tree.nodes[k].content = NodeContent::Light(*l),
+                    _ => {}
+                }
+            }
+            if o.is_node_only() {
+                continue;
+            }
+            // Shared meshes stay in their own space, written once.
+            let own_space = match (o.shared(), &mut tree, place) {
+                (Some((s, items)), Some(t), Some(k)) => {
+                    if t.sheared[k] {
+                        warnings.push(format!(
+                            "'{}' is sheared, which a glTF node cannot hold: {}",
+                            o.name,
+                            if items.is_some() { "its copies are written without the shear" } else { "it is written with a mesh of its own" }
+                        ));
+                    }
+                    let link = t.links(k) || items.is_some();
+                    // The keys of an animated set drive a scene object, so
+                    // it gets one of its own: its mesh is then stored twice.
+                    let alone = items.is_some() && t.moved[k];
+                    let known = shared_objs.iter().filter(|_| !alone).find(|(p, _)| *p == Arc::as_ptr(s)).map(|x| x.1);
+                    let object = known.unwrap_or(scene.objects.len());
+                    if link {
+                        if let Some(b) = object_bboxes(o).0 {
+                            let b = crate::Aabb { min: b.min, max: b.max };
+                            bbox = Some(bbox.map_or(b, |a| crate::Aabb {
+                                min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+                                max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+                            }));
+                        }
+                        t.tree.nodes[k].content = match items {
+                            Some(x) => {
+                                let (items, sheared) = t.items(k, &o.frame(), x);
+                                if sheared {
+                                    warnings.push(format!(
+                                        "'{}' is sheared, which a glTF node cannot hold: its copies are written without the shear",
+                                        o.name
+                                    ));
+                                }
+                                NodeContent::Instances { object, items }
+                            }
+                            None => NodeContent::Object(object),
+                        };
+                        if known.is_some() {
+                            continue;
+                        }
+                        if !alone {
+                            shared_objs.push((Arc::as_ptr(s), object));
+                        }
+                    }
+                    link
+                }
+                _ => false,
+            };
             if let Some(h) = &o.hair {
                 if let Some(b) = h.curves.bounding_box() {
                     bbox = Some(match bbox {
@@ -414,7 +516,11 @@ impl Session {
                 },
                 None => None,
             };
-            let mut mesh = if apply_modifiers {
+            let mut mesh = if let (true, Some((s, _))) = (own_space, o.shared()) {
+                s.mesh.clone()
+            } else if o.shared().is_some() {
+                o.world_mesh(op, self.max_total_faces())?.into_owned()
+            } else if apply_modifiers {
                 // Built once from the stack's stages, not copied out of the
                 // cache (the same mesh as `evaluated()`).
                 o.evaluated_view().into_mesh()
@@ -439,7 +545,7 @@ impl Session {
                     *v = used.len() as i32 - 1;
                 }
             }
-            if let Some(b) = mesh.bounding_box() {
+            if let Some(b) = mesh.bounding_box().filter(|_| !own_space) {
                 bbox = Some(match bbox {
                     None => b,
                     Some(a) => crate::Aabb {
@@ -461,12 +567,27 @@ impl Session {
                     .count();
             }
             let keys = self.export_shape_keys(o, &mut mesh, apply_modifiers, &mut warnings);
+            if let (Some(t), Some(k), false) = (&mut tree, place, own_space) {
+                t.tree.nodes[k].content = NodeContent::Object(scene.objects.len());
+                if !t.world[k].is_identity() {
+                    // In the node's space; exact also where the file's
+                    // numbers round or cannot hold the object's shear.
+                    let inv = t.world[k].inverse().unwrap_or_default();
+                    crate::scene_graph::transform_mesh(&mut mesh, &inv);
+                }
+            }
             let k = scene.add_object(&o.name, mesh, sk);
             scene.objects[k].shape_keys = keys.clone();
             scene_objs.push((o.name.clone(), keys));
         }
         if animations && !self.actions.is_empty() {
-            let (actions, skipped) = self.scene_actions(&skel_map, &scene_objs);
+            let (mut actions, skipped) = self.scene_actions(&skel_map, &scene_objs);
+            let written: Vec<&str> = scene_objs.iter().map(|o| o.0.as_str()).collect();
+            for (from, to) in self.clip_names_in_file(&written) {
+                if let Some(a) = actions.iter_mut().find(|a| a.name == from) {
+                    a.name = to;
+                }
+            }
             if skipped > 0 {
                 warnings.push(format!(
                     "{skipped} action channel(s) drive objects, skeletons or shape keys that are not exported and were left out"
@@ -474,6 +595,7 @@ impl Session {
             }
             scene.actions = actions;
         }
+        warnings.extend(self.live_constraints_warning(&idxs_for_clip));
         let clip = if pose_clip {
             Some(self.pose_clip(&idxs_for_clip, &skel_map, &mut warnings)?)
         } else {
@@ -494,6 +616,11 @@ impl Session {
             lines,
             morph_normals,
             max_influences: max_influences as usize,
+            tree: tree.map(|t| t.tree),
+            instancing: match instancing {
+                InstancingArg::Nodes => gltf::InstanceExport::Nodes,
+                InstancingArg::Gpu => gltf::InstanceExport::Gpu,
+            },
         };
         if over > 0 {
             warnings.push(format!(
@@ -635,31 +762,35 @@ impl Session {
                 ));
             }
         }
+        self.check_copies_of(op, &idxs)?;
         // What each object writes: its posed mesh, its evaluated stack read
         // in place (no mesh built for it), or its cage.
         enum Src<'a> {
             Posed(Box<Mesh>),
             Evaluated(crate::modifiers::EvaluationView<'a>),
             Cage(&'a Mesh),
+            Built(Box<Mesh>),
         }
         let srcs: Vec<Src> = idxs
             .iter()
-            .map(|&i| {
+            .map(|&i| -> Result<Src, CommandError> {
                 let o = &self.objects[i];
                 let shown = if posed { self.posed_of(o) } else { None };
-                match shown {
+                Ok(match shown {
                     Some(m) => Src::Posed(Box::new(m)),
+                    _ if o.shared().is_some() => Src::Built(Box::new(o.world_mesh(op, u64::MAX)?.into_owned())),
                     None if apply_modifiers => Src::Evaluated(o.evaluated_view()),
                     None => Src::Cage(&o.mesh),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let refs: Vec<crate::MeshView> = srcs
             .iter()
             .map(|s| match s {
                 Src::Posed(m) => crate::MeshView::of(m),
                 Src::Evaluated(v) => v.mesh_view(),
                 Src::Cage(m) => crate::MeshView::of(m),
+                Src::Built(m) => crate::MeshView::of(m),
             })
             .collect();
         let stl = crate::io::stl::export_stl_views(&refs, z_up).map_err(|e| CommandError::Export {
@@ -700,8 +831,39 @@ impl Session {
     /// The objects an export writes, in session order: `objects` (checked;
     /// default all), without hidden ones (`set_visibility`) unless
     /// `include_hidden`. Naming only hidden objects is an error; naming
-    /// some among visible ones leaves them out with a warning.
-    fn export_indices(
+    /// some among visible ones leaves them out with a warning. So are curve
+    /// objects, which have no faces.
+    pub(super) fn export_indices(
+        &self,
+        objects: Option<Vec<String>>,
+        include_hidden: bool,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<usize>, CommandError> {
+        let mut idxs = self.shown_indices(objects, include_hidden, warnings)?;
+        let mut curves: Vec<&str> = Vec::new();
+        idxs.retain(|&i| {
+            let o = &self.objects[i];
+            if o.curve.is_some() {
+                curves.push(&o.name);
+            }
+            o.curve.is_none()
+        });
+        if curves.is_empty() {
+            return Ok(idxs);
+        }
+        let names = format!("'{}'", curves.join("', '"));
+        if idxs.is_empty() {
+            return Err(CommandError::Export {
+                reason: format!("{names}: only curves, which have no faces; curve_to_mesh makes a mesh of one"),
+            });
+        }
+        warnings.push(format!(
+            "{names}: curves were left out (curve_to_mesh makes a mesh of one)"
+        ));
+        Ok(idxs)
+    }
+
+    fn shown_indices(
         &self,
         objects: Option<Vec<String>>,
         include_hidden: bool,
@@ -757,7 +919,7 @@ impl Session {
                     list(8)
                 ),
                 "at least one visible object, or include_hidden true",
-                "show one with {\"op\":\"set_visibility\",\"object\":...,\"hidden\":false}, or add \"include_hidden\":true",
+                "show one with {\"op\":\"set_visibility\",\"object\":\"NAME\",\"hidden\":false}, or add \"include_hidden\":true",
             ));
         }
         if named {
@@ -1050,6 +1212,8 @@ impl Session {
         rotate_deg: Option<[f32; 3]>,
         scl: Option<ScaleArg>,
         pivot: Option<Pivot>,
+        linked: bool,
+        on_edit: Option<LinkedEdit>,
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let name = match name {
@@ -1059,14 +1223,25 @@ impl Session {
             }
             None => self.unique_name(&object),
         };
-        let src = SessionObject::clone(&self.objects[idx]);
-        self.insert_object(tx, name.clone(), src.mesh, src.skeleton);
+        let xf = (translate, rotate_deg, scl, pivot);
+        if let Some(r) = self.duplicate_node(tx, op, idx, &name, linked, on_edit, xf)? {
+            return Ok(r);
+        }
+        let mut src = SessionObject::clone(&self.objects[idx]);
+        if src.shared().is_some() {
+            // An ordinary copy of a linked object has its own mesh.
+            src.mesh = src.world_mesh(op, self.max_faces())?.into_owned();
+            src.uv0_generated = src.shared().is_some_and(|(s, _)| s.uv0_generated);
+        }
+        self.insert_object(tx, name.clone(), std::mem::take(&mut src.mesh), src.skeleton.clone());
         let new = self.objects.len() - 1;
+        self.copy_placement(&src, new);
         self.obj_mut(new).selection = src.selection;
         self.obj_mut(new).uv0_generated = src.uv0_generated;
         self.obj_mut(new).shape_keys = src.shape_keys;
         // A copy of a hidden object (a second cutter) stays hidden.
         self.obj_mut(new).hidden = src.hidden;
+        let far = self.copy_animal(tx, idx, new)?;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -1079,6 +1254,7 @@ impl Session {
                 rotate_deg,
                 scl,
                 pivot,
+                None,
             )?
         } else {
             if pivot.is_some() {
@@ -1090,8 +1266,9 @@ impl Session {
             self.base_result(op, new)
         };
         res.moved_vertices = None;
-        res.created_objects = vec![name.clone()];
-        res.changed_objects = vec![name];
+        res.created_objects = std::iter::once(name).chain(far).collect();
+        res.changed_objects = res.created_objects.clone();
+        res.creature = self.creature_now(new);
         Ok(res)
     }
 
@@ -1120,7 +1297,8 @@ impl Session {
                 ));
             }
         }
-        let skel = self.objects[self.require(&objects[0])?].skeleton.clone();
+        let first = Arc::clone(&self.objects[self.require(&objects[0])?]);
+        let skel = first.skeleton.clone();
         if let Some(n) = objects
             .iter()
             .find(|n| self.object(n).map(|o| &o.skeleton) != Some(&skel))
@@ -1265,6 +1443,12 @@ impl Session {
             }
             None
         };
+        let animals: Vec<String> = objects
+            .iter()
+            .filter(|n| self.object(n).is_some_and(|o| o.creature.is_some()))
+            .cloned()
+            .collect();
+        let animal = animals.first().and_then(|n| self.object(n)?.creature.clone());
         if !keep_sources {
             for n in &objects {
                 self.save_object(tx, n);
@@ -1281,6 +1465,8 @@ impl Session {
         self.obj_mut(new).pose = pose;
         self.obj_mut(new).shape_keys = keys;
         self.obj_mut(new).hidden = hidden;
+        self.copy_placement(&first, new);
+        self.join_animal(new, &animals, animal, keep_sources, &mut res);
         let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;
@@ -1293,6 +1479,7 @@ impl Session {
         // their input through (as after delete_object).
         for n in &res.deleted_objects {
             res.warnings.extend(self.operand_users(n));
+            res.warnings.extend(self.constraint_users(n));
         }
         res.changed_objects = res.deleted_objects.clone();
         res.changed_objects.push(name);

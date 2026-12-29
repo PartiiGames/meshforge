@@ -10,7 +10,8 @@
 # wasm32-wasip1 hashes), the preview page's lighting in headless Chromium
 # (Playwright, installed when missing), the npm package (+ WASI CLI smoke), the release
 # folder, crate file lists (no hlab data), cargo publish dry runs, licences,
-# and the CLI's long-session memory (scripts/session-rss.sh).
+# the CLI's long-session memory (scripts/session-rss.sh) and its size
+# (scripts/size-check.sh), and the full wasm's size.
 #
 # Farm (Linux x86_64):
 #   --needs "rust@1.100.1+target:wasm32-unknown-unknown+target:wasm32-wasip1,node@22"
@@ -172,6 +173,20 @@ session_rss() {
   scripts/session-rss.sh --bin "$TD/release/meshforge" --runs 3
 }
 
+# The program's size and what must not be linked into it (Linux x86-64).
+program_size() {
+  if [ "$(uname -sm)" != "Linux x86_64" ]; then echo "program-size: skipped (Linux x86-64 only)"; return 0; fi
+  scripts/size-check.sh
+}
+
+# The full browser wasm as wasm-bindgen writes it, before wasm-opt (which is
+# optional), from the size table of the wasm-build step.
+MAX_WASM_BYTES=7350000
+wasm_size() {
+  awk -v max="$MAX_WASM_BYTES" '$1 == "full" && $3 + 0 > 0 { n = $3 }
+    END { printf "wasm-size: %d bytes (limit %d)\n", n, max; exit !(n > 0 && n <= max) }' "$LOG/wasm-build.log"
+}
+
 # The commit under test: MESHFORGE_SHA when set (a `git archive` source has
 # no .git), else git's HEAD.
 HEAD_SHA=${MESHFORGE_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
@@ -199,6 +214,8 @@ step publish-dry-run publish_dry_run
 step publish-dry-run-single publish_dry_run_single
 step licenses node scripts/licenses.mjs
 step session-rss session_rss
+step program-size program_size
+step wasm-size wasm_size
 
 echo
 echo "release-check $VER at ${HEAD_SHA:-unknown}:"

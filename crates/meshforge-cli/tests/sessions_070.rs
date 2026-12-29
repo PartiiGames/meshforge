@@ -1,0 +1,216 @@
+//! The same promise as in `sessions_060.rs` for the files meshforge 0.7.0
+//! saved: `data/sessions-0.7.0` (`make.py` there makes them) covers what
+//! 0.7.0 added or changed, and files of 0.6.0 that it went on with.
+
+mod session_files;
+
+use serde_json::{json, Value};
+use session_files::{ask, data, expected, open_all, open_all_again, run, run_with, tmpdir};
+use std::path::Path;
+
+/// Files in the corpus.
+const CASES: usize = 57;
+
+#[test]
+fn sessions_of_070_open_and_are_what_they_were() {
+    let bad = open_all("0.7.0", expected("0.7.0", CASES));
+    assert!(bad.is_empty(), "{bad}");
+}
+
+/// Added to and saved by this version: `log_060` stays what 0.7.0 wrote, how
+/// many of the commands 0.6.0 ran.
+#[test]
+fn sessions_of_070_open_again_after_this_version_saved_them() {
+    let bad = open_all_again("0.7.0", expected("0.7.0", CASES), |log_060, _| {
+        assert!(log_060.is_u64(), "0.7.0 always wrote it");
+        log_060.clone()
+    });
+    assert!(bad.is_empty(), "{bad}");
+}
+
+/// Per object of `file`, the one it is parented to.
+fn parents(d: &Path, file: &str) -> Result<Vec<(String, Value)>, String> {
+    let info = run(d, &["info", file])?;
+    let names: Vec<String> = info["object_details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap().to_string())
+        .collect();
+    let mut cmds = vec![json!({"op": "query"})];
+    cmds.extend(
+        (names.iter()).map(|n| json!({"op": "query", "object": n, "include": ["transform"]})),
+    );
+    let r = ask(d, file, &cmds)?;
+    let up = |i: usize| r[i + 1]["query"]["node"]["parent"].clone();
+    Ok(names
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n, up(i)))
+        .collect())
+}
+
+/// A file with commands of 0.6.0, of 0.7.0 and of this version: each import
+/// in it gives the names its own version gave, however often it is opened.
+#[test]
+fn each_version_keeps_its_names_in_one_file() {
+    let d = tmpdir("names");
+    let f = "on_from_060_import.mfs";
+    std::fs::copy(data("0.7.0").join(f), d.join(f)).unwrap();
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap() };
+    let old = read();
+    let log = old["log"].as_array().unwrap();
+    let mut import = log
+        .iter()
+        .rfind(|c| c["op"] == "import_gltf")
+        .unwrap()
+        .clone();
+    assert_eq!(import["name"], "again");
+    import["name"] = json!("new");
+    let apply = |c: Value| run_with(&d, &["apply", "-", "--session", f], &json!([c]).to_string());
+    apply(import).unwrap();
+    // Goes to the object the name says, in the file too.
+    apply(json!({"op": "delete_object", "object": "new/right"})).unwrap();
+    let now = read();
+    assert_eq!(now["log_060"], old["log_060"]);
+    assert_eq!(
+        (&now["log_070"], &now["version"]),
+        (&json!(log.len()), &json!(2))
+    );
+    let all = parents(&d, f).unwrap();
+    let up = |n: &str| all.iter().find(|x| x.0 == n).map(|x| x.1.clone());
+    // 0.6.0 had no node tree.
+    assert_eq!(up("body"), Some(Value::Null));
+    assert_eq!(up("left"), Some(Value::Null));
+    // 0.7.0 called `left` `body`, and `body` `body.1`.
+    assert_eq!(up("again/left"), None);
+    assert_eq!(up("again/body"), Some(Value::Null));
+    assert_eq!(up("again/body.1"), Some(json!("again/prop")));
+    assert_eq!(up("new/left"), Some(Value::Null));
+    assert_eq!(up("new/body"), Some(json!("new/prop")));
+    assert_eq!(up("new/right"), None);
+    // It is the count that says so.
+    let mut all_new = now.clone();
+    all_new["log_070"] = now["log_060"].clone();
+    std::fs::write(d.join("b.mfs"), all_new.to_string()).unwrap();
+    let all = parents(&d, "b.mfs").unwrap();
+    assert!(all.iter().any(|x| x.0 == "again/left"), "{all:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn format_2_says_what_is_old_and_later_ones_are_refused() {
+    let d = tmpdir("format");
+    let old = std::fs::read(data("0.7.0").join("ply.mfs")).unwrap();
+    let old: Value = serde_json::from_slice(&old).unwrap();
+    let n = old["log"].as_array().unwrap().len();
+    let open = |change: &dyn Fn(&mut Value)| {
+        let mut v = old.clone();
+        change(&mut v);
+        std::fs::write(d.join("a.mfs"), v.to_string()).unwrap();
+        run(&d, &["info", "a.mfs"]).map(|_| ())
+    };
+    open(&|_| ()).unwrap();
+    // (Not a field of format 1.)
+    open(&|v| v["log_070"] = json!("x")).unwrap();
+    open(&|v| {
+        v["version"] = json!(2);
+        v["log_070"] = json!(n);
+    })
+    .unwrap();
+    for bad in [json!(null), json!(-1), json!("4"), json!(2.5)] {
+        let e = open(&|v| {
+            v["version"] = json!(2);
+            v["log_070"] = bad.clone();
+        });
+        let e = e.unwrap_err();
+        assert!(e.contains("log_070 must be a whole number"), "{bad}: {e}");
+    }
+    let e = open(&|v| v["version"] = json!(2)).unwrap_err();
+    assert!(e.contains("log_070 must be a whole number"), "{e}");
+    let e = open(&|v| {
+        v["version"] = json!(3);
+        v["meshforge"] = json!("9.1.0");
+    });
+    let e = e.unwrap_err();
+    assert!(
+        e.contains("version 3, this meshforge reads 1 to 2")
+            && e.contains("open it with meshforge 9.1.0"),
+        "{e}"
+    );
+    for bad in [json!(0), json!("2"), json!(null)] {
+        let e = open(&|v| v["version"] = bad.clone()).unwrap_err();
+        assert!(e.contains("this meshforge reads 1 to 2"), "{bad}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// What `info` says of the shape of one object: opens the file anew.
+fn shape(d: &Path, file: &str, object: &str) -> Value {
+    let info = run(d, &["info", file]).unwrap();
+    let all = info["object_details"].as_array().unwrap();
+    let o = all.iter().find(|o| o["name"] == object).unwrap();
+    json!([o["vertices"], o["triangles"], o["bbox"]])
+}
+
+/// An animal of 0.7.0 stays the animal it was, though today's look better:
+/// one without a `version` is version 1 in the part of the log that 0.7.0
+/// wrote, and that part is not touched. (The shape of version 1 is pinned to
+/// the bit in the core: `ops/animal` and `ops/animal_070` in
+/// `tests/determinism.rs`.)
+#[test]
+fn an_animal_of_070_stays_what_it_was() {
+    let d = tmpdir("animal");
+    let apply = |f: &str, c: Value| {
+        run_with(&d, &["apply", "-", "--session", f], &json!([c]).to_string()).unwrap()
+    };
+    let read =
+        |f: &str| -> Value { serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap() };
+    let glb = |f: &str| {
+        let query = r#"{"op":"query"}"#;
+        run(&d, &["apply", "--session", f, "-e", query, "-o", "x.glb"]).unwrap();
+        std::fs::read(d.join("x.glb")).unwrap()
+    };
+    let animal = |name: &str| json!({"op": "animal", "name": name, "leg_length": 0.3});
+    // Both looks, said outright or as they come today.
+    let mut one = animal("rex");
+    one["version"] = json!(1);
+    apply("one.mfs", one);
+    apply("two.mfs", animal("rex"));
+    assert_eq!(read("one.mfs")["log"][0]["version"], 1);
+    assert_eq!(read("two.mfs")["log"][0]["version"], 2);
+    let (old, new) = (shape(&d, "one.mfs", "rex"), shape(&d, "two.mfs", "rex"));
+    assert_ne!(old, new);
+    let old_glb = glb("one.mfs");
+    for version in [None, Some(Value::Null), Some(json!(1))] {
+        let mut c = animal("rex");
+        if let Some(v) = version {
+            c["version"] = v;
+        }
+        let f = "old.mfs";
+        // As 0.7.0 wrote it.
+        let file = json!({"format": "meshforge-session", "version": 1, "meshforge": "0.7.0",
+            "max_faces": null, "max_total_faces": null, "log_060": 0, "log": [c]});
+        std::fs::write(d.join(f), file.to_string()).unwrap();
+        assert!(glb(f) == old_glb, "{c} is another animal");
+        assert_eq!(read(f)["log"], json!([c]));
+        // Gone on with, saved and opened again: the old one keeps its look,
+        // the new one has today's.
+        apply(f, animal("max"));
+        let now = read(f);
+        let mut max = animal("max");
+        max["version"] = json!(2);
+        assert_eq!(now["log"], json!([c, max]));
+        assert_eq!((&now["log_070"], &now["version"]), (&json!(1), &json!(2)));
+        assert_eq!(
+            (shape(&d, f, "rex"), shape(&d, f, "max")),
+            (old.clone(), new.clone()),
+            "{c}"
+        );
+        // And once more.
+        apply(f, json!({"op": "delete_object", "object": "max"}));
+        assert_eq!(read(f)["log"][0], c);
+        assert!(glb(f) == old_glb, "{c} changed when saved");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

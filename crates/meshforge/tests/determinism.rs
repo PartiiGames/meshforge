@@ -237,6 +237,30 @@ fn edit_wave2_hash() -> u64 {
     h
 }
 
+#[cfg(feature = "command")]
+/// The wave-6 edit commands (edit-c): proportional `transform` (straight and
+/// connected distance), `edge_slide` (plain, even), `vertex_slide`,
+/// `bridge` with chains, a curve and a profile, border
+/// vertices dissolved and `limited_dissolve` with delimits, on grids. FNV-1a
+/// 64 over the objects' flat preview buffers (positions, UVs, indices).
+fn edit_wave6_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"grid","name":"g","nx":12,"ny":12,"size_x":2,"size_y":2},{"op":"transform","object":"g","vertices":[84],"translate":[0.05,0.02,0.6],"rotate_deg":[10,20,30],"scale":[1.2,1.1,1],"proportional":{"radius":0.8,"falloff":"smooth"}},{"op":"transform","object":"g","vertices":[30,31],"translate":[0,0,-0.3],"proportional":{"radius":0.5,"falloff":"sphere","connected":true}},{"op":"edge_slide","object":"g","edges":[[4,17],[17,30],[30,43],[43,56],[56,69]],"factor":0.4},{"op":"edge_slide","object":"g","edges":[[121,122],[122,123],[123,124]],"factor":-0.6,"even":true},{"op":"vertex_slide","object":"g","edges":[[60,61],[88,101]],"factor":0.3},{"op":"dissolve","object":"g","vertices":[1,2,6,168]},{"op":"create_primitive","kind":"grid","name":"b","nx":6,"ny":2,"size_x":6,"size_y":2},{"op":"bridge","object":"b","chains":[[0,14],[6,20]],"cuts":4,"interpolation":"surface","profile":0.3,"profile_shape":"sphere"},{"op":"create_primitive","kind":"grid","name":"d","nx":6,"ny":6},{"op":"mark_seam","object":"d","edges":[[2,9],[9,16],[16,23],[23,30],[30,37],[37,44]]},{"op":"limited_dissolve","object":"d","delimit":["seam","material","uv","sharp"]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["g", "b", "d"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 #[cfg(all(feature = "command", feature = "boolean"))]
 /// Live boolean modifiers (operands by name, with their own modifiers,
 /// moved after the modifier was added) on cubes and an ico sphere:
@@ -386,6 +410,334 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
+/// One animal of each species, with dials off their defaults.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_mixed(version: u32) -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{AnimalSpec, CoatPattern, Species};
+    let pats = [CoatPattern::Patches, CoatPattern::Spots, CoatPattern::Socks, CoatPattern::Belly];
+    let one = |(i, &sp): (usize, &Species)| {
+        let mut s = AnimalSpec::new(sp);
+        s.version = version;
+        s.seed = 7 + i as u32;
+        s.pattern = Some(pats[i]);
+        s.leg_length = 0.2 + 0.2 * i as f32;
+        s.girth = 0.9 - 0.2 * i as f32;
+        s
+    };
+    Species::ALL.iter().enumerate().map(one).collect()
+}
+
+/// The dog, the cat and the fox as they come.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_plain(version: u32) -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{AnimalSpec, Species};
+    let one = |&sp: &Species| {
+        let mut s = AnimalSpec::new(sp);
+        s.version = version;
+        s
+    };
+    Species::ALL.iter().map(one).collect()
+}
+
+/// Version 1 as it comes, and once per species far from that.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_070() -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{CoatPattern, EarShape};
+    let mut all = animals_plain(1);
+    let [mut dog, mut cat, mut fox] = [0, 1, 2].map(|i| all[i].clone());
+    dog.leg_length = 0.0;
+    dog.girth = 1.0;
+    dog.muzzle_length = 1.0;
+    dog.ear_shape = Some(EarShape::Pointed);
+    dog.pattern = Some(CoatPattern::Patches);
+    dog.seed = 7;
+    cat.eye_size = 1.5;
+    cat.ear_shape = Some(EarShape::Floppy);
+    cat.pattern = Some(CoatPattern::Spots);
+    cat.seed = 3;
+    cat.tail_curl = Some(1.0);
+    fox.chest_depth = 0.0;
+    fox.neck_length = 1.0;
+    fox.ear_shape = Some(EarShape::Round);
+    fox.pattern = Some(CoatPattern::Saddle);
+    fox.height = Some(0.9);
+    all.extend([dog, cat, fox]);
+    all
+}
+
+/// Animals with their hidden far versions: positions, normals and UVs,
+/// weights and both clips' keys as bits, and the texture PNG's bytes.
+/// FNV-1a 64.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animal_hash(specs: &[meshforge::ops::creature::AnimalSpec]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |b: &[u8]| {
+        for &x in b {
+            h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    for s in specs {
+        let o = meshforge::ops::creature::animal(s).unwrap();
+        for m in [&o.mesh, &o.far] {
+            for p in m.positions().iter().flatten() {
+                eat(&p.to_bits().to_le_bytes());
+            }
+            for (name, w) in [("normal", 3), ("uv0", 2)] {
+                let a = m.attr(meshforge::AttrDomain::Corner, name).unwrap();
+                let v: Vec<f32> = if w == 3 {
+                    a.as_vec3().unwrap().concat()
+                } else {
+                    a.as_vec2().unwrap().concat()
+                };
+                for x in v {
+                    eat(&x.to_bits().to_le_bytes());
+                }
+            }
+            for (_, inf) in m.skin_weights().unwrap().iter() {
+                for k in inf {
+                    eat(&k.bone.to_le_bytes());
+                    eat(&k.weight.to_bits().to_le_bytes());
+                }
+            }
+        }
+        for c in o.actions.iter().flat_map(|a| &a.channels) {
+            for x in c.curve.times.iter().chain(&c.curve.values) {
+                eat(&x.to_bits().to_le_bytes());
+            }
+        }
+        eat(&o.texture_png);
+    }
+    h
+}
+
+/// Scatter on a noisy surface: Poisson-disk points with align, tilt, spin
+/// and scale ranges, and the copies as one real mesh. FNV-1a 64 over the
+/// transforms and the mesh's positions as f32 bits.
+fn scene_scatter_hash() -> u64 {
+    use meshforge::ops::scatter::{scatter, ScatterOptions};
+    use meshforge::scene_graph::{replicate, Affine};
+    let mut ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    // Its own normals: computed smooth ones differ between native and wasm32
+    // in the last bit (the angle weights use the platform's acos).
+    let mut n = Vec::new();
+    for h in 0..2 * ball.num_edges() as u32 {
+        let v = ball.from_vertex(meshforge::HalfEdgeId::new(h));
+        n.push(ball.position(v).map(|x| x / 2.0));
+    }
+    ball.set_attr(
+        meshforge::attr::AttrDomain::Corner,
+        meshforge::attr::NORMAL,
+        meshforge::attr::AttrData::Vec3(n),
+    )
+    .unwrap();
+    let rock = meshforge::Mesh::ico_sphere(0.1, 1);
+    let place = meshforge::strands::DistributeOptions {
+        density: 60.0,
+        min_distance: 0.15,
+        seed: 3,
+        ..Default::default()
+    };
+    let o = ScatterOptions {
+        align_normal: 0.7,
+        tilt_deg: [0.0, 20.0],
+        scale: [0.5, 2.0],
+        offset: 0.01,
+        ..Default::default()
+    };
+    let pts = scatter(&ball, &place, &o).unwrap();
+    assert!(pts.len() > 500, "{} copies", pts.len());
+    let xs: Vec<Affine> = pts.iter().map(|p| Affine::from_trs(&p.trs)).collect();
+    let real = replicate(&rock, &xs).unwrap();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in &pts {
+        for x in p.trs.translation.iter().chain(&p.trs.rotation).chain(&p.trs.scale) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    for x in real.positions().iter().flatten() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
+/// Adds an asset: positions, corner colours, UVs, normals, and which
+/// material and tags each face has.
+fn asset_hash(h: &mut u64, o: &meshforge::ops::AssetOutput) {
+    use meshforge::attr::AttrDomain;
+    let mut f32s = |x: &[f32]| {
+        for x in x {
+            fnv(h, &x.to_bits().to_le_bytes());
+        }
+    };
+    f32s(o.mesh.positions().as_flattened());
+    if let Some(c) = o.mesh.attr(AttrDomain::Corner, "color0") {
+        f32s(c.as_vec4().unwrap().as_flattened());
+    }
+    let uv = o.mesh.attr(AttrDomain::Corner, "uv0").unwrap();
+    f32s(uv.as_vec2().unwrap().as_flattened());
+    if let Some(n) = o.mesh.attr(AttrDomain::Corner, "normal") {
+        f32s(n.as_vec3().unwrap().as_flattened());
+    }
+    fnv(h, &o.face_material);
+    for t in &o.face_tags {
+        fnv(h, &t.to_le_bytes());
+    }
+}
+
+/// The tree a narrow box gets, whose crown is built another way: textured,
+/// solid-leaved and flat, two seeds.
+fn asset_narrow_tree_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for seed in [None, Some(5)] {
+        for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+            let p = AssetParams {
+                size: Some([2.0, 4.0, 2.0]),
+                seed,
+                textured,
+                solid_leaves,
+                ..AssetParams::default()
+            };
+            asset_hash(&mut h, &asset(AssetKind::Tree, &p).unwrap());
+        }
+    }
+    h
+}
+
+/// Every asset kind (and tree shape), textured, solid-leaved and flat, and
+/// the ones that take a seed with a second one: positions, corner colours,
+/// UVs, normals, and which material and tags each face has.
+fn asset_kinds_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut cases: Vec<(AssetKind, Option<AssetShape>)> =
+        AssetKind::ALL.iter().map(|&k| (k, None)).collect();
+    cases.push((AssetKind::Tree, Some(AssetShape::Cone)));
+    cases.push((AssetKind::Tree, Some(AssetShape::Palm)));
+    for (kind, shape) in cases {
+        let seeds: &[Option<u32>] = match kind {
+            AssetKind::Tree | AssetKind::Rock | AssetKind::MarketStall | AssetKind::Well => {
+                &[None, Some(5)]
+            }
+            _ => &[None],
+        };
+        for &seed in seeds {
+            for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+                let p = AssetParams {
+                    shape,
+                    seed,
+                    textured,
+                    solid_leaves,
+                    ..AssetParams::default()
+                };
+                asset_hash(&mut h, &asset(kind, &p).unwrap());
+            }
+        }
+    }
+    h
+}
+
+/// Vehicles near and far, at the default sliders and at both ends with
+/// every optional part: positions, normals, UVs, colours, faces, materials
+/// and tags, and the painted pictures.
+fn vehicle_hash() -> u64 {
+    use meshforge::ops::{vehicle, vehicle_atlas, vehicle_metal, VehicleParams, VehicleStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for style in VehicleStyle::ALL {
+        for (k, on) in [([1.0f32; 3], false), ([0.75, 1.4, 2.5], true), ([1.35, 0.7, 0.7], true)] {
+            for far in [false, true] {
+                let p = VehicleParams {
+                    style,
+                    wheel_size: k[0],
+                    cabin_height: k[1],
+                    ride_height: k[2],
+                    seed: u32::from(far) + u32::from(on),
+                    roof_rack: on,
+                    spoiler: on,
+                    spare_wheel: on,
+                    far,
+                    ..VehicleParams::default()
+                };
+                for o in vehicle(&p).unwrap() {
+                    let lists = [&o.normals, &o.colors];
+                    let all = o.positions.iter().chain(lists.into_iter().flatten().flatten());
+                    for x in all.flatten().chain(o.uvs.iter().flatten().flatten()) {
+                        fnv(&mut h, &x.to_bits().to_le_bytes());
+                    }
+                    for v in o.faces.iter().flatten() {
+                        fnv(&mut h, &v.to_le_bytes());
+                    }
+                    fnv(&mut h, &o.face_tag);
+                    for m in &o.materials {
+                        fnv(&mut h, &[*m as u8]);
+                    }
+                }
+                fnv(&mut h, vehicle_atlas(&p).unwrap().as_flattened());
+            }
+        }
+    }
+    fnv(&mut h, vehicle_metal().as_flattened());
+    h
+}
+
+/// The version for a distance of every kind that has one, textured and flat,
+/// and of the shapes that are built another way.
+fn asset_far_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape, RoofStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let far = AssetParams {
+        far: true,
+        ..AssetParams::default()
+    };
+    let kinds = AssetKind::ALL.into_iter();
+    let kinds = kinds.filter(|k| k.fields().contains(&"far") && *k != AssetKind::Tree);
+    let mut cases: Vec<(AssetKind, AssetParams)> = kinds.map(|k| (k, far.clone())).collect();
+    let mut add = |k: AssetKind, p: AssetParams| cases.push((k, p));
+    for shape in [Some(AssetShape::Rect), Some(AssetShape::Heater)] {
+        add(AssetKind::Shield, AssetParams { shape, ..far.clone() });
+    }
+    for crowns in [None, Some(8)] {
+        let shape = Some(AssetShape::Palm);
+        add(AssetKind::Tree, AssetParams { shape, crowns, ..far.clone() });
+    }
+    add(AssetKind::Bridge, AssetParams { arch: Some(0.0), ..far.clone() });
+    let round = Some(AssetShape::Round);
+    add(AssetKind::Table, AssetParams { shape: round, ..far.clone() });
+    add(AssetKind::Fence, AssetParams { panels: Some(9), ..far.clone() });
+    add(AssetKind::TreasureChest, AssetParams { open: Some(80.0), ..far.clone() });
+    for roof in [Some(RoofStyle::Hip), Some(RoofStyle::Flat)] {
+        add(AssetKind::House, AssetParams { roof, windows: Some(6), ..far.clone() });
+    }
+    add(AssetKind::Well, AssetParams { seed: Some(5), ..far.clone() });
+    for (kind, p) in cases {
+        for textured in [true, false] {
+            let p = AssetParams { textured, ..p.clone() };
+            asset_hash(&mut h, &asset(kind, &p).unwrap());
+        }
+    }
+    h
+}
+
+/// The assets' texture files, byte for byte.
+#[cfg(feature = "texgen")]
+fn asset_textures_hash() -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in [
+        "wood_grain", "bark", "roof_tiles", "leather", "glass", "plaster", "iron", "rock",
+        "masonry", "foliage",
+    ] {
+        let maps =
+            meshforge::texture::prop_maps(name, &["base_color", "normal", "orm"]).unwrap();
+        for (map, w, hh, png) in maps {
+            fnv(&mut h, map.as_bytes());
+            fnv(&mut h, &w.to_le_bytes());
+            fnv(&mut h, &hh.to_le_bytes());
+            fnv(&mut h, &png);
+        }
+    }
+    h
+}
+
 /// Voxel remesh (overlapping balls and a holed cube, even, projected and
 /// adaptive; live and as an op), a live decimate, and skins (live under
 /// subdivide, and skin_mesh with its skeleton, weights included). FNV-1a 64
@@ -474,6 +826,73 @@ fn modifiers_deform_zero_hash() -> u64 {
             for x in q {
                 fnv(&mut h, &x.to_bits().to_le_bytes());
             }
+        }
+    }
+    h
+}
+
+/// Curves: a Bezier tube with tilt, radii and a taper, a cyclic NURBS slab,
+/// a filled plate with a hole, a profile along a Z-up poly line, a grid laid
+/// along the Bezier curve by a live curve_deform (edited after adding), and
+/// text on it. FNV-1a 64 over the evaluated positions and generated UVs as
+/// f32 bits.
+#[cfg(feature = "command")]
+fn curves_hash() -> u64 {
+    let batch = r#"[
+{"op":"curve_create","name":"b","splines":[{"points":[[0,0,0],[1,2,0.5],[3,1,2],[4,-1,1]],"handles":["auto","auto","vector","auto"],"tilt_deg":[0,40,-30,200],"radius":[1,0.5,1.5,0],"resolution":9}]},
+{"op":"curve_create","name":"taper","splines":[{"points":[[0,1,0],[1,0.3,0]]}]},
+{"op":"curve_create","name":"n","splines":[{"type":"nurbs","cyclic":true,"order":4,"points":[[2,0,0],[1,2,1],[-1,2,0],[-2,0,-1],[0,-2,0.5]],"weights":[1,2,1,0.5,1],"resolution":7}]},
+{"op":"curve_create","name":"z","twist":"z_up","splines":[{"type":"poly","points":[[0,0,0],[1,0,0.5],[1,1,1],[0,2,1]]}]},
+{"op":"curve_create","name":"f","flat":true,"splines":[{"cyclic":true,"points":[[2,0,0],[0,2,0],[-2,0,0],[0,-2,0]]},{"cyclic":true,"points":[[0.7,0,0],[0,0.7,0],[-0.7,0,0],[0,-0.7,0]]}]},
+{"op":"curve_to_mesh","object":"b","name":"m0","bevel_depth":0.2},
+{"op":"curve_to_mesh","object":"b","name":"m1","bevel_depth":0.2,"extrude":0.1,"taper":"taper","taper_mode":"multiply"},
+{"op":"curve_to_mesh","object":"n","name":"m2","bevel_depth":0.1,"bevel_resolution":2,"extrude":0.3},
+{"op":"curve_to_mesh","object":"z","name":"m3","profile":[[-0.1,0],[0.1,0],[0,0.2]]},
+{"op":"curve_to_mesh","object":"f","name":"m4","extrude":0.1,"bevel_depth":0.05,"bevel_resolution":1},
+{"op":"create_primitive","kind":"grid","name":"m5","nx":40,"ny":6,"size_x":4,"size_y":0.5},
+{"op":"add_modifier","object":"m5","modifier":{"type":"curve_deform","curve":"b","stretch":true,"bounds":true}},
+{"op":"curve_edit","object":"b","points":[{"index":2,"offset":[0,0.5,0]}]},
+{"op":"create_text","text":"Curve 8","name":"m6","size":0.4,"curve":"b"}]"#;
+    curves_batch_hash(batch)
+}
+
+/// More curves: outlines that cross (in a plate, with holes that cross), a
+/// Y-up road, NURBS with and without reached ends, free and aligned
+/// handles, a profile object, a negative deform axis, and a deform and text
+/// on a cyclic curve.
+#[cfg(feature = "command")]
+fn curves_more_hash() -> u64 {
+    let batch = r#"[
+{"op":"curve_create","name":"plate","flat":true,"splines":[{"cyclic":true,"points":[[3,0,0],[0,3,0],[-3,0,0],[0,-3,0]]},{"cyclic":true,"type":"poly","points":[[2,-1,0],[4,-1,0],[4,1,0],[2,1,0]]},{"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},{"cyclic":true,"points":[[0,0.2,0],[-1,1.2,0],[-2,0.2,0],[-1,-0.8,0]]}]},
+{"op":"curve_create","name":"y","twist":"y_up","splines":[{"points":[[0,0,0],[2,0.3,1],[4,0,-1]],"tilt_deg":[0,20,0]}]},
+{"op":"curve_create","name":"open","splines":[{"type":"nurbs","points":[[0,0,0],[1,2,0],[3,2,1],[4,0,0],[5,-1,1]],"weights":[1,3,1,1,1]},{"type":"nurbs","endpoint":false,"order":3,"points":[[0,3,0],[1,5,0],[3,5,1],[4,3,0]]}]},
+{"op":"curve_create","name":"h","splines":[{"points":[[0,0,0],[2,1,0],[4,0,1]],"handles":["free","aligned","free"],"left":[[-1,0,0],[1.2,1.5,0.1],[3,1,1]],"right":[[0.5,1,0],[2.5,0.2,0],[5,0,1]],"radius":[1,0.6,1.2]}]},
+{"op":"curve_create","name":"sec","flat":true,"splines":[{"cyclic":true,"points":[[0.2,0,0],[0,0.3,0],[-0.2,0,0],[0,-0.1,0]]}]},
+{"op":"curve_create","name":"ring","splines":[{"cyclic":true,"points":[[2,0,0],[0,2,0.5],[-2,0,0],[0,-2,-0.5]],"tilt_deg":[0,30,60,30]}]},
+{"op":"curve_to_mesh","object":"plate","name":"m0","extrude":0.2,"bevel_depth":0.05,"bevel_resolution":1},
+{"op":"curve_to_mesh","object":"y","name":"m1","extrude":0.3,"bevel_depth":0.02,"bevel_resolution":0},
+{"op":"curve_to_mesh","object":"open","name":"m2","bevel_depth":0.1,"bevel_resolution":1},
+{"op":"curve_to_mesh","object":"h","name":"m3","profile_object":"sec"},
+{"op":"create_primitive","kind":"grid","name":"m4","nx":30,"ny":4,"size_x":3,"size_y":0.5},
+{"op":"add_modifier","object":"m4","modifier":{"type":"curve_deform","curve":"h","axis":"-x"}},
+{"op":"create_primitive","kind":"grid","name":"m5","nx":30,"ny":4,"size_x":3,"size_y":0.5},
+{"op":"add_modifier","object":"m5","modifier":{"type":"curve_deform","curve":"ring"}},
+{"op":"create_text","text":"Ring 8","name":"m6","size":0.4,"curve":"ring","curve_offset":-0.5}]"#;
+    curves_batch_hash(batch)
+}
+
+/// FNV-1a 64 over the evaluated positions and UVs of `m0` to `m6`.
+#[cfg(feature = "command")]
+fn curves_batch_hash(batch: &str) -> u64 {
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["m0", "m1", "m2", "m3", "m4", "m5", "m6"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        assert!(!b.positions.is_empty(), "{name}");
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
         }
     }
     h
@@ -778,6 +1197,75 @@ fn edit_ops_hash() -> u64 {
     h
 }
 
+/// Rig constraints of every type on a robot arm and a second chain, on top
+/// of a keyed action, then baked and sampled: FNV-1a 64 over the shown
+/// positions live and baked. f64 sums, sqrt and libm trigonometry: native
+/// and wasm32 agree.
+#[cfg(feature = "command")]
+fn rig_constraints_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"base","head":[0,0,0]},{"name":"upper","parent":"base","head":[0,1,0]},{"name":"lower","parent":"upper","head":[0,2,0.1]},{"name":"hand","parent":"lower","head":[0,3,0]},{"name":"ctrl","parent":"base","head":[1.2,1.5,0.4]},{"name":"t0","parent":"base","head":[-1,0,0]},{"name":"t1","parent":"t0","head":[-1.5,0.3,0]},{"name":"t2","parent":"t1","head":[-2,0.5,0]},{"name":"t3","parent":"t2","head":[-2.5,0.6,0]},{"name":"t4","parent":"t3","head":[-3,0.5,0]},{"name":"a","parent":"base","head":[0,0,2]},{"name":"b","parent":"base","head":[1,0,2]},{"name":"c","parent":"base","head":[2,0,2]},{"name":"d","parent":"base","head":[3,0,2]}]},{"op":"create_primitive","kind":"cube","name":"m","size":3},{"op":"subdivide","object":"m","levels":2},{"op":"auto_weights","objects":["m"],"skeleton":"rig"},{"op":"constraint_add","object":"m","joint":"hand","constraint":{"type":"ik","target":"ctrl","pole":[0,2,3],"pole_angle":20}},{"op":"constraint_add","object":"m","joint":"t4","constraint":{"type":"ik","target":[-1.2,1.4,0.6],"chain_length":4,"iterations":60,"limits":{"t1":{"x":[-40,40],"y":[0,0],"z":[-90,30]},"t2":{"z":[-60,60]}}}},{"op":"constraint_add","object":"m","joint":"a","constraint":{"type":"copy_transforms","target":"ctrl","space":"local","influence":0.4}},{"op":"constraint_add","object":"m","joint":"a","constraint":{"type":"limit_rotation","x":[-10,10],"y":[-5,20],"z":[-3,3]}},{"op":"constraint_add","object":"m","joint":"b","constraint":{"type":"damped_track","target":"hand","track_axis":"-z","influence":0.7}},{"op":"constraint_add","object":"m","joint":"b","constraint":{"type":"copy_location","target":"a","axes":["x","z"],"offset":true,"space":"pose"}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"track_to","target":"lower"}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"stretch_to","target":"hand","bulge":0.5}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"limit_scale","x":[0.8,1.2],"y":[0.5,1.5]}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"child_of","target":"ctrl","use_scale":false}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"copy_rotation","target":"b","mix":"add","influence":0.5}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"copy_scale","target":"c","power":0.5}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"limit_location","y":[0,1]}},{"op":"keyframe","action":"go","skeleton":"rig","frame":0,"joints":{"ctrl":{"translation":[0,0,0],"euler":[0,0,0]},"base":{"euler":[0,0,0]}}},{"op":"keyframe","action":"go","skeleton":"rig","frame":10,"joints":{"ctrl":{"translation":[-0.9,0.6,0.8],"euler":[30,50,-20]},"base":{"euler":[5,40,10]}}},{"op":"constraint_bake","object":"m","action":"baked","from":"go"},{"op":"sample_action","action":"go","frame":7}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |s: &meshforge::command::Session| {
+        for x in s.preview_buffers("m", false).unwrap().positions {
+            assert!(x.is_finite());
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    };
+    add(&s);
+    let out = s.apply_json(r#"[{"op":"constraint_remove","object":"m","all":true},{"op":"sample_action","action":"baked","frame":7}]"#);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    add(&s);
+    h
+}
+
+/// `weights_adjust` and `weights_mirror` on a subdivided cube weighted by
+/// position boxes: FNV-1a 64 over the skin weights (joint, weight bits).
+#[cfg(feature = "command")]
+fn rig_weights_mirror_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"mid","head":[0,0,0]},{"name":"arm_l","parent":"mid","head":[1,0,0]},{"name":"arm_r","parent":"mid","head":[-1,0,0]}]},{"op":"create_primitive","kind":"cube","name":"m","size":4},{"op":"subdivide","object":"m","levels":3},{"op":"vertex_group_assign","object":"m","group":"mid","skeleton":"rig"},{"op":"vertex_group_assign","object":"m","group":"arm_l","weight":0.9,"select":{"in_box":{"min":[0.6,-9,-9],"max":[9,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","factor":0.6,"repeat":3},{"op":"weights_adjust","object":"m","group":"arm_l","offset":-0.05,"gain":1.3,"normalize":true},{"op":"weights_mirror","object":"m","from":"positive"},{"op":"weights_adjust","object":"m","steps":50,"normalize":true}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let w = s.object("m").unwrap().mesh.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    h
+}
+
+/// The same with the sides swapped, an inverted group and a weight layer:
+/// FNV-1a 64 over the skin weights and the layer's bits.
+#[cfg(feature = "command")]
+fn rig_weights_swap_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"mid","head":[0,0,0]},{"name":"arm_l","parent":"mid","head":[1,0,0]},{"name":"arm_r","parent":"mid","head":[-1,0,0]}]},{"op":"create_primitive","kind":"cube","name":"m","size":4},{"op":"subdivide","object":"m","levels":3},{"op":"vertex_group_assign","object":"m","group":"mid","skeleton":"rig"},{"op":"vertex_group_assign","object":"m","group":"arm_l","weight":0.7,"select":{"in_box":{"min":[0.6,-9,-9],"max":[9,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","factor":0.6,"repeat":3},{"op":"weights_adjust","object":"m","group":"arm_l","gain":0.9,"invert":true,"normalize":true},{"op":"weights_mirror","object":"m"},{"op":"vertex_group_add","object":"m","group":"mask"},{"op":"vertex_group_assign","object":"m","group":"mask","weight":0.8,"select":{"in_box":{"min":[-9,0.2,-9],"max":[-0.4,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","group":"mask","factor":0.4,"repeat":2},{"op":"weights_adjust","object":"m","group":"mask","offset":0.1,"gain":0.7,"invert":true},{"op":"weights_mirror","object":"m","group":"mask"},{"op":"weights_mirror","object":"m","group":"mask","from":"negative","axis":"z"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let m = &s.object("m").unwrap().mesh;
+    let w = m.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    let mask = m.attr(meshforge::attr::AttrDomain::Vertex, "mask");
+    for x in mask.and_then(|d| d.as_f32()).unwrap() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -798,6 +1286,21 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "rig/weights".to_string(),
         run: Box::new(rig_weights_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "rig/constraints".to_string(),
+        run: Box::new(rig_constraints_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "rig/weights_mirror".to_string(),
+        run: Box::new(rig_weights_mirror_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "rig/weights_swap".to_string(),
+        run: Box::new(rig_weights_swap_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -859,6 +1362,11 @@ fn cases() -> Vec<Case> {
         name: "edit/wave2".to_string(),
         run: Box::new(edit_wave2_hash),
     });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "edit/wave6".to_string(),
+        run: Box::new(edit_wave6_hash),
+    });
     #[cfg(all(feature = "command", feature = "boolean"))]
     v.push(Case {
         name: "modifiers/boolean".to_string(),
@@ -893,6 +1401,62 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "modifiers/deform_zero".to_string(),
         run: Box::new(modifiers_deform_zero_hash),
+    });
+    // Without `png` the texture file is stored uncompressed: other bytes.
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal".to_string(),
+        run: Box::new(|| animal_hash(&animals_mixed(1))),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_070".to_string(),
+        run: Box::new(|| animal_hash(&animals_070())),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_2".to_string(),
+        run: Box::new(|| animal_hash(&animals_mixed(2))),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_plain_2".to_string(),
+        run: Box::new(|| animal_hash(&animals_plain(2))),
+    });
+    v.push(Case {
+        name: "scene/scatter".to_string(),
+        run: Box::new(scene_scatter_hash),
+    });
+    v.push(Case {
+        name: "asset/kinds".to_string(),
+        run: Box::new(asset_kinds_hash),
+    });
+    v.push(Case {
+        name: "asset/vehicle".to_string(),
+        run: Box::new(vehicle_hash),
+    });
+    v.push(Case {
+        name: "asset/narrow_tree".to_string(),
+        run: Box::new(asset_narrow_tree_hash),
+    });
+    v.push(Case {
+        name: "asset/far".to_string(),
+        run: Box::new(asset_far_hash),
+    });
+    #[cfg(feature = "texgen")]
+    v.push(Case {
+        name: "asset/textures".to_string(),
+        run: Box::new(asset_textures_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "curves/ops".to_string(),
+        run: Box::new(curves_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "curves/more".to_string(),
+        run: Box::new(curves_more_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
@@ -1093,6 +1657,13 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Weight editing on the auto-weighted leg, then posed (rig-weights;
     // native with and without rayon and wasm32 agree).
     ("rig/weights", 0xaf76120fcaffdc45, 0xaf76120fcaffdc45),
+    // Every rig constraint, live and baked, on a keyed two-chain rig
+    // (constraints): native with and without rayon and wasm32 agree.
+    ("rig/constraints", 0xd6829a8ee3b1ee9b, 0xd6829a8ee3b1ee9b),
+    // Weight levels, quantize and mirror (constraints): the same.
+    ("rig/weights_mirror", 0xa91919d1adbc4b22, 0xa91919d1adbc4b22),
+    // Swapped sides, an inverted group and a weight layer: the same.
+    ("rig/weights_swap", 0xbf93cbcd84e94a2c, 0xbf93cbcd84e94a2c),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.
@@ -1136,10 +1707,16 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // inputs: native and wasm32 (bench-weights --det-hash under node, boat
     // bx_ntz29yud at 9f66fd4), with and without rayon.
     ("edit/wave2", 0xcff83ca6cc540fdd, 0xcff83ca6cc540fdd),
+    // The wave-6 edit commands (proportional transform, slides, bridge
+    // chains with a curve and profile, border dissolve,
+    // delimits). Native value with rayon from boat bx_4h65m2nd at 038f8c3c;
+    // this test and bench-weights --det-hash ask wasm32 for the same.
+    ("edit/wave6", 0x04bbd3ac85edd7e3, 0x04bbd3ac85edd7e3),
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
-    // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
-    // without rayon.
-    ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
+    // dissolve; corners on an open border keep their values): native with
+    // rayon and wasm32 (bench-weights --det-hash under node, boat
+    // bx_vuqnewbz at cc00a537) measured equal.
+    ("edit/ops", 0x782114c95016d62c, 0x782114c95016d62c),
     // Live boolean modifiers (bevel, boolean with an arrayed operand,
     // subdivide; union, mirror, subdivide), operands moved after adding:
     // native (rayon and no-rayon) and wasm32 measured equal (bench-weights
@@ -1170,6 +1747,34 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
+    // One animal per species on offer (dog, cat, fox): skin, far version,
+    // texture, weights and clips. Version 1 is what meshforge 0.7.0 drew:
+    // its session files need it, so these two values never change. The
+    // second: the defaults and three animals far from them.
+    ("ops/animal", 0x534f4377d026bc26, 0x534f4377d026bc26),
+    ("ops/animal_070", 0x8fe10f2253d649f6, 0x8fe10f2253d649f6),
+    ("ops/animal_2", 0x9b3805e5425a6401, 0x9b3805e5425a6401),
+    ("ops/animal_plain_2", 0xdb63c2a73f91c854, 0xdb63c2a73f91c854),
+    // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
+    // copies as one mesh (scene-io track).
+    ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),
+    // Every `asset` kind (positions, colours, UVs, normals, face materials,
+    // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds), the
+    // [2, 4, 2] tree and the prop maps: native with rayon, without, and wasm32 measured equal
+    // (lindii-props, boat run f1); the versions for a distance (run far5).
+    ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
+    ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
+    ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
+    // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
+    // measured equal (lindii-vehicle, boat run m3).
+    ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),
+    ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
+    // Curve objects: curve_to_mesh, a live curve_deform and text on a
+    // curve: native (no rayon) and wasm32 measured equal (bench-weights
+    // --det-hash, boat bx_gpw8chj8).
+    ("curves/ops", 0xf792298a920b304b, 0xf792298a920b304b),
+    // Native (rayon and no rayon) and wasm32 measured equal.
+    ("curves/more", 0xb703df5978816c54, 0xb703df5978816c54),
     // Voxel remesh, live decimate and skin.
     ("modifiers/remesh", 0, 0),
 ];
@@ -1183,8 +1788,28 @@ fn expected(name: &str) -> Option<u64> {
 #[test]
 fn weights_bit_identical_across_runs_and_threads() {
     let print = std::env::var_os("MESHFORGE_PRINT_HASHES").is_some();
+    // MESHFORGE_DET_CASES=a,b: only the cases whose names start with one
+    // of these (slow emulated targets); unset runs every case. Every name
+    // must match a case, and a filtered run prints a SKIP line, which the
+    // merge gate refuses.
+    let only: Option<Vec<String>> = std::env::var("MESHFORGE_DET_CASES")
+        .ok()
+        .map(|v| v.split(',').map(|n| n.trim().to_string()).collect());
+    let all = cases();
+    let total = all.len();
+    for n in only.iter().flatten() {
+        assert!(
+            !n.is_empty() && all.iter().any(|c| c.name.starts_with(n.as_str())),
+            "MESHFORGE_DET_CASES: '{n}' matches no case"
+        );
+    }
     let mut mismatched = Vec::new();
-    for c in cases() {
+    let mut ran = 0;
+    for c in all {
+        if only.as_ref().is_some_and(|o| !o.iter().any(|p| c.name.starts_with(p.as_str()))) {
+            continue;
+        }
+        ran += 1;
         let h0 = (c.run)();
         let h1 = (c.run)();
         assert_eq!(h0, h1, "{}: two runs differ", c.name);
@@ -1205,6 +1830,9 @@ fn weights_bit_identical_across_runs_and_threads() {
                 mismatched.push(format!("{}: got 0x{h0:016x}, recorded 0x{e:016x}", c.name));
             }
         }
+    }
+    if only.is_some() {
+        eprintln!("\nSKIP determinism: ran {ran} of {total} cases (MESHFORGE_DET_CASES)");
     }
     assert!(
         mismatched.is_empty(),

@@ -260,6 +260,42 @@ Cases with `"phase": "parity-edit"` in `cases.json`. The Blender side is `bench-
 
 `uv_sphere_cut {segments, rings, radius, drop_rows}` is `uv_sphere` with whole face rows dropped (row 0 the north fan, row k the quads between rings k and k+1, row rings-1 the south fan), then the unused vertices removed keeping the order of the rest; `gen_uv_sphere_cut` in `edit_bench.py` and `edit.rs` build it the same way.
 
+## Mesh editing, wave 6: slides, proportional, bridge options, delimits
+
+Cases with `"phase": "edit-c"`; Blender side `bench-blender/edit_c_bench.py`, ours `crates/meshforge-bench/src/edit_c.rs`. Same rules as above: selections, seams, materials and UVs are set untimed on both sides and only the edit is timed.
+
+| case | input | meshforge (timed) | Blender (timed) | how the two were matched |
+|---|---|---|---|---|
+| `edge_slide_terrain` | terrain n = 512, planar UVs | `ops::edge_slide` on 128 vertical lines, factor 0.5, one call per side | `bpy.ops.transform.edge_slide(value=0.5, use_clamp, correct_uv)` in a 3D view (the operator needs one to start) | headless Blender takes the -X side for 44 of the lines and +X for the rest (the same ones every run, whatever the view; `minus_x_columns` lists them), ours is told the same sides; `extra.uv_drift_max`: the largest distance of a corner's UV from the planar map |
+| `vertex_slide_terrain` | the same | `ops::vertex_slide`, 16,384 vertices, factor 0.25 | `bpy.ops.transform.vert_slide(value=0.25, use_clamp, correct_uv)` | headless Blender picks the edge towards +X for every one of them (measured), ours is given that edge |
+| `proportional_move_terrain` | terrain n = 512 | `ops::proportional_weights` + `proportional_transform`: the middle vertex, radius 0.7, smooth | `bpy.ops.transform.translate(use_proportional_edit, SMOOTH, proportional_size=0.7)` | same radius and falloff |
+| `proportional_connected_terrain` | the same | the same, connected | `use_proportional_connected` | both measure over the surface, by different methods |
+| `proportional_connected_grid` | grid n = 512 | the same, connected | the same | flat, so the exact answer is known: `extra.flat_err_max` is each side's largest error |
+| `bridge_chains_band` | the input of `bridge_sphere_band` | `ops::bridge_chains` on the y >= 0 half of each loop, 7 cuts | `bpy.ops.mesh.bridge_edge_loops`, 7 cuts, LINEAR, those edges selected | |
+| `bridge_elbow` | `two_tubes`: two 1024-sided pipes at a right angle, bend radius 3 | `ops::bridge_loops`, 64 cuts, path curve, smoothness 1 (loop search timed) | `bridge_edge_loops`, 64 cuts, interpolation PATH, smoothness 1, the two rims at the bend selected untimed | `extra.torus_err_*`: the new vertices' distance from the quarter torus that fits both pipes (the curves differ by design) |
+| `bridge_merge_band` | the input of `bridge_sphere_band` | `ops::bridge_loops`, merge at 0.5 (loop search timed) | `bridge_edge_loops(use_merge, merge_factor=0.5)` | |
+| `dissolve_border_verts_grid` | grid n = 512 | `ops::dissolve_verts` on every vertex with i, j multiples of 3, the border's included | `bpy.ops.mesh.dissolve_verts(use_face_split=False, use_boundary_tear=False)` | |
+| `limited_dissolve_delimit_grid` | grid n = 256, a seam every 32 columns, a material per 64 rows | `ops::limited_dissolve_with`, 5 degrees, seam and material | `bpy.ops.mesh.dissolve_limited(5°, delimit NORMAL, SEAM, MATERIAL)` | 32 faces each |
+
+**What a Blender call costs before its own work.** An edit-mode operator also refreshes the whole edit mesh. So each of these cases times a second Blender call as well, `zero_effect` in `blender.json`: the same operator on the same mesh with nothing, or next to nothing, to do (factor 0, a small separate patch; `zero_effect.what` says which). Our side is timed a second time as the JSON command (`json` in `meshforge.json`: parsing, budget check, undo and reply included). `edit_c_table.py DIR` prints them side by side. **Nothing is subtracted**: a zero-effect call may still do part of the operator's own work (proportional editing measures its distances, a slide sets up its edges).
+
+Medians of 3 paired rounds, one 4-CPU AMD EPYC VM, 4 threads, 1-minute load 0.92 at the start and 1.14 at the end, commit cc00a537:
+
+| case | ours ms | ours through JSON ms | Blender ms | Blender zero-effect call ms | Blender / ours | Blender / ours through JSON |
+|---|---|---|---|---|---|---|
+| `edge_slide_terrain` | 25.85 | 50.16 | 705.3 | 599.3 | 27.3x | 14.1x |
+| `vertex_slide_terrain` | 3.62 | 10.83 | 133.9 | 116.7 | 37.0x | 12.4x |
+| `proportional_move_terrain` | 1.07 | 6.98 | 103.7 | 113.3 | 96.6x | 14.9x |
+| `proportional_connected_terrain` | 20.42 | 27.18 | 250.9 | 259.9 | 12.3x | 9.2x |
+| `proportional_connected_grid` | 29.14 | 34.27 | 229.4 | 236.5 | 7.9x | 6.7x |
+| `bridge_chains_band` | 0.70 | 5.37 | 89.6 | 85.8 | 128.2x | 16.7x |
+| `bridge_elbow` | 8.12 | 34.37 | 59.3 | 13.6 | 7.3x | 1.7x |
+| `bridge_merge_band` | 0.54 | 3.25 | 57.7 | 57.7 | 106.5x | 17.7x |
+| `dissolve_border_verts_grid` | 28.50 | 37.50 | 194.7 | 99.0 | 6.8x | 5.2x |
+| `limited_dissolve_delimit_grid` | 11.35 | 12.05 | 309.2 | 21.1 | 27.2x | 25.7x |
+
+Where the zero-effect call costs about as much as the edit (both slides, all proportional rows, `bridge_chains_band`, `bridge_merge_band`), the ratio compares our edit with Blender's fixed cost, not with its algorithm. Those rows are not for headlines.
+
 ### Reference surfaces
 
 Two tools that sample a shape differently (ring phase, cap construction) never "match" vertex for vertex, so every 0.3.0 case except `stl_export` also has a **reference**: `meshforge-bench --mesh-out` writes `<case>.reference.mfbq` (untimed), and `bench-quality` measures both results against it with the same `compare` as above (two-sided sampled Hausdorff and mean distance in % of the reference's bounding-box diagonal, normal deviation, faces facing away, volume error when closed). References are built in `shapes.rs` in f64 by code that does not call the op under test:
@@ -1426,7 +1462,9 @@ against `meshforge::skin_edit` on the same weights. The input file
 and top) as one mesh, Catmull-Clark subdivided once, weighted by
 `auto_weights` against `skeleton.txt`, every weight then scaled by a fixed
 factor in 0.5..1 so the sums are off 1 (no weight above 1: Blender's groups
-clamp). Blender builds its vertex groups from the file untimed (one group
+clamp). `weights_levels_body` and `weights_quantize_body` time
+`vertex_group_levels` and `vertex_group_quantize` against `adjust_weights` the
+same way. Blender builds its vertex groups from the file untimed (one group
 per joint, joint order); smooth runs in edit mode with every vertex
 selected (the operator's poll needs edit or weight-paint mode). Numbers
 only: the body is never rendered.
@@ -1438,6 +1476,39 @@ influences per vertex and vertices whose joint sets differ. Normalize,
 limit and clean follow rules both sides document, so they are judged
 (match: 1e-5); smooth uses different formulas (ours: `(1 - factor) x own +
 factor x neighbour mean` per pass), so its difference is reported.
+
+## Rig constraints (`rig_constraints_bench.py`, phase `rig-constraints`)
+
+Copies of a small mechanical rig on one skeleton, its root and control
+joints keyed (the module tables are the same in
+`crates/meshforge-bench/src/rig.rs` and the Python file). Joints have
+unrotated rests on both sides, so poses compare directly.
+
+- `rig_constraints_eval`: every constraint type but `ik`, 32 rigs (384
+  joints, 352 constraints), 60 frames.
+- `rig_ik_two_bone`: 64 two-bone arms with a moving target and pole.
+- `rig_ik_chain`: 16 chains of 8 joints.
+- `rig_bake`: the first rig baked to an action.
+
+Ours is the `constraint_bake` command in every row (JSON in, every frame
+sampled, solved and keyed). Blender's is `scene.frame_set` over the same
+frames for the first three (it evaluates and keeps nothing, so it does
+less) and `bpy.ops.nla.bake` with visual keying for `rig_bake`.
+
+Quality: a marker tetrahedron per constrained joint at 4 frames, moved by
+the joint (rotation included for the constraint rows; positions only for
+`ik`, whose roll conventions differ), compared as a mesh. An 8-joint
+chain has many solutions, so `rig_ik_chain` compares the tips.
+Both solvers run with the settings a new `ik` constraint has (ours: at
+most 100 steps, to 1e-5 of the chain's length); neither side was tuned, so
+read the `ik` times with their tip errors.
+`extra.tip_error_max` is the largest distance from tip to target over all
+frames, per side. Blender's `ik` sits on the bone whose tail reaches the
+target; ours on the joint there.
+
+The memory of the first three rows is not like for like: our command keeps
+the action it writes (38,373 keys in `rig_constraints_eval`), while
+`scene.frame_set` stores nothing.
 
 ## Weld, Smooth and Cast modifiers (`mod_weld_bench.py`, phase `mod-weld`)
 
@@ -2432,3 +2503,70 @@ frame-to-frame move (15 to 19 mm, whatever the gap) is a back-crown
 vertex about 13 cm from the bill while the soft crown settles; cloth
 within 12 mm of the bill moves at most 5.1 mm a frame, the head's own
 motion (5.8 mm); with shape matching the largest move is 4.3 to 4.8 mm.
+
+## Curves (`curve_bench.py`, phase `curves`)
+
+The Rust side is `crates/meshforge-bench/src/curves.rs` (library calls, no session). Blender's side builds the curve object untimed and times its evaluation.
+
+| case | input and settings | ours | Blender |
+|---|---|---|---|
+| `curve_bevel_tube` | a 4-turn Bezier helix, round bevel, open ends | `curve_to_mesh` | curve object evaluated, `new_from_object` |
+| `curve_nurbs_slab` | cyclic NURBS with tilt, extrude and bevel | the same | the same |
+| `curve_fill_holes` | flat curve: outlines with holes, extrude and bevel | the same | the same |
+| `curve_deform_bar` | a bar of 102,464 vertices stretched along a 4-turn Bezier helix with tilt and radius | `ModifierStack` of one `curve_deform` | Curve modifier, evaluated depsgraph |
+| `text_on_curve_ttf` | `text_ttf`'s string along an arch | `build_text_on_curve` | text object with Follow Curve |
+
+### Results (boat.dev default VM bx_dpkuxp4x, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `curves` at eb57a2d1; 5 rounds, alternating which side runs first; 1-minute load 0.29 at timing start, 1.05 at the end)
+
+Median of the round medians (ms); speed-up = median of the rounds' ratios (all rounds in brackets); memory = median peak extra memory of the op (KiB).
+
+| case | ours ms | Blender ms | speed-up | ours KiB | Blender KiB | quality |
+|---|---:|---:|---|---:|---:|---|
+| `curve_bevel_tube` | 3.24 | 4.98 | 1.58x (1.41, 1.53, 1.58, 2.17, 1.81) | 12,808 | 15,152 | match, H 1.7e-5 % |
+| `curve_nurbs_slab` | 1.98 | 3.97 | 2.01x (1.83, 2.01, 2.01, 2.29, 2.02) | 9,148 | 12,152 | match, H 1.1e-5 %, closed both |
+| `curve_fill_holes` | 6.94 | 13.97 | 2.01x (2.01, 1.66, 2.48, 3.48, 1.87) | 7,036 | 9,104 | match, H 7.6e-6 %, closed both |
+| `curve_deform_bar` | 1.60 | 11.86 | 7.51x (7.51, 6.87, 7.97, 8.61, 4.24) | 1,864 | 1,752 | **differs**, H 3.9e-4 % (limit 1e-4 %) |
+| `text_on_curve_ttf` | 1.12 | 2.74 | 2.36x (2.36, 2.26, 2.67, 3.55, 1.95) | 2,316 | 2,612 | **differs**, H 0.126 %, normals 3.8° |
+
+`curve_deform_bar`: vertices lie at most 2.0e-4 % of the diagonal apart (mean 8.8e-5 %). That is a slip along the curve: 1.4e-5 units on a curve 50.6 units long, 3.6 steps of a single-precision number of that size; across the curve the two agree to 2.1e-5 %. The larger Hausdorff distance comes from 8 of the 102,400 quads, whose two diagonals are so nearly equal in length that the check cuts them along different ones in the two results; the diagonals of those bent quads pass up to 1.2e-3 % apart. The limit stays as it is.
+
+`text_on_curve_ttf` differs on purpose: letters keep their shape and stand by true arc length, where Blender places them by its own rule and squeezes them in tight bends.
+
+## Scatter, hierarchy and files (`sceneio_bench.py`, phase `scene-io`)
+
+The Rust side is `crates/meshforge-bench/src/sceneio.rs`. Both sides record what they made in `extra`.
+Rows marked *library* time the Rust functions (no JSON, no session, no undo); the others go through
+`command::Session` as an agent does. Blender's side always runs its operator, node tree or property update.
+
+| case | input | ours | Blender | checked |
+|---|---|---|---|---|
+| `scatter_random` | 100 x 100 grid of 10,000 quads, 10 copies per unit² of a 16 x 8 UV sphere | *library*: `ops::scatter::scatter` | geometry nodes: Distribute Points on Faces (Random), aligned rotation + random spin, random scale, Instance on Points; the evaluated depsgraph | copies: 100,000 expected |
+| `scatter_poisson` | the same, density 40, distance 0.3 | *library*: the same with `min_distance` | the same, Poisson Disk | copies kept, smallest spacing >= 0.3 |
+| `scatter_realize` | the same, 1 per unit² | *library*: + `scene_graph::replicate` | + Realize Instances | faces of the result |
+| `hierarchy_move_linked` | 2,000 objects sharing one 512-face sphere, under 20 empties under one | `set_transform` on the root through a `Session` (JSON parsed, undoable): the root goes from no transform to 0.1 in X and 5 degrees about Z | the same location and rotation from the same start, `view_layer.update()` | objects, final position of the last one |
+| `hierarchy_move_own` | 1,000 objects, each its own mesh | the same; meshforge keeps vertices in scene space, so it moves 482,000 vertices where Blender updates 1,000 matrices | the same | objects, final position of the last one (mean of its vertices) |
+| `gltf_tree_export` | the linked tree | `export_glb` through a `Session` (JSON in, base64 reply), decoded and written | `bpy.ops.export_scene.gltf` | nodes, meshes, roots, bytes |
+| `obj_export`, `ply_export` | UV sphere 512 x 256, smooth normals, no UVs | *library*: normals + `export_obj` / `export_ply` (binary) + write | `bpy.ops.wm.obj_export` / `ply_export` | each file read back with its own side's importer; meshes compared |
+| `ply_import` | the same sphere as a binary PLY both sides write byte for byte (sha256 recorded) | *library*: read + `import_ply` | `bpy.ops.wm.ply_import` | meshes compared |
+
+3MF has no Blender counterpart (no importer or exporter ships with it).
+
+Measured on one boat VM (4 threads, Blender 5.0.1, commit `e9ff1ad5`, 3 rounds with the order
+alternating, median of the round medians; 1-minute load 0.74 at the start, 1.52 at the end; peak extra
+memory of the op; `hierarchy_move_own` from a second VM at `7c42ec2a`):
+
+| case | level | ours ms | Blender ms | speed-up (rounds) | ours MiB | Blender MiB | quality |
+|---|---|---:|---:|---:|---:|---:|---|
+| `scatter_random` | library | 11.7 | 12.2 | tie (0.98x, 0.99x, 3.17x) | 10.6 | 18.2 | match (100,000 copies each) |
+| `scatter_poisson` | library | 87.2 | 257.8 | 2.95x | 32.6 | 30.5 | within tolerance (60,473 / 60,759 copies, closest pair 0.30000 both) |
+| `scatter_realize` | library | 22.6 | 24.4 | tie (0.99x, 1.16x, 0.93x) | 99.5 | 114.7 | within tolerance (1,280,000 / 1,285,888 faces) |
+| `hierarchy_move_linked` | session | 10.5 | 8.5 | **0.81x** | 2.9 | 0.0 | match (last object within 6e-6) |
+| `hierarchy_move_own` | session | 8.1 | 2.8 | **0.35x** (0.33x, 0.34x, 0.38x) | 55.4 | 0.0 | match (last object within 1e-5) |
+| `gltf_tree_export` | session | 27.9 | 427.7 | 15.4x | 4.5 | 96.3 | match (2,021 nodes, 1 mesh) |
+| `obj_export` | library | 62.5 | 61.5 | tie (0.98x, 0.85x, 0.99x) | 40.3 | 24.8 | match |
+| `ply_export` | library | 19.2 | 10.1 | **0.52x** | 22.8 | 15.3 | match |
+| `ply_import` | library | 19.9 | 58.1 | 2.92x | 24.2 | 26.0 | match |
+
+Slower: the two hierarchy rows (every descendant's vertices or undo state change, where Blender updates
+matrices) and `ply_export` (the smooth normals are computed inside our time; Blender may reuse normals it
+cached in an earlier repeat of the same mesh).

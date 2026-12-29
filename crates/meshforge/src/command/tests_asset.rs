@@ -97,7 +97,7 @@ fn asset_part_tags_drive_follow_up_edits() {
                 .as_array()
                 .map_or(0, |a| a.len() as u64)
         ),
-        6
+        58
     );
     ok(
         &mut s,
@@ -149,7 +149,7 @@ fn asset_errors_are_actionable() {
 #[test]
 fn asset_budget_refuses_before_building() {
     let mut s = Session::new();
-    ok(&mut s, json!({"op":"set_limits","max_faces":200}));
+    ok(&mut s, json!({"op":"set_limits","max_faces":1200}));
     let e = err(&mut s, json!({"op":"asset","kind":"barrel"}));
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert_eq!(e["field"], "segments", "{e}");
@@ -205,11 +205,11 @@ fn scene_query_lists_every_assets_parts_and_tags() {
     // The documented example (docs/command-api.md, scene table).
     assert_eq!(
         rows[0],
-        json!({"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}})
+        json!({"name":"chair","tris":828,"shells":21,"tags":{"backrest":92,"legs":134,"seat":208}})
     );
     assert_eq!(
         rows[1],
-        json!({"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}})
+        json!({"name":"table","tris":792,"shells":18,"tags":{"apron":104,"legs":150,"tabletop":182}})
     );
     assert_eq!(rows[2]["tags"]["x"], 1, "{r}");
     // The same counts as the one-object query.
@@ -225,7 +225,7 @@ fn scene_query_lists_every_assets_parts_and_tags() {
     );
     assert_eq!(
         r["query"]["scene"],
-        json!([{"name":"table","tags":{"apron":24,"legs":24,"tabletop":6}}])
+        json!([{"name":"table","tags":{"apron":104,"legs":150,"tabletop":182}}])
     );
     // A brief reply keeps the rows (one call checks the build).
     let out = run(
@@ -233,7 +233,7 @@ fn scene_query_lists_every_assets_parts_and_tags() {
         json!({"op":"query","objects":"*","include":["counts","tags"],"reply":"brief"}),
     );
     assert_eq!(
-        out["result"]["query"]["scene"][0]["tags"]["legs"], 24,
+        out["result"]["query"]["scene"][0]["tags"]["legs"], 134,
         "{out}"
     );
 }
@@ -253,6 +253,17 @@ fn every_new_kind_builds_closed_tagged_and_grounded() {
             vec!["treads", "stringers", "posts", "handrails"],
         ),
         ("bridge", vec!["planks", "beams", "posts", "handrails"]),
+        ("treasure_chest", vec!["body", "lid", "bands", "lock"]),
+        (
+            "lantern",
+            vec!["frame", "panes", "candle", "flame", "handle"],
+        ),
+        ("boat", vec!["hull", "gunwales", "seats", "oars"]),
+        ("market_stall", vec!["posts", "counter", "awning", "goods"]),
+        (
+            "well",
+            vec!["stones", "water", "posts", "windlass", "bucket", "roof"],
+        ),
     ];
     let mut s = Session::new();
     for (i, (k, tags)) in kinds.iter().enumerate() {
@@ -313,7 +324,7 @@ fn new_kind_fields_are_checked() {
         &mut s,
         json!({"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}),
     );
-    assert_eq!(r["new_tags"], json!(["board", "boss"]), "{r}");
+    assert_eq!(r["new_tags"], json!(["board", "rim", "boss"]), "{r}");
     ok(
         &mut s,
         json!({"op":"asset","kind":"axe","double":true,"center":[2,0,0]}),
@@ -348,7 +359,7 @@ fn seeded_trees_and_rocks_through_the_command() {
     }
     let r = ok(
         &mut s,
-        json!({"op":"asset","kind":"tree","shape":"cone","crowns":5,"center":[0,0,4]}),
+        json!({"op":"asset","kind":"tree","shape":"pine","crowns":5,"center":[0,0,4]}),
     );
     assert_eq!(r["new_tags"], json!(["trunk", "leaves"]), "{r}");
     let r = ok(
@@ -364,7 +375,7 @@ fn seeded_trees_and_rocks_through_the_command() {
     assert_eq!(rows.len(), 5, "{q}");
     // Same parts and size for every seed; different shapes.
     for row in &rows[..3] {
-        assert_eq!(row["shells"], 8, "{row}");
+        assert_eq!(row["shells"], rows[0]["shells"], "{row}");
         let b = &row["bbox"];
         let h = b[1][1].as_f64().unwrap() - b[0][1].as_f64().unwrap();
         assert!((h - 4.0).abs() < 1e-3, "{row}");
@@ -427,4 +438,304 @@ fn no_asset_part_tag_is_a_built_in_tag() {
             );
         }
     }
+}
+
+/// Names of the session's images.
+#[cfg(feature = "texgen")]
+fn images(s: &Session) -> Vec<String> {
+    s.images.iter().map(|i| i.name.clone()).collect()
+}
+
+#[cfg(feature = "texgen")]
+#[test]
+fn assets_come_textured_and_share_their_images() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"asset","kind":"barrel"}));
+    let first = images(&s);
+    assert!(
+        first.iter().any(|n| n == "asset_wood_grain_base_color"),
+        "{first:?}"
+    );
+    let m = s.materials().iter().find(|m| m.name == "wood").unwrap();
+    assert!(m.base_color_texture.is_some());
+    // Another barrel: nothing new. A chest: the same wood and iron.
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"barrel","center":[2,0,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"treasure_chest","center":[4,0,0]}),
+    );
+    assert_eq!(images(&s), first);
+    // The pictures are small.
+    let bytes: usize = s
+        .images
+        .iter()
+        .map(|i| i.image.data.as_ref().unwrap().len())
+        .sum();
+    assert!(bytes < 300_000, "{bytes}");
+    // Recolour keeps the picture: the colour tints it.
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"barrel","name":"wood","color":[0.1,0.2,0.6]}),
+    );
+    let m = s.materials().iter().find(|m| m.name == "wood").unwrap();
+    assert_eq!(m.color, [0.1, 0.2, 0.6, 1.0]);
+    assert!(m.base_color_texture.is_some());
+}
+
+#[cfg(feature = "texgen")]
+#[test]
+fn textures_false_gives_flat_colours() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"asset","kind":"tree","textures":false}));
+    assert!(images(&s).is_empty());
+    assert!(s.materials().iter().all(|m| m.base_color_texture.is_none()));
+    let m = &s.object("tree").unwrap().mesh;
+    assert!(m.attr(AttrDomain::Corner, "color0").is_none());
+    // The colours are the flat ones, not the textures' tints.
+    let leaves = s.materials().iter().find(|m| m.name == "leaves").unwrap();
+    assert!(leaves.color[1] < 0.6, "{:?}", leaves.color);
+}
+
+#[cfg(feature = "texgen")]
+#[test]
+fn leaves_are_cut_out_by_alpha() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"asset","kind":"tree"}));
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"tree","shape":"palm","center":[4,0,0]}),
+    );
+    let leaves = s.materials().iter().find(|m| m.name == "leaves").unwrap();
+    assert_eq!(leaves.alpha_mode, Some(crate::command::AlphaModeArg::Mask));
+    assert_eq!(
+        images(&s).iter().filter(|n| n.contains("foliage")).count(),
+        1,
+        "one atlas for every tree"
+    );
+}
+
+/// Faces of the crown of tree `name`: how many are leaf cards' (a card has
+/// a flat four-cornered back; the solid crown is all triangles).
+#[cfg(feature = "texgen")]
+fn cards(s: &Session, name: &str) -> usize {
+    let o = s.object(name).unwrap();
+    let mat = s.materials().iter().position(|m| m.name == "leaves");
+    let layer = o.mesh.attr(AttrDomain::Face, crate::attr::MATERIAL);
+    let layer = layer.unwrap().as_i32().unwrap();
+    o.mesh
+        .faces()
+        .filter(|&f| layer[f.index()] == mat.unwrap() as i32)
+        .filter(|&f| o.mesh.face_halfedges(f).count() == 4)
+        .count()
+}
+
+/// A tree's crown suits the `leaves` material it really gets: cards only
+/// for the cut-out atlas, whatever came first.
+#[cfg(feature = "texgen")]
+#[test]
+fn tree_crowns_suit_the_leaves_material() {
+    let tree = |s: &mut Session, name: &str, textures: bool| {
+        ok(
+            s,
+            json!({"op":"asset","kind":"tree","name":name,"textures":textures}),
+        )
+    };
+    let warned = |r: &Value| r["warnings"].to_string().contains("'leaves' is reused");
+    // Flat first: the second one keeps solid crowns, and says so.
+    let mut s = Session::new();
+    assert!(!warned(&tree(&mut s, "a", false)));
+    assert!(warned(&tree(&mut s, "b", true)));
+    assert_eq!((cards(&s, "a"), cards(&s, "b")), (0, 0));
+    // Textured first: the second one gets cards.
+    let mut s = Session::new();
+    assert!(!warned(&tree(&mut s, "a", true)));
+    assert!(warned(&tree(&mut s, "b", false)));
+    assert!(cards(&s, "a") > 0 && cards(&s, "a") == cards(&s, "b"));
+    // Recoloured leaves are still cut out.
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"a","name":"leaves","color":[0.6,0.3,0.05]}),
+    );
+    assert!(!warned(&tree(&mut s, "c", true)));
+    assert!(cards(&s, "c") > 0);
+    // Made opaque, they are not.
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"a","name":"leaves","alpha_mode":"opaque"}),
+    );
+    assert!(warned(&tree(&mut s, "d", true)));
+    assert_eq!(cards(&s, "d"), 0);
+    // A user's own material, also one cut out by another picture.
+    for alpha in ["opaque", "mask"] {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":"box"}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"generate_texture","name":"mine","preset":"grass"}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"set_material","object":"box","name":"leaves","color":[1,0,0],
+                "alpha_mode":alpha,"base_color_texture":{"image":"mine_base_color"}}),
+        );
+        let before = s.materials()[0].clone();
+        assert!(warned(&tree(&mut s, "a", true)), "{alpha}");
+        assert_eq!(cards(&s, "a"), 0, "{alpha}");
+        assert_eq!(s.materials()[0], before, "used as it is");
+    }
+    // Palms and pines follow the same rule.
+    for shape in ["cone", "palm"] {
+        let mut s = Session::new();
+        tree(&mut s, "a", false);
+        ok(
+            &mut s,
+            json!({"op":"asset","kind":"tree","name":"b","shape":shape}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"asset","kind":"tree","name":"c","shape":shape,"textures":false}),
+        );
+        let n = |k: &str| s.object(k).unwrap().mesh.num_faces();
+        assert_eq!(n("b"), n("c"), "{shape}");
+    }
+}
+
+/// With no room for the atlas the tree is flat and solid, not green squares.
+#[cfg(feature = "texgen")]
+#[test]
+fn a_full_session_gets_solid_trees() {
+    use super::texture_cmd::MAX_IMAGES;
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"generate_texture","name":"one","preset":"grass"}),
+    );
+    let mut k = 0;
+    while s.images.len() < MAX_IMAGES {
+        let mut i = s.images[0].clone();
+        i.name = format!("fill{k}");
+        i.image.name.clone_from(&i.name);
+        s.images.push(i);
+        k += 1;
+    }
+    let r = ok(&mut s, json!({"op":"asset","kind":"tree"}));
+    assert!(r["warnings"].to_string().contains("image limits"), "{r}");
+    assert_eq!(s.images.len(), MAX_IMAGES);
+    let leaves = s.materials().iter().find(|m| m.name == "leaves").unwrap();
+    assert!(leaves.base_color_texture.is_none() && leaves.alpha_mode.is_none());
+    assert_eq!(cards(&s, "tree"), 0);
+    // Room for one image: the atlas goes first.
+    s.images.pop();
+    let mut t = Session::new();
+    t.images = s.images.clone();
+    ok(&mut t, json!({"op":"asset","kind":"tree"}));
+    assert!(cards(&t, "tree") > 0);
+}
+
+/// An image that has an asset map's name but shows something else is left
+/// alone; the asset's own gets the next free name.
+#[cfg(feature = "texgen")]
+#[test]
+fn a_foreign_image_with_an_asset_name_is_not_used() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"generate_texture","name":"asset_foliage","preset":"grass"}),
+    );
+    let name = "asset_foliage_base_color";
+    let mine = s.image(name).unwrap().data.clone();
+    ok(&mut s, json!({"op":"asset","kind":"tree"}));
+    assert_eq!(s.image(name).unwrap().data, mine);
+    let slot = |s: &Session| {
+        let m = s.materials().iter().find(|m| m.name == "leaves").unwrap();
+        m.base_color_texture.as_ref().unwrap().image.clone()
+    };
+    assert_eq!(slot(&s), "asset_foliage_base_color_2");
+    assert!(cards(&s, "tree") > 0);
+    // The next tree shares it.
+    let n = s.images.len();
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"tree","center":[4,0,0]}),
+    );
+    assert_eq!(s.images.len(), n);
+}
+
+/// The face budget counts the crown a tree will really get.
+#[cfg(feature = "texgen")]
+#[test]
+fn a_flat_tree_is_budgeted_without_leaf_cards() {
+    let tree = |textures: bool| json!({"op":"asset","kind":"tree","textures":textures});
+    let limit = json!({"op":"set_limits","max_faces":500});
+    let mut s = Session::new();
+    ok(&mut s, limit.clone());
+    ok(&mut s, tree(false));
+    // The session's flat `leaves` keeps the next one solid too.
+    ok(&mut s, tree(true));
+    let mut s = Session::new();
+    ok(&mut s, limit.clone());
+    let r: Value = serde_json::from_str(&s.apply_json(&tree(true).to_string())).unwrap();
+    assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+    // The cut-out `leaves` gives cards whatever `textures` says.
+    let mut s = Session::new();
+    ok(&mut s, tree(true));
+    ok(&mut s, limit);
+    let r: Value = serde_json::from_str(&s.apply_json(&tree(false).to_string())).unwrap();
+    assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+}
+
+/// A tree's materials come in its parts' order, each at its own index.
+#[test]
+fn tree_materials_keep_their_order() {
+    for textures in [true, false] {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"asset","kind":"tree","textures":textures}),
+        );
+        let names: Vec<_> = s
+            .materials()
+            .iter()
+            .map(|m| (m.index, m.name.as_str()))
+            .collect();
+        assert_eq!(names, [(0, "bark"), (1, "leaves")]);
+    }
+}
+
+/// Every leaf card of a wide tree is held by the crown, itself or through
+/// other cards (crowns 2 with seed 55 and crowns 7 with seed 80 at [5, 4, 5]
+/// left one hanging about 0.1 m off).
+#[cfg(feature = "texgen")]
+#[test]
+fn no_leaf_card_floats_off_a_wide_tree() {
+    let work = |crowns: u32| {
+        let mut out = Vec::new();
+        let mut s = Session::new();
+        for seed in 0..100 {
+            for size in [json!([5, 4, 5]), json!([3.4, 4, 3.4])] {
+                ok(
+                    &mut s,
+                    json!({"op":"asset","kind":"tree","name":"t","crowns":crowns,"seed":seed,"size":size}),
+                );
+                assert!(cards(&s, "t") > 40);
+                let loose = s.part_report(0.002, &|_| false).floating.unwrap();
+                if !loose.is_empty() {
+                    out.push(format!("crowns {crowns} seed {seed} size {size}: {}", loose.len()));
+                }
+                ok(&mut s, json!({"op":"delete_object","object":"t"}));
+            }
+        }
+        out
+    };
+    let bad: Vec<String> = std::thread::scope(|t| {
+        let all: Vec<_> = (1..=8).map(|k| t.spawn(move || work(k))).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

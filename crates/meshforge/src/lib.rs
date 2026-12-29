@@ -46,6 +46,8 @@ pub mod attr;
 pub mod bake;
 #[cfg(feature = "command")]
 pub mod command;
+pub mod constraints;
+pub mod curve;
 #[cfg(feature = "face")]
 pub mod face;
 #[cfg(feature = "gpu")]
@@ -64,9 +66,12 @@ pub mod modifiers;
 pub mod ops;
 mod primitives;
 pub mod scene;
+pub mod scene_graph;
 pub mod shape_keys;
 pub mod skin;
 pub mod skin_edit;
+#[cfg(any(feature = "weights", feature = "uv"))]
+mod sparse_chol;
 pub mod strands;
 pub mod text;
 #[cfg(feature = "texgen")]
@@ -76,6 +81,7 @@ pub mod trimesh;
 pub mod uv;
 #[cfg(feature = "weights")]
 pub mod weights;
+mod wire;
 /// Without `weights`, booleans, decimate's quality metrics, the cloth and
 /// the fitting ops (`ops::cloth`, `ops::fit`, the command API) use the BVH,
 /// and UV the sparse solver, from `src/weights/`; build just those,

@@ -117,30 +117,35 @@ impl Canvas {
         v: [Sv; 3],
         id: u32,
         zoff: impl FnMut(f32, f32, f32) -> f32,
-        shade: impl FnMut(f32, f32, f32) -> Rgb,
+        mut shade: impl FnMut(f32, f32, f32) -> Rgb,
     ) {
-        self.raster(v, id, zoff, shade, None);
+        self.raster(v, id, zoff, |a, b, c| Some((shade(a, b, c), 1.0)), false);
     }
 
-    /// A see-through triangle: blended over the canvas with opacity
-    /// `alpha` where it is more than `bias` in front of what is drawn (so
-    /// glass resting on a surface does not speckle along the contact),
-    /// leaving the depth and id buffers alone (draw these after every
-    /// opaque triangle, back to front).
+    /// [`Canvas::triangle_zoff`] whose `shade` may cut a pixel out (`None`:
+    /// nothing drawn there, no depth or id written), for alpha masks.
+    pub fn triangle_cut(
+        &mut self,
+        v: [Sv; 3],
+        id: u32,
+        zoff: impl FnMut(f32, f32, f32) -> f32,
+        mut shade: impl FnMut(f32, f32, f32) -> Option<Rgb>,
+    ) {
+        self.raster(v, id, zoff, |a, b, c| shade(a, b, c).map(|c| (c, 1.0)), false);
+    }
+
+    /// A see-through triangle: blended over the canvas with the opacity
+    /// (0..=1) `shade` gives each pixel, where it is more than `bias` in
+    /// front of what is drawn (so glass resting on a surface does not
+    /// speckle along the contact), leaving the depth and id buffers alone
+    /// (draw these after every opaque triangle, back to front).
     pub fn triangle_blend(
         &mut self,
         v: [Sv; 3],
-        alpha: f32,
         bias: f32,
-        shade: impl FnMut(f32, f32, f32) -> Rgb,
+        shade: impl FnMut(f32, f32, f32) -> Option<(Rgb, f32)>,
     ) {
-        self.raster(
-            v,
-            NO_ID,
-            |_, _, _| -bias,
-            shade,
-            Some(alpha.clamp(0.0, 1.0)),
-        );
+        self.raster(v, NO_ID, |_, _, _| -bias, shade, true);
     }
 
     fn raster(
@@ -148,8 +153,8 @@ impl Canvas {
         v: [Sv; 3],
         id: u32,
         mut zoff: impl FnMut(f32, f32, f32) -> f32,
-        mut shade: impl FnMut(f32, f32, f32) -> Rgb,
-        blend: Option<f32>,
+        mut shade: impl FnMut(f32, f32, f32) -> Option<(Rgb, f32)>,
+        blend: bool,
     ) {
         let [a, b, c] = v;
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -198,9 +203,11 @@ impl Canvas {
                 let [w0, w1, w2] = w;
                 let z = w0 * a.z + w1 * b.z + w2 * c.z + zoff(w0, w1, w2);
                 let i = py as usize * self.w + px as usize;
-                if let Some(a) = blend {
+                if blend {
                     if z > self.z[i] {
-                        let col = shade(w0, w1, w2);
+                        let Some((col, a)) = shade(w0, w1, w2) else {
+                            continue;
+                        };
                         let j = i * 3;
                         for (px, &c) in self.rgb[j..j + 3].iter_mut().zip(&col) {
                             let dst = *px as f32 / 255.0;
@@ -208,11 +215,13 @@ impl Canvas {
                         }
                     }
                 } else if z > self.z[i] {
+                    let Some((col, _)) = shade(w0, w1, w2) else {
+                        continue;
+                    };
                     self.z[i] = z;
                     if let Some(slot) = self.id.get_mut(i) {
                         *slot = id;
                     }
-                    let col = shade(w0, w1, w2);
                     self.put(
                         px as usize,
                         py as usize,

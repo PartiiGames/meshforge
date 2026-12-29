@@ -1,5 +1,7 @@
 //! House.
 
+use super::build::dir;
+use super::containers::{METAL, WOOD_DARK};
 use super::furniture::WOOD;
 use super::{err, AssetMaterial, AssetParams, Builder, RoofStyle};
 use crate::ops::ShapeError;
@@ -11,7 +13,7 @@ const WALL: AssetMaterial = AssetMaterial {
     roughness: 0.9,
     emissive: None,
 };
-const ROOF: AssetMaterial = AssetMaterial {
+pub(crate) const ROOF: AssetMaterial = AssetMaterial {
     name: "roof",
     color: [0.45, 0.12, 0.08, 1.0],
     metallic: 0.0,
@@ -23,6 +25,13 @@ const GLASS: AssetMaterial = AssetMaterial {
     color: [0.45, 0.62, 0.78, 1.0],
     metallic: 0.0,
     roughness: 0.1,
+    emissive: None,
+};
+const BRICK: AssetMaterial = AssetMaterial {
+    name: "brick",
+    color: [0.36, 0.17, 0.12, 1.0],
+    metallic: 0.0,
+    roughness: 0.95,
     emissive: None,
 };
 pub(crate) const STONE: AssetMaterial = AssetMaterial {
@@ -59,6 +68,8 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         ));
     }
     let windows = p.windows.unwrap_or(2);
+    // Far away a house with many windows does without the smaller trim.
+    let plain = p.far && windows * floors > 8;
     if windows > 8 {
         return Err(err(
             "windows",
@@ -112,12 +123,29 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     // height (max then min: never a clamp with crossed bounds).
     let rt = (0.12 * rh).max(0.02 * w.min(d)).min(0.25).min(0.5 * rh);
 
+    // Trim stands this far out of the walls.
+    let dp = (0.01 * w.min(d)).min(0.05);
+    // A gable roof carries a ridge cap; its slabs end just under it.
+    let rc = if roof == RoofStyle::Gable {
+        0.35 * rt
+    } else {
+        0.0
+    };
+    let (ridge_top, ridge) = (ridge, ridge - rc);
+    let rh = rh - rc;
+
     // Walls; a gable roof gets gable ends reaching into the roof slab.
     b.part(&["walls"], WALL);
+    let s = rh / (0.5 * d);
+    let gable = |z: f32| ridge - s * z.abs() - 0.5 * rt;
+    // How high a post at the corners may go (inside the roof).
+    let wall_top = match roof {
+        RoofStyle::Gable => gable(hz),
+        RoofStyle::Hip => eave - 0.5 * rt,
+        RoofStyle::Flat => eave + 0.5 * rh,
+    };
     match roof {
         RoofStyle::Gable => {
-            let s = rh / (0.5 * d);
-            let gable = |z: f32| ridge - s * z.abs() - 0.5 * rt;
             let prof = [
                 [-hz, 0.0],
                 [hz, 0.0],
@@ -127,12 +155,68 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             ];
             b.prism_x(&prof, None, -hx, hx);
         }
-        RoofStyle::Hip => b.cuboid([-hx, 0.0, -hz], [hx, eave - 0.5 * rt, hz]),
-        RoofStyle::Flat => b.cuboid([-hx, 0.0, -hz], [hx, eave + 0.5 * rh, hz]),
+        _ => {
+            let bevel = std::mem::take(&mut b.bevel);
+            b.cuboid([-hx, 0.0, -hz], [hx, wall_top, hz]);
+            b.bevel = bevel;
+        }
+    }
+    // A stone footing, and a timber frame: corner posts, a beam at every
+    // floor and under the eaves.
+    let foot = 0.09 * fh;
+    b.part(&["walls"], STONE);
+    b.cuboid(
+        [-hx - 0.6 * dp, 0.0, -hz - 0.6 * dp],
+        [hx + 0.6 * dp, foot, hz + 0.6 * dp],
+    );
+    b.part(&["walls"], WOOD_DARK);
+    let tw = (0.035 * ww.min(wd)).min(0.07 * fh);
+    let pr = 0.45 * dp;
+    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (x0, x1) = (sx * (hx + pr), sx * (hx - tw));
+        let (z0, z1) = (sz * (hz + pr), sz * (hz - tw));
+        b.cuboid(
+            [x0.min(x1), 0.9 * foot, z0.min(z1)],
+            [x0.max(x1), wall_top - 0.02 * tw, z0.max(z1)],
+        );
+    }
+    // Beams run into the posts, a hair further in.
+    let q = 0.85 * pr;
+    for i in 1..=floors {
+        let y1 = if i == floors {
+            // Just below the roof's underside.
+            eave - rt - 0.1 * tw
+        } else {
+            i as f32 * fh + 0.5 * tw
+        };
+        let y0 = y1 - tw;
+        for s in [-1.0f32, 1.0] {
+            let (a, c) = (s * (hz + q), s * (hz - tw));
+            b.cuboid(
+                [-hx + 0.5 * tw, y0, a.min(c)],
+                [hx - 0.5 * tw, y1, a.max(c)],
+            );
+            let (a, c) = (s * (hx + q), s * (hx - tw));
+            b.cuboid(
+                [a.min(c), y0 + 0.03 * tw, -hz + 0.5 * tw],
+                [a.max(c), y1 + 0.03 * tw, hz - 0.5 * tw],
+            );
+        }
+    }
+    if roof == RoofStyle::Gable && !plain {
+        // A king post in each gable.
+        for s in [-1.0f32, 1.0] {
+            let (a, c) = (s * (hx + 0.7 * pr), s * (hx - tw));
+            b.cuboid(
+                [a.min(c), eave - rt - 0.5 * tw, -0.5 * tw],
+                [a.max(c), gable(0.5 * tw), 0.5 * tw],
+            );
+        }
     }
 
     b.part(&["roof"], ROOF);
     let (rx, rz) = (0.5 * w, 0.5 * d);
+    let roof_from = b.face_mark();
     match roof {
         RoofStyle::Gable => {
             // An inverted-V slab: top at the eaves = eave, ridge = ridge.
@@ -145,6 +229,49 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 [0.0, ridge - rt],
             ];
             b.prism_x(&prof, Some(&[&[0, 1, 2, 5], &[2, 3, 4, 5]]), -rx, rx);
+            b.slope_uvs_since(roof_from);
+            // A cap over the ridge, and boards under the slabs' ends.
+            let cw = (1.6 * rt).min(0.4 * rz);
+            let y = |z: f32| ridge - s * z;
+            b.prism_x(
+                &[
+                    [cw, y(cw) - 0.2 * rt],
+                    [cw, y(cw) + 0.8 * rc],
+                    [0.25 * cw, ridge_top],
+                    [-0.25 * cw, ridge_top],
+                    [-cw, y(cw) + 0.8 * rc],
+                    [-cw, y(cw) - 0.2 * rt],
+                ],
+                None,
+                -0.998 * rx,
+                0.998 * rx,
+            );
+            b.part(&["roof"], WOOD_DARK);
+            let bt = (0.35 * (rx - hx)).max(0.2 * dp);
+            for sx in [-1.0f32, 1.0] {
+                if plain {
+                    break;
+                }
+                let x = sx * (0.997 * rx - 0.5 * bt);
+                for sz in [-1.0f32, 1.0] {
+                    // Along the slope, its upper half sunk in the slab; the
+                    // two overlap at the ridge.
+                    let k = if sz < 0.0 { 0.994 } else { 1.0 };
+                    let a = [x, eave - rt, sz * 0.975 * rz];
+                    let c = [x, ridge - rt - 0.02 * rt * k, sz * 0.004 * rz];
+                    let ax = dir(a, c);
+                    let up = [0.0, ax[2].abs(), -ax[1] * ax[2].signum()];
+                    let side = super::build::cross(ax, up);
+                    let len =
+                        ((c[1] - a[1]) * (c[1] - a[1]) + (c[2] - a[2]) * (c[2] - a[2])).sqrt();
+                    let mid = [0, 1, 2].map(|i| 0.5 * (a[i] + c[i]));
+                    b.obox(
+                        mid,
+                        [ax, up, side],
+                        [0.5 * len, 0.45 * rt * k, 0.5 * bt * k],
+                    );
+                }
+            }
         }
         RoofStyle::Hip => {
             let yb = eave - rt;
@@ -190,17 +317,74 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             }
             let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
             b.solid(&pts, &refs);
+            b.slope_uvs_since(roof_from);
         }
         RoofStyle::Flat => b.cuboid([-rx, eave, -rz], [rx, ridge, rz]),
     }
 
     // Door and windows stand a little proud of the walls.
-    let dp = (0.01 * w.min(d)).min(0.05);
     let dh = (0.75 * fh).min(2.1);
     let dw = (0.45 * dh).min(0.25 * ww);
-    if door {
+    // The room between the walls and the edge of the size.
+    let out = o;
+    if door && b.far {
+        let (w, l) = (0.62 * dw, 0.42 * dw);
+        b.framed(
+            [-w, w, 0.0, 1.06 * dh],
+            [-l, l, 0.0, 0.94 * dh],
+            [hz - 0.1 * dp, hz + 1.4 * dp],
+            &["door"],
+            [WOOD_DARK, WOOD],
+        );
+    } else if door {
         b.part(&["door"], WOOD);
-        b.cuboid([-0.5 * dw, 0.0, hz - dp], [0.5 * dw, dh, hz + dp]);
+        let n = 4;
+        let (l, y0) = (0.44 * dw, 0.02 * dh);
+        for i in 0..n {
+            let x = |k: f32| -l + 2.0 * l * k / n as f32;
+            b.cuboid(
+                [x(i as f32 + 0.006), y0, hz - dp],
+                [x(i as f32 + 0.994), 0.965 * dh, hz + 0.7 * dp],
+            );
+        }
+        b.part(&["door"], WOOD_DARK);
+        // Frame: two posts and a lintel over them.
+        let fw = 0.07 * dw;
+        for s in [-1.0f32, 1.0] {
+            let (a, c) = (s * (0.5 * dw + fw), s * 0.43 * dw);
+            b.cuboid(
+                [a.min(c), 0.0, hz - dp],
+                [a.max(c), 0.97 * dh, hz + 1.3 * dp],
+            );
+        }
+        b.cuboid(
+            [-0.5 * dw - 2.0 * fw, 0.96 * dh, hz - dp],
+            [0.5 * dw + 2.0 * fw, dh + fw, hz + 1.5 * dp],
+        );
+        // Two iron straps and a knob, a stone step in front.
+        b.part(&["door"], METAL);
+        for y in [0.2, 0.76] {
+            b.cuboid(
+                [-0.425 * dw, y * dh, hz],
+                [0.3 * dw, (y + 0.035) * dh, hz + 0.85 * dp],
+            );
+        }
+        let k = 0.028 * dh;
+        b.cuboid(
+            [0.33 * dw - k, 0.46 * dh, hz],
+            [
+                0.33 * dw + 0.4 * k,
+                0.46 * dh + 1.6 * k,
+                hz + (1.8 * dp).min(0.9 * out),
+            ],
+        );
+    }
+    if door {
+        b.part(&["door"], STONE);
+        b.cuboid(
+            [-0.75 * dw, 0.0, hz - dp],
+            [0.75 * dw, 0.4 * foot, hz + (0.35 * dw).min(0.92 * out)],
+        );
     }
     if windows > 0 {
         b.part(&["windows"], GLASS);
@@ -230,6 +414,14 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             win_w = nw;
         }
         let hw = 0.5 * win_w;
+        // The more windows, the smaller each is on the house, and the
+        // plainer.
+        let detail = match windows * floors {
+            0..=4 if room > 3.4 * hw => Window::Shutters,
+            0..=6 => Window::Plain,
+            7..=16 => Window::Sharp,
+            _ => Window::Simple,
+        };
         for floor in 0..floors {
             let y0 = floor as f32 * fh + sill;
             for front in [true, false] {
@@ -241,8 +433,9 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
                 } else {
                     spread(-hx, hx, windows)
                 };
+                let s = if front { 1.0 } else { -1.0 };
                 for x in xs {
-                    b.cuboid([x - hw, y0, z - dp], [x + hw, y0 + win_h, z + dp]);
+                    window(b, [x, y0, z], s, [hw, win_h], dp, detail);
                 }
             }
         }
@@ -255,11 +448,151 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             RoofStyle::Flat => eave,
             _ => eave - rt,
         };
+        let brick = if b.textured { BRICK } else { STONE };
+        b.part(&["chimney"], brick);
+        let bevel = std::mem::take(&mut b.bevel);
+        let neck = top - 0.32 * chim_extra;
+        b.cuboid(
+            [cx - 0.42 * cw, y0, cz - 0.42 * cw],
+            [cx + 0.42 * cw, top - 0.2 * chim_extra, cz + 0.42 * cw],
+        );
+        b.bevel = bevel;
         b.part(&["chimney"], STONE);
         b.cuboid(
-            [cx - 0.5 * cw, y0, cz - 0.5 * cw],
-            [cx + 0.5 * cw, top, cz + 0.5 * cw],
+            [cx - 0.5 * cw, neck, cz - 0.5 * cw],
+            [cx + 0.5 * cw, top - 0.12 * chim_extra, cz + 0.5 * cw],
         );
+        // The flue, dark inside.
+        let f0 = b.face_mark();
+        b.cuboid(
+            [cx - 0.26 * cw, neck, cz - 0.26 * cw],
+            [cx + 0.26 * cw, top, cz + 0.26 * cw],
+        );
+        b.tone_since(f0, 0.3);
     }
     Ok(())
+}
+
+/// How much of a window is modelled.
+#[derive(Clone, Copy, PartialEq)]
+enum Window {
+    /// A chamfered frame, glazing bars, a deep sill and open shutters.
+    Shutters,
+    /// The same without the shutters.
+    Plain,
+    /// Its boards' edges sharp.
+    Sharp,
+    /// Glass on a board, one bar and a sill.
+    Simple,
+}
+
+/// A window on a wall facing `s` along z. `at` is the middle of its
+/// lower edge on the wall, `[hw, wh]` its half width and height.
+fn window(b: &mut Builder, at: [f32; 3], s: f32, [hw, wh]: [f32; 2], dp: f32, detail: Window) {
+    let full = detail == Window::Shutters;
+    let [x, y, z] = at;
+    let slab = |b: &mut Builder, x0: f32, x1: f32, y0: f32, y1: f32, out: f32| {
+        let (a, c) = (z - s * dp, z + s * out * dp);
+        b.cuboid([x0, y0, a.min(c)], [x1, y1, a.max(c)]);
+    };
+    let t = 0.13 * hw;
+    if b.far {
+        let (e, i) = (hw + 0.5 * t, hw - 0.6 * t);
+        b.framed(
+            [x - e, x + e, y - 0.7 * t, y + wh + 0.7 * t],
+            [x - i, x + i, y + 0.6 * t, y + wh - 0.6 * t],
+            [z - 0.1 * s * dp, z + s * dp],
+            &["windows"],
+            [WOOD_DARK, GLASS],
+        );
+        if matches!(detail, Window::Shutters | Window::Plain) {
+            b.part(&["windows"], WOOD_DARK);
+            let m = 0.4 * t;
+            slab(b, x - m, x + m, y + 0.02 * wh, y + 0.98 * wh, 1.15);
+            let c = y + 0.55 * wh;
+            slab(b, x - 0.96 * hw, x + 0.96 * hw, c - m, c + m, 1.1);
+        }
+        if full {
+            b.part(&["windows"], WOOD);
+            b.mixed = true;
+            for q in [-1.0f32, 1.0] {
+                let (a, c) = (x + q * (hw + 0.6 * t), x + q * (1.62 * hw + 0.6 * t));
+                slab(b, a.min(c), a.max(c), y + 0.02 * wh, y + 0.98 * wh, 0.6);
+            }
+        }
+        return;
+    }
+    let bevel = std::mem::take(&mut b.bevel);
+    if detail == Window::Simple {
+        b.part(&["windows"], WOOD_DARK);
+        let (e, m) = (hw + 0.4 * t, 0.5 * t);
+        slab(b, x - e, x + e, y, y + wh + 0.8 * t, 0.45);
+        slab(b, x - m, x + m, y + 0.02 * wh, y + 0.98 * wh, 0.95);
+        slab(b, x - hw - t, x + hw + t, y - 0.8 * t, y + 0.5 * t, 1.3);
+        b.part(&["windows"], GLASS);
+        let g = hw - 0.6 * t;
+        slab(b, x - g, x + g, y + 0.06 * wh, y + wh - 0.6 * t, 0.7);
+        b.bevel = bevel;
+        return;
+    }
+    b.part(&["windows"], GLASS);
+    slab(
+        b,
+        x - 0.95 * hw,
+        x + 0.95 * hw,
+        y + 0.03 * wh,
+        y + 0.97 * wh,
+        0.25,
+    );
+    b.part(&["windows"], WOOD_DARK);
+    let m = 0.4 * t;
+    slab(b, x - m, x + m, y + 0.02 * wh, y + 0.98 * wh, 0.7);
+    slab(
+        b,
+        x - 0.96 * hw,
+        x + 0.96 * hw,
+        y + 0.55 * wh - m,
+        y + 0.55 * wh + m,
+        0.65,
+    );
+    if detail != Window::Sharp {
+        b.bevel = bevel;
+    }
+    for q in [-1.0f32, 1.0] {
+        let (a, c) = (x + q * (hw + 0.4 * t), x + q * (hw - 0.6 * t));
+        slab(b, a.min(c), a.max(c), y + 0.01 * wh, y + 0.99 * wh, 1.1);
+    }
+    slab(
+        b,
+        x - hw - t,
+        x + hw + t,
+        y + wh - 0.6 * t,
+        y + wh + 0.8 * t,
+        1.3,
+    );
+    slab(
+        b,
+        x - hw - t,
+        x + hw + t,
+        y - 0.8 * t,
+        y + 0.5 * t,
+        if full { 2.0 } else { 1.3 },
+    );
+    b.bevel = 0.0;
+    if full {
+        // Shutters, folded back against the wall.
+        b.part(&["windows"], WOOD);
+        for q in [-1.0f32, 1.0] {
+            for i in 0..2 {
+                let e = |k: f32| x + q * (hw + 0.6 * t + 0.62 * hw * k);
+                let (a, c) = (e(0.5 * i as f32 + 0.01), e(0.5 * i as f32 + 0.49));
+                slab(b, a.min(c), a.max(c), y + 0.02 * wh, y + 0.98 * wh, 0.6);
+            }
+            for v in [0.18, 0.74] {
+                let (a, c) = (x + q * (hw + 0.75 * t), x + q * (hw + 0.55 * t + 0.6 * hw));
+                slab(b, a.min(c), a.max(c), y + v * wh, y + (v + 0.09) * wh, 0.9);
+            }
+        }
+    }
+    b.bevel = bevel;
 }

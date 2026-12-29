@@ -32,6 +32,21 @@ fn euler(m: &Mesh) -> i64 {
 
 /// Closed, manifold, no pinched vertices, outward, tagged, front faces +Z.
 fn check_solid(m: &Mesh, what: &str) {
+    check_solid_min_area(m, what, 1e-9);
+}
+
+/// The smallest area a face of built-in text `size` tall may have. Every ring
+/// point sits on the font's integer grid (7168 units per cap height), so a
+/// real triangle covers at least half a grid square; half of that is left for
+/// f32 rounding. A fixed limit in m2 would refuse the thin but real caps a
+/// bevel just under half the stroke width leaves on small text.
+fn min_face_area(size: f32) -> f32 {
+    let unit = size / 7168.0;
+    0.25 * unit * unit
+}
+
+/// [`check_solid`] with the smallest face area allowed.
+fn check_solid_min_area(m: &Mesh, what: &str, min_area: f32) {
     m.validate()
         .unwrap_or_else(|e| panic!("{what}: invalid mesh: {e:?}"));
     for e in m.edges() {
@@ -64,7 +79,73 @@ fn check_solid(m: &Mesh, what: &str) {
             ),
             _ => panic!("{what}: face {f:?} has tag {t}"),
         }
-        assert!(m.face_area(f) > 1e-9, "{what}: zero-area face {f:?}");
+        let area = m.face_area(f);
+        assert!(
+            area > min_area,
+            "{what}: zero-area face {f:?} ({area:e} m2)"
+        );
+    }
+}
+
+/// The caps of `c` at `inset` grid units, on the grid: every triangle must
+/// turn left, exactly (`f32` normals and areas depend on the size). Returns
+/// the width of the narrowest shape's cap.
+fn check_caps_on_the_grid(c: char, inset: f64, what: &str) -> i64 {
+    let Some(src) = Font::Builtin.glyph(c, 8).unwrap() else {
+        return i64::MAX;
+    };
+    let g = glyph_geom(&src, inset, &mut geom::Work::new(u64::MAX));
+    assert_eq!(g.forced, 0, "{what} '{c}'");
+    let mut narrowest = i64::MAX;
+    for sh in &g.shapes {
+        // The cap ring as `add_glyph_geom` places it.
+        let ring: Vec<IP> = (sh.loops.iter().zip(&sh.miters))
+            .flat_map(|(l, m)| l.iter().zip(m))
+            .map(|(p, d)| inset_point(p, d, g.inset).map(|x| x as i64))
+            .collect();
+        assert_eq!(
+            sh.tris.len(),
+            ring.len() + 2 * (sh.loops.len() - 1) - 2,
+            "{what} '{c}'"
+        );
+        let (mut sum, mut loops) = (0, 0);
+        for t in &sh.tris {
+            let t = t.map(|i| ring[i as usize]);
+            let a = geom::area2(&t);
+            assert!(a > 0, "{what} '{c}' inset {}: cap triangle {t:?}", g.inset);
+            sum += a;
+        }
+        let mut at = 0;
+        for l in &sh.loops {
+            loops += geom::area2(&ring[at..at + l.len()]);
+            at += l.len();
+        }
+        assert_eq!(sum, loops, "{what} '{c}': the cap's area");
+        for k in 0..2 {
+            let along = || ring.iter().map(|p| p[k]);
+            narrowest = narrowest.min(along().max().unwrap() - along().min().unwrap());
+        }
+    }
+    narrowest
+}
+
+/// [`check_caps_on_the_grid`] for every letter of `t` as `o` makes it.
+fn check_text_caps_on_the_grid(t: &str, o: &TextOptions) -> i64 {
+    let inset = grid_inset(o, o.size as f64 / Font::Builtin.grid_per_cap());
+    t.chars()
+        .map(|c| check_caps_on_the_grid(c, inset, &format!("{t:?} {o:?}")))
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn every_cap_triangle_turns_left_on_the_grid() {
+    for (c, _) in builtin::GLYPHS {
+        for inset in [
+            0.0, 1.0, 7.3, 100.0, 255.6, 400.0, 511.0, 511.2, 700.0, 1022.4,
+        ] {
+            check_caps_on_the_grid(*c, inset, "glyph");
+        }
     }
 }
 
@@ -498,6 +579,30 @@ fn sub_grid_bevels_leave_no_vertical_bevel_faces() {
     assert_eq!(bevel_segments_for(1000.0, 16), 16);
 }
 
+/// Found by the random test below (feature run of 2026-12-28): the bevel is a
+/// hair under the stroke width, so half of it leaves a cap two grid units wide
+/// on the dot of the "!". Thin, but closed and real.
+#[test]
+fn bevel_of_almost_half_the_stroke_leaves_a_thin_real_cap() {
+    for (size, depth, bevel) in [
+        (0.05, 0.01714189, 0.0071313875),
+        (0.13246503, 0.04541402, 0.01889319),
+    ] {
+        let o = TextOptions {
+            size,
+            depth,
+            bevel,
+            bevel_segments: 1,
+            letter_spacing: 0.005105386,
+            ..opts()
+        };
+        let b = bt("!", &Font::Builtin, &o);
+        assert_eq!(b.bevel_reduced, ['!']);
+        check_solid_min_area(&b.meshes[0], "thin cap", min_face_area(size));
+        assert_eq!(check_text_caps_on_the_grid("!", &o), 2, "grid units wide");
+    }
+}
+
 /// Reproducible proptest config: `PROPTEST_CASES` (default 48) sets the case
 /// count, `PROPTEST_RNG_SEED` the seed. Without a seed one is drawn and
 /// printed, so a failing run's log says how to replay it exactly.
@@ -546,9 +651,10 @@ proptest::proptest! {
             letter_spacing: spacing,
             ..opts()
         };
+        check_text_caps_on_the_grid(&t, &o);
         let b = bt(&t, &Font::Builtin, &o);
         if let Some(m) = b.meshes.first() {
-            check_solid(m, &format!("{t:?} {o:?}"));
+            check_solid_min_area(m, &format!("{t:?} {o:?}"), min_face_area(size));
             proptest::prop_assert!(m.num_faces() as u64 <= pf(&t, &Font::Builtin, &o));
             proptest::prop_assert_eq!(b.forced_triangles, 0);
         }

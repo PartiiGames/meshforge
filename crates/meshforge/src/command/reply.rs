@@ -85,9 +85,12 @@ const PAYLOAD: &[&str] = &[
     "points",
     "path_length",
     "stl_bytes",
+    "file_bytes",
+    "instances",
     "material",
     "assigned_faces",
     "tagged_faces",
+    "creature",
     "skeleton",
     "skin",
     "weights",
@@ -100,6 +103,7 @@ const PAYLOAD: &[&str] = &[
     "pose",
     "shape_keys",
     "action",
+    "constraints",
     "hull",
     "shading",
     "hidden",
@@ -410,6 +414,9 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
     if r.stl_base64.is_some() {
         out.insert("stl_base64".into(), json!(GLB_ELIDED));
     }
+    if r.file_base64.is_some() {
+        out.insert("file_base64".into(), json!(GLB_ELIDED));
+    }
     if r.op == "export_glb" {
         if let Some(s) = full.get("stats") {
             out.insert("stats".into(), s.clone());
@@ -537,7 +544,7 @@ const ECHO_KEYS: &[&str] = &[
 
 /// A brief line that says nothing the request and the `objects` summary do
 /// not: no warnings, no payload; not a `select` (its count is
-/// the news) or an `asset` (its part tags are), an open shape (`closed` false) or a material that reached no
+/// the news), an `asset` or a `vehicle` (their part tags are), an open shape (`closed` false) or a material that reached no
 /// face. `cut` names the changed objects the summary had no room for (it
 /// keeps the last [`BRIEF_MAX_OBJECTS`]): a line that made or removed one
 /// of them is news.
@@ -555,8 +562,9 @@ pub(super) fn is_echo(line: &Value, cut: &[String]) -> bool {
         && listed("new")
         && listed("deleted")
         && m.get("op") != Some(&json!("select"))
-        // An asset's part tags are what the next edit selects by.
+        // Their part tags are what the next edit selects by.
         && m.get("op") != Some(&json!("asset"))
+        && m.get("op") != Some(&json!("vehicle"))
         && m.get("closed") != Some(&json!(false))
         && m.get("assigned_faces") != Some(&json!(0))
 }
@@ -637,7 +645,8 @@ impl Session {
                             || (a.mesh == b.mesh
                                 && a.modifiers.entries() == b.modifiers.entries()
                                 && a.pose == b.pose
-                                && a.hidden == b.hidden)) =>
+                                && a.hidden == b.hidden
+                                && a.node == b.node)) =>
                 {
                     continue
                 }
@@ -662,6 +671,33 @@ impl Session {
 /// from export (`set_visibility`), and `posed: true` when the object has a
 /// pose (`query` `bbox` gives the posed box under `pose`).
 fn summary_entry(o: &SessionObject) -> Value {
+    let kind = o.content().kind();
+    if kind != "mesh" {
+        let mut m = Map::new();
+        m.insert("name".into(), json!(o.name));
+        m.insert("kind".into(), json!(kind));
+        match o.shared() {
+            Some((_, items)) => {
+                if let Some(x) = items {
+                    m.insert("instances".into(), json!(x.len()));
+                }
+                let s = o.shared_stats().unwrap_or_default();
+                m.insert("tris".into(), json!(s.tris));
+                if let Some(b) = s.bbox {
+                    m.insert("bbox".into(), json!([b.min.map(f64::from), b.max.map(f64::from)]));
+                }
+            }
+            None => {
+                m.insert("at".into(), json!(o.frame().t));
+            }
+        }
+        if o.hidden {
+            m.insert("hidden".into(), json!(true));
+        }
+        let mut v = Value::Object(m);
+        round_floats(&mut v, BRIEF_SIG_DIGITS);
+        return v;
+    }
     // Topology counts only: the evaluated stack read in place.
     let view = o.evaluated_view();
     let ev = view.topology();

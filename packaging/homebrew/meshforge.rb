@@ -10,23 +10,23 @@ class Meshforge < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/PartiiGames/meshforge/releases/download/v0.5.0/meshforge-0.5.0-aarch64-apple-darwin.tar.gz"
-      sha256 "75c1ac507781f61e751efcaebdc8ea72f0de63e3748238023519111b2e13675a"
+      url "https://github.com/PartiiGames/meshforge/releases/download/v0.7.0/meshforge-0.7.0-aarch64-apple-darwin.tar.gz"
+      sha256 "06483e8f742a8b5f5945a2dc94d983ba221b75a9eb5664d359de89fb9e0f2fda"
     end
     on_intel do
-      url "https://github.com/PartiiGames/meshforge/releases/download/v0.5.0/meshforge-0.5.0-x86_64-apple-darwin.tar.gz"
-      sha256 "2da2aef76d8219c242a98985eb944ed63d3770ee48932ebcc747f5639df8d6c6"
+      url "https://github.com/PartiiGames/meshforge/releases/download/v0.7.0/meshforge-0.7.0-x86_64-apple-darwin.tar.gz"
+      sha256 "cee7d1f264137d5dddfa55743333fcd38fffe61baea8f6e7c4044c3cb9c8211b"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/PartiiGames/meshforge/releases/download/v0.5.0/meshforge-0.5.0-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "c5a239bf4f6cf1cdc6dc0b6ba6f78a10ba9515bcb3e7e51bb12c88e4ad640fae"
+      url "https://github.com/PartiiGames/meshforge/releases/download/v0.7.0/meshforge-0.7.0-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "6f9a8645f02df74ff696654d7853e6c9d5facb9e5d28662ced56cd04a5fd8268"
     end
     on_intel do
-      url "https://github.com/PartiiGames/meshforge/releases/download/v0.5.0/meshforge-0.5.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "86cb992d7b947d6a446935386d191df9047f04c2079e746fcebcba922733a8f8"
+      url "https://github.com/PartiiGames/meshforge/releases/download/v0.7.0/meshforge-0.7.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "b120d9841a2d979d61195d2e4bb1fd0c6a08d3f514320fcad9b297d9e249a422"
     end
   end
 

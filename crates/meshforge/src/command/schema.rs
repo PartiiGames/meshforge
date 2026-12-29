@@ -22,6 +22,7 @@
 //! invocation. `cargo test -p meshforge schema` says what is missing.
 
 use super::types::*;
+use crate::ops::creature_ranges as animal;
 use serde_json::{json, Map, Value};
 
 /// A numeric range a field must lie in (checked by the op, not the parser).
@@ -213,6 +214,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("bool", "true or false"),
     ("number[2]", "[x, z] array of 2 numbers"),
     ("number[3]", "[x, y, z] array of 3 numbers"),
+    ("number[4]", "[x, y, z, w] array of 4 numbers"),
     ("int[]", "array of non-negative integer ids"),
     ("number[]", "array of numbers"),
     ("int[2]", "array of 2 non-negative integer ids"),
@@ -220,6 +222,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("string[]", "array of strings"),
     ("string | string[]", "a string, or an array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
+    ("int[][2]", "two arrays of non-negative integer ids"),
     ("number[2][]", "array of [x, y] points"),
     ("number[3][]", "array of [x, y, z] points"),
     (
@@ -246,6 +249,14 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "lattice_point[]",
         "array of moved lattice points {index: [i, j, k], offset: [x, y, z] | position: [x, y, z]}",
+    ),
+    (
+        "spline[]",
+        "array of splines {points: [[x,y,z], ...], type?: bezier | poly | nurbs, cyclic?: bool, handles?: auto | vector | aligned | free (or one per point), handles_right?, left?: [[x,y,z], ...], right?, tilt_deg?: number[], radius?: number[], weights?: number[], order?: int, endpoint?: bool, resolution?: int}",
+    ),
+    (
+        "curve_point[]",
+        "array of point changes {index: int, position?: [x,y,z], offset?: [x,y,z], left?: [x,y,z], right?: [x,y,z], handles?: string, handles_right?: string, tilt_deg?: number, radius?: number, weight?: number}",
     ),
     (
         "cloth_target_region[]",
@@ -276,6 +287,18 @@ pub const TYPES: &[(&str, &str)] = &[
         "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
     ),
     ("modifier[]", "array of modifier objects (a whole stack)"),
+    (
+        "constraint",
+        "a rig constraint's settings {\"type\":..., target?, influence?, ...}; see \"constraint\"",
+    ),
+    (
+        "constraint keys",
+        "some of a constraint's settings, e.g. {\"influence\":0.5}",
+    ),
+    (
+        "joint limits",
+        "object of joint name -> {x?: [min, max], y?: [min, max], z?: [min, max]} degrees; an axis left out is free, [0, 0] locks it, e.g. {\"knee\": {\"x\": [0, 150], \"y\": [0, 0], \"z\": [0, 0]}}",
+    ),
     (
         "modifier keys",
         "some keys of a modifier object (its type's fields and \"enabled\"), e.g. {\"count\":5}",
@@ -389,6 +412,39 @@ pub const LATTICE_POINT_FIELDS: &[Field] = &[
     Field::opt("position", "number[3]", "Move it to this point (mesh space). Give offset or position."),
 ];
 
+const HANDLE_TYPES: &[&str] = &["auto", "vector", "aligned", "free"];
+
+/// The keys of one spline of a curve object (the `spline[]` type).
+pub const SPLINE_FIELDS: &[Field] = &[
+    Field::req("points", "number[3][]", "The points [x, y, z] (nurbs: control points)."),
+    Field::opt("type", "string", "bezier (smooth through the points), poly (straight) or nurbs (pulled towards the points).").def("\"bezier\"").enums(&["bezier", "poly", "nurbs"]),
+    Field::opt("cyclic", "bool", "The end joins the start.").def("false"),
+    Field::opt("handles", "string | string[]", "bezier: one handle type for every point, or one per point: auto (smooth), vector (straight to the neighbour: a sharp corner), aligned or free (both read left / right). Default auto; free when left or right is given.").enums(HANDLE_TYPES),
+    Field::opt("handles_right", "string | string[]", "bezier: the right side's types where they differ from handles.").enums(HANDLE_TYPES),
+    Field::opt("left", "number[3][]", "bezier: handle position towards the previous point, one per point (default: mirrors right)."),
+    Field::opt("right", "number[3][]", "bezier: handle position towards the next point, one per point (default: mirrors left)."),
+    Field::opt("tilt_deg", "number[]", "Turn about the curve in degrees, one per point (default 0)."),
+    Field::opt("radius", "number[]", "Size factor, one per point (default 1; 0 closes to a tip)."),
+    Field::opt("weights", "number[]", "nurbs: pull of each point (default 1)."),
+    Field::opt("order", "int", "nurbs: degree + 1.").def("4").range(2.0, 6.0),
+    Field::opt("endpoint", "bool", "nurbs, open: start and end at the end points.").def("true"),
+    Field::opt("resolution", "int", "Segments per span (default: the curve's).").range(1.0, 1024.0),
+];
+
+/// The keys of one point change of `curve_edit` (the `curve_point[]` type).
+pub const CURVE_POINT_FIELDS: &[Field] = &[
+    Field::req("index", "int", "The point, from 0."),
+    Field::opt("position", "number[3]", "Move it here (its handles move along). Give position or offset."),
+    Field::opt("offset", "number[3]", "Move it by this much."),
+    Field::opt("left", "number[3]", "Left handle position (an automatic handle becomes free)."),
+    Field::opt("right", "number[3]", "Right handle position."),
+    Field::opt("handles", "string", "Handle type of both sides.").enums(HANDLE_TYPES),
+    Field::opt("handles_right", "string", "Handle type of the right side where it differs.").enums(HANDLE_TYPES),
+    Field::opt("tilt_deg", "number", "Tilt in degrees."),
+    Field::opt("radius", "number", "Size factor.").range(0.0, 1e6),
+    Field::opt("weight", "number", "nurbs weight."),
+];
+
 /// The keys of one target region of `cloth_simulate` (the
 /// `cloth_target_region[]` type).
 pub const CLOTH_TARGET_REGION_FIELDS: &[Field] = &[
@@ -446,6 +502,40 @@ pub const COMMON_FIELDS: &[Field] = &[Field::opt(
 )
 .enums(&["full", "brief"])];
 
+const FILE_OBJECTS: Field = Field::opt(
+    "objects",
+    "string[]",
+    "Object names. Default: all objects. Hidden objects (set_visibility) are left out.",
+);
+const FILE_MODIFIERS: Field = Field::opt(
+    "apply_modifiers",
+    "bool",
+    "Export the meshes with their modifier stacks evaluated (false: the cage meshes).",
+)
+.def("true");
+const FILE_NORMALS: Field = Field::opt("normals", "string", "Normals written, as in export_glb.")
+    .def("\"object\"")
+    .enums(&["object", "auto", "flat", "smooth", "keep"]);
+const FILE_ANGLE: Field = Field::opt(
+    "angle_deg",
+    "number",
+    "auto (and object, for objects without shading): the hard-edge angle.",
+)
+.def("30")
+.range(0.0, 180.0);
+const FILE_Z_UP: Field =
+    Field::opt("z_up", "bool", "Write Z-up: (x, y, z) -> (x, -z, y).").def("false");
+const FILE_PATH: Field = Field::opt(
+    "path",
+    "string",
+    "Where to write the file. The core echoes it; the meshforge CLI writes the file there (and drops the base64).",
+);
+const FILE_HIDDEN: Field = Field::opt(
+    "include_hidden",
+    "bool",
+    "Also export hidden objects (set_visibility).",
+)
+.def("false");
 const OBJECT: Field = Field::req("object", "string", "Object name.");
 const SHADE_TARGET: Field = Field::opt(
     "target",
@@ -469,6 +559,27 @@ const HAIR_BAKE_FIELDS: &[Field] = &[
     Field::opt("seed", "int", "Seed of the per-strand variation and ids.").def("0"),
     Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff; union alpha only).").def("0.3").range(0.0, 1.0),
     Field::opt("alpha", "string", "union: the cell's cards' strands together, material mask at alpha_cutoff (keeps the silhouette, overstates opacity); coverage: one card's mean coverage, material blend.").def("\"union\"").enums(&["union", "coverage"]),
+];
+
+const PROPORTIONAL_FIELDS: &[Field] = &[
+    Field::opt("radius", "number", "Distance from the moved vertices at which the influence reaches 0 (> 0).").def("1"),
+    Field::opt("falloff", "string", "Shape of the influence.")
+        .def("\"smooth\"")
+        .enums(&[
+            "smooth",
+            "sphere",
+            "root",
+            "inverse_square",
+            "sharp",
+            "linear",
+            "constant",
+        ]),
+    Field::opt(
+        "connected",
+        "bool",
+        "Measure along the surface; parts that are not joined to the moved vertices stay.",
+    )
+    .def("false"),
 ];
 
 const HAIR_FUR_TEXTURE_FIELDS: &[Field] = &[
@@ -541,7 +652,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "delete_object",
-        summary: "Removes an object from the session (undoable).",
+        summary: "Removes an object and its transform and shape-key keys from the session (undoable).",
         fields: &[OBJECT],
         example: r#"{"op":"delete_object","object":"box"}"#,
     },
@@ -556,7 +667,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_visibility",
-        summary: "Hides an object from export_glb and export_stl, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.",
+        summary: "Hides an object from the exports, or shows it again (undoable; like Blender's render visibility). A hidden object is still a boolean operand, its modifiers still evaluate, and query lists it with hidden true.",
         fields: &[
             OBJECT,
             Field::req("hidden", "bool", "true hides the object from export; false shows it again."),
@@ -656,8 +767,9 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pivot", "string | number[3]", "Pivot for scale and rotation: mean of the moved vertices (centroid), their bounding-box centre, the world origin, or a point.")
                 .def("\"centroid\"")
                 .enums(&["centroid", "bbox_center", "origin"]),
+            Field::opt("proportional", "object", "Proportional editing: the vertices around come along, less the further away they are: a vertex of weight 0.5 gets half the translation, scale and angles (270 degrees turn it by 135, 360 by 180).").children(PROPORTIONAL_FIELDS),
         ],
-        example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1],"pivot":"origin"}"#,
+        example: r#"{"op":"transform","object":"box","target":"object","rotate_deg":[0,45,0],"scale":[1,2,1]}"#,
     },
     OpSpec {
         op: "bevel",
@@ -921,7 +1033,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("object", "string", "Object name: that object's detail. Default: none (a scene table)."),
             Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default [\"bbox\",\"closed\"]). [\"counts\",\"tags\"] checks every asset's parts in one call."),
             Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. shading: {flat_faces, smooth_faces, sharp_edges, custom_normals, winding_conflicts, edges (sharp, vertex id pairs)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams", "shading"]),
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams", "shading", "transform"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -934,6 +1046,7 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::req("data", "base64", "The file bytes."),
             Field::opt("name", "string", "Name of a single object, or prefix (name/node) for several. Default: the node names."),
+            Field::opt("keep_nodes", "bool", "Keep the file's node tree: parents, empties, cameras, lights, shared meshes (as linked duplicates; editing one leaves the others) and instances. false: one plain mesh object per mesh node, in place. A flat file (every mesh node a root, no cameras, lights or instances) reads the same either way.").def("true"),
         ],
         example: r#"{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}"#,
     },
@@ -962,6 +1075,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("morph_normals", "bool", "Write NORMAL offsets with each morph target.").def("true"),
             Field::opt("max_influences", "int", "Skin influences per vertex: 4 (what three.js reads) or 8 (adds JOINTS_1).").def("4"),
             Field::opt("include_hidden", "bool", "Also export hidden objects (set_visibility).").def("false"),
+            Field::opt("instancing", "string", "How scatter instances are written: nodes (one node per copy, read everywhere) or gpu (EXT_mesh_gpu_instancing: one node with a table, much smaller; needs a viewer with the extension, such as three.js). The mesh is stored once in both. nodes takes at most 65536 copies.").def("\"nodes\"").enums(&["nodes", "gpu"]),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -1002,7 +1116,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "displace",
-        summary: "Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); deterministic on every platform.",
+        summary: "Moves vertices along their normals by seeded fractal noise (rocks, foliage, terrain); the same seed gives the same shape on every run.",
         fields: &[
             OBJECT,
             Field::req("noise", "object", "Noise settings ({} for all defaults).").children(&[
@@ -1062,6 +1176,8 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pivot", "string | number[3]", "Pivot for scale and rotation.")
                 .def("\"centroid\"")
                 .enums(&["centroid", "bbox_center", "origin"]),
+            Field::opt("linked", "bool", "Share the source's mesh instead of copying it: stored once in memory and in glTF.").def("false"),
+            Field::opt("on_edit", "string", "With linked: what a later edit of one of them does: all (every object sharing the mesh changes) or single_user (the edited one gets a mesh of its own). See set_linked_edit.").def("\"all\"").enums(&["all", "single_user"]),
         ],
         example: r#"{"op":"duplicate","object":"crate","name":"crate2","translate":[1.5,0,0],"rotate_deg":[0,30,0]}"#,
     },
@@ -1255,19 +1371,48 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}]}"#,
     },
     OpSpec {
-        op: "asset",
-        summary: "A whole prop in one call: closed parts on y = 0 filling size, metre UVs; tree, rock vary with seed. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield faces +z. Part tags (new_tags; {\"tag\":\"legs\"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks.",
+        op: "animal",
+        summary: "A four-legged animal in one call, facing +z, standing on y = 0: one smooth skinned body with eyes, one 1024 px coat texture, a skeleton named by joint role (extras.role), clips idle and walk (made to move at creature.walk_speed_mps), and <name>_far (hidden, a quarter of the triangles, same texture and skeleton). Dials are 0..1 (0.5 = average); numbers out of range are clamped and named in warnings.",
         fields: &[
-            Field::req("kind", "string", "What to build.").enums(&["chair", "table", "stool", "barrel", "crate", "house", "fence", "lamp_post", "staircase", "bridge", "potion_bottle", "sword", "axe", "shield", "tree", "rock"]),
+            Field::opt("name", "string", "Object name. Default: the species, made unique."),
+            Field::opt("version", "int", "The look: 2 (since 0.8.0), or 1 for the animals of meshforge 0.7.0.").def("2"),
+            Field::opt("species", "string", "Which animal.").enums(&["dog", "cat", "fox"]).def("\"dog\""),
+            Field::opt("seed", "int", "Picks the coat pattern's variation.").def("0").range(0.0, 4294967295.0),
+            Field::opt("height", "number", "Height at the withers, metres. Default: dog 0.55, cat 0.28, fox 0.38.").range(animal::HEIGHT.0, animal::HEIGHT.1),
+            Field::opt("leg_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("body_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("girth", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("chest_depth", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("neck_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("muzzle_length", "number", "Dial, 0.5 = average.").def("0.5").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("head_size", "number", "Scale, 1 = unchanged.").def("1").range(animal::HEAD_SIZE.0, animal::HEAD_SIZE.1),
+            Field::opt("eye_size", "number", "Scale, 1 = unchanged.").def("1").range(animal::EYE_SIZE.0, animal::EYE_SIZE.1),
+            Field::opt("ear_size", "number", "Scale, 1 = unchanged.").def("1").range(animal::EAR_SIZE.0, animal::EAR_SIZE.1),
+            Field::opt("tail_length", "number", "Scale, 1 = unchanged.").def("1").range(animal::TAIL_LENGTH.0, animal::TAIL_LENGTH.1),
+            Field::opt("ear_shape", "string", "Default per species.").enums(&["pointed", "round", "floppy"]),
+            Field::opt("tail_curl", "number", "Amount, 0 = none. Default per species.").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("coat", "string", "Main colour, #rrggbb. Default per species."),
+            Field::opt("coat2", "string", "Pattern colour, #rrggbb. Default by pattern: a darker coat for stripes, saddle and spots, else pale; per species in version 1."),
+            Field::opt("pattern", "string", "Coat pattern in coat2. Default: dog and fox belly, cat stripes.").enums(&["solid", "belly", "saddle", "patches", "spots", "stripes", "socks"]),
+            Field::opt("pattern_amount", "number", "Amount, 0 = none.").def("1").range(animal::DIAL.0, animal::DIAL.1),
+            Field::opt("eye_color", "string", "Iris, #rrggbb."),
+        ],
+        example: r##"{"op":"animal","species":"dog","leg_length":0.3,"ear_shape":"pointed","coat":"#3b2a22"}"##,
+    },
+    OpSpec {
+        op: "asset",
+        summary: "A whole textured prop in one call: closed parts on y = 0 filling size, metre UVs. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield, chest and stall face +z, boat bow +z. Part tags (new_tags; {\"tag\":\"legs\"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves/coconuts, rock rocks, treasure_chest body/lid/bands/lock, lantern frame/panes/candle/flame/handle, boat hull/gunwales/seats/oars, market_stall posts/counter/awning/goods, well stones/water/posts/windlass/bucket/roof.",
+        fields: &[
+            Field::req("kind", "string", "What to build.").enums(&["chair", "table", "stool", "barrel", "crate", "house", "fence", "lamp_post", "staircase", "bridge", "potion_bottle", "sword", "axe", "shield", "tree", "rock", "treasure_chest", "lantern", "boat", "market_stall", "well"]),
             Field::opt("name", "string", "Object name. Default: the kind, made unique."),
-            Field::opt("size", "number[3]", "Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8]."),
+            Field::opt("size", "number[3]", "Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [3.4,4,3.4] (cone [2,4,2], palm [3,4,3]), rock [1,0.6,0.8], treasure_chest [0.8,0.55,0.5], lantern [0.2,0.36,0.2], boat [1.3,0.65,3.2], market_stall [2.2,2.3,1.7], well [1.6,2.2,1.5]."),
             Field::opt("center", "number[3]", "Where the base centre goes.").def("[0,0,0]"),
             Field::opt("rotate_deg", "number", "Turn about +Y, degrees.").def("0"),
-            Field::opt("segments", "int", "barrel, table, stool, lamp_post, potion_bottle, sword, shield: steps around round parts (other kinds have none and reject it).").def("32").range(6.0, 128.0),
+            Field::opt("segments", "int", "barrel, table, stool, lamp_post, potion_bottle, sword, shield, well: steps around round parts (other kinds have none and reject it).").def("32").range(6.0, 128.0),
             Field::opt("seat_height", "number", "chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height."),
             Field::opt("back", "bool", "chair: backrest; false makes a stool whose height is the seat.").def("true"),
             Field::opt("arms", "bool", "chair: armrests (needs back).").def("false"),
-            Field::opt("shape", "string", "table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone: a pine). Defaults: table rect, stool round, shield round, tree round.").enums(&["rect", "round", "heater", "cone"]),
+            Field::opt("shape", "string", "table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone (or pine): a pine; palm: a palm). Defaults: table rect, stool round, shield round, tree round.").enums(&["rect", "round", "heater", "cone", "pine", "palm"]),
             Field::opt("apron", "bool", "table: rails under a rect top.").def("true"),
             Field::opt("hoops", "int", "barrel: metal hoops.").def("4").range(0.0, 8.0),
             Field::opt("bulge", "number", "barrel: middle radius / end radius - 1.").def("0.15").range(0.0, 0.5),
@@ -1286,11 +1431,34 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("steps", "int", "staircase: steps. Default: about 18 cm each.").range(2.0, 64.0),
             Field::opt("rails", "bool", "staircase, bridge: handrails on both sides (part of the height: staircase 0.9 m, at most 30%; bridge 0.9 m, at most 45%).").def("true"),
             Field::opt("arch", "number", "bridge: the deck's rise to the middle as a share of its height (0: flat).").def("0.4").range(0.0, 0.8),
-            Field::opt("crowns", "int", "tree: leaf clusters (round, each but the top one on a branch) or stacked cones (cone).").def("4").range(1.0, 8.0),
+            Field::opt("crowns", "int", "tree: leaf clusters (round, each but the top one on a branch) or tiers (cone); a palm has 3 + 2 crowns fronds.").def("4").range(1.0, 8.0),
             Field::opt("pieces", "int", "rock: stones (1: a boulder; more: a pile).").def("1").range(1.0, 6.0),
-            Field::opt("seed", "int", "tree, rock: picks the variation; the same seed always builds the same mesh.").def("0").range(0.0, 4294967295.0),
+            Field::opt("seed", "int", "tree, rock, market_stall, well: picks the variation; the same seed always builds the same mesh.").def("0").range(0.0, 4294967295.0),
+            Field::opt("open", "number", "treasure_chest: degrees the lid is turned open (size is the closed chest's).").def("0").range(0.0, 110.0),
+            Field::opt("textures", "bool", "Textured materials (small images named asset_*, shared by every asset of the session); false: flat colours.").def("true"),
+            Field::opt("far", "bool", "The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, axe, rock, boat and trees but the palm: decimate those.").def("false"),
         ],
         example: r#"{"op":"asset","kind":"house","size":[6,5.5,5],"windows":2}"#,
+    },
+    OpSpec {
+        op: "vehicle",
+        summary: "A ready-made vehicle, textured, standing on y = 0 and facing +z, as five objects: body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right. Left is +x. Each wheel is a child of the body with its origin at its hub: rotate it about x to roll, about y to steer (three.js: rotation.order = 'YXZ' for both). Materials: paint (its color is the vehicle's), glass, trim, lights. Body tags (new_tags; {\"tag\":\"glass\"}): body, roof, glass, window_trim, headlights, taillights, reflectors, grille, plates, mirrors, handles, wipers, aerial, exhaust, axles, wheel_wells, underside, roof_rack, spoiler, spare_wheel; wheel tags: tyre, rim, brake.",
+        fields: &[
+            Field::opt("style", "string", "Which vehicle.").def("\"car\"").enums(&["car"]),
+            Field::opt("name", "string", "Put before the objects' names: \"taxi\" gives taxi_body, taxi_wheel_front_left. Default: plain names."),
+            Field::opt("color", "string | number[3]", "Paint: red, blue, white, green, orange, silver, yellow, teal, black, grey, brown, purple, pink, gold, beige, \"#rrggbb\", or linear [r,g,b] 0..1. Default: picked by seed (0: red)."),
+            Field::opt("length", "number", "Bumper to bumper in metres; width and height follow. Defaults: car 4.6.").range(0.05, 100.0),
+            Field::opt("center", "number[3]", "Where the middle of its place on the ground goes (within 500 lengths).").def("[0,0,0]"),
+            Field::opt("wheel_size", "number", "Wheel radius, a factor.").def("1").range(0.75, 1.35),
+            Field::opt("cabin_height", "number", "Height of the cabin above the doors' top, a factor.").def("1").range(0.7, 1.4),
+            Field::opt("ride_height", "number", "Room under the body, a factor; wheel_size below 0.92 stops it at up to 0.82 (warned).").def("1").range(0.7, 2.5),
+            Field::opt("seed", "int", "Picks the wheel design and the default colour.").def("0").range(0.0, 4294967295.0),
+            Field::opt("roof_rack", "bool", "Rails and bars on the roof.").def("false"),
+            Field::opt("spoiler", "bool", "A rear wing.").def("false"),
+            Field::opt("spare_wheel", "bool", "A fifth wheel, on the roof.").def("false"),
+            Field::opt("far", "bool", "The version to show far away: a quarter of the triangles, same places and materials.").def("false"),
+        ],
+        example: r#"{"op":"vehicle","style":"car","color":"blue","roof_rack":true}"#,
     },
     OpSpec {
         op: "garment",
@@ -1342,8 +1510,59 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("bevel", "number", "Bevel width on the front and back edges (0 = sharp); at most 0.45 x depth, narrowed per glyph where strokes are too thin (text.bevel_reduced). Bevel faces are tagged bevel.").def("0").at_least(0.0),
             Field::opt("bevel_segments", "int", "Rings across the bevel: 1 = flat chamfer, more = rounder.").def("2").range(1.0, 16.0),
             Field::opt("curve_segments", "int", "Straight pieces per curve of a loaded font's outlines.").def("8").range(1.0, 64.0),
+            Field::opt("curve", "string", "Set the text along this curve object (first spline): letters keep their shape and stand to the left of the curve's direction, front towards its up (+Z for a curve in the XY plane); align puts each line at the curve's start, middle or end; valign defaults to baseline."),
+            Field::opt("curve_offset", "number", "With curve: move the text on along it (default 0)."),
         ],
         example: r#"{"op":"create_text","text":"OPEN","name":"sign","size":0.5,"depth":0.1}"#,
+    },
+    OpSpec {
+        op: "curve_create",
+        summary: "Adds a curve object made of bezier, poly and nurbs splines. It has no faces and is not exported: curve_to_mesh makes a mesh of it, a curve_deform modifier lays a mesh along it (and follows curve_edit live), create_text sets text on it. Returns curve {length, splines}.",
+        fields: &[
+            Field::req("splines", "spline[]", "The splines, each {points, type?, cyclic?, handles?, left?, right?, tilt_deg?, radius?, weights?, order?, endpoint?, resolution?}."),
+            Field::opt("name", "string", "Object name (must be new). Default: curve, made unique."),
+            Field::opt("resolution", "int", "Segments per span of bezier and nurbs splines without their own.").def("12").range(1.0, 1024.0),
+            Field::opt("flat", "bool", "A 2D curve in the XY plane (z is ignored): curve_to_mesh fills its closed splines, loops inside loops are holes.").def("false"),
+            Field::opt("twist", "string", "How its frame turns: minimum (least turning), z_up or y_up (up stays towards that axis: roads, ribbons).").def("\"minimum\"").enums(&["minimum", "z_up", "y_up"]),
+        ],
+        example: r#"{"op":"curve_create","name":"path","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5]],"radius":[1,0.6,0.2]}]}"#,
+    },
+    OpSpec {
+        op: "curve_edit",
+        summary: "Changes a curve object in place: points, whole splines, or settings. Modifiers that follow the curve update. Returns curve {length, splines}.",
+        fields: &[
+            Field::req("object", "string", "Curve object."),
+            Field::opt("splines", "spline[]", "Replaces every spline (as in curve_create)."),
+            Field::opt("spline", "int", "The spline that points and the settings below apply to. Default: points on spline 0, settings on every spline."),
+            Field::opt("points", "curve_point[]", "Point changes, each {index, position | offset, left?, right?, handles?, handles_right?, tilt_deg?, radius?, weight?}."),
+            Field::opt("cyclic", "bool", "Join the end to the start."),
+            Field::opt("order", "int", "nurbs: degree + 1.").range(2.0, 6.0),
+            Field::opt("endpoint", "bool", "nurbs: start and end at the end points."),
+            Field::opt("resolution", "int", "Segments per span.").range(1.0, 1024.0),
+            Field::opt("flat", "bool", "Make it 2D, or 3D again."),
+            Field::opt("twist", "string", "minimum, z_up or y_up.").enums(&["minimum", "z_up", "y_up"]),
+            Field::opt("translate", "number[3]", "Move every point, after the other changes."),
+        ],
+        example: r#"{"op":"curve_edit","object":"path","points":[{"index":1,"offset":[0,0.5,0]}]}"#,
+    },
+    OpSpec {
+        op: "curve_to_mesh",
+        summary: "Adds a mesh made of a curve object: bevel_depth makes a round tube, extrude a ribbon, both a rounded slab, profile any cross-section; point radius, tilt and taper apply along it. Closed splines of a flat curve become filled plates (inner loops are holes), extruded along Z and bevelled outwards. Closed sections with caps give closed solids; a scale of 0 makes a tip. UVs run along the length. Faces are tagged side, cap, cap_start, cap_end, front, back, bevel. The curve stays; run it again after an edit.",
+        fields: &[
+            Field::req("object", "string", "Curve object."),
+            Field::opt("name", "string", "Name of the mesh (must be new). Default: <object>_mesh, made unique."),
+            Field::opt("bevel_depth", "number", "Radius of the round bevel.").def("0").range(0.0, 1e9),
+            Field::opt("bevel_resolution", "int", "Roundness: a tube has 2 x (bevel_resolution + 2) sides.").def("4").range(0.0, 64.0),
+            Field::opt("extrude", "number", "Half height along the curve's up (a filled plate is 2 x extrude thick).").def("0").range(0.0, 1e9),
+            Field::opt("offset", "number", "Filled plates: move the outline outwards (negative: inwards).").range(-1e9, 1e9),
+            Field::opt("profile", "number[2][]", "Closed cross-section [[right, up], ...] as seen looking along the curve, instead of bevel_depth and extrude."),
+            Field::opt("profile_object", "string", "A curve object as cross-section (x right, y up); its open splines make open strips."),
+            Field::opt("taper", "string", "A curve object whose height y, over its x extent, scales the section along the curve's length."),
+            Field::opt("taper_mode", "string", "The taper replaces, multiplies or adds to the point radii.").def("\"override\"").enums(&["override", "multiply", "add"]),
+            Field::opt("caps", "bool", "Close the ends of open splines.").def("true"),
+            Field::opt("fill", "string", "Flat curves: sides to fill, both, front (+Z), back, or none (sweep closed splines instead). Default both.").enums(&["both", "front", "back", "none"]),
+        ],
+        example: r#"{"op":"curve_to_mesh","object":"path","name":"horn","bevel_depth":0.1}"#,
     },
     OpSpec {
         op: "load_font",
@@ -1368,12 +1587,12 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "generate_texture",
-        summary: "Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).",
+        summary: "Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble, bark, leather, ...) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).",
         fields: &[
             Field::opt("name", "string", "Image name prefix (1..=64 bytes). Default: the preset name, or texture."),
-            Field::opt("preset", "string", "Built-in recipe: wood, stone, brick, metal, fabric, grass, dirt, rust, tiles or marble. Give preset or recipe."),
+            Field::opt("preset", "string", "Built-in recipe: wood (planks), wood_grain (one board), stone, rock, brick, masonry, metal, iron, fabric, leather, grass, dirt, bark, leaves, rust, tiles, roof_tiles, marble, plaster or glass. Give preset or recipe."),
             Field::opt("recipe", "recipe", "A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md)."),
-            Field::opt("size", "int", "Texture side in texels. Default: the recipe's (presets: 1024).").range(1.0, 4096.0),
+            Field::opt("size", "int", "Texture side in texels. Default: the recipe's (presets: 1024, the small ones for props 128 to 512).").range(1.0, 4096.0),
             Field::opt("seed", "int", "Seed; same seed, same texels. Default: the recipe's.").range(0.0, 4294967295.0),
             Field::opt("tileable", "bool", "Seamless tiling. Default: the recipe's (presets: true)."),
             Field::opt("object", "string", "Object to give a material using the textures."),
@@ -1689,6 +1908,34 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"weights_clean","object":"body","threshold":0.01,"keep_single":true}"#,
     },
     OpSpec {
+        op: "weights_adjust",
+        summary: "Changes weights by a curve (Blender's Levels, Invert, Quantize), in this order: (weight + offset) x gain clamped to 0..1, invert, round to steps. Every joint's existing weights, or one group (a joint, where a vertex without it counts 0, or a weight layer). Weights at 0 are removed. Returns weights like weights_normalize.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::opt("group", "string", "Only this group (a joint or a weight layer). Default: every joint."),
+            Field::opt("offset", "number", "Levels: added first.").def("0").range(-1.0, 1.0),
+            Field::opt("gain", "number", "Levels: multiplies the sum.").def("1").range(0.0, 1000.0),
+            Field::opt("invert", "bool", "1 - weight; needs group.").def("false"),
+            Field::opt("steps", "int", "Quantize: 1 gives 0 or 1, 4 gives 0, 0.25, ... 1.").range(1.0, 1000.0),
+            Field::opt("normalize", "bool", "Scale each vertex's weights to sum to 1 afterwards.").def("false"),
+            SELECT_FIELD,
+        ],
+        example: r#"{"op":"weights_adjust","object":"body","group":"mask","gain":2,"offset":-0.25}"#,
+    },
+    OpSpec {
+        op: "weights_mirror",
+        summary: "Mirrors weights across the scene's plane axis = 0: each vertex takes the weights of the one at its mirrored position, left joints becoming right ones by name (arm_l / arm_r, hand.L, LeftArm). The sides swap, or from copies one side to the other. Every joint, or one weight layer. Vertices without a partner stay (unmatched, warned). Returns weights like weights_normalize.",
+        fields: &[
+            Field::req("object", "string", "The object."),
+            Field::opt("axis", "string", "The mirror plane's normal.").def("\"x\"").enums(&["x", "y", "z"]),
+            Field::opt("from", "string", "Copy this side to the other (vertices on the plane become symmetric). Default: the sides swap.").enums(&["positive", "negative"]),
+            Field::opt("group", "string", "Only this weight layer. Default: every joint."),
+            Field::opt("tolerance", "number", "How far off its mirrored position a vertex may be.").def("0.0001").above_up_to(0.0, 1.0),
+            SELECT_FIELD,
+        ],
+        example: r#"{"op":"weights_mirror","object":"body","from":"positive"}"#,
+    },
+    OpSpec {
         op: "weights_smooth",
         summary: "Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 only where the neighbours' do too (one group: normalize after). Over 8 joints: every joint keeps its 8 largest; one group does not enter that vertex (capped, last pass, warned). Returns weights like weights_normalize.",
         fields: &[
@@ -1826,7 +2073,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("interpolation", "string", "For new channels.").def("\"linear\"").enums(&["linear", "step", "cubic"]),
             Field::opt("joints", "joint transforms", "Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed."),
             Field::opt("shape_keys", "name weights", "Shape key -> weight."),
-            Field::opt("transform", "object", "The object's transform on top of its mesh.").children(TRS_FIELDS),
+            Field::opt("transform", "object", "The object's transform on top of its mesh, about its own origin and axes (the scene's, when it has no transform of its own; see set_origin). Set by its first key; it moves with the object.").children(TRS_FIELDS),
             Field::opt("remove", "bool", "Delete the named channels' keys at this time (joints: {} removes all three parts).").def("false"),
         ],
         example: r#"{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}"#,
@@ -1846,6 +2093,59 @@ pub const OPS: &[OpSpec] = &[
         summary: "Deletes an action. Returns action {name, actions} (actions: the ones left).",
         fields: &[Field::req("action", "string", "Action name.")],
         example: r#"{"op":"delete_action","action":"wave"}"#,
+    },
+    OpSpec {
+        op: "constraint_add",
+        summary: "Constrains a joint, live on top of the pose. constraint.type: ik (joint reaches target; chain_length joints above turn, default 2; pole, limits, max_stretch), copy_location / copy_rotation / copy_scale / copy_transforms (axes, invert, offset, mix), limit_location / limit_rotation / limit_scale (x, y, z: [min,max]), damped_track, track_to, stretch_to (track_axis), child_of. target: a joint or [x,y,z]; or target_object. All: influence 0..1, mute; copy and limit: space world|pose|local. --long lists every key. Loops are refused. glTF has none: constraint_bake before export. Returns constraints {skeleton, list, order, joints (positions now)}.",
+        fields: &[
+            Field::opt("object", "string", "Skinned object. Give object or skeleton."),
+            Field::opt("skeleton", "string", "Every object bound to this skeleton (a body and its clothes)."),
+            Field::req("joint", "string", "The joint it moves; for ik the one that reaches the target (the hand, not the forearm)."),
+            Field::req("constraint", "constraint", "Type and settings, e.g. {\"type\":\"ik\",\"target\":\"hand_ctrl\",\"chain_length\":2,\"pole\":[0,1,-1]}."),
+            Field::opt("name", "string", "Default: <type>_<joint>, made unique."),
+            Field::opt("index", "int", "Place in the object's list (a joint's constraints run in list order). Default: last.").at_least(0.0),
+        ],
+        example: r#"{"op":"constraint_add","object":"arm","joint":"hand","constraint":{"type":"ik","target":[0.4,1.2,0.3],"chain_length":2}}"#,
+    },
+    OpSpec {
+        op: "constraint_set",
+        summary: "Changes settings of a constraint (set: only the keys given; the type stays), renames it or moves it in the list. Returns constraints.",
+        fields: &[
+            Field::opt("object", "string", "Skinned object. Give object or skeleton."),
+            Field::opt("skeleton", "string", "Every object bound to this skeleton that has the constraint."),
+            Field::req("name", "string", "The constraint."),
+            Field::opt("set", "constraint keys", "Settings to change, e.g. {\"influence\":0.5} or {\"mute\":true}."),
+            Field::opt("rename", "string", "New name."),
+            Field::opt("index", "int", "New place in the list.").at_least(0.0),
+        ],
+        example: r#"{"op":"constraint_set","object":"arm","name":"ik_hand","set":{"influence":0.5}}"#,
+    },
+    OpSpec {
+        op: "constraint_remove",
+        summary: "Removes a constraint (name) or every one (all); the joints go back to the pose. Returns constraints.",
+        fields: &[
+            Field::opt("object", "string", "Skinned object. Give object or skeleton."),
+            Field::opt("skeleton", "string", "Every object bound to this skeleton."),
+            Field::opt("name", "string", "The constraint."),
+            Field::opt("all", "bool", "Remove every constraint.").def("false"),
+        ],
+        example: r#"{"op":"constraint_remove","object":"arm","name":"ik_hand"}"#,
+    },
+    OpSpec {
+        op: "constraint_bake",
+        summary: "Samples the constrained joints every step frames from start to end into a new keyframed action (linear joint channels), so the motion exports to glTF without constraints. from: the action they run on (its joints, object targets and own transform are sampled; its other channels are copied); without it the pose now is baked. Returns action.",
+        fields: &[
+            Field::opt("object", "string", "Skinned object. Give object or skeleton."),
+            Field::opt("skeleton", "string", "Objects bound to this skeleton (the first with constraints is baked)."),
+            Field::req("action", "string", "Action to write: a new name, or from's to replace it."),
+            Field::opt("from", "string", "Source action. Default: the pose now."),
+            Field::opt("start", "number", "First frame.").def("0"),
+            Field::opt("end", "number", "Last frame (always keyed). Default: from's last key."),
+            Field::opt("step", "number", "Frames between keys.").def("1"),
+            Field::opt("fps", "number", "Default: from's, else 24.").range(0.0, 1000.0),
+            Field::opt("remove", "bool", "Take the constraints off afterwards, so sampling the action does not apply them twice.").def("false"),
+        ],
+        example: r#"{"op":"constraint_bake","object":"arm","action":"reach_baked","from":"reach","remove":true}"#,
     },
     OpSpec {
         op: "cloth_simulate",
@@ -1897,6 +2197,8 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("target_regions", "cloth_target_region[]", "With target_object: [{select, weight}], multipliers (0..=1000, default 1) of target_strength on the selected vertices; later regions win where they overlap; at most 64."),
             Field::opt("check_crossings", "bool", "Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets.").def("false"),
             Field::opt("untangle", "bool", "After the run, untangle the cloth where it passes through itself (crossing regions pulled apart, smoothed, drawn back towards their rest lengths and pushed out of the colliders; pins never move, and a run that gains nothing changes nothing): reply untangle {before, before_complete, after, complete, rounds, moved, max_move} (crossing triangle pairs, each face fanned from its first corner as the cloth is; check_crossings counts face pairs of the faces split as triangulate does, so on a mesh of triangles both count the same pairs when their scans are complete, and on quads or larger faces they can differ), and a warning if any are left; at_rest, rest_frame and rms_speed still describe the run before it. Charged to the call's work and memory budgets.").def("false"),
+            #[cfg(feature = "gpu")]
+            Field::opt("backend", "string", "Where it runs (only in builds with the gpu feature): cpu (deterministic), gpu (any adapter, software ones included) or auto (the GPU only on real hardware and for a big enough cloth). A GPU failure falls back to the CPU with a warning; the reply's cloth.backend says which ran and why.").def("\"cpu\"").enums(&["auto", "cpu", "gpu"]),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
     },
@@ -2179,13 +2481,20 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "bridge",
-        summary: "Joins two open boundary loops (or the holes left by deleting two face regions, given as faces) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.",
+        summary: "Joins two open boundary loops, the holes left by deleting two face regions (faces), or two open runs of border edges (chains) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first; equal loops get quads paired at the closest rotation, others triangles. cuts adds rings, which interpolation curves and profile bulges; merge welds the loops instead. Selects the band.",
         fields: &[
             OBJECT,
             Field::opt("loops", "int[2]", "A vertex id on each loop; default: the object's two open loops (an error if it has another number)."),
             Field::opt("faces", "int[]", "Instead of loops: faces forming two regions, deleted and their holes bridged (a tunnel through a box)."),
-            Field::opt("cuts", "int", "Rings added between the loops (equal vertex counts only).").def("0").range(0.0, 64.0),
-            Field::opt("twist", "int", "Extra rotation of the pairing, in vertices (fixes a twisted band)."),
+            Field::opt("chains", "int[][2]", "Instead of loops: two open runs of border edges, each as its two end vertices, or more in order to say which way round."),
+            Field::opt("cuts", "int", "Rings added between the loops.").def("0").range(0.0, 64.0),
+            Field::opt("twist", "int", "Extra rotation of the pairing, in vertices (fixes a twisted band; equal loops only)."),
+            Field::opt("interpolation", "string", "Path of the cut rings: straight; path leaves each loop along its axis (an elbow between pipes); surface goes on along the faces beside the loops.").def("\"linear\"").enums(&["linear", "path", "surface"]),
+            Field::opt("smoothness", "number", "How far path and surface curves swing out (1: circular arcs where they fit, 0: straight).").def("1").range(0.0, 100.0),
+            Field::opt("profile", "number", "Grows the cut rings by this share of their size in the middle; below 0 pinches them.").def("0").range(-100.0, 100.0),
+            Field::opt("profile_shape", "string", "How profile rises from the loops to the middle.").def("\"smooth\"").enums(&["smooth", "sphere", "root", "inverse_square", "sharp", "linear", "constant"]),
+            Field::opt("merge", "bool", "Weld the two loops (equal vertex counts) instead of adding faces.").def("false"),
+            Field::opt("merge_at", "number", "With merge: where the welded vertices go, 0 the first loop, 1 the second.").def("0.5").range(0.0, 1.0),
         ],
         example: r#"{"op":"bridge","object":"sleeve","cuts":3}"#,
     },
@@ -2213,7 +2522,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "dissolve",
-        summary: "Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.",
+        summary: "Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines; on an open border the border then runs past it). Selects the merged faces.",
         fields: &[
             OBJECT,
             Field::opt("faces", "int[]", "Face ids; default: the face selection. Give one of faces, edges, vertices."),
@@ -2228,8 +2537,39 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             OBJECT,
             Field::opt("angle_deg", "number", "Faces meeting at less than this merge; vertices within it of a straight line go.").def("5").range(0.0, 180.0),
+            Field::opt("delimit", "string[]", "Borders to keep: between materials, seams, sharp edges (and flat-shaded faces), UV islands. normal is accepted and always holds.").enums(&["normal", "material", "seam", "sharp", "uv"]),
         ],
         example: r#"{"op":"limited_dissolve","object":"rock","angle_deg":5}"#,
+    },
+    OpSpec {
+        op: "edge_slide",
+        summary: "Slides an edge loop or chain along the edges beside it without changing the topology (Blender's Edge Slide): factor 0.5 goes half way to the neighbour loop, -0.5 half way to the other. UVs, colours, weights and shape keys stay in place on the surface.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges as vertex-id pairs, forming chains or loops (at most two at a vertex). Default: the selection's (a face selection's border)."),
+            Field::req("factor", "number", "How far: 1 onto the neighbour loop on the positive side, -1 onto the one on the other side.").range(-1000.0, 1000.0),
+            Field::opt("toward", "number[3]", "The positive side is the one towards this direction. Default: left of the first edge, seen from outside."),
+            Field::opt("even", "bool", "Keep one distance to the positive neighbour loop, so the chain takes its shape (the first edge's first vertex sets the distance).").def("false"),
+            Field::opt("flipped", "bool", "With even: follow the negative neighbour loop.").def("false"),
+            Field::opt("clamp", "bool", "Stop at the neighbours; false slides past them.").def("true"),
+            Field::opt("correct_uv", "bool", "Keep UVs, colours, weights and shape keys where they are on the surface.").def("true"),
+        ],
+        example: r#"{"op":"edge_slide","object":"arm","edges":[[8,9],[9,10]],"factor":0.4,"toward":[0,1,0]}"#,
+    },
+    OpSpec {
+        op: "vertex_slide",
+        summary: "Slides vertices along one of their edges (Blender's Vertex Slide). Name the edges with toward (each vertex takes its edge pointing most that way) or as [vertex, end] pairs. UVs and other data stay in place on the surface.",
+        fields: &[
+            OBJECT,
+            Field::opt("vertices", "int[]", "Vertices to slide, with toward (default: the selection's)."),
+            Field::opt("toward", "number[3]", "Direction choosing each vertex's edge."),
+            Field::opt("edges", "int[2][]", "Instead of vertices and toward: [vertex, end] pairs."),
+            Field::req("factor", "number", "How far along the edge: 0.5 half way, 1 its other end.").range(-1000.0, 1000.0),
+            Field::opt("even", "bool", "Move all the same distance: factor times the first vertex's edge length.").def("false"),
+            Field::opt("clamp", "bool", "Stay on the edges; false slides past either end.").def("true"),
+            Field::opt("correct_uv", "bool", "As in edge_slide.").def("true"),
+        ],
+        example: r#"{"op":"vertex_slide","object":"box","vertices":[2],"toward":[0,1,0],"factor":0.25}"#,
     },
     OpSpec {
         op: "shade_smooth",
@@ -2468,6 +2808,195 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("steps", "int", "Steps per turn (at most 4096 in all).").def("12").range(1.0, 4096.0),
         ],
         example: r#"{"op":"screw","object":"coil","offset":0.3,"axis":[0,0,1],"center":[-0.5,0,0],"turns":4,"steps":16}"#,
+    },
+    OpSpec {
+        op: "parent",
+        summary: "Makes objects children of another object (mesh, empty, camera or light): they follow its transforms, and export_glb writes them under its node. Cycles are refused.",
+        fields: &[
+            Field::req("objects", "string | string[]", "Child object(s)."),
+            Field::req("to", "string", "The parent object."),
+            Field::opt("keep_world", "bool", "true: the children stay where they are. false: their transform is read in the parent's space instead, so they move.").def("true"),
+        ],
+        example: r#"{"op":"parent","objects":["wheel_l","wheel_r"],"to":"cart"}"#,
+    },
+    OpSpec {
+        op: "unparent",
+        summary: "Clears the parent of objects.",
+        fields: &[
+            Field::req("objects", "string | string[]", "Child object(s)."),
+            Field::opt("keep_world", "bool", "true: they stay where they are. false: their local transform becomes the scene one, so they move.").def("true"),
+        ],
+        example: r#"{"op":"unparent","objects":"wheel_l"}"#,
+    },
+    OpSpec {
+        op: "add_empty",
+        summary: "Adds an empty: a named transform without geometry, to group and pivot other objects (parent them to it).",
+        fields: &[
+            Field::opt("name", "string", "New object name. Default: empty, made unique."),
+            Field::opt("translate", "number[3]", "Position.").def("[0,0,0]"),
+            Field::opt("rotate_deg", "number[3]", "Rotation, Euler degrees X then Y then Z.").def("[0,0,0]"),
+            Field::opt("scale", "number | number[3]", "Scale.").def("1"),
+            Field::opt("parent", "string", "Parent object; the transform is then relative to it."),
+        ],
+        example: r#"{"op":"add_empty","name":"cart","translate":[0,0.5,0]}"#,
+    },
+    OpSpec {
+        op: "set_transform",
+        summary: "Sets an object's transform; its geometry, its children and the skeletons of skinned ones move with it. Parts left out keep their value. (transform moves by an amount; this sets the result.) query include [\"transform\"] reads it.",
+        fields: &[
+            OBJECT,
+            Field::opt("translate", "number[3]", "Position."),
+            Field::opt("rotate_deg", "number[3]", "Rotation, Euler degrees X then Y then Z."),
+            Field::opt("scale", "number | number[3]", "Scale (not 0)."),
+            Field::opt("quaternion", "number[4]", "Rotation as a quaternion, instead of rotate_deg."),
+            Field::opt("space", "string", "local: relative to the parent (the scene without one); world: in the scene.").def("\"local\"").enums(&["local", "world"]),
+        ],
+        example: r#"{"op":"set_transform","object":"cart","translate":[2,0,0],"rotate_deg":[0,90,0]}"#,
+    },
+    OpSpec {
+        op: "set_origin",
+        summary: "Moves an object's origin (the zero of its transform and its glTF node) without moving its geometry or its children.",
+        fields: &[
+            OBJECT,
+            Field::req("to", "string | number[3]", "A point in the scene, or centroid (mean of the vertices), bbox_center, bottom (centre of the box's underside) or world (0, 0, 0).").enums(&["centroid", "bbox_center", "bottom", "world"]),
+            Field::opt("reset_axes", "bool", "Also set the rotation and scale to none, keeping the geometry in place (Blender's apply rotation and scale).").def("false"),
+        ],
+        example: r#"{"op":"set_origin","object":"box","to":"bottom"}"#,
+    },
+    OpSpec {
+        op: "collection",
+        summary: "Puts objects in a named collection, or takes them out. An object can be in several; a collection exists while it has objects. Kept in glTF node extras.",
+        fields: &[
+            Field::req("name", "string", "Collection name."),
+            Field::req("objects", "string | string[]", "Object(s); \"*\" for all."),
+            Field::opt("action", "string", "add or remove.").def("\"add\"").enums(&["add", "remove"]),
+        ],
+        example: r#"{"op":"collection","name":"props","objects":["box","tri"]}"#,
+    },
+    OpSpec {
+        op: "make_single_user",
+        summary: "Gives linked duplicates or scatter instances an ordinary mesh of their own (instances become one mesh with every copy).",
+        fields: &[Field::req("objects", "string | string[]", "Object(s); \"*\" for all.")],
+        example: r#"{"op":"make_single_user","objects":"rocks"}"#,
+    },
+    OpSpec {
+        op: "set_linked_edit",
+        summary: "Sets what an edit of a linked duplicate does, for every object that shares its mesh.",
+        fields: &[
+            Field::req("object", "string", "Any object that shares the mesh."),
+            Field::req("on_edit", "string", "all: every object sharing the mesh changes; single_user: the edited one gets a mesh of its own.").enums(&["all", "single_user"]),
+        ],
+        example: r#"{"op":"set_linked_edit","object":"chair.1","on_edit":"single_user"}"#,
+    },
+    OpSpec {
+        op: "scatter",
+        summary: "Scatters copies of objects over a surface (like Blender's Distribute Points on Faces + Instance on Points): random by area, or Poisson-disk with min_distance; seeded and deterministic. The result is an object of instances whose mesh is stored once (one per source, name/source, with several), or one real mesh. Copies stand on their source's origin with +Y up (see set_origin). Returns instances, the number of copies.",
+        fields: &[
+            Field::req("objects", "string | string[]", "Object(s) to copy; with several, each point picks one."),
+            Field::req("on", "string", "Surface object."),
+            Field::opt("weights", "number[]", "Chance of each object, in order. Default: equal."),
+            Field::opt("name", "string", "Name of the result. Default: scatter, made unique."),
+            Field::opt("count", "int", "How many copies (before min_distance).").range(0.0, 4294967295.0),
+            Field::opt("density", "number", "Copies per square unit of (masked) surface, instead of count.").positive(),
+            Field::opt("min_distance", "number", "No two copies closer than this (Poisson-disk; fewer than count may remain). Alone, it fills the surface.").range(0.0, 1e9),
+            Field::opt("seed", "int", "Random seed.").def("0").range(0.0, 4294967295.0),
+            Field::opt("faces", "int[]", "Only on these faces of the surface."),
+            Field::opt("tag", "string", "Only on faces carrying this tag (top, side, cap, ... or a user tag)."),
+            Field::opt("selected", "bool", "Only on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton."),
+            Field::opt("align_normal", "number", "Turns each copy's +Y to the surface normal: 0 keeps it upright, 1 stands it on the surface.").def("1").range(0.0, 1.0),
+            Field::opt("spin_deg", "number[2]", "Random turn about the copy's own up axis, degrees [min, max].").def("[0,360]"),
+            Field::opt("tilt_deg", "number[2]", "Random tilt away from the up axis, degrees [min, max].").def("[0,0]"),
+            Field::opt("scale", "number[2]", "Random uniform scale [min, max].").def("[1,1]"),
+            Field::opt("offset", "number", "Moves each copy along its up axis (negative: sunk in).").def("0"),
+            Field::opt("output", "string", "instances (stored once; export_glb writes plain nodes, or a table with instancing gpu) or mesh (one real mesh).").def("\"instances\"").enums(&["instances", "mesh"]),
+        ],
+        example: r#"{"op":"scatter","objects":["rock","bush"],"on":"ground","name":"plants","density":4,"min_distance":0.3,"scale":[0.7,1.2]}"#,
+    },
+    OpSpec {
+        op: "set_camera",
+        summary: "Adds a camera or changes one (parts left out keep their value). It looks along its -Z axis; look_at aims it. Kept in glTF.",
+        fields: &[
+            Field::opt("name", "string", "An existing camera is changed, a new name adds one.").def("\"camera\""),
+            Field::opt("projection", "string", "Projection.").def("\"perspective\"").enums(&["perspective", "orthographic"]),
+            Field::opt("fov_deg", "number", "Perspective: vertical field of view, over 0 and under 180.").def("50").range(0.0, 180.0),
+            Field::opt("height", "number", "Orthographic: height of the view.").def("5").positive(),
+            Field::opt("aspect", "number", "Width over height. Default: the viewer's (16:9 for orthographic).").positive(),
+            Field::opt("near", "number", "Near plane.").def("0.1").range(0.0, 1e9),
+            Field::opt("far", "number", "Far plane, over near.").def("1000").positive(),
+            Field::opt("translate", "number[3]", "Position in the scene."),
+            Field::opt("rotate_deg", "number[3]", "Rotation, Euler degrees X then Y then Z."),
+            Field::opt("look_at", "number[3]", "Point to look at, instead of rotate_deg."),
+        ],
+        example: r#"{"op":"set_camera","name":"shot","translate":[3,2,4],"look_at":[0,0.5,0],"fov_deg":40}"#,
+    },
+    OpSpec {
+        op: "set_light",
+        summary: "Adds a light or changes one (parts left out keep their value). A sun or spot shines along its -Z axis; look_at aims it. Written to glTF as KHR_lights_punctual.",
+        fields: &[
+            Field::opt("name", "string", "An existing light is changed, a new name adds one.").def("\"light\""),
+            Field::opt("kind", "string", "sun (parallel), point or spot.").def("\"point\"").enums(&["sun", "point", "spot"]),
+            Field::opt("color", "number[3]", "Linear RGB, 0 to 1.").def("[1,1,1]").range(0.0, 1.0),
+            Field::opt("intensity", "number", "sun: lux (default 3); point and spot: candela (default 100).").range(0.0, 1e9),
+            Field::opt("range", "number", "point, spot: distance where the light ends. Default: no end.").positive(),
+            Field::opt("angle_deg", "number", "spot: full cone angle, over 0 up to 180.").def("45").range(0.0, 180.0),
+            Field::opt("blend", "number", "spot: soft part of the cone, 0 (hard edge) to 1.").def("0.15").range(0.0, 1.0),
+            Field::opt("translate", "number[3]", "Position in the scene."),
+            Field::opt("rotate_deg", "number[3]", "Rotation, Euler degrees X then Y then Z."),
+            Field::opt("look_at", "number[3]", "Point to shine at, instead of rotate_deg."),
+        ],
+        example: r#"{"op":"set_light","name":"lamp","kind":"spot","translate":[0,3,0],"look_at":[0,0,0],"intensity":300}"#,
+    },
+    OpSpec {
+        op: "export_obj",
+        summary: "Exports objects (default all) as Wavefront OBJ, polygons kept, with UVs, normals and face tags as groups; returned base64 in file_base64 (size in file_bytes), and the material library in mtl_base64 when a face has a material (save it as mtl_name beside the OBJ).",
+        fields: &[
+            FILE_OBJECTS,
+            FILE_MODIFIERS,
+            FILE_NORMALS,
+            FILE_ANGLE,
+            FILE_Z_UP,
+            Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the OBJ there and the MTL beside it (and drops the base64)."),
+            FILE_HIDDEN,
+        ],
+        example: r#"{"op":"export_obj","objects":["box"],"path":"out/box.obj"}"#,
+    },
+    OpSpec {
+        op: "export_ply",
+        summary: "Exports objects (default all) as one PLY, polygons kept, with normals, UVs and vertex colours; returned base64 in file_base64, size in file_bytes.",
+        fields: &[
+            FILE_OBJECTS,
+            FILE_MODIFIERS,
+            FILE_NORMALS,
+            FILE_ANGLE,
+            Field::opt("format", "string", "binary (little-endian) or ascii.").def("\"binary\"").enums(&["binary", "ascii"]),
+            FILE_Z_UP,
+            FILE_PATH,
+            FILE_HIDDEN,
+        ],
+        example: r#"{"op":"export_ply","objects":["box"],"format":"ascii","path":"out/box.ply"}"#,
+    },
+    OpSpec {
+        op: "import_ply",
+        summary: "Imports a PLY file (ASCII or binary of either byte order) given as base64: one object with its normals, UVs and vertex colours.",
+        fields: &[
+            Field::req("data", "base64", "The file bytes."),
+            Field::opt("name", "string", "Object name. Default: ply, made unique."),
+            Field::opt("z_up", "bool", "The file is Z-up (Blender's default for PLY).").def("false"),
+        ],
+        example: r#"{"op":"import_ply","data":"cGx5CmZvcm1hdCBhc2NpaSAxLjAK...","name":"scan"}"#,
+    },
+    OpSpec {
+        op: "export_3mf",
+        summary: "Exports objects (default all) as a 3MF package for 3D printing: Z-up millimetres, one 3MF object each, base colours; returned base64 in file_base64, size in file_bytes. Warns about meshes that are not closed.",
+        fields: &[
+            FILE_OBJECTS,
+            FILE_MODIFIERS,
+            Field::opt("mm_per_unit", "number", "Millimetres per scene unit (1000: 1 unit is 1 metre).").def("1000").positive(),
+            FILE_PATH,
+            FILE_HIDDEN,
+        ],
+        example: r#"{"op":"export_3mf","objects":["box"],"mm_per_unit":10,"path":"out/box.3mf"}"#,
     },
 ];
 
@@ -2936,6 +3465,18 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         example: r#"{"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,2],"offset":[0,0,0.3]}]}"#,
     },
     ModifierSpec {
+        ty: "curve_deform",
+        summary: "Lays the mesh along a curve object (Blender's Curve modifier): the coordinate along axis becomes distance on the curve's first spline, the others become offsets to its left and up. Follows curve_edit live. Give the mesh enough edge loops along axis to bend.",
+        fields: &[
+            Field::req("curve", "string", "Curve object (curve_create)."),
+            Field::opt("axis", "string", "Mesh axis that follows the curve; a minus sign runs it backwards.").def("\"x\"").enums(&["x", "y", "z", "-x", "-y", "-z"]),
+            Field::opt("stretch", "bool", "Multiply the coordinate by the curve's length; with bounds the mesh fills the whole curve.").def("false"),
+            Field::opt("bounds", "bool", "Measure from the mesh's own start instead of the scene's origin.").def("false"),
+            Field::opt("radius", "bool", "Scale the offsets by the curve's point radii.").def("true"),
+        ],
+        example: r#"{"type":"curve_deform","curve":"path","stretch":true,"bounds":true}"#,
+    },
+    ModifierSpec {
         ty: "wave",
         summary: "A travelling wave along +Z (or the normals) from start, at frame time (Blender's Wave).",
         fields: &[
@@ -2960,6 +3501,62 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         example: r#"{"type":"wave","height":0.1,"width":0.5,"narrowness":4,"time":10}"#,
     },
 ];
+
+/// The settings of a rig constraint (the `constraint` type); which ones a
+/// type takes is in [`constraint_schema`].
+pub const CONSTRAINT_FIELDS: &[Field] = &[
+    Field::opt("type", "string", "What it does (constraint_add needs it).").enums(&["copy_location", "copy_rotation", "copy_scale", "copy_transforms", "limit_location", "limit_rotation", "limit_scale", "damped_track", "track_to", "stretch_to", "child_of", "ik"]),
+    Field::opt("target", "string | number[3]", "A joint of the same skeleton, or a world point."),
+    Field::opt("target_object", "string", "Instead of target: another object (the centre of its box, an empty's origin; with its rotation, scale and keyed transform)."),
+    Field::opt("target_euler", "number[3]", "Rotation of a point target, degrees (X, then Y, then Z)."),
+    Field::opt("influence", "number", "0 (no effect) to 1.").def("1").range(0.0, 1.0),
+    Field::opt("mute", "bool", "Switched off.").def("false"),
+    Field::opt("space", "string", "Space the joint is written or limited in: world, pose (the skeleton's, before the object's transform), local (relative to bind under the posed parent). Default: world; limit_rotation and limit_scale local.").enums(&["world", "pose", "local"]),
+    Field::opt("target_space", "string", "Space the target is read in. Default: space.").enums(&["world", "pose", "local"]),
+    Field::opt("axes", "string[]", "Axes copied. Default: all.").enums(&["x", "y", "z"]),
+    Field::opt("invert", "string[]", "Axes negated. Default: none.").enums(&["x", "y", "z"]),
+    Field::opt("offset", "bool", "copy_location: add to the joint's own position; copy_scale: multiply its own scale.").def("false"),
+    Field::opt("mix", "string", "copy_rotation, copy_transforms: replace; before (target * own, like a parent); after (own * target, like a child); add (Euler angles, rotation only).").def("\"replace\"").enums(&["replace", "add", "before", "after"]),
+    Field::opt("power", "number", "copy_scale: exponent of the target's scale.").def("1").range(-100.0, 100.0),
+    Field::opt("uniform", "bool", "copy_scale: one factor of the same volume.").def("false"),
+    Field::opt("x", "number[2]", "limit_*: [min, max] on X (rotation: degrees)."),
+    Field::opt("y", "number[2]", "limit_*: [min, max] on Y."),
+    Field::opt("z", "number[2]", "limit_*: [min, max] on Z."),
+    Field::opt("track_axis", "string", "damped_track, track_to, stretch_to: the joint's axis that points at the target.").def("\"y\"").enums(&["x", "y", "z", "-x", "-y", "-z"]),
+    Field::opt("up_axis", "string", "track_to: the joint's axis kept upright.").def("\"z\"").enums(&["x", "y", "z"]),
+    Field::opt("up", "number[3]", "track_to: world direction of up.").def("[0, 1, 0]"),
+    Field::opt("rest_length", "number", "stretch_to: distance at which nothing stretches. Default: joint to target in bind pose."),
+    Field::opt("bulge", "number", "stretch_to: 1 keeps the volume (thins as it stretches), 0 keeps the width.").def("1").range(0.0, 100.0),
+    Field::opt("inverse", "string", "child_of: keep holds the joint where it is now; none applies the target's whole transform.").def("\"keep\"").enums(&["keep", "none"]),
+    Field::opt("use_location", "bool", "child_of: follow the position.").def("true"),
+    Field::opt("use_rotation", "bool", "child_of: follow the rotation.").def("true"),
+    Field::opt("use_scale", "bool", "child_of: follow the scale.").def("true"),
+    Field::opt("chain_length", "int", "ik: joints above this one that turn; 0: all, up to the root.").def("2").at_least(0.0),
+    Field::opt("pole", "string | number[3]", "ik: a joint or world point the chain bends towards (its first joint must have no limits)."),
+    Field::opt("pole_object", "string", "ik: instead of pole, an object."),
+    Field::opt("pole_angle", "number", "ik: extra turn about the line from the first joint to the target, degrees.").def("0"),
+    Field::opt("iterations", "int", "ik: most solver steps (two free joints take none).").def("100").range(1.0, 1000.0),
+    Field::opt("tolerance", "number", "ik: distance accepted. Default: 1e-5 of the chain's length."),
+    Field::opt("limits", "joint limits", "ik: angle ranges of chain joints relative to bind, degrees."),
+    Field::opt("max_stretch", "number", "ik: how far the chain may lengthen (joints move apart) when the target is out of reach; not with limits.").def("1").range(1.0, 1e6),
+];
+
+/// The rig constraint schema (`"constraint"` / `"constraint keys"`).
+pub fn constraint_schema() -> Value {
+    let types: Map<String, Value> = CONSTRAINT_FIELDS[0]
+        .enum_values
+        .iter()
+        .filter_map(|t| {
+            let k = super::constraint_cmd::keys_of_name(t)?;
+            Some(((*t).to_string(), json!(k)))
+        })
+        .collect();
+    json!({
+        "doc": "A constraint's settings. Every type takes influence and mute, plus the keys listed under types; another key is an error.",
+        "types": types,
+        "fields": CONSTRAINT_FIELDS.iter().map(field_json).collect::<Vec<_>>(),
+    })
+}
 
 /// The modifier object schema (`"modifier"` / `"modifier[]"` field types).
 pub fn modifier_schema() -> Value {
@@ -3271,6 +3868,9 @@ fn nested_fields(f: &Field, v: &Value) -> Option<&'static [Field]> {
         let ty = v.get("type")?.as_str()?;
         return MODIFIER_TYPES.iter().find(|m| m.ty == ty).map(|m| m.fields);
     }
+    if matches!(f.ty, "constraint" | "constraint keys") {
+        return Some(CONSTRAINT_FIELDS);
+    }
     None
 }
 
@@ -3294,7 +3894,7 @@ fn nested<'a>(
             Some(Value::Array(a))
                 if matches!(
                     f.ty,
-                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]"
+                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]" | "spline[]" | "curve_point[]"
                 ) =>
             {
                 let el = match f.ty {
@@ -3306,6 +3906,8 @@ fn nested<'a>(
                     "cloth_region[]" => CLOTH_REGION_FIELDS,
                     "cloth_target_region[]" => CLOTH_TARGET_REGION_FIELDS,
                     "lattice_point[]" => LATTICE_POINT_FIELDS,
+                    "spline[]" => SPLINE_FIELDS,
+                    "curve_point[]" => CURVE_POINT_FIELDS,
                     _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
@@ -3427,6 +4029,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2]" => arr(v, Some(2), &num),
         "number[3]" => arr(v, Some(3), &num),
         "number[]" => arr(v, None, &num),
+        "number[4]" => arr(v, Some(4), &num),
         "number[3|4]" => arr(v, None, &num),
         "number[3|4][]" => arr(v, None, &|x: &Value| arr(x, None, &num)),
         "int[]" => arr(v, None, &int),
@@ -3435,22 +4038,23 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
         "string | string[]" => v.is_string() || arr(v, None, &|x: &Value| x.is_string()),
         "int[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &int)),
+        "int[][2]" => arr(v, Some(2), &|x: &Value| arr(x, None, &int)),
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]" => {
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]" | "spline[]" | "curve_point[]" => {
             arr(v, None, &|x: &Value| x.is_object())
         }
         "joint rotations" => v
             .as_object()
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
         "joint transforms" => v.as_object().is_some_and(|m| m.values().all(|x| x.is_object())),
+        "joint limits" => v.as_object().is_some_and(|m| m.values().all(|x| x.is_object())),
         "name weights" => v.as_object().is_some_and(|m| m.values().all(num)),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
-        "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" | "recipe" => {
-            v.is_object()
-        }
+        "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" | "recipe"
+        | "constraint" | "constraint keys" => v.is_object(),
         "modifier[]" => arr(v, None, &|x: &Value| x.is_object()),
         _ => true,
     }
@@ -3543,6 +4147,7 @@ pub fn ops_schema() -> Value {
         "selector": selector_schema(),
         "edge_selector": edge_selector_schema(),
         "modifier": modifier_schema(),
+        "constraint": constraint_schema(),
         "common_fields": COMMON_FIELDS.iter().map(field_json).collect::<Vec<_>>(),
         "error_codes": error_codes(),
         "types": types,
@@ -3607,6 +4212,7 @@ mod tests {
             "string[]" => json!(["x"]),
             "string | string[]" => json!("*"),
             "int[2][]" => json!([[0, 1]]),
+            "int[][2]" => json!([[0, 1], [2, 3]]),
             "number[2][]" => json!([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
             "number[3][]" => json!([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
             "surface_point[]" => json!([{"face": 0, "weights": [0.2, 0.3, 0.5]}]),
@@ -3621,11 +4227,14 @@ mod tests {
             "cloth_region[]" => json!([{"select": {"tag": "front"}, "bend_scale": 20.0, "stretch_scale": 4.0}]),
             "cloth_target_region[]" => json!([{"select": {"tag": "front"}, "weight": 0.5}]),
             "lattice_point[]" => json!([{"index": [1, 0, 1], "offset": [0.0, 0.2, 0.0]}]),
+            "spline[]" => json!([{"points": [[0, 0, 0], [1, 1, 0], [2, 0, 0]], "handles": ["auto", "vector", "auto"]}, {"type": "nurbs", "points": [[0, 0, 0], [1, 0, 0]], "order": 3}]),
+            "curve_point[]" => json!([{"index": 1, "offset": [0, 0.5, 0]}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),
             "string | number[3]" => json!([0.0, 0.0, 0.0]),
             "base64" => json!("AA=="),
+            "number[4]" => json!([0.0, 0.0, 0.0, 1.0]),
             "number[3|4]" => json!([0.5, 0.5, 0.5]),
             "number[3|4][]" => json!([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]]),
             "object" => json!({}),
@@ -3634,6 +4243,9 @@ mod tests {
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
             "joint transforms" => json!({"a": {"euler": [0.0, 0.0, 30.0], "translation": [0.0, 0.1, 0.0]}}),
             "name weights" => json!({"a": 0.5}),
+            "constraint" => json!({"type": "ik", "target": "x"}),
+            "constraint keys" => json!({"influence": 0.5}),
+            "joint limits" => json!({"a": {"x": [0.0, 90.0]}}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
             "band_shape" => json!({"oval": [0.095, 0.11]}),
@@ -3883,6 +4495,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn constraint_keys_match_the_parser() {
+        let parse =
+            |v: Value| serde_json::from_value::<crate::command::ConstraintArg>(v).map_err(|e| e.to_string());
+        let e = parse(json!({"__schema_probe__": 0})).expect_err("unknown key rejected");
+        let declared: BTreeSet<String> = CONSTRAINT_FIELDS
+            .iter()
+            .map(|f| f.name.to_string())
+            .collect();
+        assert_eq!(expected_names(&e), declared);
+        for f in CONSTRAINT_FIELDS {
+            let list = f.ty == "string[]";
+            let mut values = vec![match f.default {
+                Some(d) => serde_json::from_str(d).unwrap(),
+                None if !f.enum_values.is_empty() => {
+                    let v = json!(f.enum_values[0]);
+                    if list {
+                        json!([v])
+                    } else {
+                        v
+                    }
+                }
+                None => sample(f.ty),
+            }];
+            values.extend(
+                f.enum_values
+                    .iter()
+                    .map(|e| if list { json!([e]) } else { json!(e) }),
+            );
+            for v in values {
+                parse(json!({ f.name: v })).unwrap_or_else(|e| panic!("{}: {e}", f.name));
+            }
+            if !f.enum_values.is_empty() {
+                let bogus = if list {
+                    json!(["__bogus__"])
+                } else {
+                    json!("__bogus__")
+                };
+                let e = parse(json!({ f.name: bogus })).expect_err("any string accepted");
+                let want: BTreeSet<String> = f.enum_values.iter().map(|s| s.to_string()).collect();
+                assert_eq!(expected_names(&e), want, "{}", f.name);
+            }
+        }
+        // Every type lists its keys, and no key is without a type.
+        let s = constraint_schema();
+        let mut used: BTreeSet<String> = ["type", "influence", "mute"].map(String::from).into();
+        for t in CONSTRAINT_FIELDS[0].enum_values {
+            let keys = s["types"][*t]
+                .as_array()
+                .unwrap_or_else(|| panic!("{t}: no keys"));
+            used.extend(keys.iter().map(|k| k.as_str().unwrap().to_string()));
+        }
+        assert_eq!(used, declared);
     }
 
     #[test]

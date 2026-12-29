@@ -347,7 +347,19 @@ impl Mesh {
         out: &mut Vec<[HalfEdgeId; 3]>,
         scratch: &mut Vec<u32>,
     ) {
-        self.triangulate_face_body(f, &self.pos, out, scratch)
+        self.triangulate_face_body(f, &self.pos, out, scratch, |_| true);
+    }
+
+    /// [`triangulate_face_into`](Self::triangulate_face_into) that stops,
+    /// returning false with `out` incomplete, once `spend` (told how many
+    /// vertices were looked at since the last call) does.
+    pub(crate) fn triangulate_face_within(
+        &self,
+        f: FaceId,
+        out: &mut Vec<[HalfEdgeId; 3]>,
+        spend: impl FnMut(usize) -> bool,
+    ) -> bool {
+        self.triangulate_face_body(f, &self.pos, out, &mut Vec::new(), spend)
     }
 
     /// [`triangulate_face_into`](Self::triangulate_face_into) with positions
@@ -359,10 +371,10 @@ impl Mesh {
         out: &mut Vec<[HalfEdgeId; 3]>,
         scratch: &mut Vec<u32>,
     ) {
-        self.triangulate_face_body(f, pos, out, scratch)
+        self.triangulate_face_body(f, pos, out, scratch, |_| true);
     }
 
-    /// The body of both, inlined into each, so the plain one stays a
+    /// The body of all three, inlined into each, so the plain one stays a
     /// function of its own over the mesh's positions, as on main.
     #[inline(always)]
     fn triangulate_face_body(
@@ -371,7 +383,8 @@ impl Mesh {
         pos: &[Point3],
         out: &mut Vec<[HalfEdgeId; 3]>,
         scratch: &mut Vec<u32>,
-    ) {
+        mut spend: impl FnMut(usize) -> bool,
+    ) -> bool {
         let h0 = self.f_he[f.index()];
         let h1 = self.he[h0 as usize].next;
         let h2 = self.he[h1 as usize].next;
@@ -379,7 +392,7 @@ impl Mesh {
         let id = HalfEdgeId;
         if h3 == h0 {
             out.push([id(h0), id(h1), id(h2)]);
-            return;
+            return true;
         }
         let p = |h: u32| pos[self.he[h as usize].from as usize];
         if self.he[h3 as usize].next == h0 {
@@ -400,7 +413,7 @@ impl Mesh {
                 out.push([id(h1), id(h2), id(h3)]);
                 out.push([id(h1), id(h3), id(h0)]);
             }
-            return;
+            return true;
         }
         // n-gon: ear clipping in the plane of the Newell normal.
         scratch.clear();
@@ -439,7 +452,7 @@ impl Mesh {
             for i in 1..m - 1 {
                 out.push([id(scratch[0]), id(scratch[i]), id(scratch[i + 1])]);
             }
-            return;
+            return true;
         }
         let mut i = 0usize;
         let mut misses = 0usize;
@@ -448,7 +461,9 @@ impl Mesh {
             let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
             let (a, b, c) = (p2(scratch[ia]), p2(scratch[ib]), p2(scratch[ic]));
             let mut ear = cross2(a, b, c) > 0.0;
+            let mut looked = 1;
             if ear {
+                looked = m;
                 for (k, &hk) in scratch.iter().enumerate() {
                     if k == ia || k == ib || k == ic {
                         continue;
@@ -459,9 +474,13 @@ impl Mesh {
                     }
                     if cross2(a, b, q) >= 0.0 && cross2(b, c, q) >= 0.0 && cross2(c, a, q) >= 0.0 {
                         ear = false;
+                        looked = k + 1;
                         break;
                     }
                 }
+            }
+            if !spend(looked) {
+                return false;
             }
             if ear || misses >= m {
                 out.push([id(scratch[ia]), id(scratch[ib]), id(scratch[ic])]);
@@ -474,6 +493,7 @@ impl Mesh {
             }
         }
         out.push([id(scratch[0]), id(scratch[1]), id(scratch[2])]);
+        true
     }
 }
 

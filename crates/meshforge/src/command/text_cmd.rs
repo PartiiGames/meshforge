@@ -21,6 +21,8 @@ pub(super) struct TextArgs {
     pub bevel: Option<f32>,
     pub bevel_segments: Option<u32>,
     pub curve_segments: Option<u32>,
+    pub curve: Option<String>,
+    pub curve_offset: Option<f32>,
 }
 
 impl TextArgs {
@@ -41,6 +43,8 @@ impl TextArgs {
             bevel,
             bevel_segments,
             curve_segments,
+            curve,
+            curve_offset,
         } = cmd
         else {
             return None;
@@ -60,6 +64,8 @@ impl TextArgs {
             bevel: *bevel,
             bevel_segments: *bevel_segments,
             curve_segments: *curve_segments,
+            curve: curve.clone(),
+            curve_offset: *curve_offset,
         })
     }
 }
@@ -134,7 +140,11 @@ pub(super) fn text_options(a: &TextArgs) -> Result<TextOptions, CommandError> {
             TextAlign::Center => Align::Center,
             TextAlign::Right => Align::Right,
         },
-        valign: match a.valign.unwrap_or(TextVAlign::Center) {
+        valign: match a.valign.unwrap_or(if a.curve.is_some() {
+            TextVAlign::Baseline
+        } else {
+            TextVAlign::Center
+        }) {
             TextVAlign::Baseline => VAlign::Baseline,
             TextVAlign::Top => VAlign::Top,
             TextVAlign::Center => VAlign::Center,
@@ -222,7 +232,46 @@ impl Session {
             }
             None => self.unique_name("text"),
         };
-        let built = text::build_text(&a.text, &font, &o).map_err(text_error)?;
+        let mut warnings = Vec::new();
+        let built = match &a.curve {
+            None if a.curve_offset.is_some() => {
+                return Err(CommandError::invalid("curve_offset", "only applies with curve"));
+            }
+            None => text::build_text(&a.text, &font, &o).map_err(text_error)?,
+            Some(n) => {
+                let c = self.curve_named("curve", n)?;
+                let off = a.curve_offset.unwrap_or(0.0);
+                if !(off.is_finite() && super::in_coord_range(off)) {
+                    return Err(CommandError::invalid_with(
+                        "curve_offset",
+                        format!("must be a number up to 1e9, got {off}"),
+                        "-1e9..=1e9",
+                        "how far to move the text along the curve, in scene units",
+                    ));
+                }
+                let r = text::build_text_on_curve(&a.text, &font, &o, &c, off)
+                    .ok_or_else(|| {
+                        CommandError::invalid(
+                            "curve",
+                            format!("{n} has no first spline with two distinct points"),
+                        )
+                    })?
+                    .map_err(text_error)?;
+                if r.overhang > 0.0 {
+                    warnings.push(format!(
+                        "the text is {:.3} wide and reaches {:.3} past the curve '{n}' (length {:.3}); lower size or letter_spacing, or make the curve longer",
+                        r.build.width, r.overhang, r.curve_length
+                    ));
+                }
+                if c.splines.len() > 1 {
+                    warnings.push(format!(
+                        "'{n}' has {} splines; only the first is followed",
+                        c.splines.len()
+                    ));
+                }
+                r.build
+            }
+        };
         let missing: String = built.missing.iter().collect();
         let set = match font {
             Font::Builtin => BUILTIN_SET.to_string(),
@@ -273,7 +322,6 @@ impl Session {
             res.changed_objects = names.clone();
         }
         res.created_objects = names;
-        let mut warnings = Vec::new();
         if !missing.is_empty() {
             warnings.push(format!(
                 "the font has no {missing:?}; left out (they advance like a space). It has {set}"
