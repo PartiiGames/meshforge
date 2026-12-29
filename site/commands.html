@@ -802,7 +802,8 @@ custom normals belong to the old topology and are dropped (UVs with a
 warning).</li>
 <li>Bounded: over the face limit it fails with <code>budget_exceeded</code> and names a
 <code>voxel_size</code> that fits; grids over 16,384 voxels long, or needing over
-1 GiB, are refused the same way (field <code>voxel_size</code>).</li>
+1 GiB, are refused before they are built (<code>invalid_argument</code> on
+<code>voxel_size</code>, with a size that fits).</li>
 </ul>
 <pre><code>{"op":"create_primitive","kind":"ico_sphere","name":"statue","radius":0.5,"subdivisions":3}</code></pre>
 <pre><code>{"op":"remesh","object":"statue","voxel_size":0.02,"project":true}</code></pre>

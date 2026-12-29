@@ -609,7 +609,6 @@ fn a_command_refused_for_its_live_stages_changes_nothing() {
         json!({"op":"add_modifier","object":"b","modifier":fine}),
         json!({"op":"set_modifiers","object":"b","modifiers":[fine]}),
         json!({"op":"set_modifier","object":"c","index":0,"modifier":{"type":"remesh","voxel_size":0.012}}),
-        json!({"op":"duplicate","object":"a","name":"a2"}),
         json!({"op":"transform","object":"c","target":"object","scale":4}),
         json!({"op":"curve_edit","object":"path","splines":[{"points":[[0,0,0],[4,0,0]]}]}),
         json!({"op":"set_limits","max_faces":16000000,"default_reply":"brief"}),

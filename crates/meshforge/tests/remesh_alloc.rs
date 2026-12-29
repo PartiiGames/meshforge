@@ -273,7 +273,7 @@ fn a_session_refuses_needles_before_they_are_crossed() {
         );
         assert!(used < 64 << 20, "{c}: {used}");
         if c["op"] == "remesh" {
-            assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+            assert_eq!(r["error"]["code"], "invalid_argument", "{r}");
             assert_eq!(r["error"]["field"], "voxel_size", "{r}");
         } else {
             let left = s.object("slab").unwrap().evaluated().num_faces();

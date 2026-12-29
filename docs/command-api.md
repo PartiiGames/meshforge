@@ -786,7 +786,8 @@ outwards. Every vertex and face gets a new id.
   warning).
 - Bounded: over the face limit it fails with `budget_exceeded` and names a
   `voxel_size` that fits; grids over 16,384 voxels long, or needing over
-  1 GiB, are refused the same way (field `voxel_size`).
+  1 GiB, are refused before they are built (`invalid_argument` on
+  `voxel_size`, with a size that fits).
 
 ```json
 {"op":"create_primitive","kind":"ico_sphere","name":"statue","radius":0.5,"subdivisions":3}
