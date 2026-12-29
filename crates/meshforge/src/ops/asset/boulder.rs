@@ -336,14 +336,29 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
     }
 }
 
+/// Two directions across `d`.
+fn across(d: P3) -> (P3, P3) {
+    let side = if d[1] < 0.8 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let x = norm(cross(d, side));
+    (x, cross(d, x))
+}
+
+fn step(d: P3, x: P3, by: f32) -> P3 {
+    norm([0, 1, 2].map(|k| d[k] + by * x[k]))
+}
+
 /// Adds a stone of radius `r` standing on the ground at (`x`, `z`); gives
 /// for each of its faces 128 times the layer, and in it the block and joint.
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
     let s = Stone::new(rng, small);
-    let step = if small { 0.24 } else { 0.11 } * if b.far { 2.35 } else { 1.0 };
+    let apart = if small { 0.24 } else { 0.11 } * if b.far { 2.35 } else { 1.0 };
     // (Its own dice: near and far are the same stones.)
-    let (mut dirs, mut tris, ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), step);
+    let (mut dirs, mut tris, ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), apart);
     snap(&s, &mut dirs, &tris, ground);
     flip(&s, &dirs, &mut tris);
     let first = dirs.len() - ground;
@@ -375,17 +390,10 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
             let (k, mut tone) = skin(d);
             if b.far {
                 // A corner stands for all around it, not for its dark crease.
-                let side = if d[1] < 0.8 {
-                    [0.0, 1.0, 0.0]
-                } else {
-                    [1.0, 0.0, 0.0]
-                };
+                let (x, y) = across(d);
                 for a in 0..6 {
-                    let o = unit(TAU * a as f32 / 6.0, 0.0);
-                    let x = norm(cross(d, side));
-                    let y = cross(d, x);
-                    let q = [0, 1, 2].map(|k| d[k] + 0.13 * (o[0] * x[k] + o[2] * y[k]));
-                    tone += skin(norm(q)).1;
+                    let (si, co) = sincos(TAU * a as f32 / 6.0);
+                    tone += skin(step(step(d, x, 0.13 * si), y, 0.13 * co)).1;
                 }
                 tone /= 7.0;
             }
@@ -411,8 +419,34 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
         *p = [x + r * p[0], r * p[1], z + r * p[2]];
     }
     let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
-    let m = b.mark();
+    let (m, f0) = (b.mark(), b.face_mark());
     b.solid(&pts, &refs);
+    if b.far {
+        // Lit like the stone it stands for: by how that one faces near each
+        // corner of the large triangles.
+        b.normals_since(f0, |f| {
+            let t = tris.get(f)?.map(|v| dirs[v]);
+            let middle = norm([0, 1, 2].map(|k| t[0][k] + t[1][k] + t[2][k]));
+            let [p, q, o] = [0, 1, 2].map(|k| pts[tris[f][k]]);
+            let own = norm(cross(sub(q, p), sub(o, p)));
+            let n = t.map(|d| {
+                let d = mid(d, middle, 0.4);
+                let (x, y) = across(d);
+                let at = |x: P3, by: f32| {
+                    let d = step(d, x, by);
+                    d.map(|q| q * skin(d).0)
+                };
+                let slope = |x: P3| sub(at(x, 0.07), at(x, -0.07));
+                let n = norm(cross(slope(x), slope(y)));
+                if dot(n, own) > 0.4 {
+                    n
+                } else {
+                    own
+                }
+            });
+            Some(n.to_vec())
+        });
+    }
     let i = Cell::new(0);
     b.shade_since(m, |_| light[i.replace(i.get() + 1)]);
     let joint = |t: &[usize; 3]| {

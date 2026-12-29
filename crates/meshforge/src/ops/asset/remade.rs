@@ -1087,7 +1087,9 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         joints.extend(more.iter().map(|j| 1024 * i as usize + j));
     }
     b.fill_box_since(vm, fm, size);
-    b.group_normals(fm, |f| Some(joints[f]));
+    if !b.far {
+        b.group_normals(fm, |f| Some(joints[f]));
+    }
     // The layers of a stone share its joints, and so their projection.
     let planes: Vec<usize> = joints.iter().map(|j| j / 1024 * 64 + j % 64).collect();
     b.plane_uvs(fm, &planes);

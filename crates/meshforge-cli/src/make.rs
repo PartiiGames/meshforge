@@ -1568,7 +1568,8 @@ fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
             .or_else(|| {
                 // Where simplifying does not get there, the one built simply.
                 let simple = far_command(r)
-                    .filter(|c| *c != r.commands[0] && COSTS.contains(&&id[..]))
+                    .filter(|c| c["op"] == "asset" && *c != r.commands[0])
+                    .filter(|_| COSTS.contains(&&id[..]))
                     .map(|c| vec![c]);
                 let commands = m
                     .repairs
