@@ -71,7 +71,8 @@ For game code written against rc.1, the short upgrade guide is
   the glass, the `sword` and `axe` have ground edges on dark steel, the axe
   brass inlays and straps down its handle too, the `rock` is bedded stone,
   broken off in ledges, and the `lantern` is dark iron with a brass ring.
-  Sizes, fields and tags are as they were. Materials: the sword has `brass`
+  Sizes and tags are as they were, and so are the fields, but that `axe` and
+  `rock` now take `far` like most kinds. Materials: the sword has `brass`
   for `metal`, the axe `steel` and `brass`, the rock `rock` for `stone`, the
   lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
   keep the props they had, to the bit. Both looks together add about 0.1 MB to

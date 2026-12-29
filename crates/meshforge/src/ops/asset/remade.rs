@@ -14,7 +14,7 @@ use super::items::{
 use super::nature::{seed_of, Rng};
 use super::props::{arc, CANVAS, FLAME, LANTERN_GLASS};
 use super::{size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
-use crate::ops::{noise3, ShapeError};
+use crate::ops::ShapeError;
 use std::f32::consts::{PI, TAU};
 
 type P3 = [f32; 3];
@@ -808,13 +808,7 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
                     i => 0.05 + 0.9 * (i - 1) as f32 / (rows - 2) as f32,
                 };
                 let q = 2.0 * v - 1.0;
-                // Two nicks in the edge.
-                let nick = if u == 1.0 && !far && (i == 4 || i == 9) {
-                    0.03
-                } else {
-                    0.0
-                };
-                let x = x0 + (x1 - x0) * (u - 0.17 * q * q * u * u - nick);
+                let x = x0 + (x1 - x0) * (u - 0.17 * q * q * u * u);
                 let k = if i == 0 || i == rows { 0.55 } else { 1.0 };
                 [x, lo + (hi - lo) * v, s * k * thick * t]
             };
@@ -825,14 +819,9 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     let n = 2 * (rows + 1);
     let steel = if b.textured { BLADE } else { METAL };
     b.part(&["head"], steel);
-    let (f0, m) = (b.face_mark(), b.mark());
+    let f0 = b.face_mark();
     b.loft(&secs);
     b.box_uvs(f0..b.face_mark());
-    // Scoured in some places and dark in others.
-    b.shade_since(m, |q| {
-        let n = |k: f32| noise3(5, q.map(|x| f64::from(x * k / (x1 - x0).abs()))) as f32;
-        0.82 + 0.45 * n(4.3) + 0.2 * n(9.1)
-    });
     let bands = form.len() - 1;
     let edge = |f: usize| f < n * bands && f / n >= bands - 2;
     b.tone_by(f0, |f| match (f / n, f % n) {
