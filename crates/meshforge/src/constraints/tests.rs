@@ -699,12 +699,15 @@ impl Rng {
             })
         })
     }
-    fn target(&mut self, joints: usize) -> Target {
-        // One external more than there is, and a joint too many, rarely.
-        match self.below(3) {
-            0 => Target::External(self.below(4)),
-            _ if self.chance(2) => Target::Joint(joints),
-            _ => Target::Joint(self.below(joints)),
+    /// Mostly something that does not hang on `joint` (parents come first);
+    /// at times any joint, one too many, or an external that is not there.
+    fn target(&mut self, joints: usize, joint: usize) -> Target {
+        match self.below(20) {
+            0..=7 => Target::External(self.below(3)),
+            8 => Target::External(3),
+            9 => Target::Joint(self.below(joints + 1)),
+            _ if joint == 0 => Target::External(0),
+            _ => Target::Joint(self.below(joint)),
         }
     }
     fn axis(&mut self) -> SignedAxis {
@@ -713,8 +716,9 @@ impl Rng {
             negative: self.chance(50),
         }
     }
-    fn kind(&mut self, joints: usize, wild: bool) -> ConstraintKind {
-        let target = self.target(joints);
+    fn kind(&mut self, skel: &Skeleton, joint: usize, wild: bool) -> ConstraintKind {
+        let joints = skel.len();
+        let target = self.target(joints, joint);
         let (space, target_space) = (self.space(), self.space());
         match self.below(14) {
             0 => ConstraintKind::CopyLocation {
@@ -793,17 +797,35 @@ impl Rng {
                 scale: self.chance(70),
             },
             _ => {
-                let limits = if self.chance(40) {
+                let mut above = Vec::new();
+                let mut up = skel.bones.get(joint).and_then(|b| b.parent);
+                while let Some(p) = up {
+                    above.push(p as usize);
+                    up = skel.bones[p as usize].parent;
+                }
+                let chain_length = self.below(above.len() + 1);
+                let chain = match chain_length {
+                    0 => above.len(),
+                    n => n,
+                };
+                let limits = if chain > 0 && self.chance(40) {
                     (0..1 + self.below(3))
-                        .map(|_| (self.below(joints), self.ranges(wild, 60.0)))
+                        .map(|_| (above[self.below(chain)], self.ranges(wild, 60.0)))
                         .collect()
                 } else {
                     Vec::new()
                 };
+                // Off the chain, or it would be a loop.
+                let target = match target {
+                    Target::Joint(j) if above[..chain].contains(&j) && self.chance(95) => {
+                        Target::External(j % 3)
+                    }
+                    t => t,
+                };
                 ConstraintKind::Ik {
                     target,
-                    chain_length: self.below(joints),
-                    pole: self.chance(40).then(|| self.target(joints)),
+                    chain_length,
+                    pole: self.chance(40).then(|| Target::External(self.below(3))),
                     pole_angle: self.num(wild) * 60.0,
                     iterations: self.below(41) as u32,
                     tolerance: self.chance(20).then(|| self.num(wild)),
@@ -849,11 +871,14 @@ fn random_rigs_always_give_a_finite_pose() {
             s.add_bone(&format!("j{i}"), parent, bind).unwrap();
         }
         let list: Vec<RigConstraint> = (0..1 + r.below(4))
-            .map(|_| RigConstraint {
-                joint: if r.chance(1) { joints } else { r.below(joints) },
-                influence: if r.chance(60) { 1.0 } else { r.num(wild) },
-                mute: r.chance(5),
-                kind: r.kind(joints, wild),
+            .map(|_| {
+                let joint = if r.chance(1) { joints } else { r.below(joints) };
+                RigConstraint {
+                    joint,
+                    influence: if r.chance(60) { 1.0 } else { r.num(wild) },
+                    mute: r.chance(5),
+                    kind: r.kind(&s, joint, wild),
+                }
             })
             .collect();
         let start = std::time::Instant::now();
@@ -907,7 +932,7 @@ fn random_rigs_always_give_a_finite_pose() {
     }
     println!("{solved} solved ({with_ik} with ik), {refused} refused; slowest {slowest:?}");
     assert!(
-        solved * 10 > cases && with_ik * 50 > cases,
+        solved * 2 > cases && with_ik * 5 > cases,
         "{solved} {with_ik}"
     );
     // 40 steps on 8 joints: milliseconds even unoptimized.

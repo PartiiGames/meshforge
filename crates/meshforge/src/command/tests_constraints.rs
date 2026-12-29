@@ -781,6 +781,7 @@ fn a_dogs_leg_follows_a_target_through_a_file() {
             json!({"op":"sample_action","action":"lift","frame":f}),
         );
         live.push(shown(&s, "rex"));
+        near(live[f]["ankle.L"], centre(&s, "ball"), 1e-5);
     }
     assert!((live[12]["ankle.L"][1] - paw[1] - 0.08).abs() < 1e-5);
     let r = ok(
