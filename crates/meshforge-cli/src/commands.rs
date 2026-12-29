@@ -358,7 +358,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "ops OP [OP..]: fields, example; --long; --sig; --all; --format json-schema|gbnf";
+const INDEX_USAGE: &str = "ops OP..: fields, example; --long; --sig; --all; --format json-schema|gbnf";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".

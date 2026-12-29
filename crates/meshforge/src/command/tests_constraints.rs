@@ -1017,7 +1017,7 @@ fn random_constraint_commands_never_break_the_scene() {
     let numbers = [0.0, 1.0, -1.0, 0.5, 45.0, -170.0, 1e-20, 1e9, 3e38];
     let (mut worked, mut refused) = (0, 0);
     for _ in 0..40 {
-        let mut s = arm_with(json!([{"name":"dot","parent":"hand","head":[0,3,0]}]));
+        let mut s = arm_with(json!([{"name":"dot","parent":"hand","head":[0,3.0001,0]}]));
         ok(
             &mut s,
             json!({"op":"add_empty","name":"goal","translate":[1,1,1]}),

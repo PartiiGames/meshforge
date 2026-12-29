@@ -562,6 +562,11 @@ impl Session {
             if matches!(cmd, Command::Scatter { .. }) && k != "on" {
                 continue;
             }
+            // Constraints read where a target is, not its faces (and `from`
+            // of a bake names an action).
+            if matches!(cmd, Command::ConstraintAdd { .. } | Command::ConstraintSet { .. } | Command::ConstraintBake { .. }) && k != "object" {
+                continue;
+            }
             let Some(i) = self.find(&n) else { continue };
             let o = &self.objects[i];
             if o.is_node_only() {

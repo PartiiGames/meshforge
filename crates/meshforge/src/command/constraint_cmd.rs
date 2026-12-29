@@ -1704,7 +1704,8 @@ impl Session {
         // The source's channels by what they move.
         let own = o.name.clone();
         let mut joint_ch: Vec<(usize, Path, &Curve)> = Vec::new();
-        let mut object_ch: BTreeMap<&str, (Affine, Vec<(Path, &Curve)>)> = BTreeMap::new();
+        type Moves<'a> = (Affine, Vec<(Path, &'a Curve)>);
+        let mut object_ch: BTreeMap<&str, Moves> = BTreeMap::new();
         for c in source.iter().flat_map(|a| &a.channels) {
             match &c.target {
                 NamedTarget::Joint { skeleton, joint } if *skeleton == skel_name => {

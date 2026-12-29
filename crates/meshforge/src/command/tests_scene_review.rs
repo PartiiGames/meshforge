@@ -393,7 +393,7 @@ fn every_field_naming_an_object_is_known() {
         "name", "path", "image", "layer", "from_uv", "include", "text", "font", "uri", "preset",
         "material", "height_image", "skeleton", "exclude_joints", "lock", "group", "relative_to",
         "rename", "new_name", "action", "length_group", "tag", "vertex_group", "field",
-        "paint_group", "axes",
+        "paint_group", "axes", "joint",
         // Colours of `animal`.
         "coat", "coat2", "eye_color",
     ];

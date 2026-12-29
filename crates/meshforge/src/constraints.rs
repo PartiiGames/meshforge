@@ -200,7 +200,7 @@ pub enum ConstraintKind {
         target: Target,
         /// The joint's axis that points.
         axis: SignedAxis,
-        /// The joint's axis kept upright (not `axis`).
+        /// The joint's axis kept upright (if it is `axis`, the next one).
         up_axis: usize,
         /// World direction of up.
         up: [f32; 3],
@@ -1021,10 +1021,15 @@ impl Eval<'_> {
                         return x;
                     };
                     let a = if axis.negative { mul(d, -1.0) } else { d };
+                    // The axis that points cannot be the upright one too.
+                    let k = axis.axis % 3;
+                    let m = match up_axis % 3 {
+                        m if m == k => (k + 1) % 3,
+                        m => m,
+                    };
                     // Straight up or down: keep the up axis where it is.
-                    let own = rotation_of(&x.m)[up_axis % 3];
+                    let own = rotation_of(&x.m)[m];
                     let u = perpendicular(a, if len(across(up, a)) > 1e-6 { up } else { own });
-                    let (k, m) = (axis.axis % 3, up_axis % 3);
                     let third = 3 - k - m;
                     let mut r = I3;
                     r[k] = a;
