@@ -90,8 +90,8 @@ fn check_solid_min_area(m: &Mesh, what: &str, min_area: f32) {
 /// The caps of `c` at `inset` grid units, on the grid: every triangle must
 /// turn left, exactly (`f32` normals and areas depend on the size). Returns
 /// the width of the narrowest shape's cap.
-fn check_caps_on_the_grid(c: char, inset: f64, what: &str) -> i64 {
-    let Some(src) = Font::Builtin.glyph(c, 8).unwrap() else {
+fn check_caps_on_the_grid(font: &Font, c: char, inset: f64, what: &str) -> i64 {
+    let Some(src) = font.glyph(c, 8).unwrap() else {
         return i64::MAX;
     };
     let g = glyph_geom(&src, inset, &mut geom::Work::new(u64::MAX));
@@ -133,7 +133,7 @@ fn check_caps_on_the_grid(c: char, inset: f64, what: &str) -> i64 {
 fn check_text_caps_on_the_grid(t: &str, o: &TextOptions) -> i64 {
     let inset = grid_inset(o, o.size as f64 / Font::Builtin.grid_per_cap());
     t.chars()
-        .map(|c| check_caps_on_the_grid(c, inset, &format!("{t:?} {o:?}")))
+        .map(|c| check_caps_on_the_grid(&Font::Builtin, c, inset, &format!("{t:?} {o:?}")))
         .min()
         .unwrap()
 }
@@ -144,7 +144,24 @@ fn every_cap_triangle_turns_left_on_the_grid() {
         for inset in [
             0.0, 1.0, 7.3, 100.0, 255.6, 400.0, 511.0, 511.2, 700.0, 1022.4,
         ] {
-            check_caps_on_the_grid(*c, inset, "glyph");
+            check_caps_on_the_grid(&Font::Builtin, *c, inset, "glyph");
+        }
+    }
+}
+
+/// The same for the curved outlines of a loaded font, one with a hole and
+/// one made of overlapping parts.
+#[cfg(feature = "ttf")]
+#[test]
+fn every_cap_triangle_of_a_loaded_font_turns_left_on_the_grid() {
+    let font = Font::Ttf(TtfFont::parse(fixture::font()).expect("generated font parses"));
+    let cap = font.grid_per_cap();
+    for c in ['O', 'H', 'I'] {
+        assert!(!font.glyph(c, 8).unwrap().expect("a glyph").polys.is_empty());
+        // Up to where a stroke of 100 of the 700 units of the cap height ends.
+        for k in 0..=80 {
+            let inset = cap * f64::from(k) / 1000.0;
+            assert!(check_caps_on_the_grid(&font, c, inset, "loaded") > 0);
         }
     }
 }
