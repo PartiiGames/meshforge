@@ -1499,9 +1499,16 @@ Quality: a marker tetrahedron per constrained joint at 4 frames, moved by
 the joint (rotation included for the constraint rows; positions only for
 `ik`, whose roll conventions differ), compared as a mesh. An 8-joint
 chain has many solutions, so `rig_ik_chain` compares the tips.
+Both solvers run with the settings a new `ik` constraint has (ours: at
+most 100 steps, to 1e-5 of the chain's length); neither side was tuned, so
+read the `ik` times with their tip errors.
 `extra.tip_error_max` is the largest distance from tip to target over all
 frames, per side. Blender's `ik` sits on the bone whose tail reaches the
 target; ours on the joint there.
+
+The memory of the first three rows is not like for like: our command keeps
+the action it writes (38,373 keys in `rig_constraints_eval`), while
+`scene.frame_set` stores nothing.
 
 ## Weld, Smooth and Cast modifiers (`mod_weld_bench.py`, phase `mod-weld`)
 

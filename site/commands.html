@@ -3803,14 +3803,20 @@ the type's own keys (another key is an error):</p>
 object: the centre of its box (an empty, camera or light: its origin), with
 its own rotation and scale, carried by its keyed transform. It follows
 <code>rename_object</code>; <code>delete_object</code> warns, and while the object is missing the
-constraint does nothing. A key on the target's parent does not carry it in
+constraint does nothing (as it does once the object has lost all its
+vertices). Hair and objects without vertices have no place to aim at and are
+refused. A key on the target's parent does not carry it in
 the session (as with <code>sample_action</code>).</p>
 <p><strong>Spaces.</strong> <code>world</code>; <code>pose</code> (the skeleton's, before the object's own
 transform); <code>local</code> (relative to the bind pose under the posed parent:
 zero when the joint is at rest). The default is <code>world</code>, and <code>local</code> for
 <code>limit_rotation</code> and <code>limit_scale</code>. When a skinned object is moved with its
 skeleton, joint targets, <code>child_of</code> and <code>rest_length</code> move and scale with
-it; points and limits in <code>world</code> and <code>pose</code> space stay where they are.</p>
+it; points and limits in <code>world</code> and <code>pose</code> space stay where they are.
+A <code>child_of</code> object moved together with the rig (both under one parent, say)
+moves the joint once. Keys are not merged like that: with the same motion
+keyed on both the skinned object and its <code>child_of</code> target, the joint makes
+it twice, so key only one of the two.</p>
 <p><strong>Order.</strong> A joint is solved after its parent, after the joints its
 constraints aim at and after every chain that turns it; one joint's
 constraints run in list order (<code>index</code> places one). Loops are refused with
@@ -3822,10 +3828,14 @@ form; longer or limited chains by damped least squares, starting from the
 pose, at most <code>iterations</code> steps (default 100) or to <code>tolerance</code> (default
 1e-5 of the chain's length). <code>pole</code> is a joint or point the chain bends
 towards. <code>limits</code> gives Euler ranges in degrees, relative to bind, per
-chain joint: <code>{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}</code> is a hinge. A
-target out of reach gives a straight chain pointing at it, or, with
-<code>max_stretch</code> above 1, joints moved apart up to that factor. The reply
-has the <code>distance</code> left.</p>
+chain joint: <code>{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}</code> is a hinge.
+Without a <code>pole</code> a bent chain keeps bending in its own plane; a straight
+one bends about the X axis of its first joint (the Y axis when the limb
+runs along X), turned with the limb, so give straight limbs a <code>pole</code> to
+choose the side. A target out of reach gives a straight chain pointing at
+it, or, with <code>max_stretch</code> above 1, joints moved apart up to that factor;
+a chain with limits comes as near as it finds within them. The reply has
+the <code>distance</code> left.</p>
 <p>A dog lifts a paw to an empty, which <code>set_transform</code> then moves
 (<code>skeleton</code> takes its far version along; <code>keyframe</code> moves objects with a
 mesh, so key a small cube instead of an empty):</p>
@@ -3856,8 +3866,9 @@ world positions now of the constrained joints and their chains. <code>query</cod
 of an object lists its constraints too. <code>constraint_bake</code> returns
 <code>action</code>. Joints under an unevenly scaled parent can be sheared, which no
 action can store: the bake warns with the largest error. A bake of more
-than 4,194,304 joint samples (frames x joints), or too many solver steps,
-is refused with <code>budget_exceeded</code>.
+than 1,048,576 frames, 4,194,304 joint samples (frames x joints) or
+67,108,864 units of work (frames x (joints + constraints + chain joints x
+<code>iterations</code>), about 10 s) is refused with <code>budget_exceeded</code>.
 Errors: <code>invalid_argument</code> on <code>constraint.&lt;key&gt;</code> (or <code>set.&lt;key&gt;</code>), with
 the joints or keys that would work.</p>
 <h3 id="cloth_simulate">cloth_simulate</h3>

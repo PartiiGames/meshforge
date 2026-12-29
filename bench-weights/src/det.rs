@@ -233,6 +233,30 @@ fn rig_weights_mirror_hash() -> u64 {
     h
 }
 
+/// The same with the sides swapped, an inverted group and a weight layer:
+/// FNV-1a 64 over the skin weights and the layer's bits.
+fn rig_weights_swap_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"mid","head":[0,0,0]},{"name":"arm_l","parent":"mid","head":[1,0,0]},{"name":"arm_r","parent":"mid","head":[-1,0,0]}]},{"op":"create_primitive","kind":"cube","name":"m","size":4},{"op":"subdivide","object":"m","levels":3},{"op":"vertex_group_assign","object":"m","group":"mid","skeleton":"rig"},{"op":"vertex_group_assign","object":"m","group":"arm_l","weight":0.7,"select":{"in_box":{"min":[0.6,-9,-9],"max":[9,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","factor":0.6,"repeat":3},{"op":"weights_adjust","object":"m","group":"arm_l","gain":0.9,"invert":true,"normalize":true},{"op":"weights_mirror","object":"m"},{"op":"vertex_group_add","object":"m","group":"mask"},{"op":"vertex_group_assign","object":"m","group":"mask","weight":0.8,"select":{"in_box":{"min":[-9,0.2,-9],"max":[-0.4,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","group":"mask","factor":0.4,"repeat":2},{"op":"weights_adjust","object":"m","group":"mask","offset":0.1,"gain":0.7,"invert":true},{"op":"weights_mirror","object":"m","group":"mask"},{"op":"weights_mirror","object":"m","group":"mask","from":"negative","axis":"z"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let m = &s.object("m").unwrap().mesh;
+    let w = m.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    let mask = m.attr(meshforge::attr::AttrDomain::Vertex, "mask");
+    for x in mask.and_then(|d| d.as_f32()).unwrap() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 /// The wave-2 edit commands on libm/IEEE-only inputs (an ico sphere, grids
 /// and cubes): `smooth` (plain and Taubin), `symmetrize`, `convex_hull`,
 /// `spin`, `screw`, `triangulate`, `tris_to_quads` and `separate`. FNV-1a
@@ -832,6 +856,7 @@ pub fn run() {
         "    (\"rig/weights_mirror\", 0x{:016x}),",
         rig_weights_mirror_hash()
     );
+    println!("    (\"rig/weights_swap\", 0x{:016x}),", rig_weights_swap_hash());
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());

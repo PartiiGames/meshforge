@@ -11,13 +11,13 @@ use super::constraint_types::*;
 use super::pose_cmd::unknown_joint_in;
 use super::types::*;
 use super::{NamedTarget, ObjectPose, Saved, Session, SessionAction, SessionObject};
-use crate::anim::{Curve, Interpolation, Path, Trs, MAX_ACTIONS, MAX_TIME};
+use crate::anim::{Curve, Interpolation, Path, Trs, MAX_ACTIONS, MAX_KEYS, MAX_TIME};
 use crate::constraints::{
     AxisRanges, ConstrainedPose, ConstrainedRig, ConstraintError, ConstraintKind, RigConstraint,
     RotationMix, SignedAxis, Space, Target as RigTarget, TransformMix,
 };
 use crate::math::{
-    mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, Mat4, MAT4_IDENTITY,
+    mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, Aabb, Mat4, MAT4_IDENTITY,
 };
 use crate::scene_graph::Affine;
 use crate::Skeleton;
@@ -32,9 +32,9 @@ pub const MAX_CONSTRAINTS: usize = 1024;
 const MAX_IK_ITERATIONS: u32 = 1000;
 /// Most joint samples (frames x joints) one `constraint_bake` writes.
 pub const MAX_BAKE_SAMPLES: u64 = 1 << 22;
-/// Most work one `constraint_bake` may cost: frames x (joints + chain
-/// joints x solver steps, at the most).
-pub const MAX_BAKE_WORK: u64 = 1 << 31;
+/// Most work one `constraint_bake` may cost: frames x (joints +
+/// constraints + chain joints x solver steps, at the most).
+pub const MAX_BAKE_WORK: u64 = 1 << 26;
 /// Default solver steps.
 const IK_ITERATIONS: u32 = 100;
 /// A baked channel that stays this close to no change is left out.
@@ -60,31 +60,37 @@ struct Rig {
     externals: Vec<Mat4>,
     /// `externals` entries that are objects, with [`place_of`] them.
     objects: Vec<(usize, String, Mat4)>,
-    /// Target objects that are not in the session.
+    /// Target objects that are not in the session, or have no place.
     missing: Vec<String>,
-}
-
-impl Rig {
-    /// Moves the object targets by their transforms.
-    fn place_objects(&mut self, transform: impl Fn(&str) -> Mat4) {
-        for (i, name, place) in &self.objects {
-            self.externals[*i] = mat4_mul(&transform(name), place);
-        }
-    }
 }
 
 /// Where object `o` is as a target, before its keyed transform: the centre
 /// of its box (an empty, camera or light: its origin), turned and scaled like
-/// the object.
-fn place_of(o: &SessionObject) -> Mat4 {
-    let f = o.frame();
+/// the object. `None` for what has neither (hair, a mesh without vertices).
+fn place_of(o: &SessionObject) -> Option<Mat4> {
+    placed(o, None)
+}
+
+/// [`place_of`] `o` with the move `back` made first.
+fn placed(o: &SessionObject, back: Option<&Affine>) -> Option<Mat4> {
+    let mut f = o.frame();
+    if let Some(back) = back.filter(|_| o.node().is_some()) {
+        f = back.mul(&f);
+    }
     let b = if o.shared().is_some() {
-        o.set_bounds()
+        o.set_bounds_at(&f)
+    } else if let Some(back) = back {
+        let m = &o.mesh;
+        Aabb::from_points(m.vertices().map(|v| back.point(m.position(v))))
     } else {
         o.mesh.bounding_box()
     };
-    let t = b.map_or(f.t, |b| b.center().map(f64::from));
-    Affine { m: f.m, t }.to_mat4()
+    let t = match b {
+        Some(b) => b.center().map(f64::from),
+        None if o.is_node_only() => f.t,
+        None => return None,
+    };
+    Some(Affine { m: f.m, t }.to_mat4())
 }
 
 fn transform_of(o: Option<&SessionObject>) -> Mat4 {
@@ -516,9 +522,9 @@ impl Session {
 
     /// `list` compiled for skeleton `skel`. Errors name `field` (the
     /// constraint being added or changed is `list[at]`).
-    fn constraint_rig(
-        &self,
-        list: &[JointConstraint],
+    fn constraint_rig<'a>(
+        &'a self,
+        list: &'a [JointConstraint],
         skel_name: &str,
         skel: &Skeleton,
         field: &str,
@@ -527,6 +533,8 @@ impl Session {
         let mut objects = Vec::new();
         let mut missing = Vec::new();
         let mut out = Vec::with_capacity(list.len());
+        // Many constraints may aim at one object.
+        let mut places: BTreeMap<&str, Option<(Mat4, Mat4)>> = BTreeMap::new();
         let index: crate::hash::FxHashMap<&str, usize> = skel
             .bones
             .iter()
@@ -545,22 +553,28 @@ impl Session {
             let Some(kind) = a.kind else { continue };
             let j = joint("joint".into(), &c.joint)?;
             let mut mute = a.mute.unwrap_or(false);
-            let mut target =
-                |key: &str, t: &Option<TargetArg>, o: &Option<String>, euler: Option<[f32; 3]>| {
-                    Ok::<_, CommandError>(match (t, o) {
-                        (Some(TargetArg::Joint(n)), _) => {
-                            Some(RigTarget::Joint(joint(format!("{field}.{key}"), n)?))
-                        }
-                        (Some(TargetArg::Point(p)), _) => {
-                            let q =
-                                crate::anim::quat_from_euler_xyz_degrees(euler.unwrap_or([0.0; 3]));
-                            externals.push(mat4_from_trs(*p, q, [1.0; 3]));
-                            Some(RigTarget::External(externals.len() - 1))
-                        }
-                        (None, Some(n)) => match self.object(n) {
-                            Some(o) => {
-                                let place = place_of(o);
-                                externals.push(mat4_mul(&transform_of(Some(o)), &place));
+            let mut target = |key: &str,
+                              t: &Option<TargetArg>,
+                              o: &'a Option<String>,
+                              euler: Option<[f32; 3]>| {
+                Ok::<_, CommandError>(match (t, o) {
+                    (Some(TargetArg::Joint(n)), _) => {
+                        Some(RigTarget::Joint(joint(format!("{field}.{key}"), n)?))
+                    }
+                    (Some(TargetArg::Point(p)), _) => {
+                        let q = crate::anim::quat_from_euler_xyz_degrees(euler.unwrap_or([0.0; 3]));
+                        externals.push(mat4_from_trs(*p, q, [1.0; 3]));
+                        Some(RigTarget::External(externals.len() - 1))
+                    }
+                    (None, Some(n)) => {
+                        let at = *places.entry(n).or_insert_with(|| {
+                            let o = self.object(n)?;
+                            let place = place_of(o)?;
+                            Some((mat4_mul(&transform_of(Some(o)), &place), place))
+                        });
+                        match at {
+                            Some((now, place)) => {
+                                externals.push(now);
                                 objects.push((externals.len() - 1, n.clone(), place));
                                 Some(RigTarget::External(externals.len() - 1))
                             }
@@ -568,10 +582,11 @@ impl Session {
                                 missing.push(n.clone());
                                 None
                             }
-                        },
-                        (None, None) => None,
-                    })
-                };
+                        }
+                    }
+                    (None, None) => None,
+                })
+            };
             let main = target("target", &a.target, &a.target_object, a.target_euler)?;
             if main.is_none() && keys_of(kind).contains(&"target") {
                 // Its target object is gone: it does nothing.
@@ -898,15 +913,24 @@ impl Session {
                 ));
             }
         }
+        let mut gone: BTreeMap<&str, Option<bool>> = BTreeMap::new();
         for c in o.pose.iter().flat_map(|p| &p.constraints) {
             for n in [&c.settings.target_object, &c.settings.pole_object]
                 .into_iter()
                 .flatten()
             {
-                if self.find(n).is_none() {
+                let gone = *gone
+                    .entry(n)
+                    .or_insert_with(|| self.object(n).map(|o| place_of(o).is_none()));
+                if gone != Some(false) {
                     res.warnings.push(format!(
-                        "constraint '{}' aims at '{n}', which is not in the session: {}",
+                        "constraint '{}' aims at '{n}', which {}: {}",
                         c.name,
+                        if gone.is_none() {
+                            "is not in the session"
+                        } else {
+                            "has no vertices"
+                        },
                         if c.settings.pole_object.as_ref() == Some(n) {
                             "its pole does nothing"
                         } else {
@@ -994,7 +1018,7 @@ impl Session {
                     )),
                     (None, Some(n)) => self
                         .object(n)
-                        .map(|o| mat4_mul(&transform_of(Some(o)), &place_of(o))),
+                        .and_then(|o| Some(mat4_mul(&transform_of(Some(o)), &place_of(o)?))),
                     _ => None,
                 }
                 .unwrap_or(MAT4_IDENTITY);
@@ -1025,10 +1049,10 @@ impl Session {
                 let to = match (&c.settings.target, &c.settings.target_object) {
                     (Some(TargetArg::Joint(n)), _) => head(n),
                     (Some(TargetArg::Point(p)), _) => Some(*p),
-                    (None, Some(n)) => self.object(n).map(|o| {
-                        let m = place_of(o);
-                        [m[12], m[13], m[14]]
-                    }),
+                    (None, Some(n)) => self
+                        .object(n)
+                        .and_then(place_of)
+                        .map(|m| [m[12], m[13], m[14]]),
                     _ => None,
                 };
                 let d = match (head(&c.joint), to) {
@@ -1050,6 +1074,49 @@ impl Session {
         Ok(())
     }
 
+    /// The objects `s` aims at exist, are not object `i` itself and have a
+    /// place to aim at.
+    fn check_target_objects(
+        &self,
+        i: usize,
+        s: &ConstraintArg,
+        field: &str,
+    ) -> Result<(), CommandError> {
+        for (k, n) in [
+            ("target_object", &s.target_object),
+            ("pole_object", &s.pole_object),
+        ] {
+            let Some(n) = n else { continue };
+            self.require(n)?;
+            let (problem, expected, hint) = if *n == self.objects[i].name {
+                (
+                    "is the constrained object itself".to_string(),
+                    "another object, or a joint",
+                    "",
+                )
+            } else if self.object(n).and_then(place_of).is_none() {
+                let what = match self.object(n).is_some_and(|o| o.hair.is_some()) {
+                    true => "is hair",
+                    false => "has no vertices",
+                };
+                (
+                    format!("'{n}' {what}, so there is no place on it to aim at"),
+                    "an object with a mesh, an empty, a camera or a light",
+                    "add_empty puts a target anywhere, and parent makes it follow an object",
+                )
+            } else {
+                continue;
+            };
+            return Err(CommandError::invalid_with(
+                &format!("{field}.{k}"),
+                problem,
+                expected,
+                hint,
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks names, chains and loops of `list` on object `i`; warnings for
     /// target objects that are gone.
     fn check_constraints(
@@ -1062,22 +1129,6 @@ impl Session {
         field: &str,
     ) -> Result<(), CommandError> {
         let s = &list[at].settings;
-        for (k, n) in [
-            ("target_object", &s.target_object),
-            ("pole_object", &s.pole_object),
-        ] {
-            if let Some(n) = n {
-                self.require(n)?;
-                if *n == self.objects[i].name {
-                    return Err(CommandError::invalid_with(
-                        &format!("{field}.{k}"),
-                        "is the constrained object itself",
-                        "another object, or a joint",
-                        "",
-                    ));
-                }
-            }
-        }
         self.constraint_rig(list, skel_name, skel, field)?;
         // The pole turns the chain at its first joint.
         if let Some(l) = s
@@ -1186,6 +1237,7 @@ impl Session {
                     inverse: None,
                 },
             );
+            self.check_target_objects(i, &settings, "constraint")?;
             self.settle(
                 &self.objects[i],
                 &skel_name,
@@ -1270,7 +1322,7 @@ impl Session {
                     ));
                 }
                 let mut new = merged(was, s);
-                if s.target.is_some()
+                if (s.target.is_some() || s.target_object.is_some())
                     && s.target_euler.is_none()
                     && !matches!(s.target, Some(TargetArg::Point(_)))
                 {
@@ -1286,6 +1338,10 @@ impl Session {
                     || s.use_rotation.is_some()
                     || s.use_scale.is_some();
                 list[at].settings = new;
+                // One that lost its target can still be muted or changed.
+                if s.target_object.is_some() || s.pole_object.is_some() {
+                    self.check_target_objects(i, &list[at].settings, "set")?;
+                }
                 self.settle(
                     &self.objects[i],
                     &skel_name,
@@ -1432,9 +1488,17 @@ impl Session {
     }
 
     /// The skeleton `rig` moved by `a` with its objects: what constraints
-    /// keep in its space moves too, so the pose they give does.
-    pub(super) fn move_constraints(&mut self, tx: &mut Vec<Saved>, rig: &str, a: &Affine) {
+    /// keep in its space moves too, so the pose they give does. `along`:
+    /// whether an object (by index) made the same move, already.
+    pub(super) fn move_constraints(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        rig: &str,
+        a: &Affine,
+        along: impl Fn(usize) -> bool,
+    ) {
         let size = libm::cbrt(a.det());
+        let back = a.inverse();
         for i in 0..self.objects.len() {
             let o = &self.objects[i];
             if o.skeleton.as_deref() != Some(rig) {
@@ -1462,6 +1526,33 @@ impl Session {
                                 s.use_scale.unwrap_or(true),
                             );
                             Affine::from_mat4(&t).inverse()
+                        });
+                        if let Some(now) = now {
+                            c.inverse = Some(now.to_mat4());
+                        }
+                    }
+                    (Some(ConstraintType::ChildOf), None) => {
+                        // The target object moved along: that move is in it
+                        // and in the joint, so the inverse takes one out.
+                        let k = s.target_object.as_ref().and_then(|n| self.find(n));
+                        let now = k.filter(|&k| along(k)).and_then(|k| {
+                            let o = &self.objects[k];
+                            let back = back.as_ref()?;
+                            // Its keyed transform follows later (`move_keys`).
+                            let x = Affine::from_mat4(&transform_of(Some(o)));
+                            let parts = |x: &Affine, place: &Mat4| {
+                                let t = x.mul(&Affine::from_mat4(place)).to_mat4();
+                                Affine::from_mat4(&crate::constraints::followed(
+                                    &t,
+                                    s.use_location.unwrap_or(true),
+                                    s.use_rotation.unwrap_or(true),
+                                    s.use_scale.unwrap_or(true),
+                                ))
+                            };
+                            let was = parts(&x, &placed(o, Some(back))?);
+                            let now = parts(&a.mul(&x).mul(back), &place_of(o)?);
+                            let kept = Affine::from_mat4(&c.inverse.unwrap_or(MAT4_IDENTITY));
+                            Some(now.inverse()?.mul(a).mul(&was).mul(&kept).mul(back))
                         });
                         if let Some(now) = now {
                             c.inverse = Some(now.to_mat4());
@@ -1590,9 +1681,13 @@ impl Session {
         let steps: u64 = idx
             .iter()
             .filter_map(|&i| self.objects[i].pose.as_ref())
+            .find(|p| !p.constraints.is_empty())
+            .into_iter()
             .flat_map(|p| &p.constraints)
-            .filter(|c| c.settings.kind == Some(ConstraintType::Ik))
             .map(|c| {
+                if c.settings.kind != Some(ConstraintType::Ik) {
+                    return 1;
+                }
                 let chain = match c.settings.chain_length.unwrap_or(2) as u64 {
                     0 => joints,
                     n => n.min(joints),
@@ -1607,7 +1702,9 @@ impl Session {
             .sum();
         let samples = frames.saturating_mul(joints);
         let work = frames.saturating_mul(joints + steps);
-        let (over, limit) = if samples > MAX_BAKE_SAMPLES {
+        let (over, limit) = if frames > MAX_KEYS as u64 {
+            (frames, MAX_KEYS as u64)
+        } else if samples > MAX_BAKE_SAMPLES {
             (samples, MAX_BAKE_SAMPLES)
         } else if work > MAX_BAKE_WORK {
             (work, MAX_BAKE_WORK)
@@ -1621,7 +1718,7 @@ impl Session {
             limit_kind: Some("bake".into()),
             field: Some("end".into()),
             hint: format!(
-                "{frames} frames of {joints} joints ({steps} solver steps each at most) is too much for one bake; bake a shorter range, raise step or lower iterations"
+                "{frames} frames of {joints} joints ({steps} constraint and solver steps each at most) is too much for one bake (most frames: {MAX_KEYS}); bake a shorter range, raise step or lower iterations"
             ),
         })
     }
@@ -1697,13 +1794,12 @@ impl Session {
         let mut rig = self.constraint_rig(&pose.constraints, &skel_name, skel, "constraint")?;
         if !rig.missing.is_empty() {
             warnings.push(format!(
-                "constraint_bake: target object(s) not in the session, their constraints do nothing: {}",
+                "constraint_bake: target object(s) not in the session or without a mesh, their constraints do nothing: {}",
                 rig.missing.join(", ")
             ));
         }
 
         // The source's channels by what they move.
-        let own = o.name.clone();
         let mut joint_ch: Vec<(usize, Path, &Curve)> = Vec::new();
         type Moves<'a> = (&'a str, Affine, Vec<(Path, &'a Curve)>);
         let mut object_ch: Vec<Moves> = Vec::new();
@@ -1728,16 +1824,25 @@ impl Session {
             }
         }
         let still = pose.local_rotations(skel);
-        let transform_at = |name: &str, t: f32| -> Mat4 {
-            match object_ch.iter().find(|e| e.0 == name) {
-                Some((_, frame, l)) => {
-                    let mut trs = Trs::IDENTITY;
-                    l.iter().for_each(|(p, c)| sample_into(&mut trs, *p, c, t));
-                    super::pose_cmd::in_frame(&trs, frame)
-                }
-                None => transform_of(self.object(name)),
-            }
+        let transform_at = |ch: Option<usize>, still: &Mat4, t: f32| -> Mat4 {
+            let Some(ch) = ch else { return *still };
+            let (_, frame, l) = &object_ch[ch];
+            let mut trs = Trs::IDENTITY;
+            l.iter().for_each(|(p, c)| sample_into(&mut trs, *p, c, t));
+            super::pose_cmd::in_frame(&trs, frame)
         };
+
+        // The object targets: their place and what moves them.
+        let aims: Vec<(usize, Option<usize>, Mat4, Mat4)> = rig
+            .objects
+            .iter()
+            .map(|(i, name, place)| {
+                let ch = object_ch.iter().position(|e| e.0 == name);
+                (*i, ch, transform_of(self.object(name)), *place)
+            })
+            .collect();
+        let own_ch = object_ch.iter().position(|e| e.0 == o.name);
+        let own_at = transform_of(Some(o));
 
         let n = skel.len();
         let frames = frame_count(start, end, step) as usize;
@@ -1751,8 +1856,9 @@ impl Session {
             if times.last().is_some_and(|&l| t <= l) {
                 continue;
             }
-            // Without a source: the pose the object has now.
-            let local = if source.is_some() {
+            // Without joint keys: the pose the object has now, as
+            // `sample_action` leaves it.
+            let local = if !joint_ch.is_empty() {
                 keyed.fill(None);
                 for (j, p, c) in &joint_ch {
                     sample_into(keyed[*j].get_or_insert(Trs::IDENTITY), *p, c, t);
@@ -1761,10 +1867,11 @@ impl Session {
             } else {
                 still.clone()
             };
-            rig.place_objects(|name| transform_at(name, t));
-            let posed = rig
-                .rig
-                .evaluate(&local, &transform_at(&own, t), &rig.externals);
+            for (i, ch, still, place) in &aims {
+                rig.externals[*i] = mat4_mul(&transform_at(*ch, still, t), place);
+            }
+            let object = transform_at(own_ch, &own_at, t);
+            let posed = rig.rig.evaluate(&local, &object, &rig.externals);
             let (trs, l) = rig.rig.locals(&posed);
             lost = lost.max(l);
             times.push(t);

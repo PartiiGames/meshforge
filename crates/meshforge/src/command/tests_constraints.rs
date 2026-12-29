@@ -996,6 +996,386 @@ fn a_moved_rig_takes_its_constraints_along() {
     assert_eq!(s.display_mesh("arm").unwrap().positions(), &bits[..]);
 }
 
+/// A rig and the object its joint is a child of, moved together (one
+/// parent): the shown joints are the old ones, moved, whatever parts the
+/// joint follows. Then each moved alone.
+#[test]
+fn a_child_of_target_moved_with_the_rig_counts_once() {
+    let parts: [(&str, Value); 5] = [
+        ("all", json!({})),
+        ("no turn", json!({"use_rotation":false})),
+        ("no scale", json!({"use_scale":false})),
+        (
+            "only the place",
+            json!({"use_rotation":false,"use_scale":false}),
+        ),
+        (
+            "only the turn",
+            json!({"use_location":false,"use_scale":false}),
+        ),
+    ];
+    let moves = [
+        ([2.0, 0.5, -1.0], [0.0; 3], 1.0),
+        ([0.0; 3], [20.0, 130.0, -35.0], 1.0),
+        ([0.0; 3], [0.0; 3], 1.7),
+        ([-1.0, 3.0, 0.4], [70.0, -15.0, 200.0], 0.6),
+    ];
+    for (what, uses) in &parts {
+        for (t, deg, size) in moves {
+            for (keyed, mesh) in [(false, true), (true, true), (false, false)] {
+                let mut s = arm_with(json!([{"name":"tip","parent":"ctrl","head":[2.5,1.2,0.3]}]));
+                let prop = if mesh {
+                    json!({"op":"create_primitive","kind":"cube","name":"prop","size":[0.4,0.2,0.6],"center":[2,1,0.5]})
+                } else {
+                    json!({"op":"add_empty","name":"prop","translate":[2,1,0.5],"rotate_deg":[10,0,40]})
+                };
+                ok(&mut s, prop);
+                if mesh {
+                    ok(
+                        &mut s,
+                        json!({"op":"set_transform","object":"prop","rotate_deg":[0,30,10]}),
+                    );
+                }
+                let mut c = json!({"type":"child_of","target_object":"prop"});
+                c.as_object_mut()
+                    .unwrap()
+                    .extend(uses.as_object().unwrap().clone());
+                let rest = shown(&s, "arm");
+                add(&mut s, "ctrl", c);
+                assert!(far(&shown(&s, "arm"), &rest) < 1e-5, "{what}");
+                if keyed {
+                    for (f, d, r) in [
+                        (0, [0.0; 3], [0.0; 3]),
+                        (10, [0.5, 0.2, -0.3], [0.0, 50.0, 25.0]),
+                    ] {
+                        ok(
+                            &mut s,
+                            json!({"op":"keyframe","action":"go","object":"prop","frame":f,"transform":{"translation":d,"euler":r}}),
+                        );
+                    }
+                    ok(
+                        &mut s,
+                        json!({"op":"sample_action","action":"go","frame":6}),
+                    );
+                    assert!(far(&shown(&s, "arm"), &rest) > 0.05, "{what}");
+                }
+                let was = shown(&s, "arm");
+                ok(&mut s, json!({"op":"add_empty","name":"group"}));
+                ok(
+                    &mut s,
+                    json!({"op":"parent","objects":["arm","prop"],"to":"group"}),
+                );
+                assert!(far(&shown(&s, "arm"), &was) < 1e-5, "{what}");
+                ok(
+                    &mut s,
+                    json!({"op":"set_transform","object":"group","translate":t,"rotate_deg":deg,"scale":size}),
+                );
+                let a = super::scene_cmd::trs_affine(t, deg, [size; 3]);
+                let want: BTreeMap<String, [f64; 3]> = was
+                    .iter()
+                    .map(|(n, p)| (n.clone(), a.point(p.map(|x| x as f32)).map(f64::from)))
+                    .collect();
+                let now = shown(&s, "arm");
+                let d = far(&now, &want);
+                assert!(d < 2e-5, "{what} {t:?} {deg:?} {size} {keyed} {mesh}: {d}");
+                // With every part followed, the keys keep fitting too.
+                if keyed && *what == "all" {
+                    ok(
+                        &mut s,
+                        json!({"op":"sample_action","action":"go","frame":0}),
+                    );
+                    let at = a.point(rest["tip"].map(|x| x as f32)).map(f64::from);
+                    near(shown(&s, "arm")["tip"], at, 3e-5);
+                }
+                ok(&mut s, json!({"op":"undo"}));
+                if keyed && *what == "all" {
+                    ok(&mut s, json!({"op":"undo"}));
+                }
+                assert!(far(&shown(&s, "arm"), &was) < 1e-6, "{what}");
+            }
+        }
+    }
+
+    // Only the prop moves: the joint follows it.
+    let mut s = arm();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"prop","center":[2,1,0.5]}),
+    );
+    add(
+        &mut s,
+        "ctrl",
+        json!({"type":"child_of","target_object":"prop"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"prop","target":"object","translate":[0,2,1]}),
+    );
+    near(shown(&s, "arm")["ctrl"], [2.0, 3.0, 1.0], 1e-5);
+    // Only the rig moves: the joint keeps the offset it had to the prop, on
+    // top of the rig's move.
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"arm","target":"object","translate":[5,0,0]}),
+    );
+    near(shown(&s, "arm")["ctrl"], [7.0, 3.0, 1.0], 1e-5);
+}
+
+/// A pose stays under a bake whose action only moves the target, as it does
+/// when that action is sampled.
+#[test]
+fn a_bake_keeps_the_pose_when_only_the_target_is_keyed() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    let rest = shown(&s, "rex");
+    ok(
+        &mut s,
+        json!({"op":"pose","skeleton":"rex_rig","rotations":{"neck.1":[25,30,0],"hip.R":[-20,0,0]}}),
+    );
+    let posed = shown(&s, "rex");
+    assert!(far(&posed, &rest) > 0.02);
+    let paw = posed["ankle.L"];
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"ball","size":0.02,"center":paw}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"constraint_add","skeleton":"rex_rig","joint":"ankle.L",
+            "constraint":{"type":"ik","target_object":"ball"}}),
+    );
+    for (f, d) in [(0, [0.0; 3]), (8, [0.0, 0.07, 0.04])] {
+        ok(
+            &mut s,
+            json!({"op":"keyframe","action":"lift","object":"ball","frame":f,"transform":{"translation":d}}),
+        );
+    }
+    let mut live = Vec::new();
+    for f in 0..=8 {
+        ok(
+            &mut s,
+            json!({"op":"sample_action","action":"lift","frame":f}),
+        );
+        live.push(shown(&s, "rex"));
+    }
+    near(live[8]["head"], posed["head"], 1e-6);
+    ok(
+        &mut s,
+        json!({"op":"constraint_bake","skeleton":"rex_rig","action":"paw","from":"lift","remove":true}),
+    );
+    for (f, want) in live.iter().enumerate() {
+        ok(
+            &mut s,
+            json!({"op":"sample_action","action":"paw","frame":f}),
+        );
+        let d = far(&shown(&s, "rex"), want);
+        assert!(d < 1e-5, "frame {f}: {d}");
+    }
+}
+
+/// From a turned point to an object, and what has no place is refused.
+#[test]
+fn a_target_can_change_kind_and_needs_a_place() {
+    let mut s = arm();
+    ok(
+        &mut s,
+        json!({"op":"add_empty","name":"dial","rotate_deg":[0,0,90]}),
+    );
+    add(
+        &mut s,
+        "upper",
+        json!({"type":"copy_rotation","target":[0,0,0],"target_euler":[0,0,-90]}),
+    );
+    near(shown(&s, "arm")["lower"], [1.0, 1.0, 0.0], 1e-6);
+    let to = |s: &mut Session, set: Value| {
+        ok(
+            s,
+            json!({"op":"constraint_set","object":"arm","name":"copy_rotation_upper","set":set}),
+        )
+    };
+    let r = to(&mut s, json!({"target_object":"dial"}));
+    assert!(
+        r["constraints"]["list"][0]["constraint"]["target_euler"].is_null(),
+        "{r}"
+    );
+    near(shown(&s, "arm")["lower"], [-1.0, 1.0, 0.0], 1e-6);
+    to(&mut s, json!({"target":[0,0,0],"target_euler":[0,0,180]}));
+    to(&mut s, json!({"target":"ctrl"}));
+    near(shown(&s, "arm")["lower"], [0.0, 2.0, 0.0], 1e-6);
+
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"ball","center":[3,0,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"fuzz","count":20,"length":0.1,"points":4}),
+    );
+    for (key, c) in [
+        (
+            "target_object",
+            json!({"type":"damped_track","target_object":"fuzz"}),
+        ),
+        (
+            "target_object",
+            json!({"type":"stretch_to","target_object":"fuzz"}),
+        ),
+        (
+            "target_object",
+            json!({"type":"child_of","target_object":"fuzz"}),
+        ),
+        (
+            "pole_object",
+            json!({"type":"ik","target":"ctrl","pole_object":"fuzz"}),
+        ),
+    ] {
+        let e = err(
+            &mut s,
+            json!({"op":"constraint_add","object":"arm","joint":"hand","constraint":c}),
+        );
+        assert_eq!(e["field"], format!("constraint.{key}"), "{e}");
+        assert!(e["message"].to_string().contains("is hair"), "{e}");
+    }
+    let e = err(
+        &mut s,
+        json!({"op":"constraint_set","object":"arm","name":"copy_rotation_upper","set":{"target_object":"fuzz"}}),
+    );
+    assert_eq!(e["field"], "set.target_object");
+    // A target that loses its mesh later: the constraint rests, says so and
+    // can still be muted.
+    to(&mut s, json!({"target_object":"ball"}));
+    let faces: Vec<u32> = (0..6).collect();
+    ok(
+        &mut s,
+        json!({"op":"delete_faces","object":"ball","faces":faces}),
+    );
+    near(shown(&s, "arm")["lower"], [0.0, 2.0, 0.0], 1e-6);
+    let r = to(&mut s, json!({"mute":true}));
+    assert!(r["warnings"].to_string().contains("no vertices"), "{r}");
+}
+
+/// What a bake may cost, by frames, samples and work; every constraint
+/// counts.
+#[test]
+fn bakes_that_cost_too_much_are_refused() {
+    let mut s = arm();
+    let bake = |s: &mut Session, frames: u64| {
+        run(
+            s,
+            json!({"op":"constraint_bake","object":"arm","action":"b","fps":1000,"end":frames - 1}),
+        )
+    };
+    let over = |r: Value| {
+        assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+        assert_eq!(r["error"]["field"], "end", "{r}");
+        r["error"]["limit"].as_u64().unwrap()
+    };
+    use super::constraint_cmd::{MAX_BAKE_SAMPLES, MAX_BAKE_WORK};
+    let keys = crate::anim::MAX_KEYS as u64;
+    assert_eq!(over(bake(&mut s, keys + 1)), keys);
+    assert_eq!(
+        over(bake(&mut s, MAX_BAKE_SAMPLES / 6 + 1)),
+        MAX_BAKE_SAMPLES
+    );
+    let list: Vec<Value> = (0..300)
+        .map(|i| {
+            json!({"op":"constraint_add","object":"arm","joint":"aim","name":format!("c{i}"),
+                "constraint":{"type":"copy_rotation","target":"ctrl"}})
+        })
+        .collect();
+    ok(&mut s, Value::Array(list));
+    let most = MAX_BAKE_WORK / 306;
+    assert_eq!(over(bake(&mut s, most + 1)), MAX_BAKE_WORK);
+    assert_eq!(bake(&mut s, 3)["ok"], true);
+}
+
+/// How long the largest bakes the work cap lets through take. Run it in
+/// release: `cargo test --release -- --ignored largest_bakes --nocapture`.
+#[test]
+#[ignore = "a measurement, about a minute"]
+fn largest_bakes_take_about_ten_seconds() {
+    use super::constraint_cmd::{MAX_BAKE_SAMPLES, MAX_BAKE_WORK};
+    let time = |s: &mut Session, what: &str, per_frame: u64, joints: u64| {
+        // A tenth of the cap, at most what the samples allow.
+        let frames = (MAX_BAKE_WORK / 10 / per_frame)
+            .min(MAX_BAKE_SAMPLES / joints)
+            .max(2);
+        for (f, d) in [(0, [0.0; 3]), (frames - 1, [0.3, -1.4, 0.8])] {
+            ok(
+                s,
+                json!({"op":"keyframe","action":"go","skeleton":"rig","frame":f as f64 / 100.0,
+                    "joints":{"ctrl":{"translation":d,"euler":d.map(|x| x * 50.0)}}}),
+            );
+        }
+        let t = std::time::Instant::now();
+        ok(
+            s,
+            json!({"op":"constraint_bake","object":"arm","action":"b","from":"go","step":0.01,"end":(frames - 1) as f64 / 100.0}),
+        );
+        let t = t.elapsed().as_secs_f64();
+        let ns = t * 1e9 / (frames * per_frame) as f64;
+        println!(
+            "bake {what}: {frames} frames x {per_frame} worked, {t:.2} s, {ns:.0} ns each, {:.1} s at the cap",
+            ns * MAX_BAKE_WORK as f64 / 1e9
+        );
+    };
+    let bones = |n: usize| -> Value {
+        (0..n)
+            .map(|i| {
+                let parent = if i == 0 { "base".into() } else { format!("k{}", i - 1) };
+                json!({"name":format!("k{i}"),"parent":parent,"head":[-1.0 - 0.1 * i as f64, 0.02 * (i % 3) as f64, 0]})
+            })
+            .collect()
+    };
+    let mut s = arm_with(bones(100));
+    time(&mut s, "joints only", 106, 106);
+    for (kind, more) in [
+        ("copy_transforms", json!({"space":"local"})),
+        ("child_of", json!({})),
+        ("limit_rotation", json!({"x":[-5,5],"y":[-5,5]})),
+        ("copy_rotation", json!({"mix":"add","influence":0.5})),
+        ("track_to", json!({})),
+        ("stretch_to", json!({"rest_length":1})),
+    ] {
+        let mut s = arm();
+        for i in 0..500 {
+            let mut c = json!({"type":kind});
+            if kind != "limit_rotation" {
+                c["target"] = json!("ctrl");
+            }
+            c.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            ok(
+                &mut s,
+                json!({"op":"constraint_add","object":"arm","joint":"aim","name":format!("c{i}"),"constraint":c}),
+            );
+        }
+        time(&mut s, kind, 506, 6);
+    }
+    for n in [6usize, 30, 100] {
+        for limited in [false, true] {
+            // Out of reach within its limits, so every step runs.
+            let mut s = arm_with(bones(n));
+            let mut c = json!({"type":"ik","target":"ctrl","chain_length":n - 1,"tolerance":1e-9});
+            if limited {
+                c["limits"] = (0..n - 1)
+                    .map(|i| (format!("k{i}"), json!({"x":[-3,3],"y":[-3,3],"z":[-3,3]})))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
+            add(&mut s, &format!("k{}", n - 1), c);
+            let what = format!("ik {n} limited {limited}");
+            time(
+                &mut s,
+                &what,
+                (6 + n + (n - 1) * 100) as u64,
+                (6 + n) as u64,
+            );
+        }
+    }
+}
+
 /// Random commands on a small rig that bad numbers, missing targets,
 /// joints on one spot and loops are thrown at: each one works or is
 /// refused with a reason, and what is shown has no broken number.

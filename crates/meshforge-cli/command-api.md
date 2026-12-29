@@ -4665,7 +4665,9 @@ the type's own keys (another key is an error):
 object: the centre of its box (an empty, camera or light: its origin), with
 its own rotation and scale, carried by its keyed transform. It follows
 `rename_object`; `delete_object` warns, and while the object is missing the
-constraint does nothing. A key on the target's parent does not carry it in
+constraint does nothing (as it does once the object has lost all its
+vertices). Hair and objects without vertices have no place to aim at and are
+refused. A key on the target's parent does not carry it in
 the session (as with `sample_action`).
 
 **Spaces.** `world`; `pose` (the skeleton's, before the object's own
@@ -4674,6 +4676,10 @@ zero when the joint is at rest). The default is `world`, and `local` for
 `limit_rotation` and `limit_scale`. When a skinned object is moved with its
 skeleton, joint targets, `child_of` and `rest_length` move and scale with
 it; points and limits in `world` and `pose` space stay where they are.
+A `child_of` object moved together with the rig (both under one parent, say)
+moves the joint once. Keys are not merged like that: with the same motion
+keyed on both the skinned object and its `child_of` target, the joint makes
+it twice, so key only one of the two.
 
 **Order.** A joint is solved after its parent, after the joints its
 constraints aim at and after every chain that turns it; one joint's
@@ -4687,10 +4693,14 @@ form; longer or limited chains by damped least squares, starting from the
 pose, at most `iterations` steps (default 100) or to `tolerance` (default
 1e-5 of the chain's length). `pole` is a joint or point the chain bends
 towards. `limits` gives Euler ranges in degrees, relative to bind, per
-chain joint: `{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}` is a hinge. A
-target out of reach gives a straight chain pointing at it, or, with
-`max_stretch` above 1, joints moved apart up to that factor. The reply
-has the `distance` left.
+chain joint: `{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}` is a hinge.
+Without a `pole` a bent chain keeps bending in its own plane; a straight
+one bends about the X axis of its first joint (the Y axis when the limb
+runs along X), turned with the limb, so give straight limbs a `pole` to
+choose the side. A target out of reach gives a straight chain pointing at
+it, or, with `max_stretch` above 1, joints moved apart up to that factor;
+a chain with limits comes as near as it finds within them. The reply has
+the `distance` left.
 
 A dog lifts a paw to an empty, which `set_transform` then moves
 (`skeleton` takes its far version along; `keyframe` moves objects with a
@@ -4737,8 +4747,9 @@ world positions now of the constrained joints and their chains. `query`
 of an object lists its constraints too. `constraint_bake` returns
 `action`. Joints under an unevenly scaled parent can be sheared, which no
 action can store: the bake warns with the largest error. A bake of more
-than 4,194,304 joint samples (frames x joints), or too many solver steps,
-is refused with `budget_exceeded`.
+than 1,048,576 frames, 4,194,304 joint samples (frames x joints) or
+67,108,864 units of work (frames x (joints + constraints + chain joints x
+`iterations`), about 10 s) is refused with `budget_exceeded`.
 Errors: `invalid_argument` on `constraint.<key>` (or `set.<key>`), with
 the joints or keys that would work.
 

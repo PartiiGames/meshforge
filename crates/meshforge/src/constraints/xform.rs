@@ -119,8 +119,13 @@ pub(crate) fn swing(a: V3, b: V3, prefer: V3) -> M3 {
     let v = cross(a, b);
     let c = dot(a, b);
     if c > -1.0 + 1e-14 {
-        // R = I + [v]× + [v]×² / (1 + c).
-        let k = 1.0 / (1.0 + c);
+        // R = I + [v]× + [v]×² k, k = 1 / (1 + c) = (1 - c) / |v|²: each
+        // where it loses no digits.
+        let k = if c > 0.0 {
+            1.0 / (1.0 + c)
+        } else {
+            (1.0 - c) / dot(v, v)
+        };
         let [x, y, z] = v;
         return [
             [c + x * x * k, x * y * k + z, x * z * k - y],
@@ -388,6 +393,13 @@ mod tests {
         let h = swing(a, mul(a, -1.0), I3[0]);
         assert!(len(add(m3_vec(&h, a), a)) < 1e-9);
         assert!((m3_det(&h) - 1.0).abs() < 1e-9);
+        // All but half a turn: still a rotation that takes a to b.
+        for e in [1e-1, 1e-3, 1e-5, 1e-6, 3e-7] {
+            let b = unit(add(mul(a, -1.0), mul(perpendicular(a, I3[1]), e))).unwrap();
+            let s = swing(a, b, I3[0]);
+            assert!(len(sub(m3_vec(&s, a), b)) < 1e-9, "{e}");
+            assert!((m3_det(&s) - 1.0).abs() < 1e-9, "{e}");
+        }
         let half = rotation_power(&s, 0.5);
         assert!(near(&m3_mul(&half, &half), &s, 1e-12));
     }

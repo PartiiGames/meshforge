@@ -1,6 +1,8 @@
 //! Inverse kinematics on a chain of joints.
 //!
 //! * One or two free joints: closed form (a swing; the law of cosines).
+//!   A straight one without a pole bends about its first joint's X axis
+//!   ([`hinge_of`]), swung to the target with the chain.
 //! * Longer free chains out of reach: the straight chain towards the target.
 //! * Everything else: damped least squares (Levenberg-Marquardt) on the
 //!   joint rotations. Free joints turn about any axis; joints with limits
@@ -123,6 +125,19 @@ pub(crate) fn solve(c: &Chain, g: &Goal) -> Solution {
     }
 }
 
+/// Squared sine below which a chain counts as straight (1e-5 of a turn):
+/// above what `f32` joint positions round to, so that rounding never picks
+/// the side it bends to.
+const STRAIGHT: f64 = 1e-10;
+
+/// The axis a straight chain along `along` bends about: the X axis of its
+/// first joint `w`, or the Y axis when the chain runs along X (within 6
+/// degrees), made perpendicular to the chain.
+fn hinge_of(along: V3, w: &M3) -> V3 {
+    let x = across(w[0], along);
+    perpendicular(along, w[usize::from(dot(x, x) < 0.01)])
+}
+
 /// The closed form for two free joints: the tip on the target (or on the
 /// line to it when out of reach), the middle joint in the plane of the
 /// pole, or in the plane the chain bends in now, swung to the target.
@@ -144,7 +159,7 @@ fn two_bone(c: &Chain, g: &Goal, stretch: f64) -> Vec<M3> {
     let sa = ((1.0 - ca) * (1.0 + ca)).sqrt();
 
     let bent_now = cross(uab, ubc);
-    let straight = dot(bent_now, bent_now) < 1e-18;
+    let straight = dot(bent_now, bent_now) < STRAIGHT;
     // The side the middle joint goes to.
     let from_pole = g.pole.and_then(|p| {
         let q = sub(p, pa);
@@ -159,8 +174,10 @@ fn two_bone(c: &Chain, g: &Goal, stretch: f64) -> Vec<M3> {
             let side = m3_vec(&swing(now, u, c.w[0][0]), across(uab, now));
             unit(across(side, u))
         })
-        // A straight chain bends about its first joint's X axis.
-        .unwrap_or_else(|| cross(u, perpendicular(u, c.w[0][0])));
+        .unwrap_or_else(|| {
+            let hinge = hinge_of(now, &c.w[0]);
+            cross(u, m3_vec(&swing(now, u, hinge), hinge))
+        });
     let v = if g.pole_angle != 0.0 && from_pole.is_some() {
         m3_vec(&axis_angle(u, g.pole_angle), v)
     } else {
@@ -337,6 +354,25 @@ fn damped(c: &Chain, target: V3, tol: f64, total: f64, iterations: u32) -> (Vec<
     let mut mu = 1e-3;
     let mut kicks = 0;
     let mut it = 0;
+    // A straight chain with the target on its own line: only rounding would
+    // say where to bend, so it starts from an arch.
+    if n > 1 && s.err > tol {
+        if let Some(along) = unit(sub(s.p[n], s.p[0])) {
+            let on_line = |x: V3, size: f64| {
+                let a = across(x, along);
+                dot(a, a) < STRAIGHT * size * size
+            };
+            if on_line(sub(target, s.p[0]), total)
+                && s.p.windows(2).all(|w| {
+                    let d = sub(w[1], w[0]);
+                    on_line(d, len(d))
+                })
+            {
+                sv.kick(&mut s, hinge_of(along, &s.w[0]), 0.25);
+                kicks = 1;
+            }
+        }
+    }
     // Scratch: per limited joint the world axis columns, and what is held.
     let mut cols = vec![[[0.0f64; 3]; 3]; n];
     let mut held = vec![[false; 3]; n];
@@ -469,7 +505,7 @@ fn damped(c: &Chain, target: V3, tol: f64, total: f64, iterations: u32) -> (Vec<
             // order way to get shorter).
             s = best.clone();
             let along = unit(sub(s.p[n], s.p[0])).unwrap_or(I3[0]);
-            let x = perpendicular(along, s.w[0][0]);
+            let x = hinge_of(along, &s.w[0]);
             let axis = if kicks == 1 { cross(along, x) } else { x };
             sv.kick(&mut s, axis, if kicks == 2 { -0.5 } else { 0.25 });
             kicks += 1;
@@ -575,6 +611,50 @@ mod tests {
         );
         let (p, _) = run(&c, &goal([0.1, 0.0, 0.0]));
         assert!((len(p[2]) - 0.75).abs() < 1e-12 && p[2][0] > 0.0);
+    }
+
+    /// A straight limb without a pole bends to the same side whatever
+    /// direction it was built in: positions rounded to `f32` do not choose.
+    #[test]
+    fn rounding_never_picks_the_side() {
+        let round = |p: V3| p.map(|x| f64::from(x as f32));
+        // A T-pose arm along its first joint's X axis, and one across it.
+        for (arm, hinge) in [(I3[0], I3[1]), (I3[1], I3[0]), (I3[2], I3[0])] {
+            for n in [2usize, 3, 5] {
+                for k in 0..720 {
+                    let yaw = axis_angle([0.0, 1.0, 0.0], k as f64 * 0.5f64.to_radians());
+                    let tilt = axis_angle(I3[0], (k % 7) as f64 * 0.11);
+                    let turn = m3_mul(&yaw, &tilt);
+                    let at = |p: V3| round(add([0.3, 1.4, -0.7], m3_vec(&turn, p)));
+                    let p: Vec<V3> = (0..=n)
+                        .map(|i| at(mul(arm, 0.2 + 0.31 * i as f64)))
+                        .collect();
+                    let mut c = chain(&p, vec![None; n]);
+                    c.w = vec![turn; n];
+                    c.rest = (0..n).map(|i| if i == 0 { turn } else { I3 }).collect();
+                    // Nearer on its own line, and off to a side.
+                    let side = cross(hinge, arm);
+                    let l = 0.31 * n as f64;
+                    for (along, off) in [(0.6, 0.0), (0.5, 0.4), (0.5, -0.4)] {
+                        let t = add(mul(arm, 0.2 + along * l), mul(side, off * l));
+                        let (q, _) = run(&c, &goal(at(t)));
+                        assert!(len(sub(q[n], at(t))) < 1e-6, "{n} {k} {off}");
+                        // In the plane across the hinge.
+                        let h = m3_vec(&turn, hinge);
+                        for x in &q {
+                            let d = dot(sub(*x, p[0]), h).abs();
+                            assert!(d < 1e-5, "{arm:?} {n} {k} {off}: {d}");
+                        }
+                        if n == 2 || off == 0.0 {
+                            // The first joint turns back, the others on.
+                            let v = sub(q[1], p[0]);
+                            let to = sub(at(t), p[0]);
+                            assert!(dot(cross(to, v), h) < 0.0, "{arm:?} {n} {k} {off}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

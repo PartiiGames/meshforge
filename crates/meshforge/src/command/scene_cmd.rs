@@ -433,9 +433,13 @@ impl SessionObject {
 
     /// A scatter set's box: around each copy's transformed box.
     pub(super) fn set_bounds(&self) -> Option<Aabb> {
+        self.set_bounds_at(&self.frame())
+    }
+
+    /// The same with the object's frame at `f`.
+    pub(super) fn set_bounds_at(&self, f: &Affine) -> Option<Aabb> {
         let (s, items) = self.shared()?;
         let b = s.mesh.bounding_box()?;
-        let f = self.frame();
         let corner = |k: usize| {
             [0, 1, 2].map(|a| if k >> a & 1 == 0 { b.min[a] } else { b.max[a] })
         };
@@ -1245,7 +1249,7 @@ impl Session {
                 index: at,
                 state: Some(std::mem::replace(&mut self.skeletons[at].skeleton, s)),
             });
-            self.move_constraints(tx, &rig, &a);
+            self.move_constraints(tx, &rig, &a, |k| by.get(&k).is_some_and(|b| same_move(&a, b)));
             r.warnings.push(format!("the skeleton '{rig}' moved with '{}'", self.objects[i].name));
             done.push(rig);
         }

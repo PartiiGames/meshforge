@@ -1140,6 +1140,31 @@ fn rig_weights_mirror_hash() -> u64 {
     h
 }
 
+/// The same with the sides swapped, an inverted group and a weight layer:
+/// FNV-1a 64 over the skin weights and the layer's bits.
+#[cfg(feature = "command")]
+fn rig_weights_swap_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"mid","head":[0,0,0]},{"name":"arm_l","parent":"mid","head":[1,0,0]},{"name":"arm_r","parent":"mid","head":[-1,0,0]}]},{"op":"create_primitive","kind":"cube","name":"m","size":4},{"op":"subdivide","object":"m","levels":3},{"op":"vertex_group_assign","object":"m","group":"mid","skeleton":"rig"},{"op":"vertex_group_assign","object":"m","group":"arm_l","weight":0.7,"select":{"in_box":{"min":[0.6,-9,-9],"max":[9,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","factor":0.6,"repeat":3},{"op":"weights_adjust","object":"m","group":"arm_l","gain":0.9,"invert":true,"normalize":true},{"op":"weights_mirror","object":"m"},{"op":"vertex_group_add","object":"m","group":"mask"},{"op":"vertex_group_assign","object":"m","group":"mask","weight":0.8,"select":{"in_box":{"min":[-9,0.2,-9],"max":[-0.4,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","group":"mask","factor":0.4,"repeat":2},{"op":"weights_adjust","object":"m","group":"mask","offset":0.1,"gain":0.7,"invert":true},{"op":"weights_mirror","object":"m","group":"mask"},{"op":"weights_mirror","object":"m","group":"mask","from":"negative","axis":"z"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let m = &s.object("m").unwrap().mesh;
+    let w = m.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    let mask = m.attr(meshforge::attr::AttrDomain::Vertex, "mask");
+    for x in mask.and_then(|d| d.as_f32()).unwrap() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -1170,6 +1195,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "rig/weights_mirror".to_string(),
         run: Box::new(rig_weights_mirror_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "rig/weights_swap".to_string(),
+        run: Box::new(rig_weights_swap_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -1516,6 +1546,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("rig/constraints", 0xd6829a8ee3b1ee9b, 0xd6829a8ee3b1ee9b),
     // Weight levels, quantize and mirror (constraints): the same.
     ("rig/weights_mirror", 0xa91919d1adbc4b22, 0xa91919d1adbc4b22),
+    // Swapped sides, an inverted group and a weight layer: the same.
+    ("rig/weights_swap", 0, 0),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.

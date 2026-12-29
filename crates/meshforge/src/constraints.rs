@@ -443,8 +443,10 @@ fn in_range(x: &Xf) -> bool {
 
 fn clamp_axes(v: V3, l: &ik::AxisLimits) -> V3 {
     std::array::from_fn(|k| match l[k] {
-        Some((lo, hi)) => v[k].max(lo).min(hi),
-        None => v[k],
+        // Comparisons: `max` and `min` may return either zero of -0 and 0.
+        Some((lo, _)) if v[k] < lo => lo,
+        Some((_, hi)) if v[k] > hi => hi,
+        _ => v[k],
     })
 }
 
