@@ -2,7 +2,8 @@
 //! bottle, sword, axe, rock and lantern. Their looks of 0.7.0 stay in [`super::items`],
 //! [`super::outdoor`], [`super::nature`] and [`super::props`], for [`super::asset_070`].
 
-use super::build::{cross, dot, norm, sincos, sub};
+use super::boulder::boulder;
+use super::build::{norm, sincos};
 use super::buildings::STONE;
 use super::containers::{METAL, WOOD_DARK};
 use super::furniture::WOOD;
@@ -10,7 +11,7 @@ use super::items::{
     axe_handle, sword_grip, BOTTLE_GLASS, BOTTLE_GLASS_FLAT, CORK, LEATHER, POTION, POTION_FLAT,
     STEEL,
 };
-use super::nature::{seed_of, stone, Rng};
+use super::nature::{seed_of, Rng};
 use super::props::{arc, CANVAS, FLAME, LANTERN_GLASS};
 use super::{size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
 use crate::ops::ShapeError;
@@ -44,7 +45,7 @@ const DEEP_POTION: AssetMaterial = AssetMaterial {
 };
 const ROCK: AssetMaterial = AssetMaterial {
     name: "rock",
-    color: [0.37, 0.355, 0.335, 1.0],
+    color: [0.46, 0.44, 0.41, 1.0],
     ..STONE
 };
 const DARK_IRON: AssetMaterial = AssetMaterial {
@@ -84,10 +85,10 @@ fn capped(b: &mut Builder, x: f32, z: f32, y0: f32, y1: f32, w: f32) {
     box_at(b, [x, mid, z], [0.5 * w, 0.5 * cap, 0.5 * w]);
 }
 
-/// Wooden stairs up to a landing on four legs: treads between two
-/// stringers, and with `rails` a newel at the foot, balusters and handrails
-/// on both sides. Tags: `treads` (the landing's boards too), `stringers`,
-/// `posts` (legs, balusters and braces too), `handrails`.
+/// Wooden stairs up to a landing on four stout legs: treads between two
+/// stringers, and with `rails` newels, a baluster on every tread and
+/// handrails on both sides. Tags: `treads` (the landing's boards too),
+/// `stringers`, `posts` (legs, balusters and braces too), `handrails`.
 pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Staircase, p);
     let rails = p.rails.unwrap_or(true);
@@ -174,58 +175,62 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     b.tone_since(f0, TIMBER);
     b.part(&["posts"], WOOD_DARK);
     let f0 = b.face_mark();
-    let legs = if rails { h } else { yc };
     let zn = hz - 0.5 * pw;
-    for x in [-xp, xp] {
+    // The legs are thicker than the newels that stand on them, to the inside.
+    let lw = (1.6 * pw).min(0.45 * w).min(0.5 * (zf - zt) + 0.7 * pw);
+    let legs = [zf + 0.5 * pw - 0.5 * lw, zt - 0.5 * pw + 0.5 * lw];
+    let xl = hx - 0.5 * lw;
+    let lh = (1.2 * rise).min(0.4 * top);
+    for s in [-1.0f32, 1.0] {
+        let x = s * xp;
         if rails {
             capped(b, x, zn, 0.0, rise + rail_h, pw);
         }
-        for z in [zf, zt] {
+        for (z, zl) in [zf, zt].into_iter().zip(legs) {
+            box_at(b, [s * xl, 0.5 * yc, zl], [0.5 * lw, 0.5 * yc, 0.5 * lw]);
             if rails {
-                capped(b, x, z, 0.0, legs, pw);
-            } else {
-                box_at(b, [x, 0.5 * legs, z], [0.5 * pw, 0.5 * legs, 0.5 * pw]);
+                capped(b, x, z, yc - 0.5 * lh, h, pw);
             }
         }
         // A tie along the landing's side.
-        let y = 0.4 * top;
+        let y = 0.3 * top;
         b.beam(
-            [x, y, zt],
-            [x, y, zf],
+            [s * xl, y, legs[1]],
+            [s * xl, y, legs[0]],
             [1.0, 0.0, 0.0],
-            0.24 * pw,
-            0.42 * pw,
+            0.24 * lw,
+            0.36 * lw,
         );
     }
     // At the back a tie, and a beam under the boards on two knees.
-    let y = 0.36 * top;
+    let zl = legs[1];
+    let y = 0.3 * top - 0.5 * lw;
     b.beam(
-        [-xp, y, zt],
-        [xp, y, zt],
+        [-xl, y, zl],
+        [xl, y, zl],
         [0.0, 0.0, 1.0],
-        0.23 * pw,
-        0.4 * pw,
+        0.23 * lw,
+        0.35 * lw,
     );
-    let lh = (1.2 * rise).min(0.4 * top);
     b.cuboid(
-        [-xp, yc - 0.7 * lh, zt - 0.26 * pw],
-        [xp, yc - 0.04 * tt, zt + 0.26 * pw],
+        [-xp, yc - 0.8 * lh, zl - 0.26 * lw],
+        [xp, yc - 0.04 * tt, zl + 0.26 * lw],
     );
     for s in [-1.0f32, 1.0] {
-        let y1 = yc - 0.35 * lh;
-        let y0 = (y1 - 0.7 * xp).max(0.5 * top);
-        let (a, c) = ([s * xp, y0, zt], [0.35 * s * xp, y1, zt]);
-        b.beam(a, c, [0.0, 0.0, 1.0], 0.17 * pw, 0.3 * pw);
+        let y1 = yc - 0.4 * lh;
+        let y0 = (y1 - 0.8 * xl).max(0.5 * top);
+        let (a, c) = ([s * xl, y0, zl], [0.25 * s * xl, y1, zl]);
+        b.beam(a, c, [0.0, 0.0, 1.0], 0.2 * lw, 0.28 * lw);
     }
     if !rails {
         b.tone_since(f0, TIMBER);
         return Ok(());
     }
     // The rail's middle: from the newel to the landing, then level.
-    let hh = (0.3 * pw).min(0.12 * rail_h);
+    let hh = (0.36 * pw).min(0.12 * rail_h);
     let yr = rail_h - (0.35 * pw).min(0.2 * rail_h) - 1.3 * hh;
     let (y0, y1) = (rise + yr, top + yr);
-    let bw = 0.27 * pw;
+    let bw = (0.21 * pw).max(0.008 * h);
     b.tone_since(f0, TIMBER);
     b.part(&["posts"], WOOD);
     for x in [-xp, xp] {
@@ -241,27 +246,36 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             }
         };
         let every = match n {
-            0..=24 => 2,
-            25..=40 => 4,
-            _ => 7,
-        } * if far { 2 } else { 1 };
+            0..=24 => 1,
+            25..=40 => 2,
+            _ => 4,
+        } * if far { 3 } else { 1 };
         for i in (1..n - 1).step_by(every) {
             let z = hz - (i as f32 + 0.45) * run;
             let u = (z - zn) / (zf - zn);
             stick(z, (i + 1) as f32 * rise - 0.5 * tt, y0 + (y1 - y0) * u);
         }
-        stick(0.5 * (zf + zt), top - 0.5 * tt, y1);
+        // On the landing as close as on the stairs.
+        let m = if far {
+            2
+        } else {
+            (((zf - zt) / run).round() as usize).clamp(2, 5)
+        };
+        for i in 1..m {
+            let z = zf + (zt - zf) * i as f32 / m as f32;
+            stick(z, top - 0.5 * tt, y1);
+        }
     }
     b.part(&["handrails"], WOOD_DARK);
     let f0 = b.face_mark();
     for x in [-xp, xp] {
-        b.beam([x, y0, zn], [x, y1, zf], [0.0, 1.0, 0.0], hh, 0.36 * pw);
+        b.beam([x, y0, zn], [x, y1, zf], [0.0, 1.0, 0.0], hh, 0.46 * pw);
         b.beam(
             [x, y1, zf],
             [x, y1, zt],
             [0.0, 1.0, 0.0],
             0.98 * hh,
-            0.35 * pw,
+            0.45 * pw,
         );
     }
     b.tone_since(f0, TIMBER);
@@ -722,71 +736,91 @@ fn guard(b: &mut Builder, [hx, hz]: [f32; 2], yg: f32, gh: f32) {
     });
 }
 
+/// An axe head from the eye to the edge: share of the way, thickness, and
+/// the tone up to the next.
+const HEAD: [[f32; 3]; 21] = [
+    [0.0, 0.8, 0.62],
+    // A groove sets the poll off, another the eye.
+    [0.03, 1.0, 0.16],
+    [0.038, 0.86, 0.13],
+    [0.052, 0.86, 0.16],
+    [0.06, 1.0, 0.42],
+    [0.2, 1.0, 0.16],
+    [0.21, 0.86, 0.12],
+    [0.232, 0.86, 0.16],
+    // The hollow cheek, dark from the forge.
+    [0.244, 0.98, 0.34],
+    [0.3, 0.68, 0.29],
+    [0.36, 0.58, 0.27],
+    [0.42, 0.52, 0.27],
+    [0.51, 0.48, 0.29],
+    // A line cut along the bevel.
+    [0.6, 0.45, 0.18],
+    [0.655, 0.435, 0.12],
+    [0.667, 0.36, 0.12],
+    [0.69, 0.36, 0.18],
+    [0.702, 0.425, 0.5],
+    [0.76, 0.42, 0.85],
+    [0.95, 0.14, 1.0],
+    [1.0, 0.05, 1.0],
+];
+
 /// Half an axe head along x, from the middle of the eye at `x0` to the
-/// cutting edge at `x1`: a thick eye, hollow cheeks and a broad ground
-/// bevel to a curved edge. `y(u)` gives the bottom and top at share `u`.
+/// cutting edge at `x1`: a thick eye, hollow hammered cheeks with a brass
+/// inlay and a broad ground bevel to a curved edge. `y(u)` gives the bottom
+/// and top at share `u`.
 fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)) {
     // Even: the middle of the edge reaches `x1`.
     let rows = 14usize;
-    let secs: Vec<Vec<P3>> = [
-        (0.0f32, 0.8f32),
-        (0.04, 1.0),
-        (0.2, 1.0),
-        // A line cut behind the eye.
-        (0.212, 0.88),
-        (0.232, 0.88),
-        (0.244, 0.96),
-        (0.3, 0.68),
-        (0.42, 0.52),
-        (0.6, 0.45),
-        // A line cut along the bevel.
-        (0.655, 0.435),
-        (0.667, 0.36),
-        (0.69, 0.36),
-        (0.702, 0.425),
-        (0.76, 0.42),
-        (0.95, 0.14),
-        (1.0, 0.05),
-    ]
-    .iter()
-    .map(|&(u, thick)| {
-        let (lo, hi) = y(u);
-        let at = |i: usize, s: f32| {
-            // The first and last rows are the chamfer along the outline.
-            let v = match i {
-                0 => 0.0,
-                i if i == rows => 1.0,
-                i => 0.05 + 0.9 * (i - 1) as f32 / (rows - 2) as f32,
+    // Hammer marks: uneven, the same on both sides.
+    let mark = |s: usize, i: usize| {
+        let k = (s * 23 + i * 7) as f32 * 0.618_034;
+        2.0 * (k - k.floor()) - 1.0
+    };
+    let cheek = 9..=12;
+    let secs: Vec<Vec<P3>> = HEAD
+        .iter()
+        .enumerate()
+        .map(|(j, &[u, thick, _])| {
+            let (lo, hi) = y(u);
+            let at = |i: usize, s: f32| {
+                // The first and last rows are the chamfer along the outline.
+                let v = match i {
+                    0 => 0.0,
+                    i if i == rows => 1.0,
+                    i => 0.05 + 0.9 * (i - 1) as f32 / (rows - 2) as f32,
+                };
+                let q = 2.0 * v - 1.0;
+                let x = x0 + (x1 - x0) * (u - 0.17 * q * q * u * u);
+                let k = match i {
+                    i if i == 0 || i == rows => 0.55,
+                    i if cheek.contains(&j) => 1.0 + 0.035 * mark(j, i),
+                    _ => 1.0,
+                };
+                [x, lo + (hi - lo) * v, s * k * thick * t]
             };
-            let q = 2.0 * v - 1.0;
-            let x = x0 + (x1 - x0) * (u - 0.17 * q * q * u * u);
-            let k = if i == 0 || i == rows { 0.55 } else { 1.0 };
-            [x, lo + (hi - lo) * v, s * k * thick * t]
-        };
-        let front = (0..=rows).map(|i| at(i, 1.0));
-        front.chain((0..=rows).rev().map(|i| at(i, -1.0))).collect()
-    })
-    .collect();
+            let front = (0..=rows).map(|i| at(i, 1.0));
+            front.chain((0..=rows).rev().map(|i| at(i, -1.0))).collect()
+        })
+        .collect();
     let n = 2 * (rows + 1);
-    b.part(&["head"], if b.textured { BLADE } else { METAL });
-    let (v0, f0) = (b.mark(), b.face_mark());
+    let steel = if b.textured { BLADE } else { METAL };
+    b.part(&["head"], steel);
+    let f0 = b.face_mark();
     b.loft(&secs);
     b.box_uvs(f0..b.face_mark());
-    // The hollow of the cheek is the darkest.
-    b.shade_since(v0, |q| {
-        let u = (q[0] - x0) / (x1 - x0);
-        1.0 - 0.3 * (1.0 - ((u - 0.45) / 0.3).abs()).max(0.0)
-    });
-    let bands = secs.len() - 1;
+    let bands = HEAD.len() - 1;
     let edge = |f: usize| f < n * bands && f / n >= bands - 2;
-    b.tone_by(f0, |f| match f % n {
-        _ if edge(f) => [0.8, 1.0][f / n + 2 - bands],
-        _ if matches!(f / n, 2..=4 | 9..=11) => 0.24,
-        // The outline catches the light, the cheeks are dark from the forge.
-        i if f < n * bands && (i == 0 || i == rows - 1 || i == rows + 1 || i == n - 2) => 0.7,
-        // The eye is worn brighter than the cheek.
-        _ if f / n < 2 => 0.56,
-        _ => 0.42,
+    b.tone_by(f0, |f| match (f / n, f % n) {
+        (j, _) if j >= bands => 0.4,
+        (j, i) if j < bands - 2 && (i == 0 || i == rows - 1 || i == rows + 1 || i == n - 2) => {
+            // The outline is worn bright.
+            0.3 + 0.7 * HEAD[j][2]
+        }
+        (j, i) if (8..=12).contains(&j) => {
+            HEAD[j][2] * (1.0 + 0.16 * mark(j + 5, i.min(2 * rows - i)))
+        }
+        (j, _) => HEAD[j][2],
     });
     b.group_normals(f0, |f| {
         if f >= n * bands {
@@ -800,11 +834,54 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
         };
         Some(side + if edge(f) { 4 } else { 0 })
     });
+    // The inlay goes through the cheeks: a leaf with a dark heart between
+    // two studs.
+    let thick = |x: f32| {
+        let u = (x - x0) / (x1 - x0);
+        let k = HEAD
+            .windows(2)
+            .find(|q| u <= q[1][0])
+            .unwrap_or(&HEAD[19..]);
+        t * (k[0][1] + (k[1][1] - k[0][1]) * (u - k[0][0]) / (k[1][0] - k[0][0]))
+    };
+    let mut inlay = |v: f32, [hw, hh]: [f32; 2], out: f32, mat: AssetMaterial, tone: f32| {
+        let cx = x0 + 0.44 * (x1 - x0);
+        let (lo, hi) = y(0.44);
+        let cy = lo + v * (hi - lo);
+        let ring = |k: f32, out: f32, s: f32| -> Vec<P3> {
+            (0..12)
+                .map(|i| {
+                    let (si, co) = sincos(TAU * i as f32 / 12.0);
+                    // Long shapes come to a point above and below.
+                    let si = if hh > 1.5 * hw { si * si.abs() } else { si };
+                    let x = cx + k * hw * si;
+                    [x, cy + k * hh * co, s * (thick(x) + out * t)]
+                })
+                .collect()
+        };
+        b.part(&["head"], mat);
+        let f0 = b.face_mark();
+        b.loft(&[
+            ring(0.8, out, -1.0),
+            ring(1.0, out - 0.05, -1.0),
+            ring(1.0, out - 0.05, 1.0),
+            ring(0.8, out, 1.0),
+        ]);
+        b.tone_since(f0, tone);
+    };
+    let (lo, hi) = y(0.44);
+    let (hw, hh) = (0.075 * (x1 - x0).abs(), 0.24 * (hi - lo));
+    let stud = 0.35 * hw.min(hh);
+    inlay(0.5, [hw, hh], 0.1, BRASS, 1.0);
+    inlay(0.5, [0.55 * hw, 0.66 * hh], 0.14, steel, 0.2);
+    inlay(0.17, [stud, stud], 0.12, BRASS, 1.0);
+    inlay(0.83, [stud, stud], 0.12, BRASS, 1.0);
 }
 
 /// Axe standing on its handle, head at the top: a single head (butt at
 /// -X, edge at +X, the handle near the butt) or a `double` one (an edge on
-/// each side, the handle in the middle). Tags: `handle`, `head`.
+/// each side, the handle in the middle). Tags: `handle`, `head` (its straps
+/// and inlays too).
 pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Axe, p);
     let double = p.double.unwrap_or(false);
@@ -816,8 +893,34 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let xh = if double { 0.0 } else { -hx + 0.85 * t };
     let f0 = b.face_mark();
     let wedge = if b.textured { BLADE } else { METAL };
-    axe_handle(b, [xh, t, hzh, h, he], double, wedge);
+    // It ends in the eye, a little proud of it, spread by its wedge.
+    axe_handle(b, [xh, t, hzh, h - 0.1 * he, he], double, wedge);
     b.tone_since(f0, 0.85);
+    // Steel straps down both sides of the handle, riveted through.
+    b.part(&["head"], wedge);
+    let f0 = b.face_mark();
+    let xs = if double { xh } else { xh - 0.05 * t };
+    for s in [-1.0f32, 1.0] {
+        box_at(
+            b,
+            [xs, h - 1.4 * he, 0.78 * s * hzh],
+            [0.2 * t, 0.4 * he, 0.2 * hzh],
+        );
+    }
+    b.tone_since(f0, 0.4);
+    let pin = |b: &mut Builder, x: f32, y: f32, r: f32, hz: f32| {
+        b.part(&["head"], BRASS);
+        let m = b.mark();
+        let pin = [
+            [0.6 * r, -hz],
+            [r, -0.95 * hz],
+            [r, 0.95 * hz],
+            [0.6 * r, hz],
+        ];
+        b.lathe(&pin, 12, false, 0.0, 0.0, 1.0, 1.0);
+        b.map_from(m, |q| [x + q[0], y - q[2], q[1]]);
+    };
+    pin(b, xs, h - 1.62 * he, 0.1 * t, 1.08 * hzh);
     // Level by the eye, where it reaches down the handle, flaring to `hb`
     // high at the edge.
     let y = |u: f32| {
@@ -836,17 +939,7 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         head(b, -hx, hx, 0.92 * hz, y);
     }
     // A brass pin through the eye and the handle.
-    b.part(&["head"], BRASS);
-    let m = b.mark();
-    let r = 0.24 * t;
-    let pin = [
-        [0.6 * r, -hz],
-        [r, -0.95 * hz],
-        [r, 0.95 * hz],
-        [0.6 * r, hz],
-    ];
-    b.lathe(&pin, 12, false, 0.0, 0.0, 1.0, 1.0);
-    b.map_from(m, |q| [xh + q[0], h - 0.55 * he - q[2], q[1]]);
+    pin(b, xh, h - 0.55 * he, 0.2 * t, hz);
     Ok(())
 }
 
@@ -963,241 +1056,26 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     Ok(())
 }
 
-/// A boulder, or a pile of `pieces` stones: solids cut by random planes, with
-/// a worn bevel along every edge. Tag: `rocks`.
+/// A boulder, or a pile of `pieces` stones around one. Tag: `rocks`.
 pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = size_of(AssetKind::Rock, p);
     let n = super::nature::pieces_of(p)?;
-    let mut rng = Rng::new(seed_of(p), 0x726f_636b);
+    let idea = seed_of(p) / 100;
+    let mut rng = Rng::new(seed_of(p) % 100, 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], ROCK);
-    // Per face: whether it is one of the broad ones.
-    let mut broad = Vec::new();
-    cut_stone(b, &mut rng, [0.0; 3], 0.5, -0.3, &mut broad);
+    boulder(b, &mut rng, [0.0; 2], 1.0, idea);
     let turn = rng.range(0.0, TAU);
     for i in 1..n {
         let a = turn + TAU * (i - 1) as f32 / (n - 1) as f32 + rng.range(-0.4, 0.4);
-        let r = rng.range(0.18, 0.3);
-        let d = 0.45 + 0.6 * r;
+        let r = rng.range(0.26, 0.5);
+        let d = 0.92 + 0.6 * r;
         let (s, co) = sincos(a);
-        cut_stone(
-            b,
-            &mut rng,
-            [d * s, -0.3 + 0.55 * r, d * co],
-            r,
-            -0.3,
-            &mut broad,
-        );
+        boulder(b, &mut rng, [d * s, d * co], r, idea);
     }
     b.fill_box_since(vm, fm, size);
     b.facet_uvs(fm..b.face_mark());
-    b.group_normals(fm, |f| broad[f].then_some(f));
-    // The worn edges are the lightest, and no two sides are quite alike.
-    b.tone_by(fm, |f| {
-        let k = f as f32 * 0.618_034;
-        if broad[f] {
-            0.60 + 0.30 * (k - k.floor())
-        } else {
-            0.9
-        }
-    });
-    // Lighter on top, darker in the hollows below.
-    b.shade_since(vm, |q| 0.52 + 0.48 * (q[1] / size[1]).sqrt());
+    // Lighter on top, darker towards the ground.
+    b.shade_since(vm, |q| 0.62 + 0.38 * (q[1] / size[1]).sqrt());
     Ok(())
-}
-
-type D3 = [f64; 3];
-
-/// Adds the stone about `c` with radius `r`, flat where it stands at the
-/// height `floor`; pushes to `broad` what its faces are.
-fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &mut Vec<bool>) {
-    let ground = (c[1] - floor) / r;
-    for _ in 0..12 {
-        // Evenly spread directions, shaken, none leaning under the stone: it is
-        // widest at the ground, which is the last of these planes.
-        let mut planes: Vec<(P3, f32)> = Vec::new();
-        for i in 0..20 {
-            let y = 1.0 - 2.0 * (i as f32 + 0.5) / 20.0;
-            let (s, co) = sincos(2.399_963 * i as f32 + rng.range(-0.45, 0.45));
-            let q = (1.0 - y * y).sqrt();
-            let y = (y + rng.range(-0.2, 0.2)).max(0.08 * q);
-            planes.push((norm([q * s, y, q * co]), rng.range(0.66, 0.95)));
-        }
-        planes.push(([0.0, -1.0, 0.0], ground));
-        // Chips off the corners that stick out.
-        let (pts, ..) = inside(&planes, 1e-6);
-        for _ in 0..20 {
-            let (s, co) = sincos(rng.range(0.0, TAU));
-            let y = rng.range(0.0, 0.9);
-            let q = (1.0 - y * y).sqrt();
-            let n = [q * s, y, q * co];
-            let far = pts.iter().fold(0.0f32, |a, &p| a.max(dot(n, p)));
-            planes.push((n, far - rng.range(0.03, 0.14)));
-        }
-        let sides_of = planes.len();
-        let Some((pts, faces, sides)) = bevelled(&mut planes, ground) else {
-            continue;
-        };
-        let pts: Vec<P3> = pts
-            .iter()
-            .map(|q| [0, 1, 2].map(|k| c[k] + r * q[k]))
-            .collect();
-        let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
-        b.solid(&pts, &refs);
-        broad.extend(sides.iter().map(|&i| i < sides_of));
-        return;
-    }
-    let f0 = b.face_mark();
-    stone(b, rng, c, r, floor);
-    broad.extend((f0..b.face_mark()).map(|_| true));
-}
-
-type Cut = (Vec<P3>, Vec<Vec<u32>>, Vec<usize>);
-
-/// The solid inside `planes` with its edges cut off (their planes are added
-/// to `planes`): points, faces and the plane of each face. `None` when
-/// something in it is too small to stand rounding.
-fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32) -> Option<Cut> {
-    let (pts, faces, sides) = inside(planes, 1e-6);
-    let mut side = std::collections::HashMap::new();
-    for (f, &i) in faces.iter().zip(&sides) {
-        for (k, &v) in f.iter().enumerate() {
-            side.insert((v, f[(k + 1) % f.len()]), i);
-        }
-    }
-    for (f, &i) in faces.iter().zip(&sides) {
-        for (k, &v) in f.iter().enumerate() {
-            let Some(&j) = side.get(&(f[(k + 1) % f.len()], v)) else {
-                continue;
-            };
-            let (a, c) = (planes[i].0, planes[j].0);
-            let m = norm([0, 1, 2].map(|k| a[k] + c[k]));
-            // Half the angle between the two sides.
-            let co = dot(a, m);
-            if i < j && co < 0.985 {
-                let depth = 0.021 * (1.0 - co * co).sqrt() / co;
-                planes.push((m, dot(m, pts[v as usize]) - depth));
-            }
-        }
-    }
-    let (mut pts, faces, sides) = inside(planes, 0.02);
-    // The ground stays flat.
-    for (f, &i) in faces.iter().zip(&sides) {
-        if planes[i].0 == [0.0, -1.0, 0.0] {
-            for &v in f {
-                pts[v as usize][1] = -ground;
-            }
-        }
-    }
-    sound(&pts, &faces).then_some((pts, faces, sides))
-}
-
-/// The convex solid inside `planes` (`n . p <= w`): every plane's polygon,
-/// cut by all the others, points closer than `weld` made one.
-fn inside(planes: &[(P3, f32)], weld: f64) -> Cut {
-    let wide = |p: P3| p.map(f64::from);
-    let dot = |a: D3, b: D3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let mut pts: Vec<D3> = Vec::new();
-    let (mut faces, mut sides) = (Vec::new(), Vec::new());
-    for (i, &(n, w)) in planes.iter().enumerate() {
-        let level = if n[1].abs() > 0.7 {
-            [0.0, 0.0, 1.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        };
-        let u = norm(cross(level, n));
-        let v = cross(n, u);
-        let mut poly: Vec<D3> = [[-4.0f32, -4.0f32], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]]
-            .iter()
-            .map(|q| wide([0, 1, 2].map(|k| n[k] * w + q[0] * u[k] + q[1] * v[k])))
-            .collect();
-        for (j, &(m, z)) in planes.iter().enumerate() {
-            if j == i {
-                continue;
-            }
-            let over = |p: D3| dot(p, wide(m)) - f64::from(z);
-            let mut cut = Vec::new();
-            for k in 0..poly.len() {
-                let (a, c) = (poly[k], poly[(k + 1) % poly.len()]);
-                let (da, dc) = (over(a), over(c));
-                if da <= 0.0 {
-                    cut.push(a);
-                }
-                if da * dc < 0.0 {
-                    let t = da / (da - dc);
-                    cut.push([0, 1, 2].map(|k| a[k] + t * (c[k] - a[k])));
-                }
-            }
-            poly = cut;
-        }
-        let mut f: Vec<u32> = Vec::new();
-        for p in poly {
-            let near =
-                |q: &D3| (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum::<f64>() < weld * weld;
-            let id = pts.iter().position(near).unwrap_or_else(|| {
-                pts.push(p);
-                pts.len() - 1
-            }) as u32;
-            if f.last() != Some(&id) {
-                f.push(id);
-            }
-        }
-        while f.len() > 1 && f.first() == f.last() {
-            f.pop();
-        }
-        if f.len() >= 3 {
-            faces.push(f);
-            sides.push(i);
-        }
-    }
-    (
-        pts.iter().map(|p| p.map(|x| x as f32)).collect(),
-        faces,
-        sides,
-    )
-}
-
-/// Whether `faces` close one round solid whose faces all look outward and
-/// are thicker than rounding could undo.
-fn sound(pts: &[P3], faces: &[Vec<u32>]) -> bool {
-    let mut edges = std::collections::HashSet::new();
-    let mut used = std::collections::HashSet::new();
-    for f in faces {
-        for (k, &v) in f.iter().enumerate() {
-            used.insert(v);
-            if !edges.insert((v, f[(k + 1) % f.len()])) {
-                return false;
-            }
-        }
-    }
-    if used.len() + faces.len() != edges.len() / 2 + 2
-        || edges.iter().any(|&(a, c)| !edges.contains(&(c, a)))
-    {
-        return false;
-    }
-    // About a corner's mean, which is inside.
-    let mean = |ids: &mut dyn Iterator<Item = u32>| {
-        let (mut m, mut n) = ([0.0f32; 3], 0.0);
-        for v in ids {
-            m = [0, 1, 2].map(|k| m[k] + pts[v as usize][k]);
-            n += 1.0;
-        }
-        m.map(|x| x / n)
-    };
-    let c = mean(&mut faces.iter().flatten().copied());
-    faces.iter().all(|f| {
-        let (mut n, mut long) = ([0.0f32; 3], 0.0f32);
-        let o = pts[f[0] as usize];
-        for (k, &v) in f.iter().enumerate() {
-            let (a, e) = (
-                sub(pts[v as usize], o),
-                sub(pts[f[(k + 1) % f.len()] as usize], o),
-            );
-            let (x, s) = (cross(a, e), sub(e, a));
-            n = [0, 1, 2].map(|k| n[k] + x[k]);
-            long = long.max(dot(s, s).sqrt());
-        }
-        let area = dot(n, n).sqrt();
-        area > 0.01 * long && dot(sub(mean(&mut f.iter().copied()), c), n) > 0.03 * area
-    })
 }

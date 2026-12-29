@@ -21,6 +21,7 @@
 //! * is deterministic: plain `f32` arithmetic in a fixed order and `libm`
 //!   sines, no threads: the same bits on every platform.
 
+mod boulder;
 mod build;
 mod buildings;
 mod containers;
