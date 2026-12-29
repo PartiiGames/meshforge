@@ -393,9 +393,11 @@ fn every_field_naming_an_object_is_known() {
         "name", "path", "image", "layer", "from_uv", "include", "text", "font", "uri", "preset",
         "material", "height_image", "skeleton", "exclude_joints", "lock", "group", "relative_to",
         "rename", "new_name", "action", "length_group", "tag", "vertex_group", "field",
-        "paint_group", "axes",
+        "paint_group", "axes", "joint",
         // Colours of `animal`.
         "coat", "coat2", "eye_color",
+        // Curve objects: the op says itself when one is something else.
+        "curve", "taper", "profile_object",
     ];
     // Read by the op itself, or a name of something else.
     const OTHER_IN: &[(&str, &str)] = &[("add_empty", "parent"), ("vertex_group_rename", "to"), ("vehicle", "color")];

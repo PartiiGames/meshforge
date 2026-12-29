@@ -85,7 +85,7 @@ impl Session {
         let mut of: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (k, &i) in idxs.iter().enumerate() {
             let o = &self.objects[i];
-            if o.hair.is_some() || of.contains_key(o.name.as_str()) {
+            if o.placeless().is_some() || of.contains_key(o.name.as_str()) {
                 continue;
             }
             node[k] = Some(tree.nodes.len());

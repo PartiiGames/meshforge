@@ -3588,11 +3588,22 @@ import deform_bench  # noqa: E402
 OPS.update(deform_bench.OPS)
 GENERATORS.update(deform_bench.GENERATORS)
 
+# Curve rows (bench-blender/curve_bench.py).
+import curve_bench  # noqa: E402
+
+OPS.update(curve_bench.OPS)
+OPS["text_on_curve"] = {"default": curve_bench.text_on_curve_class()}
+
 # Weight editing rows (bench-blender/rig_weights_bench.py).
 import rig_weights_bench  # noqa: E402
 
 OPS.update(rig_weights_bench.OPS)
 GENERATORS.update(rig_weights_bench.GENERATORS)
+
+# Rig constraint rows (bench-blender/rig_constraints_bench.py).
+import rig_constraints_bench  # noqa: E402
+
+OPS.update(rig_constraints_bench.OPS)
 
 # Weld, Smooth and Cast modifier rows (bench-blender/mod_weld_bench.py).
 import mod_weld_bench  # noqa: E402

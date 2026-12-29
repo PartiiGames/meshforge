@@ -15,6 +15,41 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Rig constraints and inverse kinematics** (`constraint_add`,
+  `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
+  copy location / rotation / scale / transforms, limit location / rotation
+  / scale, damped track, track to, stretch to, child of, and `ik`, on the
+  joints of a skinned object, with influence, world / pose / local space
+  and joint, point or object targets. They run on top of the pose in
+  dependency order; loops are refused by name. Two-joint `ik` is closed
+  form with a pole; longer chains take per-joint angle limits and optional
+  stretch. Out of reach, a chain without limits is straight, and one with
+  limits comes as near as it finds.
+- **`constraint_bake`** samples constrained joints over a frame range into
+  a plain keyframed action, which exports to glTF. `export_glb` warns when
+  live constraints would be lost.
+- **`weights_adjust`** (levels, invert, quantize) and **`weights_mirror`**
+  (swap or copy the sides of a symmetric mesh, left joints becoming right
+  ones by name); library `skin_edit::{adjust_weights, mirror_weights,
+  mirror_layer, flip_joint_name}`.
+- New determinism pins `rig/constraints`, `rig/weights_mirror` and
+  `rig/weights_swap`; every existing pin is unchanged.
+- **Curves**: curve objects made of Bezier (auto, vector, aligned and free
+  handles), poly and NURBS splines (weights, order, endpoint, cyclic), with
+  tilt and radius per point and minimum, Z-up or Y-up twist
+  (`curve_create`, `curve_edit`; library: `meshforge::curve`).
+- **`curve_to_mesh`**: round bevel, extrude, custom profiles, taper, caps,
+  and filled plates with holes from flat curves; closed manifold results
+  with UVs along the length and face tags.
+- **`curve_deform` modifier**: lays a mesh along a curve object, live, as
+  Blender's Curve modifier (all six axes, stretch, bounds).
+- **Text on a curve**: `create_text` takes `curve` and `curve_offset`.
+  Rust: `ModifierKind` has a new variant `CurveDeform`, `Operand` a new
+  variant `Curve`, `Command` the three commands, and `Command::CreateText`
+  the two fields: a `match` or literal that names them all needs them.
+  Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
+  x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
+  of the release check are now 19,300,000 and 7,350,000 bytes.
 - `Command::from_json(&serde_json::Value)` reads a command from JSON in
   memory without serde's buffered copy: the same values, refusals and error
   texts as `Deserialize`, which stays as it was. Only numbers differ, and only

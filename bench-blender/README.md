@@ -1462,7 +1462,9 @@ against `meshforge::skin_edit` on the same weights. The input file
 and top) as one mesh, Catmull-Clark subdivided once, weighted by
 `auto_weights` against `skeleton.txt`, every weight then scaled by a fixed
 factor in 0.5..1 so the sums are off 1 (no weight above 1: Blender's groups
-clamp). Blender builds its vertex groups from the file untimed (one group
+clamp). `weights_levels_body` and `weights_quantize_body` time
+`vertex_group_levels` and `vertex_group_quantize` against `adjust_weights` the
+same way. Blender builds its vertex groups from the file untimed (one group
 per joint, joint order); smooth runs in edit mode with every vertex
 selected (the operator's poll needs edit or weight-paint mode). Numbers
 only: the body is never rendered.
@@ -1474,6 +1476,39 @@ influences per vertex and vertices whose joint sets differ. Normalize,
 limit and clean follow rules both sides document, so they are judged
 (match: 1e-5); smooth uses different formulas (ours: `(1 - factor) x own +
 factor x neighbour mean` per pass), so its difference is reported.
+
+## Rig constraints (`rig_constraints_bench.py`, phase `rig-constraints`)
+
+Copies of a small mechanical rig on one skeleton, its root and control
+joints keyed (the module tables are the same in
+`crates/meshforge-bench/src/rig.rs` and the Python file). Joints have
+unrotated rests on both sides, so poses compare directly.
+
+- `rig_constraints_eval`: every constraint type but `ik`, 32 rigs (384
+  joints, 352 constraints), 60 frames.
+- `rig_ik_two_bone`: 64 two-bone arms with a moving target and pole.
+- `rig_ik_chain`: 16 chains of 8 joints.
+- `rig_bake`: the first rig baked to an action.
+
+Ours is the `constraint_bake` command in every row (JSON in, every frame
+sampled, solved and keyed). Blender's is `scene.frame_set` over the same
+frames for the first three (it evaluates and keeps nothing, so it does
+less) and `bpy.ops.nla.bake` with visual keying for `rig_bake`.
+
+Quality: a marker tetrahedron per constrained joint at 4 frames, moved by
+the joint (rotation included for the constraint rows; positions only for
+`ik`, whose roll conventions differ), compared as a mesh. An 8-joint
+chain has many solutions, so `rig_ik_chain` compares the tips.
+Both solvers run with the settings a new `ik` constraint has (ours: at
+most 100 steps, to 1e-5 of the chain's length); neither side was tuned, so
+read the `ik` times with their tip errors.
+`extra.tip_error_max` is the largest distance from tip to target over all
+frames, per side. Blender's `ik` sits on the bone whose tail reaches the
+target; ours on the joint there.
+
+The memory of the first three rows is not like for like: our command keeps
+the action it writes (38,373 keys in `rig_constraints_eval`), while
+`scene.frame_set` stores nothing.
 
 ## Weld, Smooth and Cast modifiers (`mod_weld_bench.py`, phase `mod-weld`)
 
@@ -2468,6 +2503,34 @@ frame-to-frame move (15 to 19 mm, whatever the gap) is a back-crown
 vertex about 13 cm from the bill while the soft crown settles; cloth
 within 12 mm of the bill moves at most 5.1 mm a frame, the head's own
 motion (5.8 mm); with shape matching the largest move is 4.3 to 4.8 mm.
+
+## Curves (`curve_bench.py`, phase `curves`)
+
+The Rust side is `crates/meshforge-bench/src/curves.rs` (library calls, no session). Blender's side builds the curve object untimed and times its evaluation.
+
+| case | input and settings | ours | Blender |
+|---|---|---|---|
+| `curve_bevel_tube` | a 4-turn Bezier helix, round bevel, open ends | `curve_to_mesh` | curve object evaluated, `new_from_object` |
+| `curve_nurbs_slab` | cyclic NURBS with tilt, extrude and bevel | the same | the same |
+| `curve_fill_holes` | flat curve: outlines with holes, extrude and bevel | the same | the same |
+| `curve_deform_bar` | a bar of 102,464 vertices stretched along a 4-turn Bezier helix with tilt and radius | `ModifierStack` of one `curve_deform` | Curve modifier, evaluated depsgraph |
+| `text_on_curve_ttf` | `text_ttf`'s string along an arch | `build_text_on_curve` | text object with Follow Curve |
+
+### Results (boat.dev default VM bx_dpkuxp4x, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `curves` at eb57a2d1; 5 rounds, alternating which side runs first; 1-minute load 0.29 at timing start, 1.05 at the end)
+
+Median of the round medians (ms); speed-up = median of the rounds' ratios (all rounds in brackets); memory = median peak extra memory of the op (KiB).
+
+| case | ours ms | Blender ms | speed-up | ours KiB | Blender KiB | quality |
+|---|---:|---:|---|---:|---:|---|
+| `curve_bevel_tube` | 3.24 | 4.98 | 1.58x (1.41, 1.53, 1.58, 2.17, 1.81) | 12,808 | 15,152 | match, H 1.7e-5 % |
+| `curve_nurbs_slab` | 1.98 | 3.97 | 2.01x (1.83, 2.01, 2.01, 2.29, 2.02) | 9,148 | 12,152 | match, H 1.1e-5 %, closed both |
+| `curve_fill_holes` | 6.94 | 13.97 | 2.01x (2.01, 1.66, 2.48, 3.48, 1.87) | 7,036 | 9,104 | match, H 7.6e-6 %, closed both |
+| `curve_deform_bar` | 1.60 | 11.86 | 7.51x (7.51, 6.87, 7.97, 8.61, 4.24) | 1,864 | 1,752 | **differs**, H 3.9e-4 % (limit 1e-4 %) |
+| `text_on_curve_ttf` | 1.12 | 2.74 | 2.36x (2.36, 2.26, 2.67, 3.55, 1.95) | 2,316 | 2,612 | **differs**, H 0.126 %, normals 3.8° |
+
+`curve_deform_bar`: vertices lie at most 2.0e-4 % of the diagonal apart (mean 8.8e-5 %). That is a slip along the curve: 1.4e-5 units on a curve 50.6 units long, 3.6 steps of a single-precision number of that size; across the curve the two agree to 2.1e-5 %. The larger Hausdorff distance comes from 8 of the 102,400 quads, whose two diagonals are so nearly equal in length that the check cuts them along different ones in the two results; the diagonals of those bent quads pass up to 1.2e-3 % apart. The limit stays as it is.
+
+`text_on_curve_ttf` differs on purpose: letters keep their shape and stand by true arc length, where Blender places them by its own rule and squeezes them in tight bends.
 
 ## Scatter, hierarchy and files (`sceneio_bench.py`, phase `scene-io`)
 

@@ -326,6 +326,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: Some(Arc::new(hair)),
+            curve: None,
             shape_keys: Vec::new(),
             creature: None,
             hidden: false,
@@ -344,6 +345,7 @@ impl Session {
             created_objects: vec![o.name.clone()],
             changed_objects: vec![o.name.clone()],
             hair: Some(h.info()),
+            curve: None,
             stats: Some(Stats {
                 bbox: h.curves.bounding_box().map(super::bbox_info),
                 ..Default::default()
@@ -660,7 +662,7 @@ impl Session {
     /// command's operand), so they fail with a clear message instead of
     /// acting on the hair object's empty mesh.
     pub(super) fn check_hair_operands(&self, cmd: &Command) -> Result<(), CommandError> {
-        if !self.objects.iter().any(|o| o.hair.is_some()) {
+        if !self.objects.iter().any(|o| o.hair.is_some() || o.curve.is_some()) {
             return Ok(());
         }
         let op = cmd.op_name();
@@ -678,6 +680,9 @@ impl Session {
                 | Command::HairSetAttributes { .. }
                 | Command::HairStroke { .. }
                 | Command::HairCards { .. }
+                | Command::CurveCreate { .. }
+                | Command::CurveEdit { .. }
+                | Command::CurveToMesh { .. }
                 | Command::DeleteObject { .. }
                 | Command::RenameObject { .. }
                 | Command::SetVisibility { .. }
@@ -706,7 +711,19 @@ impl Session {
         }
         // At any depth: placement targets, selectors.
         let names = super::scene_cmd::named_objects(cmd);
+        let constrains = matches!(
+            cmd,
+            Command::ConstraintAdd { .. } | Command::ConstraintSet { .. } | Command::ConstraintBake { .. }
+        );
         for (k, n) in names {
+            // Their `target` is a joint and `from` an action; what they aim
+            // at has its own check (`check_target_objects`).
+            if constrains && k != "object" {
+                continue;
+            }
+            if let Some(e) = self.curve_operand_error(op, &k, &n) {
+                return Err(e);
+            }
             // The fields 0.6.0 looked at; a hair object in any other counted
             // as an empty mesh.
             const KEYS_060: &[&str] = &[

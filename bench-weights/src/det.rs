@@ -191,6 +191,72 @@ fn rig_weights_hash() -> u64 {
     h
 }
 
+/// Rig constraints of every type on a robot arm and a second chain, on top
+/// of a keyed action, then baked and sampled: FNV-1a 64 over the shown
+/// positions live and baked. f64 sums, sqrt and libm trigonometry: native
+/// and wasm32 agree.
+fn rig_constraints_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"base","head":[0,0,0]},{"name":"upper","parent":"base","head":[0,1,0]},{"name":"lower","parent":"upper","head":[0,2,0.1]},{"name":"hand","parent":"lower","head":[0,3,0]},{"name":"ctrl","parent":"base","head":[1.2,1.5,0.4]},{"name":"t0","parent":"base","head":[-1,0,0]},{"name":"t1","parent":"t0","head":[-1.5,0.3,0]},{"name":"t2","parent":"t1","head":[-2,0.5,0]},{"name":"t3","parent":"t2","head":[-2.5,0.6,0]},{"name":"t4","parent":"t3","head":[-3,0.5,0]},{"name":"a","parent":"base","head":[0,0,2]},{"name":"b","parent":"base","head":[1,0,2]},{"name":"c","parent":"base","head":[2,0,2]},{"name":"d","parent":"base","head":[3,0,2]}]},{"op":"create_primitive","kind":"cube","name":"m","size":3},{"op":"subdivide","object":"m","levels":2},{"op":"auto_weights","objects":["m"],"skeleton":"rig"},{"op":"constraint_add","object":"m","joint":"hand","constraint":{"type":"ik","target":"ctrl","pole":[0,2,3],"pole_angle":20}},{"op":"constraint_add","object":"m","joint":"t4","constraint":{"type":"ik","target":[-1.2,1.4,0.6],"chain_length":4,"iterations":60,"limits":{"t1":{"x":[-40,40],"y":[0,0],"z":[-90,30]},"t2":{"z":[-60,60]}}}},{"op":"constraint_add","object":"m","joint":"a","constraint":{"type":"copy_transforms","target":"ctrl","space":"local","influence":0.4}},{"op":"constraint_add","object":"m","joint":"a","constraint":{"type":"limit_rotation","x":[-10,10],"y":[-5,20],"z":[-3,3]}},{"op":"constraint_add","object":"m","joint":"b","constraint":{"type":"damped_track","target":"hand","track_axis":"-z","influence":0.7}},{"op":"constraint_add","object":"m","joint":"b","constraint":{"type":"copy_location","target":"a","axes":["x","z"],"offset":true,"space":"pose"}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"track_to","target":"lower"}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"stretch_to","target":"hand","bulge":0.5}},{"op":"constraint_add","object":"m","joint":"c","constraint":{"type":"limit_scale","x":[0.8,1.2],"y":[0.5,1.5]}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"child_of","target":"ctrl","use_scale":false}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"copy_rotation","target":"b","mix":"add","influence":0.5}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"copy_scale","target":"c","power":0.5}},{"op":"constraint_add","object":"m","joint":"d","constraint":{"type":"limit_location","y":[0,1]}},{"op":"keyframe","action":"go","skeleton":"rig","frame":0,"joints":{"ctrl":{"translation":[0,0,0],"euler":[0,0,0]},"base":{"euler":[0,0,0]}}},{"op":"keyframe","action":"go","skeleton":"rig","frame":10,"joints":{"ctrl":{"translation":[-0.9,0.6,0.8],"euler":[30,50,-20]},"base":{"euler":[5,40,10]}}},{"op":"constraint_bake","object":"m","action":"baked","from":"go"},{"op":"sample_action","action":"go","frame":7}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |s: &meshforge::command::Session| {
+        for x in s.preview_buffers("m", false).unwrap().positions {
+            assert!(x.is_finite());
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    };
+    add(&s);
+    let out = s.apply_json(r#"[{"op":"constraint_remove","object":"m","all":true},{"op":"sample_action","action":"baked","frame":7}]"#);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    add(&s);
+    h
+}
+
+/// `weights_adjust` and `weights_mirror` on a subdivided cube weighted by
+/// position boxes: FNV-1a 64 over the skin weights (joint, weight bits).
+fn rig_weights_mirror_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"mid","head":[0,0,0]},{"name":"arm_l","parent":"mid","head":[1,0,0]},{"name":"arm_r","parent":"mid","head":[-1,0,0]}]},{"op":"create_primitive","kind":"cube","name":"m","size":4},{"op":"subdivide","object":"m","levels":3},{"op":"vertex_group_assign","object":"m","group":"mid","skeleton":"rig"},{"op":"vertex_group_assign","object":"m","group":"arm_l","weight":0.9,"select":{"in_box":{"min":[0.6,-9,-9],"max":[9,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","factor":0.6,"repeat":3},{"op":"weights_adjust","object":"m","group":"arm_l","offset":-0.05,"gain":1.3,"normalize":true},{"op":"weights_mirror","object":"m","from":"positive"},{"op":"weights_adjust","object":"m","steps":50,"normalize":true}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let w = s.object("m").unwrap().mesh.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    h
+}
+
+/// The same with the sides swapped, an inverted group and a weight layer:
+/// FNV-1a 64 over the skin weights and the layer's bits.
+fn rig_weights_swap_hash() -> u64 {
+    let batch = r#"[{"op":"create_skeleton","name":"rig","joints":[{"name":"mid","head":[0,0,0]},{"name":"arm_l","parent":"mid","head":[1,0,0]},{"name":"arm_r","parent":"mid","head":[-1,0,0]}]},{"op":"create_primitive","kind":"cube","name":"m","size":4},{"op":"subdivide","object":"m","levels":3},{"op":"vertex_group_assign","object":"m","group":"mid","skeleton":"rig"},{"op":"vertex_group_assign","object":"m","group":"arm_l","weight":0.7,"select":{"in_box":{"min":[0.6,-9,-9],"max":[9,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","factor":0.6,"repeat":3},{"op":"weights_adjust","object":"m","group":"arm_l","gain":0.9,"invert":true,"normalize":true},{"op":"weights_mirror","object":"m"},{"op":"vertex_group_add","object":"m","group":"mask"},{"op":"vertex_group_assign","object":"m","group":"mask","weight":0.8,"select":{"in_box":{"min":[-9,0.2,-9],"max":[-0.4,9,9]},"domain":"vertices"}},{"op":"weights_smooth","object":"m","group":"mask","factor":0.4,"repeat":2},{"op":"weights_adjust","object":"m","group":"mask","offset":0.1,"gain":0.7,"invert":true},{"op":"weights_mirror","object":"m","group":"mask"},{"op":"weights_mirror","object":"m","group":"mask","from":"negative","axis":"z"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let m = &s.object("m").unwrap().mesh;
+    let w = m.skin_weights().unwrap();
+    for v in 0..w.len() {
+        for i in w.get(v) {
+            fnv(&mut h, &i.bone.to_le_bytes());
+            fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+        }
+        fnv(&mut h, &[0xff]);
+    }
+    let mask = m.attr(meshforge::attr::AttrDomain::Vertex, "mask");
+    for x in mask.and_then(|d| d.as_f32()).unwrap() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 /// The wave-2 edit commands on libm/IEEE-only inputs (an ico sphere, grids
 /// and cubes): `smooth` (plain and Taubin), `symmetrize`, `convex_hull`,
 /// `spin`, `screw`, `triangulate`, `tris_to_quads` and `separate`. FNV-1a
@@ -415,6 +481,70 @@ fn modifiers_deform_zero_hash() -> u64 {
             for x in q {
                 fnv(&mut h, &x.to_bits().to_le_bytes());
             }
+        }
+    }
+    h
+}
+
+/// Curves: a Bezier tube with tilt, radii and a taper, a cyclic NURBS slab,
+/// a filled plate with a hole, a profile along a Z-up poly line, a grid laid
+/// along the Bezier curve by a live curve_deform (edited after adding), and
+/// text on it. FNV-1a 64 over the evaluated positions and generated UVs as
+/// f32 bits.
+fn curves_hash() -> u64 {
+    let batch = r#"[
+{"op":"curve_create","name":"b","splines":[{"points":[[0,0,0],[1,2,0.5],[3,1,2],[4,-1,1]],"handles":["auto","auto","vector","auto"],"tilt_deg":[0,40,-30,200],"radius":[1,0.5,1.5,0],"resolution":9}]},
+{"op":"curve_create","name":"taper","splines":[{"points":[[0,1,0],[1,0.3,0]]}]},
+{"op":"curve_create","name":"n","splines":[{"type":"nurbs","cyclic":true,"order":4,"points":[[2,0,0],[1,2,1],[-1,2,0],[-2,0,-1],[0,-2,0.5]],"weights":[1,2,1,0.5,1],"resolution":7}]},
+{"op":"curve_create","name":"z","twist":"z_up","splines":[{"type":"poly","points":[[0,0,0],[1,0,0.5],[1,1,1],[0,2,1]]}]},
+{"op":"curve_create","name":"f","flat":true,"splines":[{"cyclic":true,"points":[[2,0,0],[0,2,0],[-2,0,0],[0,-2,0]]},{"cyclic":true,"points":[[0.7,0,0],[0,0.7,0],[-0.7,0,0],[0,-0.7,0]]}]},
+{"op":"curve_to_mesh","object":"b","name":"m0","bevel_depth":0.2},
+{"op":"curve_to_mesh","object":"b","name":"m1","bevel_depth":0.2,"extrude":0.1,"taper":"taper","taper_mode":"multiply"},
+{"op":"curve_to_mesh","object":"n","name":"m2","bevel_depth":0.1,"bevel_resolution":2,"extrude":0.3},
+{"op":"curve_to_mesh","object":"z","name":"m3","profile":[[-0.1,0],[0.1,0],[0,0.2]]},
+{"op":"curve_to_mesh","object":"f","name":"m4","extrude":0.1,"bevel_depth":0.05,"bevel_resolution":1},
+{"op":"create_primitive","kind":"grid","name":"m5","nx":40,"ny":6,"size_x":4,"size_y":0.5},
+{"op":"add_modifier","object":"m5","modifier":{"type":"curve_deform","curve":"b","stretch":true,"bounds":true}},
+{"op":"curve_edit","object":"b","points":[{"index":2,"offset":[0,0.5,0]}]},
+{"op":"create_text","text":"Curve 8","name":"m6","size":0.4,"curve":"b"}]"#;
+    curves_batch_hash(batch)
+}
+
+/// More curves: outlines that cross (in a plate, with holes that cross), a
+/// Y-up road, NURBS with and without reached ends, free and aligned
+/// handles, a profile object, a negative deform axis, and a deform and text
+/// on a cyclic curve.
+fn curves_more_hash() -> u64 {
+    let batch = r#"[
+{"op":"curve_create","name":"plate","flat":true,"splines":[{"cyclic":true,"points":[[3,0,0],[0,3,0],[-3,0,0],[0,-3,0]]},{"cyclic":true,"type":"poly","points":[[2,-1,0],[4,-1,0],[4,1,0],[2,1,0]]},{"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},{"cyclic":true,"points":[[0,0.2,0],[-1,1.2,0],[-2,0.2,0],[-1,-0.8,0]]}]},
+{"op":"curve_create","name":"y","twist":"y_up","splines":[{"points":[[0,0,0],[2,0.3,1],[4,0,-1]],"tilt_deg":[0,20,0]}]},
+{"op":"curve_create","name":"open","splines":[{"type":"nurbs","points":[[0,0,0],[1,2,0],[3,2,1],[4,0,0],[5,-1,1]],"weights":[1,3,1,1,1]},{"type":"nurbs","endpoint":false,"order":3,"points":[[0,3,0],[1,5,0],[3,5,1],[4,3,0]]}]},
+{"op":"curve_create","name":"h","splines":[{"points":[[0,0,0],[2,1,0],[4,0,1]],"handles":["free","aligned","free"],"left":[[-1,0,0],[1.2,1.5,0.1],[3,1,1]],"right":[[0.5,1,0],[2.5,0.2,0],[5,0,1]],"radius":[1,0.6,1.2]}]},
+{"op":"curve_create","name":"sec","flat":true,"splines":[{"cyclic":true,"points":[[0.2,0,0],[0,0.3,0],[-0.2,0,0],[0,-0.1,0]]}]},
+{"op":"curve_create","name":"ring","splines":[{"cyclic":true,"points":[[2,0,0],[0,2,0.5],[-2,0,0],[0,-2,-0.5]],"tilt_deg":[0,30,60,30]}]},
+{"op":"curve_to_mesh","object":"plate","name":"m0","extrude":0.2,"bevel_depth":0.05,"bevel_resolution":1},
+{"op":"curve_to_mesh","object":"y","name":"m1","extrude":0.3,"bevel_depth":0.02,"bevel_resolution":0},
+{"op":"curve_to_mesh","object":"open","name":"m2","bevel_depth":0.1,"bevel_resolution":1},
+{"op":"curve_to_mesh","object":"h","name":"m3","profile_object":"sec"},
+{"op":"create_primitive","kind":"grid","name":"m4","nx":30,"ny":4,"size_x":3,"size_y":0.5},
+{"op":"add_modifier","object":"m4","modifier":{"type":"curve_deform","curve":"h","axis":"-x"}},
+{"op":"create_primitive","kind":"grid","name":"m5","nx":30,"ny":4,"size_x":3,"size_y":0.5},
+{"op":"add_modifier","object":"m5","modifier":{"type":"curve_deform","curve":"ring"}},
+{"op":"create_text","text":"Ring 8","name":"m6","size":0.4,"curve":"ring","curve_offset":-0.5}]"#;
+    curves_batch_hash(batch)
+}
+
+/// FNV-1a 64 over the evaluated positions and UVs of `m0` to `m6`.
+fn curves_batch_hash(batch: &str) -> u64 {
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["m0", "m1", "m2", "m3", "m4", "m5", "m6"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        assert!(!b.positions.is_empty(), "{name}");
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
         }
     }
     h
@@ -782,6 +912,15 @@ pub fn run() {
     println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
     println!("    (\"anim/sample\", 0x{:016x}),", anim_sample_hash());
     println!("    (\"rig/weights\", 0x{:016x}),", rig_weights_hash());
+    println!(
+        "    (\"rig/constraints\", 0x{:016x}),",
+        rig_constraints_hash()
+    );
+    println!(
+        "    (\"rig/weights_mirror\", 0x{:016x}),",
+        rig_weights_mirror_hash()
+    );
+    println!("    (\"rig/weights_swap\", 0x{:016x}),", rig_weights_swap_hash());
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
@@ -800,6 +939,8 @@ pub fn run() {
     println!("    (\"modifiers/wrap\", 0x{:016x}),", modifiers_wrap_hash());
     println!("    (\"modifiers/wrap_project\", 0x{:016x}),", modifiers_wrap_project_hash());
     println!("    (\"modifiers/deform_zero\", 0x{:016x}),", modifiers_deform_zero_hash());
+    println!("    (\"curves/ops\", 0x{:016x}),", curves_hash());
+    println!("    (\"curves/more\", 0x{:016x}),", curves_more_hash());
     println!("    (\"scene/scatter\", 0x{:016x}),", scene_scatter_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");

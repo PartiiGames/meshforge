@@ -29,6 +29,7 @@ pub const OPS: &[&str] = &[
     "weights_limit",
     "weights_clean",
     "weights_smooth",
+    "weights_adjust",
 ];
 
 const MAGIC: &[u8; 4] = b"MFWT";
@@ -356,6 +357,26 @@ pub fn prepare(op: &str, case: &Value, p: &Value) -> Option<Result<(String, Runn
                     Box::new(move |mut m: Mesh| {
                         put(&mut m)?;
                         let (t, r) = timed(|| clean_weights(&mut m, None, thr, keep, None, false));
+                        let r = r.ok_or("no weights")?;
+                        Ok((t, m, json!({ "report": report(&r) })))
+                    }) as Runner,
+                )
+            }
+            "weights_adjust" => {
+                let num = |k: &str, d: f64| p[k].as_f64().unwrap_or(d) as f32;
+                let curve = meshforge::skin_edit::WeightCurve {
+                    offset: num("offset", 0.0),
+                    gain: num("gain", 1.0),
+                    invert: false,
+                    steps: p["steps"].as_u64().map(|n| n as u32),
+                };
+                (
+                    format!("meshforge::skin_edit::adjust_weights (every joint, {curve:?})"),
+                    Box::new(move |mut m: Mesh| {
+                        put(&mut m)?;
+                        let (t, r) = timed(|| {
+                            meshforge::skin_edit::adjust_weights(&mut m, None, None, &curve, false)
+                        });
                         let r = r.ok_or("no weights")?;
                         Ok((t, m, json!({ "report": report(&r) })))
                     }) as Runner,

@@ -15,8 +15,9 @@ use crate::attr::{AttrData, AttrDomain};
 use crate::handles::VertId;
 use crate::skin::MAX_INFLUENCES;
 use crate::skin_edit::{
-    assign_weight, clean_weights, limit_weights, normalize_weights, remove_weights, smooth_layer,
-    smooth_weights, weight_stats, AssignMode, WeightEditReport, MAX_WEIGHT_SMOOTH_REPEAT,
+    adjust_weights, assign_weight, clean_weights, flip_joint_name, limit_weights, mirror_layer,
+    mirror_weights, normalize_weights, remove_weights, smooth_layer, smooth_weights, weight_stats,
+    AssignMode, MirrorFrom, WeightCurve, WeightEditReport, MAX_WEIGHT_SMOOTH_REPEAT,
 };
 
 /// Longest group name.
@@ -391,6 +392,191 @@ impl Session {
                     res.warnings.push(format!(
                         "weights_clean: {} chosen vertices have no weight now and will not follow the skeleton; \"keep_single\":true keeps each vertex's largest weight",
                         rep.unweighted
+                    ));
+                }
+                Ok(res)
+            }
+            Command::WeightsAdjust {
+                object,
+                group,
+                offset,
+                gain,
+                invert,
+                steps,
+                normalize,
+                select,
+            } => {
+                let i = self.weights_object(&object)?;
+                let range = |field: &str, v: Option<f32>, lo: f32, hi: f32, d: f32| {
+                    let v = v.unwrap_or(d);
+                    if v >= lo && v <= hi {
+                        return Ok(v);
+                    }
+                    Err(CommandError::invalid_with(
+                        field,
+                        format!("must be in {lo}..={hi}, got {v}"),
+                        format!("{lo}..={hi}"),
+                        "",
+                    ))
+                };
+                let curve = WeightCurve {
+                    offset: range("offset", offset, -1.0, 1.0, 0.0)?,
+                    gain: range("gain", gain, 0.0, 1000.0, 1.0)?,
+                    invert: invert.unwrap_or(false),
+                    steps,
+                };
+                if steps.is_some_and(|n| !(1..=1000).contains(&n)) {
+                    return Err(CommandError::invalid_with(
+                        "steps",
+                        "must be in 1..=1000",
+                        "1..=1000",
+                        "1 makes every weight 0 or 1",
+                    ));
+                }
+                if curve == WeightCurve::default() {
+                    return Err(CommandError::invalid_with(
+                        "gain",
+                        "nothing to change",
+                        "offset, gain, invert or steps",
+                        "e.g. \"gain\":2 sharpens a falloff, \"steps\":4 rounds to quarters",
+                    ));
+                }
+                if curve.invert && group.is_none() {
+                    return Err(CommandError::invalid_with(
+                        "invert",
+                        "needs a group: with every joint inverted no vertex follows its own",
+                        "invert with group",
+                        "",
+                    ));
+                }
+                let g = match &group {
+                    Some(n) => Some(self.resolve_group(i, "group", n)?),
+                    None => None,
+                };
+                if !matches!(g, Some(Group::Layer(_))) {
+                    self.require_skinned(i)?;
+                }
+                let verts = self.weights_vertices(i, select.as_ref())?;
+                self.save_object(tx, &object);
+                let mesh = &mut self.obj_mut(i).mesh;
+                let normalize = normalize.unwrap_or(false);
+                let rep = match &g {
+                    Some(Group::Layer(name)) => {
+                        layer_edit(mesh, name, verts.as_deref(), |x| curve.apply(x))
+                    }
+                    Some(Group::Joint(b)) => {
+                        adjust_weights(mesh, verts.as_deref(), Some(*b), &curve, normalize)
+                            .unwrap_or_default()
+                    }
+                    None => adjust_weights(mesh, verts.as_deref(), None, &curve, normalize)
+                        .unwrap_or_default(),
+                };
+                let gr = group.as_deref().zip(g.as_ref());
+                let mut res = self.weights_result(op, i, gr, &rep);
+                if normalize && matches!(g, Some(Group::Layer(_))) {
+                    res.warnings.push(
+                        "weights_adjust: normalize applies to joints only, so it was not used"
+                            .into(),
+                    );
+                }
+                if rep.skipped > 0 {
+                    res.warnings.push(format!(
+                        "weights_adjust: {} vertices already hold {MAX_INFLUENCES} other joints and could not take '{}'; weights_limit frees places",
+                        rep.skipped,
+                        group.as_deref().unwrap_or("")
+                    ));
+                }
+                if rep.unweighted > 0 && !matches!(g, Some(Group::Layer(_))) {
+                    res.warnings.push(format!(
+                        "weights_adjust: {} chosen vertices have no weight and will not follow the skeleton",
+                        rep.unweighted
+                    ));
+                }
+                Ok(res)
+            }
+            Command::WeightsMirror {
+                object,
+                axis,
+                from,
+                group,
+                tolerance,
+                select,
+            } => {
+                let i = self.weights_object(&object)?;
+                let tol = tolerance.unwrap_or(1e-4);
+                if !(tol > 0.0 && tol <= 1.0) {
+                    return Err(CommandError::invalid_with(
+                        "tolerance",
+                        format!("must be > 0 and <= 1, got {tol}"),
+                        "0 < tolerance <= 1",
+                        "about a thousandth of the object's size; 1e-4 for a model built symmetric",
+                    ));
+                }
+                let layer = match &group {
+                    Some(n) => match self.resolve_group(i, "group", n)? {
+                        Group::Layer(l) => Some(l),
+                        Group::Joint(_) => {
+                            return Err(CommandError::invalid_with(
+                                "group",
+                                format!("'{n}' is a joint: joints are mirrored together, so that the sums stay 1"),
+                                "a weight layer, or no group",
+                                "leave group out",
+                            ))
+                        }
+                    },
+                    None => {
+                        self.require_skinned(i)?;
+                        None
+                    }
+                };
+                let axis = match axis.unwrap_or(Axis::X) {
+                    Axis::X => 0,
+                    Axis::Y => 1,
+                    Axis::Z => 2,
+                };
+                let from = match from {
+                    None => MirrorFrom::Both,
+                    Some(MirrorSideArg::Positive) => MirrorFrom::Positive,
+                    Some(MirrorSideArg::Negative) => MirrorFrom::Negative,
+                };
+                // Left joints become right ones; a joint without a side, or
+                // whose partner is missing, stays.
+                let (mut flip, mut alone) = (Vec::new(), Vec::new());
+                let skel = self.objects[i].skeleton.as_deref();
+                if let Some(sk) = skel.and_then(|s| self.skeleton(s)).filter(|_| layer.is_none()) {
+                    for (j, b) in sk.bones.iter().enumerate() {
+                        let other = flip_joint_name(&b.name);
+                        let to = other.as_deref().and_then(|n| sk.find(n));
+                        if other.is_some() && to.is_none() {
+                            alone.push(b.name.clone());
+                        }
+                        flip.push(to.unwrap_or(j as u16));
+                    }
+                }
+                let verts = self.weights_vertices(i, select.as_ref())?;
+                self.save_object(tx, &object);
+                let mesh = &mut self.obj_mut(i).mesh;
+                let (rep, unmatched) = match &layer {
+                    Some(l) => mirror_layer(mesh, l, verts.as_deref(), axis, tol, from),
+                    None => mirror_weights(mesh, verts.as_deref(), axis, tol, from, &flip),
+                }
+                .unwrap_or_default();
+                let g = layer.map(Group::Layer);
+                let gr = group.as_deref().zip(g.as_ref());
+                let mut res = self.weights_result(op, i, gr, &rep);
+                if let Some(w) = &mut res.weights {
+                    w.unmatched = unmatched;
+                }
+                if unmatched > 0 {
+                    res.warnings.push(format!(
+                        "weights_mirror: {unmatched} vertices have no vertex at their mirrored position (within {tol}) and stayed as they were; raise tolerance, symmetrize the mesh, or move the object first (the plane goes through the scene's origin)"
+                    ));
+                }
+                if !alone.is_empty() {
+                    alone.truncate(8);
+                    res.warnings.push(format!(
+                        "weights_mirror: no partner on the other side for: {}; their weights were mirrored onto the same joint",
+                        alone.join(", ")
                     ));
                 }
                 Ok(res)

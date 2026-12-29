@@ -103,6 +103,7 @@ const PAYLOAD: &[&str] = &[
     "pose",
     "shape_keys",
     "action",
+    "constraints",
     "hull",
     "shading",
     "hidden",

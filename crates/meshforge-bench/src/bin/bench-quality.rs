@@ -2022,7 +2022,8 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back by meshforge's importer and posed (every action sampled) at 6 times vs the input file posed the same way: largest distance to the nearest input vertex, both ways; morph targets, channels, size"
         }
         "shape_key_blend" => "the blended positions: ours vs Blender (same vertex order), largest vertex difference",
-        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth" => {
+        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth"
+        | "weights_adjust" => {
             "skin weights ours vs Blender per (vertex, joint) (max and mean abs difference, a missing weight is 0); per side: vertices whose weights do not sum to 1 (1e-4), influences per vertex (max, total), vertices with a different joint set"
         }
         "gltf_roundtrip" => {
@@ -2238,7 +2239,8 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         "cloth" => cloth_quality::cloth_case(case, dir, &input(case, &mdir, root)?, &b, &m, samples)?,
         "gltf_roundtrip" => roundtrip_case(dir, name, &bdir, &mdir, samples)?,
         "anim_export" => anim_export_case(dir, name, &bdir, &mdir)?,
-        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth" => {
+        "weights_normalize" | "weights_limit" | "weights_clean" | "weights_smooth"
+        | "weights_adjust" => {
             weights_case(op, name, &bdir, &mdir)?
         }
         "stl_export" => stl_case(

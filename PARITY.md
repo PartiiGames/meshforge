@@ -54,11 +54,12 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Mesh editing | edge slide and vertex slide (factor, even, flipped, clamp, correct UVs), proportional editing (radius; smooth, sphere, root, inverse square, sharp, linear, constant; connected only) | works (no random falloff) |
 | Booleans | union, difference, intersection (exact, watertight) | works |
 | Shapes | sweep, pipe, revolve (lathe), loft, helix, thread, 3D text (TTF) | works |
-| Curves | Bezier / NURBS curves with bevel and extrude; text on curve | missing |
+| Curves | Bezier (auto, vector, aligned, free handles), poly and NURBS splines (order, weights, endpoint, cyclic) with tilt and radius per point; minimum, Z-up and Y-up twist; bevel, extrude, custom profile, taper, caps, fill with holes, UVs along the length; text on a curve. Gaps: bevel start / end mapping, half fill, tangent twist, twist smoothing, tilt / radius interpolation choices, NURBS surfaces, converting a mesh to a curve | works |
 | Modifiers | stack: subdivide, mirror, bevel, array, solidify, wireframe (thickness, offset, even, relative, replace original, boundary), live boolean (union, difference, intersection with another object's evaluated mesh, by name; operand edits re-evaluate; renames follow; cycles refused), live shrinkwrap (nearest surface point, project along an axis or normal with cull and limit, nearest vertex; on surface / inside / outside / outside surface / above surface) | works |
 | Modifiers | deform: simple deform (twist, bend, taper, stretch; limits, origin point and rotation, locks), lattice (2..=64 points per axis; B-spline, linear, Catmull-Rom, cardinal; points by offset or position), wave (time, speed, start, falloff, lifetime, along normals); vertex positions within float rounding of headless Blender's | works (no vertex groups, no lattice object of its own: the lattice lives in the modifier; wave has no texture) |
 | Modifiers | weld (all, connected; seams and sharp edges kept), smooth (factor, repeat, axes), cast (sphere, cylinder, cuboid; factor, radius, size, size from radius, axes, centre), as Blender's, positions matched against Blender 5.0.1. Gaps: vertex groups, weld's only-loose-edges, cast's control-object rotation and scale, Laplacian Smooth and Corrective Smooth | works |
-| Modifiers | curve deform, skin, remesh, live decimate; shrinkwrap's target normal project, wireframe's crease and material offset | missing |
+| Modifiers | curve deform (six axes, stretch, bounds; no vertex group) | works |
+| Modifiers | skin, remesh, live decimate; shrinkwrap's target normal project, wireframe's crease and material offset | missing |
 | Normals | shade smooth/flat, auto-smooth by angle, mark/clear sharp (from seams, by angle), weighted normals, recalculate outside/inside, flip, custom normals (direction, transfer from a mesh) with glTF export | works (auto smooth is static, not a live modifier) |
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |
@@ -68,8 +69,12 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | shape keys: add (basis, mix, from another object), value / slider / mute / relative-to, apply, remove, mirror by position | works |
 | Rigging | weight editing: normalize all (with locked joints), limit total, clean (keep single), smooth (all joints or one group, within a selection); vertex groups by hand: assign (replace / add / subtract), remove from, remove; weight layers (groups no joint deforms): add, rename, assign, smooth, clean, remove; binding an unskinned prop to one joint | works |
-| Rigging | more weight tools: mirror, invert, levels, quantize, gradient, smooth expand/contract, renaming a joint's group per object, weight-paint brushes | missing |
-| Rigging | constraints (IK, copy/track/limit) | missing |
+| Rigging | weight mirror (swap, or copy one side; left and right joints by name), invert, levels, quantize | works |
+| Rigging | more weight tools: gradient, smooth expand/contract, mirror by topology, renaming a joint's group per object, weight-paint brushes | missing |
+| Rigging | constraints on joints: copy location / rotation / scale / transforms, limit location / rotation / scale, damped track, track to, stretch to, child of; influence, world / pose / local space, joint, point or object targets | works |
+| Rigging | inverse kinematics: two joints in closed form with a pole, longer chains with per-joint angle limits and optional stretch | works |
+| Rigging | bake constraints into an action (exports to glTF) | works |
+| Rigging | more constraints: keyed influence (IK/FK switching), constraints on objects, spline IK, transformation, limit distance, floor, maintain volume, armature, action, drivers | missing |
 | Animation | keyframes on joints (TRS), object transforms and shape-key weights; linear, step and cubic; named actions; sample an action onto the mesh | works |
 | Animation | glTF export and import of skins, morph targets (position and normal offsets) and animations, lossless round trip | works |
 | Animation | NLA (action strips, blending), drivers, F-curve modifiers, Bezier handles you place yourself | missing |

@@ -38,6 +38,9 @@ pub struct ObjectPose {
     pub joints: BTreeMap<String, Trs>,
     /// The object's transform on top of its mesh (and its skinning).
     pub transform: Option<Trs>,
+    /// Rig constraints (`constraint_add`), run on the joints as the rest of
+    /// the pose leaves them.
+    pub constraints: Vec<super::JointConstraint>,
     /// The frame `transform` acts in: the scene's, until the object is moved
     /// as a whole (see [`NamedChannel::frame`](super::anim_cmd)).
     pub(crate) frame: Affine,
@@ -65,9 +68,15 @@ impl ObjectPose {
         out
     }
 
+    /// What `transform` does in the scene.
+    pub(super) fn object_matrix(&self) -> Mat4 {
+        self.transform
+            .map_or(crate::math::MAT4_IDENTITY, |t| in_frame(&t, &self.frame))
+    }
+
     /// Whether the pose poses joints.
     pub fn has_joints(&self) -> bool {
-        !self.rotations.is_empty() || !self.joints.is_empty()
+        !self.rotations.is_empty() || !self.joints.is_empty() || !self.constraints.is_empty()
     }
 
     /// Nothing posed at all.
@@ -81,6 +90,15 @@ impl SessionObject {
     pub fn pose(&self) -> Option<&ObjectPose> {
         self.pose.as_ref()
     }
+}
+
+/// `t` acting in `frame`: `F T F⁻¹`.
+pub(super) fn in_frame(t: &Trs, frame: &Affine) -> Mat4 {
+    if frame.is_identity() {
+        return t.to_mat4();
+    }
+    let back = frame.inverse().unwrap_or_default();
+    frame.mul(&Affine::from_trs(t)).mul(&back).to_mat4()
 }
 
 /// Largest distance between matching live vertices of `a` and `b` (same
@@ -150,7 +168,7 @@ impl Session {
                 let skel = o.skeleton.as_deref().and_then(|s| self.skeleton(s));
                 match skel.filter(|_| m.skin_weights().is_some()) {
                     Some(skel) => {
-                        let skin = skel.skin_matrices(&pose.local_rotations(skel));
+                        let skin = self.pose_skin(pose, skel);
                         let mut pos = m.positions().to_vec();
                         skin_positions(&mut pos, m.skin_weights().expect("checked"), &skin);
                         m.positions_mut().copy_from_slice(&pos);
@@ -159,13 +177,8 @@ impl Session {
                     None => {}
                 }
             }
-            if let Some(t) = pose.transform {
-                let x = if pose.frame.is_identity() {
-                    t.to_mat4()
-                } else {
-                    let back = pose.frame.inverse().unwrap_or_default();
-                    pose.frame.mul(&Affine::from_trs(&t)).mul(&back).to_mat4()
-                };
+            if pose.transform.is_some() {
+                let x = pose.object_matrix();
                 for p in m.positions_mut() {
                     *p = crate::math::mat4_transform_point(&x, *p);
                 }
@@ -228,7 +241,7 @@ impl Session {
 
     /// The objects a `pose` acts on: `object`, or every skinned object
     /// bound to `skeleton`.
-    fn pose_targets(
+    pub(super) fn pose_targets(
         &self,
         object: Option<String>,
         skeleton: Option<String>,
@@ -317,7 +330,14 @@ impl Session {
                 _ if reset => String::new(),
                 _ => return Err(Self::not_skinned(&o.name)),
             };
-            let mut new = ObjectPose::default();
+            // Constraints stay (constraint_remove takes them off).
+            let mut new = ObjectPose {
+                constraints: o
+                    .pose
+                    .as_ref()
+                    .map_or(Vec::new(), |p| p.constraints.clone()),
+                ..Default::default()
+            };
             if !reset {
                 let Some(skel) = self.skeleton(&skel_name) else {
                     return Err(CommandError::Internal {
@@ -364,6 +384,11 @@ impl Session {
         };
         if !by_skeleton {
             res.object = Some(first.clone());
+        }
+        if reset && plans.iter().any(|p| p.2.is_some()) {
+            res.warnings.push(
+                "pose: the rotations are gone, but the object's constraints still move its joints; constraint_remove takes them off".into(),
+            );
         }
         for (i, _, new) in &plans {
             if new.is_some() {
@@ -485,7 +510,7 @@ impl Session {
                     let Some(skel) = self.skeleton(sn) else {
                         continue;
                     };
-                    rotations[k] = pose.local_rotations(skel);
+                    rotations[k] = self.pose_locals(pose, skel);
                     from[k] = Some(o);
                 }
                 Some(first) if first.pose.as_ref() != Some(pose) => warnings.push(format!(

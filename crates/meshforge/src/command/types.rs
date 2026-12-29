@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, LightArg, LightmapInfo, NormalSpaceArg};
+use super::constraint_types::{ConstraintArg, ConstraintsInfo};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -1852,6 +1853,111 @@ pub enum Command {
         /// Straight pieces per outline curve of a loaded font (default 8).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         curve_segments: Option<u32>,
+        /// Set the text along this curve object (its first spline): lines
+        /// start, centre or end on it as `align` says, `valign` defaults
+        /// to baseline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curve: Option<String>,
+        /// With `curve`: move the text on along it (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curve_offset: Option<f32>,
+    },
+    /// Adds a curve object: Bezier, poly and NURBS splines
+    /// (`meshforge::curve`). It has no faces: `curve_to_mesh` makes a mesh
+    /// of it, `curve_deform` modifiers and `create_text` follow it.
+    CurveCreate {
+        /// The splines, each `{points, type?, cyclic?, ...}`.
+        splines: Vec<SplineArg>,
+        /// Object name. Default `curve`, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Segments per span for splines without their own (default 12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+        /// A 2D curve in the XY plane whose closed splines can be filled
+        /// (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flat: bool,
+        /// How frames turn along it (default `minimum`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        twist: Option<crate::curve::TwistMode>,
+    },
+    /// Changes a curve object in place: its points, splines or settings.
+    CurveEdit {
+        /// Curve object.
+        object: String,
+        /// Replaces every spline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        splines: Option<Vec<SplineArg>>,
+        /// The spline `points` and the settings apply to (default: points
+        /// on spline 0, settings on every spline).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spline: Option<u32>,
+        /// Point changes, each `{index, position?, offset?, ...}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<CurvePointArg>>,
+        /// Join the end to the start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cyclic: Option<bool>,
+        /// NURBS order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<u32>,
+        /// NURBS: reach the end points.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<bool>,
+        /// Segments per span.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+        /// Make it 2D (or 3D again).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flat: Option<bool>,
+        /// How frames turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        twist: Option<crate::curve::TwistMode>,
+        /// Move every point (after the other changes).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate: Option<[f32; 3]>,
+    },
+    /// Adds a mesh object made of a curve object: bevelled, extruded, or
+    /// filled. The curve stays.
+    CurveToMesh {
+        /// Curve object.
+        object: String,
+        /// Name of the mesh. Default `<object>_mesh`, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Radius of the round bevel (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bevel_depth: Option<f32>,
+        /// Roundness: a tube has `2 (bevel_resolution + 2)` sides (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bevel_resolution: Option<u32>,
+        /// Half height of a ribbon along the curve's up (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extrude: Option<f32>,
+        /// Filled outlines: move them outwards (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// Closed cross-section `[[right, up], ...]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<Vec<[f32; 2]>>,
+        /// A curve object as cross-section (x right, y up).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_object: Option<String>,
+        /// A curve object whose height y over x scales the section along
+        /// the curve.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taper: Option<String>,
+        /// How taper and point radii combine (default `override`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taper_mode: Option<crate::curve::TaperMode>,
+        /// Close the ends (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<bool>,
+        /// Which sides of a flat curve's closed splines to fill (default
+        /// `both`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<crate::curve::Fill>,
     },
     /// Loads a TrueType (`glyf` outlines) font for `create_text`. Fonts live in
     /// the session (not in the undo history).
@@ -2122,6 +2228,52 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         select: Option<Selector>,
     },
+    /// Levels, invert and quantize, in that order.
+    WeightsAdjust {
+        /// The object.
+        object: String,
+        /// Only this group (a joint, or a weight layer); default every joint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// Levels: added to each weight, -1..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f32>,
+        /// Levels: multiplies the sum, 0..=1000 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain: Option<f32>,
+        /// `1 - weight` (needs `group`; default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invert: Option<bool>,
+        /// Quantize to this many steps, 1..=1000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+        /// Scale each vertex's weights to sum to 1 afterwards (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalize: Option<bool>,
+        /// Only these vertices (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
+    /// Mirrors weights across a plane, left joints becoming right ones.
+    WeightsMirror {
+        /// The object.
+        object: String,
+        /// The mirror plane's normal, through the origin (default x).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        /// Copy this side to the other; default: the sides swap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<MirrorSideArg>,
+        /// Only this weight layer; default every joint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// How far off its mirrored position a vertex may be (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f32>,
+        /// Only these vertices are written (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
     /// Blends each vertex's weights towards the mean of its edge
     /// neighbours' (Blender's Smooth on vertex groups).
     WeightsSmooth {
@@ -2352,6 +2504,93 @@ pub enum Command {
     DeleteAction {
         /// Action name.
         action: String,
+    },
+    /// Puts a constraint on a joint of a skinned object (or of every object
+    /// bound to a skeleton): copy, limit, track, stretch, child_of or
+    /// inverse kinematics, run on top of the pose.
+    ConstraintAdd {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// The joint it moves (`ik`: the one that reaches the target).
+        joint: String,
+        /// Type and settings.
+        constraint: ConstraintArg,
+        /// Name (default `<type>_<joint>`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Position in the object's list (default last); a joint's
+        /// constraints run in list order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Changes some settings of a constraint, its name or its place.
+    ConstraintSet {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// The constraint.
+        name: String,
+        /// Settings to change; the rest stay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<ConstraintArg>,
+        /// New name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rename: Option<String>,
+        /// New position in the list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Removes a constraint, or all of them.
+    ConstraintRemove {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// The constraint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Every constraint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+    },
+    /// Samples the constrained joints over a frame range into a plain
+    /// keyframed action, which exports to glTF.
+    ConstraintBake {
+        /// The skinned object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Instead of `object`: every object bound to this skeleton.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// Name of the action to write.
+        action: String,
+        /// Action the constraints run on (default: the pose now).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// First frame (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<f32>,
+        /// Last frame (default: `from`'s last key).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<f32>,
+        /// Frames between keys (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<f32>,
+        /// Frames per second (default: `from`'s, else 24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<f32>,
+        /// Take the constraints off afterwards (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove: Option<bool>,
     },
     /// Simulates the object as cloth (XPBD) falling under gravity onto
     /// static colliders, with `pin` vertices held in place, for `frames`
@@ -4911,6 +5150,9 @@ pub struct WeightsInfo {
     /// Influences dropped to stay within 8 per vertex.
     #[serde(skip_serializing_if = "is_zero_usize")]
     pub capped: usize,
+    /// `weights_mirror`: vertices without a mirrored partner (unchanged).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub unmatched: usize,
     /// Skin weights afterwards, whole object: most influences on a vertex.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_influences: Option<usize>,
@@ -4921,6 +5163,16 @@ pub struct WeightsInfo {
     /// Skin weights afterwards: vertices without any influence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unweighted: Option<usize>,
+}
+
+/// The side `weights_mirror` copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorSideArg {
+    /// Where the axis is positive.
+    Positive,
+    /// Where the axis is negative.
+    Negative,
 }
 
 /// `skin.detail` (full replies).
@@ -5180,6 +5432,9 @@ pub const ALL_OPS: &[&str] = &[
     "vehicle",
     "garment",
     "create_text",
+    "curve_create",
+    "curve_edit",
+    "curve_to_mesh",
     "load_font",
     "load_image",
     "generate_texture",
@@ -5202,6 +5457,8 @@ pub const ALL_OPS: &[&str] = &[
     "weights_normalize",
     "weights_limit",
     "weights_clean",
+    "weights_adjust",
+    "weights_mirror",
     "weights_smooth",
     "vertex_group_add",
     "vertex_group_rename",
@@ -5216,6 +5473,10 @@ pub const ALL_OPS: &[&str] = &[
     "keyframe",
     "sample_action",
     "delete_action",
+    "constraint_add",
+    "constraint_set",
+    "constraint_remove",
+    "constraint_bake",
     "cloth_simulate",
     "hair_generate",
     "hair_interpolate",
@@ -5354,6 +5615,9 @@ impl Command {
             Command::Asset { .. } => "asset",
             Command::Vehicle { .. } => "vehicle",
             Command::Garment { .. } => "garment",
+            Command::CurveCreate { .. } => "curve_create",
+            Command::CurveEdit { .. } => "curve_edit",
+            Command::CurveToMesh { .. } => "curve_to_mesh",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
@@ -5390,6 +5654,8 @@ impl Command {
             Command::WeightsNormalize { .. } => "weights_normalize",
             Command::WeightsLimit { .. } => "weights_limit",
             Command::WeightsClean { .. } => "weights_clean",
+            Command::WeightsAdjust { .. } => "weights_adjust",
+            Command::WeightsMirror { .. } => "weights_mirror",
             Command::WeightsSmooth { .. } => "weights_smooth",
             Command::VertexGroupAdd { .. } => "vertex_group_add",
             Command::VertexGroupRename { .. } => "vertex_group_rename",
@@ -5399,6 +5665,10 @@ impl Command {
             Command::Keyframe { .. } => "keyframe",
             Command::SampleAction { .. } => "sample_action",
             Command::DeleteAction { .. } => "delete_action",
+            Command::ConstraintAdd { .. } => "constraint_add",
+            Command::ConstraintSet { .. } => "constraint_set",
+            Command::ConstraintRemove { .. } => "constraint_remove",
+            Command::ConstraintBake { .. } => "constraint_bake",
             Command::ClothSimulate { .. } => "cloth_simulate",
             Command::HairGenerate { .. } => "hair_generate",
             Command::HairInterpolate { .. } => "hair_interpolate",
@@ -6894,7 +7164,8 @@ pub struct DeviceInfo {
 /// and what the scene commands report).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NodeInfo {
-    /// `mesh`, `linked`, `instances`, `empty`, `camera`, `light` or `hair`.
+    /// `mesh`, `linked`, `instances`, `empty`, `camera`, `light`, `hair` or
+    /// `curve`.
     pub kind: &'static str,
     /// Parent object.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6942,6 +7213,9 @@ pub struct SceneRow {
     /// Hair objects: strand count (their mesh counts are empty).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strands: Option<usize>,
+    /// Curve objects: spline count (they have no mesh).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splines: Option<usize>,
     /// Hidden from export (`set_visibility`); absent when visible.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -7353,6 +7627,131 @@ pub struct StrokeInfo {
     pub removed: usize,
 }
 
+/// One spline of `curve_create` and `curve_edit`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplineArg {
+    /// Points `[[x, y, z], ...]`.
+    pub points: Vec<[f32; 3]>,
+    /// `bezier` (default), `poly` or `nurbs`.
+    #[serde(default, rename = "type")]
+    pub kind: crate::curve::SplineType,
+    /// The end joins the start (default false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cyclic: bool,
+    /// Bezier: handle type of both sides, one for all points or one per
+    /// point (default `auto`; `free` when `left` or `right` is given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles: Option<HandleArg>,
+    /// Bezier: handle type of the right side where it differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles_right: Option<HandleArg>,
+    /// Bezier: handle positions towards the previous point, one per point
+    /// (read for `free` and `aligned`; missing: mirrors `right`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Vec<[f32; 3]>>,
+    /// Bezier: handle positions towards the next point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<Vec<[f32; 3]>>,
+    /// Turn about the curve per point, degrees (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_deg: Option<Vec<f32>>,
+    /// Size factor per point (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<Vec<f32>>,
+    /// NURBS: weight per point (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights: Option<Vec<f32>>,
+    /// NURBS: order, 2..=6 (default 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    /// NURBS, open: reach the first and last point (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<bool>,
+    /// Segments per span (default: the curve's `resolution`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<u32>,
+}
+
+/// One handle type for every point, or one per point.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a handle type (auto, vector, aligned, free) or an array of them"
+)]
+pub enum HandleArg {
+    /// Every point.
+    All(crate::curve::HandleType),
+    /// One per point.
+    PerPoint(Vec<crate::curve::HandleType>),
+}
+
+/// One point change of `curve_edit`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurvePointArg {
+    /// Point index in its spline.
+    pub index: u32,
+    /// Move the point here (its handles move along).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 3]>,
+    /// Or move it by this much.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f32; 3]>,
+    /// Left handle position (an automatic handle becomes `free`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<[f32; 3]>,
+    /// Right handle position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<[f32; 3]>,
+    /// Handle type of both sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles: Option<crate::curve::HandleType>,
+    /// Handle type of the right side where it differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles_right: Option<crate::curve::HandleType>,
+    /// Tilt in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_deg: Option<f32>,
+    /// Size factor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    /// NURBS weight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f32>,
+}
+
+/// A curve object's summary (`curve` in results).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CurveInfo {
+    /// Length of all splines together.
+    pub length: f32,
+    /// Number of splines.
+    pub spline_count: usize,
+    /// The first 16 splines.
+    pub splines: Vec<SplineInfo>,
+    /// A 2D curve.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub flat: bool,
+    /// How frames turn.
+    pub twist: crate::curve::TwistMode,
+}
+
+/// One spline in a [`CurveInfo`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SplineInfo {
+    /// `bezier`, `poly` or `nurbs`.
+    #[serde(rename = "type")]
+    pub kind: crate::curve::SplineType,
+    /// Control points.
+    pub points: usize,
+    /// The end joins the start.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cyclic: bool,
+    /// Arc length.
+    pub length: f32,
+}
+
 /// A hair object's summary (`hair` in results).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct HairInfo {
@@ -7506,6 +7905,9 @@ pub struct ObjectSummary {
     /// Hair objects: strand count.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strands: Option<usize>,
+    /// Curve objects: spline count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splines: Option<usize>,
     /// Hidden from export (`set_visibility`); absent when visible.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -7571,6 +7973,9 @@ pub struct QueryOutput {
     /// The object's shape keys (only when it has some).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape_keys: Option<ShapeKeysInfo>,
+    /// The object's rig constraints (only when it has some).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<ConstraintsInfo>,
     /// Actions in the session (scene query, only when there are some).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,
@@ -7869,6 +8274,9 @@ pub struct CommandResult {
     /// action (`delete_action`: what is left in `actions`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionInfo>,
+    /// Constraint commands: the object's rig constraints now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<ConstraintsInfo>,
     /// `convex_hull`: what the hull is made of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hull: Option<HullInfo>,
@@ -7895,6 +8303,9 @@ pub struct CommandResult {
     /// `hair_*` and `query` of a hair object: what the hair object holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hair: Option<HairInfo>,
+    /// `curve_create`, `curve_edit` and `query` of a curve object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve: Option<CurveInfo>,
     /// `hair_stroke`: strands touched, added and removed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke: Option<StrokeInfo>,
@@ -8355,6 +8766,10 @@ impl fmt::Display for CommandError {
                 Some("triangulate_work") => write!(
                     f,
                     "{op} would take about {estimated_faces} corner steps, over the limit of {limit} per call; nothing was changed; {hint}"
+                ),
+                Some("bake") => write!(
+                    f,
+                    "{op} would take about {estimated_faces} steps, over the limit of {limit} per call; nothing was changed; {hint}"
                 ),
                 Some("total") => write!(
                     f,

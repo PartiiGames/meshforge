@@ -216,10 +216,12 @@ skinned.glb backpack.glb -o backpack_skinned.glb`), the library
 (`meshforge::weights::{auto_weights, transfer_weights}`) or the runtime
 (`meshforge.autoWeights`, `meshforge.transferWeights`). Weights are
 edited like Blender's vertex groups: `weights_normalize`, `weights_limit`,
-`weights_clean`, `weights_smooth` and `vertex_group_assign` /
+`weights_clean`, `weights_adjust`, `weights_mirror`, `weights_smooth` and `vertex_group_assign` /
 `vertex_group_remove_from` (a joint is a group; `vertex_group_add` makes a
 weight layer; `vertex_group_assign` with `skeleton` rigs a prop to one
-joint).
+joint). `constraint_add` puts live constraints on joints (`ik`, `copy_*`,
+`limit_*`, `damped_track`, `track_to`, `stretch_to`, `child_of`);
+`constraint_bake` turns them into a keyframed action before a glTF export.
 
 ## Working on meshforge
 
@@ -1466,6 +1468,7 @@ through JSON commands. The same contract works natively
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
+| `curve` | `curve_create`, `curve_edit`, `query` of a curve object: `{length, spline_count, splines, flat, twist}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `image` | `load_image` and the `bake_*` ops: `{name, mime, width, height, bytes, uri?, loaded}` |
 | `bake` | `bake_*`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO, thickness), `misses`, `height_image`, `height_range` (normal) or `scale` (curvature) |
@@ -1487,6 +1490,7 @@ through JSON commands. The same contract works natively
 | `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` (`waist_inset`, `crossings`, `crossings_complete`, `neck_stretch`: tshirt; the cap gives `crossings` and `neck_stretch` 0 and leaves `crossings_complete` out), and for `cap` `edges` (`{"panel.edge": [vertex ids]}`) and `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `shape_keys` | `shape_key_*`: `{keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}` (`shape_key_mirror` adds `mirrored`, `unmatched`) |
 | `action` | `keyframe`, `sample_action`, `delete_action`, `import_gltf`: `{name, fps, duration, channels, keys, targets, actions}` (`sample_action` adds `time`, `posed`) |
+| `constraints` | `constraint_add`, `constraint_set`, `constraint_remove`: `{skeleton, list, order, joints, objects?}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `hull` | `convex_hull`: `{object, hull_vertices, triangles, faces, interior_points}` (`triangles` before `join_triangles`, `faces` after) |
@@ -2329,6 +2333,7 @@ optional `"enabled"` (default true). Since 0.6.0: `boolean`, `shrinkwrap`,
 | `wireframe` | `thickness` (0.02); `offset` (0), `even_thickness` (true), `relative_thickness` (false), `replace_original` (true), `boundary` (false) |
 | `simple_deform` | `mode` (`twist`, `bend`, `taper`, `stretch`); `angle_deg` (45; twist, bend) or `factor` (0.785398; taper, stretch), `axis` (`x`), `limits` ([0,1]), `origin` ([0,0,0]), `origin_rotate_deg` ([0,0,0]), `lock` ([]; taper, stretch) |
 | `lattice` | `resolution` ([2,2,2], 2..=64 each), `interpolation` (`bspline`; `linear`, `catmull_rom`, `cardinal`), `bounds_min`/`bounds_max` (the input's bounding box), `points` ([] of `{index:[i,j,k], offset:[x,y,z]}` or `{index, position:[x,y,z]}`), `strength` (1) |
+| `curve_deform` | `curve` (a curve object); `axis` (`x`; `y`, `z`, `-x`, `-y`, `-z`), `stretch` (false), `bounds` (false), `radius` (true) |
 | `wave` | `height` (0.5), `width` (1.5), `narrowness` (1.5), `speed` (0.25), `time` (0, a frame), `time_offset` (0), `lifetime` (0 = forever), `damping_time` (10), `falloff_radius` (0 = none), `start` ([0,0]), `motion_x`/`motion_y` (true), `cyclic` (true), `along_normals` (false), `normal_axes` (["x","y","z"]) |
 | `weld` | `distance` (0.001), `mode` (`all`, or `connected`: only along edges) |
 | `smooth` | `factor` (0.5, -10 to 10), `repeat` (1, up to 1000), `axes` (`"xyz"`) |
@@ -2519,6 +2524,19 @@ headless Blender 5.0.1 to within float rounding:
   bound the part that deforms; the rest follows rigidly. `lock` keeps taper's or
   stretch's coordinates on the named axes. A mesh with no extent within
   the limits, or an angle or factor of 0, warns and passes through.
+- `curve_deform` lays the mesh along the first spline of a curve object
+  (Blender's Curve modifier): the coordinate along `axis`, from the
+  scene's origin (Blender: the object's), becomes distance on the curve;
+  the other two become offsets to the curve's left and up (`x`: y and z;
+  `y`: z and x; `z`: x and y), turned by its tilt and scaled by its point
+  radii (`radius`).
+  `bounds` measures from the mesh's own start, `stretch` multiplies the
+  coordinate by the curve's length; with both, the mesh fills the curve.
+  Past an open end it goes on straight; on a cyclic curve it wraps (a
+  cyclic Bezier starts at its last point, as in Blender). `curve_edit`
+  updates it, renaming the curve too. The mesh needs edge loops along
+  `axis` to bend. Example:
+  `{"type":"curve_deform","curve":"swoosh","axis":"z","stretch":true,"bounds":true}`.
 - `lattice` spans `bounds_min`..`bounds_max` (default: the stage input's
   bounding box, so it follows earlier modifiers) with
   `resolution` points per axis, point `[i,j,k]` resting at
@@ -4819,6 +4837,124 @@ cover its band as a dome (0.2..4 x the band's radius high) (all
 `pattern`, naming the panel and edge); `form` or T-shirt sizes with
 `cap`, or cap fields with another kind (`kind`).
 
+### curve_create / curve_edit / curve_to_mesh
+
+A curve object holds splines, not faces: rails, cables, horns, roads,
+logos. `curve_to_mesh` makes a mesh of it, a `curve_deform` modifier lays
+another mesh along it, and `create_text` with `curve` sets text on it. The
+curve stays, so you can move a point with `curve_edit` and make the mesh
+again; modifiers follow by themselves.
+
+A curve object undoes, renames, hides, checkpoints, joins collections and
+deletes like any other. It has no transform (`curve_edit` with `translate`
+moves it), so it takes no parent and is not duplicated or scattered. Mesh
+commands refuse it and the exports leave it out with a warning. `query`
+lists its splines and lengths. A curve holds at most 1,000,000 path samples
+(points x `resolution`).
+
+`curve_create`: `splines` (required), `name` (`curve`, made unique),
+`resolution` (12: segments per span), `flat` (false), `twist` (`minimum`).
+Each spline:
+
+| Key | Meaning |
+|---|---|
+| `points` (required) | `[[x,y,z], ...]` |
+| `type` | `bezier` (default; smooth through the points), `poly` (straight) or `nurbs` (pulled towards the points) |
+| `cyclic` | the end joins the start |
+| `handles`, `handles_right` | Bezier handle types, one for all points or one per point: `auto` (default, smooth), `vector` (straight to the neighbour: a sharp corner), `aligned` (turned to lie opposite the other handle, length kept), `free`. `handles` sets both sides, `handles_right` the right side where it differs |
+| `left`, `right` | handle positions for `free` and `aligned`, one per point; with only one of them the other mirrors it. Giving either makes the default type `free` |
+| `tilt_deg` | turn about the curve, one per point |
+| `radius` | size factor, one per point: scales bevel, extrusion and deformed meshes; 0 closes to a tip |
+| `weights`, `order`, `endpoint` | NURBS: pull per point (1), order 2..=6 (4 = cubic), reach the end points (true; no effect while `cyclic`) |
+| `resolution` | segments per span of this spline |
+
+* `flat`: a 2D curve in the XY plane (z is read as 0). Closed splines are
+  filled by `curve_to_mesh`; a loop inside a loop is a hole, a loop in a
+  hole is filled again. Outlines that cross or touch are merged, with a
+  warning (holes with holes: where two overlap stays open; a hole across
+  the outer rim is no hole, it adds to the plate). Too many crossings are
+  refused (field `fill`): at the latest when the outlines cut each other
+  into more than 20,000 pieces, or cross 524,288 times.
+* `twist`: how the cross-section turns along the curve. `minimum` turns as
+  little as it can (a cyclic spline spreads the leftover turn evenly);
+  `z_up` and `y_up` keep its top towards that axis (roads, ribbons), and
+  turn fast where the curve runs along the axis.
+
+`curve_edit`: `object`, then any of `points` (`[{index, position | offset,
+left?, right?, handles?, handles_right?, tilt_deg?, radius?, weight?}]` on
+spline `spline`, default 0; handles move along with their point, and a
+handle placed by hand becomes `free`), `splines` (replaces them all),
+`cyclic`, `order`, `endpoint`, `resolution` (on `spline`, or on every
+spline when it is left out), `flat`, `twist`, `translate`.
+
+`curve_to_mesh`: `object`, `name` (`<object>_mesh`, made unique) and the
+cross-section:
+
+* `bevel_depth` (0): a round tube of this radius with
+  `2 x (bevel_resolution + 2)` sides (`bevel_resolution` 4, 0..=64).
+* `extrude` (0): a ribbon reaching this far up and down. With
+  `bevel_depth`: a slab with rounded edges.
+* `profile`: any closed cross-section `[[right, up], ...]` instead, as seen
+  looking along the curve; or `profile_object`, a curve object (x right,
+  y up), whose open splines make open strips.
+* `taper`: a curve object whose height y, over its x extent, scales the
+  section along the curve's length; `taper_mode` `override` (default: in
+  place of the point radii), `multiply` or `add`.
+* `caps` (true) closes the ends of open splines. A closed section with caps
+  is always closed: one solid per spline, or, where the scale is 0 at a
+  point in the middle, two that meet in a tip there.
+* `fill` (`both`): for flat curves, which sides of the closed splines to
+  fill (`both`, `front`, `back`), or `none` to sweep them as paths instead.
+  `extrude` gives the plate its thickness (2 x `extrude`), `bevel_depth`
+  rounds its rim outwards, `offset` moves the outline out (or in).
+
+Faces are tagged `side`, `cap` with `cap_start` / `cap_end`, and on filled
+plates `front`, `back`, `side` and `bevel`. UVs are generated: u around the
+section, v along the length (both 0..1), planar on the fills.
+
+Differences from Blender: tubes and plates are one closed manifold (its
+caps and fills are separate pieces); a scale of 0 makes one tip vertex
+(Blender keeps a ring of coincident ones); a taper is read by arc length
+(Blender: by point index), and below 0 counts as 0; mitred corners of flat
+open curves stop at 4 x the width; `aligned` next to `free` is really
+aligned; the first and last ring of a NURBS with `endpoint` false stand
+square to the curve (Blender turns them to the line between the control
+points); an `auto` handle towards a neighbour in the same place has no
+length (Blender: as if the neighbour were 1 away).
+
+```json
+{"op":"curve_create","name":"swoosh","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}
+```
+
+```json
+{"op":"curve_edit","object":"swoosh","points":[{"index":1,"offset":[0,0.5,0]}]}
+```
+
+```json
+{"op":"curve_to_mesh","object":"swoosh","name":"swoosh_horn","bevel_depth":0.1}
+```
+
+A plate with a hole, 0.2 thick with a rounded rim:
+
+```json
+[
+  {"op":"curve_create","name":"washer","flat":true,"splines":[
+    {"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},
+    {"cyclic":true,"points":[[0.4,0,0],[0,0.4,0],[-0.4,0,0],[0,-0.4,0]]}]},
+  {"op":"curve_to_mesh","object":"washer","extrude":0.08,"bevel_depth":0.02,"bevel_resolution":1}
+]
+```
+
+Result of the first (with `curve`): `{"op":"curve_create","object":"swoosh","created_objects":["swoosh"],...,"curve":{"length":3.9,"spline_count":1,"splines":[{"type":"bezier","points":4,"length":3.9}],"twist":"minimum"}}`
+(up to 16 splines are listed).
+
+Errors: `invalid_argument` names the entry (`splines[0].radius`,
+`points[2].index`): lists that are not one entry per point, fields of
+another spline type, no surface to make (`bevel_depth`), a flat-only option
+on a 3D curve (`fill`, `offset`), or a section that encloses no area
+(`profile`); `budget_exceeded` when the mesh would have more faces than
+`max_faces`.
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,
@@ -4872,6 +5008,15 @@ That renders fine; for one clean solid (e.g. for 3D printing), use
   bevel narrower than one step is left out, and a narrow bevel gets fewer
   rings, so that no two rings fall on the same grid point. Each warns
   (`bevel ... left out on ...`, `bevel_segments N lowered to M`).
+* `curve`: set the text along the first spline of this curve object
+  (`curve_create`). Each letter keeps its shape, stands with the middle of
+  its width on the curve to the left of the curve's direction, and faces
+  the curve's up (+Z for a curve in the XY plane). `align` puts each line
+  at the curve's start, middle or end, `curve_offset` (0) moves it on, and
+  `valign` defaults to `baseline`. Text longer than an open curve goes on
+  straight past its ends, with a warning; on a closed one it wraps.
+  (Blender squeezes letters in tight bends and past the ends; here the
+  spacing always follows the true length.)
 * `curve_segments` (8, 1..=64): straight pieces per curve of a loaded
   font's outlines (flat curves get 1). A glyph may have at most 50000
   points once flattened (composite glyphs count every part they use), a
@@ -4904,6 +5049,15 @@ with `per_glyph` all glyphs together count against `max_faces`).
 
 ```json
 {"op":"create_text","text":"Gift Shop","name":"plaque","size":0.2,"depth":0.04,"bevel":0.008,"bevel_segments":3}
+```
+
+Text on an arch:
+
+```json
+[
+  {"op":"curve_create","name":"arch","splines":[{"points":[[-1,0,0],[0,0.6,0],[1,0,0]]}]},
+  {"op":"create_text","text":"SALOON","name":"arch_sign","size":0.25,"depth":0.05,"curve":"arch"}
+]
 ```
 
 Result (582 bytes): `{"op":"create_text","object":"sign","created_objects":["sign"],"changed_objects":["sign"],"counts":{"vertices":288,"edges":576,"faces":292},"stats":{"tris":568,"vertices":288,"faces":292,"bbox":{"min":[-0.821,-0.25,-0.05],"max":[0.821,0.25,0.05],...}},"text":{"glyphs":4,"lines":1,"width":1.643,"height":0.5,"font":"builtin"},...}`.
@@ -5690,7 +5844,7 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
 
-### weights_normalize / weights_limit / weights_clean / weights_smooth
+### weights_normalize / weights_limit / weights_clean / weights_adjust / weights_mirror / weights_smooth
 
 (since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after `auto_weights`, `transfer_weights`, an import, or weights
@@ -5719,6 +5873,19 @@ same on every run and thread count of the same build; between platforms
   `keep_single` keeps each vertex's largest weight when all would go;
   `normalize` scales what is left to sum to 1. Vertices left with no
   weight do not follow the skeleton: the result warns.
+- `weights_adjust`: Levels, Invert and Quantize, in that order: `(weight +
+  offset) x gain` clamped to 0..1, `1 - weight` with `invert`, rounding to
+  `steps` equal steps. Without `group` it changes the weights each vertex
+  has; with a joint as `group`, a vertex without it counts as 0 (inverting
+  fills it), except where 8 other joints leave no place (`skipped`).
+  `invert` needs a `group`.
+- `weights_mirror`: each vertex takes the weights of the vertex at its
+  mirrored position across the scene's plane `axis` = 0 (within `tolerance`), left joints
+  becoming right ones by name (`arm_l` / `arm_r`, `hand.L`, `LeftArm`). The
+  two sides swap; `from` (`positive` or `negative`) copies that side to the
+  other instead and makes the vertices on the plane symmetric. Vertices
+  without a partner stay (`unmatched`, warned). `group` mirrors one weight
+  layer; joints are always mirrored together.
 - `weights_smooth`: each of `repeat` passes sets every chosen vertex's
   weight to `(1 - factor) x its own + factor x the mean of its edge
   neighbours'` (a neighbour without the joint counts 0), all vertices
@@ -5746,6 +5913,14 @@ same on every run and thread count of the same build; between platforms
 
 ```json
 {"op":"weights_clean","object":"arm","threshold":0.01,"keep_single":true}
+```
+
+```json
+{"op":"weights_adjust","object":"arm","group":"lower","gain":1.2,"normalize":true}
+```
+
+```json
+{"op":"weights_mirror","object":"arm","from":"positive"}
 ```
 
 The arm has 108 vertices, so each result reads `"weights":{"vertices":108,"changed":...,"removed":...,"added":...,"max_influences":2,"unnormalized":0,"unweighted":0}`.
@@ -5970,6 +6145,130 @@ and `pose` for the first posed object. `query` without `object` lists
 deleting an object deletes its channels (with a warning; undo restores them),
 so a new object of the same name starts without keys.
 `export_glb` writes actions as glTF animations, `import_gltf` reads them.
+
+### constraint_add / constraint_set / constraint_remove / constraint_bake
+
+Rig constraints move joints by rule: a hand reaches a target (`ik`), a
+turret follows a joint (`damped_track`), a door stops at its hinge
+(`limit_rotation`). They are stored on the object with its pose and run on
+top of it whenever it is shown, after its keys or `pose` rotations;
+the mesh, the weights and the bind pose never change. `constraint_add`
+puts one on `joint` of a skinned `object`, or of every object bound to
+`skeleton` (a machine and its cover) in one undo step.
+
+```json
+{"op":"constraint_add","skeleton":"arm_rig","joint":"lower_end","constraint":{"type":"ik","target":[0,1.2,0.9],"chain_length":2,"pole":[0,1,-2]},"name":"reach"}
+```
+
+`constraint` holds `type`, `influence` (0 to 1, default 1), `mute`, and
+the type's own keys (another key is an error):
+
+| type | what it does | keys |
+|---|---|---|
+| `copy_location` | takes the target's position | `axes`, `invert`, `offset` (adds to its own), `space`, `target_space` |
+| `copy_rotation` | takes the target's rotation | `axes`, `invert`, `mix` (`replace`, `add`, `before`, `after`), `space`, `target_space` |
+| `copy_scale` | takes the target's scale | `axes`, `power`, `uniform`, `offset` (multiplies its own), `space`, `target_space` |
+| `copy_transforms` | takes all three | `mix` (`replace`, `before`, `after`), `space`, `target_space` |
+| `limit_location`, `limit_rotation`, `limit_scale` | keeps `x`, `y`, `z` within `[min, max]` (rotation: Euler degrees) | `x`, `y`, `z`, `space` |
+| `damped_track` | turns `track_axis` to the target by the shortest way | `track_axis` (default `y`) |
+| `track_to` | turns `track_axis` to the target with `up_axis` kept towards `up` | `track_axis`, `up_axis` (default `z`), `up` (default `[0,1,0]`) |
+| `stretch_to` | turns `track_axis` to the target and stretches to reach it | `track_axis`, `rest_length` (default: the distance in bind pose), `bulge` (1 keeps the volume, 0 the width) |
+| `child_of` | follows the target like a parent | `inverse` (`keep`: the joint stays where it is now; `none`), `use_location`, `use_rotation`, `use_scale` |
+| `ik` | turns the `chain_length` joints above it (default 2, 0: up to the root) so that it reaches the target | `chain_length`, `pole` or `pole_object`, `pole_angle`, `limits`, `max_stretch`, `iterations`, `tolerance` |
+
+**Targets.** `target` is a joint of the same skeleton or a world point
+(`target_euler` gives the point a rotation); `target_object` is another
+object: the centre of its box (an empty, camera or light: its origin), with
+its own rotation and scale, carried by its keyed transform. It follows
+`rename_object`; `delete_object` warns, and while the object is missing the
+constraint does nothing (as it does once the object has lost all its
+vertices). Hair and objects without vertices have no place to aim at and are
+refused. A key on the target's parent does not carry it in
+the session (as with `sample_action`).
+
+**Spaces.** `world`; `pose` (the skeleton's, before the object's own
+transform); `local` (relative to the bind pose under the posed parent:
+zero when the joint is at rest). The default is `world`, and `local` for
+`limit_rotation` and `limit_scale`. When a skinned object is moved with its
+skeleton, joint targets, `child_of` and `rest_length` move and scale with
+it; points and limits in `world` and `pose` space stay where they are.
+A `child_of` object moved together with the rig (both under one parent, say)
+moves the joint once. Keys are not merged like that: with the same motion
+keyed on both the skinned object and its `child_of` target, the joint makes
+it twice, so key only one of the two.
+
+**Order.** A joint is solved after its parent, after the joints its
+constraints aim at and after every chain that turns it; one joint's
+constraints run in list order (`index` places one). Loops are refused with
+the joints that make them, and so are two `ik` chains that share a joint.
+The reply's `order` lists the constraints as they run.
+
+**Inverse kinematics.** Put `ik` on the joint that should arrive (the
+hand, not the forearm). Two joints without limits are solved in closed
+form; longer or limited chains by damped least squares, starting from the
+pose, at most `iterations` steps (default 100) or to `tolerance` (default
+1e-5 of the chain's length). `pole` is a joint or point the chain bends
+towards. `limits` gives Euler ranges in degrees, relative to bind, per
+chain joint: `{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}` is a hinge.
+Without a `pole` a bent chain keeps bending in its own plane; a straight
+one bends about the X axis of its first joint (the Y axis when the limb
+runs along X), turned with the limb, so give straight limbs a `pole` to
+choose the side. A target out of reach gives a straight chain pointing at
+it, or, with `max_stretch` above 1, joints moved apart up to that factor;
+a chain with limits comes as near as it finds within them. The reply has
+the `distance` left.
+
+A dog lifts a paw to an empty, which `set_transform` then moves
+(`skeleton` takes its far version along; `keyframe` moves objects with a
+mesh, so key a small cube instead of an empty):
+
+```json
+[
+  {"op":"animal","name":"rex"},
+  {"op":"add_empty","name":"goal","translate":[0.1,0.2,-0.2]},
+  {"op":"constraint_add","skeleton":"rex_rig","joint":"ankle.L","constraint":{"type":"ik","target_object":"goal"}}
+]
+```
+
+```json
+{"op":"constraint_set","skeleton":"arm_rig","name":"reach","set":{"influence":0.8}}
+```
+
+`constraint_set` changes only the keys in `set` (the type stays), can
+`rename` the constraint and move it to `index`.
+
+glTF has no constraints, and `export_glb` warns while there are some.
+`constraint_bake` samples the constrained joints from frame `start`
+(default 0) to `end` (default: the last key of `from`) every `step`
+frames and writes a plain action with linear joint keys; `from` is the
+action they run on (without it, the pose now). Channels that stay at rest
+are left out, `from`'s object and shape-key channels are copied, and
+`"remove":true` takes the constraints off, so that sampling the new action
+does not apply them twice.
+
+```json
+{"op":"constraint_bake","skeleton":"arm_rig","action":"wave_reach","from":"wave","remove":true}
+```
+
+```json
+[
+  {"op":"constraint_add","object":"arm","joint":"lower","constraint":{"type":"limit_rotation","x":[0,40]}},
+  {"op":"constraint_remove","object":"arm","name":"limit_rotation_lower"}
+]
+```
+
+Result: `constraints` `{skeleton, list: [{name, joint, constraint,
+distance?, iterations?}], order, joints, objects?}`; `joints` has the
+world positions now of the constrained joints and their chains. `query`
+of an object lists its constraints too. `constraint_bake` returns
+`action`. Joints under an unevenly scaled parent can be sheared, which no
+action can store: the bake warns with the largest error. A bake of more
+than 1,048,576 frames, 4,194,304 joint samples (frames x joints) or
+67,108,864 units of work (frames x (joints + 4 x constraints + chain joints
+x `iterations`, twice with `limits`), about 10 s) is refused with `budget_exceeded`
+(`limit_kind` `bake`, field `end`).
+Errors: `invalid_argument` on `constraint.<key>` (or `set.<key>`), with
+the joints or keys that would work.
 
 ### cloth_simulate
 

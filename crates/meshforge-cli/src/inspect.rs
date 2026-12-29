@@ -244,7 +244,7 @@ pub fn info(path: &str) -> CliResult<Out> {
         objects.push(json!({
             "modifiers": modifiers,
             "name": name,
-            "kind": o.content().kind(),
+            "kind": if o.curve().is_some() { "curve" } else { o.content().kind() },
             "vertices": c["vertices"], "edges": c["edges"], "faces": c["faces"], "triangles": c["triangles"],
             "shells": c["shells"], "boundary_loops": c["boundary_loops"], "boundary_edges": boundary_edges(o.stored_mesh()),
             "closed": c["boundary_loops"] == json!(0),

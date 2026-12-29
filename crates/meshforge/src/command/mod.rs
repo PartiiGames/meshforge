@@ -25,6 +25,8 @@ mod vehicle_cmd;
 mod bake_cmd;
 mod budget;
 mod checkpoints;
+mod constraint_cmd;
+mod constraint_types;
 mod contact_geo;
 mod edit_c;
 mod edit_cut;
@@ -56,6 +58,7 @@ mod fit_cmd;
 mod garment_cmd;
 mod hair_cards_cmd;
 mod hair_fur_cmd;
+mod curve_cmd;
 mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
@@ -96,6 +99,10 @@ mod tests_checkpoints;
 mod tests_cloth;
 #[cfg(test)]
 mod tests_cloth_moving;
+#[cfg(test)]
+mod tests_constraints;
+#[cfg(test)]
+mod tests_curve;
 #[cfg(test)]
 mod tests_cut;
 #[cfg(test)]
@@ -178,9 +185,12 @@ mod types;
 mod uv_cmd;
 
 pub use anim_cmd::SessionAction;
+use anim_cmd::{NamedChannel, NamedTarget};
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
+pub use constraint_cmd::{JointConstraint, MAX_BAKE_SAMPLES, MAX_BAKE_WORK, MAX_CONSTRAINTS};
+pub use constraint_types::*;
 pub use hair_cmd::{HairKind, HairObject};
 pub use parts::{FloatingGroup, PartIssue, PartReport};
 pub use scene_cmd::{ObjectContent, ObjectNode, SharedMesh};
@@ -281,6 +291,9 @@ pub struct SessionObject {
     /// A hair object (`hair_generate`, `hair_interpolate`): its strands.
     /// Its `mesh` is then empty and mesh commands refuse it.
     pub hair: Option<Arc<HairObject>>,
+    /// A curve object (`curve_create`): its splines. Its `mesh` is then
+    /// empty and mesh commands refuse it.
+    pub(crate) curve: Option<Arc<crate::curve::Curve>>,
     /// Shape keys in order (their offsets are vertex layers of `mesh`, see
     /// [`crate::shape_keys`]).
     pub(crate) shape_keys: Vec<crate::shape_keys::ShapeKey>,
@@ -524,6 +537,7 @@ fn saved_bytes(s: &Saved) -> usize {
             approx_mesh_bytes(&o.mesh)
                 + node_bytes(o)
                 + o.hair.as_ref().map_or(0, |h| h.approx_bytes())
+                + o.curve.as_ref().map_or(0, |c| c.bytes())
                 + o.selection.ids.len() * 4
                 + 64
         }),
@@ -535,9 +549,9 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
-        Saved::Pose { pose, .. } => pose
-            .as_ref()
-            .map_or(64, |p| (p.rotations.len() + p.joints.len()) * 64 + 64),
+        Saved::Pose { pose, .. } => pose.as_ref().map_or(64, |p| {
+            (p.rotations.len() + p.joints.len()) * 64 + p.constraints.len() * 512 + 64
+        }),
         Saved::ShapeKeys { keys, .. } => keys.len() * 96 + 64,
         Saved::Node { node, .. } => 128 + node.as_ref().map_or(0, |n| n.collections.len() * 32),
         Saved::Actions(a) => a.iter().map(SessionAction::approx_bytes).sum::<usize>() + 64,
@@ -2013,6 +2027,7 @@ impl Session {
         });
         // Boolean modifiers follow their operand.
         self.rename_operands(tx, &object, &name);
+        self.rename_constraint_targets(tx, &object, &name);
         self.rename_parent(tx, &object, &name);
         self.rename_far(tx, &object, &name);
         let mut res = self.base_result(op, idx);
@@ -2105,6 +2120,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: None,
+            curve: None,
             shape_keys: Vec::new(),
             creature: None,
             hidden: false,
@@ -2136,6 +2152,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: None,
+            curve: None,
             shape_keys: Vec::new(),
             creature: None,
             hidden: false,
@@ -2784,7 +2801,7 @@ impl Session {
                 let mut res = CommandResult {
                     op: op.into(),
                     object: Some(object.clone()),
-                    warnings: self.operand_users(&object),
+                    warnings: [self.operand_users(&object), self.constraint_users(&object)].concat(),
                     deleted_objects: vec![object.clone()],
                     changed_objects: vec![object],
                     ..Default::default()
@@ -4642,6 +4659,9 @@ impl Session {
                 name,
                 faces,
             } => self.tag(tx, op, object, name, faces, false),
+            c @ (Command::CurveCreate { .. }
+            | Command::CurveEdit { .. }
+            | Command::CurveToMesh { .. }) => self.curve_cmd(tx, op, c),
             c @ Command::CreateText { .. } => {
                 let args = text_cmd::TextArgs::of(&c).expect("create_text");
                 self.create_text(args, tx)
@@ -4991,9 +5011,56 @@ impl Session {
                 frame,
             } => self.sample_action(tx, op, action, time, frame),
             Command::DeleteAction { action } => self.delete_action(tx, op, action),
+            Command::ConstraintAdd {
+                object,
+                skeleton,
+                joint,
+                constraint,
+                name,
+                index,
+            } => self.constraint_add(tx, op, object, skeleton, joint, constraint, name, index),
+            Command::ConstraintSet {
+                object,
+                skeleton,
+                name,
+                set,
+                rename,
+                index,
+            } => self.constraint_set(tx, op, object, skeleton, name, set, rename, index),
+            Command::ConstraintRemove {
+                object,
+                skeleton,
+                name,
+                all,
+            } => self.constraint_remove(tx, op, object, skeleton, name, all.unwrap_or(false)),
+            Command::ConstraintBake {
+                object,
+                skeleton,
+                action,
+                from,
+                start,
+                end,
+                step,
+                fps,
+                remove,
+            } => self.constraint_bake(
+                tx,
+                op,
+                object,
+                skeleton,
+                action,
+                from,
+                start,
+                end,
+                step,
+                fps,
+                remove.unwrap_or(false),
+            ),
             c @ (Command::WeightsNormalize { .. }
             | Command::WeightsLimit { .. }
             | Command::WeightsClean { .. }
+            | Command::WeightsAdjust { .. }
+            | Command::WeightsMirror { .. }
             | Command::WeightsSmooth { .. }
             | Command::VertexGroupAdd { .. }
             | Command::VertexGroupRename { .. }
@@ -5227,6 +5294,19 @@ impl Session {
         for i in idx {
             let o = &self.objects[i];
             let node = has(QueryItem::Transform).then(|| self.node_info(i));
+            if let Some(c) = &o.curve {
+                rows.push(SceneRow {
+                    name: o.name.clone(),
+                    node,
+                    splines: Some(c.splines.len()),
+                    hidden: o.hidden,
+                    bbox: has(QueryItem::Bbox)
+                        .then(|| curve_cmd::curve_info(c).1.map(|b| [b.min, b.max]))
+                        .flatten(),
+                    ..Default::default()
+                });
+                continue;
+            }
             if let Some(h) = &o.hair {
                 rows.push(SceneRow {
                     name: o.name.clone(),
@@ -5331,6 +5411,38 @@ impl Session {
             Some(n) => Some(self.require(n)?),
             None => None,
         };
+        if let Some(c) = idx.and_then(|i| self.objects[i].curve.as_ref()) {
+            // A curve object has splines, not faces.
+            if let Some(bad) = include
+                .iter()
+                .find(|i| !matches!(i, QueryItem::Counts | QueryItem::Bbox | QueryItem::Selection | QueryItem::Transform))
+            {
+                let name = serde_json::to_value(bad).unwrap_or(Value::Null);
+                return Err(CommandError::invalid_with(
+                    "include",
+                    format!("{} is a curve object; {name} applies to meshes", object.unwrap_or_default()),
+                    "counts, bbox (a curve object reports its splines)",
+                    "drop include to get the curve summary; curve_to_mesh makes a mesh",
+                ));
+            }
+            let i = idx.expect("curve object");
+            let node = include.contains(&QueryItem::Transform).then(|| self.node_info(i));
+            if self.objects[i].hidden || node.is_some() {
+                res.query = Some(QueryOutput {
+                    hidden: self.objects[i].hidden,
+                    node,
+                    ..Default::default()
+                });
+            }
+            let (info, bbox) = curve_cmd::curve_info(c);
+            res.object = object;
+            res.curve = Some(info);
+            res.stats = Some(Stats {
+                bbox: bbox.map(bbox_info),
+                ..Default::default()
+            });
+            return Ok(res);
+        }
         if let Some(h) = idx.and_then(|i| self.objects[i].hair.as_ref()) {
             // A hair object has strands, not faces: its summary and box.
             if let Some(bad) = include
@@ -5402,6 +5514,7 @@ impl Session {
                             skeleton: o.skeleton.clone(),
                             selected: o.selection.ids.len(),
                             strands: o.hair.as_ref().map(|h| h.curves.len()),
+                            splines: o.curve.as_ref().map(|c| c.splines.len()),
                             hidden: o.hidden,
                             kind: Some(o.content().kind()).filter(|k| *k != "mesh"),
                             parent: o.node().and_then(|n| n.parent.clone()),
@@ -5455,6 +5568,7 @@ impl Session {
                 QueryItem::Bbox => {
                     (q.bbox, q.cage_bbox) = object_bboxes(o);
                     q.pose = self.pose_info(o);
+                    q.constraints = self.constraints_info(o);
                     q.shape_keys = self.shape_keys_info(o);
                     res.warnings.extend(self.pose_unshown_warning(o));
                 }
@@ -5717,7 +5831,17 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Screw { object, .. } => Some(object),
         Command::Pose {
             object, skeleton, ..
+        }
+        | Command::ConstraintAdd {
+            object, skeleton, ..
+        }
+        | Command::ConstraintSet {
+            object, skeleton, ..
+        }
+        | Command::ConstraintRemove {
+            object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
+        Command::ConstraintBake { action, .. } => Some(action),
         Command::ShapeKeyAdd { object, .. }
         | Command::ShapeKeySet { object, .. }
         | Command::ShapeKeyApply { object, .. }
@@ -5726,6 +5850,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::WeightsNormalize { object, .. }
         | Command::WeightsLimit { object, .. }
         | Command::WeightsClean { object, .. }
+        | Command::WeightsAdjust { object, .. }
+        | Command::WeightsMirror { object, .. }
         | Command::WeightsSmooth { object, .. }
         | Command::VertexGroupAdd { object, .. }
         | Command::VertexGroupRename { object, .. }
@@ -5753,7 +5879,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Thread { name, .. }
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
+        | Command::CurveCreate { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
+        Command::CurveToMesh { name, object, .. } => name.as_deref().or(Some(object)),
+        Command::CurveEdit { object, .. } => Some(object),
         Command::HairGenerate { name, object, .. }
         | Command::HairInterpolate { name, object, .. }
         | Command::HairCards { name, object, .. }
