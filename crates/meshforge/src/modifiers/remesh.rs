@@ -104,7 +104,12 @@ impl DecimateParams {
                 return Err(("error", "must be a finite number >= 0".into()))
             }
             (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_)) => {}
-            _ => return Err(("ratio", "give exactly one of ratio, triangles, error".into())),
+            _ => {
+                return Err((
+                    "ratio",
+                    "give exactly one of ratio, triangles, error".into(),
+                ))
+            }
         }
         if let Some(a) = self.feature_angle {
             if !(0.0..=180.0).contains(&a) {
@@ -134,7 +139,8 @@ pub(super) fn remesh_stage(
     p.validate().map_err(|(f, r)| format!("{f}: {r}"))?;
     let mut out = ModifierOutput::default();
     if input.num_faces() == 0 {
-        out.warnings.push("the mesh has no faces; nothing to remesh".into());
+        out.warnings
+            .push("the mesh has no faces; nothing to remesh".into());
         return Ok((None, out));
     }
     let mut o = VoxelRemeshOptions::new(p.voxel_size);
@@ -176,7 +182,8 @@ pub(super) fn decimate_stage(p: &DecimateParams, m: &mut Mesh) -> Result<Modifie
     use crate::ops::{decimate, DecimateOptions, DecimateTarget};
     let mut out = ModifierOutput::default();
     if m.num_faces() == 0 {
-        out.warnings.push("the mesh has no faces; nothing to decimate".into());
+        out.warnings
+            .push("the mesh has no faces; nothing to decimate".into());
         return Ok(out);
     }
     let target = match (p.ratio, p.triangles, p.error) {

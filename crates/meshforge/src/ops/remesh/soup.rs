@@ -157,7 +157,10 @@ impl Soup {
                 j += 1;
             }
             if k.0 != k.1 {
-                let fwd = order[i..j].iter().filter(|&&e| edges[e as usize].0 == k.0).count();
+                let fwd = order[i..j]
+                    .iter()
+                    .filter(|&&e| edges[e as usize].0 == k.0)
+                    .count();
                 let bwd = j - i - fwd;
                 let mut left = fwd.abs_diff(bwd);
                 for &e in &order[i..j] {

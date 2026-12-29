@@ -63,7 +63,9 @@ fn a_remesh_stays_within_its_estimate() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ball = Mesh::ico_sphere(1.0, 4);
     // Thirty shells in each other: crossings without faces.
-    let shells: Vec<Mesh> = (0..30).map(|i| Mesh::ico_sphere(1.0 - 0.01 * i as f32, 3)).collect();
+    let shells: Vec<Mesh> = (0..30)
+        .map(|i| Mesh::ico_sphere(1.0 - 0.01 * i as f32, 3))
+        .collect();
     let shells = join_meshes(&shells.iter().collect::<Vec<_>>()).unwrap();
     // Two specks far apart: grid lines without faces.
     let speck = Mesh::cube(0.05);
@@ -71,9 +73,13 @@ fn a_remesh_stays_within_its_estimate() {
     let mut layers = ball.clone();
     for k in 0..4 {
         let v = vec![[0.0f32; 3]; layers.vertex_slots()];
-        layers.set_attr(AttrDomain::Vertex, &format!("v{k}"), AttrData::Vec3(v)).unwrap();
+        layers
+            .set_attr(AttrDomain::Vertex, &format!("v{k}"), AttrData::Vec3(v))
+            .unwrap();
         let c = vec![[0.0f32; 4]; layers.halfedge_slots()];
-        layers.set_attr(AttrDomain::Corner, &format!("color{k}"), AttrData::Vec4(c)).unwrap();
+        layers
+            .set_attr(AttrDomain::Corner, &format!("color{k}"), AttrData::Vec4(c))
+            .unwrap();
     }
     let dense = Mesh::ico_sphere(1.0, 7);
     type Set = fn(&mut VoxelRemeshOptions);
@@ -134,7 +140,9 @@ fn a_remesh_stays_within_its_estimate() {
 fn a_skin_stays_within_its_estimate() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     // A long tube, a comb of joints, single points, and long cut tubes.
-    let line = |n: u32, step: f32| -> Vec<[f32; 3]> { (0..n).map(|i| [step * i as f32, 0.0, 0.0]).collect() };
+    let line = |n: u32, step: f32| -> Vec<[f32; 3]> {
+        (0..n).map(|i| [step * i as f32, 0.0, 0.0]).collect()
+    };
     let mut comb = line(2000, 1.0);
     let mut edges: Vec<[u32; 2]> = (1..2000).map(|i| [i - 1, i]).collect();
     for i in 0..2000u32 {
@@ -150,7 +158,12 @@ fn a_skin_stays_within_its_estimate() {
         ("cuts", line(200, 1.0), None, 0.002),
     ] {
         for armature in [false, true] {
-            let p = SkinParams { points: points.clone(), edges: edges.clone(), radius, ..Default::default() };
+            let p = SkinParams {
+                points: points.clone(),
+                edges: edges.clone(),
+                radius,
+                ..Default::default()
+            };
             let faces = predict_skin_faces(&p);
             let (o, used) = peak(|| skin_mesh(&p, armature).unwrap());
             println!(
@@ -162,7 +175,11 @@ fn a_skin_stays_within_its_estimate() {
         }
     }
     // The most a skeleton can ask for is refused before it is built.
-    let p = SkinParams { points: line(16_384, 1.0), radius: 1e-4, ..Default::default() };
+    let p = SkinParams {
+        points: line(16_384, 1.0),
+        radius: 1e-4,
+        ..Default::default()
+    };
     let (e, used) = peak(|| skin_mesh(&p, true).unwrap_err());
     assert!(e.reason.contains("MiB"), "{e}");
     assert!(used < 20_000_000, "{used} to refuse");

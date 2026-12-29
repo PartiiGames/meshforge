@@ -267,7 +267,13 @@ pub fn predict_voxel_faces(mesh: &Mesh, voxel_size: f32) -> u64 {
 /// size `v`.
 fn faces_at(s: [f64; 3], size: [f64; 3], v: f64) -> f64 {
     // Node layers per length along each axis.
-    let per = size.map(|l| if l > 0.0 { (soup::fit(l, v).0 as f64 + 1.0) / l } else { 0.0 });
+    let per = size.map(|l| {
+        if l > 0.0 {
+            (soup::fit(l, v).0 as f64 + 1.0) / l
+        } else {
+            0.0
+        }
+    });
     s[0] * per[1] * per[2] + s[1] * per[0] * per[2] + s[2] * per[0] * per[1]
 }
 
@@ -343,7 +349,9 @@ pub fn voxel_remesh(
     let cells = cells::Cells::find(&s, &rz);
     let nq = cells.quads();
     if nq == 0 {
-        return Err(VoxelRemeshError::Empty { open_loops: s.loops });
+        return Err(VoxelRemeshError::Empty {
+            open_loops: s.loops,
+        });
     }
     if let Some(limit) = opts.max_faces {
         if nq > limit {
@@ -356,7 +364,10 @@ pub fn voxel_remesh(
     }
     // The faces are counted now: walls inside other parts are gone.
     let hits = (rx.len() + ry.len() + rz.len()) as f64;
-    check_memory(nq as f64 * face_memory(mesh, opts) + grid_memory(&s, hits, opts), opts)?;
+    check_memory(
+        nq as f64 * face_memory(mesh, opts) + grid_memory(&s, hits, opts),
+        opts,
+    )?;
     let mut surf = cells.surface(&s, [&rx, &ry, &rz]);
     drop((cells, rx, ry, rz));
     let mut bary = if opts.project {
@@ -420,7 +431,10 @@ fn check_memory(bytes: f64, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemesh
         return Err(VoxelRemeshError::TooMuchMemory {
             bytes: bytes as u64,
             limit: opts.max_memory,
-            voxel_size: round_up(opts.voxel_size as f64, (bytes / opts.max_memory as f64).sqrt()),
+            voxel_size: round_up(
+                opts.voxel_size as f64,
+                (bytes / opts.max_memory as f64).sqrt(),
+            ),
         });
     }
     Ok(())
@@ -526,7 +540,9 @@ fn carry_layers(m: &Mesh, s: &Soup, surf: &cells::Surface, bary: &[[f32; 3]], ou
     };
     let face = |q: usize| match surf.quad_tri[q] {
         NO_TRI => NONE,
-        t => m.face(source(t, [1.0, 0.0, 0.0])[0].0).map_or(NONE, |f| f.0),
+        t => m
+            .face(source(t, [1.0, 0.0, 0.0])[0].0)
+            .map_or(NONE, |f| f.0),
     };
     carry::layers(m, out, vertex, face);
 }
@@ -552,7 +568,11 @@ const HAS_BVH: bool = cfg!(any(
 ))]
 fn project(s: &Soup, m: &Mesh, surf: &mut cells::Surface) -> Vec<[f32; 3]> {
     let mut pts = m.pos.clone();
-    pts.extend(s.q[m.pos.len()..].iter().map(|q| s.point(q.map(|x| x as f64))));
+    pts.extend(
+        s.q[m.pos.len()..]
+            .iter()
+            .map(|q| s.point(q.map(|x| x as f64))),
+    );
     let bvh = crate::weights::bvh::Bvh::new(&pts, &s.tris);
     let reach = (1.5 * s.h.iter().fold(0.0f64, |x, &h| h.max(x))) as f32;
     let (pos, tri) = (&surf.pos, &surf.vert_tri);
@@ -560,7 +580,11 @@ fn project(s: &Soup, m: &Mesh, surf: &mut cells::Surface) -> Vec<[f32; 3]> {
         match bvh.closest_point(pos[i], reach * reach) {
             Some(h) => (h.point, h.tri, h.bary),
             None if tri[i] == NO_TRI => (pos[i], NO_TRI, [1.0, 0.0, 0.0]),
-            None => (pos[i], tri[i], nearest_bary(pos[i], tri_points(s, m, tri[i]))),
+            None => (
+                pos[i],
+                tri[i],
+                nearest_bary(pos[i], tri_points(s, m, tri[i])),
+            ),
         }
     });
     let mut bary = Vec::with_capacity(hits.len());

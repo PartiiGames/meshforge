@@ -168,14 +168,19 @@ impl SkinParams {
     pub fn validate(&self) -> Result<(), SkinMeshError> {
         let n = self.points.len();
         if n == 0 || n > MAX_SKIN_POINTS {
-            return Err(err("points", format!("needs 1..={MAX_SKIN_POINTS} points, got {n}")));
+            return Err(err(
+                "points",
+                format!("needs 1..={MAX_SKIN_POINTS} points, got {n}"),
+            ));
         }
-        if let Some(i) = self
-            .points
-            .iter()
-            .position(|p| !p.iter().all(|c| c.is_finite() && c.abs() <= crate::MAX_COORDINATE))
-        {
-            return Err(err("points", format!("point {i} is not finite or beyond 1e9")));
+        if let Some(i) = self.points.iter().position(|p| {
+            !p.iter()
+                .all(|c| c.is_finite() && c.abs() <= crate::MAX_COORDINATE)
+        }) {
+            return Err(err(
+                "points",
+                format!("point {i} is not finite or beyond 1e9"),
+            ));
         }
         let good = |r: f32| r.is_finite() && r > 0.0 && r <= crate::MAX_COORDINATE;
         if !good(self.radius) {
@@ -183,22 +188,38 @@ impl SkinParams {
         }
         if let Some(r) = &self.radii {
             if r.len() != n {
-                return Err(err("radii", format!("needs one radius per point ({n}), got {}", r.len())));
+                return Err(err(
+                    "radii",
+                    format!("needs one radius per point ({n}), got {}", r.len()),
+                ));
             }
             if let Some(i) = r.iter().position(|&r| !good(r)) {
-                return Err(err("radii", format!("radius {i} must be a finite number > 0")));
+                return Err(err(
+                    "radii",
+                    format!("radius {i} must be a finite number > 0"),
+                ));
             }
         }
         let edges = self.edge_list();
         if edges.len() > MAX_SKIN_EDGES {
-            return Err(err("edges", format!("at most {MAX_SKIN_EDGES} edges, got {}", edges.len())));
+            return Err(err(
+                "edges",
+                format!("at most {MAX_SKIN_EDGES} edges, got {}", edges.len()),
+            ));
         }
-        let field = if self.edges.is_some() { "edges" } else { "points" };
+        let field = if self.edges.is_some() {
+            "edges"
+        } else {
+            "points"
+        };
         let mut seen = HashSet::new();
         let mut near: Vec<Vec<(u32, Vec3)>> = vec![Vec::new(); n];
         for (i, &[a, b]) in edges.iter().enumerate() {
             if a as usize >= n || b as usize >= n {
-                return Err(err(field, format!("edge {i} [{a},{b}] names a point that does not exist ({n} points)")));
+                return Err(err(
+                    field,
+                    format!("edge {i} [{a},{b}] names a point that does not exist ({n} points)"),
+                ));
             }
             if a == b {
                 return Err(err(field, format!("edge {i} joins point {a} to itself")));
@@ -208,7 +229,10 @@ impl SkinParams {
             }
             let d = normalize(sub(self.points[b as usize], self.points[a as usize]));
             if d == [0.0; 3] {
-                return Err(err(field, format!("edge {i}: points {a} and {b} are at the same place")));
+                return Err(err(
+                    field,
+                    format!("edge {i}: points {a} and {b} are at the same place"),
+                ));
             }
             near[a as usize].push((b, d));
             near[b as usize].push((a, scale(d, -1.0)));
@@ -358,7 +382,10 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
             let i = order[at] as usize;
             at += 1;
             // The direction the reference comes in along, and the vector.
-            let (din, uin) = match ends[i].iter().find(|e| parent[i] != u32::MAX && e.1 == parent[i]) {
+            let (din, uin) = match ends[i]
+                .iter()
+                .find(|e| parent[i] != u32::MAX && e.1 == parent[i])
+            {
                 Some(&(e, _, d)) => (scale(d, -1.0), across[e]),
                 None => match ends[i].first() {
                     Some(&(_, _, d)) => {
@@ -451,7 +478,9 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
             }
             _ => {
                 let first = b.ends.len();
-                if joint(p, &mut b, i, &ends, &across, &edges, own, shared, &mut rings)? {
+                if joint(
+                    p, &mut b, i, &ends, &across, &edges, own, shared, &mut rings,
+                )? {
                     narrowed.push(i);
                 }
                 hull_faces.extend((first..b.ends.len()).map(|f| FaceId(f as u32 - 1)));
@@ -612,7 +641,11 @@ fn joint(
     let mut pts: Vec<Point3> = Vec::with_capacity(4 * here.len());
     let mut ids: Vec<u32> = Vec::with_capacity(4 * here.len());
     for &(e, o, d) in here {
-        let w = if o == p_parent(shared, own) { shared } else { own };
+        let w = if o == p_parent(shared, own) {
+            shared
+        } else {
+            own
+        };
         let q = b.ring(add(c, scale(d, far)), corners(d, across[e], width), w);
         for v in q {
             // Relative to the joint, so far-off skeletons keep precision.
@@ -623,7 +656,10 @@ fn joint(
         rings[e][end] = about_edge(q, end);
     }
     let hull = super::convex_hull(&pts).map_err(|e| {
-        err("points", format!("the joint at point {i} could not be closed: {e}"))
+        err(
+            "points",
+            format!("the joint at point {i} could not be closed: {e}"),
+        )
     })?;
     if hull.hull_vertices.len() != pts.len() {
         return Err(err(

@@ -29,7 +29,11 @@ fn build(p: &SkinParams) -> SkinMeshOutput {
 
 #[test]
 fn a_straight_tube() {
-    let o = build(&params(vec![[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], None, 0.25));
+    let o = build(&params(
+        vec![[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]],
+        None,
+        0.25,
+    ));
     assert_eq!(o.mesh.num_faces(), 4 * 4 + 2);
     assert!(o.narrowed.is_empty());
     // A box 0.5 x 0.5, 2 long: it ends at the points, as in Blender.
@@ -89,7 +93,12 @@ fn joints_are_clean_at_any_angle() {
 fn axis_aligned_joints() {
     for dirs in [
         vec![[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        vec![[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]],
+        vec![
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ],
         vec![
             [1.0, 0.0, 0.0],
             [-1.0, 0.0, 0.0],
@@ -105,8 +114,16 @@ fn axis_aligned_joints() {
         let o = build(&params(pts, Some((1..=k).map(|i| [0, i]).collect()), 0.1));
         assert_eq!(o.mesh.euler_characteristic(), 2);
         assert!(o.narrowed.is_empty());
-        let quads = o.mesh.faces().filter(|&f| o.mesh.face_degree(f) == 4).count();
-        assert!(quads * 10 >= o.mesh.num_faces() * 6, "{quads} of {}", o.mesh.num_faces());
+        let quads = o
+            .mesh
+            .faces()
+            .filter(|&f| o.mesh.face_degree(f) == 4)
+            .count();
+        assert!(
+            quads * 10 >= o.mesh.num_faces() * 6,
+            "{quads} of {}",
+            o.mesh.num_faces()
+        );
     }
 }
 
@@ -122,7 +139,13 @@ fn short_edges_narrow_the_joint() {
 
 #[test]
 fn refuses_bad_skeletons() {
-    let p = |e: Vec<[u32; 2]>| params(vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], Some(e), 0.1);
+    let p = |e: Vec<[u32; 2]>| {
+        params(
+            vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            Some(e),
+            0.1,
+        )
+    };
     let bad = |p: SkinParams, field: &str, has: &str| {
         let e = skin_mesh(&p, false).unwrap_err();
         assert_eq!(e.field, field, "{e}");
@@ -151,7 +174,11 @@ fn one_face_per_side_without_even() {
     assert_eq!(o.mesh.num_faces() as u64, 4 * (45 + 21) + 2);
     // Weights: along an edge its parent's joint alone.
     let w = o.mesh.skin_weights().unwrap();
-    let v = o.mesh.vertices().find(|&v| (o.mesh.position(v)[2] - 5.0).abs() < 0.11).unwrap();
+    let v = o
+        .mesh
+        .vertices()
+        .find(|&v| (o.mesh.position(v)[2] - 5.0).abs() < 0.11)
+        .unwrap();
     assert_eq!(w.get(v.index()).len(), 1);
     assert_eq!(w.get(v.index())[0].bone, 0);
 }

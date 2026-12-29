@@ -52,7 +52,11 @@ fn add3(a: u64, b: u64, c: u64) -> (u64, u64) {
 #[inline]
 fn around(row: &[u64], w: usize) -> [u64; 3] {
     let below = if w > 0 { row[w - 1] >> 63 } else { 0 };
-    let above = if w + 1 < row.len() { row[w + 1] << 63 } else { 0 };
+    let above = if w + 1 < row.len() {
+        row[w + 1] << 63
+    } else {
+        0
+    };
     [(row[w] << 1) | below, row[w], (row[w] >> 1) | above]
 }
 
@@ -92,9 +96,7 @@ fn flips(near: &[[[u64; 3]; 3]; 3]) -> u64 {
         | (!n4 & n3 & n2 & n1 & n0 & (f2 | (f1 & f0)))
         | (f2 & (f1 | f0));
     // Inside: 9..=11 of 27, itself included, or 12.
-    let cut = (!n4 & n3 & !n2 & (n1 | n0))
-        | (!n4 & n3 & n2 & !n1 & !n0 & !f2)
-        | (!f2 & !f1);
+    let cut = (!n4 & n3 & !n2 & (n1 | n0)) | (!n4 & n3 & n2 & !n1 & !n0 & !f2) | (!f2 & !f1);
     (!me & fill) | (me & cut)
 }
 
@@ -147,7 +149,11 @@ impl<'a> Even<'a> {
             for w in (lo as usize).saturating_sub(1) / 64..=(hi as usize / 64).min(words - 1) {
                 let (mut all, mut any) = (!0u64, 0u64);
                 for y in [y.wrapping_sub(1), y, y + 1] {
-                    let r = if y < ny { around(&s.bits[y * words..(y + 1) * words], w) } else { [0; 3] };
+                    let r = if y < ny {
+                        around(&s.bits[y * words..(y + 1) * words], w)
+                    } else {
+                        [0; 3]
+                    };
                     all &= r[0] & r[1] & r[2];
                     any |= r[0] | r[1] | r[2];
                 }

@@ -47,7 +47,10 @@ fn cube_keeps_its_volume_and_place() {
     assert!((v - 1.0).abs() < 1e-3, "{v}");
     let b = o.bounding_box().unwrap();
     for a in 0..3 {
-        assert!((b.min[a] + 0.5).abs() < 1e-4 && (b.max[a] - 0.5).abs() < 1e-4, "{b:?}");
+        assert!(
+            (b.min[a] + 0.5).abs() < 1e-4 && (b.max[a] - 0.5).abs() < 1e-4,
+            "{b:?}"
+        );
     }
     // 11 layers of nodes a side: sharp edges and corners.
     assert_eq!(o.num_faces(), 726);
@@ -158,15 +161,23 @@ fn layers_follow_the_surface() {
     let from: Vec<[f32; 4]> = (0..m.halfedge_slots())
         .map(|h| col[m.from_vertex(HalfEdgeId(h as u32)).index()])
         .collect();
-    m.set_attr(AttrDomain::Corner, "color1", AttrData::Vec4(from)).unwrap();
+    m.set_attr(AttrDomain::Corner, "color1", AttrData::Vec4(from))
+        .unwrap();
     m.add_attr(AttrDomain::Corner, UV0, crate::AttrKind::Vec2);
     let mat: Vec<i32> = (0..m.face_slots() as i32).collect();
-    m.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(mat)).unwrap();
+    m.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(mat))
+        .unwrap();
     let mut w = SkinWeights::new(0);
     for c in &col {
         w.push(&[
-            Influence { bone: 3, weight: c[0] },
-            Influence { bone: 5, weight: 1.0 - c[0] },
+            Influence {
+                bone: 3,
+                weight: c[0],
+            },
+            Influence {
+                bone: 5,
+                weight: 1.0 - c[0],
+            },
         ])
         .unwrap();
     }
@@ -178,26 +189,48 @@ fn layers_follow_the_surface() {
         closed(&o);
         assert_eq!(r.dropped_uvs, 1);
         assert!(o.attr(AttrDomain::Corner, UV0).is_none());
-        let vc = o.attr(AttrDomain::Vertex, COLOR0).unwrap().as_vec4().unwrap();
-        let cc = o.attr(AttrDomain::Corner, "color1").unwrap().as_vec4().unwrap();
+        let vc = o
+            .attr(AttrDomain::Vertex, COLOR0)
+            .unwrap()
+            .as_vec4()
+            .unwrap();
+        let cc = o
+            .attr(AttrDomain::Corner, "color1")
+            .unwrap()
+            .as_vec4()
+            .unwrap();
         let sw = o.skin_weights().unwrap();
         for v in o.vertices() {
             let want = (o.position(v)[0] + 1.0) / 2.0;
             // Corner-cutting vertices read the nearest surface point.
-            assert!((vc[v.index()][0] - want).abs() < 0.05, "{:?} {want}", vc[v.index()]);
+            assert!(
+                (vc[v.index()][0] - want).abs() < 0.05,
+                "{:?} {want}",
+                vc[v.index()]
+            );
             let h = o.vertex_halfedge(v).unwrap();
             assert_eq!(cc[h.index()], vc[v.index()]);
             let s: f32 = sw.get(v.index()).iter().map(|i| i.weight).sum();
             assert!((s - 1.0).abs() < 1e-5);
-            let b3 = sw.get(v.index()).iter().find(|i| i.bone == 3).map_or(0.0, |i| i.weight);
+            let b3 = sw
+                .get(v.index())
+                .iter()
+                .find(|i| i.bone == 3)
+                .map_or(0.0, |i| i.weight);
             assert!((b3 - want).abs() < 0.05);
         }
         // Quads in the middle of a side keep that side's material.
-        let mats = o.attr(AttrDomain::Face, MATERIAL).unwrap().as_i32().unwrap();
+        let mats = o
+            .attr(AttrDomain::Face, MATERIAL)
+            .unwrap()
+            .as_i32()
+            .unwrap();
         let mut seen = 0;
         for f in o.faces() {
             let c = o.face_centroid(f);
-            let k = (0..3).max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs())).unwrap();
+            let k = (0..3)
+                .max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs()))
+                .unwrap();
             if (0..3).any(|a| a != k && c[a].abs() > 0.8) {
                 continue;
             }
@@ -235,7 +268,11 @@ fn adaptivity_simplifies_flat_sides() {
     o.adaptivity = 0.2;
     let (few, _) = voxel_remesh(&m, &o).unwrap();
     closed(&few);
-    assert!(few.num_faces() * 3 < even.num_faces(), "{}", few.num_faces());
+    assert!(
+        few.num_faces() * 3 < even.num_faces(),
+        "{}",
+        few.num_faces()
+    );
     let v = signed_volume(&few);
     assert!((v - 1.0).abs() < 0.06, "{v}");
 }
@@ -249,12 +286,24 @@ fn limits_and_bad_options() {
         voxel_remesh(&m, &o).map(|x| x.0.num_faces())
     };
     for v in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-        assert!(matches!(run(&|o| o.voxel_size = v), Err(VoxelRemeshError::BadVoxelSize(_))));
+        assert!(matches!(
+            run(&|o| o.voxel_size = v),
+            Err(VoxelRemeshError::BadVoxelSize(_))
+        ));
     }
-    assert!(matches!(run(&|o| o.adaptivity = 1.5), Err(VoxelRemeshError::BadAdaptivity(_))));
-    assert_eq!(voxel_remesh(&Mesh::new(), &VoxelRemeshOptions::new(1.0)), Err(VoxelRemeshError::NoFaces));
+    assert!(matches!(
+        run(&|o| o.adaptivity = 1.5),
+        Err(VoxelRemeshError::BadAdaptivity(_))
+    ));
+    assert_eq!(
+        voxel_remesh(&Mesh::new(), &VoxelRemeshOptions::new(1.0)),
+        Err(VoxelRemeshError::NoFaces)
+    );
     // Over the face limit: the size it suggests fits.
-    let Err(VoxelRemeshError::TooManyFaces { faces, voxel_size, .. }) = run(&|o| o.max_faces = Some(100)) else {
+    let Err(VoxelRemeshError::TooManyFaces {
+        faces, voxel_size, ..
+    }) = run(&|o| o.max_faces = Some(100))
+    else {
         panic!("not refused");
     };
     assert_eq!(faces, 726);
@@ -265,7 +314,10 @@ fn limits_and_bad_options() {
     assert!(n.is_ok(), "{voxel_size}: {n:?}");
     // Memory, then the grid's length.
     let e = run(&|o| o.voxel_size = 0.0004).unwrap_err();
-    let VoxelRemeshError::TooMuchMemory { bytes, voxel_size, .. } = e else {
+    let VoxelRemeshError::TooMuchMemory {
+        bytes, voxel_size, ..
+    } = e
+    else {
         panic!("{e:?}");
     };
     assert!(bytes > DEFAULT_MEMORY && voxel_size > 0.0004);
@@ -311,7 +363,12 @@ fn hard_input_stays_manifold() {
             for _ in 0..4 {
                 p.push([c[0] + 0.3 * rnd(), c[1] + 0.3 * rnd(), c[2] + 0.3 * rnd()]);
             }
-            f.extend([[k, k + 2, k + 1], [k, k + 1, k + 3], [k + 1, k + 2, k + 3], [k + 2, k, k + 3]]);
+            f.extend([
+                [k, k + 2, k + 1],
+                [k, k + 1, k + 3],
+                [k + 1, k + 2, k + 3],
+                [k + 2, k, k + 3],
+            ]);
         }
         let m = Mesh::from_polygons(&p, &f).unwrap();
         remesh(&m, 0.05 + 0.002 * round as f32);
@@ -337,7 +394,10 @@ fn random_nodes_stay_manifold() {
                     s ^= s >> 7;
                     s ^= s << 17;
                     if s >> 33 & 1 == 1 {
-                        parts.push(moved(&cube, [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5]));
+                        parts.push(moved(
+                            &cube,
+                            [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5],
+                        ));
                     }
                 }
             }
@@ -355,4 +415,34 @@ fn far_from_the_origin() {
     let (o, _) = remesh(&m, 0.1);
     assert_eq!(o.euler_characteristic(), 2);
     assert_eq!(o.num_faces(), 726);
+}
+
+/// A bump one node high on a thick part is evened out; a rod as thin keeps
+/// its length, and so does a narrow gap.
+#[test]
+fn bumps_go_and_thin_parts_stay() {
+    let boxed = |size: [f32; 3], at: [f32; 3]| {
+        let mut m = Mesh::cube(1.0);
+        for p in m.positions_mut() {
+            for a in 0..3 {
+                p[a] = p[a] * size[a] + at[a];
+            }
+        }
+        m
+    };
+    let thick = boxed([1.0; 3], [0.0; 3]);
+    let top = |part: &Mesh| {
+        let m = join_meshes(&[&thick, part]).unwrap();
+        let (o, _) = remesh(&m, 0.1);
+        o.bounding_box().unwrap().size()[1]
+    };
+    let bump = top(&boxed([0.1, 0.12, 0.1], [0.05, 0.54, 0.05]));
+    assert!(bump < 1.05, "{bump}");
+    let rod = top(&boxed([0.1, 0.8, 0.1], [0.05, 0.8, 0.05]));
+    assert!((1.6..1.71).contains(&rod), "{rod}");
+    // Two thick boxes 1.5 voxels apart stay two shells.
+    let m = join_meshes(&[&thick, &boxed([1.0; 3], [1.15, 0.0, 0.0])]).unwrap();
+    let (o, _) = remesh(&m, 0.1);
+    let v = signed_volume(&o);
+    assert!((1.9..2.05).contains(&v), "{v}");
 }

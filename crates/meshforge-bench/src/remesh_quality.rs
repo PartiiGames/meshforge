@@ -80,7 +80,10 @@ pub fn remesh_case(
     for (what, worse) in [
         ("fewer quads", fb.quads - fm.quads > 0.02),
         ("fewer valence-4 vertices", fb.valence4 - fm.valence4 > 0.02),
-        ("corner angles further off", fm.angle_error > fb.angle_error + 1.0),
+        (
+            "corner angles further off",
+            fm.angle_error > fb.angle_error + 1.0,
+        ),
         ("longer faces", fm.aspect[0] > fb.aspect[0] * 1.05),
     ] {
         need(!worse, format!("{what} than Blender's"));

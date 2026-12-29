@@ -173,7 +173,14 @@ fn own_quads(mask: u8) -> u32 {
 }
 
 /// The inside bits of node slice `x`, into zeros: `words` words per y.
-pub(super) fn fill_slice(z: &Rays, x: usize, ny: usize, words: usize, bits: &mut [u64], range: &mut [(u32, u32)]) {
+pub(super) fn fill_slice(
+    z: &Rays,
+    x: usize,
+    ny: usize,
+    words: usize,
+    bits: &mut [u64],
+    range: &mut [(u32, u32)],
+) {
     for y in 0..ny {
         let row = &mut bits[y * words..(y + 1) * words];
         let (mut lo, mut hi) = (u32::MAX, 0u32);
@@ -413,7 +420,13 @@ impl Cells {
         }
     }
 
-    fn quads_of(&self, cols: std::ops::Range<usize>, rays: [&Rays; 3], quads: &mut [u32], hits: &mut [Hit]) {
+    fn quads_of(
+        &self,
+        cols: std::ops::Range<usize>,
+        rays: [&Rays; 3],
+        quads: &mut [u32],
+        hits: &mut [Hit],
+    ) {
         let mut n = 0;
         for k in cols {
             let (x, y) = (k / self.ncy, k % self.ncy);
@@ -425,7 +438,11 @@ impl Cells {
             // which has no crossed edges at corner 0.
             let mut left = self.cursor(k.checked_sub(self.ncy));
             let mut down = self.cursor(if y > 0 { Some(k - 1) } else { None });
-            let mut diag = self.cursor(if y > 0 { k.checked_sub(self.ncy + 1) } else { None });
+            let mut diag = self.cursor(if y > 0 {
+                k.checked_sub(self.ncy + 1)
+            } else {
+                None
+            });
             for i in a..b {
                 let c = self.cell[i];
                 let m = mask_of(c);
@@ -503,7 +520,11 @@ impl Cells {
                 self.cursor(Some(k)),
                 self.cursor(if last_x { None } else { Some(k + self.ncy) }),
                 self.cursor(if last_y { None } else { Some(k + 1) }),
-                self.cursor(if last_x || last_y { None } else { Some(k + self.ncy + 1) }),
+                self.cursor(if last_x || last_y {
+                    None
+                } else {
+                    Some(k + self.ncy + 1)
+                }),
             ];
             for i in a..b {
                 let c = self.cell[i];

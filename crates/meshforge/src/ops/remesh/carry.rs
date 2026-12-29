@@ -80,7 +80,10 @@ pub(crate) fn layers(
     };
     let corners = |i: usize| vertex(i).map(|(h, w)| (h.0, w));
     let names = |d: AttrDomain, keep: fn(&str) -> bool| -> Vec<String> {
-        m.attr_names(d).filter(|n| keep(n)).map(String::from).collect()
+        m.attr_names(d)
+            .filter(|n| keep(n))
+            .map(String::from)
+            .collect()
     };
     for n in names(AttrDomain::Vertex, carried_vertex) {
         if let Some(d) = m.attr(AttrDomain::Vertex, &n) {
@@ -136,8 +139,16 @@ pub(crate) fn layers(
 
 /// `n` values of layer `d`, each the blend `src(i)`; integer layers take
 /// the heaviest source.
-fn blend_layer(d: &AttrData, n: usize, src: impl Fn(usize) -> [(u32, f32); 3] + Sync + Send) -> AttrData {
-    fn mix<T: Lin>(v: &[T], n: usize, src: impl Fn(usize) -> [(u32, f32); 3] + Sync + Send) -> Vec<T> {
+fn blend_layer(
+    d: &AttrData,
+    n: usize,
+    src: impl Fn(usize) -> [(u32, f32); 3] + Sync + Send,
+) -> AttrData {
+    fn mix<T: Lin>(
+        v: &[T],
+        n: usize,
+        src: impl Fn(usize) -> [(u32, f32); 3] + Sync + Send,
+    ) -> Vec<T> {
         let mut out = vec![T::default(); n];
         fill(&mut out, |i| {
             let mut x = T::default();

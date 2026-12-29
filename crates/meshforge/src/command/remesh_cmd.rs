@@ -43,7 +43,11 @@ impl Session {
                 let mut o = VoxelRemeshOptions::new(voxel_size);
                 o.adaptivity = adaptivity.unwrap_or(0.0);
                 o.project = project.unwrap_or(false);
-                o.max_faces = Some(self.max_faces().min(usize::MAX as u64) as usize);
+                // What the session has left, or as many as the object has now.
+                let now = self.objects[idx].mesh.num_faces() as u64;
+                let left = (self.max_total_faces() + now).saturating_sub(self.total_faces());
+                let limit = self.max_faces().min(left.max(now));
+                o.max_faces = Some(limit.min(usize::MAX as u64) as usize);
                 self.run_edit(tx, op, idx, |m| {
                     let (new, r) = voxel_remesh(m, &o).map_err(|e| remesh_error(op, e))?;
                     let mut warnings = Vec::new();
@@ -125,7 +129,9 @@ fn remesh_error(op: &str, e: VoxelRemeshError) -> CommandError {
             limit: limit as u64,
             limit_kind: Some("object".into()),
             field: Some("voxel_size".into()),
-            hint: format!("use a voxel_size of at least {voxel_size}, or raise max_faces with set_limits"),
+            hint: format!(
+                "use a voxel_size of at least {voxel_size}, or raise max_faces with set_limits"
+            ),
         },
         e => match e.field() {
             Some(f) => {
