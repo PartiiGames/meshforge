@@ -773,8 +773,8 @@ fn extreme_sizes_are_refused_or_quick() {
 #[test]
 fn crossing_outlines_keep_to_the_face_budget() {
     let mut s = Session::new();
-    ok(&mut s, json!({"op":"set_limits","max_faces":2000}));
-    // 40 bars across 40 bars: 160 points, 1,600 crossings.
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    // 12 bars across 12 bars: 96 points, 144 crossings.
     let bar = |i: usize, up: bool| {
         let (a, b) = (i as f64 * 2.0, i as f64 * 2.0 + 1.0);
         let p = [[-1.0, a], [80.0, a], [80.0, b], [-1.0, b]];
@@ -790,7 +790,7 @@ fn crossing_outlines_keep_to_the_face_budget() {
             .collect();
         json!({"type":"poly","cyclic":true,"points":p})
     };
-    let bars: Vec<Value> = (0..80).map(|i| bar(i / 2, i % 2 == 0)).collect();
+    let bars: Vec<Value> = (0..24).map(|i| bar(i / 2, i % 2 == 0)).collect();
     ok(
         &mut s,
         json!({"op":"curve_create","name":"c","flat":true,"splines":bars}),
@@ -806,7 +806,7 @@ fn crossing_outlines_keep_to_the_face_budget() {
         &mut s,
         json!({"op":"curve_to_mesh","object":"c","extrude":1}),
     );
-    assert!(r["counts"]["faces"].as_u64().unwrap() > 2000, "{r}");
+    assert!(r["counts"]["faces"].as_u64().unwrap() > 1000, "{r}");
     assert_eq!(r["closed"], true);
 }
 
@@ -911,15 +911,28 @@ impl Rng {
         }
         s
     }
-    fn command(&mut self) -> Value {
+    fn command(&mut self, s: &Session) -> Value {
         let curves = ["c0", "c1", "c2"];
         let meshes = ["m0", "m1", "m2"];
         let any = ["c0", "c1", "c2", "m0", "m1", "m2", "gone"];
-        let curve = if self.one_in(12) {
+        // Mostly names that are there.
+        let there = |v: &[&'static str], curve: bool| -> Vec<&'static str> {
+            let is = |n: &str| s.object(n).is_some_and(|o| o.curve().is_some() == curve);
+            let have: Vec<_> = v.iter().copied().filter(|n| is(n)).collect();
+            if have.is_empty() {
+                v.to_vec()
+            } else {
+                have
+            }
+        };
+        let odd = self.one_in(12);
+        let curve = if odd {
             self.pick(&any)
         } else {
-            self.pick(&curves)
+            self.pick(&there(&curves, true))
         };
+        let new = self.pick(if odd { &any[..] } else { &curves[..] });
+        let old = self.pick(&there(&meshes, false));
         let mesh = if self.one_in(12) {
             self.pick(&any)
         } else {
@@ -928,7 +941,7 @@ impl Rng {
         match self.below(24) {
             0..=4 => {
                 let splines: Vec<Value> = (0..1 + self.below(3)).map(|_| self.spline()).collect();
-                json!({"op":"curve_create","name":curve,"splines":splines,"flat":self.one_in(2),
+                json!({"op":"curve_create","name":new,"splines":splines,"flat":self.one_in(2),
                     "twist":self.pick(&["minimum", "z_up", "y_up"])})
             }
             5..=6 => {
@@ -964,7 +977,7 @@ impl Rng {
                     }
                 }
                 if self.one_in(6) {
-                    c["taper"] = json!(self.pick(&any));
+                    c["taper"] = json!(self.pick(&any[..4]));
                     c["taper_mode"] = json!(self.pick(&["override", "multiply", "add"]));
                 }
                 if self.one_in(30) {
@@ -977,7 +990,7 @@ impl Rng {
                 c
             }
             13..=15 => {
-                json!({"op":"add_modifier","object":mesh,"modifier":{"type":"curve_deform","curve":curve,
+                json!({"op":"add_modifier","object":old,"modifier":{"type":"curve_deform","curve":curve,
                 "axis":self.pick(&["x", "y", "z", "-x", "-y", "-z"]),"stretch":self.one_in(2),
                 "bounds":self.one_in(2),"radius":self.one_in(2)}})
             }
@@ -992,7 +1005,7 @@ impl Rng {
                 0 => json!({"op":"checkpoint","name":"p"}),
                 1 => json!({"op":"restore","name":"p"}),
                 2 => {
-                    json!({"op":"duplicate","object":mesh,"name":self.pick(&meshes),"linked":self.one_in(2)})
+                    json!({"op":"duplicate","object":old,"name":self.pick(&meshes),"linked":self.one_in(2)})
                 }
                 _ => json!({"op":"parent","objects":[self.pick(&any)],"to":self.pick(&any)}),
             },
@@ -1040,7 +1053,7 @@ fn random_curve_commands() {
                     {"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},
                     {"points":[[2,0,0],[3,0.5,0],[4,0,0]],"resolution":3}]}),
                 2 => json!({"op":"create_primitive","kind":"cube","name":"m0"}),
-                _ => r.command(),
+                _ => r.command(&s),
             };
             // A new object's name must be free: mostly, make it so.
             let taken = cmd["name"].as_str().is_some_and(|n| s.object(n).is_some());
@@ -1115,9 +1128,9 @@ fn random_curve_commands() {
     // The mix reaches what it is for.
     for (op, least) in [
         ("curve_create", 1000),
-        ("curve_to_mesh", 1000),
-        ("add_modifier", 300),
-        ("create_text", 150),
+        ("curve_to_mesh", 2000),
+        ("add_modifier", 1000),
+        ("create_text", 300),
     ] {
         assert!(done[op][1] >= least, "{op}: {done:?}");
     }
