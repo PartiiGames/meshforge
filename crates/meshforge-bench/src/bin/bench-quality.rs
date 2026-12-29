@@ -2198,9 +2198,18 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         )?,
         "voxel_remesh" | "decimate_modifier" => {
             let inp = input(case, &mdir, root)?;
-            remesh_quality::remesh_case(Some(&inp), &b, &m, samples, &tol)?
+            remesh_quality::remesh_case(
+                Some(&inp),
+                &b,
+                &m,
+                samples,
+                &tol,
+                &case["count_tolerance"],
+            )?
         }
-        "skin" => remesh_quality::remesh_case(None, &b, &m, samples, &tol)?,
+        "skin" => {
+            remesh_quality::remesh_case(None, &b, &m, samples, &tol, &case["count_tolerance"])?
+        }
         "decimate" => {
             let g = geometry(&b, &m, samples)?;
             let inp = mesh(&input(case, &mdir, root)?)?;

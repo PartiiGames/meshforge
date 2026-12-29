@@ -21,13 +21,18 @@ For game code written against rc.1, the short upgrade guide is
   holes are closed (with a warning), a flat sheet is refused. Vertex
   colours, weights, shape keys, materials and tags carry over, UVs do not.
   Optional projection onto the old surface and adaptive simplification.
+  Against Blender 5.0.1: with projection it lies further from the input than
+  Blender's (largest distance 0.782 against 0.742% of the size) and has 3%
+  fewer faces; on fine grids over noise it has more faces (7% at 700,000).
 - **`skin_mesh`** and the `skin` modifier (`ops::skin_mesh`): square tubes
   with closed joints around a skeleton of points and edges, one radius per
   point; the op can also make the skeleton and the weights. X/Y radii and
-  branch smoothing are not supported.
+  branch smoothing are not supported. Joints are built by other rules than
+  Blender's, so face counts differ (10% fewer on the benchmark's creature).
 - **`decimate` modifier**: edge collapse as a live stage of the stack.
   Stacks with a `remesh` or `decimate` stage keep every stage within
-  `max_faces`, as stacks with a boolean do.
+  `max_faces`, as stacks with a boolean do. Its result lies further from the
+  input than Blender's (1.158 against 0.970% at a tenth of the faces).
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
