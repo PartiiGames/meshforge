@@ -1117,11 +1117,9 @@ impl Session {
         Ok(())
     }
 
-    /// Checks names, chains and loops of `list` on object `i`; warnings for
-    /// target objects that are gone.
+    /// Checks names, chains and loops of `list`, of which `list[at]` is new.
     fn check_constraints(
         &self,
-        i: usize,
         skel_name: &str,
         skel: &Skeleton,
         list: &[JointConstraint],
@@ -1247,7 +1245,7 @@ impl Session {
                 "constraint",
                 true,
             )?;
-            self.check_constraints(i, &skel_name, &skel, &list, at, "constraint")?;
+            self.check_constraints(&skel_name, &skel, &list, at, "constraint")?;
             lists.push(list);
         }
         let mut changed = Vec::new();
@@ -1352,7 +1350,7 @@ impl Session {
                     again,
                 )?;
             }
-            self.check_constraints(i, &skel_name, &skel, &list, at, "set")?;
+            self.check_constraints(&skel_name, &skel, &list, at, "set")?;
             lists.push((i, list));
         }
         if lists.is_empty() {

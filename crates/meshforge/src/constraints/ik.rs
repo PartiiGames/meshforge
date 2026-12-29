@@ -368,7 +368,8 @@ fn damped(c: &Chain, target: V3, tol: f64, total: f64, iterations: u32) -> (Vec<
                     on_line(d, len(d))
                 })
             {
-                sv.kick(&mut s, hinge_of(along, &s.w[0]), 0.25);
+                let hinge = hinge_of(along, &s.w[0]);
+                sv.kick(&mut s, hinge, 0.25);
                 kicks = 1;
             }
         }
