@@ -47,6 +47,9 @@ For game code written against rc.1, the short upgrade guide is
   Rust: `ModifierKind` has a new variant `CurveDeform`, `Operand` a new
   variant `Curve`, `Command` the three commands, and `Command::CreateText`
   the two fields: a `match` or literal that names them all needs them.
+  Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
+  x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
+  of the release check are now 19,300,000 and 7,350,000 bytes.
 - `Command::from_json(&serde_json::Value)` reads a command from JSON in
   memory without serde's buffered copy: the same values, refusals and error
   texts as `Deserialize`, which stays as it was. Only numbers differ, and only
