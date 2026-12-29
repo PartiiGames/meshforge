@@ -128,7 +128,7 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         let m = b.mark();
         b.lathe(&liq, seg, false, 0.0, 0.0, sx, sz);
         // Deeper towards the bottom.
-        b.shade_since(m, |q| 0.45 + 0.55 * ((q[1] - y0) / (level - y0)).sqrt());
+        b.shade_since(m, &|q| 0.45 + 0.55 * ((q[1] - y0) / (level - y0)).sqrt());
     }
     // A cord around the neck: three turns, tagged with the bottle.
     b.part(&["bottle"], LEATHER);
@@ -538,7 +538,7 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     // Lathes are built about +Y, then turned so +Y becomes +Z (the round
     // parts face front) and moved up to `yc`.
     let face_front = |b: &mut Builder, mark: usize, yc: f32| {
-        b.map_from(mark, |q| [q[0], yc - q[2], q[1]]);
+        b.map_from(mark, &|q| [q[0], yc - q[2], q[1]]);
     };
     let yc = match shape {
         AssetShape::Heater => 0.6 * h,
@@ -550,7 +550,7 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             let m = b.mark();
             // Boards upright: the disc's x turns up.
             b.plank_disc(0.94 * hy, 0.94 * hx, -hz + 0.1 * bt, -hz + bt, 5, seg);
-            b.map_from(m, |q| [q[2], yc + q[0], q[1]]);
+            b.map_from(m, &|q| [q[2], yc + q[0], q[1]]);
             b.part(&["rim"], METAL);
             let m = b.mark();
             let z1 = -hz + 1.3 * bt;

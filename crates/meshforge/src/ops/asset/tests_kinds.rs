@@ -99,7 +99,7 @@ fn new_kinds_parts_and_tags() {
     assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(
         names(Staircase),
-        (65, vec!["treads", "stringers", "posts", "handrails"])
+        (67, vec!["treads", "stringers", "posts", "handrails"])
     );
     assert_eq!(
         names(Bridge),
@@ -854,23 +854,52 @@ fn tree_and_rock_parts_follow_their_fields() {
     assert_eq!(e(Table, &|p| p.seed = Some(3)), "seed");
 }
 
+/// A hair more or less than the default size does not add or drop a part.
+#[test]
+fn staircase_parts_are_steady_about_the_default() {
+    let k = AssetKind::Staircase;
+    let parts = |far: bool, size: [f32; 3]| {
+        let p = AssetParams {
+            far,
+            size: Some(size),
+            ..AssetParams::default()
+        };
+        asset(k, &p).unwrap().shells
+    };
+    let size = k.default_size();
+    for (far, n) in [(false, 67), (true, 42)] {
+        assert_eq!(parts(far, size), n);
+        for by in [0.999, 0.999_999, 1.000_001, 1.001] {
+            assert_eq!(parts(far, size.map(|x| x * by)), n, "far {far}: all x {by}");
+            for i in 0..3 {
+                let mut s = size;
+                s[i] *= by;
+                assert_eq!(parts(far, s), n, "far {far}: axis {i} x {by}");
+            }
+        }
+    }
+}
+
 /// 64 seeds of every tree and rock variant at several sizes: closed,
 /// outward, no shared vertices, no zero-area faces, fills the size. Rock
 /// faces all face away from a point over the middle of their stone's foot, so
-/// none is folded over.
+/// none is folded over; far rocks too, from a quarter of the triangles.
 #[test]
 fn seeds_sweep_tree_and_rock() {
     use AssetKind::*;
     let mut failed = Vec::new();
     // Kind, shape, crowns, pieces.
     type Variant = (AssetKind, Option<AssetShape>, Option<u32>, Option<u32>);
-    let variants: [Variant; 8] = [
+    let variants: [Variant; 10] = [
         (Tree, None, None, None),
         (Tree, None, Some(8), None),
         (Tree, Some(AssetShape::Cone), Some(1), None),
         (Tree, Some(AssetShape::Cone), Some(8), None),
         (Tree, Some(AssetShape::Palm), Some(1), None),
         (Tree, Some(AssetShape::Palm), Some(8), None),
+        (Rock, None, None, Some(1)),
+        (Rock, None, None, Some(6)),
+        // These two far.
         (Rock, None, None, Some(1)),
         (Rock, None, None, Some(6)),
     ];
@@ -880,7 +909,8 @@ fn seeds_sweep_tree_and_rock() {
         Some([10_000.0, 5_000.0, 20.0]),
         Some([0.5, 10.0, 0.5]),
     ];
-    for (k, shape, crowns, pieces) in variants {
+    for (vi, (k, shape, crowns, pieces)) in variants.into_iter().enumerate() {
+        let far = vi >= 8;
         for seed in 0..64u32 {
             for (si, size) in sizes.iter().enumerate() {
                 let p = AssetParams {
@@ -890,14 +920,25 @@ fn seeds_sweep_tree_and_rock() {
                     seed: Some(seed),
                     size: *size,
                     textured: seed % 2 == 1,
+                    far,
                     ..AssetParams::default()
                 };
-                let tag = format!("{k:?} {shape:?} {crowns:?} {pieces:?} seed {seed} size#{si}");
+                let tag = format!(
+                    "{k:?} {shape:?} {crowns:?} {pieces:?} far {far} seed {seed} size#{si}"
+                );
                 let r = std::panic::catch_unwind(|| {
                     let o = asset(k, &p).unwrap();
                     check(&o);
                     no_zero_area_faces(&o, &tag);
                     fits(k, &p, &o);
+                    if far {
+                        let near = AssetParams {
+                            far: false,
+                            ..p.clone()
+                        };
+                        let most = (tris(&asset(k, &near).unwrap()) / 4).max(300);
+                        assert!(tris(&o) <= most, "{tag}: {} of {most}", tris(&o));
+                    }
                     if k == Rock {
                         let m = &o.mesh;
                         for s in m.shells() {

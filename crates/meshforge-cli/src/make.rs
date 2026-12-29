@@ -1541,6 +1541,9 @@ fn fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
     check::offer(&mut m.reply, &m.repairs, &after);
 }
 
+/// Said before the version for a distance is offered: it shows less.
+const SIMPLER: &str = "for the simpler version, meant for a distance, ";
+
 /// A kind takes fields, not commands, so its fixes say which field to
 /// change, or give the recipe with commands that repairs it. Every one was
 /// tried: the check it belongs to passes with it, and no other gets worse.
@@ -1566,27 +1569,25 @@ fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
             })
             .or_else(|| animal_fix(r, m, id, tries))
             .or_else(|| {
-                // Where simplifying does not get there, the one built simply,
+                let mut ways: Vec<(&str, Vec<Value>)> = Vec::new();
+                for (_, more) in m.repairs.iter().filter(|x| x.0 == *id) {
+                    ways.push(("", [&r.commands[..], more].concat()));
+                }
+                // Where that does not get there, the version for a distance,
                 // as it is and simplified.
-                let simple = far_command(r)
-                    .filter(|c| c["op"] == "asset" && *c != r.commands[0])
-                    .filter(|_| COSTS.contains(&&id[..]))
-                    .map(|c| vec![c]);
-                let fewer = simple.clone().and_then(|mut c| {
-                    let (o, n) = (visible(&m.session).pop()?, r.budget.triangles * 19 / 20);
-                    c.push(json!({"op": "decimate", "object": o, "triangles": n.max(4)}));
-                    Some(c).filter(|_| id == "triangles")
-                });
-                let commands = m
-                    .repairs
-                    .iter()
-                    .filter(|x| x.0 == *id)
-                    .map(|x| [&r.commands[..], &x.1].concat())
-                    .chain(simple)
-                    .chain(fewer)
-                    .find(|c| passes(c, goal))?;
+                let far = far_command(r).filter(|c| c["op"] == "asset" && *c != r.commands[0]);
+                if let Some(far) = far.filter(|_| COSTS.contains(&&id[..])) {
+                    ways.push((SIMPLER, vec![far.clone()]));
+                    let shown = visible(&m.session).pop().filter(|_| id == "triangles");
+                    if let Some(o) = shown {
+                        let n = (r.budget.triangles * 19 / 20).max(4);
+                        let fewer = json!({"op": "decimate", "object": o, "triangles": n});
+                        ways.push((SIMPLER, vec![far, fewer]));
+                    }
+                }
+                let (what, commands) = ways.into_iter().find(|(_, c)| passes(c, goal))?;
                 let recipe = json!({"name": r.name, "budget": r.budget_arg, "commands": commands});
-                Some(format!("no field of this kind changes this; send the model as commands: {recipe}"))
+                Some(format!("no field of this kind changes this; {what}send the model as commands: {recipe}"))
             })
             .unwrap_or_else(|| {
                 let words = words_of(&m.reply, id);
@@ -2741,6 +2742,37 @@ mod tests {
                 );
             }
             assert!(fix(&m, id).contains(says), "{}", fix(&m, id));
+        }
+    }
+
+    /// The version for a distance shows less, so a fix that offers it says so,
+    /// in the same words with `--agent`; one that only simplifies does not.
+    #[test]
+    fn a_fix_says_when_it_offers_the_simpler_version() {
+        let fix_of = |recipe: Value, agent: bool| {
+            let mut r = parse_for(recipe, false).unwrap();
+            r.agent = agent;
+            let mut m = assemble(&mut r).unwrap();
+            fixes(&r, &mut m, &no_hurry());
+            fix(&m, "triangles")
+        };
+        let rock = json!({"kind":"rock","seed":4,"size":[2,1,2],"budget":{"triangles":300}});
+        let says = fix_of(rock.clone(), false);
+        let words = "no field of this kind changes this; for the simpler version, meant for a distance, send the model as commands: {";
+        assert!(says.starts_with(words), "{says}");
+        let next = follow(&rock, &says);
+        assert_eq!(next["commands"][0]["far"], json!(true), "{says}");
+        assert_eq!(fix_of(rock, true), says);
+        let (_, m) = made(next).unwrap();
+        assert!(!failed(&m.reply).contains(&"triangles".to_string()));
+
+        let axe = json!({"kind":"axe","budget":{"triangles":2400}});
+        for agent in [false, true] {
+            let says = fix_of(axe.clone(), agent);
+            assert!(says.contains("as commands: {"), "{says}");
+            let next = follow(&axe, &says);
+            let far = &next["commands"][0]["far"];
+            assert_eq!(says.contains(SIMPLER), *far == json!(true), "{says}");
         }
     }
 

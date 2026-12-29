@@ -9,7 +9,7 @@ use super::Builder;
 use crate::ops::noise3;
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use std::f32::consts::{PI, TAU};
 
 type P3 = [f32; 3];
@@ -35,6 +35,7 @@ struct Hit {
     seam: f32,
 }
 
+#[inline(never)]
 fn unit(yaw: f32, up: f32) -> P3 {
     let ((s, c), (u, q)) = (sincos(yaw), sincos(up));
     [q * s, u, q * c]
@@ -136,6 +137,7 @@ impl Stone {
     }
 
     /// The direction level with `d` in which the stone meets the ground.
+    #[inline(never)]
     fn foot(&self, d: P3) -> P3 {
         let l = (d[0] * d[0] + d[2] * d[2]).sqrt();
         let (mut lo, mut hi) = (0.5 * PI, PI);
@@ -251,15 +253,22 @@ fn net(s: &Stone, rng: &mut Rng, step: f32) -> (Vec<P3>, Vec<[usize; 3]>, usize)
     (dirs, tris, count)
 }
 
+/// By corner, the triangles there.
+#[inline(never)]
+fn around(corners: usize, tris: &[[usize; 3]]) -> Vec<Vec<usize>> {
+    let mut at = vec![Vec::new(); corners];
+    for (i, t) in tris.iter().enumerate() {
+        for &v in t {
+            at[v].push(i);
+        }
+    }
+    at
+}
+
 /// Moves directions onto the creases that run between them.
 fn snap(s: &Stone, dirs: &mut [P3], tris: &[[usize; 3]], ground: usize) {
     let first = dirs.len() - ground;
-    let mut around = vec![Vec::new(); dirs.len()];
-    for (i, t) in tris.iter().enumerate() {
-        for &v in t {
-            around[v].push(i);
-        }
-    }
+    let around = around(dirs.len(), tris);
     let mut done = vec![false; dirs.len()];
     let mut side: Vec<usize> = dirs.iter().map(|&d| s.hit(d).side).collect();
     for near in [0.3f32, 0.5, 0.62] {
@@ -329,17 +338,13 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
         (l - s.hit(m.map(|x| x / l)).r).abs()
     };
     for _ in 0..4 {
-        let mut side = HashMap::new();
-        for (i, t) in tris.iter().enumerate() {
-            for k in 0..3 {
-                side.insert((t[k], t[(k + 1) % 3]), i);
-            }
-        }
+        let at = around(dirs.len(), tris);
         let mut turned = vec![false; tris.len()];
         for i in 0..tris.len() {
             for k in 0..3 {
                 let [a, b, c] = [0, 1, 2].map(|j| tris[i][(k + j) % 3]);
-                let Some(&j) = side.get(&(b, a)) else {
+                let across = |t: [usize; 3]| (0..3).any(|k| t[k] == b && t[(k + 1) % 3] == a);
+                let Some(&j) = at[b].iter().find(|&&j| across(tris[j])) else {
                     continue;
                 };
                 if turned[i] || turned[j] {
@@ -369,13 +374,16 @@ struct Thin<'a> {
     at: &'a [P3],
     /// The corners from here on stand on the ground.
     first: usize,
-    tris: Vec<Option<[usize; 3]>>,
+    /// Those that are left ([`GONE`] otherwise), and by corner which.
+    tris: Vec<[usize; 3]>,
     around: Vec<Vec<usize>>,
     /// Points of the whole stone (its corners, then the middles of its
     /// triangles), and by triangle those that went into it.
     points: Vec<P3>,
     held: Vec<Vec<usize>>,
 }
+
+const GONE: [usize; 3] = [usize::MAX; 3];
 
 /// What a step does: what it costs, the triangles it changes, and where
 /// the points in them go.
@@ -390,7 +398,7 @@ impl Thin<'_> {
     fn next_to(&self, v: usize) -> Vec<usize> {
         let mut n: Vec<usize> = self.around[v]
             .iter()
-            .flat_map(|&i| self.tris[i].expect("a triangle at a corner is there"))
+            .flat_map(|&i| self.tris[i])
             .filter(|&w| w != v)
             .collect();
         n.sort_unstable();
@@ -406,7 +414,7 @@ impl Thin<'_> {
         }
         let (mut new, mut gone) = (Vec::new(), 0);
         for &i in &self.around[v] {
-            let t = self.tris[i]?;
+            let t = self.tris[i];
             if t.contains(&u) {
                 gone += 1;
                 continue;
@@ -458,7 +466,12 @@ impl Thin<'_> {
             put.push((q, i));
         }
         for &(i, t) in &new {
-            let (n, was) = (out(t), out(self.tris[i]?));
+            let (n, was) = (out(t), out(self.tris[i]));
+            // Seen from inside, wherever `fit` moves its corners: that is
+            // along the lines they are seen on.
+            if dot(n, self.at[t[0]]) <= 0.0 {
+                return None;
+            }
             let (l, k) = (dot(n, n).sqrt(), dot(was, was).sqrt());
             cost += 0.05 * k * (1.0 - dot(n, was) / (l * k + 1e-20));
         }
@@ -504,17 +517,17 @@ impl Thin<'_> {
             let near = self.next_to(v);
             for i in std::mem::take(&mut self.around[v]) {
                 self.held[i].clear();
-                let t = self.tris[i].expect("a triangle at a corner is there");
+                let t = self.tris[i];
                 if t.contains(&u) {
                     for w in t {
                         self.around[w].retain(|&j| j != i);
                     }
-                    self.tris[i] = None;
+                    self.tris[i] = GONE;
                     count -= 1;
                 }
             }
             for (i, t) in new {
-                self.tris[i] = Some(t);
+                self.tris[i] = t;
                 self.around[u].push(i);
             }
             for (q, i) in put {
@@ -549,20 +562,16 @@ fn thin(
         dirs,
         at,
         first: n - ground,
-        tris: tris.iter().copied().map(Some).collect(),
-        around: vec![Vec::new(); n],
+        tris: tris.to_vec(),
+        around: around(n, tris),
         points: at.iter().copied().chain(tris.iter().map(middle)).collect(),
         held: (0..tris.len()).map(|i| vec![n + i]).collect(),
     };
-    for (i, t) in tris.iter().enumerate() {
-        for &v in t {
-            net.around[v].push(i);
-        }
-    }
     net.run(most);
     let keep: Vec<usize> = (0..n).filter(|&v| !net.around[v].is_empty()).collect();
     let place = |v: usize| keep.binary_search(&v).expect("a corner in use is kept");
-    let tris = net.tris.iter().flatten().map(|t| t.map(place)).collect();
+    let left = net.tris.iter().filter(|t| **t != GONE);
+    let tris = left.map(|t| t.map(place)).collect();
     (keep, tris)
 }
 
@@ -627,7 +636,13 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
             let (k, tone) = s.skin(d);
             light.push(tone);
             let q = d.map(|x| x * k);
-            [q[0], if i >= first { -EYE } else { q[1] }, q[2]]
+            // On the ground, or clear of it.
+            let y = if i >= first {
+                -EYE
+            } else {
+                q[1].max(0.02 - EYE)
+            };
+            [q[0], y, q[2]]
         })
         .collect();
     if b.far {
@@ -663,7 +678,7 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
     let m = b.mark();
     b.solid(&pts, &refs);
     let i = Cell::new(0);
-    b.shade_since(m, |_| light[i.replace(i.get() + 1)]);
+    b.shade_since(m, &|_| light[i.replace(i.get() + 1)]);
     let joint = |t: &[usize; 3]| {
         let m = [0, 1, 2].map(|k| t.iter().map(|&v| dirs[v][k]).sum::<f32>());
         s.hit(norm(m)).side

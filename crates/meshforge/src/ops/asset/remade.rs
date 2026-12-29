@@ -58,6 +58,7 @@ const DARK_IRON: AssetMaterial = AssetMaterial {
 /// Tone of the timbers that carry, beside the boards one walks on.
 const TIMBER: f32 = 0.55;
 
+#[inline(never)]
 fn box_at(b: &mut Builder, c: P3, h: P3) {
     b.cuboid(
         [0, 1, 2].map(|k| c[k] - h[k]),
@@ -66,6 +67,7 @@ fn box_at(b: &mut Builder, c: P3, h: P3) {
 }
 
 /// A square post from `y0` to `y1` about (`x`, `z`), `w` wide with its cap.
+#[inline(never)]
 fn capped(b: &mut Builder, x: f32, z: f32, y0: f32, y1: f32, w: f32) {
     let cap = (0.35 * w).min(0.2 * (y1 - y0));
     if b.far {
@@ -268,7 +270,8 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         } else if far {
             2
         } else {
-            (((zf - zt) / run).round() as usize).clamp(2, 5)
+            // (The default's is 3.5 treads deep: the count must not change there.)
+            ((zf - zt) / run + 0.75).clamp(2.0, 5.0) as usize
         };
         for i in 1..m {
             let z = zf + (zt - zf) * i as f32 / m as f32;
@@ -523,7 +526,7 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         // (Behind the glass 48 steps look round.)
         b.lathe(&liq, seg.min(48), false, 0.0, 0.0, sx, sz);
         // Deeper towards the bottom, bright at the rim.
-        b.shade_since(m, |q| {
+        b.shade_since(m, &|q| {
             let t = (q[1] - y0) / (level - y0);
             0.35 + 0.65 * t * t
         });
@@ -612,7 +615,7 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         1.0,
         1.0,
     );
-    b.map_from(m, |q| [q[0], pr - q[2], q[1]]);
+    b.map_from(m, &|q| [q[0], pr - q[2], q[1]]);
     let (g0, gh) = (0.245 * h, 0.05 * h);
     let gr = (0.4 * d).min(0.09 * w).min(0.03 * h);
     let f0 = b.face_mark();
@@ -653,15 +656,17 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         [at(1.0), at(-1.0)].concat()
     };
     let up = |t: f32| y0 + t * (y1 - y0);
-    let rings = [
-        ring(y0, 1.0, 1.0),
-        ring(up(0.66), 0.92, 1.0),
-        ring(up(0.76), 0.91, 0.0),
-        ring(y1, 0.85, 0.0),
-        ring(y1 + 0.6 * tip, 0.5, 0.0),
-    ];
+    let mut pts = Vec::new();
+    for (y, k, t) in [
+        (y0, 1.0, 1.0),
+        (up(0.66), 0.92, 1.0),
+        (up(0.76), 0.91, 0.0),
+        (y1, 0.85, 0.0),
+        (y1 + 0.6 * tip, 0.5, 0.0),
+    ] {
+        pts.extend(ring(y, k, t));
+    }
     let (n, last) = (14u32, 4 * 14u32);
-    let mut pts = rings.concat();
     pts.push([0.0, h, 0.0]);
     let mut faces: Vec<Vec<u32>> = vec![(0..n).rev().collect()];
     for i in 0..n {
@@ -678,9 +683,9 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     b.turn_uvs(f0..b.face_mark());
     // Face 0 is the bottom, then five faces a column.
     let column = |f: usize| if f == 0 { 7 } else { (f - 1) / 5 };
-    b.group_normals(f0, |f| Some(if f == 0 { 99 } else { column(f) }));
+    b.group_normals(f0, &|f| if f == 0 { 99 } else { column(f) });
     let tones = [1.0, 0.62, 0.5, 0.4, 0.5, 0.62, 1.0];
-    b.tone_by(f0, |f| tones[column(f) % 7]);
+    b.tone_by(f0, &|f| tones[column(f) % 7]);
     Ok(())
 }
 
@@ -730,8 +735,8 @@ fn guard(b: &mut Builder, [hx, hz]: [f32; 2], yg: f32, gh: f32) {
     b.part(&["guard"], BRASS);
     let f0 = b.face_mark();
     b.loft(&secs);
-    b.group_normals(f0, |f| {
-        Some(match f / N {
+    b.group_normals(f0, &|f| {
+        match f / N {
             // The two ends.
             i if i >= 2 * half - 1 => 90 + f,
             // Knob, arm, step up to the block, block, and back.
@@ -742,7 +747,7 @@ fn guard(b: &mut Builder, [hx, hz]: [f32; 2], yg: f32, gh: f32) {
             11 => 4,
             12 | 13 => 5,
             _ => 6,
-        })
+        }
     });
 }
 
@@ -824,15 +829,15 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     b.box_uvs(f0..b.face_mark());
     let bands = form.len() - 1;
     let edge = |f: usize| f < n * bands && f / n >= bands - 2;
-    b.tone_by(f0, |f| match (f / n, f % n) {
+    b.tone_by(f0, &|f| match (f / n, f % n) {
         (j, _) if j >= bands => 0.4,
         // The outline is worn bright.
         (j, i) if j < bands - 2 && [0, rows - 1, rows + 1, n - 2].contains(&i) => 0.55,
         (j, _) => form[j][2],
     });
-    b.group_normals(f0, |f| {
+    b.group_normals(f0, &|f| {
         if f >= n * bands {
-            return Some(90 + f);
+            return 90 + f;
         }
         let side = match f % n {
             i if i == rows => 1,
@@ -840,7 +845,7 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
             i if i < rows => 0,
             _ => 2,
         };
-        Some(side + if edge(f) { 4 } else { 0 })
+        side + if edge(f) { 4 } else { 0 }
     });
     // The inlay goes through the cheeks: a leaf with a dark heart between
     // two studs.
@@ -869,27 +874,36 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
                 })
                 .collect()
         };
+        let form: &[[f32; 3]] = if far {
+            &[[0.95, 0.0, -1.0], [0.95, 0.0, 1.0]]
+        } else {
+            &[
+                [0.8, 0.0, -1.0],
+                [1.0, 0.05, -1.0],
+                [1.0, 0.05, 1.0],
+                [0.8, 0.0, 1.0],
+            ]
+        };
+        let secs: Vec<_> = form
+            .iter()
+            .map(|&[k, less, s]| ring(k, out - less, s))
+            .collect();
         b.part(&["head"], mat);
         let f0 = b.face_mark();
-        if far {
-            b.loft(&[ring(0.95, out, -1.0), ring(0.95, out, 1.0)]);
-        } else {
-            b.loft(&[
-                ring(0.8, out, -1.0),
-                ring(1.0, out - 0.05, -1.0),
-                ring(1.0, out - 0.05, 1.0),
-                ring(0.8, out, 1.0),
-            ]);
-        }
+        b.loft(&secs);
         b.tone_since(f0, tone);
     };
     let (lo, hi) = y(0.44);
     let (hw, hh) = (0.075 * (x1 - x0).abs(), 0.24 * (hi - lo));
     let stud = 0.35 * hw.min(hh);
-    inlay(0.5, [hw, hh], 0.1, BRASS, 1.0);
-    inlay(0.5, [0.55 * hw, 0.66 * hh], 0.14, steel, 0.2);
-    inlay(0.17, [stud, stud], 0.12, BRASS, 1.0);
-    inlay(0.83, [stud, stud], 0.12, BRASS, 1.0);
+    for (v, half, out, mat, tone) in [
+        (0.5, [hw, hh], 0.1, BRASS, 1.0),
+        (0.5, [0.55 * hw, 0.66 * hh], 0.14, steel, 0.2),
+        (0.17, [stud, stud], 0.12, BRASS, 1.0),
+        (0.83, [stud, stud], 0.12, BRASS, 1.0),
+    ] {
+        inlay(v, half, out, mat, tone);
+    }
 }
 
 /// Axe standing on its handle, head at the top: a single head (butt at
@@ -944,12 +958,14 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             [r, 0.95 * hz],
             [0.6 * r, hz],
         ];
-        if b.far {
-            b.lathe(&[[r, -hz], [r, hz]], 5, false, 0.0, 0.0, 1.0, 1.0);
+        let plain = [[r, -hz], [r, hz]];
+        let (form, n) = if b.far {
+            (&plain[..], 5)
         } else {
-            b.lathe(&pin, 12, false, 0.0, 0.0, 1.0, 1.0);
-        }
-        b.map_from(m, |q| [x + q[0], y - q[2], q[1]]);
+            (&pin[..], 12)
+        };
+        b.lathe(form, n, false, 0.0, 0.0, 1.0, 1.0);
+        b.map_from(m, &|q| [x + q[0], y - q[2], q[1]]);
     };
     pin(b, xh, h - 1.6 * he, 0.1 * t, hzh);
     // Level by the eye, where it reaches down the handle, flaring to `hb`
@@ -1019,7 +1035,7 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     let f0 = b.face_mark();
     b.post_cut(&some(&roof, &[0, 2, 4, 8]), false);
     if !far {
-        b.tone_by(f0, |f| *tones.get(f / 8).unwrap_or(&0.8));
+        b.tone_by(f0, &|f| *tones.get(f / 8).unwrap_or(&0.8));
     }
     for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (x, z) = (0.36 * x, 0.36 * z);
@@ -1078,7 +1094,7 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
             let knob = [[0.055, 0.17], [0.055, 0.275], [0.04, 0.3], [0.015, 0.31]];
             b.lathe(&knob, 12, false, 0.0, 0.0, 1.0, 1.0);
             let y = ring[0][1];
-            b.map_from(v0, |q| [s * q[1], y - s * q[0], q[2]]);
+            b.map_from(v0, &|q| [s * q[1], y - s * q[0], q[2]]);
         }
     }
     b.fill_box_since(vm, fm, size);
@@ -1107,7 +1123,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         joints.extend(more.iter().map(|j| 1024 * i as usize + j));
     }
     b.fill_box_since(vm, fm, size);
-    b.group_normals(fm, |f| Some(joints[f]));
+    b.group_normals(fm, &|f| joints[f]);
     // The layers of a stone share its joints, and so their projection.
     let planes: Vec<usize> = joints.iter().map(|j| j / 1024 * 64 + j % 64).collect();
     b.plane_uvs(fm, &planes);
@@ -1115,6 +1131,6 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let k = 1.0 / (size.into_iter().fold(0.0, f32::max) / 1.2).max(1.0);
     b.scale_uvs(fm..b.face_mark(), [k; 2]);
     // Lighter on top, darker towards the ground.
-    b.shade_since(vm, |q| 0.62 + 0.38 * (q[1] / size[1]).sqrt());
+    b.shade_since(vm, &|q| 0.62 + 0.38 * (q[1] / size[1]).sqrt());
     Ok(())
 }

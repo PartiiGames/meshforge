@@ -14,6 +14,7 @@ pub(super) fn sub(a: P3, b: P3) -> P3 {
 }
 
 /// Newell normal of a polygon (not normalised).
+#[inline(never)]
 fn newell(pts: &[P3]) -> P3 {
     let mut n = [0.0f32; 3];
     for i in 0..pts.len() {
@@ -27,6 +28,7 @@ fn newell(pts: &[P3]) -> P3 {
 }
 
 /// Box-projected UV of `p` on a face with normal `n` (metres).
+#[inline(never)]
 fn box_uv(n: P3, p: P3) -> [f32; 2] {
     let (ax, ay, az) = (n[0].abs(), n[1].abs(), n[2].abs());
     if ay >= ax && ay >= az {
@@ -89,6 +91,7 @@ pub(crate) struct Builder {
 
 impl Builder {
     /// Starts a part: the shells added next carry `tags` and `mat`.
+    #[inline(never)]
     pub(crate) fn part(&mut self, tags: &[&'static str], mat: AssetMaterial) {
         let mut bits = 0u64;
         for t in tags {
@@ -119,6 +122,7 @@ impl Builder {
         base
     }
 
+    #[inline(never)]
     fn face_uv(&mut self, idx: Vec<u32>, uv: Vec<[f32; 2]>) {
         self.faces.push(idx);
         self.uvs.push(uv);
@@ -148,6 +152,7 @@ impl Builder {
     }
 
     /// Multiplies the tone of the faces since `mark` by `k`.
+    #[inline(never)]
     pub(crate) fn tone_since(&mut self, mark: usize, k: f32) {
         for t in &mut self.tone[mark..] {
             *t *= k;
@@ -155,7 +160,8 @@ impl Builder {
     }
 
     /// Gives the faces since `mark` the tone `f(face)`, counted from `mark`.
-    pub(crate) fn tone_by(&mut self, mark: usize, f: impl Fn(usize) -> f32) {
+    #[inline(never)]
+    pub(crate) fn tone_by(&mut self, mark: usize, f: &dyn Fn(usize) -> f32) {
         for (i, t) in self.tone[mark..].iter_mut().enumerate() {
             *t = f(i);
         }
@@ -207,7 +213,8 @@ impl Builder {
     }
 
     /// Paints the vertices since `mark` with `f(position)` (0..=1).
-    pub(crate) fn shade_since(&mut self, mark: usize, f: impl Fn(P3) -> f32) {
+    #[inline(never)]
+    pub(crate) fn shade_since(&mut self, mark: usize, f: &dyn Fn(P3) -> f32) {
         self.shade.resize(self.pos.len(), 1.0);
         for (s, p) in self.shade[mark..].iter_mut().zip(&self.pos[mark..]) {
             *s *= f(*p).clamp(0.0, 1.0);
@@ -285,6 +292,7 @@ impl Builder {
     }
 
     /// Axis-aligned box from `min` to `max`.
+    #[inline(never)]
     pub(crate) fn cuboid(&mut self, min: P3, max: P3) {
         let c = [
             0.5 * (min[0] + max[0]),
@@ -444,6 +452,7 @@ impl Builder {
 
     /// A post with level ends through `at` (centre and half widths x, z),
     /// bottom to top, its long edges chamfered.
+    #[inline(never)]
     pub(crate) fn post(&mut self, at: &[(P3, [f32; 2])]) {
         let thin = at.iter().fold(f32::MAX, |a, q| a.min(q.1[0]).min(q.1[1]));
         let sharp = 0.2 * thin.max(self.min_half) <= self.min_feature;
@@ -674,7 +683,8 @@ impl Builder {
 
     /// Replaces the UVs of the faces since `mark` by `uv(face, vertex)`,
     /// faces counted from `mark`, vertices as in [`Builder::mark`].
-    pub(crate) fn uv_by_vertex(&mut self, mark: usize, uv: impl Fn(usize, usize) -> [f32; 2]) {
+    #[inline(never)]
+    pub(crate) fn uv_by_vertex(&mut self, mark: usize, uv: &dyn Fn(usize, usize) -> [f32; 2]) {
         for f in mark..self.faces.len() {
             for (k, &v) in self.faces[f].iter().enumerate() {
                 self.uvs[f][k] = uv(f - mark, v as usize);
@@ -683,7 +693,8 @@ impl Builder {
     }
 
     /// Replaces the UVs of the faces since `mark` by `uv(position)`.
-    pub(crate) fn uv_by_position(&mut self, mark: usize, uv: impl Fn(P3) -> [f32; 2]) {
+    #[inline(never)]
+    pub(crate) fn uv_by_position(&mut self, mark: usize, uv: &dyn Fn(P3) -> [f32; 2]) {
         for f in mark..self.faces.len() {
             for (k, &v) in self.faces[f].iter().enumerate() {
                 self.uvs[f][k] = uv(self.pos[v as usize]);
@@ -702,46 +713,36 @@ impl Builder {
         }
     }
 
+    /// Normals (twice the area long) of the faces since `mark`.
+    fn newells(&self, mark: usize) -> Vec<P3> {
+        let normal = |f: &Vec<u32>| {
+            let o = self.pos[f[0] as usize];
+            let pts: Vec<P3> = f.iter().map(|&i| sub(self.pos[i as usize], o)).collect();
+            newell(&pts)
+        };
+        self.faces[mark..].iter().map(normal).collect()
+    }
+
     /// Normals for the faces since `f0`: smooth inside a `group`, with a
-    /// sharp edge between two. A face without a group (a chamfer) takes the
-    /// normals of the largest faces it touches, so it rounds the edge (not of
-    /// one that looks the other way, like the underside at a stone's foot).
-    pub(crate) fn group_normals(&mut self, f0: usize, group: impl Fn(usize) -> Option<usize>) {
-        let own: Vec<P3> = self.faces[f0..]
-            .iter()
-            .map(|f| {
-                let o = self.pos[f[0] as usize];
-                newell(
-                    &f.iter()
-                        .map(|&i| sub(self.pos[i as usize], o))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        let mut at: std::collections::HashMap<u32, Vec<usize>> = Default::default();
+    /// sharp edge between two.
+    #[inline(never)]
+    pub(crate) fn group_normals(&mut self, f0: usize, group: &dyn Fn(usize) -> usize) {
+        let own = self.newells(f0);
+        let mut at = vec![Vec::new(); self.pos.len()];
         for (i, f) in self.faces[f0..].iter().enumerate() {
             for &v in f {
-                at.entry(v).or_default().push(i);
+                at[v as usize].push(i);
             }
         }
         for i in 0..own.len() {
-            let ns = self.faces[f0 + i].iter().map(|v| {
-                let near = &at[v];
-                let n = match group(i) {
-                    Some(g) => near
-                        .iter()
-                        .filter(|&&j| group(j) == Some(g))
-                        .fold([0.0; 3], |a, &j| {
-                            [a[0] + own[j][0], a[1] + own[j][1], a[2] + own[j][2]]
-                        }),
-                    None => near.iter().map(|&j| own[j]).fold([0.0; 3], |a, b| {
-                        if len3(b) > len3(a) && dot(own[i], b) > 0.0 {
-                            b
-                        } else {
-                            a
-                        }
-                    }),
-                };
+            let g = group(i);
+            let ns = self.faces[f0 + i].iter().map(|&v| {
+                let mut n = [0.0; 3];
+                for &j in &at[v as usize] {
+                    if group(j) == g {
+                        n = [0, 1, 2].map(|k| n[k] + own[j][k]);
+                    }
+                }
                 if len3(n) > 0.0 {
                     norm(n)
                 } else {
@@ -754,7 +755,8 @@ impl Builder {
 
     /// Replaces the UVs of the faces since `mark` by `uv(face, corner)`,
     /// both counted from 0.
-    pub(crate) fn paint_since(&mut self, mark: usize, uv: impl Fn(usize, usize) -> [f32; 2]) {
+    #[inline(never)]
+    pub(crate) fn paint_since(&mut self, mark: usize, uv: &dyn Fn(usize, usize) -> [f32; 2]) {
         for f in mark..self.faces.len() {
             for (k, q) in self.uvs[f].iter_mut().enumerate() {
                 *q = uv(f - mark, k);
@@ -826,6 +828,7 @@ impl Builder {
     /// Prism along X from `x0` to `x1` over a polygon of `[z, y]` points;
     /// `caps` splits the end faces into convex pieces (indices into
     /// `profile`), or `None` when the polygon itself is convex.
+    #[inline(never)]
     pub(crate) fn prism_x(
         &mut self,
         profile: &[[f32; 2]],
@@ -900,6 +903,7 @@ impl Builder {
     /// A beam from `a` to `c` (its end faces centred on them): half
     /// height `hh` towards `up` (made square to the beam), half width `hw`
     /// across. `up` must not be parallel to the beam.
+    #[inline(never)]
     pub(crate) fn beam(&mut self, a: P3, c: P3, up: P3, hh: f32, hw: f32) {
         let ax = dir(a, c);
         let side = norm(cross(ax, up));
@@ -921,7 +925,8 @@ impl Builder {
     /// Moves every vertex added since `mark` by `f`, which must keep
     /// orientation (a rotation, translation or shear: it keeps the winding
     /// `end_shell` chose; UVs stay as built).
-    pub(crate) fn map_from(&mut self, mark: usize, f: impl Fn(P3) -> P3) {
+    #[inline(never)]
+    pub(crate) fn map_from(&mut self, mark: usize, f: &dyn Fn(P3) -> P3) {
         for p in &mut self.pos[mark..] {
             *p = f(*p);
         }
@@ -1037,6 +1042,7 @@ impl Builder {
     }
 
     /// Scales the UVs of `faces`.
+    #[inline(never)]
     pub(crate) fn scale_uvs(&mut self, faces: std::ops::Range<usize>, k: [f32; 2]) {
         for q in self.uvs[faces].iter_mut().flatten() {
             *q = [q[0] * k[0], q[1] * k[1]];
@@ -1044,6 +1050,7 @@ impl Builder {
     }
 
     /// Swaps the UVs' axes of `faces`.
+    #[inline(never)]
     pub(crate) fn turn_uvs(&mut self, faces: std::ops::Range<usize>) {
         for q in self.uvs[faces].iter_mut().flatten() {
             *q = [q[1], q[0]];
@@ -1098,14 +1105,7 @@ impl Builder {
     /// projected on one plane, which looks the way they do on the whole; one
     /// that looks elsewhere, on its own.
     pub(crate) fn plane_uvs(&mut self, mark: usize, group: &[usize]) {
-        let own: Vec<P3> = self.faces[mark..]
-            .iter()
-            .map(|f| {
-                let o = self.pos[f[0] as usize];
-                let pts: Vec<P3> = f.iter().map(|&i| sub(self.pos[i as usize], o)).collect();
-                newell(&pts)
-            })
-            .collect();
+        let own = self.newells(mark);
         let mut sum = vec![[0.0f32; 3]; group.iter().max().map_or(0, |g| g + 1)];
         for (n, &g) in own.iter().zip(group) {
             sum[g] = [0, 1, 2].map(|k| sum[g][k] + n[k]);
@@ -1150,7 +1150,7 @@ impl Builder {
             // Tones and shading as vertex colours; the lowest part of the
             // asset is a little darker, where it meets the ground.
             let top = self.pos.iter().fold(0.0f32, |a, p| a.max(p[1]));
-            self.shade_since(0, |p| {
+            self.shade_since(0, &|p: P3| {
                 let t = (p[1] / (0.18 * top)).clamp(0.0, 1.0);
                 0.72 + 0.28 * t * (2.0 - t)
             });
@@ -1227,6 +1227,7 @@ pub(crate) fn dir(a: P3, b: P3) -> P3 {
 }
 
 /// Sine and cosine, the same bits on every platform.
+#[inline(never)]
 pub(crate) fn sincos(t: f32) -> (f32, f32) {
     (libm::sinf(t), libm::cosf(t))
 }

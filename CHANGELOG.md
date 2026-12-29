@@ -81,6 +81,10 @@ For game code written against rc.1, the short upgrade guide is
   lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
   keep the props they had, to the bit. Both looks together add about 0.1 MB to
   the program and 0.03 MB to the wasm.
+- **`make` can suggest the simpler version of a prop.** Where a ready-made kind
+  is over its budget and simplifying it does not get there, the fix now offers
+  the version meant for a distance, if the kind has one, and says that it is
+  that.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.
 - **A smaller program: commands are read straight from the JSON** instead of
