@@ -333,6 +333,9 @@ pub(super) fn axe_handle(
     // The handle: oval, swelling at the grip and curving forward a little.
     b.part(&["handle"], WOOD);
     let top = h - 0.02 * he;
+    // (Only the axe of today has a far version.)
+    let far = b.far;
+    let n = if far { 6 } else { 10 };
     let secs: Vec<Vec<[f32; 3]>> = [
         (0.0f32, 0.42f32, 0.25f32),
         (0.02, 0.5, 0.28),
@@ -343,11 +346,13 @@ pub(super) fn axe_handle(
         (1.0, 0.36, 0.0),
     ]
     .iter()
-    .map(|&(u, k, o)| {
+    .enumerate()
+    .filter(|(i, _)| !far || i % 2 == 0)
+    .map(|(_, &(u, k, o))| {
         let o = if double { 0.0 } else { o };
-        (0..10)
+        (0..n)
             .map(|j| {
-                let (s, c) = sincos(TAU * j as f32 / 10.0);
+                let (s, c) = sincos(TAU * j as f32 / n as f32);
                 [xh + t * (o + k * s), u * top, hzh * (k / 0.5).min(1.0) * c]
             })
             .collect()
@@ -363,9 +368,9 @@ pub(super) fn axe_handle(
         } else {
             0.1 - 0.24 * (u - 0.1) / 0.2
         };
-        (0..10)
+        (0..n)
             .map(|j| {
-                let (s, c) = sincos(TAU * j as f32 / 10.0);
+                let (s, c) = sincos(TAU * j as f32 / n as f32);
                 [xh + t * (o + k * s), y, hzh * (k / 0.5) * c]
             })
             .collect()
@@ -376,6 +381,10 @@ pub(super) fn axe_handle(
             oval((0.11 + 0.17 * i as f32 / 8.0) * top, k)
         })
         .collect();
+    if far {
+        b.loft(&[oval(0.11 * top, 0.5), oval(0.28 * top, 0.5)]);
+        return;
+    }
     b.loft(&wrap);
     // A steel wedge spreads the handle in the eye.
     b.part(&["head"], wedge);

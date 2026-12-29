@@ -66,15 +66,16 @@ For game code written against rc.1, the short upgrade guide is
   `AnimalSpec::new` gives version 2; set `version` to 1 for the old look. In
   version 2 the default `coat2` goes by `pattern`.
 - **`asset`: seven better looking props.** The `staircase` has a landing on
-  four legs and solid rails, the `bridge` bent handrails, a lower rail and
-  braces, the `potion_bottle` is filled to the glass, the `sword` and `axe`
-  have ground edges on dark steel, the `rock` is cut in broad planes with
-  worn edges, and the `lantern` is dark iron with a brass ring. Sizes, fields
-  and tags are as they were. Materials: the sword has `brass` for `metal`, the
-  axe `steel` and `brass`, the rock `rock` for `stone`, the lantern
-  `dark_iron` and `brass` for `metal`.
-  Session files that 0.7.0 saved keep the props they had, to the bit.
-  Both looks together add about 0.1 MB to the program and 0.03 MB to the wasm.
+  four stout legs, solid rails and a baluster on every tread, the `bridge`
+  bent handrails, a lower rail and braces, the `potion_bottle` is filled to
+  the glass, the `sword` and `axe` have ground edges on dark steel, the axe
+  brass inlays and straps down its handle too, the `rock` is bedded stone,
+  broken off in ledges, and the `lantern` is dark iron with a brass ring.
+  Sizes, fields and tags are as they were. Materials: the sword has `brass`
+  for `metal`, the axe `steel` and `brass`, the rock `rock` for `stone`, the
+  lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
+  keep the props they had, to the bit. Both looks together add about 0.1 MB to
+  the program and 0.03 MB to the wasm.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.
 - **A smaller program: commands are read straight from the JSON** instead of

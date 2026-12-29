@@ -1112,7 +1112,7 @@ impl Builder {
         }
         for (i, &g) in group.iter().enumerate() {
             let (n, all) = (norm(own[i]), norm(sum[g]));
-            let n = if dot(n, all) < 0.5 { n } else { all };
+            let n = if dot(n, all) < 0.4 { n } else { all };
             let level = if n[1].abs() > 0.9 {
                 [0.0, 0.0, 1.0]
             } else {

@@ -693,7 +693,9 @@ fn asset_far_hash() -> u64 {
         ..AssetParams::default()
     };
     let kinds = AssetKind::ALL.into_iter();
-    let kinds = kinds.filter(|k| k.fields().contains(&"far") && *k != AssetKind::Tree);
+    // (Axe and rock had none in 0.7.0.)
+    let not = [AssetKind::Tree, AssetKind::Axe, AssetKind::Rock];
+    let kinds = kinds.filter(|k| k.fields().contains(&"far") && !not.contains(k));
     let mut cases: Vec<(AssetKind, AssetParams)> = kinds.map(|k| (k, far.clone())).collect();
     let mut add = |k: AssetKind, p: AssetParams| cases.push((k, p));
     for shape in [Some(AssetShape::Rect), Some(AssetShape::Heater)] {
@@ -819,11 +821,16 @@ fn asset_remade_hash() -> u64 {
 /// The assets' texture files, byte for byte.
 #[cfg(feature = "texgen")]
 fn asset_textures_hash() -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for name in [
+    prop_maps_hash(&[
         "wood_grain", "bark", "roof_tiles", "leather", "glass", "plaster", "iron", "rock",
         "masonry", "foliage",
-    ] {
+    ])
+}
+
+#[cfg(feature = "texgen")]
+fn prop_maps_hash(names: &[&str]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in names {
         let maps =
             meshforge::texture::prop_maps(name, &["base_color", "normal", "orm"]).unwrap();
         for (map, w, hh, png) in maps {
@@ -1515,6 +1522,11 @@ fn cases() -> Vec<Case> {
         name: "asset/textures".to_string(),
         run: Box::new(asset_textures_hash),
     });
+    #[cfg(feature = "texgen")]
+    v.push(Case {
+        name: "asset/strata".to_string(),
+        run: Box::new(|| prop_maps_hash(&["strata"])),
+    });
     #[cfg(feature = "command")]
     v.push(Case {
         name: "curves/ops".to_string(),
@@ -1840,6 +1852,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // measured equal (lindii-vehicle, boat run m3).
     ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),
     ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
+    // The rock's picture since 0.8.0.
+    ("asset/strata", 0, 0),
     // Curve objects: curve_to_mesh, a live curve_deform and text on a
     // curve: native (no rayon) and wasm32 measured equal (bench-weights
     // --det-hash, boat bx_gpw8chj8).

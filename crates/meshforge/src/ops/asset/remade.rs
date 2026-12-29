@@ -180,17 +180,22 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let lw = (1.6 * pw).min(0.45 * w).min(0.5 * (zf - zt) + 0.7 * pw);
     let legs = [zf + 0.5 * pw - 0.5 * lw, zt - 0.5 * pw + 0.5 * lw];
     let xl = hx - 0.5 * lw;
+    // A landing no deeper than a post stands on two.
+    let one = usize::from(zf - zt < pw);
     let lh = (1.2 * rise).min(0.4 * top);
     for s in [-1.0f32, 1.0] {
         let x = s * xp;
         if rails {
             capped(b, x, zn, 0.0, rise + rail_h, pw);
         }
-        for (z, zl) in [zf, zt].into_iter().zip(legs) {
+        for (z, zl) in [zf, zt].into_iter().zip(legs).skip(one) {
             box_at(b, [s * xl, 0.5 * yc, zl], [0.5 * lw, 0.5 * yc, 0.5 * lw]);
             if rails {
-                capped(b, x, z, yc - 0.5 * lh, h, pw);
+                capped(b, x, z, yc, h, 0.96 * pw);
             }
+        }
+        if one == 1 {
+            continue;
         }
         // A tie along the landing's side.
         let y = 0.3 * top;
@@ -248,7 +253,8 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         let every = match n {
             0..=24 => 1,
             25..=40 => 2,
-            _ => 4,
+            41..=52 => 4,
+            _ => 6,
         } * if far { 3 } else { 1 };
         for i in (1..n - 1).step_by(every) {
             let z = hz - (i as f32 + 0.45) * run;
@@ -256,7 +262,9 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             stick(z, (i + 1) as f32 * rise - 0.5 * tt, y0 + (y1 - y0) * u);
         }
         // On the landing as close as on the stairs.
-        let m = if far {
+        let m = if one == 1 {
+            0
+        } else if far {
             2
         } else {
             (((zf - zt) / run).round() as usize).clamp(2, 5)
@@ -738,50 +746,57 @@ fn guard(b: &mut Builder, [hx, hz]: [f32; 2], yg: f32, gh: f32) {
 
 /// An axe head from the eye to the edge: share of the way, thickness, and
 /// the tone up to the next.
-const HEAD: [[f32; 3]; 21] = [
+const HEAD: &[[f32; 3]] = &[
     [0.0, 0.8, 0.42],
     // A groove sets the poll off, another the eye.
-    [0.03, 1.0, 0.16],
-    [0.038, 0.86, 0.13],
-    [0.052, 0.86, 0.16],
+    [0.03, 1.0, 0.14],
+    [0.038, 0.86, 0.14],
+    [0.052, 0.86, 0.14],
     [0.06, 1.0, 0.42],
-    [0.2, 1.0, 0.16],
-    [0.21, 0.86, 0.12],
-    [0.232, 0.86, 0.16],
+    [0.2, 1.0, 0.14],
+    [0.21, 0.86, 0.14],
+    [0.232, 0.86, 0.14],
     // The hollow cheek, dark from the forge.
-    [0.244, 0.98, 0.34],
+    [0.244, 0.98, 0.29],
     [0.3, 0.68, 0.29],
-    [0.36, 0.58, 0.27],
-    [0.42, 0.52, 0.27],
+    [0.36, 0.58, 0.29],
+    [0.42, 0.52, 0.29],
     [0.51, 0.48, 0.29],
     // A line cut along the bevel.
-    [0.6, 0.45, 0.18],
-    [0.655, 0.435, 0.12],
-    [0.667, 0.36, 0.12],
-    [0.69, 0.36, 0.18],
+    [0.6, 0.45, 0.13],
+    [0.655, 0.435, 0.13],
+    [0.667, 0.36, 0.13],
+    [0.69, 0.36, 0.13],
     [0.702, 0.425, 0.5],
     [0.76, 0.42, 0.85],
     [0.95, 0.14, 1.0],
     [1.0, 0.05, 1.0],
 ];
 
+/// The same from afar.
+const HEAD_FAR: &[[f32; 3]] = &[
+    [0.0, 0.85, 0.42],
+    [0.04, 1.0, 0.4],
+    [0.2, 1.0, 0.14],
+    [0.244, 0.98, 0.29],
+    [0.36, 0.58, 0.29],
+    [0.6, 0.45, 0.13],
+    [0.702, 0.425, 0.8],
+    [0.95, 0.14, 1.0],
+    [1.0, 0.05, 1.0],
+];
+
 /// Half an axe head along x, from the middle of the eye at `x0` to the
-/// cutting edge at `x1`: a thick eye, hollow hammered cheeks with a brass
+/// cutting edge at `x1`: a thick eye, hollow cheeks with a brass
 /// inlay and a broad ground bevel to a curved edge. `y(u)` gives the bottom
 /// and top at share `u`.
 fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)) {
     // Even: the middle of the edge reaches `x1`.
-    let rows = 14usize;
-    // Hammer marks: uneven, the same on both sides.
-    let mark = |s: usize, i: usize| {
-        let k = (s * 23 + i * 7) as f32 * 0.618_034;
-        2.0 * (k - k.floor()) - 1.0
-    };
-    let cheek = 9..=12;
-    let secs: Vec<Vec<P3>> = HEAD
+    let far = b.far;
+    let (rows, form) = if far { (6usize, HEAD_FAR) } else { (14, HEAD) };
+    let secs: Vec<Vec<P3>> = form
         .iter()
-        .enumerate()
-        .map(|(j, &[u, thick, _])| {
+        .map(|&[u, thick, _]| {
             let (lo, hi) = y(u);
             let at = |i: usize, s: f32| {
                 // The first and last rows are the chamfer along the outline.
@@ -792,11 +807,7 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
                 };
                 let q = 2.0 * v - 1.0;
                 let x = x0 + (x1 - x0) * (u - 0.17 * q * q * u * u);
-                let k = match i {
-                    i if i == 0 || i == rows => 0.55,
-                    i if cheek.contains(&j) => 1.0 + 0.035 * mark(j, i),
-                    _ => 1.0,
-                };
+                let k = if i == 0 || i == rows { 0.55 } else { 1.0 };
                 [x, lo + (hi - lo) * v, s * k * thick * t]
             };
             let front = (0..=rows).map(|i| at(i, 1.0));
@@ -809,18 +820,13 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     let f0 = b.face_mark();
     b.loft(&secs);
     b.box_uvs(f0..b.face_mark());
-    let bands = HEAD.len() - 1;
+    let bands = form.len() - 1;
     let edge = |f: usize| f < n * bands && f / n >= bands - 2;
     b.tone_by(f0, |f| match (f / n, f % n) {
         (j, _) if j >= bands => 0.4,
-        (j, i) if j < bands - 2 && (i == 0 || i == rows - 1 || i == rows + 1 || i == n - 2) => {
-            // The outline is worn bright.
-            0.3 + 0.7 * HEAD[j][2]
-        }
-        (j, i) if (8..=12).contains(&j) => {
-            HEAD[j][2] * (1.0 + 0.07 * mark(j + 5, i.min(2 * rows - i)))
-        }
-        (j, _) => HEAD[j][2],
+        // The outline is worn bright.
+        (j, i) if j < bands - 2 && [0, rows - 1, rows + 1, n - 2].contains(&i) => 0.55,
+        (j, _) => form[j][2],
     });
     b.group_normals(f0, |f| {
         if f >= n * bands {
@@ -838,20 +844,18 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     // two studs.
     let thick = |x: f32| {
         let u = (x - x0) / (x1 - x0);
-        let k = HEAD
-            .windows(2)
-            .find(|q| u <= q[1][0])
-            .unwrap_or(&HEAD[19..]);
+        let k = form.windows(2).find(|q| u <= q[1][0]).unwrap_or(&form[..2]);
         t * (k[0][1] + (k[1][1] - k[0][1]) * (u - k[0][0]) / (k[1][0] - k[0][0]))
     };
+    let sides = if far { 6 } else { 12 };
     let mut inlay = |v: f32, [hw, hh]: [f32; 2], out: f32, mat: AssetMaterial, tone: f32| {
         let cx = x0 + 0.44 * (x1 - x0);
         let (lo, hi) = y(0.44);
         let cy = lo + v * (hi - lo);
         let ring = |k: f32, out: f32, s: f32| -> Vec<P3> {
-            (0..12)
+            (0..sides)
                 .map(|i| {
-                    let (si, co) = sincos(TAU * i as f32 / 12.0);
+                    let (si, co) = sincos(TAU * i as f32 / sides as f32);
                     // Long shapes come to a point above and below.
                     let si = if hh > 1.5 * hw { si * si.abs() } else { si };
                     let x = cx + k * hw * si;
@@ -861,12 +865,16 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
         };
         b.part(&["head"], mat);
         let f0 = b.face_mark();
-        b.loft(&[
-            ring(0.8, out, -1.0),
-            ring(1.0, out - 0.05, -1.0),
-            ring(1.0, out - 0.05, 1.0),
-            ring(0.8, out, 1.0),
-        ]);
+        if far {
+            b.loft(&[ring(0.95, out, -1.0), ring(0.95, out, 1.0)]);
+        } else {
+            b.loft(&[
+                ring(0.8, out, -1.0),
+                ring(1.0, out - 0.05, -1.0),
+                ring(1.0, out - 0.05, 1.0),
+                ring(0.8, out, 1.0),
+            ]);
+        }
         b.tone_since(f0, tone);
     };
     let (lo, hi) = y(0.44);
@@ -916,7 +924,11 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             [r, 0.95 * hz],
             [0.6 * r, hz],
         ];
-        b.lathe(&pin, 12, false, 0.0, 0.0, 1.0, 1.0);
+        if b.far {
+            b.lathe(&[[r, -hz], [r, hz]], 5, false, 0.0, 0.0, 1.0, 1.0);
+        } else {
+            b.lathe(&pin, 12, false, 0.0, 0.0, 1.0, 1.0);
+        }
         b.map_from(m, |q| [x + q[0], y - q[2], q[1]]);
     };
     pin(b, xh, h - 1.62 * he, 0.1 * t, 1.08 * hzh);
@@ -1059,8 +1071,8 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
 pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = size_of(AssetKind::Rock, p);
     let n = super::nature::pieces_of(p)?;
-    // (The default is a stone with many ledges.)
-    let mut rng = Rng::new(seed_of(p) ^ 7, 0x726f_636b);
+    // (The default is a stone with clear layers.)
+    let mut rng = Rng::new(seed_of(p) ^ 1, 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], ROCK);
     // Per face: its stone, layer and joint.
@@ -1079,11 +1091,6 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     // The layers of a stone share its joints, and so their projection.
     let planes: Vec<usize> = joints.iter().map(|j| j / 1024 * 64 + j % 64).collect();
     b.plane_uvs(fm, &planes);
-    // No two layers are quite the same colour.
-    b.tone_by(fm, |f| {
-        let k = (joints[f] / 128) as f32 * 0.618_034;
-        0.8 + 0.2 * (k - k.floor())
-    });
     // Lighter on top, darker towards the ground.
     b.shade_since(vm, |q| 0.62 + 0.38 * (q[1] / size[1]).sqrt());
     Ok(())

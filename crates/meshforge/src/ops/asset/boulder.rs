@@ -341,7 +341,9 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
     let s = Stone::new(rng, small);
-    let (mut dirs, mut tris, ground) = net(&s, rng, if small { 0.24 } else { 0.115 });
+    let step = if small { 0.24 } else { 0.11 } * if b.far { 2.1 } else { 1.0 };
+    // (Its own dice: near and far are the same stones.)
+    let (mut dirs, mut tris, ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), step);
     snap(&s, &mut dirs, &tris, ground);
     flip(&s, &dirs, &mut tris);
     let first = dirs.len() - ground;
@@ -366,7 +368,10 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
                 (q[1] + EYE).max(0.02)
             };
             let tone = 0.78 + 0.16 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
-            light.push(tone * (1.0 + 0.4 * near * worn) * (1.0 - 0.5 * seam * seam));
+            // No two layers are quite the same colour.
+            let layer = (h.side / 128) as f32 * 0.618_034;
+            let tone = tone * (0.78 + 0.22 * (layer - layer.floor()));
+            light.push(tone * (1.0 + 0.4 * near * worn) * (1.0 - 0.6 * seam * seam));
             q
         })
         .collect();
