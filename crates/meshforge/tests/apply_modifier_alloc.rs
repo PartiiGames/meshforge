@@ -137,12 +137,12 @@ fn case(ty: &str) -> Option<(&'static [&'static str], &'static str, [f64; 2])> {
             r#"{"type":"wave","height":0.1,"width":0.5,"time":10}"#,
             [4.0, 4.0],
         ),
-        "remesh" => (&[], r#"{"type":"remesh","voxel_size":0.05}"#, [99.0, 99.0]),
-        "decimate" => (&[], r#"{"type":"decimate","ratio":0.5}"#, [99.0, 99.0]),
+        "remesh" => (&[], r#"{"type":"remesh","voxel_size":0.05}"#, [6.0, 3.0]),
+        "decimate" => (&[], r#"{"type":"decimate","ratio":0.5}"#, [14.0, 3.0]),
         "skin" => (
             &[],
             r#"{"type":"skin","points":[[0,0,0],[1,0,0],[1,1,0]],"radius":0.2}"#,
-            [99.0, 99.0],
+            [8.0, 4.0],
         ),
         _ => return None,
     })

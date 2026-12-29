@@ -595,6 +595,7 @@ fn host_of_two(live: Value) -> Session {
     let mut s = Session::new();
     for c in [
         json!({"op":"curve_create","name":"p","splines":[{"points":[[0,0,0],[0.4,0.1,0]]}]}),
+        json!({"op":"curve_create","name":"q","splines":[{"points":[[0,0,0],[2,0,0]]}]}),
         json!({"op":"create_primitive","kind":"cube","name":"l","size":0.2}),
         json!({"op":"set_modifiers","object":"l","modifiers":live}),
         json!({"op":"create_primitive","kind":"uv_sphere","name":"h","radius":0.1}),
@@ -644,10 +645,23 @@ fn operands_are_put_back_after_a_refused_restore() {
     refused(&mut s, json!({"op":"restore","name":"cp"}));
 }
 
+/// `l` follows the curve `q`. Undo puts whole curves back, with the state
+/// they had, so nothing but its own stamp tells the host to bind again.
+fn host_on_two_curves(q: f32) -> Session {
+    let mut s = host_of_two(json!([
+        {"type":"curve_deform","curve":"q","stretch":true,"bounds":true},
+        {"type":"remesh","voxel_size":0.05}]));
+    ok(&mut s, path([1.0, 1.0, 0.0]));
+    ok(
+        &mut s,
+        json!({"op":"curve_edit","object":"q","splines":[{"points":[[0,0,0],[q,0,0]]}]}),
+    );
+    s
+}
+
 #[test]
 fn operands_are_put_back_after_a_refused_undo() {
-    let mut s = host_of_two(json!([{"type":"remesh","voxel_size":0.02}]));
-    two_edits(&mut s, [1.0, 1.0, 0.0], 0.3);
+    let mut s = host_on_two_curves(0.3);
     let n = s.total_faces();
     total_limit(&mut s, n + 100);
     refused(&mut s, json!({"op":"undo","steps":2}));
@@ -655,8 +669,7 @@ fn operands_are_put_back_after_a_refused_undo() {
 
 #[test]
 fn operands_are_put_back_after_a_refused_redo() {
-    let mut s = host_of_two(json!([{"type":"remesh","voxel_size":0.02}]));
-    two_edits(&mut s, [1.0, 1.0, 0.0], 3.0);
+    let mut s = host_on_two_curves(5.0);
     ok(&mut s, json!({"op":"undo","steps":2}));
     let n = s.total_faces();
     total_limit(&mut s, n + 100);
@@ -670,7 +683,7 @@ fn operands_are_put_back_after_refused_limits() {
     let mut s = Session::new();
     s.set_max_faces(2800);
     s.set_max_total_faces(6000);
-    for (n, y) in [("a", 1.0), ("b", 0.0)] {
+    for (n, to) in [("a", [0, 1, 0]), ("b", [1, 0, 0])] {
         ok(
             &mut s,
             json!({"op":"create_primitive","kind":"cube","name":n,"size":0.01}),
@@ -678,7 +691,7 @@ fn operands_are_put_back_after_refused_limits() {
         ok(
             &mut s,
             json!({"op":"set_modifiers","object":n,"modifiers":[
-                {"type":"skin","points":[[0,0,0],[1,y,0]],"radius":0.5},
+                {"type":"skin","points":[[0,0,0],to],"radius":0.5},
                 {"type":"remesh","voxel_size":0.04}]}),
         );
     }

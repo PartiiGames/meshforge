@@ -231,7 +231,11 @@ pub(super) fn skin_stage(p: &SkinParams, m: &mut Mesh) -> Result<ModifierOutput,
         s.mesh
     } else {
         out.renumbered = m.has_garbage();
-        crate::ops::join_meshes(&[m, &s.mesh]).map_err(|e| e.to_string())?
+        // (A copy has no spare room; joined, the layers have up to as much
+        // again, and an applied mesh would keep it.)
+        crate::ops::join_meshes(&[m, &s.mesh])
+            .map_err(|e| e.to_string())?
+            .clone()
     };
     Ok(out)
 }
