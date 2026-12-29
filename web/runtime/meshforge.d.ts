@@ -124,8 +124,8 @@ declare module "meshforge" {
     skeleton?: { name: string; joints: number; tips?: string[] };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
-    /** weights_normalize, weights_limit, weights_clean, weights_smooth, vertex_group_*: what changed; max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
-    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
+    /** weights_normalize, weights_limit, weights_clean, weights_adjust, weights_mirror, weights_smooth, vertex_group_*: what changed (unmatched: vertices weights_mirror found no partner for); max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
+    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; unmatched?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
@@ -144,6 +144,8 @@ declare module "meshforge" {
     shape_keys?: { keys: { name: string; value: number; relative_to?: string; slider: [number, number]; mute?: true; max_offset: number; moved_vertices: number }[]; blend_max_offset: number; mirrored?: number; unmatched?: number };
     /** keyframe, sample_action, delete_action, import_gltf: the action (time and posed from sample_action; actions lists every action). */
     action?: { name: string; fps: number; duration: number; channels: number; keys: number; targets: string[]; time?: number; posed?: string[]; actions: string[] };
+    /** constraint_add, constraint_set, constraint_remove, query of an object: its rig constraints (order: names as they run; joints: world positions now; distance: what an ik misses its target by). */
+    constraints?: { skeleton: string; list: { name: string; joint: string; constraint: Constraint; distance?: number; iterations?: number }[]; order: string[]; joints: Record<string, Vec3>; objects?: string[] };
     /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
     hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */
@@ -2547,6 +2549,44 @@ declare module "meshforge" {
     /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
     select?: Selector;
   }
+  /** Changes weights by a curve (Blender's Levels, Invert, Quantize), in this order: (weight + offset) x gain clamped to 0..1, invert, round to steps. Every joint's existing weights, or one group (a joint, where a vertex without it counts 0, or a weight layer). Weights at 0 are removed. Returns weights like weights_normalize.
+   *  @example {"gain":2,"group":"mask","object":"body","offset":-0.25,"op":"weights_adjust"} */
+  export interface WeightsAdjustCommand {
+    op: "weights_adjust";
+    /** The object. */
+    object: string;
+    /** Only this group (a joint or a weight layer). Default: every joint. */
+    group?: string;
+    /** Levels: added first. Default 0. Range >= -1, <= 1. */
+    offset?: number;
+    /** Levels: multiplies the sum. Default 1. Range >= 0, <= 1000. */
+    gain?: number;
+    /** 1 - weight; needs group. Default false. */
+    invert?: boolean;
+    /** Quantize: 1 gives 0 or 1, 4 gives 0, 0.25, ... 1. Range >= 1, <= 1000. */
+    steps?: number;
+    /** Scale each vertex's weights to sum to 1 afterwards. Default false. */
+    normalize?: boolean;
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+  }
+  /** Mirrors weights across the scene's plane axis = 0: each vertex takes the weights of the one at its mirrored position, left joints becoming right ones by name (arm_l / arm_r, hand.L, LeftArm). The sides swap, or from copies one side to the other. Every joint, or one weight layer. Vertices without a partner stay (unmatched, warned). Returns weights like weights_normalize.
+   *  @example {"from":"positive","object":"body","op":"weights_mirror"} */
+  export interface WeightsMirrorCommand {
+    op: "weights_mirror";
+    /** The object. */
+    object: string;
+    /** The mirror plane's normal. Default "x". */
+    axis?: "x" | "y" | "z";
+    /** Copy this side to the other (vertices on the plane become symmetric). Default: the sides swap. */
+    from?: "positive" | "negative";
+    /** Only this weight layer. Default: every joint. */
+    group?: string;
+    /** How far off its mirrored position a vertex may be. Default 0.0001. Range > 0, <= 1. */
+    tolerance?: number;
+    /** Only these vertices (faces pick their vertices), e.g. {"tag":"top"}; default: every vertex (the current selection is not used). */
+    select?: Selector;
+  }
   /** Smooths weights (Blender's Smooth on vertex groups): each pass sets every chosen vertex's weight to (1 - factor) x its own + factor x the mean of its edge neighbours' (a neighbour without the joint counts 0). Every joint, or one group (a joint or a weight layer). Sums stay 1 only where the neighbours' do too (one group: normalize after). Over 8 joints: every joint keeps its 8 largest; one group does not enter that vertex (capped, last pass, warned). Returns weights like weights_normalize.
    *  @example {"factor":0.5,"object":"body","op":"weights_smooth","repeat":3} */
   export interface WeightsSmoothCommand {
@@ -2751,6 +2791,76 @@ declare module "meshforge" {
     op: "delete_action";
     /** Action name. */
     action: string;
+  }
+  /** Constrains a joint, live on top of the pose. constraint.type: ik (joint reaches target; chain_length joints above turn, default 2; pole, limits, max_stretch), copy_location / copy_rotation / copy_scale / copy_transforms (axes, invert, offset, mix), limit_location / limit_rotation / limit_scale (x, y, z: [min,max]), damped_track, track_to, stretch_to (track_axis), child_of. target: a joint or [x,y,z]; or target_object. All: influence 0..1, mute; copy and limit: space world|pose|local. --long lists every key. Loops are refused. glTF has none: constraint_bake before export. Returns constraints {skeleton, list, order, joints (positions now)}.
+   *  @example {"constraint":{"chain_length":2,"target":[0.4,1.2,0.3],"type":"ik"},"joint":"hand","object":"arm","op":"constraint_add"} */
+  export interface ConstraintAddCommand {
+    op: "constraint_add";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Every object bound to this skeleton (a body and its clothes). */
+    skeleton?: string;
+    /** The joint it moves; for ik the one that reaches the target (the hand, not the forearm). */
+    joint: string;
+    /** Type and settings, e.g. {"type":"ik","target":"hand_ctrl","chain_length":2,"pole":[0,1,-1]}. */
+    constraint: Constraint;
+    /** Default: <type>_<joint>, made unique. */
+    name?: string;
+    /** Place in the object's list (a joint's constraints run in list order). Default: last. Range >= 0. */
+    index?: number;
+  }
+  /** Changes settings of a constraint (set: only the keys given; the type stays), renames it or moves it in the list. Returns constraints.
+   *  @example {"name":"ik_hand","object":"arm","op":"constraint_set","set":{"influence":0.5}} */
+  export interface ConstraintSetCommand {
+    op: "constraint_set";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Every object bound to this skeleton that has the constraint. */
+    skeleton?: string;
+    /** The constraint. */
+    name: string;
+    /** Settings to change, e.g. {"influence":0.5} or {"mute":true}. */
+    set?: Partial<Constraint>;
+    /** New name. */
+    rename?: string;
+    /** New place in the list. Range >= 0. */
+    index?: number;
+  }
+  /** Removes a constraint (name) or every one (all); the joints go back to the pose. Returns constraints.
+   *  @example {"name":"ik_hand","object":"arm","op":"constraint_remove"} */
+  export interface ConstraintRemoveCommand {
+    op: "constraint_remove";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Every object bound to this skeleton. */
+    skeleton?: string;
+    /** The constraint. */
+    name?: string;
+    /** Remove every constraint. Default false. */
+    all?: boolean;
+  }
+  /** Samples the constrained joints every step frames from start to end into a new keyframed action (linear joint channels), so the motion exports to glTF without constraints. from: the action they run on (its joints, object targets and own transform are sampled; its other channels are copied); without it the pose now is baked. Returns action.
+   *  @example {"action":"reach_baked","from":"reach","object":"arm","op":"constraint_bake","remove":true} */
+  export interface ConstraintBakeCommand {
+    op: "constraint_bake";
+    /** Skinned object. Give object or skeleton. */
+    object?: string;
+    /** Objects bound to this skeleton (the first with constraints is baked). */
+    skeleton?: string;
+    /** Action to write: a new name, or from's to replace it. */
+    action: string;
+    /** Source action. Default: the pose now. */
+    from?: string;
+    /** First frame. Default 0. */
+    start?: number;
+    /** Last frame (always keyed). Default: from's last key. */
+    end?: number;
+    /** Frames between keys. Default 1. */
+    step?: number;
+    /** Default: from's, else 24. Range >= 0, <= 1000. */
+    fps?: number;
+    /** Take the constraints off afterwards, so sampling the action does not apply them twice. Default false. */
+    remove?: boolean;
   }
   /** Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
@@ -4135,6 +4245,8 @@ declare module "meshforge" {
     | WeightsNormalizeCommand
     | WeightsLimitCommand
     | WeightsCleanCommand
+    | WeightsAdjustCommand
+    | WeightsMirrorCommand
     | WeightsSmoothCommand
     | VertexGroupAddCommand
     | VertexGroupRenameCommand
@@ -4149,6 +4261,10 @@ declare module "meshforge" {
     | KeyframeCommand
     | SampleActionCommand
     | DeleteActionCommand
+    | ConstraintAddCommand
+    | ConstraintSetCommand
+    | ConstraintRemoveCommand
+    | ConstraintBakeCommand
     | ClothSimulateCommand
     | HairGenerateCommand
     | HairInterpolateCommand
@@ -4499,6 +4615,77 @@ declare module "meshforge" {
     | WaveModifier;
   /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */
   export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };
+  /** A constraint's settings. Every type takes influence and mute, plus the keys listed under types; another key is an error. */
+  export interface Constraint {
+    /** What it does (constraint_add needs it). */
+    type?: "copy_location" | "copy_rotation" | "copy_scale" | "copy_transforms" | "limit_location" | "limit_rotation" | "limit_scale" | "damped_track" | "track_to" | "stretch_to" | "child_of" | "ik";
+    /** A joint of the same skeleton, or a world point. */
+    target?: string | Vec3;
+    /** Instead of target: another object (the centre of its box, an empty's origin; with its rotation, scale and keyed transform). */
+    target_object?: string;
+    /** Rotation of a point target, degrees (X, then Y, then Z). */
+    target_euler?: Vec3;
+    /** 0 (no effect) to 1. Default 1. Range >= 0, <= 1. */
+    influence?: number;
+    /** Switched off. Default false. */
+    mute?: boolean;
+    /** Space the joint is written or limited in: world, pose (the skeleton's, before the object's transform), local (relative to bind under the posed parent). Default: world; limit_rotation and limit_scale local. */
+    space?: "world" | "pose" | "local";
+    /** Space the target is read in. Default: space. */
+    target_space?: "world" | "pose" | "local";
+    /** Axes copied. Default: all. */
+    axes?: Array<"x" | "y" | "z">;
+    /** Axes negated. Default: none. */
+    invert?: Array<"x" | "y" | "z">;
+    /** copy_location: add to the joint's own position; copy_scale: multiply its own scale. Default false. */
+    offset?: boolean;
+    /** copy_rotation, copy_transforms: replace; before (target * own, like a parent); after (own * target, like a child); add (Euler angles, rotation only). Default "replace". */
+    mix?: "replace" | "add" | "before" | "after";
+    /** copy_scale: exponent of the target's scale. Default 1. Range >= -100, <= 100. */
+    power?: number;
+    /** copy_scale: one factor of the same volume. Default false. */
+    uniform?: boolean;
+    /** limit_*: [min, max] on X (rotation: degrees). */
+    x?: [number, number];
+    /** limit_*: [min, max] on Y. */
+    y?: [number, number];
+    /** limit_*: [min, max] on Z. */
+    z?: [number, number];
+    /** damped_track, track_to, stretch_to: the joint's axis that points at the target. Default "y". */
+    track_axis?: "x" | "y" | "z" | "-x" | "-y" | "-z";
+    /** track_to: the joint's axis kept upright. Default "z". */
+    up_axis?: "x" | "y" | "z";
+    /** track_to: world direction of up. Default [0,1,0]. */
+    up?: Vec3;
+    /** stretch_to: distance at which nothing stretches. Default: joint to target in bind pose. */
+    rest_length?: number;
+    /** stretch_to: 1 keeps the volume (thins as it stretches), 0 keeps the width. Default 1. Range >= 0, <= 100. */
+    bulge?: number;
+    /** child_of: keep holds the joint where it is now; none applies the target's whole transform. Default "keep". */
+    inverse?: "keep" | "none";
+    /** child_of: follow the position. Default true. */
+    use_location?: boolean;
+    /** child_of: follow the rotation. Default true. */
+    use_rotation?: boolean;
+    /** child_of: follow the scale. Default true. */
+    use_scale?: boolean;
+    /** ik: joints above this one that turn; 0: all, up to the root. Default 2. Range >= 0. */
+    chain_length?: number;
+    /** ik: a joint or world point the chain bends towards (its first joint must have no limits). */
+    pole?: string | Vec3;
+    /** ik: instead of pole, an object. */
+    pole_object?: string;
+    /** ik: extra turn about the line from the first joint to the target, degrees. Default 0. */
+    pole_angle?: number;
+    /** ik: most solver steps (two free joints take none). Default 100. Range >= 1, <= 1000. */
+    iterations?: number;
+    /** ik: distance accepted. Default: 1e-5 of the chain's length. */
+    tolerance?: number;
+    /** ik: angle ranges of chain joints relative to bind, degrees. */
+    limits?: Record<string, { x?: [number, number]; y?: [number, number]; z?: [number, number] }>;
+    /** ik: how far the chain may lengthen (joints move apart) when the target is out of reach; not with limits. Default 1. Range >= 1, <= 1000000. */
+    max_stretch?: number;
+  }
   /** The value of select's "select": exactly one key plus that key's options. */
   export type Selector =
     /** Every face (or vertex, with domain). Must be true. */

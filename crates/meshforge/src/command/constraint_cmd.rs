@@ -13,8 +13,8 @@ use super::types::*;
 use super::{NamedTarget, ObjectPose, Saved, Session, SessionAction, SessionObject};
 use crate::anim::{Curve, Interpolation, Path, Trs, MAX_ACTIONS, MAX_TIME};
 use crate::constraints::{
-    AxisRanges, ConstrainedPose, ConstrainedRig, ConstraintError, ConstraintKind, IkReport,
-    RigConstraint, RotationMix, SignedAxis, Space, Target as RigTarget, TransformMix,
+    AxisRanges, ConstrainedPose, ConstrainedRig, ConstraintError, ConstraintKind, RigConstraint,
+    RotationMix, SignedAxis, Space, Target as RigTarget, TransformMix,
 };
 use crate::math::{
     mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, Mat4, MAT4_IDENTITY,
@@ -266,23 +266,24 @@ fn within(field: &str, v: Option<f32>, lo: f32, hi: f32) -> Result<(), CommandEr
 }
 
 /// `base` with the keys `set` gives.
-fn merged(base: &ConstraintArg, set: &ConstraintArg) -> Result<ConstraintArg, CommandError> {
-    let fail = |e: serde_json::Error| CommandError::Internal {
-        reason: format!("constraint settings: {e}"),
-    };
-    let mut b = serde_json::to_value(base).map_err(fail)?;
-    let s = serde_json::to_value(set).map_err(fail)?;
-    if let (Value::Object(b), Value::Object(s)) = (&mut b, s) {
-        // A new target of one kind replaces the other kind.
-        for (a, c) in [("target", "target_object"), ("pole", "pole_object")] {
-            if s.contains_key(a) || s.contains_key(c) {
-                b.remove(a);
-                b.remove(c);
-            }
-        }
-        b.extend(s);
+fn merged(base: &ConstraintArg, set: &ConstraintArg) -> ConstraintArg {
+    let mut b = base.clone();
+    // A new target of one kind replaces the other kind.
+    if set.target.is_some() || set.target_object.is_some() {
+        (b.target, b.target_object) = (None, None);
     }
-    serde_json::from_value(b).map_err(fail)
+    if set.pole.is_some() || set.pole_object.is_some() {
+        (b.pole, b.pole_object) = (None, None);
+    }
+    macro_rules! take {
+        ($($k:ident)*) => {{
+            // Names every key, so a new one cannot be forgotten.
+            let ConstraintArg { $($k),* } = set.clone();
+            $(if $k.is_some() { b.$k = $k; })*
+        }};
+    }
+    take!(kind target target_object target_euler influence mute space target_space axes invert offset mix power uniform x y z track_axis up_axis up rest_length bulge inverse use_location use_rotation use_scale chain_length pole pole_object pole_angle iterations tolerance limits max_stretch);
+    b
 }
 
 /// Checks `a`'s values (names are checked by [`Session::constraint_rig`]).
@@ -800,7 +801,7 @@ impl Session {
         let (rig, posed) = self.constrained_pose(pose, skel)?;
         let list = &pose.constraints;
         let object = pose.object_matrix();
-        let ik: BTreeMap<usize, &IkReport> = posed.ik.iter().map(|r| (r.constraint, r)).collect();
+        let ik = |i: usize| posed.ik.iter().find(|r| r.constraint == i);
         let mut joints = BTreeMap::new();
         let mut show = |j: usize| {
             joints.insert(
@@ -823,8 +824,8 @@ impl Session {
                     name: c.name.clone(),
                     joint: c.joint.clone(),
                     constraint: c.settings.clone(),
-                    distance: ik.get(&i).map(|r| r.distance),
-                    iterations: ik.get(&i).map(|r| r.iterations).filter(|&n| n > 0),
+                    distance: ik(i).map(|r| r.distance),
+                    iterations: ik(i).map(|r| r.iterations).filter(|&n| n > 0),
                 })
                 .collect(),
             order: rig.order().iter().map(|&i| list[i].name.clone()).collect(),
@@ -1268,7 +1269,7 @@ impl Session {
                         "remove it and add another one",
                     ));
                 }
-                let mut new = merged(was, s)?;
+                let mut new = merged(was, s);
                 if s.target.is_some()
                     && s.target_euler.is_none()
                     && !matches!(s.target, Some(TargetArg::Point(_)))
@@ -1704,8 +1705,8 @@ impl Session {
         // The source's channels by what they move.
         let own = o.name.clone();
         let mut joint_ch: Vec<(usize, Path, &Curve)> = Vec::new();
-        type Moves<'a> = (Affine, Vec<(Path, &'a Curve)>);
-        let mut object_ch: BTreeMap<&str, Moves> = BTreeMap::new();
+        type Moves<'a> = (&'a str, Affine, Vec<(Path, &'a Curve)>);
+        let mut object_ch: Vec<Moves> = Vec::new();
         for c in source.iter().flat_map(|a| &a.channels) {
             match &c.target {
                 NamedTarget::Joint { skeleton, joint } if *skeleton == skel_name => {
@@ -1714,17 +1715,22 @@ impl Session {
                     }
                 }
                 NamedTarget::Object(n) => {
-                    let e = object_ch.entry(n).or_default();
-                    e.0 = c.frame;
-                    e.1.push((c.path, &c.curve));
+                    let same = object_ch.iter_mut().rev().find(|e| e.0 == n);
+                    match same {
+                        Some(e) => {
+                            e.1 = c.frame;
+                            e.2.push((c.path, &c.curve));
+                        }
+                        None => object_ch.push((n, c.frame, vec![(c.path, &c.curve)])),
+                    }
                 }
                 _ => {}
             }
         }
         let still = pose.local_rotations(skel);
         let transform_at = |name: &str, t: f32| -> Mat4 {
-            match object_ch.get(name) {
-                Some((frame, l)) => {
+            match object_ch.iter().find(|e| e.0 == name) {
+                Some((_, frame, l)) => {
                     let mut trs = Trs::IDENTITY;
                     l.iter().for_each(|(p, c)| sample_into(&mut trs, *p, c, t));
                     super::pose_cmd::in_frame(&trs, frame)
