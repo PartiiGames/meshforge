@@ -165,3 +165,262 @@ fn skin_stage_joins_the_input() {
     assert!(info.stages.iter().all(|x| x.error.is_none()), "{:?}", info.stages);
     assert_eq!(info.stages[0].faces, 6 + 10);
 }
+
+/// Linked copies: a remesh of the source, and one through a copy with
+/// `on_edit` all, change the shared mesh; the copy stays in its place.
+#[test]
+fn linked_copies_follow_a_remesh() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a","size":1}));
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"b","linked":true,"translate":[3,0,0]}));
+    let at = |s: &Session, n: &str| {
+        let m = s.object(n).unwrap().evaluated();
+        let b = m.bounding_box().unwrap();
+        (m.num_faces(), 0.5 * (b.min[0] + b.max[0]))
+    };
+    ok(&mut s, json!({"op":"voxel_remesh","object":"a","voxel_size":0.25}));
+    assert_eq!(at(&s, "a").0, at(&s, "b").0);
+    assert!((at(&s, "b").1 - 3.0).abs() < 1e-5);
+    ok(&mut s, json!({"op":"set_linked_edit","object":"b","on_edit":"all"}));
+    ok(&mut s, json!({"op":"voxel_remesh","object":"b","voxel_size":0.1}));
+    assert_eq!(at(&s, "a").0, 726);
+    assert_eq!(at(&s, "b").0, 726);
+    assert!(at(&s, "a").1.abs() < 1e-5 && (at(&s, "b").1 - 3.0).abs() < 1e-5);
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(at(&s, "a").0, at(&s, "b").0);
+    assert_ne!(at(&s, "a").0, 726);
+}
+
+/// Objects without faces are refused by name, and stay as they were.
+#[test]
+fn curves_hair_and_empties_are_refused() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"ico_sphere","name":"ball","subdivisions":2}));
+    ok(&mut s, json!({"op":"curve_create","name":"path","splines":[{"points":[[0,0,0],[1,0,0]]}]}));
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"fur","count":20,"length":0.1}));
+    ok(&mut s, json!({"op":"add_empty","name":"spot"}));
+    for (n, has) in [("path", "curve_to_mesh"), ("fur", "hair"), ("spot", "empty")] {
+        let r = run(&mut s, json!({"op":"voxel_remesh","object":n,"voxel_size":0.1}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].to_string().contains(has), "{r}");
+        for m in [json!({"type":"remesh","voxel_size":0.1}), json!({"type":"decimate","ratio":0.5}),
+            json!({"type":"skin","points":[[0,0,0],[1,0,0]]})]
+        {
+            let r = run(&mut s, json!({"op":"add_modifier","object":n,"modifier":m}));
+            assert_eq!(r["ok"], false, "{n}: {r}");
+        }
+    }
+    // The surface under hair can be remeshed: the strands stay.
+    ok(&mut s, json!({"op":"voxel_remesh","object":"ball","voxel_size":0.1}));
+    assert!(s.object("fur").unwrap().hair.is_some());
+}
+
+/// A skin with a skeleton under rig constraints: remeshing keeps the
+/// weights, so the constrained pose moves the new surface too.
+#[test]
+fn a_constrained_skin_can_be_remeshed() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"skin_mesh","name":"arm","points":[[0,0,0],[1,0.1,0],[2,0,0],[2.4,0,0]],
+        "radius":0.15,"skeleton":"rig"}));
+    ok(&mut s, json!({"op":"constraint_add","object":"arm","joint":"point_2",
+        "constraint":{"type":"ik","target":[1,1.2,0]}}));
+    let reach = |s: &mut Session| {
+        let r = ok(s, json!({"op":"query","object":"arm","include":["counts","bbox"]}));
+        r.to_string()
+    };
+    let before = reach(&mut s);
+    ok(&mut s, json!({"op":"voxel_remesh","object":"arm","voxel_size":0.06}));
+    let o = s.object("arm").unwrap();
+    let w = o.mesh.skin_weights().unwrap();
+    for v in o.mesh.vertices() {
+        let t: f32 = w.get(v.index()).iter().map(|i| i.weight).sum();
+        assert!((t - 1.0).abs() < 1e-4, "{t}");
+    }
+    assert_eq!(o.skeleton.as_deref(), Some("rig"));
+    assert_ne!(reach(&mut s), before);
+    let r = run(&mut s, json!({"op":"export_glb","reply":"full"}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+/// Seams, sharp edges, UVs and flat shading do not reach a new surface by
+/// accident; what is dropped is said.
+#[test]
+fn edge_marks_and_vertex_groups() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"c","size":1}));
+    ok(&mut s, json!({"op":"mark_sharp","object":"c","select":{"sharper_than_deg":30}}));
+    ok(&mut s, json!({"op":"vertex_group_add","object":"c","group":"soft"}));
+    ok(&mut s, json!({"op":"uv_unwrap","object":"c"}));
+    let r = ok(&mut s, json!({"op":"voxel_remesh","object":"c","voxel_size":0.2}));
+    assert!(r["warnings"].to_string().contains("uv_unwrap"), "{r}");
+    let m = &s.object("c").unwrap().mesh;
+    m.validate().unwrap();
+    assert!(m.attr(crate::AttrDomain::Corner, "uv0").is_none());
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        ((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n as u64) as usize
+    }
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+    /// In `lo..hi`; now and then a value no one should send.
+    fn num(&mut self, lo: f64, hi: f64) -> Value {
+        const ODD: [f64; 12] = [0.0, -1.0, 1e-45, 1e-30, 1e-7, 1e9, -1e9, 2e9, 1e30, 1e39, -1e-12, 1e300];
+        if self.one_in(40) {
+            return json!(ODD[self.below(ODD.len())]);
+        }
+        json!((lo + (hi - lo) * self.below(1 << 20) as f64 / f64::from(1 << 20)) as f32)
+    }
+    fn flag(&mut self) -> Value {
+        json!(self.one_in(2))
+    }
+    /// The skeleton fields of `skin_mesh` and the skin modifier.
+    fn skeleton(&mut self, c: &mut Value) {
+        let n = 1 + self.below(9);
+        let whole = self.one_in(3);
+        c["points"] = (0..n)
+            .map(|_| {
+                // On whole numbers now and then: right angles, equal points.
+                let p: Vec<Value> = (0..3)
+                    .map(|_| if whole { json!(self.below(3)) } else { self.num(-2.0, 2.0) })
+                    .collect();
+                json!(p)
+            })
+            .collect();
+        if !self.one_in(4) {
+            c["edges"] = (0..self.below(2 * n)).map(|_| json!([self.below(n), self.below(n + 1)])).collect();
+            if !self.one_in(3) {
+                // A tree: every point once.
+                c["edges"] = (1..n).map(|i| json!([self.below(i), i])).collect();
+            }
+        }
+        c["radius"] = self.num(0.01, 0.6);
+        if self.one_in(3) {
+            c["radii"] = (0..if self.one_in(20) { n + 1 } else { n }).map(|_| self.num(0.01, 0.6)).collect();
+        }
+        c["even"] = self.flag();
+    }
+    fn remesh(&mut self, c: &mut Value) {
+        c["voxel_size"] = self.num(0.05, 0.7);
+        if self.one_in(3) {
+            c["adaptivity"] = self.num(0.0, 1.0);
+        }
+        if self.one_in(3) {
+            c["project"] = self.flag();
+        }
+    }
+    fn command(&mut self, objects: &[String]) -> Value {
+        let o = objects[self.below(objects.len())].clone();
+        match self.below(9) {
+            0..=2 => {
+                let mut c = json!({"op":"voxel_remesh","object":o});
+                self.remesh(&mut c);
+                c
+            }
+            3 | 4 => {
+                let mut c = json!({"op":"skin_mesh"});
+                self.skeleton(&mut c);
+                if self.one_in(3) {
+                    c["skeleton"] = json!(format!("bones{}", self.below(1000)));
+                }
+                c
+            }
+            5..=7 => {
+                let mut m = match self.below(3) {
+                    0 => json!({"type":"remesh"}),
+                    1 => json!({"type":"decimate"}),
+                    _ => json!({"type":"skin"}),
+                };
+                match m["type"].as_str() {
+                    Some("remesh") => self.remesh(&mut m),
+                    Some("skin") => self.skeleton(&mut m),
+                    _ => {
+                        let k = ["ratio", "triangles", "error"][self.below(3)];
+                        m[k] = if k == "triangles" { json!(self.below(400)) } else { self.num(0.0, 1.0) };
+                        m["guard"] = self.flag();
+                        m["lock_boundary"] = self.flag();
+                    }
+                }
+                json!({"op":"set_modifiers","object":o,"modifiers":[m]})
+            }
+            _ => match self.below(4) {
+                0 => json!({"op":"undo"}),
+                1 => json!({"op":"delete_faces","object":o,"faces":[self.below(6)]}),
+                2 => json!({"op":"apply_modifier","object":o,"index":0}),
+                _ => {
+                    let k = [self.num(-1.5, 1.5), self.num(0.2, 2.0), self.num(0.0, 2.0)];
+                    json!({"op":"transform","object":o,"target":"object","scale":k})
+                }
+            },
+        }
+    }
+}
+
+/// 20,000 random commands, sizes from hostile to ordinary: each succeeds
+/// or says why not and leaves only valid, finite meshes (closed ones where
+/// that is promised); none takes long.
+#[test]
+fn random_remeshes_and_skins() {
+    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    let (mut good, mut bad) = (0, std::collections::BTreeMap::<String, usize>::new());
+    let start = std::time::Instant::now();
+    for round in 0..1000 {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"set_limits","max_faces":3000,"max_total_faces":12_000}));
+        let shapes = [
+            json!({"kind":"cube","size":1}),
+            json!({"kind":"ico_sphere","radius":0.8,"subdivisions":2}),
+            json!({"kind":"grid","nx":4,"ny":4}),
+            json!({"kind":"torus","segments":12,"rings":6}),
+            json!({"kind":"cylinder","segments":9,"capped":false}),
+        ];
+        let mut c = shapes[r.below(shapes.len())].clone();
+        c["op"] = json!("create_primitive");
+        c["name"] = json!("a");
+        ok(&mut s, c);
+        for _ in 0..20 {
+            let names: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
+            let cmd = if names.is_empty() {
+                json!({"op":"create_primitive","kind":"cube"})
+            } else {
+                r.command(&names)
+            };
+            let t = std::time::Instant::now();
+            let out = run(&mut s, cmd.clone());
+            assert!(t.elapsed().as_secs() < 20, "{:?}: {cmd}", t.elapsed());
+            if out["ok"] == true {
+                good += 1;
+                for o in s.objects() {
+                    for m in [&o.mesh, &*o.evaluated()] {
+                        m.validate().unwrap_or_else(|e| panic!("round {round}: {e:?} after {cmd}"));
+                        assert!(m.positions().iter().flatten().all(|x| x.is_finite()), "{cmd}");
+                        assert!(m.num_faces() <= 3000, "{} faces: {cmd}", m.num_faces());
+                    }
+                }
+                let made = match cmd["op"].as_str() {
+                    Some("voxel_remesh") => s.object(cmd["object"].as_str().unwrap()),
+                    Some("skin_mesh") => s.objects().last().map(|o| &**o),
+                    _ => None,
+                };
+                if let Some(o) = made {
+                    assert!(o.mesh.boundary_loops().is_empty(), "round {round}: open after {cmd}");
+                }
+            } else {
+                let e = &out["error"];
+                assert_ne!(e["code"], "internal", "{cmd}: {out}");
+                assert!(e["message"].as_str().is_some_and(|m| m.len() > 10), "{cmd}: {out}");
+                assert!(!e.to_string().contains("(a bug)") && !e.to_string().contains("remesh failed"), "{cmd}: {out}");
+                *bad.entry(format!("{} {} {}", cmd["op"], e["code"], e["field"])).or_default() += 1;
+            }
+        }
+    }
+    println!("{good} succeeded in {:?}; refused: {bad:#?}", start.elapsed());
+    assert!(good > 8000, "{good}");
+}

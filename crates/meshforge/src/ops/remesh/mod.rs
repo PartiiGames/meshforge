@@ -283,6 +283,9 @@ fn size_for(s: &Soup, v: f64, faces: f64, limit: f64) -> f32 {
 /// A voxel size `grow` times `v`, rounded up to two digits.
 fn round_up(v: f64, grow: f64) -> f32 {
     let x = v * grow * 1.01;
+    if !(x > 1e-30 && x < f64::from(f32::MAX)) {
+        return x as f32;
+    }
     let mut p = 1.0f64;
     while p <= x / 100.0 {
         p *= 10.0;
@@ -362,17 +365,12 @@ pub fn voxel_remesh(
             }
         });
     }
-    let offsets: Vec<u32> = (0..=nq as u32).map(|i| 4 * i).collect();
-    let (mut out, counts) =
-        Mesh::from_flat_polygons_counted(std::mem::take(&mut surf.pos), &surf.quads, &offsets)
-            .map_err(|e| VoxelRemeshError::Internal(e.to_string()))?;
-    if counts != Default::default() {
-        return Err(VoxelRemeshError::Internal(format!(
-            "the surface is not closed: {counts:?}"
-        )));
-    }
-    drop(offsets);
-    drop(std::mem::take(&mut surf.quads));
+    let mut out = Mesh::from_closed_quads(
+        std::mem::take(&mut surf.pos),
+        std::mem::take(&mut surf.quads),
+        std::mem::take(&mut surf.pair),
+    )
+    .map_err(|e| VoxelRemeshError::Internal(e.to_string()))?;
     carry_layers(mesh, &s, &surf, &bary, &mut out);
     let report = VoxelRemeshReport {
         closed_loops: s.loops,

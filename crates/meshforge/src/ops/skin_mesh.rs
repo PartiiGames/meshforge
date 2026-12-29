@@ -33,6 +33,16 @@ use std::collections::HashSet;
 /// Most skeleton points.
 pub const MAX_SKIN_POINTS: usize = 16_384;
 
+/// Most skeleton edges.
+pub const MAX_SKIN_EDGES: usize = 4 * MAX_SKIN_POINTS;
+
+/// Peak working memory per predicted face, at most (measured in
+/// `tests/remesh_alloc.rs`).
+const BYTES_PER_FACE: u64 = 700;
+
+/// Most working memory: 1 GiB, checked before anything is built.
+const MAX_BYTES: u64 = 1 << 30;
+
 /// Two edges leaving a point closer than this (degrees) are refused.
 pub const MIN_EDGE_ANGLE_DEG: f32 = 2.0;
 
@@ -177,6 +187,9 @@ impl SkinParams {
             }
         }
         let edges = self.edge_list();
+        if edges.len() > MAX_SKIN_EDGES {
+            return Err(err("edges", format!("at most {MAX_SKIN_EDGES} edges, got {}", edges.len())));
+        }
         let field = if self.edges.is_some() { "edges" } else { "points" };
         let mut seen = HashSet::new();
         let mut near: Vec<Vec<(u32, Vec3)>> = vec![Vec::new(); n];
@@ -213,7 +226,32 @@ impl SkinParams {
                 }
             }
         }
+        let bytes = self.most_faces(&edges).saturating_mul(BYTES_PER_FACE);
+        if bytes > MAX_BYTES {
+            return Err(err(
+                "points",
+                format!(
+                    "the skin would need up to {} MiB, over the limit {} MiB: use fewer edges, a larger radius, or even false",
+                    bytes >> 20,
+                    MAX_BYTES >> 20
+                ),
+            ));
+        }
         Ok(())
+    }
+
+    /// See [`predict_skin_faces`].
+    fn most_faces(&self, edges: &[[u32; 2]]) -> u64 {
+        let tubes: u64 = edges
+            .iter()
+            .map(|&[a, b]| {
+                let d = sub(self.points[a as usize], self.points[b as usize]);
+                4 * self.cuts([a, b], length(d)) as u64
+            })
+            .sum();
+        // A hull of 4k corners has 8k - 4 triangles, 2k of them inside the
+        // tube ends; summed over the points, k adds to 2e. A cube has 6.
+        tubes + 12 * edges.len() as u64 + 6 * self.points.len() as u64
     }
 }
 
@@ -223,18 +261,7 @@ pub fn predict_skin_faces(p: &SkinParams) -> u64 {
     if p.validate().is_err() {
         return 0;
     }
-    let edges = p.edge_list();
-    let e = edges.len() as u64;
-    let tubes: u64 = edges
-        .iter()
-        .map(|&[a, b]| {
-            let d = sub(p.points[a as usize], p.points[b as usize]);
-            4 * p.cuts([a, b], length(d)) as u64
-        })
-        .sum();
-    // A hull of 4k corners has 8k - 4 triangles, 2k of them inside the
-    // tube ends; summed over the points, k adds to 2e. A cube has 6.
-    tubes + 12 * e + 6 * p.points.len() as u64
+    p.most_faces(&p.edge_list())
 }
 
 /// `x` turned by the smallest rotation taking unit `a` to unit `b`.
@@ -264,18 +291,36 @@ fn corners(d: Vec3, u: Vec3, r: f32) -> [Vec3; 4] {
 
 struct Build {
     pos: Vec<Point3>,
-    faces: Vec<Vec<u32>>,
-    /// Weights per vertex, over skeleton points.
-    weight: Vec<[(u32, f32); 2]>,
+    /// Corners of all faces, and where each face ends.
+    corners: Vec<u32>,
+    ends: Vec<u32>,
+    /// Weights per vertex, over skeleton points (with a skeleton).
+    weight: Option<Vec<[(u32, f32); 2]>>,
 }
 
 impl Build {
     fn ring(&mut self, c: Point3, off: [Vec3; 4], w: [(u32, f32); 2]) -> [u32; 4] {
         off.map(|o| {
             self.pos.push(add(c, o));
-            self.weight.push(w);
+            if let Some(x) = &mut self.weight {
+                x.push(w);
+            }
             self.pos.len() as u32 - 1
         })
+    }
+
+    fn face(&mut self, v: impl IntoIterator<Item = u32>) {
+        self.corners.extend(v);
+        self.ends.push(self.corners.len() as u32);
+    }
+
+    /// Four quads from ring `a` to ring `z`, both counter-clockwise about
+    /// the way from `a` to `z`.
+    fn tube(&mut self, a: [u32; 4], z: [u32; 4]) {
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            self.face([a[k], a[j], z[j], z[k]]);
+        }
     }
 }
 
@@ -337,8 +382,9 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
     }
     let mut b = Build {
         pos: Vec::new(),
-        faces: Vec::new(),
-        weight: Vec::new(),
+        corners: Vec::new(),
+        ends: vec![0],
+        weight: armature.then(Vec::new),
     };
     // Per edge: the ring at each end, counter-clockwise about the edge.
     let mut rings = vec![[[0u32; 4]; 2]; edges.len()];
@@ -364,9 +410,9 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
                 let q = corners(d, u, r);
                 let lo = b.ring(sub(c, scale(d, r)), q, own);
                 let hi = b.ring(add(c, scale(d, r)), q, own);
-                tube(&mut b.faces, lo, hi);
-                b.faces.push(vec![lo[3], lo[2], lo[1], lo[0]]);
-                b.faces.push(hi.to_vec());
+                b.tube(lo, hi);
+                b.face([lo[3], lo[2], lo[1], lo[0]]);
+                b.face(hi);
             }
             1 => {
                 let (e, _, d) = here[0];
@@ -376,7 +422,7 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
                     [(up, 1.0), (up, 0.0)]
                 };
                 let q = b.ring(c, corners(d, across[e], r), w);
-                b.faces.push(vec![q[3], q[2], q[1], q[0]]);
+                b.face([q[3], q[2], q[1], q[0]]);
                 rings[e][end_of(e)] = about_edge(q, end_of(e));
             }
             2 => {
@@ -401,11 +447,11 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
                 rings[eout][end_of(eout)] = about_edge(q, end_of(eout));
             }
             _ => {
-                let first = b.faces.len();
-                if joint(p, &mut b, i, here, &across, &edges, own, shared, &mut rings)? {
+                let first = b.ends.len();
+                if joint(p, &mut b, i, &ends, &across, &edges, own, shared, &mut rings)? {
                     narrowed.push(i);
                 }
-                hull_faces.extend((first..b.faces.len()).map(|f| FaceId(f as u32)));
+                hull_faces.extend((first..b.ends.len()).map(|f| FaceId(f as u32 - 1)));
             }
         }
     }
@@ -445,21 +491,22 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
             };
             let q = std::array::from_fn(|k| add(scale(ends[0][k], 1.0 - t), scale(ends[1][k], t)));
             let q = b.ring([0.0; 3], q, w);
-            tube(&mut b.faces, from, q);
+            b.tube(from, q);
             from = q;
         }
-        tube(&mut b.faces, from, last);
+        b.tube(from, last);
     }
-    let (mut mesh, report) = Mesh::from_polygons_with_report(&b.pos, &b.faces)
+    drop((ends, rings, across, known, seen));
+    let (mut mesh, counts) = Mesh::from_flat_polygons_counted(b.pos, &b.corners, &b.ends)
         .map_err(|e| err("points", format!("the skin could not be built: {e}")))?;
-    if !report.is_clean() {
+    if counts != Default::default() {
         return Err(err(
             "points",
             "the skin could not be closed: the points are too close together for f32 coordinates",
         ));
     }
-    let skeleton = if armature {
-        let (s, w) = rig(p, &order, &parent, &b.weight)?;
+    let skeleton = if let Some(w) = &b.weight {
+        let (s, w) = rig(p, &order, &parent, w)?;
         let _ = mesh.set_skin_weights(w);
         Some(s)
     } else {
@@ -490,15 +537,6 @@ fn about_edge(q: [u32; 4], reversed: usize) -> [u32; 4] {
     }
 }
 
-/// Four quads from ring `a` to ring `z`, both counter-clockwise about the
-/// way from `a` to `z`.
-fn tube(faces: &mut Vec<Vec<u32>>, a: [u32; 4], z: [u32; 4]) {
-    for k in 0..4 {
-        let j = (k + 1) % 4;
-        faces.push(vec![a[k], a[j], z[j], z[k]]);
-    }
-}
-
 /// The hull joining three or more tubes at point `i`; true if the tubes
 /// had to be narrowed there.
 #[allow(clippy::too_many_arguments)]
@@ -506,13 +544,14 @@ fn joint(
     p: &SkinParams,
     b: &mut Build,
     i: u32,
-    here: &[(usize, u32, Vec3)],
+    ends: &[Vec<(usize, u32, Vec3)>],
     across: &[Vec3],
     edges: &[[u32; 2]],
     own: [(u32, f32); 2],
     shared: [(u32, f32); 2],
     rings: &mut [[[u32; 4]; 2]],
 ) -> Result<bool, SkinMeshError> {
+    let here = &ends[i as usize];
     let c = p.points[i as usize];
     let r = p.radius_of(i as usize);
     // The closest pair of edges bounds the cone each tube end may fill;
@@ -525,11 +564,25 @@ fn joint(
     }
     let half = (0.45 * libm::acosf(most.clamp(-1.0, 1.0))).min(1.0);
     let (sin, cos) = (libm::sinf(half), libm::cosf(half));
+    // At most just under half an edge between two joints; further where
+    // the other end is a cap or a bend, whose ring leans this way by its
+    // half angle's tangent.
     let room = here
         .iter()
-        .map(|x| length(sub(p.points[x.1 as usize], c)))
-        .fold(f32::INFINITY, f32::min)
-        * 0.45;
+        .map(|x| {
+            let len = length(sub(p.points[x.1 as usize], c));
+            match ends[x.1 as usize].as_slice() {
+                [_] => 0.8 * len,
+                [a, z] => {
+                    let sin = (0.5 * length(add(a.2, z.2))).min(1.0);
+                    let tan = sin / (1.0 - sin * sin).max(0.09).sqrt();
+                    let lean = p.radius_of(x.1 as usize) * std::f32::consts::SQRT_2 * tan;
+                    (0.8 * len - lean).max(0.45 * len)
+                }
+                _ => 0.45 * len,
+            }
+        })
+        .fold(f32::INFINITY, f32::min);
     let diagonal = std::f32::consts::SQRT_2;
     let want = r * diagonal / sin;
     let ball = want.min(room);
@@ -566,7 +619,7 @@ fn joint(
         if t.iter().all(|&v| v / 4 == t[0] / 4) {
             continue;
         }
-        b.faces.push(t.iter().map(|&v| ids[v as usize]).collect());
+        b.face(t.iter().map(|&v| ids[v as usize]));
     }
     Ok(ball < want)
 }

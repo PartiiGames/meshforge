@@ -17,6 +17,7 @@ use super::rays::{Hit, Rays, NO_TRI};
 use super::soup::Soup;
 use super::{par, FRAC};
 use crate::math::Point3;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Cell corner `dx | dy << 1 | dz << 2`; edge `4 * axis + (d1 | d2 << 1)`
 /// with `d1, d2` the offsets along the other two axes in ascending order.
@@ -37,9 +38,16 @@ struct Loops {
     n: u8,
     /// Loop of each crossed edge (0xff: not crossed).
     of: [u8; 12],
+    /// The next crossed edge around the loop (0xff: not crossed): the quads
+    /// of an edge and the next one meet at the cell's face between them.
+    next: [u8; 12],
     /// Ambiguous faces (bit `2 * axis + side`) with both segments on one loop.
     twice: u8,
 }
+
+/// Which corner of an edge's quad lies in the cell that has the edge as its
+/// local edge `e` (when the edge's lower end is inside; else 3 minus it).
+const CORNER: [u8; 12] = [2, 3, 1, 0, 2, 1, 3, 0, 2, 3, 1, 0];
 
 /// Traces a cell's loops: `mask` has its inside corners, `flip` the faces
 /// whose ambiguity is resolved the other way.
@@ -94,6 +102,7 @@ fn trace(mask: u8, flip: u8) -> Loops {
     let mut l = Loops {
         n: 0,
         of: [0xff; 12],
+        next,
         twice: 0,
     };
     for s in 0..12 {
@@ -150,6 +159,9 @@ pub(super) struct Surface {
     pub quads: Vec<u32>,
     /// The source triangle each quad stands on.
     pub quad_tri: Vec<u32>,
+    /// For the side from each quad corner to the next: the corner where the
+    /// same edge starts in the quad across it.
+    pub pair: Vec<u32>,
 }
 
 /// Quads owned by a cell: its crossed edges at corner 0.
@@ -379,13 +391,15 @@ impl Cells {
         let nv = self.vertices();
         let mut pos = vec![[0f32; 3]; nv];
         let mut vert_tri = vec![NO_TRI; nv];
+        // Every entry is written once, by the cell the corner lies in.
+        let pair: Vec<AtomicU32> = (0..4 * nq).map(|_| AtomicU32::new(0)).collect();
         {
             let blocks: Vec<_> = par::split(&mut pos, &v_ends)
                 .into_iter()
                 .zip(par::split(&mut vert_tri, &v_ends))
                 .collect();
             par::each(blocks, |b, (pos, tri)| {
-                self.vertices_of(b * step * self.ncy..col_end(b), s, &hits, pos, tri);
+                self.vertices_of(b * step * self.ncy..col_end(b), s, &hits, pos, tri, &pair);
             });
         }
         let quad_tri = hits.into_iter().map(|h| h.1).collect();
@@ -394,6 +408,7 @@ impl Cells {
             vert_tri,
             quads,
             quad_tri,
+            pair: pair.into_iter().map(AtomicU32::into_inner).collect(),
         }
     }
 
@@ -464,7 +479,15 @@ impl Cells {
         debug_assert_eq!(n, hits.len());
     }
 
-    fn vertices_of(&self, cols: std::ops::Range<usize>, s: &Soup, hits: &[Hit], pos: &mut [Point3], tri: &mut [u32]) {
+    fn vertices_of(
+        &self,
+        cols: std::ops::Range<usize>,
+        s: &Soup,
+        hits: &[Hit],
+        pos: &mut [Point3],
+        tri: &mut [u32],
+        pair: &[AtomicU32],
+    ) {
         let mut n = 0;
         for k in cols {
             let (x, y) = (k / self.ncy, k % self.ncy);
@@ -488,6 +511,8 @@ impl Cells {
                 let mut sum = [[0i64; 3]; 4];
                 let mut count = [0i64; 4];
                 let mut pts = [([0i64; 3], NO_TRI); 12];
+                // The quad corner in this cell, per crossed edge.
+                let mut at = [0u32; 12];
                 let lower: [usize; 4] = std::array::from_fn(|k| near[k].at(self, z));
                 let upper: [usize; 4] = std::array::from_fn(|k| near[k].at(self, z + 1));
                 let org = [x as i64 * FRAC, y as i64 * FRAC, z as i64 * FRAC];
@@ -509,7 +534,10 @@ impl Cells {
                         1 => differs >> 1 & 1,
                         _ => (differs >> 1 & 1) + (differs >> 2 & 1),
                     };
-                    let hit = hits[self.qfirst[owner] as usize + rank as usize];
+                    let quad = self.qfirst[owner] + rank as u32;
+                    let c = CORNER[e] as u32;
+                    at[e] = 4 * quad + if om & 1 == 1 { c } else { 3 - c };
+                    let hit = hits[quad as usize];
                     let mut p: [i64; 3] = std::array::from_fn(|a| org[a] + d[a] as i64 * FRAC);
                     p[axis] = hit.0 as i64;
                     pts[e] = (p, hit.1);
@@ -517,6 +545,13 @@ impl Cells {
                     count[j] += 1;
                     for a in 0..3 {
                         sum[j][a] += p[a];
+                    }
+                }
+                for e in 0..12 {
+                    if l.of[e] != 0xff {
+                        // The side leaving this cell and the one coming in.
+                        let g = at[l.next[e] as usize];
+                        pair[at[e] as usize].store(g & !3 | (g + 3) & 3, Ordering::Relaxed);
                     }
                 }
                 for j in 0..l.n as usize {
