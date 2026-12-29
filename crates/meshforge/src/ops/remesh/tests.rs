@@ -446,3 +446,18 @@ fn bumps_go_and_thin_parts_stay() {
     let v = signed_volume(&o);
     assert!((1.9..2.05).contains(&v), "{v}");
 }
+
+/// The surface's own pairing gives the mesh the builder makes from the same
+/// faces, half-edge for half-edge.
+#[test]
+fn pairing_matches_the_builder() {
+    let a = Mesh::ico_sphere(1.0, 3);
+    let m = join_meshes(&[&a, &moved(&a, [0.7, 0.4, 0.3])]).unwrap();
+    let (o, _) = remesh(&m, 0.11);
+    let faces: Vec<Vec<u32>> = o
+        .faces()
+        .map(|f| o.face_vertices(f).map(|v| v.0).collect())
+        .collect();
+    let b = Mesh::from_polygons(o.positions(), &faces).unwrap();
+    assert!(o == b);
+}
