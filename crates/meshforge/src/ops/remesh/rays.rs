@@ -86,9 +86,20 @@ impl Rays {
             }
         }
         if long {
+            // Packed, so that it is a sort the program has anyway. Triangles
+            // come in order, so ids do too: equal places keep their order.
+            let mut keys: Vec<u64> = Vec::new();
             for r in 0..nu * nv {
                 if off[r + 1] - off[r] > SHORT {
-                    hits[off[r] as usize..off[r + 1] as usize].sort_by_key(|h| h.0);
+                    let line = &mut hits[off[r] as usize..off[r + 1] as usize];
+                    keys.clear();
+                    for h in line.iter() {
+                        keys.push((((h.0 as u32) ^ (1 << 31)) as u64) << 32 | h.1 as u64);
+                    }
+                    keys.sort_unstable();
+                    for (h, &k) in line.iter_mut().zip(&keys) {
+                        *h = (((k >> 32) as u32 ^ (1 << 31)) as i32, k as u32);
+                    }
                 }
             }
         }

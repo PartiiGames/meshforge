@@ -341,12 +341,11 @@ pub fn voxel_remesh(
         min_voxel_size: round_up(v as f64, voxels / (MAX_DIM - 8) as f64),
     })?;
     check_size(&s, opts)?;
-    let (rx, ry, rz) = par::join3(
-        || Rays::cast(&s, 0),
-        || Rays::cast(&s, 1),
-        || Rays::cast(&s, 2),
-    );
-    let cells = cells::Cells::find(&s, &rz);
+    let rays = par::map(3, |axis| Rays::cast(&s, axis));
+    let [rx, ry, rz] = &rays[..] else {
+        unreachable!("one per axis")
+    };
+    let cells = cells::Cells::find(&s, rz);
     let nq = cells.quads();
     if nq == 0 {
         return Err(VoxelRemeshError::Empty {
@@ -368,8 +367,8 @@ pub fn voxel_remesh(
         nq as f64 * face_memory(mesh, opts) + grid_memory(&s, hits, opts),
         opts,
     )?;
-    let mut surf = cells.surface(&s, [&rx, &ry, &rz]);
-    drop((cells, rx, ry, rz));
+    let mut surf = cells.surface(&s, [rx, ry, rz]);
+    drop((cells, rays));
     let mut bary = if opts.project {
         project(&s, mesh, &mut surf)
     } else {

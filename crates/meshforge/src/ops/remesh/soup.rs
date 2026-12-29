@@ -142,28 +142,28 @@ impl Soup {
         }
         let points = ids.len();
         // Cancel opposite pairs.
-        let mut order: Vec<u32> = (0..edges.len() as u32).collect();
-        let key = |i: u32| {
-            let (a, b) = edges[i as usize];
-            (a.min(b), a.max(b))
-        };
-        order.sort_unstable_by_key(|&i| (key(i), i));
+        // (Whole tuples: a sort the program has anyway.)
+        let mut order: Vec<(u32, u32, u32)> = Vec::with_capacity(edges.len());
+        for (i, &(a, b)) in edges.iter().enumerate() {
+            order.push((a.min(b), a.max(b), i as u32));
+        }
+        order.sort_unstable();
         let mut open = vec![false; edges.len()];
         let mut i = 0;
         while i < order.len() {
-            let k = key(order[i]);
+            let k = (order[i].0, order[i].1);
             let mut j = i;
-            while j < order.len() && key(order[j]) == k {
+            while j < order.len() && (order[j].0, order[j].1) == k {
                 j += 1;
             }
             if k.0 != k.1 {
                 let fwd = order[i..j]
                     .iter()
-                    .filter(|&&e| edges[e as usize].0 == k.0)
+                    .filter(|e| edges[e.2 as usize].0 == k.0)
                     .count();
                 let bwd = j - i - fwd;
                 let mut left = fwd.abs_diff(bwd);
-                for &e in &order[i..j] {
+                for &(_, _, e) in &order[i..j] {
                     if left > 0 && (edges[e as usize].0 == k.0) == (fwd > bwd) {
                         open[e as usize] = true;
                         left -= 1;
