@@ -1845,7 +1845,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
     // The kinds remade for 0.8.0 (see `asset_remade_hash`).
-    ("asset/remade_080", 0, 0),
+    ("asset/remade_080", 0xbe5789b3f9398171, 0xbe5789b3f9398171),
     // Measured in the released 0.7.0 (see `asset_fields_070_hash`).
     ("asset/fields_070", 0x461068e39fa872b0, 0x461068e39fa872b0),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
