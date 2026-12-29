@@ -12,7 +12,8 @@
 //! - **Bezier.** `resolution` segments per span; a span between two `vector`
 //!   handles is one straight segment. An `auto` handle points along the
 //!   bisector `d1/|d1| + d2/|d2|` of the directions from and to the
-//!   neighbours, with length `|d| / (2.5614 |bisector|)`; at an open end it
+//!   neighbours, with length `|d| / 2.5614`, where `|d|` counts as at most
+//!   5 times the distance to the other neighbour; at an open end it
 //!   points at the neighbour with length `|d| / 2.5614`. A `vector` handle
 //!   reaches a third of the way to the neighbour. An `aligned` handle keeps
 //!   its length and points away from the other one.

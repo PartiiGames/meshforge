@@ -3498,7 +3498,7 @@ Each spline:
 | `left`, `right` | handle positions for `free` and `aligned`, one per point; with only one of them the other mirrors it. Giving either makes the default type `free` |
 | `tilt_deg` | turn about the curve, one per point |
 | `radius` | size factor, one per point: scales bevel, extrusion and deformed meshes; 0 closes to a tip |
-| `weights`, `order`, `endpoint` | NURBS: pull per point (1), order 2..=6 (4 = cubic), reach the end points (true; false when `cyclic`) |
+| `weights`, `order`, `endpoint` | NURBS: pull per point (1), order 2..=6 (4 = cubic), reach the end points (true; no effect while `cyclic`) |
 | `resolution` | segments per span of this spline |
 
 * `flat`: a 2D curve in the XY plane (z is read as 0). Closed splines are

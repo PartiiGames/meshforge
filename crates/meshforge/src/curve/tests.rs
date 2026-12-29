@@ -1,5 +1,5 @@
 use super::mesh::{normal, section_points, MITER_LIMIT};
-use super::sample::{cross, dot, len, sub};
+use super::sample::{cross, d3, dot, f3, len, sub};
 use super::*;
 
 fn curve(splines: Vec<Spline>) -> Curve {
@@ -80,6 +80,35 @@ fn automatic_vector_and_aligned_handles() {
     s.update_handles();
     near(s.points[1].left, [0.666666626, 0.666666626, 0.0]);
     near(s.points[1].right, [1.494974732, 1.494974732, 0.0]);
+}
+
+/// Next to a near neighbour the handle towards a far one stays short, as
+/// Blender 5.0.1's do (a row of bench-blender/auto_handle_fit.py's record).
+#[test]
+fn automatic_handles_do_not_overshoot_a_near_neighbour() {
+    let row: [[f64; 3]; 4] = [
+        [
+            -0.06902216374874115,
+            -0.014594723470509052,
+            0.31634166836738586,
+        ],
+        [2.9030215740203857, -3.947145700454712, 2.726140022277832],
+        [
+            -0.08412348479032516,
+            0.07586060464382172,
+            0.056392498314380646,
+        ],
+        [
+            0.4206174314022064,
+            -0.3793030083179474,
+            -0.28196248412132263,
+        ],
+    ];
+    let mut s = Spline::new(SplineType::Bezier, &[f3(row[0]), [0.0; 3], f3(row[1])]);
+    s.update_handles();
+    for (h, want) in [(s.points[1].left, row[2]), (s.points[1].right, row[3])] {
+        assert!(len(sub(d3(h), want)) < 1e-6, "{h:?} against {want:?}");
+    }
 }
 
 #[test]

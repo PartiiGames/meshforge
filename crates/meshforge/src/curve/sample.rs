@@ -46,8 +46,15 @@ pub(crate) fn f3(p: V3) -> Point3 {
     p.map(|c| c as f32)
 }
 
-/// Blender's automatic handle length constant (measured).
+/// An automatic handle is its side's length over this. Measured, with
+/// [`AUTO_REACH`], on the handles Blender 5.0.1's Python API returns
+/// (`bench-blender/auto_handle_fit.py` records and fits them): 993 handles
+/// give 2.561399933 +- 5e-9, all within 2.56139955 to 2.56140037, and in
+/// single precision, which Blender's output has, that is 2.5614.
 const AUTO_LEN: f64 = 2.5614;
+/// ... but no longer than this many times the other side over [`AUTO_LEN`]
+/// (the same fit: 5.0000000 within 5e-7).
+const AUTO_REACH: f64 = 5.0;
 
 pub(super) fn update_handles(s: &mut Spline) {
     let n = s.points.len();
@@ -79,24 +86,24 @@ pub(super) fn update_handles(s: &mut Spline) {
         let safe = |d: V3, l: f64| if l > 0.0 { mul(d, 1.0 / l) } else { [0.0; 3] };
         let bis = add(safe(d1, l1), safe(d2, l2));
         let bl = len(bis) * AUTO_LEN;
-        let auto = |l: f64| {
+        let auto = |l: f64, other: f64| {
             if bl <= 0.0 {
                 [0.0; 3]
             } else if prev.is_some() && next.is_some() {
-                mul(bis, l / bl)
+                mul(bis, l.min(AUTO_REACH * other) / bl)
             } else {
-                // The single neighbour: length l / 2.5614 along it.
+                // The single neighbour: straight along it.
                 mul(safe(d1, l1), l / AUTO_LEN)
             }
         };
         let q = &mut s.points[i];
         match q.left_type {
-            HandleType::Auto => q.left = f3(sub(p, auto(l1))),
+            HandleType::Auto => q.left = f3(sub(p, auto(l1, l2))),
             HandleType::Vector => q.left = f3(sub(p, mul(d1, 1.0 / 3.0))),
             _ => {}
         }
         match q.right_type {
-            HandleType::Auto => q.right = f3(add(p, auto(l2))),
+            HandleType::Auto => q.right = f3(add(p, auto(l2, l1))),
             HandleType::Vector => q.right = f3(add(p, mul(d2, 1.0 / 3.0))),
             _ => {}
         }

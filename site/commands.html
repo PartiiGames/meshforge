@@ -2913,7 +2913,7 @@ Each spline:</p>
 <tr><td><code>left</code>, <code>right</code></td><td>handle positions for <code>free</code> and <code>aligned</code>, one per point; with only one of them the other mirrors it. Giving either makes the default type <code>free</code></td></tr>
 <tr><td><code>tilt_deg</code></td><td>turn about the curve, one per point</td></tr>
 <tr><td><code>radius</code></td><td>size factor, one per point: scales bevel, extrusion and deformed meshes; 0 closes to a tip</td></tr>
-<tr><td><code>weights</code>, <code>order</code>, <code>endpoint</code></td><td>NURBS: pull per point (1), order 2..=6 (4 = cubic), reach the end points (true; false when <code>cyclic</code>)</td></tr>
+<tr><td><code>weights</code>, <code>order</code>, <code>endpoint</code></td><td>NURBS: pull per point (1), order 2..=6 (4 = cubic), reach the end points (true; no effect while <code>cyclic</code>)</td></tr>
 <tr><td><code>resolution</code></td><td>segments per span of this spline</td></tr>
 </tbody></table></div>
 <ul>
