@@ -117,8 +117,8 @@ web`, then `wasm-opt -Oz` when it is on PATH (`-O3` for the cloth builds, which 
 
 ## Size
 
-In 0.7.0 the full build is 7,658,458 bytes (2,404,133 gzipped), weights-only
-796,123 (309,694).
+In 0.7.1 the full build is 7,658,406 bytes (2,404,129 gzipped), weights-only
+796,123 (309,701).
 
 The split by feature below was measured on 2026-11-27 (0.1.x, M-series Mac, rustc
 1.98, wasm-bindgen 0.2.122, Binaryen 125), shipped = after `wasm-opt -Oz`:

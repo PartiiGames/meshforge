@@ -13,7 +13,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
-## [0.7.1]
+## [0.7.1] - 2026-12-30
 
 0.7.0 with one fix. Release notes:
 [docs/releases/0.7.1.md](docs/releases/0.7.1.md).
