@@ -965,9 +965,9 @@ fn keep_nodes(s: &Session, commands: Vec<Value>) -> Vec<Value> {
 /// to draw, and taking more only breaks the shape (a box has 12).
 const FAR_FLOOR: u64 = 300;
 
-/// The version for a distance that a ready-made kind builds itself, if it
-/// has one and the recipe is nothing but that kind.
-fn built_far(r: &Recipe) -> Option<Vec<u8>> {
+/// The command for the version for a distance that a ready-made kind builds
+/// itself, if it has one and the recipe is nothing but that kind.
+fn far_command(r: &Recipe) -> Option<Value> {
     let [c] = &r.commands[..] else {
         return None;
     };
@@ -982,6 +982,12 @@ fn built_far(r: &Recipe) -> Option<Vec<u8>> {
     }
     let mut c = c.clone();
     c["far"] = json!(true);
+    Some(c)
+}
+
+/// The model [`far_command`] makes.
+fn built_far(r: &Recipe) -> Option<Vec<u8>> {
+    let c = far_command(r)?;
     let mut s = Session::new();
     if run::apply_reply(&mut s, &c).ok()?["ok"] != json!(true) {
         return None;
@@ -1560,11 +1566,16 @@ fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
             })
             .or_else(|| animal_fix(r, m, id, tries))
             .or_else(|| {
+                // Where simplifying does not get there, the one built simply.
+                let simple = far_command(r)
+                    .filter(|c| *c != r.commands[0] && COSTS.contains(&&id[..]))
+                    .map(|c| vec![c]);
                 let commands = m
                     .repairs
                     .iter()
                     .filter(|x| x.0 == *id)
                     .map(|x| [&r.commands[..], &x.1].concat())
+                    .chain(simple)
                     .find(|c| passes(c, goal))?;
                 let recipe = json!({"name": r.name, "budget": r.budget_arg, "commands": commands});
                 Some(format!("no field of this kind changes this; send the model as commands: {recipe}"))

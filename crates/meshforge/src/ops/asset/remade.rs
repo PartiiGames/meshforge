@@ -191,7 +191,7 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         for (z, zl) in [zf, zt].into_iter().zip(legs).skip(one) {
             box_at(b, [s * xl, 0.5 * yc, zl], [0.5 * lw, 0.5 * yc, 0.5 * lw]);
             if rails {
-                capped(b, x, z, yc, h, 0.96 * pw);
+                capped(b, x, z, yc - 0.1 * lh, h, 0.96 * pw);
             }
         }
         if one == 1 {

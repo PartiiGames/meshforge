@@ -341,37 +341,61 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
     let s = Stone::new(rng, small);
-    let step = if small { 0.24 } else { 0.11 } * if b.far { 2.1 } else { 1.0 };
+    let step = if small { 0.24 } else { 0.11 } * if b.far { 2.35 } else { 1.0 };
     // (Its own dice: near and far are the same stones.)
     let (mut dirs, mut tris, ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), step);
     snap(&s, &mut dirs, &tris, ground);
     flip(&s, &dirs, &mut tris);
     let first = dirs.len() - ground;
+    // Where direction `d` leaves the worn stone, and how light it is there.
+    let skin = |d: P3| {
+        let h = s.hit(d);
+        let p = d.map(|q| q * h.r);
+        // Worn along the edges, here a lot and there not at all.
+        let near = (1.0 - h.edge / 0.16).max(0.0);
+        let seam = (1.0 - h.seam / 0.2).max(0.0);
+        let worn = (0.45 + 1.3 * s.noise(p, 2.7, 1)).clamp(0.0, 1.0);
+        let near = near * (1.0 - seam);
+        let rough = 0.045 * s.noise(p, 1.9, 2) + 0.03 * s.noise(p, 5.3, 3);
+        let k = h.r * (1.0 + rough - 0.085 * near * near * worn);
+        // No two layers are quite the same colour.
+        let layer = (h.side / 128) as f32 * 0.618_034;
+        let tone = 0.78 + 0.16 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
+        let tone = tone * (0.78 + 0.22 * (layer - layer.floor()));
+        (
+            k,
+            tone * (1.0 + 0.4 * near * worn) * (1.0 - 0.6 * seam * seam),
+        )
+    };
     let mut light = Vec::with_capacity(dirs.len() + 1);
     let mut pts: Vec<P3> = dirs
         .iter()
         .enumerate()
         .map(|(i, &d)| {
-            let h = s.hit(d);
-            let p = d.map(|q| q * h.r);
-            // Worn along the edges, here a lot and there not at all.
-            let near = (1.0 - h.edge / 0.16).max(0.0);
-            let seam = (1.0 - h.seam / 0.2).max(0.0);
-            let worn = (0.45 + 1.3 * s.noise(p, 2.7, 1)).clamp(0.0, 1.0);
-            let near = near * (1.0 - seam);
-            let rough = 0.045 * s.noise(p, 1.9, 2) + 0.03 * s.noise(p, 5.3, 3);
-            let k = h.r * (1.0 + rough - 0.085 * near * near * worn);
+            let (k, mut tone) = skin(d);
+            if b.far {
+                // A corner stands for all around it, not for its dark crease.
+                let side = if d[1] < 0.8 {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
+                for a in 0..6 {
+                    let o = unit(TAU * a as f32 / 6.0, 0.0);
+                    let x = norm(cross(d, side));
+                    let y = cross(d, x);
+                    let q = [0, 1, 2].map(|k| d[k] + 0.13 * (o[0] * x[k] + o[2] * y[k]));
+                    tone += skin(norm(q)).1;
+                }
+                tone /= 7.0;
+            }
             let mut q = d.map(|x| x * k);
             q[1] = if i >= first {
                 0.0
             } else {
                 (q[1] + EYE).max(0.02)
             };
-            let tone = 0.78 + 0.16 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
-            // No two layers are quite the same colour.
-            let layer = (h.side / 128) as f32 * 0.618_034;
-            let tone = tone * (0.78 + 0.22 * (layer - layer.floor()));
-            light.push(tone * (1.0 + 0.4 * near * worn) * (1.0 - 0.6 * seam * seam));
+            light.push(tone);
             q
         })
         .collect();
