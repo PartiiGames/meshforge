@@ -48,6 +48,7 @@ mod edit_b;
 mod modwrap;
 mod sceneio;
 mod modstack;
+mod curves;
 mod deform;
 mod rig;
 mod rig_weights;
@@ -900,6 +901,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = rig::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = curves::prepare(op, &p) {
         return r;
     }
     if let Some(r) = rig_weights::prepare(op, case, &p) {

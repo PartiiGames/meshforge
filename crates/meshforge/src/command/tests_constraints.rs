@@ -1233,17 +1233,15 @@ fn a_target_can_change_kind_and_needs_a_place() {
             &mut s,
             json!({"op":"constraint_add","object":"arm","joint":"hand","constraint":c}),
         );
-        assert!(e["field"].as_str().unwrap().ends_with(key), "{e}");
-        assert!(e["message"].to_string().contains("hair"), "{e}");
+        assert_eq!(e["field"], format!("constraint.{key}"), "{e}");
+        assert!(e["message"].to_string().contains("a hair object"), "{e}");
+        assert!(e["hint"].to_string().contains("add_empty"), "{e}");
     }
     let e = err(
         &mut s,
         json!({"op":"constraint_set","object":"arm","name":"copy_rotation_upper","set":{"target_object":"fuzz"}}),
     );
-    assert!(
-        e["field"].as_str().unwrap().ends_with("target_object"),
-        "{e}"
-    );
+    assert_eq!(e["field"], "set.target_object");
     // A target that loses its mesh later: the constraint rests, says so and
     // can still be muted.
     to(&mut s, json!({"target_object":"ball"}));
@@ -1255,6 +1253,139 @@ fn a_target_can_change_kind_and_needs_a_place() {
     near(shown(&s, "arm")["lower"], [0.0, 2.0, 0.0], 1e-6);
     let r = to(&mut s, json!({"mute":true}));
     assert!(r["warnings"].to_string().contains("no vertices"), "{r}");
+}
+
+fn line(name: &str, points: Value) -> Value {
+    json!({"op":"curve_create","name":name,"splines":[{"type":"poly","points":points}]})
+}
+
+/// A joint, an action and an object may share a name: `target` is the
+/// joint and `from` the action, whatever the scene holds.
+#[test]
+fn joints_and_actions_may_be_called_like_a_curve_or_hair() {
+    for hair in [false, true] {
+        let mut s = arm_with(json!([{"name":"tail","parent":"base","head":[1,2,1]}]));
+        if hair {
+            ok(
+                &mut s,
+                json!({"op":"create_primitive","kind":"cube","name":"ball","center":[3,0,0]}),
+            );
+            ok(
+                &mut s,
+                json!({"op":"hair_generate","object":"ball","name":"tail","count":20,"length":0.1,"points":4}),
+            );
+        } else {
+            ok(&mut s, line("tail", json!([[0, 0, 0], [1, 1, 0]])));
+        }
+        let r = add(
+            &mut s,
+            "hand",
+            json!({"type":"ik","target":"tail","pole":"tail"}),
+        );
+        near(joint(&r, "hand"), [1.0, 2.0, 1.0], 1e-5);
+        ok(
+            &mut s,
+            json!({"op":"constraint_set","object":"arm","name":"ik_hand","set":{"target":"tail","influence":0.9}}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"keyframe","action":"tail","skeleton":"rig","frame":4,"joints":{"tail":{"translation":[0,0.2,0]}}}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"constraint_bake","object":"arm","action":"out","from":"tail"}),
+        );
+        // The object itself is still refused.
+        let e = err(
+            &mut s,
+            json!({"op":"constraint_add","object":"tail","joint":"hand","constraint":{"type":"limit_scale","x":[0,1]}}),
+        );
+        assert_eq!(e["field"], "object", "{e}");
+    }
+}
+
+/// A curve object has no place either: both fields say so, in add and set.
+#[test]
+fn a_curve_is_no_target() {
+    let mut s = arm();
+    ok(&mut s, line("rail", json!([[0, 0, 0], [1, 1, 0]])));
+    add(
+        &mut s,
+        "hand",
+        json!({"type":"ik","target":[1,2,0],"pole":"aim"}),
+    );
+    let bits = s.display_mesh("arm").unwrap().positions().to_vec();
+    for key in ["target_object", "pole_object"] {
+        let mut c = json!({"type":"ik","target":[1,2,0],"chain_length":1});
+        if key == "target_object" {
+            c.as_object_mut().unwrap().remove("target");
+        }
+        c[key] = json!("rail");
+        for (cmd, field) in [
+            (
+                json!({"op":"constraint_add","object":"arm","joint":"ctrl","constraint":c}),
+                "constraint",
+            ),
+            (
+                json!({"op":"constraint_set","object":"arm","name":"ik_hand","set":{key:"rail"}}),
+                "set",
+            ),
+        ] {
+            let e = err(&mut s, cmd);
+            assert_eq!(e["field"], format!("{field}.{key}"), "{e}");
+            assert!(e["message"].to_string().contains("a curve object"), "{e}");
+            assert!(e["hint"].to_string().contains("add_empty"), "{e}");
+        }
+    }
+    assert_eq!(s.display_mesh("arm").unwrap().positions(), &bits[..]);
+}
+
+/// Constraints pose a rig whose mesh is laid along a curve; every step of
+/// both undoes and redoes to the same bits.
+#[test]
+fn constraints_and_a_curve_deform_work_on_one_mesh() {
+    let mut s = arm();
+    let shown_bits = |s: &Session| -> Vec<u32> {
+        s.display_mesh("arm")
+            .unwrap()
+            .positions()
+            .iter()
+            .flatten()
+            .map(|x| {
+                assert!(x.is_finite());
+                x.to_bits()
+            })
+            .collect()
+    };
+    let mut steps = vec![shown_bits(&s)];
+    for cmd in [
+        line("rail", json!([[0, 0, 0], [1, 0.5, 0], [3, 0, 1]])),
+        json!({"op":"add_modifier","object":"arm","modifier":{"type":"curve_deform","curve":"rail"}}),
+        json!({"op":"constraint_add","object":"arm","joint":"hand","constraint":{"type":"ik","target":[1,2,0],"pole":"aim"}}),
+        json!({"op":"curve_edit","object":"rail","translate":[0,0.5,0]}),
+        json!({"op":"constraint_set","object":"arm","name":"ik_hand","set":{"target":[-1,2,0.5]}}),
+        json!({"op":"constraint_bake","object":"arm","action":"still","remove":true}),
+    ] {
+        let place = shown(&s, "arm");
+        let edits_curve = cmd["op"] == "curve_edit";
+        ok(&mut s, cmd);
+        steps.push(shown_bits(&s));
+        if edits_curve {
+            // The curve moves the mesh, not the joints.
+            assert_eq!(shown(&s, "arm"), place);
+        }
+    }
+    for i in [1, 2, 3, 4, 5] {
+        assert!(steps[i] != steps[i + 1], "step {i}");
+    }
+    for i in (0..steps.len() - 1).rev() {
+        ok(&mut s, json!({"op":"undo"}));
+        assert!(shown_bits(&s) == steps[i], "undo to {i}");
+    }
+    for (i, want) in steps.iter().enumerate().skip(1) {
+        ok(&mut s, json!({"op":"redo"}));
+        assert!(shown_bits(&s) == *want, "redo to {i}");
+    }
 }
 
 /// What a bake may cost, by frames, samples and work; every constraint

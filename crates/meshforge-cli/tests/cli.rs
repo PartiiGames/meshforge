@@ -2283,7 +2283,8 @@ fn ops_index_signatures_and_several_ops() {
         assert_eq!(r.code, 0, "{}", r.stderr);
         // 2,000 until the nine weight-editing ops (rig-weights) took it to
         // about 2,130; the fifteen scene and file ops (scene-io) to about
-        // 2,360; the six of constraints fit with a shorter usage line.
+        // 2,360; the six of constraints and three of curves fit with a
+        // shorter usage line.
         assert!(r.stdout.len() < 2_450, "{args:?}: {} bytes", r.stdout.len());
         for op in all_ops {
             assert!(r.stdout.contains(op), "{args:?} lacks {op}");
@@ -3635,4 +3636,98 @@ fn a_loaded_file_with_a_mesh_without_a_node() {
             .collect();
         assert_eq!(names, ["hero/a", "hero/spare"], "{file}");
     }
+}
+
+/// Curves are left out of every output, which says so, and take no part in
+/// what "the only object" means.
+#[test]
+fn curves_round_trip() {
+    let d = tmpdir("curves");
+    let curve = r#"{"op":"curve_create","name":"path","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0]]}]}"#;
+    let run = |args: &[&str]| run_in(&d, args, None);
+    let r = run(&["apply", "--session", "s.mfs", "-e", &format!("[{curve},{CUBE}]")]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // The cube is the default object, in the session as in the files.
+    let bend = r#"[{"op":"subdivide","levels":2},{"op":"add_modifier","modifier":{"type":"curve_deform","curve":"path"}}]"#;
+    let r = run(&["apply", "--session", "s.mfs", "-e", bend]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    for (out, tris) in [("a.glb", 192), ("a.stl", 192), ("a.obj", 192), ("a.ply", 192), ("a.3mf", 192)] {
+        let r = run(&["apply", "--session", "s.mfs", "-e", r#"{"op":"query"}"#, "-o", out]);
+        assert_eq!(r.code, 0, "{out}: {}\n{}", r.stdout, r.stderr);
+        assert_eq!(r.json()["triangles"], tris, "{out}: {}", r.stdout);
+        assert!(!r.stderr.contains("holds 2 objects"), "{out}: {}", r.stderr);
+    }
+    let r = run(&["preview", "s.mfs", "-o", "p.png"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // The saved session still has the curve, and an edit reaches the cube.
+    let far = r#"[{"op":"curve_edit","object":"path","translate":[0,0,9]},{"op":"query","object":"box","include":["bbox"]}]"#;
+    let r = run(&["apply", "--session", "s.mfs", "-e", far, "--full"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let low = r.json()["results"][1]["query"]["bbox"]["min"][2].as_f64().unwrap();
+    assert!(low > 8.0, "{}", r.stdout);
+
+    // Only a curve: nothing to write, and what to do about it.
+    for out in ["b.glb", "b.stl", "b.obj", "b.ply", "b.3mf"] {
+        let r = run(&["apply", "-e", curve, "-o", out]);
+        let j = assert_fixable(&r, r.code);
+        assert_ne!(r.code, 0);
+        assert!(j["error"].to_string().contains("curve_to_mesh"), "{out}: {j}");
+        assert!(!d.join(out).exists(), "{out}");
+    }
+    let r = run(&["apply", "-e", curve, "--preview", "q.png"]);
+    assert!(assert_fixable(&r, r.code).to_string().contains("curve_to_mesh"), "{}", r.stdout);
+    let r = run(&["make", &format!(r#"{{"commands":[{curve}]}}"#), "-o", "m"]);
+    let j = assert_fixable(&r, r.code);
+    assert!(j["error"].to_string().contains("curve_to_mesh"), "{j}");
+    let tube = format!(r#"{{"commands":[{curve},{{"op":"curve_to_mesh","object":"path","name":"tube","bevel_depth":0.1}}]}}"#);
+    let r = run(&["make", &tube, "-o", "m"]);
+    // Without a material and below the ground, but made.
+    let j = r.json();
+    assert_eq!((&j["triangles"], &j["failed"]), (&json!(596), &json!(["materials", "ground"])), "{j}");
+}
+
+/// A rig and the prop its joint is a child of, moved together under one
+/// empty, from a session file: opening it replays the same joints and the
+/// same kept inverse.
+#[test]
+fn a_rig_and_its_prop_moved_together_replay_from_a_session() {
+    let d = tmpdir("rig-prop");
+    let apply = |cmds: Value| {
+        let r = run_in(&d, &["apply", "--session", "s.mfs", "-e", &cmds.to_string(), "--full"], None);
+        assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+        r.json()
+    };
+    let place = |r: &Value| -> [f64; 3] {
+        let last = r["results"].as_array().unwrap().last().unwrap();
+        let p = &last["query"]["constraints"]["joints"]["grip"];
+        std::array::from_fn(|k| p[k].as_f64().unwrap_or_else(|| panic!("{r}")))
+    };
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-5), "{a:?} {b:?}");
+    };
+    let look = json!({"op":"query","object":"post"});
+    let r = apply(json!([
+        {"op":"create_skeleton","name":"rig","joints":[{"name":"base","head":[0,0,0]},{"name":"grip","parent":"base","head":[0,1,0]}]},
+        {"op":"create_primitive","kind":"cube","name":"post","size":0.5},
+        {"op":"vertex_group_assign","object":"post","skeleton":"rig","group":"grip","weight":1},
+        {"op":"create_primitive","kind":"cube","name":"prop","size":0.2,"center":[2,0,0]},
+        {"op":"constraint_add","object":"post","joint":"grip","constraint":{"type":"child_of","target_object":"prop"}},
+        {"op":"add_empty","name":"group"},
+        {"op":"parent","objects":["post","prop"],"to":"group"},
+        look
+    ]));
+    near(place(&r), [0.0, 1.0, 0.0]);
+    let r = apply(json!([
+        {"op":"set_transform","object":"group","translate":[3,0,1],"rotate_deg":[0,0,90],"scale":2},
+        look
+    ]));
+    let moved = place(&r);
+    near(moved, [1.0, 0.0, 1.0]);
+    // Opened again.
+    assert_eq!(place(&apply(json!([look]))), moved);
+    // The prop alone still carries the joint, and undo works across files.
+    let r = apply(json!([{"op":"transform","object":"prop","target":"object","translate":[0,0,4]}, look]));
+    near(place(&r), [1.0, 0.0, 5.0]);
+    assert_eq!(place(&apply(json!([{"op":"undo"}, look]))), moved);
+    near(place(&apply(json!([{"op":"undo"}, look]))), [0.0, 1.0, 0.0]);
 }

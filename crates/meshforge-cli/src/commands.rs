@@ -191,6 +191,9 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "helix",
             "thread",
             "create_text",
+            "curve_create",
+            "curve_edit",
+            "curve_to_mesh",
             "load_font",
             "duplicate",
             "join",
@@ -358,7 +361,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "OP.. --sig --long --all --help";
+const INDEX_USAGE: &str = "ops OP.. --sig --all --help";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".

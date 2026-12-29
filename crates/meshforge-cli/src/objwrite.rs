@@ -15,7 +15,7 @@ pub fn write_obj(session: &Session) -> CliResult<String> {
     let mut s = String::from("# written by meshforge\n");
     let (mut vbase, mut tbase) = (1usize, 1usize);
     // Hidden objects (set_visibility) are left out, as in export_glb.
-    let shown: Vec<_> = session.objects().iter().filter(|o| !o.hidden && !o.is_node_only()).collect();
+    let shown: Vec<_> = session.objects().iter().filter(|o| !o.hidden && !o.is_node_only() && o.curve().is_none()).collect();
     let names: Vec<&str> = shown.iter().map(|o| o.name.as_str()).collect();
     session.check_copies("export_obj", &names).map_err(api_error)?;
     for o in shown {

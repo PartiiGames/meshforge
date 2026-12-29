@@ -827,6 +827,7 @@ fn bench_bracket(s: &mut Session) {
         uv0_generated: false,
         pose: None,
         hair: None,
+        curve: None,
         shape_keys: Vec::new(),
         creature: None,
         hidden: false,

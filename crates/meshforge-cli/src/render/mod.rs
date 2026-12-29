@@ -1380,7 +1380,7 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
     let triangles: usize = items.iter().map(|i| i.tris.len()).sum();
     if triangles == 0 && items.iter().all(|i| i.hair.is_none()) {
         return Err(CliError::command("empty", "nothing to render: the objects have no faces")
-            .hint("check the file with 'meshforge info'; render-preview draws faces, not points or lines"));
+            .hint("check the file with 'meshforge info'; render-preview draws faces, not points, lines or curve objects (curve_to_mesh makes a mesh of one)"));
     }
     // Tiles: (objects drawn, view, label).
     let mut tiles: Vec<(Vec<&Item>, View, String)> = Vec::new();

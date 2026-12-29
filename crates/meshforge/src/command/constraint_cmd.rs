@@ -1097,9 +1097,9 @@ impl Session {
                     "",
                 )
             } else if self.object(n).and_then(place_of).is_none() {
-                let what = match self.object(n).is_some_and(|o| o.hair.is_some()) {
-                    true => "is hair",
-                    false => "has no vertices",
+                let what = match self.object(n).and_then(SessionObject::placeless) {
+                    Some(what) => format!("is a {what}"),
+                    None => "has no vertices".into(),
                 };
                 (
                     format!("'{n}' {what}, so there is no place on it to aim at"),

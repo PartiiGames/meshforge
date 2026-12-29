@@ -793,6 +793,14 @@ impl Session {
             // proportional to the output. With per_glyph the whole text
             // counts against max_faces too.
             Command::CreateText { .. } => self.text_prediction(cmd).ok().flatten(),
+            // Curve objects have no faces; their samples are capped
+            // (`curve::MAX_SAMPLES`).
+            Command::CurveCreate { .. } | Command::CurveEdit { .. } => None,
+            Command::CurveToMesh { .. } => Some(
+                Prediction::new_object(self.predict_curve_mesh(cmd)?)
+                    .field("bevel_resolution")
+                    .hint("lower bevel_resolution, or the curve's resolution with curve_edit"),
+            ),
             Command::LoadFont { .. } => None,
             // Images and vertex colours never add faces.
             Command::LoadImage { .. } | Command::PaintVertexColors { .. } => None,
@@ -1281,6 +1289,8 @@ impl Session {
         use crate::modifiers::Operand;
         let f = stack_faces(m, stack, &|with| match bound.bound_operand(with) {
             Some(Operand::Mesh(b)) => Some(super::operands::face_tris(&b)),
+            // A curve deform moves vertices only.
+            Some(Operand::Curve(_)) => Some((0, 0)),
             Some(Operand::Unavailable(_)) => None,
             None => self
                 .operand_mesh(with)
@@ -1361,6 +1371,8 @@ impl Session {
             | Command::HairInterpolate { .. }
             | Command::HairCards { .. }
             | Command::HairFur { .. }
+            | Command::CurveCreate { .. }
+            | Command::CurveToMesh { .. }
             | Command::CreateText { .. } => 0,
             Command::ConvexHull { name: Some(_), .. } => 0,
             Command::Join {

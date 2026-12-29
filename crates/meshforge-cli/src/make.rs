@@ -817,7 +817,7 @@ struct Stored {
 fn stored(s: &Session) -> Vec<Stored> {
     let mut out: Vec<Stored> = Vec::new();
     let shown = s.objects().iter();
-    for o in shown.filter(|o| !o.hidden && !o.is_node_only()) {
+    for o in shown.filter(|o| !o.hidden && !o.is_node_only() && o.curve().is_none()) {
         let (shared, copies, set) = match o.content() {
             ObjectContent::Linked { shared, items, .. } => (
                 Some(Arc::as_ptr(shared)),
@@ -1208,7 +1208,7 @@ fn visible(s: &Session) -> Vec<String> {
     let shown = s
         .objects()
         .iter()
-        .filter(|o| !o.hidden && !o.is_node_only());
+        .filter(|o| !o.hidden && !o.is_node_only() && o.curve().is_none());
     shown.map(|o| o.name.clone()).collect()
 }
 
@@ -1377,6 +1377,12 @@ fn nothing_made(e: CliError, s: &Session) -> CliError {
         return e;
     }
     let hidden = s.objects().iter().any(|o| o.hidden);
+    if let Some(c) = s.objects().iter().find(|o| o.curve().is_some()).filter(|_| !hidden) {
+        let name = Value::from(c.name.as_str());
+        return CliError::command("export", "the recipe makes only curves, which have no faces").hint(format!(
+            "add {{\"op\":\"curve_to_mesh\",\"object\":{name},\"bevel_depth\":0.05}}, which makes a tube along it"
+        ));
+    }
     let what = if hidden {
         "every object the recipe makes is hidden"
     } else {

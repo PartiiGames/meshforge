@@ -251,6 +251,14 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of moved lattice points {index: [i, j, k], offset: [x, y, z] | position: [x, y, z]}",
     ),
     (
+        "spline[]",
+        "array of splines {points: [[x,y,z], ...], type?: bezier | poly | nurbs, cyclic?: bool, handles?: auto | vector | aligned | free (or one per point), handles_right?, left?: [[x,y,z], ...], right?, tilt_deg?: number[], radius?: number[], weights?: number[], order?: int, endpoint?: bool, resolution?: int}",
+    ),
+    (
+        "curve_point[]",
+        "array of point changes {index: int, position?: [x,y,z], offset?: [x,y,z], left?: [x,y,z], right?: [x,y,z], handles?: string, handles_right?: string, tilt_deg?: number, radius?: number, weight?: number}",
+    ),
+    (
         "cloth_target_region[]",
         "array of target regions {select: selector, weight: number}",
     ),
@@ -402,6 +410,39 @@ pub const LATTICE_POINT_FIELDS: &[Field] = &[
     Field::req("index", "int[3]", "[i, j, k]: the point, each index below the resolution on its axis."),
     Field::opt("offset", "number[3]", "Move it by this much from its rest position. Give offset or position."),
     Field::opt("position", "number[3]", "Move it to this point (mesh space). Give offset or position."),
+];
+
+const HANDLE_TYPES: &[&str] = &["auto", "vector", "aligned", "free"];
+
+/// The keys of one spline of a curve object (the `spline[]` type).
+pub const SPLINE_FIELDS: &[Field] = &[
+    Field::req("points", "number[3][]", "The points [x, y, z] (nurbs: control points)."),
+    Field::opt("type", "string", "bezier (smooth through the points), poly (straight) or nurbs (pulled towards the points).").def("\"bezier\"").enums(&["bezier", "poly", "nurbs"]),
+    Field::opt("cyclic", "bool", "The end joins the start.").def("false"),
+    Field::opt("handles", "string | string[]", "bezier: one handle type for every point, or one per point: auto (smooth), vector (straight to the neighbour: a sharp corner), aligned or free (both read left / right). Default auto; free when left or right is given.").enums(HANDLE_TYPES),
+    Field::opt("handles_right", "string | string[]", "bezier: the right side's types where they differ from handles.").enums(HANDLE_TYPES),
+    Field::opt("left", "number[3][]", "bezier: handle position towards the previous point, one per point (default: mirrors right)."),
+    Field::opt("right", "number[3][]", "bezier: handle position towards the next point, one per point (default: mirrors left)."),
+    Field::opt("tilt_deg", "number[]", "Turn about the curve in degrees, one per point (default 0)."),
+    Field::opt("radius", "number[]", "Size factor, one per point (default 1; 0 closes to a tip)."),
+    Field::opt("weights", "number[]", "nurbs: pull of each point (default 1)."),
+    Field::opt("order", "int", "nurbs: degree + 1.").def("4").range(2.0, 6.0),
+    Field::opt("endpoint", "bool", "nurbs, open: start and end at the end points.").def("true"),
+    Field::opt("resolution", "int", "Segments per span (default: the curve's).").range(1.0, 1024.0),
+];
+
+/// The keys of one point change of `curve_edit` (the `curve_point[]` type).
+pub const CURVE_POINT_FIELDS: &[Field] = &[
+    Field::req("index", "int", "The point, from 0."),
+    Field::opt("position", "number[3]", "Move it here (its handles move along). Give position or offset."),
+    Field::opt("offset", "number[3]", "Move it by this much."),
+    Field::opt("left", "number[3]", "Left handle position (an automatic handle becomes free)."),
+    Field::opt("right", "number[3]", "Right handle position."),
+    Field::opt("handles", "string", "Handle type of both sides.").enums(HANDLE_TYPES),
+    Field::opt("handles_right", "string", "Handle type of the right side where it differs.").enums(HANDLE_TYPES),
+    Field::opt("tilt_deg", "number", "Tilt in degrees."),
+    Field::opt("radius", "number", "Size factor.").range(0.0, 1e6),
+    Field::opt("weight", "number", "nurbs weight."),
 ];
 
 /// The keys of one target region of `cloth_simulate` (the
@@ -1469,8 +1510,59 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("bevel", "number", "Bevel width on the front and back edges (0 = sharp); at most 0.45 x depth, narrowed per glyph where strokes are too thin (text.bevel_reduced). Bevel faces are tagged bevel.").def("0").at_least(0.0),
             Field::opt("bevel_segments", "int", "Rings across the bevel: 1 = flat chamfer, more = rounder.").def("2").range(1.0, 16.0),
             Field::opt("curve_segments", "int", "Straight pieces per curve of a loaded font's outlines.").def("8").range(1.0, 64.0),
+            Field::opt("curve", "string", "Set the text along this curve object (first spline): letters keep their shape and stand to the left of the curve's direction, front towards its up (+Z for a curve in the XY plane); align puts each line at the curve's start, middle or end; valign defaults to baseline."),
+            Field::opt("curve_offset", "number", "With curve: move the text on along it (default 0)."),
         ],
         example: r#"{"op":"create_text","text":"OPEN","name":"sign","size":0.5,"depth":0.1}"#,
+    },
+    OpSpec {
+        op: "curve_create",
+        summary: "Adds a curve object made of bezier, poly and nurbs splines. It has no faces and is not exported: curve_to_mesh makes a mesh of it, a curve_deform modifier lays a mesh along it (and follows curve_edit live), create_text sets text on it. Returns curve {length, splines}.",
+        fields: &[
+            Field::req("splines", "spline[]", "The splines, each {points, type?, cyclic?, handles?, left?, right?, tilt_deg?, radius?, weights?, order?, endpoint?, resolution?}."),
+            Field::opt("name", "string", "Object name (must be new). Default: curve, made unique."),
+            Field::opt("resolution", "int", "Segments per span of bezier and nurbs splines without their own.").def("12").range(1.0, 1024.0),
+            Field::opt("flat", "bool", "A 2D curve in the XY plane (z is ignored): curve_to_mesh fills its closed splines, loops inside loops are holes.").def("false"),
+            Field::opt("twist", "string", "How its frame turns: minimum (least turning), z_up or y_up (up stays towards that axis: roads, ribbons).").def("\"minimum\"").enums(&["minimum", "z_up", "y_up"]),
+        ],
+        example: r#"{"op":"curve_create","name":"path","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5]],"radius":[1,0.6,0.2]}]}"#,
+    },
+    OpSpec {
+        op: "curve_edit",
+        summary: "Changes a curve object in place: points, whole splines, or settings. Modifiers that follow the curve update. Returns curve {length, splines}.",
+        fields: &[
+            Field::req("object", "string", "Curve object."),
+            Field::opt("splines", "spline[]", "Replaces every spline (as in curve_create)."),
+            Field::opt("spline", "int", "The spline that points and the settings below apply to. Default: points on spline 0, settings on every spline."),
+            Field::opt("points", "curve_point[]", "Point changes, each {index, position | offset, left?, right?, handles?, handles_right?, tilt_deg?, radius?, weight?}."),
+            Field::opt("cyclic", "bool", "Join the end to the start."),
+            Field::opt("order", "int", "nurbs: degree + 1.").range(2.0, 6.0),
+            Field::opt("endpoint", "bool", "nurbs: start and end at the end points."),
+            Field::opt("resolution", "int", "Segments per span.").range(1.0, 1024.0),
+            Field::opt("flat", "bool", "Make it 2D, or 3D again."),
+            Field::opt("twist", "string", "minimum, z_up or y_up.").enums(&["minimum", "z_up", "y_up"]),
+            Field::opt("translate", "number[3]", "Move every point, after the other changes."),
+        ],
+        example: r#"{"op":"curve_edit","object":"path","points":[{"index":1,"offset":[0,0.5,0]}]}"#,
+    },
+    OpSpec {
+        op: "curve_to_mesh",
+        summary: "Adds a mesh made of a curve object: bevel_depth makes a round tube, extrude a ribbon, both a rounded slab, profile any cross-section; point radius, tilt and taper apply along it. Closed splines of a flat curve become filled plates (inner loops are holes), extruded along Z and bevelled outwards. Closed sections with caps give closed solids; a scale of 0 makes a tip. UVs run along the length. Faces are tagged side, cap, cap_start, cap_end, front, back, bevel. The curve stays; run it again after an edit.",
+        fields: &[
+            Field::req("object", "string", "Curve object."),
+            Field::opt("name", "string", "Name of the mesh (must be new). Default: <object>_mesh, made unique."),
+            Field::opt("bevel_depth", "number", "Radius of the round bevel.").def("0").range(0.0, 1e9),
+            Field::opt("bevel_resolution", "int", "Roundness: a tube has 2 x (bevel_resolution + 2) sides.").def("4").range(0.0, 64.0),
+            Field::opt("extrude", "number", "Half height along the curve's up (a filled plate is 2 x extrude thick).").def("0").range(0.0, 1e9),
+            Field::opt("offset", "number", "Filled plates: move the outline outwards (negative: inwards).").range(-1e9, 1e9),
+            Field::opt("profile", "number[2][]", "Closed cross-section [[right, up], ...] as seen looking along the curve, instead of bevel_depth and extrude."),
+            Field::opt("profile_object", "string", "A curve object as cross-section (x right, y up); its open splines make open strips."),
+            Field::opt("taper", "string", "A curve object whose height y, over its x extent, scales the section along the curve's length."),
+            Field::opt("taper_mode", "string", "The taper replaces, multiplies or adds to the point radii.").def("\"override\"").enums(&["override", "multiply", "add"]),
+            Field::opt("caps", "bool", "Close the ends of open splines.").def("true"),
+            Field::opt("fill", "string", "Flat curves: sides to fill, both, front (+Z), back, or none (sweep closed splines instead). Default both.").enums(&["both", "front", "back", "none"]),
+        ],
+        example: r#"{"op":"curve_to_mesh","object":"path","name":"horn","bevel_depth":0.1}"#,
     },
     OpSpec {
         op: "load_font",
@@ -3309,6 +3401,18 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         example: r#"{"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,2],"offset":[0,0,0.3]}]}"#,
     },
     ModifierSpec {
+        ty: "curve_deform",
+        summary: "Lays the mesh along a curve object (Blender's Curve modifier): the coordinate along axis becomes distance on the curve's first spline, the others become offsets to its left and up. Follows curve_edit live. Give the mesh enough edge loops along axis to bend.",
+        fields: &[
+            Field::req("curve", "string", "Curve object (curve_create)."),
+            Field::opt("axis", "string", "Mesh axis that follows the curve; a minus sign runs it backwards.").def("\"x\"").enums(&["x", "y", "z", "-x", "-y", "-z"]),
+            Field::opt("stretch", "bool", "Multiply the coordinate by the curve's length; with bounds the mesh fills the whole curve.").def("false"),
+            Field::opt("bounds", "bool", "Measure from the mesh's own start instead of the scene's origin.").def("false"),
+            Field::opt("radius", "bool", "Scale the offsets by the curve's point radii.").def("true"),
+        ],
+        example: r#"{"type":"curve_deform","curve":"path","stretch":true,"bounds":true}"#,
+    },
+    ModifierSpec {
         ty: "wave",
         summary: "A travelling wave along +Z (or the normals) from start, at frame time (Blender's Wave).",
         fields: &[
@@ -3726,7 +3830,7 @@ fn nested<'a>(
             Some(Value::Array(a))
                 if matches!(
                     f.ty,
-                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]"
+                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]" | "spline[]" | "curve_point[]"
                 ) =>
             {
                 let el = match f.ty {
@@ -3738,6 +3842,8 @@ fn nested<'a>(
                     "cloth_region[]" => CLOTH_REGION_FIELDS,
                     "cloth_target_region[]" => CLOTH_TARGET_REGION_FIELDS,
                     "lattice_point[]" => LATTICE_POINT_FIELDS,
+                    "spline[]" => SPLINE_FIELDS,
+                    "curve_point[]" => CURVE_POINT_FIELDS,
                     _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
@@ -3872,7 +3978,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]" => {
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" | "lattice_point[]" | "spline[]" | "curve_point[]" => {
             arr(v, None, &|x: &Value| x.is_object())
         }
         "joint rotations" => v
@@ -4057,6 +4163,8 @@ mod tests {
             "cloth_region[]" => json!([{"select": {"tag": "front"}, "bend_scale": 20.0, "stretch_scale": 4.0}]),
             "cloth_target_region[]" => json!([{"select": {"tag": "front"}, "weight": 0.5}]),
             "lattice_point[]" => json!([{"index": [1, 0, 1], "offset": [0.0, 0.2, 0.0]}]),
+            "spline[]" => json!([{"points": [[0, 0, 0], [1, 1, 0], [2, 0, 0]], "handles": ["auto", "vector", "auto"]}, {"type": "nurbs", "points": [[0, 0, 0], [1, 0, 0]], "order": 3}]),
+            "curve_point[]" => json!([{"index": 1, "offset": [0, 0.5, 0]}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),

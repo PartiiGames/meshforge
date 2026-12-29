@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 declare module "meshforge" {
   export type Vec3 = [number, number, number];
+  /** Bezier handle type of a curve point. */
+  export type HandleType = 'auto' | 'vector' | 'aligned' | 'free';
 
   /** What init() resolves to. */
   export interface BuildInfo {
@@ -2094,6 +2096,81 @@ declare module "meshforge" {
     bevel_segments?: number;
     /** Straight pieces per curve of a loaded font's outlines. Default 8. Range >= 1, <= 64. */
     curve_segments?: number;
+    /** Set the text along this curve object (first spline): letters keep their shape and stand to the left of the curve's direction, front towards its up (+Z for a curve in the XY plane); align puts each line at the curve's start, middle or end; valign defaults to baseline. */
+    curve?: string;
+    /** With curve: move the text on along it (default 0). */
+    curve_offset?: number;
+  }
+  /** Adds a curve object made of bezier, poly and nurbs splines. It has no faces and is not exported: curve_to_mesh makes a mesh of it, a curve_deform modifier lays a mesh along it (and follows curve_edit live), create_text sets text on it. Returns curve {length, splines}.
+   *  @example {"name":"path","op":"curve_create","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5]],"radius":[1,0.6,0.2]}]} */
+  export interface CurveCreateCommand {
+    op: "curve_create";
+    /** The splines, each {points, type?, cyclic?, handles?, left?, right?, tilt_deg?, radius?, weights?, order?, endpoint?, resolution?}. */
+    splines: Array<{ points: Vec3[]; type?: "bezier" | "poly" | "nurbs"; cyclic?: boolean; handles?: HandleType | HandleType[]; handles_right?: HandleType | HandleType[]; left?: Vec3[]; right?: Vec3[]; tilt_deg?: number[]; radius?: number[]; weights?: number[]; order?: number; endpoint?: boolean; resolution?: number }>;
+    /** Object name (must be new). Default: curve, made unique. */
+    name?: string;
+    /** Segments per span of bezier and nurbs splines without their own. Default 12. Range >= 1, <= 1024. */
+    resolution?: number;
+    /** A 2D curve in the XY plane (z is ignored): curve_to_mesh fills its closed splines, loops inside loops are holes. Default false. */
+    flat?: boolean;
+    /** How its frame turns: minimum (least turning), z_up or y_up (up stays towards that axis: roads, ribbons). Default "minimum". */
+    twist?: "minimum" | "z_up" | "y_up";
+  }
+  /** Changes a curve object in place: points, whole splines, or settings. Modifiers that follow the curve update. Returns curve {length, splines}.
+   *  @example {"object":"path","op":"curve_edit","points":[{"index":1,"offset":[0,0.5,0]}]} */
+  export interface CurveEditCommand {
+    op: "curve_edit";
+    /** Curve object. */
+    object: string;
+    /** Replaces every spline (as in curve_create). */
+    splines?: Array<{ points: Vec3[]; type?: "bezier" | "poly" | "nurbs"; cyclic?: boolean; handles?: HandleType | HandleType[]; handles_right?: HandleType | HandleType[]; left?: Vec3[]; right?: Vec3[]; tilt_deg?: number[]; radius?: number[]; weights?: number[]; order?: number; endpoint?: boolean; resolution?: number }>;
+    /** The spline that points and the settings below apply to. Default: points on spline 0, settings on every spline. */
+    spline?: number;
+    /** Point changes, each {index, position | offset, left?, right?, handles?, handles_right?, tilt_deg?, radius?, weight?}. */
+    points?: Array<{ index: number; position?: Vec3; offset?: Vec3; left?: Vec3; right?: Vec3; handles?: HandleType; handles_right?: HandleType; tilt_deg?: number; radius?: number; weight?: number }>;
+    /** Join the end to the start. */
+    cyclic?: boolean;
+    /** nurbs: degree + 1. Range >= 2, <= 6. */
+    order?: number;
+    /** nurbs: start and end at the end points. */
+    endpoint?: boolean;
+    /** Segments per span. Range >= 1, <= 1024. */
+    resolution?: number;
+    /** Make it 2D, or 3D again. */
+    flat?: boolean;
+    /** minimum, z_up or y_up. */
+    twist?: "minimum" | "z_up" | "y_up";
+    /** Move every point, after the other changes. */
+    translate?: Vec3;
+  }
+  /** Adds a mesh made of a curve object: bevel_depth makes a round tube, extrude a ribbon, both a rounded slab, profile any cross-section; point radius, tilt and taper apply along it. Closed splines of a flat curve become filled plates (inner loops are holes), extruded along Z and bevelled outwards. Closed sections with caps give closed solids; a scale of 0 makes a tip. UVs run along the length. Faces are tagged side, cap, cap_start, cap_end, front, back, bevel. The curve stays; run it again after an edit.
+   *  @example {"bevel_depth":0.1,"name":"horn","object":"path","op":"curve_to_mesh"} */
+  export interface CurveToMeshCommand {
+    op: "curve_to_mesh";
+    /** Curve object. */
+    object: string;
+    /** Name of the mesh (must be new). Default: <object>_mesh, made unique. */
+    name?: string;
+    /** Radius of the round bevel. Default 0. Range >= 0, <= 1000000000. */
+    bevel_depth?: number;
+    /** Roundness: a tube has 2 x (bevel_resolution + 2) sides. Default 4. Range >= 0, <= 64. */
+    bevel_resolution?: number;
+    /** Half height along the curve's up (a filled plate is 2 x extrude thick). Default 0. Range >= 0, <= 1000000000. */
+    extrude?: number;
+    /** Filled plates: move the outline outwards (negative: inwards). Range >= -1000000000, <= 1000000000. */
+    offset?: number;
+    /** Closed cross-section [[right, up], ...] as seen looking along the curve, instead of bevel_depth and extrude. */
+    profile?: Array<[number, number]>;
+    /** A curve object as cross-section (x right, y up); its open splines make open strips. */
+    profile_object?: string;
+    /** A curve object whose height y, over its x extent, scales the section along the curve's length. */
+    taper?: string;
+    /** The taper replaces, multiplies or adds to the point radii. Default "override". */
+    taper_mode?: "override" | "multiply" | "add";
+    /** Close the ends of open splines. Default true. */
+    caps?: boolean;
+    /** Flat curves: sides to fill, both, front (+Z), back, or none (sweep closed splines instead). Default both. */
+    fill?: "both" | "front" | "back" | "none";
   }
   /** Loads a TrueType font (.ttf, or .otf with TrueType outlines; CFF outlines are refused) for create_text's font field. Fonts stay in the session (no undo step); at most 8 fonts of at most 32 MB each. Returns font {name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}.
    *  @example {"name":"sign","op":"load_font","path":"fonts/MyFont.ttf"} */
@@ -4223,6 +4300,9 @@ declare module "meshforge" {
     | VehicleCommand
     | GarmentCommand
     | CreateTextCommand
+    | CurveCreateCommand
+    | CurveEditCommand
+    | CurveToMeshCommand
     | LoadFontCommand
     | LoadImageCommand
     | GenerateTextureCommand
@@ -4559,6 +4639,22 @@ declare module "meshforge" {
     /** Scales the displacement. Default 1. */
     strength?: number;
   }
+  /** Lays the mesh along a curve object (Blender's Curve modifier): the coordinate along axis becomes distance on the curve's first spline, the others become offsets to its left and up. Follows curve_edit live. Give the mesh enough edge loops along axis to bend. */
+  export interface CurveDeformModifier {
+    type: "curve_deform";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Curve object (curve_create). */
+    curve: string;
+    /** Mesh axis that follows the curve; a minus sign runs it backwards. Default "x". */
+    axis?: "x" | "y" | "z" | "-x" | "-y" | "-z";
+    /** Multiply the coordinate by the curve's length; with bounds the mesh fills the whole curve. Default false. */
+    stretch?: boolean;
+    /** Measure from the mesh's own start instead of the scene's origin. Default false. */
+    bounds?: boolean;
+    /** Scale the offsets by the curve's point radii. Default true. */
+    radius?: boolean;
+  }
   /** A travelling wave along +Z (or the normals) from start, at frame time (Blender's Wave). */
   export interface WaveModifier {
     type: "wave";
@@ -4612,6 +4708,7 @@ declare module "meshforge" {
     | WireframeModifier
     | SimpleDeformModifier
     | LatticeModifier
+    | CurveDeformModifier
     | WaveModifier;
   /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */
   export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };

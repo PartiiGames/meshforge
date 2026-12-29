@@ -226,7 +226,7 @@ impl Session {
     ) -> PartReport {
         let mut parts: Vec<Part> = Vec::new();
         for (i, o) in self.objects.iter().enumerate() {
-            if o.hidden || o.hair.is_some() {
+            if o.hidden || o.placeless().is_some() {
                 continue;
             }
             // A scatter set is all its copies.

@@ -39,7 +39,7 @@ pub struct ObjectNode {
 /// What an object holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum ObjectContent {
-    /// Its own mesh ([`SessionObject::mesh`], scene space), or hair.
+    /// Its own mesh ([`SessionObject::mesh`], scene space), hair or a curve.
     #[default]
     Mesh,
     /// Nothing.
@@ -352,6 +352,16 @@ impl SessionObject {
         )
     }
 
+    /// `hair object` or `curve object`: no mesh, and no transform, so no
+    /// place below or above another object.
+    pub(super) fn placeless(&self) -> Option<&'static str> {
+        if self.hair.is_some() {
+            Some("hair object")
+        } else {
+            self.curve.as_ref().map(|_| "curve object")
+        }
+    }
+
     /// The shared mesh and, for a scatter set, its copies.
     pub(super) fn shared(&self) -> Option<Shared<'_>> {
         match self.content() {
@@ -537,6 +547,9 @@ impl Session {
                 | Command::SetLinkedEdit { .. }
                 | Command::SetCamera { .. }
                 | Command::SetLight { .. }
+                | Command::CurveCreate { .. }
+                | Command::CurveEdit { .. }
+                | Command::CurveToMesh { .. }
                 | Command::ExportGlb { .. }
                 | Command::ExportStl { .. }
                 | Command::ExportObj { .. }
@@ -1325,19 +1338,21 @@ impl Session {
         keep_world: bool,
     ) -> Result<CommandResult, CommandError> {
         let idx = self.name_list("objects", &objects)?;
-        let hair = |i: usize| self.objects[i].hair.is_some();
-        if let Some(&i) = idx.iter().find(|&&i| to.is_some() && hair(i)) {
-            return Err(CommandError::invalid_with(
-                "objects",
-                format!("'{}' is a hair object, which cannot be moved by a parent", self.objects[i].name),
-                "meshes, empties, cameras or lights",
-                "",
-            ));
+        if to.is_some() {
+            let bad = idx.iter().find_map(|&i| self.objects[i].placeless().map(|what| (i, what)));
+            if let Some((i, what)) = bad {
+                return Err(CommandError::invalid_with(
+                    "objects",
+                    format!("'{}' is a {what}, which cannot be moved by a parent", self.objects[i].name),
+                    "meshes, empties, cameras or lights",
+                    "",
+                ));
+            }
         }
         if let Some(p) = &to {
             let pi = self.require(p)?;
-            if hair(pi) {
-                return Err(CommandError::invalid("to", format!("'{p}' is a hair object, which has no transform")));
+            if let Some(what) = self.objects[pi].placeless() {
+                return Err(CommandError::invalid("to", format!("'{p}' is a {what}, which has no transform")));
             }
             // Up from the new parent: none of the children may be on the way.
             let mut at = Some(pi);
@@ -1422,8 +1437,8 @@ impl Session {
         let mut frame = trs_affine(d3(t), r, d3(s));
         if let Some(p) = &parent {
             let pi = self.require(p)?;
-            if self.objects[pi].hair.is_some() {
-                return Err(CommandError::invalid("parent", format!("'{p}' is a hair object, which has no transform")));
+            if let Some(what) = self.objects[pi].placeless() {
+                return Err(CommandError::invalid("parent", format!("'{p}' is a {what}, which has no transform")));
             }
             frame = self.objects[pi].frame().mul(&frame);
             if self.objects[pi].node.is_none() {
@@ -1443,12 +1458,13 @@ impl Session {
 
     fn require_movable(&self, name: &str) -> Result<usize, CommandError> {
         let i = self.require(name)?;
-        if self.objects[i].hair.is_some() {
+        if let Some(what) = self.objects[i].placeless() {
+            let hint = if what == "curve object" { "curve_edit with \"translate\" moves a curve" } else { "" };
             return Err(CommandError::invalid_with(
                 "object",
-                format!("'{name}' is a hair object, which has no transform"),
+                format!("'{name}' is a {what}, which has no transform"),
                 "a mesh, empty, camera or light",
-                "",
+                hint,
             ));
         }
         Ok(i)
@@ -1666,6 +1682,7 @@ impl Session {
         let o = &self.objects[i];
         let own = [
             (o.hair.is_some(), "is a hair object"),
+            (o.curve.is_some(), "is a curve object"),
             (o.is_node_only(), "has no mesh"),
             (!o.modifiers.is_empty(), "has modifiers (apply_modifiers bakes them)"),
             (o.skeleton.is_some(), "is skinned"),
@@ -1931,6 +1948,8 @@ impl Session {
     pub(super) fn kind_of(&self, i: usize) -> &'static str {
         if self.objects[i].hair.is_some() {
             "hair"
+        } else if self.objects[i].curve.is_some() {
+            "curve"
         } else {
             self.objects[i].content().kind()
         }

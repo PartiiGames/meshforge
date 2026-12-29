@@ -34,6 +34,19 @@ For game code written against rc.1, the short upgrade guide is
   mirror_layer, flip_joint_name}`.
 - New determinism pins `rig/constraints`, `rig/weights_mirror` and
   `rig/weights_swap`; every existing pin is unchanged.
+- **Curves**: curve objects made of Bezier (auto, vector, aligned and free
+  handles), poly and NURBS splines (weights, order, endpoint, cyclic), with
+  tilt and radius per point and minimum, Z-up or Y-up twist
+  (`curve_create`, `curve_edit`; library: `meshforge::curve`).
+- **`curve_to_mesh`**: round bevel, extrude, custom profiles, taper, caps,
+  and filled plates with holes from flat curves; closed manifold results
+  with UVs along the length and face tags.
+- **`curve_deform` modifier**: lays a mesh along a curve object, live, as
+  Blender's Curve modifier (all six axes, stretch, bounds).
+- **Text on a curve**: `create_text` takes `curve` and `curve_offset`.
+  Rust: `ModifierKind` has a new variant `CurveDeform`, `Operand` a new
+  variant `Curve`, `Command` the three commands, and `Command::CreateText`
+  the two fields: a `match` or literal that names them all needs them.
 - `Command::from_json(&serde_json::Value)` reads a command from JSON in
   memory without serde's buffered copy: the same values, refusals and error
   texts as `Deserialize`, which stays as it was. Only numbers differ, and only

@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, CONSTRAINT_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, LATTICE_POINT_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, TRS_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, LATTICE_POINT_FIELDS, SPLINE_FIELDS, CURVE_POINT_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, TRS_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -183,6 +183,8 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "cloth_region[]" => array(object_schema(CLOTH_REGION_FIELDS, &[]), None, None),
         "cloth_target_region[]" => array(object_schema(CLOTH_TARGET_REGION_FIELDS, &[]), None, None),
         "lattice_point[]" => array(object_schema(LATTICE_POINT_FIELDS, &[]), None, None),
+        "spline[]" => array(object_schema(SPLINE_FIELDS, &[]), None, None),
+        "curve_point[]" => array(object_schema(CURVE_POINT_FIELDS, &[]), None, None),
         "number | number[3]" => {
             json!({"anyOf": [scalar("number", f), type_schema("number[3]", f)]})
         }
@@ -616,6 +618,22 @@ impl Gbnf {
                 let obj = self.object("lattice-point", &members);
                 self.add(
                     "lattice-point-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
+            "spline[]" => {
+                let members = self.members("spline", SPLINE_FIELDS);
+                let obj = self.object("spline", &members);
+                self.add(
+                    "spline-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
+            "curve_point[]" => {
+                let members = self.members("curve-point", CURVE_POINT_FIELDS);
+                let obj = self.object("curve-point", &members);
+                self.add(
+                    "curve-point-list".into(),
                     format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
                 )
             }

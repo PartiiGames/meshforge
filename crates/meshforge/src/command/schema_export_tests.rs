@@ -589,6 +589,24 @@ fn canon_value(f: &Field, ty: &str, v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        "spline[]" => format!(
+            "[{}]",
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| canon_fields(crate::command::schema::SPLINE_FIELDS, x, &[]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        "curve_point[]" => format!(
+            "[{}]",
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| canon_fields(crate::command::schema::CURVE_POINT_FIELDS, x, &[]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         "joint transforms" => format!(
             "{{{}}}",
             v.as_object()
