@@ -962,3 +962,125 @@ fn bevel_reply_counts_edges() {
     );
     assert!(r.get("edges").is_none(), "{r}");
 }
+
+/// `apply_modifier` bakes what the stack showed, and its reply describes
+/// the object as the command leaves it: the baked entries are gone before
+/// the stats are read, so nothing is applied twice.
+#[test]
+fn apply_reply_describes_the_object_after_it() {
+    let kinds = [
+        json!({"type":"array","count":7,"offset":[1.5,0,0]}),
+        json!({"type":"subdivide","levels":2}),
+        json!({"type":"bevel","width":0.05,"segments":2,"angle_deg":20}),
+        json!({"type":"mirror","axis":"x"}),
+        json!({"type":"solidify","thickness":0.1}),
+    ];
+    let check = |s: &mut Session, r: &Value, left: usize, what: &str| {
+        let o = s.object("a").unwrap();
+        assert_eq!(o.modifiers.len(), left, "{what}");
+        let ev = o.evaluated();
+        let st = r["stats"].clone();
+        assert_eq!(st["tris"], ev.to_triangles().len(), "{what}");
+        assert_eq!(st["vertices"], ev.num_vertices(), "{what}");
+        assert_eq!(st["faces"], ev.num_faces(), "{what}");
+        assert_eq!(st["cage_tris"].is_null(), left == 0, "{what}");
+        assert_eq!(r["modifiers"]["evaluated"]["faces"], st["faces"], "{what}");
+        assert_eq!(r["modifiers"]["stages"].as_array().unwrap().len(), left, "{what}");
+        let q = ok(s, json!({"op":"query","object":"a","include":["counts","bbox"]}));
+        let q = &q["query"];
+        assert_eq!(st["bbox"], q["bbox"], "{what}");
+        assert_eq!(st["cage_bbox"], q["cage_bbox"], "{what}");
+        for k in ["vertices", "edges", "faces"] {
+            assert_eq!(r["counts"][k], q["counts"][k], "{what} {k}");
+        }
+        if left > 0 {
+            let e = &q["counts"]["evaluated"];
+            assert_eq!(st["tris"], e["triangles"], "{what}");
+            assert_eq!(st["cage_tris"], q["counts"]["triangles"], "{what}");
+            assert_eq!(st["cage_vertices"], q["counts"]["vertices"], "{what}");
+            assert_eq!(st["cage_faces"], q["counts"]["faces"], "{what}");
+        } else {
+            assert_eq!(st["tris"], q["counts"]["triangles"], "{what}");
+        }
+    };
+    let made = |stack: &[Value]| {
+        let mut s = Session::new();
+        cube(&mut s, "a");
+        // Off the mirror plane, so the mirror doubles it.
+        ok(&mut s, json!({"op":"transform","object":"a","target":"object","translate":[1,0,0]}));
+        ok(&mut s, json!({"op":"set_modifiers","object":"a","modifiers":stack}));
+        s
+    };
+    for k in &kinds {
+        for all in [false, true] {
+            let mut s = made(std::slice::from_ref(k));
+            let shown = s.object("a").unwrap().evaluated();
+            let cmd = if all { json!({"op":"apply_modifier","object":"a","all":true}) } else { json!({"op":"apply_modifier","object":"a"}) };
+            let r = ok(&mut s, cmd);
+            // Bit for bit (`==` takes -0 for +0).
+            assert_eq!(format!("{shown:?}"), format!("{:?}", s.object("a").unwrap().mesh), "{k}");
+            check(&mut s, &r, 0, &format!("{k} all {all}"));
+        }
+        // The middle one of three, alone: the other two stay.
+        let shift = json!({"type":"transform","translate":[0,0.5,0]});
+        let array = json!({"type":"array","count":3,"offset":[0,0,4]});
+        let mut s = made(&[shift.clone(), k.clone(), array.clone()]);
+        let mut alone = made(std::slice::from_ref(k));
+        let r = ok(&mut s, json!({"op":"apply_modifier","object":"a","index":1}));
+        assert!(warnings(&r).contains("not baked"), "{r}");
+        ok(&mut alone, json!({"op":"apply_modifier","object":"a"}));
+        let (a, b) = (&s.object("a").unwrap().mesh, &alone.object("a").unwrap().mesh);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "{k}");
+        check(&mut s, &r, 2, &format!("{k} of three"));
+        // All three at once.
+        let mut s = made(&[shift, k.clone(), array]);
+        let shown = s.object("a").unwrap().evaluated();
+        let r = ok(&mut s, json!({"op":"apply_modifier","object":"a","all":true}));
+        assert_eq!(format!("{shown:?}"), format!("{:?}", s.object("a").unwrap().mesh), "{k}");
+        check(&mut s, &r, 0, &format!("three, {k}"));
+    }
+}
+
+/// A refused `apply_modifier` leaves the mesh, the stack, the selection and
+/// the history as they were, whether the modifier itself fails or the
+/// result is refused after the entry was already taken off the stack.
+#[test]
+fn a_refused_apply_changes_nothing() {
+    let state = |s: &Session| {
+        let o = s.object("a").unwrap();
+        format!("{:?} {:?} {:?} {:?}", o.mesh, o.modifiers.entries(), o.selection, s.history())
+    };
+    // The target is gone, so the modifier fails.
+    let mut s = Session::new();
+    cube(&mut s, "a");
+    cube(&mut s, "target");
+    ok(&mut s, json!({"op":"select","object":"a","select":{"faces":[1,2]}}));
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"shrinkwrap","target":"target"}}),
+    );
+    ok(&mut s, json!({"op":"delete_object","object":"target"}));
+    let before = state(&s);
+    let e = err(&mut s, json!({"op":"apply_modifier","object":"a","index":0}));
+    assert_eq!(e["code"], "op_failed", "{e}");
+    assert_eq!(state(&s), before);
+    // The two scales cancel out; the second alone goes past the largest
+    // coordinate, which is found on the finished object.
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a","size":100000}));
+    ok(&mut s, json!({"op":"select","object":"a","select":{"faces":[1,2]}}));
+    let small = json!({"type":"transform","scale":[1e-6,1e-6,1e-6]});
+    let big = json!({"type":"transform","scale":[1e5,1e5,1e5]});
+    ok(&mut s, json!({"op":"set_modifiers","object":"a","modifiers":[small, big]}));
+    let before = state(&s);
+    let e = err(&mut s, json!({"op":"apply_modifier","object":"a","index":1}));
+    assert_eq!(e["field"], "result", "{e}");
+    assert_eq!(state(&s), before);
+    // Undo of one that went through brings the entries back.
+    let r = ok(&mut s, json!({"op":"apply_modifier","object":"a","index":0}));
+    assert_eq!(r["modifiers"]["stack"].as_array().unwrap().len(), 1);
+    ok(&mut s, json!({"op":"undo"}));
+    let o = s.object("a").unwrap();
+    assert_eq!(o.modifiers.len(), 2);
+    assert!(before.starts_with(&format!("{:?} {:?} {:?}", o.mesh, o.modifiers.entries(), o.selection)));
+}

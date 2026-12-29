@@ -20,9 +20,9 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
-- `apply_modifier` needed much more memory than its result. In a full reply,
-  its `stats` were those of a model with the modifiers applied twice. The
-  model and saved files were always right.
+- `apply_modifier` needed much more memory than its result, and its reply gave
+  the size (`stats`) as if the modifiers were applied twice; fixed. The baked
+  mesh is the same as before.
 
 ## [0.7.0] - 2026-12-28
 
