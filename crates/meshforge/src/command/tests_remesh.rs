@@ -512,10 +512,9 @@ fn random_remeshes_and_skins() {
     let start = std::time::Instant::now();
     for round in 0..1000 {
         let mut s = Session::new();
-        ok(
-            &mut s,
-            json!({"op":"set_limits","max_faces":3000,"max_total_faces":12_000}),
-        );
+        // Not by command: undo would take the limits back.
+        s.set_max_faces(3000);
+        s.set_max_total_faces(12_000);
         let shapes = [
             json!({"kind":"cube","size":1}),
             json!({"kind":"ico_sphere","radius":0.8,"subdivisions":2}),
