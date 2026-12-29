@@ -57,12 +57,18 @@ impl Chain {
     /// Whether two or more segments lie on one line, as far as the solver
     /// tells ([`STRAIGHT`]).
     pub(crate) fn is_straight(&self) -> bool {
-        let u: Vec<V3> = self.segments().into_iter().filter_map(unit).collect();
-        u.len() > 1
-            && u.windows(2).all(|w| {
-                let bend = cross(w[0], w[1]);
-                dot(bend, bend) < STRAIGHT
-            })
+        let s = self.segments();
+        let s: Vec<V3> = s.into_iter().filter(|&s| len(s) > 0.0).collect();
+        s.len() > 1 && s.windows(2).all(|w| self.in_line(w[0], w[1]))
+    }
+
+    /// Whether the segments `a` and `b` (not zero) lie on one line, but for
+    /// rounding.
+    fn in_line(&self, a: V3, b: V3) -> bool {
+        let (la, lb) = (len(a), len(b));
+        let bend = cross(mul(a, 1.0 / la), mul(b, 1.0 / lb));
+        let slack = rounding(&self.p) * (1.0 / la + 1.0 / lb);
+        dot(bend, bend) < STRAIGHT.max(slack * slack)
     }
 
     /// Joint positions after `turn` and `stretch`.
@@ -136,10 +142,17 @@ pub(crate) fn solve(c: &Chain, g: &Goal) -> Solution {
     }
 }
 
-/// Squared sine below which a chain counts as straight (1e-5 of a turn):
-/// above what `f32` joint positions round to, so that rounding never picks
-/// the side it bends to.
+/// Squared sine below which a chain counts as straight (1e-5 of a turn), or
+/// more where `f32` joint positions round to more than that ([`rounding`]),
+/// so that rounding never picks the side it bends to.
 const STRAIGHT: f64 = 1e-10;
+
+/// How far apart rounding to `f32` can move two of the points `p`.
+fn rounding(p: &[V3]) -> f64 {
+    let far = p.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    // Half a last bit per coordinate and point: 2 sqrt(3) 2^-24.
+    2.1e-7 * far
+}
 
 /// The axis a straight chain along `along` bends about: the X axis of its
 /// first joint `w`, or the Y axis when the chain runs along X (within 6
@@ -170,7 +183,7 @@ fn two_bone(c: &Chain, g: &Goal, stretch: f64) -> Vec<M3> {
     let sa = ((1.0 - ca) * (1.0 + ca)).sqrt();
 
     let bent_now = cross(uab, ubc);
-    let straight = dot(bent_now, bent_now) < STRAIGHT;
+    let straight = c.in_line(ab, bc);
     // The side the middle joint goes to.
     let from_pole = g.pole.and_then(|p| {
         let q = sub(p, pa);
@@ -369,9 +382,11 @@ fn damped(c: &Chain, target: V3, tol: f64, total: f64, iterations: u32) -> (Vec<
     // say where to bend, so it starts from an arch.
     if n > 1 && s.err > tol {
         if let Some(along) = unit(sub(s.p[n], s.p[0])) {
+            // Both `x` and the line are rounded.
+            let slack = 2.0 * rounding(&s.p);
             let on_line = |x: V3, size: f64| {
                 let a = across(x, along);
-                dot(a, a) < STRAIGHT * size * size
+                dot(a, a) < (STRAIGHT * size * size).max(slack * slack)
             };
             if on_line(sub(target, s.p[0]), total)
                 && s.p.windows(2).all(|w| {
@@ -667,6 +682,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// How often straight limbs of `n` bones of one length, at a distance
+    /// from the origin and in many directions, do not bend to the side of
+    /// their hinge, and how often they do not count as straight, in percent.
+    fn wrong_side(n: usize, bone: f64, distance: f64) -> (f64, f64) {
+        let round = |p: V3| p.map(|x| f64::from(x as f32));
+        let (mut wrong, mut bent, mut all) = (0, 0, 0);
+        for (arm, hinge) in [(I3[0], I3[1]), (I3[1], I3[0]), (I3[2], I3[0])] {
+            for k in 0..240 {
+                let yaw = axis_angle(I3[1], f64::from(k) * 1.5f64.to_radians());
+                let turn = m3_mul(&yaw, &axis_angle(I3[0], f64::from(k % 7) * 0.11));
+                let from = m3_vec(
+                    &axis_angle(I3[2], f64::from(k) * 0.37),
+                    [distance, 0.0, 0.0],
+                );
+                let at = |x: f64| round(add(from, m3_vec(&turn, mul(arm, x))));
+                let p: Vec<V3> = (0..=n).map(|i| at(bone * i as f64)).collect();
+                let mut c = chain(&p, vec![None; n]);
+                c.w = vec![turn; n];
+                c.rest = (0..n).map(|i| if i == 0 { turn } else { I3 }).collect();
+                let target = at(0.6 * bone * n as f64);
+                let g = Goal {
+                    tolerance: None,
+                    ..goal(target)
+                };
+                let q = c.positions(&solve(&c, &g).turn, 1.0);
+                // How far the first bone goes along the hinge: none.
+                let v = unit(sub(q[1], q[0])).unwrap();
+                let h = m3_vec(&turn, hinge);
+                let side = dot(cross(sub(target, q[0]), v), h) / len(sub(target, q[0]));
+                all += 1;
+                wrong += u32::from(side > -0.1 || dot(v, h).abs() > 0.05);
+                bent += u32::from(!c.is_straight());
+            }
+        }
+        let percent = |x: u32| 100.0 * f64::from(x) / f64::from(all);
+        (percent(wrong), percent(bent))
+    }
+
+    /// Short bones far away: positions are `f32`, so there a straight limb
+    /// is off its line by more than near the origin.
+    #[test]
+    fn rounding_never_picks_the_side_far_from_the_origin() {
+        let mut bad = Vec::new();
+        for n in [2, 4] {
+            for bone in [0.05, 0.1, 0.25, 0.5, 1.0] {
+                let row = [0.0, 1.0, 3.0, 10.0, 30.0, 100.0].map(|d| {
+                    let r = wrong_side(n, bone, d);
+                    if r != (0.0, 0.0) {
+                        bad.push((n, bone, d, r));
+                    }
+                    format!("{:5.1} ({:5.1})", r.0, r.1)
+                });
+                println!("SIDE {n} bones of {bone:4} m, wrong side % (not straight %) at 0 1 3 10 30 100 m: {}", row.join(" "));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     #[test]
