@@ -282,7 +282,7 @@ pub(super) fn sword_grip(b: &mut Builder, gr: f32, y0: f32, y1: f32, seg: u32) {
 }
 
 /// A sword's cross guard, half extents `hx` and `hz`, at the height `yg`.
-pub(super) fn sword_guard(
+fn sword_guard(
     b: &mut Builder,
     mat: AssetMaterial,
     [hx, hz]: [f32; 2],

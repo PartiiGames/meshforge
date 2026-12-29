@@ -161,7 +161,7 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        20
+        22
     );
     // No rails: the corner legs only (4), planks, beams and braces.
     assert_eq!(

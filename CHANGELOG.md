@@ -30,13 +30,13 @@ For game code written against rc.1, the short upgrade guide is
   `AnimalSpec::new` gives version 2; set `version` to 1 for the old look. In
   version 2 the default `coat2` goes by `pattern`.
 - **`asset`: seven better looking props.** The `staircase` has a landing on
-  braced legs and solid rails, the `bridge` bent handrails, a lower rail and
-  braces, the `potion_bottle` is filled to the glass, the `sword` and `axe` have
-  ground edges on dark steel, and the `rock` is cut in broad planes with worn
-  edges; the `lantern` is dark iron with a brass ring. Sizes, fields and tags are as they were; materials: the sword has
-  `brass` for `metal`, the axe `steel` and
-  `brass`, the rock `rock` for
-  `stone`, the lantern `dark_iron` and `brass` for `metal`.
+  four legs and solid rails, the `bridge` bent handrails, a lower rail and
+  braces, the `potion_bottle` is filled to the glass, the `sword` and `axe`
+  have ground edges on dark steel, the `rock` is broken in uneven planes with
+  worn edges, and the `lantern` is dark iron with a brass ring. Sizes, fields
+  and tags are as they were. Materials: the sword has `brass` for `metal`, the
+  axe `steel` and `brass`, the rock `rock` for `stone`, the lantern
+  `dark_iron` and `brass` for `metal`.
   Session files that 0.7.0 saved keep the props they had, to the bit.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.

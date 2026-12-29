@@ -7,8 +7,8 @@ use super::buildings::STONE;
 use super::containers::{METAL, WOOD_DARK};
 use super::furniture::WOOD;
 use super::items::{
-    axe_handle, sword_grip, sword_guard, BOTTLE_GLASS, BOTTLE_GLASS_FLAT, CORK, LEATHER, POTION,
-    POTION_FLAT, STEEL,
+    axe_handle, sword_grip, BOTTLE_GLASS, BOTTLE_GLASS_FLAT, CORK, LEATHER, POTION, POTION_FLAT,
+    STEEL,
 };
 use super::nature::{seed_of, stone, Rng};
 use super::props::{arc, CANVAS, FLAME, LANTERN_GLASS};
@@ -98,7 +98,7 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     // The landing takes the place of the last tread and two more.
     let (rise, run) = (top / n as f32, d / (n + 2) as f32);
     // Many steps do not make the posts thin.
-    let pw = (0.11 * w)
+    let pw = (0.125 * w)
         .min(0.5 * run)
         .min(0.12 * h)
         .max(0.1 * w.min(h).min(d));
@@ -187,12 +187,33 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         }
         // A tie along the landing's side.
         let y = 0.4 * top;
-        b.beam([x, y, zt], [x, y, zf], [1.0, 0.0, 0.0], 0.2 * pw, 0.34 * pw);
+        b.beam(
+            [x, y, zt],
+            [x, y, zf],
+            [1.0, 0.0, 0.0],
+            0.24 * pw,
+            0.42 * pw,
+        );
     }
-    // And two crossed at the back.
-    for (s, z) in [(-1.0f32, zt - 0.12 * pw), (1.0, zt + 0.12 * pw)] {
-        let (a, c) = ([s * xp, 0.12 * top, z], [-s * xp, 0.68 * top, z]);
-        b.beam(a, c, [0.0, 0.0, 1.0], 0.11 * pw, 0.36 * pw);
+    // At the back a tie, and a beam under the boards on two knees.
+    let y = 0.36 * top;
+    b.beam(
+        [-xp, y, zt],
+        [xp, y, zt],
+        [0.0, 0.0, 1.0],
+        0.23 * pw,
+        0.4 * pw,
+    );
+    let lh = (1.2 * rise).min(0.4 * top);
+    b.cuboid(
+        [-xp, yc - 0.7 * lh, zt - 0.26 * pw],
+        [xp, yc - 0.04 * tt, zt + 0.26 * pw],
+    );
+    for s in [-1.0f32, 1.0] {
+        let y1 = yc - 0.35 * lh;
+        let y0 = (y1 - 0.7 * xp).max(0.5 * top);
+        let (a, c) = ([s * xp, y0, zt], [0.35 * s * xp, y1, zt]);
+        b.beam(a, c, [0.0, 0.0, 1.0], 0.17 * pw, 0.3 * pw);
     }
     if !rails {
         b.tone_since(f0, TIMBER);
@@ -202,7 +223,7 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let hh = (0.3 * pw).min(0.12 * rail_h);
     let yr = rail_h - (0.35 * pw).min(0.2 * rail_h) - 1.3 * hh;
     let (y0, y1) = (rise + yr, top + yr);
-    let bw = 0.25 * pw;
+    let bw = 0.27 * pw;
     b.tone_since(f0, TIMBER);
     b.part(&["posts"], WOOD);
     for x in [-xp, xp] {
@@ -227,9 +248,7 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             let u = (z - zn) / (zf - zn);
             stick(z, (i + 1) as f32 * rise - 0.5 * tt, y0 + (y1 - y0) * u);
         }
-        for q in if far { &[0.5f32][..] } else { &[0.33, 0.67] } {
-            stick(zf + (zt - zf) * q, top - 0.5 * tt, y1);
-        }
+        stick(0.5 * (zf + zt), top - 0.5 * tt, y1);
     }
     b.part(&["handrails"], WOOD_DARK);
     let f0 = b.face_mark();
@@ -482,21 +501,17 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
             0.35 + 0.65 * t * t
         });
     }
-    // A cord around the neck: three turns, tagged with the bottle.
+    // A cord around the neck up to the collar: five turns, tagged with the
+    // bottle.
     b.part(&["bottle"], LEATHER);
-    let turn: Vec<[f32; 2]> = (0..3)
+    let turn: Vec<[f32; 2]> = (0..5)
         .flat_map(|i| {
-            let y = |k: f32| (0.655 + 0.026 * (i as f32 + k)) * h;
-            [
-                [0.31, y(0.0)],
-                [0.35, y(0.2)],
-                [0.362, y(0.5)],
-                [0.35, y(0.8)],
-            ]
+            let y = |k: f32| (0.655 + 0.028 * (i as f32 + k)) * h;
+            [[0.31, y(0.0)], [0.36, y(0.28)], [0.36, y(0.72)]]
         })
-        .chain([[0.31, 0.733 * h], [0.283, 0.73 * h], [0.283, 0.66 * h]])
+        .chain([[0.31, 0.795 * h], [0.283, 0.79 * h], [0.283, 0.66 * h]])
         .collect();
-    b.lathe(&turn, seg.min(24), true, 0.0, 0.0, sx, sz);
+    b.lathe(&turn, seg.min(20), true, 0.0, 0.0, sx, sz);
     // A collar around the mouth.
     b.part(&["bottle"], BRASS);
     let collar = [
@@ -576,14 +591,7 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let f0 = b.face_mark();
     sword_grip(b, gr, 1.8 * pr, g0 + 0.4 * gh, seg);
     b.tone_since(f0, 0.75);
-    let f0 = b.face_mark();
-    sword_guard(b, BRASS, [hx, hz], g0 + 0.5 * gh, gh);
-    // Cast: smooth along each of its eight sides, the odd ones chamfers.
-    let sides = b.face_mark() - f0 - 2;
-    b.group_normals(f0, |f| match f {
-        f if f >= sides => Some(f),
-        f => (f % 2 == 0).then_some(f % 8),
-    });
+    guard(b, [hx, hz], g0 + 0.5 * gh, gh);
     // The blade, in columns: ground edge, flat, wall of the groove, groove.
     let (bw, bt) = (0.19 * w, 0.32 * d);
     let y0 = g0 + 0.5 * gh;
@@ -649,6 +657,68 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     Ok(())
 }
 
+/// A cast cross guard about `yg`: a rounded block in the middle, two round
+/// arms bending towards the point, a knob at the end of each.
+fn guard(b: &mut Builder, [hx, hz]: [f32; 2], yg: f32, gh: f32) {
+    // From an end to the middle: [x, half height, half depth].
+    const HALF: [[f32; 3]; 10] = [
+        [1.0, 0.24, 0.38],
+        [0.98, 0.4, 0.64],
+        [0.93, 0.5, 0.8],
+        [0.87, 0.47, 0.75],
+        [0.82, 0.3, 0.48],
+        [0.79, 0.25, 0.4],
+        [0.5, 0.29, 0.47],
+        [0.25, 0.36, 0.58],
+        [0.235, 0.5, 0.92],
+        [0.2, 0.54, 1.0],
+    ];
+    const N: usize = 12;
+    let half = HALF.len();
+    let secs: Vec<Vec<P3>> = (0..2 * half)
+        .map(|i| {
+            let (s, j) = if i < half {
+                (-1.0, i)
+            } else {
+                (1.0, 2 * half - 1 - i)
+            };
+            let [x, a, c] = HALF[j];
+            let y = yg + 0.55 * gh * x * x;
+            (0..N)
+                .map(|k| {
+                    let (si, co) = sincos(TAU * k as f32 / N as f32);
+                    // The block is squarer than the arms.
+                    let sq = |v: f32| {
+                        if j < half - 2 {
+                            v
+                        } else {
+                            v * (1.45 - 0.45 * v * v)
+                        }
+                    };
+                    [s * x * hx, y - sq(co) * a * gh, sq(si) * c * hz]
+                })
+                .collect()
+        })
+        .collect();
+    b.part(&["guard"], BRASS);
+    let f0 = b.face_mark();
+    b.loft(&secs);
+    b.group_normals(f0, |f| {
+        Some(match f / N {
+            // The two ends.
+            i if i >= 2 * half - 1 => 90 + f,
+            // Knob, arm, step up to the block, block, and back.
+            0..=4 => 0,
+            5 | 6 => 1,
+            7 => 2,
+            8..=10 => 3,
+            11 => 4,
+            12 | 13 => 5,
+            _ => 6,
+        })
+    });
+}
+
 /// Half an axe head along x, from the middle of the eye at `x0` to the
 /// cutting edge at `x1`: a thick eye, hollow cheeks and a broad ground
 /// bevel to a curved edge. `y(u)` gives the bottom and top at share `u`.
@@ -658,8 +728,12 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     let secs: Vec<Vec<P3>> = [
         (0.0f32, 0.8f32),
         (0.04, 1.0),
-        (0.19, 1.0),
-        (0.27, 0.72),
+        (0.2, 1.0),
+        // A line cut behind the eye.
+        (0.212, 0.88),
+        (0.232, 0.88),
+        (0.244, 0.96),
+        (0.3, 0.68),
         (0.42, 0.52),
         (0.6, 0.45),
         // A line cut along the bevel.
@@ -704,9 +778,11 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     let edge = |f: usize| f < n * bands && f / n >= bands - 2;
     b.tone_by(f0, |f| match f % n {
         _ if edge(f) => [0.8, 1.0][f / n + 2 - bands],
-        _ if (6..9).contains(&(f / n)) => 0.24,
+        _ if matches!(f / n, 2..=4 | 9..=11) => 0.24,
         // The outline catches the light, the cheeks are dark from the forge.
         i if f < n * bands && (i == 0 || i == rows - 1 || i == rows + 1 || i == n - 2) => 0.7,
+        // The eye is worn brighter than the cheek.
+        _ if f / n < 2 => 0.56,
         _ => 0.42,
     });
     b.group_normals(f0, |f| {
@@ -739,12 +815,14 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let wedge = if b.textured { BLADE } else { METAL };
     axe_handle(b, [xh, t, hzh, h, he], double, wedge);
     b.tone_since(f0, 0.85);
-    // Level by the eye, flaring to `hb` high at the edge.
+    // Level by the eye, where it reaches down the handle, flaring to `hb`
+    // high at the edge.
     let y = |u: f32| {
         let k = ((u - 0.22) / 0.78).max(0.0);
         let k = k * k * (3.0 - 2.0 * k);
+        let lug = ((0.31 - u) / 0.08).clamp(0.0, 1.0);
         (
-            h - 0.95 * he - (hb - 0.95 * he) * k,
+            h - (0.95 + 0.17 * lug) * he - (hb - 0.95 * he) * k,
             h - 0.14 * he * (1.0 - k),
         )
     };
@@ -888,9 +966,9 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let mut rng = Rng::new(seed_of(p), 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], ROCK);
-    // Per face: whether it is one of the broad ones.
-    let mut broad = Vec::new();
-    cut_stone(b, &mut rng, [0.0; 3], 0.5, -0.3, &mut broad);
+    // Per face: how light a worn edge it is, 0 for the broad ones.
+    let mut worn = Vec::new();
+    cut_stone(b, &mut rng, [0.0; 3], 0.5, -0.3, &mut worn);
     let turn = rng.range(0.0, TAU);
     for i in 1..n {
         let a = turn + TAU * (i - 1) as f32 / (n - 1) as f32 + rng.range(-0.4, 0.4);
@@ -903,19 +981,19 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             [d * s, -0.3 + 0.55 * r, d * co],
             r,
             -0.3,
-            &mut broad,
+            &mut worn,
         );
     }
     b.fill_box_since(vm, fm, size);
     b.facet_uvs(fm..b.face_mark());
-    b.group_normals(fm, |f| broad[f].then_some(f));
-    // The worn edges are the lightest, and no two sides are quite alike.
+    b.group_normals(fm, |f| (worn[f] == 0.0).then_some(f));
+    // Narrow worn edges are the lightest, and no two sides are quite alike.
     b.tone_by(fm, |f| {
         let k = f as f32 * 0.618_034;
-        if broad[f] {
-            0.60 + 0.30 * (k - k.floor())
+        if worn[f] == 0.0 {
+            0.64 + 0.22 * (k - k.floor())
         } else {
-            0.9
+            worn[f]
         }
     });
     // Lighter on top, darker in the hollows below.
@@ -926,8 +1004,8 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
 type D3 = [f64; 3];
 
 /// Adds the stone about `c` with radius `r`, flat where it stands at the
-/// height `floor`; pushes to `broad` what its faces are.
-fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &mut Vec<bool>) {
+/// height `floor`; pushes to `worn` what its faces are.
+fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, worn: &mut Vec<f32>) {
     let ground = (c[1] - floor) / r;
     for _ in 0..12 {
         // Evenly spread directions, shaken, none leaning under the stone: it is
@@ -938,12 +1016,13 @@ fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &
             let (s, co) = sincos(2.399_963 * i as f32 + rng.range(-0.45, 0.45));
             let q = (1.0 - y * y).sqrt();
             let y = (y + rng.range(-0.2, 0.2)).max(0.08 * q);
-            planes.push((norm([q * s, y, q * co]), rng.range(0.66, 0.95)));
+            planes.push((norm([q * s, y, q * co]), rng.range(0.76, 0.95)));
         }
         planes.push(([0.0, -1.0, 0.0], ground));
+        break_sides(&mut planes, rng);
         // Chips off the corners that stick out.
         let (pts, ..) = inside(&planes, 1e-6);
-        for _ in 0..20 {
+        for _ in 0..34 {
             let (s, co) = sincos(rng.range(0.0, TAU));
             let y = rng.range(0.0, 0.9);
             let q = (1.0 - y * y).sqrt();
@@ -951,8 +1030,7 @@ fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &
             let far = pts.iter().fold(0.0f32, |a, &p| a.max(dot(n, p)));
             planes.push((n, far - rng.range(0.03, 0.14)));
         }
-        let sides_of = planes.len();
-        let Some((pts, faces, sides)) = bevelled(&mut planes, ground) else {
+        let Some((pts, faces, sides, tones)) = bevelled(&mut planes, ground, rng) else {
             continue;
         };
         let pts: Vec<P3> = pts
@@ -961,20 +1039,73 @@ fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &
             .collect();
         let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
         b.solid(&pts, &refs);
-        broad.extend(sides.iter().map(|&i| i < sides_of));
+        worn.extend(sides.iter().map(|&i| tones[i]));
         return;
     }
     let f0 = b.face_mark();
     stone(b, rng, c, r, floor);
-    broad.extend((f0..b.face_mark()).map(|_| true));
+    worn.extend((f0..b.face_mark()).map(|_| 0.0));
+}
+
+/// Breaks the widest sides of the solid inside `planes` in two, across
+/// their longest reach, until none looks sawn off.
+fn break_sides(planes: &mut Vec<(P3, f32)>, rng: &mut Rng) {
+    for _ in 0..10 {
+        let (pts, faces, sides) = inside(planes, 1e-6);
+        let at = |v: u32| pts[v as usize];
+        let mut widest = (0.17, 0);
+        for (k, f) in faces.iter().enumerate() {
+            let mut n = [0.0f32; 3];
+            for t in 1..f.len() - 1 {
+                let x = cross(sub(at(f[t]), at(f[0])), sub(at(f[t + 1]), at(f[0])));
+                n = [0, 1, 2].map(|k| n[k] + 0.5 * x[k]);
+            }
+            let area = dot(n, n).sqrt();
+            // Not the one it stands on.
+            if area > widest.0 && planes[sides[k]].0[1] > -0.5 {
+                widest = (area, k + 1);
+            }
+        }
+        if widest.1 == 0 {
+            return;
+        }
+        let f = &faces[widest.1 - 1];
+        let n = planes[sides[widest.1 - 1]].0;
+        let mut long = (0.0, [0.0f32; 3]);
+        for (i, &v) in f.iter().enumerate() {
+            for &q in &f[i + 1..] {
+                let e = sub(at(q), at(v));
+                if dot(e, e) > long.0 {
+                    long = (dot(e, e), e);
+                }
+            }
+        }
+        let mid = [0, 1, 2].map(|k| f.iter().map(|&v| at(v)[k]).sum::<f32>() / f.len() as f32);
+        let turn = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+        let (reach, lean) = (long.0.sqrt(), turn * rng.range(0.3, 0.6));
+        let t = norm(long.1);
+        let mut m = [0, 1, 2].map(|k| n[k] + lean * t[k]);
+        m[1] = m[1].max(0.08 * (m[0] * m[0] + m[2] * m[2]).sqrt());
+        let m = norm(m);
+        let off = rng.range(-0.15, 0.15) * reach;
+        let c = [0, 1, 2].map(|k| mid[k] + off * t[k]);
+        planes.push((m, dot(m, c)));
+    }
 }
 
 type Cut = (Vec<P3>, Vec<Vec<u32>>, Vec<usize>);
 
 /// The solid inside `planes` with its edges cut off (their planes are added
-/// to `planes`): points, faces and the plane of each face. `None` when
+/// to `planes`), some narrow, a few broad: points, faces, the plane of each
+/// face and how light each plane's edge is (0 for no edge). `None` when
 /// something in it is too small to stand rounding.
-fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32) -> Option<Cut> {
+fn bevelled(
+    planes: &mut Vec<(P3, f32)>,
+    ground: f32,
+    rng: &mut Rng,
+) -> Option<(Vec<P3>, Vec<Vec<u32>>, Vec<usize>, Vec<f32>)> {
+    let mut tones = vec![0.0; planes.len()];
+    const GROUND: P3 = [0.0, -1.0, 0.0];
     let (pts, faces, sides) = inside(planes, 1e-6);
     let mut side = std::collections::HashMap::new();
     for (f, &i) in faces.iter().zip(&sides) {
@@ -992,7 +1123,15 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32) -> Option<Cut> {
             // Half the angle between the two sides.
             let co = dot(a, m);
             if i < j && co < 0.985 {
-                let depth = 0.021 * (1.0 - co * co).sqrt() / co;
+                let e = rng.unit();
+                // The foot stays sharp.
+                let e = if a == GROUND || c == GROUND {
+                    0.0
+                } else {
+                    e * e
+                };
+                let depth = (0.01 + 0.07 * e) * (1.0 - co * co).sqrt() / co;
+                tones.push(0.95 - 0.13 * e);
                 planes.push((m, dot(m, pts[v as usize]) - depth));
             }
         }
@@ -1000,13 +1139,13 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32) -> Option<Cut> {
     let (mut pts, faces, sides) = inside(planes, 0.02);
     // The ground stays flat.
     for (f, &i) in faces.iter().zip(&sides) {
-        if planes[i].0 == [0.0, -1.0, 0.0] {
+        if planes[i].0 == GROUND {
             for &v in f {
                 pts[v as usize][1] = -ground;
             }
         }
     }
-    sound(&pts, &faces).then_some((pts, faces, sides))
+    sound(&pts, &faces).then_some((pts, faces, sides, tones))
 }
 
 /// The convex solid inside `planes` (`n . p <= w`): every plane's polygon,
