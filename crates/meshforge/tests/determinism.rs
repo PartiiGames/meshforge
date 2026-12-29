@@ -742,6 +742,7 @@ fn asset_remade_hash() -> u64 {
             vec![d(), AssetParams { fill: Some(0.2), segments: Some(13), ..d() }],
         ),
         (AssetKind::Sword, vec![d()]),
+        (AssetKind::Lantern, vec![d()]),
         (AssetKind::Axe, vec![d(), AssetParams { double: Some(true), ..d() }]),
         (
             AssetKind::Rock,
@@ -1608,7 +1609,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
-    // The six kinds remade for 0.8.0 (see `asset_remade_hash`).
+    // The kinds remade for 0.8.0 (see `asset_remade_hash`).
     ("asset/remade_080", 0, 0),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
     // measured equal (lindii-vehicle, boat run m3).

@@ -193,6 +193,7 @@ fn the_looks_of_070_keep_their_parts() {
         (Staircase, 30),
         (Bridge, 37),
         (Rock, 1),
+        (Lantern, 16),
     ] {
         assert_eq!(shells(k, &d), n, "{k:?}");
         let (a, b) = (asset(k, &d).unwrap(), asset_070(k, &d).unwrap());
@@ -215,7 +216,7 @@ fn the_looks_of_070_keep_their_parts() {
     assert_eq!(shells(Staircase, &bare), 7);
     // The others have one look.
     for k in AssetKind::ALL {
-        if ![PotionBottle, Sword, Axe, Staircase, Bridge, Rock].contains(&k) {
+        if ![PotionBottle, Sword, Axe, Staircase, Bridge, Rock, Lantern].contains(&k) {
             let (a, b) = (asset(k, &d).unwrap(), asset_070(k, &d).unwrap());
             assert_eq!(a.mesh.positions(), b.mesh.positions(), "{k:?}");
         }

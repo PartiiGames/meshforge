@@ -3002,7 +3002,7 @@ part's faces carry a tag, listed in `new_tags`, so a follow-up edit
 selects a part with `{"tag":"legs"}`. An existing session material of the
 same name is reused as it is: `set_material` `wood` once and every later
 asset uses it. Since 0.8.0 the `staircase`,
-`bridge`, `potion_bottle`, `sword`, `axe` and `rock` look different (the
+`bridge`, `potion_bottle`, `sword`, `axe`, `rock` and `lantern` look different (the
 others have not changed); session files that 0.7.0 saved keep the old ones.
 Kind-specific fields on another kind are errors (`field`
 names the field; the message lists what the kind takes). Deterministic;
@@ -3028,7 +3028,7 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `tree` | [3.4, 4, 3.4] (cone: [2, 4, 2]; palm: [3, 4, 3]) | `shape` round / cone (or pine) / palm (round), `crowns` 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves`, `coconuts` (palm) (bark, leaves) |
 | `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (rock) |
 | `treasure_chest` | [0.8, 0.55, 0.5], lock on +Z | `open` 0..=110 (0: degrees the lid is turned open) | `body`, `lid` (all of the lid, its bands and hasp too), `bands`, `lock` (wood, metal) |
-| `lantern` | [0.2, 0.36, 0.2] | | `frame`, `panes`, `candle`, `flame`, `handle` (metal, lantern_glass: alpha 0.3, canvas, flame: emissive) |
+| `lantern` | [0.2, 0.36, 0.2] | | `frame`, `panes`, `candle`, `flame`, `handle` (dark_iron, lantern_glass: alpha 0.3, canvas, flame: emissive, brass) |
 | `boat` | [1.3, 0.65, 3.2], bow at +Z | | `hull`, `gunwales`, `seats`, `oars` (wood, wood_dark) |
 | `market_stall` | [2.2, 2.3, 1.7], counter at +Z | `seed` (0) | `posts`, `counter`, `awning`, `goods` (wood, wood_dark, canvas, canvas_red, fruit, greens) |
 | `well` | [1.6, 2.2, 1.5] | `seed` (0), `segments` (32) | `stones`, `water`, `posts`, `windlass`, `bucket`, `roof` (stone, water, wood, wood_dark, metal, rope, roof) |

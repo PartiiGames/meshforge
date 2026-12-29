@@ -753,6 +753,7 @@ fn commands_of_070_build_its_props() {
         AssetKind::Sword,
         AssetKind::Axe,
         AssetKind::Rock,
+        AssetKind::Lantern,
     ] {
         let mut s = Session::new();
         s.set_replay_070(true);

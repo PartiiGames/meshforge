@@ -512,6 +512,7 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
             AssetKind::Sword => remade::sword(b, p),
             AssetKind::Axe => remade::axe(b, p),
             AssetKind::Rock => remade::rock(b, p),
+            AssetKind::Lantern => remade::lantern(b, p),
             _ => return None,
         })
     })
@@ -529,6 +530,7 @@ pub fn asset_070(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeE
             AssetKind::Sword => items::sword(b, p),
             AssetKind::Axe => items::axe(b, p),
             AssetKind::Rock => nature::rock(b, p),
+            AssetKind::Lantern => props::lantern(b, p),
             _ => return None,
         })
     })
@@ -558,24 +560,23 @@ fn build(
     if let Some(r) = look(&mut b) {
         r?;
     } else {
-    match kind {
-        AssetKind::Chair => furniture::chair(&mut b, p)?,
-        AssetKind::Table => furniture::table(&mut b, p)?,
-        AssetKind::Barrel => containers::barrel(&mut b, p)?,
-        AssetKind::Crate => containers::crate_box(&mut b, p)?,
-        AssetKind::House => buildings::house(&mut b, p)?,
-        AssetKind::Fence => outdoor::fence(&mut b, p)?,
-        AssetKind::LampPost => outdoor::lamp_post(&mut b, p)?,
-        AssetKind::Shield => items::shield(&mut b, p)?,
-        AssetKind::Stool => furniture::stool(&mut b, p)?,
-        AssetKind::Tree => nature::tree(&mut b, p)?,
-        AssetKind::TreasureChest => containers::treasure_chest(&mut b, p)?,
-        AssetKind::Lantern => props::lantern(&mut b, p)?,
-        AssetKind::Boat => props::boat(&mut b, p)?,
-        AssetKind::MarketStall => props::market_stall(&mut b, p)?,
-        AssetKind::Well => props::well(&mut b, p)?,
-        _ => unreachable!("both looks have the others"),
-    }
+        match kind {
+            AssetKind::Chair => furniture::chair(&mut b, p)?,
+            AssetKind::Table => furniture::table(&mut b, p)?,
+            AssetKind::Barrel => containers::barrel(&mut b, p)?,
+            AssetKind::Crate => containers::crate_box(&mut b, p)?,
+            AssetKind::House => buildings::house(&mut b, p)?,
+            AssetKind::Fence => outdoor::fence(&mut b, p)?,
+            AssetKind::LampPost => outdoor::lamp_post(&mut b, p)?,
+            AssetKind::Shield => items::shield(&mut b, p)?,
+            AssetKind::Stool => furniture::stool(&mut b, p)?,
+            AssetKind::Tree => nature::tree(&mut b, p)?,
+            AssetKind::TreasureChest => containers::treasure_chest(&mut b, p)?,
+            AssetKind::Boat => props::boat(&mut b, p)?,
+            AssetKind::MarketStall => props::market_stall(&mut b, p)?,
+            AssetKind::Well => props::well(&mut b, p)?,
+            _ => unreachable!("both looks have the others"),
+        }
     }
     // An open lid swings out of the closed chest's box.
     if p.open.unwrap_or(0.0) == 0.0 {

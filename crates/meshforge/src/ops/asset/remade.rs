@@ -1,6 +1,6 @@
-//! The six props that look different since 0.8.0: staircase, bridge, potion
-//! bottle, sword, axe and rock. Their looks of 0.7.0 stay in [`super::items`],
-//! [`super::outdoor`] and [`super::nature`], for [`super::asset_070`].
+//! The props that look different since 0.8.0: staircase, bridge, potion
+//! bottle, sword, axe, rock and lantern. Their looks of 0.7.0 stay in [`super::items`],
+//! [`super::outdoor`], [`super::nature`] and [`super::props`], for [`super::asset_070`].
 
 use super::build::{cross, dot, norm, sincos, sub};
 use super::buildings::STONE;
@@ -11,9 +11,10 @@ use super::items::{
     POTION_FLAT, STEEL,
 };
 use super::nature::{seed_of, stone, Rng};
+use super::props::{arc, CANVAS, FLAME, LANTERN_GLASS};
 use super::{err, size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
 use crate::ops::ShapeError;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 type P3 = [f32; 3];
 
@@ -45,6 +46,13 @@ const ROCK: AssetMaterial = AssetMaterial {
     name: "rock",
     color: [0.37, 0.355, 0.335, 1.0],
     ..STONE
+};
+const DARK_IRON: AssetMaterial = AssetMaterial {
+    name: "dark_iron",
+    color: [0.115, 0.12, 0.135, 1.0],
+    metallic: 0.4,
+    roughness: 0.42,
+    emissive: None,
 };
 /// Tone of the timbers that carry, beside the boards one walks on.
 const TIMBER: f32 = 0.55;
@@ -761,6 +769,117 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     Ok(())
 }
 
+/// Hand lantern: a dark iron foot and roof with four corner bars, glass
+/// between them, a candle with a glowing flame inside, and a brass carrying
+/// ring that turns on two pivots. Tags: `frame`, `panes`, `candle`, `flame`,
+/// `handle`.
+pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let size = size_of(AssetKind::Lantern, p);
+    let (vm, fm) = (b.mark(), b.face_mark());
+    // Built 1 wide and deep, 1.8 high, then scaled.
+    b.bevel = 0.02;
+    let far = b.far;
+    let sq = |q: &(f32, f32)| ([0.0, q.0, 0.0], [q.1, q.1]);
+    let foot = [
+        (0.0, 0.5),
+        (0.06, 0.5),
+        (0.085, 0.46),
+        (0.12, 0.46),
+        (0.15, 0.41),
+    ];
+    let roof = [
+        (1.02, 0.41),
+        (1.045, 0.5),
+        (1.095, 0.5),
+        (1.19, 0.33),
+        (1.29, 0.21),
+        (1.32, 0.19),
+        (1.4, 0.19),
+        (1.415, 0.205),
+        (1.45, 0.205),
+        (1.5, 0.1),
+    ];
+    // How light each band is: the lips catch the light.
+    let tones = [1.0, 1.0, 0.72, 0.8, 0.7, 0.6, 0.9, 1.0, 0.85];
+    b.part(&["frame"], DARK_IRON);
+    // Their cut corners are part of the outline, far too.
+    let some = |all: &[(f32, f32)], keep: &[usize]| -> Vec<(P3, [f32; 2])> {
+        if far {
+            keep.iter().map(|&i| sq(&all[i])).collect()
+        } else {
+            all.iter().map(sq).collect()
+        }
+    };
+    b.post_cut(&some(&foot, &[0, 1, 4]), false);
+    let f0 = b.face_mark();
+    b.post_cut(&some(&roof, &[0, 2, 4, 8]), false);
+    if !far {
+        b.tone_by(f0, |f| *tones.get(f / 8).unwrap_or(&0.8));
+    }
+    for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (x, z) = (0.36 * x, 0.36 * z);
+        let k = [0.05, 0.05];
+        b.post(&[([x, 0.11, z], k), ([x, 1.04, z], k)]);
+    }
+    // One bar across the middle of each side.
+    for s in [-1.0f32, 1.0] {
+        let z = 0.365 * s;
+        b.cuboid([-0.36, 0.56, z - 0.022], [0.36, 0.605, z + 0.022]);
+        b.cuboid([z - 0.021, 0.561, -0.36], [z + 0.021, 0.604, 0.36]);
+    }
+    b.part(&["panes"], LANTERN_GLASS);
+    let bevel = std::mem::take(&mut b.bevel);
+    b.cuboid([-0.35, 0.12, -0.35], [0.35, 1.03, 0.35]);
+    b.bevel = bevel;
+    // The candle has a pool of wax under the flame.
+    let wax = [
+        [0.16, 0.13],
+        [0.155, 0.5],
+        [0.14, 0.53],
+        [0.115, 0.53],
+        [0.08, 0.5f32],
+    ];
+    let flame = [
+        [0.03, 0.5],
+        [0.075, 0.55],
+        [0.1, 0.62],
+        [0.095, 0.69],
+        [0.065, 0.78],
+        [0.03, 0.87],
+        [0.006, 0.94f32],
+    ];
+    let mut round = |tag, mat, all: &[[f32; 2]], keep: &[usize], n: u32| {
+        b.part(&[tag], mat);
+        if far {
+            let few: Vec<[f32; 2]> = keep.iter().map(|&i| all[i]).collect();
+            b.lathe(&few, 5, false, 0.0, 0.0, 1.0, 1.0);
+        } else {
+            b.lathe(all, n, false, 0.0, 0.0, 1.0, 1.0);
+        }
+    };
+    round("candle", CANVAS, &wax, &[0, 1], 20);
+    round("flame", FLAME, &flame, &[0, 2, 6], 14);
+    b.part(&["handle"], BRASS);
+    let m = if far { 6 } else { 20 };
+    let ring = arc([0.0, 1.45, 0.0], [0.25, 0.32], -0.25, PI + 0.25, m);
+    let (r, n) = if far { (0.038, 3) } else { (0.032, 10) };
+    b.tube(&ring, &vec![r; m + 1], n, [0.0, 0.0, 1.0]);
+    if !far {
+        for s in [-1.0f32, 1.0] {
+            // A pivot on each side, turned to lie along x.
+            let v0 = b.mark();
+            let knob = [[0.055, 0.17], [0.055, 0.275], [0.04, 0.3], [0.015, 0.31]];
+            b.lathe(&knob, 12, false, 0.0, 0.0, 1.0, 1.0);
+            let y = ring[0][1];
+            b.map_from(v0, |q| [s * q[1], y - s * q[0], q[2]]);
+        }
+    }
+    b.fill_box_since(vm, fm, size);
+    let k = size[1] / 1.8;
+    b.scale_uvs(fm..b.face_mark(), [k, k]);
+    Ok(())
+}
+
 /// A boulder, or a pile of `pieces` stones: solids cut by random planes, with
 /// a worn bevel along every edge. Tag: `rocks`.
 pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
@@ -794,7 +913,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.tone_by(fm, |f| {
         let k = f as f32 * 0.618_034;
         if broad[f] {
-            0.70 + 0.16 * (k - k.floor())
+            0.60 + 0.30 * (k - k.floor())
         } else {
             0.9
         }
@@ -811,26 +930,26 @@ type D3 = [f64; 3];
 fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &mut Vec<bool>) {
     let ground = (c[1] - floor) / r;
     for _ in 0..12 {
-        // Evenly spread directions, shaken, none leaning far under the stone:
-        // it is widest near the ground, which is the last of these planes.
+        // Evenly spread directions, shaken, none leaning under the stone: it is
+        // widest at the ground, which is the last of these planes.
         let mut planes: Vec<(P3, f32)> = Vec::new();
-        for i in 0..14 {
-            let y = 1.0 - 2.0 * (i as f32 + 0.5) / 14.0;
+        for i in 0..20 {
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / 20.0;
             let (s, co) = sincos(2.399_963 * i as f32 + rng.range(-0.45, 0.45));
             let q = (1.0 - y * y).sqrt();
-            let y = (y + rng.range(-0.2, 0.2)).max(-0.15 * q);
+            let y = (y + rng.range(-0.2, 0.2)).max(0.08 * q);
             planes.push((norm([q * s, y, q * co]), rng.range(0.66, 0.95)));
         }
         planes.push(([0.0, -1.0, 0.0], ground));
         // Chips off the corners that stick out.
         let (pts, ..) = inside(&planes, 1e-6);
-        for _ in 0..9 {
+        for _ in 0..20 {
             let (s, co) = sincos(rng.range(0.0, TAU));
             let y = rng.range(0.0, 0.9);
             let q = (1.0 - y * y).sqrt();
             let n = [q * s, y, q * co];
             let far = pts.iter().fold(0.0f32, |a, &p| a.max(dot(n, p)));
-            planes.push((n, far - rng.range(0.03, 0.1)));
+            planes.push((n, far - rng.range(0.03, 0.14)));
         }
         let sides_of = planes.len();
         let Some((pts, faces, sides)) = bevelled(&mut planes, ground) else {
@@ -873,7 +992,7 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32) -> Option<Cut> {
             // Half the angle between the two sides.
             let co = dot(a, m);
             if i < j && co < 0.985 {
-                let depth = 0.025 * (1.0 - co * co).sqrt() / co;
+                let depth = 0.021 * (1.0 - co * co).sqrt() / co;
                 planes.push((m, dot(m, pts[v as usize]) - depth));
             }
         }
