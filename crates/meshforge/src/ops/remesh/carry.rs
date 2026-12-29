@@ -3,7 +3,7 @@
 //! from a source face per face. UVs, stored normals and tangents stay
 //! behind; they belong to the old topology.
 
-use crate::attr::{AttrData, AttrDomain, NORMAL, TANGENT};
+use crate::attr::{AttrData, AttrDomain, AttrKind, NORMAL, TANGENT};
 use crate::mesh::NONE;
 use crate::ops::util::{blend_weights, collect, fill, Lin};
 use crate::skin::SkinWeights;
@@ -36,6 +36,28 @@ pub(crate) fn needed(m: &Mesh) -> bool {
     m.skin_weights().is_some()
         || m.attr_names(AttrDomain::Vertex).any(carried_vertex)
         || m.attr_names(AttrDomain::Corner).any(carried_corner)
+}
+
+/// Bytes [`layers`] needs per face of an even quad surface, where vertices
+/// and faces are about as many.
+pub(crate) fn bytes_per_face(m: &Mesh) -> usize {
+    let sum = |d, keep: fn(&str) -> bool| -> usize {
+        m.attr_names(d)
+            .filter(|n| keep(n))
+            .filter_map(|n| m.attr(d, n))
+            .map(|a| match a.kind() {
+                AttrKind::F32 | AttrKind::I32 => 4,
+                AttrKind::Vec2 => 8,
+                AttrKind::Vec3 => 12,
+                AttrKind::Vec4 => 16,
+            })
+            .sum()
+    };
+    sum(AttrDomain::Vertex, carried_vertex)
+        // One value per corner, and per vertex on the way.
+        + 5 * sum(AttrDomain::Corner, carried_corner)
+        + sum(AttrDomain::Face, |_| true)
+        + if m.skin_weights().is_some() { 200 } else { 0 }
 }
 
 /// Fills `out`'s layers from `m`: `vertex(v)` is where vertex `v` lies on

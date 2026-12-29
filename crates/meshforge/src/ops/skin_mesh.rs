@@ -563,10 +563,11 @@ fn joint(
     // over distance under (1 - cos) / reach for every pair, where `reach`
     // is how far the other square's corners stick out this way.
     let mut slope = 1.0f32;
-    for x in here {
-        for y in here {
+    for y in here {
+        let square = corners(y.2, across[y.0], 1.0);
+        for x in here {
             if x.0 != y.0 {
-                let reach = corners(y.2, across[y.0], 1.0).iter().fold(0.0f32, |m, o| m.max(dot(*o, x.2)));
+                let reach = square.iter().fold(0.0f32, |m, o| m.max(dot(*o, x.2)));
                 slope = slope.min(CLEARANCE * (1.0 - dot(x.2, y.2)) / reach.max(1e-6));
             }
         }

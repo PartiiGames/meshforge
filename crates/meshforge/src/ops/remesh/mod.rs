@@ -41,9 +41,9 @@
 //! not survive (they belong to the old topology).
 //!
 //! # Cost
-//! Memory follows the output (about [`BYTES_PER_FACE`] per face) plus one
-//! counter per grid line, never the grid's volume. The estimate is checked
-//! before anything is allocated.
+//! Memory follows the input and the output (at most [`BYTES_PER_FACE`] per
+//! face, and the layers it carries) plus one counter per grid line, never
+//! the grid's volume. The estimate is checked before anything is built.
 
 pub(super) mod carry;
 mod cells;
@@ -65,8 +65,9 @@ const FRAC: i64 = 1 << FRAC_BITS;
 /// Most grid nodes along one axis.
 pub const MAX_DIM: usize = 1 << 14;
 
-/// Peak working memory per output face, about.
-pub const BYTES_PER_FACE: u64 = 260;
+/// Peak working memory per output face without layers, at most. This and the
+/// numbers in [`memory`] are measured in `tests/remesh_alloc.rs`.
+pub const BYTES_PER_FACE: u64 = 200;
 
 /// The default memory budget: 1 GiB.
 pub const DEFAULT_MEMORY: u64 = 1 << 30;
@@ -328,7 +329,7 @@ pub fn voxel_remesh(
         voxels,
         min_voxel_size: round_up(v as f64, voxels / (MAX_DIM - 8) as f64),
     })?;
-    check_size(&s, opts)?;
+    check_size(mesh, &s, opts)?;
     let (rx, ry, rz) = par::join3(
         || Rays::cast(&s, 0),
         || Rays::cast(&s, 1),
@@ -384,8 +385,27 @@ pub fn voxel_remesh(
     Ok((out, report))
 }
 
+/// Peak working memory for `faces` faces, in bytes (a little high).
+fn memory(m: &Mesh, s: &Soup, faces: f64, opts: &VoxelRemeshOptions) -> f64 {
+    // Two counters per line of the grid, one along each axis.
+    let d = s.dims.0.map(|x| x as f64);
+    let lines = 8.0 * (d[0] * d[1] + d[1] * d[2] + d[0] * d[2]);
+    // The source: its triangles, and a tree over them.
+    let source = s.tris.len() as f64 * if opts.project { 200.0 } else { 80.0 };
+    // A vertex per face: values blended there, copied to the corners.
+    let mut each = BYTES_PER_FACE as f64;
+    if opts.project || carry::needed(m) {
+        each += 40.0;
+    }
+    each += carry::bytes_per_face(m) as f64;
+    if opts.adaptivity > 0.0 {
+        each += 500.0;
+    }
+    faces * each + lines + source
+}
+
 /// Checks the estimated size against the limits.
-fn check_size(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
+fn check_size(mesh: &Mesh, s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
     let v = opts.voxel_size as f64;
     let faces = faces_at(s.areas(), s.size, v);
     if let Some(limit) = opts.max_faces {
@@ -399,9 +419,7 @@ fn check_size(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshErro
             });
         }
     }
-    let d = s.dims.0.map(|x| x as f64);
-    let lines = 12.0 * d[0] * d[1] + 8.0 * d[1] * d[2] + 8.0 * d[0] * d[2];
-    let bytes = faces * BYTES_PER_FACE as f64 + lines;
+    let bytes = memory(mesh, s, faces, opts);
     if bytes > opts.max_memory as f64 {
         return Err(VoxelRemeshError::TooMuchMemory {
             bytes: bytes as u64,
