@@ -150,6 +150,9 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `apply_modifier` needed much more memory than its result, and its reply gave
+  the size (`stats`) as if the modifiers were applied twice; fixed. The baked
+  mesh is the same as before.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a
