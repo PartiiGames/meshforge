@@ -1,13 +1,24 @@
 {
   "size": 256, "seed": 3, "tileable": true,
   "fields": [
-    {"name": "bed", "layers": [{"pattern": {"type": "noise", "scale": [2, 13], "detail": 5, "roughness": 0.6, "distortion": 1.5}, "levels": [0.25, 0.75]}]},
-    {"name": "grain", "layers": [{"pattern": {"type": "noise", "scale": 17, "detail": 5, "roughness": 0.7, "distortion": 1.2}, "levels": [0.22, 0.78]}]},
-    {"name": "blot", "layers": [{"pattern": {"type": "noise", "scale": 4, "detail": 6, "roughness": 0.65, "distortion": 0.8}, "levels": [0.25, 0.75]}]},
-    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "blot"}}, {"pattern": {"type": "field", "name": "bed"}, "opacity": 0.4}, {"pattern": {"type": "field", "name": "grain"}, "opacity": 0.42}]}
+    {"name": "blot", "layers": [{"pattern": {"type": "noise", "scale": 3, "detail": 3, "roughness": 0.5}, "levels": [0.2, 0.7]}]},
+    {"name": "grit", "layers": [{"pattern": {"type": "noise", "scale": 32, "detail": 3, "roughness": 0.7}, "levels": [0.2, 0.8]}]},
+    {"name": "bed", "layers": [{"pattern": {"type": "noise", "scale": [3, 20], "detail": 3, "roughness": 0.5}, "levels": [0.24, 0.34]}]},
+    {"name": "pits", "layers": [{"pattern": {"type": "noise", "scale": 22, "detail": 2, "roughness": 0.5}, "levels": [0.24, 0.33]}]},
+    {"name": "cracks", "layers": [
+      {"pattern": {"type": "voronoi", "scale": 3, "feature": "edge", "randomness": 1.0}, "levels": [0.004, 0.03]},
+      {"pattern": {"type": "noise", "scale": 4, "detail": 3, "roughness": 0.5}, "levels": [0.44, 0.5], "blend": "lighten"}
+    ]},
+    {"name": "h", "layers": [
+      {"pattern": {"type": "field", "name": "blot"}, "levels": [-1.2, 1.1]},
+      {"pattern": {"type": "field", "name": "grit"}, "opacity": 0.3},
+      {"pattern": {"type": "field", "name": "bed"}, "blend": "multiply", "opacity": 0.4},
+      {"pattern": {"type": "field", "name": "pits"}, "blend": "multiply", "opacity": 0.3},
+      {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.7}
+    ]}
   ],
   "base_color": [
-    {"field": "h", "ramp": [{"pos": 0.1, "color": "#5f5a54"}, {"pos": 0.5, "color": "#a59e95"}, {"pos": 0.9, "color": "#d8d2c8"}]}
+    {"field": "h", "ramp": [{"pos": 0, "color": "#3c3834"}, {"pos": 0.3, "color": "#8a847c"}, {"pos": 0.55, "color": "#b0a9a0"}, {"pos": 0.95, "color": "#d4cec4"}]}
   ],
   "roughness": {"value": 0.95},
   "metallic": {"value": 0},

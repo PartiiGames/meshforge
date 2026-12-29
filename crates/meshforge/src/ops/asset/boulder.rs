@@ -75,7 +75,7 @@ impl Stone {
                     .enumerate()
                     .map(|(i, &(n, w))| {
                         let short = (i / 2 + k + half) % 2 == 1;
-                        let turn = [0, 1, 2].map(|_| rng.range(-0.09, 0.09));
+                        let turn = [0, 1, 2].map(|_| rng.range(-0.13, 0.13));
                         let n = norm([0, 1, 2].map(|k| n[k] + turn[k]));
                         let less = if short { rng.range(0.08, 0.26) } else { 0.0 };
                         (n, (w - less).max(0.3))
@@ -390,7 +390,7 @@ fn fit(
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
     let s = Stone::new(rng, small);
-    let apart = if small { 0.21 } else { 0.095 } * if b.far { 2.0 } else { 1.0 };
+    let apart = if small { 0.21 } else { 0.0955 } * if b.far { 2.1 } else { 1.0 };
     // (Its own dice: near and far are the same stones.)
     let (mut dirs, mut tris, ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), apart);
     snap(&s, &mut dirs, &tris, ground);
@@ -409,8 +409,8 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
         let k = h.r * (1.0 + rough - 0.085 * near * near * worn);
         // No two layers are quite the same colour.
         let layer = (h.side / 128) as f32 * 0.618_034;
-        let tone = 0.78 + 0.16 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
-        let tone = tone * (0.78 + 0.22 * (layer - layer.floor()));
+        let tone = 0.8 + 0.13 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
+        let tone = tone * (0.86 + 0.14 * (layer - layer.floor()));
         (
             k,
             tone * (1.0 + 0.4 * near * worn) * (1.0 - 0.6 * seam * seam),

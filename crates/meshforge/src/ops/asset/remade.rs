@@ -176,8 +176,8 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     b.part(&["posts"], WOOD_DARK);
     let f0 = b.face_mark();
     let zn = hz - 0.5 * pw;
-    // The legs are thicker than the newels that stand on them, to the inside.
-    let lw = (1.6 * pw).min(0.45 * w).min(0.5 * (zf - zt) + 0.7 * pw);
+    // The legs go on as the landing's newels, thicker than those below.
+    let lw = (1.45 * pw).min(0.45 * w).min(0.5 * (zf - zt) + 0.7 * pw);
     let legs = [zf + 0.5 * pw - 0.5 * lw, zt - 0.5 * pw + 0.5 * lw];
     let xl = hx - 0.5 * lw;
     // A landing no deeper than a post stands on two.
@@ -188,10 +188,11 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         if rails {
             capped(b, x, zn, 0.0, rise + rail_h, pw);
         }
-        for (z, zl) in [zf, zt].into_iter().zip(legs).skip(one) {
-            box_at(b, [s * xl, 0.5 * yc, zl], [0.5 * lw, 0.5 * yc, 0.5 * lw]);
+        for zl in legs.into_iter().skip(one) {
             if rails {
-                capped(b, x, z, yc - 0.1 * lh, h, 0.96 * pw);
+                capped(b, s * xl, zl, 0.0, h, lw);
+            } else {
+                box_at(b, [s * xl, 0.5 * yc, zl], [0.5 * lw, 0.5 * yc, 0.5 * lw]);
             }
         }
         if one == 1 {
@@ -847,7 +848,7 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
         let k = form.windows(2).find(|q| u <= q[1][0]).unwrap_or(&form[..2]);
         t * (k[0][1] + (k[1][1] - k[0][1]) * (u - k[0][0]) / (k[1][0] - k[0][0]))
     };
-    let sides = if far { 6 } else { 12 };
+    let sides = if far { 6 } else { 20 };
     let mut inlay = |v: f32, [hw, hh]: [f32; 2], out: f32, mat: AssetMaterial, tone: f32| {
         let cx = x0 + 0.44 * (x1 - x0);
         let (lo, hi) = y(0.44);
@@ -857,7 +858,11 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
                 .map(|i| {
                     let (si, co) = sincos(TAU * i as f32 / sides as f32);
                     // Long shapes come to a point above and below.
-                    let si = if hh > 1.5 * hw { si * si.abs() } else { si };
+                    let si = if hh > 1.5 * hw {
+                        si * si.abs().sqrt()
+                    } else {
+                        si
+                    };
                     let x = cx + k * hw * si;
                     [x, cy + k * hh * co, s * (thick(x) + out * t)]
                 })
@@ -908,11 +913,25 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.part(&["head"], wedge);
     let f0 = b.face_mark();
     for s in [-1.0f32, 1.0] {
-        box_at(
-            b,
-            [xh, h - 1.4 * he, 0.78 * s * hzh],
-            [0.28 * t, 0.4 * he, 0.2 * hzh],
-        );
+        // (Sunk in, so its sides meet the round handle, and pointed below.)
+        let at = |y: f32, w: f32, out: f32| {
+            let z = [s * 0.2 * hzh, s * out * hzh];
+            vec![
+                [xh - w * t, h - y * he, z[0]],
+                [xh + w * t, h - y * he, z[0]],
+                [xh + 0.8 * w * t, h - y * he, z[1]],
+                [xh - 0.8 * w * t, h - y * he, z[1]],
+            ]
+        };
+        let mut secs = vec![
+            at(1.86, 0.05, 0.78),
+            at(1.72, 0.22, 0.88),
+            at(1.0, 0.26, 0.94),
+        ];
+        if s > 0.0 {
+            secs.reverse();
+        }
+        b.loft(&secs);
     }
     b.tone_since(f0, 0.4);
     let pin = |b: &mut Builder, x: f32, y: f32, r: f32, hz: f32| {
@@ -931,7 +950,7 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         }
         b.map_from(m, |q| [x + q[0], y - q[2], q[1]]);
     };
-    pin(b, xh, h - 1.62 * he, 0.1 * t, 1.08 * hzh);
+    pin(b, xh, h - 1.6 * he, 0.1 * t, hzh);
     // Level by the eye, where it reaches down the handle, flaring to `hb`
     // high at the edge.
     let y = |u: f32| {
@@ -1091,6 +1110,9 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     // The layers of a stone share its joints, and so their projection.
     let planes: Vec<usize> = joints.iter().map(|j| j / 1024 * 64 + j % 64).collect();
     b.plane_uvs(fm, &planes);
+    // A crag shows the same cracks as a boulder, larger.
+    let k = 1.0 / (size.into_iter().fold(0.0, f32::max) / 1.2).max(1.0);
+    b.scale_uvs(fm..b.face_mark(), [k; 2]);
     // Lighter on top, darker towards the ground.
     b.shade_since(vm, |q| 0.62 + 0.38 * (q[1] / size[1]).sqrt());
     Ok(())

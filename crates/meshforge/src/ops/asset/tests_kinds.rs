@@ -99,7 +99,7 @@ fn new_kinds_parts_and_tags() {
     assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(
         names(Staircase),
-        (69, vec!["treads", "stringers", "posts", "handrails"])
+        (65, vec!["treads", "stringers", "posts", "handrails"])
     );
     assert_eq!(
         names(Bridge),
