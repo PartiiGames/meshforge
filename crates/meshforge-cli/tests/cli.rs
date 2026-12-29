@@ -3680,5 +3680,7 @@ fn curves_round_trip() {
     assert!(j["error"].to_string().contains("curve_to_mesh"), "{j}");
     let tube = format!(r#"{{"commands":[{curve},{{"op":"curve_to_mesh","object":"path","name":"tube","bevel_depth":0.1}}]}}"#);
     let r = run(&["make", &tube, "-o", "m"]);
-    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    // Without a material and below the ground, but made.
+    let j = r.json();
+    assert_eq!((&j["triangles"], &j["failed"]), (&json!(596), &json!(["materials", "ground"])), "{j}");
 }
