@@ -45,6 +45,15 @@ pub struct CreatureInfo {
     pub(crate) clip_keys: Vec<u64>,
 }
 
+/// What `query` says of an animal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct AnimalMade {
+    /// Species.
+    pub species: String,
+    /// Version of the `animal` fields it was made from.
+    pub spec_version: u32,
+}
+
 /// An animal's clips as a file with one animal names them, in the order of
 /// [`CreatureInfo::clips`].
 const CLIPS: [&str; 2] = ["idle", "walk"];

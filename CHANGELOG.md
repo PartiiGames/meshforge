@@ -50,6 +50,9 @@ For game code written against rc.1, the short upgrade guide is
   Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
   x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
   of the release check are now 19,300,000 and 7,350,000 bytes.
+- **`query` and `meshforge info` say which version an animal is**: `animal`
+  holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
+  field `animal`, so a literal that names every field needs it.
 - `Command::from_json(&serde_json::Value)` reads a command from JSON in
   memory without serde's buffered copy: the same values, refusals and error
   texts as `Deserialize`, which stays as it was. Only numbers differ, and only

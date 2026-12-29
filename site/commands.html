@@ -1537,7 +1537,8 @@ object with modifiers <code>counts.evaluated</code> adds <code>{vertices, edges,
 triangles}</code> of the evaluated stack, matching <code>bbox</code>), <code>bbox</code> (what export writes; for an object with modifiers the
 evaluated stack, plus <code>cage_bbox</code> for its own mesh; always the bind pose:
 a posed object adds <code>pose</code> with its rotations and the posed <code>bbox</code>,
-<code>volume</code> and <code>closed</code>), <code>selection</code>, <code>faces</code> (id, centroid, normal, area, vertex
+<code>volume</code> and <code>closed</code>; an object made by <code>animal</code> adds <code>animal</code>, its
+<code>species</code> and the <code>spec_version</code> it was made from), <code>selection</code>, <code>faces</code> (id, centroid, normal, area, vertex
 ids, tags), <code>vertices</code> (id, position), <code>validate</code> (topology, plus
 <code>zero_area_faces</code> / <code>degenerate_edges</code> counts with example ids, and
 <code>self_intersections</code>: the number of face pairs of one connected shell that

@@ -839,7 +839,8 @@ when some object has modifiers: the objects' own meshes),
 `materials`, `skins`, `skeletons` (name, bones), `joints`, `morph_targets`
 (meshforge does not import them), `animations`, `object_details[]` (per
 object: counts, `shells`, `boundary_loops`, `boundary_edges`, `closed`,
-`bbox` and `cage_bbox` (null without modifiers),
+`bbox` and `cage_bbox` (null without modifiers), `animal` (species and
+`spec_version` of one made by `animal`, else null),
 `attributes`, `skinned`, `max_influences`, `import` repairs:
 non-manifold edges cut, vertices split, degenerate faces dropped;
 `selection`: domain and count). For a `.mfs`, also `session`
