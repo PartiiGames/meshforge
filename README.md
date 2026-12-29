@@ -40,7 +40,7 @@ assert!(reply.contains(r#""ok":true"#));
 
 Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), the [command API](docs/command-api.md), and the [browser runtime](docs/partii-runtime.md) (three.js, workers, budgets).
 
-## What is in 0.7.0
+## What is in 0.7.1
 
 | Stable | |
 |---|---|

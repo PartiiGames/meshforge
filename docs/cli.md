@@ -219,7 +219,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage`.
 
 ```json
-{"format":"meshforge-session","version":1,"meshforge":"0.7.0","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
+{"format":"meshforge-session","version":1,"meshforge":"0.7.1","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}
 ```
 
 ### preview (alias: render-preview)

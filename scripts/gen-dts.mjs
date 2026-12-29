@@ -218,9 +218,9 @@ const API = `declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.7.0". */
+    /** The release (the folder in the URL), e.g. "0.7.1". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.7.0". */
+    /** The meshforge crate version inside it, e.g. "0.7.1". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -461,7 +461,7 @@ const API = `declare module "meshforge" {
     others?: { collider: number; error: MeshforgeError }[];
   }
 
-  /** The release version, e.g. "0.7.0" (null in a source checkout). */
+  /** The release version, e.g. "0.7.1" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from \`src\`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */

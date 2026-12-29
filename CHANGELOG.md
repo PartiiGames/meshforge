@@ -13,6 +13,17 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+## [0.7.1]
+
+0.7.0 with one fix. Release notes:
+[docs/releases/0.7.1.md](docs/releases/0.7.1.md).
+
+### Fixed
+
+- `apply_modifier` needed much more memory than its result. In a full reply,
+  its `stats` were those of a model with the modifiers applied twice. The
+  model and saved files were always right.
+
 ## [0.7.0] - 2026-12-28
 
 Release notes, with what can break an upgrade:
