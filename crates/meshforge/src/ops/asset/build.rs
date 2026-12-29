@@ -1095,17 +1095,24 @@ impl Builder {
     }
 
     /// Flat UVs (metres) for the faces since `mark`: those of one `group` are
-    /// projected on one plane, which looks the way they do on the whole.
+    /// projected on one plane, which looks the way they do on the whole; one
+    /// that looks elsewhere, on its own.
     pub(crate) fn plane_uvs(&mut self, mark: usize, group: &[usize]) {
+        let own: Vec<P3> = self.faces[mark..]
+            .iter()
+            .map(|f| {
+                let o = self.pos[f[0] as usize];
+                let pts: Vec<P3> = f.iter().map(|&i| sub(self.pos[i as usize], o)).collect();
+                newell(&pts)
+            })
+            .collect();
         let mut sum = vec![[0.0f32; 3]; group.iter().max().map_or(0, |g| g + 1)];
-        for (f, &g) in self.faces[mark..].iter().zip(group) {
-            let o = self.pos[f[0] as usize];
-            let pts: Vec<P3> = f.iter().map(|&i| sub(self.pos[i as usize], o)).collect();
-            let n = newell(&pts);
+        for (n, &g) in own.iter().zip(group) {
             sum[g] = [0, 1, 2].map(|k| sum[g][k] + n[k]);
         }
-        for (f, &g) in (mark..self.faces.len()).zip(group) {
-            let n = norm(sum[g]);
+        for (i, &g) in group.iter().enumerate() {
+            let (n, all) = (norm(own[i]), norm(sum[g]));
+            let n = if dot(n, all) < 0.5 { n } else { all };
             let level = if n[1].abs() > 0.9 {
                 [0.0, 0.0, 1.0]
             } else {
@@ -1113,7 +1120,7 @@ impl Builder {
             };
             let u = norm(cross(level, n));
             let v = cross(n, u);
-            self.uvs[f] = self.faces[f]
+            self.uvs[mark + i] = self.faces[mark + i]
                 .iter()
                 .map(|&i| self.pos[i as usize])
                 .map(|p| [dot(p, u), -dot(p, v)])

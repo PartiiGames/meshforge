@@ -1059,7 +1059,8 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
 pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = size_of(AssetKind::Rock, p);
     let n = super::nature::pieces_of(p)?;
-    let mut rng = Rng::new(seed_of(p), 0x726f_636b);
+    // (The default is a stone with many ledges.)
+    let mut rng = Rng::new(seed_of(p) ^ 7, 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], ROCK);
     // Per face: its stone, layer and joint.

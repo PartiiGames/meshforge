@@ -365,8 +365,8 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
             } else {
                 (q[1] + EYE).max(0.02)
             };
-            let tone = 0.74 + 0.16 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
-            light.push(tone * (1.0 + 0.3 * near * worn) * (1.0 - 0.5 * seam * seam));
+            let tone = 0.78 + 0.16 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
+            light.push(tone * (1.0 + 0.4 * near * worn) * (1.0 - 0.5 * seam * seam));
             q
         })
         .collect();
