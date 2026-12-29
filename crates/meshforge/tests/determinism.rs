@@ -1610,7 +1610,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
     // The kinds remade for 0.8.0 (see `asset_remade_hash`).
-    ("asset/remade_080", 0, 0),
+    ("asset/remade_080", 0x3c7edc30c532162f, 0x3c7edc30c532162f),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
     // measured equal (lindii-vehicle, boat run m3).
     ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),
