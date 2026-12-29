@@ -145,12 +145,14 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let yc = top - 0.45 * tt;
     let low = rise + m - depth + k * (hz - zf);
     let foot = hz - (depth - rise - m) / k;
-    let mut prof = vec![
-        [front, 0.0],
-        [front, rise + m],
-        [hz - (yc - rise - m) / k, yc],
-        [zf, yc],
-    ];
+    let mut prof = vec![[front, 0.0], [front, rise + m]];
+    let zc = hz - (yc - rise - m) / k;
+    if zc > zf + 0.01 * run {
+        prof.extend([[zc, yc], [zf, yc]]);
+    } else {
+        // Thick posts beside short treads: the slope ends at the landing's.
+        prof.push([zf, (rise + m + k * (hz - zf)).min(yc)]);
+    }
     if low > 0.05 * rise {
         prof.extend([[zf, low], [foot, 0.0]]);
     } else {
@@ -482,8 +484,9 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         let mut liq: Vec<[f32; 2]> = Vec::new();
         for q in inner.windows(2) {
             liq.push(q[0]);
-            if q[1][1] >= level {
-                let t = (level - q[0][1]) / (q[1][1] - q[0][1]);
+            // (Not a second ring a rounding step above one that is there.)
+            if q[1][1] >= level - 1e-5 * h {
+                let t = ((level - q[0][1]) / (q[1][1] - q[0][1])).min(1.0);
                 liq.push([q[0][0] + (q[1][0] - q[0][0]) * t, level]);
                 break;
             }
@@ -939,7 +942,9 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
     round("flame", FLAME, &flame, &[0, 2, 6], 14);
     b.part(&["handle"], BRASS);
     let m = if far { 6 } else { 20 };
-    let ring = arc([0.0, 1.45, 0.0], [0.25, 0.32], -0.25, PI + 0.25, m);
+    // Far there are no pivots: the ends go into the roof.
+    let end = if far { 0.6 } else { 0.25 };
+    let ring = arc([0.0, 1.45, 0.0], [0.25, 0.32], -end, PI + end, m);
     let (r, n) = if far { (0.038, 3) } else { (0.032, 10) };
     b.tube(&ring, &vec![r; m + 1], n, [0.0, 0.0, 1.0]);
     if !far {

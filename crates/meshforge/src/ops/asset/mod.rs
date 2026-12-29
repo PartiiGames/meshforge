@@ -504,45 +504,19 @@ pub(crate) fn size_of(kind: AssetKind, p: &AssetParams) -> [f32; 3] {
 
 /// Builds an asset.
 pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
-    build(kind, p, |b| {
-        Some(match kind {
-            AssetKind::Staircase => remade::staircase(b, p),
-            AssetKind::Bridge => remade::bridge(b, p),
-            AssetKind::PotionBottle => remade::potion_bottle(b, p),
-            AssetKind::Sword => remade::sword(b, p),
-            AssetKind::Axe => remade::axe(b, p),
-            AssetKind::Rock => remade::rock(b, p),
-            AssetKind::Lantern => remade::lantern(b, p),
-            _ => return None,
-        })
-    })
+    build::<false>(kind, p)
 }
 
 /// [`asset`] with the looks of meshforge 0.7.0, for commands that 0.7.0 ran
 /// (session files). Not part of the API.
 #[doc(hidden)]
 pub fn asset_070(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
-    build(kind, p, |b| {
-        Some(match kind {
-            AssetKind::Staircase => outdoor::staircase(b, p),
-            AssetKind::Bridge => outdoor::bridge(b, p),
-            AssetKind::PotionBottle => items::potion_bottle(b, p),
-            AssetKind::Sword => items::sword(b, p),
-            AssetKind::Axe => items::axe(b, p),
-            AssetKind::Rock => nature::rock(b, p),
-            AssetKind::Lantern => props::lantern(b, p),
-            _ => return None,
-        })
-    })
+    build::<true>(kind, p)
 }
 
-/// Builds `kind`: with `look`, if it has that kind, else the one look the kind
-/// has always had.
-fn build(
-    kind: AssetKind,
-    p: &AssetParams,
-    look: impl Fn(&mut Builder) -> Option<Result<(), ShapeError>>,
-) -> Result<AssetOutput, ShapeError> {
+/// Builds `kind`, in its look of 0.7.0 if `OLD`. (A constant, so that a program
+/// without [`asset_070`] has none of the old looks in it.)
+fn build<const OLD: bool>(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
     check_common(kind, p)?;
     let mut b = Builder::default();
     let size = size_of(kind, p);
@@ -557,26 +531,35 @@ fn build(
     b.textured = p.textured;
     b.far = p.far;
     b.cards = p.textured && !p.solid_leaves;
-    if let Some(r) = look(&mut b) {
-        r?;
-    } else {
-        match kind {
-            AssetKind::Chair => furniture::chair(&mut b, p)?,
-            AssetKind::Table => furniture::table(&mut b, p)?,
-            AssetKind::Barrel => containers::barrel(&mut b, p)?,
-            AssetKind::Crate => containers::crate_box(&mut b, p)?,
-            AssetKind::House => buildings::house(&mut b, p)?,
-            AssetKind::Fence => outdoor::fence(&mut b, p)?,
-            AssetKind::LampPost => outdoor::lamp_post(&mut b, p)?,
-            AssetKind::Shield => items::shield(&mut b, p)?,
-            AssetKind::Stool => furniture::stool(&mut b, p)?,
-            AssetKind::Tree => nature::tree(&mut b, p)?,
-            AssetKind::TreasureChest => containers::treasure_chest(&mut b, p)?,
-            AssetKind::Boat => props::boat(&mut b, p)?,
-            AssetKind::MarketStall => props::market_stall(&mut b, p)?,
-            AssetKind::Well => props::well(&mut b, p)?,
-            _ => unreachable!("both looks have the others"),
-        }
+    match kind {
+        AssetKind::Chair => furniture::chair(&mut b, p)?,
+        AssetKind::Table => furniture::table(&mut b, p)?,
+        AssetKind::Barrel => containers::barrel(&mut b, p)?,
+        AssetKind::Crate => containers::crate_box(&mut b, p)?,
+        AssetKind::House => buildings::house(&mut b, p)?,
+        AssetKind::Fence => outdoor::fence(&mut b, p)?,
+        AssetKind::LampPost => outdoor::lamp_post(&mut b, p)?,
+        AssetKind::Staircase if OLD => outdoor::staircase(&mut b, p)?,
+        AssetKind::Staircase => remade::staircase(&mut b, p)?,
+        AssetKind::Bridge if OLD => outdoor::bridge(&mut b, p)?,
+        AssetKind::Bridge => remade::bridge(&mut b, p)?,
+        AssetKind::PotionBottle if OLD => items::potion_bottle(&mut b, p)?,
+        AssetKind::PotionBottle => remade::potion_bottle(&mut b, p)?,
+        AssetKind::Sword if OLD => items::sword(&mut b, p)?,
+        AssetKind::Sword => remade::sword(&mut b, p)?,
+        AssetKind::Axe if OLD => items::axe(&mut b, p)?,
+        AssetKind::Axe => remade::axe(&mut b, p)?,
+        AssetKind::Shield => items::shield(&mut b, p)?,
+        AssetKind::Stool => furniture::stool(&mut b, p)?,
+        AssetKind::Tree => nature::tree(&mut b, p)?,
+        AssetKind::Rock if OLD => nature::rock(&mut b, p)?,
+        AssetKind::Rock => remade::rock(&mut b, p)?,
+        AssetKind::TreasureChest => containers::treasure_chest(&mut b, p)?,
+        AssetKind::Lantern if OLD => props::lantern(&mut b, p)?,
+        AssetKind::Lantern => remade::lantern(&mut b, p)?,
+        AssetKind::Boat => props::boat(&mut b, p)?,
+        AssetKind::MarketStall => props::market_stall(&mut b, p)?,
+        AssetKind::Well => props::well(&mut b, p)?,
     }
     // An open lid swings out of the closed chest's box.
     if p.open.unwrap_or(0.0) == 0.0 {

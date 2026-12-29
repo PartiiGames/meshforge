@@ -176,6 +176,72 @@ fn new_kinds_parts_and_tags() {
     );
 }
 
+/// No outline of a stringer crosses itself, however thick the posts are
+/// beside the treads.
+#[test]
+fn stringers_have_simple_outlines() {
+    let mut seen = 0;
+    for size in [[1.0, 3.0, 3.6], [1.0; 3], [10.0; 3], [3.0, 1.0, 1.0]] {
+        for steps in 2..=64 {
+            for rails in [true, false] {
+                let p = AssetParams {
+                    size: Some(size),
+                    steps: Some(steps),
+                    rails: Some(rails),
+                    ..AssetParams::default()
+                };
+                let o = asset(AssetKind::Staircase, &p).unwrap();
+                let tag = o.tags.iter().position(|t| *t == "stringers").unwrap();
+                for f in o.mesh.faces() {
+                    let q: Vec<[f64; 2]> = o
+                        .mesh
+                        .face_vertices(f)
+                        .map(|v| o.mesh.position(v))
+                        .map(|p| [f64::from(p[2]), f64::from(p[1])])
+                        .collect();
+                    if o.face_tags[f.index()] >> tag & 1 == 0 || q.len() < 5 {
+                        continue;
+                    }
+                    seen += 1;
+                    let n = q.len();
+                    // Which side of `ab` the point `c` lies on.
+                    let side = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+                        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+                    };
+                    for i in 0..n {
+                        for j in i + 2..n {
+                            let (a, b, c, d) = (q[i], q[(i + 1) % n], q[j], q[(j + 1) % n]);
+                            let cross = side(a, b, c) * side(a, b, d) < 0.0
+                                && side(c, d, a) * side(c, d, b) < 0.0;
+                            assert!(!cross, "{size:?} {steps} {rails}: {q:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 500, "{seen}");
+}
+
+/// A full bottle's liquid ends in one ring, not in two a rounding step apart.
+#[test]
+fn a_full_potion_has_no_sliver_ring() {
+    for size in [[0.1, 0.18, 0.1], [1.0, 1.8, 1.0], [0.37, 0.71, 0.29]] {
+        let p = AssetParams {
+            size: Some(size),
+            fill: Some(1.0),
+            ..AssetParams::default()
+        };
+        let m = asset(AssetKind::PotionBottle, &p).unwrap().mesh;
+        for e in m.edges() {
+            let (a, b) = m.edge_vertices(e);
+            let (a, b) = (m.position(a), m.position(b));
+            let l = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+            assert!(l > 1e-4 * size[1], "{size:?}: an edge of {l}");
+        }
+    }
+}
+
 /// The looks of 0.7.0, which its session files need: the parts they had.
 #[test]
 fn the_looks_of_070_keep_their_parts() {

@@ -189,7 +189,7 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let (g0, gh) = (0.25 * h, 0.035 * h);
     let (y0, y1) = (0.75 * ph, g0 + 0.4 * gh);
     sword_grip(b, 0.7 * pr, y0, y1, seg);
-    sword_guard(b, METAL, [hx, hz], g0 + 0.5 * gh, gh);
+    sword_guard(b, [hx, hz], g0 + 0.5 * gh, gh);
     // Blade: ground edges beside a raised middle with a groove (fuller)
     // that runs out before the point.
     let (bw, bt) = (0.14 * w, 0.17 * d);
@@ -282,16 +282,10 @@ pub(super) fn sword_grip(b: &mut Builder, gr: f32, y0: f32, y1: f32, seg: u32) {
 }
 
 /// A sword's cross guard, half extents `hx` and `hz`, at the height `yg`.
-fn sword_guard(
-    b: &mut Builder,
-    mat: AssetMaterial,
-    [hx, hz]: [f32; 2],
-    yg: f32,
-    gh: f32,
-) {
+fn sword_guard(b: &mut Builder, [hx, hz]: [f32; 2], yg: f32, gh: f32) {
     // The guard: a block around the blade, arms drooping towards the point
     // and swelling at their ends.
-    b.part(&["guard"], mat);
+    b.part(&["guard"], METAL);
     let secs: Vec<Vec<[f32; 3]>> = [
         (-1.0f32, 0.36f32, 0.6f32),
         (-0.96, 0.5, 0.82),

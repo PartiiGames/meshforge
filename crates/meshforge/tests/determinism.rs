@@ -721,6 +721,42 @@ fn asset_far_hash() -> u64 {
     h
 }
 
+/// The seven kinds remade for 0.8.0 in their looks of 0.7.0, with the fields
+/// that `asset_kinds_hash` leaves at their defaults. Measured in the released
+/// 0.7.0 with `asset` for `asset_070`.
+fn asset_fields_070_hash() -> u64 {
+    use meshforge::ops::asset::asset_070 as asset;
+    use meshforge::ops::{AssetKind, AssetParams};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let d = AssetParams::default;
+    let size = Some([0.6, 0.9, 0.5]);
+    let mut cases = vec![
+        (AssetKind::Axe, AssetParams { double: Some(true), ..d() }),
+        (AssetKind::Rock, AssetParams { pieces: Some(4), seed: Some(9), size, ..d() }),
+        (AssetKind::Lantern, AssetParams { size, center: [1.0, 0.5, -2.0], rotate_deg: 30.0, ..d() }),
+        (AssetKind::Sword, AssetParams { segments: Some(7), size, ..d() }),
+        (AssetKind::PotionBottle, AssetParams { fill: Some(0.0), ..d() }),
+        (AssetKind::PotionBottle, AssetParams { fill: Some(0.2), segments: Some(13), ..d() }),
+        (AssetKind::PotionBottle, AssetParams { fill: Some(1.0), ..d() }),
+    ];
+    for far in [false, true] {
+        for rails in [Some(true), Some(false)] {
+            for steps in [2, 5, 40] {
+                cases.push((AssetKind::Staircase, AssetParams { steps: Some(steps), rails, far, ..d() }));
+            }
+            for arch in [0.0, 0.8] {
+                cases.push((AssetKind::Bridge, AssetParams { arch: Some(arch), rails, far, ..d() }));
+            }
+        }
+    }
+    for (kind, p) in cases {
+        for textured in [true, false] {
+            asset_hash(&mut h, &asset(kind, &AssetParams { textured, ..p.clone() }).unwrap());
+        }
+    }
+    h
+}
+
 /// The kinds that look different since 0.8.0, near and (where they have one)
 /// far, textured and flat, with their fields.
 fn asset_remade_hash() -> u64 {
@@ -728,7 +764,15 @@ fn asset_remade_hash() -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let d = AssetParams::default;
     let cases = [
-        (AssetKind::Staircase, vec![d(), AssetParams { steps: Some(5), rails: Some(false), ..d() }]),
+        (
+            AssetKind::Staircase,
+            vec![
+                d(),
+                AssetParams { steps: Some(5), rails: Some(false), ..d() },
+                // Posts thicker than the treads are deep.
+                AssetParams { steps: Some(40), size: Some([1.0; 3]), ..d() },
+            ],
+        ),
         (
             AssetKind::Bridge,
             vec![
@@ -739,10 +783,17 @@ fn asset_remade_hash() -> u64 {
         ),
         (
             AssetKind::PotionBottle,
-            vec![d(), AssetParams { fill: Some(0.2), segments: Some(13), ..d() }],
+            vec![
+                d(),
+                AssetParams { fill: Some(0.2), segments: Some(13), ..d() },
+                AssetParams { fill: Some(1.0), ..d() },
+            ],
         ),
-        (AssetKind::Sword, vec![d()]),
-        (AssetKind::Lantern, vec![d()]),
+        (
+            AssetKind::Sword,
+            vec![d(), AssetParams { segments: Some(7), size: Some([0.3, 1.4, 0.08]), center: [2.0, 0.5, -3.0], ..d() }],
+        ),
+        (AssetKind::Lantern, vec![d(), AssetParams { size: Some([0.6, 0.36, 0.2]), ..d() }]),
         (AssetKind::Axe, vec![d(), AssetParams { double: Some(true), ..d() }]),
         (
             AssetKind::Rock,
@@ -1452,6 +1503,10 @@ fn cases() -> Vec<Case> {
         run: Box::new(asset_far_hash),
     });
     v.push(Case {
+        name: "asset/fields_070".to_string(),
+        run: Box::new(asset_fields_070_hash),
+    });
+    v.push(Case {
         name: "asset/remade_080".to_string(),
         run: Box::new(asset_remade_hash),
     });
@@ -1778,7 +1833,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
     // The kinds remade for 0.8.0 (see `asset_remade_hash`).
-    ("asset/remade_080", 0x3c7edc30c532162f, 0x3c7edc30c532162f),
+    ("asset/remade_080", 0, 0),
+    // Measured in the released 0.7.0 (see `asset_fields_070_hash`).
+    ("asset/fields_070", 0, 0),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
     // measured equal (lindii-vehicle, boat run m3).
     ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),

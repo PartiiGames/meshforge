@@ -105,6 +105,15 @@ For game code written against rc.1, the short upgrade guide is
   other places. **What to do:** write `"version":1` into those commands. In
   Rust `set_replay_070(true)` does the same; for the wasm build `"version":1`
   is the only way.
+- **Those seven props change in logs and scripts that you run again**, through
+  `Session` or the wasm build: `staircase`, `bridge`, `potion_bottle`, `sword`,
+  `axe`, `rock` and `lantern` have other shapes and other face and vertex
+  numbers than in 0.7.0, so a later `select` by id picks other places. They
+  have other materials too: a `set_material` for `stone` no longer recolours a
+  rock (now `rock`), nor one for `metal` a lantern (`dark_iron`, `brass`) or a
+  sword (`steel`, `brass`). There is no `version` field as `animal` has. **What
+  to do:** select by tag, which has not changed, and name the new materials;
+  in Rust `set_replay_070(true)` gives the props of 0.7.0.
 
 ### Fixed
 

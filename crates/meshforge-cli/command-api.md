@@ -3020,6 +3020,12 @@ same name is reused as it is: `set_material` `wood` once and every later
 asset uses it. Since 0.8.0 the `staircase`,
 `bridge`, `potion_bottle`, `sword`, `axe`, `rock` and `lantern` look different (the
 others have not changed); session files that 0.7.0 saved keep the old ones.
+Commands you saved with 0.7.0 and replay yourself give the new props: other
+shapes, other face and vertex numbers (a later `select` by id picks other
+places) and other materials, so a `set_material` for `stone` no longer recolours
+a rock, nor one for `metal` a lantern or a sword (the table names today's
+materials). There is no `version` field as for `animal`: select by tag, or in Rust
+call `Session::set_replay_070(true)`, which gives the props of 0.7.0.
 Kind-specific fields on another kind are errors (`field`
 names the field; the message lists what the kind takes). Deterministic;
 the face count is checked against the budget first. To check every part
@@ -3101,18 +3107,27 @@ closed, `separate` the faces tagged `lid`, and turn that object about the
 line in the game; or give `open` for a fixed pose (the size stays the closed
 chest's).
 
-**Textures.** Materials come textured: small tiling pictures (128 to 512
-px palette PNGs, 5 to 130 KB) for wood, wood_dark, metal, steel, stone,
+**Textures.** Most materials come textured: small tiling pictures (128 to 512
+px palette PNGs, 5 to 130 KB) for wood, wood_dark, metal, stone,
 brick, roof, wall, glass, leather, cork, rock and bark, and one 512 px atlas for
-leaves. They are session images named `asset_<preset>_<map>`, made once and
+leaves. Others are plain and show only their colour and the vertex colours: among
+them `steel` (textured in 0.7.0), `brass`, `dark_iron`, `potion` and
+`bottle_glass`. The pictures are session images named `asset_<preset>_<map>`, made once and
 used by every later asset; a GLB holds each one once. The pictures are
 neutral, so the material's `color` tints them: `set_material` with a new
 `color` recolours a textured prop. The pictures' mean is 0.65 (linear), and
 vertex colours add tone and shading: about 0.75 to 1 on open faces, 0.55 to
-0.7 at the lowest edges (a rock's 0.47, a tree trunk's 0.72), and darker in
+0.7 at the lowest edges (a tree trunk's 0.72), and darker in
 the deepest corners (0.58 inside a round crown, 0.42 under a pine's tiers,
-0.24 inside a crate, 0.12 inside a chest). So the prop looks darker than the colour you
-give: divide it by 0.65 to get it back (channels stop at 1, so nothing gets
+0.24 inside a crate, 0.12 inside a chest). The props remade in 0.8.0 use them for
+contrast too. Measured by area (the darkest 5% end at, the middle is, the lightest 5% start
+at): `wood_dark` of the staircase and the bridge 0.4, 0.45, 0.55 (their
+`wood` 0.76, 0.88, 0.97); `steel` of the sword 0.4, 0.62, 1 and of the axe 0.22,
+0.42, 0.85; `rock` 0.23, 0.53, 0.77; `potion` 0.27, 0.55, 0.97; `dark_iron` 0.72,
+0.88, 1; `brass` mostly 1. So a prop looks darker than the colour you
+give: for a textured material divide it by 0.65 to get it back where the vertex
+colour is near 1, for a plain one leave it; for a dark part divide by its
+middle value as well (channels stop at 1, so nothing gets
 lighter than a light grey). For an exact or a white colour drop the picture
 too: `"color":[1,1,1],"clear_textures":["base_color"]`; the shading stays.
 Not for `leaves`: its picture also cuts the leaves out, and without it a

@@ -207,7 +207,10 @@ or by a development build before 0.7.0. `log_070` says the same of 0.7.0, whose
 `import_gltf` mixed up the names of nodes that share a mesh: its commands keep
 the names they gave, so that later ones find their objects. An `animal` of
 those files keeps its look too: one logged without a `version` is version 1 there,
-the same animal to the bit, and a new one is logged with its `version`. A session
+the same animal to the bit, and a new one is logged with its `version`. The
+props that look different since 0.8.0 (`staircase`, `bridge`, `potion_bottle`,
+`sword`, `axe`, `rock`, `lantern`) keep their look of 0.7.0 there, with its faces and
+materials; one you add to such a file is today's. A session
 you go on with keeps each command's own rules.
 
 A file without `log_070` is format 1, and all its commands count as 0.7.0's or
