@@ -29,6 +29,7 @@ mod items;
 mod nature;
 mod outdoor;
 mod props;
+mod remade;
 #[cfg(feature = "replay-060")]
 pub(crate) mod v060;
 
@@ -503,6 +504,43 @@ pub(crate) fn size_of(kind: AssetKind, p: &AssetParams) -> [f32; 3] {
 
 /// Builds an asset.
 pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
+    build(kind, p, |b| {
+        Some(match kind {
+            AssetKind::Staircase => remade::staircase(b, p),
+            AssetKind::Bridge => remade::bridge(b, p),
+            AssetKind::PotionBottle => remade::potion_bottle(b, p),
+            AssetKind::Sword => remade::sword(b, p),
+            AssetKind::Axe => remade::axe(b, p),
+            AssetKind::Rock => remade::rock(b, p),
+            _ => return None,
+        })
+    })
+}
+
+/// [`asset`] with the looks of meshforge 0.7.0, for commands that 0.7.0 ran
+/// (session files). Not part of the API.
+#[doc(hidden)]
+pub fn asset_070(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
+    build(kind, p, |b| {
+        Some(match kind {
+            AssetKind::Staircase => outdoor::staircase(b, p),
+            AssetKind::Bridge => outdoor::bridge(b, p),
+            AssetKind::PotionBottle => items::potion_bottle(b, p),
+            AssetKind::Sword => items::sword(b, p),
+            AssetKind::Axe => items::axe(b, p),
+            AssetKind::Rock => nature::rock(b, p),
+            _ => return None,
+        })
+    })
+}
+
+/// Builds `kind`: with `look`, if it has that kind, else the one look the kind
+/// has always had.
+fn build(
+    kind: AssetKind,
+    p: &AssetParams,
+    look: impl Fn(&mut Builder) -> Option<Result<(), ShapeError>>,
+) -> Result<AssetOutput, ShapeError> {
     check_common(kind, p)?;
     let mut b = Builder::default();
     let size = size_of(kind, p);
@@ -517,6 +555,9 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
     b.textured = p.textured;
     b.far = p.far;
     b.cards = p.textured && !p.solid_leaves;
+    if let Some(r) = look(&mut b) {
+        r?;
+    } else {
     match kind {
         AssetKind::Chair => furniture::chair(&mut b, p)?,
         AssetKind::Table => furniture::table(&mut b, p)?,
@@ -525,20 +566,16 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
         AssetKind::House => buildings::house(&mut b, p)?,
         AssetKind::Fence => outdoor::fence(&mut b, p)?,
         AssetKind::LampPost => outdoor::lamp_post(&mut b, p)?,
-        AssetKind::Staircase => outdoor::staircase(&mut b, p)?,
-        AssetKind::Bridge => outdoor::bridge(&mut b, p)?,
-        AssetKind::PotionBottle => items::potion_bottle(&mut b, p)?,
-        AssetKind::Sword => items::sword(&mut b, p)?,
-        AssetKind::Axe => items::axe(&mut b, p)?,
         AssetKind::Shield => items::shield(&mut b, p)?,
         AssetKind::Stool => furniture::stool(&mut b, p)?,
         AssetKind::Tree => nature::tree(&mut b, p)?,
-        AssetKind::Rock => nature::rock(&mut b, p)?,
         AssetKind::TreasureChest => containers::treasure_chest(&mut b, p)?,
         AssetKind::Lantern => props::lantern(&mut b, p)?,
         AssetKind::Boat => props::boat(&mut b, p)?,
         AssetKind::MarketStall => props::market_stall(&mut b, p)?,
         AssetKind::Well => props::well(&mut b, p)?,
+        _ => unreachable!("both looks have the others"),
+    }
     }
     // An open lid swings out of the closed chest's box.
     if p.open.unwrap_or(0.0) == 0.0 {

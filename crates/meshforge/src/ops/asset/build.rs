@@ -702,6 +702,55 @@ impl Builder {
         }
     }
 
+    /// Normals for the faces since `f0`: smooth inside a `group`, with a
+    /// sharp edge between two. A face without a group (a chamfer) takes the
+    /// normals of the largest faces it touches, so it rounds the edge.
+    pub(crate) fn group_normals(&mut self, f0: usize, group: impl Fn(usize) -> Option<usize>) {
+        let own: Vec<P3> = self.faces[f0..]
+            .iter()
+            .map(|f| {
+                let o = self.pos[f[0] as usize];
+                newell(
+                    &f.iter()
+                        .map(|&i| sub(self.pos[i as usize], o))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let mut at: std::collections::HashMap<u32, Vec<usize>> = Default::default();
+        for (i, f) in self.faces[f0..].iter().enumerate() {
+            for &v in f {
+                at.entry(v).or_default().push(i);
+            }
+        }
+        for i in 0..own.len() {
+            let ns = self.faces[f0 + i].iter().map(|v| {
+                let near = &at[v];
+                let n = match group(i) {
+                    Some(g) => near
+                        .iter()
+                        .filter(|&&j| group(j) == Some(g))
+                        .fold([0.0; 3], |a, &j| {
+                            [a[0] + own[j][0], a[1] + own[j][1], a[2] + own[j][2]]
+                        }),
+                    None => near.iter().map(|&j| own[j]).fold([0.0; 3], |a, b| {
+                        if len3(b) > len3(a) {
+                            b
+                        } else {
+                            a
+                        }
+                    }),
+                };
+                if len3(n) > 0.0 {
+                    norm(n)
+                } else {
+                    [0.0, 1.0, 0.0]
+                }
+            });
+            self.normals[f0 + i] = Some(ns.collect());
+        }
+    }
+
     /// Replaces the UVs of the faces since `mark` by `uv(face, corner)`,
     /// both counted from 0.
     pub(crate) fn paint_since(&mut self, mark: usize, uv: impl Fn(usize, usize) -> [f32; 2]) {

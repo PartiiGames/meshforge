@@ -224,7 +224,8 @@ impl Session {
 }
 
 impl Session {
-    /// The asset, as 0.6.0 built it while [`Session::as_060`].
+    /// The asset, as 0.6.0 or 0.7.0 built it while [`Session::as_060`] or
+    /// [`Session::as_070`].
     pub(super) fn build_asset(
         &self,
         kind: AssetKind,
@@ -233,6 +234,10 @@ impl Session {
         #[cfg(feature = "replay-060")]
         if self.as_060() {
             return ops::asset::v060::asset(kind, p);
+        }
+        #[cfg(feature = "replay-060")]
+        if self.as_070() {
+            return ops::asset::asset_070(kind, p);
         }
         ops::asset(kind, p)
     }
@@ -306,7 +311,7 @@ struct Look {
 }
 
 #[cfg(feature = "texgen")]
-fn look(material: &str) -> Option<Look> {
+fn look(material: &str, as_070: bool) -> Option<Look> {
     let l = |preset, tile, normal, orm, tint| {
         Some(Look {
             preset,
@@ -319,8 +324,10 @@ fn look(material: &str) -> Option<Look> {
     match material {
         "wood" | "wood_dark" => l("wood_grain", [1.2, 0.6], None, false, 0.85),
         "metal" => l("iron", [0.5, 0.5], None, true, 1.0),
-        "steel" => l("iron", [1.4, 0.7], None, true, 1.0),
+        // Since 0.8.0 the vertex colours alone tell ground from forged.
+        "steel" if as_070 => l("iron", [1.4, 0.7], None, true, 1.0),
         "stone" => l("rock", [0.9, 0.9], Some(0.6), false, 1.0),
+        "rock" => l("plaster", [0.45, 0.45], None, false, 1.0),
         "brick" => l("masonry", [0.75, 0.6], Some(1.0), false, 0.9),
         "roof" => l("roof_tiles", [1.8, 1.8], Some(1.0), false, 0.62),
         "wall" => l("plaster", [2.0, 2.0], None, false, 1.0),
@@ -378,7 +385,7 @@ impl Session {
         use super::texture_cmd::{MAX_IMAGES, MAX_TOTAL_IMAGE_BYTES};
         use crate::io::gltf;
         use crate::texture;
-        let look = look(&m.name)?;
+        let look = look(&m.name, self.as_070())?;
         let mut maps = vec!["base_color"];
         if look.normal.is_some() {
             maps.push("normal");

@@ -9,14 +9,14 @@ use super::{
 use crate::ops::ShapeError;
 use std::f32::consts::TAU;
 
-const BOTTLE_GLASS: AssetMaterial = AssetMaterial {
+pub(super) const BOTTLE_GLASS: AssetMaterial = AssetMaterial {
     name: "bottle_glass",
     color: [0.09, 0.27, 0.24, 0.34],
     metallic: 0.0,
     roughness: 0.05,
     emissive: None,
 };
-const POTION: AssetMaterial = AssetMaterial {
+pub(super) const POTION: AssetMaterial = AssetMaterial {
     name: "potion",
     color: [0.30, 0.012, 0.40, 1.0],
     metallic: 0.0,
@@ -24,30 +24,30 @@ const POTION: AssetMaterial = AssetMaterial {
     emissive: Some([0.05, 0.002, 0.07]),
 };
 /// [`BOTTLE_GLASS`] and [`POTION`] in the flat look.
-const BOTTLE_GLASS_FLAT: AssetMaterial = AssetMaterial {
+pub(super) const BOTTLE_GLASS_FLAT: AssetMaterial = AssetMaterial {
     color: [0.75, 0.9, 0.95, 0.35],
     ..BOTTLE_GLASS
 };
-const POTION_FLAT: AssetMaterial = AssetMaterial {
+pub(super) const POTION_FLAT: AssetMaterial = AssetMaterial {
     color: [0.6, 0.08, 0.7, 1.0],
     emissive: Some([0.25, 0.02, 0.3]),
     ..POTION
 };
-const STEEL: AssetMaterial = AssetMaterial {
+pub(super) const STEEL: AssetMaterial = AssetMaterial {
     name: "steel",
     color: [0.62, 0.64, 0.67, 1.0],
     metallic: 0.9,
     roughness: 0.3,
     emissive: None,
 };
-const CORK: AssetMaterial = AssetMaterial {
+pub(super) const CORK: AssetMaterial = AssetMaterial {
     name: "cork",
     color: [0.55, 0.38, 0.22, 1.0],
     metallic: 0.0,
     roughness: 0.9,
     emissive: None,
 };
-const LEATHER: AssetMaterial = AssetMaterial {
+pub(super) const LEATHER: AssetMaterial = AssetMaterial {
     name: "leather",
     color: [0.25, 0.13, 0.07, 1.0],
     metallic: 0.0,
@@ -55,11 +55,8 @@ const LEATHER: AssetMaterial = AssetMaterial {
     emissive: None,
 };
 
-/// Potion bottle: a round glass body with a neck and lip (`bottle_glass`
-/// is see-through: alpha 0.35), the liquid inside it up to `fill` of the
-/// body, and a cork reaching the top. Tags: `bottle`, `liquid`, `cork`.
-pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
-    let [w, h, d] = size_of(AssetKind::PotionBottle, p);
+/// A potion bottle's `fill`.
+pub(super) fn fill_of(p: &AssetParams) -> Result<f32, ShapeError> {
     let fill = p.fill.unwrap_or(0.7);
     if !(fill.is_finite() && (fill == 0.0 || (0.05..=1.0).contains(&fill))) {
         return Err(err(
@@ -69,6 +66,15 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
             "0.7 (the default) is a full-looking potion",
         ));
     }
+    Ok(fill)
+}
+
+/// Potion bottle: a round glass body with a neck and lip (`bottle_glass`
+/// is see-through: alpha 0.35), the liquid inside it up to `fill` of the
+/// body, and a cork reaching the top. Tags: `bottle`, `liquid`, `cork`.
+pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let [w, h, d] = size_of(AssetKind::PotionBottle, p);
+    let fill = fill_of(p)?;
     let seg = p.segments.unwrap_or(DEF_SEGMENTS);
     let (sx, sz) = (0.5 * w, 0.5 * d);
     // [radius (1 = widest), height share].
@@ -181,69 +187,9 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         1.0,
     );
     let (g0, gh) = (0.25 * h, 0.035 * h);
-    // The grip: leather wound around it, a ridge that climbs in a spiral.
-    b.part(&["grip"], LEATHER);
-    let gr = 0.7 * pr;
-    let n = (seg / 2).clamp(6, 16);
     let (y0, y1) = (0.75 * ph, g0 + 0.4 * gh);
-    let turns = ((y1 - y0) / (1.1 * gr)).round().clamp(3.0, 9.0);
-    let rows = turns as u32 * 4;
-    let secs: Vec<Vec<[f32; 3]>> = (0..=rows)
-        .map(|i| {
-            let t = i as f32 / rows as f32;
-            // A little fuller in the middle.
-            let r = gr * (0.88 + 0.12 * 4.0 * t * (1.0 - t));
-            (0..n)
-                .map(|j| {
-                    let a = j as f32 / n as f32;
-                    let x = t * turns + a;
-                    let ridge = (2.0 * (x - x.floor()) - 1.0).abs();
-                    let k = r * (1.0 - 0.2 * ridge * ridge);
-                    let (s, c) = sincos(TAU * a);
-                    [k * s, y0 + t * (y1 - y0), k * c]
-                })
-                .collect()
-        })
-        .collect();
-    b.loft(&secs);
-    // The guard: a block around the blade, arms drooping towards the point
-    // and swelling at their ends.
-    b.part(&["guard"], METAL);
-    let yg = g0 + 0.5 * gh;
-    let secs: Vec<Vec<[f32; 3]>> = [
-        (-1.0f32, 0.36f32, 0.6f32),
-        (-0.96, 0.5, 0.82),
-        (-0.86, 0.5, 0.82),
-        (-0.78, 0.3, 0.5),
-        (-0.3, 0.36, 0.62),
-        (-0.2, 0.5, 1.0),
-        (0.2, 0.5, 1.0),
-        (0.3, 0.36, 0.62),
-        (0.78, 0.3, 0.5),
-        (0.86, 0.5, 0.82),
-        (0.96, 0.5, 0.82),
-        (1.0, 0.36, 0.6),
-    ]
-    .iter()
-    .map(|&(x, a, c)| {
-        let (y, a, c) = (yg + 0.55 * gh * x * x, a * gh, c * hz);
-        let k = 0.4;
-        [
-            [-1.0, -k],
-            [-1.0, k],
-            [-k, 1.0],
-            [k, 1.0],
-            [1.0, k],
-            [1.0, -k],
-            [k, -1.0],
-            [-k, -1.0],
-        ]
-        .iter()
-        .map(|q: &[f32; 2]| [x * hx, y + q[0] * a, q[1] * c])
-        .collect()
-    })
-    .collect();
-    b.loft(&secs);
+    sword_grip(b, 0.7 * pr, y0, y1, seg);
+    sword_guard(b, METAL, [hx, hz], g0 + 0.5 * gh, gh);
     // Blade: ground edges beside a raised middle with a groove (fuller)
     // that runs out before the point.
     let (bw, bt) = (0.14 * w, 0.17 * d);
@@ -308,6 +254,143 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     Ok(())
 }
 
+/// A sword's leather grip about the y axis from `y0` to `y1`, radius `gr`.
+pub(super) fn sword_grip(b: &mut Builder, gr: f32, y0: f32, y1: f32, seg: u32) {
+    // The grip: leather wound around it, a ridge that climbs in a spiral.
+    b.part(&["grip"], LEATHER);
+    let n = (seg / 2).clamp(6, 16);
+    let turns = ((y1 - y0) / (1.1 * gr)).round().clamp(3.0, 9.0);
+    let rows = turns as u32 * 4;
+    let secs: Vec<Vec<[f32; 3]>> = (0..=rows)
+        .map(|i| {
+            let t = i as f32 / rows as f32;
+            // A little fuller in the middle.
+            let r = gr * (0.88 + 0.12 * 4.0 * t * (1.0 - t));
+            (0..n)
+                .map(|j| {
+                    let a = j as f32 / n as f32;
+                    let x = t * turns + a;
+                    let ridge = (2.0 * (x - x.floor()) - 1.0).abs();
+                    let k = r * (1.0 - 0.2 * ridge * ridge);
+                    let (s, c) = sincos(TAU * a);
+                    [k * s, y0 + t * (y1 - y0), k * c]
+                })
+                .collect()
+        })
+        .collect();
+    b.loft(&secs);
+}
+
+/// A sword's cross guard, half extents `hx` and `hz`, at the height `yg`.
+pub(super) fn sword_guard(
+    b: &mut Builder,
+    mat: AssetMaterial,
+    [hx, hz]: [f32; 2],
+    yg: f32,
+    gh: f32,
+) {
+    // The guard: a block around the blade, arms drooping towards the point
+    // and swelling at their ends.
+    b.part(&["guard"], mat);
+    let secs: Vec<Vec<[f32; 3]>> = [
+        (-1.0f32, 0.36f32, 0.6f32),
+        (-0.96, 0.5, 0.82),
+        (-0.86, 0.5, 0.82),
+        (-0.78, 0.3, 0.5),
+        (-0.3, 0.36, 0.62),
+        (-0.2, 0.5, 1.0),
+        (0.2, 0.5, 1.0),
+        (0.3, 0.36, 0.62),
+        (0.78, 0.3, 0.5),
+        (0.86, 0.5, 0.82),
+        (0.96, 0.5, 0.82),
+        (1.0, 0.36, 0.6),
+    ]
+    .iter()
+    .map(|&(x, a, c)| {
+        let (y, a, c) = (yg + 0.55 * gh * x * x, a * gh, c * hz);
+        let k = 0.4;
+        [
+            [-1.0, -k],
+            [-1.0, k],
+            [-k, 1.0],
+            [k, 1.0],
+            [1.0, k],
+            [1.0, -k],
+            [k, -1.0],
+            [-k, -1.0],
+        ]
+        .iter()
+        .map(|q: &[f32; 2]| [x * hx, y + q[0] * a, q[1] * c])
+        .collect()
+    })
+    .collect();
+    b.loft(&secs);
+}
+
+/// An axe's handle about `x = xh` up to the height `h`, `t` thick, half as
+/// deep as `hzh`, with its leather and the wedge in the eye of a head `he` high.
+pub(super) fn axe_handle(
+    b: &mut Builder,
+    [xh, t, hzh, h, he]: [f32; 5],
+    double: bool,
+    wedge: AssetMaterial,
+) {
+    // The handle: oval, swelling at the grip and curving forward a little.
+    b.part(&["handle"], WOOD);
+    let top = h - 0.02 * he;
+    let secs: Vec<Vec<[f32; 3]>> = [
+        (0.0f32, 0.42f32, 0.25f32),
+        (0.02, 0.5, 0.28),
+        (0.1, 0.44, 0.1),
+        (0.3, 0.36, -0.14),
+        (0.55, 0.36, -0.12),
+        (0.8, 0.4, 0.0),
+        (1.0, 0.36, 0.0),
+    ]
+    .iter()
+    .map(|&(u, k, o)| {
+        let o = if double { 0.0 } else { o };
+        (0..10)
+            .map(|j| {
+                let (s, c) = sincos(TAU * j as f32 / 10.0);
+                [xh + t * (o + k * s), u * top, hzh * (k / 0.5).min(1.0) * c]
+            })
+            .collect()
+    })
+    .collect();
+    b.loft(&secs);
+    // Leather wound around the grip.
+    b.part(&["handle"], LEATHER);
+    let oval = |y: f32, k: f32| -> Vec<[f32; 3]> {
+        let u = y / top;
+        let o = if double {
+            0.0
+        } else {
+            0.1 - 0.24 * (u - 0.1) / 0.2
+        };
+        (0..10)
+            .map(|j| {
+                let (s, c) = sincos(TAU * j as f32 / 10.0);
+                [xh + t * (o + k * s), y, hzh * (k / 0.5) * c]
+            })
+            .collect()
+    };
+    let wrap: Vec<Vec<[f32; 3]>> = (0..=8)
+        .map(|i| {
+            let k = if i % 2 == 0 { 0.44 } else { 0.5 };
+            oval((0.11 + 0.17 * i as f32 / 8.0) * top, k)
+        })
+        .collect();
+    b.loft(&wrap);
+    // A steel wedge spreads the handle in the eye.
+    b.part(&["head"], wedge);
+    b.cuboid(
+        [xh - 0.24 * t, h - 0.2 * he, -0.16 * hzh],
+        [xh + 0.24 * t, h, 0.16 * hzh],
+    );
+}
+
 /// Half an axe head along x, from the middle of the eye at `x0` to the
 /// cutting edge at `x1`: cheeks thinning from `t` to a curved edge that
 /// flares downwards, the ground edge a shell of its own in bright steel.
@@ -364,60 +447,8 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let he = (0.18 * h).min(0.9 * w);
     let hb = (0.29 * h).min(1.2 * w).max(he);
     let xh = if double { 0.0 } else { -hx + 0.85 * t };
-    // The handle: oval, swelling at the grip and curving forward a little.
-    b.part(&["handle"], WOOD);
-    let top = h - 0.02 * he;
-    let secs: Vec<Vec<[f32; 3]>> = [
-        (0.0f32, 0.42f32, 0.25f32),
-        (0.02, 0.5, 0.28),
-        (0.1, 0.44, 0.1),
-        (0.3, 0.36, -0.14),
-        (0.55, 0.36, -0.12),
-        (0.8, 0.4, 0.0),
-        (1.0, 0.36, 0.0),
-    ]
-    .iter()
-    .map(|&(u, k, o)| {
-        let o = if double { 0.0 } else { o };
-        (0..10)
-            .map(|j| {
-                let (s, c) = sincos(TAU * j as f32 / 10.0);
-                [xh + t * (o + k * s), u * top, hzh * (k / 0.5).min(1.0) * c]
-            })
-            .collect()
-    })
-    .collect();
-    b.loft(&secs);
-    // Leather wound around the grip.
-    b.part(&["handle"], LEATHER);
-    let oval = |y: f32, k: f32| -> Vec<[f32; 3]> {
-        let u = y / top;
-        let o = if double {
-            0.0
-        } else {
-            0.1 - 0.24 * (u - 0.1) / 0.2
-        };
-        (0..10)
-            .map(|j| {
-                let (s, c) = sincos(TAU * j as f32 / 10.0);
-                [xh + t * (o + k * s), y, hzh * (k / 0.5) * c]
-            })
-            .collect()
-    };
-    let wrap: Vec<Vec<[f32; 3]>> = (0..=8)
-        .map(|i| {
-            let k = if i % 2 == 0 { 0.44 } else { 0.5 };
-            oval((0.11 + 0.17 * i as f32 / 8.0) * top, k)
-        })
-        .collect();
-    b.loft(&wrap);
-    // A steel wedge spreads the handle in the eye.
     let edge = if b.textured { STEEL } else { METAL };
-    b.part(&["head"], edge);
-    b.cuboid(
-        [xh - 0.24 * t, h - 0.2 * he, -0.16 * hzh],
-        [xh + 0.24 * t, h, 0.16 * hzh],
-    );
+    axe_handle(b, [xh, t, hzh, h, he], double, edge);
     // The blade: level by the eye, flaring to `hb` high at the edge.
     let y = |u: f32| {
         let k = ((u - 0.24) / 0.76).max(0.0);
