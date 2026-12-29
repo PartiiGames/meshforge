@@ -704,7 +704,8 @@ impl Builder {
 
     /// Normals for the faces since `f0`: smooth inside a `group`, with a
     /// sharp edge between two. A face without a group (a chamfer) takes the
-    /// normals of the largest faces it touches, so it rounds the edge.
+    /// normals of the largest faces it touches, so it rounds the edge (not of
+    /// one that looks the other way, like the underside at a stone's foot).
     pub(crate) fn group_normals(&mut self, f0: usize, group: impl Fn(usize) -> Option<usize>) {
         let own: Vec<P3> = self.faces[f0..]
             .iter()
@@ -734,7 +735,7 @@ impl Builder {
                             [a[0] + own[j][0], a[1] + own[j][1], a[2] + own[j][2]]
                         }),
                     None => near.iter().map(|&j| own[j]).fold([0.0; 3], |a, b| {
-                        if len3(b) > len3(a) {
+                        if len3(b) > len3(a) && dot(own[i], b) > 0.0 {
                             b
                         } else {
                             a
