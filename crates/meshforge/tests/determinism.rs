@@ -1643,6 +1643,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // curve: native (no rayon) and wasm32 measured equal (bench-weights
     // --det-hash, boat bx_gpw8chj8).
     ("curves/ops", 0xf792298a920b304b, 0xf792298a920b304b),
+    // Native (rayon and no rayon) and wasm32 measured equal.
     ("curves/more", 0xb703df5978816c54, 0xb703df5978816c54),
 ];
 

@@ -690,27 +690,77 @@ pub(crate) const TOO_MUCH: &str =
     "the outlines are too complex to fill; lower resolution or split the curve";
 
 /// Outlines that cross or touch, as loops for [`geom::union_positive`]. Each
-/// is first made simple on its own (`alone`), then the holes of one outline
-/// are merged, so that where two of them overlap stays a hole. `around`:
-/// the outlines each one lies in.
-fn merge_layers(alone: Vec<Vec<Vec<IP>>>, around: &[Vec<usize>], work: &mut Work) -> Vec<Vec<IP>> {
+/// is first made simple on its own (`alone`). `around`: the outlines each one
+/// lies in. From the outside in: the holes of one outline are merged, and
+/// what lies in the merged hole, in one of them or across several, is filled
+/// again.
+fn merge_layers(alone: &[Vec<Vec<IP>>], around: &[Vec<usize>], work: &mut Work) -> Vec<Vec<IP>> {
+    let join = |set: &[usize], work: &mut Work| {
+        let l: Vec<_> = set.iter().flat_map(|&i| alone[i].clone()).collect();
+        shape_loops(geom::union_nonzero(&l, work))
+    };
     let mut out = Vec::new();
-    let mut holes: std::collections::BTreeMap<usize, Vec<Vec<IP>>> = Default::default();
-    let even = |i: usize| around[i].len() % 2 == 0;
-    for (i, l) in alone.into_iter().enumerate() {
-        let within = around[i].iter().copied().filter(|&j| even(j));
-        match within.max_by_key(|&j| around[j].len()) {
-            Some(j) if !even(i) => holes.entry(j).or_default().extend(l),
-            _ => out.extend(l),
+    // Every outline is in one group, looked at when it is popped.
+    let mut group = vec![0; alone.len()];
+    let mut groups = 0;
+    let mut todo = vec![((0..alone.len()).collect::<Vec<_>>(), false)];
+    while let Some((set, hole)) = todo.pop() {
+        let id = group[set[0]];
+        if !work.spend(set.iter().map(|&i| 1 + around[i].len() as u64).sum()) {
+            return out;
         }
-    }
-    for h in holes.values() {
-        for mut l in shape_loops(geom::union_nonzero(h, work)) {
-            l.reverse();
-            out.push(l);
+        let (rest, mut tops): (Vec<_>, Vec<_>) = set
+            .iter()
+            .copied()
+            .partition(|&i| around[i].iter().any(|&j| group[j] == id));
+        // What is left lies in one of the tops: the next groups.
+        let mut next: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        if hole {
+            let mut merged = join(&tops, work);
+            let across;
+            (across, tops) = tops
+                .into_iter()
+                .partition(|&i| lies_within(&alone[i], &merged, work));
+            if !across.is_empty() {
+                merged = join(&tops, work);
+            }
+            for mut l in merged {
+                l.reverse();
+                out.push(l);
+            }
+            next.insert(0, rest.into_iter().chain(across).collect());
+        } else {
+            let top: std::collections::BTreeSet<_> = tops.iter().copied().collect();
+            for i in rest {
+                match around[i].iter().find(|&j| top.contains(j)) {
+                    Some(&j) => next.entry(j).or_default().push(i),
+                    None => tops.push(i),
+                }
+            }
+            out.extend(tops.iter().flat_map(|&i| alone[i].clone()));
+        }
+        for set in next.into_values().filter(|s| !s.is_empty()) {
+            groups += 1;
+            set.iter().for_each(|&i| group[i] = groups);
+            todo.push((set, !hole));
         }
     }
     out
+}
+
+/// Do the simple loops `a` lie inside the area of `b`, apart from its edges?
+fn lies_within(a: &[Vec<IP>], b: &[Vec<IP>], work: &mut Work) -> bool {
+    // Most share a corner with the merged outline they are part of.
+    let Some(&p) = a.first().and_then(|l| l.first()) else {
+        return false;
+    };
+    work.spend(b.iter().map(|l| l.len() as u64).sum())
+        && !b.iter().flatten().any(|&q| q == p)
+        && b.iter().filter(|l| geom::inside(l, p)).count() % 2 == 1
+        && {
+            let all = [a, b].concat();
+            geom::loops_valid(&all, &all, work)
+        }
 }
 
 fn shape_loops(shapes: Vec<geom::Shape>) -> Vec<Vec<IP>> {
@@ -773,13 +823,29 @@ fn regions(
                     continue;
                 }
                 let tests = if clean { 1 } else { l.len() };
-                if !work.spend(g[j].len() as u64 * tests as u64) {
+                // An outline that crosses itself: the area it fills.
+                let area_of = if clean {
+                    std::slice::from_ref(&g[j])
+                } else {
+                    &alone[j][..]
+                };
+                let len: usize = area_of.iter().map(Vec::len).sum();
+                if !work.spend(len as u64 * tests as u64) {
                     return Err(TOO_MUCH.into());
                 }
                 let within = if clean {
                     geom::inside(&g[j], q)
                 } else {
-                    size[j] > size[i] && l.iter().all(|&q| geom::inside_or_on(&g[j], q))
+                    let area_has = |q: IP| {
+                        // Holes run clockwise.
+                        let outer = |l: &&Vec<IP>| geom::area2(l) > 0;
+                        area_of
+                            .iter()
+                            .filter(outer)
+                            .any(|l| geom::inside_or_on(l, q))
+                            && !area_of.iter().any(|l| !outer(&l) && geom::inside(l, q))
+                    };
+                    size[j] > size[i] && l.iter().all(|&q| area_has(q))
                 };
                 if within {
                     around[i].push(j);
@@ -788,7 +854,7 @@ fn regions(
         }
     }
     if !clean {
-        let polys = merge_layers(alone, &around, work);
+        let polys = merge_layers(&alone, &around, work);
         let shapes = geom::union_positive(&polys, work);
         if work.over() {
             return Err(TOO_MUCH.into());

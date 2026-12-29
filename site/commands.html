@@ -1113,9 +1113,10 @@ stretch's coordinates on the named axes. A mesh with no extent within
 the limits, or an angle or factor of 0, warns and passes through.</li>
 <li><code>curve_deform</code> lays the mesh along the first spline of a curve object
 (Blender's Curve modifier): the coordinate along <code>axis</code>, from the
-scene's origin (Blender: the object's), becomes distance on the curve; the other two become
-offsets to the curve's left and up (<code>x</code>: y and z; <code>y</code>: z and x; <code>z</code>: x
-and y), turned by its tilt and scaled by its point radii (<code>radius</code>).
+scene's origin (Blender: the object's), becomes distance on the curve;
+the other two become offsets to the curve's left and up (<code>x</code>: y and z;
+<code>y</code>: z and x; <code>z</code>: x and y), turned by its tilt and scaled by its point
+radii (<code>radius</code>).
 <code>bounds</code> measures from the mesh's own start, <code>stretch</code> multiplies the
 coordinate by the curve's length; with both, the mesh fills the curve.
 Past an open end it goes on straight; on a cyclic curve it wraps (a
@@ -2920,9 +2921,10 @@ Each spline:</p>
 <li><code>flat</code>: a 2D curve in the XY plane (z is read as 0). Closed splines are
 filled by <code>curve_to_mesh</code>; a loop inside a loop is a hole, a loop in a
 hole is filled again. Outlines that cross or touch are merged, with a
-warning (holes with holes: where two overlap stays open). Too many
-crossings are refused (field <code>fill</code>): at the latest when the outlines cut
-each other into more than 20,000 pieces, or cross 524,288 times.</li>
+warning (holes with holes: where two overlap stays open; a hole across
+the outer rim is no hole, it adds to the plate). Too many crossings are
+refused (field <code>fill</code>): at the latest when the outlines cut each other
+into more than 20,000 pieces, or cross 524,288 times.</li>
 <li><code>twist</code>: how the cross-section turns along the curve. <code>minimum</code> turns as
 little as it can (a cyclic spline spreads the leftover turn evenly);
 <code>z_up</code> and <code>y_up</code> keep its top towards that axis (roads, ribbons), and
@@ -2965,7 +2967,8 @@ caps and fills are separate pieces); a scale of 0 makes one tip vertex
 open curves stop at 4 x the width; <code>aligned</code> next to <code>free</code> is really
 aligned; the first and last ring of a NURBS with <code>endpoint</code> false stand
 square to the curve (Blender turns them to the line between the control
-points).</p>
+points); an <code>auto</code> handle towards a neighbour in the same place has no
+length (Blender: as if the neighbour were 1 away).</p>
 <pre><code>{"op":"curve_create","name":"swoosh","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}</code></pre>
 <pre><code>{"op":"curve_edit","object":"swoosh","points":[{"index":1,"offset":[0,0.5,0]}]}</code></pre>
 <pre><code>{"op":"curve_to_mesh","object":"swoosh","name":"swoosh_horn","bevel_depth":0.1}</code></pre>

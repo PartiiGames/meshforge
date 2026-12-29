@@ -478,6 +478,47 @@ fn holes_that_cross_are_one_hole() {
         ]),
         29.25,
     );
+    // Islands count from the joint hole: one inside both holes, and one
+    // across both that is inside neither.
+    let joint = |island: f32| {
+        let i = square(0.5, island);
+        area(vec![
+            square(0.0, 3.0),
+            square(0.0, 1.0),
+            i,
+            square(1.0, 1.0),
+        ])
+    };
+    near(joint(0.25), 30.25);
+    near(joint(0.75), 32.25);
+    // ... and a hole in that one.
+    let (i, h) = (square(0.5, 0.75), square(0.5, 0.25));
+    near(
+        area(vec![
+            square(0.0, 3.0),
+            square(0.0, 1.0),
+            h,
+            i,
+            square(1.0, 1.0),
+        ]),
+        32.0,
+    );
+    // The middle of a five-pointed star drawn in one stroke is filled, so a
+    // hole there is a hole.
+    let star = {
+        let p = [
+            [0.0, 3.0],
+            [1.8, -2.4],
+            [-2.9, 0.9],
+            [2.9, 0.9],
+            [-1.8, -2.4],
+        ];
+        let mut s = Spline::new(SplineType::Poly, &p.map(|p| [p[0], p[1], 0.0]));
+        s.cyclic = true;
+        s
+    };
+    let whole = area(vec![star.clone()]);
+    near(area(vec![star, square(0.0, 0.5)]), whole - 1.0);
     // A second plate over the holes of the first covers them where it lies.
     let over = square(4.0, 3.5);
     // Together 6 x 6 and 7 x 7 less 2.5 x 6; the holes reach -1..2, the

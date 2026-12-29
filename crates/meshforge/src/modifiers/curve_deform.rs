@@ -14,8 +14,8 @@
 //! | `-y` | -y | -x | -z |
 //! | `-z` | -z | -y | -x |
 //!
-//! The coordinate is taken as it is, from the scene's origin; `bounds` takes it from
-//! the mesh's own start (`x - min`, `max - x` on a negative axis).
+//! The coordinate is taken as it is, from the scene's origin; `bounds`
+//! takes it from the mesh's own start (`x - min`, `max - x` on a negative axis).
 //! `stretch` multiplies it by the curve's length, so with `bounds` the mesh
 //! fills the whole curve. Past an open end the curve goes on straight along
 //! its first or last segment; on a cyclic curve the coordinate wraps.
