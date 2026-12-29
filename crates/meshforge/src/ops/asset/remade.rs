@@ -270,8 +270,9 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         } else if far {
             2
         } else {
-            // (The default's is 3.5 treads deep: the count must not change there.)
-            ((zf - zt) / run + 0.75).clamp(2.0, 5.0) as usize
+            // (Not a round number: at the default size this is 3.5 treads, or
+            // 3.25 or 2.25 with 24 or 60 steps, and must not change there.)
+            ((zf - zt) / run + 0.74).clamp(2.0, 5.0) as usize
         };
         for i in 1..m {
             let z = zf + (zt - zf) * i as f32 / m as f32;

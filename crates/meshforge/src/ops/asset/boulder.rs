@@ -618,6 +618,13 @@ fn fit(s: &Stone, at: &mut [P3], light: &mut [f32], tris: &[[usize; 3]], first: 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Height of the eye and of the top of every stone made, before they are
+    /// scaled to a size.
+    pub(super) static EYES: std::cell::RefCell<Vec<[f32; 2]>> = Default::default();
+}
+
 /// Adds a stone of radius `r` standing on the ground at (`x`, `z`); gives
 /// for each of its faces 128 times the layer, and in it the block and joint.
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
@@ -674,6 +681,8 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
     for p in &mut pts {
         *p = [x + r * p[0], r * p[1], z + r * p[2]];
     }
+    #[cfg(test)]
+    EYES.with_borrow_mut(|e| e.push([r * EYE, pts.iter().fold(0.0f32, |a, p| a.max(p[1]))]));
     let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
     let m = b.mark();
     b.solid(&pts, &refs);

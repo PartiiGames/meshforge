@@ -1,6 +1,7 @@
 //! Tests for every kind's fit, parts and scorer checks, and a sweep of
 //! sizes and parameters over the kinds added after the first five.
 
+use super::boulder::EYES;
 use super::tests::{bbox, check};
 use super::*;
 use crate::math::Point3;
@@ -882,8 +883,8 @@ fn staircase_parts_are_steady_about_the_default() {
 
 /// 64 seeds of every tree and rock variant at several sizes: closed,
 /// outward, no shared vertices, no zero-area faces, fills the size. Rock
-/// faces all face away from a point over the middle of their stone's foot, so
-/// none is folded over; far rocks too, from a quarter of the triangles.
+/// faces all face away from the point their stone was built around, so none is
+/// folded over; far rocks too, from a quarter of the triangles.
 #[test]
 fn seeds_sweep_tree_and_rock() {
     use AssetKind::*;
@@ -927,7 +928,9 @@ fn seeds_sweep_tree_and_rock() {
                     "{k:?} {shape:?} {crowns:?} {pieces:?} far {far} seed {seed} size#{si}"
                 );
                 let r = std::panic::catch_unwind(|| {
+                    EYES.with_borrow_mut(Vec::clear);
                     let o = asset(k, &p).unwrap();
+                    let eyes = EYES.take();
                     check(&o);
                     no_zero_area_faces(&o, &tag);
                     fits(k, &p, &o);
@@ -941,19 +944,21 @@ fn seeds_sweep_tree_and_rock() {
                     }
                     if k == Rock {
                         let m = &o.mesh;
-                        for s in m.shells() {
+                        let mut shells = m.shells();
+                        // In the order they were built.
+                        shells.sort_by_key(|s| s.iter().map(|f| f.index()).min());
+                        assert_eq!(shells.len(), eyes.len(), "{tag}");
+                        let height = size.unwrap_or(k.default_size())[1];
+                        let top = eyes.iter().fold(0.0f32, |a, e| a.max(e[1]));
+                        for (s, eye) in shells.iter().zip(&eyes) {
                             // The middle of the underside is the stone's last
-                            // vertex.
+                            // vertex; the eye is over it.
                             let all = s.iter().flat_map(|&f| m.face_vertices(f));
                             let foot = all.max_by_key(|v| v.index()).unwrap();
-                            let top = s
-                                .iter()
-                                .flat_map(|&f| m.face_vertices(f))
-                                .fold(0.0f32, |a, v| a.max(m.position(v)[1]));
                             let mut c = m.position(foot).map(f64::from);
                             assert_eq!(c[1], 0.0, "{tag}");
-                            c[1] = 0.18 * f64::from(top);
-                            for &f in &s {
+                            c[1] = f64::from(eye[0]) * f64::from(height) / f64::from(top);
+                            for &f in s {
                                 let q = m.face_centroid(f);
                                 let nn = m.face_normal(f);
                                 let dot: f64 =
