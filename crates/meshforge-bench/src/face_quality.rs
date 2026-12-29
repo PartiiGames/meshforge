@@ -1,5 +1,5 @@
 //! The shape of a mesh's faces: quads, regular vertices, corner angles and
-//! aspect (remesh rows of `bench-quality`, `quad-proto`).
+//! aspect (remesh rows of `bench-quality`).
 
 use crate::meshfile::MeshFile;
 use serde_json::{json, Value};

@@ -5,12 +5,28 @@
 
 use std::sync::Mutex;
 
+/// Most tasks of one loop at the same time, however many threads there are:
+/// each may hold working memory, and the estimate counts this many.
+#[cfg(feature = "rayon")]
+const AT_ONCE: usize = 8;
+
 /// `f(0) .. f(n - 1)`, one task each with the `rayon` feature.
 fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
     #[cfg(feature = "rayon")]
     {
         use rayon::prelude::*;
-        (0..n).into_par_iter().with_max_len(1).for_each(f);
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        (0..n.min(AT_ONCE))
+            .into_par_iter()
+            .with_max_len(1)
+            .for_each(|_| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                f(i);
+            });
     }
     #[cfg(not(feature = "rayon"))]
     (0..n).for_each(f);

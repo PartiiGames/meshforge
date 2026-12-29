@@ -69,6 +69,8 @@ const FRAC: i64 = 1 << FRAC_BITS;
 
 /// Most grid nodes along one axis.
 pub const MAX_DIM: usize = 1 << 14;
+// Lattice positions along an axis are `i32`.
+const _: () = assert!(MAX_DIM as i64 * FRAC <= i32::MAX as i64);
 
 /// Peak working memory per output face without layers, at most. This and the
 /// numbers in `grid_memory` and `face_memory` are measured in `tests/remesh_alloc.rs`.
@@ -88,7 +90,8 @@ pub struct VoxelRemeshOptions {
     pub voxel_size: f32,
     /// Simplify where detail is not needed, 0..=1: triangles replace the
     /// quads, straying at most about this share of a voxel from them.
-    /// 0 (default) keeps the even quads. Needs the `decimate` feature.
+    /// 0 (default) keeps the even quads. A part only a few voxels across
+    /// can shrink to a few triangles. Needs the `decimate` feature.
     pub adaptivity: f32,
     /// Move the vertices onto the source surface (nearest point, at most
     /// 1.5 voxels away; default false). Needs one of the `weights`,
@@ -340,7 +343,9 @@ pub fn voxel_remesh(
         voxels,
         min_voxel_size: round_up(v as f64, voxels / (MAX_DIM - 8) as f64),
     })?;
-    check_size(&s, opts)?;
+    check_faces(&s, opts)?;
+    let crossings: u64 = (0..3).map(|axis| Rays::count(&s, axis)).sum();
+    check_memory(grid_memory(&s, crossings as f64, opts), opts)?;
     let rays = par::map(3, |axis| Rays::cast(&s, axis));
     let [rx, ry, rz] = &rays[..] else {
         unreachable!("one per axis")
@@ -362,9 +367,9 @@ pub fn voxel_remesh(
         }
     }
     // The faces are counted now: walls inside other parts are gone.
-    let hits = (rx.len() + ry.len() + rz.len()) as f64;
+    debug_assert_eq!(crossings, (rx.len() + ry.len() + rz.len()) as u64);
     check_memory(
-        nq as f64 * face_memory(mesh, opts) + grid_memory(&s, hits, opts),
+        nq as f64 * face_memory(mesh, opts) + grid_memory(&s, crossings as f64, opts),
         opts,
     )?;
     let mut surf = cells.surface(&s, [rx, ry, rz]);
@@ -417,7 +422,8 @@ pub fn voxel_remesh(
 fn grid_memory(s: &Soup, crossings: f64, opts: &VoxelRemeshOptions) -> f64 {
     let d = s.dims.0.map(|x| x as f64);
     let lines = 12.0 * d[0] * d[1] + 8.0 * (d[1] * d[2] + d[0] * d[2]);
-    // Bit slices of the grid across x: 23 per thread, for eight threads.
+    // Bit slices of the grid across x: 23 for each of the eight
+    // blocks at once (`par::AT_ONCE`).
     let slices = 184.0 * d[1] * (d[2] / 8.0 + 24.0);
     // The source's triangles, and a tree over them.
     let source = s.tris.len() as f64 * if opts.project { 200.0 } else { 80.0 };
@@ -435,21 +441,21 @@ fn face_memory(m: &Mesh, opts: &VoxelRemeshOptions) -> f64 {
 }
 
 fn check_memory(bytes: f64, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
-    if bytes > opts.max_memory as f64 {
+    // Crossings are counted in `u32`.
+    let limit = opts.max_memory.min(32 << 32);
+    if bytes > limit as f64 {
         return Err(VoxelRemeshError::TooMuchMemory {
             bytes: bytes as u64,
-            limit: opts.max_memory,
-            voxel_size: round_up(
-                opts.voxel_size as f64,
-                (bytes / opts.max_memory as f64).sqrt(),
-            ),
+            limit,
+            voxel_size: round_up(opts.voxel_size as f64, (bytes / limit as f64).sqrt()),
         });
     }
     Ok(())
 }
 
-/// Checks the estimated size against the limits.
-fn check_size(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
+/// Checks the estimated face count against the limit, before anything is
+/// cast.
+fn check_faces(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
     let v = opts.voxel_size as f64;
     let faces = faces_at(s.areas(), s.size, v);
     if let Some(limit) = opts.max_faces {
@@ -463,8 +469,7 @@ fn check_size(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshErro
             });
         }
     }
-    // Every wall crosses the grid lines about once per face it would get.
-    check_memory(grid_memory(s, faces, opts), opts)
+    Ok(())
 }
 
 /// The corners of source triangle `t` in model space.

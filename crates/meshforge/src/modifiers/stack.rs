@@ -2227,6 +2227,10 @@ pub struct ModifierStack {
     /// The owner's stamp of the state the bindings were made from (0:
     /// none); see [`ModifierStack::bind_stamp`].
     bind_stamp: AtomicU64,
+    /// The owner's stamp of a state and the faces it evaluates to; see
+    /// [`ModifierStack::faces_at`].
+    #[cfg(feature = "command")]
+    faces: Mutex<(u64, u64)>,
 }
 
 /// An operand binding: the name, what it stands for, and its key (the
@@ -2256,6 +2260,8 @@ impl Clone for ModifierStack {
             operands: Mutex::new(lock(&self.operands).clone()),
             face_limit: AtomicU64::new(self.face_limit.load(Ordering::Relaxed)),
             bind_stamp: AtomicU64::new(self.bind_stamp.load(Ordering::Relaxed)),
+            #[cfg(feature = "command")]
+            faces: Mutex::new(*lock(&self.faces)),
         }
     }
 }
@@ -2434,15 +2440,19 @@ impl ModifierStack {
         out
     }
 
-    /// Whether a stage's face count follows the surface's size or shape, not
-    /// the base's face count (remesh, and decimate, which triangulates): such
-    /// a stack can outgrow every estimate made from its base, so its owner
-    /// sets a [`set_face_limit`](Self::set_face_limit).
+    /// Whether a stage's face count follows something else than the base's
+    /// faces (remesh: the surface before it; decimate: its triangles; skin:
+    /// the skeleton). No estimate made from the base holds for such a stack:
+    /// its owner sets a [`set_face_limit`](Self::set_face_limit) and counts
+    /// its real faces.
     #[cfg(feature = "command")]
     pub(crate) fn needs_face_limit(&self) -> bool {
-        self.entries()
-            .iter()
-            .any(|e| matches!(e.kind, ModifierKind::Remesh(_) | ModifierKind::Decimate(_)))
+        self.entries().iter().any(|e| {
+            matches!(
+                e.kind,
+                ModifierKind::Remesh(_) | ModifierKind::Decimate(_) | ModifierKind::Skin(_)
+            )
+        })
     }
 
     /// True if any entry reads an operand (a boolean, a shrinkwrap or a
@@ -2726,6 +2736,19 @@ impl ModifierStack {
     /// changed. Cloned with the stack.
     pub fn bind_stamp(&self) -> u64 {
         self.bind_stamp.load(Ordering::Relaxed)
+    }
+
+    /// Faces of the stack evaluated on `base`, remembered for `stamp` (not
+    /// 0; it must change with the base, the entries and the bindings).
+    #[cfg(feature = "command")]
+    pub(crate) fn faces_at(&self, stamp: u64, base: &Mesh) -> u64 {
+        let known = *lock(&self.faces);
+        if known.0 == stamp {
+            return known.1;
+        }
+        let f = self.evaluate_view(base).num_faces() as u64;
+        *lock(&self.faces) = (stamp, f);
+        f
     }
 
     /// Sets [`bind_stamp`](Self::bind_stamp).

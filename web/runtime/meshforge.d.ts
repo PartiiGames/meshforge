@@ -3958,7 +3958,7 @@ declare module "meshforge" {
     object: string;
     /** Voxel edge length, about the new quads' edge length. Parts thinner than it can break up. Range > 0. */
     voxel_size: number;
-    /** Simplify flat areas into triangles, with up to this many voxels of error; 0 keeps the quads. Default 0. Range >= 0, <= 1. */
+    /** Simplify flat areas into triangles, with up to this many voxels of error (a part only a few voxels across can shrink to a few triangles); 0 keeps the quads. Default 0. Range >= 0, <= 1. */
     adaptivity?: number;
     /** Move the new vertices onto the old surface. Default false. */
     project?: boolean;
@@ -4640,7 +4640,7 @@ declare module "meshforge" {
     enabled?: boolean;
     /** Voxel edge length, about the quads' edge length. Range > 0. */
     voxel_size: number;
-    /** Simplify flat areas into triangles, with up to this many voxels of error. Default 0. Range >= 0, <= 1. */
+    /** Simplify flat areas into triangles, with up to this many voxels of error; a part only a few voxels across can shrink to a few triangles. Default 0. Range >= 0, <= 1. */
     adaptivity?: number;
     /** Move the vertices onto the input's surface. Default false. */
     project?: boolean;

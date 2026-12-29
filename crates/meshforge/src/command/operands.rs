@@ -201,7 +201,11 @@ impl Session {
     /// A stamp of object `j`'s state as an operand: its [`Gen`], its stage
     /// limit and its own bindings.
     pub(super) fn operand_stamp(&self, j: usize) -> u64 {
-        let o = &self.objects[j];
+        Self::state_stamp(&self.objects[j])
+    }
+
+    /// [`operand_stamp`](Self::operand_stamp) of an object.
+    pub(super) fn state_stamp(o: &SessionObject) -> u64 {
         let mut h = mix(0x6d66_6f70, o.gen.0);
         // Its stage limit changes what its stack makes (a nested host).
         h = mix(h, o.modifiers.face_limit().map_or(0, |l| l as u64 + 1));

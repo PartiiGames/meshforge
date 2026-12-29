@@ -2762,7 +2762,7 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             OBJECT,
             Field::req("voxel_size", "number", "Voxel edge length, about the new quads' edge length. Parts thinner than it can break up.").positive(),
-            Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error; 0 keeps the quads.").def("0").range(0.0, 1.0),
+            Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error (a part only a few voxels across can shrink to a few triangles); 0 keeps the quads.").def("0").range(0.0, 1.0),
             Field::opt("project", "bool", "Move the new vertices onto the old surface.").def("false"),
         ],
         example: r#"{"op":"remesh","object":"statue","voxel_size":0.05,"project":true}"#,
@@ -3386,7 +3386,7 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         summary: "Rebuilds the input as an even grid of quads, closed and manifold (Blender's Remesh, Voxel mode); see the remesh op for open and overlapping input.",
         fields: &[
             Field::req("voxel_size", "number", "Voxel edge length, about the quads' edge length.").positive(),
-            Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error.")
+            Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error; a part only a few voxels across can shrink to a few triangles.")
                 .def("0")
                 .range(0.0, 1.0),
             Field::opt("project", "bool", "Move the vertices onto the input's surface.").def("false"),

@@ -45,6 +45,19 @@ fn clip(c: i64, b: i64, lo: &mut i64, hi: &mut i64) {
 }
 
 impl Rays {
+    /// How many crossings [`cast`](Self::cast) stores along `axis`, without
+    /// storing any: a thin triangle along a row of nodes crosses thousands
+    /// of lines with hardly any area, so no estimate from areas will do.
+    pub fn count(s: &Soup, axis: usize) -> u64 {
+        let n = s.tris.len();
+        let pieces = par::map(n.div_ceil(PIECE), |k| {
+            (k * PIECE..((k + 1) * PIECE).min(n))
+                .map(|t| tri_rows(s, t, axis, |_| ()))
+                .sum::<u64>()
+        });
+        pieces.iter().sum()
+    }
+
     pub fn cast(s: &Soup, axis: usize) -> Rays {
         let (ua, va) = plane(axis);
         let (nu, nv) = (s.dims.0[ua], s.dims.0[va]);
@@ -144,7 +157,7 @@ impl Rays {
         // The lines along different axes can disagree about a node within
         // rounding of the surface, or one of the nodes was evened out: take
         // the closest crossing, at the end it is nearest to.
-        let mut best = ((a + b) / 2, NO_TRI);
+        let mut best = (a + (b - a) / 2, NO_TRI);
         let mut gap = 2 * FRAC as i32;
         for &(x, id) in line {
             let g = (a - x).max(x - b).max(0);
@@ -187,7 +200,34 @@ pub(super) fn plane(axis: usize) -> (usize, usize) {
     }
 }
 
+/// The lines `(u, lo..=hi)` a triangle crosses, and where: at `at` on the
+/// first, `slope` further on each next one.
+struct Row {
+    u: i64,
+    lo: i64,
+    hi: i64,
+    at: f64,
+    slope: f64,
+    /// The triangle's range along the axis.
+    range: (i64, i64),
+    id: u32,
+}
+
 fn cast_tri(s: &Soup, t: usize, axis: usize, nv: usize, out: &mut Vec<(u32, i32, u32)>) {
+    tri_rows(s, t, axis, |r| {
+        let row = r.u as usize * nv;
+        for v in r.lo..=r.hi {
+            let x = (r.at + r.slope * (v - r.lo) as f64).round() as i64;
+            let x = x.clamp(r.range.0, r.range.1) as i32;
+            out.push(((row + v as usize) as u32, x, r.id));
+        }
+    });
+}
+
+/// Calls `f` for each row of lines that triangle `t` crosses; returns the
+/// number of lines.
+#[inline]
+fn tri_rows(s: &Soup, t: usize, axis: usize, mut f: impl FnMut(Row)) -> u64 {
     let (ua, va) = plane(axis);
     let mut p = s.tris[t].map(|v| {
         let q = s.q[v as usize];
@@ -198,7 +238,7 @@ fn cast_tri(s: &Soup, t: usize, axis: usize, nv: usize, out: &mut Vec<(u32, i32,
     };
     let mut a2 = area(&p);
     if a2 == 0 {
-        return;
+        return 0;
     }
     // The normal's sign along the axis: `(x, z)` is left-handed about y.
     let along = (a2 > 0) != (axis == 1);
@@ -213,9 +253,9 @@ fn cast_tri(s: &Soup, t: usize, axis: usize, nv: usize, out: &mut Vec<(u32, i32,
     let (u0, u1) = (node_up(min(0)), max(0) >> FRAC_BITS);
     let (v0, v1) = (node_up(min(1)), max(1) >> FRAC_BITS);
     if u0 > u1 || v0 > v1 {
-        return;
+        return 0;
     }
-    let (w0, w1) = (min(2), max(2));
+    let range = (min(2), max(2));
     // Edge k runs from corner k + 1 to k + 2: its function, at corner k,
     // is the area, so it weights corner k.
     let e: [(i64, i64, i64); 3] = std::array::from_fn(|k| {
@@ -229,6 +269,7 @@ fn cast_tri(s: &Soup, t: usize, axis: usize, nv: usize, out: &mut Vec<(u32, i32,
     let inv = 1.0 / a2 as f64;
     let w = p.map(|c| c[2] as f64);
     let slope = (e[0].2 as f64 * w[0] + e[1].2 as f64 * w[1] + e[2].2 as f64 * w[2]) * inv;
+    let mut n = 0;
     for u in u0..=u1 {
         let (mut lo, mut hi) = (v0, v1);
         let c = e.map(|(c, du, _)| c + du * u);
@@ -240,10 +281,39 @@ fn cast_tri(s: &Soup, t: usize, axis: usize, nv: usize, out: &mut Vec<(u32, i32,
         }
         let b: [f64; 3] = std::array::from_fn(|k| (c[k] + e[k].2 * lo) as f64);
         let at = (b[0] * w[0] + b[1] * w[1] + b[2] * w[2]) * inv;
-        let row = u as usize * nv;
-        for v in lo..=hi {
-            let x = (at + slope * (v - lo) as f64).round() as i64;
-            out.push(((row + v as usize) as u32, x.clamp(w0, w1) as i32, id));
-        }
+        n += (hi - lo + 1) as u64;
+        f(Row {
+            u,
+            lo,
+            hi,
+            at,
+            slope,
+            range,
+            id,
+        });
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::remesh::MAX_DIM;
+
+    /// The last grid edge a line can have: positions stay in `i32`.
+    #[test]
+    fn a_crossing_at_the_far_end_of_the_largest_grid() {
+        let k = MAX_DIM - 2;
+        let lo = (k as i64 * FRAC) as i32;
+        let line = |hits: Vec<(i32, u32)>| Rays {
+            nv: 1,
+            off: vec![0, hits.len() as u32],
+            hits,
+        };
+        // Nothing near: the middle of the edge.
+        let r = line(vec![]).crossing(0, 0, k, true);
+        assert_eq!(r, (lo + FRAC as i32 / 2, NO_TRI));
+        let r = line(vec![(5, 1), (lo + 7, 3 << 1)]).crossing(0, 0, k, true);
+        assert_eq!(r, (lo + 7, 3));
     }
 }

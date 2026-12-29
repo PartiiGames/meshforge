@@ -1329,7 +1329,9 @@ impl Session {
     }
 
     /// Faces of one object for the session total: its own faces, or the
-    /// predicted size of its evaluated modifier stack.
+    /// predicted size of its evaluated modifier stack; the real size where
+    /// no prediction from the base holds
+    /// ([`needs_face_limit`](crate::modifiers::ModifierStack::needs_face_limit)).
     fn object_total_faces(&self, o: &super::SessionObject) -> u64 {
         if let Some((s, _)) = o.shared() {
             // Stored once, however many copies show it.
@@ -1337,10 +1339,46 @@ impl Session {
         }
         if o.modifiers.is_empty() {
             o.mesh.num_faces() as u64
+        } else if o.modifiers.needs_face_limit() {
+            o.modifiers.faces_at(Self::state_stamp(o), &o.mesh)
         } else {
             self.stack_prediction(&o.mesh, o.modifiers.entries(), &o.modifiers)
                 .faces
         }
+    }
+
+    /// The session total before `cmd`, when the scene has or gets a stack
+    /// whose size only shows once it is evaluated: such a stack grows by any
+    /// edit of its object, and `check_budget` cannot tell by how much.
+    pub(super) fn total_before(&self, cmd: &Command) -> Option<u64> {
+        let stack = matches!(
+            cmd,
+            Command::AddModifier { .. } | Command::SetModifier { .. } | Command::SetModifiers { .. }
+        );
+        (stack || self.objects.iter().any(|o| o.modifiers.needs_face_limit()))
+            .then(|| self.total_faces())
+    }
+
+    /// After the command: refused if it took the session from `before` over
+    /// `max_total_faces` (the caller rolls it back).
+    pub(super) fn check_total_after(&self, op: &str, before: Option<u64>) -> Result<(), CommandError> {
+        let Some(before) = before else { return Ok(()) };
+        // (Every other stack was estimated before it was made.)
+        if !self.objects.iter().any(|o| o.modifiers.needs_face_limit()) {
+            return Ok(());
+        }
+        let (total, limit) = (self.total_faces(), self.max_total_faces());
+        if total <= limit || total <= before {
+            return Ok(());
+        }
+        Err(CommandError::BudgetExceeded {
+            op: op.into(),
+            estimated_faces: total,
+            limit,
+            limit_kind: Some("total".into()),
+            field: None,
+            hint: "with its live remesh, skin and decimate stages the session would have this many faces: use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
+        })
     }
 
     /// After a rebind grew the objects that use boolean operands by `grew`
@@ -1602,7 +1640,9 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
 /// triangles (crossing cuts). So several cuts grow the estimate by a sum,
 /// not a product. The session's hard limit is the stage check
 /// ([`crate::modifiers::ModifierStack::set_face_limit`]); this estimate
-/// only refuses commands early.
+/// only refuses commands early. A remesh stage is estimated on the base's
+/// surface, without what stages before it add to that: objects with one are
+/// counted by their real faces ([`Session::total_before`]).
 pub(super) fn stack_faces(
     m: &Mesh,
     stack: &[crate::modifiers::ModifierEntry],
@@ -1631,6 +1671,8 @@ pub(super) fn stack_faces(
     let mut surface = f;
     let mut cut_tris = 0u64;
     let mut tris_per_face: Option<f64> = None;
+    // Remesh and skin make quads, whatever the base's faces are.
+    let mut quads = false;
     for e in stack
         .iter()
         .filter(|e| e.enabled && e.kind.validate().is_ok())
@@ -1668,6 +1710,7 @@ pub(super) fn stack_faces(
                     f = crate::ops::predict_voxel_faces(m, p.voxel_size);
                     surface = f;
                     cut_tris = 0;
+                    quads = true;
                 }
             }
             // Adds its own faces, whatever the input.
@@ -1675,16 +1718,19 @@ pub(super) fn stack_faces(
                 let s = crate::ops::predict_skin_faces(p);
                 f = f.saturating_add(s);
                 surface = surface.saturating_add(s);
+                quads = true;
             }
             // Triangles, and no more than it was asked for.
             ModifierKind::Decimate(p) => {
-                let all = crate::modifiers::DecimateParams {
-                    ratio: Some(p.ratio.unwrap_or(1.0)),
-                    ..Default::default()
-                };
-                f = scale(f, all.predict_faces(pm) as u64)
+                let mut tris = scale(f, super::operands::face_tris(pm).1);
+                if quads {
+                    tris = tris.max(f.saturating_mul(2));
+                }
+                let ratio = f64::from(p.ratio.unwrap_or(1.0));
+                f = ((tris as f64 * ratio).ceil() as u64)
                     .min(p.triangles.map_or(u64::MAX, u64::from));
                 surface = f;
+                quads = false;
             }
             k => {
                 if let Some(p) = k.predict_faces(pm) {

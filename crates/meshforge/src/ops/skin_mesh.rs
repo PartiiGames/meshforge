@@ -75,8 +75,8 @@ pub struct SkinParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub radii: Option<Vec<f32>>,
-    /// Cut each tube along its length into about square faces, as Blender
-    /// does (default true). False: one long face per side and edge.
+    /// Cut each tube along its length into about square faces: its length
+    /// over its mean width, rounded (default true). False: one long face per side and edge.
     #[cfg_attr(feature = "command", serde(default = "yes"))]
     pub even: bool,
 }

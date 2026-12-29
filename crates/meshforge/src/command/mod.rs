@@ -1327,6 +1327,7 @@ impl Session {
                 self.check_hair_operands(&cmd)?;
                 self.moves.clear();
                 self.left_out.clear();
+                let before = self.total_before(&cmd);
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
@@ -1385,6 +1386,8 @@ impl Session {
                             r.warnings.push(x.text);
                         }
                     }
+                    // (Every changed stack is evaluated now, and cached.)
+                    self.check_total_after(op, before)?;
                     Ok(r)
                 }) {
                     Ok(r) => {

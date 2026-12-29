@@ -782,7 +782,8 @@ bounding box; elsewhere they can get a bevel up to a voxel wide.</li>
 <li><code>project</code> (false) then moves every vertex onto the old surface (its
 nearest point), for a closer fit on coarse grids.</li>
 <li><code>adaptivity</code> (0, in 0..=1) then simplifies flat areas into triangles,
-with up to that many voxels of error.</li>
+with up to that many voxels of error; a part only a few voxels across can
+shrink to a few triangles.</li>
 <li>Overlapping and self-intersecting parts become their union; parts wholly
 inside another disappear unless they face inwards (a cavity stays). A
 part that is inside out by itself counts as solid.</li>

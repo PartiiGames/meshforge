@@ -136,6 +136,80 @@ fn a_remesh_stays_within_its_estimate() {
     assert!(bad.is_empty(), "outside 1x to 4x of the estimate: {bad:?}");
 }
 
+fn sized(s: [f32; 3], at: [f32; 3]) -> Mesh {
+    let mut m = Mesh::cube(1.0);
+    for p in m.positions_mut() {
+        for a in 0..3 {
+            p[a] = p[a] * s[a] + at[a];
+        }
+    }
+    m
+}
+
+/// Needles along the grid lines cross thousands of them with hardly any
+/// area: they are counted, and refused before the crossings are stored.
+#[test]
+fn needles_are_refused_before_they_are_crossed() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let h = 1.0 / 8000.0;
+    let slab = sized([1.0, 4.0 * h, 4.0 * h], [0.0; 3]);
+    let needle = sized([1.0, 1e-8, 1e-8], [0.0; 3]);
+    for n in [100, 1000, 4000] {
+        let mut parts = vec![&slab];
+        parts.resize(n + 1, &needle);
+        let m = join_meshes(&parts).unwrap();
+        let mut o = VoxelRemeshOptions::new(h);
+        o.max_faces = Some(200_000);
+        let (r, used) = peak(|| voxel_remesh(&m, &o).map(|(m, _)| m.num_faces()));
+        println!("[remesh] {n} needles: {r:?}, peak {} MiB", used >> 20);
+        match r {
+            Ok(_) => assert!(n < 4000 && used < 1 << 30, "{n}: {used}"),
+            Err(VoxelRemeshError::TooMuchMemory { bytes, limit, .. }) => {
+                assert!(n > 100 && bytes > limit, "{n}: {bytes}");
+                assert!(used < 32 << 20, "{n}: {used} B to refuse");
+            }
+            Err(e) => panic!("{n}: {e}"),
+        }
+    }
+}
+
+/// A wide, almost empty grid needs its bit slices once per block that runs:
+/// the estimate holds with more threads than blocks run at once.
+#[cfg(feature = "rayon")]
+#[test]
+fn more_threads_need_no_more_memory() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let far = |d: f32| {
+        join_meshes(&[&sized([1.0; 3], [0.0; 3]), &sized([1.0; 3], [64.0, d, d])]).unwrap()
+    };
+    let m = far(5500.0);
+    let mut o = VoxelRemeshOptions::new(1.0);
+    o.max_memory = 0;
+    let Err(VoxelRemeshError::TooMuchMemory { bytes, .. }) = voxel_remesh(&m, &o) else {
+        panic!("not refused");
+    };
+    o.max_memory = VoxelRemeshOptions::new(1.0).max_memory;
+    let mut out: Option<Mesh> = None;
+    for threads in [1, 4, 32, 64] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let (r, used) = pool.install(|| peak(|| voxel_remesh(&m, &o)));
+        let r = r.unwrap().0;
+        println!(
+            "[remesh] {threads} threads: peak {} MiB, estimate {} MiB",
+            used >> 20,
+            bytes >> 20
+        );
+        assert!(used < bytes, "{threads} threads: {used} of {bytes}");
+        if let Some(first) = &out {
+            assert_eq!(first.positions(), r.positions());
+        }
+        out = Some(r);
+    }
+}
+
 #[test]
 fn a_skin_stays_within_its_estimate() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

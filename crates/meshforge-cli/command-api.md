@@ -766,7 +766,8 @@ outwards. Every vertex and face gets a new id.
 - `project` (false) then moves every vertex onto the old surface (its
   nearest point), for a closer fit on coarse grids.
 - `adaptivity` (0, in 0..=1) then simplifies flat areas into triangles,
-  with up to that many voxels of error.
+  with up to that many voxels of error; a part only a few voxels across can
+  shrink to a few triangles.
 - Overlapping and self-intersecting parts become their union; parts wholly
   inside another disappear unless they face inwards (a cavity stays). A
   part that is inside out by itself counts as solid.

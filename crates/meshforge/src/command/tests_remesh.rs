@@ -83,24 +83,39 @@ fn voxel_remesh_refusals() {
     assert_eq!(faces(&s, "c"), 6);
 }
 
-/// Shape keys are vertex layers, so they follow the new surface.
+/// Shape keys are vertex layers, so they follow the new surface: a key that
+/// stretches the cube threefold along y still does.
 #[test]
 fn shape_keys_survive_a_remesh() {
     let mut s = Session::new();
-    ok(
-        &mut s,
+    for c in [
         json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
-    );
+        json!({"op":"create_primitive","kind":"cube","name":"tall","size":1}),
+        json!({"op":"transform","object":"tall","target":"object","scale":[1,3,1]}),
+        json!({"op":"shape_key_add","object":"c","name":"up","from_object":"tall","value":0}),
+        json!({"op":"remesh","object":"c","voxel_size":0.2}),
+    ] {
+        ok(&mut s, c);
+    }
+    let o = s.object("c").unwrap();
+    let before = o.mesh.positions().to_vec();
+    let d = crate::shape_keys::offsets(&o.mesh, "up").unwrap().to_vec();
+    assert_eq!(d.len(), before.len());
+    assert!(o.mesh.num_faces() > 100);
+    for (p, d) in before.iter().zip(&d) {
+        let off = [d[0], d[1] - 2.0 * p[1], d[2]];
+        assert!(off.iter().all(|x| x.abs() < 0.02), "{p:?}: {d:?}");
+    }
     ok(
         &mut s,
-        json!({"op":"shape_key_add","object":"c","name":"up"}),
+        json!({"op":"shape_key_set","object":"c","name":"up","value":1}),
     );
-    ok(&mut s, json!({"op":"remesh","object":"c","voxel_size":0.2}));
-    let o = s.object("c").unwrap();
-    assert_eq!(
-        crate::shape_keys::offsets(&o.mesh, "up").map(<[_]>::len),
-        Some(o.mesh.vertex_slots())
-    );
+    let after = s.object("c").unwrap().mesh.positions();
+    for ((q, p), d) in after.iter().zip(&before).zip(&d) {
+        for a in 0..3 {
+            assert!((q[a] - p[a] - d[a]).abs() < 1e-5, "{p:?} {d:?} {q:?}");
+        }
+    }
 }
 
 #[test]
@@ -357,30 +372,45 @@ fn a_constrained_skin_can_be_remeshed() {
     assert_eq!(r["ok"], true, "{r}");
 }
 
-/// Seams, sharp edges, UVs and flat shading do not reach a new surface by
-/// accident; what is dropped is said.
+/// Sharp edges and UVs belong to the old edges and go; a vertex group is
+/// carried over.
 #[cfg(feature = "uv")]
 #[test]
 fn edge_marks_and_vertex_groups() {
     let mut s = Session::new();
-    ok(
-        &mut s,
+    for c in [
         json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
-    );
-    ok(
-        &mut s,
         json!({"op":"mark_sharp","object":"c","select":{"sharper_than_deg":30}}),
-    );
-    ok(
-        &mut s,
         json!({"op":"vertex_group_add","object":"c","group":"soft"}),
-    );
-    ok(&mut s, json!({"op":"uv_unwrap","object":"c"}));
+        json!({"op":"vertex_group_assign","object":"c","group":"soft","weight":0.8,
+            "select":{"in_box":{"min":[-1,0.4,-1],"max":[1,1,1]},"domain":"vertices"}}),
+        json!({"op":"uv_unwrap","object":"c"}),
+    ] {
+        ok(&mut s, c);
+    }
+    assert_eq!(s.object("c").unwrap().mesh.num_sharp(), 12);
     let r = ok(&mut s, json!({"op":"remesh","object":"c","voxel_size":0.2}));
     assert!(r["warnings"].to_string().contains("uv_unwrap"), "{r}");
     let m = &s.object("c").unwrap().mesh;
     m.validate().unwrap();
     assert!(m.attr(crate::AttrDomain::Corner, "uv0").is_none());
+    assert_eq!(m.num_sharp(), 0);
+    let Some(crate::AttrData::F32(w)) = m.attr(crate::AttrDomain::Vertex, "soft") else {
+        panic!("the group is gone");
+    };
+    assert_eq!(w.len(), m.vertex_slots());
+    let (mut top, mut bottom) = (0, 0);
+    for (p, &w) in m.positions().iter().zip(w) {
+        assert!((-1e-6..=0.8 + 1e-6).contains(&w), "{p:?}: {w}");
+        if p[1] > 0.499 {
+            top += 1;
+            assert!((w - 0.8).abs() < 0.02, "{p:?}: {w}");
+        } else if p[1] < -0.499 {
+            bottom += 1;
+            assert!(w < 0.02, "{p:?}: {w}");
+        }
+    }
+    assert!(top > 9 && bottom > 9, "{top} {bottom}");
 }
 
 /// A live remesh follows the object's size: scaling it up cannot take the
@@ -421,6 +451,149 @@ fn live_stages_keep_to_the_face_limit() {
         json!({"op":"remesh","object":"c","voxel_size":0.053}),
     );
     assert!(s.object("c").unwrap().evaluated().num_faces() <= 3000);
+}
+
+/// Faces the session really holds: shared meshes once, stacks evaluated.
+fn held(s: &Session) -> u64 {
+    let mut seen = Vec::new();
+    let mut n = 0;
+    for o in s.objects() {
+        if let Some((m, _)) = o.shared() {
+            let p = std::sync::Arc::as_ptr(m);
+            if !seen.contains(&p) {
+                seen.push(p);
+                n += m.mesh.num_faces();
+            }
+        } else {
+            n += o.evaluated().num_faces();
+        }
+    }
+    n as u64
+}
+
+/// The session total counts what a stage before a live remesh, skin or
+/// decimate adds: scenes of such objects stop at `max_total_faces`.
+#[test]
+fn live_stages_count_in_the_session_total() {
+    let bar = json!({"type":"skin","points":[[0,0,0],[1,0,0]],"radius":0.3});
+    let fine = json!({"type":"remesh","voxel_size":0.06});
+    let tris = json!({"type":"decimate","ratio":1});
+    let mut stacks = vec![
+        ("skin", json!([bar, fine])),
+        (
+            "array",
+            json!([{"type":"array","count":20,"offset":[0.3,0,0]}, fine]),
+        ),
+        ("mirror", json!([{"type":"mirror","axis":"x"}, fine])),
+        (
+            "solidify",
+            json!([{"type":"solidify","thickness":0.4,"offset":1}, fine]),
+        ),
+        ("subdivide", json!([{"type":"subdivide","levels":2}, fine])),
+        (
+            "curve_deform",
+            json!([{"type":"curve_deform","curve":"path","stretch":true,"bounds":true}, fine]),
+        ),
+        ("skin alone", json!([bar, {"type":"subdivide","levels":3}])),
+    ];
+    if cfg!(feature = "decimate") {
+        stacks.push(("remesh, triangles", json!([fine, tris])));
+        stacks.push(("skin, triangles", json!([bar, tris])));
+    }
+    for (name, stack) in stacks {
+        let mut s = Session::new();
+        s.set_max_faces(5000);
+        s.set_max_total_faces(8000);
+        ok(
+            &mut s,
+            json!({"op":"curve_create","name":"path","splines":[{"points":[[0,0,0],[3,0,0]]}]}),
+        );
+        let mut refused = None;
+        for i in 0..2000 {
+            let n = format!("o{i}");
+            ok(
+                &mut s,
+                json!({"op":"create_primitive","kind":"cube","name":n,"size":0.2,"center":[1,0,0]}),
+            );
+            let r = run(
+                &mut s,
+                json!({"op":"set_modifiers","object":n,"modifiers":stack}),
+            );
+            assert_eq!(s.total_faces(), held(&s), "{name}");
+            assert!(held(&s) <= 8000, "{name}: {} faces", held(&s));
+            if r["ok"] == false {
+                assert_eq!(r["error"]["code"], "budget_exceeded", "{name}: {r}");
+                assert_eq!(r["error"]["limit_kind"], "total", "{name}: {r}");
+                // Rolled back.
+                assert!(s.object(&n).unwrap().modifiers.is_empty(), "{name}");
+                refused = Some(i);
+                break;
+            }
+        }
+        let i = refused.unwrap_or_else(|| panic!("{name}: never refused"));
+        assert!(i > 1, "{name}: refused at once");
+    }
+}
+
+/// So do edits that make a live remesh grow, and copies of its object.
+#[test]
+fn edits_and_copies_of_live_stages_keep_to_the_session_total() {
+    for linked in [false, true] {
+        let mut s = Session::new();
+        s.set_max_faces(5000);
+        s.set_max_total_faces(20_000);
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":"a","size":0.2}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"set_modifiers","object":"a","modifiers":[
+                {"type":"skin","points":[[0,0,0],[1,0,0]],"radius":0.3},
+                {"type":"remesh","voxel_size":0.06}]}),
+        );
+        let one = held(&s);
+        assert!(one > 500, "{one}");
+        let mut refused = false;
+        for i in 0..60 {
+            let r = run(
+                &mut s,
+                json!({"op":"duplicate","object":"a","name":format!("b{i}"),"linked":linked}),
+            );
+            assert_eq!(s.total_faces(), held(&s));
+            assert!(held(&s) <= 20_000);
+            refused |= r["ok"] == false;
+        }
+        // (A linked copy shares one mesh, or has no stack to share.)
+        assert!(refused || held(&s) <= one * 2, "linked {linked}");
+    }
+    // Growing by scale: each command is refused, not the next one.
+    let mut s = Session::new();
+    s.set_max_faces(5000);
+    s.set_max_total_faces(12_000);
+    let mut bad = 0;
+    for i in 0..8 {
+        let n = format!("o{i}");
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":n,"size":0.2}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"set_modifiers","object":n,"modifiers":[{"type":"remesh","voxel_size":0.1}]}),
+        );
+        let r = run(
+            &mut s,
+            json!({"op":"transform","object":n,"target":"object","scale":[12,12,12]}),
+        );
+        assert_eq!(s.total_faces(), held(&s));
+        assert!(held(&s) <= 12_000, "{}", held(&s));
+        if r["ok"] == false {
+            bad += 1;
+            assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+        }
+    }
+    assert!(bad > 0 && bad < 8, "{bad}");
 }
 
 struct Rng(u64);
@@ -597,6 +770,7 @@ fn random_remeshes_and_skins() {
                     _ => None,
                 };
                 if let Some(o) = made {
+                    assert!(o.mesh.num_faces() > 0, "round {round}: empty after {cmd}");
                     assert!(
                         o.mesh.boundary_loops().is_empty(),
                         "round {round}: open after {cmd}"
