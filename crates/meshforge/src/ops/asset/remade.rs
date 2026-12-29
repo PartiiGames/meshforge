@@ -1003,17 +1003,22 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
 
 type D3 = [f64; 3];
 
+/// The triangles a good stone has: enough for worn edges, and near its far
+/// version's.
+const DETAIL: std::ops::Range<usize> = 304..326;
+const TRIES: usize = 16;
+
 /// Adds the stone about `c` with radius `r`, flat where it stands at the
-/// height `floor`; pushes to `worn` what its faces are. Of twelve tries it is
+/// height `floor`; pushes to `worn` what its faces are. Of its tries it is
 /// the one with enough detail and the least plain sides.
 fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, worn: &mut Vec<f32>) {
     let ground = (c[1] - floor) / r;
     let mut best: Option<((bool, f32), Stone)> = None;
-    for _ in 0..12 {
+    for _ in 0..TRIES {
         let Some(s) = cut_once(rng, ground) else {
             continue;
         };
-        let rank = (s.triangles() < 320, s.widest());
+        let rank = (!DETAIL.contains(&s.triangles()), s.widest());
         if best.as_ref().is_none_or(|b| rank < b.0) {
             best = Some((rank, s));
         }
