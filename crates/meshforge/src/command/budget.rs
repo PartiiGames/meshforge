@@ -1347,38 +1347,63 @@ impl Session {
         }
     }
 
-    /// The session total before `cmd`, when the scene has or gets a stack
-    /// whose size only shows once it is evaluated: such a stack grows by any
-    /// edit of its object, and `check_budget` cannot tell by how much.
-    pub(super) fn total_before(&self, cmd: &Command) -> Option<u64> {
-        let stack = matches!(
+    /// Faces of the session and of its live stacks (those with a remesh, skin
+    /// or decimate stage, whose size only shows once they are evaluated)
+    /// before `cmd`; `None` when it has none and `cmd` makes none.
+    pub(super) fn live_before(&self, cmd: &Command) -> Option<(u64, u64)> {
+        let makes = matches!(
             cmd,
-            Command::AddModifier { .. } | Command::SetModifier { .. } | Command::SetModifiers { .. }
+            Command::AddModifier { .. }
+                | Command::SetModifier { .. }
+                | Command::SetModifiers { .. }
+                | Command::Restore { .. }
+                | Command::Undo { .. }
+                | Command::Redo { .. }
         );
-        (stack || self.objects.iter().any(|o| o.modifiers.needs_face_limit()))
-            .then(|| self.total_faces())
+        let mut live = self.objects.iter().filter(|o| o.modifiers.needs_face_limit()).peekable();
+        if !makes && live.peek().is_none() {
+            return None;
+        }
+        let live = live.map(|o| self.object_total_faces(o)).fold(0, u64::saturating_add);
+        Some((self.total_faces(), live))
     }
 
-    /// After the command: refused if it took the session from `before` over
-    /// `max_total_faces` (the caller rolls it back).
-    pub(super) fn check_total_after(&self, op: &str, before: Option<u64>) -> Result<(), CommandError> {
-        let Some(before) = before else { return Ok(()) };
-        // (Every other stack was estimated before it was made.)
+    /// After the command: refused if its live stacks grew and took the
+    /// session over `max_total_faces` (the caller rolls it back). They are
+    /// evaluated one by one, up to the first that goes over; what this
+    /// evaluated is dropped then. Other growth was checked by
+    /// [`Session::check_budget`], or is only warned about
+    /// ([`Session::total_after_operands`]).
+    pub(super) fn check_live(&self, op: &str, before: Option<(u64, u64)>) -> Result<(), CommandError> {
+        let Some((total_before, live_before)) = before else { return Ok(()) };
         if !self.objects.iter().any(|o| o.modifiers.needs_face_limit()) {
             return Ok(());
         }
-        let (total, limit) = (self.total_faces(), self.max_total_faces());
-        if total <= limit || total <= before {
-            return Ok(());
+        let limit = self.max_total_faces();
+        let mut total = self.faces_where(|o| !o.modifiers.needs_face_limit());
+        let (mut live, mut fresh) = (0u64, Vec::new());
+        for o in self.objects.iter().filter(|o| o.modifiers.needs_face_limit()) {
+            if !o.modifiers.knows_faces(Self::state_stamp(o)) {
+                fresh.push(o);
+            }
+            let f = self.object_total_faces(o);
+            total = total.saturating_add(f);
+            live = live.saturating_add(f);
+            if total > limit && total > total_before && live > live_before {
+                for o in fresh {
+                    o.modifiers.clear_cache();
+                }
+                return Err(CommandError::BudgetExceeded {
+                    op: op.into(),
+                    estimated_faces: total,
+                    limit,
+                    limit_kind: Some("total".into()),
+                    field: None,
+                    hint: "live remesh, skin and decimate stages would grow that far (counted up to the first object over the limit): use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
+                });
+            }
         }
-        Err(CommandError::BudgetExceeded {
-            op: op.into(),
-            estimated_faces: total,
-            limit,
-            limit_kind: Some("total".into()),
-            field: None,
-            hint: "with its live remesh, skin and decimate stages the session would have this many faces: use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
-        })
+        Ok(())
     }
 
     /// After a rebind grew the objects that use boolean operands by `grew`
@@ -1403,9 +1428,15 @@ impl Session {
     /// limits); objects with modifiers count with their predicted evaluated
     /// size.
     pub fn total_faces(&self) -> u64 {
+        self.faces_where(|_| true)
+    }
+
+    /// [`Session::total_faces`] of the objects `keep` accepts.
+    fn faces_where(&self, keep: impl Fn(&super::SessionObject) -> bool) -> u64 {
         let mut seen = std::collections::HashSet::new();
         self.objects
             .iter()
+            .filter(|o| keep(o))
             .filter(|o| o.shared().is_none_or(|(s, _)| seen.insert(Arc::as_ptr(s))))
             .map(|o| self.object_total_faces(o))
             .fold(0, u64::saturating_add)
@@ -1642,7 +1673,7 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
 /// ([`crate::modifiers::ModifierStack::set_face_limit`]); this estimate
 /// only refuses commands early. A remesh stage is estimated on the base's
 /// surface, without what stages before it add to that: objects with one are
-/// counted by their real faces ([`Session::total_before`]).
+/// counted by their real faces ([`Session::check_live`]).
 pub(super) fn stack_faces(
     m: &Mesh,
     stack: &[crate::modifiers::ModifierEntry],

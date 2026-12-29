@@ -1315,9 +1315,10 @@ impl Session {
         }
         // Hosts rebound by a command that then fails are not reported.
         let mark = self.rebound.len();
+        let live = self.live_before(&cmd);
         let mut res = match cmd {
-            Command::Undo { steps } => self.undo_redo(true, steps)?,
-            Command::Redo { steps } => self.undo_redo(false, steps)?,
+            Command::Undo { steps } => self.undo_redo(true, steps, live)?,
+            Command::Redo { steps } => self.undo_redo(false, steps, live)?,
             cmd => {
                 let label = match command_object(&cmd) {
                     Some(o) => format!("{} {o}", cmd.op_name()),
@@ -1327,7 +1328,8 @@ impl Session {
                 self.check_hair_operands(&cmd)?;
                 self.moves.clear();
                 self.left_out.clear();
-                let before = self.total_before(&cmd);
+                // Not in the undo history, so kept here for `check_live`.
+                let (opts, images) = (self.opts, self.images.len());
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
@@ -1366,6 +1368,15 @@ impl Session {
                         }
                     }
                     r.warnings.extend(b.warnings);
+                    // Before anything else reads every evaluated stack.
+                    if let Err(e) = self.check_live(op, live) {
+                        self.opts = opts;
+                        self.images.truncate(images);
+                        return Err(e);
+                    }
+                    if live.is_some() && r.limits.is_some() {
+                        r.limits = Some(self.limits());
+                    }
                     r.warnings.extend(self.total_after_operands(grew));
                     // Objects changed only through an operand are checked
                     // too (their boolean stage read a new mesh); a stage
@@ -1385,14 +1396,6 @@ impl Session {
                         if !listed && !r.warnings.contains(&x.text) {
                             r.warnings.push(x.text);
                         }
-                    }
-                    // (Every changed stack is evaluated now, and cached.)
-                    if let Err(e) = self.check_total_after(op, before) {
-                        // What was too large is not kept in a cache either.
-                        for i in r.changed_objects.iter().filter_map(|n| self.find(n)) {
-                            self.objects[i].modifiers.clear_cache();
-                        }
-                        return Err(e);
                     }
                     Ok(r)
                 }) {
@@ -1744,8 +1747,16 @@ impl Session {
         }
     }
 
-    fn undo_redo(&mut self, undo: bool, steps: Option<u32>) -> Result<CommandResult, CommandError> {
+    /// `live`: [`Session::live_before`] (`None`: not checked). Limits are not
+    /// part of the history, so a step back can go over lower ones.
+    fn undo_redo(
+        &mut self,
+        undo: bool,
+        steps: Option<u32>,
+        live: Option<(u64, u64)>,
+    ) -> Result<CommandResult, CommandError> {
         let action = if undo { "undo" } else { "redo" };
+        let mark = self.rebound.len();
         // Inside a batch, undo/redo closes the batch's step.
         if self.batch_step.is_some() {
             self.batch_step = Some(false);
@@ -1825,6 +1836,12 @@ impl Session {
             if !res.changed_objects.contains(&n) {
                 res.changed_objects.push(n);
             }
+        }
+        if let Err(e) = self.check_live(action, live) {
+            let done = (res.reverted.len() + res.reapplied.len()) as u32;
+            self.undo_redo(!undo, Some(done), None)?;
+            self.rebound.truncate(mark);
+            return Err(e);
         }
         res.warnings.extend(self.total_after_operands(b.grew));
         // Operands refused for size are reported again (the restored

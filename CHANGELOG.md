@@ -19,7 +19,8 @@ For game code written against rc.1, the short upgrade guide is
   `ops::voxel_remesh`): any mesh rebuilt as an even grid of quads over the
   same volume, closed and manifold. Overlapping parts become their union,
   holes are closed (with a warning), a flat sheet is refused. Vertex
-  colours, weights, shape keys, materials and tags carry over, UVs do not.
+  colours, weights, shape keys, materials and tags carry over
+  (approximately without `project`), UVs do not.
   Optional projection onto the old surface and adaptive simplification.
   Against Blender 5.0.1: with projection it lies further from the input than
   Blender's (largest distance 0.782 against 0.742% of the size) and has 3%
@@ -30,11 +31,11 @@ For game code written against rc.1, the short upgrade guide is
   branch smoothing are not supported. Joints are built by other rules than
   Blender's, so face counts differ (10% fewer on the benchmark's creature).
 - **`decimate` modifier**: edge collapse as a live stage of the stack.
-  Stacks with a `remesh` or `decimate` stage keep every stage within
-  `max_faces`, as stacks with a boolean do. Its result lies further from the
+  Stacks with a `remesh`, `decimate` or `skin` stage keep every stage
+  within `max_faces`, as stacks with a boolean do. Its result lies further from the
   input than Blender's (1.158 against 0.970% at a tenth of the faces).
-  Stacks with a `remesh`, `decimate` or `skin` stage count by their real
-  faces in the session total; an edit that takes it over `max_total_faces`
+  Such stacks count by their real faces in the session total; a command
+  (undo, redo and restore too) that makes them grow past `max_total_faces`
   is refused.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
   (19.7 MB, Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`

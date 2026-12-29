@@ -544,6 +544,136 @@ fn live_stages_count_in_the_session_total() {
     }
 }
 
+/// Everything a refused command must leave as it was.
+#[allow(clippy::type_complexity)]
+fn state(s: &Session) -> (Vec<(String, crate::Mesh, Value)>, Value, [usize; 5]) {
+    let objects = s
+        .objects
+        .iter()
+        .map(|o| {
+            let m = serde_json::to_value(o.modifiers.entries()).unwrap();
+            (o.name.clone(), o.mesh.clone(), m)
+        })
+        .collect();
+    let rest = json!([
+        s.max_faces(),
+        s.max_total_faces(),
+        format!("{:?}", s.opts.default_reply),
+        s.history(),
+        s.total_faces()
+    ]);
+    let n = [
+        s.undo.len(),
+        s.redo.len(),
+        s.images.len(),
+        s.materials.len(),
+        s.checkpoints.len(),
+    ];
+    (objects, rest, n)
+}
+
+/// Each command that can make live stages grow is taken back whole.
+#[test]
+fn a_command_refused_for_its_live_stages_changes_nothing() {
+    let mut s = Session::new();
+    s.set_max_faces(2500);
+    s.set_max_total_faces(3000);
+    let fine = json!({"type":"remesh","voxel_size":0.05});
+    for c in [
+        json!({"op":"curve_create","name":"path","splines":[{"points":[[0,0,0],[0.2,0,0]]}]}),
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":1}),
+        json!({"op":"add_modifier","object":"a","modifier":fine}),
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":1}),
+        json!({"op":"create_primitive","kind":"cube","name":"c","size":0.2}),
+        json!({"op":"add_modifier","object":"c","modifier":fine}),
+        json!({"op":"create_primitive","kind":"cube","name":"host","size":0.2}),
+        json!({"op":"set_modifiers","object":"host","modifiers":[
+            {"type":"curve_deform","curve":"path","stretch":true,"bounds":true}, fine]}),
+        // Its remesh is over `max_faces` and skipped.
+        json!({"op":"create_primitive","kind":"cube","name":"d","size":0.01}),
+        json!({"op":"set_modifiers","object":"d","modifiers":[
+            {"type":"skin","points":[[0,0,0],[1,0,0]],"radius":0.5},
+            {"type":"remesh","voxel_size":0.04}]}),
+    ] {
+        ok(&mut s, c);
+    }
+    let refused = |s: &mut Session, c: Value| {
+        let was = state(s);
+        let r = run(s, c.clone());
+        assert_eq!(r["error"]["code"], "budget_exceeded", "{c}: {r}");
+        assert_eq!(r["error"]["limit_kind"], "total", "{c}: {r}");
+        assert!(state(s) == was, "{c} left something behind");
+        assert_eq!(s.total_faces(), held(s), "{c}");
+    };
+    for c in [
+        json!({"op":"add_modifier","object":"b","modifier":fine}),
+        json!({"op":"set_modifiers","object":"b","modifiers":[fine]}),
+        json!({"op":"set_modifier","object":"c","index":0,"modifier":{"type":"remesh","voxel_size":0.012}}),
+        json!({"op":"duplicate","object":"a","name":"a2"}),
+        json!({"op":"transform","object":"c","target":"object","scale":4}),
+        json!({"op":"curve_edit","object":"path","splines":[{"points":[[0,0,0],[4,0,0]]}]}),
+        json!({"op":"set_limits","max_faces":16000000,"default_reply":"brief"}),
+        json!({"op":"set_limits","max_faces":16000000,"max_total_faces":3500}),
+    ] {
+        refused(&mut s, c);
+    }
+    // The history and checkpoints do not hold the limits.
+    ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+    ok(&mut s, json!({"op":"delete_object","object":"a"}));
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":1000}));
+    refused(&mut s, json!({"op":"undo"}));
+    refused(&mut s, json!({"op":"restore","name":"cp"}));
+    ok(&mut s, json!({"op":"set_limits","max_total_faces":3000}));
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.total_faces(), held(&s));
+}
+
+/// Growth that does not come from a live stage is treated as it always was:
+/// hosts of a boolean operand may grow past the total, with a warning,
+/// whether or not the scene has a live stage elsewhere.
+#[cfg(all(feature = "boolean", feature = "decimate"))]
+#[test]
+fn other_growth_is_not_refused_for_a_live_stage() {
+    let mut counts = Vec::new();
+    for live in [false, true] {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"set_limits","max_total_faces":3000}));
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":"cut","size":0.3}),
+        );
+        for i in 0..4 {
+            let n = format!("o{i}");
+            ok(
+                &mut s,
+                json!({"op":"create_primitive","kind":"cube","name":n,"size":1}),
+            );
+            ok(
+                &mut s,
+                json!({"op":"add_modifier","object":n,"modifier":{"type":"boolean","with":"cut","mode":"difference"}}),
+            );
+        }
+        if live {
+            ok(
+                &mut s,
+                json!({"op":"create_primitive","kind":"cube","name":"live","size":1}),
+            );
+            ok(
+                &mut s,
+                json!({"op":"add_modifier","object":"live","modifier":{"type":"decimate","ratio":1}}),
+            );
+        }
+        let r = ok(&mut s, json!({"op":"subdivide","object":"cut","levels":3}));
+        assert!(
+            r["warnings"].to_string().contains("boolean operand grew"),
+            "{r}"
+        );
+        counts.push(s.total_faces() - if live { 12 } else { 0 });
+    }
+    assert!(counts[0] > 3000);
+    assert_eq!(counts[0], counts[1]);
+}
+
 /// So do edits that make a live remesh grow, and copies of its object.
 #[test]
 fn edits_and_copies_of_live_stages_keep_to_the_session_total() {

@@ -210,6 +210,115 @@ fn more_threads_need_no_more_memory() {
     }
 }
 
+fn run(s: &mut meshforge::command::Session, c: serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(&s.apply_json(&c.to_string())).unwrap()
+}
+
+/// The same needles in a session, each a little further along x.
+#[test]
+fn a_session_refuses_needles_before_they_are_crossed() {
+    use serde_json::json;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = meshforge::command::Session::new();
+    for c in [
+        json!({"op":"create_primitive","kind":"cube","name":"slab","size":1}),
+        json!({"op":"transform","object":"slab","target":"object","scale":[1,0.0005,0.0005],"pivot":[0,0,0]}),
+        json!({"op":"create_primitive","kind":"cube","name":"n","size":1}),
+        json!({"op":"transform","object":"n","target":"object","scale":[1,1e-8,1e-8],"pivot":[0,0,0]}),
+        json!({"op":"add_modifier","object":"n","modifier":{"type":"array","count":4000,"offset":[1e-5,0,0]}}),
+        json!({"op":"apply_modifier","object":"n","index":0}),
+        json!({"op":"join","objects":["slab","n"]}),
+    ] {
+        let r = run(&mut s, c);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    for c in [
+        json!({"op":"remesh","object":"slab","voxel_size":0.000125}),
+        json!({"op":"add_modifier","object":"slab","modifier":{"type":"remesh","voxel_size":0.000125}}),
+    ] {
+        let (r, used) = peak(|| run(&mut s, c.clone()));
+        println!(
+            "[remesh] session needles, {}: peak {} MiB, {r:.300}",
+            c["op"],
+            used >> 20
+        );
+        assert!(used < 64 << 20, "{c}: {used}");
+        if c["op"] == "remesh" {
+            assert_eq!(r["error"]["code"], "budget_exceeded", "{r}");
+            assert_eq!(r["error"]["field"], "voxel_size", "{r}");
+        } else {
+            let left = s.object("slab").unwrap().evaluated().num_faces();
+            assert_eq!(left, s.object("slab").unwrap().mesh.num_faces(), "{r}");
+        }
+    }
+}
+
+/// One command that makes many live stages grow stops at the first that
+/// takes the session over its limit, and keeps none of them.
+#[test]
+fn growing_live_stages_stop_at_the_limit() {
+    use serde_json::json;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let limits = |n: usize| {
+        let mut s = meshforge::command::Session::new();
+        for i in 0..n {
+            for c in [
+                json!({"op":"create_primitive","kind":"cube","name":format!("o{i}"),"size":0.01}),
+                json!({"op":"set_modifiers","object":format!("o{i}"),"modifiers":[
+                    {"type":"skin","points":[[0,0,0],[1,0,0]],"radius":0.5},
+                    {"type":"remesh","voxel_size":0.0039}]}),
+            ] {
+                let r = run(&mut s, c);
+                assert_eq!(r["ok"], true, "{r}");
+            }
+        }
+        (s, json!({"op":"set_limits","max_faces":16000000}))
+    };
+    let curve = |n: usize| {
+        let mut s = meshforge::command::Session::new();
+        let path = |x: f32| json!([{"points":[[0,0,0],[x,0,0]]}]);
+        let r = run(
+            &mut s,
+            json!({"op":"curve_create","name":"path","splines":path(0.01)}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        for i in 0..n {
+            for c in [
+                json!({"op":"create_primitive","kind":"cube","name":format!("o{i}"),"size":0.2}),
+                json!({"op":"set_modifiers","object":format!("o{i}"),"modifiers":[
+                    {"type":"curve_deform","curve":"path","stretch":true,"bounds":true},
+                    {"type":"remesh","voxel_size":0.01}]}),
+            ] {
+                let r = run(&mut s, c);
+                assert_eq!(r["ok"], true, "{r}");
+            }
+        }
+        (
+            s,
+            json!({"op":"curve_edit","object":"path","splines":path(15.0)}),
+        )
+    };
+    for (name, n, (mut s, c)) in [
+        ("set_limits", 5, limits(5)),
+        ("set_limits", 10, limits(10)),
+        ("curve_edit", 20, curve(20)),
+        ("curve_edit", 100, curve(100)),
+    ] {
+        let was = s.total_faces();
+        let start = CUR.load(Ordering::Relaxed);
+        let (r, used) = peak(|| run(&mut s, c));
+        let kept = CUR.load(Ordering::Relaxed).saturating_sub(start);
+        println!(
+            "[remesh] {name} over {n} live objects: peak {} MiB, kept {kept} B",
+            used >> 20
+        );
+        assert_eq!(r["error"]["limit_kind"], "total", "{r}");
+        assert!(used < 250 << 20, "{name} {n}: {used}");
+        assert!(kept < 1 << 20, "{name} {n}: kept {kept}");
+        assert_eq!(s.total_faces(), was);
+    }
+}
+
 #[test]
 fn a_skin_stays_within_its_estimate() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
