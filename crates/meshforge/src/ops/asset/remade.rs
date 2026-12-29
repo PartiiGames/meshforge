@@ -992,9 +992,9 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.tone_by(fm, |f| {
         let k = f as f32 * 0.618_034;
         if worn[f] {
-            0.9
+            1.0
         } else {
-            0.58 + 0.32 * (k - k.floor())
+            0.56 + 0.26 * (k - k.floor())
         }
     });
     // Lighter on top, darker in the hollows below.
@@ -1006,7 +1006,7 @@ type D3 = [f64; 3];
 
 /// The triangles a good stone has: enough for worn edges, and near its far
 /// version's.
-const DETAIL: std::ops::Range<usize> = 304..326;
+const DETAIL: std::ops::Range<usize> = 304..360;
 const TRIES: usize = 16;
 
 /// Adds the stone about `c` with radius `r`, flat where it stands at the
