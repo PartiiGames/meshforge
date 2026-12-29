@@ -772,7 +772,7 @@ outwards. Every vertex and face gets a new id.
   part that is inside out by itself counts as solid.
 - Holes are closed: seams whose border edges coincide are not holes; every
   other border loop is covered by a fan to its centre, with a warning that
-  counts them. For better covers run `fill_holes` first. A sheet with no
+  counts them. For better covers run `fill` first. A sheet with no
   volume is refused (field `voxel_size`): `solidify` it first.
 - Vertex colours, other vertex and corner layers, skin weights and shape
   keys are interpolated from the nearest source surface; materials, tags and
