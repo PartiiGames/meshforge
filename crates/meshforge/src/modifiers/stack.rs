@@ -2438,6 +2438,7 @@ impl ModifierStack {
     /// the base's face count (remesh, and decimate, which triangulates): such
     /// a stack can outgrow every estimate made from its base, so its owner
     /// sets a [`set_face_limit`](Self::set_face_limit).
+    #[cfg(feature = "command")]
     pub(crate) fn needs_face_limit(&self) -> bool {
         self.entries()
             .iter()
