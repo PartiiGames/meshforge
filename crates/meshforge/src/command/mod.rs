@@ -3585,34 +3585,39 @@ impl Session {
                 let mut stack = self.objects[idx].modifiers.clone();
                 let mut warnings = Vec::new();
                 let mut renumbered = false;
-                let mut res = self.run_edit(tx, op, idx, |m| {
-                    if all {
-                        for st in stack.apply_all(m) {
-                            if let Some(e) = st.error {
-                                warnings.push(format!("{} was skipped: {e}", st.type_name));
-                            }
-                            warnings.extend(st.warnings);
-                        }
-                        renumbered = true;
-                    } else {
-                        if index > 0 {
-                            warnings.push(format!(
-                                "modifier {index} was applied on its own; the {index} modifier(s) before it are not baked in"
-                            ));
-                        }
-                        let out = stack
-                            .apply_entry(m, index)
-                            .map_err(|e| edit_ops::failed("apply_modifier", e))?;
-                        renumbered = out.renumbered;
-                        warnings.extend(out.warnings);
-                    }
-                    Ok(edit_ops::OpOutcome {
-                        keep_normals: true,
-                        ..Default::default()
-                    })
-                })?;
+                self.save_object(tx, &object);
                 let o = self.obj_mut(idx);
+                let before = EditSnapshot::capture(&o.mesh);
+                if all {
+                    for st in stack.apply_all(&mut o.mesh) {
+                        if let Some(e) = st.error {
+                            warnings.push(format!("{} was skipped: {e}", st.type_name));
+                        }
+                        warnings.extend(st.warnings);
+                    }
+                    renumbered = true;
+                } else {
+                    if index > 0 {
+                        warnings.push(format!(
+                            "modifier {index} was applied on its own; the {index} modifier(s) before it are not baked in"
+                        ));
+                    }
+                    let out = stack
+                        .apply_entry(&mut o.mesh, index)
+                        .map_err(|e| edit_ops::failed("apply_modifier", e))?;
+                    renumbered |= out.renumbered;
+                    warnings.extend(out.warnings);
+                }
+                // The baked entries go before the reply reads the object:
+                // its stats evaluate the stack, so they would be evaluated
+                // a second time.
                 *o.modifiers.entries_mut() = stack.entries().to_vec();
+                let outcome = edit_ops::OpOutcome {
+                    keep_normals: true,
+                    ..Default::default()
+                };
+                let mut res = self.finish_edit(op, idx, before, tags::TagRule::Inherit, outcome)?;
+                let o = self.obj_mut(idx);
                 if renumbered {
                     o.selection = Selection::empty();
                     res.renumbered = true;
