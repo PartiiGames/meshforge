@@ -428,20 +428,29 @@ class TextureCache {
   image(file) {
     let im = this.images.get(file.key);
     if (!im) {
-      im = { key: file.key, name: file.name, users: 0, source: null, error: null };
-      im.done = decodeImage(file).then(
-        (bitmap) => {
-          im.source = new this.THREE.Source(bitmap);
-          im.source.needsUpdate = true;
-        },
-        (e) => {
-          im.error = e;
-          console.warn(`meshforge: could not load the image "${file.name}" (${file.mimeType}): ${e?.message ?? e}`);
-        },
-      );
+      im = { key: file.key, name: file.name, users: 0, source: null, error: null, loading: false };
       this.images.set(file.key, im);
+      this.load(im, file);
     }
     return im;
+  }
+
+  /** Decodes `file` into `im`. A later try keeps the last error until it succeeds, and warns no second time. */
+  load(im, file) {
+    im.loading = true;
+    im.done = decodeImage(file).then(
+      (bitmap) => {
+        im.source = new this.THREE.Source(bitmap);
+        im.source.needsUpdate = true;
+        im.error = null;
+        im.loading = false;
+      },
+      (e) => {
+        if (!im.error) console.warn(`meshforge: could not load the image "${file.name}" (${file.mimeType}): ${e?.message ?? e}`);
+        im.error = e;
+        im.loading = false;
+      },
+    );
   }
 
   /** One more user of the texture `info` (a glTF textureInfo) of `data` names. */
@@ -463,6 +472,9 @@ class TextureCache {
       this.textures.set(key, entry);
       this.collected.register(texture, entry, entry);
     }
+    // A file at a uri may be there by now; bytes that cannot be read never can.
+    const im = entry.image;
+    if (im.error && !im.loading && !file.bytes) this.load(im, file);
     entry.users++;
     return { entry, texture };
   }
@@ -632,7 +644,7 @@ function makeMaterial(THREE, data, m, options, old) {
     return state;
   };
   usesOf.set(mat, uses);
-  const pending = uses.filter((u) => !u.entry.image.source && !u.entry.image.error);
+  const pending = uses.filter((u) => u.entry.image.loading);
   if (!pending.length) return { mat, state: settle() };
   const before = usesOf.get(old) ?? [];
   for (const u of uses) {
@@ -647,8 +659,9 @@ function makeMaterial(THREE, data, m, options, old) {
   }
   // A texture without its picture yet draws as clear black, so a cut-out or
   // blended material does not show; clones of it get the picture as well.
+  // One that failed before shows its plain colour while it is tried again.
   const base = uses.find((u) => u.props[0] === 'map');
-  if (base && !base.shown && (load(base) || p.alphaTest > 0 || p.transparent)) show(base, base.texture);
+  if (base && !base.shown && !base.entry.image.error && (load(base) || p.alphaTest > 0 || p.transparent)) show(base, base.texture);
   const ready = Promise.all(pending.map((u) => u.entry.image.done)).then(() => {
     const state = settle();
     mat.needsUpdate = true;

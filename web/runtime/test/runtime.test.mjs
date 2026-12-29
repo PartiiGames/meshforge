@@ -388,6 +388,77 @@ test('toThree: textures are decoded once, shared, kept on refresh and disposed w
   }
 });
 
+test('toThree: an image at a uri that failed to load is tried again on the next call', async () => {
+  const dec = fakeDecoder();
+  const { fetch } = globalThis;
+  const { warn } = console;
+  const warned = [];
+  console.warn = (t) => warned.push(t);
+  let up = false;
+  const asked = [];
+  globalThis.fetch = async (uri) => {
+    asked.push(uri);
+    return up ? { ok: true, blob: async () => new Blob(['pic']) } : { ok: false, status: 503 };
+  };
+  try {
+    const THREE = mockThree();
+    const cache = _textureCache(THREE);
+    const s = texturedBox();
+    const data = () => {
+      const d = s.meshData('box');
+      const { name, mimeType } = d.images[0];
+      return { ...d, images: [{ key: 'uri:pic.png', name, mimeType, uri: 'pic.png' }] };
+    };
+    const a = meshforge.toThree(THREE, data());
+    const first = await meshforge.texturesReady(a);
+    assert.equal(first.loaded, 0);
+    assert.deepEqual(first.failed.map((f) => [f.image, f.error.message]), Array(3).fill(['pic', 'pic.png: HTTP 503']));
+    assert.equal(a.material[0].map, null, 'plain colours');
+    assert.equal(asked.length, 1, 'one try for three slots');
+
+    // Still down: tried once more, without a second warning or a gap in what shows.
+    meshforge.toThree(THREE, data(), { mesh: a });
+    assert.ok(!a.material[0].map, 'the plain colour stays while it is tried');
+    assert.equal((await meshforge.texturesReady(a)).failed.length, 3);
+    assert.equal(asked.length, 2);
+    assert.equal(warned.length, 1);
+
+    // Up again. A second mesh made meanwhile shares the try.
+    up = true;
+    meshforge.toThree(THREE, data(), { mesh: a });
+    const b = meshforge.toThree(THREE, data());
+    const ready = [a, b].map((m) => meshforge.texturesReady(m));
+    await new Promise((r) => setImmediate(r)); // fetched
+    await dec.go();
+    assert.equal(asked.length, 3);
+    for (const r of ready) assert.deepEqual(await r, { loaded: 3, failed: [] });
+    assert.ok(a.material[0].map.source && a.material[0].map === b.material[0].map);
+    assert.equal(a.material[0].map.version, 1);
+
+    // Loaded: no more tries. Nothing is kept in the end.
+    meshforge.toThree(THREE, data(), { mesh: a });
+    assert.deepEqual(await meshforge.texturesReady(a), { loaded: 3, failed: [] });
+    assert.equal(asked.length, 3);
+    for (const m of [a, b]) m.material[0].dispose();
+    assert.equal(cache.textures.size + cache.images.size, 0);
+
+    // A broken file inside the model stays broken: it is not decoded again.
+    dec.broken = true;
+    const c = meshforge.toThree(THREE, s.meshData('box'));
+    await dec.go();
+    assert.equal((await meshforge.texturesReady(c)).failed.length, 3);
+    const calls = dec.calls;
+    meshforge.toThree(THREE, s.meshData('box'), { mesh: c });
+    assert.equal((await meshforge.texturesReady(c)).failed.length, 3);
+    assert.equal(dec.calls, calls);
+    s.free();
+  } finally {
+    dec.off();
+    globalThis.fetch = fetch;
+    console.warn = warn;
+  }
+});
+
 test('toThree: refresh while decoding, a freed session, two sessions with one image', async () => {
   const dec = fakeDecoder();
   try {

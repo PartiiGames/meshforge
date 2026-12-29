@@ -102,6 +102,10 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Browser runtime: `toThree` tries an image at a URL again if it failed to
+  load before. Until now it stayed plain while any mesh used it. The first
+  failure is still the only one written to the console, and `texturesReady`
+  reports each.
 - `meshforge make --agent` under a limit on address space (`ulimit -v`) could
   still end in SIGSEGV without a reply, when the main thread's stack had no
   room to grow. The work now runs on a stack of its own that is set aside
