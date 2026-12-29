@@ -306,6 +306,8 @@ impl Session {
             return;
         }
         let before = Self::host_faces(host);
+        // Not bound until the end: a stop half way must not pass for done.
+        host.modifiers.set_bind_stamp(0);
         let mut accepted: Vec<(&str, (u64, u64))> = Vec::new();
         for (name, c) in names.iter().copied().zip(cands) {
             let (j, stamp) = match c {

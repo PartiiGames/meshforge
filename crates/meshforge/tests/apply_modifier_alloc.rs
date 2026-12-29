@@ -137,6 +137,13 @@ fn case(ty: &str) -> Option<(&'static [&'static str], &'static str, [f64; 2])> {
             r#"{"type":"wave","height":0.1,"width":0.5,"time":10}"#,
             [4.0, 4.0],
         ),
+        "remesh" => (&[], r#"{"type":"remesh","voxel_size":0.05}"#, [99.0, 99.0]),
+        "decimate" => (&[], r#"{"type":"decimate","ratio":0.5}"#, [99.0, 99.0]),
+        "skin" => (
+            &[],
+            r#"{"type":"skin","points":[[0,0,0],[1,0,0],[1,1,0]],"radius":0.2}"#,
+            [99.0, 99.0],
+        ),
         _ => return None,
     })
 }
@@ -159,7 +166,9 @@ fn every_type_takes_memory_in_proportion_to_its_result() {
         let ty = spec.ty;
         let (setup, modifier, limits) = case(ty)
             .unwrap_or_else(|| panic!("no case for modifier type '{ty}': add one to `case`"));
-        if ty == "boolean" && !cfg!(feature = "boolean") {
+        if ty == "boolean" && !cfg!(feature = "boolean")
+            || ty == "decimate" && !cfg!(feature = "decimate")
+        {
             continue;
         }
         for (how, limit) in [r#""index":0"#, r#""all":true"#].into_iter().zip(limits) {

@@ -546,13 +546,19 @@ fn live_stages_count_in_the_session_total() {
 
 /// Everything a refused command must leave as it was.
 #[allow(clippy::type_complexity)]
-fn state(s: &Session) -> (Vec<(String, crate::Mesh, Value)>, Value, [usize; 5]) {
+fn state(
+    s: &Session,
+) -> (
+    Vec<(String, crate::Mesh, crate::Mesh, Value)>,
+    Value,
+    [usize; 5],
+) {
     let objects = s
         .objects
         .iter()
         .map(|o| {
             let m = serde_json::to_value(o.modifiers.entries()).unwrap();
-            (o.name.clone(), o.mesh.clone(), m)
+            (o.name.clone(), o.mesh.clone(), (*o.evaluated()).clone(), m)
         })
         .collect();
     let rest = json!([
@@ -570,6 +576,198 @@ fn state(s: &Session) -> (Vec<(String, crate::Mesh, Value)>, Value, [usize; 5]) 
         s.checkpoints.len(),
     ];
     (objects, rest, n)
+}
+
+/// `c` goes over the session total, and leaves everything as it was, the
+/// evaluated meshes too.
+fn refused(s: &mut Session, c: Value) {
+    let was = state(s);
+    let r = run(s, c.clone());
+    assert_eq!(r["error"]["code"], "budget_exceeded", "{c}: {r}");
+    assert_eq!(r["error"]["limit_kind"], "total", "{c}: {r}");
+    assert!(state(s) == was, "{c} left something behind");
+    assert_eq!(s.total_faces(), held(s), "{c}");
+}
+
+/// A host that reads the curve `p` and then the live object `l`. A command
+/// that changes both stops at `l`, when the host has `p` already.
+fn host_of_two(live: Value) -> Session {
+    let mut s = Session::new();
+    for c in [
+        json!({"op":"curve_create","name":"p","splines":[{"points":[[0,0,0],[0.4,0.1,0]]}]}),
+        json!({"op":"create_primitive","kind":"cube","name":"l","size":0.2}),
+        json!({"op":"set_modifiers","object":"l","modifiers":live}),
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"h","radius":0.1}),
+        json!({"op":"set_modifiers","object":"h","modifiers":[
+            {"type":"curve_deform","curve":"p","stretch":true,"bounds":true},
+            {"type":"shrinkwrap","target":"l"}]}),
+    ] {
+        ok(&mut s, c);
+    }
+    s
+}
+
+fn path(to: [f32; 3]) -> Value {
+    json!({"op":"curve_edit","object":"p","splines":[{"points":[[0,0,0],to]}]})
+}
+
+fn total_limit(s: &mut Session, n: u64) {
+    ok(s, json!({"op":"set_limits","max_total_faces":n}));
+}
+
+#[test]
+fn operands_are_put_back_after_a_refused_curve_edit() {
+    let mut s = host_of_two(json!([
+        {"type":"curve_deform","curve":"p","stretch":true,"bounds":true},
+        {"type":"remesh","voxel_size":0.05}]));
+    let n = s.total_faces();
+    total_limit(&mut s, n + 500);
+    refused(&mut s, path([3.0, 1.0, 0.0]));
+}
+
+/// `p` and `l` change, and a step back changes both again.
+fn two_edits(s: &mut Session, to: [f32; 3], scale: f32) {
+    ok(s, path(to));
+    ok(
+        s,
+        json!({"op":"transform","object":"l","target":"object","scale":scale}),
+    );
+}
+
+#[test]
+fn operands_are_put_back_after_a_refused_restore() {
+    let mut s = host_of_two(json!([{"type":"remesh","voxel_size":0.02}]));
+    ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+    two_edits(&mut s, [1.0, 1.0, 0.0], 0.3);
+    let n = s.total_faces();
+    total_limit(&mut s, n + 100);
+    refused(&mut s, json!({"op":"restore","name":"cp"}));
+}
+
+#[test]
+fn operands_are_put_back_after_a_refused_undo() {
+    let mut s = host_of_two(json!([{"type":"remesh","voxel_size":0.02}]));
+    two_edits(&mut s, [1.0, 1.0, 0.0], 0.3);
+    let n = s.total_faces();
+    total_limit(&mut s, n + 100);
+    refused(&mut s, json!({"op":"undo","steps":2}));
+}
+
+#[test]
+fn operands_are_put_back_after_a_refused_redo() {
+    let mut s = host_of_two(json!([{"type":"remesh","voxel_size":0.02}]));
+    two_edits(&mut s, [1.0, 1.0, 0.0], 3.0);
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    let n = s.total_faces();
+    total_limit(&mut s, n + 100);
+    refused(&mut s, json!({"op":"redo","steps":2}));
+}
+
+/// Two bars whose remesh is over `max_faces` and skipped: raising it is
+/// refused at the second, when the host has the first already.
+#[test]
+fn operands_are_put_back_after_refused_limits() {
+    let mut s = Session::new();
+    s.set_max_faces(2800);
+    s.set_max_total_faces(6000);
+    for (n, y) in [("a", 1.0), ("b", 0.0)] {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":n,"size":0.01}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"set_modifiers","object":n,"modifiers":[
+                {"type":"skin","points":[[0,0,0],[1,y,0]],"radius":0.5},
+                {"type":"remesh","voxel_size":0.04}]}),
+        );
+    }
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"h","radius":0.2}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"h","modifiers":[
+            {"type":"shrinkwrap","target":"a","mode":"nearest_vertex"},
+            {"type":"shrinkwrap","target":"b"}]}),
+    );
+    refused(&mut s, json!({"op":"set_limits","max_faces":16000000}));
+}
+
+/// Limits go back whatever refuses them: here a stage that the higher
+/// `max_faces` lets run puts copies out of the coordinate range.
+#[test]
+fn limits_go_back_when_the_coordinates_are_refused() {
+    let mut s = Session::new();
+    s.set_max_faces(2800);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":0.01}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"a","modifiers":[
+            {"type":"skin","points":[[0,0,0],[1,0,0]],"radius":0.5},
+            {"type":"remesh","voxel_size":0.05},
+            {"type":"array","count":3,"offset":[6e8,0,0]}]}),
+    );
+    let was = state(&s);
+    let r = run(
+        &mut s,
+        json!({"op":"set_limits","max_faces":16000000,"default_reply":"brief"}),
+    );
+    assert_eq!(r["error"]["field"], "result", "{r}");
+    assert!(state(&s) == was);
+}
+
+/// `apply_modifier` of a middle entry replies with the live stages left on
+/// the object; refused, it changes nothing.
+#[test]
+fn applying_a_middle_entry_counts_the_live_stages_left() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":0.2}),
+    );
+    // The remesh sees a cube four times as large once the scale is baked.
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"a","modifiers":[
+            {"type":"remesh","voxel_size":0.05},
+            {"type":"transform","scale":[4,4,4]},
+            {"type":"transform","scale":[0.25,0.25,0.25]}]}),
+    );
+    let apply = json!({"op":"apply_modifier","object":"a","index":1});
+    total_limit(&mut s, 1000);
+    refused(&mut s, apply.clone());
+    total_limit(&mut s, 100_000);
+    let r = ok(&mut s, apply);
+    assert_eq!(s.object("a").unwrap().modifiers.len(), 2);
+    assert_eq!(r["modifiers"]["evaluated"]["faces"], held(&s), "{r}");
+    assert!(held(&s) > 1000);
+}
+
+/// The stage limit belongs to live stacks: it goes with the last live entry.
+#[test]
+fn applying_the_last_live_entry_clears_the_stage_limit() {
+    let mut s = Session::new();
+    for c in [
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":0.2}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[
+            {"type":"remesh","voxel_size":0.05},
+            {"type":"array","count":2,"offset":[1,0,0]}]}),
+    ] {
+        ok(&mut s, c);
+    }
+    assert!(s.object("a").unwrap().modifiers.face_limit().is_some());
+    ok(
+        &mut s,
+        json!({"op":"apply_modifier","object":"a","index":0}),
+    );
+    let o = s.object("a").unwrap();
+    assert_eq!((o.modifiers.len(), o.modifiers.face_limit()), (1, None));
+    assert_eq!(s.total_faces(), held(&s));
 }
 
 /// Each command that can make live stages grow is taken back whole.
@@ -597,14 +795,6 @@ fn a_command_refused_for_its_live_stages_changes_nothing() {
     ] {
         ok(&mut s, c);
     }
-    let refused = |s: &mut Session, c: Value| {
-        let was = state(s);
-        let r = run(s, c.clone());
-        assert_eq!(r["error"]["code"], "budget_exceeded", "{c}: {r}");
-        assert_eq!(r["error"]["limit_kind"], "total", "{c}: {r}");
-        assert!(state(s) == was, "{c} left something behind");
-        assert_eq!(s.total_faces(), held(s), "{c}");
-    };
     for c in [
         json!({"op":"add_modifier","object":"b","modifier":fine}),
         json!({"op":"set_modifiers","object":"b","modifiers":[fine]}),

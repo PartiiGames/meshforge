@@ -1331,7 +1331,7 @@ impl Session {
                 self.check_hair_operands(&cmd)?;
                 self.moves.clear();
                 self.left_out.clear();
-                // Not in the undo history, so kept here for `check_live`.
+                // Not in the undo history, so kept here.
                 let (opts, images) = (self.opts, self.images.len());
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
@@ -1372,11 +1372,7 @@ impl Session {
                     }
                     r.warnings.extend(b.warnings);
                     // Before anything else reads every evaluated stack.
-                    if let Err(e) = self.check_live(op, b.over) {
-                        self.opts = opts;
-                        self.images.truncate(images);
-                        return Err(e);
-                    }
+                    self.check_live(op, b.over)?;
                     if self.live.is_some() && r.limits.is_some() {
                         r.limits = Some(self.limits());
                     }
@@ -1410,6 +1406,8 @@ impl Session {
                     }
                     Err(e) => {
                         self.live = None;
+                        self.opts = opts;
+                        self.images.truncate(images);
                         for item in tx.into_iter().rev() {
                             self.swap(item);
                         }
