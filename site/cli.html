@@ -256,7 +256,10 @@ or by a development build before 0.7.0. <code>log_070</code> says the same of 0.
 <code>import_gltf</code> mixed up the names of nodes that share a mesh: its commands keep
 the names they gave, so that later ones find their objects. An <code>animal</code> of
 those files keeps its look too: one logged without a <code>version</code> is version 1 there,
-the same animal to the bit, and a new one is logged with its <code>version</code>. A session
+the same animal to the bit, and a new one is logged with its <code>version</code>. The
+props that look different since 0.8.0 (<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>,
+<code>sword</code>, <code>axe</code>, <code>rock</code>, <code>lantern</code>) keep their look of 0.7.0 there, with its faces and
+materials; one you add to such a file is today's. A session
 you go on with keeps each command's own rules.</p>
 <p>A file without <code>log_070</code> is format 1, and all its commands count as 0.7.0's or
 older. The other way round is not promised: an older meshforge may not open a
@@ -530,7 +533,7 @@ smallest and largest <code>length</code> and all ends of its other sliders toget
 also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:</p>
 <ul>
-<li>a fence of more than 23 <code>panels</code>, a potion bottle of more than 97
+<li>a fence of more than 23 <code>panels</code>, a potion bottle of more than 89
 <code>segments</code> and a shield of more than 122: over the triangle budget;</li>
 <li>a tree made into a cube of 1 km or more: its far version loses its shape
 when simplified.</li>

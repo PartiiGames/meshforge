@@ -4553,6 +4553,33 @@ mod tests {
         assert!(outline > FAR_LOOK.0, "palm: {outline:.3} {colour:.1}");
     }
 
+    /// A file `make` wrote passes `meshforge check` too, whose tolerance for a
+    /// gap is a third of what `make` allows in a far version.
+    #[test]
+    fn far_versions_pass_check() {
+        let mut cases: Vec<Value> = AssetKind::ALL
+            .iter()
+            .map(|k| json!({"kind": k.name()}))
+            .collect();
+        for size in [
+            [0.6, 0.36, 0.2],
+            [0.2, 0.36, 0.6],
+            [0.1, 0.9, 0.1],
+            [0.5, 0.15, 0.5],
+            [2.0, 3.6, 2.0],
+        ] {
+            cases.push(json!({"kind":"lantern","size":size}));
+        }
+        all_pass(&cases, |recipe, out| {
+            let (r, m) = made(recipe.clone()).unwrap();
+            let len = m.far_glb.len() as u64;
+            let e = check::examine(&m.far_glb, len, "far", &r.budget, None).unwrap();
+            for id in failed(&e.reply) {
+                out.push(format!("{recipe}: {id}: {}", words_of(&e.reply, &id)));
+            }
+        });
+    }
+
     /// (lowest y, signed volume times six) of a model.
     fn lowest_and_volume(glb: &[u8]) -> (f32, f64) {
         let s = import(glb, "m").unwrap();

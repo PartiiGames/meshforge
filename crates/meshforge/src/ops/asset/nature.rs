@@ -192,7 +192,7 @@ fn cone(b: &mut Builder, rng: &mut Rng, r: f32, y0: f32, y1: f32, n: u32, turn: 
     b.solid(&pts, &refs);
 }
 
-fn seed_of(p: &AssetParams) -> u32 {
+pub(super) fn seed_of(p: &AssetParams) -> u32 {
     p.seed.unwrap_or(0)
 }
 
@@ -931,11 +931,8 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
     bark_to
 }
 
-/// Rock: `pieces` chiselled stones (a big one and smaller ones beside it),
-/// flattened where they meet the ground, scaled to fill the size. Tags:
-/// `rocks`.
-pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
-    let size = size_of(AssetKind::Rock, p);
+/// How many stones a rock has.
+pub(super) fn pieces_of(p: &AssetParams) -> Result<u32, ShapeError> {
     let n = p.pieces.unwrap_or(1);
     if !(1..=6).contains(&n) {
         return Err(err(
@@ -945,6 +942,15 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             "1 for a boulder, 3-5 for a rock pile",
         ));
     }
+    Ok(n)
+}
+
+/// Rock: `pieces` chiselled stones (a big one and smaller ones beside it),
+/// flattened where they meet the ground, scaled to fill the size. Tags:
+/// `rocks`.
+pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let size = size_of(AssetKind::Rock, p);
+    let n = pieces_of(p)?;
     let mut rng = Rng::new(seed_of(p), 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], STONE);
@@ -969,7 +975,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
 /// A stone about `c`: a sphere cut by random planes (broad flat faces with
 /// clear edges between them), slightly rough; points below `floor` are
 /// lifted onto it.
-fn stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32) {
+pub(super) fn stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32) {
     let (v, f) = icosphere(2);
     let mut cuts: Vec<(P3, f32)> = Vec::new();
     for i in 0..13 {

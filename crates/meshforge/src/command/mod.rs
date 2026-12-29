@@ -1097,7 +1097,9 @@ impl Session {
     ///   other's names;
     /// * with or without one, a name that it changes or makes up can take
     ///   that of a later node;
-    /// * `animal` without a `version` is version 1, the look of 0.7.0.
+    /// * `animal` without a `version` is version 1, the look of 0.7.0;
+    /// * `asset` builds the staircase, bridge, potion bottle, sword, axe, rock
+    ///   and lantern of 0.7.0 (the other kinds have not changed).
     ///
     /// 0.6.0 had only the second: its import was flat, and every node with a
     /// mesh kept its name. With both on, 0.6.0's rules hold.

@@ -207,7 +207,10 @@ or by a development build before 0.7.0. `log_070` says the same of 0.7.0, whose
 `import_gltf` mixed up the names of nodes that share a mesh: its commands keep
 the names they gave, so that later ones find their objects. An `animal` of
 those files keeps its look too: one logged without a `version` is version 1 there,
-the same animal to the bit, and a new one is logged with its `version`. A session
+the same animal to the bit, and a new one is logged with its `version`. The
+props that look different since 0.8.0 (`staircase`, `bridge`, `potion_bottle`,
+`sword`, `axe`, `rock`, `lantern`) keep their look of 0.7.0 there, with its faces and
+materials; one you add to such a file is today's. A session
 you go on with keeps each command's own rules.
 
 A file without `log_070` is format 1, and all its commands count as 0.7.0's or
@@ -513,7 +516,7 @@ smallest and largest `length` and all ends of its other sliders together.) For t
 also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:
 
-* a fence of more than 23 `panels`, a potion bottle of more than 97
+* a fence of more than 23 `panels`, a potion bottle of more than 89
   `segments` and a shield of more than 122: over the triangle budget;
 * a tree made into a cube of 1 km or more: its far version loses its shape
   when simplified.

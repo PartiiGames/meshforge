@@ -29,6 +29,7 @@ mod items;
 mod nature;
 mod outdoor;
 mod props;
+mod remade;
 #[cfg(feature = "replay-060")]
 pub(crate) mod v060;
 
@@ -503,6 +504,19 @@ pub(crate) fn size_of(kind: AssetKind, p: &AssetParams) -> [f32; 3] {
 
 /// Builds an asset.
 pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
+    build::<false>(kind, p)
+}
+
+/// [`asset`] with the looks of meshforge 0.7.0, for commands that 0.7.0 ran
+/// (session files). Not part of the API.
+#[doc(hidden)]
+pub fn asset_070(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
+    build::<true>(kind, p)
+}
+
+/// Builds `kind`, in its look of 0.7.0 if `OLD`. (A constant, so that a program
+/// without [`asset_070`] has none of the old looks in it.)
+fn build<const OLD: bool>(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError> {
     check_common(kind, p)?;
     let mut b = Builder::default();
     let size = size_of(kind, p);
@@ -525,17 +539,24 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
         AssetKind::House => buildings::house(&mut b, p)?,
         AssetKind::Fence => outdoor::fence(&mut b, p)?,
         AssetKind::LampPost => outdoor::lamp_post(&mut b, p)?,
-        AssetKind::Staircase => outdoor::staircase(&mut b, p)?,
-        AssetKind::Bridge => outdoor::bridge(&mut b, p)?,
-        AssetKind::PotionBottle => items::potion_bottle(&mut b, p)?,
-        AssetKind::Sword => items::sword(&mut b, p)?,
-        AssetKind::Axe => items::axe(&mut b, p)?,
+        AssetKind::Staircase if OLD => outdoor::staircase(&mut b, p)?,
+        AssetKind::Staircase => remade::staircase(&mut b, p)?,
+        AssetKind::Bridge if OLD => outdoor::bridge(&mut b, p)?,
+        AssetKind::Bridge => remade::bridge(&mut b, p)?,
+        AssetKind::PotionBottle if OLD => items::potion_bottle(&mut b, p)?,
+        AssetKind::PotionBottle => remade::potion_bottle(&mut b, p)?,
+        AssetKind::Sword if OLD => items::sword(&mut b, p)?,
+        AssetKind::Sword => remade::sword(&mut b, p)?,
+        AssetKind::Axe if OLD => items::axe(&mut b, p)?,
+        AssetKind::Axe => remade::axe(&mut b, p)?,
         AssetKind::Shield => items::shield(&mut b, p)?,
         AssetKind::Stool => furniture::stool(&mut b, p)?,
         AssetKind::Tree => nature::tree(&mut b, p)?,
-        AssetKind::Rock => nature::rock(&mut b, p)?,
+        AssetKind::Rock if OLD => nature::rock(&mut b, p)?,
+        AssetKind::Rock => remade::rock(&mut b, p)?,
         AssetKind::TreasureChest => containers::treasure_chest(&mut b, p)?,
-        AssetKind::Lantern => props::lantern(&mut b, p)?,
+        AssetKind::Lantern if OLD => props::lantern(&mut b, p)?,
+        AssetKind::Lantern => remade::lantern(&mut b, p)?,
         AssetKind::Boat => props::boat(&mut b, p)?,
         AssetKind::MarketStall => props::market_stall(&mut b, p)?,
         AssetKind::Well => props::well(&mut b, p)?,
