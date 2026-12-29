@@ -739,7 +739,7 @@ fn guard(b: &mut Builder, [hx, hz]: [f32; 2], yg: f32, gh: f32) {
 /// An axe head from the eye to the edge: share of the way, thickness, and
 /// the tone up to the next.
 const HEAD: [[f32; 3]; 21] = [
-    [0.0, 0.8, 0.62],
+    [0.0, 0.8, 0.42],
     // A groove sets the poll off, another the eye.
     [0.03, 1.0, 0.16],
     [0.038, 0.86, 0.13],
@@ -818,7 +818,7 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
             0.3 + 0.7 * HEAD[j][2]
         }
         (j, i) if (8..=12).contains(&j) => {
-            HEAD[j][2] * (1.0 + 0.16 * mark(j + 5, i.min(2 * rows - i)))
+            HEAD[j][2] * (1.0 + 0.07 * mark(j + 5, i.min(2 * rows - i)))
         }
         (j, _) => HEAD[j][2],
     });
@@ -899,12 +899,11 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     // Steel straps down both sides of the handle, riveted through.
     b.part(&["head"], wedge);
     let f0 = b.face_mark();
-    let xs = if double { xh } else { xh - 0.05 * t };
     for s in [-1.0f32, 1.0] {
         box_at(
             b,
-            [xs, h - 1.4 * he, 0.78 * s * hzh],
-            [0.2 * t, 0.4 * he, 0.2 * hzh],
+            [xh, h - 1.4 * he, 0.78 * s * hzh],
+            [0.28 * t, 0.4 * he, 0.2 * hzh],
         );
     }
     b.tone_since(f0, 0.4);
@@ -920,7 +919,7 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         b.lathe(&pin, 12, false, 0.0, 0.0, 1.0, 1.0);
         b.map_from(m, |q| [x + q[0], y - q[2], q[1]]);
     };
-    pin(b, xs, h - 1.62 * he, 0.1 * t, 1.08 * hzh);
+    pin(b, xh, h - 1.62 * he, 0.1 * t, 1.08 * hzh);
     // Level by the eye, where it reaches down the handle, flaring to `hb`
     // high at the edge.
     let y = |u: f32| {
@@ -1060,21 +1059,32 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
 pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = size_of(AssetKind::Rock, p);
     let n = super::nature::pieces_of(p)?;
-    let idea = seed_of(p) / 100;
     let mut rng = Rng::new(seed_of(p) % 100, 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
-    b.part(&["rocks"], ROCK);
-    boulder(b, &mut rng, [0.0; 2], 1.0, idea);
+    b.part(
+        &["rocks"],
+        if seed_of(p) >= 100 {
+            AssetMaterial {
+                name: "rock_b",
+                ..ROCK
+            }
+        } else {
+            ROCK
+        },
+    );
+    // Per face: its stone's joint, for the UVs.
+    let mut joints = boulder(b, &mut rng, [0.0; 2], 1.0);
     let turn = rng.range(0.0, TAU);
     for i in 1..n {
         let a = turn + TAU * (i - 1) as f32 / (n - 1) as f32 + rng.range(-0.4, 0.4);
         let r = rng.range(0.26, 0.5);
         let d = 0.92 + 0.6 * r;
         let (s, co) = sincos(a);
-        boulder(b, &mut rng, [d * s, d * co], r, idea);
+        let more = boulder(b, &mut rng, [d * s, d * co], r);
+        joints.extend(more.iter().map(|j| 64 * i as usize + j));
     }
     b.fill_box_since(vm, fm, size);
-    b.facet_uvs(fm..b.face_mark());
+    b.plane_uvs(fm, &joints);
     // Lighter on top, darker towards the ground.
     b.shade_since(vm, |q| 0.62 + 0.38 * (q[1] / size[1]).sqrt());
     Ok(())

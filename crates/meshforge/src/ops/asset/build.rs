@@ -1094,6 +1094,36 @@ impl Builder {
         }
     }
 
+    /// Flat UVs (metres) for the faces since `mark`: those of one `group` are
+    /// projected on one plane, which looks the way they do on the whole.
+    pub(crate) fn plane_uvs(&mut self, mark: usize, group: &[usize]) {
+        let mut sum = vec![[0.0f32; 3]; group.iter().max().map_or(0, |g| g + 1)];
+        for (f, &g) in self.faces[mark..].iter().zip(group) {
+            let o = self.pos[f[0] as usize];
+            let pts: Vec<P3> = f
+                .iter()
+                .map(|&i| sub(self.pos[i as usize], o))
+                .collect();
+            let n = newell(&pts);
+            sum[g] = [0, 1, 2].map(|k| sum[g][k] + n[k]);
+        }
+        for (f, &g) in (mark..self.faces.len()).zip(group) {
+            let n = norm(sum[g]);
+            let level = if n[1].abs() > 0.9 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let u = norm(cross(level, n));
+            let v = cross(n, u);
+            self.uvs[f] = self.faces[f]
+                .iter()
+                .map(|&i| self.pos[i as usize])
+                .map(|p| [dot(p, u), -dot(p, v)])
+                .collect();
+        }
+    }
+
     /// Builds the mesh, turned by `rotate_deg` about +Y and moved by
     /// `center`.
     pub(crate) fn finish(mut self, rotate_deg: f32, center: P3) -> AssetOutput {

@@ -15,7 +15,7 @@ type P3 = [f32; 3];
 
 /// Height of the point all blocks hold above the ground (a stone is about 1
 /// in radius and 1.2 high).
-const EYE: f32 = 0.3;
+const EYE: f32 = 0.2;
 
 /// The sides of the blocks, seen from the point they hold: `n . p <= w`.
 struct Stone {
@@ -40,72 +40,47 @@ fn unit(yaw: f32, up: f32) -> P3 {
 }
 
 impl Stone {
-    /// Blocks of rock grown together: one tall, others leaning on it.
-    fn fused(rng: &mut Rng, small: bool) -> Vec<Vec<(P3, f32)>> {
-        let turn = rng.range(0.0, TAU);
-        let mut blocks = Vec::new();
-        for k in 0..if small { 2 } else { 3 } {
-            let (size, top, out) = match k {
-                0 => (rng.range(0.74, 0.82), rng.range(0.8, 0.9), 0.14),
-                1 => (rng.range(0.6, 0.7), rng.range(0.42, 0.56), 0.36),
-                _ => (rng.range(0.5, 0.62), rng.range(0.12, 0.28), 0.44),
-            };
-            let away = turn + [PI, 0.0, 1.9][k] + rng.range(-0.4, 0.4);
-            let (s, c) = sincos(away);
-            let o = [out * s, 0.0, out * c];
-            let mut sides: Vec<(P3, f32)> = Vec::new();
-            let yaw = rng.range(0.0, TAU);
-            for i in 0..6 {
-                let a = yaw + TAU * (i as f32 + rng.range(-0.28, 0.28)) / 6.0;
-                sides.push((unit(a, rng.range(0.06, 0.34)), size * rng.range(0.84, 1.06)));
-            }
-            // The top slopes, mostly away from the stone's middle.
-            let lean = rng.range(0.12, 0.34);
-            sides.push((unit(away + rng.range(-0.9, 0.9), 0.5 * PI - lean), top));
-            for _ in 0..4 {
-                let n = unit(rng.range(0.0, TAU), rng.range(0.6, 1.05));
-                let (s, c) = (n[1], (1.0 - n[1] * n[1]).sqrt());
-                sides.push((n, (s * top + c * size) * rng.range(0.74, 0.88)));
-            }
-            for (n, w) in &mut sides {
-                *w = (*w + dot(*n, o)).max(0.16);
-            }
-            blocks.push(sides);
-        }
-        blocks
-    }
-
-    /// Bedded rock: layers whose broken sides step back going up.
-    fn bedded(rng: &mut Rng, small: bool) -> Vec<Vec<(P3, f32)>> {
-        let bed = unit(rng.range(0.0, TAU), 0.5 * PI - rng.range(0.1, 0.22));
+    /// Layers of rock on a tilted bed, broken off along the same joints: each
+    /// is a convex block, and going up some sides step back.
+    fn new(rng: &mut Rng, small: bool) -> Stone {
+        let lean = rng.range(0.0, TAU);
+        let bed = unit(lean, 0.5 * PI - rng.range(0.08, 0.2));
         let yaw = rng.range(0.0, TAU);
-        let mut sides: Vec<(P3, f32)> = (0..7)
-            .map(|i| {
-                let a = yaw + TAU * (i as f32 + rng.range(-0.3, 0.3)) / 7.0;
-                (unit(a, rng.range(0.03, 0.2)), rng.range(0.8, 1.0))
-            })
-            .collect();
+        // The joints, and how often a layer steps back from each.
+        let mut sides: Vec<(P3, f32)> = Vec::new();
+        let mut steps = Vec::new();
+        for i in 0..7 {
+            let a = yaw + TAU * (i as f32 + rng.range(-0.3, 0.3)) / 7.0;
+            sides.push((unit(a, rng.range(0.04, 0.24)), rng.range(0.78, 1.0)));
+            steps.push([0.12, 0.45, 0.8][(rng.unit() * 3.0) as usize]);
+        }
         let layers = if small { 3 } else { 5 };
-        let mut top = -0.12;
+        // A slope broken across all layers, and corners off the upper ones.
+        let mut cuts = vec![(unit(lean + rng.range(-1.2, 1.2), rng.range(0.6, 0.85)), 0.9)];
+        for _ in 0..3 {
+            let up = rng.range(0.35, 0.8);
+            cuts.push((unit(rng.range(0.0, TAU), up), rng.range(0.86, 1.0)));
+        }
+        let mut top = 0.02;
         let mut blocks = Vec::new();
         for k in 0..layers {
-            top += rng.range(0.6, 1.4) * 1.05 / layers as f32;
+            // Thick below, uneven above.
+            let thick = if k == 0 { 1.5 } else { rng.range(0.45, 1.35) };
+            top += thick * 0.95 / layers as f32;
             let mut b = sides.clone();
             b.push((bed, top));
-            if k + 1 == layers {
-                for _ in 0..3 {
-                    let n = unit(rng.range(0.0, TAU), rng.range(0.5, 0.9));
-                    b.push((n, (0.65 * top + 0.7) * rng.range(0.6, 0.8)));
-                }
-            }
+            b.extend(&cuts[..if 2 * k < layers { 1 } else { 4 }]);
             blocks.push(b);
-            for (_, w) in &mut sides {
-                if rng.unit() < 0.55 {
-                    *w = (*w - rng.range(0.05, 0.22)).max(0.3);
+            for ((_, w), often) in sides.iter_mut().zip(&steps) {
+                if rng.unit() < *often {
+                    *w = (*w - rng.range(0.05, 0.2)).max(0.35);
                 }
             }
         }
-        blocks
+        Stone {
+            blocks,
+            noise: (rng.unit() * 1e6) as u32,
+        }
     }
 
     fn hit(&self, d: P3) -> Hit {
@@ -347,18 +322,11 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
     }
 }
 
-/// Adds a stone of radius `r` standing on the ground at (`x`, `z`).
-pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32, idea: u32) {
+/// Adds a stone of radius `r` standing on the ground at (`x`, `z`); gives the
+/// joint each of its faces lies on.
+pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
-    let blocks = if idea == 0 {
-        Stone::fused(rng, small)
-    } else {
-        Stone::bedded(rng, small)
-    };
-    let s = Stone {
-        blocks,
-        noise: (rng.unit() * 1e6) as u32,
-    };
+    let s = Stone::new(rng, small);
     let (mut dirs, mut tris, ground) = net(&s, rng, if small { 0.24 } else { 0.115 });
     snap(&s, &mut dirs, &tris, ground);
     flip(&s, &dirs, &mut tris);
@@ -404,4 +372,12 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32, 
     b.solid(&pts, &refs);
     let i = Cell::new(0);
     b.shade_since(m, |_| light[i.replace(i.get() + 1)]);
+    let joint = |t: &[usize; 3]| {
+        let m = [0, 1, 2].map(|k| t.iter().map(|&v| dirs[v][k]).sum::<f32>());
+        s.hit(norm(m)).side % 64
+    };
+    tris.iter()
+        .map(joint)
+        .chain((0..ground).map(|_| 63))
+        .collect()
 }

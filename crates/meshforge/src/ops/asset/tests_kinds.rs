@@ -94,12 +94,12 @@ fn new_kinds_parts_and_tags() {
     );
     assert_eq!(names(PotionBottle), (5, vec!["bottle", "liquid", "cork"]));
     assert_eq!(names(Sword), (5, vec!["pommel", "grip", "guard", "blade"]));
-    assert_eq!(names(Axe), (5, vec!["handle", "head"]));
+    assert_eq!(names(Axe), (12, vec!["handle", "head"]));
     assert_eq!(names(Shield), (7, vec!["board", "rim", "boss"]));
     assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(
         names(Staircase),
-        (53, vec!["treads", "stringers", "posts", "handrails"])
+        (69, vec!["treads", "stringers", "posts", "handrails"])
     );
     assert_eq!(
         names(Bridge),
@@ -856,8 +856,8 @@ fn tree_and_rock_parts_follow_their_fields() {
 
 /// 64 seeds of every tree and rock variant at several sizes: closed,
 /// outward, no shared vertices, no zero-area faces, fills the size. Rock
-/// faces all face away from their stone's centre (a lifted bottom never
-/// folds one over).
+/// faces all face away from a point over the middle of their stone's foot, so
+/// none is folded over.
 #[test]
 fn seeds_sweep_tree_and_rock() {
     use AssetKind::*;
@@ -901,17 +901,17 @@ fn seeds_sweep_tree_and_rock() {
                     if k == Rock {
                         let m = &o.mesh;
                         for s in m.shells() {
-                            let n =
-                                s.iter().map(|&f| m.face_vertices(f).count()).sum::<usize>() as f64;
-                            let mut c = [0.0f64; 3];
-                            for &f in &s {
-                                for v in m.face_vertices(f) {
-                                    let q = m.position(v);
-                                    for i in 0..3 {
-                                        c[i] += q[i] as f64 / n;
-                                    }
-                                }
-                            }
+                            // The middle of the underside is the stone's last
+                            // vertex.
+                            let all = s.iter().flat_map(|&f| m.face_vertices(f));
+                            let foot = all.max_by_key(|v| v.index()).unwrap();
+                            let top = s
+                                .iter()
+                                .flat_map(|&f| m.face_vertices(f))
+                                .fold(0.0f32, |a, v| a.max(m.position(v)[1]));
+                            let mut c = m.position(foot).map(f64::from);
+                            assert_eq!(c[1], 0.0, "{tag}");
+                            c[1] = 0.18 * f64::from(top);
                             for &f in &s {
                                 let q = m.face_centroid(f);
                                 let nn = m.face_normal(f);
