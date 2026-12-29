@@ -1156,7 +1156,8 @@ when some object has modifiers: the objects' own meshes),
 `materials`, `skins`, `skeletons` (name, bones), `joints`, `morph_targets`
 (meshforge does not import them), `animations`, `object_details[]` (per
 object: counts, `shells`, `boundary_loops`, `boundary_edges`, `closed`,
-`bbox` and `cage_bbox` (null without modifiers),
+`bbox` and `cage_bbox` (null without modifiers), `animal` (species and
+`spec_version` of one made by `animal`, else null),
 `attributes`, `skinned`, `max_influences`, `import` repairs:
 non-manifold edges cut, vertices split, degenerate faces dropped;
 `selection`: domain and count). For a `.mfs`, also `session`
@@ -3083,7 +3084,8 @@ object with modifiers `counts.evaluated` adds `{vertices, edges, faces,
 triangles}` of the evaluated stack, matching `bbox`), `bbox` (what export writes; for an object with modifiers the
 evaluated stack, plus `cage_bbox` for its own mesh; always the bind pose:
 a posed object adds `pose` with its rotations and the posed `bbox`,
-`volume` and `closed`), `selection`, `faces` (id, centroid, normal, area, vertex
+`volume` and `closed`; an object made by `animal` adds `animal`, its
+`species` and the `spec_version` it was made from), `selection`, `faces` (id, centroid, normal, area, vertex
 ids, tags), `vertices` (id, position), `validate` (topology, plus
 `zero_area_faces` / `degenerate_edges` counts with example ids, and
 `self_intersections`: the number of face pairs of one connected shell that
@@ -6230,9 +6232,10 @@ towards. `limits` gives Euler ranges in degrees, relative to bind, per
 chain joint: `{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}` is a hinge.
 Without a `pole` a bent chain keeps bending in its own plane; a straight
 one bends about the X axis of its first joint (the Y axis when the limb
-runs along X), turned with the limb, so give straight limbs a `pole` to
-choose the side. A target out of reach gives a straight chain pointing at
-it, or, with `max_stretch` above 1, joints moved apart up to that factor;
+runs along X), turned with the limb: two arms along +X and -X bend to
+opposite sides. So give straight limbs a `pole` to choose the side; a
+straight one added without it gets a warning. A target out of reach gives a
+straight chain pointing at it, or, with `max_stretch` above 1, joints moved apart up to that factor;
 a chain with limits comes as near as it finds within them. The reply has
 the `distance` left.
 
@@ -8146,7 +8149,10 @@ meshforge.toThree(THREE, s.meshData("crate"), { mesh: crateMesh });
 plain colours (a cut-out or see-through material stays hidden), and each
 material gets its textures when they are ready. `texturesReady(mesh)` waits
 for that, say before a loading screen goes away or a screenshot is taken. It
-never rejects; `failed` lists images that could not be read. Later calls with
+never rejects; `failed` lists images that could not be read (one at a URL is
+asked for again by a later `toThree` that needs it, at the earliest 1 second
+after it failed; that wait doubles with each failure, up to 60 seconds, and no
+request is made without a call). Later calls with
 the same images have their textures at once: each image file leaves wasm
 once, is decoded once and is shared by all meshes, and an image you replace
 under the same name shows on the next refresh (`toThree(..., { mesh })`): the

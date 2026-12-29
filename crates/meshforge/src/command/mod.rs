@@ -5570,6 +5570,10 @@ impl Session {
                     q.pose = self.pose_info(o);
                     q.constraints = self.constraints_info(o);
                     q.shape_keys = self.shape_keys_info(o);
+                    q.animal = o.creature.as_deref().map(|c| animal_cmd::AnimalMade {
+                        species: c.species.clone(),
+                        spec_version: c.spec_version,
+                    });
                     res.warnings.extend(self.pose_unshown_warning(o));
                 }
                 QueryItem::Selection => q.selection = Some(o.selection.info()),

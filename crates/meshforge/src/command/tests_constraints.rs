@@ -152,6 +152,83 @@ fn unreachable_target_is_straight_and_says_so() {
     assert!(r["warnings"].is_null() || r["warnings"] == json!([]), "{r}");
 }
 
+/// Two straight arms along +X and -X bend to opposite sides without a
+/// pole, and the reply says so; with one, a bend, limits or a single joint
+/// there is nothing to say.
+#[test]
+fn a_straight_limb_without_a_pole_gets_a_warning() {
+    let arms = |bend: f64| {
+        json!([
+            {"name":"up_l","parent":"base","head":[1,1,0]},
+            {"name":"low_l","parent":"up_l","head":[2,1,bend]},
+            {"name":"hand_l","parent":"low_l","head":[3,1,0]},
+            {"name":"up_r","parent":"base","head":[-1,1,0]},
+            {"name":"low_r","parent":"up_r","head":[-2,1,bend]},
+            {"name":"hand_r","parent":"low_r","head":[-3,1,0]}
+        ])
+    };
+    let warned = |r: &Value| {
+        let w = r["warnings"].as_array().cloned().unwrap_or_default();
+        let w: Vec<_> = w.iter().map(|w| w.as_str().unwrap().to_string()).collect();
+        assert!(w.iter().all(|w| w.contains("\"pole\"")), "{r}");
+        w.len()
+    };
+    let mut s = arm_with(arms(0.0));
+    let r = add(&mut s, "hand_l", json!({"type":"ik","target":[2.2,1,0]}));
+    assert_eq!(warned(&r), 1, "{r}");
+    assert!(
+        r["warnings"][0].as_str().unwrap().contains("'ik_hand_l'"),
+        "{r}"
+    );
+    let r = add(&mut s, "hand_r", json!({"type":"ik","target":[-2.2,1,0]}));
+    assert_eq!(warned(&r), 1, "only the new one: {r}");
+    let (l, x) = (joint(&r, "low_l"), joint(&r, "low_r"));
+    assert!(
+        l[2].abs() > 0.5 && (l[2] + x[2]).abs() < 1e-5,
+        "{l:?} {x:?}"
+    );
+    // A pole for both: no more warnings, and one side.
+    for (n, z) in [("ik_hand_l", 3), ("ik_hand_r", 3)] {
+        let r = ok(
+            &mut s,
+            json!({"op":"constraint_set","object":"arm","name":n,"set":{"pole":[0,1,z]}}),
+        );
+        assert_eq!(warned(&r), 0, "{r}");
+    }
+    let r = ok(&mut s, json!({"op":"query","object":"arm"}))["query"].clone();
+    assert!(
+        joint(&r, "low_l")[2] > 0.5 && joint(&r, "low_r")[2] > 0.5,
+        "{r}"
+    );
+
+    // One joint cannot bend; a longer chain can.
+    let mut s = arm_with(arms(0.0));
+    let one = json!({"type":"ik","target":[2,2,0],"chain_length":1});
+    assert_eq!(warned(&add(&mut s, "hand_l", one)), 0);
+    let longer = json!({"op":"constraint_set","object":"arm","name":"ik_hand_l","set":{"chain_length":2},"rename":"reach"});
+    let r = ok(&mut s, longer);
+    assert_eq!(warned(&r), 1);
+    assert!(
+        r["warnings"][0].as_str().unwrap().contains("'reach'"),
+        "{r}"
+    );
+    // Said once, not with every change.
+    let r = ok(
+        &mut s,
+        json!({"op":"constraint_set","object":"arm","name":"reach","set":{"target":[2.5,1,0]}}),
+    );
+    assert_eq!(warned(&r), 0, "{r}");
+    // Limits say which way.
+    let hinge = json!({"type":"ik","target":[-2.2,1,0],"limits":{"low_r":{"x":[0,0],"y":[0,150],"z":[0,0]}}});
+    assert_eq!(warned(&add(&mut s, "hand_r", hinge)), 0);
+    // A bent limb keeps its own side.
+    let mut s = arm_with(arms(0.1));
+    for (h, x) in [("hand_l", 2.2), ("hand_r", -2.2)] {
+        let r = add(&mut s, h, json!({"type":"ik","target":[x,1,0]}));
+        assert_eq!(warned(&r), 0, "{r}");
+    }
+}
+
 #[test]
 fn constraints_run_on_the_pose_and_follow_joint_targets() {
     let mut s = arm();

@@ -603,7 +603,10 @@ meshforge.toThree(THREE, s.meshData("crate"), { mesh: crateMesh });
 plain colours (a cut-out or see-through material stays hidden), and each
 material gets its textures when they are ready. `texturesReady(mesh)` waits
 for that, say before a loading screen goes away or a screenshot is taken. It
-never rejects; `failed` lists images that could not be read. Later calls with
+never rejects; `failed` lists images that could not be read (one at a URL is
+asked for again by a later `toThree` that needs it, at the earliest 1 second
+after it failed; that wait doubles with each failure, up to 60 seconds, and no
+request is made without a call). Later calls with
 the same images have their textures at once: each image file leaves wasm
 once, is decoded once and is shared by all meshes, and an image you replace
 under the same name shows on the next refresh (`toThree(..., { mesh })`): the

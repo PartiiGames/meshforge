@@ -167,6 +167,10 @@ fn inside_out(s: &AnimalSpec, o: &AnimalOutput) -> Vec<String> {
 
 fn faults(s: &AnimalSpec, o: &AnimalOutput) -> Vec<String> {
     let mut bad = mesh_faults(&o.mesh, o.height);
+    let through = crate::ops::self_intersect::self_intersections(&o.mesh, usize::MAX);
+    if !through.complete || through.within_shell > 0 {
+        bad.push(format!("passes through itself: {through:?}"));
+    }
     bad.extend(inside_out(s, o));
     bad.extend(lid_faults(s));
     let pieces = piece_of(o.mesh.vertex_slots(), &o.mesh.to_triangles()).0;
@@ -335,6 +339,194 @@ fn every_dial_of_every_species() {
     }
     assert_eq!(v.len(), 81);
     check_all(v);
+}
+
+/// One place where a mesh passes through itself.
+struct Crossing {
+    /// Middle of the place, and the joint that moves it most.
+    at: Vec3,
+    joint: String,
+    /// The skin, not an eye's lids.
+    skin: bool,
+    pairs: usize,
+    /// How far a corner is on the wrong side, at most, metres.
+    depth: f32,
+    /// Share of the directions in which nothing hides it (0: inside).
+    open: f32,
+}
+
+/// Every place where a piece of `m` passes through itself. Eyes and lids are
+/// pieces of their own that sit in the skin; those are not counted.
+fn crossings(m: &Mesh, skeleton: &Skeleton, height: f32) -> Vec<Crossing> {
+    use crate::ops::self_intersect::{pierce_point, self_intersections};
+    let found = self_intersections(m, usize::MAX);
+    assert!(found.complete);
+    if found.within_shell == 0 {
+        return Vec::new();
+    }
+    let shell = m.shell_ids().0;
+    let faces_of = |s: u32| shell.iter().filter(|&&x| x == s).count();
+    let tris: Vec<(u32, [usize; 3], [Vec3; 3])> = m.faces().map(|f| {
+        let v: Vec<_> = m.face_vertices(f).collect();
+        let v: [_; 3] = v.try_into().expect("triangles");
+        (shell[f.index()], v.map(|v| v.index()), v.map(|v| m.position(v)))
+    }).collect();
+    let eps = f64::from(length(m.bounding_box().unwrap().size())) * 1e-5;
+    let wide = |p: &[Vec3; 3]| p.map(|q| q.map(f64::from));
+    // How far `b` reaches through the plane of `a`, on its shorter side.
+    let past = |a: &[Vec3; 3], b: &[Vec3; 3]| {
+        let n = cross(sub(a[1], a[0]), sub(a[2], a[0]));
+        let d = b.map(|q| dot(n, sub(q, a[0])) / length(n));
+        d.iter().fold(0.0f32, |m, x| m.max(*x)).min(d.iter().fold(0.0f32, |m, x| m.max(-x)))
+    };
+    let mut hits: Vec<(Vec3, f32, usize, u32)> = Vec::new();
+    for (i, (sa, va, a)) in tris.iter().enumerate() {
+        for (sb, vb, b) in &tris[i + 1..] {
+            let apart = |k: usize| {
+                a.iter().all(|p| b.iter().all(|q| p[k] < q[k])) || a.iter().all(|p| b.iter().all(|q| p[k] > q[k]))
+            };
+            if sa != sb || (0..3).any(apart) || va.iter().any(|v| vb.contains(v)) {
+                continue;
+            }
+            let (wa, wb) = (wide(a), wide(b));
+            if let Some(p) = pierce_point(wa, wb, eps).or_else(|| pierce_point(wb, wa, eps)) {
+                hits.push((p.map(|x| x as f32), past(a, b).min(past(b, a)), va[0], *sa));
+            }
+        }
+    }
+    assert_eq!(hits.len(), found.within_shell);
+    // Does a ray from `p` meet a triangle?
+    let hidden = |p: Vec3, d: Vec3| {
+        tris.iter().any(|(_, _, t)| {
+            let (u, v) = (sub(t[1], t[0]), sub(t[2], t[0]));
+            let h = cross(d, v);
+            let det = dot(u, h);
+            let s = sub(p, t[0]);
+            let q = cross(s, u);
+            let (x, y) = (dot(s, h) / det, dot(d, q) / det);
+            det != 0.0 && x >= 0.0 && y >= 0.0 && x + y <= 1.0 && dot(v, q) / det > 2e-4 * height
+        })
+    };
+    let mut out: Vec<(Vec3, Crossing)> = Vec::new();
+    for (p, depth, v, piece) in hits {
+        let n = 100;
+        let open = (0..n).filter(|&i| {
+            let y = 1.0 - (2 * i + 1) as f32 / n as f32;
+            let (a, r) = (i as f32 * 2.399_963, (1.0 - y * y).sqrt());
+            !hidden(p, [r * a.cos(), y, r * a.sin()])
+        }).count() as f32 / n as f32;
+        let skin = 2 * faces_of(piece) > tris.len();
+        if let Some((_, c)) = out.iter_mut().find(|(q, c)| c.skin == skin && length(sub(*q, p)) < 0.03 * height) {
+            c.pairs += 1;
+            c.depth = c.depth.max(depth);
+            c.open = c.open.max(open);
+        } else {
+            let w = m.skin_weights().expect("skinned").get(v);
+            let w = w.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)).expect("weights");
+            let joint = skeleton.bones[w.bone as usize].name.clone();
+            out.push((p, Crossing { at: p, joint, skin, pairs: 1, depth, open }));
+        }
+    }
+    out.into_iter().map(|(_, c)| c).collect()
+}
+
+/// Each species as it comes, then with ears, eyes, head, legs and tail at
+/// both ends of their dials: each end on one species, or on `every` one with
+/// all dials, ear shapes and mixes.
+fn reshaped(every: bool) -> Vec<(String, AnimalSpec)> {
+    let mut v: Vec<_> = Species::ALL.iter().map(|&s| (s.name().to_string(), AnimalSpec::new(s))).collect();
+    let moved = ["leg_length", "head_size", "eye_size", "ear_size", "tail_length", "tail_curl"];
+    for (i, (name, set, lo, hi)) in DIALS.iter().enumerate() {
+        for (k, x) in [*lo, *hi].into_iter().enumerate() {
+            for (j, &sp) in Species::ALL.iter().enumerate() {
+                if every || (moved.contains(name) && j == (i + k) % Species::ALL.len()) {
+                    let mut s = AnimalSpec::new(sp);
+                    set(&mut s, x);
+                    v.push((format!("{} {name} {x}", sp.name()), s));
+                }
+            }
+        }
+    }
+    for &sp in Species::ALL.iter().filter(|_| every) {
+        for &ears in EarShape::ALL {
+            let mut s = AnimalSpec::new(sp);
+            s.ear_shape = Some(ears);
+            v.push((format!("{} {} ears", sp.name(), ears.name()), s));
+        }
+        for high in [false, true] {
+            let mut s = AnimalSpec::new(sp);
+            for (_, set, lo, hi) in &DIALS[..11] {
+                set(&mut s, if high { *hi } else { *lo });
+            }
+            v.push((format!("{} all high={high}", sp.name()), s));
+        }
+    }
+    v
+}
+
+/// The far versions with a place that isn't quite hidden, and how many.
+const FAR_SEEN: [(&str, usize); 5] = [
+    ("fox muzzle_length 0", 2),
+    ("fox eye_size 0.7", 1),
+    ("fox tail_length 0.3", 1),
+    ("dog head_size 1.6", 1),
+    ("dog all high=true", 1),
+];
+
+/// The promise: a near version passes through itself nowhere, a far version
+/// (simplified to a quarter) no worse than measured on the 90 animals of
+/// `reshaped(true)`. There thin sheets around the eyes cross, all hidden but
+/// those of [`FAR_SEEN`]: at most 17 places in one animal, 0.43% of the height
+/// deep (0.59% in a fox's ear edge, one of `FAR_SEEN`). Returns what breaks it.
+fn check_crossings(what: &str, s: &AnimalSpec, list: bool) -> String {
+    let o = quick(s);
+    let near = crossings(&o.mesh, &o.skeleton, o.height);
+    let far = crossings(&o.far, &o.skeleton, o.height);
+    for (which, all) in [("near", &near), ("far", &far)] {
+        for c in all.iter().filter(|_| list) {
+            println!(
+                "CROSS {what} {which}: {} pairs, {}, near {} at {:.3?} m, {:.2} mm deep of {:.3} m, open {:.2}",
+                c.pairs, if c.skin { "skin" } else { "lids" }, c.joint, c.at, 1000.0 * c.depth, o.height, c.open
+            );
+        }
+    }
+    let deep = far.iter().map(|c| c.depth / o.height).fold(0.0, f32::max);
+    let seen = far.iter().filter(|c| c.open > 0.0).count();
+    let sum = format!(
+        "{what}: near {} places, far {} places, {seen} in the open, {:.2}% of the height deep",
+        near.len(), far.len(), 100.0 * deep
+    );
+    println!("CROSS-SUM {sum}");
+    let known = FAR_SEEN.iter().find(|(name, _)| *name == what).map(|x| x.1);
+    let deepest = if known.is_some() { 0.0065 } else { 0.005 };
+    if near.is_empty() && far.len() <= 20 && deep <= deepest && seen <= known.unwrap_or(0) {
+        String::new()
+    } else {
+        sum + "\n"
+    }
+}
+
+#[test]
+fn far_versions_hardly_pass_through_themselves() {
+    let mut v = reshaped(false);
+    assert_eq!(v.len(), 15);
+    v.extend(reshaped(true).into_iter().filter(|(what, _)| FAR_SEEN.iter().any(|(name, _)| name == what)));
+    assert_eq!(v.len(), 15 + FAR_SEEN.len());
+    if cfg!(debug_assertions) {
+        v.truncate(2);
+    }
+    let out: String = v.iter().map(|(what, s)| check_crossings(what, s, false)).collect();
+    assert!(out.is_empty(), "\n{out}");
+}
+
+/// All 90, and prints every place, for whoever mends the far versions.
+#[test]
+#[ignore = "about five minutes"]
+fn where_animals_pass_through_themselves() {
+    let v = reshaped(true);
+    assert_eq!(v.len(), 90);
+    let out: String = v.iter().map(|(what, s)| check_crossings(what, s, true)).collect();
+    assert!(out.is_empty(), "\n{out}");
 }
 
 /// A dog's dark back is part of its pattern: gone at amount 0, tinted by

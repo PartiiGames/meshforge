@@ -23,8 +23,9 @@ For game code written against rc.1, the short upgrade guide is
   and joint, point or object targets. They run on top of the pose in
   dependency order; loops are refused by name. Two-joint `ik` is closed
   form with a pole; longer chains take per-joint angle limits and optional
-  stretch. Out of reach, a chain without limits is straight, and one with
-  limits comes as near as it finds.
+  stretch. A straight limb without a pole gets a warning. Out of reach, a
+  chain without limits is straight, and one with limits comes as near as it
+  finds.
 - **`constraint_bake`** samples constrained joints over a frame range into
   a plain keyframed action, which exports to glTF. `export_glb` warns when
   live constraints would be lost.
@@ -51,6 +52,9 @@ For game code written against rc.1, the short upgrade guide is
   x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
   of the release check are now 19,400,000 and 7,400,000 bytes, with the new
   props below.
+- **`query` and `meshforge info` say which version an animal is**: `animal`
+  holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
+  field `animal`, so a literal that names every field needs it.
 - `Command::from_json(&serde_json::Value)` reads a command from JSON in
   memory without serde's buffered copy: the same values, refusals and error
   texts as `Deserialize`, which stays as it was. Only numbers differ, and only
@@ -121,6 +125,12 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Browser runtime: `toThree` tries an image at a URL again if it failed to
+  load before, at the earliest 1 second after the failure; that wait doubles
+  with each failure, up to 60 seconds, and nothing is asked for without a
+  call. Until now it stayed plain while any mesh used it. The first
+  failure is still the only one written to the console, and `texturesReady`
+  reports each.
 - `meshforge make --agent` under a limit on address space (`ulimit -v`) could
   still end in SIGSEGV without a reply, when the main thread's stack had no
   room to grow. The work now runs on a stack of its own that is set aside

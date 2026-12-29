@@ -388,6 +388,214 @@ test('toThree: textures are decoded once, shared, kept on refresh and disposed w
   }
 });
 
+test('toThree: an image at a uri that failed to load is tried again on the next call', async () => {
+  const dec = fakeDecoder();
+  const { fetch } = globalThis;
+  const { warn } = console;
+  const warned = [];
+  console.warn = (t) => warned.push(t);
+  let up = false;
+  const asked = [];
+  globalThis.fetch = async (uri) => {
+    asked.push(uri);
+    return up ? { ok: true, blob: async () => new Blob(['pic']) } : { ok: false, status: 503 };
+  };
+  try {
+    const THREE = mockThree();
+    const cache = _textureCache(THREE);
+    let now = 0;
+    cache.now = () => now;
+    const s = texturedBox();
+    const data = () => {
+      const d = s.meshData('box');
+      const { name, mimeType } = d.images[0];
+      return { ...d, images: [{ key: 'uri:pic.png', name, mimeType, uri: 'pic.png' }] };
+    };
+    const a = meshforge.toThree(THREE, data());
+    const first = await meshforge.texturesReady(a);
+    assert.equal(first.loaded, 0);
+    assert.deepEqual(first.failed.map((f) => [f.image, f.error.message]), Array(3).fill(['pic', 'pic.png: HTTP 503']));
+    assert.equal(a.material[0].map, null, 'plain colours');
+    assert.equal(asked.length, 1, 'one try for three slots');
+
+    // Still down after the wait: tried once more, without a second warning or a gap in what shows.
+    now += 1000;
+    meshforge.toThree(THREE, data(), { mesh: a });
+    assert.ok(!a.material[0].map, 'the plain colour stays while it is tried');
+    assert.equal((await meshforge.texturesReady(a)).failed.length, 3);
+    assert.equal(asked.length, 2);
+    assert.equal(warned.length, 1);
+
+    // Up again. A second mesh made meanwhile shares the try.
+    up = true;
+    now += 2000;
+    meshforge.toThree(THREE, data(), { mesh: a });
+    const b = meshforge.toThree(THREE, data());
+    const ready = [a, b].map((m) => meshforge.texturesReady(m));
+    await new Promise((r) => setImmediate(r)); // fetched
+    await dec.go();
+    assert.equal(asked.length, 3);
+    for (const r of ready) assert.deepEqual(await r, { loaded: 3, failed: [] });
+    assert.ok(a.material[0].map.source && a.material[0].map === b.material[0].map);
+    assert.equal(a.material[0].map.version, 1);
+
+    // Loaded: no more tries. Nothing is kept in the end.
+    meshforge.toThree(THREE, data(), { mesh: a });
+    assert.deepEqual(await meshforge.texturesReady(a), { loaded: 3, failed: [] });
+    assert.equal(asked.length, 3);
+    for (const m of [a, b]) m.material[0].dispose();
+    assert.equal(cache.textures.size + cache.images.size, 0);
+
+    // A broken file inside the model stays broken: it is not decoded again.
+    dec.broken = true;
+    const c = meshforge.toThree(THREE, s.meshData('box'));
+    await dec.go();
+    assert.equal((await meshforge.texturesReady(c)).failed.length, 3);
+    const calls = dec.calls;
+    meshforge.toThree(THREE, s.meshData('box'), { mesh: c });
+    assert.equal((await meshforge.texturesReady(c)).failed.length, 3);
+    assert.equal(dec.calls, calls);
+    s.free();
+  } finally {
+    dec.off();
+    globalThis.fetch = fetch;
+    console.warn = warn;
+  }
+});
+
+test('toThree: an image that keeps failing is asked for after a wait that doubles up to 60 s', async () => {
+  const dec = fakeDecoder();
+  const { fetch } = globalThis;
+  const { warn } = console;
+  console.warn = () => {};
+  let up = false;
+  let asked = 0;
+  globalThis.fetch = async () => {
+    asked++;
+    return up ? { ok: true, blob: async () => new Blob(['pic']) } : { ok: false, status: 404 };
+  };
+  try {
+    const THREE = mockThree();
+    const cache = _textureCache(THREE);
+    let now = 5000;
+    cache.now = () => now;
+    const s = texturedBox();
+    const data = () => {
+      const d = s.meshData('box');
+      const { name, mimeType } = d.images[0];
+      return { ...d, images: [{ key: 'uri:gone.png', name, mimeType, uri: 'gone.png' }] };
+    };
+    const mesh = meshforge.toThree(THREE, data());
+    const frame = async () => {
+      meshforge.toThree(THREE, data(), { mesh });
+      return meshforge.texturesReady(mesh);
+    };
+    await meshforge.texturesReady(mesh);
+    assert.equal(asked, 1);
+    for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60, 60]) {
+      const before = asked;
+      for (const part of [0, 0.25, 0.5, 0.75]) {
+        now += part && seconds * 250;
+        assert.equal((await frame()).failed.length, 3);
+      }
+      now += seconds * 250 - 1;
+      assert.equal((await frame()).failed.length, 3);
+      assert.equal(asked, before, `nothing asked within ${seconds} s`);
+      now += 1;
+      for (let i = 0; i < 4; i++) meshforge.toThree(THREE, data(), { mesh });
+      assert.equal((await meshforge.texturesReady(mesh)).failed.length, 3);
+      assert.equal(asked, before + 1, `one more after ${seconds} s`);
+    }
+
+    // Success ends it; a later failure of the same file starts at 1 s again.
+    up = true;
+    now += 60000;
+    const ready = frame();
+    await new Promise((r) => setImmediate(r)); // fetched
+    await dec.go();
+    assert.deepEqual(await ready, { loaded: 3, failed: [] });
+    const [im] = cache.images.values();
+    assert.deepEqual([im.error, im.wait], [null, 0]);
+    up = false;
+    cache.load(im, data().images[0]);
+    await im.done;
+    assert.deepEqual([im.wait, im.retryAt - now], [1000, 1000]);
+    mesh.material[0].dispose();
+    assert.equal(cache.textures.size + cache.images.size, 0);
+    s.free();
+  } finally {
+    dec.off();
+    globalThis.fetch = fetch;
+    console.warn = warn;
+  }
+});
+
+test('toThree: an image that failed holds back none of the others', async () => {
+  const dec = fakeDecoder();
+  const { fetch } = globalThis;
+  const { warn } = console;
+  console.warn = () => {};
+  const answers = [];
+  globalThis.fetch = () => new Promise((done) => answers.push(() => done({ ok: false, status: 404 })));
+  const tick = () => new Promise((r) => setImmediate(r));
+  try {
+    const THREE = mockThree();
+    let now = 0;
+    _textureCache(THREE).now = () => now;
+    const s = texturedBox();
+    // The base colour is at a uri that fails, the other two are in the file.
+    const data = () => {
+      const d = s.meshData('box');
+      const { name, mimeType } = d.images[0];
+      const materials = structuredClone(d.materials);
+      const info = materials[0].gltf.pbrMetallicRoughness.baseColorTexture;
+      const textures = [...d.textures, { ...d.textures[info.index], image: d.images.length }];
+      info.index = d.textures.length;
+      return { ...d, materials, textures, images: [...d.images, { key: 'uri:gone.png', name: 'gone', mimeType, uri: 'gone.png' }] };
+    };
+    const a = meshforge.toThree(THREE, data());
+    answers.pop()();
+    await tick();
+    await dec.go();
+    const partly = await meshforge.texturesReady(a);
+    assert.deepEqual([partly.loaded, partly.failed.map((f) => f.image)], [2, ['gone']]);
+    const looks = (m) => [!!m.material[0].map, !!m.material[0].normalMap?.source, !!m.material[0].aoMap?.source];
+
+    // Within the wait it counts as failed: a new mesh has the others at once.
+    const b = meshforge.toThree(THREE, data());
+    assert.deepEqual(looks(b), [false, true, true]);
+    assert.equal((await meshforge.texturesReady(b)).loaded, 2);
+    assert.equal(answers.length, 0);
+
+    // Nor does a try that is under way; texturesReady waits for that one.
+    now += 1000;
+    const c = meshforge.toThree(THREE, data());
+    assert.equal(answers.length, 1);
+    assert.deepEqual(looks(c), [false, true, true]);
+    let done = false;
+    const ready = meshforge.texturesReady(c).then((r) => ((done = true), r));
+    await tick();
+    assert.equal(done, false);
+
+    // The same when one of the others is still being decoded.
+    must(s.apply({ op: 'load_image', name: 'pic', data: DOTS }));
+    const d = meshforge.toThree(THREE, data());
+    assert.equal(answers.length, 1);
+    assert.equal(d.material[0].normalMap ?? null, null);
+    await dec.go();
+    assert.deepEqual(looks(d), [false, true, true]);
+    answers.pop()();
+    assert.equal((await ready).failed.length, 1);
+    assert.equal((await meshforge.texturesReady(d)).loaded, 2);
+    assert.deepEqual([looks(c), looks(d)], [[false, true, true], [false, true, true]]);
+    s.free();
+  } finally {
+    dec.off();
+    globalThis.fetch = fetch;
+    console.warn = warn;
+  }
+});
+
 test('toThree: refresh while decoding, a freed session, two sessions with one image', async () => {
   const dec = fakeDecoder();
   try {

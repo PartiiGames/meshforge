@@ -1718,7 +1718,8 @@ object with modifiers `counts.evaluated` adds `{vertices, edges, faces,
 triangles}` of the evaluated stack, matching `bbox`), `bbox` (what export writes; for an object with modifiers the
 evaluated stack, plus `cage_bbox` for its own mesh; always the bind pose:
 a posed object adds `pose` with its rotations and the posed `bbox`,
-`volume` and `closed`), `selection`, `faces` (id, centroid, normal, area, vertex
+`volume` and `closed`; an object made by `animal` adds `animal`, its
+`species` and the `spec_version` it was made from), `selection`, `faces` (id, centroid, normal, area, vertex
 ids, tags), `vertices` (id, position), `validate` (topology, plus
 `zero_area_faces` / `degenerate_edges` counts with example ids, and
 `self_intersections`: the number of face pairs of one connected shell that
@@ -4865,9 +4866,10 @@ towards. `limits` gives Euler ranges in degrees, relative to bind, per
 chain joint: `{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}` is a hinge.
 Without a `pole` a bent chain keeps bending in its own plane; a straight
 one bends about the X axis of its first joint (the Y axis when the limb
-runs along X), turned with the limb, so give straight limbs a `pole` to
-choose the side. A target out of reach gives a straight chain pointing at
-it, or, with `max_stretch` above 1, joints moved apart up to that factor;
+runs along X), turned with the limb: two arms along +X and -X bend to
+opposite sides. So give straight limbs a `pole` to choose the side; a
+straight one added without it gets a warning. A target out of reach gives a
+straight chain pointing at it, or, with `max_stretch` above 1, joints moved apart up to that factor;
 a chain with limits comes as near as it finds within them. The reply has
 the `distance` left.
 

@@ -741,6 +741,20 @@ fn animal_schema_ranges_are_the_clamps() {
     }
 }
 
+/// `query` says which version an animal is, also of a copy; its far version
+/// and other objects have none.
+#[test]
+fn query_says_an_animals_version() {
+    let mut s = Session::new();
+    ok(&mut s, json!([{"op":"animal","name":"rex"},{"op":"animal","name":"old","species":"cat","version":1},
+        {"op":"duplicate","object":"old","name":"copy"},{"op":"create_primitive","kind":"cube","name":"box"}]));
+    let mut made = |n: &str| ok(&mut s, json!({"op":"query","object":n}))["query"]["animal"].clone();
+    assert_eq!(made("rex"), json!({"species":"dog","spec_version":2}));
+    assert_eq!(made("old"), json!({"species":"cat","spec_version":1}));
+    assert_eq!(made("copy"), made("old"));
+    assert!(made("rex_far").is_null() && made("box").is_null());
+}
+
 /// Replaying a log of 0.7.0, an `animal` without a `version` (or with null)
 /// is version 1; one that names its version always gets that.
 #[cfg(feature = "replay-060")]

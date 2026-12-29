@@ -1537,7 +1537,8 @@ object with modifiers <code>counts.evaluated</code> adds <code>{vertices, edges,
 triangles}</code> of the evaluated stack, matching <code>bbox</code>), <code>bbox</code> (what export writes; for an object with modifiers the
 evaluated stack, plus <code>cage_bbox</code> for its own mesh; always the bind pose:
 a posed object adds <code>pose</code> with its rotations and the posed <code>bbox</code>,
-<code>volume</code> and <code>closed</code>), <code>selection</code>, <code>faces</code> (id, centroid, normal, area, vertex
+<code>volume</code> and <code>closed</code>; an object made by <code>animal</code> adds <code>animal</code>, its
+<code>species</code> and the <code>spec_version</code> it was made from), <code>selection</code>, <code>faces</code> (id, centroid, normal, area, vertex
 ids, tags), <code>vertices</code> (id, position), <code>validate</code> (topology, plus
 <code>zero_area_faces</code> / <code>degenerate_edges</code> counts with example ids, and
 <code>self_intersections</code>: the number of face pairs of one connected shell that
@@ -3977,9 +3978,10 @@ towards. <code>limits</code> gives Euler ranges in degrees, relative to bind, pe
 chain joint: <code>{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}</code> is a hinge.
 Without a <code>pole</code> a bent chain keeps bending in its own plane; a straight
 one bends about the X axis of its first joint (the Y axis when the limb
-runs along X), turned with the limb, so give straight limbs a <code>pole</code> to
-choose the side. A target out of reach gives a straight chain pointing at
-it, or, with <code>max_stretch</code> above 1, joints moved apart up to that factor;
+runs along X), turned with the limb: two arms along +X and -X bend to
+opposite sides. So give straight limbs a <code>pole</code> to choose the side; a
+straight one added without it gets a warning. A target out of reach gives a
+straight chain pointing at it, or, with <code>max_stretch</code> above 1, joints moved apart up to that factor;
 a chain with limits comes as near as it finds within them. The reply has
 the <code>distance</code> left.</p>
 <p>A dog lifts a paw to an empty, which <code>set_transform</code> then moves
