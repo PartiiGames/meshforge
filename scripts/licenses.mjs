@@ -3,6 +3,9 @@
 // and build dependencies, all features of the shipped builds, every target the
 // release builds for) from `cargo metadata`, checks each licence expression
 // against the permissive allow-list, and checks that NOTICE names each crate.
+// It also reads the licence files inside each crate's source: one that holds a
+// licence the crate's Cargo.toml does not name (code ported from elsewhere)
+// must be named in NOTICE, as `crate: path/of/the/file`.
 //
 //   node scripts/licenses.mjs            # table + checks; exit 1 on a problem
 //   node scripts/licenses.mjs --md       # the table as Markdown
@@ -10,8 +13,8 @@
 // No extra tools: reads Cargo metadata only. Dev-dependencies (tests, benches)
 // are not shipped and are left out; NOTICE lists them separately.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -46,6 +49,46 @@ function allowed(expr) {
   return or();
 }
 
+// Which licences a text holds, by phrases of their own.
+const TEXTS = [
+  ['MIT', /Permission is hereby granted, free of charge/],
+  ['Apache-2.0', /Apache License|apache\.org\/licenses/],
+  ['BSD', /Redistribution and use in source and binary forms/],
+  ['Zlib', /misrepresent(ed)? (as being )?the original software/],
+  ['ISC', /Permission to use, copy, modify, and(\/or)? distribute/],
+  ['BSL-1.0', /Boost Software License/],
+  ['Unlicense', /free and unencumbered software/],
+  ['CC0-1.0', /CC0 1\.0|Creative Commons Legal Code/],
+  ['Unicode', /Unicode, Inc|UNICODE LICENSE/],
+  ['MPL-2.0', /Mozilla Public License/i],
+  ['GPL', /GNU (Lesser |Affero |Library )?General Public License/i],
+];
+const FILE = /^(un)?licen[cs]e|^copying|^copyright|^notices?([-_.]|$)|third[-_ ]?party/i;
+
+function licenceFiles(dir) {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...licenceFiles(p));
+    else if (FILE.test(e.name) && !/\.(rs|c|h|py|js|json|html)$/i.test(e.name)) out.push(p);
+  }
+  return out.sort();
+}
+
+// Files of the crate with a licence that `expr` does not name: [path, licences].
+function unnamed(dir, expr) {
+  const known = (id) => (id === 'ISC' ? /\b(ISC|0BSD)\b/ : id === 'BSD' ? /\bBSD-/ : id === 'Unicode' ? /\bUnicode-/ : new RegExp(`(^|[^A-Za-z0-9])${id.replace('.', '\\.')}([^A-Za-z0-9]|$)`)).test(expr);
+  const out = [];
+  for (const f of licenceFiles(dir)) {
+    const text = readFileSync(f, 'utf8').replace(/\s+/g, ' ');
+    const ids = TEXTS.filter(([, re]) => re.test(text)).map(([id]) => id);
+    // A pointer to files that are read themselves ("see LICENSE-MIT") holds none.
+    const extra = ids.length ? ids.filter((id) => !known(id)) : text.length > 600 ? ['unknown text'] : [];
+    if (extra.length) out.push([relative(dir, f), extra]);
+  }
+  return out;
+}
+
 const pkgs = new Map();
 const used = new Map(); // id -> Set(target)
 for (const t of TARGETS) {
@@ -68,6 +111,7 @@ for (const t of TARGETS) {
 
 const notice = readFileSync(resolve(root, 'NOTICE'), 'utf8');
 const rows = [];
+const files = [];
 const problems = [];
 for (const [id, targets] of used) {
   const p = pkgs.get(id);
@@ -78,6 +122,10 @@ for (const [id, targets] of used) {
   rows.push({ name: p.name, version: p.version, license: lic, ok, inNotice, targets: targets.size === TARGETS.length ? 'all' : [...targets].join(',') });
   if (!ok) problems.push(`${p.name} ${p.version}: licence "${lic}" is not on the allow-list`);
   if (!inNotice) problems.push(`${p.name} ${p.version}: not named in NOTICE`);
+  for (const [file, ids] of unnamed(dirname(p.manifest_path), lic)) {
+    files.push(`${p.name}: ${file}`);
+    if (!notice.includes(`${p.name}: ${file}`)) problems.push(`${p.name} ${p.version}: ${file} holds a licence its Cargo.toml ("${lic}") does not name: ${ids.join(', ')}; NOTICE must say "${p.name}: ${file}"`);
+  }
 }
 rows.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 
@@ -98,4 +146,5 @@ if (problems.length) {
   for (const p of problems) console.error(`  ${p}`);
   process.exit(1);
 }
+console.error(`licence files beyond the crates' own licences: ${files.length}, all named in NOTICE`);
 console.error('licences: all permissive, all named in NOTICE');

@@ -73,7 +73,11 @@ pub fn build_text_on_curve(
         (-start).max(0.0) + (start + w - rail.length).max(0.0)
     };
     // Rounding is not an overhang.
-    let overhang = if overhang > 1e-6 * rail.length { overhang } else { 0.0 };
+    let overhang = if overhang > 1e-6 * rail.length {
+        overhang
+    } else {
+        0.0
+    };
     Some(Ok(CurveText {
         build,
         curve_length: rail.length as f32,

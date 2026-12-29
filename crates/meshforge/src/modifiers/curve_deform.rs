@@ -98,16 +98,10 @@ pub struct CurveDeformParams {
     #[cfg_attr(feature = "command", serde(default))]
     pub axis: CurveAxis,
     /// Multiply the coordinate by the curve's length (default false).
-    #[cfg_attr(
-        feature = "command",
-        serde(default, skip_serializing_if = "is_false")
-    )]
+    #[cfg_attr(feature = "command", serde(default, skip_serializing_if = "is_false"))]
     pub stretch: bool,
     /// Measure from the mesh's own start (default false).
-    #[cfg_attr(
-        feature = "command",
-        serde(default, skip_serializing_if = "is_false")
-    )]
+    #[cfg_attr(feature = "command", serde(default, skip_serializing_if = "is_false"))]
     pub bounds: bool,
     /// Scale the offsets by the curve's radius (default true).
     #[cfg_attr(
@@ -229,7 +223,10 @@ mod tests {
     fn a_straight_curve_moves_the_mesh_rigidly() {
         let mut m = crate::Mesh::cube(1.0);
         let c = Curve {
-            splines: vec![Spline::new(SplineType::Poly, &[[1.0, 2.0, 3.0], [9.0, 2.0, 3.0]])],
+            splines: vec![Spline::new(
+                SplineType::Poly,
+                &[[1.0, 2.0, 3.0], [9.0, 2.0, 3.0]],
+            )],
             ..Curve::default()
         };
         let before = m.pos.clone();

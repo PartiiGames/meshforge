@@ -1,0 +1,16 @@
+{
+  "size": 256, "height_px": 256, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "cr", "layers": [{"pattern": {"type": "voronoi", "scale": [7, 3], "feature": "edge", "randomness": 1.0}, "levels": [0, 0.28]}]},
+    {"name": "rid", "layers": [{"pattern": {"type": "noise", "scale": [12, 3], "detail": 4, "roughness": 0.55, "fractal": "fbm", "distortion": 0.6}, "levels": [0.25, 0.75]}]},
+    {"name": "grit", "layers": [{"pattern": {"type": "noise", "scale": [40, 20], "detail": 3, "roughness": 0.6}, "levels": [0.2, 0.8]}]},
+    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "cr"}, "power": 0.6}, {"pattern": {"type": "field", "name": "rid"}, "blend": "multiply", "opacity": 0.6}, {"pattern": {"type": "field", "name": "grit"}, "opacity": 0.18}]}
+  ],
+  "base_color": [
+    {"field": "h", "ramp": [{"pos": 0, "color": "#432d1e"}, {"pos": 0.35, "color": "#7c5c41"}, {"pos": 1, "color": "#c49e7a"}]}
+  ],
+  "roughness": {"value": 0.92},
+  "metallic": {"value": 0},
+  "height": {"field": "h", "depth": 0.05},
+  "normal": {}
+}

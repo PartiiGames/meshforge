@@ -232,6 +232,7 @@ fn tags_survive_subdivide_loop_cut_mirror_merge_and_decimate() {
     );
     let before = tags_of(&mut s, "box");
     assert!(before["top"].as_u64().unwrap() > 0);
+    #[cfg(feature = "decimate")]
     ok(&mut s, json!({"op":"decimate","object":"box","ratio":0.5}));
     let after = tags_of(&mut s, "box");
     let faces = ok(&mut s, json!({"op":"query","object":"box"}))["counts"]["faces"]
@@ -397,6 +398,7 @@ fn between_needs_differing_sides_and_degenerate_edges_have_no_direction() {
     assert_eq!(count(EdgeSelect::Vertical(90.0)), 3);
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn seams_select_matching_nothing_warns() {
     let mut s = Session::new();

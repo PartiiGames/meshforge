@@ -52,7 +52,7 @@ pub const MAX_CURVE_POINTS: usize = 1_000_000;
 /// Highest `resolution`.
 pub const MAX_RESOLUTION: u32 = 1024;
 /// Most samples one curve may produce.
-pub const MAX_SAMPLES: usize = 10_000_000;
+pub const MAX_SAMPLES: usize = 1_000_000;
 /// NURBS orders allowed (polynomial degree + 1).
 pub const NURBS_ORDERS: std::ops::RangeInclusive<u32> = 2..=6;
 
@@ -215,14 +215,16 @@ impl Spline {
         };
         for (i, p) in self.points.iter().enumerate() {
             if !ok(&p.pos) {
-                return Err((
-                    "points",
-                    format!("point {i} is not finite or is past 1e9"),
-                ));
+                return Err(("points", format!("point {i} is not finite or is past 1e9")));
             }
             if self.kind == SplineType::Bezier {
-                for (f, h) in [("left", &p.left), ("right", &p.right)] {
-                    if !ok(h) {
+                for (f, t, h) in [
+                    ("left", p.left_type, &p.left),
+                    ("right", p.right_type, &p.right),
+                ] {
+                    // The computed ones may reach a little past the points.
+                    let given = matches!(t, HandleType::Aligned | HandleType::Free);
+                    if given && !ok(h) {
                         return Err((f, format!("handle {i} is not finite or is past 1e9")));
                     }
                 }
@@ -283,6 +285,7 @@ impl Curve {
 
     /// Feeds everything the curve's shape depends on into `h` (bit
     /// patterns: equal content gives equal hashes).
+    #[cfg_attr(not(feature = "modifiers"), allow(dead_code))]
     pub(crate) fn hash_into(&self, h: &mut impl std::hash::Hasher) {
         h.write_u8(self.twist as u8);
         h.write_u8(u8::from(self.flat));

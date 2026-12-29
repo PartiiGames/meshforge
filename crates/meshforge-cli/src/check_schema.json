@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "meshforge check / make result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "creature", "files"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "ok": {"type": "boolean", "description": "Every check passed (exit 0); false: exit 3."},
+    "name": {"type": "string"},
+    "budget": {"enum": ["prop", "vehicle", "animal", "custom"], "description": "custom: a limit was given by hand."},
+    "triangles": {"type": "integer"},
+    "bytes": {"type": "integer", "description": "Size of the .glb (or of what a .mfs would export)."},
+    "far": {
+      "type": ["object", "null"],
+      "description": "make: the far version. null for check.",
+      "additionalProperties": false,
+      "required": ["triangles", "target", "bytes"],
+      "properties": {
+        "triangles": {"type": "integer"},
+        "target": {"type": "integer"},
+        "bytes": {"type": "integer"}
+      }
+    },
+    "failed": {"type": "array", "items": {"type": "string"}, "description": "Ids of the failed checks."},
+    "checks": {
+      "type": "array",
+      "description": "Always the same ids, in this order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "ok", "value", "limit", "fix"],
+        "properties": {
+          "id": {"enum": ["triangles", "file_size", "texture_size", "textures_readable", "uvs", "materials", "material_count", "floating", "ground", "open_surfaces", "inside_out", "finite", "skin_weights", "skin_influences", "far_triangles"]},
+          "ok": {"type": "boolean"},
+          "value": {"type": ["number", "null"], "description": "Measured; null: does not apply to this model (then ok is true)."},
+          "limit": {"type": ["number", "null"], "description": "Largest value that passes (ground: largest distance from y = 0); null: no limit."},
+          "fix": {"type": ["string", "null"], "description": "What to do, when it failed."}
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "creature": {
+      "type": ["object", "null"],
+      "description": "make: for a model with one animal, what creature.json holds. Else null.",
+      "additionalProperties": false,
+      "required": ["file", "bytes", "roles_version", "species", "spec_version", "seed", "roles", "triangles", "materials", "texture_px", "height_m", "clips", "walk_speed_mps", "far", "sources"],
+      "properties": {
+        "file": {"type": "string", "description": "The .glb it is about, in the same folder."},
+        "bytes": {"type": "integer"},
+        "roles_version": {"type": "string"},
+        "species": {"type": "string"},
+        "spec_version": {"type": "integer"},
+        "seed": {"type": "integer"},
+        "roles": {"type": "object", "description": "Joint role to node name, e.g. \"ankle.L\": \"ankle.L\"."},
+        "triangles": {"type": "integer"},
+        "materials": {"type": "integer"},
+        "texture_px": {"type": ["integer", "null"], "description": "Longest side of the largest image; null: no image."},
+        "height_m": {"type": "number", "description": "At the withers."},
+        "clips": {"type": "array", "items": {"type": "string"}, "description": "The clips in the file that move its skeleton, as the file names them."},
+        "walk_speed_mps": {"type": ["number", "null"], "description": "Move it at this speed and its feet do not slide; null: its walk clip is gone, or no longer the one it was made with."},
+        "far": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "triangles", "bytes"],
+          "properties": {
+            "file": {"type": "string"},
+            "triangles": {"type": "integer"},
+            "bytes": {"type": "integer"}
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["what", "from", "licence"],
+            "properties": {
+              "what": {"type": "string"},
+              "from": {"type": "string"},
+              "licence": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "type": ["object", "null"],
+      "description": "make: what was written. null for check.",
+      "additionalProperties": false,
+      "required": ["glb", "far_glb", "png", "json", "creature"],
+      "properties": {
+        "glb": {"type": "string"},
+        "far_glb": {"type": "string"},
+        "png": {"type": "string"},
+        "json": {"type": "string"},
+        "creature": {"type": ["string", "null"], "description": "creature.json, for an animal; else null."}
+      }
+    }
+  }
+}

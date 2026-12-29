@@ -114,6 +114,7 @@ pub(crate) struct Station {
     pub p: V3,
     pub left: V3,
     pub up: V3,
+    #[cfg_attr(not(feature = "modifiers"), allow(dead_code))]
     pub radius: f64,
 }
 
@@ -174,8 +175,14 @@ impl Rail {
         while i > 0 && self.segs[i].start > t {
             i -= 1;
         }
-        while i + 1 < self.segs.len() && self.segs[i + 1].start <= t {
+        // Nearly always the first or second; many short segments can share a
+        // cell, though.
+        let end = self.segs.len().min(i + 9);
+        while i + 1 < end && self.segs[i + 1].start <= t {
             i += 1;
+        }
+        if i + 1 == end {
+            i += self.segs[i + 1..].partition_point(|s| s.start <= t);
         }
         let s = &self.segs[i];
         let f = (t - s.start) * s.inv;
@@ -207,7 +214,12 @@ mod tests {
 
     #[test]
     fn rail_meets_its_path_and_stays_orthonormal() {
-        let pts = [[0.0, 0.0, 0.0], [2.0, 1.0, 0.5], [3.0, -1.0, 2.0], [0.5, 0.5, 4.0]];
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [2.0, 1.0, 0.5],
+            [3.0, -1.0, 2.0],
+            [0.5, 0.5, 4.0],
+        ];
         for cyclic in [false, true] {
             let mut s = Spline::new(SplineType::Bezier, &pts);
             s.cyclic = cyclic;

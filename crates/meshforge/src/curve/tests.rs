@@ -147,12 +147,22 @@ fn repeated_points_and_reversals_keep_a_path() {
         [1.0, 0.0, 0.0],
         [0.5, 0.0, 0.0],
     ];
-    let p = path(&Spline::new(SplineType::Poly, &pts), TwistMode::Minimum, false).unwrap();
+    let p = path(
+        &Spline::new(SplineType::Poly, &pts),
+        TwistMode::Minimum,
+        false,
+    )
+    .unwrap();
     assert_eq!(p.len(), 3);
     assert!(p.up.iter().all(|u| (len(*u) - 1.0).abs() < 1e-12));
     let one = Spline::new(SplineType::Bezier, &[[1.0; 3], [1.0; 3]]);
     assert!(path(&one, TwistMode::Minimum, false).is_none());
-    assert!(path(&Spline::new(SplineType::Poly, &[]), TwistMode::Minimum, false).is_none());
+    assert!(path(
+        &Spline::new(SplineType::Poly, &[]),
+        TwistMode::Minimum,
+        false
+    )
+    .is_none());
 }
 
 #[test]
@@ -203,9 +213,12 @@ fn the_fast_tube_is_the_general_tube() {
     let faces = |m: &crate::Mesh, k: usize| -> Vec<Vec<usize>> {
         m.faces()
             .take(k)
-            .map(|f| m.face_vertices(f).map(|v| m.position(v)).map(|p| {
-                m.vertices().position(|w| m.position(w) == p).unwrap()
-            }).collect())
+            .map(|f| {
+                m.face_vertices(f)
+                    .map(|v| m.position(v))
+                    .map(|p| m.vertices().position(|w| m.position(w) == p).unwrap())
+                    .collect()
+            })
             .collect()
     };
     let k = one.num_faces();
@@ -290,7 +303,10 @@ fn custom_profiles_open_and_closed() {
     r.mesh.validate().unwrap();
     assert_eq!(r.mesh.boundary_loops().len(), 1);
     // Profile x is to the right, seen along the curve.
-    let line = curve(vec![Spline::new(SplineType::Poly, &[[0.0; 3], [1.0, 0.0, 0.0]])]);
+    let line = curve(vec![Spline::new(
+        SplineType::Poly,
+        &[[0.0; 3], [1.0, 0.0, 0.0]],
+    )]);
     let p = [l(&[[0.2, 0.0], [0.2, 0.1]], false)];
     let o = CurveMeshOptions {
         profiles: &p,
@@ -445,4 +461,67 @@ fn checks_name_the_field() {
     s.points[1].pos[2] = 0.0;
     s.resolution = 0;
     assert_eq!(curve(vec![s]).check().unwrap_err().1, "resolution");
+}
+
+/// The library, without the command layer's checks: errors, never a panic
+/// or a huge allocation.
+#[test]
+fn unchecked_input_is_refused() {
+    let tube = CurveMeshOptions {
+        bevel_depth: 0.1,
+        ..Default::default()
+    };
+    let good = curve(vec![wavy(SplineType::Bezier)]);
+    assert!(curve_to_mesh(&good, &tube).is_ok());
+    let spoil: [fn(&mut Spline); 6] = [
+        |s| s.points[1].pos[0] = f32::NAN,
+        |s| s.points[1].radius = f32::INFINITY,
+        |s| s.points[0].tilt_deg = f32::NAN,
+        |s| s.resolution = u32::MAX,
+        |s| s.resolution = 0,
+        |s| s.points.clear(),
+    ];
+    for (i, f) in spoil.iter().enumerate() {
+        let mut c = good.clone();
+        f(&mut c.splines[0]);
+        assert!(path(&c.splines[0], c.twist, c.flat).is_none(), "{i}");
+        assert_eq!(curve_to_mesh(&c, &tube).unwrap_err().0, "object", "{i}");
+        let t = CurveMeshOptions {
+            taper: Some(&c),
+            ..tube.clone()
+        };
+        assert_eq!(curve_to_mesh(&good, &t).unwrap_err().0, "taper", "{i}");
+    }
+    for (o, f) in [
+        (
+            CurveMeshOptions {
+                bevel_depth: f64::NAN,
+                ..tube.clone()
+            },
+            "bevel_depth",
+        ),
+        (
+            CurveMeshOptions {
+                extrude: f64::INFINITY,
+                ..tube.clone()
+            },
+            "extrude",
+        ),
+        (
+            CurveMeshOptions {
+                offset: 1e300,
+                ..tube.clone()
+            },
+            "offset",
+        ),
+        (
+            CurveMeshOptions {
+                bevel_resolution: u32::MAX,
+                ..tube.clone()
+            },
+            "bevel_resolution",
+        ),
+    ] {
+        assert_eq!(curve_to_mesh(&good, &o).unwrap_err().0, f);
+    }
 }

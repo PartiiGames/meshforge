@@ -265,7 +265,13 @@ pub fn predict_curve_faces(c: &Curve, o: &CurveMeshOptions<'_>) -> u64 {
     n
 }
 
-/// Polygon soup with corner UVs.
+/// Takes a face: its part, its corners (indices into the positions) and
+/// their UVs.
+type Emit<'a> = dyn FnMut(Part, &[u32], &[[f64; 2]]) + 'a;
+
+/// Polygon soup with corner UVs. The faces of a fill come first and without
+/// theirs: they are worked out again for the finished mesh, so that they do
+/// not lie beside it in memory while it is built.
 struct Soup {
     pos: Vec<Point3>,
     corners: Vec<u32>,
@@ -303,20 +309,31 @@ impl Soup {
         self.pos.len() as u32 - 1
     }
 
-    fn into_mesh(self) -> Result<Mesh, String> {
-        let mut m = Mesh::from_flat_polygons_no_report(&self.pos, &self.corners, &self.offsets)
+    fn into_mesh(self, fill: Option<Filled>) -> Result<Mesh, String> {
+        let nf = self.offsets.len() - 1;
+        let (mut m, _) = Mesh::from_flat_polygons_counted(self.pos, &self.corners, &self.offsets)
             .map_err(|e| e.to_string())?;
-        if m.num_faces() != self.offsets.len() - 1 {
+        drop((self.corners, self.offsets));
+        if m.num_faces() != nf {
             return Err("some of its faces could not be built".into());
         }
         // Clean builder output keeps the face order and starts each loop at
         // the face's first corner.
         let mut uv = vec![[0.0f32; 2]; m.halfedge_slots()];
-        let mut k = 0;
-        for f in m.faces() {
-            for h in m.face_halfedges(f) {
-                uv[h.index()] = self.uvs[k];
-                k += 1;
+        {
+            let mut at = m
+                .faces()
+                .flat_map(|f| m.face_halfedges(f))
+                .map(|h| h.index());
+            if let Some(f) = fill {
+                f.faces(&mut |_, _, q| {
+                    for (q, h) in q.iter().zip(&mut at) {
+                        uv[h] = q.map(|x| x as f32);
+                    }
+                });
+            }
+            for (q, h) in self.uvs.iter().zip(&mut at) {
+                uv[h] = *q;
             }
         }
         m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
@@ -346,12 +363,14 @@ impl Taper {
         Ok(Taper { pts })
     }
 
-    fn at(&self, f: f64) -> f64 {
+    /// The scale at `f`: on the first segment that reaches it. `from` is
+    /// where the search starts, and only moves on: for one path, `f` grows.
+    fn at(&self, f: f64, from: &mut usize) -> f64 {
         let p = &self.pts;
         let (a, b) = (p[0][0], p[p.len() - 1][0]);
         // Along +x whichever way it was drawn.
         let g = |q: [f64; 2]| (q[0] - a) / (b - a);
-        for w in p.windows(2) {
+        while let Some(w) = p.get(*from..*from + 2) {
             let (x0, x1) = (g(w[0]), g(w[1]));
             if f <= x1 {
                 if x1 <= x0 {
@@ -360,6 +379,7 @@ impl Taper {
                 let t = ((f - x0) / (x1 - x0)).clamp(0.0, 1.0);
                 return w[0][1] + (w[1][1] - w[0][1]) * t;
             }
+            *from += 1;
         }
         p[p.len() - 1][1]
     }
@@ -387,13 +407,14 @@ fn miters(p: &CurvePath) -> Vec<f64> {
 /// Ring scales of one path.
 fn scales(p: &CurvePath, taper: Option<&Taper>, mode: TaperMode) -> Vec<f64> {
     let total = p.length();
+    let mut from = 0;
     (0..p.len())
         .map(|i| {
             let r = p.radius[i];
             let s = match taper {
                 None => r,
                 Some(t) => {
-                    let v = t.at(p.arc[i] / total).max(0.0);
+                    let v = t.at(p.arc[i] / total, &mut from).max(0.0);
                     match mode {
                         TaperMode::Override => v,
                         TaperMode::Multiply => v * r,
@@ -411,7 +432,13 @@ fn scales(p: &CurvePath, taper: Option<&Taper>, mode: TaperMode) -> Vec<f64> {
 }
 
 /// The ring positions of `s` along `p`: `n` per path point.
-fn ring_positions(p: &CurvePath, s: &Section, sc: &[f64], miter: Option<&[f64]>, out: &mut [Point3]) {
+fn ring_positions(
+    p: &CurvePath,
+    s: &Section,
+    sc: &[f64],
+    miter: Option<&[f64]>,
+    out: &mut [Point3],
+) {
     let n = s.pts.len();
     fill_chunks(out, n, |i, ring| {
         let k = sc[i];
@@ -423,8 +450,8 @@ fn ring_positions(p: &CurvePath, s: &Section, sc: &[f64], miter: Option<&[f64]>,
     });
 }
 
-/// Maps section points to a cap's UVs.
-fn cap_uv(pts: impl Iterator<Item = [f64; 2]> + Clone) -> impl Fn([f64; 2]) -> [f64; 2] {
+/// The box a cap's UVs span: least x and y, longest side.
+fn uv_box(pts: impl Iterator<Item = [f64; 2]>) -> ([f64; 2], f64) {
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in pts {
         for k in 0..2 {
@@ -432,8 +459,12 @@ fn cap_uv(pts: impl Iterator<Item = [f64; 2]> + Clone) -> impl Fn([f64; 2]) -> [
             hi[k] = hi[k].max(p[k]);
         }
     }
-    let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-300);
-    move |q| [(q[0] - lo[0]) / ext, 1.0 - (q[1] - lo[1]) / ext]
+    (lo, (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-300))
+}
+
+/// A cap point's UV in its box ([`uv_box`]).
+fn box_uv((lo, ext): ([f64; 2], f64), q: [f64; 2]) -> [f64; 2] {
+    [(q[0] - lo[0]) / ext, 1.0 - (q[1] - lo[1]) / ext]
 }
 
 /// Builds the one-spline case (closed section, no tips) without edge
@@ -456,10 +487,7 @@ fn tube(p: &CurvePath, s: &Section, sc: &[f64], miter: Option<&[f64]>, caps: boo
     let total = p.length();
     let mut uvs = vec![[0.0f32; 2]; 4 * quads];
     fill_chunks(&mut uvs, 4 * n, |i, row| {
-        let (v0, v1) = (
-            (p.arc[i] / total) as f32,
-            (p.arc[i + 1] / total) as f32,
-        );
+        let (v0, v1) = ((p.arc[i] / total) as f32, (p.arc[i + 1] / total) as f32);
         for (k, q) in row.chunks_exact_mut(4).enumerate() {
             let (u0, u1) = (s.u[k] as f32, s.u[k + 1] as f32);
             q.copy_from_slice(&[[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
@@ -471,8 +499,8 @@ fn tube(p: &CurvePath, s: &Section, sc: &[f64], miter: Option<&[f64]>, caps: boo
     if caps {
         corners.reserve_exact(extra);
         uvs.reserve_exact(extra);
-        let uv = cap_uv(s.pts.iter().copied());
-        let uv = |k: usize| uv(s.pts[k]).map(|x| x as f32);
+        let uv = uv_box(s.pts.iter().copied());
+        let uv = |k: usize| box_uv(uv, s.pts[k]).map(|x| x as f32);
         corners.extend((0..n as u32).rev());
         uvs.extend((0..n).rev().map(uv));
         offsets.push(corners.len() as u32);
@@ -565,7 +593,8 @@ fn sweep_into(
     if !(caps && s.closed && !p.cyclic) {
         return;
     }
-    let uv = cap_uv(s.pts.iter().copied());
+    let uv = uv_box(s.pts.iter().copied());
+    let uv = |q: [f64; 2]| box_uv(uv, q);
     if let Some(a) = first[0] {
         let from = out.faces();
         let v: Vec<u32> = (0..n as u32).rev().map(|k| a + k).collect();
@@ -673,14 +702,22 @@ fn regions(
         let boxes: Vec<[i64; 4]> = g
             .iter()
             .map(|l| {
-                l.iter().fold(
-                    [i64::MAX, i64::MAX, i64::MIN, i64::MIN],
-                    |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])],
-                )
+                l.iter()
+                    .fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| {
+                        [
+                            b[0].min(p[0]),
+                            b[1].min(p[1]),
+                            b[2].max(p[0]),
+                            b[3].max(p[1]),
+                        ]
+                    })
             })
             .collect();
         for (i, l) in g.iter().enumerate() {
             let q = l[0];
+            if !work.spend(n as u64) {
+                return Err(TOO_MUCH.into());
+            }
             for (j, b) in boxes.iter().enumerate() {
                 if i == j || q[0] < b[0] || q[1] < b[1] || q[0] > b[2] || q[1] > b[3] {
                     continue;
@@ -692,8 +729,7 @@ fn regions(
                 let within = if clean {
                     geom::inside(&g[j], q)
                 } else {
-                    area[j].abs() > area[i].abs()
-                        && l.iter().all(|&q| geom::inside_or_on(&g[j], q))
+                    area[j].abs() > area[i].abs() && l.iter().all(|&q| geom::inside_or_on(&g[j], q))
                 };
                 if within {
                     around[i].push(j);
@@ -745,18 +781,119 @@ fn regions(
     Ok((out, false))
 }
 
-/// Appends the solids of a flat curve's closed splines.
+/// The faces of filled outlines, whose positions are in the soup.
+struct Filled {
+    regions: Regions,
+    /// The cap outlines: `regions` moved by the offset.
+    cap: Regions,
+    /// Cap triangles per region; none for a region without holes, whose cap
+    /// is one face.
+    tris: Vec<Vec<[u32; 3]>>,
+    /// Per region: its first position, and its points per ring.
+    bases: Vec<usize>,
+    sizes: Vec<usize>,
+    rings: Vec<(f64, f64)>,
+    front: bool,
+    back: bool,
+    /// The drawing's box: least x and y, longest side.
+    uv: ([f64; 2], f64),
+}
+
+impl Filled {
+    /// Every face, always in the same order.
+    fn faces(&self, f: &mut Emit<'_>) {
+        let nr = self.rings.len();
+        for (part, want, ring) in [
+            (Part::Front, self.front, nr - 1),
+            (Part::Back, self.back, 0),
+        ] {
+            if !want {
+                continue;
+            }
+            for (g, r) in self.cap.iter().enumerate() {
+                let b = (self.bases[g] + ring * self.sizes[g]) as u32;
+                let mut q: Vec<[f64; 2]> =
+                    r.iter().flatten().map(|&p| box_uv(self.uv, p)).collect();
+                if self.tris[g].is_empty() {
+                    let mut v: Vec<u32> = (0..q.len() as u32).map(|k| b + k).collect();
+                    if part == Part::Back {
+                        v.reverse();
+                        q.reverse();
+                    }
+                    f(part, &v, &q);
+                    continue;
+                }
+                for t in &self.tris[g] {
+                    let t = if part == Part::Back {
+                        [t[2], t[1], t[0]]
+                    } else {
+                        *t
+                    };
+                    f(part, &t.map(|k| b + k), &t.map(|k| q[k as usize]));
+                }
+            }
+        }
+        // Wall length up to each ring, as a fraction.
+        let mut across = vec![0.0f64];
+        for w in self.rings.windows(2) {
+            let (dx, dz) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+            across.push(across[across.len() - 1] + (dx * dx + dz * dz).sqrt());
+        }
+        let wall = across[nr - 1].max(1e-300);
+        let mut acc: Vec<f64> = Vec::new();
+        for i in 0..nr - 1 {
+            let part = if self.rings[i].0 == self.rings[i + 1].0 {
+                Part::Side
+            } else {
+                Part::Bevel
+            };
+            let (v0, v1) = (across[i] / wall, across[i + 1] / wall);
+            for (g, r) in self.regions.iter().enumerate() {
+                let n = self.sizes[g];
+                let (a, b) = (
+                    (self.bases[g] + i * n) as u32,
+                    (self.bases[g] + (i + 1) * n) as u32,
+                );
+                let mut at = 0u32;
+                for l in r {
+                    let m = l.len();
+                    acc.clear();
+                    acc.push(0.0);
+                    for k in 0..m {
+                        let (p, q) = (l[k], l[(k + 1) % m]);
+                        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                        acc.push(acc[k] + (dx * dx + dy * dy).sqrt());
+                    }
+                    let t = acc[m].max(1e-300);
+                    for k in 0..m {
+                        let (k0, k1) = (at + k as u32, at + ((k + 1) % m) as u32);
+                        let (u0, u1) = (acc[k] / t, acc[k + 1] / t);
+                        f(
+                            part,
+                            &[a + k0, a + k1, b + k1, b + k0],
+                            &[[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+                        );
+                    }
+                    at += m as u32;
+                }
+            }
+        }
+    }
+}
+
+/// Appends the solids of a flat curve's closed splines (first, to an empty
+/// soup).
 fn fill_into(
     out: &mut Soup,
     loops: Vec<Vec<[f64; 2]>>,
     o: &CurveMeshOptions<'_>,
     warnings: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<Filled, String> {
     let rings = outline_rings(o);
     let mut work = Work::new(MAX_WORK);
     let margin = (o.bevel_depth + o.offset.abs()) * MITER_LIMIT;
     let snap = Snap::new(&loops, margin);
-    let uv = cap_uv(loops.iter().flatten().copied().collect::<Vec<_>>().into_iter());
+    let uv = uv_box(loops.iter().flatten().copied());
     let (regions, merged) = regions(loops, &snap, &mut work)?;
     if merged {
         warnings.push(
@@ -814,13 +951,6 @@ fn fill_into(
     let nr = rings.len();
     let sheet = nr == 1;
     let height = rings[nr - 1].1 - rings[0].1;
-    // Wall length up to each ring, as a fraction.
-    let mut across = vec![0.0f64];
-    for w in rings.windows(2) {
-        let (dx, dz) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
-        across.push(across[across.len() - 1] + (dx * dx + dz * dz).sqrt());
-    }
-    let wall = across[nr - 1].max(1e-300);
     debug_assert!(sheet || height > 0.0);
     // Every ring's points, region by region: base[g] + ring * size[g] + k.
     let sizes: Vec<usize> = regions
@@ -836,7 +966,11 @@ fn fill_into(
     out.pos.resize(b, [0.0; 3]);
     for (i, &(w, z)) in rings.iter().enumerate() {
         let same = i > 0 && rings[i - 1].0 == w;
-        let m = if same { None } else { Some(moved(o.offset + w)) };
+        let m = if same {
+            None
+        } else {
+            Some(moved(o.offset + w))
+        };
         for (g, &n) in sizes.iter().enumerate() {
             let at = bases[g] + i * n;
             match &m {
@@ -886,74 +1020,32 @@ fn fill_into(
             "{forced} fill triangles had to be forced (the outline touches itself); query validate and check the caps"
         ));
     }
-    for (part, want, ring) in [
-        (Part::Front, front, nr - 1),
+    let fill = Filled {
+        regions,
+        cap,
+        tris,
+        bases,
+        sizes,
+        rings,
+        front,
         // A sheet has one side only.
-        (Part::Back, back && !(sheet && front), 0),
-    ] {
-        if !want {
-            continue;
-        }
+        back: back && !(sheet && front),
+        uv,
+    };
+    let (mut nc, mut nf) = (0, 0);
+    fill.faces(&mut |_, v, _| {
+        nc += v.len();
+        nf += 1;
+    });
+    out.corners.reserve_exact(nc);
+    out.offsets.reserve_exact(nf);
+    fill.faces(&mut |part, v, _| {
         let from = out.faces();
-        for (g, r) in cap.iter().enumerate() {
-            let b = (bases[g] + ring * sizes[g]) as u32;
-            let q: Vec<[f64; 2]> = r.iter().flatten().map(|&p| uv(p)).collect();
-            if tris[g].is_empty() {
-                let mut v: Vec<u32> = (0..q.len() as u32).map(|k| b + k).collect();
-                let mut q = q;
-                if part == Part::Back {
-                    v.reverse();
-                    q.reverse();
-                }
-                out.face(&v, &q);
-                continue;
-            }
-            for t in &tris[g] {
-                let t = if part == Part::Back {
-                    [t[2], t[1], t[0]]
-                } else {
-                    *t
-                };
-                out.face(&t.map(|k| b + k), &t.map(|k| q[k as usize]));
-            }
-        }
+        out.corners.extend_from_slice(v);
+        out.offsets.push(out.corners.len() as u32);
         out.mark(part, from);
-    }
-    for i in 0..nr - 1 {
-        let part = if rings[i].0 == rings[i + 1].0 {
-            Part::Side
-        } else {
-            Part::Bevel
-        };
-        let from = out.faces();
-        let (v0, v1) = (across[i] / wall, across[i + 1] / wall);
-        for (g, r) in regions.iter().enumerate() {
-            let n = sizes[g];
-            let (a, b) = ((bases[g] + i * n) as u32, (bases[g] + (i + 1) * n) as u32);
-            let mut at = 0u32;
-            for l in r {
-                let m = l.len();
-                let mut acc = vec![0.0f64];
-                for k in 0..m {
-                    let (p, q) = (l[k], l[(k + 1) % m]);
-                    let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-                    acc.push(acc[k] + (dx * dx + dy * dy).sqrt());
-                }
-                let t = acc[m].max(1e-300);
-                for k in 0..m {
-                    let (k0, k1) = (at + k as u32, at + ((k + 1) % m) as u32);
-                    let (u0, u1) = (acc[k] / t, acc[k + 1] / t);
-                    out.face(
-                        &[a + k0, a + k1, b + k1, b + k0],
-                        &[[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
-                    );
-                }
-                at += m as u32;
-            }
-        }
-        out.mark(part, from);
-    }
-    Ok(())
+    });
+    Ok(fill)
 }
 
 /// Builds the mesh of `c` (see the module docs). `Err` names the option at
@@ -963,6 +1055,27 @@ pub fn curve_to_mesh(
     c: &Curve,
     o: &CurveMeshOptions<'_>,
 ) -> Result<CurveMesh, (&'static str, String)> {
+    if let Err((i, f, why)) = c.check() {
+        return Err(("object", format!("splines[{i}].{f}: {why}")));
+    }
+    for (f, x) in [
+        ("bevel_depth", o.bevel_depth),
+        ("extrude", o.extrude),
+        ("offset", o.offset),
+    ] {
+        if !(x.is_finite() && x.abs() <= 1e9) {
+            return Err((f, format!("must be a number up to 1e9, got {x}")));
+        }
+    }
+    if o.bevel_resolution > MAX_BEVEL_RESOLUTION {
+        return Err((
+            "bevel_resolution",
+            format!(
+                "must be 0..={MAX_BEVEL_RESOLUTION}, got {}",
+                o.bevel_resolution
+            ),
+        ));
+    }
     let taper = match o.taper {
         None => None,
         Some(t) => Some(Taper::new(t).map_err(|e| ("taper", e))?),
@@ -1033,6 +1146,7 @@ pub fn curve_to_mesh(
             return Ok(r);
         }
     }
+    let mut fill = None;
     if !outlines.is_empty() {
         if !o.profiles.is_empty() {
             return Err((
@@ -1040,7 +1154,7 @@ pub fn curve_to_mesh(
                 "a filled flat curve has no cross-section to replace; pass \"fill\":\"none\" to sweep the profile along the outline".into(),
             ));
         }
-        fill_into(&mut out, outlines, o, &mut warnings).map_err(|e| ("fill", e))?;
+        fill = Some(fill_into(&mut out, outlines, o, &mut warnings).map_err(|e| ("fill", e))?);
     }
     for (p, (sc, m)) in swept.iter().zip(&built) {
         for s in &secs {
@@ -1055,7 +1169,7 @@ pub fn curve_to_mesh(
     }
     let parts = std::mem::take(&mut out.parts);
     let mesh = out
-        .into_mesh()
+        .into_mesh(fill)
         .map_err(|e| ("object", format!("the surface could not be built: {e}")))?;
     Ok(CurveMesh {
         mesh,
@@ -1083,7 +1197,13 @@ pub fn profiles_of(c: &Curve) -> Vec<Profile> {
 pub(super) fn normal(p: &[Point3]) -> V3 {
     let mut n = [0.0; 3];
     for i in 0..p.len() {
-        n = add(n, super::sample::cross(super::sample::d3(p[i]), super::sample::d3(p[(i + 1) % p.len()])));
+        n = add(
+            n,
+            super::sample::cross(
+                super::sample::d3(p[i]),
+                super::sample::d3(p[(i + 1) % p.len()]),
+            ),
+        );
     }
     mul(n, 1.0 / len(n).max(1e-300))
 }

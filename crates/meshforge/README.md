@@ -63,7 +63,7 @@ pick what you need:
 
 ```toml
 # auto skin weights, weight transfer and glTF only (the weights-only wasm build)
-meshforge = { version = "0.2", default-features = false, features = ["gltf", "weights"] }
+meshforge = { version = "0.7", default-features = false, features = ["gltf", "weights"] }
 ```
 
 | feature | default | what it adds | needs |
@@ -80,6 +80,7 @@ meshforge = { version = "0.2", default-features = false, features = ["gltf", "we
 | `texgen` | on | procedural PBR textures (`texture`: noise / Voronoi / wave / gradient / brick / checker recipes, presets, height to normal / AO / wear, PNG encoding; the `generate_texture` command) | serde, serde_json, miniz_oxide |
 | `face` | off | **experimental**: face refinement for stylised heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
 | `hair` | off | **experimental**: hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
+| `replay-060` | off | `command::Session::set_replay_060` and `set_replay_070`: run commands by the rules of meshforge 0.6.0 or 0.7.0, to replay command logs they recorded (the CLI uses it for its session files) | `command` |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
 | `gpu` | off | **experimental**: optional GPU backend for cloth (`gpu`, `ops::cloth::gpu::GpuCloth`; wgpu compute on Vulkan, Metal, DX12 and WebGPU) and the `backend` argument of `cloth_simulate`. The CPU stays the default and the deterministic reference; see `docs/gpu-cloth.md`. Needs Rust 1.87 | `cloth`, wgpu |
 

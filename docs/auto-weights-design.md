@@ -57,7 +57,7 @@ The result is a non-negative-weight (M-matrix) cotangent stiffness `K` and a lum
 
 **3.4 Sparse SPD solver.** Wrapped in an internal trait so faer's API churn stays in one file:
 `trait SpdSolver { fn factor(a: &Csc) -> Result<Self>; fn solve_in_place(&self, rhs: &mut [f64], ncols: usize); }`
-- `FaerLlt` (default): supernodal or simplicial Cholesky with faer's built-in fill-reducing ordering, f64.
+- `FaerLlt` (default): simplicial Cholesky with faer's fill-reducing (AMD) ordering, f64. Never supernodal, whose bits differ between targets (§13); only the public `LltAnalysis::new` lets faer choose.
 - `Pcg` (ours): IC(0) or Jacobi preconditioner. Used when the factor would be larger than `opts.max_factor_bytes`, or by explicit choice. Cholesky is the right default because one matrix serves 70–128 right-hand sides. PCG would repeat its iterations for every bone, and the heat system is poorly conditioned where `H` is small.
 
 **3.5 Post-processing** (shared by both entry points):
@@ -575,7 +575,9 @@ Council 3: ours vs Blender 44–3; vs hlab plain 22–24, correctives on 21–25
 
 `auto_weights`, `auto_weights_with` and `transfer_weights` give bit-identical
 output across runs, across rayon pools of 1, 2, 4 and 8 threads, with rayon
-off (`--no-default-features --features weights`), and on wasm32 vs native.
+off (`--no-default-features --features weights`), and on wasm32 vs native
+x86-64 (the platforms the hashes are measured on; on others, ARM included,
+the last bits can differ).
 `tests/determinism.rs` hashes the full output (FNV-1a over joints, weight
 bits and `weights8`) on synthetic meshes and on the CC0 body (phone, game,
 full, `ShoulderStyle::Hlab`, and transfers onto the CC0 shorts and top),
@@ -594,11 +596,10 @@ records. Sources of nondeterminism and what fixed them:
 - FMA: faer's supernodal Cholesky uses dense SIMD kernels with fused
   multiply-add on aarch64 and x86-64 but not on wasm. The weights solver
   forces the simplicial factorisation (`LltAnalysis::portable`,
-  `SupernodalThreshold::FORCE_SIMPLICIAL`), whose scalar loops round the same
-  everywhere. Every hlab body already factors simplicially under faer's own
-  rule (full bodies up to 18.6k vertices: factor 4.6–4.8 ms, solve ~19 ms),
-  so the speed cost on hlab inputs is zero. The UV solver keeps faer's
-  choice.
+  `src/sparse_chol.rs`), whose scalar loops round the same everywhere. Every
+  hlab body already factors simplicially under faer's own rule (full bodies
+  up to 18.6k vertices: factor 4.6–4.8 ms, solve ~19 ms), so the speed cost
+  on hlab inputs is zero. The UV solver does the same.
 
 Native aarch64 and wasm32-wasip1 (node, with and without simd128) give the
 same CC0 hashes (`bench-weights --det-hash`), and so does native x86-64

@@ -60,24 +60,45 @@ fn curves_are_objects_without_a_mesh() {
     assert_eq!(q["stats"]["bbox"]["max"], json!([3.0, 4.0, 0.0]));
     let q = ok(&mut s, json!({"op":"query"}));
     assert!(q.to_string().contains("\"splines\":1"), "{q}");
-    err_field(&mut s, json!({"op":"query","object":"curve","include":["volume"]}), "include");
+    err_field(
+        &mut s,
+        json!({"op":"query","object":"curve","include":["volume"]}),
+        "include",
+    );
     // Mesh commands refuse it and say what to do.
     for c in [
         json!({"op":"subdivide","object":"curve"}),
         json!({"op":"transform","object":"curve","translate":[1,0,0]}),
         json!({"op":"add_modifier","object":"curve","modifier":{"type":"subdivide"}}),
         json!({"op":"duplicate","object":"curve"}),
+        json!({"op":"duplicate","object":"curve","linked":true}),
+        json!({"op":"export_stl","objects":["curve"]}),
     ] {
         let e = err(&mut s, c);
         assert!(e["hint"].as_str().unwrap().contains("curve_to_mesh"), "{e}");
     }
-    ok(&mut s, json!({"op":"rename_object","object":"curve","name":"rail"}));
-    ok(&mut s, json!({"op":"set_visibility","object":"rail","hidden":true}));
-    ok(&mut s, json!({"op":"set_visibility","object":"rail","hidden":false}));
+    ok(
+        &mut s,
+        json!({"op":"rename_object","object":"curve","name":"rail"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_visibility","object":"rail","hidden":true}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_visibility","object":"rail","hidden":false}),
+    );
     // Export leaves it out, with a warning.
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
     let r = ok(&mut s, json!({"op":"export_glb"}));
-    assert!(r["warnings"].to_string().contains("'rail' is a curve"), "{r}");
+    assert!(
+        r["warnings"].to_string().contains("'rail' is a curve"),
+        "{r}"
+    );
     ok(&mut s, json!({"op":"delete_object","object":"rail"}));
     assert!(s.object("rail").is_none());
 }
@@ -92,11 +113,15 @@ fn edits_undo_and_checkpoints_restore_curves() {
         json!({"op":"curve_edit","object":"c","points":[{"index":1,"position":[4,3,0]}]}),
     );
     assert_eq!(r["curve"]["length"], 5.0);
-    let r = ok(&mut s, json!({"op":"curve_edit","object":"c","translate":[1,0,0]}));
+    let r = ok(
+        &mut s,
+        json!({"op":"curve_edit","object":"c","translate":[1,0,0]}),
+    );
     assert_eq!(r["curve"]["length"], 5.0);
     assert_eq!(r["stats"]["bbox"]["min"][0], 1.0);
     ok(&mut s, json!({"op":"undo"}));
-    let len = |s: &mut Session| ok(s, json!({"op":"query","object":"c"}))["curve"]["length"].clone();
+    let len =
+        |s: &mut Session| ok(s, json!({"op":"query","object":"c"}))["curve"]["length"].clone();
     assert_eq!(len(&mut s), 5.0);
     ok(&mut s, json!({"op":"undo"}));
     assert_eq!(len(&mut s), 4.0);
@@ -139,8 +164,14 @@ fn handles_through_commands() {
     near(p.right[0], 3.0);
     near(p.right[1], 0.0);
     // Placing an automatic handle frees it.
-    ok(&mut s, json!({"op":"curve_edit","object":"c","points":[{"index":0,"handles":"auto"}]}));
-    ok(&mut s, json!({"op":"curve_edit","object":"c","points":[{"index":0,"right":[0,2,0]}]}));
+    ok(
+        &mut s,
+        json!({"op":"curve_edit","object":"c","points":[{"index":0,"handles":"auto"}]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"curve_edit","object":"c","points":[{"index":0,"right":[0,2,0]}]}),
+    );
     assert_eq!(get(&s, 0).right_type, crate::curve::HandleType::Free);
     assert_eq!(get(&s, 0).left_type, crate::curve::HandleType::Auto);
 }
@@ -160,10 +191,16 @@ fn curve_to_mesh_makes_solids_with_tags() {
     near(b.max[0], 4.0);
     near(b.max[2], 0.5);
     for (tag, n) in [("side", 8), ("cap", 2), ("cap_start", 1), ("cap_end", 1)] {
-        let r = ok(&mut s, json!({"op":"select","object":"c_mesh","select":{"tag":tag}}));
+        let r = ok(
+            &mut s,
+            json!({"op":"select","object":"c_mesh","select":{"tag":tag}}),
+        );
         assert_eq!(r["selection"]["count"], n, "{tag}");
     }
-    let r = ok(&mut s, json!({"op":"curve_to_mesh","object":"c","extrude":0.3}));
+    let r = ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"c","extrude":0.3}),
+    );
     assert_eq!(r["created_objects"], json!(["c_mesh.1"]));
     assert_eq!(r["closed"], false);
     // A plate with a hole.
@@ -173,9 +210,15 @@ fn curve_to_mesh_makes_solids_with_tags() {
             {"type":"poly","cyclic":true,"points":[[-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0]]},
             {"type":"poly","cyclic":true,"points":[[-0.5,-0.5,0],[0.5,-0.5,0],[0.5,0.5,0],[-0.5,0.5,0]]}]}),
     );
-    let r = ok(&mut s, json!({"op":"curve_to_mesh","object":"f","name":"plate","extrude":0.25}));
+    let r = ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"f","name":"plate","extrude":0.25}),
+    );
     assert_eq!(r["closed"], true);
-    let q = ok(&mut s, json!({"op":"query","object":"plate","include":["volume"]}));
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"plate","include":["volume"]}),
+    );
     near(q["query"]["volume"].as_f64().unwrap() as f32, 1.5);
     // Undo removes the mesh and keeps the curve.
     ok(&mut s, json!({"op":"undo"}));
@@ -207,21 +250,57 @@ fn profiles_and_tapers_by_name() {
     }
     for (c, f) in [
         (json!({"op":"curve_to_mesh","object":"c"}), "bevel_depth"),
-        (json!({"op":"curve_to_mesh","object":"c","bevel_depth":-1}), "bevel_depth"),
-        (json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"bevel_resolution":65}), "bevel_resolution"),
-        (json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"fill":"both"}), "fill"),
-        (json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"offset":0.1}), "offset"),
-        (json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"taper_mode":"add"}), "taper_mode"),
-        (json!({"op":"curve_to_mesh","object":"c","profile":[[0,0],[1,0],[2,0]]}), "profile"),
-        (json!({"op":"curve_to_mesh","object":"c","profile":[[0,0],[1,0],[0,1]],"extrude":1}), "extrude"),
-        (json!({"op":"curve_to_mesh","object":"c","profile":[[0,0],[1,0],[0,1]],"profile_object":"tri"}), "profile_object"),
+        (
+            json!({"op":"curve_to_mesh","object":"c","bevel_depth":-1}),
+            "bevel_depth",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"bevel_resolution":65}),
+            "bevel_resolution",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"fill":"both"}),
+            "fill",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"offset":0.1}),
+            "offset",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"taper_mode":"add"}),
+            "taper_mode",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"c","profile":[[0,0],[1,0],[2,0]]}),
+            "profile",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"c","profile":[[0,0],[1,0],[0,1]],"extrude":1}),
+            "extrude",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"c","profile":[[0,0],[1,0],[0,1]],"profile_object":"tri"}),
+            "profile_object",
+        ),
     ] {
         err_field(&mut s, c, f);
     }
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
-    let e = err(&mut s, json!({"op":"curve_to_mesh","object":"box","bevel_depth":1}));
-    assert!(e["reason"].as_str().unwrap().contains("not a curve object"), "{e}");
-    let e = err(&mut s, json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"taper":"gone"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"box","bevel_depth":1}),
+    );
+    assert!(
+        e["reason"].as_str().unwrap().contains("not a curve object"),
+        "{e}"
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"c","bevel_depth":1,"taper":"gone"}),
+    );
     assert_eq!(e["code"], "unknown_object");
 }
 
@@ -236,10 +315,22 @@ fn bad_splines_name_their_field() {
         (json!({"points":p,"handles":["auto"]}), "splines[0].handles"),
         (json!({"points":p,"handles":"free"}), "splines[0].left"),
         (json!({"points":p,"weights":[1,1]}), "splines[0].weights"),
-        (json!({"points":p,"type":"poly","handles":"auto"}), "splines[0].handles"),
-        (json!({"points":p,"type":"nurbs","order":7}), "splines[0].order"),
-        (json!({"points":p,"type":"nurbs","weights":[1,0]}), "splines[0].weights"),
-        (json!({"points":p,"type":"nurbs","cyclic":true,"endpoint":true}), "splines[0].endpoint"),
+        (
+            json!({"points":p,"type":"poly","handles":"auto"}),
+            "splines[0].handles",
+        ),
+        (
+            json!({"points":p,"type":"nurbs","order":7}),
+            "splines[0].order",
+        ),
+        (
+            json!({"points":p,"type":"nurbs","weights":[1,0]}),
+            "splines[0].weights",
+        ),
+        (
+            json!({"points":p,"type":"nurbs","cyclic":true,"endpoint":true}),
+            "splines[0].endpoint",
+        ),
         (json!({"points":p,"resolution":0}), "splines[0].resolution"),
         (json!({"points":[[0,0,0],[2e9,0,0]]}), "splines[0].points"),
     ] {
@@ -247,12 +338,30 @@ fn bad_splines_name_their_field() {
     }
     err_field(&mut s, json!({"op":"curve_create","splines":[]}), "splines");
     line(&mut s, "c");
-    err_field(&mut s, json!({"op":"curve_edit","object":"c","order":3}), "order");
-    err_field(&mut s, json!({"op":"curve_edit","object":"c","resolution":0}), "resolution");
-    err_field(&mut s, json!({"op":"curve_edit","object":"c","spline":1}), "spline");
+    err_field(
+        &mut s,
+        json!({"op":"curve_edit","object":"c","order":3}),
+        "order",
+    );
+    err_field(
+        &mut s,
+        json!({"op":"curve_edit","object":"c","resolution":0}),
+        "resolution",
+    );
+    err_field(
+        &mut s,
+        json!({"op":"curve_edit","object":"c","spline":1}),
+        "spline",
+    );
     // One point has no surface: an error, never an empty mesh.
-    ok(&mut s, json!({"op":"curve_create","name":"dot","splines":[{"points":[[0,0,0]]}]}));
-    err(&mut s, json!({"op":"curve_to_mesh","object":"dot","bevel_depth":1}));
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"dot","splines":[{"points":[[0,0,0]]}]}),
+    );
+    err(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"dot","bevel_depth":1}),
+    );
 }
 
 #[test]
@@ -290,15 +399,27 @@ fn curve_deform_follows_edits_renames_and_deletes() {
         json!({"op":"curve_edit","object":"c","points":[{"index":1,"position":[0,6,0]}]}),
     );
     near(bounds(&s, "road").max[1], 6.0);
-    ok(&mut s, json!({"op":"rename_object","object":"c","name":"way"}));
-    ok(&mut s, json!({"op":"curve_edit","object":"way","translate":[0,1,0]}));
+    ok(
+        &mut s,
+        json!({"op":"rename_object","object":"c","name":"way"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"curve_edit","object":"way","translate":[0,1,0]}),
+    );
     near(bounds(&s, "road").max[1], 7.0);
     ok(&mut s, json!({"op":"undo"}));
     near(bounds(&s, "road").max[1], 6.0);
     // The cage never moved.
-    near(s.object("road").unwrap().mesh.bounding_box().unwrap().max[0], 1.0);
+    near(
+        s.object("road").unwrap().mesh.bounding_box().unwrap().max[0],
+        1.0,
+    );
     // Meshes and curves do not stand in for each other.
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
     err(
         &mut s,
         json!({"op":"add_modifier","object":"road","modifier":{"type":"curve_deform","curve":"box"}}),
@@ -313,14 +434,20 @@ fn curve_deform_follows_edits_renames_and_deletes() {
     );
     // Applying bakes it.
     ok(&mut s, json!({"op":"apply_modifier","object":"road"}));
-    near(s.object("road").unwrap().mesh.bounding_box().unwrap().max[1], 6.0);
+    near(
+        s.object("road").unwrap().mesh.bounding_box().unwrap().max[1],
+        6.0,
+    );
 }
 
 #[test]
 fn a_deleted_curve_leaves_a_clear_message() {
     let mut s = Session::new();
     line(&mut s, "c");
-    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
     ok(
         &mut s,
         json!({"op":"add_modifier","object":"box","modifier":{"type":"curve_deform","curve":"c"}}),
@@ -337,7 +464,10 @@ fn text_follows_a_curve() {
         &mut s,
         json!({"op":"curve_create","name":"up","splines":[{"type":"poly","points":[[1,0,0],[1,10,0]]}]}),
     );
-    let flat = ok(&mut s, json!({"op":"create_text","text":"HH","name":"a","align":"left"}));
+    let flat = ok(
+        &mut s,
+        json!({"op":"create_text","text":"HH","name":"a","align":"left"}),
+    );
     let r = ok(
         &mut s,
         json!({"op":"create_text","text":"HH","name":"b","align":"left","curve":"up"}),
@@ -355,6 +485,576 @@ fn text_follows_a_curve() {
         json!({"op":"create_text","text":"HH","name":"c","align":"left","curve":"up","curve_offset":9.5}),
     );
     assert!(r["warnings"].to_string().contains("past the curve"), "{r}");
-    err_field(&mut s, json!({"op":"create_text","text":"H","curve_offset":1}), "curve_offset");
-    err_field(&mut s, json!({"op":"create_text","text":"H","curve":"a"}), "curve");
+    err_field(
+        &mut s,
+        json!({"op":"create_text","text":"H","curve_offset":1}),
+        "curve_offset",
+    );
+    err_field(
+        &mut s,
+        json!({"op":"create_text","text":"H","curve":"a"}),
+        "curve",
+    );
+}
+
+/// Curves among parents, linked copies, empties, exports and checkpoints.
+#[test]
+fn curves_in_a_scene_tree() {
+    let mut s = Session::new();
+    line(&mut s, "rail");
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    ok(&mut s, json!({"op":"add_empty","name":"group"}));
+    // No transform, so no place in the tree.
+    for (c, f) in [
+        (
+            json!({"op":"parent","objects":["rail"],"to":"group"}),
+            "objects",
+        ),
+        (
+            json!({"op":"parent","objects":["box","rail"],"to":"group"}),
+            "objects",
+        ),
+        (json!({"op":"parent","objects":["box"],"to":"rail"}), "to"),
+        (json!({"op":"add_empty","parent":"rail"}), "parent"),
+        (
+            json!({"op":"set_transform","object":"rail","translate":[1,0,0]}),
+            "object",
+        ),
+        (
+            json!({"op":"set_origin","object":"rail","to":"world"}),
+            "object",
+        ),
+        (
+            json!({"op":"scatter","objects":["rail"],"on":"box","count":3}),
+            "objects",
+        ),
+        (
+            json!({"op":"scatter","objects":["box"],"on":"rail","count":3}),
+            "on",
+        ),
+        (
+            json!({"op":"curve_to_mesh","object":"group","bevel_depth":1}),
+            "object",
+        ),
+        (
+            json!({"op":"curve_edit","object":"box","translate":[1,0,0]}),
+            "object",
+        ),
+        (
+            json!({"op":"create_text","text":"a","curve":"group"}),
+            "curve",
+        ),
+    ] {
+        err_field(&mut s, c, f);
+    }
+    assert!(
+        s.object("rail").unwrap().node().is_none(),
+        "a refused command left a node"
+    );
+    ok(
+        &mut s,
+        json!({"op":"collection","name":"paths","objects":["rail"]}),
+    );
+    let q = ok(
+        &mut s,
+        json!({"op":"query","object":"rail","include":["transform"]}),
+    );
+    assert_eq!(q["query"]["transform"]["kind"], "curve", "{q}");
+    assert_eq!(q["query"]["transform"]["collections"], json!(["paths"]));
+    let q = ok(
+        &mut s,
+        json!({"op":"query","objects":"*","include":["transform","bbox","counts"]}),
+    );
+    assert!(q.to_string().contains("\"kind\":\"curve\""), "{q}");
+
+    // A follower keeps to the curve wherever its parent goes, and cannot be
+    // linked; its baked mesh can.
+    ok(
+        &mut s,
+        json!({"op":"parent","objects":["box"],"to":"group"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"box","modifier":{"type":"curve_deform","curve":"rail"}}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"duplicate","object":"box","name":"two","linked":true}),
+    );
+    assert!(e.to_string().contains("has modifiers"), "{e}");
+    ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"rail","name":"tube","bevel_depth":0.1,"bevel_resolution":0}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"duplicate","object":"tube","name":"tube2","linked":true,"translate":[0,5,0]}),
+    );
+    // A linked copy, or a set of them, is no curve; a curve is no operand.
+    err_field(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"tube2","bevel_depth":1}),
+        "object",
+    );
+    err_field(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"rail","profile_object":"tube2"}),
+        "profile_object",
+    );
+    err_field(
+        &mut s,
+        json!({"op":"add_modifier","object":"tube2","modifier":{"type":"curve_deform","curve":"rail"}}),
+        "object",
+    );
+    err_field(
+        &mut s,
+        json!({"op":"add_modifier","object":"box","modifier":{"type":"shrinkwrap","target":"rail"}}),
+        "modifier.target",
+    );
+
+    // Every writer leaves the curve out and says so.
+    for op in ["export_glb", "export_obj", "export_ply", "export_3mf"] {
+        let r = ok(&mut s, json!({"op":op}));
+        let w = r["warnings"].to_string();
+        assert!(
+            w.contains("'rail'") && w.contains("curve_to_mesh"),
+            "{op}: {w}"
+        );
+    }
+    let whole = ok(&mut s, json!({"op":"export_stl"}));
+    ok(&mut s, json!({"op":"checkpoint","name":"a"}));
+    ok(&mut s, json!({"op":"delete_object","object":"rail"}));
+    assert!(s.object("rail").is_none() && s.object("tube2").is_some());
+    ok(&mut s, json!({"op":"restore","name":"a"}));
+    assert_eq!(
+        s.object("rail").unwrap().node().unwrap().collections,
+        ["paths"]
+    );
+    assert_eq!(
+        ok(&mut s, json!({"op":"export_stl"}))["stl_base64"],
+        whole["stl_base64"]
+    );
+
+    // Only a curve: nothing to write.
+    let mut s = Session::new();
+    line(&mut s, "rail");
+    for op in ["export_glb", "export_obj", "export_stl"] {
+        assert_eq!(err(&mut s, json!({"op":op}))["code"], "export", "{op}");
+    }
+}
+
+#[test]
+fn a_deformed_mesh_outlives_its_curve() {
+    let mut s = Session::new();
+    line(&mut s, "c");
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    let plain = bounds(&s, "box");
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"box","modifier":{"type":"curve_deform","curve":"c","bounds":true}}),
+    );
+    let bent = bounds(&s, "box");
+    assert_ne!(plain, bent);
+    let r = ok(&mut s, json!({"op":"delete_object","object":"c"}));
+    assert!(r["warnings"].to_string().contains("curve"), "{r}");
+    assert_eq!(
+        bounds(&s, "box"),
+        plain,
+        "the stage passes its input through"
+    );
+    // A mesh that takes the name is no curve; a curve that does is followed.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c"}),
+    );
+    assert_eq!(bounds(&s, "box"), plain);
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    assert_eq!(bounds(&s, "box"), bent);
+    ok(&mut s, json!({"op":"redo"}));
+    assert_eq!(bounds(&s, "box"), plain);
+    line(&mut s, "c");
+    assert_eq!(bounds(&s, "box"), bent);
+}
+
+#[test]
+fn a_curve_may_be_its_own_profile_and_taper() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"c","splines":[{"points":[[0,1,0],[1,2,0],[2,1,0]]}]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"c","profile_object":"c","taper":"c"}),
+    );
+    assert_eq!(r["closed"], false);
+    ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"c","bevel_depth":0.1,"taper":"c"}),
+    );
+}
+
+/// The largest curves stay quick and within memory: refused, or done.
+#[test]
+fn extreme_sizes_are_refused_or_quick() {
+    let mut s = Session::new();
+    let pts = |n: usize, d: f64| {
+        (0..n)
+            .map(|i| json!([i as f64 * d, (i % 2) as f64, 0]))
+            .collect::<Vec<_>>()
+    };
+    // 2,000 points at resolution 1024 pass the limit on samples.
+    let e = err(
+        &mut s,
+        json!({"op":"curve_create","splines":[{"points":pts(2000, 1.0),"resolution":1024}]}),
+    );
+    assert!(
+        e["reason"].as_str().unwrap().contains("at most 1000000"),
+        "{e}"
+    );
+    // A taper with as many samples as the path it scales.
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"long","splines":[{"type":"poly","points":pts(100_000, 0.5)}]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"long","extrude":1,"taper":"long"}),
+    );
+    assert_eq!(r["counts"]["faces"].as_u64().unwrap() > 90_000, true, "{r}");
+    // All points in one place.
+    let same = vec![json!([3, 3, 3]); 50_000];
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"dot","splines":[{"points":same,"cyclic":true}]}),
+    );
+    err(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"dot","bevel_depth":1}),
+    );
+    let mut most = vec![json!([3, 3, 3]); 50_000];
+    most.push(json!([4, 3, 3]));
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"two","splines":[{"type":"poly","points":most}]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"two","bevel_depth":0.1,"bevel_resolution":0}),
+    );
+    assert_eq!(r["counts"]["faces"], 4 + 2);
+    // Thousands of outlines to nest: too much work, said so.
+    let rings: Vec<Value> = (0..30_000)
+        .map(|i| {
+            let x = i as f64 * 2.0;
+            json!({"type":"poly","cyclic":true,"points":[[x,0,0],[x+1.0,0,0],[x,1,0]]})
+        })
+        .collect();
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"many","flat":true,"splines":rings}),
+    );
+    err_field(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"many"}),
+        "fill",
+    );
+}
+
+/// Small deterministic generator (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        ((self.next() >> 33) % n as u64) as usize
+    }
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+    fn pick<T: Clone>(&mut self, v: &[T]) -> T {
+        v[self.below(v.len())].clone()
+    }
+    /// Mostly an ordinary number, sometimes one at or past a limit.
+    fn num(&mut self) -> Value {
+        if self.one_in(60) {
+            return self.pick(&[
+                json!(1e9),
+                json!(-1e9),
+                json!(2e9),
+                json!(1e-30),
+                json!(-1e-12),
+                json!(1e39),
+                json!(1e-45),
+                json!(1e300),
+                json!(null),
+                json!("1"),
+                json!(-0.0),
+            ]);
+        }
+        if self.one_in(4) {
+            return json!(self.below(3) as i64 - 1);
+        }
+        json!((self.below(2001) as f64 - 1000.0) / 250.0)
+    }
+    fn point(&mut self) -> Value {
+        json!([self.num(), self.num(), self.num()])
+    }
+    fn nums(&mut self, n: usize) -> Value {
+        (0..n).map(|_| self.num()).collect()
+    }
+    fn spline(&mut self) -> Value {
+        let kind = self.pick(&["bezier", "poly", "nurbs"]);
+        let n = if self.one_in(30) {
+            self.below(2)
+        } else {
+            2 + self.below(6)
+        };
+        let mut pts: Vec<Value> = (0..n).map(|_| self.point()).collect();
+        if n > 1 && self.one_in(4) {
+            let (a, b) = (self.below(n), self.below(n));
+            pts[a] = pts[b].clone();
+        }
+        if self.one_in(40) {
+            pts = vec![self.point(); 2000];
+            pts.push(self.point());
+        }
+        let n = pts.len();
+        let mut s = json!({"type":kind,"points":pts,"cyclic":self.one_in(2)});
+        if self.one_in(2) {
+            s["resolution"] = self.pick(&[
+                json!(1),
+                json!(2),
+                json!(5),
+                json!(12),
+                json!(1024),
+                json!(0),
+                json!(9999),
+            ]);
+        }
+        if self.one_in(3) {
+            s["tilt_deg"] = self.nums(n);
+        }
+        if self.one_in(3) {
+            s["radius"] = (0..n)
+                .map(|_| self.pick(&[json!(0), json!(1), json!(0.5), json!(3)]))
+                .collect();
+        }
+        if kind == "bezier" && self.one_in(2) {
+            let t = |r: &mut Rng| r.pick(&["auto", "vector", "aligned", "free"]);
+            s["handles"] = (0..n).map(|_| json!(t(self))).collect();
+            s["handles_right"] = json!(t(self));
+            s["left"] = (0..n).map(|_| self.point()).collect();
+            if self.one_in(2) {
+                s["right"] = (0..n).map(|_| self.point()).collect();
+            }
+        }
+        if kind == "nurbs" && self.one_in(2) {
+            s["order"] = json!(1 + self.below(7));
+            s["weights"] = (0..n)
+                .map(|_| self.pick(&[json!(1), json!(1e-6), json!(1e6), json!(2)]))
+                .collect();
+        }
+        s
+    }
+    fn command(&mut self) -> Value {
+        let curves = ["c0", "c1", "c2"];
+        let meshes = ["m0", "m1", "m2"];
+        let any = ["c0", "c1", "c2", "m0", "m1", "m2", "gone"];
+        let curve = if self.one_in(12) {
+            self.pick(&any)
+        } else {
+            self.pick(&curves)
+        };
+        let mesh = if self.one_in(12) {
+            self.pick(&any)
+        } else {
+            self.pick(&meshes)
+        };
+        match self.below(24) {
+            0..=4 => {
+                let splines: Vec<Value> = (0..1 + self.below(3)).map(|_| self.spline()).collect();
+                json!({"op":"curve_create","name":curve,"splines":splines,"flat":self.one_in(2),
+                    "twist":self.pick(&["minimum", "z_up", "y_up"])})
+            }
+            5..=6 => {
+                let mut c = json!({"op":"curve_edit","object":curve});
+                match self.below(5) {
+                    0 => c["splines"] = json!([self.spline()]),
+                    1 => c["translate"] = self.point(),
+                    2 => c["flat"] = json!(self.one_in(2)),
+                    3 => c["cyclic"] = json!(self.one_in(2)),
+                    _ => {
+                        let k = self.pick(&["position", "offset", "left", "right"]);
+                        let mut p = json!({"index":self.below(6),"radius":self.num(),"tilt_deg":self.num()});
+                        p[k] = self.point();
+                        c["points"] = json!([p]);
+                    }
+                }
+                c
+            }
+            7..=12 => {
+                let mut c = json!({"op":"curve_to_mesh","object":curve,"name":mesh});
+                match self.below(4) {
+                    0 => c["profile_object"] = json!(self.pick(&any)),
+                    1 => c["profile"] = (0..2 + self.below(5)).map(|_| self.nums(2)).collect(),
+                    _ => {
+                        c["bevel_depth"] =
+                            self.pick(&[json!(0), json!(0.1), json!(2), json!(1e-20), json!(1e9)]);
+                        c["bevel_resolution"] =
+                            self.pick(&[json!(0), json!(1), json!(4), json!(64), json!(65)]);
+                        c["extrude"] = self.pick(&[json!(0), json!(0.2), json!(1e-9)]);
+                    }
+                }
+                if self.one_in(4) {
+                    c["taper"] = json!(self.pick(&any));
+                    c["taper_mode"] = json!(self.pick(&["override", "multiply", "add"]));
+                }
+                if self.one_in(6) {
+                    c["offset"] = self.num();
+                }
+                if self.one_in(3) {
+                    c["fill"] = json!(self.pick(&["both", "front", "back", "none"]));
+                }
+                c["caps"] = json!(self.one_in(2));
+                c
+            }
+            13..=15 => {
+                json!({"op":"add_modifier","object":mesh,"modifier":{"type":"curve_deform","curve":curve,
+                "axis":self.pick(&["x", "y", "z", "-x", "-y", "-z"]),"stretch":self.one_in(2),
+                "bounds":self.one_in(2),"radius":self.one_in(2)}})
+            }
+            16 => {
+                json!({"op":"create_text","text":"Ab","name":mesh,"curve":curve,"curve_offset":self.num()})
+            }
+            17 => json!({"op":"create_primitive","kind":"cube","name":mesh}),
+            18 => json!({"op":"delete_object","object":self.pick(&any)}),
+            19 => json!({"op":"rename_object","object":self.pick(&any),"name":self.pick(&any)}),
+            20 => json!({"op":self.pick(&["undo", "redo"]),"steps":1 + self.below(3)}),
+            21 => match self.below(4) {
+                0 => json!({"op":"checkpoint","name":"p"}),
+                1 => json!({"op":"restore","name":"p"}),
+                2 => {
+                    json!({"op":"duplicate","object":mesh,"name":self.pick(&meshes),"linked":self.one_in(2)})
+                }
+                _ => json!({"op":"parent","objects":[self.pick(&any)],"to":self.pick(&any)}),
+            },
+            22 => json!({"op":self.pick(&["export_glb", "export_obj", "export_stl"])}),
+            _ => json!({"op":"query","object":self.pick(&any)}),
+        }
+    }
+}
+
+/// Positions of every object, evaluated, as bits, and every curve.
+fn state(s: &Session) -> Vec<(String, Vec<[u32; 3]>, Option<crate::curve::Curve>)> {
+    s.objects()
+        .iter()
+        .map(|o| {
+            let m = o.evaluated();
+            let p = m
+                .vertices()
+                .map(|v| m.position(v).map(f32::to_bits))
+                .collect();
+            (o.name.clone(), p, o.curve().cloned())
+        })
+        .collect()
+}
+
+/// 1,000 sessions of 20 random commands: each succeeds or says why not,
+/// leaves only valid, finite meshes, and none takes long. A tenth of them run
+/// twice and undo everything.
+#[test]
+fn random_curve_commands() {
+    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut done = std::collections::BTreeMap::<String, [usize; 2]>::new();
+    for round in 0..1000 {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"set_limits","max_faces":20_000,"max_total_faces":60_000}),
+        );
+        let mut log = Vec::new();
+        for _ in 0..20 {
+            let cmd = r.command();
+            let t = std::time::Instant::now();
+            let out = run(&mut s, cmd.clone());
+            let ms = t.elapsed().as_millis();
+            assert!(ms < 20_000, "{ms} ms: {cmd}");
+            let good = out["ok"] == true;
+            done.entry(cmd["op"].as_str().unwrap().into()).or_default()[usize::from(good)] += 1;
+            if good {
+                for o in s.objects() {
+                    let m = o.evaluated();
+                    m.validate()
+                        .unwrap_or_else(|e| panic!("round {round}: {}: {e:?} after {cmd}", o.name));
+                    assert!(
+                        m.positions().iter().flatten().all(|x| x.is_finite()),
+                        "round {round}: {} after {cmd}",
+                        o.name
+                    );
+                    if let Some(c) = o.curve() {
+                        assert!(c.check().is_ok() && m.num_faces() == 0, "{cmd}");
+                    }
+                }
+            } else {
+                let e = &out["error"];
+                assert!(
+                    e["message"].as_str().is_some_and(|m| m.len() > 10),
+                    "{cmd}: {out}"
+                );
+                assert_ne!(e["code"], "internal", "{cmd}: {out}");
+            }
+            log.push(cmd);
+        }
+        if round % 10 == 0 {
+            let mut again = Session::new();
+            ok(
+                &mut again,
+                json!({"op":"set_limits","max_faces":20_000,"max_total_faces":60_000}),
+            );
+            for c in &log {
+                run(&mut again, c.clone());
+            }
+            assert_eq!(
+                state(&s),
+                state(&again),
+                "round {round}: a second run differs"
+            );
+            let end = state(&s);
+            let steps = s.history().undo;
+            for _ in 0..steps {
+                ok(&mut s, json!({"op":"undo"}));
+            }
+            assert!(
+                s.objects().is_empty(),
+                "round {round}: undo left {} objects",
+                s.objects().len()
+            );
+            for _ in 0..steps {
+                ok(&mut s, json!({"op":"redo"}));
+            }
+            assert_eq!(state(&s), end, "round {round}: undo and redo");
+        }
+    }
+    eprintln!("[refused, done] {done:?}");
+    // The mix reaches what it is for.
+    for (op, least) in [
+        ("curve_create", 1000),
+        ("curve_to_mesh", 1000),
+        ("add_modifier", 200),
+        ("create_text", 100),
+    ] {
+        assert!(done[op][1] >= least, "{op}: {done:?}");
+    }
 }

@@ -1,0 +1,1 @@
+{"format":"meshforge-session","version":1,"meshforge":"0.6.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"box"},{"op":"subdivide","object":"box"},{"op":"bridge","object":"box","faces":[0,23],"cuts":1},{"op":"triangulate","object":"box"}]}

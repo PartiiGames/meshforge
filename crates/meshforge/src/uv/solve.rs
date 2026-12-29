@@ -6,59 +6,33 @@
 //! sparsity pattern: the wedge adjacency of the chart's triangles. The
 //! fill-reducing ordering and the symbolic factor are computed once
 //! ([`Chol::analyse`]) and reused for both numeric factors
-//! ([`Chol::factor`]), with faer's sparse LLᵀ / LLᴴ.
+//! ([`Chol::factor`]), with faer's sparse simplicial LLᵀ / LLᴴ
+//! (`crate::sparse_chol`).
 //!
 //! Small systems (at most [`DENSE_MAX`] unknowns: most charts of a
 //! many-part model) skip the ordering and the symbolic analysis and are
 //! factored densely in plain scalar code (the same on every target).
 
-use faer::dyn_stack::{MemBuffer, MemStack};
-use faer::linalg::cholesky::llt::factor::LltRegularization;
-use faer::mat::MatMut;
-use faer::sparse::linalg::cholesky::{
-    factorize_symbolic_cholesky, CholeskySymbolicParams, LltRef, SymbolicCholesky,
-    SymmetricOrdering,
-};
-use faer::sparse::linalg::SupernodalThreshold;
+use crate::sparse_chol::Simplicial;
 use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
 use faer::traits::ComplexField;
-use faer::{Conj, Par, Side, Spec};
 
 /// Systems with at most this many unknowns are factored densely: for them
 /// the fill-reducing ordering and the symbolic analysis cost more than the
 /// whole dense factorization.
 const DENSE_MAX: usize = 32;
 
-/// Tests only: let faer choose the supernodal path (its AUTO threshold), to
-/// time what forcing the simplicial path costs.
-#[cfg(test)]
-pub(crate) static AUTO_SUPERNODAL: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-/// Tests only: symbolic factors that took the supernodal path.
-#[cfg(test)]
-pub(crate) static SUPERNODAL_USED: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-/// Always the simplicial factor: faer's supernodal path uses dense kernels
-/// chosen by CPU features (AVX-512 / AVX2+FMA / scalar), so its last bits
-/// differ between x86 and wasm32, and its AUTO threshold picks it for the
-/// largest charts.
-fn threshold() -> SupernodalThreshold {
-    #[cfg(test)]
-    if AUTO_SUPERNODAL.load(std::sync::atomic::Ordering::Relaxed) {
-        return SupernodalThreshold::AUTO;
-    }
-    SupernodalThreshold::FORCE_SIMPLICIAL
-}
-
 /// The symbolic Cholesky factor of a symmetric pattern (lower triangle, CSC,
 /// sorted rows, diagonal present in every column); `None` for a dense
-/// system (at most [`DENSE_MAX`] unknowns).
+/// system (at most [`DENSE_MAX`] unknowns). Always simplicial: faer's
+/// supernodal path uses dense kernels chosen by CPU features (AVX-512 /
+/// AVX2+FMA / scalar), so its last bits differ between x86 and wasm32, and
+/// faer's own choice picks it for the largest charts.
 pub(crate) struct Chol {
     n: usize,
     col_ptr: Vec<u32>,
     row_idx: Vec<u32>,
-    sym: Option<SymbolicCholesky<u32>>,
+    sym: Option<Simplicial>,
 }
 
 /// The scalar arithmetic of the dense path (real and complex Hermitian).
@@ -197,20 +171,7 @@ impl Chol {
             });
         }
         let view = SymbolicSparseColMatRef::new_checked(n, n, &col_ptr, None, &row_idx);
-        let sym = factorize_symbolic_cholesky(
-            view,
-            Side::Lower,
-            SymmetricOrdering::Amd,
-            CholeskySymbolicParams {
-                supernodal_flop_ratio_threshold: threshold(),
-                ..Default::default()
-            },
-        )
-        .ok()?;
-        #[cfg(test)]
-        if let faer::sparse::linalg::cholesky::SymbolicCholeskyRaw::Supernodal(_) = sym.raw() {
-            SUPERNODAL_USED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        let sym = Simplicial::analyse(view).ok()?;
         Some(Chol {
             n,
             col_ptr,
@@ -274,18 +235,7 @@ impl Chol {
         );
         let a = SparseColMatRef::new(view, values);
         let mut l = vec![T::zero_impl(); sym.len_val()];
-        let req = sym.factorize_numeric_llt_scratch::<T>(Par::Seq, Default::default());
-        let mut mem = MemBuffer::try_new(req).ok()?;
-        sym.factorize_numeric_llt(
-            &mut l,
-            a,
-            Side::Lower,
-            LltRegularization::default(),
-            Par::Seq,
-            MemStack::new(&mut mem),
-            Spec::default(),
-        )
-        .ok()?;
+        sym.factor(&mut l, a).ok()?;
         Some(Factor { chol: self, l })
     }
 
@@ -334,10 +284,10 @@ impl<T: Scalar> Factor<'_, T> {
     }
 
     /// Scratch for [`Factor::solve_with`] with `ncols` right-hand sides.
-    pub fn scratch(&self, ncols: usize) -> MemBuffer {
+    pub fn scratch(&self, ncols: usize) -> Vec<T> {
         match &self.chol.sym {
-            Some(sym) => MemBuffer::new(sym.solve_in_place_scratch::<T>(ncols, Par::Seq)),
-            None => MemBuffer::new(faer::dyn_stack::StackReq::EMPTY),
+            Some(_) => vec![T::zero_(); self.chol.n * ncols],
+            None => Vec::new(),
         }
     }
 
@@ -349,7 +299,7 @@ impl<T: Scalar> Factor<'_, T> {
     }
 
     /// [`Factor::solve`] with caller-owned scratch from [`Factor::scratch`].
-    pub fn solve_with(&self, rhs: &mut [T], ncols: usize, mem: &mut MemBuffer) {
+    pub fn solve_with(&self, rhs: &mut [T], ncols: usize, mem: &mut [T]) {
         let n = self.chol.n;
         assert_eq!(rhs.len(), n * ncols);
         let Some(sym) = &self.chol.sym else {
@@ -373,13 +323,7 @@ impl<T: Scalar> Factor<'_, T> {
             }
             return;
         };
-        let m = MatMut::from_column_major_slice_mut(rhs, n, ncols);
-        LltRef::new(sym, &self.l).solve_in_place_with_conj(
-            Conj::No,
-            m,
-            Par::Seq,
-            MemStack::new(mem),
-        );
+        sym.solve(&self.l, rhs, ncols, mem);
     }
 }
 

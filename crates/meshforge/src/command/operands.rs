@@ -254,6 +254,18 @@ impl Session {
                 Some(j) if self.objects[j].curve.is_some() => {
                     Candidate::Curve(j, self.operand_stamp(j))
                 }
+                Some(j)
+                    if self.objects[j].is_node_only()
+                        || matches!(self.objects[j].shared(), Some((_, Some(_)))) =>
+                {
+                    Candidate::Fixed(
+                        4,
+                        format!(
+                            "operand '{name}' has no mesh of its own ({}); the stage passed its input through",
+                            self.objects[j].content().kind()
+                        ),
+                    )
+                }
                 Some(j) => Candidate::Mesh(j, self.operand_stamp(j)),
             };
             hs = mix(
@@ -350,12 +362,13 @@ impl Session {
         }
         let o = &self.objects[j];
         if o.modifiers.is_empty() {
+            let mesh = o.one_copy().unwrap_or(std::borrow::Cow::Borrowed(&o.mesh));
             if let Some(m) = bound {
-                if host.modifiers.operand_key(name) == Some(mesh_content_hash(&o.mesh)) {
+                if host.modifiers.operand_key(name) == Some(mesh_content_hash(&mesh)) {
                     return m;
                 }
             }
-            Arc::new(o.mesh.clone())
+            Arc::new(mesh.into_owned())
         } else {
             o.modifiers.evaluate(&o.mesh).mesh
         }
@@ -586,7 +599,7 @@ impl Session {
         if o.hair.is_some() || o.curve.is_some() {
             None
         } else if o.modifiers.is_empty() {
-            Some(OperandRef::Cage(&o.mesh))
+            Some(OperandRef::Cage(o.stored_mesh()))
         } else {
             Some(OperandRef::Evaluated(o.evaluated()))
         }

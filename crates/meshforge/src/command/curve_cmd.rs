@@ -29,11 +29,17 @@ fn spline_field(i: usize, f: &str) -> String {
 fn curve_error(field: String, reason: String) -> CommandError {
     let (valid, hint) = match field.rsplit('.').next().unwrap_or("") {
         "resolution" => ("1..=1024", "12 is smooth; use 4 to 6 for game props"),
-        "order" => ("2..=6", "4 (cubic) is the usual choice; 2 gives straight lines"),
+        "order" => (
+            "2..=6",
+            "4 (cubic) is the usual choice; 2 gives straight lines",
+        ),
         "weights" => ("1e-6..=1e6", "1 is neutral; larger pulls the curve closer"),
         "radius" => ("0..=1e6", "1 is neutral; 0 closes the curve to a point"),
         "tilt_deg" => ("a finite number of degrees", "e.g. 45"),
-        _ => ("finite coordinates within -1e9..=1e9", "give [x, y, z] in scene units"),
+        _ => (
+            "finite coordinates within -1e9..=1e9",
+            "give [x, y, z] in scene units",
+        ),
     };
     CommandError::invalid_with(&field, reason, valid, hint)
 }
@@ -145,14 +151,14 @@ fn spline_of(i: usize, a: &SplineArg, resolution: u32) -> Result<Spline, Command
         if a.kind == SplineType::Bezier {
             p.left_type = left_types[k];
             p.right_type = right_types[k];
-            let (l, r) = (a.left.as_ref().map(|v| v[k]), a.right.as_ref().map(|v| v[k]));
+            let (l, r) = (
+                a.left.as_ref().map(|v| v[k]),
+                a.right.as_ref().map(|v| v[k]),
+            );
             let given = |t: HandleType| matches!(t, HandleType::Free | HandleType::Aligned);
             // One side given: the other mirrors it.
             let mirror = |h: Point3| sub(add(pos, pos), h);
-            for (f, t, own, other) in [
-                ("left", p.left_type, l, r),
-                ("right", p.right_type, r, l),
-            ] {
+            for (f, t, own, other) in [("left", p.left_type, l, r), ("right", p.right_type, r, l)] {
                 if given(t) && own.is_none() && other.is_none() {
                     return Err(CommandError::invalid_with(
                         &spline_field(i, f),
@@ -176,7 +182,8 @@ fn spline_of(i: usize, a: &SplineArg, resolution: u32) -> Result<Spline, Command
         }
         s.points.push(p);
     }
-    s.check().map_err(|(f, r)| curve_error(spline_field(i, f), r))?;
+    s.check()
+        .map_err(|(f, r)| curve_error(spline_field(i, f), r))?;
     s.update_handles();
     Ok(s)
 }
@@ -314,7 +321,10 @@ impl Session {
             } else {
                 Err(CommandError::invalid_with(
                     f,
-                    format!("must be {}a number up to 1e9, got {x}", if lo == 0.0 { ">= 0 and " } else { "" }),
+                    format!(
+                        "must be {}a number up to 1e9, got {x}",
+                        if lo == 0.0 { ">= 0 and " } else { "" }
+                    ),
                     if lo == 0.0 { "0..=1e9" } else { "-1e9..=1e9" },
                     "in scene units, e.g. 0.05",
                 ))
@@ -332,7 +342,10 @@ impl Session {
         let mut profiles = Vec::new();
         let mut field = "profile";
         if profile.is_some() && profile_object.is_some() {
-            return Err(CommandError::invalid("profile_object", "give profile or profile_object, not both"));
+            return Err(CommandError::invalid(
+                "profile_object",
+                "give profile or profile_object, not both",
+            ));
         }
         if let Some(p) = profile {
             if p.len() < 3 {
@@ -367,7 +380,9 @@ impl Session {
                 if given {
                     return Err(CommandError::invalid_with(
                         f,
-                        format!("does not apply with {field}: the profile is the whole cross-section"),
+                        format!(
+                            "does not apply with {field}: the profile is the whole cross-section"
+                        ),
                         format!("{field} alone, or bevel_depth and extrude"),
                         "draw the thickness into the profile",
                     ));
@@ -378,7 +393,10 @@ impl Session {
             }
         }
         if taper.is_none() && taper_mode.is_some() {
-            return Err(CommandError::invalid("taper_mode", "only applies with taper"));
+            return Err(CommandError::invalid(
+                "taper_mode",
+                "only applies with taper",
+            ));
         }
         let taper = match taper {
             Some(n) => Some(self.curve_named("taper", n)?),
@@ -489,7 +507,10 @@ impl Session {
                 if let Some(v) = &splines {
                     for (f, g) in [("spline", spline.is_some()), ("points", points.is_some())] {
                         if g {
-                            return Err(CommandError::invalid(f, "splines replaces every spline; edit points in another command"));
+                            return Err(CommandError::invalid(
+                                f,
+                                "splines replaces every spline; edit points in another command",
+                            ));
                         }
                     }
                     let res = c.splines.first().map_or(12, |s| s.resolution);
@@ -560,7 +581,14 @@ impl Session {
                 }
                 c.check().map_err(|(i, f, r)| {
                     let own = matches!(f, "order" | "resolution") && splines.is_none();
-                    curve_error(if own { f.to_string() } else { spline_field(i, f) }, r)
+                    curve_error(
+                        if own {
+                            f.to_string()
+                        } else {
+                            spline_field(i, f)
+                        },
+                        r,
+                    )
                 })?;
                 c.splines.iter_mut().for_each(Spline::update_handles);
                 let mut warnings = Vec::new();
@@ -592,7 +620,7 @@ impl Session {
         let out = curve::curve_to_mesh(&c, &shape.options()).map_err(|(f, why)| {
             let hint = match f {
                 "bevel_depth" => "e.g. \"bevel_depth\":0.05 for a round tube, \"extrude\":0.1 for a ribbon, or a profile",
-                "fill" => "check the closed splines with query, or pass \"fill\":\"none\"",
+                "fill" => "closed splines need at least three points not on one line; or pass \"fill\":\"none\"",
                 "taper" => "a taper is a curve whose height y over x gives the scale, e.g. points [[0,1,0],[1,0,0]]",
                 "resolution" => "lower the curve's resolution with curve_edit",
                 "profile" => "pass \"fill\":\"none\" with the profile",
@@ -654,20 +682,31 @@ impl Session {
     }
 
     /// Refuses mesh commands on curve objects (their mesh is empty).
-    pub(super) fn curve_operand_error(&self, op: &str, key: &str, name: &str) -> Option<CommandError> {
+    pub(super) fn curve_operand_error(
+        &self,
+        op: &str,
+        key: &str,
+        name: &str,
+    ) -> Option<CommandError> {
         let i = self.find(name)?;
         self.objects[i].curve.as_ref()?;
         Some(CommandError::invalid_with(
             key,
             format!("{name} is a curve object; {op} works on meshes"),
             "a mesh object",
-            "make a mesh of it with curve_to_mesh; curve objects take curve_edit, query, rename_object, set_visibility and delete_object",
+            "curve_to_mesh makes a mesh of it; a curve object takes curve_edit, rename_object, set_visibility and delete_object",
         ))
     }
 }
 
 fn shape_has_object(cmd: &Command) -> bool {
-    matches!(cmd, Command::CurveToMesh { profile_object: Some(_), .. })
+    matches!(
+        cmd,
+        Command::CurveToMesh {
+            profile_object: Some(_),
+            ..
+        }
+    )
 }
 
 /// A cross-section ready to sweep: finite, repeats dropped, enough points,
@@ -725,7 +764,10 @@ fn edit_points(s: &mut Spline, v: &[CurvePointArg]) -> Result<(), CommandError> 
         };
         let to = match (a.position, a.offset) {
             (Some(_), Some(_)) => {
-                return Err(CommandError::invalid(&f("offset"), "give position or offset, not both"))
+                return Err(CommandError::invalid(
+                    &f("offset"),
+                    "give position or offset, not both",
+                ))
             }
             (Some(q), None) => Some(q),
             (None, Some(d)) => Some(add(p.pos, d)),
@@ -746,11 +788,17 @@ fn edit_points(s: &mut Spline, v: &[CurvePointArg]) -> Result<(), CommandError> 
             ("handles_right", a.handles_right.is_some()),
         ] {
             if given && !bezier {
-                return Err(CommandError::invalid(&f(k), "only applies to bezier splines"));
+                return Err(CommandError::invalid(
+                    &f(k),
+                    "only applies to bezier splines",
+                ));
             }
         }
         if a.weight.is_some() && s.kind != SplineType::Nurbs {
-            return Err(CommandError::invalid(&f("weight"), "only applies to nurbs splines"));
+            return Err(CommandError::invalid(
+                &f("weight"),
+                "only applies to nurbs splines",
+            ));
         }
         if let Some(t) = a.handles {
             p.left_type = t;

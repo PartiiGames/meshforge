@@ -451,7 +451,7 @@ impl Session {
     }
 
     /// Adds a skeleton (undoable). `name` is checked by the caller.
-    fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
+    pub(super) fn add_skeleton(&mut self, tx: &mut Vec<Saved>, name: &str, skeleton: Skeleton) {
         tx.push(Saved::Skeleton {
             name: name.into(),
             index: self.skeletons.len(),
@@ -687,7 +687,7 @@ impl Session {
                 "from",
                 format!("'{from}' is not skinned"),
                 "a skinned object (auto_weights, or an imported rigged .glb)",
-                format!("weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{from}\"],\"skeleton\":...}}"),
+                format!("weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{from}\"],\"skeleton\":\"SKELETON\"}}"),
             ));
         };
         let Some(skel) = self.skeleton(&skel_name).cloned() else {

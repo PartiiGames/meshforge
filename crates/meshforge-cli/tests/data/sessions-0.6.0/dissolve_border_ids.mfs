@@ -1,0 +1,1 @@
+{"format":"meshforge-session","version":1,"meshforge":"0.6.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4},{"op":"dissolve","object":"g","vertices":[1,2,7]},{"op":"delete_faces","object":"g","faces":[12]},{"op":"transform","object":"g","vertices":[2],"translate":[0,0.3,0]}]}

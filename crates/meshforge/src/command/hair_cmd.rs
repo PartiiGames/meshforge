@@ -13,7 +13,7 @@ use crate::attr::{AttrData, AttrDomain};
 use crate::strands::{
     self, Curves, DistributeOptions, GenerateOptions, InterpolateOptions, StrandsError, Surface,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 
 /// Default strand count of `hair_generate` without `count` or `density`.
@@ -328,7 +328,9 @@ impl Session {
             hair: Some(Arc::new(hair)),
             curve: None,
             shape_keys: Vec::new(),
+            creature: None,
             hidden: false,
+            node: None,
             gen: super::Gen::fresh(),
         }));
         self.objects.len() - 1
@@ -686,6 +688,17 @@ impl Session {
                 | Command::SetVisibility { .. }
                 | Command::Query { .. }
                 | Command::ExportGlb { .. }
+                | Command::ExportObj { .. }
+                | Command::ExportPly { .. }
+                | Command::Export3mf { .. }
+                | Command::Parent { .. }
+                | Command::Unparent { .. }
+                | Command::Collection { .. }
+                | Command::SetTransform { .. }
+                | Command::SetOrigin { .. }
+                | Command::MakeSingleUser { .. }
+                | Command::SetLinkedEdit { .. }
+                | Command::Scatter { .. }
                 | Command::Checkpoint { .. }
                 | Command::Restore { .. }
                 | Command::DropCheckpoint { .. }
@@ -696,37 +709,23 @@ impl Session {
         ) {
             return Ok(());
         }
-        // Every key that names an object, at any depth (nested arguments
-        // such as placement targets or selectors count too).
-        const KEYS: &[&str] = &["object", "objects", "target", "with", "from", "to", "ground", "source", "skeleton", "against", "on"];
-        fn walk<'v>(v: &'v Value, out: &mut Vec<(&'v str, &'v str)>) {
-            match v {
-                Value::Object(map) => {
-                    for (k, v) in map {
-                        if KEYS.contains(&k.as_str()) {
-                            match v {
-                                Value::String(s) => out.push((k, s)),
-                                Value::Array(a) => out.extend(a.iter().filter_map(Value::as_str).map(|s| (k.as_str(), s))),
-                                _ => {}
-                            }
-                        }
-                        walk(v, out);
-                    }
-                }
-                Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
-                _ => {}
-            }
-        }
-        let v = serde_json::to_value(cmd).unwrap_or(Value::Null);
-        let mut names = Vec::new();
-        walk(&v, &mut names);
+        // At any depth: placement targets, selectors.
+        let names = super::scene_cmd::named_objects(cmd);
         for (k, n) in names {
-            if let Some(e) = self.curve_operand_error(op, k, n) {
+            if let Some(e) = self.curve_operand_error(op, &k, &n) {
                 return Err(e);
             }
-            if self.find(n).is_some_and(|i| self.objects[i].hair.is_some()) {
+            // The fields 0.6.0 looked at; a hair object in any other counted
+            // as an empty mesh.
+            const KEYS_060: &[&str] = &[
+                "object", "objects", "target", "with", "from", "to", "ground", "source", "against", "on",
+            ];
+            if self.as_060() && !KEYS_060.contains(&k.as_str()) {
+                continue;
+            }
+            if self.find(&n).is_some_and(|i| self.objects[i].hair.is_some()) {
                 return Err(CommandError::invalid_with(
-                    k,
+                    &k,
                     format!("{n} is a hair object; {op} works on meshes"),
                     "a mesh object",
                     "hair objects take hair_* ops, query, export_glb, rename_object, set_visibility and delete_object",

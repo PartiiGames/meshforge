@@ -35,11 +35,13 @@ function tsType(f, indent) {
     case 'bool': return 'boolean';
     case 'number[2]': return '[number, number]';
     case 'number[3]': return 'Vec3';
+    case 'number[4]': return '[number, number, number, number]';
     case 'number[3|4]': return 'Vec3 | [number, number, number, number]';
     case 'number[3|4][]': return 'Array<Vec3 | [number, number, number, number]>';
     case 'int[]': return 'number[]';
     case 'int[2]': return '[number, number]';
     case 'int[2][]': return 'Array<[number, number]>';
+    case 'int[][2]': return '[number[], number[]]';
     case 'int[3]': return '[number, number, number]';
     case 'lattice_point[]': return 'Array<{ index: [number, number, number]; offset?: Vec3; position?: Vec3 }>';
     case 'spline[]': return 'Array<{ points: Vec3[]; type?: "bezier" | "poly" | "nurbs"; cyclic?: boolean; handles?: HandleType | HandleType[]; handles_right?: HandleType | HandleType[]; left?: Vec3[]; right?: Vec3[]; tilt_deg?: number[]; radius?: number[]; weights?: number[]; order?: number; endpoint?: boolean; resolution?: number }>';
@@ -220,9 +222,9 @@ const API = `declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.5.0". */
+    /** The release (the folder in the URL), e.g. "0.7.0". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.5.0". */
+    /** The meshforge crate version inside it, e.g. "0.7.0". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -307,6 +309,8 @@ const API = `declare module "meshforge" {
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
+    /** animal: triangles of the animal and of far_object, clips as the session names them (a file with one animal names them idle and walk), and the ground speed the walk is made for (null once the walk is changed or gone). */
+    creature?: { roles_version: string; species: string; spec_version: number; seed: number; skeleton: string; far_object: string; triangles: number; far_triangles: number; materials: number; texture_px: number; height_m: number; clips: string[]; walk_speed_mps: number | null };
     /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
     hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
     /** hair_fur: the shells object (and the fins object), the layers' alpha cutoffs, triangles [shells, fins], the materials (one per layer, then the fins') and the two textures. */
@@ -338,6 +342,19 @@ const API = `declare module "meshforge" {
     color: [number, number, number, number];
     metallic: number;
     roughness: number;
+    /** The whole glTF 2.0 material as exportGlb writes it (textures, alphaMode, doubleSided, emissiveFactor, extensions, ...); a texture's index is one of MeshData.textures. */
+    gltf: Record<string, any>;
+  }
+
+  /** An image file of a material. Its bytes are copied out of wasm once and shared by later meshData() calls: do not change or transfer them. */
+  export interface ImageFile {
+    /** Equal keys are equal files. */
+    key: string;
+    name: string;
+    mimeType: string | null;
+    /** The PNG, JPEG or WebP file; null for an image referenced by uri. */
+    bytes: Uint8Array | null;
+    uri: string | null;
   }
 
   /** Indexed triangles, ready for a THREE.BufferGeometry. */
@@ -345,12 +362,21 @@ const API = `declare module "meshforge" {
     positions: Float32Array;
     normals: Float32Array;
     uvs: Float32Array | null;
+    /** UV sets 1, 2, ... (glTF TEXCOORD_1, ...), usually none. */
+    extraUvs: Float32Array[];
+    /** Vertex colours, linear RGBA (glTF COLOR_0: they multiply the material's colour). */
+    colors: Float32Array | null;
+    /** Tangents x, y, z, w, when the export writes them. */
+    tangents: Float32Array | null;
     indices: Uint32Array;
     /** meshforge face id per triangle (index into it with a raycast's faceIndex). */
     triFaces: Uint32Array;
     /** start/count in index entries; material indexes \`materials\`. */
     groups: Array<{ start: number; count: number; material: number }>;
     materials: MaterialData[];
+    /** An index into images, and a glTF sampler. */
+    textures: Array<{ image: number; sampler: { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number } }>;
+    images: ImageFile[];
   }
 
   export interface ExportOptions {
@@ -405,10 +431,17 @@ const API = `declare module "meshforge" {
   export interface DecimateOptions { [key: string]: unknown }
 
   export interface ToThreeOptions {
-    /** Update this mesh in place (its old geometry and materials are disposed). */
+    /** Update this mesh in place (its old geometry and materials are disposed; textures the new ones share stay loaded). */
     mesh?: any;
-    /** Extra MeshStandardMaterial parameters for every material (e.g. {flatShading: true}). */
+    /** Extra material parameters for every material (e.g. {flatShading: true}). They win over the object's own: {map: null, vertexColors: false} draws plain colours. */
     material?: Record<string, unknown>;
+  }
+
+  /** What texturesReady() resolves to. */
+  export interface TexturesState {
+    /** Texture uses on the mesh's materials. */
+    loaded: number;
+    failed: Array<{ material: string; image: string; error: Error }>;
   }
 
   export interface WorkerApi {
@@ -419,6 +452,7 @@ const API = `declare module "meshforge" {
     decimate(glb: Uint8Array | ArrayBuffer, opts?: DecimateOptions): Promise<GlbReply>;
     schema(): Promise<any>;
     toThree: typeof toThree;
+    texturesReady: typeof texturesReady;
     terminate(): void;
   }
 
@@ -431,7 +465,7 @@ const API = `declare module "meshforge" {
     others?: { collider: number; error: MeshforgeError }[];
   }
 
-  /** The release version, e.g. "0.5.0" (null in a source checkout). */
+  /** The release version, e.g. "0.7.0" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from \`src\`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */
@@ -444,8 +478,10 @@ const API = `declare module "meshforge" {
   export function schema(): any;
   /** Bytes of wasm memory held: it grows and never shrinks; memory of freed sessions is reused. */
   export function memoryBytes(): number;
-  /** THREE.Mesh from meshData() (pass your THREE namespace). Throws invalid_argument without THREE or meshData. */
+  /** THREE.Mesh from meshData() (pass your THREE namespace), drawn as the exported glb: textures, cut-outs, vertex colours, double-sidedness. Returns at once; textures appear when decoded (texturesReady). Throws invalid_argument without THREE or meshData. */
   export function toThree(THREE: any, data: MeshData, opts?: ToThreeOptions): any;
+  /** Resolves when the textures of a mesh made by toThree() are decoded and on its materials. Never rejects. Await it before you clone the mesh's materials: a clone made earlier gets no textures, except the base colour picture of a cut-out or see-through material. */
+  export function texturesReady(mesh: any): Promise<TexturesState>;
   /** The same API in a module Worker, every call async. */
   export function worker(opts?: { wasmUrl?: string | URL }): Promise<WorkerApi>;
   /** Alias of worker(). */
@@ -888,6 +924,7 @@ const API = `declare module "meshforge" {
     schema: typeof schema;
     memoryBytes: typeof memoryBytes;
     toThree: typeof toThree;
+    texturesReady: typeof texturesReady;
     worker: typeof worker;
     createWorker: typeof createWorker;
     readonly info: BuildInfo | null;

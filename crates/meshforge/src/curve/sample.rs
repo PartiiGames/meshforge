@@ -339,9 +339,13 @@ fn carry(v: V3, a: V3, b: V3) -> V3 {
 }
 
 /// Samples `spline` into a framed path; `None` when it has fewer than two
-/// distinct points (or its samples collapse). Samples closer than 1e-7 of
+/// distinct points (or its samples collapse), when [`Spline::check`] refuses
+/// it, or past [`super::MAX_SAMPLES`] samples. Samples closer than 1e-7 of
 /// the spline's size to the one before are dropped.
 pub fn path(spline: &Spline, twist: TwistMode, flat: bool) -> Option<CurvePath> {
+    if spline.check().is_err() || sample_count(spline) > super::MAX_SAMPLES {
+        return None;
+    }
     let raw = raw_samples(spline, flat);
     let mut cyclic = spline.cyclic;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -408,7 +412,13 @@ pub fn path(spline: &Spline, twist: TwistMode, flat: bool) -> Option<CurvePath> 
         let c: Vec<V3> = spline
             .points
             .iter()
-            .map(|p| [p.pos[0] as f64, p.pos[1] as f64, if flat { 0.0 } else { p.pos[2] as f64 }])
+            .map(|p| {
+                [
+                    p.pos[0] as f64,
+                    p.pos[1] as f64,
+                    if flat { 0.0 } else { p.pos[2] as f64 },
+                ]
+            })
             .collect();
         let apart = |a: V3, b: V3| len(sub(b, a)) > eps;
         if let Some(q) = c.iter().find(|q| apart(c[0], **q)) {
@@ -455,7 +465,11 @@ pub fn path(spline: &Spline, twist: TwistMode, flat: bool) -> Option<CurvePath> 
             *u = turn(*u, *t, r.tilt);
         }
     }
-    let left: Vec<V3> = up.iter().zip(&tangents).map(|(&u, &t)| cross(u, t)).collect();
+    let left: Vec<V3> = up
+        .iter()
+        .zip(&tangents)
+        .map(|(&u, &t)| cross(u, t))
+        .collect();
     Some(CurvePath {
         points: kept.iter().map(|r| r.p).collect(),
         tangents,

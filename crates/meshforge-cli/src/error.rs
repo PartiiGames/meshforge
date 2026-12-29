@@ -189,6 +189,16 @@ pub fn write_file_with<T>(
         })
 }
 
+/// A command API error of a call that is not a JSON command.
+pub fn api_error(e: meshforge::command::CommandError) -> CliError {
+    let v = serde_json::to_value(&e).unwrap_or(Value::Null);
+    let out = CliError::command(v["code"].as_str().unwrap_or("internal"), e.to_string());
+    match v["hint"].as_str() {
+        Some(h) if !h.is_empty() => out.hint(h),
+        _ => out,
+    }
+}
+
 #[cfg(test)]
 mod read_max_tests {
     use super::read_file_max;

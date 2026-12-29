@@ -209,6 +209,29 @@ fn edit_wave2_hash() -> u64 {
     h
 }
 
+/// The wave-6 edit commands (edit-c): proportional `transform` (straight and
+/// connected distance), `edge_slide` (plain, even), `vertex_slide`,
+/// `bridge` with chains, a curve and a profile, border
+/// vertices dissolved and `limited_dissolve` with delimits, on grids. FNV-1a
+/// 64 over the objects' flat preview buffers (positions, UVs, indices).
+fn edit_wave6_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"grid","name":"g","nx":12,"ny":12,"size_x":2,"size_y":2},{"op":"transform","object":"g","vertices":[84],"translate":[0.05,0.02,0.6],"rotate_deg":[10,20,30],"scale":[1.2,1.1,1],"proportional":{"radius":0.8,"falloff":"smooth"}},{"op":"transform","object":"g","vertices":[30,31],"translate":[0,0,-0.3],"proportional":{"radius":0.5,"falloff":"sphere","connected":true}},{"op":"edge_slide","object":"g","edges":[[4,17],[17,30],[30,43],[43,56],[56,69]],"factor":0.4},{"op":"edge_slide","object":"g","edges":[[121,122],[122,123],[123,124]],"factor":-0.6,"even":true},{"op":"vertex_slide","object":"g","edges":[[60,61],[88,101]],"factor":0.3},{"op":"dissolve","object":"g","vertices":[1,2,6,168]},{"op":"create_primitive","kind":"grid","name":"b","nx":6,"ny":2,"size_x":6,"size_y":2},{"op":"bridge","object":"b","chains":[[0,14],[6,20]],"cuts":4,"interpolation":"surface","profile":0.3,"profile_shape":"sphere"},{"op":"create_primitive","kind":"grid","name":"d","nx":6,"ny":6},{"op":"mark_seam","object":"d","edges":[[2,9],[9,16],[16,23],[23,30],[30,37],[37,44]]},{"op":"limited_dissolve","object":"d","delimit":["seam","material","uv","sharp"]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["g", "b", "d"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 /// Live boolean modifiers (operands by name, with their own modifiers,
 /// moved after the modifier was added) on cubes and an ico sphere:
 /// FNV-1a 64 over the evaluated positions as f32 bits.
@@ -739,6 +762,56 @@ fn anim_sample_hash() -> u64 {
     h
 }
 
+/// Scatter on a noisy surface: Poisson-disk points with align, tilt, spin
+/// and scale ranges, and the copies as one real mesh. FNV-1a 64 over the
+/// transforms and the mesh's positions as f32 bits.
+fn scene_scatter_hash() -> u64 {
+    use meshforge::ops::scatter::{scatter, ScatterOptions};
+    use meshforge::scene_graph::{replicate, Affine};
+    let mut ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    // Its own normals: computed smooth ones differ between native and wasm32
+    // in the last bit (the angle weights use the platform's atan2).
+    let mut n = Vec::new();
+    for h in 0..2 * ball.num_edges() as u32 {
+        let v = ball.from_vertex(meshforge::HalfEdgeId::new(h));
+        n.push(ball.position(v).map(|x| x / 2.0));
+    }
+    ball.set_attr(
+        meshforge::attr::AttrDomain::Corner,
+        meshforge::attr::NORMAL,
+        meshforge::attr::AttrData::Vec3(n),
+    )
+    .unwrap();
+    let rock = meshforge::Mesh::ico_sphere(0.1, 1);
+    let place = meshforge::strands::DistributeOptions {
+        density: 60.0,
+        min_distance: 0.15,
+        seed: 3,
+        ..Default::default()
+    };
+    let o = ScatterOptions {
+        align_normal: 0.7,
+        tilt_deg: [0.0, 20.0],
+        scale: [0.5, 2.0],
+        offset: 0.01,
+        ..Default::default()
+    };
+    let pts = scatter(&ball, &place, &o).unwrap();
+    assert!(pts.len() > 500, "{} copies", pts.len());
+    let xs: Vec<Affine> = pts.iter().map(|p| Affine::from_trs(&p.trs)).collect();
+    let real = replicate(&rock, &xs).unwrap();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in &pts {
+        for x in p.trs.translation.iter().chain(&p.trs.rotation).chain(&p.trs.scale) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    for x in real.positions().iter().flatten() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 pub fn run() {
     // Synthetic, so it runs without testdata/cc0.
     println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
@@ -755,6 +828,7 @@ pub fn run() {
     println!("    (\"shading/normals\", 0x{:016x}),", shading_normals_hash());
     println!("    (\"shading/hard\", 0x{:016x}),", shading_hard_hash());
     println!("    (\"edit/wave2\", 0x{:016x}),", edit_wave2_hash());
+    println!("    (\"edit/wave6\", 0x{:016x}),", edit_wave6_hash());
     println!("    (\"modifiers/boolean\", 0x{:016x}),", modifiers_boolean_hash());
     println!("    (\"modifiers/weld\", 0x{:016x}),", modifiers_weld_hash());
     println!("    (\"modifiers/deform\", 0x{:016x}),", modifiers_deform_hash());
@@ -762,6 +836,7 @@ pub fn run() {
     println!("    (\"modifiers/wrap_project\", 0x{:016x}),", modifiers_wrap_project_hash());
     println!("    (\"modifiers/deform_zero\", 0x{:016x}),", modifiers_deform_zero_hash());
     println!("    (\"curves/ops\", 0x{:016x}),", curves_hash());
+    println!("    (\"scene/scatter\", 0x{:016x}),", scene_scatter_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;
