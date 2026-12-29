@@ -992,9 +992,9 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.tone_by(fm, |f| {
         let k = f as f32 * 0.618_034;
         if worn[f] {
-            1.0
+            0.88
         } else {
-            0.56 + 0.26 * (k - k.floor())
+            0.6 + 0.24 * (k - k.floor())
         }
     });
     // Lighter on top, darker in the hollows below.
@@ -1176,7 +1176,7 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32, rng: &mut Rng) -> Option<S
                 } else {
                     e * e
                 };
-                let depth = (0.01 + 0.07 * e) * (1.0 - co * co).sqrt() / co;
+                let depth = (0.009 + 0.04 * e) * (1.0 - co * co).sqrt() / co;
                 planes.push((m, dot(m, pts[v as usize]) - depth));
             }
         }
