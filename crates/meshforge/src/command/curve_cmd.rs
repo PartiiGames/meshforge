@@ -143,7 +143,7 @@ fn spline_of(i: usize, a: &SplineArg, resolution: u32) -> Result<Spline, Command
         points: Vec::with_capacity(n),
         cyclic: a.cyclic,
         order: a.order.unwrap_or(4),
-        endpoint: a.endpoint.unwrap_or(!a.cyclic),
+        endpoint: a.endpoint.unwrap_or(true),
         resolution: a.resolution.unwrap_or(resolution),
     };
     for (k, &pos) in a.points.iter().enumerate() {
@@ -544,10 +544,9 @@ impl Session {
                         }
                     }
                     if let Some(x) = cyclic {
+                        // `endpoint` stays: it says how the spline ends
+                        // when it is open again.
                         s.cyclic = x;
-                        if x {
-                            s.endpoint = false;
-                        }
                     }
                     if let Some(x) = order {
                         s.order = x;
@@ -620,6 +619,7 @@ impl Session {
         let out = curve::curve_to_mesh(&c, &shape.options()).map_err(|(f, why)| {
             let hint = match f {
                 "bevel_depth" => "e.g. \"bevel_depth\":0.05 for a round tube, \"extrude\":0.1 for a ribbon, or a profile",
+                "fill" if why == curve::mesh::TOO_MUCH => "lower the curve's resolution with curve_edit, separate outlines that cross, or split the curve into several objects",
                 "fill" => "closed splines need at least three points not on one line; or pass \"fill\":\"none\"",
                 "taper" => "a taper is a curve whose height y over x gives the scale, e.g. points [[0,1,0],[1,0,0]]",
                 "resolution" => "lower the curve's resolution with curve_edit",

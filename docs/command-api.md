@@ -1163,7 +1163,7 @@ headless Blender 5.0.1 to within float rounding:
   the limits, or an angle or factor of 0, warns and passes through.
 - `curve_deform` lays the mesh along the first spline of a curve object
   (Blender's Curve modifier): the coordinate along `axis`, from the
-  mesh's origin, becomes distance on the curve; the other two become
+  scene's origin (Blender: the object's), becomes distance on the curve; the other two become
   offsets to the curve's left and up (`x`: y and z; `y`: z and x; `z`: x
   and y), turned by its tilt and scaled by its point radii (`radius`).
   `bounds` measures from the mesh's own start, `stretch` multiplies the
@@ -3504,7 +3504,9 @@ Each spline:
 * `flat`: a 2D curve in the XY plane (z is read as 0). Closed splines are
   filled by `curve_to_mesh`; a loop inside a loop is a hole, a loop in a
   hole is filled again. Outlines that cross or touch are merged, with a
-  warning.
+  warning (holes with holes: where two overlap stays open). Too many
+  crossings are refused (field `fill`): at the latest when the outlines cut
+  each other into more than 20,000 pieces, or cross 524,288 times.
 * `twist`: how the cross-section turns along the curve. `minimum` turns as
   little as it can (a cyclic spline spreads the leftover turn evenly);
   `z_up` and `y_up` keep its top towards that axis (roads, ribbons), and
@@ -3531,7 +3533,8 @@ cross-section:
   section along the curve's length; `taper_mode` `override` (default: in
   place of the point radii), `multiply` or `add`.
 * `caps` (true) closes the ends of open splines. A closed section with caps
-  is always one closed solid.
+  is always closed: one solid per spline, or, where the scale is 0 at a
+  point in the middle, two that meet in a tip there.
 * `fill` (`both`): for flat curves, which sides of the closed splines to
   fill (`both`, `front`, `back`), or `none` to sweep them as paths instead.
   `extrude` gives the plate its thickness (2 x `extrude`), `bevel_depth`
@@ -3546,8 +3549,9 @@ caps and fills are separate pieces); a scale of 0 makes one tip vertex
 (Blender keeps a ring of coincident ones); a taper is read by arc length
 (Blender: by point index), and below 0 counts as 0; mitred corners of flat
 open curves stop at 4 x the width; `aligned` next to `free` is really
-aligned.
-
+aligned; the first and last ring of a NURBS with `endpoint` false stand
+square to the curve (Blender turns them to the line between the control
+points).
 ```json
 {"op":"curve_create","name":"swoosh","splines":[{"points":[[0,0,0],[1,1,0],[2,0,0.5],[3,0,0]],"radius":[1,1,0.7,0.4]}]}
 ```

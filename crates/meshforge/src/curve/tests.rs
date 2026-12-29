@@ -406,6 +406,73 @@ fn crossing_outlines_are_merged_and_folds_reported() {
     r.mesh.validate().unwrap();
 }
 
+/// A plate is 1 thick here, so its volume is its area.
+#[test]
+fn holes_that_cross_are_one_hole() {
+    let area = |splines: Vec<Spline>| {
+        let o = CurveMeshOptions {
+            extrude: 0.5,
+            ..Default::default()
+        };
+        let r = curve_to_mesh(&flat(splines), &o).unwrap();
+        assert!(r.warnings[0].contains("merged"), "{:?}", r.warnings);
+        solid(&r.mesh)
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-4, "{a} against {b}");
+    let turned = |mut s: Spline| {
+        s.points.reverse();
+        s
+    };
+    // A 6 x 6 plate; two 2 x 2 holes share a 1 x 2 strip.
+    let (a, b) = (square(0.0, 1.0), square(1.0, 1.0));
+    near(area(vec![square(0.0, 3.0), a.clone(), b.clone()]), 30.0);
+    near(
+        area(vec![b.clone(), turned(a.clone()), square(0.0, 3.0)]),
+        30.0,
+    );
+    // Three of them, all over one strip.
+    let c = square(0.5, 1.0);
+    near(area(vec![a.clone(), square(0.0, 3.0), c, b.clone()]), 30.0);
+    // An island in the joint hole.
+    let island = square(0.0, 0.25);
+    near(
+        area(vec![
+            square(0.0, 3.0),
+            a.clone(),
+            square(1.5, 1.0),
+            island.clone(),
+        ]),
+        29.25,
+    );
+    // A second plate over the holes of the first covers them where it lies.
+    let over = square(4.0, 3.5);
+    // Together 6 x 6 and 7 x 7 less 2.5 x 6; the holes reach -1..2, the
+    // second plate starts at 0.5.
+    near(
+        area(vec![square(0.0, 3.0), a, b, over]),
+        36.0 + 49.0 - 15.0 - 3.0,
+    );
+    // Both lobes of a figure of eight are filled, and a square over one of
+    // them adds to it, whichever way it runs.
+    let eight = {
+        let mut s = Spline::new(
+            SplineType::Poly,
+            &[
+                [-2.0, -1.0, 0.0],
+                [2.0, 1.0, 0.0],
+                [2.0, -1.0, 0.0],
+                [-2.0, 1.0, 0.0],
+            ],
+        );
+        s.cyclic = true;
+        s
+    };
+    near(area(vec![eight.clone()]), 4.0);
+    let lobe = area(vec![eight.clone(), square(2.0, 1.0)]);
+    near(area(vec![eight, turned(square(2.0, 1.0))]), lobe);
+    near(lobe, 2.0 + 4.0 + 0.5);
+}
+
 #[test]
 fn flat_walls_are_mitred_within_the_limit() {
     let o = CurveMeshOptions {

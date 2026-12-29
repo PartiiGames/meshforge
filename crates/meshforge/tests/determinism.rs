@@ -819,6 +819,37 @@ fn curves_hash() -> u64 {
 {"op":"add_modifier","object":"m5","modifier":{"type":"curve_deform","curve":"b","stretch":true,"bounds":true}},
 {"op":"curve_edit","object":"b","points":[{"index":2,"offset":[0,0.5,0]}]},
 {"op":"create_text","text":"Curve 8","name":"m6","size":0.4,"curve":"b"}]"#;
+    curves_batch_hash(batch)
+}
+
+/// More curves: outlines that cross (in a plate, with holes that cross), a
+/// Y-up road, NURBS with and without reached ends, free and aligned
+/// handles, a profile object, a negative deform axis, and a deform and text
+/// on a cyclic curve.
+#[cfg(feature = "command")]
+fn curves_more_hash() -> u64 {
+    let batch = r#"[
+{"op":"curve_create","name":"plate","flat":true,"splines":[{"cyclic":true,"points":[[3,0,0],[0,3,0],[-3,0,0],[0,-3,0]]},{"cyclic":true,"type":"poly","points":[[2,-1,0],[4,-1,0],[4,1,0],[2,1,0]]},{"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},{"cyclic":true,"points":[[0,0.2,0],[-1,1.2,0],[-2,0.2,0],[-1,-0.8,0]]}]},
+{"op":"curve_create","name":"y","twist":"y_up","splines":[{"points":[[0,0,0],[2,0.3,1],[4,0,-1]],"tilt_deg":[0,20,0]}]},
+{"op":"curve_create","name":"open","splines":[{"type":"nurbs","points":[[0,0,0],[1,2,0],[3,2,1],[4,0,0],[5,-1,1]],"weights":[1,3,1,1,1]},{"type":"nurbs","endpoint":false,"order":3,"points":[[0,3,0],[1,5,0],[3,5,1],[4,3,0]]}]},
+{"op":"curve_create","name":"h","splines":[{"points":[[0,0,0],[2,1,0],[4,0,1]],"handles":["free","aligned","free"],"left":[[-1,0,0],[1.2,1.5,0.1],[3,1,1]],"right":[[0.5,1,0],[2.5,0.2,0],[5,0,1]],"radius":[1,0.6,1.2]}]},
+{"op":"curve_create","name":"sec","flat":true,"splines":[{"cyclic":true,"points":[[0.2,0,0],[0,0.3,0],[-0.2,0,0],[0,-0.1,0]]}]},
+{"op":"curve_create","name":"ring","splines":[{"cyclic":true,"points":[[2,0,0],[0,2,0.5],[-2,0,0],[0,-2,-0.5]],"tilt_deg":[0,30,60,30]}]},
+{"op":"curve_to_mesh","object":"plate","name":"m0","extrude":0.2,"bevel_depth":0.05,"bevel_resolution":1},
+{"op":"curve_to_mesh","object":"y","name":"m1","extrude":0.3,"bevel_depth":0.02,"bevel_resolution":0},
+{"op":"curve_to_mesh","object":"open","name":"m2","bevel_depth":0.1,"bevel_resolution":1},
+{"op":"curve_to_mesh","object":"h","name":"m3","profile_object":"sec"},
+{"op":"create_primitive","kind":"grid","name":"m4","nx":30,"ny":4,"size_x":3,"size_y":0.5},
+{"op":"add_modifier","object":"m4","modifier":{"type":"curve_deform","curve":"h","axis":"-x"}},
+{"op":"create_primitive","kind":"grid","name":"m5","nx":30,"ny":4,"size_x":3,"size_y":0.5},
+{"op":"add_modifier","object":"m5","modifier":{"type":"curve_deform","curve":"ring"}},
+{"op":"create_text","text":"Ring 8","name":"m6","size":0.4,"curve":"ring","curve_offset":-0.5}]"#;
+    curves_batch_hash(batch)
+}
+
+/// FNV-1a 64 over the evaluated positions and UVs of `m0` to `m6`.
+#[cfg(feature = "command")]
+fn curves_batch_hash(batch: &str) -> u64 {
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(batch);
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");
@@ -1299,6 +1330,11 @@ fn cases() -> Vec<Case> {
         name: "curves/ops".to_string(),
         run: Box::new(curves_hash),
     });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "curves/more".to_string(),
+        run: Box::new(curves_more_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -1607,6 +1643,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // curve: native (no rayon) and wasm32 measured equal (bench-weights
     // --det-hash, boat bx_gpw8chj8).
     ("curves/ops", 0xf792298a920b304b, 0xf792298a920b304b),
+    ("curves/more", 1, 1),
 ];
 
 fn expected(name: &str) -> Option<u64> {

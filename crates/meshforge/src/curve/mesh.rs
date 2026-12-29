@@ -12,7 +12,8 @@
 //! Offsets are scaled by the point radius and the taper, turned by the tilt,
 //! and not mitred, as in Blender (flat curves are mitred, by at most
 //! [`MITER_LIMIT`]). An end or a point whose scale is 0 becomes one vertex
-//! (a cone tip), so closed sections with caps always give closed solids.
+//! (a cone tip), so closed sections with caps always give closed meshes (at
+//! a point in the middle: two solids that meet there).
 //!
 //! On a flat curve, closed splines are outlines: filled by the even-odd
 //! rule (a loop inside another is a hole), extruded both ways along Z and
@@ -685,7 +686,39 @@ impl Snap {
     }
 }
 
-const TOO_MUCH: &str = "the outlines are too complex to fill; lower resolution or split the curve";
+pub(crate) const TOO_MUCH: &str =
+    "the outlines are too complex to fill; lower resolution or split the curve";
+
+/// Outlines that cross or touch, as loops for [`geom::union_positive`]. Each
+/// is first made simple on its own (`alone`), then the holes of one outline
+/// are merged, so that where two of them overlap stays a hole. `around`:
+/// the outlines each one lies in.
+fn merge_layers(alone: Vec<Vec<Vec<IP>>>, around: &[Vec<usize>], work: &mut Work) -> Vec<Vec<IP>> {
+    let mut out = Vec::new();
+    let mut holes: std::collections::BTreeMap<usize, Vec<Vec<IP>>> = Default::default();
+    let even = |i: usize| around[i].len() % 2 == 0;
+    for (i, l) in alone.into_iter().enumerate() {
+        let within = around[i].iter().copied().filter(|&j| even(j));
+        match within.max_by_key(|&j| around[j].len()) {
+            Some(j) if !even(i) => holes.entry(j).or_default().extend(l),
+            _ => out.extend(l),
+        }
+    }
+    for h in holes.values() {
+        for mut l in shape_loops(geom::union_nonzero(h, work)) {
+            l.reverse();
+            out.push(l);
+        }
+    }
+    out
+}
+
+fn shape_loops(shapes: Vec<geom::Shape>) -> Vec<Vec<IP>> {
+    shapes
+        .into_iter()
+        .flat_map(|s| std::iter::once(s.outer).chain(s.holes))
+        .collect()
+}
 
 /// Even-odd regions of `loops`. Crossing outlines are merged first (the
 /// bool).
@@ -698,6 +731,20 @@ fn regions(
     let clean = geom::loops_valid(&g, &g, work);
     let n = loops.len();
     let area: Vec<i128> = g.iter().map(|l| geom::area2(l)).collect();
+    let mut alone: Vec<Vec<Vec<IP>>> = Vec::new();
+    if !clean {
+        for l in &g {
+            alone.push(shape_loops(geom::union_nonzero(
+                std::slice::from_ref(l),
+                work,
+            )));
+        }
+    }
+    // The area each fills (lobes of a figure of eight add up).
+    let size: Vec<i128> = alone
+        .iter()
+        .map(|a| a.iter().map(|l| geom::area2(l)).sum())
+        .collect();
     // Loops around each loop: by its first point, or, where outlines cross
     // or touch, by all of them.
     let mut around: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -732,7 +779,7 @@ fn regions(
                 let within = if clean {
                     geom::inside(&g[j], q)
                 } else {
-                    area[j].abs() > area[i].abs() && l.iter().all(|&q| geom::inside_or_on(&g[j], q))
+                    size[j] > size[i] && l.iter().all(|&q| geom::inside_or_on(&g[j], q))
                 };
                 if within {
                     around[i].push(j);
@@ -740,15 +787,9 @@ fn regions(
             }
         }
     }
-    for i in 0..n {
-        let hole = around[i].len() % 2 == 1;
-        if (area[i] > 0) == hole {
-            loops[i].reverse();
-        }
-    }
     if !clean {
-        let polys = snap.loops(&loops);
-        let shapes = geom::union_nonzero(&polys, work);
+        let polys = merge_layers(alone, &around, work);
+        let shapes = geom::union_positive(&polys, work);
         if work.over() {
             return Err(TOO_MUCH.into());
         }
@@ -761,6 +802,12 @@ fn regions(
             })
             .collect();
         return Ok((r, true));
+    }
+    for i in 0..n {
+        let hole = around[i].len() % 2 == 1;
+        if (area[i] > 0) == hole {
+            loops[i].reverse();
+        }
     }
     let mut out: Regions = Vec::new();
     let mut slot = vec![usize::MAX; n];

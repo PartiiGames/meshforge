@@ -3314,7 +3314,7 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
             Field::req("curve", "string", "Curve object (curve_create)."),
             Field::opt("axis", "string", "Mesh axis that follows the curve; a minus sign runs it backwards.").def("\"x\"").enums(&["x", "y", "z", "-x", "-y", "-z"]),
             Field::opt("stretch", "bool", "Multiply the coordinate by the curve's length; with bounds the mesh fills the whole curve.").def("false"),
-            Field::opt("bounds", "bool", "Measure from the mesh's own start instead of its origin.").def("false"),
+            Field::opt("bounds", "bool", "Measure from the mesh's own start instead of the scene's origin.").def("false"),
             Field::opt("radius", "bool", "Scale the offsets by the curve's point radii.").def("true"),
         ],
         example: r#"{"type":"curve_deform","curve":"path","stretch":true,"bounds":true}"#,

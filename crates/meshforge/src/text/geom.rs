@@ -46,6 +46,10 @@ impl Work {
         self.left -= n;
         true
     }
+    /// Ends the allowance: the outlines need too much memory.
+    fn stop(&mut self) {
+        (self.left, self.over) = (0, true);
+    }
     /// Has the allowance run out?
     pub(crate) fn over(&self) -> bool {
         self.over
@@ -108,6 +112,12 @@ fn bbox_overlap(a: IP, b: IP, c: IP, d: IP) -> bool {
         && c[1].min(d[1]) <= a[1].max(b[1])
 }
 
+/// Most cut points [`split_all`] may store: a crossing costs one step like
+/// any pair of segments, but 32 bytes and two more segments, so the steps
+/// alone do not bound memory (10,000 points in a zigzag cross 50 million
+/// times).
+const MAX_CUTS: usize = 1 << 20;
+
 /// Splits segments where they cross or touch, repeating while rounding the
 /// crossing points makes new crossings (a few rounds at most).
 ///
@@ -117,8 +127,10 @@ fn bbox_overlap(a: IP, b: IP, c: IP, d: IP) -> bool {
 fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, usize) {
     let mut cut = false;
     let mut shared = 0usize;
+    let mut made = 0usize;
     for _round in 0..8 {
         let n = segs.len();
+        let before = made;
         // Cut points per segment, made on the first cut (most outlines
         // have none).
         let mut cuts: Vec<Vec<IP>> = Vec::new();
@@ -128,7 +140,6 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, 
             }
             cuts[k].push(p);
         };
-        let mut any = false;
         // Sweep in x so only segments with overlapping x ranges are tested.
         // Sorted copies (by min x, then index) keep the inner loop on
         // contiguous memory.
@@ -162,6 +173,10 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, 
                     continue;
                 }
                 debug_assert!(bbox_overlap(a, b, c, d));
+                if made >= MAX_CUTS {
+                    work.stop();
+                    return (segs, cut, 0);
+                }
                 shared +=
                     (a == c) as usize + (a == d) as usize + (b == c) as usize + (b == d) as usize;
                 let (o1, o2) = (sgn(orient(a, b, c)), sgn(orient(a, b, d)));
@@ -183,11 +198,11 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, 
                     ];
                     if p != a && p != b {
                         add_cut(&mut cuts, i, p);
-                        any = true;
+                        made += 1;
                     }
                     if p != c && p != d {
                         add_cut(&mut cuts, j, p);
-                        any = true;
+                        made += 1;
                     }
                     continue;
                 }
@@ -201,12 +216,12 @@ fn split_all(mut segs: Vec<(IP, IP)>, work: &mut Work) -> (Vec<(IP, IP)>, bool, 
                 ] {
                     if o == 0 && on_segment_interior(s0, s1, p) {
                         add_cut(&mut cuts, k, p);
-                        any = true;
+                        made += 1;
                     }
                 }
             }
         }
-        if !any {
+        if made == before {
             break;
         }
         cut = true;
@@ -407,12 +422,18 @@ impl Strips {
 /// the filled side on the left, nested into [`Shape`]s.
 /// Stops early (returning no shapes) once `work` is spent.
 pub(crate) fn union_nonzero(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
-    union_impl(polys, work, true)
+    union_impl(polys, work, true, |w| w != 0)
 }
 
-/// [`union_nonzero`]; `fast` allows the [`disjoint_loops`] shortcut (tests
+/// Union of the areas whose winding number is positive: clockwise loops
+/// take away from the counter-clockwise ones they lie in.
+pub(crate) fn union_positive(polys: &[Vec<IP>], work: &mut Work) -> Vec<Shape> {
+    union_impl(polys, work, true, |w| w > 0)
+}
+
+/// [`union_nonzero`] with the fill rule `fill`; `fast` allows the [`disjoint_loops`] shortcut (tests
 /// compare it with the general path).
-fn union_impl(polys: &[Vec<IP>], work: &mut Work, fast: bool) -> Vec<Shape> {
+fn union_impl(polys: &[Vec<IP>], work: &mut Work, fast: bool, fill: fn(i32) -> bool) -> Vec<Shape> {
     let mut segs = Vec::new();
     for p in polys {
         for k in 0..p.len() {
@@ -427,7 +448,7 @@ fn union_impl(polys: &[Vec<IP>], work: &mut Work, fast: bool) -> Vec<Shape> {
         return Vec::new();
     }
     if fast && !cut && shared == segs.len() {
-        if let Some(loops) = disjoint_loops(polys, segs.len(), work) {
+        if let Some(loops) = disjoint_loops(polys, segs.len(), work, fill) {
             if work.over() {
                 return Vec::new();
             }
@@ -470,7 +491,7 @@ fn union_impl(polys: &[Vec<IP>], work: &mut Work, fast: bool) -> Vec<Shape> {
         }
         let (l, r) = side_windings(&pieces, k, &strips);
         let (p, q, _) = pieces[k];
-        match (l != 0, r != 0) {
+        match (fill(l), fill(r)) {
             (true, false) => edges.push((p, q)),
             (false, true) => edges.push((q, p)),
             _ => {}
@@ -508,7 +529,12 @@ fn winding(l: &[IP], v: IP) -> i32 {
 /// kept whole or dropped, with no per-piece ray casts or chaining.
 /// `None` when the input is not like that (the general path applies).
 /// Charges `work` as the general path would.
-fn disjoint_loops(polys: &[Vec<IP>], pieces: usize, work: &mut Work) -> Option<Vec<Vec<IP>>> {
+fn disjoint_loops(
+    polys: &[Vec<IP>],
+    pieces: usize,
+    work: &mut Work,
+    fill: fn(i32) -> bool,
+) -> Option<Vec<Vec<IP>>> {
     if polys.iter().any(|p| p.len() < 3) {
         return None;
     }
@@ -538,7 +564,7 @@ fn disjoint_loops(polys: &[Vec<IP>], pieces: usize, work: &mut Work) -> Option<V
         } else {
             (w, w - 1)
         };
-        let forward = match (l != 0, r != 0) {
+        let forward = match (fill(l), fill(r)) {
             (true, false) => true,
             (false, true) => false,
             _ => continue,
@@ -1608,8 +1634,12 @@ mod fast_path_tests {
     }
 
     fn check(polys: &[Vec<IP>]) -> usize {
-        let fast = union_impl(polys, &mut Work::new(u64::MAX), true);
-        let general = union_impl(polys, &mut Work::new(u64::MAX), false);
+        let fast = union_impl(polys, &mut Work::new(u64::MAX), true, |w| w != 0);
+        let general = union_impl(polys, &mut Work::new(u64::MAX), false, |w| w != 0);
+        assert_eq!(
+            union_impl(polys, &mut Work::new(u64::MAX), true, |w| w > 0),
+            union_impl(polys, &mut Work::new(u64::MAX), false, |w| w > 0)
+        );
         assert_eq!(fast, general, "union shortcut differs for {polys:?}");
         for sh in &fast {
             let mut id = 0u32;
@@ -1686,8 +1716,8 @@ mod fast_path_tests {
             .collect();
         for budget in budgets() {
             let (mut wf, mut wg) = (Work::new(budget), Work::new(budget));
-            let fast = union_impl(polys, &mut wf, true);
-            let general = union_impl(polys, &mut wg, false);
+            let fast = union_impl(polys, &mut wf, true, |w| w != 0);
+            let general = union_impl(polys, &mut wg, false, |w| w != 0);
             assert_eq!(fast, general, "union at budget {budget}: {polys:?}");
             assert_eq!(state(&wf), state(&wg), "work at budget {budget}: {polys:?}");
             let (mut ws, mut wr) = (Work::new(budget), Work::new(budget));

@@ -769,12 +769,52 @@ fn extreme_sizes_are_refused_or_quick() {
     );
 }
 
-/// Merging crossing outlines can make more faces than their points promise.
+/// Closing a NURBS and opening it again gives the same curve.
 #[test]
-fn crossing_outlines_keep_to_the_face_budget() {
-    let mut s = Session::new();
-    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
-    // 12 bars across 12 bars: 96 points, 144 crossings.
+fn a_nurbs_opened_again_reaches_its_ends() {
+    for endpoint in [true, false] {
+        let mut s = Session::new();
+        let p = json!([[0, 0, 0], [1, 2, 0], [3, 2, 0], [4, 0, 1]]);
+        ok(
+            &mut s,
+            json!({"op":"curve_create","name":"n","splines":[{"type":"nurbs","points":p,"endpoint":endpoint}]}),
+        );
+        let length = |s: &mut Session| {
+            ok(s, json!({"op":"query","object":"n"}))["curve"]["length"]
+                .as_f64()
+                .unwrap()
+        };
+        let open = length(&mut s);
+        ok(
+            &mut s,
+            json!({"op":"curve_edit","object":"n","cyclic":true}),
+        );
+        assert_ne!(length(&mut s), open);
+        ok(
+            &mut s,
+            json!({"op":"curve_edit","object":"n","cyclic":false}),
+        );
+        assert_eq!(length(&mut s), open);
+        // One made cyclic opens with its ends reached, the default.
+        ok(
+            &mut s,
+            json!({"op":"curve_create","name":"c","splines":[{"type":"nurbs","points":p,"cyclic":true}]}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"curve_edit","object":"c","cyclic":false}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"curve_edit","object":"n","endpoint":true}),
+        );
+        let c = ok(&mut s, json!({"op":"query","object":"c"}));
+        assert_eq!(c["curve"]["length"], length(&mut s));
+    }
+}
+
+/// `n` bars across `n` bars, 1 wide and 1 apart.
+fn crossing_bars(n: usize) -> Vec<Value> {
     let bar = |i: usize, up: bool| {
         let (a, b) = (i as f64 * 2.0, i as f64 * 2.0 + 1.0);
         let p = [[-1.0, a], [80.0, a], [80.0, b], [-1.0, b]];
@@ -790,10 +830,47 @@ fn crossing_outlines_keep_to_the_face_budget() {
             .collect();
         json!({"type":"poly","cyclic":true,"points":p})
     };
-    let bars: Vec<Value> = (0..24).map(|i| bar(i / 2, i % 2 == 0)).collect();
+    (0..2 * n).map(|i| bar(i / 2, i % 2 == 0)).collect()
+}
+
+/// More crossings than the fill's allowance: refused, saying what helps.
+#[test]
+fn too_many_crossings_are_refused_with_their_own_hint() {
+    let mut s = Session::new();
     ok(
         &mut s,
-        json!({"op":"curve_create","name":"c","flat":true,"splines":bars}),
+        json!({"op":"curve_create","name":"c","flat":true,"splines":crossing_bars(40)}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"c","extrude":1}),
+    );
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "fill", "{e}");
+    let hint = e["hint"].as_str().unwrap();
+    assert!(hint.contains("outlines that cross"), "{e}");
+    assert_eq!(s.objects().len(), 1);
+    // An outline without an area keeps the other hint.
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"l","flat":true,"splines":[
+            {"type":"poly","cyclic":true,"points":[[0,0,0],[1,0,0],[2,0,0]]}]}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"l","extrude":1}),
+    );
+    assert!(e["hint"].as_str().unwrap().contains("three points"), "{e}");
+}
+
+/// Merging crossing outlines can make more faces than their points promise.
+#[test]
+fn crossing_outlines_keep_to_the_face_budget() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"c","flat":true,"splines":crossing_bars(12)}),
     );
     let e = err(
         &mut s,

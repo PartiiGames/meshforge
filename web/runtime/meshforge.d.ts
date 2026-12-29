@@ -4534,7 +4534,7 @@ declare module "meshforge" {
     axis?: "x" | "y" | "z" | "-x" | "-y" | "-z";
     /** Multiply the coordinate by the curve's length; with bounds the mesh fills the whole curve. Default false. */
     stretch?: boolean;
-    /** Measure from the mesh's own start instead of its origin. Default false. */
+    /** Measure from the mesh's own start instead of the scene's origin. Default false. */
     bounds?: boolean;
     /** Scale the offsets by the curve's point radii. Default true. */
     radius?: boolean;
