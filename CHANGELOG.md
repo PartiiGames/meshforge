@@ -34,7 +34,8 @@ For game code written against rc.1, the short upgrade guide is
   braces, the `potion_bottle` is filled to the glass, the `sword` and `axe` have
   ground edges on dark steel, and the `rock` is cut in broad planes with worn
   edges. Sizes, fields and tags are as they were; materials: the sword has
-  `brass` for `metal`, the axe only `steel`, the rock `rock` for `stone`.
+  `brass` for `metal`, the axe `steel` and
+  `brass`, the rock `rock` for `stone`.
   Session files that 0.7.0 saved keep the props they had, to the bit.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.

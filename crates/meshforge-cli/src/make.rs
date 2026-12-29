@@ -2689,7 +2689,7 @@ mod tests {
                 "set \"center\" to [1,0,3]",
             ),
             (
-                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":300}}),
+                json!({"kind":"rock","seed":4,"name":"big stone","size":[2,1,2],"budget":{"triangles":200}}),
                 "triangles",
                 "\"commands\":[{\"op\":\"asset\",\"kind\":\"rock\"",
             ),

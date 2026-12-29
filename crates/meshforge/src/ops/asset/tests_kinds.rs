@@ -93,13 +93,13 @@ fn new_kinds_parts_and_tags() {
         (11, vec!["base", "pole", "lamp", "lamp_cap"])
     );
     assert_eq!(names(PotionBottle), (5, vec!["bottle", "liquid", "cork"]));
-    assert_eq!(names(Sword), (4, vec!["pommel", "grip", "guard", "blade"]));
-    assert_eq!(names(Axe), (4, vec!["handle", "head"]));
+    assert_eq!(names(Sword), (5, vec!["pommel", "grip", "guard", "blade"]));
+    assert_eq!(names(Axe), (5, vec!["handle", "head"]));
     assert_eq!(names(Shield), (7, vec!["board", "rim", "boss"]));
     assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(
         names(Staircase),
-        (65, vec!["treads", "stringers", "posts", "handrails"])
+        (53, vec!["treads", "stringers", "posts", "handrails"])
     );
     assert_eq!(
         names(Bridge),

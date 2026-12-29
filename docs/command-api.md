@@ -3023,7 +3023,7 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `bridge` | [4, 1.6, 1.4], spanning x | `rails` (true), `arch` 0..=0.8 (0.4; 0: flat) | `planks`, `beams` (the legs' braces too), `posts` (corner legs, and rail posts), `handrails` (two a side) (wood, wood_dark) |
 | `potion_bottle` | [0.1, 0.18, 0.1] | `fill` 0 or 0.05..=1 (0.7; 0: empty), `segments` (32) | `bottle` (its neck cord and collar too), `liquid`, `cork` (bottle_glass: alpha 0.24, potion: emissive, cork, brass, leather) |
 | `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (steel, brass, leather) |
-| `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, leather, steel) |
+| `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, leather, steel, brass) |
 | `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (wood, metal) |
 | `tree` | [3.4, 4, 3.4] (cone: [2, 4, 2]; palm: [3, 4, 3]) | `shape` round / cone (or pine) / palm (round), `crowns` 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves`, `coconuts` (palm) (bark, leaves) |
 | `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (rock) |
