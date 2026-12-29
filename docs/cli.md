@@ -513,7 +513,7 @@ smallest and largest `length` and all ends of its other sliders together.) For t
 also change one thing at a time: each field to both ends of its range and halfway, each side to
 half and double, and all sides to 1 cm up to 10 km. These fail:
 
-* a fence of more than 23 `panels`, a potion bottle of more than 97
+* a fence of more than 23 `panels`, a potion bottle of more than 89
   `segments` and a shield of more than 122: over the triangle budget;
 * a tree made into a cube of 1 km or more: its far version loses its shape
   when simplified.

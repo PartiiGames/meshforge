@@ -2473,7 +2473,10 @@ all (0.6.0 made flat colours). Each
 part's faces carry a tag, listed in <code>new_tags</code>, so a follow-up edit
 selects a part with <code>{"tag":"legs"}</code>. An existing session material of the
 same name is reused as it is: <code>set_material</code> <code>wood</code> once and every later
-asset uses it. Kind-specific fields on another kind are errors (<code>field</code>
+asset uses it. Since 0.8.0 the <code>staircase</code>,
+<code>bridge</code>, <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>rock</code> and <code>lantern</code> look different (the
+others have not changed); session files that 0.7.0 saved keep the old ones.
+Kind-specific fields on another kind are errors (<code>field</code>
 names the field; the message lists what the kind takes). Deterministic;
 the face count is checked against the budget first. To check every part
 of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","tags"]}</code>.</p>
@@ -2488,16 +2491,16 @@ of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","t
 <tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code> (footing and timbers too), <code>roof</code>, <code>door</code>, <code>windows</code> (frames and shutters too), <code>chimney</code> (wall, roof, wood, wood_dark, glass, metal, brick, stone)</td></tr>
 <tr><td><code>fence</code></td><td>[3, 1, 0.08], along x</td><td><code>panels</code> 1..=32 (3), <code>pickets</code> 0..=16 per panel (4; 0: rails only)</td><td><code>posts</code>, <code>rails</code> (two per panel), <code>pickets</code> (wood_dark, wood)</td></tr>
 <tr><td><code>lamp_post</code></td><td>[0.5, 3, 0.5]</td><td><code>segments</code> (32)</td><td><code>base</code>, <code>pole</code>, <code>lamp</code>, <code>lamp_cap</code> (metal, lamp_light: emissive)</td></tr>
-<tr><td><code>staircase</code></td><td>[1, 3, 3.6], rising towards -Z</td><td><code>steps</code> 2..=64 (about 18 cm each), <code>rails</code> (true)</td><td><code>treads</code>, <code>stringers</code>, <code>posts</code>, <code>handrails</code> (wood, wood_dark)</td></tr>
-<tr><td><code>bridge</code></td><td>[4, 1.6, 1.4], spanning x</td><td><code>rails</code> (true), <code>arch</code> 0..=0.8 (0.4; 0: flat)</td><td><code>planks</code>, <code>beams</code>, <code>posts</code> (corner legs, and rail posts), <code>handrails</code> (wood, wood_dark)</td></tr>
-<tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code> (its neck cord too), <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.35, potion: emissive, cork, leather)</td></tr>
-<tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (steel, metal, leather)</td></tr>
-<tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, leather, metal, steel)</td></tr>
+<tr><td><code>staircase</code></td><td>[1, 3, 3.6], rising towards -Z</td><td><code>steps</code> 2..=64 (about 18 cm each), <code>rails</code> (true)</td><td><code>treads</code>, <code>stringers</code>, <code>posts</code>, <code>handrails</code> (wood, wood_dark); the top is a landing on four braced legs</td></tr>
+<tr><td><code>bridge</code></td><td>[4, 1.6, 1.4], spanning x</td><td><code>rails</code> (true), <code>arch</code> 0..=0.8 (0.4; 0: flat)</td><td><code>planks</code>, <code>beams</code> (the legs' braces too), <code>posts</code> (corner legs, and rail posts), <code>handrails</code> (two a side) (wood, wood_dark)</td></tr>
+<tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code> (its neck cord and collar too), <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.24, potion: emissive, cork, brass, leather)</td></tr>
+<tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (steel, brass, leather)</td></tr>
+<tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, leather, steel, brass)</td></tr>
 <tr><td><code>shield</code></td><td>[0.6, 0.6, 0.08], facing +Z</td><td><code>shape</code> round / heater / rect (round; round is oval when x != y), <code>segments</code> (32)</td><td><code>board</code>, <code>boss</code>, <code>rim</code> (wood, metal)</td></tr>
 <tr><td><code>tree</code></td><td>[3.4, 4, 3.4] (cone: [2, 4, 2]; palm: [3, 4, 3])</td><td><code>shape</code> round / cone (or pine) / palm (round), <code>crowns</code> 1..=8 (4: leaf clusters, or tiers; a palm has 3 + 2 crowns fronds), <code>seed</code> (0)</td><td><code>trunk</code>, <code>branches</code> (round, one per side crown), <code>leaves</code>, <code>coconuts</code> (palm) (bark, leaves)</td></tr>
-<tr><td><code>rock</code></td><td>[1, 0.6, 0.8]</td><td><code>pieces</code> 1..=6 (1: a boulder; more: a pile), <code>seed</code> (0)</td><td><code>rocks</code> (stone)</td></tr>
+<tr><td><code>rock</code></td><td>[1, 0.6, 0.8]</td><td><code>pieces</code> 1..=6 (1: a boulder; more: a pile), <code>seed</code> (0)</td><td><code>rocks</code> (rock)</td></tr>
 <tr><td><code>treasure_chest</code></td><td>[0.8, 0.55, 0.5], lock on +Z</td><td><code>open</code> 0..=110 (0: degrees the lid is turned open)</td><td><code>body</code>, <code>lid</code> (all of the lid, its bands and hasp too), <code>bands</code>, <code>lock</code> (wood, metal)</td></tr>
-<tr><td><code>lantern</code></td><td>[0.2, 0.36, 0.2]</td><td></td><td><code>frame</code>, <code>panes</code>, <code>candle</code>, <code>flame</code>, <code>handle</code> (metal, lantern_glass: alpha 0.3, canvas, flame: emissive)</td></tr>
+<tr><td><code>lantern</code></td><td>[0.2, 0.36, 0.2]</td><td></td><td><code>frame</code>, <code>panes</code>, <code>candle</code>, <code>flame</code>, <code>handle</code> (dark_iron, lantern_glass: alpha 0.3, canvas, flame: emissive, brass)</td></tr>
 <tr><td><code>boat</code></td><td>[1.3, 0.65, 3.2], bow at +Z</td><td></td><td><code>hull</code>, <code>gunwales</code>, <code>seats</code>, <code>oars</code> (wood, wood_dark)</td></tr>
 <tr><td><code>market_stall</code></td><td>[2.2, 2.3, 1.7], counter at +Z</td><td><code>seed</code> (0)</td><td><code>posts</code>, <code>counter</code>, <code>awning</code>, <code>goods</code> (wood, wood_dark, canvas, canvas_red, fruit, greens)</td></tr>
 <tr><td><code>well</code></td><td>[1.6, 2.2, 1.5]</td><td><code>seed</code> (0), <code>segments</code> (32)</td><td><code>stones</code>, <code>water</code>, <code>posts</code>, <code>windlass</code>, <code>bucket</code>, <code>roof</code> (stone, water, wood, wood_dark, metal, rope, roof)</td></tr>
@@ -2549,7 +2552,7 @@ line in the game; or give <code>open</code> for a fixed pose (the size stays the
 chest's).</p>
 <p><strong>Textures.</strong> Materials come textured: small tiling pictures (128 to 512
 px palette PNGs, 5 to 130 KB) for wood, wood_dark, metal, steel, stone,
-brick, roof, wall, glass, leather, cork and bark, and one 512 px atlas for
+brick, roof, wall, glass, leather, cork, rock and bark, and one 512 px atlas for
 leaves. They are session images named <code>asset_&lt;preset&gt;_&lt;map&gt;</code>, made once and
 used by every later asset; a GLB holds each one once. The pictures are
 neutral, so the material's <code>color</code> tints them: <code>set_material</code> with a new
