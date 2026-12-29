@@ -6054,6 +6054,18 @@ target out of reach gives a straight chain pointing at it, or, with
 `max_stretch` above 1, joints moved apart up to that factor. The reply
 has the `distance` left.
 
+A dog lifts a paw to an empty, which `set_transform` then moves
+(`skeleton` takes its far version along; `keyframe` moves objects with a
+mesh, so key a small cube instead of an empty):
+
+```json
+[
+  {"op":"animal","name":"rex"},
+  {"op":"add_empty","name":"goal","translate":[0.1,0.2,-0.2]},
+  {"op":"constraint_add","skeleton":"rex_rig","joint":"ankle.L","constraint":{"type":"ik","target_object":"goal"}}
+]
+```
+
 ```json
 {"op":"constraint_set","skeleton":"arm_rig","name":"reach","set":{"influence":0.8}}
 ```

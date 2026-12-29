@@ -370,7 +370,7 @@ pub struct IkReport {
     /// Constraint index.
     pub constraint: usize,
     /// World distance from the tip to the target (after influence and
-    /// before the tip's later constraints).
+    /// before the tip's later constraints); `f32::MAX` if it is not finite.
     pub distance: f32,
     /// Solver steps.
     pub iterations: u32,
@@ -1174,9 +1174,11 @@ impl Eval<'_> {
             }
         }
         let tip = self.object.point(state[c.joint].t);
+        let distance = len(sub(tip, self.object.point(goal.target)));
         Some(IkReport {
             constraint: ci,
-            distance: len(sub(tip, self.object.point(goal.target))) as f32,
+            // `min` takes the number when the other one is NaN.
+            distance: distance.min(f64::from(f32::MAX)) as f32,
             iterations: sol.iterations,
         })
     }

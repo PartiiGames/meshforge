@@ -3826,6 +3826,14 @@ chain joint: <code>{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}</code> is a hinge.
 target out of reach gives a straight chain pointing at it, or, with
 <code>max_stretch</code> above 1, joints moved apart up to that factor. The reply
 has the <code>distance</code> left.</p>
+<p>A dog lifts a paw to an empty, which <code>set_transform</code> then moves
+(<code>skeleton</code> takes its far version along; <code>keyframe</code> moves objects with a
+mesh, so key a small cube instead of an empty):</p>
+<pre><code>[
+  {"op":"animal","name":"rex"},
+  {"op":"add_empty","name":"goal","translate":[0.1,0.2,-0.2]},
+  {"op":"constraint_add","skeleton":"rex_rig","joint":"ankle.L","constraint":{"type":"ik","target_object":"goal"}}
+]</code></pre>
 <pre><code>{"op":"constraint_set","skeleton":"arm_rig","name":"reach","set":{"influence":0.8}}</code></pre>
 <p><code>constraint_set</code> changes only the keys in <code>set</code> (the type stays), can
 <code>rename</code> the constraint and move it to <code>index</code>.</p>

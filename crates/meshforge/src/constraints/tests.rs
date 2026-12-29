@@ -892,7 +892,7 @@ fn random_rigs_always_give_a_finite_pose() {
             "case {case}: {list:?}"
         );
         assert!(
-            p.ik.iter().all(|i| !i.distance.is_nan()),
+            p.ik.iter().all(|i| i.distance.is_finite()),
             "case {case}: {list:?}"
         );
         // The same again, to the bit.

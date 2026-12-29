@@ -755,7 +755,15 @@ fn a_dogs_leg_follows_a_target_through_a_file() {
     ok(&mut s, json!({"op":"undo"}));
     assert!(far(&shown(&s, "rex"), &rest) < 1e-5);
 
-    // And by an action.
+    // And by an action, which moves objects with a mesh.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"ball","size":0.02,"center":paw}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"constraint_set","skeleton":"rex_rig","name":"ik_ankle.L","set":{"target_object":"ball"}}),
+    );
     for (f, d) in [
         (0, [0.0; 3]),
         (12, [0.0, 0.08, 0.05]),
@@ -763,7 +771,7 @@ fn a_dogs_leg_follows_a_target_through_a_file() {
     ] {
         ok(
             &mut s,
-            json!({"op":"keyframe","action":"lift","object":"goal","frame":f,"transform":{"translation":d}}),
+            json!({"op":"keyframe","action":"lift","object":"ball","frame":f,"transform":{"translation":d}}),
         );
     }
     let mut live = Vec::new();
@@ -827,7 +835,7 @@ fn chair() -> Session {
     }
     ok(
         &mut s,
-        json!({"op":"add_empty","name":"lamp","translate":[0,0.5,2]}),
+        json!({"op":"create_primitive","kind":"cube","name":"lamp","size":0.2,"center":[0,0.5,2]}),
     );
     ok(
         &mut s,
@@ -856,7 +864,7 @@ fn a_chair_turns_to_a_lamp_through_a_file() {
     // Round to the right, a quarter turn; the foot stays.
     ok(
         &mut s,
-        json!({"op":"set_transform","object":"lamp","translate":[3,0.5,0]}),
+        json!({"op":"transform","object":"lamp","target":"object","translate":[3,0,-2]}),
     );
     near(front(&s, "seat"), [0.25, 0.5, 0.0], 1e-6);
     near(front(&s, "foot"), [0.0, 0.05, 0.3], 1e-6);
@@ -1065,7 +1073,10 @@ fn random_constraint_commands_never_break_the_scene() {
                     "{cmd}: {r}"
                 );
             }
-            let m = s.display_mesh("arm").unwrap();
+            // Undone past the start.
+            let Some(m) = s.display_mesh("arm") else {
+                break;
+            };
             assert!(
                 m.positions().iter().flatten().all(|x| x.is_finite()),
                 "{cmd}: {r}"
