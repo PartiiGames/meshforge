@@ -374,6 +374,9 @@ pub struct IkReport {
     pub distance: f32,
     /// Solver steps.
     pub iterations: u32,
+    /// The chain was straight before it was solved and has no pole and no
+    /// limits: nothing in the rig says to which side it bends.
+    pub free_side: bool,
 }
 
 /// The pose [`ConstrainedRig::evaluate`] found.
@@ -1144,6 +1147,10 @@ impl Eval<'_> {
                 m3_mul(&m3_t(&chain.w[i - 1]), &rest)
             });
         }
+        let free_side = influence > 0.0
+            && goal.pole.is_none()
+            && chain.limits.iter().all(Option::is_none)
+            && chain.is_straight();
         let mut sol = if influence > 0.0 {
             ik::solve(&chain, &goal)
         } else {
@@ -1182,6 +1189,7 @@ impl Eval<'_> {
             // `min` takes the number when the other one is NaN.
             distance: distance.min(f64::from(f32::MAX)) as f32,
             iterations: sol.iterations,
+            free_side,
         })
     }
 }

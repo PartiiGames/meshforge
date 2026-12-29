@@ -54,6 +54,17 @@ impl Chain {
         self.p.windows(2).map(|w| sub(w[1], w[0])).collect()
     }
 
+    /// Whether two or more segments lie on one line, as far as the solver
+    /// tells ([`STRAIGHT`]).
+    pub(crate) fn is_straight(&self) -> bool {
+        let u: Vec<V3> = self.segments().into_iter().filter_map(unit).collect();
+        u.len() > 1
+            && u.windows(2).all(|w| {
+                let bend = cross(w[0], w[1]);
+                dot(bend, bend) < STRAIGHT
+            })
+    }
+
     /// Joint positions after `turn` and `stretch`.
     pub(crate) fn positions(&self, turn: &[M3], stretch: f64) -> Vec<V3> {
         let mut out = Vec::with_capacity(self.p.len());

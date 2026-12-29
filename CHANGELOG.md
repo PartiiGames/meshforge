@@ -23,8 +23,9 @@ For game code written against rc.1, the short upgrade guide is
   and joint, point or object targets. They run on top of the pose in
   dependency order; loops are refused by name. Two-joint `ik` is closed
   form with a pole; longer chains take per-joint angle limits and optional
-  stretch. Out of reach, a chain without limits is straight, and one with
-  limits comes as near as it finds.
+  stretch. A straight limb without a pole gets a warning. Out of reach, a
+  chain without limits is straight, and one with limits comes as near as it
+  finds.
 - **`constraint_bake`** samples constrained joints over a frame range into
   a plain keyframed action, which exports to glTF. `export_glb` warns when
   live constraints would be lost.

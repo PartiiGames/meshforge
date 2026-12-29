@@ -3960,9 +3960,10 @@ towards. <code>limits</code> gives Euler ranges in degrees, relative to bind, pe
 chain joint: <code>{"knee":{"x":[0,150],"y":[0,0],"z":[0,0]}}</code> is a hinge.
 Without a <code>pole</code> a bent chain keeps bending in its own plane; a straight
 one bends about the X axis of its first joint (the Y axis when the limb
-runs along X), turned with the limb, so give straight limbs a <code>pole</code> to
-choose the side. A target out of reach gives a straight chain pointing at
-it, or, with <code>max_stretch</code> above 1, joints moved apart up to that factor;
+runs along X), turned with the limb: two arms along +X and -X bend to
+opposite sides. So give straight limbs a <code>pole</code> to choose the side; a
+straight one added without it gets a warning. A target out of reach gives a
+straight chain pointing at it, or, with <code>max_stretch</code> above 1, joints moved apart up to that factor;
 a chain with limits comes as near as it finds within them. The reply has
 the <code>distance</code> left.</p>
 <p>A dog lifts a paw to an empty, which <code>set_transform</code> then moves
