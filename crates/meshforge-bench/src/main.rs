@@ -37,6 +37,7 @@ mod anim;
 
 mod cloth;
 mod drape;
+mod edit_c;
 mod hair;
 mod hair_cards;
 mod inputs;
@@ -45,6 +46,7 @@ mod edit;
 mod normals;
 mod edit_b;
 mod modwrap;
+mod sceneio;
 mod modstack;
 mod deform;
 mod rig;
@@ -560,6 +562,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
     if let Some(r) = edit_b::gen(gen, &p) {
         return r;
     }
+    if let Some(r) = edit_c::gen(gen, &p) {
+        return r;
+    }
     if let Some(r) = modstack::gen(gen, &p) {
         return r;
     }
@@ -879,10 +884,16 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     if let Some(r) = edit_b::prepare(op, &p) {
         return r;
     }
+    if let Some(r) = edit_c::prepare(op, &p, input) {
+        return r;
+    }
     if let Some(r) = modstack::prepare(op, &p) {
         return r;
     }
     if let Some(r) = modwrap::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = sceneio::prepare(op, &p) {
         return r;
     }
     if let Some(r) = deform::prepare(op, &p) {
@@ -1685,6 +1696,10 @@ fn run_case(
         }
         res["times_ms"] = json!(times);
         res["extra"] = extra;
+        if repeat > 0 && case["phase"] == "edit-c" {
+            let x = edit_c::through_json(&op, &op_params(case), input, &base, warmup, repeat)?;
+            res["json"] = x;
+        }
         Ok(())
     })();
     match out {

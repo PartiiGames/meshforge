@@ -200,6 +200,22 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "scene",
+        &[
+            "parent",
+            "unparent",
+            "add_empty",
+            "set_transform",
+            "set_origin",
+            "collection",
+            "make_single_user",
+            "set_linked_edit",
+            "scatter",
+            "set_camera",
+            "set_light",
+        ],
+    ),
+    (
         "edit",
         &[
             "select",
@@ -222,6 +238,8 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "grid_fill",
             "dissolve",
             "limited_dissolve",
+            "edge_slide",
+            "vertex_slide",
             "smooth",
             "separate",
             "triangulate",
@@ -329,14 +347,18 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "import_gltf",
             "import_obj",
             "import_stl",
+            "import_ply",
             "export_glb",
             "export_stl",
+            "export_obj",
+            "export_ply",
+            "export_3mf",
         ],
     ),
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "meshforge ops OP: one op, short; OP1 OP2: a line each; --long: in full; --sig: signatures; --all: whole API; --format json-schema|gbnf";
+const INDEX_USAGE: &str = "ops OP [OP..]: fields, example; --long; --sig; --all; --format json-schema|gbnf";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".

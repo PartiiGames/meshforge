@@ -45,10 +45,7 @@ impl Overlay {
 pub(super) fn object_overlay(session: &Session, o: &SessionObject) -> Overlay {
     let mut ov = Overlay::default();
     if let Some(skel) = o.skeleton.as_deref().and_then(|n| session.skeleton(n)) {
-        let local = o
-            .pose()
-            .map(|p| p.local_rotations(skel))
-            .unwrap_or_default();
+        let local = session.shown_joints(&o.name).unwrap_or_default();
         ov.add(skel, &local);
     }
     ov

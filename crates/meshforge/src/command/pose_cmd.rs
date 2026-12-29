@@ -19,6 +19,7 @@ use crate::math::Mat4;
 use crate::skin::{euler_xyz_degrees, skin_positions};
 use crate::{Mesh, Skeleton};
 use std::collections::BTreeMap;
+use crate::scene_graph::Affine;
 use std::sync::Arc;
 
 /// Most joint names an unknown-joint error lists.
@@ -40,6 +41,9 @@ pub struct ObjectPose {
     /// Rig constraints (`constraint_add`), run on the joints as the rest of
     /// the pose leaves them.
     pub constraints: Vec<super::JointConstraint>,
+    /// The frame `transform` acts in: the scene's, until the object is moved
+    /// as a whole (see [`NamedChannel::frame`](super::anim_cmd)).
+    pub(crate) frame: Affine,
 }
 
 impl ObjectPose {
@@ -64,6 +68,12 @@ impl ObjectPose {
         out
     }
 
+    /// What `transform` does in the scene.
+    pub(super) fn object_matrix(&self) -> Mat4 {
+        self.transform
+            .map_or(crate::math::MAT4_IDENTITY, |t| in_frame(&t, &self.frame))
+    }
+
     /// Whether the pose poses joints.
     pub fn has_joints(&self) -> bool {
         !self.rotations.is_empty() || !self.joints.is_empty() || !self.constraints.is_empty()
@@ -82,6 +92,15 @@ impl SessionObject {
     }
 }
 
+/// `t` acting in `frame`: `F T F⁻¹`.
+pub(super) fn in_frame(t: &Trs, frame: &Affine) -> Mat4 {
+    if frame.is_identity() {
+        return t.to_mat4();
+    }
+    let back = frame.inverse().unwrap_or_default();
+    frame.mul(&Affine::from_trs(t)).mul(&back).to_mat4()
+}
+
 /// Largest distance between matching live vertices of `a` and `b` (same
 /// slots).
 fn max_offset(a: &Mesh, b: &Mesh) -> f32 {
@@ -98,9 +117,18 @@ fn max_offset(a: &Mesh, b: &Mesh) -> f32 {
 impl Session {
     /// The mesh preview shows for object `name`: its modifier stack
     /// evaluated and, when it has a pose (`pose`), skinned into that pose.
-    /// `None` if there is no such object.
+    /// `None` if there is no such object, or it is a set of instances with
+    /// more faces together than the session's `max_total_faces`
+    /// ([`Session::check_copies`]).
     pub fn display_mesh(&self, name: &str) -> Option<Arc<Mesh>> {
-        self.object(name).map(|o| self.display_of(o))
+        let o = self.object(name)?;
+        if o.shared().is_none() {
+            return Some(self.display_of(o));
+        }
+        Some(Arc::new(match self.posed_of(o) {
+            Some(m) => m,
+            None => o.world_mesh("preview", self.max_total_faces()).ok()?.into_owned(),
+        }))
     }
 
     pub(super) fn display_of(&self, o: &SessionObject) -> Arc<Mesh> {
@@ -130,6 +158,8 @@ impl Session {
             } else {
                 (*o.modifiers.evaluate(&b).mesh).clone()
             }
+        } else if o.shared().is_some() {
+            o.world_mesh("preview", self.max_total_faces()).ok()?.into_owned()
         } else {
             (*o.evaluated()).clone()
         };
@@ -147,8 +177,8 @@ impl Session {
                     None => {}
                 }
             }
-            if let Some(t) = pose.transform {
-                let x = t.to_mat4();
+            if pose.transform.is_some() {
+                let x = pose.object_matrix();
                 for p in m.positions_mut() {
                     *p = crate::math::mat4_transform_point(&x, *p);
                 }
@@ -204,7 +234,7 @@ impl Session {
             format!("'{name}' is not skinned, so it has nothing to pose"),
             "a skinned object (auto_weights, transfer_weights, or an imported rigged .glb)",
             format!(
-                "weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{name}\"],\"joints\":[{{\"name\":\"hip\",\"head\":[0,1,0]}},...]}}, then pose it"
+                "weight it first: {{\"op\":\"auto_weights\",\"objects\":[\"{name}\"],\"joints\":[{{\"name\":\"hip\",\"head\":[0,1,0]}}]}}, then pose it"
             ),
         )
     }
@@ -250,7 +280,7 @@ impl Session {
                         "skeleton",
                         format!("no object is bound to skeleton '{sk}'"),
                         "a skeleton with skinned objects",
-                        format!("weight objects to it first: {{\"op\":\"auto_weights\",\"objects\":[...],\"skeleton\":\"{sk}\"}}"),
+                        format!("weight objects to it first: {{\"op\":\"auto_weights\",\"objects\":[\"MESH\"],\"skeleton\":\"{sk}\"}}"),
                     ));
                 }
                 Ok(idx)
@@ -333,7 +363,9 @@ impl Session {
                 } else {
                     // New rotations replace the joints; an object transform
                     // (sample_action) stays.
-                    new.transform = o.pose.as_ref().and_then(|p| p.transform);
+                    if let Some(p) = &o.pose {
+                        (new.transform, new.frame) = (p.transform, p.frame);
+                    }
                 }
                 for (name, r) in &rotations {
                     let deg = if degrees {
@@ -493,7 +525,7 @@ impl Session {
                 "pose_clip",
                 "no exported object has a pose",
                 "a posed, skinned object among the exported ones",
-                "pose one first: {\"op\":\"pose\",\"object\":NAME,\"rotations\":{\"joint\":[rx,ry,rz]}}, or drop pose_clip",
+                "pose one first: {\"op\":\"pose\",\"object\":\"NAME\",\"rotations\":{\"JOINT\":[0,0,30]}}, or drop pose_clip",
             ));
         }
         Ok(crate::io::gltf::PoseClip {

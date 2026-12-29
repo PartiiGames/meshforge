@@ -248,7 +248,7 @@ mod imp {
     /// happened. `prev` is state that lasts through one run (nearest keeps
     /// the last triangle in it). Each slot reads only its own input, so
     /// writing in place gives what a separate output would.
-    fn write_runs(
+    pub(super) fn write_runs(
         t: Topo<'_>,
         pos: &mut [Point3],
         f: impl Fn(usize, Point3, &mut Option<u32>) -> Place + Sync + Send,
@@ -299,7 +299,11 @@ mod imp {
     /// Topology, layers and skin weights are kept. Vertices stay where
     /// `target` has no faces (or, for `nearest_vertex`, no vertices).
     pub fn shrinkwrap_to(mesh: &mut Mesh, target: &Mesh, o: &WrapOptions) -> WrapReport {
+        #[cfg(test)]
+        let mut tp = std::time::Instant::now();
         let normals = along_normals(o).then(|| mesh.vertex_normals());
+        #[cfg(test)]
+        prof::mark("to: vertex normals", &mut tp);
         let (t, pos) = split(mesh);
         wrap(t, pos, target, o, |_| normals.unwrap_or_default())
     }
@@ -313,7 +317,7 @@ mod imp {
         pos: &mut [Point3],
         target: &Mesh,
         o: &WrapOptions,
-        normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+        normals: impl FnOnce(&[Point3]) -> Vec<Vec3> + Send,
     ) -> WrapReport {
         wrap(t, pos, target, o, normals)
     }
@@ -332,7 +336,7 @@ mod imp {
         pos: &mut [Point3],
         target: &Mesh,
         o: &WrapOptions,
-        normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+        normals: impl FnOnce(&[Point3]) -> Vec<Vec3> + Send,
     ) -> WrapReport {
         match o.method {
             WrapMethod::NearestVertex => {
@@ -354,7 +358,7 @@ mod imp {
                 })
             }
             WrapMethod::Nearest => {
-                let Some(t2) = WrapTarget::new(target, true) else {
+                let Some(t2) = WrapTarget::new(target, true, true) else {
                     return WrapReport::default();
                 };
                 // Runs of neighbouring vertices: each search starts bounded
@@ -379,15 +383,33 @@ mod imp {
             }
             WrapMethod::Project => {
                 // On the surface, no snap mode reads a normal of the
-                // target: its side tables are not built.
-                let Some(t2) = WrapTarget::new(target, o.snap != SnapMode::OnSurface) else {
+                // target: its side tables are not built (nor its face
+                // normals, without culling). The target and the input's
+                // normals are independent: built side by side.
+                #[cfg(test)]
+                let mut tp = std::time::Instant::now();
+                let input: &[Point3] = pos;
+                let (t2, normals) = join(
+                    || {
+                        WrapTarget::new(
+                            target,
+                            o.snap != SnapMode::OnSurface,
+                            o.cull != CullFace::Off,
+                        )
+                    },
+                    || {
+                        if o.axis.is_none() {
+                            normals(input)
+                        } else {
+                            Vec::new()
+                        }
+                    },
+                );
+                let Some(t2) = t2 else {
                     return WrapReport::default();
                 };
-                let normals = if o.axis.is_none() {
-                    normals(pos)
-                } else {
-                    Vec::new()
-                };
+                #[cfg(test)]
+                prof::mark("wrap: target || normals(pos)", &mut tp);
                 let axis = o.axis.map(normalize);
                 // Inclusive, with a little slack for the rounding of a
                 // ray that ends exactly on the surface.
@@ -402,7 +424,7 @@ mod imp {
                 } else {
                     (front, back)
                 };
-                write_runs(t, pos, |v, p, _| {
+                let rep = write_runs(t, pos, |v, p, _| {
                     let d = axis.unwrap_or_else(|| normals[v]);
                     if d == [0.0; 3] {
                         return Err(true);
@@ -431,8 +453,41 @@ mod imp {
                         || t2.smooth_normal(tri, bary),
                         o,
                     )
-                })
+                });
+                #[cfg(test)]
+                prof::mark("wrap: rays + snap (write_runs)", &mut tp);
+                rep
             }
+        }
+    }
+
+    /// `(f(), g())`, concurrently with the `rayon` feature.
+    fn join<A: Send, B: Send>(f: impl FnOnce() -> A + Send, g: impl FnOnce() -> B + Send) -> (A, B) {
+        #[cfg(feature = "rayon")]
+        {
+            rayon::join(f, g)
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            (f(), g())
+        }
+    }
+
+    /// Phase timers inside the wrap for the profiling test (test builds
+    /// only; off unless the test turns them on).
+    #[cfg(test)]
+    pub(super) mod prof {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Mutex;
+        use std::time::Instant;
+        pub static ON: AtomicBool = AtomicBool::new(false);
+        pub static LOG: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+        /// Logs the time since `*t` under `name` and restarts `*t`.
+        pub fn mark(name: &'static str, t: &mut Instant) {
+            if ON.load(Ordering::Relaxed) {
+                LOG.lock().unwrap().push((name, t.elapsed().as_secs_f64() * 1e3));
+            }
+            *t = Instant::now();
         }
     }
 }

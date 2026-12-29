@@ -130,7 +130,8 @@ pub struct ConstraintArg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetArg>,
     /// Instead of `target`: another object (the centre of its bounding
-    /// box, carried by its transform).
+    /// box, an empty's origin; with its rotation, scale and keyed
+    /// transform).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_object: Option<String>,
     /// Rotation of a point target, Euler degrees.

@@ -159,7 +159,7 @@ pub use meshforge::command::hints::{expected_names, nearest};
 /// Fields `op` accepts, asked from the API's deserializer.
 pub fn fields_of(op: &str) -> Option<Vec<String>> {
     let probe = json!({"op": op, "__meshforge_cli_probe__": 0});
-    match serde_json::from_value::<Command>(probe) {
+    match Command::from_json(&probe) {
         Ok(_) => Some(Vec::new()),
         Err(e) => {
             let m = e.to_string();

@@ -718,6 +718,7 @@ fn command_json_roundtrip() {
             rotate_deg: Some([0.0, 90.0, 0.0]),
             scale: Some(ScaleArg::PerAxis([1.0, 2.0, 1.0])),
             pivot: Some(Pivot::Named(PivotKind::BboxCenter)),
+            proportional: None,
         },
         Command::Transform {
             object: "p".into(),
@@ -728,6 +729,7 @@ fn command_json_roundtrip() {
             rotate_deg: None,
             scale: Some(ScaleArg::Uniform(2.0)),
             pivot: Some(Pivot::Point([1.0, 0.0, 0.0])),
+            proportional: None,
         },
         Command::DeleteFaces {
             object: "p".into(),
@@ -760,6 +762,7 @@ fn command_json_roundtrip() {
             morph_normals: None,
             max_influences: None,
             include_hidden: None,
+            instancing: None,
         },
         Command::Displace {
             object: "p".into(),
@@ -907,10 +910,40 @@ fn every_command_has_a_parsing_doc_example() {
     }
 }
 
+/// Examples that carry on from one whose op this build lacks: the plate's
+/// drilled hole (`boolean`), the arm's and sleeve's skin (`weights`) and the fur grown
+/// from an image (`png`). Always false with those features on.
+fn builds_on_a_missing_op(ex: &str) -> bool {
+    let any = |keys: &[&str]| keys.iter().any(|k| ex.contains(k));
+    (cfg!(not(feature = "boolean"))
+        && any(&[
+            r#""object":"plate","select":{"tag":"cut_wall"}"#,
+            r#""op":"untag","object":"plate""#,
+        ]))
+        || (cfg!(not(feature = "weights"))
+            && any(&[
+                r#""op":"pose","object":"arm""#,
+                r#""op":"export_glb","objects":["arm"],"pose_clip":true"#,
+                r#""op":"pose","skeleton":"arm_rig""#,
+                r#""op":"weights_smooth","object":"arm","factor""#,
+                r#""op":"weights_limit","object":"arm""#,
+                r#""op":"weights_normalize","object":"arm""#,
+                r#""op":"weights_clean","object":"arm""#,
+                r#""op":"vertex_group_assign","object":"sleeve""#,
+                r#""op":"vertex_group_remove_from","object":"sleeve""#,
+            ]))
+        || (cfg!(not(feature = "png"))
+            && any(&[
+                r#""op":"hair_clump","object":"fur""#,
+                r#""op":"hair_comb","object":"fur""#,
+            ]))
+}
+
 #[test]
 fn doc_examples_run_in_sequence() {
     // The examples are written to run top to bottom against one session.
     let mut s = Session::new();
+    let mut failed = Vec::new();
     for ex in doc_examples() {
         let out: Value = serde_json::from_str(&s.apply_json(&ex)).unwrap();
         if out["ok"] == true {
@@ -924,10 +957,15 @@ fn doc_examples_run_in_sequence() {
         let expected = code == "not_implemented"
             || code == "unsupported_op"
             || (op["op"] == "import_gltf" && code == "invalid_argument")
+            || (op["op"] == "import_ply" && code == "invalid_argument")
             || (op["op"] == "load_font" && code == "invalid_argument")
-            || (op["op"] == "load_image" && code == "invalid_argument");
-        assert!(expected, "{ex} -> {out}");
+            || (op["op"] == "load_image" && code == "invalid_argument")
+            || builds_on_a_missing_op(&ex);
+        if !expected {
+            failed.push(format!("{ex} -> {out}"));
+        }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[cfg(feature = "boolean")]

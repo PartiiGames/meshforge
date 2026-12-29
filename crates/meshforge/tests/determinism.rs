@@ -237,6 +237,30 @@ fn edit_wave2_hash() -> u64 {
     h
 }
 
+#[cfg(feature = "command")]
+/// The wave-6 edit commands (edit-c): proportional `transform` (straight and
+/// connected distance), `edge_slide` (plain, even), `vertex_slide`,
+/// `bridge` with chains, a curve and a profile, border
+/// vertices dissolved and `limited_dissolve` with delimits, on grids. FNV-1a
+/// 64 over the objects' flat preview buffers (positions, UVs, indices).
+fn edit_wave6_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"grid","name":"g","nx":12,"ny":12,"size_x":2,"size_y":2},{"op":"transform","object":"g","vertices":[84],"translate":[0.05,0.02,0.6],"rotate_deg":[10,20,30],"scale":[1.2,1.1,1],"proportional":{"radius":0.8,"falloff":"smooth"}},{"op":"transform","object":"g","vertices":[30,31],"translate":[0,0,-0.3],"proportional":{"radius":0.5,"falloff":"sphere","connected":true}},{"op":"edge_slide","object":"g","edges":[[4,17],[17,30],[30,43],[43,56],[56,69]],"factor":0.4},{"op":"edge_slide","object":"g","edges":[[121,122],[122,123],[123,124]],"factor":-0.6,"even":true},{"op":"vertex_slide","object":"g","edges":[[60,61],[88,101]],"factor":0.3},{"op":"dissolve","object":"g","vertices":[1,2,6,168]},{"op":"create_primitive","kind":"grid","name":"b","nx":6,"ny":2,"size_x":6,"size_y":2},{"op":"bridge","object":"b","chains":[[0,14],[6,20]],"cuts":4,"interpolation":"surface","profile":0.3,"profile_shape":"sphere"},{"op":"create_primitive","kind":"grid","name":"d","nx":6,"ny":6},{"op":"mark_seam","object":"d","edges":[[2,9],[9,16],[16,23],[23,30],[30,37],[37,44]]},{"op":"limited_dissolve","object":"d","delimit":["seam","material","uv","sharp"]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["g", "b", "d"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 #[cfg(all(feature = "command", feature = "boolean"))]
 /// Live boolean modifiers (operands by name, with their own modifiers,
 /// moved after the modifier was added) on cubes and an ico sphere:
@@ -381,6 +405,334 @@ fn modifiers_wrap_project_hash() -> u64 {
         );
         for x in s.preview_buffers(name, false).unwrap().positions {
             fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
+/// One animal of each species, with dials off their defaults.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_mixed(version: u32) -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{AnimalSpec, CoatPattern, Species};
+    let pats = [CoatPattern::Patches, CoatPattern::Spots, CoatPattern::Socks, CoatPattern::Belly];
+    let one = |(i, &sp): (usize, &Species)| {
+        let mut s = AnimalSpec::new(sp);
+        s.version = version;
+        s.seed = 7 + i as u32;
+        s.pattern = Some(pats[i]);
+        s.leg_length = 0.2 + 0.2 * i as f32;
+        s.girth = 0.9 - 0.2 * i as f32;
+        s
+    };
+    Species::ALL.iter().enumerate().map(one).collect()
+}
+
+/// The dog, the cat and the fox as they come.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_plain(version: u32) -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{AnimalSpec, Species};
+    let one = |&sp: &Species| {
+        let mut s = AnimalSpec::new(sp);
+        s.version = version;
+        s
+    };
+    Species::ALL.iter().map(one).collect()
+}
+
+/// Version 1 as it comes, and once per species far from that.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animals_070() -> Vec<meshforge::ops::creature::AnimalSpec> {
+    use meshforge::ops::creature::{CoatPattern, EarShape};
+    let mut all = animals_plain(1);
+    let [mut dog, mut cat, mut fox] = [0, 1, 2].map(|i| all[i].clone());
+    dog.leg_length = 0.0;
+    dog.girth = 1.0;
+    dog.muzzle_length = 1.0;
+    dog.ear_shape = Some(EarShape::Pointed);
+    dog.pattern = Some(CoatPattern::Patches);
+    dog.seed = 7;
+    cat.eye_size = 1.5;
+    cat.ear_shape = Some(EarShape::Floppy);
+    cat.pattern = Some(CoatPattern::Spots);
+    cat.seed = 3;
+    cat.tail_curl = Some(1.0);
+    fox.chest_depth = 0.0;
+    fox.neck_length = 1.0;
+    fox.ear_shape = Some(EarShape::Round);
+    fox.pattern = Some(CoatPattern::Saddle);
+    fox.height = Some(0.9);
+    all.extend([dog, cat, fox]);
+    all
+}
+
+/// Animals with their hidden far versions: positions, normals and UVs,
+/// weights and both clips' keys as bits, and the texture PNG's bytes.
+/// FNV-1a 64.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+fn animal_hash(specs: &[meshforge::ops::creature::AnimalSpec]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |b: &[u8]| {
+        for &x in b {
+            h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    for s in specs {
+        let o = meshforge::ops::creature::animal(s).unwrap();
+        for m in [&o.mesh, &o.far] {
+            for p in m.positions().iter().flatten() {
+                eat(&p.to_bits().to_le_bytes());
+            }
+            for (name, w) in [("normal", 3), ("uv0", 2)] {
+                let a = m.attr(meshforge::AttrDomain::Corner, name).unwrap();
+                let v: Vec<f32> = if w == 3 {
+                    a.as_vec3().unwrap().concat()
+                } else {
+                    a.as_vec2().unwrap().concat()
+                };
+                for x in v {
+                    eat(&x.to_bits().to_le_bytes());
+                }
+            }
+            for (_, inf) in m.skin_weights().unwrap().iter() {
+                for k in inf {
+                    eat(&k.bone.to_le_bytes());
+                    eat(&k.weight.to_bits().to_le_bytes());
+                }
+            }
+        }
+        for c in o.actions.iter().flat_map(|a| &a.channels) {
+            for x in c.curve.times.iter().chain(&c.curve.values) {
+                eat(&x.to_bits().to_le_bytes());
+            }
+        }
+        eat(&o.texture_png);
+    }
+    h
+}
+
+/// Scatter on a noisy surface: Poisson-disk points with align, tilt, spin
+/// and scale ranges, and the copies as one real mesh. FNV-1a 64 over the
+/// transforms and the mesh's positions as f32 bits.
+fn scene_scatter_hash() -> u64 {
+    use meshforge::ops::scatter::{scatter, ScatterOptions};
+    use meshforge::scene_graph::{replicate, Affine};
+    let mut ball = meshforge::Mesh::ico_sphere(2.0, 4);
+    // Its own normals: computed smooth ones differ between native and wasm32
+    // in the last bit (the angle weights use the platform's acos).
+    let mut n = Vec::new();
+    for h in 0..2 * ball.num_edges() as u32 {
+        let v = ball.from_vertex(meshforge::HalfEdgeId::new(h));
+        n.push(ball.position(v).map(|x| x / 2.0));
+    }
+    ball.set_attr(
+        meshforge::attr::AttrDomain::Corner,
+        meshforge::attr::NORMAL,
+        meshforge::attr::AttrData::Vec3(n),
+    )
+    .unwrap();
+    let rock = meshforge::Mesh::ico_sphere(0.1, 1);
+    let place = meshforge::strands::DistributeOptions {
+        density: 60.0,
+        min_distance: 0.15,
+        seed: 3,
+        ..Default::default()
+    };
+    let o = ScatterOptions {
+        align_normal: 0.7,
+        tilt_deg: [0.0, 20.0],
+        scale: [0.5, 2.0],
+        offset: 0.01,
+        ..Default::default()
+    };
+    let pts = scatter(&ball, &place, &o).unwrap();
+    assert!(pts.len() > 500, "{} copies", pts.len());
+    let xs: Vec<Affine> = pts.iter().map(|p| Affine::from_trs(&p.trs)).collect();
+    let real = replicate(&rock, &xs).unwrap();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in &pts {
+        for x in p.trs.translation.iter().chain(&p.trs.rotation).chain(&p.trs.scale) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    for x in real.positions().iter().flatten() {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
+/// Adds an asset: positions, corner colours, UVs, normals, and which
+/// material and tags each face has.
+fn asset_hash(h: &mut u64, o: &meshforge::ops::AssetOutput) {
+    use meshforge::attr::AttrDomain;
+    let mut f32s = |x: &[f32]| {
+        for x in x {
+            fnv(h, &x.to_bits().to_le_bytes());
+        }
+    };
+    f32s(o.mesh.positions().as_flattened());
+    if let Some(c) = o.mesh.attr(AttrDomain::Corner, "color0") {
+        f32s(c.as_vec4().unwrap().as_flattened());
+    }
+    let uv = o.mesh.attr(AttrDomain::Corner, "uv0").unwrap();
+    f32s(uv.as_vec2().unwrap().as_flattened());
+    if let Some(n) = o.mesh.attr(AttrDomain::Corner, "normal") {
+        f32s(n.as_vec3().unwrap().as_flattened());
+    }
+    fnv(h, &o.face_material);
+    for t in &o.face_tags {
+        fnv(h, &t.to_le_bytes());
+    }
+}
+
+/// The tree a narrow box gets, whose crown is built another way: textured,
+/// solid-leaved and flat, two seeds.
+fn asset_narrow_tree_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for seed in [None, Some(5)] {
+        for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+            let p = AssetParams {
+                size: Some([2.0, 4.0, 2.0]),
+                seed,
+                textured,
+                solid_leaves,
+                ..AssetParams::default()
+            };
+            asset_hash(&mut h, &asset(AssetKind::Tree, &p).unwrap());
+        }
+    }
+    h
+}
+
+/// Every asset kind (and tree shape), textured, solid-leaved and flat, and
+/// the ones that take a seed with a second one: positions, corner colours,
+/// UVs, normals, and which material and tags each face has.
+fn asset_kinds_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut cases: Vec<(AssetKind, Option<AssetShape>)> =
+        AssetKind::ALL.iter().map(|&k| (k, None)).collect();
+    cases.push((AssetKind::Tree, Some(AssetShape::Cone)));
+    cases.push((AssetKind::Tree, Some(AssetShape::Palm)));
+    for (kind, shape) in cases {
+        let seeds: &[Option<u32>] = match kind {
+            AssetKind::Tree | AssetKind::Rock | AssetKind::MarketStall | AssetKind::Well => {
+                &[None, Some(5)]
+            }
+            _ => &[None],
+        };
+        for &seed in seeds {
+            for (textured, solid_leaves) in [(true, false), (true, true), (false, false)] {
+                let p = AssetParams {
+                    shape,
+                    seed,
+                    textured,
+                    solid_leaves,
+                    ..AssetParams::default()
+                };
+                asset_hash(&mut h, &asset(kind, &p).unwrap());
+            }
+        }
+    }
+    h
+}
+
+/// Vehicles near and far, at the default sliders and at both ends with
+/// every optional part: positions, normals, UVs, colours, faces, materials
+/// and tags, and the painted pictures.
+fn vehicle_hash() -> u64 {
+    use meshforge::ops::{vehicle, vehicle_atlas, vehicle_metal, VehicleParams, VehicleStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for style in VehicleStyle::ALL {
+        for (k, on) in [([1.0f32; 3], false), ([0.75, 1.4, 2.5], true), ([1.35, 0.7, 0.7], true)] {
+            for far in [false, true] {
+                let p = VehicleParams {
+                    style,
+                    wheel_size: k[0],
+                    cabin_height: k[1],
+                    ride_height: k[2],
+                    seed: u32::from(far) + u32::from(on),
+                    roof_rack: on,
+                    spoiler: on,
+                    spare_wheel: on,
+                    far,
+                    ..VehicleParams::default()
+                };
+                for o in vehicle(&p).unwrap() {
+                    let lists = [&o.normals, &o.colors];
+                    let all = o.positions.iter().chain(lists.into_iter().flatten().flatten());
+                    for x in all.flatten().chain(o.uvs.iter().flatten().flatten()) {
+                        fnv(&mut h, &x.to_bits().to_le_bytes());
+                    }
+                    for v in o.faces.iter().flatten() {
+                        fnv(&mut h, &v.to_le_bytes());
+                    }
+                    fnv(&mut h, &o.face_tag);
+                    for m in &o.materials {
+                        fnv(&mut h, &[*m as u8]);
+                    }
+                }
+                fnv(&mut h, vehicle_atlas(&p).unwrap().as_flattened());
+            }
+        }
+    }
+    fnv(&mut h, vehicle_metal().as_flattened());
+    h
+}
+
+/// The version for a distance of every kind that has one, textured and flat,
+/// and of the shapes that are built another way.
+fn asset_far_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape, RoofStyle};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let far = AssetParams {
+        far: true,
+        ..AssetParams::default()
+    };
+    let kinds = AssetKind::ALL.into_iter();
+    let kinds = kinds.filter(|k| k.fields().contains(&"far") && *k != AssetKind::Tree);
+    let mut cases: Vec<(AssetKind, AssetParams)> = kinds.map(|k| (k, far.clone())).collect();
+    let mut add = |k: AssetKind, p: AssetParams| cases.push((k, p));
+    for shape in [Some(AssetShape::Rect), Some(AssetShape::Heater)] {
+        add(AssetKind::Shield, AssetParams { shape, ..far.clone() });
+    }
+    for crowns in [None, Some(8)] {
+        let shape = Some(AssetShape::Palm);
+        add(AssetKind::Tree, AssetParams { shape, crowns, ..far.clone() });
+    }
+    add(AssetKind::Bridge, AssetParams { arch: Some(0.0), ..far.clone() });
+    let round = Some(AssetShape::Round);
+    add(AssetKind::Table, AssetParams { shape: round, ..far.clone() });
+    add(AssetKind::Fence, AssetParams { panels: Some(9), ..far.clone() });
+    add(AssetKind::TreasureChest, AssetParams { open: Some(80.0), ..far.clone() });
+    for roof in [Some(RoofStyle::Hip), Some(RoofStyle::Flat)] {
+        add(AssetKind::House, AssetParams { roof, windows: Some(6), ..far.clone() });
+    }
+    add(AssetKind::Well, AssetParams { seed: Some(5), ..far.clone() });
+    for (kind, p) in cases {
+        for textured in [true, false] {
+            let p = AssetParams { textured, ..p.clone() };
+            asset_hash(&mut h, &asset(kind, &p).unwrap());
+        }
+    }
+    h
+}
+
+/// The assets' texture files, byte for byte.
+#[cfg(feature = "texgen")]
+fn asset_textures_hash() -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in [
+        "wood_grain", "bark", "roof_tiles", "leather", "glass", "plaster", "iron", "rock",
+        "masonry", "foliage",
+    ] {
+        let maps =
+            meshforge::texture::prop_maps(name, &["base_color", "normal", "orm"]).unwrap();
+        for (map, w, hh, png) in maps {
+            fnv(&mut h, map.as_bytes());
+            fnv(&mut h, &w.to_le_bytes());
+            fnv(&mut h, &hh.to_le_bytes());
+            fnv(&mut h, &png);
         }
     }
     h
@@ -879,6 +1231,11 @@ fn cases() -> Vec<Case> {
         name: "edit/wave2".to_string(),
         run: Box::new(edit_wave2_hash),
     });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "edit/wave6".to_string(),
+        run: Box::new(edit_wave6_hash),
+    });
     #[cfg(all(feature = "command", feature = "boolean"))]
     v.push(Case {
         name: "modifiers/boolean".to_string(),
@@ -908,6 +1265,52 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "modifiers/deform_zero".to_string(),
         run: Box::new(modifiers_deform_zero_hash),
+    });
+    // Without `png` the texture file is stored uncompressed: other bytes.
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal".to_string(),
+        run: Box::new(|| animal_hash(&animals_mixed(1))),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_070".to_string(),
+        run: Box::new(|| animal_hash(&animals_070())),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_2".to_string(),
+        run: Box::new(|| animal_hash(&animals_mixed(2))),
+    });
+    #[cfg(all(feature = "decimate", feature = "uv", feature = "weights", feature = "png"))]
+    v.push(Case {
+        name: "ops/animal_plain_2".to_string(),
+        run: Box::new(|| animal_hash(&animals_plain(2))),
+    });
+    v.push(Case {
+        name: "scene/scatter".to_string(),
+        run: Box::new(scene_scatter_hash),
+    });
+    v.push(Case {
+        name: "asset/kinds".to_string(),
+        run: Box::new(asset_kinds_hash),
+    });
+    v.push(Case {
+        name: "asset/vehicle".to_string(),
+        run: Box::new(vehicle_hash),
+    });
+    v.push(Case {
+        name: "asset/narrow_tree".to_string(),
+        run: Box::new(asset_narrow_tree_hash),
+    });
+    v.push(Case {
+        name: "asset/far".to_string(),
+        run: Box::new(asset_far_hash),
+    });
+    #[cfg(feature = "texgen")]
+    v.push(Case {
+        name: "asset/textures".to_string(),
+        run: Box::new(asset_textures_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
@@ -1156,10 +1559,16 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // inputs: native and wasm32 (bench-weights --det-hash under node, boat
     // bx_ntz29yud at 9f66fd4), with and without rayon.
     ("edit/wave2", 0xcff83ca6cc540fdd, 0xcff83ca6cc540fdd),
+    // The wave-6 edit commands (proportional transform, slides, bridge
+    // chains with a curve and profile, border dissolve,
+    // delimits). Native value with rayon from boat bx_4h65m2nd at 038f8c3c;
+    // this test and bench-weights --det-hash ask wasm32 for the same.
+    ("edit/wave6", 0x04bbd3ac85edd7e3, 0x04bbd3ac85edd7e3),
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
-    // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
-    // without rayon.
-    ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
+    // dissolve; corners on an open border keep their values): native with
+    // rayon and wasm32 (bench-weights --det-hash under node, boat
+    // bx_vuqnewbz at cc00a537) measured equal.
+    ("edit/ops", 0x782114c95016d62c, 0x782114c95016d62c),
     // Live boolean modifiers (bevel, boolean with an arrayed operand,
     // subdivide; union, mirror, subdivide), operands moved after adding:
     // native (rayon and no-rayon) and wasm32 measured equal (bench-weights
@@ -1190,6 +1599,28 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // with rayon, without, and wasm32, and main with rayon (r8).
     ("modifiers/wrap_project", 0x38747d02e967b0ce, 0x38747d02e967b0ce),
     ("modifiers/deform_zero", 0x2443e7413547fe58, 0x2443e7413547fe58),
+    // One animal per species on offer (dog, cat, fox): skin, far version,
+    // texture, weights and clips. Version 1 is what meshforge 0.7.0 drew:
+    // its session files need it, so these two values never change. The
+    // second: the defaults and three animals far from them.
+    ("ops/animal", 0x534f4377d026bc26, 0x534f4377d026bc26),
+    ("ops/animal_070", 0x8fe10f2253d649f6, 0x8fe10f2253d649f6),
+    ("ops/animal_2", 0x9b3805e5425a6401, 0x9b3805e5425a6401),
+    ("ops/animal_plain_2", 0xdb63c2a73f91c854, 0xdb63c2a73f91c854),
+    // Poisson-disk scatter with align, tilt, spin and scale ranges, and its
+    // copies as one mesh (scene-io track).
+    ("scene/scatter", 0x9b631a921655b74a, 0x9b631a921655b74a),
+    // Every `asset` kind (positions, colours, UVs, normals, face materials,
+    // tags; textured, solid-leaved and flat; seed 5 for the seeded kinds), the
+    // [2, 4, 2] tree and the prop maps: native with rayon, without, and wasm32 measured equal
+    // (lindii-props, boat run f1); the versions for a distance (run far5).
+    ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
+    ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
+    ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
+    // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
+    // measured equal (lindii-vehicle, boat run m3).
+    ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),
+    ("asset/textures", 0xb3193089e41de3fa, 0xb3193089e41de3fa),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -1201,8 +1632,28 @@ fn expected(name: &str) -> Option<u64> {
 #[test]
 fn weights_bit_identical_across_runs_and_threads() {
     let print = std::env::var_os("MESHFORGE_PRINT_HASHES").is_some();
+    // MESHFORGE_DET_CASES=a,b: only the cases whose names start with one
+    // of these (slow emulated targets); unset runs every case. Every name
+    // must match a case, and a filtered run prints a SKIP line, which the
+    // merge gate refuses.
+    let only: Option<Vec<String>> = std::env::var("MESHFORGE_DET_CASES")
+        .ok()
+        .map(|v| v.split(',').map(|n| n.trim().to_string()).collect());
+    let all = cases();
+    let total = all.len();
+    for n in only.iter().flatten() {
+        assert!(
+            !n.is_empty() && all.iter().any(|c| c.name.starts_with(n.as_str())),
+            "MESHFORGE_DET_CASES: '{n}' matches no case"
+        );
+    }
     let mut mismatched = Vec::new();
-    for c in cases() {
+    let mut ran = 0;
+    for c in all {
+        if only.as_ref().is_some_and(|o| !o.iter().any(|p| c.name.starts_with(p.as_str()))) {
+            continue;
+        }
+        ran += 1;
         let h0 = (c.run)();
         let h1 = (c.run)();
         assert_eq!(h0, h1, "{}: two runs differ", c.name);
@@ -1223,6 +1674,9 @@ fn weights_bit_identical_across_runs_and_threads() {
                 mismatched.push(format!("{}: got 0x{h0:016x}, recorded 0x{e:016x}", c.name));
             }
         }
+    }
+    if only.is_some() {
+        eprintln!("\nSKIP determinism: ran {ran} of {total} cases (MESHFORGE_DET_CASES)");
     }
     assert!(
         mismatched.is_empty(),

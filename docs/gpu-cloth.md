@@ -106,8 +106,9 @@ refuses them (`GpuError::Unsupported`) and `cloth_simulate` runs the call
 on the CPU with a warning (`cpu (no gpu path)`), the same bits as
 `backend: "cpu"`.
 
-**Determinism.** The CPU is bit for bit the same on any thread count and
-on wasm32. The GPU is not the same bits as the CPU: stretch is coloured
+**Determinism.** The CPU gives the same result on every run and thread
+count of the same build; between platforms (x86-64, wasm32, ARM) the last
+bits can differ. The GPU is not the same bits as the CPU: stretch is coloured
 (different order), GPUs fuse multiply-adds and their `atan2`/`sqrt` differ
 in the last bits. On one device and driver the GPU path is repeatable (no
 atomics, no races), but across devices it is not. So pinned hashes, the

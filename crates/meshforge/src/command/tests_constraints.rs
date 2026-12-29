@@ -4,6 +4,7 @@
 
 use super::*;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 fn run(s: &mut Session, cmd: Value) -> Value {
     serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
@@ -24,17 +25,25 @@ fn err(s: &mut Session, cmd: Value) -> Value {
 /// Joints up +Y one apart (`base`, `upper`, `lower`, `hand`), and two
 /// controls under `base` beside the chain; a cube weighted to `hand`.
 fn arm() -> Session {
+    arm_with(json!([]))
+}
+
+/// The same with more joints.
+fn arm_with(more: Value) -> Session {
     let mut s = Session::new();
+    let mut joints = json!([
+        {"name":"base","head":[0,0,0]},
+        {"name":"upper","parent":"base","head":[0,1,0]},
+        {"name":"lower","parent":"upper","head":[0,2,0]},
+        {"name":"hand","parent":"lower","head":[0,3,0]},
+        {"name":"ctrl","parent":"base","head":[2,1,0]},
+        {"name":"aim","parent":"base","head":[0,1,3]}
+    ]);
+    let list = joints.as_array_mut().unwrap();
+    list.extend(more.as_array().unwrap().iter().cloned());
     ok(
         &mut s,
-        json!({"op":"create_skeleton","name":"rig","joints":[
-            {"name":"base","head":[0,0,0]},
-            {"name":"upper","parent":"base","head":[0,1,0]},
-            {"name":"lower","parent":"upper","head":[0,2,0]},
-            {"name":"hand","parent":"lower","head":[0,3,0]},
-            {"name":"ctrl","parent":"base","head":[2,1,0]},
-            {"name":"aim","parent":"base","head":[0,1,3]}
-        ]}),
+        json!({"op":"create_skeleton","name":"rig","joints":joints}),
     );
     ok(
         &mut s,
@@ -563,13 +572,7 @@ fn bake_matches_the_live_pose_and_exports() {
             &mut s,
             json!({"op":"sample_action","action":"baked","frame":f}),
         );
-        for (a, b) in s
-            .display_mesh("arm")
-            .unwrap()
-            .positions()
-            .iter()
-            .zip(want)
-        {
+        for (a, b) in s.display_mesh("arm").unwrap().positions().iter().zip(want) {
             assert!(
                 (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5),
                 "frame {f}: {a:?} {b:?}"
@@ -675,4 +678,400 @@ fn stretch_to_rest_length_is_the_bind_distance() {
         json!({"op":"constraint_add","object":"arm","joint":"aim","constraint":{"type":"stretch_to","target":[0,1,3]}}),
     );
     assert_eq!(e["field"], "constraint.rest_length");
+}
+
+/// World position of every joint of the skeleton `object` is bound to, as
+/// the object is shown.
+fn shown(s: &Session, object: &str) -> BTreeMap<String, [f64; 3]> {
+    let o = s.object(object).unwrap();
+    let skel = s.skeleton(o.skeleton.as_deref().unwrap()).unwrap();
+    let world = skel.pose_world(&s.shown_joints(object).unwrap());
+    let place = o
+        .pose
+        .as_ref()
+        .map_or(crate::math::MAT4_IDENTITY, |p| p.object_matrix());
+    skel.bones
+        .iter()
+        .zip(&world)
+        .map(|(b, m)| {
+            let p = crate::math::mat4_transform_point(&place, [m[12], m[13], m[14]]);
+            (b.name.clone(), p.map(f64::from))
+        })
+        .collect()
+}
+
+fn far(a: &BTreeMap<String, [f64; 3]>, b: &BTreeMap<String, [f64; 3]>) -> f64 {
+    assert!(a.keys().eq(b.keys()), "{a:?} {b:?}");
+    a.iter()
+        .flat_map(|(n, p)| (0..3).map(move |k| (p[k] - b[n][k]).abs()))
+        .fold(0.0, f64::max)
+}
+
+/// The built-in dog lifts a paw to an empty that moves: solved live, baked
+/// to a clip, exported, read back, and every joint is where it was.
+#[test]
+fn a_dogs_leg_follows_a_target_through_a_file() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"animal","name":"rex"}));
+    let rest = shown(&s, "rex");
+    let paw = rest["ankle.L"];
+    ok(
+        &mut s,
+        json!({"op":"add_empty","name":"goal","translate":paw}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"constraint_add","skeleton":"rex_rig","joint":"ankle.L",
+            "constraint":{"type":"ik","target_object":"goal"}}),
+    );
+    // Nothing jumps while the target is on the paw, and the far version
+    // takes the constraint too.
+    assert_eq!(r["constraints"]["objects"], json!(["rex", "rex_far"]));
+    assert!(far(&shown(&s, "rex"), &rest) < 1e-5);
+
+    // The target is moved by hand.
+    let up = [paw[0], paw[1] + 0.06, paw[2] + 0.03];
+    ok(
+        &mut s,
+        json!({"op":"set_transform","object":"goal","translate":up}),
+    );
+    let now = shown(&s, "rex");
+    near(now["ankle.L"], up, 1e-5);
+    // Only that leg moved, and its bones kept their lengths.
+    for (n, p) in &now {
+        if !["knee.L", "ankle.L", "hind_toes.L"].contains(&n.as_str()) {
+            near(*p, rest[n], 1e-5);
+        }
+    }
+    let long = |at: &BTreeMap<String, [f64; 3]>, a: &str, b: &str| {
+        (0..3)
+            .map(|k| (at[a][k] - at[b][k]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    for (a, b) in [("hip.L", "knee.L"), ("knee.L", "ankle.L")] {
+        assert!((long(&now, a, b) - long(&rest, a, b)).abs() < 1e-5);
+    }
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(far(&shown(&s, "rex"), &rest) < 1e-5);
+
+    // And by an action.
+    for (f, d) in [
+        (0, [0.0; 3]),
+        (12, [0.0, 0.08, 0.05]),
+        (24, [0.02, 0.0, 0.04]),
+    ] {
+        ok(
+            &mut s,
+            json!({"op":"keyframe","action":"lift","object":"goal","frame":f,"transform":{"translation":d}}),
+        );
+    }
+    let mut live = Vec::new();
+    for f in 0..=24 {
+        ok(
+            &mut s,
+            json!({"op":"sample_action","action":"lift","frame":f}),
+        );
+        live.push(shown(&s, "rex"));
+    }
+    assert!((live[12]["ankle.L"][1] - paw[1] - 0.08).abs() < 1e-5);
+    let r = ok(
+        &mut s,
+        json!({"op":"constraint_bake","skeleton":"rex_rig","action":"paw","from":"lift","remove":true}),
+    );
+    assert_eq!(r["changed_objects"], json!(["rex", "rex_far"]));
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["rex"]}));
+    assert!(
+        !r["warnings"].to_string().contains("constraint_bake"),
+        "{r}"
+    );
+    let mut t = Session::new();
+    ok(
+        &mut t,
+        json!({"op":"import_gltf","data":r["glb_base64"],"name":"it"}),
+    );
+    let mut worst = 0.0f64;
+    for (f, want) in live.iter().enumerate() {
+        ok(
+            &mut t,
+            json!({"op":"sample_action","action":"paw","time":f as f64 / 24.0}),
+        );
+        worst = worst.max(far(&shown(&t, "it"), want));
+    }
+    println!("dog: largest joint difference after the file {worst:e} m");
+    assert!(worst < 1e-4, "{worst}");
+}
+
+/// A swivel chair whose seat turns to a lamp that is carried round it.
+fn chair() -> Session {
+    let mut s = Session::new();
+    for (name, size, centre) in [
+        ("foot", [0.6, 0.1, 0.6], [0.0, 0.05, 0.0]),
+        ("seat", [0.5, 0.1, 0.5], [0.0, 0.5, 0.0]),
+    ] {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":name,"size":size,"center":centre}),
+        );
+    }
+    ok(
+        &mut s,
+        json!({"op":"create_skeleton","name":"swivel","joints":[
+            {"name":"post","head":[0,0,0]},{"name":"top","parent":"post","head":[0,0.5,0]}]}),
+    );
+    for (o, j) in [("foot", "post"), ("seat", "top")] {
+        ok(
+            &mut s,
+            json!({"op":"vertex_group_assign","object":o,"skeleton":"swivel","group":j,"weight":1}),
+        );
+    }
+    ok(
+        &mut s,
+        json!({"op":"add_empty","name":"lamp","translate":[0,0.5,2]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"constraint_add","skeleton":"swivel","joint":"top",
+            "constraint":{"type":"damped_track","target_object":"lamp","track_axis":"z"}}),
+    );
+    s
+}
+
+#[test]
+fn a_chair_turns_to_a_lamp_through_a_file() {
+    let mut s = chair();
+    let front = |s: &Session, o: &str| {
+        // The seat's front edge: its corners with the bind's largest z.
+        let (at, now) = (&s.object(o).unwrap().mesh, s.display_mesh(o).unwrap());
+        let p: Vec<Point3> = at
+            .positions()
+            .iter()
+            .zip(now.positions())
+            .filter(|(b, _)| b[2] > 0.2)
+            .map(|(_, p)| *p)
+            .collect();
+        mean(&p)
+    };
+    near(front(&s, "seat"), [0.0, 0.5, 0.25], 1e-6);
+    // Round to the right, a quarter turn; the foot stays.
+    ok(
+        &mut s,
+        json!({"op":"set_transform","object":"lamp","translate":[3,0.5,0]}),
+    );
+    near(front(&s, "seat"), [0.25, 0.5, 0.0], 1e-6);
+    near(front(&s, "foot"), [0.0, 0.05, 0.3], 1e-6);
+    ok(&mut s, json!({"op":"undo"}));
+
+    for (f, d) in [
+        (0, [0.0; 3]),
+        (24, [2.0, 0.0, -2.0]),
+        (48, [0.5, 1.0, -4.0]),
+    ] {
+        ok(
+            &mut s,
+            json!({"op":"keyframe","action":"carry","object":"lamp","frame":f,"transform":{"translation":d}}),
+        );
+    }
+    let mut live = Vec::new();
+    for f in 0..=48 {
+        ok(
+            &mut s,
+            json!({"op":"sample_action","action":"carry","frame":f}),
+        );
+        live.push(front(&s, "seat"));
+    }
+    near(live[24], [0.25, 0.5, 0.0], 1e-6);
+    ok(
+        &mut s,
+        json!({"op":"constraint_bake","skeleton":"swivel","action":"turn","from":"carry","remove":true}),
+    );
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["foot","seat"]}));
+    let mut t = Session::new();
+    ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"]}));
+    let seat = t
+        .objects()
+        .iter()
+        .map(|o| o.name.clone())
+        .find(|n| n.contains("seat"))
+        .unwrap();
+    for (f, want) in live.iter().enumerate() {
+        ok(
+            &mut t,
+            json!({"op":"sample_action","action":"turn","time":f as f64 / 24.0}),
+        );
+        near(front(&t, &seat), *want, 1e-4);
+    }
+}
+
+/// Targets of every kind: turned, scaled and linked objects count with
+/// their own transform; a deleted one is named, and undo brings it back.
+#[test]
+fn target_objects_count_with_their_transform() {
+    let mut s = arm();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box","center":[1,2,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"duplicate","object":"box","name":"twin","linked":true,"translate":[0,0,1]}),
+    );
+    add(
+        &mut s,
+        "ctrl",
+        json!({"type":"copy_location","target_object":"twin"}),
+    );
+    near(shown(&s, "arm")["ctrl"], [1.0, 2.0, 1.0], 1e-6);
+    ok(
+        &mut s,
+        json!({"op":"set_transform","object":"twin","translate":[0,0,3],"space":"world"}),
+    );
+    near(shown(&s, "arm")["ctrl"], [1.0, 2.0, 3.0], 1e-6);
+    // A turned empty turns what copies it.
+    ok(
+        &mut s,
+        json!({"op":"add_empty","name":"dial","rotate_deg":[0,0,90],"translate":[0,0,0]}),
+    );
+    add(
+        &mut s,
+        "upper",
+        json!({"type":"copy_rotation","target_object":"dial"}),
+    );
+    near(shown(&s, "arm")["lower"], [-1.0, 1.0, 0.0], 1e-6);
+
+    let r = ok(&mut s, json!({"op":"delete_object","object":"dial"}));
+    assert!(
+        r["warnings"].to_string().contains("copy_rotation_upper"),
+        "{r}"
+    );
+    near(shown(&s, "arm")["lower"], [0.0, 2.0, 0.0], 1e-6);
+    ok(&mut s, json!({"op":"undo"}));
+    near(shown(&s, "arm")["lower"], [-1.0, 1.0, 0.0], 1e-6);
+}
+
+/// A rig moved, turned and scaled as a whole takes its constraints along:
+/// the shown joints are the old ones, moved. Undo brings the bits back.
+#[test]
+fn a_moved_rig_takes_its_constraints_along() {
+    let mut s = arm();
+    add(
+        &mut s,
+        "lower",
+        json!({"type":"stretch_to","target":"aim","bulge":0.5}),
+    );
+    add(&mut s, "hand", json!({"type":"child_of","target":"ctrl"}));
+    ok(
+        &mut s,
+        json!({"op":"keyframe","action":"go","skeleton":"rig","frame":0,
+            "joints":{"ctrl":{"translation":[0.3,0.5,-0.2],"euler":[10,40,-20]},"aim":{"translation":[0,0.4,0.6]}}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"sample_action","action":"go","frame":0}),
+    );
+    let was = shown(&s, "arm");
+    let bits = s.display_mesh("arm").unwrap().positions().to_vec();
+    let (t, deg) = ([2.0, 0.5, -1.0], [0.0, 120.0, 30.0]);
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"arm","target":"object","translate":t,"rotate_deg":deg,"scale":1.5,"pivot":"origin"}),
+    );
+    let a = super::scene_cmd::trs_affine(t, deg, [1.5; 3]);
+    let want: BTreeMap<String, [f64; 3]> = was
+        .iter()
+        .map(|(n, p)| (n.clone(), a.point(p.map(|x| x as f32)).map(f64::from)))
+        .collect();
+    let d = far(&shown(&s, "arm"), &want);
+    assert!(d < 1e-5, "{d}");
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.display_mesh("arm").unwrap().positions(), &bits[..]);
+}
+
+/// Random commands on a small rig that bad numbers, missing targets,
+/// joints on one spot and loops are thrown at: each one works or is
+/// refused with a reason, and what is shown has no broken number.
+#[test]
+fn random_constraint_commands_never_break_the_scene() {
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let mut pick = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as usize % n
+    };
+    let joints = ["base", "upper", "lower", "hand", "ctrl", "aim", "dot"];
+    let types = [
+        "copy_location",
+        "copy_rotation",
+        "copy_scale",
+        "copy_transforms",
+        "limit_location",
+        "limit_rotation",
+        "limit_scale",
+        "damped_track",
+        "track_to",
+        "stretch_to",
+        "child_of",
+        "ik",
+    ];
+    let numbers = [0.0, 1.0, -1.0, 0.5, 45.0, -170.0, 1e-20, 1e9, 3e38];
+    let (mut worked, mut refused) = (0, 0);
+    for _ in 0..40 {
+        let mut s = arm_with(json!([{"name":"dot","parent":"hand","head":[0,3,0]}]));
+        ok(
+            &mut s,
+            json!({"op":"add_empty","name":"goal","translate":[1,1,1]}),
+        );
+        for _ in 0..25 {
+            let n = numbers[pick(numbers.len())];
+            let j = joints[pick(joints.len())];
+            let mut c = json!({"type": types[pick(types.len())]});
+            match pick(6) {
+                0 => c["target_object"] = json!("goal"),
+                1 => c["target"] = json!([n, 1, 0]),
+                2 => {}
+                _ => c["target"] = json!(joints[pick(joints.len())]),
+            }
+            match pick(9) {
+                0 => c["influence"] = json!(n),
+                1 => c["x"] = json!([n, numbers[pick(numbers.len())]]),
+                2 => c["rest_length"] = json!(n),
+                3 => c["pole"] = json!([0, n, 0]),
+                4 => c["chain_length"] = json!(pick(5)),
+                5 => c["limits"] = json!({"lower":{"x":[-n, n]}}),
+                6 => c["max_stretch"] = json!(n),
+                _ => {}
+            }
+            let cmd = match pick(8) {
+                0 => json!({"op":"set_transform","object":"goal","translate":[n,0,0],"scale":n}),
+                1 => json!({"op":"sample_action","action":"go","frame":pick(12)}),
+                2 => json!({"op":"keyframe","action":"go","skeleton":"rig","frame":pick(12),
+                    "joints":{j:{"translation":[n,0,0],"scale":[n,1,1]}}}),
+                3 => json!({"op":"constraint_bake","object":"arm","action":"out","from":"go"}),
+                4 => json!({"op":"transform","object":"arm","target":"object","scale":n}),
+                5 => json!({"op":"undo"}),
+                _ => json!({"op":"constraint_add","object":"arm","joint":j,"constraint":c}),
+            };
+            let r = run(&mut s, cmd.clone());
+            if r["ok"] == true {
+                worked += 1;
+            } else {
+                refused += 1;
+                assert_ne!(r["error"]["code"], "internal", "{cmd}: {r}");
+                assert!(
+                    r["error"]["message"]
+                        .as_str()
+                        .is_some_and(|m| !m.is_empty()),
+                    "{cmd}: {r}"
+                );
+            }
+            let m = s.display_mesh("arm").unwrap();
+            assert!(
+                m.positions().iter().flatten().all(|x| x.is_finite()),
+                "{cmd}: {r}"
+            );
+        }
+    }
+    println!("{worked} worked, {refused} refused");
+    assert!(worked > 200 && refused > 100, "{worked} {refused}");
 }

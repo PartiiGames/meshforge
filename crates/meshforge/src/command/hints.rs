@@ -34,6 +34,20 @@ pub trait HintEnv {
     fn import(&self) -> String {
         "check the data is a valid .glb/.gltf (import_gltf), OBJ text (import_obj) or binary/ASCII STL (import_stl), base64-encoded".into()
     }
+    /// `(more: ...)` behind an example of `op`; empty for none.
+    fn more(&self, op: &str) -> String {
+        format!("(more: {})", self.ops_ref(Some(op)))
+    }
+    /// Whether whoever sent the commands sees what a `query` or
+    /// `list_checkpoints` among them answers. If not, no hint asks for one.
+    fn sees_replies(&self) -> bool {
+        true
+    }
+    /// Whether `op` may be suggested for a mistyped op.
+    fn offers(&self, op: &str) -> bool {
+        let _ = op;
+        true
+    }
     /// Advice for an `export` error.
     fn export(&self) -> String {
         "make sure the session has objects ({\"op\":\"query\"} lists them)".into()
@@ -59,15 +73,19 @@ fn select_cmd(object: &str, sel: &str) -> String {
     )
 }
 
+/// The space and [`HintEnv::more`], if there is any.
+fn more(op: &str, env: &dyn HintEnv) -> String {
+    match env.more(op) {
+        m if m.is_empty() => m,
+        m => format!(" {m}"),
+    }
+}
+
 /// `Example: {...} (more: ...)`, for errors whose message already names
 /// the fields.
 pub fn example_only(op: &str, env: &dyn HintEnv) -> Option<String> {
     let spec = schema::op_spec(op)?;
-    Some(format!(
-        "Example: {} (more: {})",
-        spec.example,
-        env.ops_ref(Some(op))
-    ))
+    Some(format!("Example: {}{}", spec.example, more(op, env)))
 }
 
 /// `'extrude' takes: object, faces, distance. Example: {...} (more: ...)`.
@@ -79,7 +97,7 @@ pub fn example_line(op: &str, env: &dyn HintEnv) -> Option<String> {
         s.push_str(&format!("'{op}' takes: {}. ", names.join(", ")));
     }
     s.push_str(&format!("Example: {}", spec.example));
-    s.push_str(&format!(" (more: {})", env.ops_ref(Some(op))));
+    s.push_str(&more(op, env));
     Some(s)
 }
 
@@ -157,7 +175,12 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
         // Renaming onto a taken name: deleting the other object is rarely
         // what was meant.
         "object_exists" if op == Some("rename_object") => format!(
-            "pick a \"name\" no other object has ({{\"op\":\"query\"}} lists the names in use), e.g. {{\"op\":\"rename_object\",\"object\":{},\"name\":{}}}",
+            "pick a \"name\" no other object has{}, e.g. {{\"op\":\"rename_object\",\"object\":{},\"name\":{}}}",
+            if env.sees_replies() {
+                " ({\"op\":\"query\"} lists the names in use)"
+            } else {
+                ""
+            },
             js(object),
             js(&err["free_name"]
                 .as_str()
@@ -168,6 +191,18 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
             "choose a new \"name\", or remove the old one first with {{\"op\":\"delete_object\",\"object\":{}}}",
             js(err["name"].as_str().unwrap_or("NAME"))
         ),
+        "face_not_found" if !env.sees_replies() => format!(
+            "ids change with every edit: select by direction or tag instead, e.g. {}",
+            select_cmd(object, r#"{"faces_facing":[0,1,0]}"#)
+        ),
+        "vertex_not_found" if !env.sees_replies() => format!(
+            "ids change with every edit: select by region instead, e.g. {}",
+            select_cmd(
+                object,
+                r#"{"in_box":{"min":[-1,-1,-1],"max":[1,1,1]},"domain":"vertices"}"#
+            )
+        ),
+        "edge_not_found" if !env.sees_replies() => "an edge is two vertex ids next to each other in one face's vertex list, and ids change with every edit: use \"select\" instead of ids where the op takes it".into(),
         "face_not_found" => format!(
             "{} to list faces, or select by direction instead of ids: {}",
             env.run_with(object, &query_cmd(object, "faces")),
@@ -209,6 +244,15 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
             .as_str()
             .unwrap_or("decimate the mesh or use fewer joints")
             .to_string(),
+        // Not a limit of faces: raising those would not help.
+        "budget_exceeded"
+            if !matches!(
+                err["limit_kind"].as_str(),
+                None | Some("object" | "total")
+            ) =>
+        {
+            err["hint"].as_str().unwrap_or("make it smaller").to_string()
+        }
         "budget_exceeded" => {
             let limit = err["limit"].as_u64().unwrap_or(0);
             let total = err["limit_kind"].as_str() == Some("total");
@@ -221,6 +265,7 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
             err["op"].as_str().unwrap_or(op.unwrap_or("?")),
             env.ops_ref(None)
         ),
+        "op_failed" if !env.sees_replies() => "the kernel refused this edit (nothing changed). Try other values or a different selection, or build that part another way".into(),
         "op_failed" => format!(
             "the kernel refused this edit (nothing changed). Try other values or a different selection; check the mesh with {{\"op\":\"query\",\"object\":{},\"include\":[\"counts\",\"validate\"]}}",
             js(object)
@@ -257,7 +302,11 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
                 if !near.is_empty() {
                     s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
                 }
-                s.push_str("{\"op\":\"list_checkpoints\"} lists them");
+                if env.sees_replies() {
+                    s.push_str("{\"op\":\"list_checkpoints\"} lists them");
+                } else {
+                    s.push_str(&format!("there are: {}", avail.join(", ")));
+                }
                 s
             }
         }
@@ -268,9 +317,17 @@ pub fn for_error(err: &Value, cmd: Option<&Value>, env: &dyn HintEnv) -> String 
                 .and_then(|c| c["name"].as_str())
                 .unwrap_or("NAME");
             format!(
-                "drop a checkpoint you no longer need, e.g. {{\"op\":\"drop_checkpoint\",\"name\":{}}} (the largest), then checkpoint again; {{\"op\":\"list_checkpoints\"}} shows what each holds",
-                js(big)
+                "drop a checkpoint you no longer need, e.g. {{\"op\":\"drop_checkpoint\",\"name\":{}}} (the largest), then checkpoint again{}",
+                js(big),
+                if env.sees_replies() {
+                    "; {\"op\":\"list_checkpoints\"} shows what each holds"
+                } else {
+                    ""
+                }
             )
+        }
+        "nothing_to_undo" | "nothing_to_redo" if !env.sees_replies() => {
+            "leave it out: there is nothing to undo or redo at that point".into()
         }
         "nothing_to_undo" | "nothing_to_redo" => "the history is empty in that direction; each result's \"history\" field shows how many undo/redo steps exist".into(),
         "internal" => "this is a meshforge bug; the command was rolled back. Please report it with the commands that triggered it".into(),
@@ -297,10 +354,10 @@ fn parse_hint(detail: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> String {
         if op.is_some_and(|o| !ALL_OPS.contains(&o)) {
             // A primitive's name used as the op (`{"op":"torus"}`).
             if let Some(h) = primitive_instead(&bad, cmd) {
-                return format!("{h} (more: {})", env.ops_ref(Some("create_primitive")));
+                return format!("{h}{}", more("create_primitive", env));
             }
             // The op name itself (the message lists the valid ops).
-            let near = nearest(&bad, ALL_OPS.iter().copied(), 3);
+            let near = nearest(&bad, ALL_OPS.iter().copied().filter(|o| env.offers(o)), 3);
             if !near.is_empty() {
                 s.push_str(&format!("did you mean '{}'? ", near.join("' or '")));
             }
@@ -407,8 +464,8 @@ fn section_hint(field: &str, cmd: Option<&Value>, env: &dyn HintEnv) -> Option<S
         s.push_str(". ");
     }
     s.push_str(&format!(
-        "A correct section: {LOFT_SECTION_EXAMPLE}; the first section also needs \"points\" (more: {})",
-        env.ops_ref(Some("loft"))
+        "A correct section: {LOFT_SECTION_EXAMPLE}; the first section also needs \"points\"{}",
+        more("loft", env)
     ));
     Some(s)
 }
@@ -439,7 +496,7 @@ pub fn primitive_kind_of(name: &str) -> Option<&'static str> {
 }
 
 /// When `name` (an unknown op) is a primitive: `'torus' is a shape kind,
-/// not an op: use {"op":"create_primitive","kind":"torus",...}`, with the
+/// not an op: use {"op":"create_primitive","kind":"torus"}`, with the
 /// other keys of `cmd` (if given) carried over.
 pub fn primitive_instead(name: &str, cmd: Option<&Value>) -> Option<String> {
     let kind = primitive_kind_of(name)?;
@@ -452,9 +509,6 @@ pub fn primitive_instead(name: &str, cmd: Option<&Value>) -> Option<String> {
                 .collect()
         })
         .unwrap_or_default();
-    if rest.is_empty() {
-        fixed.push_str(",...");
-    }
     for (k, v) in rest {
         fixed.push_str(&format!(",{}:{v}", js(k)));
     }
@@ -494,14 +548,27 @@ fn selector_moved_in(cmd: Option<&Value>, key: &str) -> Option<String> {
             .iter()
             .any(|s| s.key == k || s.options.iter().any(|o| o.name == k))
             && !spec.fields.iter().any(|f| f.name == k);
+        // `"faces":{"tag":"hoops"}`: a selector wrapped in the wrong key; what
+        // is inside is the selector.
+        let wrapped = v
+            .as_object()
+            .filter(|o| !o.is_empty() && o.keys().all(|k| keys.iter().any(|s| s.key == k)));
         if k != "op" && stray {
-            inner.insert(k.clone(), v.clone());
+            match wrapped {
+                Some(o) => inner.extend(o.clone()),
+                None => {
+                    inner.insert(k.clone(), v.clone());
+                }
+            }
         } else if k != "select" {
             fixed.insert(k.clone(), v.clone());
         }
     }
     fixed.insert("select".into(), Value::Object(inner));
-    Some(Value::Object(fixed).to_string())
+    // Never suggest a command that fails the same way.
+    let fixed = Value::Object(fixed);
+    super::Command::from_json(&fixed).ok()?;
+    Some(fixed.to_string())
 }
 
 /// The command that failed and the message prefix for it. `cmds` is what
@@ -751,7 +818,7 @@ mod tests {
         assert_eq!(r["error"]["field"], "op", "{r}");
         let h = r["error"]["hint"].as_str().unwrap();
         assert!(
-            h.starts_with("'torus' is a shape kind of create_primitive, not an op: use {\"op\":\"create_primitive\",\"kind\":\"torus\",...}"),
+            h.starts_with("'torus' is a shape kind of create_primitive, not an op: use {\"op\":\"create_primitive\",\"kind\":\"torus\"}"),
             "{h}"
         );
         assert!(h.ends_with("(more: ops(create_primitive))"), "{h}");

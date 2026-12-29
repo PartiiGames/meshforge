@@ -318,10 +318,6 @@ impl Xf {
         })
     }
 
-    pub(crate) fn is_finite(&self) -> bool {
-        self.t.iter().all(|x| x.is_finite()) && self.m.iter().flatten().all(|x| x.is_finite())
-    }
-
     /// Column lengths.
     pub(crate) fn size(&self) -> V3 {
         [len(self.m[0]), len(self.m[1]), len(self.m[2])]

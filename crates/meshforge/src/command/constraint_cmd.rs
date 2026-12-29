@@ -19,6 +19,7 @@ use crate::constraints::{
 use crate::math::{
     mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, Mat4, MAT4_IDENTITY,
 };
+use crate::scene_graph::Affine;
 use crate::Skeleton;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -57,8 +58,8 @@ struct Rig {
     rig: ConstrainedRig,
     /// World matrices of the points and objects they target.
     externals: Vec<Mat4>,
-    /// `externals` entries that are objects, with their centres.
-    objects: Vec<(usize, String, [f32; 3])>,
+    /// `externals` entries that are objects, with [`place_of`] them.
+    objects: Vec<(usize, String, Mat4)>,
     /// Target objects that are not in the session.
     missing: Vec<String>,
 }
@@ -66,19 +67,29 @@ struct Rig {
 impl Rig {
     /// Moves the object targets by their transforms.
     fn place_objects(&mut self, transform: impl Fn(&str) -> Mat4) {
-        for (i, name, centre) in &self.objects {
-            self.externals[*i] = mat4_mul(&transform(name), &translation(*centre));
+        for (i, name, place) in &self.objects {
+            self.externals[*i] = mat4_mul(&transform(name), place);
         }
     }
 }
 
-fn translation(t: [f32; 3]) -> Mat4 {
-    mat4_from_trs(t, [0.0, 0.0, 0.0, 1.0], [1.0; 3])
+/// Where object `o` is as a target, before its keyed transform: the centre
+/// of its box (an empty, camera or light: its origin), turned and scaled like
+/// the object.
+fn place_of(o: &SessionObject) -> Mat4 {
+    let f = o.frame();
+    let b = if o.shared().is_some() {
+        o.set_bounds()
+    } else {
+        o.mesh.bounding_box()
+    };
+    let t = b.map_or(f.t, |b| b.center().map(f64::from));
+    Affine { m: f.m, t }.to_mat4()
 }
 
 fn transform_of(o: Option<&SessionObject>) -> Mat4 {
-    o.and_then(|o| o.pose.as_ref()?.transform)
-        .map_or(MAT4_IDENTITY, |t| t.to_mat4())
+    o.and_then(|o| o.pose.as_ref())
+        .map_or(MAT4_IDENTITY, ObjectPose::object_matrix)
 }
 
 fn type_name(t: ConstraintType) -> &'static str {
@@ -533,34 +544,33 @@ impl Session {
             let Some(kind) = a.kind else { continue };
             let j = joint("joint".into(), &c.joint)?;
             let mut mute = a.mute.unwrap_or(false);
-            let mut target = |key: &str,
-                              t: &Option<TargetArg>,
-                              o: &Option<String>,
-                              euler: Option<[f32; 3]>| {
-                Ok::<_, CommandError>(match (t, o) {
-                    (Some(TargetArg::Joint(n)), _) => {
-                        Some(RigTarget::Joint(joint(format!("{field}.{key}"), n)?))
-                    }
-                    (Some(TargetArg::Point(p)), _) => {
-                        let q = crate::anim::quat_from_euler_xyz_degrees(euler.unwrap_or([0.0; 3]));
-                        externals.push(mat4_from_trs(*p, q, [1.0; 3]));
-                        Some(RigTarget::External(externals.len() - 1))
-                    }
-                    (None, Some(n)) => match self.object(n) {
-                        Some(o) => {
-                            let centre = o.mesh.bounding_box().map_or([0.0; 3], |b| b.center());
-                            externals.push(mat4_mul(&transform_of(Some(o)), &translation(centre)));
-                            objects.push((externals.len() - 1, n.clone(), centre));
+            let mut target =
+                |key: &str, t: &Option<TargetArg>, o: &Option<String>, euler: Option<[f32; 3]>| {
+                    Ok::<_, CommandError>(match (t, o) {
+                        (Some(TargetArg::Joint(n)), _) => {
+                            Some(RigTarget::Joint(joint(format!("{field}.{key}"), n)?))
+                        }
+                        (Some(TargetArg::Point(p)), _) => {
+                            let q =
+                                crate::anim::quat_from_euler_xyz_degrees(euler.unwrap_or([0.0; 3]));
+                            externals.push(mat4_from_trs(*p, q, [1.0; 3]));
                             Some(RigTarget::External(externals.len() - 1))
                         }
-                        None => {
-                            missing.push(n.clone());
-                            None
-                        }
-                    },
-                    (None, None) => None,
-                })
-            };
+                        (None, Some(n)) => match self.object(n) {
+                            Some(o) => {
+                                let place = place_of(o);
+                                externals.push(mat4_mul(&transform_of(Some(o)), &place));
+                                objects.push((externals.len() - 1, n.clone(), place));
+                                Some(RigTarget::External(externals.len() - 1))
+                            }
+                            None => {
+                                missing.push(n.clone());
+                                None
+                            }
+                        },
+                        (None, None) => None,
+                    })
+                };
             let main = target("target", &a.target, &a.target_object, a.target_euler)?;
             if main.is_none() && keys_of(kind).contains(&"target") {
                 // Its target object is gone: it does nothing.
@@ -742,7 +752,7 @@ impl Session {
         let r = self
             .constraint_rig(&pose.constraints, "", skel, "constraint")
             .ok()?;
-        let object = pose.transform.map_or(MAT4_IDENTITY, |t| t.to_mat4());
+        let object = pose.object_matrix();
         let p = r
             .rig
             .evaluate(&pose.local_rotations(skel), &object, &r.externals);
@@ -770,6 +780,18 @@ impl Session {
         }
     }
 
+    /// Per joint of its skeleton, the local transform (on top of the bind,
+    /// `None` at rest) object `name` is shown with: its pose, constraints
+    /// applied. `None` if it is not bound to a skeleton.
+    pub fn shown_joints(&self, name: &str) -> Option<Vec<Option<Mat4>>> {
+        let o = self.object(name)?;
+        let skel = self.skeleton(o.skeleton.as_deref()?)?;
+        Some(match o.pose.as_ref() {
+            Some(pose) => self.pose_locals(pose, skel),
+            None => vec![None; skel.len()],
+        })
+    }
+
     /// `o`'s constraints as a reply (`None` when it has none).
     pub(super) fn constraints_info(&self, o: &SessionObject) -> Option<ConstraintsInfo> {
         let pose = o.pose.as_ref().filter(|p| !p.constraints.is_empty())?;
@@ -777,7 +799,7 @@ impl Session {
         let skel = self.skeleton(skel_name)?;
         let (rig, posed) = self.constrained_pose(pose, skel)?;
         let list = &pose.constraints;
-        let object = pose.transform.map_or(MAT4_IDENTITY, |t| t.to_mat4());
+        let object = pose.object_matrix();
         let ik: BTreeMap<usize, &IkReport> = posed.ik.iter().map(|r| (r.constraint, r)).collect();
         let mut joints = BTreeMap::new();
         let mut show = |j: usize| {
@@ -866,15 +888,31 @@ impl Session {
                 ));
             }
         }
-        for c in &info.list {
+        for ((name, size), c) in self.chain_sizes(o).iter().zip(&info.list) {
             let reach = c.distance.unwrap_or(0.0);
             let full = c.constraint.influence.unwrap_or(1.0) == 1.0;
-            let chain = self.chain_size(o, &c.name);
-            if full && reach > 1e-3 * chain {
+            if full && reach > 1e-3 * size {
                 res.warnings.push(format!(
-                    "ik '{}' stops {reach} short of its target (out of reach, or held by its limits)",
-                    c.name
+                    "ik '{name}' stops {reach} short of its target (out of reach, or held by its limits)"
                 ));
+            }
+        }
+        for c in o.pose.iter().flat_map(|p| &p.constraints) {
+            for n in [&c.settings.target_object, &c.settings.pole_object]
+                .into_iter()
+                .flatten()
+            {
+                if self.find(n).is_none() {
+                    res.warnings.push(format!(
+                        "constraint '{}' aims at '{n}', which is not in the session: {}",
+                        c.name,
+                        if c.settings.pole_object.as_ref() == Some(n) {
+                            "its pole does nothing"
+                        } else {
+                            "it does nothing"
+                        }
+                    ));
+                }
             }
         }
         res.object = object;
@@ -883,28 +921,32 @@ impl Session {
         res
     }
 
-    /// Bind length of an IK constraint's chain.
-    fn chain_size(&self, o: &SessionObject, name: &str) -> f32 {
-        let size = || {
-            let pose = o.pose.as_ref()?;
-            let skel = self.skeleton(o.skeleton.as_deref()?)?;
-            let (rig, _) = self.constrained_pose(pose, skel)?;
-            let i = pose.constraints.iter().position(|c| c.name == name)?;
-            let tip = skel.find(&pose.constraints[i].joint)? as usize;
-            let at = |j: usize| {
-                let m = &skel.bones[j].bind;
-                [m[12], m[13], m[14]]
-            };
-            let chain = rig.ik_chain(i);
-            Some(
-                chain
-                    .iter()
-                    .zip(chain.iter().skip(1).chain([&tip]))
-                    .map(|(&a, &b)| crate::math::length(crate::math::sub(at(b), at(a))))
-                    .sum::<f32>(),
-            )
+    /// The name and the bind length of the chain of each of `o`'s
+    /// constraints (0 for all but `ik`).
+    fn chain_sizes(&self, o: &SessionObject) -> Vec<(String, f32)> {
+        let list = o.pose.as_ref().map_or(&[][..], |p| &p.constraints);
+        let skel = o.skeleton.as_deref().and_then(|s| self.skeleton(s));
+        let rig =
+            skel.and_then(|s| Some((s, self.constraint_rig(list, "", s, "constraint").ok()?)));
+        let at = |s: &Skeleton, j: usize| {
+            let m = &s.bones[j].bind;
+            [m[12], m[13], m[14]]
         };
-        size().unwrap_or(0.0)
+        list.iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let size = rig.as_ref().and_then(|(s, r)| {
+                    let tip = s.find(&c.joint)? as usize;
+                    let chain = r.rig.ik_chain(i);
+                    let next = chain.iter().skip(1).chain([&tip]);
+                    let bone = |(&a, &b): (&usize, &usize)| {
+                        crate::math::length(crate::math::sub(at(s, b), at(s, a)))
+                    };
+                    Some(chain.iter().zip(next).map(bone).sum::<f32>())
+                });
+                (c.name.clone(), size.unwrap_or(0.0))
+            })
+            .collect()
     }
 
     /// What depends on the pose or the bind when a constraint is made: the
@@ -933,15 +975,15 @@ impl Session {
                 others[at].settings.mute = Some(true);
                 let r = self.constraint_rig(&others, skel_name, skel, field)?;
                 pose.constraints = others;
-                let object = pose.transform.map_or(MAT4_IDENTITY, |t| t.to_mat4());
+                let object = pose.object_matrix();
                 let posed = r
                     .rig
                     .evaluate(&pose.local_rotations(skel), &object, &r.externals);
                 let c = &list[at];
                 let mut t = match (&c.settings.target, &c.settings.target_object) {
-                    (Some(TargetArg::Joint(n)), _) => skel
-                        .find(n)
-                        .map(|j| mat4_mul(&object, &posed.matrices()[j as usize])),
+                    (Some(TargetArg::Joint(n)), _) => {
+                        skel.find(n).map(|j| posed.matrices()[j as usize])
+                    }
                     (Some(TargetArg::Point(p)), _) => Some(mat4_from_trs(
                         *p,
                         crate::anim::quat_from_euler_xyz_degrees(
@@ -949,10 +991,9 @@ impl Session {
                         ),
                         [1.0; 3],
                     )),
-                    (None, Some(n)) => self.object(n).map(|o| {
-                        let centre = o.mesh.bounding_box().map_or([0.0; 3], |b| b.center());
-                        mat4_mul(&transform_of(Some(o)), &translation(centre))
-                    }),
+                    (None, Some(n)) => self
+                        .object(n)
+                        .map(|o| mat4_mul(&transform_of(Some(o)), &place_of(o))),
                     _ => None,
                 }
                 .unwrap_or(MAT4_IDENTITY);
@@ -983,10 +1024,10 @@ impl Session {
                 let to = match (&c.settings.target, &c.settings.target_object) {
                     (Some(TargetArg::Joint(n)), _) => head(n),
                     (Some(TargetArg::Point(p)), _) => Some(*p),
-                    (None, Some(n)) => self
-                        .object(n)
-                        .and_then(|o| o.mesh.bounding_box())
-                        .map(|b| b.center()),
+                    (None, Some(n)) => self.object(n).map(|o| {
+                        let m = place_of(o);
+                        [m[12], m[13], m[14]]
+                    }),
                     _ => None,
                 };
                 let d = match (head(&c.joint), to) {
@@ -1367,6 +1408,73 @@ impl Session {
         }
     }
 
+    /// Warnings for `delete_object`: each constraint that aimed at `name`.
+    pub(super) fn constraint_users(&self, name: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for o in &self.objects {
+            for c in o.pose.iter().flat_map(|p| &p.constraints) {
+                let aims = |n: &Option<String>| n.as_deref() == Some(name);
+                let what = if aims(&c.settings.target_object) {
+                    "it now does nothing"
+                } else if aims(&c.settings.pole_object) {
+                    "it now has no pole"
+                } else {
+                    continue;
+                };
+                out.push(format!(
+                    "'{}' constraint '{}' aimed at '{name}'; {what} (constraint_set gives another target, constraint_remove takes it off)",
+                    o.name, c.name
+                ));
+            }
+        }
+        out
+    }
+
+    /// The skeleton `rig` moved by `a` with its objects: what constraints
+    /// keep in its space moves too, so the pose they give does.
+    pub(super) fn move_constraints(&mut self, tx: &mut Vec<Saved>, rig: &str, a: &Affine) {
+        let size = libm::cbrt(a.det());
+        for i in 0..self.objects.len() {
+            let o = &self.objects[i];
+            if o.skeleton.as_deref() != Some(rig) {
+                continue;
+            }
+            let Some(p) = o.pose.as_ref().filter(|p| !p.constraints.is_empty()) else {
+                continue;
+            };
+            let mut list = p.constraints.clone();
+            for c in &mut list {
+                let s = &mut c.settings;
+                match (s.kind, &s.target) {
+                    (Some(ConstraintType::StretchTo), _) => {
+                        s.rest_length = s.rest_length.map(|l| (f64::from(l) * size) as f32);
+                    }
+                    (Some(ConstraintType::ChildOf), Some(TargetArg::Joint(_))) => {
+                        // The target as it was when the inverse was kept,
+                        // moved, and inverted again.
+                        let was = Affine::from_mat4(&c.inverse.unwrap_or(MAT4_IDENTITY)).inverse();
+                        let now = was.and_then(|was| {
+                            let t = crate::constraints::followed(
+                                &a.mul(&was).to_mat4(),
+                                s.use_location.unwrap_or(true),
+                                s.use_rotation.unwrap_or(true),
+                                s.use_scale.unwrap_or(true),
+                            );
+                            Affine::from_mat4(&t).inverse()
+                        });
+                        if let Some(now) = now {
+                            c.inverse = Some(now.to_mat4());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if list != p.constraints {
+                self.store_constraints(tx, i, list);
+            }
+        }
+    }
+
     /// Warnings of an export for objects whose constraints glTF cannot
     /// hold.
     pub(super) fn live_constraints_warning(&self, idxs: &[usize]) -> Option<String> {
@@ -1596,7 +1704,7 @@ impl Session {
         // The source's channels by what they move.
         let own = o.name.clone();
         let mut joint_ch: Vec<(usize, Path, &Curve)> = Vec::new();
-        let mut object_ch: BTreeMap<&str, Vec<(Path, &Curve)>> = BTreeMap::new();
+        let mut object_ch: BTreeMap<&str, (Affine, Vec<(Path, &Curve)>)> = BTreeMap::new();
         for c in source.iter().flat_map(|a| &a.channels) {
             match &c.target {
                 NamedTarget::Joint { skeleton, joint } if *skeleton == skel_name => {
@@ -1604,17 +1712,21 @@ impl Session {
                         joint_ch.push((j as usize, c.path, &c.curve));
                     }
                 }
-                NamedTarget::Object(n) => object_ch.entry(n).or_default().push((c.path, &c.curve)),
+                NamedTarget::Object(n) => {
+                    let e = object_ch.entry(n).or_default();
+                    e.0 = c.frame;
+                    e.1.push((c.path, &c.curve));
+                }
                 _ => {}
             }
         }
         let still = pose.local_rotations(skel);
         let transform_at = |name: &str, t: f32| -> Mat4 {
             match object_ch.get(name) {
-                Some(l) => {
+                Some((frame, l)) => {
                     let mut trs = Trs::IDENTITY;
                     l.iter().for_each(|(p, c)| sample_into(&mut trs, *p, c, t));
-                    trs.to_mat4()
+                    super::pose_cmd::in_frame(&trs, frame)
                 }
                 None => transform_of(self.object(name)),
             }
@@ -1699,6 +1811,7 @@ impl Session {
                     },
                     path,
                     curve: c,
+                    frame: Affine::IDENTITY,
                 });
             }
         }

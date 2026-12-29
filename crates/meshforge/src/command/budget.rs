@@ -65,6 +65,7 @@
 
 use super::types::{Command, CommandError, PrimitiveKind};
 use super::Session;
+use std::sync::Arc;
 use crate::{FaceId, Mesh, VertId};
 
 /// Default `max_faces`.
@@ -91,6 +92,9 @@ pub(crate) struct Prediction {
     pub faces: u64,
     /// Faces of that object now (0 for a new object).
     pub current: u64,
+    /// Faces of the smaller objects made beside it: they count for the
+    /// session's total only, as the other limit is per object.
+    pub beside: u64,
     /// Argument that drives the count.
     pub field: Option<&'static str>,
     /// What to change.
@@ -103,6 +107,7 @@ impl Prediction {
         Prediction {
             faces,
             current: 0,
+            beside: 0,
             field: None,
             hint: "make it smaller",
         }
@@ -505,9 +510,21 @@ impl Session {
                         .hint("use fewer sections or fewer points per section"),
                 )
             }
+            // Near and far version, always about the same size.
+            Command::Animal { .. } => Some(
+                Prediction::new_object(12_000)
+                    .field("species")
+                    .hint("raise max_faces with set_limits"),
+            ),
             c @ Command::Asset { .. } => {
-                let (kind, p) = super::asset_cmd::params_of(c)?;
-                let f = crate::ops::predict_asset_faces(kind, &p)?;
+                let (kind, mut p) = super::asset_cmd::params_of(c)?;
+                // The crown it will really get: leaf cards have more faces.
+                if kind == crate::ops::AssetKind::Tree && !self.as_060() {
+                    let cards = self.tree_gets_cards(p.textured);
+                    p.textured |= cards;
+                    p.solid_leaves = !cards;
+                }
+                let f = self.build_asset(kind, &p).ok()?.mesh.num_faces() as u64;
                 let (field, hint) = match kind {
                     crate::ops::AssetKind::Barrel => ("segments", "lower segments or hoops"),
                     crate::ops::AssetKind::Table
@@ -515,7 +532,8 @@ impl Session {
                     | crate::ops::AssetKind::LampPost
                     | crate::ops::AssetKind::PotionBottle
                     | crate::ops::AssetKind::Sword
-                    | crate::ops::AssetKind::Shield => ("segments", "lower segments"),
+                    | crate::ops::AssetKind::Shield
+                    | crate::ops::AssetKind::Well => ("segments", "lower segments"),
                     crate::ops::AssetKind::House => ("windows", "lower windows or floors"),
                     crate::ops::AssetKind::Fence => ("pickets", "lower pickets or panels"),
                     crate::ops::AssetKind::Staircase => ("steps", "lower steps"),
@@ -524,6 +542,11 @@ impl Session {
                     _ => ("kind", "raise max_faces with set_limits"),
                 };
                 Some(Prediction::new_object(f).field(field).hint(hint))
+            }
+            c @ Command::Vehicle { .. } => {
+                let f = crate::ops::predict_vehicle_faces(&super::vehicle_cmd::params_of(c)?)?;
+                let hint = "leave out roof_rack, spoiler and spare_wheel, or set far to true";
+                Some(Prediction::new_object(f).field("far").hint(hint))
             }
             Command::Garment {
                 kind,
@@ -564,10 +587,15 @@ impl Session {
             },
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
-                Some(
-                    Prediction::new_object(m.num_faces() as u64)
-                        .hint("the copy alone is over the limit; reduce the source first"),
-                )
+                // An animal's far version is copied too.
+                let far = self.find(object).and_then(|i| self.far_of(i));
+                let far = far.map_or(0, |k| self.objects[k].mesh.num_faces());
+                let (near, far) = (m.num_faces().max(far), m.num_faces().min(far));
+                Some(Prediction {
+                    beside: far as u64,
+                    ..Prediction::new_object(near as u64)
+                        .hint("the copy alone is over the limit; reduce the source first")
+                })
             }
             Command::Join { objects, .. } => {
                 let f = objects
@@ -873,6 +901,25 @@ impl Session {
                     .field("layers")
                     .hint("fewer layers, fins false, or a coarser mesh"),
             ),
+            // Scene graph: transforms, links and cameras add no faces.
+            // `make_single_user` and `scatter` with output mesh check the
+            // exact count themselves, before building; `import_ply` its
+            // header's.
+            Command::Parent { .. }
+            | Command::Unparent { .. }
+            | Command::AddEmpty { .. }
+            | Command::SetTransform { .. }
+            | Command::SetOrigin { .. }
+            | Command::Collection { .. }
+            | Command::MakeSingleUser { .. }
+            | Command::SetLinkedEdit { .. }
+            | Command::Scatter { .. }
+            | Command::SetCamera { .. }
+            | Command::SetLight { .. }
+            | Command::ExportObj { .. }
+            | Command::ExportPly { .. }
+            | Command::Export3mf { .. }
+            | Command::ImportPly { .. } => None,
             // Seams and pins change flags only.
             Command::MarkSeam { .. } | Command::UvPin { .. } => None,
             // Shading: flags or normals only.
@@ -955,6 +1002,23 @@ impl Session {
             }
             // Dissolving only merges faces.
             Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
+            // Merging adds no faces.
+            Command::Bridge { merge: true, .. } => None,
+            Command::Bridge {
+                object,
+                chains: Some([a, b]),
+                cuts,
+                ..
+            } => {
+                let m = mesh(object)?;
+                // (A chain the command will refuse needs no budget.)
+                let len = |c: &[u32]| {
+                    super::edit_fill::chain_through(m, object, c).ok().map(|c| c.len())
+                };
+                let add = crate::ops::predict_bridge_faces(len(a)?, len(b)?, cuts.unwrap_or(0));
+                let f = (m.num_faces() as u64).saturating_add(add);
+                Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
+            }
             Command::Bridge {
                 object,
                 faces: Some(fs),
@@ -1133,6 +1197,8 @@ impl Session {
             | Command::MergeByDistance { .. }
             | Command::DeleteFaces { .. }
             | Command::Transform { .. }
+            | Command::EdgeSlide { .. }
+            | Command::VertexSlide { .. }
             | Command::Select { .. }
             | Command::Query { .. }
             | Command::ExportGlb { .. }
@@ -1180,7 +1246,10 @@ impl Session {
             });
         }
         let total_now = self.total_faces();
-        let total = total_now.saturating_sub(removed).saturating_add(p.faces);
+        let total = total_now
+            .saturating_sub(removed)
+            .saturating_add(p.faces)
+            .saturating_add(p.beside);
         let tlimit = self.max_total_faces();
         if total > tlimit && total > total_now {
             return Err(CommandError::BudgetExceeded {
@@ -1225,6 +1294,10 @@ impl Session {
     /// Faces of one object for the session total: its own faces, or the
     /// predicted size of its evaluated modifier stack.
     fn object_total_faces(&self, o: &super::SessionObject) -> u64 {
+        if let Some((s, _)) = o.shared() {
+            // Stored once, however many copies show it.
+            return s.mesh.num_faces() as u64;
+        }
         if o.modifiers.is_empty() {
             o.mesh.num_faces() as u64
         } else {
@@ -1255,8 +1328,10 @@ impl Session {
     /// limits); objects with modifiers count with their predicted evaluated
     /// size.
     pub fn total_faces(&self) -> u64 {
+        let mut seen = std::collections::HashSet::new();
         self.objects
             .iter()
+            .filter(|o| o.shared().is_none_or(|(s, _)| seen.insert(Arc::as_ptr(s))))
             .map(|o| self.object_total_faces(o))
             .fold(0, u64::saturating_add)
     }
@@ -1272,7 +1347,9 @@ impl Session {
             | Command::Pipe { .. }
             | Command::Revolve { .. }
             | Command::Loft { .. }
+            | Command::Animal { .. }
             | Command::Asset { .. }
+            | Command::Vehicle { .. }
             | Command::Garment { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }

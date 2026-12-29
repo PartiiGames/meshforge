@@ -356,10 +356,14 @@ fn damped(c: &Chain, target: V3, tol: f64, total: f64, iterations: u32) -> (Vec<
                 held[i][k] = l[k].is_some_and(|(lo, hi)| hi <= lo);
             }
         }
-        // The step, with every axis that would leave its range held.
+        // The step, with every axis that would leave its range held. Each
+        // pass holds at least one more; long chains stop at 64 (what is left
+        // is clamped below).
         let mut y;
         let mut size;
+        let mut passes = 0;
         loop {
+            passes += 1;
             let mut a = [[0.0f64; 3]; 3];
             for i in 0..n {
                 if c.limits[i].is_none() {
@@ -413,7 +417,7 @@ fn damped(c: &Chain, target: V3, tol: f64, total: f64, iterations: u32) -> (Vec<
                     }
                 }
             }
-            if !again {
+            if !again || passes == 64 {
                 break;
             }
         }

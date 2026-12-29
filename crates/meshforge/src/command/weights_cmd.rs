@@ -63,7 +63,7 @@ impl Session {
             format!("'{}' has no skin weights", o.name),
             "a skinned object",
             format!(
-                "weight it first: auto_weights, transfer_weights, or vertex_group_assign with \"skeleton\" (e.g. {{\"op\":\"auto_weights\",\"objects\":[\"{}\"],\"skeleton\":...}})",
+                "weight it first: auto_weights, transfer_weights, or vertex_group_assign with \"skeleton\" (e.g. {{\"op\":\"auto_weights\",\"objects\":[\"{}\"],\"skeleton\":\"SKELETON\"}})",
                 o.name
             ),
         ))
@@ -569,7 +569,7 @@ impl Session {
                 }
                 if unmatched > 0 {
                     res.warnings.push(format!(
-                        "weights_mirror: {unmatched} vertices have no vertex at their mirrored position (within {tol}) and stayed as they were; raise tolerance, or symmetrize the mesh"
+                        "weights_mirror: {unmatched} vertices have no vertex at their mirrored position (within {tol}) and stayed as they were; raise tolerance, symmetrize the mesh, or move the object first (the plane goes through the scene's origin)"
                     ));
                 }
                 if !alone.is_empty() {

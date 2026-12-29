@@ -211,19 +211,21 @@ pub enum ConstraintKind {
         target: Target,
         /// The joint's axis that stretches.
         axis: SignedAxis,
-        /// Distance at which the scale is 1 (> 0).
+        /// Distance at which the scale is 1 (> 0), before the object's
+        /// transform scales it.
         rest_length: f32,
         /// How strongly the other axes thin: 1 keeps the volume, 0 keeps
         /// their scale.
         bulge: f32,
     },
     /// Follows the target like a child: `target · inverse · joint`, in
-    /// world space.
+    /// world space (a joint target: in the skeleton's own space, so moving
+    /// the whole object does not count twice).
     ChildOf {
         /// The parent.
         target: Target,
-        /// Usually the inverse of the target's world matrix when the
-        /// constraint was made, so nothing jumps.
+        /// Usually the inverse of the target's matrix (in that space) when
+        /// the constraint was made, so nothing jumps.
         inverse: Mat4,
         /// Follow its position.
         location: bool,
@@ -421,13 +423,26 @@ pub struct ConstrainedRig {
     steps: Vec<Step>,
 }
 
+/// `l` times `scale`. A range given the wrong way round holds its upper end,
+/// one that is not finite is none: neither may panic in a `clamp`.
 fn ranges(l: &AxisRanges, scale: f64) -> ik::AxisLimits {
-    l.map(|r| r.map(|[a, b]| (a as f64 * scale, b as f64 * scale)))
+    l.map(|r| {
+        r.filter(|r| r.iter().all(|x| x.is_finite()))
+            .map(|[a, b]| (a.min(b) as f64 * scale, b as f64 * scale))
+    })
+}
+
+/// Largest matrix entry or coordinate a posed joint may have. Far beyond any
+/// scene, and far enough below `f32::MAX` for the skinning that follows.
+const MAX_ENTRY: f64 = 1e12;
+
+fn in_range(x: &Xf) -> bool {
+    let ok = |v: &f64| v.abs() <= MAX_ENTRY;
+    x.t.iter().all(ok) && x.m.iter().flatten().all(ok)
 }
 
 fn clamp_axes(v: V3, l: &ik::AxisLimits) -> V3 {
     std::array::from_fn(|k| match l[k] {
-        // Not `clamp`: a range given the wrong way round must not panic.
         Some((lo, hi)) => v[k].max(lo).min(hi),
         None => v[k],
     })
@@ -683,6 +698,10 @@ impl ConstrainedRig {
     /// each joint's bind), `object` the object's transform (pose space to
     /// world), `externals` the world matrices [`Target::External`] names
     /// (a missing one leaves its constraint out).
+    ///
+    /// The result is always finite: a constraint whose result is not, or is
+    /// beyond 1e12, leaves its joint as it was, and a joint whose own pose is
+    /// stays at rest under its parent.
     pub fn evaluate(
         &self,
         local: &[Option<Mat4>],
@@ -703,11 +722,17 @@ impl ConstrainedRig {
         for s in &self.steps {
             match *s {
                 Step::Pose(j) => {
-                    let mut x = ev.rest(&out.state, j);
+                    let rest = ev.rest(&out.state, j);
+                    let mut x = rest;
                     if let Some(l) = local.get(j).and_then(Option::as_ref) {
                         x = x.then(&Xf::from_mat4(l));
                     }
-                    out.state[j] = x;
+                    out.state[j] = match self.parent[j] {
+                        _ if in_range(&x) => x,
+                        _ if in_range(&rest) => rest,
+                        Some(p) => out.state[p],
+                        None => Xf::ID,
+                    };
                     let end = self.ik_at[j].unwrap_or(self.on[j].len());
                     for &ci in &self.on[j][..end] {
                         ev.apply(&mut out.state, ci);
@@ -743,9 +768,11 @@ impl ConstrainedRig {
                 Some(p) => baked[p].then(&self.local_bind[j]),
                 None => self.local_bind[j],
             };
-            let l = match rest.inverse() {
-                Some(i) => i.then(want),
-                None => Xf::ID,
+            // Under a joint scaled to (almost) nothing no local transform
+            // brings it back.
+            let l = match rest.inverse().map(|i| i.then(want)) {
+                Some(l) if in_range(&l) => l,
+                _ => Xf::ID,
             };
             let r = rotation_of(&l.m);
             let s = m3_mul(&m3_t(&r), &l.m);
@@ -824,7 +851,7 @@ impl Eval<'_> {
         } else {
             new
         };
-        if new.is_finite() {
+        if in_range(&new) {
             state[c.joint] = new;
         }
     }
@@ -1014,9 +1041,11 @@ impl Eval<'_> {
                 bulge,
             } => {
                 let to = self.world(state, *target)?.t;
+                // The object's own scale stretches nothing.
+                let grown = libm::cbrt(m3_det(&self.object.m).abs());
                 self.in_space(state, j, Space::World, |x| {
                     let (mut x, d) = point_at(x, to, *axis);
-                    let s = d / *rest_length as f64;
+                    let s = d / (*rest_length as f64 * grown);
                     if !(s > 0.0 && s.is_finite()) {
                         return x;
                     }
@@ -1038,9 +1067,18 @@ impl Eval<'_> {
                 rotation,
                 scale,
             } => {
-                let p = parts(self.world(state, *target)?, *location, *rotation, *scale)
-                    .then(&Xf::from_mat4(inverse));
-                self.in_space(state, j, Space::World, |x| p.then(&x))
+                let space = match target {
+                    Target::Joint(_) => Space::Pose,
+                    Target::External(_) => Space::World,
+                };
+                let p = parts(
+                    self.target(state, *target, space)?,
+                    *location,
+                    *rotation,
+                    *scale,
+                )
+                .then(&Xf::from_mat4(inverse));
+                self.in_space(state, j, space, |x| p.then(&x))
             }
             Ik { .. } => None,
         }
@@ -1121,7 +1159,7 @@ impl Eval<'_> {
             sol.stretch = 1.0 + (sol.stretch - 1.0) * influence;
         }
         let p = chain.positions(&sol.turn, sol.stretch);
-        if p.iter().flatten().all(|x| x.is_finite()) {
+        if p.iter().flatten().all(|x| x.abs() <= MAX_ENTRY) {
             for (i, &j) in moved.iter().chain([&c.joint]).enumerate() {
                 let turn = &sol.turn[i.min(moved.len() - 1)];
                 state[j] = Xf {

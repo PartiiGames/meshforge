@@ -626,3 +626,295 @@ fn collapsed_and_mirrored_joints_stay_finite() {
         }
     }
 }
+
+/// A small generator of repeatable numbers (splitmix64).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+    fn unit(&mut self) -> f32 {
+        self.below(1 << 20) as f32 / (1 << 20) as f32
+    }
+    /// Mostly ordinary, at times nothing, tiny, huge or not a number.
+    fn num(&mut self, wild: bool) -> f32 {
+        const ODD: [f32; 9] = [
+            0.0,
+            -0.0,
+            1e-20,
+            1e-38,
+            1e9,
+            1e30,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        if self.chance(8) {
+            self.below(5) as f32 - 2.0
+        } else if wild && self.chance(6) {
+            ODD[self.below(ODD.len())]
+        } else {
+            self.unit() * 6.0 - 3.0
+        }
+    }
+    fn vec(&mut self, wild: bool) -> P {
+        std::array::from_fn(|_| self.num(wild))
+    }
+    fn matrix(&mut self, wild: bool) -> Mat4 {
+        let size = if self.chance(70) {
+            [1.0; 3]
+        } else {
+            self.vec(wild)
+        };
+        let deg = self.vec(false).map(|x| x * 60.0);
+        mat4_from_trs(self.vec(wild), quat_from_euler_xyz_degrees(deg), size)
+    }
+    fn flags(&mut self) -> [bool; 3] {
+        std::array::from_fn(|_| self.chance(70))
+    }
+    fn space(&mut self) -> Space {
+        [Space::World, Space::Pose, Space::Local][self.below(3)]
+    }
+    fn ranges(&mut self, wild: bool, by: f32) -> AxisRanges {
+        std::array::from_fn(|_| {
+            let (a, b) = (self.num(wild) * by, self.num(wild) * by);
+            // Now and then the wrong way round.
+            self.chance(60).then(|| {
+                if a > b && !self.chance(5) {
+                    [b, a]
+                } else {
+                    [a, b]
+                }
+            })
+        })
+    }
+    fn target(&mut self, joints: usize) -> Target {
+        // One external more than there is, and a joint too many, rarely.
+        match self.below(3) {
+            0 => Target::External(self.below(4)),
+            _ if self.chance(2) => Target::Joint(joints),
+            _ => Target::Joint(self.below(joints)),
+        }
+    }
+    fn axis(&mut self) -> SignedAxis {
+        SignedAxis {
+            axis: self.below(3),
+            negative: self.chance(50),
+        }
+    }
+    fn kind(&mut self, joints: usize, wild: bool) -> ConstraintKind {
+        let target = self.target(joints);
+        let (space, target_space) = (self.space(), self.space());
+        match self.below(14) {
+            0 => ConstraintKind::CopyLocation {
+                target,
+                axes: self.flags(),
+                invert: self.flags(),
+                offset: self.chance(50),
+                space,
+                target_space,
+            },
+            1 => ConstraintKind::CopyRotation {
+                target,
+                axes: self.flags(),
+                invert: self.flags(),
+                mix: [
+                    RotationMix::Replace,
+                    RotationMix::Add,
+                    RotationMix::Before,
+                    RotationMix::After,
+                ][self.below(4)],
+                space,
+                target_space,
+            },
+            2 => ConstraintKind::CopyScale {
+                target,
+                axes: self.flags(),
+                power: self.num(wild),
+                uniform: self.chance(50),
+                offset: self.chance(50),
+                space,
+                target_space,
+            },
+            3 => ConstraintKind::CopyTransforms {
+                target,
+                mix: [
+                    TransformMix::Replace,
+                    TransformMix::Before,
+                    TransformMix::After,
+                ][self.below(3)],
+                space,
+                target_space,
+            },
+            4 => ConstraintKind::LimitLocation {
+                limits: self.ranges(wild, 1.0),
+                space,
+            },
+            5 => ConstraintKind::LimitRotation {
+                limits: self.ranges(wild, 60.0),
+                space,
+            },
+            6 => ConstraintKind::LimitScale {
+                limits: self.ranges(wild, 1.0),
+                space,
+            },
+            7 => ConstraintKind::DampedTrack {
+                target,
+                axis: self.axis(),
+            },
+            8 => ConstraintKind::TrackTo {
+                target,
+                axis: self.axis(),
+                up_axis: self.below(3),
+                up: self.vec(wild),
+            },
+            9 => ConstraintKind::StretchTo {
+                target,
+                axis: self.axis(),
+                rest_length: self.num(wild),
+                bulge: self.num(wild),
+            },
+            10 => ConstraintKind::ChildOf {
+                target,
+                inverse: self.matrix(wild),
+                location: self.chance(70),
+                rotation: self.chance(70),
+                scale: self.chance(70),
+            },
+            _ => {
+                let limits = if self.chance(40) {
+                    (0..1 + self.below(3))
+                        .map(|_| (self.below(joints), self.ranges(wild, 60.0)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                ConstraintKind::Ik {
+                    target,
+                    chain_length: self.below(joints),
+                    pole: self.chance(40).then(|| self.target(joints)),
+                    pole_angle: self.num(wild) * 60.0,
+                    iterations: self.below(41) as u32,
+                    tolerance: self.chance(20).then(|| self.num(wild)),
+                    limits,
+                    max_stretch: if self.chance(70) { 1.0 } else { self.num(wild) },
+                }
+            }
+        }
+    }
+}
+
+/// 20,000 random rigs with random constraints, half of them with zeros,
+/// giant numbers, infinities and NaN in every place that takes a number,
+/// joints on one spot and binds without a scale: no panic, no endless loop,
+/// and every number that comes out is finite.
+#[test]
+fn random_rigs_always_give_a_finite_pose() {
+    let cases = std::env::var("CONSTRAINT_CASES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20_000u64);
+    let (mut solved, mut refused, mut with_ik) = (0u64, 0u64, 0u64);
+    let mut slowest = (std::time::Duration::ZERO, 0);
+    for case in 0..cases {
+        let mut r = Rng(case);
+        let wild = case % 2 == 1;
+        let joints = 2 + r.below(7);
+        let mut s = Skeleton::new();
+        for i in 0..joints {
+            let parent = (i > 0).then(|| {
+                if r.chance(75) {
+                    i as u16 - 1
+                } else {
+                    r.below(i) as u16
+                }
+            });
+            // Finite, as `Skeleton::validate` and every importer ask; at
+            // times on the parent's spot (a bone of no length).
+            let mut bind = r.matrix(false);
+            if let Some(p) = parent.filter(|_| r.chance(15)) {
+                bind = s.bones[p as usize].bind;
+            }
+            s.add_bone(&format!("j{i}"), parent, bind).unwrap();
+        }
+        let list: Vec<RigConstraint> = (0..1 + r.below(4))
+            .map(|_| RigConstraint {
+                joint: if r.chance(1) { joints } else { r.below(joints) },
+                influence: if r.chance(60) { 1.0 } else { r.num(wild) },
+                mute: r.chance(5),
+                kind: r.kind(joints, wild),
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let rig = match ConstrainedRig::new(&s, list.clone()) {
+            Ok(rig) => rig,
+            Err(e) => {
+                assert!(!e.to_string().is_empty());
+                refused += 1;
+                continue;
+            }
+        };
+        assert_eq!(
+            rig.order().len(),
+            list.iter().filter(|c| !c.mute).count(),
+            "case {case}"
+        );
+        let local: Vec<Option<Mat4>> = (0..joints)
+            .map(|_| r.chance(50).then(|| r.matrix(wild)))
+            .collect();
+        let object = if r.chance(50) {
+            MAT4_IDENTITY
+        } else {
+            r.matrix(wild)
+        };
+        let ext: Vec<Mat4> = (0..3).map(|_| r.matrix(wild)).collect();
+        let p = rig.evaluate(&local, &object, &ext);
+        let m = p.matrices();
+        assert!(
+            m.iter().flatten().all(|x| x.is_finite()),
+            "case {case}: {list:?}"
+        );
+        let (t, lost) = rig.locals(&p);
+        assert!(lost.is_finite(), "case {case}: {list:?}");
+        assert!(
+            t.iter().flat_map(|t| t.to_mat4()).all(|x| x.is_finite()),
+            "case {case}: {list:?}"
+        );
+        assert!(
+            p.ik.iter().all(|i| !i.distance.is_nan()),
+            "case {case}: {list:?}"
+        );
+        // The same again, to the bit.
+        assert_eq!(
+            rig.evaluate(&local, &object, &ext).matrices(),
+            m,
+            "case {case}"
+        );
+        slowest = slowest.max((start.elapsed(), case));
+        solved += 1;
+        with_ik += u64::from(!p.ik.is_empty());
+    }
+    println!("{solved} solved ({with_ik} with ik), {refused} refused; slowest {slowest:?}");
+    assert!(
+        solved * 10 > cases && with_ik * 50 > cases,
+        "{solved} {with_ik}"
+    );
+    // 40 steps on 8 joints: milliseconds even unoptimized.
+    assert!(
+        slowest.0.as_secs() < 5,
+        "case {}: {:?}",
+        slowest.1,
+        slowest.0
+    );
+}

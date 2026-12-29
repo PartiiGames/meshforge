@@ -4,7 +4,7 @@
 //! API (which changes between minor versions) stays in this file.
 //!
 //! - [`FaerLlt`]: sparse Cholesky `A = L·Lᵀ` from faer, with faer's AMD
-//!   fill-reducing ordering and its simplicial/supernodal choice. Factor once,
+//!   fill-reducing ordering, simplicial everywhere in this crate. Factor once,
 //!   then solve many right-hand sides (one per bone) cheaply.
 //! - [`Pcg`]: conjugate gradients with an IC(0) or Jacobi preconditioner.
 //!   Memory is a few vectors plus a copy of `A`, so it is the fallback when
@@ -18,18 +18,10 @@
 //! `rayon`, batches run in parallel; faer itself always runs sequentially).
 
 use super::sparse::SymCsc;
-use faer::dyn_stack::{MemBuffer, MemStack};
-use faer::linalg::cholesky::llt::factor::LltRegularization;
+use crate::sparse_chol::{FactorError, Simplicial};
+use faer::linalg::cholesky::llt::factor::LltError;
 use faer::mat::MatMut;
-use faer::sparse::linalg::cholesky::simplicial::SimplicialLltRef;
-use faer::sparse::linalg::cholesky::supernodal::SupernodalLltRef;
-use faer::sparse::linalg::cholesky::{
-    factorize_symbolic_cholesky, CholeskySymbolicParams, SymbolicCholesky, SymbolicCholeskyRaw,
-    SymmetricOrdering,
-};
-use faer::sparse::linalg::SupernodalThreshold;
 use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
-use faer::{Conj, Par, Side, Spec};
 use std::fmt;
 
 /// Right-hand sides are solved in batches of this many columns.
@@ -92,14 +84,166 @@ fn symbolic_view(a: &SymCsc) -> Result<SymbolicSparseColMatRef<'_, u32>, SolverE
 /// Symbolic Cholesky analysis: ordering and factor structure, no values.
 /// Use it to know the factor size before committing memory to it.
 pub struct LltAnalysis {
-    symbolic: SymbolicCholesky<u32>,
+    symbolic: Symbolic,
+}
+
+/// The analysis in use. The program only makes `Simplicial`; faer's own
+/// choice sits behind a trait object that [`LltAnalysis::new`] alone makes,
+/// so a program that does not call it does not carry the supernodal path
+/// (about 3 MB of dense kernels).
+enum Symbolic {
+    Simplicial(Simplicial),
+    Auto(Box<dyn auto::Analysis>),
+}
+
+impl Symbolic {
+    fn n(&self) -> usize {
+        match self {
+            Symbolic::Simplicial(s) => s.n(),
+            Symbolic::Auto(s) => s.n(),
+        }
+    }
+
+    fn len_val(&self) -> usize {
+        match self {
+            Symbolic::Simplicial(s) => s.len_val(),
+            Symbolic::Auto(s) => s.len_val(),
+        }
+    }
+
+    /// The fill-reducing permutation and its inverse.
+    fn perm(&self) -> (&[u32], &[u32]) {
+        match self {
+            Symbolic::Simplicial(s) => s.perm(),
+            Symbolic::Auto(s) => s.perm(),
+        }
+    }
+
+    fn is_supernodal(&self) -> bool {
+        match self {
+            Symbolic::Simplicial(_) => false,
+            Symbolic::Auto(s) => s.is_supernodal(),
+        }
+    }
+}
+
+/// faer's own choice between the simplicial and the supernodal path.
+mod auto {
+    use super::*;
+    use faer::dyn_stack::{MemBuffer, MemStack};
+    use faer::linalg::cholesky::llt::factor::LltRegularization;
+    use faer::sparse::linalg::cholesky::simplicial::SimplicialLltRef;
+    use faer::sparse::linalg::cholesky::supernodal::SupernodalLltRef;
+    use faer::sparse::linalg::cholesky::{
+        factorize_symbolic_cholesky, CholeskySymbolicParams, SymbolicCholesky, SymbolicCholeskyRaw,
+        SymmetricOrdering,
+    };
+    use faer::{Conj, Par, Side, Spec};
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    pub(super) trait Analysis: Send + Sync + UnwindSafe + RefUnwindSafe {
+        fn n(&self) -> usize;
+        fn len_val(&self) -> usize;
+        fn perm(&self) -> (&[u32], &[u32]);
+        fn is_supernodal(&self) -> bool;
+        fn factor_scratch_bytes(&self) -> usize;
+        fn factor(
+            &self,
+            l: &mut [f64],
+            a: SparseColMatRef<'_, u32, f64>,
+        ) -> Result<(), FactorError>;
+        fn solve_permuted(&self, l: &[f64], rhs: MatMut<'_, f64>);
+    }
+
+    pub(super) fn analyse(
+        a: SymbolicSparseColMatRef<'_, u32>,
+    ) -> Result<Box<dyn Analysis>, SolverError> {
+        let symbolic = factorize_symbolic_cholesky(
+            a,
+            Side::Lower,
+            SymmetricOrdering::Amd,
+            CholeskySymbolicParams::default(),
+        )
+        .map_err(|_| SolverError::OutOfMemory)?;
+        Ok(Box::new(symbolic))
+    }
+
+    impl Analysis for SymbolicCholesky<u32> {
+        fn n(&self) -> usize {
+            self.nrows()
+        }
+
+        fn len_val(&self) -> usize {
+            self.len_val()
+        }
+
+        fn perm(&self) -> (&[u32], &[u32]) {
+            self.perm().expect("ordered with AMD").arrays()
+        }
+
+        fn is_supernodal(&self) -> bool {
+            matches!(self.raw(), SymbolicCholeskyRaw::Supernodal(_))
+        }
+
+        fn factor_scratch_bytes(&self) -> usize {
+            self.factorize_numeric_llt_scratch::<f64>(Par::Seq, Default::default())
+                .size_bytes()
+        }
+
+        fn factor(
+            &self,
+            l: &mut [f64],
+            a: SparseColMatRef<'_, u32, f64>,
+        ) -> Result<(), FactorError> {
+            let req = self.factorize_numeric_llt_scratch::<f64>(Par::Seq, Default::default());
+            let mut mem = MemBuffer::try_new(req).map_err(|_| FactorError::Memory)?;
+            self.factorize_numeric_llt(
+                l,
+                a,
+                Side::Lower,
+                LltRegularization::default(),
+                Par::Seq,
+                MemStack::new(&mut mem),
+                Spec::default(),
+            )
+            .map_err(FactorError::Llt)?;
+            Ok(())
+        }
+
+        fn solve_permuted(&self, l: &[f64], rhs: MatMut<'_, f64>) {
+            let k = rhs.ncols();
+            match self.raw() {
+                SymbolicCholeskyRaw::Simplicial(sym) => {
+                    let mut mem = MemBuffer::new(sym.solve_in_place_scratch::<f64>(k));
+                    let stack = MemStack::new(&mut mem);
+                    SimplicialLltRef::new(sym, l).solve_in_place_with_conj(
+                        Conj::No,
+                        rhs,
+                        Par::Seq,
+                        stack,
+                    );
+                }
+                SymbolicCholeskyRaw::Supernodal(sym) => {
+                    let mut mem = MemBuffer::new(sym.solve_in_place_scratch::<f64>(k, Par::Seq));
+                    let stack = MemStack::new(&mut mem);
+                    SupernodalLltRef::new(sym, l).solve_in_place_with_conj(
+                        Conj::No,
+                        rhs,
+                        Par::Seq,
+                        stack,
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl LltAnalysis {
     /// Computes the AMD ordering and the symbolic factor of `a`, with
     /// faer's own simplicial/supernodal choice.
     pub fn new(a: &SymCsc) -> Result<Self, SolverError> {
-        Self::with_threshold(a, SupernodalThreshold::AUTO)
+        let symbolic = Symbolic::Auto(auto::analyse(symbolic_view(a)?)?);
+        Ok(LltAnalysis { symbolic })
     }
 
     /// As [`LltAnalysis::new`], always simplicial. The simplicial factor and
@@ -111,22 +255,11 @@ impl LltAnalysis {
     /// differ between targets (design §13). On our character test bodies (up to 18.6k
     /// vertices) faer picks simplicial anyway.
     pub fn portable(a: &SymCsc) -> Result<Self, SolverError> {
-        Self::with_threshold(a, SupernodalThreshold::FORCE_SIMPLICIAL)
-    }
-
-    fn with_threshold(a: &SymCsc, t: SupernodalThreshold) -> Result<Self, SolverError> {
-        let view = symbolic_view(a)?;
-        let symbolic = factorize_symbolic_cholesky(
-            view,
-            Side::Lower,
-            SymmetricOrdering::Amd,
-            CholeskySymbolicParams {
-                supernodal_flop_ratio_threshold: t,
-                ..Default::default()
-            },
-        )
-        .map_err(|_| SolverError::OutOfMemory)?;
-        Ok(LltAnalysis { symbolic })
+        let symbolic =
+            Simplicial::analyse(symbolic_view(a)?).map_err(|_| SolverError::OutOfMemory)?;
+        Ok(LltAnalysis {
+            symbolic: Symbolic::Simplicial(symbolic),
+        })
     }
 
     /// Bytes of the numeric factor values (`f64` entries of `L`).
@@ -136,9 +269,10 @@ impl LltAnalysis {
 
     /// Scratch bytes the numeric factorization needs on top of the factor.
     pub fn factor_scratch_bytes(&self) -> usize {
-        self.symbolic
-            .factorize_numeric_llt_scratch::<f64>(Par::Seq, Default::default())
-            .size_bytes()
+        match &self.symbolic {
+            Symbolic::Simplicial(s) => s.factor_scratch::<f64>().size_bytes(),
+            Symbolic::Auto(s) => s.factor_scratch_bytes(),
+        }
     }
 
     /// Estimated peak bytes of factoring: values plus scratch.
@@ -148,7 +282,7 @@ impl LltAnalysis {
 
     /// True if faer chose the supernodal (dense block) factorization.
     pub fn is_supernodal(&self) -> bool {
-        matches!(self.symbolic.raw(), SymbolicCholeskyRaw::Supernodal(_))
+        self.symbolic.is_supernodal()
     }
 
     /// Numeric factorization of `a`, which must have the analysed pattern.
@@ -160,25 +294,16 @@ impl LltAnalysis {
             .try_reserve_exact(self.symbolic.len_val())
             .map_err(|_| SolverError::OutOfMemory)?;
         values.resize(self.symbolic.len_val(), 0.0);
-        let req = self
-            .symbolic
-            .factorize_numeric_llt_scratch::<f64>(Par::Seq, Default::default());
-        let mut mem = MemBuffer::try_new(req).map_err(|_| SolverError::OutOfMemory)?;
-        self.symbolic
-            .factorize_numeric_llt(
-                &mut values,
-                mat,
-                Side::Lower,
-                LltRegularization::default(),
-                Par::Seq,
-                MemStack::new(&mut mem),
-                Spec::default(),
-            )
-            .map_err(|e| match e {
-                faer::linalg::cholesky::llt::factor::LltError::NonPositivePivot { index } => {
-                    SolverError::NotPositiveDefinite { index }
-                }
-            })?;
+        match &self.symbolic {
+            Symbolic::Simplicial(s) => s.factor(&mut values, mat),
+            Symbolic::Auto(s) => s.factor(&mut values, mat),
+        }
+        .map_err(|e| match e {
+            FactorError::Llt(LltError::NonPositivePivot { index }) => {
+                SolverError::NotPositiveDefinite { index }
+            }
+            FactorError::Memory => SolverError::OutOfMemory,
+        })?;
         Ok(FaerLlt {
             symbolic: self.symbolic,
             values,
@@ -188,7 +313,7 @@ impl LltAnalysis {
 
 /// Sparse Cholesky factor from faer (AMD ordering, `f64`).
 pub struct FaerLlt {
-    symbolic: SymbolicCholesky<u32>,
+    symbolic: Symbolic,
     values: Vec<f64>,
 }
 
@@ -198,46 +323,27 @@ impl FaerLlt {
     /// here each column is permuted in place through one `n`-vector instead,
     /// and the inner (unpermuted) triangular solves run on the batch directly.
     /// That halves the solve's peak memory.
-    fn solve_batch(&self, rhs: &mut [f64], ncols: usize, mem: &mut MemBuffer, tmp: &mut Vec<f64>) {
-        let n = self.symbolic.nrows();
-        let perm = self.symbolic.perm();
-        if let Some(p) = perm {
-            let (fwd, _) = p.arrays();
-            tmp.resize(n, 0.0);
-            for col in rhs.chunks_exact_mut(n) {
-                for (i, &f) in fwd.iter().enumerate() {
-                    tmp[i] = col[f as usize];
-                }
-                col.copy_from_slice(tmp);
+    fn solve_batch(&self, rhs: &mut [f64], ncols: usize, tmp: &mut Vec<f64>) {
+        let n = self.symbolic.n();
+        let (fwd, inv) = self.symbolic.perm();
+        tmp.resize(n, 0.0);
+        for col in rhs.chunks_exact_mut(n) {
+            for (i, &f) in fwd.iter().enumerate() {
+                tmp[i] = col[f as usize];
             }
+            col.copy_from_slice(tmp);
         }
         let m = MatMut::from_column_major_slice_mut(rhs, n, ncols);
-        let stack = MemStack::new(mem);
-        match self.symbolic.raw() {
-            SymbolicCholeskyRaw::Simplicial(sym) => SimplicialLltRef::new(sym, &self.values)
-                .solve_in_place_with_conj(Conj::No, m, Par::Seq, stack),
-            SymbolicCholeskyRaw::Supernodal(sym) => SupernodalLltRef::new(sym, &self.values)
-                .solve_in_place_with_conj(Conj::No, m, Par::Seq, stack),
+        match &self.symbolic {
+            Symbolic::Simplicial(s) => s.solve_permuted(&self.values, m),
+            Symbolic::Auto(s) => s.solve_permuted(&self.values, m),
         }
-        if let Some(p) = perm {
-            let (_, inv) = p.arrays();
-            for col in rhs.chunks_exact_mut(n) {
-                for (i, &v) in inv.iter().enumerate() {
-                    tmp[i] = col[v as usize];
-                }
-                col.copy_from_slice(tmp);
+        for col in rhs.chunks_exact_mut(n) {
+            for (i, &v) in inv.iter().enumerate() {
+                tmp[i] = col[v as usize];
             }
+            col.copy_from_slice(tmp);
         }
-    }
-
-    fn scratch(&self, ncols: usize) -> MemBuffer {
-        let req = match self.symbolic.raw() {
-            SymbolicCholeskyRaw::Simplicial(sym) => sym.solve_in_place_scratch::<f64>(ncols),
-            SymbolicCholeskyRaw::Supernodal(sym) => {
-                sym.solve_in_place_scratch::<f64>(ncols, Par::Seq)
-            }
-        };
-        MemBuffer::new(req)
     }
 }
 
@@ -247,7 +353,7 @@ impl SpdSolver for FaerLlt {
     }
 
     fn n(&self) -> usize {
-        self.symbolic.nrows()
+        self.symbolic.n()
     }
 
     fn solve_in_place(&self, rhs: &mut [f64], ncols: usize) {
@@ -256,25 +362,20 @@ impl SpdSolver for FaerLlt {
         if n == 0 || ncols == 0 {
             return;
         }
-        for_each_batch(
-            rhs,
-            n,
-            |chunk, k, scratch: &mut Option<(MemBuffer, Vec<f64>)>| {
-                let (mem, tmp) =
-                    scratch.get_or_insert_with(|| (self.scratch(RHS_BATCH), Vec::new()));
-                self.solve_batch(chunk, k, mem, tmp);
-            },
-        );
+        for_each_batch(rhs, n, |chunk, k, scratch: &mut Option<Vec<f64>>| {
+            self.solve_batch(chunk, k, scratch.get_or_insert_with(Vec::new));
+        });
     }
 
     fn memory_bytes(&self) -> usize {
-        let n = self.symbolic.nrows();
+        let n = self.symbolic.n();
         // Values, plus the index arrays: one row index per value for the
         // simplicial structure, a few per supernode (bounded by n) otherwise,
         // plus the permutation.
-        let idx = match self.symbolic.raw() {
-            SymbolicCholeskyRaw::Simplicial(_) => self.values.len() * 4 + (n + 1) * 4,
-            SymbolicCholeskyRaw::Supernodal(_) => n * 16,
+        let idx = if self.symbolic.is_supernodal() {
+            n * 16
+        } else {
+            self.values.len() * 4 + (n + 1) * 4
         };
         self.values.len() * 8 + idx + 2 * n * 4
     }

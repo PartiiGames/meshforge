@@ -3,7 +3,8 @@
 //! dressed from the first step). One call must weight it symmetrically,
 //! parts that hold their own joints (hands, head, trousers) must match a
 //! per-part call, and the armpit report measures arm weight on the torso.
-#![cfg(feature = "weights")]
+//! Every test builds the mannequin, whose parts are joined with `boolean`.
+#![cfg(all(feature = "weights", feature = "boolean"))]
 
 use super::*;
 use crate::weights::bvh::Bvh;

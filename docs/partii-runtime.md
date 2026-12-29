@@ -3,13 +3,93 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.5.0**.
+This page documents **meshforge 0.7.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.7.0 (upgrading from 0.6.0)
+
+From an older version, read every "Changes in ..." part from yours up.
+
+New: a ready-made car (`vehicle`) and a dog with skeleton, idle and walk
+(`animal`); five more `asset` kinds, and `far: true` for a simple version of
+most props and of the car; parents, empties and collections (`parent`,
+`add_empty`, `set_transform`, `set_origin`, `collection`), linked copies
+(`duplicate` with `linked`), `scatter`, cameras and lights; `edge_slide`,
+`vertex_slide`, `transform` with `proportional`, more `bridge` options;
+`export_obj`, `export_ply`, `import_ply`, `export_3mf`. No command, field or
+JavaScript name was removed. What can break a 0.6.0 game:
+
+* **Bigger download:** the full wasm is about 2.4 MB gzip (7.7 MB;
+  0.6.0: 2.1 MB gzip, 5.9 MB). The weights-only one is 0.31 MB gzip, the
+  cloth-only one 0.32 MB.
+* **`asset` props are textured.** The same call now builds another mesh (a
+  default barrel has 3,288 triangles, was 1,724) with images and vertex
+  colours. `textures: false` gives flat colours, not the old shapes.
+* **`toThree` draws what the glb shows:** textures, vertex colours, cut-outs,
+  glow and double-sided faces, which 0.6.0 left out. Textures appear when they
+  are decoded; `meshforge.texturesReady(mesh)` waits for them. A see-through
+  material no longer writes depth, and `alpha_mode` `opaque` ignores alpha.
+  For the plain look: `{ material: { map: null, vertexColors: false } }`.
+* **A round tree is wider:** its default `size` is `[3.4, 4, 3.4]`, was
+  `[2, 4, 2]`. Check your face budgets too: props have more faces.
+* **`import_gltf` keeps the node tree:** a file with parents, empties,
+  cameras, lights or shared meshes gives those objects as well, so
+  `created_objects` can be longer. `keep_nodes: false` gives the flat result.
+* **Keys and skeletons follow the object.** Moving a whole object takes its
+  transform keys along, and a skinned mesh takes its skeleton along; both
+  stayed behind in 0.6.0. Stretching or mirroring an object whose keys turn
+  or scale it is refused. Drop any command you sent to move them by hand.
+* **Deleting an object deletes its transform and shape-key keys** too, and so
+  does `join` for the objects it joins (a warning says so).
+* **`dissolve`** takes out vertices on an open border, and keeps the UVs there.
+* **`bisect` with `fill`** closes more cuts, and leaves a cut open with a
+  warning where the cap would overlap itself.
+* **A hair object** named in fields such as `occluders`, `colliders` or
+  `target_object` is refused; it counted as an empty mesh.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.7.0"`.
+
+## Changes in 0.6.0 (upgrading from 0.5.0)
+
+New: cloth frame by frame on a moving body (`meshforge.cloth()`, and
+`meshforge-cloth.js`, a small cloth-only build), garments sewn from
+patterns (`meshforge.garment()`, `garment`), shape keys and animation
+(`shape_key_*`, `keyframe`, `sample_action`; morph targets and animations
+in glTF), mesh editing (`bisect`, `bridge`, `fill`, `grid_fill`,
+`dissolve`, `limited_dissolve`, `smooth`, `separate`, `triangulate`,
+`tris_to_quads`, `symmetrize`, `convex_hull`, `spin`, `screw`), shading
+(`shade_*`, `mark_sharp`, `weighted_normals`, `set_normals`, ...), nine
+more modifiers (`boolean`, `shrinkwrap`, `wireframe`, `simple_deform`,
+`lattice`, `wave`, `weld`, `smooth`, `cast`), weight editing (`weights_*`,
+`vertex_group_*`), `set_visibility`, and `ico_sphere` and `circle`
+primitives. `preview`, `check` and `make` are commands of the CLI, not of
+the runtime. No command, field or JavaScript name was removed. What can
+break a 0.5.0 game:
+
+* **Bigger download:** the full wasm is about 2.1 MB gzip (5.9 MB; 0.5.0:
+  1.6 MB gzip, 5.0 MB). The weights-only one is about 0.29 MB gzip (0.31
+  before), the cloth-only one about 0.31 MB.
+* **glTF morph targets are imported** as shape keys, and animations as
+  actions; both were ignored. A model with them exports them again
+  (`export_glb` `animations: false` leaves the actions out), and a file
+  with more than 256 targets on a primitive is refused.
+* **Cloth stops at rest by another test:** `cloth_simulate` with
+  `until_rest: true` (the default) can stop on a different frame, with
+  slightly different positions. For a fixed length set `frames` and
+  `until_rest: false`.
+* **Normals default to `object`** in `export_glb`, `exportGlb` and
+  `meshData`: the object's own shading. An object no shading command
+  touched looks as before (`auto`).
+* **`export_glb` warns** when it writes only the 4 largest joint influences
+  of a vertex that has more. `max_influences: 8` writes up to 8.
+* **A boolean over its work limit** is refused before or during the
+  intersection, not after it, with the same `budget_exceeded`.
+* **The `asset` bridge** has another shape: its planks rest on the beams.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.6.0"`.
 
 ## Changes in 0.5.0 (upgrading from 0.4.0)
 
@@ -24,9 +104,12 @@ maps on materials (`set_material` textures, `load_image`), vertex colours
 whole props in one call (`asset`). What can break a 0.4.0 game:
 
 * **`uv_unwrap` default layouts changed:** the default `quality`,
-  `standard`, is faster and cuts charts differently, so UVs made with the
-  default differ from 0.4.0. `quality: "high"` gives the 0.4.0 charts,
-  flattening and packing.
+  `standard`, is faster than `high` and cuts charts differently, so UVs made with the
+  default differ from 0.4.0. `quality: "high"` gives the 0.4.0 layout.
+  That is not always the 0.3.1 layout, because 0.4.0 changed the packer: in
+  our check a cylinder kept its 0.3.1 layout and a torus did not. If a
+  0.3.1 game has a texture painted for a layout made at run time, keep the
+  finished `.glb` with its UVs, or stay on 0.3.1.
 * **Coordinate limit:** sizes, radii, distances, offsets, scales and
   positions must be within ±1e9 (`invalid_argument` naming the field), and
   a command whose result would put a coordinate outside ±1e9 or make one
@@ -35,7 +118,7 @@ whole props in one call (`asset`). What can break a 0.4.0 game:
   with `reply: "brief"`; runtime replies stay full by default).
 * **Bigger download:** texture generation adds about 67 KB gzip to the
   full wasm.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.5.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.5.0"`.
 
 ## Changes in 0.4.0 (upgrading from 0.3.1)
 
@@ -53,6 +136,8 @@ arrays). What can break a 0.3.1 game:
   object/skeleton listing.
 * **Brief `query` replies are leaner:** `counts` drops `edges`, and a
   `bbox` already in that reply's `objects` summary is left out.
+* **`uv_unwrap` packing changed** for wide margins and many charts, and
+  some layouts differ from 0.3.1 (a torus in our check).
 * **Limits:** `create_text` `size`/`depth` must be 0.0001 to 10000;
   bevel `width` 0 to 1000000.
 * **`revolve`** reads a profile whose last point repeats the first as
@@ -93,7 +178,7 @@ New ops: see "New in 0.3.0". What can break a 0.2.0 game:
   still works; a bad selector (no key, two keys, `all: false`) now fails
   with `parse` (was `invalid_argument`), `field` `"select"`. Fix: type
   selectors as `EdgeSelector` and handle `parse`.
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.3.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.3.0"`.
 * **Bigger download:** the full wasm is 1.09 MB gzip (0.2.0: 892 KB); load it once at start-up.
 * **Runtime replies stay full** (only CLI batches went brief; see "Short replies"),
   with one exception: a parse error leaves out `detail` (the parser's text)
@@ -123,22 +208,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.5.0):
+the Rust crate inside, the same for 0.7.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.5.0" "0.5.0"
-console.log(meshforge.version === "0.5.0"); // true
+console.log(info.version, info.crateVersion); // "0.7.0" "0.7.0"
+console.log(meshforge.version === "0.7.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.7.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.7.0/meshforge-weights.js"
 ```
 
 ### If init fails
@@ -295,6 +380,10 @@ not. All fields: `meshforge.schema()` or `docs/command-api.md`.
 | `create_text` | 3D letters | `text`, `size`, `depth`, `bevel`, `align`, `font`, `per_glyph` |
 | `load_font` | a TrueType font | `name`, `data` (base64) |
 | `import_stl` / `export_stl` | STL (base64) | `data` / `objects`, `z_up` |
+| `export_obj` / `export_ply` / `import_ply` / `export_3mf` | other files (base64) | `objects`, `z_up`, `mm_per_unit` / `data` |
+| `parent` / `add_empty` / `set_transform` / `set_origin` / `collection` | scene graph | `objects`, `to`, `translate`, `rotate_deg`, `scale` |
+| `scatter` | copies over a surface | `objects`, `on`, `count`, `density`, `min_distance`, `seed` |
+| `set_camera` / `set_light` | cameras and lights for glTF | `translate`, `look_at`, `fov_deg` / `kind`, `intensity` |
 | `checkpoint` / `restore` / `list_checkpoints` / `drop_checkpoint` | save points | `name` |
 
 The examples below run in one session with phone budgets.
@@ -487,8 +576,15 @@ JSON Schema or GBNF for tool definitions: `meshforge ops --format json-schema|gb
 
 `meshData` returns indexed triangles (normals as in a glb export, grouped
 by material, modifiers applied; `unknown_object` throws). `toThree` makes a
-`THREE.Mesh` with one `MeshStandardMaterial` per group, from the THREE you
-pass in.
+`THREE.Mesh` with one material per group, from the THREE you pass in: a
+`MeshStandardMaterial`, a `MeshBasicMaterial` for an unlit material, or a
+`MeshPhysicalMaterial` for one with extension factors (clearcoat, sheen, ...). The mesh looks like the same object exported with `exportGlb()` and
+loaded with GLTFLoader: textures, leaf cut-outs and blending, vertex colours,
+double-sided faces and glow included (since 0.7.0; before, plain colours
+only). Two differences: a face without a material is light grey, where
+GLTFLoader shows its white metal, and KTX2 images are not decoded.
+Positions are in the scene, not in the object's own frame: to turn a
+`vehicle`'s wheels about their hubs, use the nodes of the GLB.
 
 Light the scene from every side, or faces seen from below render black: a `HemisphereLight` with a light ground colour (e.g. `0xe6ebf5, 0x8c8a84`), a sun, a soft fill `DirectionalLight` from below and behind, and for metals an environment (`RoomEnvironment` through `PMREMGenerator`, where `three/addons/` is available), as `examples/partii-jam/game.js` and `web/app.js` do.
 
@@ -502,6 +598,40 @@ check(s.apply({ op: "select", object: "crate", select: { faces_facing: [0, 1, 0]
 check(s.apply({ op: "extrude", object: "crate", distance: 0.05 }));
 meshforge.toThree(THREE, s.meshData("crate"), { mesh: crateMesh });
 ```
+
+**Textures** are decoded in the background: `toThree` returns at once with
+plain colours (a cut-out or see-through material stays hidden), and each
+material gets its textures when they are ready. `texturesReady(mesh)` waits
+for that, say before a loading screen goes away or a screenshot is taken. It
+never rejects; `failed` lists images that could not be read. Later calls with
+the same images have their textures at once: each image file leaves wasm
+once, is decoded once and is shared by all meshes, and an image you replace
+under the same name shows on the next refresh (`toThree(..., { mesh })`): the
+old picture stays until the new one is decoded.
+
+**Cloning:** await `texturesReady(mesh)` before you clone its materials. A
+clone made earlier gets no textures, except the base colour picture of a
+cut-out or see-through material.
+
+```js
+const props = meshforge.session({ maxFaces: 5000 });
+check(props.apply({ op: "asset", kind: "barrel", name: "barrel", center: [2, 0, 0] }));
+const barrelMesh = meshforge.toThree(THREE, props.meshData("barrel"));
+scene.add(barrelMesh);
+const textures = await meshforge.texturesReady(barrelMesh);
+console.log(textures.loaded > 0, textures.failed.length); // true 0
+
+// Your own material options win over the object's: this one is drawn without pictures.
+const plain = meshforge.toThree(THREE, props.meshData("barrel"), { material: { map: null, vertexColors: false } });
+props.free(); // the meshes stay
+```
+
+Where images cannot be decoded (Node), or if you pass a hand-picked THREE
+without `Texture`, `Source`, `Vector2`, `SRGBColorSpace` or the wrap and filter
+constants, `toThree` still works, without textures (`failed` says why). For your own renderer, `meshData` carries it all: `materials[i].gltf`
+is the glTF material, its texture indices point into `textures`, those into
+`images` (`bytes`: the PNG or JPEG file, shared between calls, so do not
+change or transfer it), and `colors`, `tangents` and `extraUvs` are vertex data.
 
 **Picking a face:** `mesh.userData.triFaces[hit.faceIndex]` is the
 meshforge face id. With modifiers, pick on `s.meshData(name, { cage: true })`.
@@ -541,7 +671,8 @@ The worker starts as a same-origin `blob:` module, so it works from Partii's sha
 
 The garbage collector frees neither meshforge memory nor three.js GPU
 buffers. Dispose a removed mesh's geometry and materials (`toThree(..., {
-mesh })` does it when it replaces them), `s.free()` sessions (using one
+mesh })` does it when it replaces them; textures go with the last material
+that uses them, so do not dispose those yourself), `s.free()` sessions (using one
 afterwards throws `freed`), `mf.terminate()` workers. Wasm memory never
 shrinks but freed memory is reused; `meshforge.memoryBytes()` shows leaks.
 
@@ -573,7 +704,7 @@ Bad options throw `invalid_argument`; they never fall back silently.
 const small = meshforge.session({ maxFaces: 2000 });
 const b = small.apply({ op: "create_primitive", kind: "uv_sphere", name: "huge", segments: 256, rings: 128 });
 console.log(b.ok, b.error.code, b.error.limit, b.error.limit_kind, b.error.field); // false "budget_exceeded" 2000 "object" "segments"
-console.log(b.error.hint); // "lower segments/rings; or raise the limit (2000) with meshforge.session({ maxFaces: N }), or s.apply({\"op\":\"set_limits\",\"max_faces\":N}) before this command"
+console.log(b.error.hint); // "lower segments/rings; or raise the limit (2000) with meshforge.session({ maxFaces: N }), or s.apply({\"op\":\"set_limits\",\"max_faces\":4000}) before this command"
 console.log(small.limits()); // {maxFaces: 2000, maxTotalFaces: 1000000, totalFaces: 0}
 small.free();
 

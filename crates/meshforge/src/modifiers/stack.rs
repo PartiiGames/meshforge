@@ -202,6 +202,8 @@ pub enum Operand {
     Unavailable(String),
 }
 
+crate::wire::tagged_enum! {
+tag = "type", remote = "ModifierKind", cfg(feature = "command");
 /// The built-in modifier kinds. On the wire (feature `command`) each is a
 /// JSON object tagged by `"type"`, e.g.
 /// `{"type":"bevel","width":0.02,"segments":3,"angle_deg":30}`.
@@ -515,6 +517,7 @@ pub enum ModifierKind {
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
+}
 }
 
 impl PartialEq for ModifierKind {
@@ -1842,7 +1845,7 @@ fn shrinkwrap_on_positions(
     t: Topo<'_>,
     pos: &mut [Point3],
     operand: &Operand,
-    normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+    normals: impl FnOnce(&[Point3]) -> Vec<Vec3> + Send,
 ) -> Result<(ModifierOutput, bool), String> {
     let mut strip = false;
     let out = shrinkwrap_stage(kind, operand, |target, o, name, out| {
@@ -1865,7 +1868,7 @@ fn shrinkwrap_on_positions(
     _t: Topo<'_>,
     _pos: &mut [Point3],
     _operand: &Operand,
-    _normals: impl FnOnce(&[Point3]) -> Vec<Vec3>,
+    _normals: impl FnOnce(&[Point3]) -> Vec<Vec3> + Send,
 ) -> Result<(ModifierOutput, bool), String> {
     Err("shrinkwrap modifiers need one of meshforge's `cloth`, `command`, `weights`, `boolean` or `decimate` features (for the closest-point queries)".into())
 }
@@ -1998,7 +2001,7 @@ impl<'de> serde::Deserialize<'de> for ModifierEntry {
             Some(serde_json::Value::Bool(b)) => b,
             Some(_) => return Err(D::Error::custom("enabled must be true or false")),
         };
-        let kind = ModifierKind::deserialize(v).map_err(D::Error::custom)?;
+        let kind = crate::wire::from_json::<ModifierKind>(&v).map_err(D::Error::custom)?;
         Ok(ModifierEntry { kind, enabled })
     }
 }

@@ -302,6 +302,7 @@ fn bakes_are_identical_on_1_and_8_threads() {
     assert_eq!(one, many);
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn bake_lightmap_sun_on_floor_matches_cos_over_pi_and_box_shadows() {
     let mut s = scene();
@@ -363,6 +364,7 @@ fn bake_lightmap_checks_before_building_and_caps_lights() {
     assert!(s.images.is_empty());
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn bake_lightmap_warns_on_an_empty_target() {
     let mut s = scene();
@@ -375,6 +377,7 @@ fn bake_lightmap_warns_on_an_empty_target() {
     assert!(w.contains("'box' has no triangles"), "{r}");
 }
 
+#[cfg(feature = "uv")]
 #[test]
 fn bake_lightmap_stores_all_or_nothing() {
     use super::texture_cmd::{SessionImage, MAX_TOTAL_IMAGE_BYTES};

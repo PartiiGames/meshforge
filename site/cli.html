@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.5.0.</strong> Features marked "since 0.5.0" are new in 0.5.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.7.0.</strong> Features marked "since 0.7.0" are new in 0.7.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#quickstart">Quickstart</a></li>
 <li class="l2"><a href="#output-and-exit-codes">Output and exit codes</a></li>
@@ -63,6 +63,8 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#apply-alias-run">apply (alias: run)</a></li>
 <li class="l3"><a href="#session-files-mfs">Session files (<code>.mfs</code>)</a></li>
 <li class="l3"><a href="#preview-alias-render-preview">preview (alias: render-preview)</a></li>
+<li class="l3"><a href="#make">make</a></li>
+<li class="l3"><a href="#check">check</a></li>
 <li class="l3"><a href="#ops-alias-commands">ops (alias: commands)</a></li>
 <li class="l3"><a href="#info">info</a></li>
 <li class="l3"><a href="#validate">validate</a></li>
@@ -83,7 +85,8 @@ repository with <code>cargo build --release -p meshforge-cli</code>; the binary 
 package (coming soon) will run the same CLI as WebAssembly (<code>npx meshforge ...</code>,
 single-threaded, without the experimental subcommands).</p>
 <h2 id="quickstart">Quickstart</h2>
-<pre><code>meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
+<pre><code>meshforge make '{"kind":"barrel"}' -o out        # a finished prop: GLB, far version, picture, check result
+meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
 meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)</code></pre>
@@ -99,7 +102,7 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
 <code>Session::apply_json</code>, unchanged, except that exported files are written to
 disk and reported as <code>glb_path</code> (plus <code>glb_bytes</code>) instead of a base64
 blob. Logs (one line per command, warnings) go to <strong>stderr</strong>.</li>
-<li><code>info</code>, <code>validate</code> and <code>ops</code> also print one JSON object by default; pass
+<li><code>info</code>, <code>validate</code>, <code>check</code>, <code>make</code> and <code>ops</code> also print one JSON object by default; pass
 <code>--text</code> for a human-readable version. (<code>--json</code> is still accepted.)</li>
 <li><code>preview</code>, <code>weights</code> and <code>transfer</code> print text by default, or one JSON
 object with <code>--json</code>.</li>
@@ -116,6 +119,7 @@ with the API's own error fields (<code>field</code>, <code>reason</code>, <code>
 <tr><td>0</td><td>ok</td></tr>
 <tr><td>1</td><td>a command failed, or a file could not be read, decoded or written (<code>code</code> says which: <code>parse</code>, <code>face_not_found</code>, <code>io</code>, ...). The JSON error is on stdout.</td></tr>
 <tr><td>2</td><td>usage error: unknown flag, bad <code>--views</code>, wrong output extension, ...</td></tr>
+<tr><td>3</td><td><code>check</code> and <code>make</code> only: the model was read (or made and written), but failed a check. The result is on stdout.</td></tr>
 </tbody></table></div>
 <p>Every error says how to fix it. Examples:</p>
 <pre><code>error: face 99 does not exist; mesh 'box' has 6 faces (ids 0..5)
@@ -133,7 +137,7 @@ error: malformed JSON in &lt;stdin&gt; at line 3, column 11: expected value at l
   fix: JSON strings need double quotes ("), not single quotes</code></pre>
 <h2 id="commands">Commands</h2>
 <h3 id="apply-alias-run">apply (alias: run)</h3>
-<pre><code>meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|OUT.stl]
+<pre><code>meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|.obj|.ply|.stl|.3mf]
                 [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]</code></pre>
@@ -147,18 +151,20 @@ command and run the batch again. (<code>results</code> still shows what the comm
 before <code>failed_index</code> returned.)</li>
 <li><code>--in chair.glb</code> loads a file first, as object <code>chair</code> (the file stem);
 <code>--in seat=chair.glb</code> names it <code>seat</code>. A glTF with several meshes keeps
-its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code>), <code>.obj</code> and <code>.stl</code>
+its node names. <code>.glb</code>, <code>.gltf</code> (with its <code>.bin</code>), <code>.obj</code>, <code>.ply</code> and <code>.stl</code>
 (binary or ASCII, through <code>import_stl</code> with its defaults: corners welded
 within 1e-5, axes kept) are read.</li>
 <li>A command that needs <code>"object"</code> and leaves it out gets <code>--object NAME</code>, or
-the session's only object if there is exactly one. (Asked from the API's
+the session's only object if there is exactly one (empties, cameras and
+lights beside the only mesh do not count). (Asked from the API's
 deserializer, so this works for new ops too.)</li>
 <li><code>-o out.glb</code> writes every object after the batch (<code>export_glb</code> with its
-defaults: <code>normals</code> <code>auto</code>, hard edges above 30 degrees) and adds
+defaults: <code>normals</code> <code>object</code>, each object's own shading) and adds
 <code>glb_path</code>, <code>glb_bytes</code>, <code>triangles</code>, <code>vertices</code> (glTF vertices, split at
 hard edges and UV seams) and <code>bbox</code> to the reply. <code>-o out.obj</code> writes OBJ,
 which keeps quads (no skins or materials); <code>-o out.stl</code> writes binary STL
-(<code>export_stl</code> with its defaults: evaluated stacks, axes kept). Both report <code>out_path</code>,
+(<code>export_stl</code> with its defaults: evaluated stacks, axes kept);
+<code>-o out.ply</code> and <code>-o out.3mf</code> run <code>export_ply</code> / <code>export_3mf</code>. These report <code>out_path</code>,
 <code>out_bytes</code>, <code>triangles</code>, <code>vertices</code> and <code>bbox</code>. The GLB <code>bbox</code> is the
 evaluated modifier stacks (what the file holds); OBJ holds each object's
 own mesh (the cage, modifiers not written; stderr notes it), so its <code>bbox</code>
@@ -166,7 +172,9 @@ is the cages'.</li>
 <li><code>{"op":"export_glb","path":"out/x.glb"}</code> writes that file; the result has
 <code>glb_path</code>, <code>glb_bytes</code> and the export's <code>stats</code>. An <code>export_glb</code> without <code>path</code> has its base64
 elided unless <code>--keep-base64</code>. <code>export_stl</code> with a <code>path</code> works the same
-way, reporting <code>stl_path</code> and <code>stl_bytes</code>.</li>
+way, reporting <code>stl_path</code> and <code>stl_bytes</code>, and so do <code>export_obj</code> (its
+<code>.mtl</code> goes beside it, as <code>mtl_path</code>), <code>export_ply</code> and <code>export_3mf</code>
+(<code>file_path</code>, <code>file_bytes</code>).</li>
 <li><code>{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}</code> reads the
 font file and sends its bytes as <code>data</code>, so <code>create_text</code> can use
 <code>"font":"sign"</code> (a session file logs the bytes, so replays need no file).</li>
@@ -230,8 +238,33 @@ The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
 <code>undo</code> works across calls. <code>query</code> and <code>export_glb</code> are not logged. To
 check a whole build in one call, <code>{"op":"query","objects":"*","include":["volume","closed"]}</code>
-returns a row per object (see "query" in <code>docs/command-api.md</code>).
-Loading replays the whole log; that is fast for props (milliseconds for a
+returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
+<p><strong>Older files open.</strong> Every session file that meshforge 0.6.0 could save opens
+in later versions, with the same objects, faces, ids, bounds, materials and
+animations (since 0.7.0; <code>tests/sessions_060.rs</code> checks files that 0.6.0
+wrote). So does every file 0.7.0 could save (<code>tests/sessions_070.rs</code>). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+later version changed what a command does or refuses, the commands 0.6.0 logged
+replay by its rules: an object's transform keys and skeleton stay where they are when it is
+moved, stretched or deleted, an <code>asset</code> is the prop 0.6.0 built, <code>dissolve</code> and
+<code>limited_dissolve</code> treat open borders as they did, and <code>import_gltf</code> is flat.
+(<code>bisect</code> is the exception: it follows today's rules, which close some cuts
+that 0.6.0 left open and leave open some caps that overlapped. If a file went
+on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
+add follow today's rules. The file's <code>log_060</code> says how many commands at the
+start of the log are old ones; a file without it was written by 0.6.0 or older,
+or by a development build before 0.7.0. <code>log_070</code> says the same of 0.7.0, whose
+<code>import_gltf</code> mixed up the names of nodes that share a mesh: its commands keep
+the names they gave, so that later ones find their objects. An <code>animal</code> of
+those files keeps its look too: one logged without a <code>version</code> is version 1 there,
+the same animal to the bit, and a new one is logged with its <code>version</code>. A session
+you go on with keeps each command's own rules.</p>
+<p>A file without <code>log_070</code> is format 1, and all its commands count as 0.7.0's or
+older. The other way round is not promised: an older meshforge may not open a
+file that a newer one saved. A file becomes format 2 with the first command it
+logs since 0.8.0, and 0.7.0 refuses it from then on, also after <code>undo</code> (which
+is logged too): "session format version 2, this meshforge reads 1". Keep a
+copy of a file you still need in 0.7.0. Queries leave it format 1.</p>
+<p>Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a <code>Session</code> (objects, selections and the
 undo stack); the format's <code>version</code> field will mark the change.
@@ -242,7 +275,7 @@ stage counts (<code>stages</code>) and the <code>evaluated</code> counts (vertic
 triangles) next to the cage counts; <code>totals</code> adds <code>evaluated_faces</code> and
 <code>evaluated_triangles</code>. <code>--text</code> prints <code>modifiers: array -&gt; evaluated
 (exported) 40 verts, 30 faces (60 tris); the counts above are the cage</code>.</p>
-<pre><code>{"format":"meshforge-session","version":1,"meshforge":"0.1.0","max_faces":null,"max_total_faces":null,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
+<pre><code>{"format":"meshforge-session","version":2,"meshforge":"0.8.0","max_faces":null,"max_total_faces":null,"log_060":0,"log_070":0,"log":[{"op":"create_primitive","kind":"cube","name":"crate"}, ...]}</code></pre>
 <h3 id="preview-alias-render-preview">preview (alias: render-preview)</h3>
 <pre><code>meshforge preview &lt;file.mfs|file.glb|file.obj&gt; -o OUT.png [--views front,side,top,iso]
                   [--size 512] [--wireframe] [--shading object|auto|flat|smooth|keep [--angle-deg N]]
@@ -261,14 +294,14 @@ cue, view-relative lighting; everything below describes it.
 a thumbnail): no hatch (back faces are drawn in their material colour, lit
 from the side the camera sees), a key light from the upper left, a fill
 from the camera and a sky/ground hemisphere ambient (a face turned towards
-the camera never reads black), material base colours, 2×2 supersampling,
+the camera never reads black), every material map (below), 2×2 supersampling,
 no depth cue. Its JSON reply has the same fields, <code>"style":"beauty"</code> and
 <code>"depth_cue":false</code>; <code>apply --preview OUT.png --style beauty</code> renders the
 same way. Back faces are still counted
 (<code>back_faces_visible</code>, ...) the same way, only not drawn. Use the debug
 style to find inside-out faces; a beauty sheet hides them. <strong>Transparency:</strong>
-the beauty style blends faces whose material alpha is below 1 (glass at
-0.3) over what is behind them, back to front after every opaque face, so
+the beauty style blends faces whose alpha is below 1 (glass at 0.3, or a
+<code>blend</code> material's texture) over what is behind them, back to front after every opaque face, so
 a candle shows through a lantern's panes; they hide nothing, so back faces
 behind them still count. The see-through faces' own back faces are not
 counted in beauty (flipped glass would read as normal glass there); the
@@ -280,15 +313,27 @@ Y green, Z blue), tiled into one PNG (2×2 for four views). Views: <code>front</
 (camera on +Z), <code>back</code>, <code>side</code>/<code>right</code> (+X), <code>left</code>, <code>iso</code>/<code>three-quarter</code>,
 <code>top</code> (+Y), <code>bottom</code>. Faces are drawn in their <strong>material colour</strong>
 (<code>set_material</code> base colour, times the lighting); faces without a material
-stay grey. A <strong>depth cue</strong> keeps stacked parts apart in the flat views
+stay grey. <strong>Textures</strong> (since 0.6.0) are drawn in both styles, as a game would: the base
+colour map (UV set, <code>KHR_texture_transform</code>, repeat / clamp / mirror,
+nearest or smooth) times the material's colour and the vertex colours, with
+mipmaps and up to 8× anisotropic filtering, so a tiling texture does not
+shimmer when small. <code>mask</code> materials are cut out at <code>alpha_cutoff</code>; <code>blend</code>
+ones are see-through in beauty and cut out at half their alpha in debug.
+Beauty adds the normal, roughness/metallic, occlusion and emissive maps.
+PNG, JPEG and WebP are read. A texture that cannot be drawn (damaged, KTX2,
+outside the file, or the object has no such UV set) is listed in the reply's
+<code>warnings</code> and on stderr, and the faces keep the plain material colour.
+<code>--no-materials</code>, <code>--weights</code> and the selection highlight draw without
+textures. A <strong>depth cue</strong> keeps stacked parts apart in the flat views
 (top, front, ...): faces farther from the camera fade toward the
 background, and a dark outline is drawn where the depth jumps (a lid seen
 from above on a larger crate); a surface that is merely steep (a roof
 slope or a seat seen at a grazing angle) is continuous, so it is not
 outlined. <code>--no-depth-cue</code> turns it off.
 <strong>Back faces are hatched magenta and black</strong>, on any material: the
-diagonal stripes cannot come from a material (materials are flat colours),
-so an inside-out part reads even when it is painted red. They mean flipped
+diagonal stripes read as an inside-out part even when it is painted red.
+The back of a <code>double_sided</code> material (a leaf card) is drawn as it is, and
+not counted. They mean flipped
 normals (an inward extrusion's walls, a mirrored part), or open geometry
 seen from inside. A back face lying exactly on a front face wins the tie,
 so it shows as clean stripes, not flicker; on a silhouette edge (where a
@@ -362,6 +407,348 @@ inner edges faint, and faces with mirrored UVs red. UVs are drawn as stored
 lists the charts per object: <code>"uv":"uv0","objects":[{"object":"crate","layer":"uv0","charts":4}]</code>.
 An object without the layer fails with <code>no_uv_layer</code> and a <code>uv_unwrap</code>
 hint.</p>
+<h3 id="make">make</h3>
+<pre><code>meshforge make RECIPE -o DIR        # RECIPE: a .json file, inline JSON, or - (stdin)
+meshforge make - -o DIR --agent     # for a tool that passes on an AI agent's recipes</code></pre>
+<p>(since 0.6.0) One recipe in, one finished model out. The recipe is a kind of the <code>asset</code>
+command with its fields, <code>{"kind":"tree","seed":7,"size":[3,4,3]}</code>; <code>car</code>
+or <code>vehicle</code>, with the fields of the <code>vehicle</code> command, <code>{"kind":"car","color":"blue"}</code>; <code>dog</code>, <code>cat</code>, <code>fox</code>,
+or <code>animal</code> with a <code>species</code>, with the fields of the <code>animal</code> command,
+<code>{"kind":"dog","leg_length":0.3}</code> (cars and animals since 0.7.0, <code>cat</code> and <code>fox</code> by name since 0.8.0); or any commands, <code>{"commands":[...]}</code>. All take three optional keys:</p>
+<ul>
+<li><code>name</code>: the file name (letters, digits, <code>-</code>, <code>_</code>; others become <code>_</code>).
+Default: the kind, or <code>model</code>. A name with no letter a-z or digit, or
+one that ends in <code>_far</code>, is refused. It also names the object of an
+<code>asset</code>; the objects of a <code>vehicle</code> keep their plain names (<code>body</code>,
+<code>wheel_front_left</code>, ...).</li>
+<li><code>budget</code>: <code>prop</code>, <code>vehicle</code>, <code>animal</code> (see <code>check</code>; default <code>prop</code>, for a
+car or an animal by <code>kind</code> its own), or limits of your
+own: <code>{"triangles":800,"bytes":200000,"texture":512,"materials":1}</code>. A car
+and a dog in one model need about <code>{"triangles":20000,"bytes":4000000}</code>.</li>
+<li><code>seed</code>: given to every command that takes one.</li>
+</ul>
+<p>A recipe names no file: <code>load_image</code> and <code>load_font</code> take base64 <code>data</code> only
+(<code>path</code> and <code>uri</code> are refused, code <code>file_access</code>, and so is an imported
+file whose images are outside it), and an <code>export_*</code> command is refused
+with the same code (<code>failed_index</code> says which; 0.6.0 skipped it): <code>make</code>
+writes the model itself. The only files written are those below. This
+is not a sandbox: to run recipes written by strangers, also run <code>make</code> as a
+user, or in a container, that can reach nothing it should not.</p>
+<p>Its work is limited. Over any of these it exits 1 (code <code>too_much_work</code>, or
+<code>budget_exceeded</code> for faces) with a hint, and writes nothing:</p>
+<div class="table"><table>
+<thead><tr><th>what</th><th>at most</th></tr></thead>
+<tbody>
+<tr><td>faces</td><td>200,000 per object, 400,000 in all, every linked copy and instance counted (<code>set_limits</code> is refused)</td></tr>
+<tr><td>images it makes (<code>generate_texture</code>, <code>bake_*</code>, <code>hair_fur</code>, <code>hair_cards</code>, an <code>animal</code>'s coat, a <code>vehicle</code>'s paint)</td><td>33,554,432 pixels in all: two of 4096 x 4096. With <code>--agent</code> 2048 x 2048 each, and 16,777,216 pixels in all: sixteen of 1024 x 1024</td></tr>
+<tr><td>all images of the model</td><td>100,663,296 pixels in all</td></tr>
+<tr><td><code>bake_*</code></td><td>134,217,728 samples in all: a 1024 image at 128 each (a lightmap: times 1 + <code>bounces</code>, and times its objects)</td></tr>
+<tr><td>time</td><td>60 seconds; <code>--max-seconds N</code> changes it (once the files are written and fixes are being tried: exit 3, files kept)</td></tr>
+<tr><td>memory</td><td>2 GB resident, 900 MB with <code>--agent</code> (measured on Linux only)</td></tr>
+</tbody></table></div>
+<p>An error's <code>message</code> and <code>hint</code> speak of what a recipe can change: fewer or
+simpler parts, fewer segments, smaller images, two recipes instead of one.
+They do not name <code>set_limits</code> or an option of the command line, except in
+the error for a recipe that has a <code>set_limits</code>. The list of ops in the error
+for an unknown one leaves out those a recipe cannot use.</p>
+<p><code>--agent</code> is for a tool that runs <code>make</code> for an AI agent. The files, the
+exit codes and the keys of the result are the same. What differs:</p>
+<ul>
+<li><code>budget</code> is a name (<code>prop</code>, <code>vehicle</code>, <code>animal</code>); limits as an object are
+refused (code <code>recipe</code>, <code>field</code> <code>budget</code>), and no <code>fix</code> suggests them.</li>
+<li>Images are smaller (see the table), so that what is allowed fits into the
+memory limit; a texture <code>recipe</code> with very many fields is refused at a
+big size.</li>
+<li>No bytes of files in the recipe: <code>load_image</code>, <code>load_font</code>, every
+<code>import_*</code> and any <code>data:...;base64,...</code> text are refused (code
+<code>raw_data</code>, with the <code>field</code>). <code>generate_texture</code> makes images, and
+<code>create_text</code> has a font of its own.</li>
+<li>The memory limit is 900 MB, so that a tool that ends processes at 1 GB
+gets the reason (code <code>too_much_work</code>) instead of a dead process. It is
+measured every few milliseconds, so the peak can be somewhat higher.</li>
+<li>If the system refuses memory before that (<code>ulimit -v</code>, on Unix), the reply
+is an error of the same kind instead of an abort. The work has a stack of
+8 MB of its own, so that this holds for the stack too. Most other aborts
+(a full stack, no memory for a thread, a bug) are answered on Unix as well,
+with the code <code>internal</code> instead of <code>too_much_work</code>. An abort before the
+recipe is read, or while the reply is being written, can still end without
+a whole reply: a tool should treat that as a failure too. Address space
+(<code>VmPeak</code>) is more than memory in use: see that such a limit leaves room.</li>
+<li>Hints do not refer to <code>meshforge ops</code>, which the agent cannot run.</li>
+</ul>
+<p>Give the recipe on stdin or in a file the tool wrote, not as an argument:
+an argument that is not JSON is taken for a file name.</p>
+<p><code>make</code> has not been checked in the WebAssembly (WASI) build of the CLI, the
+one <code>npx meshforge</code> runs. It starts a thread, so it probably does not work
+there: use a native binary.</p>
+<p>It writes <code>NAME.glb</code>; <code>NAME_far.glb</code>, the same model with at most a quarter
+of the triangles, or 300 when a quarter is less; <code>NAME.png</code>, four textured views; and <code>NAME.json</code>, the result, which
+is also printed.</p>
+<p>A model with one animal in it also gets <code>creature.json</code>: joint roles, clips,
+height, walk speed (null when the recipe deleted, changed or replaced the walk), materials,
+texture size, and the triangles and bytes of both GLBs. With a car or other
+parts in the recipe, triangles, bytes, materials and texture size are those
+of the whole file; height, joints and clips are the animal's. Height and
+walk speed follow the animal when it is scaled as a whole, but not when its
+vertices are scaled by hand. The result's
+<code>creature</code> holds the same. The file name is always <code>creature.json</code>, so give
+each animal a folder of its own; no model can be named <code>creature</code>. With several animals in one model there is
+none, and a warning says so. A <code>creature.json</code> left by an earlier animal of
+the same <code>name</code> is not deleted when something else takes its place: a
+warning names it.</p>
+<p>The far version of most kinds is built simply (<code>"far":true</code> of <code>asset</code> and
+<code>vehicle</code>; a recipe with <code>far</code> is refused, as <code>make</code> writes both),
+an <code>animal</code> brings its own (also when the recipe goes on to move it as a
+whole or delete a clip),
+that of the other kinds and of commands is the model simplified: UVs,
+materials and skin are kept, and the same checks of shape pass; there parts
+touch when they are within 1% of the model's size, and a part or the model
+may be moved by up to 2% of it to touch or to stand on the ground (the size
+is the diagonal of the bounding box). A check that the model itself fails is
+not repaired in the far version, so the two keep matching.
+A model simplified this way keeps its nodes: every object, empty, camera and
+light has the same name, parent, place and animation in both files, so a
+wheel turns about the same point. Objects that share a mesh share the
+simpler one. The mesh of a <code>scatter</code> set whose source is not in the file is
+not simplified.</p>
+<p>Each failed check's <code>fix</code> says what is wrong. When it also gives commands
+or a field to change, <code>make</code> has built that, the check passes with it and no other check
+gets worse: commands to add (<code>Run {...} then {...}</code>); for a kind, the field to
+change (<code>lower "panels" to 23 or fewer</code>) or, when no field helps, a whole
+recipe to send instead, the same model as <code>commands</code> with the repair added.
+It is words only when nothing <code>make</code> tried works, when it would take more
+than 12 commands, when no field of the kind can lower what is over its
+limit (nothing is tried then), for an <code>animal</code> over its budget (its triangles and
+texture have one size: raise the budget, or send the recipe it gives for a
+simpler one), when simplifying would visibly bend the shapes, or when
+new UVs would move an image that is already on the object. Fixes are tried
+after the files are written, for at most 20 seconds. If a trial fails
+or goes over a limit above, the files stay, the exit code is still 3 and
+the fixes are words.</p>
+<p>Every kind passes every check as it comes. (For <code>vehicle</code> our tests cover its
+smallest and largest <code>length</code> and all ends of its other sliders together.) For the <code>asset</code> kinds our tests
+also change one thing at a time: each field to both ends of its range and halfway, each side to
+half and double, and all sides to 1 cm up to 10 km. These fail:</p>
+<ul>
+<li>a fence of more than 23 <code>panels</code>, a potion bottle of more than 97
+<code>segments</code> and a shield of more than 122: over the triangle budget;</li>
+<li>a tree made into a cube of 1 km or more: its far version loses its shape
+when simplified.</li>
+</ul>
+<p>A few pairs of extremes fail too, such as a house of 2 floors and 8
+<code>windows</code> a side, or a barrel of 8 <code>hoops</code> and 67 <code>segments</code>; the fix then
+names a value that passes.</p>
+<div class="table"><table>
+<thead><tr><th>exit</th><th>meaning</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>made, and every check passed</td></tr>
+<tr><td>3</td><td>made, all four files written, but a check failed (<code>failed</code>; each has a <code>fix</code>). A far version over its target counts.</td></tr>
+<tr><td>1</td><td>the recipe or one of its commands is wrong: <code>{"ok":false,"error":{...}}</code>, nothing written</td></tr>
+<tr><td>2</td><td>usage error, nothing written</td></tr>
+</tbody></table></div>
+<h3 id="check">check</h3>
+<pre><code>meshforge check FILE [--budget prop|vehicle|animal] [--max-triangles N] [--max-bytes N]
+                [--max-texture N] [--max-materials N] [--text]
+meshforge check --schema            # JSON Schema of the result</code></pre>
+<p>(since 0.6.0) Is the model ready for a game? Takes what <code>info</code> takes. Exit 0: every check
+passed; 3: one failed; 1: the file cannot be read; 2: usage error.</p>
+<p><code>check</code> has no time limit yet (<code>make</code> has): a file built to be slow can keep
+it busy for a long time. Do not run it unattended on files from strangers
+without a time and memory limit of your own around it. Linked copies and
+instances count, and are checked, one by one; a model that draws more than
+20,000,000 faces with them is refused (<code>too_much_work</code>).</p>
+<div class="table"><table>
+<thead><tr><th>budget</th><th>triangles</th><th>bytes</th><th>texture side</th><th>materials</th></tr></thead>
+<tbody>
+<tr><td><code>prop</code> (default)</td><td>5,000</td><td>1,000,000</td><td>1,024</td><td>any</td></tr>
+<tr><td><code>vehicle</code></td><td>10,000</td><td>2,000,000</td><td>1,024</td><td>any</td></tr>
+<tr><td><code>animal</code></td><td>10,000</td><td>2,000,000</td><td>1,024</td><td>1</td></tr>
+</tbody></table></div>
+<div class="table"><table>
+<thead><tr><th>check</th><th>fails when</th></tr></thead>
+<tbody>
+<tr><td><code>triangles</code>, <code>file_size</code>, <code>texture_size</code>, <code>material_count</code></td><td>over the limit</td></tr>
+<tr><td><code>textures_readable</code></td><td>an image is damaged or outside the file</td></tr>
+<tr><td><code>uvs</code></td><td>more than 1% of the surface has no UVs, or squashed ones (<code>value</code> is the share)</td></tr>
+<tr><td><code>materials</code></td><td>triangles without a material</td></tr>
+<tr><td><code>floating</code></td><td>parts that touch nothing which stands, directly or through others. Parts that touch or overlap pass, in one object or several.</td></tr>
+<tr><td><code>ground</code></td><td>the lowest point is not at y = 0 (within 0.5% of the model's size, at least 5 mm)</td></tr>
+<tr><td><code>open_surfaces</code></td><td>parts with holes; double-sided, <code>mask</code> and <code>blend</code> materials may be open</td></tr>
+<tr><td><code>inside_out</code></td><td>closed parts whose faces point inwards</td></tr>
+<tr><td><code>finite</code></td><td>positions, normals or UVs that are NaN or infinite</td></tr>
+<tr><td><code>skin_weights</code>, <code>skin_influences</code></td><td>skinned vertices whose weights do not sum to 1, or with more than 4 joints</td></tr>
+<tr><td><code>far_triangles</code></td><td><code>make</code> only: the far version has more triangles than its target, or fails a check of shape that the model passes</td></tr>
+</tbody></table></div>
+<p>The result of <code>check</code> and <code>make</code> has one shape; every key is always there
+(<code>null</code> when it does not apply), and <code>schema_version</code> changes if a key ever
+does:</p>
+<p>&lt;!-- check-schema --&gt;</p>
+<pre><code>{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "meshforge check / make result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "name", "budget", "triangles", "bytes", "far", "failed", "checks", "warnings", "creature", "files"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "ok": {"type": "boolean", "description": "Every check passed (exit 0); false: exit 3."},
+    "name": {"type": "string"},
+    "budget": {"enum": ["prop", "vehicle", "animal", "custom"], "description": "custom: a limit was given by hand."},
+    "triangles": {"type": "integer"},
+    "bytes": {"type": "integer", "description": "Size of the .glb (or of what a .mfs would export)."},
+    "far": {
+      "type": ["object", "null"],
+      "description": "make: the far version. null for check.",
+      "additionalProperties": false,
+      "required": ["triangles", "target", "bytes"],
+      "properties": {
+        "triangles": {"type": "integer"},
+        "target": {"type": "integer"},
+        "bytes": {"type": "integer"}
+      }
+    },
+    "failed": {"type": "array", "items": {"type": "string"}, "description": "Ids of the failed checks."},
+    "checks": {
+      "type": "array",
+      "description": "Always the same ids, in this order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "ok", "value", "limit", "fix"],
+        "properties": {
+          "id": {"enum": ["triangles", "file_size", "texture_size", "textures_readable", "uvs", "materials", "material_count", "floating", "ground", "open_surfaces", "inside_out", "finite", "skin_weights", "skin_influences", "far_triangles"]},
+          "ok": {"type": "boolean"},
+          "value": {"type": ["number", "null"], "description": "Measured; null: does not apply to this model (then ok is true)."},
+          "limit": {"type": ["number", "null"], "description": "Largest value that passes (ground: largest distance from y = 0); null: no limit."},
+          "fix": {"type": ["string", "null"], "description": "What to do, when it failed."}
+        }
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "creature": {
+      "type": ["object", "null"],
+      "description": "make: for a model with one animal, what creature.json holds. Else null.",
+      "additionalProperties": false,
+      "required": ["file", "bytes", "roles_version", "species", "spec_version", "seed", "roles", "triangles", "materials", "texture_px", "height_m", "clips", "walk_speed_mps", "far", "sources"],
+      "properties": {
+        "file": {"type": "string", "description": "The .glb it is about, in the same folder."},
+        "bytes": {"type": "integer"},
+        "roles_version": {"type": "string"},
+        "species": {"type": "string"},
+        "spec_version": {"type": "integer"},
+        "seed": {"type": "integer"},
+        "roles": {"type": "object", "description": "Joint role to node name, e.g. \"ankle.L\": \"ankle.L\"."},
+        "triangles": {"type": "integer"},
+        "materials": {"type": "integer"},
+        "texture_px": {"type": ["integer", "null"], "description": "Longest side of the largest image; null: no image."},
+        "height_m": {"type": "number", "description": "At the withers."},
+        "clips": {"type": "array", "items": {"type": "string"}, "description": "The clips in the file that move its skeleton, as the file names them."},
+        "walk_speed_mps": {"type": ["number", "null"], "description": "Move it at this speed and its feet do not slide; null: its walk clip is gone, or no longer the one it was made with."},
+        "far": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "triangles", "bytes"],
+          "properties": {
+            "file": {"type": "string"},
+            "triangles": {"type": "integer"},
+            "bytes": {"type": "integer"}
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["what", "from", "licence"],
+            "properties": {
+              "what": {"type": "string"},
+              "from": {"type": "string"},
+              "licence": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "type": ["object", "null"],
+      "description": "make: what was written. null for check.",
+      "additionalProperties": false,
+      "required": ["glb", "far_glb", "png", "json", "creature"],
+      "properties": {
+        "glb": {"type": "string"},
+        "far_glb": {"type": "string"},
+        "png": {"type": "string"},
+        "json": {"type": "string"},
+        "creature": {"type": ["string", "null"], "description": "creature.json, for an animal; else null."}
+      }
+    }
+  }
+}</code></pre>
+<p>A pass, <code>meshforge make '{"kind":"barrel"}' -o out</code>:</p>
+<p>&lt;!-- make-pass --&gt;</p>
+<pre><code>{
+  "schema_version": 2,
+  "ok": true,
+  "name": "barrel",
+  "budget": "prop",
+  "triangles": 3288,
+  "bytes": 273992,
+  "far": {"triangles": 796, "target": 822, "bytes": 134804},
+  "failed": [],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 3288, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 273992, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 512, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0062, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 796, "limit": 822, "fix": null}
+  ],
+  "warnings": [],
+  "creature": null,
+  "files": {"glb": "out/barrel.glb", "far_glb": "out/barrel_far.glb", "png": "out/barrel.png", "json": "out/barrel.json", "creature": null}
+}</code></pre>
+<p>A fail (exit 3), a lamp post with a moth in the air beside it,
+<code>meshforge make '{"name":"lamp","commands":[{"op":"asset","kind":"lamp_post","name":"lamp"},{"op":"create_primitive","kind":"uv_sphere","name":"moth","radius":0.03,"center":[0.5,2.6,0]}]}' -o out</code>:</p>
+<p>&lt;!-- make-fail --&gt;</p>
+<pre><code>{
+  "schema_version": 2,
+  "ok": false,
+  "name": "lamp",
+  "budget": "prop",
+  "triangles": 1668,
+  "bytes": 147320,
+  "far": {"triangles": 416, "target": 417, "bytes": 89992},
+  "failed": ["materials", "floating"],
+  "checks": [
+    {"id": "triangles", "ok": true, "value": 1668, "limit": 5000, "fix": null},
+    {"id": "file_size", "ok": true, "value": 147320, "limit": 1000000, "fix": null},
+    {"id": "texture_size", "ok": true, "value": 256, "limit": 1024, "fix": null},
+    {"id": "textures_readable", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "uvs", "ok": true, "value": 0.0, "limit": 0.01, "fix": null},
+    {"id": "materials", "ok": false, "value": 224, "limit": 0, "fix": "triangles without a material (in moth): give them one. Run {\"op\":\"set_material\",\"object\":\"moth\",\"name\":\"paint\",\"color\":[0.5,0.3,0.15],\"target\":\"object\"}"},
+    {"id": "material_count", "ok": true, "value": 2, "limit": null, "fix": null},
+    {"id": "floating", "ok": false, "value": 1, "limit": 0, "fix": "nothing holds these up: 'moth': a part of 224 triangles, 0.06 x 0.06 x 0.06 m, centred at [0.5,2.6,0.0]. Move each until it touches, or connect it. Run {\"op\":\"transform\",\"object\":\"moth\",\"target\":\"object\",\"translate\":[-0.3121,0.0975,0.0]}"},
+    {"id": "ground", "ok": true, "value": 0.0, "limit": 0.0157, "fix": null},
+    {"id": "open_surfaces", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "inside_out", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "finite", "ok": true, "value": 0, "limit": 0, "fix": null},
+    {"id": "skin_weights", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "skin_influences", "ok": true, "value": null, "limit": null, "fix": null},
+    {"id": "far_triangles", "ok": true, "value": 416, "limit": 417, "fix": null}
+  ],
+  "warnings": [],
+  "creature": null,
+  "files": {"glb": "out/lamp.glb", "far_glb": "out/lamp_far.glb", "png": "out/lamp.png", "json": "out/lamp.json", "creature": null}
+}</code></pre>
 <h3 id="ops-alias-commands">ops (alias: commands)</h3>
 <p>Shows the commands of the API, generated from the core's schema
 (<code>meshforge::command::schema::ops_schema()</code>), which its tests check against
@@ -584,7 +971,8 @@ directly; the same work is also available as JSON commands
 do not fault their arrays in again; a long session stays near its peak
 resident memory. Since 0.5.0: <code>MESHFORGE_MALLOC_RETAIN=0</code> keeps glibc's defaults;
 <code>MESHFORGE_REPORT_RSS=1</code> prints <code>rss_end_kib</code> and <code>rss_peak_kib</code> on stderr
-at exit. See bench-blender/README.md "Allocator".</li>
+at exit (not for <code>make --agent</code>, which ends right after its reply). See
+bench-blender/README.md "Allocator".</li>
 <li>Units are metres, Y is up, the front of a model faces +Z.</li>
 </ul>
 </main>

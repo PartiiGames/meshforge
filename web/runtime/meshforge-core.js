@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The release this file ships in ("0.5.0"); scripts/partii-release.sh
+// The release this file ships in ("0.7.0"); scripts/partii-release.sh
 // writes it into the release copy. null in the source tree.
 const RELEASE = null;
 
@@ -83,6 +83,24 @@ const bytesOf = (x, what) => {
   throw new MeshforgeError({ code: 'invalid_argument', field: what, message: `${what} must be a Uint8Array or ArrayBuffer of glb bytes` });
 };
 
+/**
+ * Fills in the image bytes `data` came without from `files` (key -> bytes),
+ * keeps its new ones there and drops those the session no longer holds.
+ * `asked`: the files as they were when `data` was asked for (a worker's
+ * reply may arrive after a later one has dropped them).
+ */
+const withFiles = (data, files, asked = files) => {
+  const { liveImages, ...out } = data;
+  for (const im of out.images) if (im.bytes) files.set(im.key, im.bytes);
+  for (const im of out.images) im.bytes ??= files.get(im.key) ?? asked.get(im.key) ?? null;
+  const live = new Set(liveImages);
+  for (const k of files.keys()) if (!live.has(k)) files.delete(k);
+  return out;
+};
+
+/** Keys of the files still there (not ones a caller transferred away). */
+const held = (files) => [...files.keys()].filter((k) => files.get(k).length);
+
 const glbReply = (r) => {
   const rep = JSON.parse(r.report_json());
   rep.glb = rep.ok ? r.glb() : null;
@@ -148,6 +166,9 @@ export function createApi(glue, cfg) {
   }
 
   class Session {
+    /** Image files JS has a copy of: content key -> bytes. */
+    _files = new Map();
+
     constructor(opts = {}) {
       needInit();
       if (!glue.Session) {
@@ -200,9 +221,14 @@ export function createApi(glue, cfg) {
      * them). Normals as export_glb: "object" (default: the object's own
      * shading, auto smooth at angleDeg without it), "auto" (hard edges over
      * angleDeg), "flat", "smooth", "keep". Throws MeshforgeError `unknown_object` if
-     * the object does not exist.
+     * the object does not exist. Image files are copied out of wasm once
+     * and shared by every later call.
      */
-    meshData(name, { normals = 'object', angleDeg = 30, cage = false } = {}) {
+    meshData(name, opts) {
+      return withFiles(this._meshData(name, opts, held(this._files)), this._files);
+    }
+    /** meshData with image bytes only for keys not in `have` (the worker sends these over). */
+    _meshData(name, { normals = 'object', angleDeg = 30, cage = false } = {}, have = []) {
       const s = this._s;
       let d;
       try {
@@ -220,20 +246,34 @@ export function createApi(glue, cfg) {
           hint: available.length ? `objects in this session: ${available.join(', ')} (s.objects() lists them)` : 'the session is empty: create an object first, e.g. {"op":"create_primitive","kind":"cube","name":"box"}',
         });
       }
-      const g = d.groups();
-      const groups = [];
-      for (let i = 0; i < g.length; i += 3) groups.push({ start: g[i], count: g[i + 1], material: g[i + 2] });
-      const out = {
-        positions: d.positions(),
-        normals: d.normals(),
-        uvs: d.uvs() ?? null,
-        indices: d.indices(),
-        triFaces: d.tri_faces(),
-        groups,
-        materials: JSON.parse(d.materials_json()),
-      };
-      d.free();
-      return out;
+      try {
+        const g = d.groups();
+        const groups = [];
+        for (let i = 0; i < g.length; i += 3) groups.push({ start: g[i], count: g[i + 1], material: g[i + 2] });
+        const out = {
+          positions: d.positions(),
+          normals: d.normals(),
+          uvs: d.uvs() ?? null,
+          extraUvs: Array.from({ length: Math.max(0, d.uv_sets() - 1) }, (_, i) => d.uv_set(i + 1)),
+          colors: d.colors() ?? null,
+          tangents: d.tangents() ?? null,
+          indices: d.indices(),
+          triFaces: d.tri_faces(),
+          groups,
+          materials: JSON.parse(d.materials_json()),
+          textures: JSON.parse(d.textures_json()),
+          images: JSON.parse(d.images_json()),
+        };
+        const sent = new Set(have);
+        out.images.forEach((im, i) => {
+          im.bytes = sent.has(im.key) ? null : (d.image_bytes(i) ?? null);
+          sent.add(im.key);
+        });
+        out.liveImages = s.image_keys();
+        return out;
+      } finally {
+        d.free();
+      }
     }
     /** Binary glTF of the named objects (default: every object not hidden with set_visibility; includeHidden: true adds hidden ones). Throws MeshforgeError on failure. */
     exportGlb(names, { normals, angleDeg, applyModifiers, includeHidden } = {}) {
@@ -251,6 +291,7 @@ export function createApi(glue, cfg) {
     free() {
       this._ws?.free();
       this._ws = null;
+      this._files.clear();
     }
   }
 
@@ -316,23 +357,328 @@ export function createApi(glue, cfg) {
     schema,
     memoryBytes,
     toThree,
+    texturesReady,
     worker: (opts) => startWorker(cfg, opts),
     createWorker: (opts) => startWorker(cfg, opts),
     get info() {
       return info;
     },
-    /** The release version ("0.5.0"), known before init(). */
+    /** The release version ("0.7.0"), known before init(). */
     version: RELEASE,
     MeshforgeError,
   };
 }
 
+// ---------------------------------------------------------------------------
+// three.js: materials and textures as three's GLTFLoader makes them from the
+// exported glb.
+
+const NEEDS = [
+  'Texture', 'Source', 'Vector2', 'SRGBColorSpace', 'RepeatWrapping', 'ClampToEdgeWrapping', 'MirroredRepeatWrapping', 'NearestFilter', 'LinearFilter',
+  'NearestMipmapNearestFilter', 'LinearMipmapNearestFilter', 'NearestMipmapLinearFilter', 'LinearMipmapLinearFilter',
+];
+/** Why there are no textures here (then materials are plain, as in 0.6.0), or null. */
+const noTextures = (THREE) => {
+  const missing = NEEDS.filter((k) => THREE[k] === undefined);
+  if (missing.length) return `the THREE you passed has no ${missing.join(', ')}`;
+  return typeof createImageBitmap === 'function' || typeof Image === 'function' ? null : 'images cannot be decoded here (no createImageBitmap)';
+};
+
+/** Decodes an image file as GLTFLoader does: no premultiplied alpha, no colour profile. */
+async function decodeImage({ bytes, uri, mimeType }) {
+  let blob;
+  if (bytes) blob = new Blob([bytes], { type: mimeType ?? '' });
+  else {
+    const r = await fetch(uri);
+    if (!r.ok) throw new Error(`${uri}: HTTP ${r.status}`);
+    blob = await r.blob();
+  }
+  try {
+    return await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  } catch (e) {
+    // Older Safari and Firefox lack it, or its options.
+    if (typeof Image !== 'function') throw e;
+    const img = new Image();
+    img.src = URL.createObjectURL(blob);
+    try {
+      await img.decode();
+    } finally {
+      URL.revokeObjectURL(img.src);
+    }
+    return img;
+  }
+}
+
+/**
+ * The textures in use with one three.js namespace. Each image file is
+ * decoded once, each (file, sampler, transform, colour space) is one
+ * THREE.Texture shared by every material that wants it. A texture is
+ * disposed and forgotten when the last such material is disposed; one whose
+ * materials were dropped without dispose() is forgotten when it is
+ * collected (the cache holds textures weakly).
+ */
+class TextureCache {
+  constructor(THREE) {
+    this.THREE = THREE;
+    this.textures = new Map();
+    this.images = new Map();
+    this.collected = new FinalizationRegistry((entry) => this.drop(entry));
+  }
+
+  image(file) {
+    let im = this.images.get(file.key);
+    if (!im) {
+      im = { key: file.key, name: file.name, users: 0, source: null, error: null };
+      im.done = decodeImage(file).then(
+        (bitmap) => {
+          im.source = new this.THREE.Source(bitmap);
+          im.source.needsUpdate = true;
+        },
+        (e) => {
+          im.error = e;
+          console.warn(`meshforge: could not load the image "${file.name}" (${file.mimeType}): ${e?.message ?? e}`);
+        },
+      );
+      this.images.set(file.key, im);
+    }
+    return im;
+  }
+
+  /** One more user of the texture `info` (a glTF textureInfo) of `data` names. */
+  acquire(data, info, srgb) {
+    const { image, sampler } = data.textures[info.index];
+    const file = data.images[image];
+    const at = info.extensions?.KHR_texture_transform ?? {};
+    const channel = at.texCoord ?? info.texCoord ?? 0;
+    const s = sampler ?? {};
+    const key = JSON.stringify([file.key, srgb, s.magFilter, s.minFilter, s.wrapS, s.wrapT, channel, at.offset, at.rotation, at.scale]);
+    let entry = this.textures.get(key);
+    let texture = entry?.ref.deref();
+    if (!texture) {
+      if (entry) this.drop(entry);
+      texture = this.texture(s, channel, at, srgb);
+      texture.name = file.name;
+      entry = { key, users: 0, image: this.image(file), ref: new WeakRef(texture) };
+      entry.image.users++;
+      this.textures.set(key, entry);
+      this.collected.register(texture, entry, entry);
+    }
+    entry.users++;
+    return { entry, texture };
+  }
+
+  release(entry) {
+    if (--entry.users > 0) return;
+    entry.ref.deref()?.dispose();
+    this.drop(entry);
+  }
+
+  drop(entry) {
+    if (entry.dropped) return;
+    entry.dropped = true;
+    this.collected.unregister(entry);
+    if (this.textures.get(entry.key) === entry) this.textures.delete(entry.key);
+    if (--entry.image.users === 0) this.images.delete(entry.image.key);
+  }
+
+  texture(sampler, channel, at, srgb) {
+    const { THREE } = this;
+    const wrap = { 33071: THREE.ClampToEdgeWrapping, 33648: THREE.MirroredRepeatWrapping };
+    const filter = {
+      9728: THREE.NearestFilter,
+      9729: THREE.LinearFilter,
+      9984: THREE.NearestMipmapNearestFilter,
+      9985: THREE.LinearMipmapNearestFilter,
+      9986: THREE.NearestMipmapLinearFilter,
+      9987: THREE.LinearMipmapLinearFilter,
+    };
+    const t = new THREE.Texture();
+    t.flipY = false;
+    t.wrapS = wrap[sampler.wrapS] ?? THREE.RepeatWrapping;
+    t.wrapT = wrap[sampler.wrapT] ?? THREE.RepeatWrapping;
+    t.magFilter = filter[sampler.magFilter] ?? THREE.LinearFilter;
+    t.minFilter = filter[sampler.minFilter] ?? THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = t.minFilter !== THREE.NearestFilter && t.minFilter !== THREE.LinearFilter;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.channel = channel;
+    if (at.offset) t.offset.fromArray(at.offset);
+    if (at.rotation) t.rotation = at.rotation;
+    if (at.scale) t.repeat.fromArray(at.scale);
+    return t;
+  }
+}
+
+const caches = new WeakMap(); // THREE namespace -> TextureCache
+const cacheOf = (THREE) => caches.get(THREE) ?? caches.set(THREE, new TextureCache(THREE)).get(THREE);
+export { cacheOf as _textureCache };
+
+/** Factors of the material extensions three.js draws, as MeshPhysicalMaterial parameters. */
+const PHYSICAL = {
+  KHR_materials_anisotropy: (e) => ({ anisotropy: e.anisotropyStrength ?? 0, anisotropyRotation: e.anisotropyRotation ?? 0 }),
+  KHR_materials_clearcoat: (e) => ({ clearcoat: e.clearcoatFactor ?? 0, clearcoatRoughness: e.clearcoatRoughnessFactor ?? 0 }),
+  KHR_materials_dispersion: (e) => ({ dispersion: e.dispersion ?? 0 }),
+  KHR_materials_ior: (e) => ({ ior: e.ior ?? 1.5 }),
+  KHR_materials_iridescence: (e) => ({
+    iridescence: e.iridescenceFactor ?? 0,
+    iridescenceIOR: e.iridescenceIor ?? 1.3,
+    iridescenceThicknessRange: [e.iridescenceThicknessMinimum ?? 100, e.iridescenceThicknessMaximum ?? 400],
+  }),
+  KHR_materials_sheen: (e, linear) => ({ sheen: 1, sheenColor: linear(e.sheenColorFactor ?? [0, 0, 0]), sheenRoughness: e.sheenRoughnessFactor ?? 0 }),
+  KHR_materials_specular: (e, linear) => ({ specularIntensity: e.specularFactor ?? 1, specularColor: linear(e.specularColorFactor ?? [1, 1, 1]) }),
+  KHR_materials_transmission: (e) => ({ transmission: e.transmissionFactor ?? 0 }),
+  KHR_materials_volume: (e, linear) => ({
+    thickness: e.thicknessFactor ?? 0,
+    attenuationDistance: e.attenuationDistance || Infinity,
+    attenuationColor: linear(e.attenuationColor ?? [1, 1, 1]),
+  }),
+};
+
+/**
+ * One material of `data`, and a promise when its textures are still being
+ * decoded: they are set together once all are. Until then it shows the
+ * pictures of `old`, the material it replaces, or its plain colour, or
+ * nothing if the texture cuts it out or blends it.
+ */
+function makeMaterial(THREE, data, m, options, old) {
+  const override = { ...options };
+  const linear = (c) => new THREE.Color().setRGB(c[0], c[1], c[2], THREE.LinearSRGBColorSpace);
+  const { pbrMetallicRoughness: pbr = {}, extensions: ext = {}, ...g } = m.gltf ?? {};
+  const unlit = ext.KHR_materials_unlit && THREE.MeshBasicMaterial;
+  const mode = m.gltf ? (g.alphaMode ?? 'OPAQUE') : m.color[3] < 1 ? 'BLEND' : 'OPAQUE';
+  const p = { color: linear(m.color) };
+  if (m.color[3] < 1) p.opacity = m.color[3];
+  if (mode === 'BLEND') Object.assign(p, { transparent: true, depthWrite: false });
+  if (mode === 'MASK') p.alphaTest = g.alphaCutoff ?? 0.5;
+  if (g.doubleSided && THREE.DoubleSide !== undefined) p.side = THREE.DoubleSide;
+  if (data.colors) p.vertexColors = true;
+  const slots = [[['map'], pbr.baseColorTexture, true]];
+  let Material = THREE.MeshStandardMaterial;
+  if (unlit) {
+    Material = THREE.MeshBasicMaterial;
+  } else {
+    Object.assign(p, { metalness: m.metallic, roughness: m.roughness });
+    if (g.emissiveFactor) p.emissive = linear(g.emissiveFactor);
+    const strength = ext.KHR_materials_emissive_strength?.emissiveStrength;
+    if (strength !== undefined) p.emissiveIntensity = strength;
+    if (g.normalTexture && THREE.Vector2) {
+      // Without vertex tangents three.js derives them with v pointing up.
+      const k = g.normalTexture.scale ?? 1;
+      p.normalScale = new THREE.Vector2(k, data.tangents ? k : -k);
+    }
+    if (g.occlusionTexture) p.aoMapIntensity = g.occlusionTexture.strength ?? 1;
+    slots.push(
+      [['metalnessMap', 'roughnessMap'], pbr.metallicRoughnessTexture],
+      [['normalMap'], g.normalTexture],
+      [['aoMap'], g.occlusionTexture],
+      [['emissiveMap'], g.emissiveTexture, true],
+      [['anisotropyMap'], ext.KHR_materials_anisotropy?.anisotropyTexture],
+    );
+    for (const [name, e] of Object.entries(ext)) {
+      if (!PHYSICAL[name] || !THREE.MeshPhysicalMaterial) continue;
+      Material = THREE.MeshPhysicalMaterial;
+      Object.assign(p, PHYSICAL[name](e, linear));
+    }
+  }
+  Object.assign(p, override);
+  const mat = new Material(p);
+  mat.name = m.name;
+
+  // What the caller sets stays: a slot in `override` gets no texture.
+  const wanted = slots
+    .map(([props, info, srgb]) => ({ props: props.filter((k) => !(k in override)), info, srgb }))
+    .filter((s) => s.info && s.props.length);
+  const failed = (name, error) => ({ material: m.name, image: name, error });
+  if (!wanted.length) return { mat, state: { loaded: 0, failed: [] } };
+  const why = noTextures(THREE);
+  if (why) {
+    const error = fail('not_supported', why);
+    return { mat, state: { loaded: 0, failed: wanted.map((s) => failed(data.images[data.textures[s.info.index].image].name, error)) } };
+  }
+  const cache = cacheOf(THREE);
+  const uses = wanted.map((s) => ({ ...s, ...cache.acquire(data, s.info, s.srgb) }));
+  const borrowed = []; // textures of `old` shown meanwhile
+  const giveBack = () => {
+    for (const u of uses) u.from = null;
+    for (const e of borrowed.splice(0)) cache.release(e);
+  };
+  const release = () => {
+    mat.removeEventListener('dispose', release);
+    giveBack();
+    for (const u of uses) cache.release(u.entry);
+  };
+  mat.addEventListener('dispose', release);
+  // Puts `texture` on the material, unless the caller did so meanwhile.
+  const show = (u, texture) => {
+    for (const k of u.props) if (!mat[k] || mat[k] === u.shown) mat[k] = texture;
+    u.shown = texture;
+  };
+  const load = ({ texture, entry }) => {
+    const { source } = entry.image;
+    if (source && texture.source !== source) {
+      texture.source = source;
+      texture.version++; // uploads it; the shared source itself only once
+    }
+    return !!source;
+  };
+  const settle = () => {
+    const state = { loaded: 0, failed: [] };
+    for (const u of uses) {
+      const ok = load(u);
+      if (ok) state.loaded++;
+      else state.failed.push(failed(u.entry.image.name, u.entry.image.error));
+      if (ok || u.shown) show(u, ok ? u.texture : null);
+    }
+    giveBack();
+    return state;
+  };
+  usesOf.set(mat, uses);
+  const pending = uses.filter((u) => !u.entry.image.source && !u.entry.image.error);
+  if (!pending.length) return { mat, state: settle() };
+  const before = usesOf.get(old) ?? [];
+  for (const u of uses) {
+    const o = before.find((x) => x.props[0] === u.props[0]);
+    // What `old` shows: its own texture, or one it borrowed itself.
+    const from = o && (o.entry.image.source ? o : o.from);
+    if (!from) continue;
+    u.from = { entry: from.entry, texture: from.texture };
+    from.entry.users++;
+    borrowed.push(from.entry);
+    show(u, load(u) ? u.texture : from.texture);
+  }
+  // A texture without its picture yet draws as clear black, so a cut-out or
+  // blended material does not show; clones of it get the picture as well.
+  const base = uses.find((u) => u.props[0] === 'map');
+  if (base && !base.shown && (load(base) || p.alphaTest > 0 || p.transparent)) show(base, base.texture);
+  const ready = Promise.all(pending.map((u) => u.entry.image.done)).then(() => {
+    const state = settle();
+    mat.needsUpdate = true;
+    return state;
+  });
+  return { mat, ready };
+}
+
+const usesOf = new WeakMap(); // material -> its texture uses
+const readiness = new WeakMap(); // mesh -> promise of its latest toThree()
+
+/**
+ * Resolves when the textures of a mesh made by toThree() are decoded and on
+ * its materials: `{loaded, failed: [{material, image, error}]}`. Never
+ * rejects; resolves at once for a mesh without textures.
+ */
+export function texturesReady(mesh) {
+  return readiness.get(mesh) ?? Promise.resolve({ loaded: 0, failed: [] });
+}
+
 /**
  * Builds (or refreshes) a THREE.Mesh from meshData(): BufferGeometry with
- * position/normal/uv/index and groups, one MeshStandardMaterial per group.
- * Pass `{mesh}` to update an existing mesh in place (old geometry and
- * materials are disposed). Sets mesh.userData.triFaces: raycast
- * `faceIndex` -> meshforge face id.
+ * position/normal/uv/color/tangent/index and groups, one material per group
+ * that looks like the exported glb in three's GLTFLoader (textures, cut-outs,
+ * vertex colours, double-sidedness). Textures are decoded asynchronously and
+ * appear when they are (texturesReady(mesh) waits for them); later calls with
+ * the same images reuse them at once. Pass `{mesh}` to update an existing
+ * mesh in place (old geometry and materials are disposed; a texture is
+ * disposed with the last material that uses it). Sets
+ * mesh.userData.triFaces: raycast `faceIndex` -> meshforge face id.
  */
 export function toThree(THREE, data, { mesh, material } = {}) {
   if (!THREE?.BufferGeometry) {
@@ -345,29 +691,35 @@ export function toThree(THREE, data, { mesh, material } = {}) {
     });
   }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-  if (data.uvs) geo.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+  const attribute = (name, array, size) => array && geo.setAttribute(name, new THREE.BufferAttribute(array, size));
+  attribute('position', data.positions, 3);
+  attribute('normal', data.normals, 3);
+  attribute('uv', data.uvs, 2);
+  data.extraUvs?.forEach((uv, i) => attribute(`uv${i + 1}`, uv, 2));
+  attribute('color', data.colors, 4);
+  attribute('tangent', data.tangents, 4);
   geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
   for (const g of data.groups) geo.addGroup(g.start, g.count, g.material);
   geo.computeBoundingSphere();
   geo.computeBoundingBox();
-  const mats = data.materials.map((m) => {
-    const opts = { color: new THREE.Color().setRGB(m.color[0], m.color[1], m.color[2], THREE.LinearSRGBColorSpace), metalness: m.metallic, roughness: m.roughness };
-    if (m.color[3] < 1) Object.assign(opts, { transparent: true, opacity: m.color[3] });
-    const mat = new THREE.MeshStandardMaterial({ ...opts, ...material });
-    mat.name = m.name;
-    return mat;
-  });
+  // New materials first: textures they share with the old ones stay loaded.
+  const olds = [].concat(mesh?.material ?? []);
+  const made = data.materials.map((m) => makeMaterial(THREE, data, m, material, olds.find((o) => o?.name === m.name)));
+  const mats = made.map((x) => x.mat);
   if (mesh) {
     mesh.geometry?.dispose();
-    for (const m of [].concat(mesh.material ?? [])) m?.dispose?.();
+    for (const m of olds) m?.dispose?.();
     mesh.geometry = geo;
     mesh.material = mats;
   } else {
     mesh = new THREE.Mesh(geo, mats);
   }
   mesh.userData.triFaces = data.triFaces;
+  const ready = Promise.all(made.map((x) => x.ready ?? x.state)).then((all) => ({
+    loaded: all.reduce((n, s) => n + s.loaded, 0),
+    failed: all.flatMap((s) => s.failed),
+  }));
+  readiness.set(mesh, ready);
   return mesh;
 }
 
@@ -435,6 +787,7 @@ async function startWorker(cfg, opts = {}) {
     const session = async (sopts = {}) => {
       const sid = await call('session', sopts);
       const m = (name) => (...args) => call('s', sid, name, ...args);
+      const files = new Map(); // image files already sent over
       return {
         apply: m('apply'),
         undo: m('undo'),
@@ -443,9 +796,12 @@ async function startWorker(cfg, opts = {}) {
         history: m('history'),
         limits: m('limits'),
         selection: m('selection'),
-        meshData: m('meshData'),
+        meshData: async (name, opts) => {
+          const asked = new Map(files);
+          return withFiles(await call('s', sid, '_meshData', name, opts, held(asked)), files, asked);
+        },
         exportGlb: m('exportGlb'),
-        free: m('free'),
+        free: () => (files.clear(), call('s', sid, 'free')),
       };
     };
     return {
@@ -456,6 +812,7 @@ async function startWorker(cfg, opts = {}) {
       decimate: (...a) => call('decimate', ...a),
       schema: () => call('schema'),
       toThree,
+      texturesReady,
       terminate() {
         w.terminate();
         failAll(fail('terminated', 'worker terminated', { hint: 'start a new one with meshforge.worker()' }));

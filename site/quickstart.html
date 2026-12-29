@@ -64,7 +64,7 @@ main{overflow-wrap:break-word}
 <p>If Homebrew says your Command Line Tools are outdated, update them in System Settings &gt; Software Update, then run it again.</p>
 
 <h2>2. Run</h2>
-<p>This is a real session with meshforge 0.5.0, output pasted unchanged. Lines starting with <code>[0]</code>, <code>[1]</code>, <code>wrote</code> or a count are the log on stderr; each JSON object is the reply on stdout.</p>
+<p>This is a real session with meshforge 0.7.0, output pasted unchanged. Lines starting with <code>[0]</code>, <code>[1]</code>, <code>wrote</code> or a count are the log on stderr; each JSON object is the reply on stdout.</p>
 <pre class="wrap"><code><b>$ meshforge apply --session crate.mfs -e '{"op":"create_primitive","kind":"cube","name":"crate"}'</b>
 [0] create_primitive 'crate'; new: crate
 {"ok":true,"result":{"op":"create_primitive","object":"crate","ok":true,"new":["crate"]},"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
@@ -81,7 +81,7 @@ wrote crate.glb (19484 bytes)
 <b>$ meshforge validate crate.glb --text</b>
 crate.glb: valid (0 error(s), 0 warning(s))
 <b>$ meshforge preview crate.glb -o crate.png --style beauty</b>
-wrote crate.png (1024x1024, 4 views, 448 triangles, keep shading, 228 ms)</code></pre>
+wrote crate.png (1024x1024, 4 views, 448 triangles, keep shading, 132 ms)</code></pre>
 <p>What happened:</p>
 <ul>
 <li><code>--session crate.mfs</code> keeps the scene between calls, so each command is small.</li>

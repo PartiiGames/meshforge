@@ -1616,6 +1616,15 @@ mod fast_path_tests {
             let holes: Vec<_> = sh.holes.iter().map(&mut tag).collect();
             let got = triangulate(&outer, &holes, &mut Work::new(u64::MAX));
             assert_eq!(got, triangulate_reference(&outer, &holes), "{sh:?}");
+            if got.1 == 0 {
+                // Every triangle turns left, the last one, which is not
+                // tested as it is cut, included.
+                let at: Vec<IP> = sh.loops().flatten().copied().collect();
+                for t in &got.0 {
+                    let t = t.map(|i| at[i as usize]);
+                    assert!(area2(&t) > 0, "triangle {t:?} of {sh:?}");
+                }
+            }
         }
         fast.len()
     }
