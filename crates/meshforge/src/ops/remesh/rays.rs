@@ -131,16 +131,15 @@ impl Rays {
             return f;
         }
         // The lines along different axes can disagree about a node within
-        // rounding of the surface: take the crossing there. Else one of the
-        // nodes was evened out: halfway, on the closest triangle.
+        // rounding of the surface, or one of the nodes was evened out: take
+        // the closest crossing, at the end it is nearest to.
         let mut best = ((a + b) / 2, NO_TRI);
         let mut gap = 2 * FRAC as i32;
         for &(x, id) in line {
             let g = (a - x).max(x - b).max(0);
             if g < gap {
                 gap = g;
-                let at = if g <= 4 { x.clamp(a, b) } else { best.0 };
-                best = (at, id >> 1);
+                best = (x.clamp(a, b), id >> 1);
             }
         }
         best

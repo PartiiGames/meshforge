@@ -436,9 +436,9 @@ fn bumps_go_and_thin_parts_stay() {
         let (o, _) = remesh(&m, 0.1);
         o.bounding_box().unwrap().size()[1]
     };
-    let bump = top(&boxed([0.1, 0.12, 0.1], [0.05, 0.54, 0.05]));
+    let bump = top(&boxed([0.1, 0.12, 0.1], [0.0, 0.54, 0.0]));
     assert!(bump < 1.05, "{bump}");
-    let rod = top(&boxed([0.1, 0.8, 0.1], [0.05, 0.8, 0.05]));
+    let rod = top(&boxed([0.1, 0.8, 0.1], [0.0, 0.8, 0.0]));
     assert!((1.6..1.71).contains(&rod), "{rod}");
     // Two thick boxes 1.5 voxels apart stay two shells.
     let m = join_meshes(&[&thick, &boxed([1.0; 3], [1.15, 0.0, 0.0])]).unwrap();

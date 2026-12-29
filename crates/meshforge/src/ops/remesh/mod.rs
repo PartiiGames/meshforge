@@ -400,6 +400,15 @@ pub fn voxel_remesh(
     drop(s);
     if opts.adaptivity > 0.0 {
         simplify(&mut out, opts)?;
+        // Triangles now: up to two per quad.
+        if let Some(limit) = opts.max_faces.filter(|&l| out.num_faces() > l) {
+            let faces = out.num_faces();
+            return Err(VoxelRemeshError::TooManyFaces {
+                faces: faces as u64,
+                limit,
+                voxel_size: round_up(v as f64, (faces as f64 / limit as f64).sqrt()),
+            });
+        }
     }
     Ok((out, report))
 }

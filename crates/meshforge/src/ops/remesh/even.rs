@@ -63,9 +63,8 @@ fn around(row: &[u64], w: usize) -> [u64; 3] {
 /// The nodes that change sides. `near[dx][dy][dz]`: the 27 nodes about each.
 ///
 /// A node with `k` of its 26 neighbours on the other side changes when `k`
-/// is 16 to 18, or 15 with three or more of them among the nearest six, or
-/// when five of the nearest six are. On flat ground `k` is 9, on a box's
-/// edge 15 (with two of the six), at its corner 19 (three).
+/// is 16 to 18, or when five of the nearest six are over there. On flat
+/// ground `k` is 9, on a box's edge 15, at its corner 19.
 #[inline]
 fn flips(near: &[[[u64; 3]; 3]; 3]) -> u64 {
     // Nodes inside among the 27, as a five-bit number.
@@ -91,12 +90,11 @@ fn flips(near: &[[[u64; 3]; 3]; 3]) -> u64 {
     let f0 = s ^ t;
     let (f1, f2) = add3(c, d, s & t);
     let me = near[1][1][1];
-    // Outside: 16..=18 of 27 inside, or 15.
+    // Outside: 16..=18 of 27 inside.
     let fill = (n4 & !n3 & !n2 & !(n1 & n0))
-        | (!n4 & n3 & n2 & n1 & n0 & (f2 | (f1 & f0)))
         | (f2 & (f1 | f0));
-    // Inside: 9..=11 of 27, itself included, or 12.
-    let cut = (!n4 & n3 & !n2 & (n1 | n0)) | (!n4 & n3 & n2 & !n1 & !n0 & !f2) | (!f2 & !f1);
+    // Inside: 9..=11 of 27, itself included.
+    let cut = (!n4 & n3 & !n2 & (n1 | n0)) | (!f2 & !f1);
     (!me & fill) | (me & cut)
 }
 
@@ -296,7 +294,7 @@ mod tests {
                         }
                     }
                 }
-                let want = (16..=18).contains(&k) || (k == 15 && six >= 3) || six >= 5;
+                let want = (16..=18).contains(&k) || six >= 5;
                 assert_eq!(f >> b & 1 == 1, want, "side {me}, {k} of 26, {six} of 6");
             }
         }

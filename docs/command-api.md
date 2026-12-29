@@ -787,6 +787,10 @@ outwards. Every vertex and face gets a new id.
   1 GiB, are refused the same way (field `voxel_size`).
 
 ```json
+{"op":"create_primitive","kind":"ico_sphere","name":"statue","radius":0.5,"subdivisions":3}
+```
+
+```json
 {"op":"voxel_remesh","object":"statue","voxel_size":0.02,"project":true}
 ```
 
