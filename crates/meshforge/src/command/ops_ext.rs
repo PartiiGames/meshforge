@@ -432,13 +432,6 @@ impl Session {
         let mut shared_objs: Vec<(*const super::scene_cmd::SharedMesh, usize)> = Vec::new();
         for (at, i) in idxs.into_iter().enumerate() {
             let o = &self.objects[i];
-            if o.curve.is_some() {
-                warnings.push(format!(
-                    "'{}' is a curve and was left out (curve_to_mesh makes a mesh of it)",
-                    o.name
-                ));
-                continue;
-            }
             let place = tree.as_ref().and_then(|t| t.node[at]);
             if let (Some(t), Some(k)) = (&mut tree, place) {
                 match o.content() {
@@ -837,8 +830,39 @@ impl Session {
     /// The objects an export writes, in session order: `objects` (checked;
     /// default all), without hidden ones (`set_visibility`) unless
     /// `include_hidden`. Naming only hidden objects is an error; naming
-    /// some among visible ones leaves them out with a warning.
+    /// some among visible ones leaves them out with a warning. So are curve
+    /// objects, which have no faces.
     pub(super) fn export_indices(
+        &self,
+        objects: Option<Vec<String>>,
+        include_hidden: bool,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<usize>, CommandError> {
+        let mut idxs = self.shown_indices(objects, include_hidden, warnings)?;
+        let mut curves: Vec<&str> = Vec::new();
+        idxs.retain(|&i| {
+            let o = &self.objects[i];
+            if o.curve.is_some() {
+                curves.push(&o.name);
+            }
+            o.curve.is_none()
+        });
+        if curves.is_empty() {
+            return Ok(idxs);
+        }
+        let names = format!("'{}'", curves.join("', '"));
+        if idxs.is_empty() {
+            return Err(CommandError::Export {
+                reason: format!("{names}: only curves, which have no faces; curve_to_mesh makes a mesh of one"),
+            });
+        }
+        warnings.push(format!(
+            "{names}: curves were left out (curve_to_mesh makes a mesh of one)"
+        ));
+        Ok(idxs)
+    }
+
+    fn shown_indices(
         &self,
         objects: Option<Vec<String>>,
         include_hidden: bool,

@@ -15,7 +15,7 @@ use crate::scene_graph::{transform_mesh, Affine, NodeContent, NodeTree, TreeNode
 pub(super) struct ExportTree {
     pub tree: NodeTree,
     /// Tree node of each exported object (by position in the export list;
-    /// `None`: hair or a curve).
+    /// `None`: hair).
     pub node: Vec<Option<usize>>,
     /// Scene transform of each tree node as the file will give it.
     pub world: Vec<Affine>,
@@ -350,16 +350,12 @@ impl Session {
         }
         let idxs = self.export_indices(objects, include_hidden, warnings)?;
         self.check_copies_of(op, &idxs)?;
-        let (mut hair, mut curves) = (Vec::new(), Vec::new());
+        let mut hair = Vec::new();
         let mut out = Vec::new();
         for i in idxs {
             let o = &self.objects[i];
             if o.hair.is_some() {
                 hair.push(o.name.clone());
-                continue;
-            }
-            if o.curve.is_some() {
-                curves.push(o.name.clone());
                 continue;
             }
             if o.is_node_only() {
@@ -374,12 +370,6 @@ impl Session {
         }
         if !hair.is_empty() {
             warnings.push(format!("{} are hair objects and were left out", quoted(&hair)));
-        }
-        if !curves.is_empty() {
-            warnings.push(format!(
-                "{} are curve objects and were left out (curve_to_mesh makes a mesh of one)",
-                quoted(&curves)
-            ));
         }
         if out.is_empty() {
             return Err(CommandError::Export { reason: "no mesh objects to write".into() });
