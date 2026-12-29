@@ -293,17 +293,9 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     Ok(())
 }
 
-/// Staircase rising towards -Z (its first step at the front, +Z):
-/// `steps` treads between two closed side stringers, and with `rails` a
-/// post at each end of both stringers and a sloped handrail between their
-/// tops. With rails the size's height includes them (0.9 m, at most 30%
-/// of the height). Tags: `treads`, `stringers`, `posts`, `handrails`.
-pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
-    let [w, h, d] = size_of(AssetKind::Staircase, p);
-    let rails = p.rails.unwrap_or(true);
-    let rail_h = if rails { (0.3 * h).min(0.9) } else { 0.0 };
-    let top = h - rail_h;
-    let n = match p.steps {
+/// A staircase's `steps` up to the height `top`.
+pub(super) fn steps_of(p: &AssetParams, top: f32) -> Result<u32, ShapeError> {
+    Ok(match p.steps {
         Some(n) if !(2..=64).contains(&n) => {
             return Err(err(
                 "steps",
@@ -314,7 +306,34 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         }
         Some(n) => n,
         None => ((top / 0.18).round() as u32).clamp(2, 64),
-    };
+    })
+}
+
+/// A bridge's `arch`.
+pub(super) fn arch_of(p: &AssetParams) -> Result<f32, ShapeError> {
+    let arch = p.arch.unwrap_or(0.4);
+    if !(arch.is_finite() && (0.0..=0.8).contains(&arch)) {
+        return Err(err(
+            "arch",
+            format!("must be 0..=0.8, got {arch}"),
+            "number, 0 <= arch <= 0.8 (the deck's rise to the middle, as a share of its height)",
+            "0 for a flat bridge, 0.4 (the default) for a gentle arch",
+        ));
+    }
+    Ok(arch)
+}
+
+/// Staircase rising towards -Z (its first step at the front, +Z):
+/// `steps` treads between two closed side stringers, and with `rails` a
+/// post at each end of both stringers and a sloped handrail between their
+/// tops. With rails the size's height includes them (0.9 m, at most 30%
+/// of the height). Tags: `treads`, `stringers`, `posts`, `handrails`.
+pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let [w, h, d] = size_of(AssetKind::Staircase, p);
+    let rails = p.rails.unwrap_or(true);
+    let rail_h = if rails { (0.3 * h).min(0.9) } else { 0.0 };
+    let top = h - rail_h;
+    let n = steps_of(p, top)?;
     let (hx, hz) = (0.5 * w, 0.5 * d);
     let (rise, run) = (top / n as f32, d / n as f32);
     let tt = 0.3 * rise;
@@ -417,15 +436,7 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
 pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Bridge, p);
     let rails = p.rails.unwrap_or(true);
-    let arch = p.arch.unwrap_or(0.4);
-    if !(arch.is_finite() && (0.0..=0.8).contains(&arch)) {
-        return Err(err(
-            "arch",
-            format!("must be 0..=0.8, got {arch}"),
-            "number, 0 <= arch <= 0.8 (the deck's rise to the middle, as a share of its height)",
-            "0 for a flat bridge, 0.4 (the default) for a gentle arch",
-        ));
-    }
+    let arch = arch_of(p)?;
     let (hx, hz) = (0.5 * w, 0.5 * d);
     let rail_h = if rails { (0.45 * h).min(0.9) } else { 0.0 };
     let deck = h - rail_h; // deck top in the middle

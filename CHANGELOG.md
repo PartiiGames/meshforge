@@ -50,7 +50,8 @@ For game code written against rc.1, the short upgrade guide is
   the two fields: a `match` or literal that names them all needs them.
   Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
   x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
-  of the release check are now 19,300,000 and 7,350,000 bytes.
+  of the release check are now 19,400,000 and 7,400,000 bytes, with the new
+  props below.
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
   field `animal`, so a literal that names every field needs it.
@@ -68,6 +69,16 @@ For game code written against rc.1, the short upgrade guide is
   that 0.7.0 saved open with them. Rust: `ANIMAL_SPEC_VERSION` is 2, and
   `AnimalSpec::new` gives version 2; set `version` to 1 for the old look. In
   version 2 the default `coat2` goes by `pattern`.
+- **`asset`: seven better looking props.** The `staircase` has a landing on
+  four legs and solid rails, the `bridge` bent handrails, a lower rail and
+  braces, the `potion_bottle` is filled to the glass, the `sword` and `axe`
+  have ground edges on dark steel, the `rock` is cut in broad planes with
+  worn edges, and the `lantern` is dark iron with a brass ring. Sizes, fields
+  and tags are as they were. Materials: the sword has `brass` for `metal`, the
+  axe `steel` and `brass`, the rock `rock` for `stone`, the lantern
+  `dark_iron` and `brass` for `metal`.
+  Session files that 0.7.0 saved keep the props they had, to the bit.
+  Both looks together add about 0.1 MB to the program and 0.03 MB to the wasm.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.
 - **A smaller program: commands are read straight from the JSON** instead of
@@ -100,6 +111,15 @@ For game code written against rc.1, the short upgrade guide is
   other places. **What to do:** write `"version":1` into those commands. In
   Rust `set_replay_070(true)` does the same; for the wasm build `"version":1`
   is the only way.
+- **Those seven props change in logs and scripts that you run again**, through
+  `Session` or the wasm build: `staircase`, `bridge`, `potion_bottle`, `sword`,
+  `axe`, `rock` and `lantern` have other shapes and other face and vertex
+  numbers than in 0.7.0, so a later `select` by id picks other places. They
+  have other materials too: a `set_material` for `stone` no longer recolours a
+  rock (now `rock`), nor one for `metal` a lantern (`dark_iron`, `brass`) or a
+  sword (`steel`, `brass`). There is no `version` field as `animal` has. **What
+  to do:** select by tag, which has not changed, and name the new materials;
+  in Rust `set_replay_070(true)` gives the props of 0.7.0.
 
 ### Fixed
 

@@ -607,8 +607,10 @@ fn asset_narrow_tree_hash() -> u64 {
 /// Every asset kind (and tree shape), textured, solid-leaved and flat, and
 /// the ones that take a seed with a second one: positions, corner colours,
 /// UVs, normals, and which material and tags each face has.
+/// The looks of 0.7.0: session files need them, so the value never changes.
 fn asset_kinds_hash() -> u64 {
-    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape};
+    use meshforge::ops::asset::asset_070 as asset;
+    use meshforge::ops::{AssetKind, AssetParams, AssetShape};
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut cases: Vec<(AssetKind, Option<AssetShape>)> =
         AssetKind::ALL.iter().map(|&k| (k, None)).collect();
@@ -681,9 +683,10 @@ fn vehicle_hash() -> u64 {
 }
 
 /// The version for a distance of every kind that has one, textured and flat,
-/// and of the shapes that are built another way.
+/// and of the shapes that are built another way, in the looks of 0.7.0.
 fn asset_far_hash() -> u64 {
-    use meshforge::ops::{asset, AssetKind, AssetParams, AssetShape, RoofStyle};
+    use meshforge::ops::asset::asset_070 as asset;
+    use meshforge::ops::{AssetKind, AssetParams, AssetShape, RoofStyle};
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let far = AssetParams {
         far: true,
@@ -713,6 +716,101 @@ fn asset_far_hash() -> u64 {
         for textured in [true, false] {
             let p = AssetParams { textured, ..p.clone() };
             asset_hash(&mut h, &asset(kind, &p).unwrap());
+        }
+    }
+    h
+}
+
+/// The seven kinds remade for 0.8.0 in their looks of 0.7.0, with the fields
+/// that `asset_kinds_hash` leaves at their defaults. Measured in the released
+/// 0.7.0 with `asset` for `asset_070`.
+fn asset_fields_070_hash() -> u64 {
+    use meshforge::ops::asset::asset_070 as asset;
+    use meshforge::ops::{AssetKind, AssetParams};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let d = AssetParams::default;
+    let size = Some([0.6, 0.9, 0.5]);
+    let mut cases = vec![
+        (AssetKind::Axe, AssetParams { double: Some(true), ..d() }),
+        (AssetKind::Rock, AssetParams { pieces: Some(4), seed: Some(9), size, ..d() }),
+        (AssetKind::Lantern, AssetParams { size, center: [1.0, 0.5, -2.0], rotate_deg: 30.0, ..d() }),
+        (AssetKind::Sword, AssetParams { segments: Some(7), size, ..d() }),
+        (AssetKind::PotionBottle, AssetParams { fill: Some(0.0), ..d() }),
+        (AssetKind::PotionBottle, AssetParams { fill: Some(0.2), segments: Some(13), ..d() }),
+        (AssetKind::PotionBottle, AssetParams { fill: Some(1.0), ..d() }),
+    ];
+    for far in [false, true] {
+        for rails in [Some(true), Some(false)] {
+            for steps in [2, 5, 40] {
+                cases.push((AssetKind::Staircase, AssetParams { steps: Some(steps), rails, far, ..d() }));
+            }
+            for arch in [0.0, 0.8] {
+                cases.push((AssetKind::Bridge, AssetParams { arch: Some(arch), rails, far, ..d() }));
+            }
+        }
+    }
+    for (kind, p) in cases {
+        for textured in [true, false] {
+            asset_hash(&mut h, &asset(kind, &AssetParams { textured, ..p.clone() }).unwrap());
+        }
+    }
+    h
+}
+
+/// The kinds that look different since 0.8.0, near and (where they have one)
+/// far, textured and flat, with their fields.
+fn asset_remade_hash() -> u64 {
+    use meshforge::ops::{asset, AssetKind, AssetParams};
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let d = AssetParams::default;
+    let cases = [
+        (
+            AssetKind::Staircase,
+            vec![
+                d(),
+                AssetParams { steps: Some(5), rails: Some(false), ..d() },
+                // Posts thicker than the treads are deep.
+                AssetParams { steps: Some(40), size: Some([1.0; 3]), ..d() },
+            ],
+        ),
+        (
+            AssetKind::Bridge,
+            vec![
+                d(),
+                AssetParams { arch: Some(0.0), ..d() },
+                AssetParams { arch: Some(0.8), rails: Some(false), ..d() },
+            ],
+        ),
+        (
+            AssetKind::PotionBottle,
+            vec![
+                d(),
+                AssetParams { fill: Some(0.2), segments: Some(13), ..d() },
+                AssetParams { fill: Some(1.0), ..d() },
+            ],
+        ),
+        (
+            AssetKind::Sword,
+            vec![d(), AssetParams { segments: Some(7), size: Some([0.3, 1.4, 0.08]), center: [2.0, 0.5, -3.0], ..d() }],
+        ),
+        (AssetKind::Lantern, vec![d(), AssetParams { size: Some([0.6, 0.36, 0.2]), ..d() }]),
+        (AssetKind::Axe, vec![d(), AssetParams { double: Some(true), ..d() }]),
+        (
+            AssetKind::Rock,
+            (0..12).map(|i| AssetParams { seed: Some(i), pieces: Some(1 + i % 6), ..d() }).collect(),
+        ),
+    ];
+    for (kind, list) in cases {
+        for p in list {
+            for far in [false, true] {
+                for textured in [true, false] {
+                    if far && !kind.fields().contains(&"far") {
+                        continue;
+                    }
+                    let p = AssetParams { far, textured, ..p.clone() };
+                    asset_hash(&mut h, &asset(kind, &p).unwrap());
+                }
+            }
         }
     }
     h
@@ -1404,6 +1502,14 @@ fn cases() -> Vec<Case> {
         name: "asset/far".to_string(),
         run: Box::new(asset_far_hash),
     });
+    v.push(Case {
+        name: "asset/fields_070".to_string(),
+        run: Box::new(asset_fields_070_hash),
+    });
+    v.push(Case {
+        name: "asset/remade_080".to_string(),
+        run: Box::new(asset_remade_hash),
+    });
     #[cfg(feature = "texgen")]
     v.push(Case {
         name: "asset/textures".to_string(),
@@ -1726,6 +1832,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("asset/kinds", 0xc24bbcc6c185abdb, 0xc24bbcc6c185abdb),
     ("asset/narrow_tree", 0xca4b3f480e851732, 0xca4b3f480e851732),
     ("asset/far", 0x42019bbf3a4fd1c9, 0x42019bbf3a4fd1c9),
+    // The kinds remade for 0.8.0 (see `asset_remade_hash`).
+    ("asset/remade_080", 0xc4927e51c6f6114c, 0xc4927e51c6f6114c),
+    // Measured in the released 0.7.0 (see `asset_fields_070_hash`).
+    ("asset/fields_070", 0x461068e39fa872b0, 0x461068e39fa872b0),
     // Vehicles (see `vehicle_hash`): native with rayon, without, and wasm32
     // measured equal (lindii-vehicle, boat run m3).
     ("asset/vehicle", 0x0d2639dfa546623a, 0x0d2639dfa546623a),

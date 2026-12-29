@@ -21,14 +21,14 @@ const fn plain(name: &'static str, rgb: [f32; 3], roughness: f32) -> AssetMateri
     }
 }
 
-const LANTERN_GLASS: AssetMaterial = AssetMaterial {
+pub(super) const LANTERN_GLASS: AssetMaterial = AssetMaterial {
     name: "lantern_glass",
     color: [1.0, 0.86, 0.6, 0.3],
     metallic: 0.0,
     roughness: 0.08,
     emissive: None,
 };
-const FLAME: AssetMaterial = AssetMaterial {
+pub(super) const FLAME: AssetMaterial = AssetMaterial {
     name: "flame",
     color: [0.6, 0.2, 0.02, 1.0],
     metallic: 0.0,
@@ -37,13 +37,13 @@ const FLAME: AssetMaterial = AssetMaterial {
 };
 const ROPE: AssetMaterial = plain("rope", [0.5, 0.37, 0.2], 0.95);
 const WATER: AssetMaterial = plain("water", [0.03, 0.12, 0.16], 0.08);
-const CANVAS: AssetMaterial = plain("canvas", [0.8, 0.76, 0.66], 0.95);
+pub(super) const CANVAS: AssetMaterial = plain("canvas", [0.8, 0.76, 0.66], 0.95);
 const CANVAS_RED: AssetMaterial = plain("canvas_red", [0.45, 0.035, 0.03], 0.95);
 const FRUIT: AssetMaterial = plain("fruit", [0.75, 0.16, 0.04], 0.45);
 const GREENS: AssetMaterial = plain("greens", [0.2, 0.42, 0.07], 0.6);
 
 /// Points on an arc in the plane of `x` and `y`, `m + 1` of them.
-fn arc(c: P3, r: [f32; 2], a0: f32, a1: f32, m: usize) -> Vec<P3> {
+pub(super) fn arc(c: P3, r: [f32; 2], a0: f32, a1: f32, m: usize) -> Vec<P3> {
     (0..=m)
         .map(|i| {
             let (s, co) = sincos(a0 + (a1 - a0) * i as f32 / m as f32);
