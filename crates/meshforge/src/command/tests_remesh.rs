@@ -116,6 +116,7 @@ fn shape_keys_survive_a_remesh() {
             &mut s,
             json!({"op":"shape_key_set","object":"c","name":"up","value":1}),
         );
+        ok(&mut s, json!({"op":"shape_key_apply","object":"c"}));
         let after = s.object("c").unwrap().mesh.positions();
         for ((q, p), d) in after.iter().zip(&before).zip(&d) {
             for a in 0..3 {
