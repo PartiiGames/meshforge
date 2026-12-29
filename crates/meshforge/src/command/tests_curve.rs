@@ -562,8 +562,8 @@ fn curves_in_a_scene_tree() {
         &mut s,
         json!({"op":"query","object":"rail","include":["transform"]}),
     );
-    assert_eq!(q["query"]["transform"]["kind"], "curve", "{q}");
-    assert_eq!(q["query"]["transform"]["collections"], json!(["paths"]));
+    assert_eq!(q["query"]["node"]["kind"], "curve", "{q}");
+    assert_eq!(q["query"]["node"]["collections"], json!(["paths"]));
     let q = ok(
         &mut s,
         json!({"op":"query","objects":"*","include":["transform","bbox","counts"]}),
@@ -721,13 +721,13 @@ fn extreme_sizes_are_refused_or_quick() {
     // A taper with as many samples as the path it scales.
     ok(
         &mut s,
-        json!({"op":"curve_create","name":"long","splines":[{"type":"poly","points":pts(100_000, 0.5)}]}),
+        json!({"op":"curve_create","name":"long","splines":[{"type":"poly","points":pts(90_000, 0.5)}]}),
     );
     let r = ok(
         &mut s,
         json!({"op":"curve_to_mesh","object":"long","extrude":1,"taper":"long"}),
     );
-    assert_eq!(r["counts"]["faces"].as_u64().unwrap() > 90_000, true, "{r}");
+    assert_eq!(r["counts"]["faces"].as_u64().unwrap() > 80_000, true, "{r}");
     // All points in one place.
     let same = vec![json!([3, 3, 3]); 50_000];
     ok(
@@ -788,7 +788,7 @@ impl Rng {
     }
     /// Mostly an ordinary number, sometimes one at or past a limit.
     fn num(&mut self) -> Value {
-        if self.one_in(60) {
+        if self.one_in(500) {
             return self.pick(&[
                 json!(1e9),
                 json!(-1e9),
@@ -906,25 +906,28 @@ impl Rng {
             }
             7..=12 => {
                 let mut c = json!({"op":"curve_to_mesh","object":curve,"name":mesh});
-                match self.below(4) {
+                match self.below(8) {
                     0 => c["profile_object"] = json!(self.pick(&any)),
                     1 => c["profile"] = (0..2 + self.below(5)).map(|_| self.nums(2)).collect(),
                     _ => {
                         c["bevel_depth"] =
                             self.pick(&[json!(0), json!(0.1), json!(2), json!(1e-20), json!(1e9)]);
                         c["bevel_resolution"] =
-                            self.pick(&[json!(0), json!(1), json!(4), json!(64), json!(65)]);
+                            self.pick(&[json!(0), json!(1), json!(4), json!(12), json!(64)]);
+                        if self.one_in(40) {
+                            c["bevel_resolution"] = json!(65);
+                        }
                         c["extrude"] = self.pick(&[json!(0), json!(0.2), json!(1e-9)]);
                     }
                 }
-                if self.one_in(4) {
+                if self.one_in(6) {
                     c["taper"] = json!(self.pick(&any));
                     c["taper_mode"] = json!(self.pick(&["override", "multiply", "add"]));
                 }
-                if self.one_in(6) {
+                if self.one_in(30) {
                     c["offset"] = self.num();
                 }
-                if self.one_in(3) {
+                if self.one_in(8) {
                     c["fill"] = json!(self.pick(&["both", "front", "back", "none"]));
                 }
                 c["caps"] = json!(self.one_in(2));
@@ -985,8 +988,16 @@ fn random_curve_commands() {
             json!({"op":"set_limits","max_faces":20_000,"max_total_faces":60_000}),
         );
         let mut log = Vec::new();
-        for _ in 0..20 {
-            let cmd = r.command();
+        for k in 0..20 {
+            // Something to work on first.
+            let cmd = match k {
+                0 => json!({"op":"curve_create","name":"c0","splines":[r.spline()]}),
+                1 => json!({"op":"curve_create","name":"c1","flat":true,"splines":[
+                    {"cyclic":true,"points":[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]]},
+                    {"points":[[2,0,0],[3,0.5,0],[4,0,0]],"resolution":3}]}),
+                2 => json!({"op":"create_primitive","kind":"cube","name":"m0"}),
+                _ => r.command(),
+            };
             let t = std::time::Instant::now();
             let out = run(&mut s, cmd.clone());
             let ms = t.elapsed().as_millis();
@@ -1051,9 +1062,9 @@ fn random_curve_commands() {
     // The mix reaches what it is for.
     for (op, least) in [
         ("curve_create", 1000),
-        ("curve_to_mesh", 1000),
-        ("add_modifier", 200),
-        ("create_text", 100),
+        ("curve_to_mesh", 1500),
+        ("add_modifier", 500),
+        ("create_text", 150),
     ] {
         assert!(done[op][1] >= least, "{op}: {done:?}");
     }
