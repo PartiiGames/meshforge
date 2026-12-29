@@ -14,7 +14,7 @@ use super::items::{
 use super::nature::{seed_of, Rng};
 use super::props::{arc, CANVAS, FLAME, LANTERN_GLASS};
 use super::{size_of, AssetKind, AssetMaterial, AssetParams, Builder, DEF_SEGMENTS};
-use crate::ops::ShapeError;
+use crate::ops::{noise3, ShapeError};
 use std::f32::consts::{PI, TAU};
 
 type P3 = [f32; 3];
@@ -96,8 +96,8 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let top = h - rail_h;
     let n = super::outdoor::steps_of(p, top)?;
     let (hx, hz) = (0.5 * w, 0.5 * d);
-    // The landing takes the place of the last tread and two more.
-    let (rise, run) = (top / n as f32, d / (n + 2) as f32);
+    // The landing takes the place of the last tread and three more.
+    let (rise, run) = (top / n as f32, d / (n + 3) as f32);
     // Many steps do not make the posts thin.
     let pw = (0.125 * w)
         .min(0.5 * run)
@@ -177,7 +177,7 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let f0 = b.face_mark();
     let zn = hz - 0.5 * pw;
     // The legs go on as the landing's newels, thicker than those below.
-    let lw = (1.45 * pw).min(0.45 * w).min(0.5 * (zf - zt) + 0.7 * pw);
+    let lw = (1.35 * pw).min(0.45 * w).min(0.5 * (zf - zt) + 0.7 * pw);
     let legs = [zf + 0.5 * pw - 0.5 * lw, zt - 0.5 * pw + 0.5 * lw];
     let xl = hx - 0.5 * lw;
     // A landing no deeper than a post stands on two.
@@ -275,7 +275,8 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             stick(z, top - 0.5 * tt, y1);
         }
     }
-    b.part(&["handrails"], WOOD_DARK);
+    // Lighter than the posts, so it reads from afar.
+    b.part(&["handrails"], WOOD);
     let f0 = b.face_mark();
     for x in [-xp, xp] {
         b.beam([x, y0, zn], [x, y1, zf], [0.0, 1.0, 0.0], hh, 0.46 * pw);
@@ -287,7 +288,7 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
             0.45 * pw,
         );
     }
-    b.tone_since(f0, TIMBER);
+    b.tone_since(f0, 0.9);
     Ok(())
 }
 
@@ -807,7 +808,13 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
                     i => 0.05 + 0.9 * (i - 1) as f32 / (rows - 2) as f32,
                 };
                 let q = 2.0 * v - 1.0;
-                let x = x0 + (x1 - x0) * (u - 0.17 * q * q * u * u);
+                // Two nicks in the edge.
+                let nick = if u == 1.0 && !far && (i == 4 || i == 9) {
+                    0.03
+                } else {
+                    0.0
+                };
+                let x = x0 + (x1 - x0) * (u - 0.17 * q * q * u * u - nick);
                 let k = if i == 0 || i == rows { 0.55 } else { 1.0 };
                 [x, lo + (hi - lo) * v, s * k * thick * t]
             };
@@ -818,9 +825,14 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     let n = 2 * (rows + 1);
     let steel = if b.textured { BLADE } else { METAL };
     b.part(&["head"], steel);
-    let f0 = b.face_mark();
+    let (f0, m) = (b.face_mark(), b.mark());
     b.loft(&secs);
     b.box_uvs(f0..b.face_mark());
+    // Scoured in some places and dark in others.
+    b.shade_since(m, |q| {
+        let n = |k: f32| noise3(5, q.map(|x| f64::from(x * k / (x1 - x0).abs()))) as f32;
+        0.82 + 0.45 * n(4.3) + 0.2 * n(9.1)
+    });
     let bands = form.len() - 1;
     let edge = |f: usize| f < n * bands && f / n >= bands - 2;
     b.tone_by(f0, |f| match (f / n, f % n) {
@@ -1091,7 +1103,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = size_of(AssetKind::Rock, p);
     let n = super::nature::pieces_of(p)?;
     // (The default is a stone with clear layers.)
-    let mut rng = Rng::new(seed_of(p) ^ 1, 0x726f_636b);
+    let mut rng = Rng::new(seed_of(p) ^ 3, 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], ROCK);
     // Per face: its stone, layer and joint.

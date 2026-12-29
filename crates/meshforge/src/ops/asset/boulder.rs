@@ -45,7 +45,7 @@ impl Stone {
     /// is a convex block, and going up some sides step back.
     fn new(rng: &mut Rng, small: bool) -> Stone {
         let lean = rng.range(0.0, TAU);
-        let bed = unit(lean, 0.5 * PI - rng.range(0.08, 0.2));
+        let bed = unit(lean, 0.5 * PI - rng.range(0.3, 0.5));
         let yaw = rng.range(0.0, TAU);
         // The joints, and how often a layer steps back from each.
         let mut sides: Vec<(P3, f32)> = Vec::new();
@@ -55,7 +55,7 @@ impl Stone {
             sides.push((unit(a, rng.range(0.04, 0.24)), rng.range(0.78, 1.0)));
             steps.push([0.12, 0.45, 0.8][(rng.unit() * 3.0) as usize]);
         }
-        let layers = if small { 2 } else { 4 };
+        let layers = if small { 2 } else { 3 };
         // A slope broken across all layers, and corners off the upper ones.
         let mut cuts = vec![(unit(lean + rng.range(-1.2, 1.2), rng.range(0.6, 0.85)), 0.9)];
         for _ in 0..3 {
@@ -601,14 +601,14 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
         let worn = (0.45 + 1.3 * s.noise(p, 2.7, 1)).clamp(0.0, 1.0);
         let near = near * (1.0 - seam);
         let rough = 0.045 * s.noise(p, 1.9, 2) + 0.03 * s.noise(p, 5.3, 3);
-        let k = h.r * (1.0 + rough - 0.085 * near * near * worn);
+        let k = h.r * (1.0 + rough - 0.09 * near * near * worn);
         // No two layers are quite the same colour.
         let layer = (h.side / 128) as f32 * 0.618_034;
         let tone = 0.8 + 0.13 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
         let tone = tone * (0.86 + 0.14 * (layer - layer.floor()));
         (
             k,
-            tone * (1.0 + 0.4 * near * worn) * (1.0 - 0.6 * seam * seam),
+            tone * (1.0 + 0.5 * near * worn) * (1.0 - 0.5 * seam * seam),
         )
     };
     let mut light = Vec::with_capacity(dirs.len() + 1);

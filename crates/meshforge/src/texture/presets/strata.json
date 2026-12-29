@@ -13,8 +13,8 @@
       {"pattern": {"type": "field", "name": "blot"}, "levels": [-1.2, 1.1]},
       {"pattern": {"type": "field", "name": "grit"}, "opacity": 0.3},
       {"pattern": {"type": "field", "name": "bed"}, "blend": "multiply", "opacity": 0.4},
-      {"pattern": {"type": "field", "name": "pits"}, "blend": "multiply", "opacity": 0.3},
-      {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.6}
+      {"pattern": {"type": "field", "name": "pits"}, "blend": "multiply", "opacity": 0.22},
+      {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.5}
     ]}
   ],
   "base_color": [
