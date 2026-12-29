@@ -1975,7 +1975,7 @@ declare module "meshforge" {
     open?: number;
     /** Textured materials (small images named asset_*, shared by every asset of the session); false: flat colours. Default true. */
     textures?: boolean;
-    /** The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, axe, rock, boat and trees but the palm: decimate those. Default false. */
+    /** The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, boat and trees but the palm: decimate those. Default false. */
     far?: boolean;
   }
   /** A ready-made vehicle, textured, standing on y = 0 and facing +z, as five objects: body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right. Left is +x. Each wheel is a child of the body with its origin at its hub: rotate it about x to roll, about y to steer (three.js: rotation.order = 'YXZ' for both). Materials: paint (its color is the vehicle's), glass, trim, lights. Body tags (new_tags; {"tag":"glass"}): body, roof, glass, window_trim, headlights, taillights, reflectors, grille, plates, mirrors, handles, wipers, aerial, exhaust, axles, wheel_wells, underside, roof_rack, spoiler, spare_wheel; wheel tags: tyre, rim, brake.

@@ -98,6 +98,7 @@ impl Stone {
         }
     }
 
+    #[inline(never)]
     fn hit(&self, d: P3) -> Hit {
         let mut best = Hit {
             r: 0.0,
@@ -154,6 +155,29 @@ impl Stone {
         at(lo)
     }
 
+    /// Where direction `d` leaves the worn stone, and how light it is there.
+    #[inline(never)]
+    fn skin(&self, d: P3) -> (f32, f32) {
+        let h = self.hit(d);
+        let p = d.map(|q| q * h.r);
+        // Worn along the edges, here a lot and there not at all.
+        let near = (1.0 - h.edge / 0.16).max(0.0);
+        let seam = (1.0 - h.seam / 0.2).max(0.0);
+        let worn = (0.45 + 1.3 * self.noise(p, 2.7, 1)).clamp(0.0, 1.0);
+        let near = near * (1.0 - seam);
+        let rough = 0.045 * self.noise(p, 1.9, 2) + 0.03 * self.noise(p, 5.3, 3);
+        let k = h.r * (1.0 + rough - 0.09 * near * near * worn);
+        // No two layers are quite the same colour.
+        let layer = (h.side / 128) as f32 * 0.618_034;
+        let tone = 0.8 + 0.13 * self.noise(p, 2.2, 4) + 0.1 * self.noise(p, 7.0, 5);
+        let tone = tone * (0.86 + 0.14 * (layer - layer.floor()));
+        (
+            k,
+            tone * (1.0 + 0.5 * near * worn) * (1.0 - 0.5 * seam * seam),
+        )
+    }
+
+    #[inline(never)]
     fn noise(&self, p: P3, scale: f32, layer: u32) -> f32 {
         noise3(
             self.noise.wrapping_add(layer),
@@ -168,6 +192,7 @@ fn mid(a: P3, b: P3, t: f32) -> P3 {
 
 /// How far from flat the corner between three directions is, against its
 /// longest side; negative when it faces inward.
+#[inline(never)]
 fn room(a: P3, b: P3, c: P3) -> f32 {
     let (u, v) = (sub(b, a), sub(c, a));
     let w = sub(c, b);
@@ -356,7 +381,12 @@ struct Thin<'a> {
 /// the points in them go.
 type Step = (f32, Vec<(usize, [usize; 3])>, Vec<(usize, usize)>);
 
+/// Steps to take, the cheapest first: its cost's bits, the corner, the one it
+/// goes into, and how often the corner's surroundings had changed.
+type Queue = BinaryHeap<Reverse<(u32, usize, usize, u32)>>;
+
 impl Thin<'_> {
+    #[inline(never)]
     fn next_to(&self, v: usize) -> Vec<usize> {
         let mut n: Vec<usize> = self.around[v]
             .iter()
@@ -369,6 +399,7 @@ impl Thin<'_> {
     }
 
     /// Corner `v` into `u`, if the net stays whole and folds nowhere.
+    #[inline(never)]
     fn step(&self, v: usize, u: usize) -> Option<Step> {
         if v >= self.first && u < self.first {
             return None;
@@ -434,23 +465,26 @@ impl Thin<'_> {
         Some((cost.max(0.0), new, put))
     }
 
+    /// Puts the steps of corner `v` in the queue. (Costs are not negative:
+    /// their bits sort like they do.)
+    #[inline(never)]
+    fn offer(&self, next: &mut Queue, turn: &[u32], v: usize) {
+        for u in self.next_to(v) {
+            if let Some((c, ..)) = self.step(v, u) {
+                next.push(Reverse((c.to_bits(), v, u, turn[v])));
+            }
+        }
+    }
+
     /// Thins until at most `most` triangles are left, with the underside.
     fn run(&mut self, most: usize) {
         let n = self.at.len();
         let mut ground = n - self.first;
         let mut count = self.tris.len() + ground;
         let mut turn = vec![0u32; n];
-        let mut next = BinaryHeap::new();
-        // (Costs are not negative: their bits sort like they do.)
-        let offer = |net: &Self, next: &mut BinaryHeap<_>, turn: &[u32], v: usize| {
-            for u in net.next_to(v) {
-                if let Some((c, ..)) = net.step(v, u) {
-                    next.push(Reverse((c.to_bits(), v, u, turn[v])));
-                }
-            }
-        };
+        let mut next = Queue::new();
         for v in 0..n {
-            offer(self, &mut next, &turn, v);
+            self.offer(&mut next, &turn, v);
         }
         while count > most {
             let Some(Reverse((c, v, u, when))) = next.pop() else {
@@ -494,7 +528,7 @@ impl Thin<'_> {
                 turn[w] += 1;
             }
             for w in near {
-                offer(self, &mut next, &turn, w);
+                self.offer(&mut next, &turn, w);
             }
         }
     }
@@ -545,14 +579,8 @@ const LOOK: [[f32; 3]; 7] = [
 
 /// Moves the corners `at` (from the point the blocks hold) in or out, those
 /// from `first` on excepted, and changes their tones `light`, until the
-/// triangles lie in the middle of the `skin` they stand for.
-fn fit(
-    skin: impl Fn(P3) -> (f32, f32),
-    at: &mut [P3],
-    light: &mut [f32],
-    tris: &[[usize; 3]],
-    first: usize,
-) {
+/// triangles lie in the middle of the skin they stand for.
+fn fit(s: &Stone, at: &mut [P3], light: &mut [f32], tris: &[[usize; 3]], first: usize) {
     for _ in 0..8 {
         let mut sum = vec![[0.0f32; 3]; at.len()];
         for t in tris {
@@ -560,10 +588,10 @@ fn fit(
                 let q = [0, 1, 2].map(|k| (0..3).map(|c| w[c] * at[t[c]][k]).sum::<f32>());
                 let tone: f32 = (0..3).map(|c| w[c] * light[t[c]]).sum();
                 let l = dot(q, q).sqrt();
-                let (r, there) = skin(q.map(|x| x / l));
-                for c in 0..3 {
-                    let w = w[c] * w[c];
-                    let s = &mut sum[t[c]];
+                let (r, there) = s.skin(q.map(|x| x / l));
+                for (&v, w) in t.iter().zip(w) {
+                    let w = w * w;
+                    let s = &mut sum[v];
                     *s = [
                         s[0] + w,
                         s[1] + w * (r / l - 1.0),
@@ -587,36 +615,16 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
     let small = r < 0.9;
     let s = Stone::new(rng, small);
     let apart = if small { 0.21 } else { 0.0955 };
-    let (mut dirs, mut tris, mut ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), apart);
+    let (mut dirs, mut tris, mut ground) = net(&s, &mut Rng::new(s.noise, 0x006e_6574), apart);
     snap(&s, &mut dirs, &tris, ground);
     flip(&s, &dirs, &mut tris);
     let mut first = dirs.len() - ground;
-    // Where direction `d` leaves the worn stone, and how light it is there.
-    let skin = |d: P3| {
-        let h = s.hit(d);
-        let p = d.map(|q| q * h.r);
-        // Worn along the edges, here a lot and there not at all.
-        let near = (1.0 - h.edge / 0.16).max(0.0);
-        let seam = (1.0 - h.seam / 0.2).max(0.0);
-        let worn = (0.45 + 1.3 * s.noise(p, 2.7, 1)).clamp(0.0, 1.0);
-        let near = near * (1.0 - seam);
-        let rough = 0.045 * s.noise(p, 1.9, 2) + 0.03 * s.noise(p, 5.3, 3);
-        let k = h.r * (1.0 + rough - 0.09 * near * near * worn);
-        // No two layers are quite the same colour.
-        let layer = (h.side / 128) as f32 * 0.618_034;
-        let tone = 0.8 + 0.13 * s.noise(p, 2.2, 4) + 0.1 * s.noise(p, 7.0, 5);
-        let tone = tone * (0.86 + 0.14 * (layer - layer.floor()));
-        (
-            k,
-            tone * (1.0 + 0.5 * near * worn) * (1.0 - 0.5 * seam * seam),
-        )
-    };
     let mut light = Vec::with_capacity(dirs.len() + 1);
     let mut pts: Vec<P3> = dirs
         .iter()
         .enumerate()
         .map(|(i, &d)| {
-            let (k, tone) = skin(d);
+            let (k, tone) = s.skin(d);
             light.push(tone);
             let q = d.map(|x| x * k);
             [q[0], if i >= first { -EYE } else { q[1] }, q[2]]
@@ -631,7 +639,7 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
         tris = few;
         first = keep.iter().filter(|&&v| v < first).count();
         ground = keep.len() - first;
-        fit(skin, &mut pts, &mut light, &tris, first);
+        fit(&s, &mut pts, &mut light, &tris, first);
     }
     for (i, q) in pts.iter_mut().enumerate() {
         q[1] = if i >= first {
