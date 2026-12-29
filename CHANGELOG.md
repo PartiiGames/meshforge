@@ -33,6 +33,9 @@ For game code written against rc.1, the short upgrade guide is
   Stacks with a `remesh` or `decimate` stage keep every stage within
   `max_faces`, as stacks with a boolean do. Its result lies further from the
   input than Blender's (1.158 against 0.970% at a tenth of the faces).
+  Stacks with a `remesh`, `decimate` or `skin` stage count by their real
+  faces in the session total; an edit that takes it over `max_total_faces`
+  is refused.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
