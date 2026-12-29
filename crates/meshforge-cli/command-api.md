@@ -774,6 +774,9 @@ outwards. Every vertex and face gets a new id.
   other border loop is covered by a fan to its centre, with a warning that
   counts them. For better covers run `fill` first. A sheet with no
   volume is refused (field `voxel_size`): `solidify` it first.
+- Bumps and pits of a single voxel are evened out on parts thicker than
+  about three voxels (noise would only add steps); thinner parts, narrow
+  gaps and the edges of boxes keep every voxel.
 - Vertex colours, other vertex and corner layers, skin weights and shape
   keys are interpolated from the nearest source surface; materials, tags and
   other face layers come from the face under each quad. UVs, tangents and

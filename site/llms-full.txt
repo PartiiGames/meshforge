@@ -2112,6 +2112,72 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 {"op":"convex_hull","object":"tyre","name":"tyre_collider"}
 ```
 
+### voxel_remesh
+
+Rebuilds the object as an even grid of quads over the same volume (Blender's
+Voxel Remesh): the surface is sampled on a grid of `voxel_size`, the quads'
+approximate edge length (it is adjusted a little along each axis, by up to
+half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
+sculpts, kitbashed parts and generated meshes: closed, manifold and facing
+outwards. Every vertex and face gets a new id.
+
+- `voxel_size` (required, > 0). A fiftieth of the object's size is a good
+  start; halving it makes four times the faces. Details thinner than a voxel
+  can break up or vanish. Sharp edges stay sharp on the sides of the
+  bounding box; elsewhere they can get a bevel up to a voxel wide.
+- `project` (false) then moves every vertex onto the old surface (its
+  nearest point), for a closer fit on coarse grids.
+- `adaptivity` (0, in 0..=1) then simplifies flat areas into triangles,
+  with up to that many voxels of error.
+- Overlapping and self-intersecting parts become their union; parts wholly
+  inside another disappear unless they face inwards (a cavity stays). A
+  part that is inside out by itself counts as solid.
+- Holes are closed: seams whose border edges coincide are not holes; every
+  other border loop is covered by a fan to its centre, with a warning that
+  counts them. For better covers run `fill` first. A sheet with no
+  volume is refused (field `voxel_size`): `solidify` it first.
+- Bumps and pits of a single voxel are evened out on parts thicker than
+  about three voxels (noise would only add steps); thinner parts, narrow
+  gaps and the edges of boxes keep every voxel.
+- Vertex colours, other vertex and corner layers, skin weights and shape
+  keys are interpolated from the nearest source surface; materials, tags and
+  other face layers come from the face under each quad. UVs, tangents and
+  custom normals belong to the old topology and are dropped (UVs with a
+  warning).
+- Bounded: over the face limit it fails with `budget_exceeded` and names a
+  `voxel_size` that fits; grids over 16,384 voxels long, or needing over
+  1 GiB, are refused the same way (field `voxel_size`).
+
+```json
+{"op":"voxel_remesh","object":"statue","voxel_size":0.02,"project":true}
+```
+
+### skin_mesh
+
+Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
+`points` (`[[x,y,z],...]`), `edges` (`[[a,b],...]` point indices; default a
+chain through the points in order) and half the tube's width: `radius`
+(0.25) for all points or `radii`, one per point. Ends get a flat cap at
+the point, bends one mitred ring, and points with three or more
+edges a closed joint of mostly quads. The tubes are cut along their length
+into about square faces; `even: false` leaves one long face per side. `subdivide` (or a live `subdivide`
+modifier) makes it smooth: a quick base mesh for a creature or a tree.
+
+With `skeleton: "name"` it also creates that skeleton, a joint `point_<i>`
+per point (parents towards the first point of each connected piece), and
+weights the mesh to it, ready for `pose`.
+
+The result is closed and manifold. Where an edge is too short, or two edges
+too close together, for the radius at a joint, the tubes are narrowed there
+(a warning lists the points). Two edges leaving a point less than 2 degrees
+apart, repeated edges and points at the same place are refused. Tubes that
+run through each other are not merged; `voxel_remesh` does that. Not
+supported: separate X and Y radii and Blender's branch smoothing.
+
+```json
+{"op":"skin_mesh","name":"critter","points":[[0,0,0],[0,1,0],[0.6,1.6,0],[-0.6,1.6,0]],"edges":[[0,1],[1,2],[1,3]],"radius":0.15,"skeleton":"critter_bones"}
+```
+
 ### spin
 
 (since 0.6.0) Sweeps faces around an axis (Blender's Spin): `faces`, else the face
@@ -2331,6 +2397,9 @@ optional `"enabled"` (default true). Since 0.6.0: `boolean`, `shrinkwrap`,
 | `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
 | `shrinkwrap` | `target` (another object); `mode` (`nearest`, `project`, `nearest_vertex`), `snap` (`on_surface`), `offset` (0); project only: `axis` (each vertex's normal), `positive` (true), `negative` (false), `cull` (`off`), `invert_cull` (false), `limit` (0: none) |
 | `wireframe` | `thickness` (0.02); `offset` (0), `even_thickness` (true), `relative_thickness` (false), `replace_original` (true), `boundary` (false) |
+| `remesh` | `voxel_size` (required); `adaptivity` (0), `project` (false) |
+| `decimate` | exactly one of `ratio`, `triangles`, `error`; `feature_angle` (none), `lock_boundary` (false), `keep_shells` (false), `preserve_seams` (true), `guard` (false) |
+| `skin` | `points` (required); `edges` (a chain), `radius` (0.25), `radii` (one per point), `even` (true) |
 | `simple_deform` | `mode` (`twist`, `bend`, `taper`, `stretch`); `angle_deg` (45; twist, bend) or `factor` (0.785398; taper, stretch), `axis` (`x`), `limits` ([0,1]), `origin` ([0,0,0]), `origin_rotate_deg` ([0,0,0]), `lock` ([]; taper, stretch) |
 | `lattice` | `resolution` ([2,2,2], 2..=64 each), `interpolation` (`bspline`; `linear`, `catmull_rom`, `cardinal`), `bounds_min`/`bounds_max` (the input's bounding box), `points` ([] of `{index:[i,j,k], offset:[x,y,z]}` or `{index, position:[x,y,z]}`), `strength` (1) |
 | `curve_deform` | `curve` (a curve object); `axis` (`x`; `y`, `z`, `-x`, `-y`, `-z`), `stretch` (false), `bounds` (false), `radius` (true) |
@@ -2475,6 +2544,17 @@ are kept. As in Blender's Shrinkwrap modifier:
   project-only fields are refused with other modes.
 - Not supported: Blender's Target Normal Project mode, the projection's
   temporary subdivision levels and auxiliary target, and vertex groups.
+
+A `remesh` modifier is a live [`voxel_remesh`](#voxel_remesh), a `decimate`
+modifier a live [`decimate`](#decimate) and a `skin` modifier a live
+[`skin_mesh`](#skin_mesh); the fields mean the same. They re-evaluate when
+the mesh or an earlier modifier changes, so mirror, remesh and decimate can
+stack while the cage stays editable. `skin` adds its tubes to the faces it
+gets (a separate shell; follow it with `remesh` to merge them) and makes no
+skeleton. A remesh over the face limit leaves its input as it was and
+reports the error on its stage. `decimate`
+leaves out the op's bound on the largest error, which costs several times
+the rest; `guard: true` turns it on for the op's exact result.
 
 A `wireframe` modifier turns every face edge into a thin four-sided strut,
 as Blender's Wireframe modifier: each vertex gets two shell vertices on its
