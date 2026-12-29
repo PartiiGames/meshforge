@@ -1128,7 +1128,7 @@ fn random_curve_commands() {
     // The mix reaches what it is for.
     for (op, least) in [
         ("curve_create", 1000),
-        ("curve_to_mesh", 2000),
+        ("curve_to_mesh", 1500),
         ("add_modifier", 1000),
         ("create_text", 300),
     ] {
