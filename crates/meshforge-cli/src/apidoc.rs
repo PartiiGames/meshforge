@@ -3,15 +3,23 @@
 //! * the op list is `meshforge::command::ALL_OPS`;
 //! * each op's fields come from the API's own deserializer (an unknown-field
 //!   probe makes serde list the fields it accepts);
-//! * descriptions and examples come from `docs/command-api.md`, compiled in.
+//! * descriptions and examples come from `docs/command-api.md`, compiled in
+//!   (packed: `scripts/pack-docs.sh`).
 //!
 //! New ops added to `Session` therefore show up here without touching the CLI.
 
 use meshforge::command::{Command, ALL_OPS};
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 
-/// The command API reference, compiled into the binary.
-pub const DOC: &str = include_str!("../command-api.md");
+/// The command API reference, unpacked on first use. (A test unpacks the
+/// file too, so a program with a damaged one is not released.)
+static DOC: LazyLock<String> = LazyLock::new(|| {
+    let packed = include_bytes!("../command-api.md.z");
+    let text = miniz_oxide::inflate::decompress_to_vec_zlib(packed)
+        .expect("command-api.md.z unpacks: scripts/pack-docs.sh makes it");
+    String::from_utf8(text).expect("command-api.md is UTF-8")
+});
 
 #[derive(Clone, Debug)]
 pub struct OpDoc {
