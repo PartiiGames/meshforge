@@ -182,7 +182,8 @@ fn layers_follow_the_surface() {
         .unwrap();
     }
     m.set_skin_weights(w).unwrap();
-    for project in [false, true] {
+    // (Projecting needs a tree that the leanest builds leave out.)
+    for project in [false, HAS_BVH] {
         let mut opt = VoxelRemeshOptions::new(0.13);
         opt.project = project;
         let (o, r) = voxel_remesh(&m, &opt).unwrap();
@@ -245,9 +246,11 @@ fn layers_follow_the_surface() {
     }
 }
 
-#[cfg(any(feature = "command", feature = "decimate"))]
 #[test]
 fn projected_vertices_lie_on_the_source() {
+    if !HAS_BVH {
+        return;
+    }
     let m = Mesh::cube(1.0);
     let mut o = VoxelRemeshOptions::new(0.09);
     o.project = true;
