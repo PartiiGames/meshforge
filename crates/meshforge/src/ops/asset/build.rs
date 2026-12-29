@@ -702,13 +702,6 @@ impl Builder {
         }
     }
 
-    /// Normals of the corners of the faces since `f0`, by face counted from 0.
-    pub(crate) fn normals_since(&mut self, f0: usize, of: impl Fn(usize) -> Option<Vec<P3>>) {
-        for f in f0..self.faces.len() {
-            self.normals[f] = of(f - f0);
-        }
-    }
-
     /// Normals for the faces since `f0`: smooth inside a `group`, with a
     /// sharp edge between two. A face without a group (a chamfer) takes the
     /// normals of the largest faces it touches, so it rounds the edge (not of

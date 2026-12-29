@@ -336,19 +336,53 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
     }
 }
 
-/// Two directions across `d`.
-fn across(d: P3) -> (P3, P3) {
-    let side = if d[1] < 0.8 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let x = norm(cross(d, side));
-    (x, cross(d, x))
-}
+/// Weights of the points in a triangle at which [`fit`] looks.
+const LOOK: [[f32; 3]; 7] = [
+    [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+    [2.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0],
+    [1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0],
+    [1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0],
+    [3.0 / 7.0, 3.0 / 7.0, 1.0 / 7.0],
+    [1.0 / 7.0, 3.0 / 7.0, 3.0 / 7.0],
+    [3.0 / 7.0, 1.0 / 7.0, 3.0 / 7.0],
+];
 
-fn step(d: P3, x: P3, by: f32) -> P3 {
-    norm([0, 1, 2].map(|k| d[k] + by * x[k]))
+/// Moves the corners `at` (from the point the blocks hold) in or out, those
+/// from `first` on excepted, and changes their tones `light`, until the
+/// large triangles lie in the middle of the `skin` they stand for.
+fn fit(
+    skin: impl Fn(P3) -> (f32, f32),
+    at: &mut [P3],
+    light: &mut [f32],
+    tris: &[[usize; 3]],
+    first: usize,
+) {
+    for _ in 0..8 {
+        let mut sum = vec![[0.0f32; 3]; at.len()];
+        for t in tris {
+            for w in LOOK {
+                let q = [0, 1, 2].map(|k| (0..3).map(|c| w[c] * at[t[c]][k]).sum::<f32>());
+                let tone: f32 = (0..3).map(|c| w[c] * light[t[c]]).sum();
+                let l = dot(q, q).sqrt();
+                let (r, there) = skin(q.map(|x| x / l));
+                for c in 0..3 {
+                    let w = w[c] * w[c];
+                    let s = &mut sum[t[c]];
+                    *s = [
+                        s[0] + w,
+                        s[1] + w * (r / l - 1.0),
+                        s[2] + w * (there - tone),
+                    ];
+                }
+            }
+        }
+        for (i, [w, out, tone]) in sum.into_iter().enumerate() {
+            if i < first {
+                at[i] = at[i].map(|x| x * (1.0 + 0.8 * out / w));
+            }
+            light[i] += 0.8 * tone / w;
+        }
+    }
 }
 
 /// Adds a stone of radius `r` standing on the ground at (`x`, `z`); gives
@@ -387,26 +421,22 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
         .iter()
         .enumerate()
         .map(|(i, &d)| {
-            let (k, mut tone) = skin(d);
-            if b.far {
-                // A corner stands for all around it, not for its dark crease.
-                let (x, y) = across(d);
-                for a in 0..6 {
-                    let (si, co) = sincos(TAU * a as f32 / 6.0);
-                    tone += skin(step(step(d, x, 0.13 * si), y, 0.13 * co)).1;
-                }
-                tone /= 7.0;
-            }
-            let mut q = d.map(|x| x * k);
-            q[1] = if i >= first {
-                0.0
-            } else {
-                (q[1] + EYE).max(0.02)
-            };
+            let (k, tone) = skin(d);
             light.push(tone);
-            q
+            let q = d.map(|x| x * k);
+            [q[0], if i >= first { -EYE } else { q[1] }, q[2]]
         })
         .collect();
+    if b.far {
+        fit(skin, &mut pts, &mut light, &tris, first);
+    }
+    for (i, q) in pts.iter_mut().enumerate() {
+        q[1] = if i >= first {
+            0.0
+        } else {
+            (q[1] + EYE).max(0.02)
+        };
+    }
     // The underside, which no one sees.
     let under = pts.len() as u32;
     pts.push([0.0; 3]);
@@ -419,34 +449,8 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
         *p = [x + r * p[0], r * p[1], z + r * p[2]];
     }
     let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
-    let (m, f0) = (b.mark(), b.face_mark());
+    let m = b.mark();
     b.solid(&pts, &refs);
-    if b.far {
-        // Lit like the stone it stands for: by how that one faces near each
-        // corner of the large triangles.
-        b.normals_since(f0, |f| {
-            let t = tris.get(f)?.map(|v| dirs[v]);
-            let middle = norm([0, 1, 2].map(|k| t[0][k] + t[1][k] + t[2][k]));
-            let [p, q, o] = [0, 1, 2].map(|k| pts[tris[f][k]]);
-            let own = norm(cross(sub(q, p), sub(o, p)));
-            let n = t.map(|d| {
-                let d = mid(d, middle, 0.4);
-                let (x, y) = across(d);
-                let at = |x: P3, by: f32| {
-                    let d = step(d, x, by);
-                    d.map(|q| q * skin(d).0)
-                };
-                let slope = |x: P3| sub(at(x, 0.07), at(x, -0.07));
-                let n = norm(cross(slope(x), slope(y)));
-                if dot(n, own) > 0.4 {
-                    n
-                } else {
-                    own
-                }
-            });
-            Some(n.to_vec())
-        });
-    }
     let i = Cell::new(0);
     b.shade_since(m, |_| light[i.replace(i.get() + 1)]);
     let joint = |t: &[usize; 3]| {
