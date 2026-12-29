@@ -966,7 +966,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let mut rng = Rng::new(seed_of(p), 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], ROCK);
-    // Per face: how light a worn edge it is, 0 for the broad ones.
+    // Per face: whether it is a worn edge.
     let mut worn = Vec::new();
     cut_stone(b, &mut rng, [0.0; 3], 0.5, -0.3, &mut worn);
     let turn = rng.range(0.0, TAU);
@@ -986,14 +986,15 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     }
     b.fill_box_since(vm, fm, size);
     b.facet_uvs(fm..b.face_mark());
-    b.group_normals(fm, |f| (worn[f] == 0.0).then_some(f));
-    // Narrow worn edges are the lightest, and no two sides are quite alike.
+    b.group_normals(fm, |f| (!worn[f]).then_some(f));
+    // The worn edges are the lightest, all in one tone (`decimate` keeps a
+    // line between two tones where it is), and no two sides are quite alike.
     b.tone_by(fm, |f| {
         let k = f as f32 * 0.618_034;
-        if worn[f] == 0.0 {
-            0.58 + 0.32 * (k - k.floor())
+        if worn[f] {
+            0.9
         } else {
-            worn[f]
+            0.58 + 0.32 * (k - k.floor())
         }
     });
     // Lighter on top, darker in the hollows below.
@@ -1011,7 +1012,7 @@ const TRIES: usize = 16;
 /// Adds the stone about `c` with radius `r`, flat where it stands at the
 /// height `floor`; pushes to `worn` what its faces are. Of its tries it is
 /// the one with enough detail and the least plain sides.
-fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, worn: &mut Vec<f32>) {
+fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, worn: &mut Vec<bool>) {
     let ground = (c[1] - floor) / r;
     let mut best: Option<((bool, f32), Stone)> = None;
     for _ in 0..TRIES {
@@ -1026,7 +1027,7 @@ fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, worn: &m
     let Some((_, s)) = best else {
         let f0 = b.face_mark();
         stone(b, rng, c, r, floor);
-        worn.extend((f0..b.face_mark()).map(|_| 0.0));
+        worn.extend((f0..b.face_mark()).map(|_| false));
         return;
     };
     let pts: Vec<P3> = s
@@ -1110,12 +1111,11 @@ fn break_sides(planes: &mut Vec<(P3, f32)>, rng: &mut Rng) {
 
 type Cut = (Vec<P3>, Vec<Vec<u32>>, Vec<usize>);
 
-/// A stone's points, its faces, and how light a worn edge each face is (0
-/// for a broad side).
+/// A stone's points, its faces, and whether each face is a worn edge.
 struct Stone {
     pts: Vec<P3>,
     faces: Vec<Vec<u32>>,
-    worn: Vec<f32>,
+    worn: Vec<bool>,
 }
 
 impl Stone {
@@ -1150,7 +1150,7 @@ fn vector_area(pts: &[P3], f: &[u32]) -> P3 {
 /// to `planes`), some narrow, a few broad. `None` when
 /// something in it is too small to stand rounding.
 fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32, rng: &mut Rng) -> Option<Stone> {
-    let mut tones = vec![0.0; planes.len()];
+    let sides_of = planes.len();
     const GROUND: P3 = [0.0, -1.0, 0.0];
     let (pts, faces, sides) = inside(planes, 1e-6);
     let mut side = std::collections::HashMap::new();
@@ -1177,7 +1177,6 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32, rng: &mut Rng) -> Option<S
                     e * e
                 };
                 let depth = (0.01 + 0.07 * e) * (1.0 - co * co).sqrt() / co;
-                tones.push(0.95 - 0.13 * e);
                 planes.push((m, dot(m, pts[v as usize]) - depth));
             }
         }
@@ -1192,7 +1191,7 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32, rng: &mut Rng) -> Option<S
         }
     }
     sound(&pts, &faces).then(|| Stone {
-        worn: sides.iter().map(|&i| tones[i]).collect(),
+        worn: sides.iter().map(|&i| i >= sides_of).collect(),
         pts,
         faces,
     })
