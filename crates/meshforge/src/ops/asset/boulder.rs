@@ -390,7 +390,7 @@ fn fit(
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
     let s = Stone::new(rng, small);
-    let apart = if small { 0.24 } else { 0.11 } * if b.far { 2.35 } else { 1.0 };
+    let apart = if small { 0.21 } else { 0.095 } * if b.far { 2.0 } else { 1.0 };
     // (Its own dice: near and far are the same stones.)
     let (mut dirs, mut tris, ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), apart);
     snap(&s, &mut dirs, &tris, ground);

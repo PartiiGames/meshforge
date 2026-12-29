@@ -1566,17 +1566,24 @@ fn kind_fixes(r: &Recipe, m: &mut Made, tries: &Tries) {
             })
             .or_else(|| animal_fix(r, m, id, tries))
             .or_else(|| {
-                // Where simplifying does not get there, the one built simply.
+                // Where simplifying does not get there, the one built simply,
+                // as it is and simplified.
                 let simple = far_command(r)
                     .filter(|c| c["op"] == "asset" && *c != r.commands[0])
                     .filter(|_| COSTS.contains(&&id[..]))
                     .map(|c| vec![c]);
+                let fewer = simple.clone().and_then(|mut c| {
+                    let (o, n) = (visible(&m.session).pop()?, r.budget.triangles * 19 / 20);
+                    c.push(json!({"op": "decimate", "object": o, "triangles": n.max(4)}));
+                    Some(c).filter(|_| id == "triangles")
+                });
                 let commands = m
                     .repairs
                     .iter()
                     .filter(|x| x.0 == *id)
                     .map(|x| [&r.commands[..], &x.1].concat())
                     .chain(simple)
+                    .chain(fewer)
                     .find(|c| passes(c, goal))?;
                 let recipe = json!({"name": r.name, "budget": r.budget_arg, "commands": commands});
                 Some(format!("no field of this kind changes this; send the model as commands: {recipe}"))
