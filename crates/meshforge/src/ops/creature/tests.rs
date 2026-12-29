@@ -464,49 +464,69 @@ fn reshaped(every: bool) -> Vec<(String, AnimalSpec)> {
     v
 }
 
-/// The near version passes through itself nowhere ([`faults`] checks that
-/// for every animal of these tests). Simplified to a quarter, the far version
-/// does around the eyes and at an ear's edge: thin sheets, a fraction of a
-/// percent of the height deep, nearly all under the skin. It must not get worse.
+/// The far versions with a place that isn't quite hidden, and how many.
+const FAR_SEEN: [(&str, usize); 5] = [
+    ("fox muzzle_length 0", 2),
+    ("fox eye_size 0.7", 1),
+    ("fox tail_length 0.3", 1),
+    ("dog head_size 1.6", 1),
+    ("dog all high=true", 1),
+];
+
+/// The promise: a near version passes through itself nowhere, a far version
+/// (simplified to a quarter) no worse than measured on the 90 animals of
+/// `reshaped(true)`. There thin sheets around the eyes cross, all hidden but
+/// those of [`FAR_SEEN`]: at most 17 places in one animal, 0.43% of the height
+/// deep (0.59% in a fox's ear edge, one of `FAR_SEEN`). Returns what breaks it.
+fn check_crossings(what: &str, s: &AnimalSpec, list: bool) -> String {
+    let o = quick(s);
+    let near = crossings(&o.mesh, &o.skeleton, o.height);
+    let far = crossings(&o.far, &o.skeleton, o.height);
+    for (which, all) in [("near", &near), ("far", &far)] {
+        for c in all.iter().filter(|_| list) {
+            println!(
+                "CROSS {what} {which}: {} pairs, {}, near {} at {:.3?} m, {:.2} mm deep of {:.3} m, open {:.2}",
+                c.pairs, if c.skin { "skin" } else { "lids" }, c.joint, c.at, 1000.0 * c.depth, o.height, c.open
+            );
+        }
+    }
+    let deep = far.iter().map(|c| c.depth / o.height).fold(0.0, f32::max);
+    let seen = far.iter().filter(|c| c.open > 0.0).count();
+    let sum = format!(
+        "{what}: near {} places, far {} places, {seen} in the open, {:.2}% of the height deep",
+        near.len(), far.len(), 100.0 * deep
+    );
+    println!("CROSS-SUM {sum}");
+    let known = FAR_SEEN.iter().find(|(name, _)| *name == what).map(|x| x.1);
+    let deepest = if known.is_some() { 0.0065 } else { 0.005 };
+    if near.is_empty() && far.len() <= 20 && deep <= deepest && seen <= known.unwrap_or(0) {
+        String::new()
+    } else {
+        sum + "\n"
+    }
+}
+
 #[test]
 fn far_versions_hardly_pass_through_themselves() {
     let mut v = reshaped(false);
     assert_eq!(v.len(), 15);
+    v.extend(reshaped(true).into_iter().filter(|(what, _)| FAR_SEEN.iter().any(|(name, _)| name == what)));
+    assert_eq!(v.len(), 15 + FAR_SEEN.len());
     if cfg!(debug_assertions) {
         v.truncate(2);
     }
-    let mut out = String::new();
-    for (what, s) in v {
-        let o = quick(&s);
-        assert!(crossings(&o.mesh, &o.skeleton, o.height).is_empty(), "{what}");
-        let c = crossings(&o.far, &o.skeleton, o.height);
-        let deep = c.iter().map(|c| c.depth / o.height).fold(0.0, f32::max);
-        let seen = c.iter().filter(|c| c.open > 0.0).count();
-        println!("{what}: {} places, {seen} in the open, {:.2}% of the height deep", c.len(), 100.0 * deep);
-        if deep > 0.01 || seen > 2 || c.len() > 20 {
-            out += &format!("{what}: {} places, {seen} in the open, {deep} deep\n", c.len());
-        }
-    }
+    let out: String = v.iter().map(|(what, s)| check_crossings(what, s, false)).collect();
     assert!(out.is_empty(), "\n{out}");
 }
 
-/// Prints every place, for whoever mends the far versions.
+/// All 90, and prints every place, for whoever mends the far versions.
 #[test]
-#[ignore = "a list, about five minutes"]
+#[ignore = "about five minutes"]
 fn where_animals_pass_through_themselves() {
-    for (what, s) in reshaped(true) {
-        let o = quick(&s);
-        for (which, m) in [("near", &o.mesh), ("far", &o.far)] {
-            let all = crossings(m, &o.skeleton, o.height);
-            println!("CROSS-SUM {what} {which}: {} places", all.len());
-            for c in all {
-                println!(
-                    "CROSS {what} {which}: {} pairs, {}, near {} at {:.3?} m, {:.2} mm deep of {:.3} m, open {:.2}",
-                    c.pairs, if c.skin { "skin" } else { "lids" }, c.joint, c.at, 1000.0 * c.depth, o.height, c.open
-                );
-            }
-        }
-    }
+    let v = reshaped(true);
+    assert_eq!(v.len(), 90);
+    let out: String = v.iter().map(|(what, s)| check_crossings(what, s, true)).collect();
+    assert!(out.is_empty(), "\n{out}");
 }
 
 /// A dog's dark back is part of its pattern: gone at amount 0, tinted by
