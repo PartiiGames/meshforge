@@ -2547,19 +2547,19 @@ The Rust side is `crates/meshforge-bench/src/remesh.rs` (library calls, no sessi
 
 Quality: each result against the input (Hausdorff and mean distance), closed and manifold, and the shape of the faces (share of quads and of vertices with four edges, corner angles, aspect; the limits are in `remesh_quality.rs`). Face counts must agree within 2%; a row outside that differs and its speed is bracketed.
 
-### Results (boat.dev default VM, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `remesh` at db154aeb; 5 rounds, alternating which side runs first; 1-minute load 0.32 at timing start, 1.10 at the end, at most 1.40 between rounds)
+### Results (boat.dev default VM, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `remesh` at 2c208961; 5 rounds, alternating which side runs first; 1-minute load 0.20 at timing start, 1.68 at the end, at most 2.07 between rounds)
 
-Median of the round medians (ms); speed-up = median of the rounds' ratios (all rounds in brackets); memory = median peak extra memory of the op (KiB).
+Median of the rounds (ms); speed-up = median of the rounds' ratios (all rounds in brackets; the whole in brackets where the row differs); memory = median peak extra memory of the op (KiB). An earlier run (db154aeb) on a host about twice as fast gave the same outputs and 13.0, 4.6, 11.8, 5.4, 5.8, 2.0 and 73x.
 
 | case | ours ms | Blender ms | speed-up | ours KiB | Blender KiB | faces ours / Blender | quality |
 |---|---:|---:|---|---:|---:|---:|---|
-| `voxel_remesh_50k` | 8.10 | 105 | 12.98x (12.98, 11.23, 11.80, 13.44, 13.08) | 11,732 | 38,440 | 51,204 / 50,740 | no worse; mean distance 0.122 / 0.173%, four-edge vertices 38.7 / 40.5% (limit 2 points) |
-| `voxel_remesh_500k` | 108 | 505 | (4.60x: 4.56, 4.46, 4.60, 4.85, 5.49) | 117,544 | 154,004 | 718,314 / 671,154 | **differs**: 7.0% more faces |
-| `voxel_remesh_body` | 3.02 | 36.2 | 11.79x (10.28, 9.68, 11.79, 15.22, 13.62) | 5,192 | 32,856 | 22,512 / 22,270 | no worse; Hausdorff 0.647 / 3.232% |
-| `voxel_remesh_cube` | 10.8 | 59.6 | 5.41x (5.27, 4.93, 5.78, 5.41, 6.71) | 21,608 | 47,224 | 129,654 / 129,654 | no worse |
-| `voxel_remesh_project` | 20.6 | 121 | (5.78x: 5.31, 5.17, 5.78, 6.20, 6.55) | 14,884 | 37,532 | 51,204 / 52,808 | **differs, worse**: Hausdorff 0.782 / 0.742%; 3.0% fewer faces; mean distance 0.087 / 0.092% |
-| `decimate_modifier_10pct` | 99.7 | 215 | 2.02x (3.09, 1.48, 1.90, 2.02, 3.13) | 24,848 | 38,992 | 6,502 / 6,502 | within 1.25x: Hausdorff 1.158 / 0.970%, mean 0.164 / 0.158% |
-| `skin_creature` | 19.2 | 1,317 | (72.79x: 72.79, 64.82, 60.71, 73.54, 75.45) | 25,920 | 58,640 | 66,238 / 73,861 | **differs**: 10.3% fewer faces; corner angles off by 3.9 / 3.3 degrees (limit 1 more), aspect 1.28 / 1.23 |
+| `voxel_remesh_50k` | 17.2 | 186 | 10.38x (9.91, 9.68, 10.38, 11.55, 11.38) | 11,344 | 37,076 | 51,204 / 50,740 | no worse; mean distance 0.122 / 0.173%, four-edge vertices 38.7 / 40.5% (limit 2 points) |
+| `voxel_remesh_500k` | 173 | 843 | (4.85x: 4.79, 4.91, 5.09, 4.51, 4.85) | 117,140 | 150,244 | 718,314 / 671,154 | **differs**: 7.0% more faces |
+| `voxel_remesh_body` | 5.75 | 56.8 | 9.88x (9.88, 12.78, 9.13, 9.84, 9.96) | 4,948 | 35,300 | 22,512 / 22,270 | no worse; Hausdorff 0.647 / 3.232% |
+| `voxel_remesh_cube` | 23.3 | 125 | 5.49x (5.14, 5.49, 5.74, 6.01, 5.46) | 21,052 | 46,008 | 129,654 / 129,654 | no worse |
+| `voxel_remesh_project` | 40.5 | 210 | (5.31x: 5.58, 5.31, 6.15, 4.64, 5.15) | 15,320 | 38,792 | 51,204 / 52,808 | **differs, worse**: Hausdorff 0.782 / 0.742%; 3.0% fewer faces; mean distance 0.087 / 0.092% |
+| `decimate_modifier_10pct` | 198 | 313 | 1.60x (1.56, 1.35, 1.60, 1.69, 1.79) | 24,872 | 39,960 | 6,502 / 6,502 | within the row's 1.25x, but worse: Hausdorff 1.158 / 0.970%, mean 0.164 / 0.158% |
+| `skin_creature` | 38.3 | 2,858 | (68.14x: 80.95, 61.65, 59.20, 75.68, 68.14) | 26,468 | 62,956 | 66,238 / 73,861 | **differs**: 10.3% fewer faces; corner angles off by 3.9 / 3.3 degrees (limit 1 more), aspect 1.28 / 1.23 |
 
 `voxel_remesh_500k`: at the same voxel size Blender's surface lies further from the input (mean 0.064% against our 0.016%) and has fewer steps, so fewer faces. Ours stays closer.
 
