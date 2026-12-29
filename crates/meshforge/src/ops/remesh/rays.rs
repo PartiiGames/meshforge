@@ -95,6 +95,11 @@ impl Rays {
         Rays { nv, off, hits }
     }
 
+    /// Crossings.
+    pub fn len(&self) -> usize {
+        self.hits.len()
+    }
+
     #[inline]
     pub fn line(&self, u: usize, v: usize) -> &[(i32, u32)] {
         let r = u * self.nv + v;
@@ -126,14 +131,16 @@ impl Rays {
             return f;
         }
         // The lines along different axes can disagree about a node within
-        // rounding of the surface: take the closest crossing, clamped.
+        // rounding of the surface: take the crossing there. Else one of the
+        // nodes was evened out: halfway, on the closest triangle.
         let mut best = ((a + b) / 2, NO_TRI);
-        let mut gap = FRAC as i32;
+        let mut gap = 2 * FRAC as i32;
         for &(x, id) in line {
             let g = (a - x).max(x - b).max(0);
             if g < gap {
                 gap = g;
-                best = (x.clamp(a, b), id >> 1);
+                let at = if g <= 4 { x.clamp(a, b) } else { best.0 };
+                best = (at, id >> 1);
             }
         }
         best

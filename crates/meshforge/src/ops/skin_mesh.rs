@@ -37,7 +37,7 @@ pub const MAX_SKIN_EDGES: usize = 4 * MAX_SKIN_POINTS;
 
 /// Peak working memory per predicted face, at most (measured in
 /// `tests/remesh_alloc.rs`).
-const BYTES_PER_FACE: u64 = 700;
+const BYTES_PER_FACE: u64 = 300;
 
 /// Most working memory: 1 GiB, checked before anything is built.
 const MAX_BYTES: u64 = 1 << 30;
@@ -481,7 +481,18 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
         // Rings in between belong to the bone along the edge.
         let last: [u32; 4] = std::array::from_fn(|k| r[1][(k + best.0) % 4]);
         let ends = [r[0], last].map(|q| q.map(|v| b.pos[v as usize]));
-        let cuts = p.cuts([a, z], length(sub(cb, ca)));
+        let way = sub(cb, ca);
+        let cuts = p.cuts([a, z], length(way));
+        // An end ring at a bend leans along the tube. The rings between
+        // straighten up as fast as they can without catching up with it, so
+        // that only the faces next to a bend are skewed.
+        let axis = normalize(way);
+        let lean = ends.map(|q| q.map(|v| dot(v, axis)));
+        let lean = [0, 1].map(|k| lean[k].map(|x| x - dot([ca, cb][k], axis)));
+        let most = lean.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+        let pitch = length(way) / cuts as f32;
+        let rate = (0.5 * pitch / most.max(1e-30)).clamp(1.0 / cuts as f32, 1.0);
+        let left = |i: usize| (1.0 - i as f32 * rate).max(0.0);
         let mut from = r[0];
         for i in 1..cuts {
             let t = i as f32 / cuts as f32;
@@ -492,7 +503,11 @@ pub fn skin_mesh(p: &SkinParams, armature: bool) -> Result<SkinMeshOutput, SkinM
             } else {
                 [(a, 1.0 - t), (z, t)]
             };
-            let q = std::array::from_fn(|k| add(scale(ends[0][k], 1.0 - t), scale(ends[1][k], t)));
+            let q = std::array::from_fn(|k| {
+                let at = add(scale(ends[0][k], 1.0 - t), scale(ends[1][k], t));
+                let more = lean[0][k] * (left(i) - (1.0 - t)) + lean[1][k] * (left(cuts - i) - t);
+                add(at, scale(axis, more))
+            });
             let q = b.ring([0.0; 3], q, w);
             b.tube(from, q);
             from = q;

@@ -13,6 +13,7 @@
 //! Geometry, Topology, and Algorithms", on dual contouring manifolds). So
 //! the result is a closed 2-manifold for any set of inside nodes.
 
+use super::even::Even;
 use super::rays::{Hit, Rays, NO_TRI};
 use super::soup::Soup;
 use super::{par, FRAC};
@@ -171,9 +172,8 @@ fn own_quads(mask: u8) -> u32 {
     (m >> 1 & 1) as u32 + (m >> 2 & 1) as u32 + (m >> 4 & 1) as u32
 }
 
-/// The inside bits of node slice `x`: `words` words per y.
-fn fill_slice(z: &Rays, x: usize, ny: usize, words: usize, bits: &mut [u64], range: &mut [(u32, u32)]) {
-    bits.fill(0);
+/// The inside bits of node slice `x`, into zeros: `words` words per y.
+pub(super) fn fill_slice(z: &Rays, x: usize, ny: usize, words: usize, bits: &mut [u64], range: &mut [(u32, u32)]) {
     for y in 0..ny {
         let row = &mut bits[y * words..(y + 1) * words];
         let (mut lo, mut hi) = (u32::MAX, 0u32);
@@ -212,11 +212,12 @@ impl Cells {
             let mut odd: Vec<(u32, u32)> = Vec::new();
             let mut a = vec![0u64; ny * words];
             let mut c = vec![0u64; ny * words];
-            let mut ra = vec![(0u32, 0u32); ny];
+            let mut ra = vec![(u32::MAX, 0u32); ny];
             let mut rc = ra.clone();
-            fill_slice(zrays, x0, ny, words, &mut a, &mut ra);
+            let mut even = Even::new(zrays, [nx, ny], words, x0);
+            even.next(&mut a, &mut ra);
             for x in x0..x1 {
-                fill_slice(zrays, x + 1, ny, words, &mut c, &mut rc);
+                even.next(&mut c, &mut rc);
                 for y in 0..ncy {
                     let before = cell.len();
                     let rs = [ra[y], rc[y], ra[y + 1], rc[y + 1]];
@@ -242,7 +243,7 @@ impl Cells {
                                 if table[m as usize].twice != 0 {
                                     odd.push((cell.len() as u32, (x * ncy + y) as u32));
                                 }
-                                cell.push((w * 64) as u32 + b | m << Z_BITS);
+                                cell.push(((w * 64) as u32 + b) | (m << Z_BITS));
                             }
                         }
                     }

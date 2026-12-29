@@ -94,10 +94,24 @@ fn a_remesh_stays_within_its_estimate() {
     for (name, m, v, set) in cases {
         let mut o = VoxelRemeshOptions::new(v);
         set(&mut o);
-        o.max_memory = 0;
-        let (r, small) = peak(|| voxel_remesh(m, &o));
-        let Err(VoxelRemeshError::TooMuchMemory { bytes, .. }) = r else {
-            panic!("{name}: not refused");
+        // Two checks: the grid before it is crossed, the faces before they
+        // are built.
+        let mut refused = |limit: u64| {
+            o.max_memory = limit;
+            let (r, used) = peak(|| voxel_remesh(m, &o));
+            let Err(VoxelRemeshError::TooMuchMemory { bytes, .. }) = r else {
+                panic!("{name}: not refused at {limit}");
+            };
+            (bytes, used)
+        };
+        let (grid, small) = refused(0);
+        // Just enough for the grid: refused with the whole estimate, or fine.
+        o.max_memory = grid + 1;
+        let (r, used) = peak(|| voxel_remesh(m, &o).map(|_| ()));
+        assert!(used <= grid + 1, "{name}: {used} B of {grid}");
+        let bytes = match r {
+            Err(VoxelRemeshError::TooMuchMemory { bytes, .. }) => bytes,
+            _ => grid,
         };
         o.max_memory = u64::MAX;
         let (r, used) = peak(|| voxel_remesh(m, &o));
@@ -144,7 +158,7 @@ fn a_skin_stays_within_its_estimate() {
                 o.mesh.num_faces(),
                 used as f64 / faces as f64
             );
-            assert!(used < 700 * faces, "{name}: {used} for {faces} faces");
+            assert!(used < 300 * faces, "{name}: {used} for {faces} faces");
         }
     }
     // The most a skeleton can ask for is refused before it is built.

@@ -12,7 +12,9 @@
 //! 2. **Cross** every grid line with the triangles, exactly.
 //! 3. A grid node is **inside** where the source's winding number is not
 //!    zero, so overlapping and self-intersecting parts become their union
-//!    and a part inside out still counts as solid.
+//!    and a part inside out still counts as solid. Single-node bumps and
+//!    pits on thick parts are evened out (`even.rs`): noise as fine as the
+//!    grid would only add steps.
 //! 4. The **dual surface** (Gibson 1998, "Constrained elastic surface
 //!    nets"; Nielson 2004, "Dual marching cubes"): a vertex per surface
 //!    patch per cell, at the mean of the patch's crossings, and a quad per
@@ -43,10 +45,13 @@
 //! # Cost
 //! Memory follows the input and the output (at most [`BYTES_PER_FACE`] per
 //! face, and the layers it carries) plus one counter per grid line, never
-//! the grid's volume. The estimate is checked before anything is built.
+//! the grid's volume. It is estimated and checked twice: from the source's
+//! size before the grid is crossed, and from the counted faces before they
+//! are built.
 
 pub(super) mod carry;
 mod cells;
+mod even;
 mod par;
 mod rays;
 mod soup;
@@ -66,7 +71,7 @@ const FRAC: i64 = 1 << FRAC_BITS;
 pub const MAX_DIM: usize = 1 << 14;
 
 /// Peak working memory per output face without layers, at most. This and the
-/// numbers in [`memory`] are measured in `tests/remesh_alloc.rs`.
+/// numbers in `grid_memory` and `face_memory` are measured in `tests/remesh_alloc.rs`.
 pub const BYTES_PER_FACE: u64 = 200;
 
 /// The default memory budget: 1 GiB.
@@ -329,7 +334,7 @@ pub fn voxel_remesh(
         voxels,
         min_voxel_size: round_up(v as f64, voxels / (MAX_DIM - 8) as f64),
     })?;
-    check_size(mesh, &s, opts)?;
+    check_size(&s, opts)?;
     let (rx, ry, rz) = par::join3(
         || Rays::cast(&s, 0),
         || Rays::cast(&s, 1),
@@ -349,6 +354,9 @@ pub fn voxel_remesh(
             });
         }
     }
+    // The faces are counted now: walls inside other parts are gone.
+    let hits = (rx.len() + ry.len() + rz.len()) as f64;
+    check_memory(nq as f64 * face_memory(mesh, opts) + grid_memory(&s, hits, opts), opts)?;
     let mut surf = cells.surface(&s, [&rx, &ry, &rz]);
     drop((cells, rx, ry, rz));
     let mut bary = if opts.project {
@@ -385,27 +393,41 @@ pub fn voxel_remesh(
     Ok((out, report))
 }
 
-/// Peak working memory for `faces` faces, in bytes (a little high).
-fn memory(m: &Mesh, s: &Soup, faces: f64, opts: &VoxelRemeshOptions) -> f64 {
-    // Two counters per line of the grid, one along each axis.
+/// Working memory of the grid stage for `crossings` of the surface with grid
+/// lines, in bytes, at most.
+fn grid_memory(s: &Soup, crossings: f64, opts: &VoxelRemeshOptions) -> f64 {
     let d = s.dims.0.map(|x| x as f64);
-    let lines = 8.0 * (d[0] * d[1] + d[1] * d[2] + d[0] * d[2]);
-    // The source: its triangles, and a tree over them.
+    let lines = 12.0 * d[0] * d[1] + 8.0 * (d[1] * d[2] + d[0] * d[2]);
+    // Bit slices of the grid across x: 23 per thread, for eight threads.
+    let slices = 184.0 * d[1] * (d[2] / 8.0 + 24.0);
+    // The source's triangles, and a tree over them.
     let source = s.tris.len() as f64 * if opts.project { 200.0 } else { 80.0 };
+    32.0 * crossings + lines + slices + source
+}
+
+/// Working memory per face of the result, in bytes, at most.
+fn face_memory(m: &Mesh, opts: &VoxelRemeshOptions) -> f64 {
     // A vertex per face: values blended there, copied to the corners.
-    let mut each = BYTES_PER_FACE as f64;
-    if opts.project || carry::needed(m) {
-        each += 40.0;
+    let blend = opts.project || carry::needed(m);
+    (BYTES_PER_FACE as usize
+        + if blend { 40 } else { 0 }
+        + carry::bytes_per_face(m)
+        + if opts.adaptivity > 0.0 { 1100 } else { 0 }) as f64
+}
+
+fn check_memory(bytes: f64, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
+    if bytes > opts.max_memory as f64 {
+        return Err(VoxelRemeshError::TooMuchMemory {
+            bytes: bytes as u64,
+            limit: opts.max_memory,
+            voxel_size: round_up(opts.voxel_size as f64, (bytes / opts.max_memory as f64).sqrt()),
+        });
     }
-    each += carry::bytes_per_face(m) as f64;
-    if opts.adaptivity > 0.0 {
-        each += 500.0;
-    }
-    faces * each + lines + source
+    Ok(())
 }
 
 /// Checks the estimated size against the limits.
-fn check_size(mesh: &Mesh, s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
+fn check_size(s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), VoxelRemeshError> {
     let v = opts.voxel_size as f64;
     let faces = faces_at(s.areas(), s.size, v);
     if let Some(limit) = opts.max_faces {
@@ -419,15 +441,8 @@ fn check_size(mesh: &Mesh, s: &Soup, opts: &VoxelRemeshOptions) -> Result<(), Vo
             });
         }
     }
-    let bytes = memory(mesh, s, faces, opts);
-    if bytes > opts.max_memory as f64 {
-        return Err(VoxelRemeshError::TooMuchMemory {
-            bytes: bytes as u64,
-            limit: opts.max_memory,
-            voxel_size: round_up(v, (bytes / opts.max_memory as f64).sqrt()),
-        });
-    }
-    Ok(())
+    // Every wall crosses the grid lines about once per face it would get.
+    check_memory(grid_memory(s, faces, opts), opts)
 }
 
 /// The corners of source triangle `t` in model space.
