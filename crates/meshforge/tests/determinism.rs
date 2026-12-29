@@ -1775,8 +1775,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("curves/ops", 0xf792298a920b304b, 0xf792298a920b304b),
     // Native (rayon and no rayon) and wasm32 measured equal.
     ("curves/more", 0xb703df5978816c54, 0xb703df5978816c54),
-    // Voxel remesh, live decimate and skin.
-    ("modifiers/remesh", 0, 0),
+    // Voxel remesh, live decimate and skin: native (rayon and no rayon) and
+    // wasm32 measured equal.
+    ("modifiers/remesh", 0xc9472ef2197cf75b, 0xc9472ef2197cf75b),
 ];
 
 fn expected(name: &str) -> Option<u64> {

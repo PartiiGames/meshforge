@@ -26,6 +26,8 @@ For game code written against rc.1, the short upgrade guide is
   point; the op can also make the skeleton and the weights. X/Y radii and
   branch smoothing are not supported.
 - **`decimate` modifier**: edge collapse as a live stage of the stack.
+  Stacks with a `remesh` or `decimate` stage keep every stage within
+  `max_faces`, as stacks with a boolean do.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):

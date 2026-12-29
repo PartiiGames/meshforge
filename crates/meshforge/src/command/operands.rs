@@ -142,11 +142,17 @@ impl Session {
     fn bind_all(&self) -> Bound {
         let mut out = Bound::default();
         // An object whose last boolean was removed drops its stage limit
-        // (the limit belongs to hosts only).
+        // (the limit belongs to hosts, and to stacks that can outgrow the
+        // estimate made from their base).
+        let limit = self.max_faces().min(usize::MAX as u64) as usize;
         let mut hosts = false;
         for o in &self.objects {
             if o.modifiers.has_operands() {
                 hosts = true;
+            } else if o.modifiers.needs_face_limit() {
+                if o.modifiers.set_face_limit(Some(limit)) {
+                    out.changed.push(o.name.clone());
+                }
             } else if o.modifiers.face_limit().is_some() {
                 o.modifiers.set_face_limit(None);
                 out.changed.push(o.name.clone());

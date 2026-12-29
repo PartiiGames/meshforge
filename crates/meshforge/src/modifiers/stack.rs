@@ -2434,6 +2434,16 @@ impl ModifierStack {
         out
     }
 
+    /// Whether a stage's face count follows the surface's size or shape, not
+    /// the base's face count (remesh, and decimate, which triangulates): such
+    /// a stack can outgrow every estimate made from its base, so its owner
+    /// sets a [`set_face_limit`](Self::set_face_limit).
+    pub(crate) fn needs_face_limit(&self) -> bool {
+        self.entries()
+            .iter()
+            .any(|e| matches!(e.kind, ModifierKind::Remesh(_) | ModifierKind::Decimate(_)))
+    }
+
     /// True if any entry reads an operand (a boolean, a shrinkwrap or a
     /// curve deform).
     pub fn has_operands(&self) -> bool {

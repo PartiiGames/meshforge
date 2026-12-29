@@ -381,6 +381,46 @@ fn edge_marks_and_vertex_groups() {
     assert!(m.attr(crate::AttrDomain::Corner, "uv0").is_none());
 }
 
+/// A live remesh follows the object's size: scaling it up cannot take the
+/// stage past the face limit, nor can triangles made from a remesh's quads.
+#[test]
+fn live_stages_keep_to_the_face_limit() {
+    let mut s = Session::new();
+    s.set_max_faces(3000);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"c","modifiers":[{"type":"remesh","voxel_size":0.1}]}),
+    );
+    assert_eq!(s.object("c").unwrap().evaluated().num_faces(), 726);
+    let r = run(
+        &mut s,
+        json!({"op":"transform","object":"c","target":"object","scale":[100,100,100]}),
+    );
+    assert!(
+        s.object("c").unwrap().evaluated().num_faces() <= 3000,
+        "{r}"
+    );
+    let mut s = Session::new();
+    s.set_max_faces(3000);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_modifiers","object":"c","modifiers":[{"type":"decimate","ratio":1}]}),
+    );
+    run(
+        &mut s,
+        json!({"op":"remesh","object":"c","voxel_size":0.053}),
+    );
+    assert!(s.object("c").unwrap().evaluated().num_faces() <= 3000);
+}
+
 struct Rng(u64);
 
 impl Rng {
