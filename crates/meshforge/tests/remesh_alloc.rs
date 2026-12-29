@@ -298,11 +298,43 @@ fn growing_live_stages_stop_at_the_limit() {
             json!({"op":"curve_edit","object":"path","splines":path(15.0)}),
         )
     };
+    // Each live object is read by a host; `deep`: through another live one.
+    let operands = |n: usize, deep: bool| {
+        let (mut s, c) = curve(n);
+        for i in 0..n {
+            let mut target = format!("o{i}");
+            if deep {
+                let name = format!("m{i}");
+                for c in [
+                    json!({"op":"create_primitive","kind":"cube","name":name,"size":0.2}),
+                    json!({"op":"set_modifiers","object":name,"modifiers":[
+                        {"type":"curve_deform","curve":"path","stretch":true,"bounds":true},
+                        {"type":"remesh","voxel_size":0.01},
+                        {"type":"shrinkwrap","target":target}]}),
+                ] {
+                    let r = run(&mut s, c);
+                    assert_eq!(r["ok"], true, "{r}");
+                }
+                target = name;
+            }
+            for c in [
+                json!({"op":"create_primitive","kind":"cube","name":format!("h{i}"),"size":0.1}),
+                json!({"op":"add_modifier","object":format!("h{i}"),"modifier":{"type":"shrinkwrap","target":target}}),
+            ] {
+                let r = run(&mut s, c);
+                assert_eq!(r["ok"], true, "{r}");
+            }
+        }
+        (s, c)
+    };
     for (name, n, (mut s, c)) in [
         ("set_limits", 5, limits(5)),
         ("set_limits", 10, limits(10)),
         ("curve_edit", 20, curve(20)),
         ("curve_edit", 100, curve(100)),
+        ("curve_edit, operands", 20, operands(20, false)),
+        ("curve_edit, operands", 100, operands(100, false)),
+        ("curve_edit, operands of operands", 20, operands(20, true)),
     ] {
         let was = s.total_faces();
         let start = CUR.load(Ordering::Relaxed);
@@ -317,6 +349,47 @@ fn growing_live_stages_stop_at_the_limit() {
         assert!(kept < 1 << 20, "{name} {n}: kept {kept}");
         assert_eq!(s.total_faces(), was);
     }
+}
+
+/// A live operand that many hosts read is held once and counted once.
+#[test]
+fn a_shared_live_operand_counts_once() {
+    use serde_json::json;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = meshforge::command::Session::new();
+    let path = |x: f32| json!([{"points":[[0,0,0],[x,0,0]]}]);
+    let mut all = vec![
+        json!({"op":"curve_create","name":"path","splines":path(0.01)}),
+        json!({"op":"create_primitive","kind":"cube","name":"live","size":0.2}),
+        json!({"op":"set_modifiers","object":"live","modifiers":[
+            {"type":"curve_deform","curve":"path","stretch":true,"bounds":true},
+            {"type":"remesh","voxel_size":0.01}]}),
+        json!({"op":"set_limits","max_total_faces":200000}),
+    ];
+    for i in 0..20 {
+        all.push(json!({"op":"create_primitive","kind":"cube","name":format!("h{i}"),"size":0.1}));
+        all.push(json!({"op":"add_modifier","object":format!("h{i}"),"modifier":{"type":"shrinkwrap","target":"live"}}));
+    }
+    for c in all {
+        let r = run(&mut s, c);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    let (r, used) = peak(|| {
+        run(
+            &mut s,
+            json!({"op":"curve_edit","object":"path","splines":path(15.0)}),
+        )
+    });
+    assert_eq!(r["ok"], true, "{r}");
+    println!(
+        "[remesh] one live operand of 20: {} faces, peak {} MiB",
+        s.total_faces(),
+        used >> 20
+    );
+    let live = s.object("live").unwrap().evaluated().num_faces() as u64;
+    assert!(live > 100_000, "{live}");
+    assert_eq!(s.total_faces(), live + 20 * 6);
+    assert!(used < 100 << 20, "{used}");
 }
 
 #[test]

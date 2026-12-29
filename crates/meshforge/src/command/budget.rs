@@ -224,6 +224,16 @@ fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
     faces.map(|f| m.face_degree(f) as u64).sum()
 }
 
+/// A running count of the session's faces, for the growth of live stacks.
+pub(super) struct Tally {
+    limit: u64,
+    /// [`Session::live_before`].
+    before: (u64, u64),
+    pub total: u64,
+    live: u64,
+    seen: Vec<bool>,
+}
+
 impl Session {
     /// Face ids an edit would act on (explicit, else the face selection);
     /// `None` if there are none.
@@ -1368,42 +1378,65 @@ impl Session {
         Some((self.total_faces(), live))
     }
 
-    /// After the command: refused if its live stacks grew and took the
-    /// session over `max_total_faces` (the caller rolls it back). They are
-    /// evaluated one by one, up to the first that goes over; what this
-    /// evaluated is dropped then. Other growth was checked by
+    /// A count of the session that starts with the objects `keep` accepts;
+    /// `None` when the running command cannot make live stacks grow.
+    pub(super) fn tally(&self, keep: impl Fn(&super::SessionObject) -> bool) -> Option<Tally> {
+        let before = self.live?;
+        let live = |o: &super::SessionObject| o.modifiers.needs_face_limit();
+        self.objects.iter().any(|o| live(o)).then(|| Tally {
+            limit: self.max_total_faces(),
+            before,
+            total: self.faces_where(|o| !live(o) && keep(o)),
+            live: 0,
+            seen: vec![false; self.objects.len()],
+        })
+    }
+
+    /// Counts object `i` (once) if its stack is live, evaluating it. True
+    /// when that is over the limit: what live stacks have cached is
+    /// dropped then, and the command must be refused.
+    pub(super) fn count_live(&self, t: &mut Tally, i: usize) -> bool {
+        let o = &self.objects[i];
+        if o.modifiers.needs_face_limit() && !std::mem::replace(&mut t.seen[i], true) {
+            let f = self.object_total_faces(o);
+            t.total = t.total.saturating_add(f);
+            t.live = t.live.saturating_add(f);
+        }
+        let over = t.total > t.limit && t.total > t.before.0 && t.live > t.before.1;
+        if over {
+            for o in self.objects.iter().filter(|o| o.modifiers.needs_face_limit()) {
+                o.modifiers.clear_cache();
+            }
+        }
+        over
+    }
+
+    /// After the command and its binding (`over`: the total at which that
+    /// stopped): refused if its live stacks grew and took the session over
+    /// `max_total_faces` (the caller rolls it back). They are evaluated one
+    /// by one, up to the first that goes over. Other growth was checked by
     /// [`Session::check_budget`], or is only warned about
     /// ([`Session::total_after_operands`]).
-    pub(super) fn check_live(&self, op: &str, before: Option<(u64, u64)>) -> Result<(), CommandError> {
-        let Some((total_before, live_before)) = before else { return Ok(()) };
-        if !self.objects.iter().any(|o| o.modifiers.needs_face_limit()) {
-            return Ok(());
-        }
-        let limit = self.max_total_faces();
-        let mut total = self.faces_where(|o| !o.modifiers.needs_face_limit());
-        let (mut live, mut fresh) = (0u64, Vec::new());
-        for o in self.objects.iter().filter(|o| o.modifiers.needs_face_limit()) {
-            if !o.modifiers.knows_faces(Self::state_stamp(o)) {
-                fresh.push(o);
+    pub(super) fn check_live(&self, op: &str, over: Option<u64>) -> Result<(), CommandError> {
+        let over = over.or_else(|| {
+            let mut t = self.tally(|_| true)?;
+            (0..self.objects.len()).any(|i| self.count_live(&mut t, i)).then_some(t.total)
+        });
+        let Some(total) = over else { return Ok(()) };
+        let hint = match op {
+            "undo" | "redo" | "restore" => {
+                format!("live remesh, skin and decimate stages would grow back that far: raise max_total_faces with set_limits, then {op} again")
             }
-            let f = self.object_total_faces(o);
-            total = total.saturating_add(f);
-            live = live.saturating_add(f);
-            if total > limit && total > total_before && live > live_before {
-                for o in fresh {
-                    o.modifiers.clear_cache();
-                }
-                return Err(CommandError::BudgetExceeded {
-                    op: op.into(),
-                    estimated_faces: total,
-                    limit,
-                    limit_kind: Some("total".into()),
-                    field: None,
-                    hint: "live remesh, skin and decimate stages would grow that far (counted up to the first object over the limit): use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
-                });
-            }
-        }
-        Ok(())
+            _ => "live remesh, skin and decimate stages would grow that far (counted up to the first object over the limit): use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
+        };
+        Err(CommandError::BudgetExceeded {
+            op: op.into(),
+            estimated_faces: total,
+            limit: self.max_total_faces(),
+            limit_kind: Some("total".into()),
+            field: None,
+            hint,
+        })
     }
 
     /// After a rebind grew the objects that use boolean operands by `grew`

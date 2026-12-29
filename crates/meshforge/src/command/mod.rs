@@ -484,6 +484,9 @@ pub struct Session {
     left_out: Vec<String>,
     /// [`Session::total_faces`] before the running command.
     faces_before: u64,
+    /// [`Session::live_before`] of the running command; `None` while it is
+    /// taken back.
+    live: Option<(u64, u64)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1315,10 +1318,10 @@ impl Session {
         }
         // Hosts rebound by a command that then fails are not reported.
         let mark = self.rebound.len();
-        let live = self.live_before(&cmd);
+        self.live = self.live_before(&cmd);
         let mut res = match cmd {
-            Command::Undo { steps } => self.undo_redo(true, steps, live)?,
-            Command::Redo { steps } => self.undo_redo(false, steps, live)?,
+            Command::Undo { steps } => self.undo_redo(true, steps)?,
+            Command::Redo { steps } => self.undo_redo(false, steps)?,
             cmd => {
                 let label = match command_object(&cmd) {
                     Some(o) => format!("{} {o}", cmd.op_name()),
@@ -1369,12 +1372,12 @@ impl Session {
                     }
                     r.warnings.extend(b.warnings);
                     // Before anything else reads every evaluated stack.
-                    if let Err(e) = self.check_live(op, live) {
+                    if let Err(e) = self.check_live(op, b.over) {
                         self.opts = opts;
                         self.images.truncate(images);
                         return Err(e);
                     }
-                    if live.is_some() && r.limits.is_some() {
+                    if self.live.is_some() && r.limits.is_some() {
                         r.limits = Some(self.limits());
                     }
                     r.warnings.extend(self.total_after_operands(grew));
@@ -1406,6 +1409,7 @@ impl Session {
                         r
                     }
                     Err(e) => {
+                        self.live = None;
                         for item in tx.into_iter().rev() {
                             self.swap(item);
                         }
@@ -1747,14 +1751,9 @@ impl Session {
         }
     }
 
-    /// `live`: [`Session::live_before`] (`None`: not checked). Limits are not
-    /// part of the history, so a step back can go over lower ones.
-    fn undo_redo(
-        &mut self,
-        undo: bool,
-        steps: Option<u32>,
-        live: Option<(u64, u64)>,
-    ) -> Result<CommandResult, CommandError> {
+    /// Limits are not part of the history, so a step can bring live stages
+    /// back over lower ones: it is refused then, and changes nothing.
+    fn undo_redo(&mut self, undo: bool, steps: Option<u32>) -> Result<CommandResult, CommandError> {
         let action = if undo { "undo" } else { "redo" };
         let mark = self.rebound.len();
         // Inside a batch, undo/redo closes the batch's step.
@@ -1837,9 +1836,10 @@ impl Session {
                 res.changed_objects.push(n);
             }
         }
-        if let Err(e) = self.check_live(action, live) {
+        if let Err(e) = self.check_live(action, b.over) {
             let done = (res.reverted.len() + res.reapplied.len()) as u32;
-            self.undo_redo(!undo, Some(done), None)?;
+            self.live = None;
+            self.undo_redo(!undo, Some(done))?;
             self.rebound.truncate(mark);
             return Err(e);
         }
@@ -2385,7 +2385,11 @@ impl Session {
         // A new or changed boolean entry reads its operand now; objects
         // that use this one as an operand change with it.
         let users = self.bind_operands();
-        let total = self.total_after_operands(users.grew);
+        // (The total reads every live stack: not when they are too large.)
+        let total = match self.check_live(op, users.over) {
+            Ok(()) => self.total_after_operands(users.grew),
+            Err(_) => None,
+        };
         let o = &self.objects[idx];
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![o.name.clone()];

@@ -617,15 +617,30 @@ fn a_command_refused_for_its_live_stages_changes_nothing() {
     ] {
         refused(&mut s, c);
     }
-    // The history and checkpoints do not hold the limits.
+    // The history and checkpoints do not hold the limits: a step back is
+    // refused under a lower one, and is the same step once it is raised.
     ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+    let was = (state(&s).0, held(&s));
     ok(&mut s, json!({"op":"delete_object","object":"a"}));
-    ok(&mut s, json!({"op":"set_limits","max_total_faces":1000}));
-    refused(&mut s, json!({"op":"undo"}));
-    refused(&mut s, json!({"op":"restore","name":"cp"}));
-    ok(&mut s, json!({"op":"set_limits","max_total_faces":3000}));
+    let gone = state(&s).0;
+    let limit = |s: &mut Session, n: u64| ok(s, json!({"op":"set_limits","max_total_faces":n}));
+    limit(&mut s, 1000);
+    for c in [json!({"op":"undo"}), json!({"op":"restore","name":"cp"})] {
+        refused(&mut s, c.clone());
+        let r = run(&mut s, c.clone());
+        let hint = format!(
+            "raise max_total_faces with set_limits, then {} again",
+            c["op"].as_str().unwrap()
+        );
+        assert!(r["error"]["hint"].as_str().unwrap().ends_with(&hint), "{r}");
+    }
+    limit(&mut s, 3000);
     ok(&mut s, json!({"op":"undo"}));
-    assert_eq!(s.total_faces(), held(&s));
+    assert!((state(&s).0, held(&s)) == was);
+    ok(&mut s, json!({"op":"redo"}));
+    assert!(state(&s).0 == gone);
+    ok(&mut s, json!({"op":"restore","name":"cp"}));
+    assert!((state(&s).0, held(&s)) == was);
 }
 
 /// Growth that does not come from a live stage is treated as it always was:

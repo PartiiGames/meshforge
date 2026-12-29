@@ -44,6 +44,11 @@ pub(super) struct Bound {
     /// How much the rebound hosts' predicted sizes grew together (negative:
     /// shrank).
     pub grew: i128,
+    /// The count of live operands read so far.
+    tally: Option<super::budget::Tally>,
+    /// Binding stopped: they took the session to this many faces, over
+    /// `max_total_faces`. The command must be refused.
+    pub over: Option<u64>,
 }
 
 /// Faces and triangles of `m`.
@@ -163,8 +168,14 @@ impl Session {
         }
         let index = self.name_index();
         let edges = self.operand_edges(&index);
+        // Hosts' sizes can still change, so they are left out of this count:
+        // it is never more than the session will have.
+        out.tally = self.tally(|o| !o.modifiers.has_operands());
         for i in Self::bind_order(&edges) {
             self.bind_one(i, &index, &edges, &mut out);
+            if out.over.is_some() {
+                break;
+            }
         }
         out
     }
@@ -316,6 +327,12 @@ impl Session {
                 }
                 Candidate::Mesh(j, stamp) => (j, stamp),
             };
+            if let Some(t) = &mut out.tally {
+                if self.count_live(t, j) {
+                    out.over = Some(t.total);
+                    return;
+                }
+            }
             let mesh = self.read_operand(host, name, j, stamp);
             let ft = face_tris(&mesh);
             match Self::operand_fits(host, &accepted, name, ft, limit) {

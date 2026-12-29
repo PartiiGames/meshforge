@@ -1919,7 +1919,9 @@ largest face count one object may reach through any command, and
 <code>max_total_faces</code> (1..=67108864, default 1000000): the most faces all
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current <code>total_faces</code>. Lowering a limit
-below what the session already holds succeeds with a warning. Not recorded
+below what the session already holds succeeds with a warning; an <code>undo</code>,
+<code>redo</code> or <code>restore</code> that would then bring live <code>remesh</code>, <code>skin</code> or
+<code>decimate</code> stages back over it is refused until it is raised. Not recorded
 in undo history. The CLI's <code>--max-faces</code> and <code>--max-total-faces</code> set the
 same values.</p>
 <pre><code>{"op":"set_limits","max_faces":500000}</code></pre>
@@ -2219,7 +2221,9 @@ command is one step; a session made with <code>batch_undo_step</code> (the brows
 runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (<code>"create_primitive drill (+2 more)"</code>). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
-oldest steps are dropped first).</p>
+oldest steps are dropped first). A step that would bring live <code>remesh</code>,
+<code>skin</code> or <code>decimate</code> stages back over a <code>max_total_faces</code> lowered since is
+refused and changes nothing: raise it with <code>set_limits</code>, then undo again.</p>
 <pre><code>{"op":"undo"}</code></pre>
 <pre><code>{"op":"redo","steps":1}</code></pre>
 <p>Result: <code>reverted</code> for undo, <code>reapplied</code> for redo (labels such as
@@ -2286,7 +2290,8 @@ attributes, selections and cached modifier outputs), not only what
 changed: an object shared between checkpoints, or still unchanged in the
 live scene, counts once. So a checkpoint of a 100k-triangle scene counts
 about 6 MB even though making it copied nothing.</li>
-<li><code>restore</code> warns when the restored scene is over <code>max_total_faces</code>.</li>
+<li><code>restore</code> warns when the restored scene is over <code>max_total_faces</code>; growth
+of live <code>remesh</code>, <code>skin</code> or <code>decimate</code> stages past it is refused, as by <code>undo</code>.</li>
 <li>Checkpoints live in the session (and replay from a CLI <code>.mfs</code> session
 file); they are not written to exported files.</li>
 </ul>

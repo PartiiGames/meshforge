@@ -2751,12 +2751,6 @@ impl ModifierStack {
         f
     }
 
-    /// Whether [`faces_at`](Self::faces_at) has the answer for `stamp`.
-    #[cfg(feature = "command")]
-    pub(crate) fn knows_faces(&self, stamp: u64) -> bool {
-        lock(&self.faces).0 == stamp
-    }
-
     /// Sets [`bind_stamp`](Self::bind_stamp).
     pub fn set_bind_stamp(&self, stamp: u64) {
         self.bind_stamp.store(stamp, Ordering::Relaxed);

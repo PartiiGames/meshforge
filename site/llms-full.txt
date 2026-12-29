@@ -3586,7 +3586,9 @@ largest face count one object may reach through any command, and
 `max_total_faces` (1..=67108864, default 1000000): the most faces all
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current `total_faces`. Lowering a limit
-below what the session already holds succeeds with a warning. Not recorded
+below what the session already holds succeeds with a warning; an `undo`,
+`redo` or `restore` that would then bring live `remesh`, `skin` or
+`decimate` stages back over it is refused until it is raised. Not recorded
 in undo history. The CLI's `--max-faces` and `--max-total-faces` set the
 same values.
 
@@ -4026,7 +4028,9 @@ command is one step; a session made with `batch_undo_step` (the browser
 runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (`"create_primitive drill (+2 more)"`). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
-oldest steps are dropped first).
+oldest steps are dropped first). A step that would bring live `remesh`,
+`skin` or `decimate` stages back over a `max_total_faces` lowered since is
+refused and changes nothing: raise it with `set_limits`, then undo again.
 
 ```json
 {"op":"undo"}
@@ -4115,7 +4119,8 @@ restore.
   changed: an object shared between checkpoints, or still unchanged in the
   live scene, counts once. So a checkpoint of a 100k-triangle scene counts
   about 6 MB even though making it copied nothing.
-* `restore` warns when the restored scene is over `max_total_faces`.
+* `restore` warns when the restored scene is over `max_total_faces`; growth
+  of live `remesh`, `skin` or `decimate` stages past it is refused, as by `undo`.
 * Checkpoints live in the session (and replay from a CLI `.mfs` session
   file); they are not written to exported files.
 
