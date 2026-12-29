@@ -84,36 +84,43 @@ fn voxel_remesh_refusals() {
 }
 
 /// Shape keys are vertex layers, so they follow the new surface: a key that
-/// stretches the cube threefold along y still does.
+/// stretches the cube threefold along y still does. Projected vertices take
+/// the values of the point they lie on; the others those of a triangle that
+/// crosses their voxel, less than a voxel away.
 #[test]
 fn shape_keys_survive_a_remesh() {
-    let mut s = Session::new();
-    for c in [
-        json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
-        json!({"op":"create_primitive","kind":"cube","name":"tall","size":1}),
-        json!({"op":"transform","object":"tall","target":"object","scale":[1,3,1]}),
-        json!({"op":"shape_key_add","object":"c","name":"up","from_object":"tall","value":0}),
-        json!({"op":"remesh","object":"c","voxel_size":0.2}),
-    ] {
-        ok(&mut s, c);
-    }
-    let o = s.object("c").unwrap();
-    let before = o.mesh.positions().to_vec();
-    let d = crate::shape_keys::offsets(&o.mesh, "up").unwrap().to_vec();
-    assert_eq!(d.len(), before.len());
-    assert!(o.mesh.num_faces() > 100);
-    for (p, d) in before.iter().zip(&d) {
-        let off = [d[0], d[1] - 2.0 * p[1], d[2]];
-        assert!(off.iter().all(|x| x.abs() < 0.02), "{p:?}: {d:?}");
-    }
-    ok(
-        &mut s,
-        json!({"op":"shape_key_set","object":"c","name":"up","value":1}),
-    );
-    let after = s.object("c").unwrap().mesh.positions();
-    for ((q, p), d) in after.iter().zip(&before).zip(&d) {
-        for a in 0..3 {
-            assert!((q[a] - p[a] - d[a]).abs() < 1e-5, "{p:?} {d:?} {q:?}");
+    for (project, tolerance) in [(true, 1e-3), (false, 0.2)] {
+        let mut s = Session::new();
+        for c in [
+            json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
+            json!({"op":"create_primitive","kind":"cube","name":"tall","size":1}),
+            json!({"op":"transform","object":"tall","target":"object","scale":[1,3,1]}),
+            json!({"op":"shape_key_add","object":"c","name":"up","from_object":"tall","value":0}),
+            json!({"op":"remesh","object":"c","voxel_size":0.2,"project":project}),
+        ] {
+            ok(&mut s, c);
+        }
+        let o = s.object("c").unwrap();
+        let before = o.mesh.positions().to_vec();
+        let d = crate::shape_keys::offsets(&o.mesh, "up").unwrap().to_vec();
+        assert_eq!(d.len(), before.len());
+        assert!(o.mesh.num_faces() > 100);
+        for (p, d) in before.iter().zip(&d) {
+            let off = [d[0], d[1] - 2.0 * p[1], d[2]];
+            assert!(
+                off.iter().all(|x| x.abs() < tolerance),
+                "project {project}, {p:?}: {d:?}"
+            );
+        }
+        ok(
+            &mut s,
+            json!({"op":"shape_key_set","object":"c","name":"up","value":1}),
+        );
+        let after = s.object("c").unwrap().mesh.positions();
+        for ((q, p), d) in after.iter().zip(&before).zip(&d) {
+            for a in 0..3 {
+                assert!((q[a] - p[a] - d[a]).abs() < 1e-5, "{p:?} {d:?} {q:?}");
+            }
         }
     }
 }
@@ -380,6 +387,7 @@ fn edge_marks_and_vertex_groups() {
     let mut s = Session::new();
     for c in [
         json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
+        json!({"op":"shade_smooth","object":"c"}),
         json!({"op":"mark_sharp","object":"c","select":{"sharper_than_deg":30}}),
         json!({"op":"vertex_group_add","object":"c","group":"soft"}),
         json!({"op":"vertex_group_assign","object":"c","group":"soft","weight":0.8,

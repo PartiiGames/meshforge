@@ -63,8 +63,11 @@ impl Rays {
         let (nu, nv) = (s.dims.0[ua], s.dims.0[va]);
         let tris = &s.tris;
         let pieces = par::map(tris.len().div_ceil(PIECE), |k| {
-            let mut out: Vec<(u32, i32, u32)> = Vec::new();
-            for t in k * PIECE..((k + 1) * PIECE).min(tris.len()) {
+            let all = k * PIECE..((k + 1) * PIECE).min(tris.len());
+            // Exactly as many as there are: a growing vector takes twice that.
+            let n: u64 = all.clone().map(|t| tri_rows(s, t, axis, |_| ())).sum();
+            let mut out: Vec<(u32, i32, u32)> = Vec::with_capacity(n as usize);
+            for t in all {
                 cast_tri(s, t, axis, nv, &mut out);
             }
             out

@@ -795,7 +795,8 @@ volume is refused (field <code>voxel_size</code>): <code>solidify</code> it firs
 about three voxels (noise would only add steps); thinner parts, narrow
 gaps and the edges of boxes keep every voxel.</li>
 <li>Vertex colours, other vertex and corner layers, skin weights and shape
-keys are interpolated from the nearest source surface; materials, tags and
+keys are interpolated on the old surface: at each vertex's own point with
+<code>project</code>, else within about a voxel of it. Materials, tags and
 other face layers come from the face under each quad. UVs, tangents and
 custom normals belong to the old topology and are dropped (UVs with a
 warning).</li>

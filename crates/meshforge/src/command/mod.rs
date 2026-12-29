@@ -1387,7 +1387,13 @@ impl Session {
                         }
                     }
                     // (Every changed stack is evaluated now, and cached.)
-                    self.check_total_after(op, before)?;
+                    if let Err(e) = self.check_total_after(op, before) {
+                        // What was too large is not kept in a cache either.
+                        for i in r.changed_objects.iter().filter_map(|n| self.find(n)) {
+                            self.objects[i].modifiers.clear_cache();
+                        }
+                        return Err(e);
+                    }
                     Ok(r)
                 }) {
                     Ok(r) => {
