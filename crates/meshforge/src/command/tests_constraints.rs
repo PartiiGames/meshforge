@@ -1301,7 +1301,7 @@ fn largest_bakes_take_about_ten_seconds() {
     let time = |s: &mut Session, what: &str, per_frame: u64, joints: u64| {
         // A tenth of the cap, at most what the samples allow.
         let frames = (MAX_BAKE_WORK / 10 / per_frame)
-            .min(MAX_BAKE_SAMPLES / joints)
+            .min(MAX_BAKE_SAMPLES / joints - 2)
             .max(2);
         for (f, d) in [(0, [0.0; 3]), (frames - 1, [0.3, -1.4, 0.8])] {
             ok(

@@ -358,7 +358,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "ops OP..; --sig; --long; --all; --help";
+const INDEX_USAGE: &str = "OP.. --sig --long --all --help";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".

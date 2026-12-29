@@ -3868,7 +3868,8 @@ of an object lists its constraints too. <code>constraint_bake</code> returns
 action can store: the bake warns with the largest error. A bake of more
 than 1,048,576 frames, 4,194,304 joint samples (frames x joints) or
 67,108,864 units of work (frames x (joints + constraints + chain joints x
-<code>iterations</code>), about 10 s) is refused with <code>budget_exceeded</code>.
+<code>iterations</code>), about 10 s) is refused with <code>budget_exceeded</code>
+(<code>limit_kind</code> <code>bake</code>, field <code>end</code>).
 Errors: <code>invalid_argument</code> on <code>constraint.&lt;key&gt;</code> (or <code>set.&lt;key&gt;</code>), with
 the joints or keys that would work.</p>
 <h3 id="cloth_simulate">cloth_simulate</h3>

@@ -1700,12 +1700,16 @@ impl Session {
             .sum();
         let samples = frames.saturating_mul(joints);
         let work = frames.saturating_mul(joints + steps);
-        let (over, limit) = if frames > MAX_KEYS as u64 {
-            (frames, MAX_KEYS as u64)
+        let (over, limit, what) = if frames > MAX_KEYS as u64 {
+            (frames, MAX_KEYS as u64, "frames")
         } else if samples > MAX_BAKE_SAMPLES {
-            (samples, MAX_BAKE_SAMPLES)
+            (samples, MAX_BAKE_SAMPLES, "frames x joints")
         } else if work > MAX_BAKE_WORK {
-            (work, MAX_BAKE_WORK)
+            (
+                work,
+                MAX_BAKE_WORK,
+                "frames x (joints + constraint and solver steps)",
+            )
         } else {
             return Ok(());
         };
@@ -1716,7 +1720,7 @@ impl Session {
             limit_kind: Some("bake".into()),
             field: Some("end".into()),
             hint: format!(
-                "{frames} frames of {joints} joints ({steps} constraint and solver steps each at most) is too much for one bake (most frames: {MAX_KEYS}); bake a shorter range, raise step or lower iterations"
+                "counted: {what}, here {frames} frames, {joints} joints and up to {steps} steps; bake a shorter range, raise step or lower iterations"
             ),
         })
     }

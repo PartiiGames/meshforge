@@ -1547,7 +1547,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Weight levels, quantize and mirror (constraints): the same.
     ("rig/weights_mirror", 0xa91919d1adbc4b22, 0xa91919d1adbc4b22),
     // Swapped sides, an inverted group and a weight layer: the same.
-    ("rig/weights_swap", 0, 0),
+    ("rig/weights_swap", 0xbf93cbcd84e94a2c, 0xbf93cbcd84e94a2c),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.

@@ -8521,6 +8521,10 @@ impl fmt::Display for CommandError {
                     f,
                     "{op} would take about {estimated_faces} corner steps, over the limit of {limit} per call; nothing was changed; {hint}"
                 ),
+                Some("bake") => write!(
+                    f,
+                    "{op} would take about {estimated_faces} steps, over the limit of {limit} per call; nothing was changed; {hint}"
+                ),
                 Some("total") => write!(
                     f,
                     "{op} would bring the session to about {estimated_faces} faces in all objects, over the session limit of {limit} (max_total_faces); nothing was allocated or changed; {hint}, or raise the limit with set_limits"
