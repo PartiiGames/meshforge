@@ -6,15 +6,15 @@
     {"name": "bed", "layers": [{"pattern": {"type": "noise", "scale": [3, 20], "detail": 3, "roughness": 0.5}, "levels": [0.24, 0.34]}]},
     {"name": "pits", "layers": [{"pattern": {"type": "noise", "scale": 22, "detail": 2, "roughness": 0.5}, "levels": [0.24, 0.33]}]},
     {"name": "cracks", "layers": [
-      {"pattern": {"type": "voronoi", "scale": 3, "feature": "edge", "randomness": 1.0}, "levels": [0.004, 0.03]},
-      {"pattern": {"type": "noise", "scale": 4, "detail": 3, "roughness": 0.5}, "levels": [0.44, 0.5], "blend": "lighten"}
+      {"pattern": {"type": "voronoi", "scale": 3, "feature": "edge", "randomness": 1.0}, "levels": [0.0, 0.018]},
+      {"pattern": {"type": "noise", "scale": 4, "detail": 3, "roughness": 0.5}, "levels": [0.38, 0.52], "blend": "lighten"}
     ]},
     {"name": "h", "layers": [
       {"pattern": {"type": "field", "name": "blot"}, "levels": [-1.2, 1.1]},
       {"pattern": {"type": "field", "name": "grit"}, "opacity": 0.3},
       {"pattern": {"type": "field", "name": "bed"}, "blend": "multiply", "opacity": 0.4},
       {"pattern": {"type": "field", "name": "pits"}, "blend": "multiply", "opacity": 0.3},
-      {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.7}
+      {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.6}
     ]}
   ],
   "base_color": [

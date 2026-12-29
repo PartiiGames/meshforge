@@ -8,7 +8,8 @@ use super::nature::Rng;
 use super::Builder;
 use crate::ops::noise3;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::f32::consts::{PI, TAU};
 
 type P3 = [f32; 3];
@@ -336,6 +337,201 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
     }
 }
 
+/// A net over a stone being thinned: corner after corner goes into one next
+/// to it, the one the stone misses least first.
+struct Thin<'a> {
+    dirs: &'a [P3],
+    at: &'a [P3],
+    /// The corners from here on stand on the ground.
+    first: usize,
+    tris: Vec<Option<[usize; 3]>>,
+    around: Vec<Vec<usize>>,
+    /// Points of the whole stone (its corners, then the middles of its
+    /// triangles), and by triangle those that went into it.
+    points: Vec<P3>,
+    held: Vec<Vec<usize>>,
+}
+
+/// What a step does: what it costs, the triangles it changes, and where
+/// the points in them go.
+type Step = (f32, Vec<(usize, [usize; 3])>, Vec<(usize, usize)>);
+
+impl Thin<'_> {
+    fn next_to(&self, v: usize) -> Vec<usize> {
+        let mut n: Vec<usize> = self.around[v]
+            .iter()
+            .flat_map(|&i| self.tris[i].expect("a triangle at a corner is there"))
+            .filter(|&w| w != v)
+            .collect();
+        n.sort_unstable();
+        n.dedup();
+        n
+    }
+
+    /// Corner `v` into `u`, if the net stays whole and folds nowhere.
+    fn step(&self, v: usize, u: usize) -> Option<Step> {
+        if v >= self.first && u < self.first {
+            return None;
+        }
+        let (mut new, mut gone) = (Vec::new(), 0);
+        for &i in &self.around[v] {
+            let t = self.tris[i]?;
+            if t.contains(&u) {
+                gone += 1;
+                continue;
+            }
+            let to = t.map(|w| if w == v { u } else { w });
+            if room(self.dirs[to[0]], self.dirs[to[1]], self.dirs[to[2]]) < 0.05 {
+                return None;
+            }
+            new.push((i, to));
+        }
+        let ends = if v >= self.first { 1 } else { 2 };
+        let other = self.next_to(u);
+        let both = self.next_to(v).iter().filter(|w| other.contains(w)).count();
+        if gone != ends || both != ends || new.is_empty() {
+            return None;
+        }
+        let out = |t: [usize; 3]| {
+            let [a, b, c] = t.map(|w| self.at[w]);
+            cross(sub(b, a), sub(c, a))
+        };
+        let mut cost = 0.0;
+        let mut put = Vec::new();
+        let held = self.around[v].iter().flat_map(|&i| &self.held[i]);
+        for &q in std::iter::once(&v).chain(held) {
+            let s = self.points[q];
+            // The triangle the point is seen through.
+            let inside = |t: [usize; 3]| {
+                let [a, b, c] = t.map(|w| self.at[w]);
+                dot(s, cross(a, b))
+                    .min(dot(s, cross(b, c)))
+                    .min(dot(s, cross(c, a)))
+            };
+            let (mut best, mut most) = (0, f32::MIN);
+            for (k, &(_, t)) in new.iter().enumerate() {
+                let m = inside(t);
+                if m > most {
+                    (best, most) = (k, m);
+                }
+            }
+            let (i, t) = new[best];
+            let n = out(t);
+            let z = dot(n, s);
+            let miss = if z > 1e-12 {
+                (dot(n, self.at[t[0]]) / z - 1.0).abs().min(1.0)
+            } else {
+                1.0
+            };
+            cost += miss * miss * dot(s, s);
+            put.push((q, i));
+        }
+        for &(i, t) in &new {
+            let (n, was) = (out(t), out(self.tris[i]?));
+            let (l, k) = (dot(n, n).sqrt(), dot(was, was).sqrt());
+            cost += 0.05 * k * (1.0 - dot(n, was) / (l * k + 1e-20));
+        }
+        Some((cost.max(0.0), new, put))
+    }
+
+    /// Thins until at most `most` triangles are left, with the underside.
+    fn run(&mut self, most: usize) {
+        let n = self.at.len();
+        let mut ground = n - self.first;
+        let mut count = self.tris.len() + ground;
+        let mut turn = vec![0u32; n];
+        let mut next = BinaryHeap::new();
+        // (Costs are not negative: their bits sort like they do.)
+        let offer = |net: &Self, next: &mut BinaryHeap<_>, turn: &[u32], v: usize| {
+            for u in net.next_to(v) {
+                if let Some((c, ..)) = net.step(v, u) {
+                    next.push(Reverse((c.to_bits(), v, u, turn[v])));
+                }
+            }
+        };
+        for v in 0..n {
+            offer(self, &mut next, &turn, v);
+        }
+        while count > most {
+            let Some(Reverse((c, v, u, when))) = next.pop() else {
+                break;
+            };
+            if turn[v] != when || self.around[v].is_empty() || v >= self.first && ground <= 8 {
+                continue;
+            }
+            // (What is around `u` may have changed.)
+            let Some((now, new, put)) = self.step(v, u) else {
+                continue;
+            };
+            if now.to_bits() > c {
+                next.push(Reverse((now.to_bits(), v, u, when)));
+                continue;
+            }
+            let near = self.next_to(v);
+            for i in std::mem::take(&mut self.around[v]) {
+                self.held[i].clear();
+                let t = self.tris[i].expect("a triangle at a corner is there");
+                if t.contains(&u) {
+                    for w in t {
+                        self.around[w].retain(|&j| j != i);
+                    }
+                    self.tris[i] = None;
+                    count -= 1;
+                }
+            }
+            for (i, t) in new {
+                self.tris[i] = Some(t);
+                self.around[u].push(i);
+            }
+            for (q, i) in put {
+                self.held[i].push(q);
+            }
+            if v >= self.first {
+                ground -= 1;
+                count -= 1;
+            }
+            for &w in &near {
+                turn[w] += 1;
+            }
+            for w in near {
+                offer(self, &mut next, &turn, w);
+            }
+        }
+    }
+}
+
+/// The corners of a net to keep, in order, and the triangles between them
+/// (numbered as kept), at most `most` with the underside.
+fn thin(
+    dirs: &[P3],
+    at: &[P3],
+    tris: &[[usize; 3]],
+    ground: usize,
+    most: usize,
+) -> (Vec<usize>, Vec<[usize; 3]>) {
+    let n = at.len();
+    let middle = |t: &[usize; 3]| [0, 1, 2].map(|k| t.iter().map(|&v| at[v][k]).sum::<f32>() / 3.0);
+    let mut net = Thin {
+        dirs,
+        at,
+        first: n - ground,
+        tris: tris.iter().copied().map(Some).collect(),
+        around: vec![Vec::new(); n],
+        points: at.iter().copied().chain(tris.iter().map(middle)).collect(),
+        held: (0..tris.len()).map(|i| vec![n + i]).collect(),
+    };
+    for (i, t) in tris.iter().enumerate() {
+        for &v in t {
+            net.around[v].push(i);
+        }
+    }
+    net.run(most);
+    let keep: Vec<usize> = (0..n).filter(|&v| !net.around[v].is_empty()).collect();
+    let place = |v: usize| keep.binary_search(&v).expect("a corner in use is kept");
+    let tris = net.tris.iter().flatten().map(|t| t.map(place)).collect();
+    (keep, tris)
+}
+
 /// Weights of the points in a triangle at which [`fit`] looks.
 const LOOK: [[f32; 3]; 7] = [
     [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
@@ -349,7 +545,7 @@ const LOOK: [[f32; 3]; 7] = [
 
 /// Moves the corners `at` (from the point the blocks hold) in or out, those
 /// from `first` on excepted, and changes their tones `light`, until the
-/// large triangles lie in the middle of the `skin` they stand for.
+/// triangles lie in the middle of the `skin` they stand for.
 fn fit(
     skin: impl Fn(P3) -> (f32, f32),
     at: &mut [P3],
@@ -390,12 +586,11 @@ fn fit(
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
     let s = Stone::new(rng, small);
-    let apart = if small { 0.21 } else { 0.0955 } * if b.far { 2.1 } else { 1.0 };
-    // (Its own dice: near and far are the same stones.)
-    let (mut dirs, mut tris, ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), apart);
+    let apart = if small { 0.21 } else { 0.0955 };
+    let (mut dirs, mut tris, mut ground) = net(&s, &mut Rng::new(s.noise, 0x6e65_74), apart);
     snap(&s, &mut dirs, &tris, ground);
     flip(&s, &dirs, &mut tris);
-    let first = dirs.len() - ground;
+    let mut first = dirs.len() - ground;
     // Where direction `d` leaves the worn stone, and how light it is there.
     let skin = |d: P3| {
         let h = s.hit(d);
@@ -428,6 +623,14 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
         })
         .collect();
     if b.far {
+        let most = (tris.len() + ground) / 4;
+        let (keep, few) = thin(&dirs, &pts, &tris, ground, most);
+        dirs = keep.iter().map(|&v| dirs[v]).collect();
+        pts = keep.iter().map(|&v| pts[v]).collect();
+        light = keep.iter().map(|&v| light[v]).collect();
+        tris = few;
+        first = keep.iter().filter(|&&v| v < first).count();
+        ground = keep.len() - first;
         fit(skin, &mut pts, &mut light, &tris, first);
     }
     for (i, q) in pts.iter_mut().enumerate() {
