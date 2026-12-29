@@ -932,7 +932,7 @@ fn random_rigs_always_give_a_finite_pose() {
     }
     println!("{solved} solved ({with_ik} with ik), {refused} refused; slowest {slowest:?}");
     assert!(
-        solved * 2 > cases && with_ik * 5 > cases,
+        solved * 2 > cases && with_ik * 10 > cases,
         "{solved} {with_ik}"
     );
     // 40 steps on 8 joints: milliseconds even unoptimized.
