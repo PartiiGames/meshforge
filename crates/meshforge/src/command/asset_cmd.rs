@@ -324,8 +324,8 @@ fn look(material: &str, as_070: bool) -> Option<Look> {
     match material {
         "wood" | "wood_dark" => l("wood_grain", [1.2, 0.6], None, false, 0.85),
         "metal" => l("iron", [0.5, 0.5], None, true, 1.0),
-        "steel" if !as_070 => l("plaster", [0.5, 0.12], None, false, 1.0),
-        "steel" => l("iron", [1.4, 0.7], None, true, 1.0),
+        // (Since 0.8.0 steel is plain: its vertex colours show the grinding.)
+        "steel" if as_070 => l("iron", [1.4, 0.7], None, true, 1.0),
         "stone" => l("rock", [0.9, 0.9], Some(0.6), false, 1.0),
         "rock" => l("plaster", [0.45, 0.45], None, false, 1.0),
         "brick" => l("masonry", [0.75, 0.6], Some(1.0), false, 0.9),

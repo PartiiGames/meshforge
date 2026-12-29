@@ -207,7 +207,11 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
                 b.post(&[([x, a, z], [bw, bw]), ([x, c, z], [bw, bw])]);
             }
         };
-        let every = if n > 24 { 4 } else { 1 } * if far { 2 } else { 1 };
+        let every = match n {
+            0..=24 => 1,
+            25..=40 => 4,
+            _ => 7,
+        } * if far { 2 } else { 1 };
         for i in (1..n - 1).step_by(every) {
             let z = hz - (i as f32 + 0.45) * run;
             let u = (z - zn) / (zf - zn);
@@ -274,6 +278,8 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         let c = [x - 0.5 * tt * nrm[0], curve(x) - 0.5 * tt * nrm[1], 0.0];
         b.obox(c, [t, nrm, [0.0, 0.0, 1.0]], [0.46 * s, 0.5 * tt, z_post]);
     }
+    // A long bridge has many posts: fewer bends between them, sharp boxes.
+    let long = ni > 4;
     // Where the beams and rails bend.
     let bends = |per: u32| -> Vec<f32> {
         let m = if arch > 0.0 { ni * per } else { 1 };
@@ -290,22 +296,28 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     let f0 = b.face_mark();
     for z in [-z_post, z_post] {
         let far = b.far;
-        let secs: Vec<Vec<P3>> = bends(if far { few } else { 4 })
-            .iter()
-            .map(|&x| {
-                let (y, q) = (curve(x) - 0.4 * tt, 0.36 * pw);
-                if far {
-                    // Three-sided, its flat top up in the planks.
-                    return vec![[x, y, z - q], [x, y, z + q], [x, y - bh, z]];
-                }
-                vec![
-                    [x, y, z - q],
-                    [x, y, z + q],
-                    [x, y - bh, z + q],
-                    [x, y - bh, z - q],
-                ]
-            })
-            .collect();
+        let secs: Vec<Vec<P3>> = bends(if far {
+            few
+        } else if long {
+            2
+        } else {
+            4
+        })
+        .iter()
+        .map(|&x| {
+            let (y, q) = (curve(x) - 0.4 * tt, 0.36 * pw);
+            if far {
+                // Three-sided, its flat top up in the planks.
+                return vec![[x, y, z - q], [x, y, z + q], [x, y - bh, z]];
+            }
+            vec![
+                [x, y, z - q],
+                [x, y, z + q],
+                [x, y - bh, z + q],
+                [x, y - bh, z - q],
+            ]
+        })
+        .collect();
         b.loft(&secs);
         // A knee from each leg to the beam.
         for s in [-1.0f32, 1.0] {
@@ -335,6 +347,9 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     let end_top = (y_end + rail_h).max(curve(x_post(0)) - 0.5 * tt);
     b.part(&["posts"], WOOD_DARK);
     let f0 = b.face_mark();
+    if long {
+        b.bevel = 0.0;
+    }
     for z in [-z_post, z_post] {
         for j in 0..=ni {
             let x = x_post(j);
@@ -364,29 +379,35 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         for (at, hh, hw) in [(0.8f32, 0.3f32, 0.4f32), (0.42, 0.24, 0.2)] {
             let (hh, hw) = ((hh * pw).min(0.08 * rail_h), hw * pw);
             let far = b.far;
-            let secs: Vec<Vec<P3>> = bends(if far { few } else { 3 })
-                .iter()
-                .map(|&x| {
-                    let y = curve(x) + at * rail_h;
-                    let ring: &[[f32; 2]] = if far {
-                        &[[1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]]
-                    } else {
-                        &[
-                            [1.0, -0.5],
-                            [0.6, -1.0],
-                            [-0.6, -1.0],
-                            [-1.0, -0.5],
-                            [-1.0, 0.5],
-                            [-0.6, 1.0],
-                            [0.6, 1.0],
-                            [1.0, 0.5],
-                        ]
-                    };
-                    ring.iter()
-                        .map(|q| [x, y + hh * q[1], z + hw * q[0]])
-                        .collect()
-                })
-                .collect();
+            let secs: Vec<Vec<P3>> = bends(if far {
+                few
+            } else if long {
+                2
+            } else {
+                3
+            })
+            .iter()
+            .map(|&x| {
+                let y = curve(x) + at * rail_h;
+                let ring: &[[f32; 2]] = if far {
+                    &[[1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]]
+                } else {
+                    &[
+                        [1.0, -0.5],
+                        [0.6, -1.0],
+                        [-0.6, -1.0],
+                        [-1.0, -0.5],
+                        [-1.0, 0.5],
+                        [-0.6, 1.0],
+                        [0.6, 1.0],
+                        [1.0, 0.5],
+                    ]
+                };
+                ring.iter()
+                    .map(|q| [x, y + hh * q[1], z + hw * q[0]])
+                    .collect()
+            })
+            .collect();
             b.loft(&secs);
         }
     }
@@ -443,7 +464,8 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         liq.extend([[0.93 * r, level - 0.7 * dip], [0.78 * r, level - dip]]);
         b.part(&["liquid"], look(DEEP_POTION, POTION_FLAT));
         let m = b.mark();
-        b.lathe(&liq, seg, false, 0.0, 0.0, sx, sz);
+        // (Behind the glass 48 steps look round.)
+        b.lathe(&liq, seg.min(48), false, 0.0, 0.0, sx, sz);
         // Deeper towards the bottom, bright at the rim.
         b.shade_since(m, |q| {
             let t = (q[1] - y0) / (level - y0);
@@ -472,7 +494,7 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
     ];
     b.lathe(
         &collar.map(|q| [q[0], q[1] * h]),
-        seg,
+        seg.min(32),
         true,
         0.0,
         0.0,
@@ -492,7 +514,7 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
     ];
     b.lathe(
         &cork.map(|q| [q[0], q[1] * h]),
-        seg,
+        seg.min(32),
         false,
         0.0,
         0.0,
@@ -605,7 +627,8 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
         (0.42, 0.52),
         (0.6, 0.45),
         (0.76, 0.42),
-        (1.0, 0.06),
+        (0.95, 0.14),
+        (1.0, 0.05),
     ]
     .iter()
     .map(|&(u, thick)| {
@@ -637,9 +660,9 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
         1.0 - 0.3 * (1.0 - ((u - 0.45) / 0.3).abs()).max(0.0)
     });
     let bands = secs.len() - 1;
-    let edge = |f: usize| f / n == bands - 1;
+    let edge = |f: usize| f < n * bands && f / n >= bands - 2;
     b.tone_by(f0, |f| match f % n {
-        _ if edge(f) => 1.0,
+        _ if edge(f) => [0.8, 1.0][f / n + 2 - bands],
         // The outline catches the light, the cheeks are dark from the forge.
         i if f < n * bands && (i == 0 || i == rows - 1 || i == rows + 1 || i == n - 2) => 0.7,
         _ => 0.42,
@@ -727,11 +750,11 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         if broad[f] {
             0.70 + 0.16 * (k - k.floor())
         } else {
-            1.0
+            0.9
         }
     });
     // Lighter on top, darker in the hollows below.
-    b.shade_since(vm, |q| 0.66 + 0.34 * (q[1] / size[1]));
+    b.shade_since(vm, |q| 0.58 + 0.42 * (q[1] / size[1]));
     Ok(())
 }
 

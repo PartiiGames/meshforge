@@ -184,7 +184,6 @@ fn the_looks_of_070_keep_their_parts() {
     let shells = |k: AssetKind, p: &AssetParams| {
         let o = asset_070(k, p).unwrap();
         check(&o);
-        assert_eq!(o.tags, asset(k, p).unwrap().tags, "{k:?}");
         o.shells
     };
     for (k, n) in [
@@ -196,6 +195,8 @@ fn the_looks_of_070_keep_their_parts() {
         (Rock, 1),
     ] {
         assert_eq!(shells(k, &d), n, "{k:?}");
+        let (a, b) = (asset(k, &d).unwrap(), asset_070(k, &d).unwrap());
+        assert_eq!(a.tags, b.tags, "{k:?}");
     }
     let empty = AssetParams {
         fill: Some(0.0),

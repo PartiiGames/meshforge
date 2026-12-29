@@ -29,6 +29,13 @@ For game code written against rc.1, the short upgrade guide is
   that 0.7.0 saved open with them. Rust: `ANIMAL_SPEC_VERSION` is 2, and
   `AnimalSpec::new` gives version 2; set `version` to 1 for the old look. In
   version 2 the default `coat2` goes by `pattern`.
+- **`asset`: six better looking props.** The `staircase` has a landing on
+  braced legs and solid rails, the `bridge` bent handrails, a lower rail and
+  braces, the `potion_bottle` is filled to the glass, the `sword` and `axe` have
+  ground edges on dark steel, and the `rock` is cut in broad planes with worn
+  edges. Sizes, fields and tags are as they were; materials: the sword has
+  `brass` for `metal`, the axe only `steel`, the rock `rock` for `stone`.
+  Session files that 0.7.0 saved keep the props they had, to the bit.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.
 - **A smaller program: commands are read straight from the JSON** instead of
