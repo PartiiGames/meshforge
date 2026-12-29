@@ -48,12 +48,13 @@ pub(crate) fn f3(p: V3) -> Point3 {
 
 /// An automatic handle is its side's length over this. Measured, with
 /// [`AUTO_REACH`], on the handles Blender 5.0.1's Python API returns
-/// (`bench-blender/auto_handle_fit.py` records and fits them): 993 handles
-/// give 2.561399933 +- 5e-9, all within 2.56139955 to 2.56140037, and in
+/// (`bench-blender/auto_handle_fit.py` records and fits them): 1,443 handles
+/// give 2.561399937 +- 4e-9, all within 2.56139949 to 2.56140044, and in
 /// single precision, which Blender's output has, that is 2.5614.
 const AUTO_LEN: f64 = 2.5614;
 /// ... but no longer than this many times the other side over [`AUTO_LEN`]
-/// (the same fit: 5.0000000 within 5e-7).
+/// (the same fit: 5.0000000 within 1e-6). A neighbour in the same place sets
+/// no limit.
 const AUTO_REACH: f64 = 5.0;
 
 pub(super) fn update_handles(s: &mut Spline) {
@@ -87,10 +88,15 @@ pub(super) fn update_handles(s: &mut Spline) {
         let bis = add(safe(d1, l1), safe(d2, l2));
         let bl = len(bis) * AUTO_LEN;
         let auto = |l: f64, other: f64| {
+            let reach = if other > 0.0 {
+                AUTO_REACH * other
+            } else {
+                f64::INFINITY
+            };
             if bl <= 0.0 {
                 [0.0; 3]
             } else if prev.is_some() && next.is_some() {
-                mul(bis, l.min(AUTO_REACH * other) / bl)
+                mul(bis, l.min(reach) / bl)
             } else {
                 // The single neighbour: straight along it.
                 mul(safe(d1, l1), l / AUTO_LEN)

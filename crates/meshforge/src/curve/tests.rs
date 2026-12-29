@@ -109,6 +109,11 @@ fn automatic_handles_do_not_overshoot_a_near_neighbour() {
     for (h, want) in [(s.points[1].left, row[2]), (s.points[1].right, row[3])] {
         assert!(len(sub(d3(h), want)) < 1e-6, "{h:?} against {want:?}");
     }
+    // A neighbour in the same place does not shorten the other side's.
+    let mut s = Spline::new(SplineType::Bezier, &[[0.0; 3], [0.0; 3], [1.0, 2.0, 3.0]]);
+    s.update_handles();
+    let want = [0.39041152596473694, 0.7808230519294739, 1.1712346076965332];
+    assert!(len(sub(d3(s.points[1].right), want)) < 1e-6);
 }
 
 #[test]
