@@ -1287,7 +1287,7 @@ fn bakes_that_cost_too_much_are_refused() {
         })
         .collect();
     ok(&mut s, Value::Array(list));
-    let most = MAX_BAKE_WORK / 306;
+    let most = MAX_BAKE_WORK / (6 + 4 * 300);
     assert_eq!(over(bake(&mut s, most + 1)), MAX_BAKE_WORK);
     assert_eq!(bake(&mut s, 3)["ok"], true);
 }
@@ -1354,7 +1354,7 @@ fn largest_bakes_take_about_ten_seconds() {
                 json!({"op":"constraint_add","object":"arm","joint":"aim","name":format!("c{i}"),"constraint":c}),
             );
         }
-        time(&mut s, kind, 506, 6);
+        time(&mut s, kind, 6 + 4 * 500, 6);
     }
     for n in [6usize, 30, 100] {
         for limited in [false, true] {
@@ -1372,7 +1372,7 @@ fn largest_bakes_take_about_ten_seconds() {
             time(
                 &mut s,
                 &what,
-                (6 + n + (n - 1) * 100) as u64,
+                (6 + n + (n - 1) * if limited { 200 } else { 100 }) as u64,
                 (6 + n) as u64,
             );
         }

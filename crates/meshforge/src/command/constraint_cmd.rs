@@ -32,8 +32,10 @@ pub const MAX_CONSTRAINTS: usize = 1024;
 const MAX_IK_ITERATIONS: u32 = 1000;
 /// Most joint samples (frames x joints) one `constraint_bake` writes.
 pub const MAX_BAKE_SAMPLES: u64 = 1 << 22;
-/// Most work one `constraint_bake` may cost: frames x (joints +
-/// constraints + chain joints x solver steps, at the most).
+/// Most work one `constraint_bake` may cost: frames x (joints + 4 x
+/// constraints + chain joints x solver steps, twice with limits). A unit
+/// takes up to about 200 ns, so about 10 s (measured by the ignored test
+/// `largest_bakes_take_about_ten_seconds`).
 pub const MAX_BAKE_WORK: u64 = 1 << 26;
 /// Default solver steps.
 const IK_ITERATIONS: u32 = 100;
@@ -1684,17 +1686,19 @@ impl Session {
             .flat_map(|p| &p.constraints)
             .map(|c| {
                 if c.settings.kind != Some(ConstraintType::Ik) {
-                    return 1;
+                    return 4;
                 }
+                let limits = c.settings.limits.is_some();
                 let chain = match c.settings.chain_length.unwrap_or(2) as u64 {
                     0 => joints,
                     n => n.min(joints),
                 };
                 // Two free joints are solved in closed form.
-                if chain <= 2 && c.settings.limits.is_none() {
-                    chain
+                if chain <= 2 && !limits {
+                    4 * chain
                 } else {
-                    chain * c.settings.iterations.unwrap_or(IK_ITERATIONS) as u64
+                    let steps = c.settings.iterations.unwrap_or(IK_ITERATIONS) as u64;
+                    chain * steps * if limits { 2 } else { 1 }
                 }
             })
             .sum();
@@ -1708,7 +1712,7 @@ impl Session {
             (
                 work,
                 MAX_BAKE_WORK,
-                "frames x (joints + constraint and solver steps)",
+                "frames x (joints + steps of constraints and solvers)",
             )
         } else {
             return Ok(());
