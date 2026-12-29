@@ -42,7 +42,8 @@ impl WeightCurve {
         if let Some(n) = self.steps.filter(|&n| n > 0) {
             // The epsilon puts 0.1 x 5 (an f32 a hair off a half) where the
             // decimal number belongs.
-            x = libm::floor(x * n as f64 + 0.5 + 1e-7) / n as f64;
+            // Not below 0, so cutting the fraction off is the floor.
+            x = (x.max(0.0) * n as f64 + 0.5 + 1e-7) as i64 as f64 / n as f64;
         }
         (x as f32).clamp(0.0, 1.0)
     }
