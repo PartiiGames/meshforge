@@ -1167,7 +1167,7 @@ impl Session {
             // An estimate (the surface's projections in voxels, walls inside
             // overlapping parts included); the op also counts its real faces
             // against `max_faces` before making them.
-            Command::VoxelRemesh {
+            Command::Remesh {
                 object, voxel_size, ..
             } => {
                 let m = mesh(object)?;

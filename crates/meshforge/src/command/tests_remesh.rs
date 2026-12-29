@@ -1,4 +1,4 @@
-//! `voxel_remesh`, `skin_mesh` and the remesh, decimate and skin modifiers.
+//! `remesh`, `skin_mesh` and the remesh, decimate and skin modifiers.
 
 use super::Session;
 use serde_json::{json, Value};
@@ -33,7 +33,7 @@ fn voxel_remesh_and_undo() {
     );
     let r = ok(
         &mut s,
-        json!({"op":"voxel_remesh","object":"c","voxel_size":0.1,"reply":"full"}),
+        json!({"op":"remesh","object":"c","voxel_size":0.1,"reply":"full"}),
     );
     assert!(
         r["warnings"].to_string().contains("uv_unwrap") || r["warnings"].is_null(),
@@ -54,7 +54,7 @@ fn voxel_remesh_refusals() {
         &mut s,
         json!({"op":"create_primitive","kind":"cube","name":"c","size":1}),
     );
-    let c = |v: f32| json!({"op":"voxel_remesh","object":"c","voxel_size":v});
+    let c = |v: f32| json!({"op":"remesh","object":"c","voxel_size":v});
     fails(&mut s, c(0.0), "voxel_size", "> 0");
     fails(&mut s, c(-1.0), "voxel_size", "> 0");
     // 6e6 faces are over the default 200,000.
@@ -66,7 +66,7 @@ fn voxel_remesh_refusals() {
     fails(&mut s, c(0.0007), "voxel_size", "MiB");
     fails(
         &mut s,
-        json!({"op":"voxel_remesh","object":"c","voxel_size":0.1,"adaptivity":2}),
+        json!({"op":"remesh","object":"c","voxel_size":0.1,"adaptivity":2}),
         "adaptivity",
         "0..=1",
     );
@@ -76,7 +76,7 @@ fn voxel_remesh_refusals() {
     );
     fails(
         &mut s,
-        json!({"op":"voxel_remesh","object":"g","voxel_size":0.1}),
+        json!({"op":"remesh","object":"g","voxel_size":0.1}),
         "voxel_size",
         "solidify",
     );
@@ -95,10 +95,7 @@ fn shape_keys_survive_a_remesh() {
         &mut s,
         json!({"op":"shape_key_add","object":"c","name":"up"}),
     );
-    ok(
-        &mut s,
-        json!({"op":"voxel_remesh","object":"c","voxel_size":0.2}),
-    );
+    ok(&mut s, json!({"op":"remesh","object":"c","voxel_size":0.2}));
     let o = s.object("c").unwrap();
     assert_eq!(
         crate::shape_keys::offsets(&o.mesh, "up").map(<[_]>::len),
@@ -259,7 +256,7 @@ fn linked_copies_follow_a_remesh() {
     };
     ok(
         &mut s,
-        json!({"op":"voxel_remesh","object":"a","voxel_size":0.25}),
+        json!({"op":"remesh","object":"a","voxel_size":0.25}),
     );
     assert_eq!(at(&s, "a").0, at(&s, "b").0);
     assert!((at(&s, "b").1 - 3.0).abs() < 1e-5);
@@ -267,10 +264,7 @@ fn linked_copies_follow_a_remesh() {
         &mut s,
         json!({"op":"set_linked_edit","object":"b","on_edit":"all"}),
     );
-    ok(
-        &mut s,
-        json!({"op":"voxel_remesh","object":"b","voxel_size":0.1}),
-    );
+    ok(&mut s, json!({"op":"remesh","object":"b","voxel_size":0.1}));
     // 6 x 11 x 11 on a sharp cube; the first remesh took a sliver off its
     // corners, so three faces go at each.
     assert_eq!(at(&s, "a").0, 702);
@@ -303,10 +297,7 @@ fn curves_hair_and_empties_are_refused() {
         ("fur", "hair"),
         ("spot", "empty"),
     ] {
-        let r = run(
-            &mut s,
-            json!({"op":"voxel_remesh","object":n,"voxel_size":0.1}),
-        );
+        let r = run(&mut s, json!({"op":"remesh","object":n,"voxel_size":0.1}));
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].to_string().contains(has), "{r}");
         for m in [
@@ -321,7 +312,7 @@ fn curves_hair_and_empties_are_refused() {
     // The surface under hair can be remeshed: the strands stay.
     ok(
         &mut s,
-        json!({"op":"voxel_remesh","object":"ball","voxel_size":0.1}),
+        json!({"op":"remesh","object":"ball","voxel_size":0.1}),
     );
     assert!(s.object("fur").unwrap().hair.is_some());
 }
@@ -351,7 +342,7 @@ fn a_constrained_skin_can_be_remeshed() {
     let before = reach(&mut s);
     ok(
         &mut s,
-        json!({"op":"voxel_remesh","object":"arm","voxel_size":0.06}),
+        json!({"op":"remesh","object":"arm","voxel_size":0.06}),
     );
     let o = s.object("arm").unwrap();
     let w = o.mesh.skin_weights().unwrap();
@@ -383,10 +374,7 @@ fn edge_marks_and_vertex_groups() {
         json!({"op":"vertex_group_add","object":"c","group":"soft"}),
     );
     ok(&mut s, json!({"op":"uv_unwrap","object":"c"}));
-    let r = ok(
-        &mut s,
-        json!({"op":"voxel_remesh","object":"c","voxel_size":0.2}),
-    );
+    let r = ok(&mut s, json!({"op":"remesh","object":"c","voxel_size":0.2}));
     assert!(r["warnings"].to_string().contains("uv_unwrap"), "{r}");
     let m = &s.object("c").unwrap().mesh;
     m.validate().unwrap();
@@ -467,7 +455,7 @@ impl Rng {
         let o = objects[self.below(objects.len())].clone();
         match self.below(9) {
             0..=2 => {
-                let mut c = json!({"op":"voxel_remesh","object":o});
+                let mut c = json!({"op":"remesh","object":o});
                 self.remesh(&mut c);
                 c
             }
@@ -563,7 +551,7 @@ fn random_remeshes_and_skins() {
                     }
                 }
                 let made = match cmd["op"].as_str() {
-                    Some("voxel_remesh") => s.object(cmd["object"].as_str().unwrap()),
+                    Some("remesh") => s.object(cmd["object"].as_str().unwrap()),
                     Some("skin_mesh") => s.objects().last().map(|o| &**o),
                     _ => None,
                 };

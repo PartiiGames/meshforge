@@ -1,4 +1,4 @@
-//! `voxel_remesh` and `skin_mesh`: meshes rebuilt or grown by
+//! `remesh` and `skin_mesh`: meshes rebuilt or grown by
 //! [`crate::ops::voxel_remesh`] and [`crate::ops::skin_mesh`].
 
 use super::edit_ops::OpOutcome;
@@ -33,7 +33,7 @@ impl Session {
         cmd: Command,
     ) -> Result<CommandResult, CommandError> {
         match cmd {
-            Command::VoxelRemesh {
+            Command::Remesh {
                 object,
                 voxel_size,
                 adaptivity,
@@ -56,7 +56,7 @@ impl Session {
                     }
                     if r.dropped_uvs > 0 {
                         warnings.push(
-                            "voxel_remesh: the UVs belonged to the old topology and were removed; run uv_unwrap (and bake from a copy kept before the remesh)"
+                            "remesh: the UVs belonged to the old topology and were removed; run uv_unwrap (and bake from a copy kept before the remesh)"
                                 .to_string(),
                         );
                     }
@@ -112,7 +112,7 @@ impl Session {
                 }
                 Ok(res)
             }
-            _ => unreachable!("remesh_cmd gets voxel_remesh or skin_mesh"),
+            _ => unreachable!("remesh_cmd gets remesh or skin_mesh"),
         }
     }
 }

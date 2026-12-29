@@ -5076,7 +5076,7 @@ impl Session {
             | Command::ConvexHull { .. }
             | Command::Spin { .. }
             | Command::Screw { .. }) => self.edit_b_cmd(tx, op, c),
-            c @ (Command::VoxelRemesh { .. } | Command::SkinMesh { .. }) => {
+            c @ (Command::Remesh { .. } | Command::SkinMesh { .. }) => {
                 self.remesh_cmd(tx, op, c)
             }
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
@@ -5831,7 +5831,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::TrisToQuads { object, .. }
         | Command::Symmetrize { object, .. }
         | Command::ConvexHull { object, .. }
-        | Command::VoxelRemesh { object, .. }
+        | Command::Remesh { object, .. }
         | Command::Spin { object, .. }
         | Command::Screw { object, .. } => Some(object),
         Command::Pose {

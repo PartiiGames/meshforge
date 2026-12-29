@@ -91,8 +91,7 @@ fn flips(near: &[[[u64; 3]; 3]; 3]) -> u64 {
     let (f1, f2) = add3(c, d, s & t);
     let me = near[1][1][1];
     // Outside: 16..=18 of 27 inside.
-    let fill = (n4 & !n3 & !n2 & !(n1 & n0))
-        | (f2 & (f1 | f0));
+    let fill = (n4 & !n3 & !n2 & !(n1 & n0)) | (f2 & (f1 | f0));
     // Inside: 9..=11 of 27, itself included.
     let cut = (!n4 & n3 & !n2 & (n1 | n0)) | (!f2 & !f1);
     (!me & fill) | (me & cut)

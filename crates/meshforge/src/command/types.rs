@@ -3862,7 +3862,7 @@ pub enum Command {
     /// Rebuilds the object as an even grid of quads over the same volume,
     /// closed and manifold (Blender's Voxel Remesh). Every id changes; UVs
     /// go, vertex colours, weights, shape keys and materials carry over.
-    VoxelRemesh {
+    Remesh {
         /// Object name.
         object: String,
         /// Voxel edge length (> 0), about the new quads' edge length.
@@ -5555,7 +5555,7 @@ pub const ALL_OPS: &[&str] = &[
     "tris_to_quads",
     "symmetrize",
     "convex_hull",
-    "voxel_remesh",
+    "remesh",
     "skin_mesh",
     "spin",
     "screw",
@@ -5741,7 +5741,7 @@ impl Command {
             Command::TrisToQuads { .. } => "tris_to_quads",
             Command::Symmetrize { .. } => "symmetrize",
             Command::ConvexHull { .. } => "convex_hull",
-            Command::VoxelRemesh { .. } => "voxel_remesh",
+            Command::Remesh { .. } => "remesh",
             Command::SkinMesh { .. } => "skin_mesh",
             Command::Spin { .. } => "spin",
             Command::Screw { .. } => "screw",

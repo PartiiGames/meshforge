@@ -249,7 +249,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "tris_to_quads",
             "symmetrize",
             "convex_hull",
-            "voxel_remesh",
+            "remesh",
             "skin_mesh",
             "spin",
             "screw",

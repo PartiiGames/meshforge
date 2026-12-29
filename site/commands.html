@@ -80,7 +80,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#tris_to_quads">tris_to_quads</a></li>
 <li class="l3"><a href="#symmetrize">symmetrize</a></li>
 <li class="l3"><a href="#convex_hull">convex_hull</a></li>
-<li class="l3"><a href="#voxel_remesh">voxel_remesh</a></li>
+<li class="l3"><a href="#remesh">remesh</a></li>
 <li class="l3"><a href="#skin_mesh">skin_mesh</a></li>
 <li class="l3"><a href="#spin">spin</a></li>
 <li class="l3"><a href="#screw">screw</a></li>
@@ -767,9 +767,9 @@ is not welded to the faces that stay (they can cross it). The result's
 <code>hull</code> field says what was made: <code>{object, hull_vertices, triangles,
 faces, interior_points}</code> (<code>triangles</code> before joining, <code>faces</code> after).</p>
 <pre><code>{"op":"convex_hull","object":"tyre","name":"tyre_collider"}</code></pre>
-<h3 id="voxel_remesh">voxel_remesh</h3>
-<p>Rebuilds the object as an even grid of quads over the same volume (Blender's
-Voxel Remesh): the surface is sampled on a grid of <code>voxel_size</code>, the quads'
+<h3 id="remesh">remesh</h3>
+<p>Rebuilds the object as an even grid of quads over the same volume (the voxel
+method, Blender's Voxel Remesh): the surface is sampled on a grid of <code>voxel_size</code>, the quads'
 approximate edge length (it is adjusted a little along each axis, by up to
 half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
 sculpts, kitbashed parts and generated meshes: closed, manifold and facing
@@ -803,7 +803,7 @@ warning).</li>
 1 GiB, are refused the same way (field <code>voxel_size</code>).</li>
 </ul>
 <pre><code>{"op":"create_primitive","kind":"ico_sphere","name":"statue","radius":0.5,"subdivisions":3}</code></pre>
-<pre><code>{"op":"voxel_remesh","object":"statue","voxel_size":0.02,"project":true}</code></pre>
+<pre><code>{"op":"remesh","object":"statue","voxel_size":0.02,"project":true}</code></pre>
 <h3 id="skin_mesh">skin_mesh</h3>
 <p>Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
 <code>points</code> (<code>[[x,y,z],...]</code>), <code>edges</code> (<code>[[a,b],...]</code> point indices; default a
@@ -820,7 +820,7 @@ weights the mesh to it, ready for <code>pose</code>.</p>
 too close together, for the radius at a joint, the tubes are narrowed there
 (a warning lists the points). Two edges leaving a point less than 2 degrees
 apart, repeated edges and points at the same place are refused. Tubes that
-run through each other are not merged; <code>voxel_remesh</code> does that. Not
+run through each other are not merged; <code>remesh</code> does that. Not
 supported: separate X and Y radii and Blender's branch smoothing.</p>
 <pre><code>{"op":"skin_mesh","name":"critter","points":[[0,0,0],[0,1,0],[0.6,1.6,0],[-0.6,1.6,0]],"edges":[[0,1],[1,2],[1,3]],"radius":0.15,"skeleton":"critter_bones"}</code></pre>
 <h3 id="spin">spin</h3>
@@ -1130,7 +1130,7 @@ project-only fields are refused with other modes.</li>
 <li>Not supported: Blender's Target Normal Project mode, the projection's
 temporary subdivision levels and auxiliary target, and vertex groups.</li>
 </ul>
-<p>A <code>remesh</code> modifier is a live <a href="#voxel_remesh"><code>voxel_remesh</code></a>, a <code>decimate</code>
+<p>A <code>remesh</code> modifier is a live <a href="#remesh"><code>remesh</code></a>, a <code>decimate</code>
 modifier a live <a href="#decimate"><code>decimate</code></a> and a <code>skin</code> modifier a live
 <a href="#skin_mesh"><code>skin_mesh</code></a>; the fields mean the same. They re-evaluate when
 the mesh or an earlier modifier changes, so mirror, remesh and decimate can

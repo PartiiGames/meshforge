@@ -2112,10 +2112,10 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 {"op":"convex_hull","object":"tyre","name":"tyre_collider"}
 ```
 
-### voxel_remesh
+### remesh
 
-Rebuilds the object as an even grid of quads over the same volume (Blender's
-Voxel Remesh): the surface is sampled on a grid of `voxel_size`, the quads'
+Rebuilds the object as an even grid of quads over the same volume (the voxel
+method, Blender's Voxel Remesh): the surface is sampled on a grid of `voxel_size`, the quads'
 approximate edge length (it is adjusted a little along each axis, by up to
 half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
 sculpts, kitbashed parts and generated meshes: closed, manifold and facing
@@ -2153,7 +2153,7 @@ outwards. Every vertex and face gets a new id.
 ```
 
 ```json
-{"op":"voxel_remesh","object":"statue","voxel_size":0.02,"project":true}
+{"op":"remesh","object":"statue","voxel_size":0.02,"project":true}
 ```
 
 ### skin_mesh
@@ -2175,7 +2175,7 @@ The result is closed and manifold. Where an edge is too short, or two edges
 too close together, for the radius at a joint, the tubes are narrowed there
 (a warning lists the points). Two edges leaving a point less than 2 degrees
 apart, repeated edges and points at the same place are refused. Tubes that
-run through each other are not merged; `voxel_remesh` does that. Not
+run through each other are not merged; `remesh` does that. Not
 supported: separate X and Y radii and Blender's branch smoothing.
 
 ```json
@@ -2549,7 +2549,7 @@ are kept. As in Blender's Shrinkwrap modifier:
 - Not supported: Blender's Target Normal Project mode, the projection's
   temporary subdivision levels and auxiliary target, and vertex groups.
 
-A `remesh` modifier is a live [`voxel_remesh`](#voxel_remesh), a `decimate`
+A `remesh` modifier is a live [`remesh`](#remesh), a `decimate`
 modifier a live [`decimate`](#decimate) and a `skin` modifier a live
 [`skin_mesh`](#skin_mesh); the fields mean the same. They re-evaluate when
 the mesh or an earlier modifier changes, so mirror, remesh and decimate can

@@ -15,7 +15,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
-- **Voxel remesh** (`voxel_remesh`, `remesh` modifier, library
+- **Voxel remesh** (`remesh`, op and modifier; library
   `ops::voxel_remesh`): any mesh rebuilt as an even grid of quads over the
   same volume, closed and manifold. Overlapping parts become their union,
   holes are closed (with a warning), a flat sheet is refused. Vertex

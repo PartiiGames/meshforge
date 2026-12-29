@@ -2757,15 +2757,15 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"convex_hull","object":"tyre","name":"tyre_collider"}"#,
     },
     OpSpec {
-        op: "voxel_remesh",
-        summary: "Rebuilds the object as an even grid of quads over the same volume, always closed and manifold (Blender's Voxel Remesh). Overlapping and self-intersecting parts become their union; holes are closed by a fan to their centre; a sheet without volume is refused (solidify it first). Vertex colours, weights, shape keys, materials and tags carry over; UVs do not.",
+        op: "remesh",
+        summary: "Rebuilds the object as an even grid of quads over the same volume, always closed and manifold (the voxel method, Blender's Voxel Remesh). Overlapping and self-intersecting parts become their union; holes are closed by a fan to their centre; a sheet without volume is refused (solidify it first). Vertex colours, weights, shape keys, materials and tags carry over; UVs do not.",
         fields: &[
             OBJECT,
             Field::req("voxel_size", "number", "Voxel edge length, about the new quads' edge length. Parts thinner than it can break up.").positive(),
             Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error; 0 keeps the quads.").def("0").range(0.0, 1.0),
             Field::opt("project", "bool", "Move the new vertices onto the old surface.").def("false"),
         ],
-        example: r#"{"op":"voxel_remesh","object":"statue","voxel_size":0.05,"project":true}"#,
+        example: r#"{"op":"remesh","object":"statue","voxel_size":0.05,"project":true}"#,
     },
     OpSpec {
         op: "skin_mesh",
@@ -3383,7 +3383,7 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
     },
     ModifierSpec {
         ty: "remesh",
-        summary: "Rebuilds the input as an even grid of quads, closed and manifold (Blender's Remesh, Voxel mode); see voxel_remesh for open and overlapping input.",
+        summary: "Rebuilds the input as an even grid of quads, closed and manifold (Blender's Remesh, Voxel mode); see the remesh op for open and overlapping input.",
         fields: &[
             Field::req("voxel_size", "number", "Voxel edge length, about the quads' edge length.").positive(),
             Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error.")
