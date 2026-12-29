@@ -2469,6 +2469,34 @@ vertex about 13 cm from the bill while the soft crown settles; cloth
 within 12 mm of the bill moves at most 5.1 mm a frame, the head's own
 motion (5.8 mm); with shape matching the largest move is 4.3 to 4.8 mm.
 
+## Curves (`curve_bench.py`, phase `curves`)
+
+The Rust side is `crates/meshforge-bench/src/curves.rs` (library calls, no session). Blender's side builds the curve object untimed and times its evaluation.
+
+| case | input and settings | ours | Blender |
+|---|---|---|---|
+| `curve_bevel_tube` | a 4-turn Bezier helix, round bevel, open ends | `curve_to_mesh` | curve object evaluated, `new_from_object` |
+| `curve_nurbs_slab` | cyclic NURBS with tilt, extrude and bevel | the same | the same |
+| `curve_fill_holes` | flat curve: outlines with holes, extrude and bevel | the same | the same |
+| `curve_deform_bar` | a bar of 102,464 vertices stretched along a 4-turn Bezier helix with tilt and radius | `ModifierStack` of one `curve_deform` | Curve modifier, evaluated depsgraph |
+| `text_on_curve_ttf` | `text_ttf`'s string along an arch | `build_text_on_curve` | text object with Follow Curve |
+
+### Results (boat.dev default VM bx_dpkuxp4x, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `curves` at eb57a2d1; 5 rounds, alternating which side runs first; 1-minute load 0.29 at timing start, 1.05 at the end)
+
+Median of the round medians (ms); speed-up = median of the rounds' ratios (all rounds in brackets); memory = median peak extra memory of the op (KiB).
+
+| case | ours ms | Blender ms | speed-up | ours KiB | Blender KiB | quality |
+|---|---:|---:|---|---:|---:|---|
+| `curve_bevel_tube` | 3.24 | 4.98 | 1.58x (1.41, 1.53, 1.58, 2.17, 1.81) | 12,808 | 15,152 | match, H 1.7e-5 % |
+| `curve_nurbs_slab` | 1.98 | 3.97 | 2.01x (1.83, 2.01, 2.01, 2.29, 2.02) | 9,148 | 12,152 | match, H 1.1e-5 %, closed both |
+| `curve_fill_holes` | 6.94 | 13.97 | 2.01x (2.01, 1.66, 2.48, 3.48, 1.87) | 7,036 | 9,104 | match, H 7.6e-6 %, closed both |
+| `curve_deform_bar` | 1.60 | 11.86 | 7.51x (7.51, 6.87, 7.97, 8.61, 4.24) | 1,864 | 1,752 | **differs**, H 3.9e-4 % (limit 1e-4 %) |
+| `text_on_curve_ttf` | 1.12 | 2.74 | 2.36x (2.36, 2.26, 2.67, 3.55, 1.95) | 2,316 | 2,612 | **differs**, H 0.126 %, normals 3.8° |
+
+`curve_deform_bar`: vertices lie at most 2.0e-4 % of the diagonal apart (mean 8.8e-5 %). That is a slip along the curve: 1.4e-5 units on a curve 50.6 units long, 3.6 steps of a single-precision number of that size; across the curve the two agree to 2.1e-5 %. The larger Hausdorff distance comes from 8 of the 102,400 quads, whose two diagonals are so nearly equal in length that the check cuts them along different ones in the two results; the diagonals of those bent quads pass up to 1.2e-3 % apart. The limit stays as it is.
+
+`text_on_curve_ttf` differs on purpose: letters keep their shape and stand by true arc length, where Blender places them by its own rule and squeezes them in tight bends.
+
 ## Scatter, hierarchy and files (`sceneio_bench.py`, phase `scene-io`)
 
 The Rust side is `crates/meshforge-bench/src/sceneio.rs`. Both sides record what they made in `extra`.
