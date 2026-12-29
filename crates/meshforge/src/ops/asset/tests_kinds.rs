@@ -92,18 +92,18 @@ fn new_kinds_parts_and_tags() {
         names(LampPost),
         (11, vec!["base", "pole", "lamp", "lamp_cap"])
     );
-    assert_eq!(names(PotionBottle), (4, vec!["bottle", "liquid", "cork"]));
+    assert_eq!(names(PotionBottle), (5, vec!["bottle", "liquid", "cork"]));
     assert_eq!(names(Sword), (4, vec!["pommel", "grip", "guard", "blade"]));
-    assert_eq!(names(Axe), (5, vec!["handle", "head"]));
+    assert_eq!(names(Axe), (4, vec!["handle", "head"]));
     assert_eq!(names(Shield), (7, vec!["board", "rim", "boss"]));
     assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(
         names(Staircase),
-        (30, vec!["treads", "stringers", "posts", "handrails"])
+        (65, vec!["treads", "stringers", "posts", "handrails"])
     );
     assert_eq!(
         names(Bridge),
-        (37, vec!["planks", "beams", "posts", "handrails"])
+        (49, vec!["planks", "beams", "posts", "handrails"])
     );
     assert_eq!(names(Tree), (8, vec!["trunk", "branches", "leaves"]));
     assert_eq!(names(Rock), (1, vec!["rocks"]));
@@ -127,7 +127,7 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        3
+        4
     );
     for (shape, n) in [(AssetShape::Heater, 6), (AssetShape::Rect, 7)] {
         assert_eq!(
@@ -161,9 +161,9 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        7
+        20
     );
-    // No rails: the corner legs only (4), planks and beams.
+    // No rails: the corner legs only (4), planks, beams and braces.
     assert_eq!(
         with(
             Bridge,
@@ -172,8 +172,53 @@ fn new_kinds_parts_and_tags() {
                 ..d.clone()
             }
         ),
-        17 + 2 + 4
+        17 + 8 + 4
     );
+}
+
+/// The looks of 0.7.0, which its session files need: the parts they had.
+#[test]
+fn the_looks_of_070_keep_their_parts() {
+    use AssetKind::*;
+    let d = AssetParams::default();
+    let shells = |k: AssetKind, p: &AssetParams| {
+        let o = asset_070(k, p).unwrap();
+        check(&o);
+        assert_eq!(o.tags, asset(k, p).unwrap().tags, "{k:?}");
+        o.shells
+    };
+    for (k, n) in [
+        (PotionBottle, 4),
+        (Sword, 4),
+        (Axe, 5),
+        (Staircase, 30),
+        (Bridge, 37),
+        (Rock, 1),
+    ] {
+        assert_eq!(shells(k, &d), n, "{k:?}");
+    }
+    let empty = AssetParams {
+        fill: Some(0.0),
+        ..d.clone()
+    };
+    assert_eq!(shells(PotionBottle, &empty), 3);
+    let bare = AssetParams {
+        rails: Some(false),
+        ..d.clone()
+    };
+    assert_eq!(shells(Bridge, &bare), 17 + 2 + 4);
+    let bare = AssetParams {
+        steps: Some(5),
+        ..bare
+    };
+    assert_eq!(shells(Staircase, &bare), 7);
+    // The others have one look.
+    for k in AssetKind::ALL {
+        if ![PotionBottle, Sword, Axe, Staircase, Bridge, Rock].contains(&k) {
+            let (a, b) = (asset(k, &d).unwrap(), asset_070(k, &d).unwrap());
+            assert_eq!(a.mesh.positions(), b.mesh.positions(), "{k:?}");
+        }
+    }
 }
 
 /// Rules in the agent benchmark's form (bench/agent tasks): closed,

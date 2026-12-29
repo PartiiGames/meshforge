@@ -89,7 +89,11 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     let (hx, hz) = (0.5 * w, 0.5 * d);
     // The landing takes the place of the last tread and two more.
     let (rise, run) = (top / n as f32, d / (n + 2) as f32);
-    let pw = (0.11 * w).min(0.5 * run).min(0.12 * h);
+    // Many steps do not make the posts thin.
+    let pw = (0.11 * w)
+        .min(0.5 * run)
+        .min(0.12 * h)
+        .max(0.1 * w.min(h).min(d));
     let xp = hx - 0.5 * pw;
     let tt = (0.3 * rise).min(0.8 * pw);
     let front = if rails { hz - 0.12 * pw } else { hz };
@@ -125,7 +129,8 @@ pub(crate) fn staircase(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     }
     // The stringers: a band along the slope above the noses, clipped by the
     // ground, the front and the landing, whose frame goes on from there.
-    let (zf, zt) = (edge - 0.5 * pw, -hz + 0.5 * pw);
+    let zt = -hz + 0.5 * pw;
+    let zf = (edge - 0.5 * pw).max(zt + 0.5 * pw);
     let k = rise / run;
     let m = 0.3 * rise;
     let depth = 2.5 * rise;
@@ -389,7 +394,7 @@ pub(crate) fn bridge(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     Ok(())
 }
 
-/// Potion bottle: a round glass body with a neck and a rolled lip
+/// Potion bottle: a round glass body with a neck and a collar
 /// (`bottle_glass` is see-through), the liquid filling it to the glass up to
 /// `fill` of the body, and a stubby cork. Tags: `bottle`, `liquid`, `cork`.
 pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
@@ -412,16 +417,7 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         [0.38, 0.59],
         [0.32, 0.63],
     ];
-    const NECK: [[f32; 2]; 8] = [
-        [0.3, 0.68],
-        [0.3, 0.755],
-        [0.35, 0.765],
-        [0.41, 0.785],
-        [0.43, 0.81],
-        [0.41, 0.835],
-        [0.36, 0.852],
-        [0.3, 0.858],
-    ];
+    const NECK: [[f32; 2]; 2] = [[0.3, 0.68], [0.3, 0.85]];
     let prof: Vec<[f32; 2]> = BODY.iter().chain(&NECK).map(|q| [q[0], q[1] * h]).collect();
     let rich = b.textured;
     let look = |t, flat| if rich { t } else { flat };
@@ -464,16 +460,35 @@ pub(crate) fn potion_bottle(b: &mut Builder, p: &AssetParams) -> Result<(), Shap
         .chain([[0.283, 0.73 * h], [0.283, 0.66 * h]])
         .collect();
     b.lathe(&turn, seg.min(24), true, 0.0, 0.0, sx, sz);
+    // A collar around the mouth.
+    b.part(&["bottle"], BRASS);
+    let collar = [
+        [0.285, 0.8],
+        [0.36, 0.79],
+        [0.4, 0.8],
+        [0.4, 0.845],
+        [0.36, 0.86],
+        [0.285, 0.855],
+    ];
+    b.lathe(
+        &collar.map(|q| [q[0], q[1] * h]),
+        seg,
+        true,
+        0.0,
+        0.0,
+        sx,
+        sz,
+    );
     b.part(&["cork"], CORK);
     let cork = [
         // Down past the cord: the neck is stopped, not hollow.
         [0.27, 0.645],
-        [0.27, 0.84],
-        [0.3, 0.87],
-        [0.345, 0.89],
-        [0.355, 0.95],
-        [0.33, 0.985],
-        [0.29, 1.0],
+        [0.27, 0.86],
+        [0.29, 0.875],
+        [0.33, 0.885],
+        [0.335, 0.95],
+        [0.32, 0.985],
+        [0.28, 1.0],
     ];
     b.lathe(
         &cork.map(|q| [q[0], q[1] * h]),
@@ -580,7 +595,8 @@ pub(crate) fn sword(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
 /// cutting edge at `x1`: a thick eye, hollow cheeks and a broad ground
 /// bevel to a curved edge. `y(u)` gives the bottom and top at share `u`.
 fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)) {
-    let rows = if b.far { 5usize } else { 9 };
+    // Even: the middle of the edge reaches `x1`.
+    let rows = 14usize;
     let secs: Vec<Vec<P3>> = [
         (0.0f32, 0.8f32),
         (0.04, 1.0),
@@ -612,16 +628,21 @@ fn head(b: &mut Builder, x0: f32, x1: f32, t: f32, y: impl Fn(f32) -> (f32, f32)
     .collect();
     let n = 2 * (rows + 1);
     b.part(&["head"], if b.textured { BLADE } else { METAL });
-    let f0 = b.face_mark();
+    let (v0, f0) = (b.mark(), b.face_mark());
     b.loft(&secs);
     b.box_uvs(f0..b.face_mark());
+    // The hollow of the cheek is the darkest.
+    b.shade_since(v0, |q| {
+        let u = (q[0] - x0) / (x1 - x0);
+        1.0 - 0.3 * (1.0 - ((u - 0.45) / 0.3).abs()).max(0.0)
+    });
     let bands = secs.len() - 1;
     let edge = |f: usize| f / n == bands - 1;
     b.tone_by(f0, |f| match f % n {
         _ if edge(f) => 1.0,
         // The outline catches the light, the cheeks are dark from the forge.
         i if f < n * bands && (i == 0 || i == rows - 1 || i == rows + 1 || i == n - 2) => 0.7,
-        _ => 0.36,
+        _ => 0.42,
     });
     b.group_normals(f0, |f| {
         if f >= n * bands {
@@ -704,7 +725,7 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.tone_by(fm, |f| {
         let k = f as f32 * 0.618_034;
         if broad[f] {
-            0.74 + 0.14 * (k - k.floor())
+            0.70 + 0.16 * (k - k.floor())
         } else {
             1.0
         }
@@ -722,14 +743,14 @@ fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &
     let ground = (c[1] - floor) / r;
     for _ in 0..12 {
         // Evenly spread directions, shaken; the last plane is the ground.
-        const N: usize = 13;
+        const N: usize = 17;
         let mut planes: Vec<(P3, f32)> = Vec::new();
         for i in 0..N {
             let y = 1.0 - 2.0 * (i as f32 + 0.5) / N as f32;
             let (s, co) = sincos(2.399_963 * i as f32 + rng.range(-0.45, 0.45));
             let q = (1.0 - y * y).sqrt();
             let n = norm([q * s, y + rng.range(-0.2, 0.2), q * co]);
-            planes.push((n, rng.range(0.62, 0.95)));
+            planes.push((n, rng.range(0.66, 0.95)));
         }
         planes.push(([0.0, -1.0, 0.0], ground));
         let Some((pts, faces, sides)) = bevelled(&mut planes, ground) else {
@@ -772,7 +793,7 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32) -> Option<Cut> {
             // Half the angle between the two sides.
             let co = dot(a, m);
             if i < j && co < 0.985 {
-                let depth = 0.035 * (1.0 - co * co).sqrt() / co;
+                let depth = 0.03 * (1.0 - co * co).sqrt() / co;
                 planes.push((m, dot(m, pts[v as usize]) - depth));
             }
         }

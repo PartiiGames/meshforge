@@ -739,3 +739,38 @@ fn no_leaf_card_floats_off_a_wide_tree() {
     });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Commands that 0.7.0 ran build the props it built, shapes and materials;
+/// later ones in the same session today's.
+#[cfg(feature = "replay-060")]
+#[test]
+fn commands_of_070_build_its_props() {
+    use crate::ops::{asset::asset_070, AssetKind, AssetParams};
+    for kind in [
+        AssetKind::Staircase,
+        AssetKind::Bridge,
+        AssetKind::PotionBottle,
+        AssetKind::Sword,
+        AssetKind::Axe,
+        AssetKind::Rock,
+    ] {
+        let mut s = Session::new();
+        s.set_replay_070(true);
+        ok(&mut s, json!({"op":"asset","kind":kind.name(),"name":"old"}));
+        s.set_replay_070(false);
+        let had = s.materials().len();
+        ok(&mut s, json!({"op":"asset","kind":kind.name(),"name":"new"}));
+        let p = AssetParams {
+            textured: cfg!(feature = "texgen"),
+            ..AssetParams::default()
+        };
+        let (old, new) = (asset_070(kind, &p).unwrap(), crate::ops::asset(kind, &p).unwrap());
+        let at = |s: &Session, n: &str| s.object(n).unwrap().mesh.positions().to_vec();
+        assert_eq!(at(&s, "old"), old.mesh.positions(), "{kind:?}");
+        assert_eq!(at(&s, "new"), new.mesh.positions(), "{kind:?}");
+        assert_ne!(at(&s, "old"), at(&s, "new"), "{kind:?}");
+        let names: Vec<&str> = s.materials()[..had].iter().map(|m| m.name.as_str()).collect();
+        let want: Vec<&str> = old.materials.iter().map(|m| m.name).collect();
+        assert_eq!(names, want, "{kind:?}");
+    }
+}
