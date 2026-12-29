@@ -1,0 +1,16 @@
+{
+  "size": 256, "seed": 3, "tileable": true,
+  "fields": [
+    {"name": "bed", "layers": [{"pattern": {"type": "noise", "scale": [2, 13], "detail": 4, "roughness": 0.6, "distortion": 0.5}, "levels": [0.25, 0.75]}]},
+    {"name": "grain", "layers": [{"pattern": {"type": "noise", "scale": 22, "detail": 4, "roughness": 0.7}, "levels": [0.22, 0.78]}]},
+    {"name": "blot", "layers": [{"pattern": {"type": "noise", "scale": 4, "detail": 6, "roughness": 0.65}, "levels": [0.25, 0.75]}]},
+    {"name": "h", "layers": [{"pattern": {"type": "field", "name": "blot"}}, {"pattern": {"type": "field", "name": "bed"}, "opacity": 0.4}, {"pattern": {"type": "field", "name": "grain"}, "opacity": 0.42}]}
+  ],
+  "base_color": [
+    {"field": "h", "ramp": [{"pos": 0.1, "color": "#5f5a54"}, {"pos": 0.5, "color": "#a59e95"}, {"pos": 0.9, "color": "#d8d2c8"}]}
+  ],
+  "roughness": {"value": 0.95},
+  "metallic": {"value": 0},
+  "height": {"field": "h", "depth": 0.03},
+  "normal": {}
+}

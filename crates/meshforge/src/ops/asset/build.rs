@@ -1100,10 +1100,7 @@ impl Builder {
         let mut sum = vec![[0.0f32; 3]; group.iter().max().map_or(0, |g| g + 1)];
         for (f, &g) in self.faces[mark..].iter().zip(group) {
             let o = self.pos[f[0] as usize];
-            let pts: Vec<P3> = f
-                .iter()
-                .map(|&i| sub(self.pos[i as usize], o))
-                .collect();
+            let pts: Vec<P3> = f.iter().map(|&i| sub(self.pos[i as usize], o)).collect();
             let n = newell(&pts);
             sum[g] = [0, 1, 2].map(|k| sum[g][k] + n[k]);
         }

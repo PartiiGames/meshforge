@@ -54,26 +54,40 @@ impl Stone {
             sides.push((unit(a, rng.range(0.04, 0.24)), rng.range(0.78, 1.0)));
             steps.push([0.12, 0.45, 0.8][(rng.unit() * 3.0) as usize]);
         }
-        let layers = if small { 3 } else { 5 };
+        let layers = if small { 2 } else { 4 };
         // A slope broken across all layers, and corners off the upper ones.
         let mut cuts = vec![(unit(lean + rng.range(-1.2, 1.2), rng.range(0.6, 0.85)), 0.9)];
         for _ in 0..3 {
             let up = rng.range(0.35, 0.8);
             cuts.push((unit(rng.range(0.0, TAU), up), rng.range(0.86, 1.0)));
         }
-        let mut top = 0.02;
+        let mut top = 0.0;
         let mut blocks = Vec::new();
         for k in 0..layers {
             // Thick below, uneven above.
-            let thick = if k == 0 { 1.5 } else { rng.range(0.45, 1.35) };
+            let thick = if k == 0 { 1.2 } else { rng.range(0.5, 1.4) };
             top += thick * 0.95 / layers as f32;
-            let mut b = sides.clone();
-            b.push((bed, top));
-            b.extend(&cuts[..if 2 * k < layers { 1 } else { 4 }]);
-            blocks.push(b);
+            // Two blocks to a layer: at a corner between a side where the one
+            // reaches further and a side where the other does, a piece is gone.
+            for half in 0..2 {
+                let mut b: Vec<(P3, f32)> = sides
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(n, w))| {
+                        let short = (i / 2 + k + half) % 2 == 1;
+                        let turn = [0, 1, 2].map(|_| rng.range(-0.09, 0.09));
+                        let n = norm([0, 1, 2].map(|k| n[k] + turn[k]));
+                        let less = if short { rng.range(0.08, 0.26) } else { 0.0 };
+                        (n, (w - less).max(0.3))
+                    })
+                    .collect();
+                b.push((bed, top - 0.07 * half as f32));
+                b.extend(&cuts[..if 2 * k < layers { 1 } else { 4 }]);
+                blocks.push(b);
+            }
             for ((_, w), often) in sides.iter_mut().zip(&steps) {
                 if rng.unit() < *often {
-                    *w = (*w - rng.range(0.05, 0.2)).max(0.35);
+                    *w = (*w - rng.range(0.06, 0.24)).max(0.35);
                 }
             }
         }
@@ -322,8 +336,8 @@ fn flip(s: &Stone, dirs: &[P3], tris: &mut [[usize; 3]]) {
     }
 }
 
-/// Adds a stone of radius `r` standing on the ground at (`x`, `z`); gives the
-/// joint each of its faces lies on.
+/// Adds a stone of radius `r` standing on the ground at (`x`, `z`); gives
+/// for each of its faces 128 times the layer, and in it the block and joint.
 pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) -> Vec<usize> {
     let small = r < 0.9;
     let s = Stone::new(rng, small);
@@ -374,10 +388,10 @@ pub(super) fn boulder(b: &mut Builder, rng: &mut Rng, [x, z]: [f32; 2], r: f32) 
     b.shade_since(m, |_| light[i.replace(i.get() + 1)]);
     let joint = |t: &[usize; 3]| {
         let m = [0, 1, 2].map(|k| t.iter().map(|&v| dirs[v][k]).sum::<f32>());
-        s.hit(norm(m)).side % 64
+        s.hit(norm(m)).side
     };
     tris.iter()
         .map(joint)
-        .chain((0..ground).map(|_| 63))
+        .chain((0..ground).map(|_| 1023))
         .collect()
 }

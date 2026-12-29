@@ -1059,20 +1059,10 @@ pub(crate) fn lantern(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError
 pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let size = size_of(AssetKind::Rock, p);
     let n = super::nature::pieces_of(p)?;
-    let mut rng = Rng::new(seed_of(p) % 100, 0x726f_636b);
+    let mut rng = Rng::new(seed_of(p), 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
-    b.part(
-        &["rocks"],
-        if seed_of(p) >= 100 {
-            AssetMaterial {
-                name: "rock_b",
-                ..ROCK
-            }
-        } else {
-            ROCK
-        },
-    );
-    // Per face: its stone's joint, for the UVs.
+    b.part(&["rocks"], ROCK);
+    // Per face: its stone, layer and joint.
     let mut joints = boulder(b, &mut rng, [0.0; 2], 1.0);
     let turn = rng.range(0.0, TAU);
     for i in 1..n {
@@ -1081,10 +1071,18 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         let d = 0.92 + 0.6 * r;
         let (s, co) = sincos(a);
         let more = boulder(b, &mut rng, [d * s, d * co], r);
-        joints.extend(more.iter().map(|j| 64 * i as usize + j));
+        joints.extend(more.iter().map(|j| 1024 * i as usize + j));
     }
     b.fill_box_since(vm, fm, size);
-    b.plane_uvs(fm, &joints);
+    b.group_normals(fm, |f| Some(joints[f]));
+    // The layers of a stone share its joints, and so their projection.
+    let planes: Vec<usize> = joints.iter().map(|j| j / 1024 * 64 + j % 64).collect();
+    b.plane_uvs(fm, &planes);
+    // No two layers are quite the same colour.
+    b.tone_by(fm, |f| {
+        let k = (joints[f] / 128) as f32 * 0.618_034;
+        0.8 + 0.2 * (k - k.floor())
+    });
     // Lighter on top, darker towards the ground.
     b.shade_since(vm, |q| 0.62 + 0.38 * (q[1] / size[1]).sqrt());
     Ok(())
