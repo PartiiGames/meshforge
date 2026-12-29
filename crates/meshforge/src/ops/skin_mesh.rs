@@ -7,11 +7,10 @@
 //! three or more edges meet, the tube ends are joined by their convex hull.
 //!
 //! * **Joints.** The tube ends around a joint lie on one sphere about it,
-//!   each inside its own cone, and the cones never overlap. So every tube
-//!   end is a face of the hull, whatever the angles, and the joint always
-//!   closes cleanly. The sphere is as small as the closest pair of edges
-//!   allows; where a short edge leaves no room, the tube is narrowed at that
-//!   joint instead (reported).
+//!   far enough out that each stays behind the planes of the others. So
+//!   every tube end is a face of the hull, whatever the angles, and the
+//!   joint always closes cleanly. Where a short edge leaves no room, the
+//!   tubes are narrowed at that joint instead (reported).
 //! * **Bends** (points with two edges) get one mitred ring, **ends** a flat
 //!   cap at the point, a point without edges a cube.
 //! * The hull's triangles are joined into quads where they pair up, so a
@@ -42,6 +41,10 @@ const BYTES_PER_FACE: u64 = 700;
 
 /// Most working memory: 1 GiB, checked before anything is built.
 const MAX_BYTES: u64 = 1 << 30;
+
+/// The share of the widest possible tube end a joint uses: at 1 the ends
+/// would touch and the faces between them have no width.
+const CLEARANCE: f32 = 0.7;
 
 /// Two edges leaving a point closer than this (degrees) are refused.
 pub const MIN_EDGE_ANGLE_DEG: f32 = 2.0;
@@ -554,16 +557,20 @@ fn joint(
     let here = &ends[i as usize];
     let c = p.points[i as usize];
     let r = p.radius_of(i as usize);
-    // The closest pair of edges bounds the cone each tube end may fill;
-    // the shortest edge bounds the sphere they lie on.
-    let mut most = -1.0f32;
-    for (k, x) in here.iter().enumerate() {
-        for y in &here[..k] {
-            most = most.max(dot(x.2, y.2));
+    // The tube ends are squares of one size at one distance, so their
+    // corners lie on a sphere and all are corners of the hull. A square is
+    // a face of it while the other ones stay behind its plane: half width
+    // over distance under (1 - cos) / reach for every pair, where `reach`
+    // is how far the other square's corners stick out this way.
+    let mut slope = 1.0f32;
+    for x in here {
+        for y in here {
+            if x.0 != y.0 {
+                let reach = corners(y.2, across[y.0], 1.0).iter().fold(0.0f32, |m, o| m.max(dot(*o, x.2)));
+                slope = slope.min(CLEARANCE * (1.0 - dot(x.2, y.2)) / reach.max(1e-6));
+            }
         }
     }
-    let half = (0.45 * libm::acosf(most.clamp(-1.0, 1.0))).min(1.0);
-    let (sin, cos) = (libm::sinf(half), libm::cosf(half));
     // At most just under half an edge between two joints; further where
     // the other end is a cap or a bend, whose ring leans this way by its
     // half angle's tangent.
@@ -583,15 +590,14 @@ fn joint(
             }
         })
         .fold(f32::INFINITY, f32::min);
-    let diagonal = std::f32::consts::SQRT_2;
-    let want = r * diagonal / sin;
-    let ball = want.min(room);
-    let width = ball * sin / diagonal;
+    let want = r / slope;
+    let far = want.min(room);
+    let width = far * slope;
     let mut pts: Vec<Point3> = Vec::with_capacity(4 * here.len());
     let mut ids: Vec<u32> = Vec::with_capacity(4 * here.len());
     for &(e, o, d) in here {
         let w = if o == p_parent(shared, own) { shared } else { own };
-        let q = b.ring(add(c, scale(d, ball * cos)), corners(d, across[e], width), w);
+        let q = b.ring(add(c, scale(d, far)), corners(d, across[e], width), w);
         for v in q {
             // Relative to the joint, so far-off skeletons keep precision.
             pts.push(sub(b.pos[v as usize], c));
@@ -621,7 +627,7 @@ fn joint(
         }
         b.face(t.iter().map(|&v| ids[v as usize]));
     }
-    Ok(ball < want)
+    Ok(far < want)
 }
 
 /// The parent point in a joint's shared weights (`u32::MAX` at a root).
