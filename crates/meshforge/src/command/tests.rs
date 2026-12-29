@@ -929,6 +929,9 @@ fn builds_on_a_missing_op(ex: &str) -> bool {
                 r#""op":"weights_limit","object":"arm""#,
                 r#""op":"weights_normalize","object":"arm""#,
                 r#""op":"weights_clean","object":"arm""#,
+                r#""op":"weights_adjust","object":"arm""#,
+                r#""op":"weights_mirror","object":"arm""#,
+                r#""op":"constraint_remove","object":"arm""#,
                 r#""op":"vertex_group_assign","object":"sleeve""#,
                 r#""op":"vertex_group_remove_from","object":"sleeve""#,
             ]))

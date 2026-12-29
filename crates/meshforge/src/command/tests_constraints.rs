@@ -709,6 +709,7 @@ fn far(a: &BTreeMap<String, [f64; 3]>, b: &BTreeMap<String, [f64; 3]>) -> f64 {
 
 /// The built-in dog lifts a paw to an empty that moves: solved live, baked
 /// to a clip, exported, read back, and every joint is where it was.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
 #[test]
 fn a_dogs_leg_follows_a_target_through_a_file() {
     let mut s = Session::new();
@@ -1123,6 +1124,7 @@ fn a_child_of_target_moved_with_the_rig_counts_once() {
 
 /// A pose stays under a bake whose action only moves the target, as it does
 /// when that action is sampled.
+#[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
 #[test]
 fn a_bake_keeps_the_pose_when_only_the_target_is_keyed() {
     let mut s = Session::new();
