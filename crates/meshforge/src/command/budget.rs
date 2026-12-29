@@ -1164,6 +1164,33 @@ impl Session {
                         .hint("hull fewer vertices")
                 })
             }
+            // An estimate (the surface's projections in voxels, walls inside
+            // overlapping parts included); the op also counts its real faces
+            // against `max_faces` before making them.
+            Command::Remesh {
+                object, voxel_size, ..
+            } => {
+                let m = mesh(object)?;
+                Some(
+                    Prediction::grow(m, crate::ops::predict_voxel_faces(m, *voxel_size))
+                        .field("voxel_size")
+                        .hint("use a larger voxel_size (half the faces at 1.42 times the size)"),
+                )
+            }
+            Command::SkinMesh {
+                points,
+                edges,
+                radius,
+                radii,
+                even,
+                ..
+            } => Some(
+                Prediction::new_object(crate::ops::predict_skin_faces(
+                    &super::remesh_cmd::skin_params(points, edges, *radius, radii, *even),
+                ))
+                .field("points")
+                .hint("use fewer points and edges"),
+            ),
             Command::Spin {
                 object,
                 faces,
@@ -1355,6 +1382,7 @@ impl Session {
             Command::CreatePrimitive { .. }
             | Command::Sweep { .. }
             | Command::Pipe { .. }
+            | Command::SkinMesh { .. }
             | Command::Revolve { .. }
             | Command::Loft { .. }
             | Command::Animal { .. }
@@ -1632,6 +1660,31 @@ pub(super) fn stack_faces(
                     .saturating_add(bt.saturating_mul(2))
                     .saturating_add(seams.saturating_mul(8));
                 cut_tris = cut_tris.saturating_add(bt);
+            }
+            // Its count follows the surface's size, not the input's faces.
+            // Without faces to measure it adds nothing.
+            ModifierKind::Remesh(p) => {
+                if m.num_faces() > 0 {
+                    f = crate::ops::predict_voxel_faces(m, p.voxel_size);
+                    surface = f;
+                    cut_tris = 0;
+                }
+            }
+            // Adds its own faces, whatever the input.
+            ModifierKind::Skin(p) => {
+                let s = crate::ops::predict_skin_faces(p);
+                f = f.saturating_add(s);
+                surface = surface.saturating_add(s);
+            }
+            // Triangles, and no more than it was asked for.
+            ModifierKind::Decimate(p) => {
+                let all = crate::modifiers::DecimateParams {
+                    ratio: Some(p.ratio.unwrap_or(1.0)),
+                    ..Default::default()
+                };
+                f = scale(f, all.predict_faces(pm) as u64)
+                    .min(p.triangles.map_or(u64::MAX, u64::from));
+                surface = f;
             }
             k => {
                 if let Some(p) = k.predict_faces(pm) {

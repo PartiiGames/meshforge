@@ -311,6 +311,65 @@ impl Mesh {
         Ok((mesh, report))
     }
 
+    /// [`Mesh::from_closed_paired`] for quads, without its report and with
+    /// the least memory: `pair`, the edge pairing, is used up, and nothing
+    /// else is allocated beside the mesh. The caller's promises are the same.
+    pub(crate) fn from_closed_quads(
+        positions: Vec<Point3>,
+        corners: Vec<u32>,
+        mut pair: Vec<u32>,
+    ) -> Result<Mesh, BuildError> {
+        const DONE: u32 = 1 << 31;
+        let nc = corners.len();
+        if positions.len() >= (DEAD / 4) as usize || nc >= (DEAD / 4) as usize {
+            return Err(BuildError::TooLarge);
+        }
+        if let Some(vertex) = positions.iter().position(|p| !p.iter().all(|c| c.is_finite())) {
+            return Err(BuildError::NonFinitePosition { vertex });
+        }
+        assert!(nc % 4 == 0 && pair.len() == nc);
+        let after = |c: usize| c & !3 | (c + 1) & 3;
+        debug_assert!((0..nc).all(|c| {
+            let p = pair[c] as usize;
+            pair[p] as usize == c && corners[p] == corners[after(c)] && corners[after(p)] == corners[c]
+        }));
+        // Corner to half-edge, in place: numbered as the builder does.
+        let mut h = DONE;
+        for c in 0..nc {
+            if pair[c] & DONE == 0 {
+                let p = pair[c] as usize;
+                pair[c] = h;
+                pair[p] = h + 1;
+                h += 2;
+            }
+        }
+        let half = |c: usize| pair[c] & !DONE;
+        let blank = HalfEdge {
+            from: NONE,
+            next: NONE,
+            prev: NONE,
+            face: NONE,
+        };
+        let mut he = vec![blank; nc];
+        let mut v_he = vec![NONE; positions.len()];
+        for c in (0..nc).rev() {
+            he[half(c) as usize] = HalfEdge {
+                from: corners[c],
+                next: half(after(c)),
+                prev: half(c & !3 | (c + 3) & 3),
+                face: (c / 4) as u32,
+            };
+            v_he[corners[c] as usize] = half(c);
+        }
+        Ok(Mesh {
+            v_he,
+            pos: positions,
+            he,
+            f_he: (0..nc / 4).map(|f| half(4 * f)).collect(),
+            ..Mesh::default()
+        })
+    }
+
     /// Same result as [`Mesh::from_flat_polygons`], faster when the soup is
     /// `tiles` disjoint copies of its first tile: tile `k` has the positions
     /// `k * nv ..`, faces `k * nf ..` and corners equal to tile 0's plus

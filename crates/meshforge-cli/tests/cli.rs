@@ -2284,8 +2284,10 @@ fn ops_index_signatures_and_several_ops() {
         // 2,000 until the nine weight-editing ops (rig-weights) took it to
         // about 2,130; the fifteen scene and file ops (scene-io) to about
         // 2,360; the six of constraints and three of curves fit with a
-        // shorter usage line.
-        assert!(r.stdout.len() < 2_450, "{args:?}: {} bytes", r.stdout.len());
+        // shorter usage line. 2,500 for `remesh` and `skin_mesh`: the index
+        // may grow by the names of new ops only; the texts in it stay as
+        // short as they are.
+        assert!(r.stdout.len() < 2_500, "{args:?}: {} bytes", r.stdout.len());
         for op in all_ops {
             assert!(r.stdout.contains(op), "{args:?} lacks {op}");
         }

@@ -15,6 +15,20 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Voxel remesh** (`remesh`, op and modifier; library
+  `ops::voxel_remesh`): any mesh rebuilt as an even grid of quads over the
+  same volume, closed and manifold. Overlapping parts become their union,
+  holes are closed (with a warning), a flat sheet is refused. Vertex
+  colours, weights, shape keys, materials and tags carry over, UVs do not.
+  Optional projection onto the old surface and adaptive simplification.
+- **`skin_mesh`** and the `skin` modifier (`ops::skin_mesh`): square tubes
+  with closed joints around a skeleton of points and edges, one radius per
+  point; the op can also make the skeleton and the weights. X/Y radii and
+  branch smoothing are not supported.
+- **`decimate` modifier**: edge collapse as a live stage of the stack.
+  Stacks with a `remesh` or `decimate` stage keep every stage within
+  `max_faces`, as stacks with a boolean do.
+- New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
   copy location / rotation / scale / transforms, limit location / rotation

@@ -78,6 +78,7 @@ mod scatter_cmd;
 mod scene_cmd;
 mod select;
 mod shapes;
+mod remesh_cmd;
 mod sweep_cmd;
 mod tags;
 mod weights_cmd;
@@ -121,6 +122,8 @@ mod tests_hair_cards;
 mod tests_hair_fur;
 #[cfg(test)]
 mod tests_edit_b;
+#[cfg(test)]
+mod tests_remesh;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -5075,6 +5078,9 @@ impl Session {
             | Command::ConvexHull { .. }
             | Command::Spin { .. }
             | Command::Screw { .. }) => self.edit_b_cmd(tx, op, c),
+            c @ (Command::Remesh { .. } | Command::SkinMesh { .. }) => {
+                self.remesh_cmd(tx, op, c)
+            }
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -5827,6 +5833,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::TrisToQuads { object, .. }
         | Command::Symmetrize { object, .. }
         | Command::ConvexHull { object, .. }
+        | Command::Remesh { object, .. }
         | Command::Spin { object, .. }
         | Command::Screw { object, .. } => Some(object),
         Command::Pose {
@@ -5880,6 +5887,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CurveCreate { name, .. }
+        | Command::SkinMesh { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
         Command::CurveToMesh { name, object, .. } => name.as_deref().or(Some(object)),
         Command::CurveEdit { object, .. } => Some(object),

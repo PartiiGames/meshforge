@@ -428,6 +428,39 @@ fn modifiers_wrap_project_hash() -> u64 {
     h
 }
 
+/// Voxel remesh (overlapping balls and a holed cube, even, projected and
+/// adaptive; live and as an op), a live decimate, and skins (live under
+/// subdivide, and skin_mesh with its skeleton, weights included). FNV-1a 64
+/// over the evaluated positions as f32 bits and the indices.
+fn modifiers_remesh_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"a","radius":1,"subdivisions":3},{"op":"create_primitive","kind":"cube","name":"b","size":1.1,"center":[0.9,0.4,0.2]},{"op":"delete_faces","object":"b","faces":[2]},{"op":"join","objects":["a","b"]},{"op":"duplicate","object":"a","name":"p"},{"op":"duplicate","object":"a","name":"v"},{"op":"add_modifier","object":"a","modifier":{"type":"remesh","voxel_size":0.09}},{"op":"add_modifier","object":"a","modifier":{"type":"decimate","ratio":0.4}},{"op":"add_modifier","object":"v","modifier":{"type":"remesh","voxel_size":0.11,"adaptivity":0.4}},{"op":"remesh","object":"p","voxel_size":0.07,"project":true},{"op":"skin_mesh","name":"s","points":[[0,0,0],[0,1,0.1],[0.7,1.7,0],[-0.6,1.5,0.3],[0.1,0.9,1.2],[0.2,0.8,2]],"edges":[[0,1],[1,2],[1,3],[1,4],[4,5]],"radii":[0.2,0.18,0.1,0.12,0.15,0.05],"skeleton":"bones"},{"op":"create_primitive","kind":"cube","name":"t","size":0.3,"center":[4,0,0]},{"op":"add_modifier","object":"t","modifier":{"type":"skin","points":[[0,0,0],[1,0.2,0],[1.5,1,0.4]],"radius":0.14}},{"op":"add_modifier","object":"t","modifier":{"type":"subdivide","levels":1}}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["a", "v", "p", "s", "t"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(info.stages.iter().all(|st| st.error.is_none()), "{name}: {:?}", info.stages);
+        if let Some(w) = o.mesh.skin_weights() {
+            for v in o.mesh.vertices() {
+                for i in w.get(v.index()) {
+                    fnv(&mut h, &u32::from(i.bone).to_le_bytes());
+                    fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+                }
+            }
+        }
+        let b = s.preview_buffers(name, false).unwrap();
+        for x in &b.positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in &b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 /// Simple deforms on a bar of 64 vertices a ring and 201 rings (12,864
 /// vertices: the limit range is scanned in more than one run) whose limit
 /// coordinate (z) starts at exactly -0.0: twist, bend about x with limits,
@@ -938,6 +971,7 @@ pub fn run() {
     println!("    (\"modifiers/deform\", 0x{:016x}),", modifiers_deform_hash());
     println!("    (\"modifiers/wrap\", 0x{:016x}),", modifiers_wrap_hash());
     println!("    (\"modifiers/wrap_project\", 0x{:016x}),", modifiers_wrap_project_hash());
+    println!("    (\"modifiers/remesh\", 0x{:016x}),", modifiers_remesh_hash());
     println!("    (\"modifiers/deform_zero\", 0x{:016x}),", modifiers_deform_zero_hash());
     println!("    (\"curves/ops\", 0x{:016x}),", curves_hash());
     println!("    (\"curves/more\", 0x{:016x}),", curves_more_hash());
