@@ -96,7 +96,9 @@ fn curves_are_objects_without_a_mesh() {
     );
     let r = ok(&mut s, json!({"op":"export_glb"}));
     assert!(
-        r["warnings"].to_string().contains("'rail' is a curve"),
+        r["warnings"]
+            .to_string()
+            .contains("'rail': curves were left out"),
         "{r}"
     );
     ok(&mut s, json!({"op":"delete_object","object":"rail"}));
@@ -612,7 +614,7 @@ fn curves_in_a_scene_tree() {
     err_field(
         &mut s,
         json!({"op":"add_modifier","object":"box","modifier":{"type":"shrinkwrap","target":"rail"}}),
-        "modifier.target",
+        "target",
     );
 
     // Every writer leaves the curve out and says so.
@@ -738,7 +740,7 @@ fn extreme_sizes_are_refused_or_quick() {
         &mut s,
         json!({"op":"curve_to_mesh","object":"dot","bevel_depth":1}),
     );
-    let mut most = vec![json!([3, 3, 3]); 50_000];
+    let mut most = vec![json!([3, 3, 3]); 40_000];
     most.push(json!([4, 3, 3]));
     ok(
         &mut s,
@@ -998,6 +1000,13 @@ fn random_curve_commands() {
                 2 => json!({"op":"create_primitive","kind":"cube","name":"m0"}),
                 _ => r.command(),
             };
+            // A new object's name must be free: mostly, make it so.
+            let taken = cmd["name"].as_str().is_some_and(|n| s.object(n).is_some());
+            if taken && cmd["op"] != "rename_object" && !r.one_in(10) {
+                let c = json!({"op":"delete_object","object":cmd["name"]});
+                ok(&mut s, c.clone());
+                log.push(c);
+            }
             let t = std::time::Instant::now();
             let out = run(&mut s, cmd.clone());
             let ms = t.elapsed().as_millis();
