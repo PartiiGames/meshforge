@@ -624,6 +624,10 @@ fn random_remeshes_and_skins() {
         start.elapsed()
     );
     // Without decimate its stages and adaptive remeshes are refused.
-    let least = if cfg!(feature = "decimate") { 8000 } else { 5000 };
+    let least = if cfg!(feature = "decimate") {
+        8000
+    } else {
+        5000
+    };
     assert!(good > least, "{good}");
 }
