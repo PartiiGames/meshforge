@@ -32,7 +32,7 @@ For game code written against rc.1, the short upgrade guide is
 - **`asset`: seven better looking props.** The `staircase` has a landing on
   four legs and solid rails, the `bridge` bent handrails, a lower rail and
   braces, the `potion_bottle` is filled to the glass, the `sword` and `axe`
-  have ground edges on dark steel, the `rock` is broken in uneven planes with
+  have ground edges on dark steel, the `rock` is cut in broad planes with
   worn edges, and the `lantern` is dark iron with a brass ring. Sizes, fields
   and tags are as they were. Materials: the sword has `brass` for `metal`, the
   axe `steel` and `brass`, the rock `rock` for `stone`, the lantern

@@ -966,9 +966,9 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let mut rng = Rng::new(seed_of(p), 0x726f_636b);
     let (vm, fm) = (b.mark(), b.face_mark());
     b.part(&["rocks"], ROCK);
-    // Per face: whether it is a worn edge.
-    let mut worn = Vec::new();
-    cut_stone(b, &mut rng, [0.0; 3], 0.5, -0.3, &mut worn);
+    // Per face: whether it is one of the broad ones.
+    let mut broad = Vec::new();
+    cut_stone(b, &mut rng, [0.0; 3], 0.5, -0.3, &mut broad);
     let turn = rng.range(0.0, TAU);
     for i in 1..n {
         let a = turn + TAU * (i - 1) as f32 / (n - 1) as f32 + rng.range(-0.4, 0.4);
@@ -981,20 +981,19 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
             [d * s, -0.3 + 0.55 * r, d * co],
             r,
             -0.3,
-            &mut worn,
+            &mut broad,
         );
     }
     b.fill_box_since(vm, fm, size);
     b.facet_uvs(fm..b.face_mark());
-    b.group_normals(fm, |f| (!worn[f]).then_some(f));
-    // The worn edges are the lightest, all in one tone (`decimate` keeps a
-    // line between two tones where it is), and no two sides are quite alike.
+    b.group_normals(fm, |f| broad[f].then_some(f));
+    // The worn edges are the lightest, and no two sides are quite alike.
     b.tone_by(fm, |f| {
         let k = f as f32 * 0.618_034;
-        if worn[f] {
-            0.88
+        if broad[f] {
+            0.60 + 0.30 * (k - k.floor())
         } else {
-            0.6 + 0.24 * (k - k.floor())
+            0.9
         }
     });
     // Lighter on top, darker in the hollows below.
@@ -1004,154 +1003,56 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
 
 type D3 = [f64; 3];
 
-/// The triangles a good stone has: enough for worn edges, and near its far
-/// version's.
-const DETAIL: std::ops::Range<usize> = 304..360;
-const TRIES: usize = 16;
-
 /// Adds the stone about `c` with radius `r`, flat where it stands at the
-/// height `floor`; pushes to `worn` what its faces are. Of its tries it is
-/// the one with enough detail and the least plain sides.
-fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, worn: &mut Vec<bool>) {
+/// height `floor`; pushes to `broad` what its faces are.
+fn cut_stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32, broad: &mut Vec<bool>) {
     let ground = (c[1] - floor) / r;
-    let mut best: Option<((bool, f32), Stone)> = None;
-    for _ in 0..TRIES {
-        let Some(s) = cut_once(rng, ground) else {
+    for _ in 0..12 {
+        // Evenly spread directions, shaken, none leaning under the stone: it is
+        // widest at the ground, which is the last of these planes.
+        let mut planes: Vec<(P3, f32)> = Vec::new();
+        for i in 0..20 {
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / 20.0;
+            let (s, co) = sincos(2.399_963 * i as f32 + rng.range(-0.45, 0.45));
+            let q = (1.0 - y * y).sqrt();
+            let y = (y + rng.range(-0.2, 0.2)).max(0.08 * q);
+            planes.push((norm([q * s, y, q * co]), rng.range(0.66, 0.95)));
+        }
+        planes.push(([0.0, -1.0, 0.0], ground));
+        // Chips off the corners that stick out.
+        let (pts, ..) = inside(&planes, 1e-6);
+        for _ in 0..20 {
+            let (s, co) = sincos(rng.range(0.0, TAU));
+            let y = rng.range(0.0, 0.9);
+            let q = (1.0 - y * y).sqrt();
+            let n = [q * s, y, q * co];
+            let far = pts.iter().fold(0.0f32, |a, &p| a.max(dot(n, p)));
+            planes.push((n, far - rng.range(0.03, 0.14)));
+        }
+        let sides_of = planes.len();
+        let Some((pts, faces, sides)) = bevelled(&mut planes, ground) else {
             continue;
         };
-        let rank = (!DETAIL.contains(&s.triangles()), s.widest());
-        if best.as_ref().is_none_or(|b| rank < b.0) {
-            best = Some((rank, s));
-        }
-    }
-    let Some((_, s)) = best else {
-        let f0 = b.face_mark();
-        stone(b, rng, c, r, floor);
-        worn.extend((f0..b.face_mark()).map(|_| false));
+        let pts: Vec<P3> = pts
+            .iter()
+            .map(|q| [0, 1, 2].map(|k| c[k] + r * q[k]))
+            .collect();
+        let refs: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
+        b.solid(&pts, &refs);
+        broad.extend(sides.iter().map(|&i| i < sides_of));
         return;
-    };
-    let pts: Vec<P3> = s
-        .pts
-        .iter()
-        .map(|q| [0, 1, 2].map(|k| c[k] + r * q[k]))
-        .collect();
-    let refs: Vec<&[u32]> = s.faces.iter().map(|f| f.as_slice()).collect();
-    b.solid(&pts, &refs);
-    worn.extend(&s.worn);
-}
-
-/// A stone of radius 1 about the origin that stands at `-ground`.
-fn cut_once(rng: &mut Rng, ground: f32) -> Option<Stone> {
-    // Evenly spread directions, shaken, none leaning under the stone: it is
-    // widest at the ground, which is the last of these planes.
-    let mut planes: Vec<(P3, f32)> = Vec::new();
-    for i in 0..20 {
-        let y = 1.0 - 2.0 * (i as f32 + 0.5) / 20.0;
-        let (s, co) = sincos(2.399_963 * i as f32 + rng.range(-0.45, 0.45));
-        let q = (1.0 - y * y).sqrt();
-        let y = (y + rng.range(-0.2, 0.2)).max(0.08 * q);
-        planes.push((norm([q * s, y, q * co]), rng.range(0.76, 0.95)));
     }
-    planes.push(([0.0, -1.0, 0.0], ground));
-    break_sides(&mut planes, rng);
-    // Chips off the corners that stick out.
-    let (pts, ..) = inside(&planes, 1e-6);
-    for _ in 0..34 {
-        let (s, co) = sincos(rng.range(0.0, TAU));
-        let y = rng.range(0.0, 0.9);
-        let q = (1.0 - y * y).sqrt();
-        let n = [q * s, y, q * co];
-        let far = pts.iter().fold(0.0f32, |a, &p| a.max(dot(n, p)));
-        planes.push((n, far - rng.range(0.03, 0.14)));
-    }
-    bevelled(&mut planes, ground, rng)
-}
-
-/// Breaks the widest sides of the solid inside `planes` in two, across
-/// their longest reach, until none looks sawn off.
-fn break_sides(planes: &mut Vec<(P3, f32)>, rng: &mut Rng) {
-    for _ in 0..10 {
-        let (pts, faces, sides) = inside(planes, 1e-6);
-        let at = |v: u32| pts[v as usize];
-        let mut widest = (0.17, 0);
-        for (k, f) in faces.iter().enumerate() {
-            let n = vector_area(&pts, f);
-            let area = dot(n, n).sqrt();
-            // Not the one it stands on.
-            if area > widest.0 && planes[sides[k]].0[1] > -0.5 {
-                widest = (area, k + 1);
-            }
-        }
-        if widest.1 == 0 {
-            return;
-        }
-        let f = &faces[widest.1 - 1];
-        let n = planes[sides[widest.1 - 1]].0;
-        let mut long = (0.0, [0.0f32; 3]);
-        for (i, &v) in f.iter().enumerate() {
-            for &q in &f[i + 1..] {
-                let e = sub(at(q), at(v));
-                if dot(e, e) > long.0 {
-                    long = (dot(e, e), e);
-                }
-            }
-        }
-        let mid = [0, 1, 2].map(|k| f.iter().map(|&v| at(v)[k]).sum::<f32>() / f.len() as f32);
-        let turn = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
-        let (reach, lean) = (long.0.sqrt(), turn * rng.range(0.3, 0.6));
-        let t = norm(long.1);
-        let mut m = [0, 1, 2].map(|k| n[k] + lean * t[k]);
-        m[1] = m[1].max(0.08 * (m[0] * m[0] + m[2] * m[2]).sqrt());
-        let m = norm(m);
-        let off = rng.range(-0.15, 0.15) * reach;
-        let c = [0, 1, 2].map(|k| mid[k] + off * t[k]);
-        planes.push((m, dot(m, c)));
-    }
+    let f0 = b.face_mark();
+    stone(b, rng, c, r, floor);
+    broad.extend((f0..b.face_mark()).map(|_| true));
 }
 
 type Cut = (Vec<P3>, Vec<Vec<u32>>, Vec<usize>);
 
-/// A stone's points, its faces, and whether each face is a worn edge.
-struct Stone {
-    pts: Vec<P3>,
-    faces: Vec<Vec<u32>>,
-    worn: Vec<bool>,
-}
-
-impl Stone {
-    fn triangles(&self) -> usize {
-        self.faces.iter().map(|f| f.len() - 2).sum()
-    }
-
-    /// The area of its widest side but the one it stands on.
-    fn widest(&self) -> f32 {
-        let area = |f: &Vec<u32>| {
-            let n = vector_area(&self.pts, f);
-            if n[1] < -0.5 * dot(n, n).sqrt() {
-                0.0
-            } else {
-                dot(n, n).sqrt()
-            }
-        };
-        self.faces.iter().map(area).fold(0.0, f32::max)
-    }
-}
-
-/// The area of the flat face `f`, along its normal.
-fn vector_area(pts: &[P3], f: &[u32]) -> P3 {
-    let at = |k: usize| sub(pts[f[k] as usize], pts[f[0] as usize]);
-    (1..f.len() - 1).fold([0.0; 3], |n, t| {
-        let x = cross(at(t), at(t + 1));
-        [0, 1, 2].map(|k| n[k] + 0.5 * x[k])
-    })
-}
-
 /// The solid inside `planes` with its edges cut off (their planes are added
-/// to `planes`), some narrow, a few broad. `None` when
+/// to `planes`): points, faces and the plane of each face. `None` when
 /// something in it is too small to stand rounding.
-fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32, rng: &mut Rng) -> Option<Stone> {
-    let sides_of = planes.len();
-    const GROUND: P3 = [0.0, -1.0, 0.0];
+fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32) -> Option<Cut> {
     let (pts, faces, sides) = inside(planes, 1e-6);
     let mut side = std::collections::HashMap::new();
     for (f, &i) in faces.iter().zip(&sides) {
@@ -1169,14 +1070,7 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32, rng: &mut Rng) -> Option<S
             // Half the angle between the two sides.
             let co = dot(a, m);
             if i < j && co < 0.985 {
-                let e = rng.unit();
-                // The foot stays sharp.
-                let e = if a == GROUND || c == GROUND {
-                    0.0
-                } else {
-                    e * e
-                };
-                let depth = (0.009 + 0.04 * e) * (1.0 - co * co).sqrt() / co;
+                let depth = 0.021 * (1.0 - co * co).sqrt() / co;
                 planes.push((m, dot(m, pts[v as usize]) - depth));
             }
         }
@@ -1184,17 +1078,13 @@ fn bevelled(planes: &mut Vec<(P3, f32)>, ground: f32, rng: &mut Rng) -> Option<S
     let (mut pts, faces, sides) = inside(planes, 0.02);
     // The ground stays flat.
     for (f, &i) in faces.iter().zip(&sides) {
-        if planes[i].0 == GROUND {
+        if planes[i].0 == [0.0, -1.0, 0.0] {
             for &v in f {
                 pts[v as usize][1] = -ground;
             }
         }
     }
-    sound(&pts, &faces).then(|| Stone {
-        worn: sides.iter().map(|&i| i >= sides_of).collect(),
-        pts,
-        faces,
-    })
+    sound(&pts, &faces).then_some((pts, faces, sides))
 }
 
 /// The convex solid inside `planes` (`n . p <= w`): every plane's polygon,
