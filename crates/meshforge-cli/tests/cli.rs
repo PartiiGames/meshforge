@@ -1693,6 +1693,12 @@ fn packaged_copies_match_the_repository() {
         text == docs,
         "{b} is not {a} packed: run scripts/pack-docs.sh"
     );
+    // A merge with a branch that edited the old copy can bring it back.
+    let old = "crates/meshforge-cli/command-api.md";
+    assert!(
+        !root.join(old).exists(),
+        "{old} is no longer used: git rm it, then run scripts/pack-docs.sh"
+    );
 }
 
 #[test]

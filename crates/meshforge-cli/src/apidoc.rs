@@ -17,6 +17,8 @@ use std::sync::LazyLock;
 static DOC: LazyLock<String> = LazyLock::new(|| {
     let packed = include_bytes!("../command-api.md.z");
     let text = miniz_oxide::inflate::decompress_to_vec_zlib(packed)
+        // (The error itself holds all that was unpacked.)
+        .map_err(|e| e.status)
         .expect("command-api.md.z unpacks: scripts/pack-docs.sh makes it");
     String::from_utf8(text).expect("command-api.md is UTF-8")
 });
