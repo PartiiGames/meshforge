@@ -4,7 +4,7 @@
 //!
 //! (The `unsafe` here is the test harness's allocator wrapper; the library
 //! itself is `#![forbid(unsafe_code)]`.)
-#![cfg(feature = "command")]
+#![cfg(all(feature = "command", feature = "decimate"))]
 
 use meshforge::attr::{AttrData, AttrDomain};
 use meshforge::ops::{

@@ -245,6 +245,7 @@ fn layers_follow_the_surface() {
     }
 }
 
+#[cfg(any(feature = "command", feature = "decimate"))]
 #[test]
 fn projected_vertices_lie_on_the_source() {
     let m = Mesh::cube(1.0);

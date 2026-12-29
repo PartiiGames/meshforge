@@ -132,6 +132,7 @@ fn skin_mesh_with_a_skeleton() {
     );
 }
 
+#[cfg(feature = "decimate")]
 #[test]
 fn live_stages() {
     let mut s = Session::new();
@@ -358,6 +359,7 @@ fn a_constrained_skin_can_be_remeshed() {
 
 /// Seams, sharp edges, UVs and flat shading do not reach a new surface by
 /// accident; what is dropped is said.
+#[cfg(feature = "uv")]
 #[test]
 fn edge_marks_and_vertex_groups() {
     let mut s = Session::new();
@@ -621,5 +623,7 @@ fn random_remeshes_and_skins() {
         "{good} succeeded in {:?}; refused: {bad:#?}",
         start.elapsed()
     );
-    assert!(good > 8000, "{good}");
+    // Without decimate its stages and adaptive remeshes are refused.
+    let least = if cfg!(feature = "decimate") { 8000 } else { 5000 };
+    assert!(good > least, "{good}");
 }
