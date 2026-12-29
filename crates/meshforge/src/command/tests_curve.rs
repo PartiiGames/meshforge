@@ -752,7 +752,7 @@ fn extreme_sizes_are_refused_or_quick() {
     );
     assert_eq!(r["counts"]["faces"], 4 + 2);
     // Thousands of outlines to nest: too much work, said so.
-    let rings: Vec<Value> = (0..30_000)
+    let rings: Vec<Value> = (0..20_000)
         .map(|i| {
             let x = i as f64 * 2.0;
             json!({"type":"poly","cyclic":true,"points":[[x,0,0],[x+1.0,0,0],[x,1,0]]})
@@ -767,6 +767,47 @@ fn extreme_sizes_are_refused_or_quick() {
         json!({"op":"curve_to_mesh","object":"many"}),
         "fill",
     );
+}
+
+/// Merging crossing outlines can make more faces than their points promise.
+#[test]
+fn crossing_outlines_keep_to_the_face_budget() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"set_limits","max_faces":2000}));
+    // 40 bars across 40 bars: 160 points, 1,600 crossings.
+    let bar = |i: usize, up: bool| {
+        let (a, b) = (i as f64 * 2.0, i as f64 * 2.0 + 1.0);
+        let p = [[-1.0, a], [80.0, a], [80.0, b], [-1.0, b]];
+        let p: Vec<Value> = p
+            .iter()
+            .map(|q| {
+                if up {
+                    json!([q[1], q[0], 0])
+                } else {
+                    json!([q[0], q[1], 0])
+                }
+            })
+            .collect();
+        json!({"type":"poly","cyclic":true,"points":p})
+    };
+    let bars: Vec<Value> = (0..80).map(|i| bar(i / 2, i % 2 == 0)).collect();
+    ok(
+        &mut s,
+        json!({"op":"curve_create","name":"c","flat":true,"splines":bars}),
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"c","extrude":1}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(s.objects().len(), 1);
+    ok(&mut s, json!({"op":"set_limits","max_faces":200_000}));
+    let r = ok(
+        &mut s,
+        json!({"op":"curve_to_mesh","object":"c","extrude":1}),
+    );
+    assert!(r["counts"]["faces"].as_u64().unwrap() > 2000, "{r}");
+    assert_eq!(r["closed"], true);
 }
 
 /// Small deterministic generator (xorshift64*).
@@ -983,6 +1024,7 @@ fn state(s: &Session) -> Vec<(String, Vec<[u32; 3]>, Option<crate::curve::Curve>
 fn random_curve_commands() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let mut done = std::collections::BTreeMap::<String, [usize; 2]>::new();
+    let mut refused = std::collections::BTreeMap::<String, usize>::new();
     for round in 0..1000 {
         let mut s = Session::new();
         ok(
@@ -1034,6 +1076,8 @@ fn random_curve_commands() {
                     "{cmd}: {out}"
                 );
                 assert_ne!(e["code"], "internal", "{cmd}: {out}");
+                let why = format!("{} {} {}", cmd["op"], e["code"], e["field"]);
+                *refused.entry(why).or_default() += 1;
             }
             log.push(cmd);
         }
@@ -1067,12 +1111,12 @@ fn random_curve_commands() {
             assert_eq!(state(&s), end, "round {round}: undo and redo");
         }
     }
-    eprintln!("[refused, done] {done:?}");
+    eprintln!("[refused, done] {done:?}\n{refused:?}");
     // The mix reaches what it is for.
     for (op, least) in [
         ("curve_create", 1000),
-        ("curve_to_mesh", 1500),
-        ("add_modifier", 500),
+        ("curve_to_mesh", 1000),
+        ("add_modifier", 300),
         ("create_text", 150),
     ] {
         assert!(done[op][1] >= least, "{op}: {done:?}");

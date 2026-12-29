@@ -630,6 +630,11 @@ impl Session {
             CommandError::invalid_with(f, why, "a curve and options that make a surface", hint)
         })?;
         let mut mesh = out.mesh;
+        // Outlines that cross are merged, which may add faces past the
+        // prediction.
+        let hint =
+            "separate the outlines that cross, or lower the curve's resolution with curve_edit";
+        self.check_budget_faces(op, mesh.num_faces() as u64, None, hint)?;
         // Face tags: `side`, `cap` with `cap_start` / `cap_end`, `front`,
         // `back` and `bevel`.
         for (part, tag) in [

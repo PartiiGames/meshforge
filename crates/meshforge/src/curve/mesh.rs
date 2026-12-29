@@ -248,7 +248,8 @@ fn filled(c: &Curve, i: usize, o: &CurveMeshOptions<'_>) -> bool {
     c.flat && o.fill != Fill::None && c.splines[i].cyclic
 }
 
-/// An upper bound of the faces [`curve_to_mesh`] makes.
+/// An upper bound of the faces [`curve_to_mesh`] makes (merging outlines that
+/// cross each other can add more).
 pub fn predict_curve_faces(c: &Curve, o: &CurveMeshOptions<'_>) -> u64 {
     let sp = section_points(o) as u64;
     let rings = outline_rings(o).len() as u64;
@@ -256,7 +257,9 @@ pub fn predict_curve_faces(c: &Curve, o: &CurveMeshOptions<'_>) -> u64 {
     for (i, s) in c.splines.iter().enumerate() {
         let m = s.samples() as u64;
         n = n.saturating_add(if filled(c, i, o) {
-            m.saturating_mul(rings + 1).saturating_add(4)
+            // Walls between rings, and one cap (a sheet) or two.
+            m.saturating_mul(if rings == 1 { 1 } else { rings + 1 })
+                .saturating_add(4)
         } else {
             m.saturating_mul(sp)
                 .saturating_add(2 * o.profiles.len().max(1) as u64)
