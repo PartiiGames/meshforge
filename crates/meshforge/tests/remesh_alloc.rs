@@ -214,24 +214,53 @@ fn run(s: &mut meshforge::command::Session, c: serde_json::Value) -> serde_json:
     serde_json::from_str(&s.apply_json(&c.to_string())).unwrap()
 }
 
+/// Boxes `(centre x, sizes)` as a base64 OBJ file.
+fn boxes_obj(boxes: &[(f64, [f64; 3])]) -> String {
+    use std::fmt::Write;
+    let mut t = String::new();
+    for (i, (x, s)) in boxes.iter().enumerate() {
+        for k in 0..8 {
+            let p = |a: usize| (((k >> a) & 1) as f64 - 0.5) * s[a];
+            writeln!(t, "v {} {} {}", x + p(0), p(1), p(2)).unwrap();
+        }
+        for q in [
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+        ] {
+            let q = q.map(|v| v + 1 + 8 * i);
+            writeln!(t, "f {} {} {} {}", q[0], q[1], q[2], q[3]).unwrap();
+        }
+    }
+    let code = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in t.as_bytes().chunks(3) {
+        let n = c.iter().fold(0u32, |n, &b| n << 8 | b as u32) << (8 * (3 - c.len()));
+        for k in 0..4 {
+            let digit = code[(n >> (18 - 6 * k)) as usize & 63] as char;
+            out.push(if k <= c.len() { digit } else { '=' });
+        }
+    }
+    out
+}
+
 /// The same needles in a session, each a little further along x.
 #[test]
 fn a_session_refuses_needles_before_they_are_crossed() {
     use serde_json::json;
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = meshforge::command::Session::new();
-    for c in [
-        json!({"op":"create_primitive","kind":"cube","name":"slab","size":1}),
-        json!({"op":"transform","object":"slab","target":"object","scale":[1,0.0005,0.0005],"pivot":[0,0,0]}),
-        json!({"op":"create_primitive","kind":"cube","name":"n","size":1}),
-        json!({"op":"transform","object":"n","target":"object","scale":[1,1e-8,1e-8],"pivot":[0,0,0]}),
-        json!({"op":"add_modifier","object":"n","modifier":{"type":"array","count":4000,"offset":[1e-5,0,0]}}),
-        json!({"op":"apply_modifier","object":"n","index":0}),
-        json!({"op":"join","objects":["slab","n"]}),
-    ] {
-        let r = run(&mut s, c);
-        assert_eq!(r["ok"], true, "{r}");
-    }
+    let mut boxes = vec![(0.0, [1.0, 0.0005, 0.0005])];
+    boxes.extend((0..4000).map(|i| (i as f64 * 1e-5, [1.0, 1e-8, 1e-8])));
+    let r = run(
+        &mut s,
+        json!({"op":"import_obj","name":"slab","data":boxes_obj(&boxes)}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(s.object("slab").unwrap().mesh.num_faces(), 6 * 4001);
     for c in [
         json!({"op":"remesh","object":"slab","voxel_size":0.000125}),
         json!({"op":"add_modifier","object":"slab","modifier":{"type":"remesh","voxel_size":0.000125}}),

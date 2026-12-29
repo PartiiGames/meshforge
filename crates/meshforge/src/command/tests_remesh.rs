@@ -576,8 +576,8 @@ fn state(s: &Session) -> (Vec<(String, crate::Mesh, Value)>, Value, [usize; 5]) 
 #[test]
 fn a_command_refused_for_its_live_stages_changes_nothing() {
     let mut s = Session::new();
-    s.set_max_faces(2500);
-    s.set_max_total_faces(3000);
+    s.set_max_faces(2800);
+    s.set_max_total_faces(3200);
     let fine = json!({"type":"remesh","voxel_size":0.05});
     for c in [
         json!({"op":"curve_create","name":"path","splines":[{"points":[[0,0,0],[0.2,0,0]]}]}),
@@ -634,7 +634,7 @@ fn a_command_refused_for_its_live_stages_changes_nothing() {
         );
         assert!(r["error"]["hint"].as_str().unwrap().ends_with(&hint), "{r}");
     }
-    limit(&mut s, 3000);
+    limit(&mut s, 3200);
     ok(&mut s, json!({"op":"undo"}));
     assert!((state(&s).0, held(&s)) == was);
     ok(&mut s, json!({"op":"redo"}));
