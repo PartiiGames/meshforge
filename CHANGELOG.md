@@ -36,6 +36,10 @@ For game code written against rc.1, the short upgrade guide is
   Stacks with a `remesh`, `decimate` or `skin` stage count by their real
   faces in the session total; an edit that takes it over `max_total_faces`
   is refused.
+- Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
+  (19.7 MB, Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`
+  (7.5 MB); the limits of the release check are now 19,700,000 and 7,500,000
+  bytes.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
