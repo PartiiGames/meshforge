@@ -32,6 +32,8 @@
 //! stay valid.
 
 mod arrange;
+mod cells;
+mod fan;
 mod index;
 mod poly;
 mod project;
@@ -126,6 +128,9 @@ pub struct KnifeResult {
     /// a few snapping distances, or whose outline touches itself. The mesh
     /// is valid without them.
     pub skipped: usize,
+    /// Parts narrower than the snapping distance: slivers where the line
+    /// crosses itself or an edge at a narrow angle.
+    pub narrow: usize,
 }
 
 /// Why a knife refused (the mesh is unchanged).
@@ -386,15 +391,15 @@ fn cut_outline(
     thr: f64,
 ) -> Result<KnifeResult, KnifeError> {
     let hidden = (!opts.through).then(|| project::Hidden::new(mesh, view));
-    let pieces = project::pieces(mesh, view, line, hidden.as_ref(), thr)?;
+    let cuts = project::cuts(mesh, view, line, hidden.as_ref(), thr)?;
     if line.closed {
         // (Every cut piece leaves at most one more face to look at.)
-        let faces = (mesh.num_faces() + pieces.len()) as u64;
+        let faces = (mesh.num_faces() + cuts.iter().map(|c| c.bits.len()).sum::<usize>()) as u64;
         if faces.saturating_mul(line.row_len()) > 4 * MAX_STEPS {
             return Err(KnifeError::TooComplex);
         }
     }
-    let mut res = arrange::apply(mesh, &pieces, thr, opts.ends)?;
+    let mut res = cells::apply(mesh, cuts, thr, opts.ends, &mut Work::new())?;
     if line.closed {
         res.inside = project::inside_faces(mesh, view, line, hidden.as_ref());
     }
@@ -417,8 +422,8 @@ pub fn predict_knife_faces(
         Err(cutter) => project::Outline::from_mesh(&view, cutter, thr).ok()?,
     };
     let hidden = (!opts.through).then(|| project::Hidden::new(mesh, &view));
-    let pieces = project::pieces(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
-    arrange::count_faces(mesh, pieces, thr, opts.ends).ok()
+    let pieces = project::cuts(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
+    cells::count_faces(mesh, pieces, thr, opts.ends).ok()
 }
 
 /// At most how many faces [`knife_surface`] leaves. `None` if the cut is

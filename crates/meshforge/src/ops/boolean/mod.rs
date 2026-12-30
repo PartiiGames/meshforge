@@ -54,15 +54,14 @@
 //! [`BooleanError::SelfIntersecting`] instead of a broken mesh.
 
 mod assemble;
-mod cdt;
 mod classify;
 mod cleanup;
-mod exact;
 mod input;
 mod intersect;
 #[cfg(test)]
 mod tests;
 
+use super::{cdt, exact};
 use crate::hash::FxBuild;
 use crate::mesh::{BuildError, Mesh};
 use exact::{cmp_coord, HPoint};

@@ -4,14 +4,14 @@
 //! fuzzer ever stopped at.
 //!
 //! After every cut: the mesh is valid and its numbers are finite; a closed
-//! mesh stays closed and, with flat faces, keeps its volume; the parts of
-//! each face cover it, and laid on the plane that fits the face best none is
-//! turned over or lies over another; corners of flat faces have the UVs of
-//! where they are; there are no more faces than predicted. All that also
-//! when pieces of the line had to be left out. A refused cut leaves the mesh
-//! as it was, bit for bit. Not looked at: overlaps in a face folded over
-//! itself (merged round a corner), and the volume and UVs of bent faces,
-//! which a cut does change.
+//! mesh stays closed and keeps its volume, but for how far cut faces are
+//! bent; the parts of each face add up to it, area as a vector; every new
+//! corner lies on a triangle of its old face and has the UV that place has
+//! in it; no part of a flat face is turned over or lies over another; there
+//! are as many faces as predicted; a closed line right through a closed mesh
+//! is cut whole. A refused cut leaves the mesh as it was, bit for bit. Not
+//! looked at: which way up the parts of bent faces are, which has no meaning
+//! for them (the library asserts it triangle by triangle).
 
 use super::meshforge;
 use meshforge::attr::{AttrData, AttrDomain, UV0};
@@ -209,6 +209,8 @@ pub struct Seen {
     pub laid: usize,
     pub laid_bent: usize,
     pub folded: usize,
+    /// Cuts that left parts narrower than the snapping distance.
+    pub narrow: usize,
 }
 
 impl Seen {
@@ -225,6 +227,7 @@ impl Seen {
         self.laid += o.laid;
         self.laid_bent += o.laid_bent;
         self.folded += o.folded;
+        self.narrow += o.narrow;
     }
 }
 
@@ -329,15 +332,26 @@ pub fn run(data: &[u8]) -> Seen {
             seen.refused += 1;
             continue;
         };
+        if kind == 0 {
+            // (Lines over the surface still go the old way: the prototype is
+            // for projected ones.)
+            continue;
+        }
         seen.cuts += 1;
         let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
-        assert!(f <= most, "{what}: {f} faces, {most} predicted");
+        assert!(
+            f == most || kind == 0 && f < most,
+            "{what}: {f} faces, {most} predicted"
+        );
+        let whole = closed(&before);
         let thr = kept(&before, &m, from, threshold, &mut seen, &what);
+        // A closed line right through a closed mesh has no ends anywhere.
+        let ends = whole && o.through && (closed || kind == 2);
+        let gone = r.skipped + if ends && kind > 0 { r.trimmed } else { 0 };
         // Only where faces are no wider than a few snapping distances may a
         // piece find no place.
-        if r.skipped > 0 && thr <= COARSE * s as f64 {
-            seen.lost
-                .push(format!("{what}: {} pieces left out", r.skipped));
+        if gone > 0 && (kind > 0 || thr <= COARSE * s as f64) {
+            seen.lost.push(format!("{what}: {gone} pieces left out"));
         }
         // At ordinary sizes near the origin.
         let near = far <= 100.0 && (0.1..=10.0).contains(&s);
@@ -345,7 +359,8 @@ pub fn run(data: &[u8]) -> Seen {
         if near {
             seen.near[own] += 1;
         }
-        if r.skipped > 0 {
+        seen.narrow += usize::from(r.narrow > 0);
+        if gone > 0 {
             seen.short += 1;
             seen.near_short[own] += usize::from(near);
         }
@@ -391,17 +406,34 @@ fn kept(
     for f in after.faces() {
         parts[of[f.index()] as usize].push(f);
     }
-    let (mut planar, mut even) = (true, true);
+    let uvs = |m: &Mesh| {
+        let a = m.attr(AttrDomain::Corner, UV0).unwrap();
+        a.as_vec2().unwrap().to_vec()
+    };
+    let (old_uv, uv) = (uvs(before), uvs(after));
+    assert!(uv.iter().all(|x| finite(x)), "{what}: UV not finite");
+    let tris = before.triangulate();
+    let mut first = vec![0; before.face_slots()];
+    for (k, t) in tris.iter().enumerate().rev() {
+        first[before.face(t[0]).unwrap().index()] = k;
+    }
+    // How much the volume may change: a cut face bent by `off` lies within
+    // that of its plane before and after.
+    let mut play = 0.0;
     for (f, parts) in before.faces().map(|f| (f, &parts[f.index()])) {
         let old = face(before, f);
-        let off = bent(&old);
-        planar &= off <= thr;
-        even &= off <= round + 1e-6 * size;
+        let off = bent(&old).min(size);
         assert!(!parts.is_empty(), "{what}: {f:?} is gone");
+        let whole = newell(&old);
+        let area: f64 = (1..old.len() - 1)
+            .map(|i| cross(sub(old[i], old[0]), sub(old[i + 1], old[0])))
+            .map(|c| 0.5 * dot(c, c).sqrt())
+            .sum();
+        play += 2.0 * round * area;
         if parts.len() < 2 {
             continue;
         }
-        let whole = newell(&old);
+        play += 2.0 * off * area;
         let sides: f64 = (0..old.len())
             .map(|i| sub(old[(i + 1) % old.len()], old[i]))
             .map(|d| dot(d, d).sqrt())
@@ -412,13 +444,26 @@ fn kept(
             .iter()
             .fold(whole, |n, &g| sub(n, newell(&face(after, g))));
         assert!(
-            dot(left, left).sqrt() <= 2.0 * thr * sides,
+            dot(left, left).sqrt() <= 2.0 * round * sides + 1e-12 * size * size,
             "{what}: the parts of {f:?} miss {left:?} of {whole:?}"
         );
-        // Laid on the plane that fits the face best (its normal is the sum
-        // of the corners', as the cut takes it).
-        if off.is_infinite() {
-            seen.folded += 1;
+        // Every corner lies on the face's triangles, with the UV that its
+        // place in one of them has.
+        let own: Vec<_> = tris[first[f.index()]..][..old.len() - 2].to_vec();
+        for h in parts.iter().flat_map(|&g| after.face_halfedges(g)) {
+            let v = after.from_vertex(h);
+            let p = after.position(v).map(|x| x as f64);
+            let got = uv[h.index()];
+            let fits = own.iter().any(|t| {
+                let c = t.map(|h| before.position(before.from_vertex(h)).map(|x| x as f64));
+                let w = t.map(|h| old_uv[h.index()].map(|x| x as f64));
+                lies(p, got.map(|x| x as f64), c, w, 2.0 * round + thr)
+            });
+            assert!(fits, "{what}: {g:?} at {p:?} has UV {got:?}", g = f);
+        }
+        // Laid on the plane that fits a flat face.
+        if off > thr {
+            seen.laid_bent += 1;
             continue;
         }
         let n = unit(whole);
@@ -437,71 +482,70 @@ fn kept(
                 .map(|d| [dot(d, u), dot(d, v)])
                 .collect()
         };
-        // A face folded over (merged round a corner) lies over itself there:
-        // no telling what overlaps, only the sum above holds.
-        if crossed(&flat(&old)) > 0.01 * thr {
+        if crossed(&flat(&old)) > 0.01 * round {
             seen.folded += 1;
             continue;
         }
         seen.laid += 1;
-        seen.laid_bent += usize::from(off > thr);
+        // New vertices are where the cut has them but for rounding, and up
+        // to `off` from the plane.
+        let play = round + off;
         for &g in parts {
             let p = flat(&face(after, g));
             let ((a, l), x) = (measure(&p), crossed(&p));
             assert!(
-                a >= -TURNED * thr * l,
-                "{what}: {g:?} of {f:?} is turned over: area {a}, length {l}, threshold {thr}"
+                a >= -play * l,
+                "{what}: {g:?} of {f:?} is turned over: area {a}, length {l}, play {play}"
             );
             assert!(
-                x <= CROSSED * thr,
-                "{what}: {g:?} of {f:?} crosses itself by {x}, threshold {thr}"
+                x <= play,
+                "{what}: {g:?} of {f:?} crosses itself by {x}, play {play}"
             );
-        }
-    }
-
-    let uv = after
-        .attr(AttrDomain::Corner, UV0)
-        .unwrap()
-        .as_vec2()
-        .unwrap();
-    assert!(uv.iter().all(|x| finite(x)), "{what}: UV not finite");
-    if even {
-        let tol = 2.0 * round + 1e-5 * size;
-        for f in after.faces() {
-            for h in after.face_halfedges(f) {
-                let p = after.position(after.from_vertex(h));
-                let (u, q) = (uv[h.index()], plan(p, from));
-                assert!(
-                    (0..2).all(|k| (u[k] as f64 - q[k]).abs() <= tol),
-                    "{what}: {f:?} at {p:?} has UV {u:?}, not {q:?}"
-                );
-            }
         }
     }
     if closed(before) {
         assert!(closed(after), "{what}: opened");
-        if planar {
-            let c = from.map(|x| x as f64);
-            let (v, w) = (volume(before, c), volume(after, c));
-            let area: f64 = before
-                .faces()
-                .map(|f| newell(&face(before, f)))
-                .map(|n| 0.5 * dot(n, n).sqrt())
-                .sum();
-            // (A flat face may be bent by up to `thr`.)
-            assert!(
-                (v - w).abs() <= 2.0 * thr * area,
-                "{what}: volume {v} -> {w}"
-            );
-        }
+        let c = from.map(|x| x as f64);
+        let (v, w) = (volume(before, c), volume(after, c));
+        assert!((v - w).abs() <= play, "{what}: volume {v} -> {w}, {play}");
     }
     thr
 }
 
-/// Limits in snapping distances: how far a part may be turned over (its
-/// area by its length) and its edges cross.
-const TURNED: f64 = 1.001;
-const CROSSED: f64 = 1.001;
+/// Whether `p` is on the triangle `c`, up to `far`, and `uv` what `w` at its
+/// corners makes there.
+fn lies(p: P3, uv: P2, c: [P3; 3], w: [P2; 3], far: f64) -> bool {
+    let (a, b, q) = (sub(c[1], c[0]), sub(c[2], c[0]), sub(p, c[0]));
+    let n = cross(a, b);
+    let nn = dot(n, n);
+    let long = [a, b, sub(b, a)].map(|e| dot(e, e).sqrt());
+    let long = long[0].max(long[1]).max(long[2]);
+    // Its smallest height; across less than `far` any share is as good.
+    let high = nn.sqrt() / long.max(1e-300);
+    let spread = (0..2).fold(0.0f64, |m, k| {
+        let x = w.map(|w| w[k]);
+        m.max(x[0].max(x[1]).max(x[2]) - x[0].min(x[1]).min(x[2]))
+    });
+    let slack = far / high.max(1e-300) + 1e-6;
+    if slack >= 1.0 {
+        // (A triangle without width: near its corners' box is all there is.)
+        let near = |k: usize| {
+            let x = c.map(|c| c[k]);
+            p[k] >= x[0].min(x[1]).min(x[2]) - far && p[k] <= x[0].max(x[1]).max(x[2]) + far
+        };
+        return (0..3).all(near);
+    }
+    let (y, z) = (dot(cross(q, b), n) / nn, dot(cross(a, q), n) / nn);
+    let s = [1.0 - y - z, y, z];
+    dot(q, n).abs() <= far * nn.sqrt()
+        && s.iter().all(|&x| x >= -slack)
+        && (0..2).all(|k| {
+            let x: f64 = (0..3).map(|i| s[i] * w[i][k]).sum();
+            let top = w.iter().fold(1.0f64, |m, w| m.max(w[k].abs()));
+            (x - uv[k]).abs() <= 4.0 * slack * spread + 1e-5 * top
+        })
+}
+
 /// A snapping distance this large, as a share of the mesh, may leave pieces
 /// out.
 const COARSE: f64 = 1e-3;

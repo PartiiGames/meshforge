@@ -3,13 +3,14 @@
 
 use super::super::fill_loops::plane_basis;
 use super::super::util::collect;
-use super::arrange::{edge_point, split_segments, Frame};
+use super::arrange::split_segments;
+use super::cells::Cut;
+use super::fan::{vlerp, At, Bit, Fan, N};
 use super::index::{Cells, Points};
 use super::poly::{
-    area2, cross2, interior_point, len2, lerp2, mean_value, nearest_on_seg, point_in_polygon,
-    seg_cross, sub2, P2,
+    area2, cross2, dot2, interior_point, len2, lerp2, mean_value, nearest_on_seg, sub2, P2,
 };
-use super::{along_edge, rounding, End, KnifeError, Piece, SharedWork, Work, MAX_KNIFE_POINTS};
+use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
 use crate::handles::FaceId;
 use crate::math::{dot, length, normalize, Point3, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -333,37 +334,26 @@ impl Outline {
     }
 }
 
-/// Whether end point `k` (0 or 1) of the segment lies on edge `a-b` away
-/// from the edge's vertices: its fraction there.
-fn end_on_edge(a: P2, b: P2, q: P2, thr: f64) -> Option<f64> {
-    let (t, d) = nearest_on_seg(a, b, q);
-    (d <= thr && len2(sub2(q, a)) > thr && len2(sub2(q, b)) > thr).then_some(t)
-}
-
-/// The pieces the outline cuts in every face.
-pub(super) fn pieces(
+/// The bits the outline cuts in every face.
+pub(super) fn cuts(
     mesh: &Mesh,
     view: &View,
     line: &Outline,
     hidden: Option<&Hidden>,
     thr: f64,
-) -> Result<Vec<Piece>, KnifeError> {
+) -> Result<Vec<Cut>, KnifeError> {
     let work = SharedWork::default();
-    let per_face: Vec<Vec<Piece>> = collect(mesh.f_he.len(), |f| {
-        let mut out = Vec::new();
+    let per_face: Vec<Option<Cut>> = collect(mesh.f_he.len(), |f| {
         // (Over the limit nothing is kept.)
-        if mesh.f_he[f] != DEAD
-            && face_pieces(mesh, view, line, hidden, thr, f as u32, &work, &mut out).is_none()
-        {
-            out = Vec::new();
-        }
-        out
+        (mesh.f_he[f] != DEAD)
+            .then(|| face_bits(mesh, view, line, hidden, thr, f as u32, &work))
+            .flatten()
     });
     work.check()?;
     Ok(per_face.into_iter().flatten().collect())
 }
 
-/// Vertices, 2D outline and its box, or `None` if the box misses `line`.
+/// The box of a face in the view, or `None` if it misses `line`.
 fn seen(mesh: &Mesh, view: &View, line: &Outline, f: u32, pad: f64) -> Option<[P2; 2]> {
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for v in mesh.face_vertices(FaceId(f)) {
@@ -376,9 +366,24 @@ fn seen(mesh: &Mesh, view: &View, line: &Outline, f: u32, pad: f64) -> Option<[P
     line.reach(lo, hi).map(|_| [lo, hi])
 }
 
-/// `None` once `work` is used up.
-#[allow(clippy::too_many_arguments)]
-fn face_pieces(
+/// Where a segment of the line meets a corner or wire, and whether that is
+/// before its start (-1), after its end (1) or on it.
+#[derive(Clone, Copy)]
+struct Hit {
+    at: At,
+    r: f64,
+    out: i8,
+}
+
+/// The bits in one face; `None` without any, or once `work` is used up.
+///
+/// Per segment every corner of the face is on the left, on the right or, up
+/// to the threshold, on it. That alone says how the segment runs through each
+/// triangle, so what one triangle says of a side the next one says too: the
+/// line has no gaps, however the triangles lie to the view. A wire is met at
+/// a place worked out from its two ends in its own order, the same for all
+/// who share it; one between two corners on the segment is met along it.
+fn face_bits(
     mesh: &Mesh,
     view: &View,
     line: &Outline,
@@ -386,207 +391,173 @@ fn face_pieces(
     thr: f64,
     f: u32,
     work: &SharedWork,
-    out: &mut Vec<Piece>,
-) -> Option<()> {
-    let Some([lo, hi]) = seen(mesh, view, line, f, thr) else {
-        return Some(());
-    };
+) -> Option<Cut> {
+    let [lo, hi] = seen(mesh, view, line, f, thr)?;
     work.add(0, 0).then_some(())?;
     let mut near = Vec::new();
     // (Gathering and sorting them costs a few steps each.)
     let looked = line.near(lo, hi, &mut near);
     work.add(8 * looked as u64, 0).then_some(())?;
-    if near.is_empty() {
-        return Some(());
+    if near.is_empty() || hidden.is_some() && !view.front(mesh.face_newell(FaceId(f))) {
+        return None;
     }
-    let newell = mesh.face_newell(FaceId(f));
-    if hidden.is_some() && !view.front(newell) {
-        return Some(());
-    }
-    let hs: Vec<u32> = mesh.face_halfedges(FaceId(f)).map(|h| h.0).collect();
-    let n = hs.len();
-    let vs: Vec<u32> = hs.iter().map(|&h| mesh.he[h as usize].from).collect();
-    let poly: Vec<P2> = vs.iter().map(|&v| view.p(mesh.pos[v as usize])).collect();
-    let around: f64 = (0..n).map(|i| len2(sub2(poly[(i + 1) % n], poly[i]))).sum();
-    if area2(&poly).abs() <= (1e-6 * length(newell) as f64).max(thr * around) {
-        // Seen edge-on (narrower than the snapping distance): the cut runs
-        // through it along the view.
-        return edge_on_pieces(mesh, view, line, thr, f, &near, &hs, &vs, &poly, work, out);
-    }
-    let lift = |q: P2| -> [f64; 3] {
-        let w = mean_value(&poly, q);
-        let mut p = [0.0; 3];
-        for (&v, &w) in vs.iter().zip(&w) {
-            for (k, p) in p.iter_mut().enumerate() {
-                *p += w * mesh.pos[v as usize][k] as f64;
-            }
-        }
-        p
-    };
-    let mut hits: Vec<(f64, End)> = Vec::new();
-    let mut on = vec![false; n];
+    let fan = Fan::new(mesh, f);
+    let flat: Vec<P2> = fan
+        .vs
+        .iter()
+        .map(|&v| view.p(mesh.pos[v as usize]))
+        .collect();
+    let mut bits: Vec<Bit> = Vec::new();
+    // Per bit how far along the segment it starts and ends.
+    let mut own: Vec<([f64; 2], Bit)> = Vec::new();
+    let mut corners: Vec<(f64, Hit)> = Vec::with_capacity(flat.len());
     for &k in &near {
         let (q0, q1) = line.seg(k as usize);
-        let sl = len2(sub2(q1, q0));
-        hits.clear();
-        let before = out.len();
-        work.add(16 * n as u64, 0).then_some(())?;
-        for i in 0..n {
-            let (s, d) = nearest_on_seg(q0, q1, poly[i]);
-            on[i] = d <= thr;
-            if on[i] {
-                hits.push((s, End::Vert(vs[i])));
-            }
-        }
-        for i in 0..n {
-            let j = (i + 1) % n;
-            let e = hs[i] >> 1;
-            let (ia, ib) = if hs[i] & 1 == 0 { (i, j) } else { (j, i) };
-            let (a, b) = (poly[ia], poly[ib]);
-            let mut ended = false;
-            for (s, q) in [(0.0, q0), (1.0, q1)] {
-                if let Some(t) = end_on_edge(a, b, q, thr) {
-                    hits.push((s, End::Edge { e, t }));
-                    ended = true;
-                }
-            }
-            if ended || on[i] || on[j] {
-                continue;
-            }
-            if let Some((t, s)) = seg_cross(a, b, q0, q1) {
-                hits.push((s, End::Edge { e, t }));
-            }
-        }
-        let outline_dist = |q: P2| {
-            (0..n)
-                .map(|i| nearest_on_seg(poly[i], poly[(i + 1) % n], q).1)
-                .fold(f64::INFINITY, f64::min)
-        };
-        for (s, q, id) in [
-            (0.0, q0, line.segs[k as usize].0),
-            (1.0, q1, line.segs[k as usize].1),
-        ] {
-            if point_in_polygon(&poly, q) && outline_dist(q) > thr {
-                hits.push((
-                    s,
-                    End::Inside {
-                        key: id,
-                        pos: lift(q),
-                    },
-                ));
-            }
-        }
-        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let same = |a: &(f64, End), b: &(f64, End)| match (a.1, b.1) {
-            (End::Vert(x), End::Vert(y)) => x == y,
-            (End::Edge { e: x, .. }, End::Edge { e: y, .. }) => {
-                x == y && (a.0 - b.0).abs() * sl <= thr
-            }
-            _ => false,
-        };
-        hits.dedup_by(|b, a| same(a, b));
-        work.add(2 * (hits.len() * n) as u64, 0).then_some(())?;
-        for w in hits.windows(2) {
-            let m = lerp2(q0, q1, 0.5 * (w[0].0 + w[1].0));
-            let along = along_edge(mesh, &hs, w[0].1, w[1].1);
-            if !along && !point_in_polygon(&poly, m) {
-                continue;
-            }
-            if hidden.is_some_and(|h| h.hides(lift(m))) {
-                continue;
-            }
-            out.push(Piece {
-                face: f,
-                a: w[0].1,
-                b: w[1].1,
-                along,
-            });
-        }
-        work.add(0, (out.len() - before) as u64).then_some(())?;
-    }
-    Some(())
-}
-
-/// Pieces through a face seen edge-on: where the line crosses it, a cut
-/// along the view direction from edge to edge.
-#[allow(clippy::too_many_arguments)]
-fn edge_on_pieces(
-    mesh: &Mesh,
-    view: &View,
-    line: &Outline,
-    thr: f64,
-    f: u32,
-    near: &[u32],
-    hs: &[u32],
-    vs: &[u32],
-    poly: &[P2],
-    work: &SharedWork,
-    out: &mut Vec<Piece>,
-) -> Option<()> {
-    let Some(frame) = Frame::of(mesh, f) else {
-        return Some(());
-    };
-    let n = hs.len();
-    // The line the face is seen as.
-    let far = (0..n)
-        .map(|i| sub2(poly[i], poly[0]))
-        .max_by(|a, b| len2(*a).total_cmp(&len2(*b)))
-        .expect("a face has corners");
-    let own: Vec<P2> = vs
-        .iter()
-        .map(|&v| frame.p(mesh.pos[v as usize].map(|x| x as f64)))
-        .collect();
-    let w = view.w.map(|x| x as f64);
-    let deep = |p: [f64; 3]| p[0] * w[0] + p[1] * w[1] + p[2] * w[2];
-    let mut hits: Vec<(f64, End, P2)> = Vec::new();
-    for &k in near {
-        let (q0, q1) = line.seg(k as usize);
+        let (id0, id1) = line.segs[k as usize];
         let d = sub2(q1, q0);
-        if cross2(d, far).abs() <= 1e-6 * len2(d) * len2(far) {
+        let len = len2(d);
+        let d = d.map(|x| x / len);
+        work.add(16 * flat.len() as u64, 0).then_some(())?;
+        let out = |r: f64| match r {
+            r if r < -1e-6 * thr => -1,
+            r if r > len + 1e-6 * thr => 1,
+            _ => 0,
+        };
+        corners.clear();
+        corners.extend(flat.iter().zip(0..).map(|(&p, c)| {
+            let to = sub2(p, q0);
+            let (s, r) = (cross2(d, to), dot2(d, to));
+            let end = len2(to) <= thr || len2(sub2(p, q1)) <= thr;
+            let hit = Hit {
+                at: At::Corner(c),
+                r,
+                out: if end { 0 } else { out(r) },
+            };
+            (if end || s.abs() <= thr { 0.0 } else { s }, hit)
+        }));
+        if corners.iter().all(|c| c.0 > 0.0) || corners.iter().all(|c| c.0 < 0.0) {
             continue;
         }
-        // (Its ends count as far as a corner beside it does.)
-        let past = thr / len2(d);
-        let (r0, r1) = (lerp2(q0, q1, -past), lerp2(q0, q1, 1.0 + past));
-        hits.clear();
-        let before = out.len();
-        work.add(8 * n as u64, 0).then_some(())?;
-        let on: Vec<bool> = (0..n)
-            .map(|i| nearest_on_seg(q0, q1, poly[i]).1 <= thr)
-            .collect();
-        for i in 0..n {
-            if on[i] {
-                let p = mesh.pos[vs[i] as usize].map(|x| x as f64);
-                hits.push((deep(p), End::Vert(vs[i]), own[i]));
+        own.clear();
+        for (t, tri) in fan.tris.iter().enumerate() {
+            let c = tri.map(|c| corners[c as usize]);
+            let mut hits = [None; 3];
+            for i in 0..3 {
+                let (a, b) = (c[i], c[(i + 1) % 3]);
+                hits[i] = if a.0 == 0.0 {
+                    Some(a.1)
+                } else if a.0 * b.0 < 0.0 {
+                    let w = fan.sides[t][i];
+                    let [a, b] = fan.wires[w as usize].map(|c| corners[c as usize]);
+                    let x = a.0 / (a.0 - b.0);
+                    let r = a.1.r + x * (b.1.r - a.1.r);
+                    let t = (x * N as f64).round() as i64;
+                    let at = At::Wire {
+                        w,
+                        t: t.clamp(1, N - 1),
+                    };
+                    Some(Hit { at, r, out: out(r) })
+                } else {
+                    None
+                };
             }
-            let j = (i + 1) % n;
-            if on[i] || on[j] {
+            let mut two = hits.into_iter().flatten();
+            let (Some(a), Some(b), None) = (two.next(), two.next(), two.next()) else {
+                continue;
+            };
+            if a.out == b.out && a.out != 0 {
                 continue;
             }
-            let e = hs[i] >> 1;
-            let (ia, ib) = if hs[i] & 1 == 0 { (i, j) } else { (j, i) };
-            if let Some((t, _)) = seg_cross(poly[ia], poly[ib], r0, r1) {
-                let p = edge_point(mesh, e, t);
-                hits.push((deep(p), End::Edge { e, t }, frame.p(p)));
-            }
-        }
-        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        work.add(2 * (hits.len() * n) as u64, 0).then_some(())?;
-        for x in hits.windows(2) {
-            let m = lerp2(x[0].2, x[1].2, 0.5);
-            let along = along_edge(mesh, hs, x[0].1, x[1].1);
-            if along || point_in_polygon(&own, m) {
-                out.push(Piece {
-                    face: f,
-                    a: x[0].1,
-                    b: x[1].1,
-                    along,
+            // From where it is met, or from the end of the segment within.
+            let end = |h: Hit, own: &mut Vec<([f64; 2], Bit)>| {
+                let (q, key, r) = match h.out {
+                    0 => return (h.at, h.r),
+                    -1 => (q0, id0, 0.0),
+                    _ => (q1, id1, len),
+                };
+                let (at, more) = within(&fan, t, &flat, q, key, thr);
+                own.extend(more.into_iter().flatten().map(|b| {
+                    let tri = t as u32;
+                    ([r; 2], Bit { tri, a: at, b })
+                }));
+                (at, r)
+            };
+            let ((a, ra), (b, rb)) = (end(a, &mut own), end(b, &mut own));
+            if a != b {
+                let tri = t as u32;
+                own.push(match ra <= rb {
+                    true => ([ra, rb], Bit { tri, a, b }),
+                    false => ([rb, ra], Bit { tri, a: b, b: a }),
                 });
             }
         }
-        work.add(0, (out.len() - before) as u64).then_some(())?;
+        if let Some(h) = hidden {
+            visible(mesh, &fan, h, &mut own);
+        }
+        work.add(0, own.len() as u64).then_some(())?;
+        bits.extend(own.iter().map(|x| x.1));
     }
-    Some(())
+    (!bits.is_empty()).then_some(Cut { fan, bits })
+}
+
+/// Where the point `q` of the line is in triangle `t`: at a corner or side
+/// within the threshold, or inside. The same for every segment that ends
+/// there. Further sides as near are named too, to be joined to it: another
+/// triangle there may have taken one of them.
+fn within(fan: &Fan, t: usize, flat: &[P2], q: P2, key: u32, thr: f64) -> (At, [Option<At>; 3]) {
+    let c = fan.tris[t];
+    let p = c.map(|c| flat[c as usize]);
+    let mut found: Option<(f64, At)> = None;
+    for i in 0..3 {
+        let d = len2(sub2(q, p[i]));
+        if d <= thr * (1.0 - 1e-6) && found.is_none_or(|x| d < x.0) {
+            found = Some((d, At::Corner(c[i])));
+        }
+    }
+    let corner = found.is_some();
+    let mut more = [None; 3];
+    for (i, m) in more.iter_mut().enumerate() {
+        let w = fan.sides[t][i];
+        let [a, b] = fan.wires[w as usize].map(|c| flat[c as usize]);
+        let (r, d) = nearest_on_seg(a, b, q);
+        if d <= thr * (1.0 + 1e-6) {
+            let at = fan.on(w, (r * N as f64).round() as i64);
+            *m = Some(at);
+            if !corner && found.is_none_or(|x| d < x.0) {
+                found = Some((d, at));
+            }
+        }
+    }
+    if let Some((_, at)) = found {
+        return (at, more.map(|m| m.filter(|&m| m != at)));
+    }
+    let (u, v, x) = (sub2(p[1], p[0]), sub2(p[2], p[0]), sub2(q, p[0]));
+    let all = cross2(u, v);
+    let part = |x: f64| ((x / all * N as f64).round() as i64).clamp(1, N - 2);
+    let x1 = part(cross2(x, v));
+    let y = part(cross2(u, x)).min(N - 1 - x1);
+    let at = At::In { key, x: x1, y };
+    (at, [None; 3])
+}
+
+/// Keeps what the viewer sees of the bits of one segment. A run of bits
+/// through the face is judged by its middle, whole.
+fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit)>) {
+    own.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])));
+    let mut keep = Vec::with_capacity(own.len());
+    for run in own.chunk_by(|a, b| a.1.b == b.1.a || b.0[0] < a.0[1] || b.0[0] == b.0[1]) {
+        let (a, b) = (run[0].0[0], run.iter().fold(0.0f64, |m, x| m.max(x.0[1])));
+        let m = 0.5 * (a + b);
+        let (r, x) = (run.iter())
+            .find(|x| x.0[1] >= m && x.0[1] > x.0[0])
+            .unwrap_or(&run[0]);
+        let t = ((m - r[0]) / (r[1] - r[0]).max(1e-300)).clamp(0.0, 1.0);
+        let [p, q] = [x.a, x.b].map(|e| fan.point(mesh, x.tri as usize, e));
+        if !hidden.hides(vlerp(p, q, t)) {
+            keep.extend_from_slice(run);
+        }
+    }
+    *own = keep;
 }
 
 /// Faces inside the closed outline, ascending.

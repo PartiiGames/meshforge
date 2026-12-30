@@ -1259,3 +1259,192 @@ fn random_cuts_keep_what_they_must() {
     println!("{rounds} rounds: {sum:?}");
     assert!(sum.cuts as u64 > rounds, "{sum:?}");
 }
+
+/// Cuts `m` along a closed line right through it; whatever the faces are
+/// like nothing may be missing. Returns the mesh.
+fn cut_whole(m: &Mesh, pts: &[Point3], dir: Point3, what: &str) -> Mesh {
+    let o = KnifeProjectOptions {
+        direction: dir,
+        through: true,
+        closed: true,
+        ..Default::default()
+    };
+    let most = predict_knife_faces(m, Ok(pts), &o);
+    let mut n = m.clone();
+    let r = knife_project(&mut n, pts, &o).unwrap_or_else(|e| panic!("{what}: {e}"));
+    n.validate().unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    assert_eq!(most, Some(n.num_faces() as u64), "{what}");
+    let open = |m: &Mesh| m.edges().filter(|&e| m.is_boundary_edge(e)).count();
+    if open(m) == 0 {
+        assert_eq!((open(&n), r.trimmed), (0, 0), "{what}: {r:?}");
+    }
+    let sum = |m: &Mesh| {
+        (m.faces().map(|f| m.face_newell(f))).fold([0.0f64; 3], |s, n| {
+            std::array::from_fn(|k| s[k] + n[k] as f64)
+        })
+    };
+    let (a, b) = (sum(m), sum(&n));
+    for k in 0..3 {
+        assert!((a[k] - b[k]).abs() < 1e-4, "{what}: area {a:?} {b:?}");
+    }
+    n
+}
+
+/// Offsets of a hair to a few snapping distances (about 1.7e-5 here).
+const HAIRS: [f32; 12] = [
+    0.0, 1e-12, 1e-9, 1e-7, 1e-6, 5e-6, 1e-5, 1.5e-5, 1.732e-5, 1.8e-5, 3e-5, 1e-4,
+];
+
+#[test]
+fn walls_seen_edge_on() {
+    // The walls of a box turned by a hair, or not at all.
+    for turn in HAIRS.iter().chain(&[1e-3, 0.1]) {
+        let mut m = Mesh::cube(2.0);
+        for p in m.positions_mut() {
+            *p = [p[0] + turn * p[1], p[1], p[2] - 0.5 * turn * p[1]];
+        }
+        for (x, r) in [(1.0, 0.5), (0.0, 0.5), (1.0, 1.3), (0.9, 0.1), (1.1, 0.1)] {
+            for k in [4, 5, 32] {
+                let c: Vec<Point3> = (circle(k, r).iter())
+                    .map(|p| [p[0] + x, 3.0, p[1] + 0.2])
+                    .collect();
+                cut_whole(&m, &c, [0.0, -1.0, 0.0], &format!("{turn} {x} {r} {k}"));
+            }
+        }
+        // Sides and corners of the line on, or a hair off, the walls.
+        for d in HAIRS.iter().flat_map(|&d| [d, -d]) {
+            let c = [
+                [1.0 + d, 3.0, -0.5],
+                [1.0 - d, 3.0, 0.5],
+                [0.3, 3.0, 1.0 + d],
+                [-1.0 + d, 3.0, 1.0],
+                [-1.0, 3.0, -1.0 + d],
+            ];
+            cut_whole(
+                &m,
+                &c,
+                [0.0, -1.0, 0.0],
+                &format!("{turn}, on the wall {d}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn ends_almost_on_an_edge() {
+    for m in [grid(2), Mesh::cube(2.0)] {
+        for (dir, up) in [([0.0, 0.0, -1.0], 0), ([0.0, -1.0, 0.0], 1)] {
+            for a in HAIRS.iter().flat_map(|&d| [d, -d]) {
+                for b in HAIRS.iter().flat_map(|&d| [d, -d]) {
+                    let c = [
+                        [a, b],
+                        [0.7, a],
+                        [1.0 + b, 1.0 + a],
+                        [b, 0.6],
+                        [-0.4, 1.0 - a],
+                    ];
+                    let c = c.map(|p| match up {
+                        0 => [p[0], p[1], 2.0],
+                        _ => [p[0], 2.0, p[1]],
+                    });
+                    cut_whole(&m, &c, dir, &format!("{a} {b}"));
+                }
+            }
+        }
+    }
+}
+
+/// Every face of `ms` cut by random closed lines.
+fn cut_at_random(ms: &[Mesh], rounds: u32) {
+    let mut x = 0x2545_f491u32;
+    let mut rnd = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x % 33) as f32 / 16.0 - 1.0
+    };
+    for (i, m) in ms.iter().enumerate() {
+        for round in 0..rounds {
+            let k = 3 + round % 5;
+            let c: Vec<Point3> = (0..k).map(|_| [rnd() * 1.1, rnd() * 1.1, rnd()]).collect();
+            let dir = match round % 3 {
+                0 => [0.0, 0.0, -1.0],
+                1 => [rnd(), rnd(), -1.0],
+                _ => [1.0, rnd(), 0.0],
+            };
+            let what = format!("mesh {i}, round {round}, {c:?} along {dir:?}");
+            cut_whole(m, &c, dir, &what);
+        }
+    }
+}
+
+#[test]
+fn triangles_without_area() {
+    let poly = |p: &[[f32; 2]]| {
+        let pos: Vec<Point3> = p.iter().map(|p| [p[0], p[1], 0.0]).collect();
+        let ids = (0..p.len() as u32).collect();
+        Mesh::from_polygons(&pos, &[ids]).unwrap()
+    };
+    // Corners in a row along the sides.
+    let mut row = Vec::new();
+    for k in 0..4 {
+        row.push([-1.0 + 0.5 * k as f32, -1.0]);
+    }
+    row.extend([[1.0, -1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0]]);
+    // A slit without width, a spike without width, a face without area.
+    let slit = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [0.0, -0.5],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let spike = [
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [0.0, -0.5],
+        [-1.0, 0.0],
+    ];
+    let line = [[-1.0, -1.0], [0.0, 0.0], [1.0, 1.0], [0.5, 0.5]];
+    let all = [&row[..], &slit, &spike, &line].map(|p| with_uv(poly(p)));
+    cut_at_random(&all, 600);
+    // Merged faces of a grid.
+    let mut m = grid(4);
+    let some: Vec<FaceId> = m.faces().filter(|f| f.index() % 5 != 1).collect();
+    crate::ops::dissolve_faces(&mut m, &some);
+    cut_at_random(&[m], 600);
+}
+
+#[test]
+fn outlines_that_cross_themselves() {
+    let pos = [
+        [-1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.1],
+        [1.0, -1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+    ];
+    let bow = Mesh::from_polygons(&pos, &[vec![0u32, 1, 2, 3]]).unwrap();
+    let star: Vec<Point3> = star(7, 3, 1.0).iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let star = Mesh::from_polygons(&star, &[(0..7).collect::<Vec<u32>>()]).unwrap();
+    let mut all = vec![with_uv(bow), with_uv(star)];
+    // Faces merged round the corners of closed shapes.
+    for (k, mut m) in [
+        Mesh::cube(2.0),
+        Mesh::uv_sphere(1.0, 8, 5),
+        Mesh::cylinder(0.8, 1.6, 9, true),
+        Mesh::torus(0.7, 0.3, 8, 6),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let some: Vec<FaceId> = (m.faces())
+            .filter(|f| (f.index() * 7 + k) % 5 < 3 && f.index() != 1)
+            .collect();
+        crate::ops::dissolve_faces(&mut m, &some);
+        all.push(m);
+    }
+    cut_at_random(&all, 600);
+}

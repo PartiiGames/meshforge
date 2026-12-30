@@ -59,6 +59,24 @@ mod bridge;
     feature = "boolean",
     feature = "decimate"
 ))]
+#[cfg_attr(not(feature = "boolean"), allow(dead_code))]
+mod cdt;
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+#[cfg_attr(not(feature = "boolean"), allow(dead_code))]
+mod exact;
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
 pub mod cloth;
 mod corner_normals;
 #[cfg(feature = "decimate")]
