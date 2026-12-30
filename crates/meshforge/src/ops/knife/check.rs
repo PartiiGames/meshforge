@@ -1016,6 +1016,10 @@ thread_local! {
     /// Whether the cut being made is the one of [`again`]: the tests' faults
     /// are for the other.
     pub static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a way over the surface is walked from one end alone, however
+    /// long it is.
+    #[allow(dead_code)]
+    pub static ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether [`again`] prints its cut.
     #[allow(dead_code)]
     pub static SHOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

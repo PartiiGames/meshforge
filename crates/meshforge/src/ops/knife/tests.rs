@@ -2131,6 +2131,101 @@ fn an_end_on_a_diagonal_goes_on() {
     }
 }
 
+/// A way that goes round the far side from one end and the short one from the
+/// other, or gets there from one alone: the line is the same drawn backwards.
+#[test]
+fn the_shorter_way_is_taken_from_either_end() {
+    let (mut pos, mut faces, mut name) = (Vec::<Point3>::new(), Vec::new(), "");
+    let mut seen = 0;
+    let text = include_str!("../../../../../testdata/knife/ways.txt");
+    for l in text.lines().filter(|l| !l.starts_with('#')) {
+        let (kind, rest) = l.split_once(' ').unwrap_or((l, ""));
+        let all: Vec<f32> = rest.split(' ').filter_map(|x| x.parse().ok()).collect();
+        match kind {
+            "p" => pos.push([all[0], all[1], all[2]]),
+            "f" => faces.push(all.iter().map(|&x| x as u32).collect::<Vec<u32>>()),
+            "l" => {
+                let m = Mesh::from_polygons(&pos, &faces).unwrap();
+                let o = KnifeOptions::default();
+                let thr = threshold(&m, None).unwrap();
+                let ends = [[all[0], all[1], all[2]], [all[3], all[4], all[5]]];
+                let both = |once: bool| {
+                    check::ONCE.set(once);
+                    let lines = [ends, [ends[1], ends[0]]].map(|line| {
+                        let mut m = m.clone();
+                        let r = knife_surface(&mut m, &line, &o);
+                        r.ok().map(|r| check::places(&m, &r.cut_edges))
+                    });
+                    check::ONCE.set(false);
+                    lines
+                };
+                let off = |a: &[[[f64; 3]; 2]], b: &[[[f64; 3]; 2]]| {
+                    check::away_from(a, b).max(check::away_from(b, a)) / thr
+                };
+                let [Some(a), Some(b)] = both(false) else {
+                    panic!("{name}: no way");
+                };
+                assert!(off(&a, &b) <= 2.0 * 5.72, "{name}: off by {}", off(&a, &b));
+                // (Walked from one end alone it is not so.)
+                match both(true) {
+                    [Some(a), Some(b)] => assert!(off(&a, &b) > 1000.0, "{name}: the same"),
+                    [None, None] => panic!("{name}: no way from either end"),
+                    _ => {}
+                }
+                seen += 1;
+            }
+            _ => (name, pos, faces) = (l, Vec::new(), Vec::new()),
+        }
+    }
+    assert_eq!(seen, 3);
+}
+
+/// What it costs to walk long ways from both ends: a cut over a ball and what
+/// is foretold of it, with and without. (Printed: a time is no test.)
+#[test]
+fn what_the_shorter_way_costs() {
+    let at = |a: f32| {
+        [
+            a.to_radians().cos(),
+            a.to_radians().sin() * 0.8,
+            a.to_radians().sin() * 0.6,
+        ]
+    };
+    for [seg, rings] in [[64, 32], [700, 360]] {
+        let m = Mesh::uv_sphere(1.0, seg, rings);
+        // (Of ways this far round the last alone is walked twice.)
+        for turn in [60.0, 150.0, 172.0] {
+            let line = [at(10.0), at(10.0 + turn)];
+            let o = KnifeOptions::default();
+            let mut ms = [[f64::INFINITY; 2]; 2];
+            for _ in 0..7 {
+                for once in [true, false] {
+                    check::ONCE.set(once);
+                    let mut copy = m.clone();
+                    let t = std::time::Instant::now();
+                    let told = predict_knife_surface_faces(&m, &line, &o).unwrap();
+                    let foretold = t.elapsed().as_secs_f64() * 1e3;
+                    let t = std::time::Instant::now();
+                    let r = knife_surface(&mut copy, &line, &o).unwrap();
+                    let cut = t.elapsed().as_secs_f64() * 1e3;
+                    assert!(told > 0 && r.split_faces > 0);
+                    let own = &mut ms[usize::from(!once)];
+                    *own = [own[0].min(foretold), own[1].min(cut)];
+                }
+            }
+            check::ONCE.set(false);
+            println!(
+                "WAYS {} faces, {turn} degrees: foretold {:.3} ms, once {:.3}; the cut {:.3} ms, once {:.3}",
+                m.num_faces(),
+                ms[1][0],
+                ms[0][0],
+                ms[1][1],
+                ms[0][1]
+            );
+        }
+    }
+}
+
 /// Points within the threshold of each other become the same one whichever way
 /// round the line is drawn, and so does what is led over it.
 #[test]

@@ -3563,7 +3563,8 @@ pub enum Command {
         /// Object name.
         object: String,
         /// The line's points. Over the surface, each is moved to the
-        /// nearest surface point first.
+        /// nearest surface point first; a step far round the shape may go
+        /// another way drawn backwards, unless points in between lead it.
         points: Vec<[f32; 3]>,
         /// Join the last point to the first and select the faces inside
         /// (default false).

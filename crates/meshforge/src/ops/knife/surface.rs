@@ -401,11 +401,26 @@ impl Walker<'_> {
         Ok((false, either))
     }
 
-    /// The way from `p` to `q`, `None` if there is none. Where the surface
-    /// faces opposite ways at the two, one from `p` and one from `q` go round
-    /// it on two sides: the shorter is taken, of equal ones that from the
-    /// lesser place. So it is the same whichever of them comes first, and
-    /// however the mesh is numbered. Returns whether it was so.
+    /// How long a way is, and how far apart its ends are.
+    fn length(&self, way: &[(u32, Bit)]) -> (f64, f64) {
+        let at = |f: u32, bit: &Bit, x: At| self.place((f, bit.tri, x));
+        let step = |(f, x): &(u32, Bit)| vlen(vsub(at(*f, x, x.b), at(*f, x, x.a)));
+        let apart = way.first().zip(way.last()).map(|((f, x), (g, y))| {
+            let (a, b) = (at(*f, x, x.a), at(*g, y, y.b));
+            vlen(vsub(b, a))
+        });
+        (way.iter().map(step).sum(), apart.unwrap_or(0.0))
+    }
+
+    /// The way from `p` to `q`, `None` if there is none. One from `p` and one
+    /// from `q` can go round the surface on two sides, as where it faces
+    /// opposite ways at the two, or one of them alone may get there. So where
+    /// that may be (the way is far longer than the straight line, or there is
+    /// none) both are tried, and the shorter is taken. Two that differ by no
+    /// more than the threshold are equal, and that from the lesser place is
+    /// taken. So the numbers of the mesh have no part in it, nor, but where a
+    /// way is just under that length, has which of the two comes first.
+    /// Returns whether the surface faced opposite ways.
     fn walk(
         &mut self,
         p: Spot,
@@ -415,7 +430,11 @@ impl Walker<'_> {
     ) -> Result<Option<bool>, KnifeError> {
         let first = out.len();
         let (there, either) = self.way(p, q, work, out)?;
-        if !either {
+        let (long, apart) = self.length(&out[first..]);
+        let far = !there || long > ROUND * apart + self.thr;
+        #[cfg(test)]
+        let far = far && !super::check::ONCE.get();
+        if !either && !far {
             return Ok(there.then_some(false));
         }
         let mut other = Vec::new();
@@ -423,13 +442,9 @@ impl Walker<'_> {
         let turn = match (there, back) {
             (false, false) => return Ok(None),
             (true, true) => {
-                let at = |f: u32, bit: &Bit, x: At| self.place((f, bit.tri, x));
-                let long = |way: &[(u32, Bit)]| -> f64 {
-                    let step = |(f, x): &(u32, Bit)| vlen(vsub(at(*f, x, x.b), at(*f, x, x.a)));
-                    way.iter().map(step).sum()
-                };
-                let more = long(&out[first..]) - long(&other);
-                let start = |way: &[(u32, Bit)]| way.first().map(|(f, x)| at(*f, x, x.a));
+                let more = long - self.length(&other).0;
+                let start =
+                    |way: &[(u32, Bit)]| way.first().map(|(f, x)| self.place((*f, x.tri, x.a)));
                 let (a, b) = (start(&out[first..]), start(&other));
                 let first = a.zip(b).and_then(|(a, b)| before(a, b, self.thr));
                 more > self.thr || more >= -self.thr && first == Some(false)
@@ -443,7 +458,7 @@ impl Walker<'_> {
                 (f, Bit { a, b, ..x })
             }));
         }
-        Ok(Some(true))
+        Ok(Some(either))
     }
 }
 
@@ -481,6 +496,10 @@ impl Names {
 fn add(a: V, b: V) -> V {
     std::array::from_fn(|k| a[k] + b[k])
 }
+
+/// A way more than so many times as long as the straight line may go round the
+/// far side. (Half round a ball is 1.57.)
+const ROUND: f64 = 1.5;
 
 /// Whether `a` is the lesser of two places or directions; `None` if they are
 /// the same but for `play`.
