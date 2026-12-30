@@ -44,6 +44,7 @@ impl Rng {
         Rng(u64::from(seed) ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
     /// Uniform in `[0, 1)`.
+    #[inline(never)]
     pub(crate) fn unit(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -53,6 +54,7 @@ impl Rng {
         (z >> 40) as f32 / (1u64 << 24) as f32
     }
     /// Uniform in `[a, b)`.
+    #[inline(never)]
     pub(crate) fn range(&mut self, a: f32, b: f32) -> f32 {
         a + (b - a) * self.unit()
     }
@@ -205,7 +207,7 @@ fn leafy(b: &mut Builder, rng: &mut Rng, f0: usize, heart: P3) {
         .collect();
     let (w, h) = (SOLID[2] - SOLID[0], SOLID[3] - SOLID[1]);
     let side = 0.45;
-    b.paint_since(f0, |f, k| {
+    b.paint_since(f0, &|f, k| {
         // The corners on a circle inside the picture.
         let (s, c) = sincos(TAU * k as f32 / 3.0);
         let o = spots[f];
@@ -416,7 +418,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
     // One picture wrapped over the core from its top (its one seamless
     // skin lets it simplify for a far version).
     let (w, h) = (SOLID[2] - SOLID[0], SOLID[3] - SOLID[1]);
-    b.uv_by_position(f0, |q| {
+    b.uv_by_position(f0, &|q| {
         let d = norm([0, 1, 2].map(|k| (q[k] - c[k]) / r[k]));
         let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
         let k = 0.46 * (0.5 - 0.5 * d[1]).max(0.0).sqrt() / flat;
@@ -426,7 +428,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         ]
     });
     b.lit_from(f0, heart);
-    b.shade_since(m, |_| 0.6);
+    b.shade_since(m, &|_| 0.6);
     let turn = rng.range(0.0, TAU);
     for i in 0..cards {
         // A sunflower spiral covers the clump evenly.
@@ -460,7 +462,7 @@ fn clump(b: &mut Builder, rng: &mut Rng, c: P3, r: P3, cards: u32, heart: P3) {
         b.tone_since(f0, rng.range(0.82, 1.0));
     }
     // Lit tops, dark undersides: depth without any light.
-    b.shade_since(m, |q| 0.8 + 0.3 * (q[1] - c[1]) / r[1]);
+    b.shade_since(m, &|q| 0.8 + 0.3 * (q[1] - c[1]) / r[1]);
 }
 
 fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
@@ -536,7 +538,7 @@ fn round(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         clump(b, rng, c, r, cards, heart(c));
     }
     if b.cards {
-        b.shade_since(m, |q| 0.86 + 0.18 * (q[1] - 0.3) / 0.65);
+        b.shade_since(m, &|q| 0.86 + 0.18 * (q[1] - 0.3) / 0.65);
     }
     leaves_from
 }
@@ -620,7 +622,7 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
             [pole[2], 0.0, -pole[0]]
         });
         let eb = cross(pole, ea);
-        b.uv_by_position(f0, |q| {
+        b.uv_by_position(f0, &|q| {
             let d = norm([0, 1, 2].map(|k| (q[k] - c[k]) / r[k]));
             let on = |e: P3| d[0] * e[0] + d[1] * e[1] + d[2] * e[2];
             let (x, y) = (on(ea), on(eb));
@@ -629,7 +631,7 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
             [SOLID[0] + uw * (0.5 + k * x), SOLID[1] + uh * (0.5 + k * y)]
         });
         b.lit_from(f0, heart);
-        b.shade_since(m, |_| 0.74);
+        b.shade_since(m, &|_| 0.74);
         cores.push((c, b.triangles_since(f0)));
     }
     // Cards go where the crown shows: evenly over the spots of a spiral
@@ -727,7 +729,7 @@ fn broad(b: &mut Builder, rng: &mut Rng, k: u32, w: f32) -> usize {
         b.tone_since(f0, tone);
     }
     // Lit tops, darker undersides, over the crown as a whole.
-    b.shade_since(m, |q| 0.74 + 0.34 * ((q[1] - 0.4) / 0.55).clamp(0.0, 1.0));
+    b.shade_since(m, &|q| 0.74 + 0.34 * ((q[1] - 0.4) / 0.55).clamp(0.0, 1.0));
     leaves_from
 }
 
@@ -762,12 +764,12 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
         let core = if b.cards { 0.5 } else { 1.0 };
         cone(b, rng, core * r, y0 + (1.0 - core) * 0.1, y1, 9, turn);
         let o = on(y0);
-        b.map_from(m, |q| [q[0] + o[0], q[1], q[2] + o[2]]);
+        b.map_from(m, &|q| [q[0] + o[0], q[1], q[2] + o[2]]);
         if !b.cards {
             continue;
         }
         leafy(b, rng, f0, heart);
-        b.shade_since(m, |_| 0.42);
+        b.shade_since(m, &|_| 0.42);
         // Skirts of drooping sprays in three rows: each a ruffled cone,
         // one spray to a side, its cut-out tips the ragged rim.
         for row in 0..3 {
@@ -794,7 +796,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             let (m, f0) = (b.mark(), b.face_mark());
             b.solid(&pts, &refs);
             // The stem at the trunk, the spray's sides on the cone's edges.
-            b.uv_by_vertex(f0, |f, v| {
+            b.uv_by_vertex(f0, &|f, v| {
                 let side = (v + n as usize - (f / 2) - m) % n as usize;
                 if v >= m + n as usize {
                     [0.5 * (PINE[0] + PINE[2]), PINE[3] - 0.03]
@@ -807,7 +809,7 @@ fn pine(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             b.lit_from(f0, heart);
             b.tone_since(f0, rng.range(0.85, 1.0));
             // Bright tips, dark at the trunk.
-            b.shade_since(m, |q| {
+            b.shade_since(m, &|q| {
                 let d = ((q[0] - o[0]) * (q[0] - o[0]) + (q[2] - o[2]) * (q[2] - o[2])).sqrt();
                 0.5 + 0.5 * d / rr
             });
@@ -907,7 +909,7 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             b.tone_since(f0, rng.range(0.82, 1.0));
             b.lit_from(f0, [tip[0], tip[1] - 0.35, tip[2]]);
         }
-        b.shade_since(v0, |q| {
+        b.shade_since(v0, &|q| {
             let d = ((q[0] - tip[0]) * (q[0] - tip[0]) + (q[2] - tip[2]) * (q[2] - tip[2])).sqrt();
             0.6 + 0.4 * d / len
         });
@@ -927,7 +929,7 @@ fn palm(b: &mut Builder, rng: &mut Rng, k: u32) -> usize {
             None,
         );
     }
-    b.shade_since(m, |_| 0.8);
+    b.shade_since(m, &|_| 0.8);
     bark_to
 }
 
@@ -968,14 +970,14 @@ pub(crate) fn rock(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     b.fill_box_since(vm, fm, size);
     b.facet_uvs(fm..b.face_mark());
     // Lighter on top, darker in the hollows below.
-    b.shade_since(vm, |q| 0.7 + 0.3 * (q[1] / size[1]));
+    b.shade_since(vm, &|q| 0.7 + 0.3 * (q[1] / size[1]));
     Ok(())
 }
 
 /// A stone about `c`: a sphere cut by random planes (broad flat faces with
 /// clear edges between them), slightly rough; points below `floor` are
 /// lifted onto it.
-pub(super) fn stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32) {
+fn stone(b: &mut Builder, rng: &mut Rng, c: P3, r: f32, floor: f32) {
     let (v, f) = icosphere(2);
     let mut cuts: Vec<(P3, f32)> = Vec::new();
     for i in 0..13 {

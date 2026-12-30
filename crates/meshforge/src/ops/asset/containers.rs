@@ -96,7 +96,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
         b.lathe(&prof, n, false, 0.0, 0.0, sx, sz);
         let sides = (prof.len() - 1) * n as usize;
         b.turn_uvs(f0..f0 + sides);
-        b.tone_by(f0, |f| {
+        b.tone_by(f0, &|f| {
             if f < sides {
                 board_tone((f % n as usize) as f32)
             } else {
@@ -174,7 +174,7 @@ pub(crate) fn barrel(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
     let (m, f0) = (b.mark(), b.face_mark());
     b.plank_disc(rl * sx, rl * sz, y0, y1, 5, ring);
     b.tone_since(f0, 0.92);
-    b.shade_since(m, |q| {
+    b.shade_since(m, &|q| {
         // Dark where the lid meets the staves.
         let (x, z) = (q[0] / (rl * sx), q[2] / (rl * sz));
         1.0 - 0.4 * (x * x + z * z) * (x * x + z * z)
@@ -260,7 +260,7 @@ pub(crate) fn crate_box(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
     if far {
         // (The box's faces: -x, +x, -y, ...)
         b.dress(f0 + 2, &["body"], WOOD);
-        b.tone_by(f0, |f| if f == 2 { BOARDS_TONE } else { 0.35 });
+        b.tone_by(f0, &|f| if f == 2 { BOARDS_TONE } else { 0.35 });
     }
     b.part(&["body"], WOOD);
     let boards = 4;
@@ -538,7 +538,7 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
         let f0 = b.face_mark();
         b.prism_x(&arc(0.0, n), None, -bx, bx);
         b.grain_uvs(f0 + 2, [1.0, 0.0, 0.0], [0.0; 2]);
-        b.tone_by(f0, |f| match f {
+        b.tone_by(f0, &|f| match f {
             0 | 1 => BOARDS_TONE,
             _ => board_tone(f as f32),
         });
@@ -586,7 +586,7 @@ pub(crate) fn treasure_chest(b: &mut Builder, p: &AssetParams) -> Result<(), Sha
     if open > 0.0 {
         let (s, c) = sincos(open.to_radians());
         let (y0, z0) = (yl, -hz);
-        b.map_from(lid, |q| {
+        b.map_from(lid, &|q| {
             let (y, z) = (q[1] - y0, q[2] - z0);
             [q[0], y0 + y * c + z * s, z0 + z * c - y * s]
         });
