@@ -842,7 +842,13 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
                 At::Wire { w, .. } => fan.at[w as usize],
                 _ => [b.tri; 2],
             };
-            work.step(8 * c.bits.len())?;
+            work.step(12 * c.bits.len())?;
+            // (Under another name it is on the outline, where a diagonal lies
+            // along that.)
+            let there = |k: u32, z: At| key(k, z).is_none() && here(k, z);
+            if (c.bits.iter()).any(|o| there(o.tri, o.a) || there(o.tri, o.b)) {
+                continue;
+            }
             if c.bits.iter().any(|o| {
                 let same = [(o.a, o.b), (o.b, o.a)].contains(&(x, y));
                 let near = || {

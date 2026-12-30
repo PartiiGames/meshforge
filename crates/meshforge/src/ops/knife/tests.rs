@@ -2215,7 +2215,11 @@ fn the_corner_a_face_starts_at_does_not_matter() {
     for (by, over) in (0..16).map(|i| (i / 2, i % 2 == 0)) {
         let mut face: Vec<u32> = (0..8).collect();
         face.rotate_left(by);
-        for (pts, ends) in [(to_side, KnifeEnds::Trim), (along, KnifeEnds::Extend)] {
+        for (pts, ends, long) in [
+            (to_side, KnifeEnds::Trim, 1.5),
+            (to_side, KnifeEnds::Extend, 1.5),
+            (along, KnifeEnds::Extend, 2.0),
+        ] {
             let mut m = Mesh::from_polygons(&ring, std::slice::from_ref(&face)).unwrap();
             let r = if over {
                 let o = KnifeOptions {
@@ -2236,9 +2240,8 @@ fn the_corner_a_face_starts_at_does_not_matter() {
             let what = format!("{ends:?} from corner {by}, over the surface: {over}");
             assert_eq!((m.num_faces(), r.trimmed), (2, 0), "{what}");
             let line = check::places(&m, &r.cut_edges);
-            let long: f64 = line.iter().map(|&[a, b]| check::from_edge(a, [b; 2])).sum();
-            let want = [1.5, 2.0][usize::from(ends == KnifeEnds::Extend)] * 2f64.sqrt();
-            assert!((long - want).abs() < 1e-4, "{what}: {long}");
+            let own: f64 = line.iter().map(|&[a, b]| check::from_edge(a, [b; 2])).sum();
+            assert!((own - long * 2f64.sqrt()).abs() < 1e-4, "{what}: {own}");
         }
     }
 }
