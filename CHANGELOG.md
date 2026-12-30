@@ -167,6 +167,9 @@ For game code written against rc.1, the short upgrade guide is
   against the limits by the operand as it was when the modifier was removed.
   It could be refused although it fits, or accepted although it takes the
   session past `max_total_faces`. Sessions of 0.7.x still open as they were.
+  A program that replays a list of commands it kept from 0.7.1 itself can
+  meet the new refusal: turn on `set_replay_070` (feature `replay-060`) for
+  them.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a

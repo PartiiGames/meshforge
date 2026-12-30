@@ -16,7 +16,8 @@
 //! rollback that itself was cut or refused by a limit in 10,000: only
 //! `an_array_over_the_limit_is_put_back_whole` and
 //! `refused_steps_forward_are_all_taken_back` in `tests_remesh.rs` cover
-//! that.
+//! that. Nor does it try fonts, animations, scatter sets, or deleting the
+//! curve.
 
 use super::{MaterialInfo, Mesh, NamedSkeleton, Saved, Session, SessionObject};
 use serde_json::{json, Value};

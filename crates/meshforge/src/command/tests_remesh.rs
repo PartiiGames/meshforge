@@ -1032,11 +1032,9 @@ fn refused_steps_do_not_part_the_history_from_its_checkpoint() {
     }
 }
 
-/// An array over the limit that was renamed is not the new object with a
-/// live stage that has its name since.
-#[cfg(feature = "decimate")]
-/// `a` had a boolean with `c`, a sphere of 512 faces or a cube of 6, and
+/// `a` had a boolean with `c`, a sphere of 128 faces or a cube of 6, and
 /// `c` is the other one now.
+#[cfg(feature = "boolean")]
 fn had_an_operand(was_big: bool) -> Session {
     let c = |big: bool| {
         if big {
@@ -1062,6 +1060,7 @@ fn had_an_operand(was_big: bool) -> Session {
     s
 }
 
+#[cfg(feature = "boolean")]
 #[test]
 fn a_new_entry_is_sized_by_its_operand_as_it_is_now() {
     let again = json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c","mode":"difference"}});
@@ -1100,6 +1099,7 @@ fn a_new_entry_is_sized_by_its_operand_as_it_is_now() {
 
 /// The array takes `a` out of the coordinate range, after its operand was
 /// bound.
+#[cfg(feature = "boolean")]
 #[test]
 fn a_refused_command_leaves_no_binding() {
     let mut s = had_an_operand(false);
@@ -1116,6 +1116,7 @@ fn a_refused_command_leaves_no_binding() {
 /// A command that names a linked object works on a plain copy of it. What
 /// was bound from the object holds for the copy: a set of instances is no
 /// operand, before and while it is copied.
+#[cfg(feature = "boolean")]
 #[test]
 fn a_linked_operand_counts_the_same_while_a_command_runs() {
     let mut s = Session::new();
@@ -1145,6 +1146,9 @@ fn a_linked_operand_counts_the_same_while_a_command_runs() {
     assert_eq!(size(&s), was);
 }
 
+/// An array over the limit that was renamed is not the new object with a
+/// live stage that has its name since.
+#[cfg(feature = "decimate")]
 #[test]
 fn a_new_object_under_an_old_name_is_not_what_it_was() {
     let mut s = Session::new();
