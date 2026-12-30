@@ -546,8 +546,9 @@ pub struct Session {
     live: Option<budget::Live>,
     /// The objects before the running command, where they are shared
     /// ([`if_shared`]), and each one's
-    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp).
-    shared: Vec<(Option<Arc<SessionObject>>, u64)>,
+    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp) and
+    /// [`times_built`](crate::modifiers::ModifierStack::times_built).
+    shared: Vec<(Option<Arc<SessionObject>>, u64, u64)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1457,10 +1458,20 @@ impl Session {
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         let _rule = self.triangle_rule().enter();
         self.live = self.live_before(&cmd);
-        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp());
+        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp(), o.modifiers.times_built());
         self.shared.clear();
         self.shared.extend(self.objects.iter().map(kept));
+        // (Those of a checkpoint are held by it anyway: no edit copies more.)
+        let checkpoint: Vec<_> = match &cmd {
+            Command::Restore { name } => self.checkpoint_objects(name).map(|o| (o.clone(), o.modifiers.times_built())).collect(),
+            _ => Vec::new(),
+        };
         let r = self.apply_live(cmd);
+        if r.is_err() {
+            for (o, built) in checkpoint {
+                o.modifiers.clear_if_built_since(built);
+            }
+        }
         self.live = None;
         self.shared.clear();
         r
@@ -1489,6 +1500,8 @@ impl Session {
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
+                    // (`apply_modifier` with `all` was built to be counted.)
+                    self.derive_afresh(mark);
                     return Err(e);
                 }
                 let mut tx = Vec::new();
@@ -1864,14 +1877,17 @@ impl Session {
     /// been put back as it was. An object that was shared with a checkpoint
     /// is that one again and no copy of it, as `restore` makes no step when
     /// it finds the same objects. What the stacks derive from that (stage
-    /// limits and operands) is made again from nothing but the state now.
+    /// limits and operands) is made again from nothing but the state now, and
+    /// what the command built of them is dropped: it could be large, and
+    /// nothing would push it out of a stack that has no modifiers now. (The
+    /// callers do that for the objects of undo steps and checkpoints.)
     ///
     /// This cannot fail or refuse: binding has no error, and each check
     /// that can stop it, or keep a limit, compares with `self.live`, which
     /// is gone. `mark`: [`Session::rebound`]'s length before the command.
     fn derive_afresh(&mut self, mark: usize) {
         self.live = None;
-        for (o, (was, stamp)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
+        for (o, (was, stamp, built)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
             if let Some(was) = was {
                 *o = was;
             }
@@ -1880,6 +1896,7 @@ impl Session {
             if o.modifiers.bind_stamp() != stamp {
                 o.modifiers.set_bind_stamp(0);
             }
+            o.modifiers.clear_if_built_since(built);
         }
         self.bind_operands();
         self.rebound.truncate(mark);
@@ -2020,7 +2037,7 @@ impl Session {
         let n = (steps as usize).min(available);
         let history_bytes = self.history_bytes;
         let mut bytes = Vec::new();
-        let stored: Vec<_> = self.newest(undo, n).flat_map(UndoEntry::objects_mut).map(|o| if_shared(o)).collect();
+        let stored: Vec<_> = self.newest(undo, n).flat_map(UndoEntry::objects_mut).map(|o| (if_shared(o), o.modifiers.times_built())).collect();
         for _ in 0..steps.min(available as u32) {
             let e = if undo { self.undo.back() } else { self.redo.last() };
             let e = e.expect("checked");
@@ -2055,10 +2072,11 @@ impl Session {
                 let e = if undo { self.undo.back_mut() } else { self.redo.last_mut() };
                 e.expect("just put back").bytes = b;
             }
-            for (o, was) in self.newest(undo, n).flat_map(UndoEntry::objects_mut).zip(stored) {
+            for (o, (was, built)) in self.newest(undo, n).flat_map(UndoEntry::objects_mut).zip(stored) {
                 if let Some(was) = was {
                     *o = was;
                 }
+                o.modifiers.clear_if_built_since(built);
             }
             self.history_bytes = history_bytes;
             self.batch_step = batch_step;

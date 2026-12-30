@@ -597,6 +597,18 @@ fn step(
     let live = |b: &BTreeMap<String, (bool, usize, usize)>| -> usize {
         b.values().filter(|x| x.0).map(|x| x.1).sum()
     };
+    let triangles = |s: &Session| -> BTreeMap<String, usize> {
+        let one = |o: &super::SessionObject| super::mesh_tris(&o.evaluated());
+        s.objects.iter().map(|o| (o.name.clone(), one(o))).collect()
+    };
+    let decimated = (c["op"] == "decimate").then(|| triangles(s));
+    // What the stacks have built. (An operand is evaluated again for the
+    // others when a command is taken back.)
+    let built = |s: &Session| -> Option<usize> {
+        let alone = !s.objects.iter().any(|o| o.modifiers.has_operands());
+        alone.then(|| s.objects.iter().map(|o| super::checkpoints::object_bytes(o)).sum())
+    };
+    let bytes = built(s);
     let refused = match reply(s, c) {
         Ok(r) => {
             *said = r;
@@ -605,6 +617,13 @@ fn step(
         Err(e) => Some(e),
     };
     if let Some(e) = &refused {
+        let now = built(s);
+        if now > bytes {
+            return Err((
+                "a refused command left what it built",
+                format!("{e}: {bytes:?} bytes, now {now:?}"),
+            ));
+        }
         // It ends a batch.
         s.batch_step = None;
         log.push((json!({"batch":false}), counted(s)));
@@ -676,8 +695,18 @@ fn step(
         c["op"].as_str(),
         None | Some("undo" | "redo" | "restore" | "rename_object")
     );
+    // (Triangles of quads: more faces, but not a larger model.)
+    let after_decimate = decimated.filter(|_| refused.is_none()).map(|was| (was, triangles(s)));
+    let smaller = |n: &String| {
+        after_decimate
+            .as_ref()
+            .is_some_and(|(was, now)| now.get(n) < was.get(n))
+    };
     let mut grew = false;
     for o in s.objects.iter().filter(|_| refused.is_none() && edit) {
+        if smaller(&o.name) {
+            continue;
+        }
         // (A part that `separate` made comes from its object, not from nothing.)
         let from = match c["op"].as_str() {
             Some("separate") => before.get(c["object"].as_str().unwrap_or("")),

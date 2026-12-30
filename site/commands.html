@@ -255,6 +255,11 @@ stopped before a stage that would make more than 4 times <code>max_faces</code> 
 copies, fewer levels, taking the modifier off; the <code>message</code> adds the higher
 limit. An object that is over already, because the limit was lowered, can
 still be moved, painted, separated or made smaller, but not made larger.
+<code>decimate</code> is judged by triangles there: it makes triangles of quads, so
+under an <code>array</code> a smaller model can have more faces, also more than
+<code>max_faces</code>. It is refused if the triangles do not get fewer, if a stage
+would pass the 4 times above, or if the mesh itself would go over
+<code>max_faces</code>.
 Imports are checked from the file header before decoding, and fail
 with <code>budget_exceeded</code> (field <code>data</code>) too.</li>
 <li><strong>Session face budget.</strong> <code>max_total_faces</code> (default 1000000, at most
