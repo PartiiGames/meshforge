@@ -557,7 +557,7 @@ fn reversed(m: &Mesh) -> Vec<bool> {
     for t in m.triangulate() {
         let f = m.face(t[0]).unwrap();
         let p = face(m, f);
-        if p.len() < 5 || out[f.index()] {
+        if p.len() < 4 || out[f.index()] {
             continue;
         }
         let c = t.map(|h| m.position(m.from_vertex(h)).map(|x| x as f64));
