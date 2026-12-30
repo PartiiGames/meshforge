@@ -425,11 +425,108 @@ pub(super) fn cuts(
     let mut fans = walker.fans;
     bits.sort_by_key(|x| x.0);
     Ok((bits.chunk_by(|a, b| a.0 == b.0))
-        .map(|own| Cut {
-            fan: fans.remove(&own[0].0).expect("walked over"),
-            bits: own.iter().map(|x| x.1).collect(),
+        .map(|own| {
+            let fan = fans.remove(&own[0].0).expect("walked over");
+            let bits = by_corners(mesh, &fan, own.iter().map(|x| x.1).collect(), thr);
+            Cut { fan, bits }
         })
         .collect())
+}
+
+/// The bits with those along the longest side of a triangle no wider than the
+/// threshold, and those across it, led along its other two sides, over the
+/// corner between.
+///
+/// A face with a corner on a straight side can have such triangles, with a
+/// diagonal along that side. The line may then run along the edges there one
+/// way and along the diagonal, or across the triangle, the other way: the two
+/// did not cancel, and what is between them became a part without width.
+fn by_corners(mesh: &Mesh, fan: &Fan, bits: Vec<Bit>, thr: f64) -> Vec<Bit> {
+    // Of each such triangle its longest side, if that is a diagonal; for
+    // equal ones the last, so that each side led to comes before.
+    let mut over: Vec<Option<usize>> = vec![None; fan.wires.len()];
+    let mut thin = vec![false; fan.tris.len()];
+    for k in (0..fan.tris.len()).filter(|&k| fan.narrow(mesh, k, thr)) {
+        let long = |w: u32| {
+            let [a, b] = fan.wires[w as usize].map(|c| fan.corner(mesh, c));
+            vlen(vsub(b, a))
+        };
+        let most = (0..3).max_by(|&a, &b| {
+            let [a, b] = [a, b].map(|s| fan.sides[k][s]);
+            long(a).total_cmp(&long(b)).then(a.cmp(&b))
+        });
+        let s = most.expect("three sides");
+        let w = fan.sides[k][s];
+        if !fan.is_edge(w) {
+            thin[k] = true;
+            over[w as usize].get_or_insert(k);
+        }
+    }
+    if !thin.contains(&true) {
+        return bits;
+    }
+    let on = |w: u32, x: At| match x {
+        At::Corner(c) => fan.wires[w as usize].contains(&c),
+        At::Wire { w: v, .. } => v == w,
+        At::In { .. } => false,
+    };
+    let along = |b: &Bit| {
+        let own = fan.sides[b.tri as usize].iter();
+        own.copied().find(|&w| on(w, b.a) && on(w, b.b))
+    };
+    let mut out = Vec::with_capacity(bits.len());
+    let mut open = bits;
+    open.reverse();
+    while let Some(bit) = open.pop() {
+        let inside = [bit.a, bit.b].iter().any(|x| matches!(x, At::In { .. }));
+        // The triangle, for a bit along a side the one over that.
+        let k = match along(&bit) {
+            Some(w) => over[w as usize],
+            None => Some(bit.tri as usize).filter(|&k| thin[k] && !inside),
+        };
+        let Some(k) = k else {
+            out.push(bit);
+            continue;
+        };
+        let s = (0..3).find(|&s| over[fan.sides[k][s] as usize] == Some(k));
+        let Some(s) = s else {
+            // (Beside another such triangle with the same longest side.)
+            out.push(bit);
+            continue;
+        };
+        let two = [1, 2].map(|i| fan.sides[k][(s + i) % 3]);
+        let corner = At::Corner(fan.tris[k][(s + 2) % 3]);
+        let tri = k as u32;
+        let to = |x: At| {
+            if two.iter().any(|&w| on(w, x)) {
+                return x;
+            }
+            let p = fan.point(mesh, k, x);
+            let near = two.map(|w| {
+                let [a, b] = fan.wires[w as usize].map(|c| fan.corner(mesh, c));
+                let (r, d) = vnear(a, b, p);
+                (d, fan.on(w, (r * N as f64).round() as i64))
+            });
+            near[usize::from(near[1].0 < near[0].0)].1
+        };
+        let (a, b) = (to(bit.a), to(bit.b));
+        let ways = if two.iter().any(|&w| on(w, a) && on(w, b)) {
+            vec![[a, b]]
+        } else {
+            vec![[a, corner], [corner, b]]
+        };
+        for [a, b] in [[bit.a, a], [b, bit.b]] {
+            if a != b {
+                out.push(Bit { tri, a, b, ..bit });
+            }
+        }
+        for [a, b] in ways {
+            if a != b {
+                open.push(Bit { tri, a, b, ..bit });
+            }
+        }
+    }
+    out
 }
 
 /// The faces on the smaller side (by area) of a closed line that runs along

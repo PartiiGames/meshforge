@@ -136,6 +136,8 @@ struct Plan {
     faces: Vec<(Fan, Parts)>,
     /// See [`KnifeResult::unsure`].
     unsure: usize,
+    /// Of [`KnifeResult::doubled`] those left out beforehand.
+    doubled: usize,
 }
 
 impl Plan {
@@ -214,6 +216,10 @@ impl Plan {
             let whole = shut || sides;
             assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
         }
+        let (mut doubled, mut spurs) = (0, false);
+        if matches!(stop, Stop::Sides(s) if s.whole) {
+            (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, thr);
+        }
         #[cfg(test)]
         if let Some((false, k)) = SPOIL.get().filter(|_| !super::check::ALONE.get()) {
             let some = nets.iter().filter(|x| !x.2.is_empty()).count().max(1);
@@ -241,19 +247,21 @@ impl Plan {
             }
             faces.push((c.fan, parts));
         }
-        if matches!(stop, Stop::Sides(s) if s.hidden.is_some()) {
+        if spurs || matches!(stop, Stop::Sides(s) if s.hidden.is_some()) {
             leave_out(&mut splits, &mut faces, mesh.v_he.len() as u32);
         }
         Ok(Plan {
             splits,
             faces,
             unsure,
+            doubled,
         })
     }
 
     fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>) {
         let mut res = KnifeResult {
             unsure: self.unsure,
+            doubled: self.doubled,
             ..Default::default()
         };
         let mut odd = Vec::new();
@@ -417,8 +425,93 @@ fn pair_up(
     (keep, unsure)
 }
 
+/// Leaves out what a closed line takes there and back and hangs on the rest by
+/// one end, over all faces ([`Net::trim`] knows one face alone): however short,
+/// it would be a needless edge. Returns how many are longer than the snapping
+/// distance, and whether there were any.
+fn drop_spurs(
+    nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)],
+    past: u32,
+    mesh: &Mesh,
+    splits: &[Split],
+    thr: f64,
+) -> (usize, bool) {
+    struct Piece {
+        ends: [u32; 2],
+        long: f64,
+        odd: bool,
+        gone: bool,
+    }
+    // Every edge of the line once: those of the mesh by their ends, for both
+    // faces, others by the face, too.
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut place: FxHashMap<(u32, [u32; 2]), usize> = FxHashMap::default();
+    let mut own: Vec<Vec<usize>> = Vec::with_capacity(nets.len());
+    let mut from = past;
+    for (f, (net, _, line)) in (0..).zip(nets.iter()) {
+        let n = net.ring.len();
+        let ring: FxHashMap<[u32; 2], ()> = (0..n)
+            .map(|i| [net.ring[i], net.ring[(i + 1) % n]])
+            .map(|[a, b]| ([a.min(b), a.max(b)], ()))
+            .collect();
+        let all = line.iter().map(|(e, run)| {
+            let id = |x: u32| net.verts.get(x as usize).copied().unwrap_or(from + x);
+            let [a, b] = e.map(id);
+            let ends = [a.min(b), a.max(b)];
+            let f = if ring.contains_key(e) { NONE } else { f };
+            let k = *place.entry((f, ends)).or_insert_with(|| {
+                let [a, b] = e.map(|x| net.nodes[x as usize].p);
+                pieces.push(Piece {
+                    ends,
+                    long: vlen(vsub(a, b)),
+                    odd: false,
+                    gone: false,
+                });
+                pieces.len() - 1
+            });
+            pieces[k].odd |= run.odd;
+            k
+        });
+        own.push(all.collect());
+        from += net.nodes.len() as u32;
+    }
+    let mut at: Vec<(u32, usize)> = (pieces.iter().enumerate())
+        .flat_map(|(k, x)| x.ends.map(|v| (v, k)))
+        .collect();
+    at.sort_unstable();
+    let border = border(mesh, splits);
+    // The one piece at `v`, if that is all and `v` is on no open border.
+    let last = |pieces: &[Piece], v: u32| {
+        let first = at.partition_point(|x| x.0 < v);
+        let here = at[first..].iter().take_while(|x| x.0 == v);
+        let mut left = here.map(|x| x.1).filter(|&k| !pieces[k].gone);
+        let one = left.next().filter(|_| left.next().is_none())?;
+        let free = v >= past || !rim(mesh, &border, v);
+        (free && !pieces[one].odd).then_some(one)
+    };
+    let (mut longer, mut any) = (0, false);
+    for x in at.chunk_by(|a, b| a.0 == b.0) {
+        let (mut v, mut long) = (x[0].0, 0.0);
+        while let Some(k) = last(&pieces, v) {
+            pieces[k].gone = true;
+            long += pieces[k].long;
+            let [a, b] = pieces[k].ends;
+            v = if v == a { b } else { a };
+            any = true;
+        }
+        longer += usize::from(long > thr);
+    }
+    if any {
+        for ((_, _, line), own) in nets.iter_mut().zip(&own) {
+            let mut own = own.iter();
+            line.retain(|_| !pieces[*own.next().expect("one each")].gone);
+        }
+    }
+    (longer, any)
+}
+
 /// Leaves out the new points on edges that no face has a use for: those where
-/// only hidden pieces of the line would have met the edge. In a face one is
+/// only hidden or hanging pieces of the line would have met the edge. In a face one is
 /// of use if a part has a side there, or the line stops there on the edge.
 fn leave_out(splits: &mut Vec<Split>, faces: &mut [(Fan, Parts)], old: u32) {
     let new = splits.iter().filter(|s| s.vert >= old).count();

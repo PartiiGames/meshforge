@@ -143,7 +143,8 @@ pub struct KnifeResult {
     /// Loose parts the line takes an even number of times, there and back,
     /// each longer than the snapping distance. They hang on the rest by one
     /// end, so they part nothing, and are left out whatever `ends` says; they
-    /// are not in `trimmed`.
+    /// are not in `trimmed`. (A closed line right through the mesh leaves
+    /// none, and no shorter ones either.)
     pub doubled: usize,
     /// Parts narrower than the snapping distance: slivers where the line
     /// crosses itself at a narrow angle or passes close to a corner or edge.
