@@ -162,9 +162,6 @@ impl Session {
         let limit = self.max_faces().min(usize::MAX as u64) as usize;
         let mut hosts = false;
         for o in &self.objects {
-            if o.modifiers.needs_face_limit() {
-                o.modifiers.set_was_live(true);
-            }
             if o.modifiers.has_operands() {
                 hosts = true;
             } else if !self.fits_without_live(o, &mut out) {
@@ -200,17 +197,16 @@ impl Session {
 
     /// False when `o` lost its last live stage and what is left of its stack
     /// would be over `max_faces` on the mesh it has now: only the stage
-    /// limit held it back, so that stays, and the command must be refused.
+    /// limit held it back, so that stays until the refused command is taken
+    /// back. Always true without a running command (`self.live`).
     fn fits_without_live(&self, o: &SessionObject, out: &mut Bound) -> bool {
-        if !o.modifiers.was_live() || o.modifiers.needs_face_limit() {
+        if !self.lost_live(o) {
             return true;
         }
         let faces = self.stack_prediction(&o.mesh, o.modifiers.entries(), &o.modifiers).faces;
         let fits = faces <= self.max_faces() || faces <= o.mesh.num_faces() as u64;
         if !fits {
             out.stop.left = Some(faces);
-        } else {
-            o.modifiers.set_was_live(false);
         }
         fits
     }

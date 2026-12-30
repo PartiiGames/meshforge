@@ -224,11 +224,32 @@ fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
     faces.map(|f| m.face_degree(f) as u64).sum()
 }
 
+/// The live stacks before a command: those with a remesh, skin or decimate
+/// stage, whose size only shows once they are evaluated.
+#[derive(Debug, Default)]
+pub(super) struct Live {
+    /// Faces of the whole session.
+    total: u64,
+    /// Faces of its live stacks.
+    faces: u64,
+    /// The objects that have them.
+    names: std::collections::HashSet<String>,
+}
+
+impl Live {
+    /// The running step back (or forward) renames an object.
+    pub(super) fn renamed(&mut self, from: &str, to: &str) {
+        if self.names.remove(from) {
+            self.names.insert(to.to_string());
+        }
+    }
+}
+
 /// A running count of the session's faces, for the growth of live stacks.
 pub(super) struct Tally {
     limit: u64,
-    /// [`Session::live_before`].
-    before: (u64, u64, usize),
+    /// [`Live::total`] and [`Live::faces`].
+    before: (u64, u64),
     pub total: u64,
     live: u64,
     seen: Vec<bool>,
@@ -1357,10 +1378,9 @@ impl Session {
         }
     }
 
-    /// Faces of the session, faces of its live stacks (those with a remesh,
-    /// skin or decimate stage, whose size only shows once they are
-    /// evaluated) and how many these are, before `cmd`; `None` when it has none and `cmd` makes none.
-    pub(super) fn live_before(&self, cmd: &Command) -> Option<(u64, u64, usize)> {
+    /// The live stacks before `cmd`; `None` when there are none and `cmd`
+    /// makes none.
+    pub(super) fn live_before(&self, cmd: &Command) -> Option<Live> {
         let makes = matches!(
             cmd,
             Command::AddModifier { .. }
@@ -1374,20 +1394,23 @@ impl Session {
         if !makes && live.peek().is_none() {
             return None;
         }
-        let (n, live) = live
-            .map(|o| self.object_total_faces(o))
-            .fold((0, 0u64), |(n, a), f| (n + 1, a.saturating_add(f)));
-        Some((self.total_faces(), live, n))
+        let mut before = Live::default();
+        for o in live {
+            before.faces = before.faces.saturating_add(self.object_total_faces(o));
+            before.names.insert(o.name.clone());
+        }
+        before.total = self.total_faces();
+        Some(before)
     }
 
     /// A count of the session that starts with the objects `keep` accepts;
     /// `None` when the running command cannot make live stacks grow.
     pub(super) fn tally(&self, keep: impl Fn(&super::SessionObject) -> bool) -> Option<Tally> {
-        let before = self.live?;
+        let before = self.live.as_ref()?;
         let live = |o: &super::SessionObject| o.modifiers.needs_face_limit();
         self.objects.iter().any(|o| live(o)).then(|| Tally {
             limit: self.max_total_faces(),
-            before,
+            before: (before.total, before.faces),
             total: self.faces_where(|o| !live(o) && keep(o)),
             live: 0,
             seen: vec![false; self.objects.len()],
@@ -1413,10 +1436,10 @@ impl Session {
         over
     }
 
-    /// Live stacks before the running command that are not live any more.
-    fn lost_live(&self) -> bool {
-        let live = self.objects.iter().filter(|o| o.modifiers.needs_face_limit()).count();
-        self.live.is_some_and(|b| b.2 > live)
+    /// `o` had a live stack before the running command and has none now.
+    pub(super) fn lost_live(&self, o: &super::SessionObject) -> bool {
+        let was = self.live.as_ref().is_some_and(|l| l.names.contains(&o.name));
+        was && !o.modifiers.needs_face_limit()
     }
 
     /// After the command and its binding (`stop`: what that found): refused
@@ -1432,7 +1455,7 @@ impl Session {
                 "undo" | "redo" | "restore" => {
                     format!("live remesh, skin and decimate stages, or what they kept small, would grow back that far: raise max_{}faces with set_limits, then {op} again", if kind == "total" { "total_" } else { "" })
                 }
-                _ if kind == "object" => "only a live remesh, skin or decimate stage kept the rest of the stack below the limit: lower the other modifiers' count/levels first".into(),
+                _ if kind == "object" => "only a live remesh, skin or decimate stage kept the rest of the stack below the limit: lower the other modifiers' count/levels first, or disable them".into(),
                 _ => "live remesh, skin and decimate stages would grow that far (counted up to the first object over the limit): use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
             };
             Err(CommandError::BudgetExceeded {
@@ -1455,9 +1478,9 @@ impl Session {
         if let Some(total) = over {
             return refuse(total, limit, "total");
         }
-        if self.lost_live() {
+        if self.objects.iter().any(|o| self.lost_live(o)) {
             let total = self.total_faces();
-            if total > limit && self.live.is_some_and(|b| total > b.0) {
+            if total > limit && self.live.as_ref().is_some_and(|b| total > b.total) {
                 return refuse(total, limit, "total");
             }
         }

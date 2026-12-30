@@ -2666,7 +2666,9 @@ history is bounded (256 steps and about 256 MB of snapshots by default; the
 oldest steps are dropped first). A step that would bring live `remesh`,
 `skin` or `decimate` stages, or what they kept small, back over a limit
 (`max_faces`, `max_total_faces`) lowered since is refused and changes
-nothing: raise the limit with `set_limits`, then undo again.
+nothing: raise the limit with `set_limits`, then undo again. So undoing
+an `add_modifier` of `decimate` on a stack that was over `max_faces` without
+it is refused until `max_faces` is raised.
 
 ```json
 {"op":"undo"}

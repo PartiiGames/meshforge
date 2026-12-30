@@ -123,6 +123,8 @@ mod tests_hair_fur;
 #[cfg(test)]
 mod tests_edit_b;
 #[cfg(test)]
+mod tests_live;
+#[cfg(test)]
 mod tests_remesh;
 #[cfg(test)]
 mod tests_followups;
@@ -484,9 +486,11 @@ pub struct Session {
     left_out: Vec<String>,
     /// [`Session::total_faces`] before the running command.
     faces_before: u64,
-    /// [`Session::live_before`] of the running command; `None` while it is
-    /// taken back.
-    live: Option<(u64, u64, usize)>,
+    /// The live stacks before the running command
+    /// ([`Session::live_before`]): what the checks of their growth compare
+    /// with. `None` outside a command and while one is taken back, and then
+    /// none of these checks can run.
+    live: Option<budget::Live>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1313,12 +1317,18 @@ impl Session {
 
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
+        self.live = self.live_before(&cmd);
+        let r = self.apply_live(cmd);
+        self.live = None;
+        r
+    }
+
+    fn apply_live(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         if !self.in_json {
             self.rebound.clear();
         }
         // Hosts rebound by a command that then fails are not reported.
         let mark = self.rebound.len();
-        self.live = self.live_before(&cmd);
         let mut res = match cmd {
             Command::Undo { steps } => self.undo_redo(true, steps)?,
             Command::Redo { steps } => self.undo_redo(false, steps)?,
@@ -1332,7 +1342,7 @@ impl Session {
                 self.moves.clear();
                 self.left_out.clear();
                 // Not in the undo history, so kept here.
-                let (opts, images) = (self.opts, self.images.len());
+                let (opts, images) = (self.opts, self.images.clone());
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
@@ -1405,15 +1415,13 @@ impl Session {
                         r
                     }
                     Err(e) => {
-                        self.live = None;
                         self.opts = opts;
-                        self.images.truncate(images);
+                        self.images = images;
                         for item in tx.into_iter().rev() {
                             self.swap(item);
                         }
                         self.restore_lifted(lifted);
-                        self.bind_operands();
-                        self.rebound.truncate(mark);
+                        self.derive_afresh(mark);
                         return Err(e);
                     }
                 }
@@ -1617,6 +1625,9 @@ impl Session {
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
             Saved::Rename { from, to, .. } => {
                 let i = self.find(&to).expect("history is linear: object exists");
+                if let Some(l) = &mut self.live {
+                    l.renamed(&to, &from);
+                }
                 let copied = self.rename_at(i, &from);
                 Saved::Rename {
                     from: to,
@@ -1692,6 +1703,57 @@ impl Session {
         }
     }
 
+    /// The end of taking a refused command back, when all it changed has
+    /// been put back as it was: what the stacks derive from that (stage
+    /// limits and operands) is made again from nothing but the state now.
+    ///
+    /// This cannot fail or refuse: binding has no error, and each check
+    /// that can stop it, or keep a limit, compares with `self.live`, which
+    /// is gone. `mark`: [`Session::rebound`]'s length before the command.
+    fn derive_afresh(&mut self, mark: usize) {
+        self.live = None;
+        for o in &self.objects {
+            o.modifiers.set_bind_stamp(0);
+        }
+        self.bind_operands();
+        self.rebound.truncate(mark);
+    }
+
+    /// Moves the newest step of one history to the other by swapping its
+    /// items with the session's; returns the names it touched. Nothing here
+    /// checks a limit or can fail, so the same step the other way (it is
+    /// the newest there now) always takes it back.
+    fn swap_step(&mut self, undo: bool) -> Vec<String> {
+        let e = if undo { self.undo.pop_back() } else { self.redo.pop() };
+        let mut e = e.expect("the caller counted the steps");
+        self.history_bytes -= e.bytes;
+        // Items are stored in the order they were recorded. Undo swaps
+        // them back newest first; redo replays them oldest first (this
+        // matters for a batch step, where later commands depend on
+        // earlier ones).
+        if undo {
+            e.items.reverse();
+        }
+        let mut names = Vec::new();
+        let mut back = Vec::with_capacity(e.items.len());
+        for item in e.items {
+            names.extend(self.saved_names(&item));
+            back.push(self.swap(item));
+        }
+        if undo {
+            back.reverse();
+        }
+        e.items = back;
+        e.bytes = e.items.iter().map(saved_bytes).sum();
+        self.history_bytes += e.bytes;
+        if undo {
+            self.redo.push(e);
+        } else {
+            self.undo.push_back(e);
+        }
+        names
+    }
+
     fn push_undo(&mut self, label: String, items: Vec<Saved>) {
         let bytes = items.iter().map(saved_bytes).sum();
         for e in self.redo.drain(..) {
@@ -1754,10 +1816,6 @@ impl Session {
     fn undo_redo(&mut self, undo: bool, steps: Option<u32>) -> Result<CommandResult, CommandError> {
         let action = if undo { "undo" } else { "redo" };
         let mark = self.rebound.len();
-        // Inside a batch, undo/redo closes the batch's step.
-        if self.batch_step.is_some() {
-            self.batch_step = Some(false);
-        }
         let steps = steps.unwrap_or(1);
         if steps == 0 {
             return Err(CommandError::invalid("steps", "must be >= 1"));
@@ -1774,53 +1832,30 @@ impl Session {
                 CommandError::NothingToRedo
             });
         }
+        // Inside a batch, undo/redo closes the batch's step.
+        let batch_step = self.batch_step;
+        if self.batch_step.is_some() {
+            self.batch_step = Some(false);
+        }
         let mut res = CommandResult {
             op: action.into(),
             ..Default::default()
         };
+        let history_bytes = self.history_bytes;
+        let mut bytes = Vec::new();
         for _ in 0..steps.min(available as u32) {
-            let e = if undo {
-                self.undo.pop_back()
-            } else {
-                self.redo.pop()
-            }
-            .expect("checked");
-            self.history_bytes -= e.bytes;
-            let mut back = Vec::with_capacity(e.items.len());
-            let label = Self::step_label(&e);
-            // Items are stored in the order they were recorded. Undo swaps
-            // them back newest first; redo replays them oldest first (this
-            // matters for a batch step, where later commands depend on
-            // earlier ones).
-            let mut items = e.items;
-            if undo {
-                items.reverse();
-            }
-            for item in items {
-                let names = self.saved_names(&item);
-                back.push(self.swap(item));
-                for n in names {
-                    if !res.changed_objects.contains(&n) {
-                        res.changed_objects.push(n);
-                    }
+            let e = if undo { self.undo.back() } else { self.redo.last() };
+            let e = e.expect("checked");
+            bytes.push(e.bytes);
+            let label = Self::step_label(e);
+            for n in self.swap_step(undo) {
+                if !res.changed_objects.contains(&n) {
+                    res.changed_objects.push(n);
                 }
             }
             if undo {
-                back.reverse();
-            }
-            let bytes = back.iter().map(saved_bytes).sum();
-            self.history_bytes += bytes;
-            let entry = UndoEntry {
-                label: e.label,
-                items: back,
-                bytes,
-                commands: e.commands,
-            };
-            if undo {
-                self.redo.push(entry);
                 res.reverted.push(label);
             } else {
-                self.undo.push_back(entry);
                 res.reapplied.push(label);
             }
         }
@@ -1835,10 +1870,16 @@ impl Session {
             }
         }
         if let Err(e) = self.check_live(action, b.stop) {
-            let done = (res.reverted.len() + res.reapplied.len()) as u32;
             self.live = None;
-            self.undo_redo(!undo, Some(done))?;
-            self.rebound.truncate(mark);
+            for b in bytes.into_iter().rev() {
+                self.swap_step(!undo);
+                // (Counted anew, it depends on what is shared now.)
+                let e = if undo { self.undo.back_mut() } else { self.redo.last_mut() };
+                e.expect("just put back").bytes = b;
+            }
+            self.history_bytes = history_bytes;
+            self.batch_step = batch_step;
+            self.derive_afresh(mark);
             return Err(e);
         }
         res.warnings.extend(self.total_after_operands(b.grew));

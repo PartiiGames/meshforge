@@ -2225,7 +2225,9 @@ history is bounded (256 steps and about 256 MB of snapshots by default; the
 oldest steps are dropped first). A step that would bring live <code>remesh</code>,
 <code>skin</code> or <code>decimate</code> stages, or what they kept small, back over a limit
 (<code>max_faces</code>, <code>max_total_faces</code>) lowered since is refused and changes
-nothing: raise the limit with <code>set_limits</code>, then undo again.</p>
+nothing: raise the limit with <code>set_limits</code>, then undo again. So undoing
+an <code>add_modifier</code> of <code>decimate</code> on a stack that was over <code>max_faces</code> without
+it is refused until <code>max_faces</code> is raised.</p>
 <pre><code>{"op":"undo"}</code></pre>
 <pre><code>{"op":"redo","steps":1}</code></pre>
 <p>Result: <code>reverted</code> for undo, <code>reapplied</code> for redo (labels such as
