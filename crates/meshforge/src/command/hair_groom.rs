@@ -148,6 +148,7 @@ impl Session {
         })
     }
 
+    #[inline(never)]
     pub(super) fn hair_groom_cmd(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -539,6 +540,7 @@ fn nearest_roots(c: &crate::strands::Curves, centres: &crate::strands::Curves) -
 
 impl Session {
     /// `hair_stroke`: one brush stroke on a hair object.
+    #[inline(never)]
     pub(super) fn hair_stroke_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

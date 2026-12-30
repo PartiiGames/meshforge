@@ -17,6 +17,7 @@
 # wasm-bindgen CLI (see scripts/build-wasm.sh), node >= 20 and npm.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/wasm-env.sh
 
 VER=${1:-}
 if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(rc|pre|alpha|beta)\.[0-9]+)?$ ]]; then
@@ -48,12 +49,6 @@ for f in meshforge.js meshforge-weights.js meshforge-cloth.js meshforge-core.js 
   cp "$REL/$f" "$OUT/$f"
 done
 cp "$CLI_WASM" "$OUT/meshforge-cli.wasm"
-if [ -n "${WASM_OPT:-$(command -v wasm-opt || true)}" ] && [ "${WASM_OPT:-}" != none ]; then
-  "${WASM_OPT:-wasm-opt}" -Oz --strip-debug --strip-producers --enable-bulk-memory \
-    --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
-    "$OUT/meshforge-cli.wasm" -o "$OUT/meshforge-cli.wasm.opt"
-  mv "$OUT/meshforge-cli.wasm.opt" "$OUT/meshforge-cli.wasm"
-fi
 cp npm/bin/meshforge.mjs "$OUT/bin/"
 chmod +x "$OUT/bin/meshforge.mjs"
 cp npm/README.md "$OUT/README.md"

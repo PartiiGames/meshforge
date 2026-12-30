@@ -1,7 +1,7 @@
-use serde::de::value::{MapDeserializer, SeqDeserializer};
+use serde::de::value::SeqDeserializer;
 use serde::de::{
-    DeserializeSeed, Deserializer, EnumAccess, Error as _, Expected, IntoDeserializer, Unexpected,
-    VariantAccess, Visitor,
+    DeserializeSeed, Deserializer, EnumAccess, Error as _, Expected, IntoDeserializer, MapAccess,
+    Unexpected, VariantAccess, Visitor,
 };
 use serde::forward_to_deserialize_any;
 use serde_json::{Error, Map, Value};
@@ -98,10 +98,10 @@ impl<'de> VariantAccess<'de> for TaggedFields<'de> {
 
     fn struct_variant<V: Visitor<'de>>(
         self,
-        _: &'static [&'static str],
+        names: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        self.0.deserialize_any(visitor)
+        self.0.deserialize_struct("", names, visitor)
     }
 }
 
@@ -125,6 +125,8 @@ pub(crate) enum Fields<'a> {
     /// Without this key, the tag's.
     Tagged(&'a Map<String, Value>, &'static str),
     All(&'a Map<String, Value>),
+    /// A list whose elements are the fields of these names, in order.
+    Listed(&'a [Value], &'static [&'static str]),
 }
 
 /// What a number no `f64` holds (`1e400`) reads as: an object, as serde_json
@@ -157,10 +159,13 @@ impl<'a> From<&'a Value> for Node<'a> {
     }
 }
 
-pub(crate) struct FieldsIter<'a> {
-    fields: serde_json::map::Iter<'a>,
-    /// The tag, while it is still to come.
-    tag: Option<&'static str>,
+pub(crate) enum FieldsIter<'a> {
+    Object {
+        fields: serde_json::map::Iter<'a>,
+        /// The tag, while it is still to come.
+        tag: Option<&'static str>,
+    },
+    Listed(&'a [Value], &'static [&'static str]),
 }
 
 impl<'a> Fields<'a> {
@@ -168,8 +173,9 @@ impl<'a> Fields<'a> {
         let (m, tag) = match self {
             Fields::Tagged(m, tag) => (m, Some(tag)),
             Fields::All(m) => (m, None),
+            Fields::Listed(items, names) => return FieldsIter::Listed(items, names),
         };
-        FieldsIter {
+        FieldsIter::Object {
             fields: m.iter(),
             tag,
         }
@@ -180,18 +186,28 @@ impl<'a> Iterator for FieldsIter<'a> {
     type Item = (Node<'a>, Node<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let (k, v) = self.fields.next()?;
-            if self.tag == Some(k.as_str()) {
-                self.tag = None;
-                continue;
+        match self {
+            FieldsIter::Object { fields, tag } => loop {
+                let (k, v) = fields.next()?;
+                if *tag == Some(k.as_str()) {
+                    *tag = None;
+                    continue;
+                }
+                return Some((Node::Str(k), Node::from(v)));
+            },
+            FieldsIter::Listed(items, names) => {
+                let ((v, rest), (k, more)) = (items.split_first()?, names.split_first()?);
+                (*items, *names) = (rest, more);
+                Some((Node::Str(k), Node::from(v)))
             }
-            return Some((Node::Str(k), Node::from(v)));
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let n = self.fields.len() - self.tag.is_some() as usize;
+        let n = match self {
+            FieldsIter::Object { fields, tag } => fields.len() - tag.is_some() as usize,
+            FieldsIter::Listed(items, names) => items.len().min(names.len()),
+        };
         (n, Some(n))
     }
 }
@@ -222,17 +238,146 @@ impl<'de> IntoDeserializer<'de, Error> for Node<'de> {
     }
 }
 
+/// The entries of an object, or the elements of a list under the names of a
+/// struct's fields. Both are the same type, so that a struct has one reader.
+struct Entries<'a> {
+    rest: FieldsIter<'a>,
+    value: Option<Node<'a>>,
+    taken: usize,
+    /// The reader asked for an entry after the last one.
+    finished: bool,
+}
+
+impl<'a> Entries<'a> {
+    fn new(fields: Fields<'a>) -> Self {
+        Entries {
+            rest: fields.iter(),
+            value: None,
+            taken: 0,
+            finished: false,
+        }
+    }
+
+    /// An error if the reader left entries (serde's `MapDeserializer::end`).
+    fn end(self) -> Result<(), Error> {
+        match self.rest.count() {
+            0 => Ok(()),
+            left => Err(too_many(self.taken + left, self.taken, "map")),
+        }
+    }
+}
+
+impl<'de> MapAccess<'de> for Entries<'de> {
+    type Error = Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Error> {
+        match self.rest.next() {
+            Some((k, v)) => {
+                self.value = Some(v);
+                self.taken += 1;
+                seed.deserialize(k).map(Some)
+            }
+            None => {
+                self.finished = true;
+                Ok(None)
+            }
+        }
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Error> {
+        seed.deserialize(self.value.take().expect("a key was read first"))
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        self.rest.size_hint().1
+    }
+}
+
+/// Not inlined: linked with fat LTO, a command's reader would otherwise hold
+/// those of all its fields' structs, and all commands' readers would be one
+/// function of half a megabyte, slow to start in a browser.
+#[inline(never)]
+fn read_entries<'de, V: Visitor<'de>>(
+    entries: &mut Entries<'de>,
+    visitor: V,
+) -> Result<V::Value, Error> {
+    visitor.visit_map(entries)
+}
+
+fn visit_map<'de, V: Visitor<'de>>(fields: Fields<'de>, visitor: V) -> Result<V::Value, Error> {
+    let mut entries = Entries::new(fields);
+    let value = read_entries(&mut entries, visitor)?;
+    entries.end()?;
+    Ok(value)
+}
+
+/// Reads a struct with the fields `names` from a list of their values, as the
+/// derive's `visit_seq` does, but through `visit_map`: a second reader for
+/// every struct is 0.1 MB in the browser build. The errors are those of
+/// `visit_seq`.
+///
+/// It needs every field that may be missing from an object to be one that may
+/// be missing from a list: an `Option` without `#[serde(default)]` is not
+/// (`lists_of_every_length_read_alike` finds one).
+fn visit_listed<'de, V: Visitor<'de>>(
+    items: &'de [Value],
+    names: &'static [&'static str],
+    visitor: V,
+) -> Result<V::Value, Error> {
+    let short = items.len() < names.len();
+    let expected = if short {
+        expecting(&visitor)
+    } else {
+        String::new()
+    };
+    let mut entries = Entries::new(Fields::Listed(items, names));
+    match read_entries(&mut entries, visitor) {
+        Ok(_) if items.len() > names.len() => Err(too_many(items.len(), names.len(), "sequence")),
+        // The elements were read without an error; a field after them is missing.
+        Err(e) if short && entries.finished => Err(too_few(e, items.len(), names, &expected)),
+        r => r,
+    }
+}
+
+#[inline(never)]
+fn expecting(v: &dyn Expected) -> String {
+    v.to_string()
+}
+
+fn elements(n: usize) -> String {
+    format!("{n} element{}", if n == 1 { "" } else { "s" })
+}
+
+#[cold]
+#[inline(never)]
+fn too_many(len: usize, taken: usize, of: &str) -> Error {
+    Error::invalid_length(len, &format!("{} in {of}", elements(taken)).as_str())
+}
+
+/// The derive's error for a list that ends before the field `e` misses.
+#[cold]
+#[inline(never)]
+fn too_few(e: Error, len: usize, names: &[&str], expected: &str) -> Error {
+    let text = e.to_string();
+    let name = text
+        .strip_prefix("missing field `")
+        .and_then(|t| t.strip_suffix('`'));
+    match name.and_then(|n| names[len..].iter().position(|m| *m == n)) {
+        Some(i) => Error::invalid_length(
+            len + i,
+            &format!("{expected} with {}", elements(names.len())).as_str(),
+        ),
+        None => e,
+    }
+}
+
 fn visit_seq<'de, V: Visitor<'de>>(items: &'de [Value], visitor: V) -> Result<V::Value, Error> {
     let mut seq = SeqDeserializer::new(items.iter().map(Node::from));
     let value = visitor.visit_seq(&mut seq)?;
     seq.end()?;
-    Ok(value)
-}
-
-fn visit_map<'de, V: Visitor<'de>>(fields: Fields<'de>, visitor: V) -> Result<V::Value, Error> {
-    let mut map = MapDeserializer::new(fields.iter());
-    let value = visitor.visit_map(&mut map)?;
-    map.end()?;
     Ok(value)
 }
 
@@ -379,11 +524,11 @@ impl<'de> Deserializer<'de> for Node<'de> {
     fn deserialize_struct<V: Visitor<'de>>(
         self,
         _: &'static str,
-        _: &'static [&'static str],
+        names: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
         match self {
-            Node::Seq(items) => visit_seq(items, visitor),
+            Node::Seq(items) => visit_listed(items, names, visitor),
             Node::Map(fields) => visit_map(fields, visitor),
             v => Err(v.invalid_type(&visitor)),
         }
@@ -485,12 +630,12 @@ impl<'de> VariantAccess<'de> for PlainValue<'de> {
 
     fn struct_variant<V: Visitor<'de>>(
         self,
-        _: &'static [&'static str],
+        names: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
         match self.0 {
             Some(Node::Map(fields)) => visit_map(fields, visitor),
-            Some(Node::Seq(items)) => visit_seq(items, visitor),
+            Some(Node::Seq(items)) => visit_listed(items, names, visitor),
             _ => Err(self.wrong("struct variant")),
         }
     }

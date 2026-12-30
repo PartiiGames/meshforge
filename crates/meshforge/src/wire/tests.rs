@@ -264,6 +264,211 @@ fn odd_forms_read_alike() {
     }
 }
 
+/// The names in an "unknown field" refusal, in the order of the fields: the
+/// order in which a list gives them.
+fn field_order(e: &str) -> Option<Vec<String>> {
+    let (_, names) = e.split_once("unknown field `no such field`, ")?;
+    Some(
+        names
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(String::from)
+            .collect(),
+    )
+}
+
+/// `v` with each object that is read as a struct turned into the list of its
+/// fields, cut at every length and with one element too many; `null` stands
+/// for fields the object leaves out.
+fn as_lists(v: &Value) -> Vec<Value> {
+    let mut ps = Vec::new();
+    places(v, &mut Vec::new(), &mut ps);
+    let mut out = Vec::new();
+    for p in &ps {
+        let Value::Object(m) = v.pointer(p).unwrap() else {
+            continue;
+        };
+        let put = |x: Value| {
+            let mut w = v.clone();
+            *w.pointer_mut(p).unwrap() = x;
+            w
+        };
+        let mut odd = m.clone();
+        odd.insert("no such field".into(), json!(1));
+        let Err(e) = Command::deserialize(&put(json!(odd))) else {
+            continue;
+        };
+        let Some(names) = field_order(&e.to_string()) else {
+            continue;
+        };
+        let tag = ["op", "type"].into_iter().find(|t| m.contains_key(*t));
+        let head: Vec<Value> = tag.map(|t| m[t].clone()).into_iter().collect();
+        let fields = names.iter().filter(|n| Some(n.as_str()) != tag);
+        let list: Vec<Value> = head
+            .into_iter()
+            .chain(fields.map(|n| m.get(n).cloned().unwrap_or(Value::Null)))
+            .collect();
+        for n in 0..=list.len() {
+            out.push(put(json!(list[..n])));
+        }
+        for more in [1, 2] {
+            let mut long = list.clone();
+            long.extend(vec![json!(7); more]);
+            out.push(put(json!(long)));
+        }
+        // An element that is refused, last or not, with fields still to come.
+        for i in 0..list.len() {
+            for bad in [
+                json!({}),
+                json!([]),
+                json!([[]]),
+                json!({"no such field": 1}),
+            ] {
+                let mut w = list.clone();
+                w[i] = bad;
+                out.push(put(json!(w[..=i])));
+                out.push(put(json!(w)));
+            }
+        }
+    }
+    out
+}
+
+/// A list of a struct's fields goes through the reader for objects
+/// (`visit_listed`): cut anywhere it must say what the derive's reader for
+/// lists says.
+#[test]
+fn lists_of_every_length_read_alike() {
+    let (mut n, mut accepted, mut short, mut long) = (0, 0, 0, 0);
+    for v in &corpus() {
+        for w in &as_lists(v) {
+            n += 1;
+            // Debug builds take a sample.
+            if cfg!(debug_assertions) && n % 7 != 0 {
+                continue;
+            }
+            accepted += check_all(w) as usize;
+            if let Err(e) = from_json::<Command>(w) {
+                let e = e.to_string();
+                short += (e.starts_with("invalid length") && e.contains(" with ")) as usize;
+                long += e.contains(" in sequence") as usize;
+            }
+        }
+    }
+    println!("{n} lists, {accepted} accepted, {short} too short, {long} too long");
+    assert!(
+        accepted > 100 && short > 100 && long > 100,
+        "{accepted} {short} {long}"
+    );
+}
+
+/// Every field of every op, as the schema lists them: left out, misspelt,
+/// null and of each wrong type.
+#[test]
+fn every_field_of_every_op_damaged_reads_alike() {
+    let mut n = 0;
+    for spec in OPS {
+        let good: Value = serde_json::from_str(spec.example).unwrap();
+        let mut put = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+            let mut w = good.clone();
+            change(w.as_object_mut().unwrap());
+            check::<Command>(&w);
+            n += 1;
+        };
+        put(&|m| {
+            m.insert("no such field".into(), json!(1));
+        });
+        put(&|m| m.retain(|k, _| k == "op"));
+        for f in spec.fields {
+            put(&|m| {
+                m.remove(f.name);
+            });
+            put(&|m| {
+                let v = m.remove(f.name).unwrap_or(Value::Null);
+                m.insert(format!("{}x", f.name), v);
+            });
+            for x in [
+                json!(null),
+                json!(true),
+                json!(3),
+                json!(-2.5),
+                json!("no such value"),
+                json!([]),
+                json!(["x", null]),
+                json!([[1]]),
+                json!({}),
+                json!({"no such field": 1}),
+            ] {
+                put(&|m| {
+                    m.insert(f.name.into(), x.clone());
+                });
+            }
+        }
+    }
+    println!("{n} commands");
+    assert!(n > 10_000, "{n}");
+}
+
+/// A nested struct that misses a field named like a later field of the
+/// command: the error is the nested one's, not "list too short".
+#[test]
+fn a_nested_missing_field_is_not_the_outer_one() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Inner {
+        a: u32,
+        name: u32,
+    }
+    crate::wire::tagged_enum! {
+    tag = "op", remote = "Outer", cfg(all());
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum Outer {
+        Two { inner: Inner, name: u32 },
+        One { name: u32 },
+        Empty {},
+    }
+    }
+    for (v, says) in [
+        (json!(["two", {"a": 1}]), "missing field `name`"),
+        (json!(["two", {"a": 1}, 2]), "missing field `name`"),
+        (
+            json!(["two", [1]]),
+            "invalid length 1, expected struct Inner with 2 elements",
+        ),
+        (
+            json!(["two", [1, 2]]),
+            "invalid length 1, expected struct variant Outer::Two with 2 elements",
+        ),
+        (
+            json!(["two"]),
+            "invalid length 0, expected struct variant Outer::Two with 2 elements",
+        ),
+        (
+            json!(["one"]),
+            "invalid length 0, expected struct variant Outer::One with 1 element",
+        ),
+        (
+            json!(["one", 1, 2]),
+            "invalid length 2, expected 1 element in sequence",
+        ),
+        (
+            json!(["empty", 1]),
+            "invalid length 1, expected 0 elements in sequence",
+        ),
+    ] {
+        assert_eq!(text(from_json::<Outer>(&v)), (false, says.into()), "{v}");
+        assert_eq!(text(Outer::deserialize(&v)), (false, says.into()), "{v}");
+    }
+    for v in [json!(["two", [1, 2], 3]), json!(["empty"])] {
+        assert_eq!(
+            from_json::<Outer>(&v).unwrap(),
+            Outer::deserialize(&v).unwrap()
+        );
+    }
+}
+
 /// Every variant of every `tagged_enum!` is written with the key its reader
 /// looks for (the two are given separately) and reads back the same, with the
 /// derive too.

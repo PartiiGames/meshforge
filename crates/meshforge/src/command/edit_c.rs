@@ -117,6 +117,7 @@ impl Session {
         res
     }
 
+    #[inline(never)]
     pub(super) fn slide_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

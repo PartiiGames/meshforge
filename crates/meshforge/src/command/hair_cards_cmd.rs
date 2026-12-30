@@ -103,6 +103,7 @@ pub(super) fn predict_triangles(
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn hair_cards_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

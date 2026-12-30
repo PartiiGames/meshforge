@@ -457,6 +457,7 @@ impl Session {
         }
     }
 
+    #[inline(never)]
     pub(super) fn curve_cmd(
         &mut self,
         tx: &mut Vec<Saved>,
