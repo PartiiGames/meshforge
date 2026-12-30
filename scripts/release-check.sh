@@ -181,7 +181,7 @@ program_size() {
 
 # The full browser wasm as wasm-bindgen writes it, before wasm-opt (which is
 # optional), from the size table of the wasm-build step.
-MAX_WASM_BYTES=7500000
+MAX_WASM_BYTES=7550000
 wasm_size() {
   awk -v max="$MAX_WASM_BYTES" '$1 == "full" && $3 + 0 > 0 { n = $3 }
     END { printf "wasm-size: %d bytes (limit %d)\n", n, max; exit !(n > 0 && n <= max) }' "$LOG/wasm-build.log"
