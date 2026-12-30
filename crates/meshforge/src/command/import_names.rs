@@ -54,6 +54,7 @@ enum For {
 impl Session {
     /// Names for what an import of `scene` with `tree` adds. `prefix`: the
     /// command's `name`.
+    #[inline(never)]
     pub(super) fn import_names(
         &self,
         scene: &[crate::Object],

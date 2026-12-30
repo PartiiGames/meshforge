@@ -15,6 +15,37 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Voxel remesh** (`remesh`, op and modifier; library
+  `ops::voxel_remesh`): any mesh rebuilt as an even grid of quads over the
+  same volume, closed and manifold. Overlapping parts become their union,
+  holes are closed (with a warning), a flat sheet is refused. Vertex
+  colours, weights, shape keys, materials and tags carry over
+  (approximately without `project`), UVs do not.
+  Optional projection onto the old surface and adaptive simplification.
+  Against Blender 5.0.1: with projection it lies further from the input than
+  Blender's (largest distance 0.782 against 0.742% of the size) and has 3%
+  fewer faces; on fine grids over noise it has more faces (7% at 700,000).
+- **`skin_mesh`** and the `skin` modifier (`ops::skin_mesh`): square tubes
+  with closed joints around a skeleton of points and edges, one radius per
+  point; the op can also make the skeleton and the weights. X/Y radii and
+  branch smoothing are not supported. Joints are built by other rules than
+  Blender's, so face counts differ (10% fewer on the benchmark's creature).
+- **`decimate` modifier**: edge collapse as a live stage of the stack.
+  Stacks with a `remesh`, `decimate` or `skin` stage keep every stage
+  within `max_faces`, as stacks with a boolean do. Its result lies further from the
+  input than Blender's (1.158 against 0.970% at a tenth of the faces).
+  Such stacks count by their real faces in the session total; a command
+  (undo, redo and restore too) that makes them grow past `max_total_faces`
+  is refused, and so is taking off the last such stage when it alone kept
+  the rest of the stack below `max_faces`.
+- Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
+  (Linux x86-64) and 0.1 MB to the full wasm.
+- New determinism pin `modifiers/remesh`; every existing pin is unchanged.
+- Library: `Session::share_pictures` and `command::Pictures`. Sessions that
+  share one paint a texture of `asset`, `vehicle` or a `preset` of
+  `generate_texture` once between them, with the same results. It holds up to
+  16 MB until it is dropped; triplanar bakes and textures from a `recipe` of
+  your own are not shared.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
   copy location / rotation / scale / transforms, limit location / rotation
@@ -48,10 +79,8 @@ For game code written against rc.1, the short upgrade guide is
   Rust: `ModifierKind` has a new variant `CurveDeform`, `Operand` a new
   variant `Curve`, `Command` the three commands, and `Command::CreateText`
   the two fields: a `match` or literal that names them all needs them.
-  Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
-  x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
-  of the release check went to 19,400,000 and 7,400,000 bytes, with the new
-  props below.
+  Constraints and curves add about 0.8 MB to the program (Linux x86-64) and
+  0.4 MB to the full wasm.
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
   field `animal`, so a literal that names every field needs it.
@@ -78,10 +107,33 @@ For game code written against rc.1, the short upgrade guide is
   its warnings about open objects and for `weak`, and the memory it needs grows
   with the objects, not with their pairs; the time still grows with the pairs. Rust: `CommandError::CheckFailed` has
   the new field `failures_total`.
+- The full browser build starts faster and takes less memory: from the file to
+  the result of a first small job 26.7 instead of 36.5 ms, and the process at
+  94 instead of 174 MB after a small and a medium job (Node 24, medians of 15
+  rounds, old and new in turn on one VM). Repeated jobs take the same time.
+  The download is 0.4% larger with brotli (1,802,042 to 1,809,424 bytes) and
+  0.3% smaller with gzip (2,444,664 to 2,438,254); the unpacked file goes from
+  7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
+  x86-64) and as fast as before. Results, replies and error texts are the same.
+- The limits of the release check are now 7,400,000 bytes for the full wasm
+  and 19,400,000 for the program, and there is a new one: no function of the
+  full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
+  largest was 466,155, now 78,954).
+- `scripts/build-wasm.sh` and `scripts/npm-package.sh` no longer run `wasm-opt`
+  when they find it: the result depended on the machine. The releases since
+  0.5.0 were made without it.
+- The wasm files no longer hold paths of the machine that built them: panic
+  messages name a dependency's file as `/cargo/registry/...`.
+- `meshforge make` paints the textures of a ready-made kind, a car or a
+  `preset` of `generate_texture` once for a model, its far version and the
+  fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).
+  The files are the same.
+- The preview and the picture of `make` are drawn faster: a pixel is shaded
+  once, for the face that is seen there, and only pixels inside a triangle's
+  rows are looked at. The pictures are the same to the byte.
 - **A smaller program**: the command reference that `meshforge ops` prints from
   is packed inside it and unpacked only when it is asked for: 217,296 bytes
-  less (Linux x86-64). The limit of the release check is now 19,200,000. What
-  `ops` prints is unchanged.
+  less (Linux x86-64). What `ops` prints is unchanged.
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
   cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
   with their own proportions; all three have a new coat with clean borders.
@@ -164,6 +216,18 @@ For game code written against rc.1, the short upgrade guide is
   with SIGSEGV and there is no reply.
 - `make` no longer says "meshforge has a bug" where the system gives it no
   threads: the error is `too_much_work` and says what to allow.
+- Library and browser runtime: after a refused command on an object that a
+  checkpoint holds, a `restore` of that checkpoint made an undo step although
+  nothing had changed. A session replayed from its accepted commands lacked
+  that step, so a later `undo` could leave another scene there. The program
+  and its session files were not affected: a call stops at a refused command.
+- A boolean modifier added again after its operand had changed was measured
+  against the limits by the operand as it was when the modifier was removed.
+  It could be refused although it fits, or accepted although it takes the
+  session past `max_total_faces`. Sessions of 0.7.x still open as they were.
+  A program that replays a list of commands it kept from 0.7.1 itself can
+  meet the new refusal: turn on `set_replay_070` (feature `replay-060`) for
+  them.
 - `hair_fur` failed with an internal error on an object whose UVs agree at a
   corner but differ along the edges beside it, as on a plain cube: such a
   vertex now gets one copy per group of faces in each shell layer
@@ -182,6 +246,11 @@ For game code written against rc.1, the short upgrade guide is
   seams, normals and unwraps after such a step can differ in a script that you
   run again; session files that 0.7.1 and older saved open as they were
   (`Session::set_replay_070`).
+- `meshforge make` of a dog, cat or fox takes 1.12 to 1.27 times as long as in
+  0.7.1, not 1.46 to 1.58 times (medians of five runs, Linux x86-64, 4 cores),
+  and 1.03 to 1.06 times with `"version":1`, the animals of 0.7.0. Part of it:
+  the distance function no longer tests for bent ears in its innermost loop.
+  Every animal is the same to the bit.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a

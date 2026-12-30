@@ -104,6 +104,7 @@ pub(crate) fn loop_len(m: &Mesh, h: HalfEdgeId) -> usize {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn fill_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

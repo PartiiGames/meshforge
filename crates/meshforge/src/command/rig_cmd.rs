@@ -463,7 +463,7 @@ impl Session {
         });
     }
 
-    fn check_new_skeleton(&self, field: &str, name: &str) -> Result<(), CommandError> {
+    pub(super) fn check_new_skeleton(&self, field: &str, name: &str) -> Result<(), CommandError> {
         if name.trim().is_empty() {
             return Err(CommandError::invalid(field, "must not be empty"));
         }
@@ -514,6 +514,7 @@ impl Session {
 
     #[cfg(feature = "weights")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn auto_weights(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -660,6 +661,7 @@ impl Session {
     }
 
     #[cfg(feature = "weights")]
+    #[inline(never)]
     pub(super) fn transfer_weights(
         &mut self,
         tx: &mut Vec<Saved>,

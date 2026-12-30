@@ -224,6 +224,40 @@ fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
     faces.map(|f| m.face_degree(f) as u64).sum()
 }
 
+/// The live stacks before a command: those with a remesh, skin or decimate
+/// stage, whose size only shows once they are evaluated.
+#[derive(Debug, Default)]
+pub(super) struct Live {
+    /// Faces of the whole session.
+    total: u64,
+    /// Faces of its live stacks.
+    faces: u64,
+    /// The objects that have them.
+    names: std::collections::HashSet<String>,
+}
+
+impl Live {
+    /// The running step back (or forward) renames an object.
+    pub(super) fn renamed(&mut self, from: &str, to: &str) {
+        if self.names.remove(from) {
+            self.names.insert(to.to_string());
+        } else {
+            // The name now means another object, which was not live.
+            self.names.remove(to);
+        }
+    }
+}
+
+/// A running count of the session's faces, for the growth of live stacks.
+pub(super) struct Tally {
+    limit: u64,
+    /// [`Live::total`] and [`Live::faces`].
+    before: (u64, u64),
+    pub total: u64,
+    live: u64,
+    seen: Vec<bool>,
+}
+
 impl Session {
     /// Face ids an edit would act on (explicit, else the face selection);
     /// `None` if there are none.
@@ -1164,6 +1198,33 @@ impl Session {
                         .hint("hull fewer vertices")
                 })
             }
+            // An estimate (the surface's projections in voxels, walls inside
+            // overlapping parts included); the op also counts its real faces
+            // against `max_faces` before making them.
+            Command::Remesh {
+                object, voxel_size, ..
+            } => {
+                let m = mesh(object)?;
+                Some(
+                    Prediction::grow(m, crate::ops::predict_voxel_faces(m, *voxel_size))
+                        .field("voxel_size")
+                        .hint("use a larger voxel_size (half the faces at 1.42 times the size)"),
+                )
+            }
+            Command::SkinMesh {
+                points,
+                edges,
+                radius,
+                radii,
+                even,
+                ..
+            } => Some(
+                Prediction::new_object(crate::ops::predict_skin_faces(
+                    &super::remesh_cmd::skin_params(points, edges, *radius, radii, *even),
+                ))
+                .field("points")
+                .hint("use fewer points and edges"),
+            ),
             Command::Spin {
                 object,
                 faces,
@@ -1276,44 +1337,166 @@ impl Session {
 
     /// Estimated faces after the enabled modifiers of `stack` run on `m`
     /// (see [`stack_faces`]), for an object whose current stack is
-    /// `bound`. A boolean stage counts what `bound` binds its operand to
-    /// (nothing when the binding is refused: that stage passes its input
-    /// through), or, for an operand not bound yet, that object's
-    /// evaluated mesh from the session.
-    fn stack_prediction(
+    /// `bound`. A boolean stage counts what its operand is now
+    /// ([`Session::operand_now`]).
+    pub(super) fn stack_prediction(
         &self,
         m: &Mesh,
         stack: &[crate::modifiers::ModifierEntry],
         bound: &crate::modifiers::ModifierStack,
     ) -> Prediction {
-        use crate::modifiers::Operand;
-        let f = stack_faces(m, stack, &|with| match bound.bound_operand(with) {
-            Some(Operand::Mesh(b)) => Some(super::operands::face_tris(&b)),
-            // A curve deform moves vertices only.
-            Some(Operand::Curve(_)) => Some((0, 0)),
-            Some(Operand::Unavailable(_)) => None,
-            None => self
-                .operand_mesh(with)
-                .map(|b| super::operands::face_tris(&b)),
-        });
+        self.stack_prediction_by(m, stack, bound, &|n| self.objects.iter().position(|o| o.name == n))
+    }
+
+    /// The same; `find` gives an object's index by name.
+    fn stack_prediction_by(
+        &self,
+        m: &Mesh,
+        stack: &[crate::modifiers::ModifierEntry],
+        bound: &crate::modifiers::ModifierStack,
+        find: &dyn Fn(&str) -> Option<usize>,
+    ) -> Prediction {
+        let f = stack_faces(m, stack, &|with| self.operand_now(bound, with, find(with)));
         Prediction::grow(m, f)
             .field("modifier")
             .hint("lower the modifier's segments/count/levels, or disable it")
     }
 
     /// Faces of one object for the session total: its own faces, or the
-    /// predicted size of its evaluated modifier stack.
+    /// predicted size of its evaluated modifier stack; the real size where
+    /// no prediction from the base holds
+    /// ([`needs_face_limit`](crate::modifiers::ModifierStack::needs_face_limit)).
     fn object_total_faces(&self, o: &super::SessionObject) -> u64 {
+        self.object_total_faces_by(o, &|n| self.objects.iter().position(|o| o.name == n))
+    }
+
+    /// The same; `find` gives an object's index by name.
+    fn object_total_faces_by(
+        &self,
+        o: &super::SessionObject,
+        find: &dyn Fn(&str) -> Option<usize>,
+    ) -> u64 {
         if let Some((s, _)) = o.shared() {
             // Stored once, however many copies show it.
             return s.mesh.num_faces() as u64;
         }
         if o.modifiers.is_empty() {
             o.mesh.num_faces() as u64
+        } else if o.modifiers.needs_face_limit() {
+            o.modifiers.faces_at(Self::state_stamp(o), &o.mesh)
         } else {
-            self.stack_prediction(&o.mesh, o.modifiers.entries(), &o.modifiers)
+            self.stack_prediction_by(&o.mesh, o.modifiers.entries(), &o.modifiers, find)
                 .faces
         }
+    }
+
+    /// The live stacks before `cmd`; `None` when there are none and `cmd`
+    /// makes none.
+    pub(super) fn live_before(&self, cmd: &Command) -> Option<Live> {
+        let makes = matches!(
+            cmd,
+            Command::AddModifier { .. }
+                | Command::SetModifier { .. }
+                | Command::SetModifiers { .. }
+                | Command::Restore { .. }
+                | Command::Undo { .. }
+                | Command::Redo { .. }
+        );
+        let mut live = self.objects.iter().filter(|o| o.modifiers.needs_face_limit()).peekable();
+        if !makes && live.peek().is_none() {
+            return None;
+        }
+        let mut before = Live::default();
+        for o in live {
+            before.faces = before.faces.saturating_add(self.object_total_faces(o));
+            before.names.insert(o.name.clone());
+        }
+        before.total = self.total_faces();
+        Some(before)
+    }
+
+    /// A count of the session that starts with the objects `keep` accepts;
+    /// `None` when the running command cannot make live stacks grow.
+    pub(super) fn tally(&self, keep: impl Fn(&super::SessionObject) -> bool) -> Option<Tally> {
+        let before = self.live.as_ref()?;
+        let live = |o: &super::SessionObject| o.modifiers.needs_face_limit();
+        self.objects.iter().any(|o| live(o)).then(|| Tally {
+            limit: self.max_total_faces(),
+            before: (before.total, before.faces),
+            total: self.faces_where(|o| !live(o) && keep(o)),
+            live: 0,
+            seen: vec![false; self.objects.len()],
+        })
+    }
+
+    /// Counts object `i` (once) if its stack is live, evaluating it. True
+    /// when that is over the limit: what live stacks have cached is
+    /// dropped then, and the command must be refused.
+    pub(super) fn count_live(&self, t: &mut Tally, i: usize) -> bool {
+        let o = &self.objects[i];
+        if o.modifiers.needs_face_limit() && !std::mem::replace(&mut t.seen[i], true) {
+            let f = self.object_total_faces(o);
+            t.total = t.total.saturating_add(f);
+            t.live = t.live.saturating_add(f);
+        }
+        let over = t.total > t.limit && t.total > t.before.0 && t.live > t.before.1;
+        if over {
+            for o in self.objects.iter().filter(|o| o.modifiers.needs_face_limit()) {
+                o.modifiers.clear_cache();
+            }
+        }
+        over
+    }
+
+    /// `o` had a live stack before the running command and has none now.
+    pub(super) fn lost_live(&self, o: &super::SessionObject) -> bool {
+        let was = self.live.as_ref().is_some_and(|l| l.names.contains(&o.name));
+        was && !o.modifiers.needs_face_limit()
+    }
+
+    /// After the command and its binding (`stop`: what that found): refused
+    /// if its live stacks grew and took the session over `max_total_faces`,
+    /// or if a stack that is not live any more did, or is over `max_faces`
+    /// itself (the caller rolls it back). Live stacks are evaluated one by
+    /// one, up to the first that goes over. Other growth was checked by
+    /// [`Session::check_budget`], or is only warned about
+    /// ([`Session::total_after_operands`]).
+    pub(super) fn check_live(&self, op: &str, stop: super::operands::Stop) -> Result<(), CommandError> {
+        let refuse = |faces: u64, limit: u64, kind: &str| {
+            let hint = match op {
+                "undo" | "redo" | "restore" => {
+                    format!("live remesh, skin and decimate stages, or what they kept small, would grow back that far: raise max_{}faces with set_limits, then {op} again", if kind == "total" { "total_" } else { "" })
+                }
+                _ if kind == "object" => "only a live remesh, skin or decimate stage kept the rest of the stack below the limit: lower the other modifiers' count/levels first, or disable them".into(),
+                _ => "live remesh, skin and decimate stages would grow that far (counted up to the first object over the limit): use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
+            };
+            Err(CommandError::BudgetExceeded {
+                op: op.into(),
+                estimated_faces: faces,
+                limit,
+                limit_kind: Some(kind.into()),
+                field: None,
+                hint,
+            })
+        };
+        if let Some(f) = stop.left {
+            return refuse(f, self.max_faces(), "object");
+        }
+        let over = stop.over.or_else(|| {
+            let mut t = self.tally(|_| true)?;
+            (0..self.objects.len()).any(|i| self.count_live(&mut t, i)).then_some(t.total)
+        });
+        let limit = self.max_total_faces();
+        if let Some(total) = over {
+            return refuse(total, limit, "total");
+        }
+        if self.objects.iter().any(|o| self.lost_live(o)) {
+            let total = self.total_faces();
+            if total > limit && self.live.as_ref().is_some_and(|b| total > b.total) {
+                return refuse(total, limit, "total");
+            }
+        }
+        Ok(())
     }
 
     /// After a rebind grew the objects that use boolean operands by `grew`
@@ -1338,11 +1521,20 @@ impl Session {
     /// limits); objects with modifiers count with their predicted evaluated
     /// size.
     pub fn total_faces(&self) -> u64 {
+        self.faces_where(|_| true)
+    }
+
+    /// [`Session::total_faces`] of the objects `keep` accepts.
+    fn faces_where(&self, keep: impl Fn(&super::SessionObject) -> bool) -> u64 {
         let mut seen = std::collections::HashSet::new();
+        // (Built once, when the first object asks: not a scan per host.)
+        let index = std::cell::OnceCell::new();
+        let find = |n: &str| index.get_or_init(|| self.name_index()).get(n).copied();
         self.objects
             .iter()
+            .filter(|o| keep(o))
             .filter(|o| o.shared().is_none_or(|(s, _)| seen.insert(Arc::as_ptr(s))))
-            .map(|o| self.object_total_faces(o))
+            .map(|o| self.object_total_faces_by(o, &find))
             .fold(0, u64::saturating_add)
     }
 
@@ -1355,6 +1547,7 @@ impl Session {
             Command::CreatePrimitive { .. }
             | Command::Sweep { .. }
             | Command::Pipe { .. }
+            | Command::SkinMesh { .. }
             | Command::Revolve { .. }
             | Command::Loft { .. }
             | Command::Animal { .. }
@@ -1574,7 +1767,9 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
 /// triangles (crossing cuts). So several cuts grow the estimate by a sum,
 /// not a product. The session's hard limit is the stage check
 /// ([`crate::modifiers::ModifierStack::set_face_limit`]); this estimate
-/// only refuses commands early.
+/// only refuses commands early. A remesh stage is estimated on the base's
+/// surface, without what stages before it add to that: objects with one are
+/// counted by their real faces ([`Session::check_live`]).
 pub(super) fn stack_faces(
     m: &Mesh,
     stack: &[crate::modifiers::ModifierEntry],
@@ -1603,6 +1798,8 @@ pub(super) fn stack_faces(
     let mut surface = f;
     let mut cut_tris = 0u64;
     let mut tris_per_face: Option<f64> = None;
+    // Remesh and skin make quads, whatever the base's faces are.
+    let mut quads = false;
     for e in stack
         .iter()
         .filter(|e| e.enabled && e.kind.validate().is_ok())
@@ -1632,6 +1829,35 @@ pub(super) fn stack_faces(
                     .saturating_add(bt.saturating_mul(2))
                     .saturating_add(seams.saturating_mul(8));
                 cut_tris = cut_tris.saturating_add(bt);
+            }
+            // Its count follows the surface's size, not the input's faces.
+            // Without faces to measure it adds nothing.
+            ModifierKind::Remesh(p) => {
+                if m.num_faces() > 0 {
+                    f = crate::ops::predict_voxel_faces(m, p.voxel_size);
+                    surface = f;
+                    cut_tris = 0;
+                    quads = true;
+                }
+            }
+            // Adds its own faces, whatever the input.
+            ModifierKind::Skin(p) => {
+                let s = crate::ops::predict_skin_faces(p);
+                f = f.saturating_add(s);
+                surface = surface.saturating_add(s);
+                quads = true;
+            }
+            // Triangles, and no more than it was asked for.
+            ModifierKind::Decimate(p) => {
+                let mut tris = scale(f, super::operands::face_tris(pm).1);
+                if quads {
+                    tris = tris.max(f.saturating_mul(2));
+                }
+                let ratio = f64::from(p.ratio.unwrap_or(1.0));
+                f = ((tris as f64 * ratio).ceil() as u64)
+                    .min(p.triangles.map_or(u64::MAX, u64::from));
+                surface = f;
+                quads = false;
             }
             k => {
                 if let Some(p) = k.predict_faces(pm) {

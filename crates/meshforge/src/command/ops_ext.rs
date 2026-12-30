@@ -266,6 +266,7 @@ impl Session {
     /// indices) at session materials made from the file's materials, and
     /// keeps the images their texture maps use (`file_images` caches the
     /// file image -> session image name mapping across objects).
+    #[inline(never)]
     pub(super) fn adopt_file_materials(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -328,6 +329,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn export(
         &self,
         op: &str,
@@ -734,6 +736,7 @@ impl Session {
 
     /// `export_stl`: one binary STL of the objects (default all).
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn export_stl(
         &self,
         op: &str,
@@ -932,6 +935,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn inset(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1003,6 +1007,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn displace(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1098,6 +1103,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn set_material(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1202,6 +1208,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn duplicate(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1272,6 +1279,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn join(
         &mut self,
         tx: &mut Vec<Saved>,

@@ -737,6 +737,7 @@ impl Session {
         }))
     }
 
+    #[inline(never)]
     pub(super) fn cloth_simulate(
         &mut self,
         tx: &mut Vec<Saved>,

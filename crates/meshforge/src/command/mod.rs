@@ -78,6 +78,7 @@ mod scatter_cmd;
 mod scene_cmd;
 mod select;
 mod shapes;
+mod remesh_cmd;
 mod sweep_cmd;
 mod tags;
 mod weights_cmd;
@@ -121,6 +122,10 @@ mod tests_hair_cards;
 mod tests_hair_fur;
 #[cfg(test)]
 mod tests_edit_b;
+#[cfg(test)]
+mod tests_live;
+#[cfg(test)]
+mod tests_remesh;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -318,14 +323,23 @@ pub struct SessionObject {
 /// changed. Always equal under `==`, so it never changes how objects
 /// compare.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Gen(pub(crate) u64);
+pub(crate) struct Gen {
+    pub(crate) now: u64,
+    /// For the plain copy that stands in for a linked object while a command
+    /// runs: the linked object's stamp (0 for any other). Bindings made
+    /// from that object hold for its copy.
+    pub(crate) linked: u64,
+}
 
 impl Gen {
     /// A value no object has had (never 0).
     pub(crate) fn fresh() -> Gen {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Gen(NEXT.fetch_add(1, Ordering::Relaxed))
+        Gen {
+            now: NEXT.fetch_add(1, Ordering::Relaxed),
+            linked: 0,
+        }
     }
 }
 
@@ -462,6 +476,40 @@ struct UndoEntry {
     commands: usize,
 }
 
+impl UndoEntry {
+    /// The whole objects the step holds, in a fixed order.
+    fn objects_mut(&mut self) -> impl Iterator<Item = &mut Arc<SessionObject>> {
+        self.items.iter_mut().flat_map(|i| match i {
+            Saved::Object { state: Some(o), .. } => std::slice::from_mut(o),
+            Saved::Scene { objects, .. } => objects.as_mut_slice(),
+            _ => Default::default(),
+        })
+    }
+}
+
+/// `o`, if a checkpoint, an undo step or the session holds it as well. (Of
+/// one held in a single place there is nothing to keep, and one more
+/// reference would make every edit copy it.)
+fn if_shared(o: &Arc<SessionObject>) -> Option<Arc<SessionObject>> {
+    (Arc::strong_count(o) > 1).then(|| o.clone())
+}
+
+/// The pictures commands painted, by what they were painted from, for
+/// sessions that paint the same ones ([`Session::share_pictures`]). The
+/// sessions and this share the bytes. It holds up to 16 MB until it and all
+/// sessions that share it are dropped; what no longer fits is painted again.
+#[cfg(feature = "texgen")]
+#[derive(Clone, Debug, Default)]
+pub struct Pictures(std::sync::Arc<std::sync::Mutex<Vec<(String, Painted)>>>);
+
+/// Most bytes that [`Pictures`] keeps, keys included.
+#[cfg(feature = "texgen")]
+const MAX_PICTURES: usize = 16 << 20;
+
+/// Maps: name, width, height, PNG.
+#[cfg(feature = "texgen")]
+type Painted = Vec<(&'static str, u32, u32, std::sync::Arc<[u8]>)>;
+
 /// A modelling session: named objects and skeletons, per-object selections,
 /// and a bounded undo/redo history.
 #[derive(Debug, Default)]
@@ -481,6 +529,15 @@ pub struct Session {
     left_out: Vec<String>,
     /// [`Session::total_faces`] before the running command.
     faces_before: u64,
+    /// The live stacks before the running command
+    /// ([`Session::live_before`]): what the checks of their growth compare
+    /// with. `None` outside a command and while one is taken back, and then
+    /// none of these checks can run.
+    live: Option<budget::Live>,
+    /// The objects before the running command, where they are shared
+    /// ([`if_shared`]), and each one's
+    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp).
+    shared: Vec<(Option<Arc<SessionObject>>, u64)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -490,6 +547,9 @@ pub struct Session {
     /// Texture images from `load_image` and imports, by name (not part of
     /// the undo history).
     images: Vec<texture_cmd::SessionImage>,
+    /// Where pictures that commands paint are kept ([`Session::share_pictures`]).
+    #[cfg(feature = "texgen")]
+    painted: Option<Pictures>,
     /// Named checkpoints, oldest first.
     checkpoints: Vec<checkpoints::Checkpoint>,
     /// Actions (keyframed clips), in creation order.
@@ -1101,13 +1161,46 @@ impl Session {
     ///   that comes to lie on two borders on one of them at most;
     /// * `cloth_simulate` with `self_collision` takes any number of near pairs,
     ///   and the memory for them.
+    /// * a boolean modifier added again is measured against the limits by its
+    ///   operand as it was when the modifier was removed.
     ///
-    /// Of the two for imports 0.6.0 had only the second: its import was flat,
-    /// and every node with a mesh kept its name. With both on, 0.6.0's rules
-    /// hold.
+    /// Of these only the second and the last three hold by 0.6.0's rules: its
+    /// import was flat, and every node with a mesh kept its name. With both
+    /// on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_070(&mut self, on: bool) {
         self.replay_070 = on;
+    }
+
+    /// Pictures that `asset`, `vehicle` and `generate_texture` paint are
+    /// taken from `from` when a session that shares it has painted the same
+    /// one, and kept there. (Of `generate_texture` only a `preset` that is not
+    /// `triplanar`.) Every result stays the same; only the time to paint them
+    /// again is saved.
+    #[cfg(feature = "texgen")]
+    pub fn share_pictures(&mut self, from: &Pictures) {
+        self.painted = Some(from.clone());
+    }
+
+    /// What `paint` makes, or made before for the same `key`.
+    #[cfg(feature = "texgen")]
+    fn painted<E>(&self, key: impl FnOnce() -> String, paint: impl FnOnce() -> Result<Painted, E>) -> Result<Painted, E> {
+        let Some(Pictures(all)) = &self.painted else {
+            return paint();
+        };
+        let key = key();
+        let lock = || all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(p) = lock().iter().find(|p| p.0 == key) {
+            return Ok(p.1.clone());
+        }
+        let made = paint()?;
+        let mut all = lock();
+        all.push((key, made.clone()));
+        let bytes: usize = all.iter().map(|(k, p)| k.len() + p.iter().map(|p| p.3.len()).sum::<usize>()).sum();
+        if bytes > MAX_PICTURES {
+            all.pop();
+        }
+        Ok(made)
     }
 
     /// Whether commands run by the rules 0.7.0 still had
@@ -1312,6 +1405,17 @@ impl Session {
 
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
+        self.live = self.live_before(&cmd);
+        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp());
+        self.shared.clear();
+        self.shared.extend(self.objects.iter().map(kept));
+        let r = self.apply_live(cmd);
+        self.live = None;
+        self.shared.clear();
+        r
+    }
+
+    fn apply_live(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         if !self.in_json {
             self.rebound.clear();
         }
@@ -1329,6 +1433,8 @@ impl Session {
                 self.check_hair_operands(&cmd)?;
                 self.moves.clear();
                 self.left_out.clear();
+                // Not in the undo history, so kept here.
+                let (opts, images) = (self.opts, self.images.clone());
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
@@ -1367,6 +1473,11 @@ impl Session {
                         }
                     }
                     r.warnings.extend(b.warnings);
+                    // Before anything else reads every evaluated stack.
+                    self.check_live(op, b.stop)?;
+                    if self.live.is_some() && r.limits.is_some() {
+                        r.limits = Some(self.limits());
+                    }
                     r.warnings.extend(self.total_after_operands(grew));
                     // Objects changed only through an operand are checked
                     // too (their boolean stage read a new mesh); a stage
@@ -1396,12 +1507,13 @@ impl Session {
                         r
                     }
                     Err(e) => {
+                        self.opts = opts;
+                        self.images = images;
                         for item in tx.into_iter().rev() {
                             self.swap(item);
                         }
                         self.restore_lifted(lifted);
-                        self.bind_operands();
-                        self.rebound.truncate(mark);
+                        self.derive_afresh(mark);
                         return Err(e);
                     }
                 }
@@ -1605,6 +1717,9 @@ impl Session {
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
             Saved::Rename { from, to, .. } => {
                 let i = self.find(&to).expect("history is linear: object exists");
+                if let Some(l) = &mut self.live {
+                    l.renamed(&to, &from);
+                }
                 let copied = self.rename_at(i, &from);
                 Saved::Rename {
                     from: to,
@@ -1680,6 +1795,73 @@ impl Session {
         }
     }
 
+    /// The end of taking a refused command back, when all it changed has
+    /// been put back as it was. An object that was shared with a checkpoint
+    /// is that one again and no copy of it, as `restore` makes no step when
+    /// it finds the same objects. What the stacks derive from that (stage
+    /// limits and operands) is made again from nothing but the state now.
+    ///
+    /// This cannot fail or refuse: binding has no error, and each check
+    /// that can stop it, or keep a limit, compares with `self.live`, which
+    /// is gone. `mark`: [`Session::rebound`]'s length before the command.
+    fn derive_afresh(&mut self, mark: usize) {
+        self.live = None;
+        for (o, (was, stamp)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
+            if let Some(was) = was {
+                *o = was;
+            }
+            // Bound since: again. (Not the others: reading every operand of
+            // a large scene again would make each refusal slow.)
+            if o.modifiers.bind_stamp() != stamp {
+                o.modifiers.set_bind_stamp(0);
+            }
+        }
+        self.bind_operands();
+        self.rebound.truncate(mark);
+    }
+
+    /// Moves the newest step of one history to the other by swapping its
+    /// items with the session's; returns the names it touched. Nothing here
+    /// checks a limit or can fail, so the same step the other way (it is
+    /// the newest there now) always takes it back.
+    fn swap_step(&mut self, undo: bool) -> Vec<String> {
+        let e = if undo { self.undo.pop_back() } else { self.redo.pop() };
+        let mut e = e.expect("the caller counted the steps");
+        self.history_bytes -= e.bytes;
+        // Items are stored in the order they were recorded. Undo swaps
+        // them back newest first; redo replays them oldest first (this
+        // matters for a batch step, where later commands depend on
+        // earlier ones).
+        if undo {
+            e.items.reverse();
+        }
+        let mut names = Vec::new();
+        let mut back = Vec::with_capacity(e.items.len());
+        for item in e.items {
+            names.extend(self.saved_names(&item));
+            back.push(self.swap(item));
+        }
+        if undo {
+            back.reverse();
+        }
+        e.items = back;
+        e.bytes = e.items.iter().map(saved_bytes).sum();
+        self.history_bytes += e.bytes;
+        if undo {
+            self.redo.push(e);
+        } else {
+            self.undo.push_back(e);
+        }
+        names
+    }
+
+    /// The newest `n` steps to undo (or redo), newest first.
+    fn newest(&mut self, undo: bool, n: usize) -> impl Iterator<Item = &mut UndoEntry> {
+        let (undone, redone) = if undo { (n, 0) } else { (0, n) };
+        let undo = self.undo.iter_mut().rev().take(undone);
+        undo.chain(self.redo.iter_mut().rev().take(redone))
+    }
+
     fn push_undo(&mut self, label: String, items: Vec<Saved>) {
         let bytes = items.iter().map(saved_bytes).sum();
         for e in self.redo.drain(..) {
@@ -1737,12 +1919,11 @@ impl Session {
         }
     }
 
+    /// Limits are not part of the history, so a step can bring live stages
+    /// back over lower ones: it is refused then, and changes nothing.
     fn undo_redo(&mut self, undo: bool, steps: Option<u32>) -> Result<CommandResult, CommandError> {
         let action = if undo { "undo" } else { "redo" };
-        // Inside a batch, undo/redo closes the batch's step.
-        if self.batch_step.is_some() {
-            self.batch_step = Some(false);
-        }
+        let mark = self.rebound.len();
         let steps = steps.unwrap_or(1);
         if steps == 0 {
             return Err(CommandError::invalid("steps", "must be >= 1"));
@@ -1759,53 +1940,35 @@ impl Session {
                 CommandError::NothingToRedo
             });
         }
+        // Inside a batch, undo/redo closes the batch's step.
+        let batch_step = self.batch_step;
+        if self.batch_step.is_some() {
+            self.batch_step = Some(false);
+        }
         let mut res = CommandResult {
             op: action.into(),
             ..Default::default()
         };
+        // For taking the steps back: how the history was, objects it shares
+        // with checkpoints included (a swapped object can be changed by the
+        // next step, on a copy then).
+        let n = (steps as usize).min(available);
+        let history_bytes = self.history_bytes;
+        let mut bytes = Vec::new();
+        let stored: Vec<_> = self.newest(undo, n).flat_map(UndoEntry::objects_mut).map(|o| if_shared(o)).collect();
         for _ in 0..steps.min(available as u32) {
-            let e = if undo {
-                self.undo.pop_back()
-            } else {
-                self.redo.pop()
-            }
-            .expect("checked");
-            self.history_bytes -= e.bytes;
-            let mut back = Vec::with_capacity(e.items.len());
-            let label = Self::step_label(&e);
-            // Items are stored in the order they were recorded. Undo swaps
-            // them back newest first; redo replays them oldest first (this
-            // matters for a batch step, where later commands depend on
-            // earlier ones).
-            let mut items = e.items;
-            if undo {
-                items.reverse();
-            }
-            for item in items {
-                let names = self.saved_names(&item);
-                back.push(self.swap(item));
-                for n in names {
-                    if !res.changed_objects.contains(&n) {
-                        res.changed_objects.push(n);
-                    }
+            let e = if undo { self.undo.back() } else { self.redo.last() };
+            let e = e.expect("checked");
+            bytes.push(e.bytes);
+            let label = Self::step_label(e);
+            for n in self.swap_step(undo) {
+                if !res.changed_objects.contains(&n) {
+                    res.changed_objects.push(n);
                 }
             }
             if undo {
-                back.reverse();
-            }
-            let bytes = back.iter().map(saved_bytes).sum();
-            self.history_bytes += bytes;
-            let entry = UndoEntry {
-                label: e.label,
-                items: back,
-                bytes,
-                commands: e.commands,
-            };
-            if undo {
-                self.redo.push(entry);
                 res.reverted.push(label);
             } else {
-                self.undo.push_back(entry);
                 res.reapplied.push(label);
             }
         }
@@ -1818,6 +1981,24 @@ impl Session {
             if !res.changed_objects.contains(&n) {
                 res.changed_objects.push(n);
             }
+        }
+        if let Err(e) = self.check_live(action, b.stop) {
+            self.live = None;
+            for b in bytes.into_iter().rev() {
+                self.swap_step(!undo);
+                // (Counted anew, it depends on what is shared now.)
+                let e = if undo { self.undo.back_mut() } else { self.redo.last_mut() };
+                e.expect("just put back").bytes = b;
+            }
+            for (o, was) in self.newest(undo, n).flat_map(UndoEntry::objects_mut).zip(stored) {
+                if let Some(was) = was {
+                    *o = was;
+                }
+            }
+            self.history_bytes = history_bytes;
+            self.batch_step = batch_step;
+            self.derive_afresh(mark);
+            return Err(e);
         }
         res.warnings.extend(self.total_after_operands(b.grew));
         // Operands refused for size are reported again (the restored
@@ -1948,6 +2129,7 @@ impl Session {
     /// `set_visibility`: hides the object from export or shows it again.
     /// Nothing else changes (not its stamp: hosts that use it as a boolean
     /// operand read the same mesh).
+    #[inline(never)]
     fn set_visibility(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -2004,6 +2186,7 @@ impl Session {
     /// Checkpoints keep the name the object had when they were made (a
     /// `restore` brings that name back), and older undo steps are reached
     /// only after this rename is undone.
+    #[inline(never)]
     fn rename_object(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -2204,6 +2387,7 @@ impl Session {
     }
 
     // Share the bookkeeping across the many per-operation closure types.
+    #[inline(never)]
     fn finish_edit(
         &mut self,
         op: &str,
@@ -2357,11 +2541,16 @@ impl Session {
         ))
     }
 
+    #[inline(never)]
     fn modifier_result(&mut self, op: &str, idx: usize) -> CommandResult {
         // A new or changed boolean entry reads its operand now; objects
         // that use this one as an operand change with it.
         let users = self.bind_operands();
-        let total = self.total_after_operands(users.grew);
+        // (The total reads every live stack: not when they are too large.)
+        let total = match self.check_live(op, users.stop) {
+            Ok(()) => self.total_after_operands(users.grew),
+            Err(_) => None,
+        };
         let o = &self.objects[idx];
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![o.name.clone()];
@@ -2386,6 +2575,7 @@ impl Session {
     }
 
     /// Resolves `bevel`'s target to edges or vertices.
+    #[inline(never)]
     fn bevel_target(
         &self,
         idx: usize,
@@ -2525,6 +2715,7 @@ impl Session {
 
     /// One edge per quad ring that `sel`'s edges lie on (rings are
     /// disjoint), plus notes when that is none.
+    #[inline(never)]
     pub(crate) fn loop_cut_rings(
         &self,
         idx: usize,
@@ -2564,6 +2755,7 @@ impl Session {
     }
 
     /// `tag` (`on`) / `untag`.
+    #[inline(never)]
     fn tag(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -2608,6 +2800,11 @@ impl Session {
 
     // ----- dispatch -------------------------------------------------------
 
+    /// An arm of 7 or more lines is a method of its own, `#[inline(never)] fn
+    /// op_<name>(&mut self, op, tx, cmd)`, and longer methods an arm calls are
+    /// `#[inline(never)]` too: as one function this was half a megabyte in a
+    /// browser build, which engines compile slowly
+    /// (`scripts/wasm-functions.mjs`).
     fn dispatch(
         &mut self,
         cmd: Command,
@@ -2615,205 +2812,8 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let op = cmd.op_name();
         match cmd {
-            Command::CreatePrimitive {
-                kind,
-                name,
-                size,
-                radius,
-                minor_radius,
-                height,
-                segments,
-                rings,
-                capped,
-                nx,
-                ny,
-                size_x,
-                size_y,
-                center,
-                subdivisions,
-                fill,
-            } => {
-                let given = [
-                    ("size", size.is_some()),
-                    ("radius", radius.is_some()),
-                    ("minor_radius", minor_radius.is_some()),
-                    ("height", height.is_some()),
-                    ("segments", segments.is_some()),
-                    ("rings", rings.is_some()),
-                    ("capped", capped.is_some()),
-                    ("nx", nx.is_some()),
-                    ("ny", ny.is_some()),
-                    ("size_x", size_x.is_some()),
-                    ("size_y", size_y.is_some()),
-                    ("subdivisions", subdivisions.is_some()),
-                    ("fill", fill.is_some()),
-                ];
-                let allowed: &[&str] = match kind {
-                    PrimitiveKind::Cube => &["size"],
-                    PrimitiveKind::Grid => &["nx", "ny", "size_x", "size_y"],
-                    PrimitiveKind::UvSphere => &["radius", "segments", "rings"],
-                    PrimitiveKind::Cylinder | PrimitiveKind::Cone => {
-                        &["radius", "height", "segments", "capped"]
-                    }
-                    PrimitiveKind::Torus => &["radius", "minor_radius", "segments", "rings"],
-                    PrimitiveKind::Capsule => &["radius", "height", "segments", "rings"],
-                    PrimitiveKind::IcoSphere => &["radius", "subdivisions"],
-                    PrimitiveKind::Circle => &["radius", "segments", "fill"],
-                };
-                if let Some((k, _)) = given.iter().find(|(k, g)| *g && !allowed.contains(k)) {
-                    return Err(CommandError::invalid(
-                        k,
-                        format!(
-                            "{} does not take {k}; it takes {}",
-                            kind.as_str(),
-                            allowed.join(", ")
-                        ),
-                    ));
-                }
-                let mut mesh = match kind {
-                    PrimitiveKind::Cube => match size {
-                        Some(ScaleArg::PerAxis(s)) => {
-                            let s = finite3("size", s)?;
-                            for (i, &x) in s.iter().enumerate() {
-                                if x <= 0.0 {
-                                    return Err(CommandError::invalid_with(
-                                        "size",
-                                        format!("size[{i}] must be > 0, got {x}"),
-                                        "> 0 on every axis",
-                                        "size is the box's [x, y, z] extent; every axis must be positive",
-                                    ));
-                                }
-                            }
-                            let mut m = Mesh::cube(1.0);
-                            for p in m.positions_mut() {
-                                *p = [p[0] * s[0], p[1] * s[1], p[2] * s[2]];
-                            }
-                            m
-                        }
-                        Some(ScaleArg::Uniform(s)) => Mesh::cube(positive("size", Some(s), 1.0)?),
-                        None => Mesh::cube(1.0),
-                    },
-                    PrimitiveKind::Grid => Mesh::grid(
-                        in_range("nx", nx, 1, 1, MAX_GRID)?,
-                        in_range("ny", ny, 1, 1, MAX_GRID)?,
-                        positive("size_x", size_x, 1.0)?,
-                        positive("size_y", size_y, 1.0)?,
-                    ),
-                    PrimitiveKind::UvSphere => Mesh::uv_sphere(
-                        positive("radius", radius, 0.5)?,
-                        in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
-                        in_range("rings", rings, DEF_SPHERE_RINGS, 2, MAX_SEGMENTS)?,
-                    ),
-                    PrimitiveKind::Cylinder => Mesh::cylinder(
-                        positive("radius", radius, 0.5)?,
-                        positive("height", height, 1.0)?,
-                        in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
-                        capped.unwrap_or(true),
-                    ),
-                    PrimitiveKind::Cone => Mesh::cone(
-                        positive("radius", radius, 0.5)?,
-                        positive("height", height, 1.0)?,
-                        in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
-                        capped.unwrap_or(true),
-                    ),
-                    PrimitiveKind::Torus => {
-                        let r = positive("radius", radius, 0.5)?;
-                        let mr = positive("minor_radius", minor_radius, 0.15)?;
-                        if mr >= r {
-                            return Err(CommandError::invalid_with(
-                                "minor_radius",
-                                format!("must be below radius ({r}), got {mr}"),
-                                format!("0 < minor_radius < {r}"),
-                                "the tube would pass through the centre and intersect itself; lower minor_radius or raise radius",
-                            ));
-                        }
-                        Mesh::torus(
-                            r,
-                            mr,
-                            in_range("segments", segments, DEF_TORUS_SEGMENTS, 3, MAX_SEGMENTS)?,
-                            in_range("rings", rings, DEF_TORUS_RINGS, 3, MAX_SEGMENTS)?,
-                        )
-                    }
-                    PrimitiveKind::Capsule => {
-                        let r = positive("radius", radius, 0.25)?;
-                        let h = positive("height", height, 1.0)?;
-                        if h < 2.0 * r {
-                            return Err(CommandError::invalid_with(
-                                "height",
-                                format!("must be at least 2 x radius ({}), got {h}", 2.0 * r),
-                                format!(">= {}", 2.0 * r),
-                                "height is the full length, tip to tip, including both rounded ends",
-                            ));
-                        }
-                        Mesh::capsule(
-                            r,
-                            h,
-                            in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
-                            in_range("rings", rings, DEF_CAPSULE_RINGS, 1, MAX_SEGMENTS)?,
-                        )
-                    }
-                    PrimitiveKind::IcoSphere => Mesh::ico_sphere(
-                        positive("radius", radius, 0.5)?,
-                        in_range(
-                            "subdivisions",
-                            subdivisions,
-                            budget::DEF_ICO_SUBDIVISIONS,
-                            1,
-                            10,
-                        )?,
-                    ),
-                    PrimitiveKind::Circle => Mesh::circle(
-                        positive("radius", radius, 0.5)?,
-                        in_range(
-                            "segments",
-                            segments,
-                            budget::DEF_CIRCLE_VERTICES,
-                            3,
-                            MAX_SEGMENTS,
-                        )?,
-                        fill.unwrap_or_default() == CircleFill::TriangleFan,
-                    ),
-                };
-                if let Some(c) = center {
-                    let c = finite3("center", c)?;
-                    for p in mesh.positions_mut() {
-                        *p = add(*p, c);
-                    }
-                }
-                tags::tag_primitive(&mut mesh, kind);
-                let name = match name {
-                    Some(n) => {
-                        self.check_new_name(&n)?;
-                        n
-                    }
-                    None => self.unique_name(kind.as_str()),
-                };
-                self.insert_object(tx, name.clone(), mesh, None);
-                let new = self.objects.len() - 1;
-                self.obj_mut(new).uv0_generated = true;
-                let mut res = self.base_result(op, new);
-                // The positional tags every primitive gets are documented,
-                // not listed: replies stay short.
-                res.created_objects = vec![name.clone()];
-                res.changed_objects = vec![name];
-                Ok(res)
-            }
-            Command::DeleteObject { object } => {
-                self.require(&object)?;
-                self.save_object(tx, &object);
-                let i = self.require(&object)?;
-                let gone = self.objects.remove(i);
-                let mut res = CommandResult {
-                    op: op.into(),
-                    object: Some(object.clone()),
-                    warnings: [self.operand_users(&object), self.constraint_users(&object)].concat(),
-                    deleted_objects: vec![object.clone()],
-                    changed_objects: vec![object],
-                    ..Default::default()
-                };
-                self.delete_animal(tx, &gone, &mut res);
-                Ok(res)
-            }
+            cmd @ Command::CreatePrimitive { .. } => self.op_create_primitive(op, tx, cmd),
+            cmd @ Command::DeleteObject { .. } => self.op_delete_object(op, tx, cmd),
             Command::Parent { objects, to, keep_world } => {
                 self.set_parent(tx, op, objects, Some(to), keep_world.unwrap_or(true))
             }
@@ -2846,138 +2846,15 @@ impl Session {
             Command::SetVisibility { object, hidden } => {
                 self.set_visibility(tx, op, object, hidden)
             }
-            Command::Extrude {
-                object,
-                faces,
-                distance,
-            } => {
-                let idx = self.require(&object)?;
-                let faces = self.resolve_faces(idx, faces)?;
-                if !distance.is_finite() {
-                    return Err(CommandError::invalid("distance", "must be a finite number"));
-                }
-                if !in_coord_range(distance) {
-                    return Err(CommandError::invalid_with(
-                        "distance",
-                        format!("{distance} is outside ±1e9"),
-                        "-1e9..=1e9",
-                        COORD_HINT,
-                    ));
-                }
-                if budget::region_border_edges(&self.objects[idx].mesh, &faces) == 0 {
-                    let mut res = self.base_result(op, idx);
-                    res.warnings.push(
-                        "extrude: selection covers the whole closed surface; nothing to extrude. Did you mean inset or scale?".into(),
-                    );
-                    return Ok(res);
-                }
-                let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
-                let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Extrude, |m| {
-                    edit_ops::extrude(m, &fs, distance)
-                })?;
-                if distance == 0.0 {
-                    res.warnings.push(
-                        "extrude: distance is 0, so the new side faces have zero area until the caps move; transform the selected caps next, or use inset".into(),
-                    );
-                }
-                Ok(res)
-            }
+            cmd @ Command::Extrude { .. } => self.op_extrude(op, tx, cmd),
             Command::Subdivide { object, levels } => {
                 let idx = self.require(&object)?;
                 let levels = in_range("levels", levels, 1, 1, 4)?;
                 self.run_edit(tx, op, idx, |m| edit_ops::subdivide(m, levels))
             }
-            Command::Mirror {
-                object,
-                axis,
-                merge_distance,
-            } => {
-                let idx = self.require(&object)?;
-                let d = merge_distance.unwrap_or(1e-4);
-                if !d.is_finite() || d < 0.0 {
-                    return Err(CommandError::invalid("merge_distance", "must be >= 0"));
-                }
-                self.run_edit_tagged(tx, op, idx, tags::TagRule::Mirror(axis), |m| {
-                    edit_ops::mirror(m, axis, d)
-                })
-            }
-            Command::MergeByDistance {
-                object,
-                distance,
-                vertices,
-            } => {
-                let idx = self.require(&object)?;
-                let distance = positive("distance", Some(distance), 0.0)?;
-                let o = &self.objects[idx];
-                let vs: Option<Vec<VertId>> = match vertices {
-                    Some(ids) => {
-                        select::check_vertices(&o.mesh, &o.name, &ids)?;
-                        Some(ids.into_iter().map(VertId::new).collect())
-                    }
-                    None if !o.selection.is_empty() => Some(
-                        o.selection
-                            .vertex_ids(&o.mesh)
-                            .into_iter()
-                            .map(VertId::new)
-                            .collect(),
-                    ),
-                    None => None,
-                };
-                self.run_edit(tx, op, idx, |m| {
-                    edit_ops::merge_by_distance(m, distance, vs.as_deref())
-                })
-            }
-            Command::LoopCut {
-                object,
-                edge,
-                select,
-                cuts,
-            } => {
-                let idx = self.require(&object)?;
-                let cuts = in_range("cuts", cuts, 1, 1, 64)?;
-                let edge = match (edge, select) {
-                    (Some(e), None) => e,
-                    (None, Some(sel)) => {
-                        let (reps, warnings) = self.loop_cut_rings(idx, &sel)?;
-                        if reps.is_empty() {
-                            let mut res = self.base_result(op, idx);
-                            res.warnings = warnings;
-                            return Ok(res);
-                        }
-                        let mut res = self.run_edit(tx, op, idx, |m| {
-                            for &e in &reps {
-                                crate::ops::loop_cut(m, e, cuts, 0.5)
-                                    .map_err(|e| edit_ops::failed("loop_cut", e))?;
-                            }
-                            Ok(Default::default())
-                        })?;
-                        res.warnings.extend(warnings);
-                        return Ok(res);
-                    }
-                    (e, _) => {
-                        return Err(CommandError::invalid_with(
-                            "edge",
-                            if e.is_some() {
-                                "give edge or select, not both"
-                            } else {
-                                "give edge (two vertex ids) or select (edges by rule)"
-                            },
-                            "edge or select",
-                            "e.g. \"select\":{\"edges\":\"vertical\"} cuts across every vertical edge's ring",
-                        ))
-                    }
-                };
-                let o = &self.objects[idx];
-                select::check_vertices(&o.mesh, &o.name, &edge)?;
-                let h = o
-                    .mesh
-                    .find_halfedge(VertId::new(edge[0]), VertId::new(edge[1]))
-                    .ok_or_else(|| CommandError::EdgeNotFound {
-                        object: o.name.clone(),
-                        edge,
-                    })?;
-                self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
-            }
+            cmd @ Command::Mirror { .. } => self.op_mirror(op, tx, cmd),
+            cmd @ Command::MergeByDistance { .. } => self.op_merge_by_distance(op, tx, cmd),
+            cmd @ Command::LoopCut { .. } => self.op_loop_cut(op, tx, cmd),
             c @ (Command::Sweep { .. } | Command::Pipe { .. }) => self.sweep_cmd(tx, op, c),
             c @ (Command::HairGenerate { .. } | Command::HairInterpolate { .. }) => {
                 self.hair_cmd(tx, op, c)
@@ -3095,32 +2972,7 @@ impl Session {
                 faces,
                 target,
             ),
-            Command::Revolve {
-                mut profile,
-                name,
-                segments,
-                angle_deg,
-                axis,
-                mut closed,
-                caps,
-                mut sharp,
-                center,
-            } => {
-                let repeat = shapes::close_repeated_start(&mut profile, &mut closed, &mut sharp);
-                let opts = shapes::revolve_options(
-                    segments,
-                    angle_deg,
-                    axis,
-                    closed,
-                    caps,
-                    sharp.as_deref(),
-                );
-                let mut r = self.revolve_cmd(tx, op, &profile, name, opts, center)?;
-                if let Some(w) = repeat {
-                    r.warnings.push(w.into());
-                }
-                Ok(r)
-            }
+            cmd @ Command::Revolve { .. } => self.op_revolve(op, tx, cmd),
             Command::Loft {
                 sections,
                 name,
@@ -3133,104 +2985,12 @@ impl Session {
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
-            Command::Boolean { object, with, mode } => {
-                // The face budget was checked in `predict` before dispatch;
-                // the op also enforces it strictly, stopping the intersection pass
-                // as soon as it is exceeded.
-                let idx = self.require(&object)?;
-                let widx = self.require(&with)?;
-                let mut other = self.objects[widx].mesh.clone();
-                crate::ops::boolean::cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
-                tags::mark_cutter(&mut other, mode);
-                let other_generated = self.objects[widx].uv0_generated;
-                let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
-                let res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
-                    edit_ops::boolean(m, &other, mode, limit)
-                })?;
-                // The result carries the operand's UVs too.
-                self.obj_mut(idx).uv0_generated &= other_generated;
-                Ok(res)
-            }
-            Command::DeleteFaces {
-                object,
-                faces,
-                keep_isolated_vertices,
-            } => {
-                let idx = self.require(&object)?;
-                let faces = self.resolve_faces(idx, faces)?;
-                self.run_edit(tx, op, idx, |m| {
-                    for f in faces {
-                        m.delete_face(FaceId::new(f), !keep_isolated_vertices)
-                            .map_err(|e| edit_ops::failed("delete_faces", e))?;
-                    }
-                    Ok(Default::default())
-                })
-            }
+            cmd @ Command::Boolean { .. } => self.op_boolean(op, tx, cmd),
+            cmd @ Command::DeleteFaces { .. } => self.op_delete_faces(op, tx, cmd),
             #[cfg(not(feature = "decimate"))]
             Command::Decimate { .. } => Err(CommandError::unsupported("decimate", "decimate")),
             #[cfg(feature = "decimate")]
-            Command::Decimate {
-                object,
-                ratio,
-                triangles,
-                error,
-                lock_vertices,
-                lock_selection,
-                feature_angle,
-                lock_boundary,
-                keep_shells,
-                preserve_seams,
-            } => {
-                use crate::ops::{DecimateOptions, DecimateTarget};
-                let idx = self.require(&object)?;
-                let target = match (ratio, triangles, error) {
-                    (Some(r), None, None) => {
-                        if !(r > 0.0 && r <= 1.0) {
-                            return Err(CommandError::invalid("ratio", "must be in (0, 1]"));
-                        }
-                        DecimateTarget::Ratio(r)
-                    }
-                    (None, Some(t), None) => DecimateTarget::Triangles(t as usize),
-                    (None, None, Some(e)) => {
-                        if !(e.is_finite() && e >= 0.0) {
-                            return Err(CommandError::invalid("error", "must be >= 0"));
-                        }
-                        DecimateTarget::Error(e)
-                    }
-                    _ => {
-                        return Err(CommandError::invalid(
-                            "ratio",
-                            "give exactly one of ratio, triangles, error",
-                        ))
-                    }
-                };
-                if let Some(a) = feature_angle {
-                    if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
-                        return Err(CommandError::invalid(
-                            "feature_angle",
-                            "must be in [0, 180]",
-                        ));
-                    }
-                }
-                let o = &self.objects[idx];
-                let mut locked: Vec<VertId> = Vec::new();
-                if let Some(ids) = lock_vertices {
-                    select::check_vertices(&o.mesh, &o.name, &ids)?;
-                    locked.extend(ids.into_iter().map(VertId::new));
-                }
-                if lock_selection {
-                    locked.extend(o.selection.vertex_ids(&o.mesh).into_iter().map(VertId::new));
-                }
-                let opts = DecimateOptions {
-                    locked_vertices: locked,
-                    feature_angle_deg: feature_angle,
-                    lock_boundary,
-                    keep_shells,
-                    preserve_seams: preserve_seams.unwrap_or(true),
-                    ..Default::default()
-                };
-                self.run_edit(tx, op, idx, |m| edit_ops::decimate(m, target, &opts))
-            }
+            cmd @ Command::Decimate { .. } => self.op_decimate(op, tx, cmd),
             Command::Transform {
                 object,
                 target,
@@ -3254,265 +3014,11 @@ impl Session {
                 pivot,
                 proportional,
             ),
-            Command::Bevel {
-                object,
-                edges,
-                faces,
-                vertices,
-                select,
-                affect,
-                width,
-                width_mode,
-                segments,
-                profile,
-                clamp,
-                harden_normals,
-            } => {
-                let idx = self.require(&object)?;
-                let segments =
-                    in_range("segments", segments, 1, 1, crate::ops::MAX_BEVEL_SEGMENTS)?;
-                if !(0.0..=crate::ops::MAX_BEVEL_WIDTH).contains(&width) {
-                    return Err(CommandError::invalid_with(
-                        "width",
-                        format!("must be a finite number in 0..=1000000, got {width}"),
-                        "0..=1000000",
-                        BEVEL_WIDTH_HINT,
-                    ));
-                }
-                let profile = profile.unwrap_or(0.5);
-                if !(profile.is_finite() && profile > 0.0 && profile < 1.0) {
-                    return Err(CommandError::invalid(
-                        "profile",
-                        "must be in (0, 1); 0.5 is circular, 0.25 a straight chamfer",
-                    ));
-                }
-                let width_mode = width_mode.unwrap_or_default();
-                if width_mode == crate::ops::WidthMode::Percent && width > 100.0 {
-                    return Err(CommandError::invalid(
-                        "width",
-                        "a percent width must be <= 100",
-                    ));
-                }
-                let affect = affect.unwrap_or_default();
-                let target = self.bevel_target(idx, edges, faces, vertices, select, affect)?;
-                let opts = crate::ops::BevelOptions {
-                    width_mode,
-                    clamp_overlap: clamp.unwrap_or(true),
-                    harden_normals: harden_normals.unwrap_or(false),
-                };
-                let mut warnings = target.warnings;
-                let empty = match &target.kind {
-                    edit_ops::BevelTarget::Edges(e) => e.is_empty(),
-                    edit_ops::BevelTarget::Vertices(v) => v.is_empty(),
-                };
-                if width == 0.0 {
-                    warnings.push("width is 0; nothing was bevelled".into());
-                }
-                if empty || width == 0.0 {
-                    let mut res = self.base_result(op, idx);
-                    res.warnings = warnings;
-                    return Ok(res);
-                }
-                let kind = target.kind;
-                let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Bevel, |m| {
-                    edit_ops::bevel(m, &kind, width, segments, profile, &opts)
-                })?;
-                warnings.append(&mut res.warnings);
-                res.warnings = warnings;
-                Ok(res)
-            }
-            Command::Array {
-                object,
-                count,
-                offset,
-                axis,
-                angle_deg,
-                center,
-                merge_distance,
-                count2,
-                offset2,
-                count3,
-                offset3,
-                rotate_copies,
-            } => {
-                let idx = self.require(&object)?;
-                let opts = crate::modifiers::array_options(
-                    count,
-                    offset,
-                    axis,
-                    angle_deg,
-                    center,
-                    merge_distance.unwrap_or(0.0),
-                    crate::modifiers::ArrayExtra {
-                        count2,
-                        offset2,
-                        count3,
-                        offset3,
-                        rotate_copies,
-                    },
-                )
-                .map_err(|e| CommandError::invalid(e.field, e.reason))?;
-                if opts.total_copies() == 1 {
-                    let mut res = self.base_result(op, idx);
-                    res.warnings.push("count is 1; nothing was copied".into());
-                    return Ok(res);
-                }
-                self.run_edit(tx, op, idx, |m| edit_ops::array(m, &opts))
-            }
-            Command::Solidify {
-                object,
-                thickness,
-                offset,
-                even_thickness,
-                fill_rim,
-            } => {
-                let idx = self.require(&object)?;
-                if !(thickness.is_finite() && thickness >= 0.0) {
-                    return Err(CommandError::invalid(
-                        "thickness",
-                        "must be a finite number >= 0",
-                    ));
-                }
-                let offset = offset.unwrap_or(-1.0);
-                if !(offset.is_finite() && (-1.0..=1.0).contains(&offset)) {
-                    return Err(CommandError::invalid("offset", "must be in [-1, 1]"));
-                }
-                let opts = crate::modifiers::SolidifyOptions {
-                    thickness,
-                    offset,
-                    even_thickness: even_thickness.unwrap_or(false),
-                    fill_rim: fill_rim.unwrap_or(true),
-                };
-                let m = &self.objects[idx].mesh;
-                if thickness == 0.0 || m.num_faces() == 0 {
-                    let mut res = self.base_result(op, idx);
-                    res.warnings.push(if thickness == 0.0 {
-                        "thickness is 0; nothing was done".into()
-                    } else {
-                        "the object has no faces; nothing was done".into()
-                    });
-                    return Ok(res);
-                }
-                self.run_edit(tx, op, idx, |m| edit_ops::solidify(m, &opts))
-            }
-            Command::AddModifier {
-                object,
-                modifier,
-                index,
-            } => {
-                let idx = self.require(&object)?;
-                check_modifier(&modifier)?;
-                let n = self.objects[idx].modifiers.len();
-                let at = index.unwrap_or(n);
-                if at > n {
-                    return Err(CommandError::invalid(
-                        "index",
-                        format!("{at} is past the end of the stack ({n} modifiers)"),
-                    ));
-                }
-                {
-                    let mut st = self.objects[idx].modifiers.entries().to_vec();
-                    st.insert(at, modifier.clone());
-                    self.check_boolean_entries(idx, &st, &|k| k == at, &|k| {
-                        if k == at {
-                            "modifier".into()
-                        } else {
-                            format!("modifiers[{k}]")
-                        }
-                    })?;
-                }
-                let bound = self.newly_bound(idx, std::slice::from_ref(&modifier));
-                self.save_modifiers(tx, idx);
-                self.obj_mut(idx)
-                    .modifiers
-                    .entries_mut()
-                    .insert(at, modifier);
-                let mut res = self.modifier_result(op, idx);
-                res.warnings.extend(self.visible_operand_tip(&bound));
-                Ok(res)
-            }
-            Command::SetModifier {
-                object,
-                index,
-                modifier,
-                set,
-                enabled,
-            } => {
-                let idx = self.require(&object)?;
-                self.check_modifier_index("index", idx, index)?;
-                if modifier.is_none() && set.is_none() && enabled.is_none() {
-                    return Err(CommandError::invalid_with(
-                        "set",
-                        "give set (the keys to change), modifier (a whole new definition) and/or enabled",
-                        "set, modifier or enabled",
-                        "e.g. \"set\":{\"count\":5}",
-                    ));
-                }
-                let partial = set.is_some();
-                let modifier = match (modifier, set) {
-                    (Some(_), Some(_)) => return Err(CommandError::invalid_with(
-                        "set",
-                        "give either set (some keys) or modifier (the whole definition), not both",
-                        "set or modifier",
-                        "",
-                    )),
-                    (Some(m), None) => Some(m),
-                    (None, Some(keys)) => Some(merge_modifier(
-                        &self.objects[idx].modifiers.entries()[index],
-                        &keys,
-                    )?),
-                    (None, None) => None,
-                };
-                if let Some(m) = &modifier {
-                    check_modifier(m).map_err(|e| match e {
-                        // A partial change names the key as given: set.count.
-                        CommandError::InvalidArgument {
-                            field,
-                            reason,
-                            valid_range,
-                            hint,
-                        } if partial => CommandError::InvalidArgument {
-                            field: field.replacen("modifier.", "set.", 1),
-                            reason,
-                            valid_range,
-                            hint,
-                        },
-                        e => e,
-                    })?;
-                    let mut st = self.objects[idx].modifiers.entries().to_vec();
-                    // An entry that keeps its operand (a new mode, or
-                    // enabling it) is not checked again.
-                    let same_with = matches!(
-                        (st[index].kind.operand_name(), m.kind.operand_name()),
-                        (Some(a), Some(b)) if a == b
-                    );
-                    st[index] = m.clone();
-                    let key = if partial { "set" } else { "modifier" };
-                    self.check_boolean_entries(idx, &st, &|k| k == index && !same_with, &|k| {
-                        if k == index {
-                            key.into()
-                        } else {
-                            format!("modifiers[{k}]")
-                        }
-                    })?;
-                }
-                // A boolean entry given an operand the stack did not use.
-                let bound = match &modifier {
-                    Some(m) => self.newly_bound(idx, std::slice::from_ref(m)),
-                    None => Vec::new(),
-                };
-                self.save_modifiers(tx, idx);
-                let e = &mut self.obj_mut(idx).modifiers.entries_mut()[index];
-                if let Some(m) = modifier {
-                    *e = m;
-                }
-                if let Some(b) = enabled {
-                    e.enabled = b;
-                }
-                let mut res = self.modifier_result(op, idx);
-                res.warnings.extend(self.visible_operand_tip(&bound));
-                Ok(res)
-            }
+            cmd @ Command::Bevel { .. } => self.op_bevel(op, tx, cmd),
+            cmd @ Command::Array { .. } => self.op_array(op, tx, cmd),
+            cmd @ Command::Solidify { .. } => self.op_solidify(op, tx, cmd),
+            cmd @ Command::AddModifier { .. } => self.op_add_modifier(op, tx, cmd),
+            cmd @ Command::SetModifier { .. } => self.op_set_modifier(op, tx, cmd),
             Command::RemoveModifier { object, index } => {
                 let idx = self.require(&object)?;
                 self.check_modifier_index("index", idx, index)?;
@@ -3520,263 +3026,13 @@ impl Session {
                 self.obj_mut(idx).modifiers.entries_mut().remove(index);
                 Ok(self.modifier_result(op, idx))
             }
-            Command::MoveModifier { object, from, to } => {
-                let idx = self.require(&object)?;
-                self.check_modifier_index("from", idx, from)?;
-                self.check_modifier_index("to", idx, to)?;
-                self.save_modifiers(tx, idx);
-                self.obj_mut(idx).modifiers.move_entry(from, to);
-                Ok(self.modifier_result(op, idx))
-            }
-            Command::SetModifiers { object, modifiers } => {
-                let idx = self.require(&object)?;
-                for (i, m) in modifiers.iter().enumerate() {
-                    check_modifier(m).map_err(|e| match e {
-                        CommandError::InvalidArgument {
-                            field,
-                            reason,
-                            valid_range,
-                            hint,
-                        } => CommandError::InvalidArgument {
-                            field: format!("modifiers[{i}].{field}"),
-                            reason,
-                            valid_range,
-                            hint,
-                        },
-                        e => e,
-                    })?;
-                }
-                {
-                    // Entries naming an operand the stack already uses are
-                    // not checked again (a stack read back with query can
-                    // always be set again).
-                    let old = self.objects[idx].modifiers.operand_names();
-                    let fresh = |k: usize| {
-                        modifiers[k]
-                            .kind
-                            .operand_name()
-                            .is_some_and(|w| !old.contains(&w))
-                    };
-                    self.check_boolean_entries(idx, &modifiers, &fresh, &|k| {
-                        format!("modifiers[{k}]")
-                    })?;
-                }
-                let bound = self.newly_bound(idx, &modifiers);
-                self.save_modifiers(tx, idx);
-                *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
-                let mut res = self.modifier_result(op, idx);
-                res.warnings.extend(self.visible_operand_tip(&bound));
-                Ok(res)
-            }
-            Command::ApplyModifier { object, index, all } => {
-                let idx = self.require(&object)?;
-                if all && index.is_some() {
-                    return Err(CommandError::invalid(
-                        "index",
-                        "give index or all, not both",
-                    ));
-                }
-                let n = self.objects[idx].modifiers.len();
-                if n == 0 {
-                    return Err(CommandError::invalid(
-                        "object",
-                        format!("'{object}' has no modifiers to apply"),
-                    ));
-                }
-                let index = index.unwrap_or(0);
-                if !all {
-                    self.check_modifier_index("index", idx, index)?;
-                }
-                let mut stack = self.objects[idx].modifiers.clone();
-                let mut warnings = Vec::new();
-                let mut renumbered = false;
-                self.save_object(tx, &object);
-                let o = self.obj_mut(idx);
-                let before = EditSnapshot::capture(&o.mesh);
-                if all {
-                    for st in stack.apply_all(&mut o.mesh) {
-                        if let Some(e) = st.error {
-                            warnings.push(format!("{} was skipped: {e}", st.type_name));
-                        }
-                        warnings.extend(st.warnings);
-                    }
-                    renumbered = true;
-                } else {
-                    if index > 0 {
-                        warnings.push(format!(
-                            "modifier {index} was applied on its own; the {index} modifier(s) before it are not baked in"
-                        ));
-                    }
-                    let out = stack
-                        .apply_entry(&mut o.mesh, index)
-                        .map_err(|e| edit_ops::failed("apply_modifier", e))?;
-                    renumbered |= out.renumbered;
-                    warnings.extend(out.warnings);
-                }
-                // The baked entries go before the reply reads the object:
-                // its stats evaluate the stack, so they would be evaluated
-                // a second time.
-                *o.modifiers.entries_mut() = stack.entries().to_vec();
-                let outcome = edit_ops::OpOutcome {
-                    keep_normals: true,
-                    ..Default::default()
-                };
-                let mut res = self.finish_edit(op, idx, before, tags::TagRule::Inherit, outcome)?;
-                let o = self.obj_mut(idx);
-                if renumbered {
-                    o.selection = Selection::empty();
-                    res.renumbered = true;
-                    res.new_faces.clear();
-                    res.new_vertices.clear();
-                    res.deleted_faces.clear();
-                    res.deleted_vertices.clear();
-                    res.selection = Some(o.selection.info());
-                }
-                res.warnings.extend(warnings);
-                res.modifiers = Some(o.modifiers_info());
-                Ok(res)
-            }
+            cmd @ Command::MoveModifier { .. } => self.op_move_modifier(op, tx, cmd),
+            cmd @ Command::SetModifiers { .. } => self.op_set_modifiers(op, tx, cmd),
+            cmd @ Command::ApplyModifier { .. } => self.op_apply_modifier(op, tx, cmd),
             #[cfg(not(feature = "uv"))]
             Command::UvUnwrap { .. } => Err(CommandError::unsupported("uv_unwrap", "uv")),
             #[cfg(feature = "uv")]
-            Command::UvUnwrap {
-                object,
-                method,
-                seams,
-                seams_select,
-                keep_seams,
-                margin,
-                layer,
-                flatten,
-                rotate,
-                max_deviation_deg,
-                angle_limit_deg,
-                area_weight,
-                quality,
-                use_marked_seams,
-                use_pins,
-            } => {
-                let idx = self.require(&object)?;
-                let o = &self.objects[idx];
-                let mut opts = crate::uv::UnwrapOptions {
-                    use_marked_seams: use_marked_seams.unwrap_or(true),
-                    use_pins: use_pins.unwrap_or(true),
-                    ..Default::default()
-                };
-                if let Some(q) = quality {
-                    opts.quality = match q {
-                        UvQualityLevel::Standard => crate::uv::UvQuality::Standard,
-                        UvQualityLevel::High => crate::uv::UvQuality::High,
-                    };
-                }
-                if let Some(mth) = method {
-                    opts.charts = match mth {
-                        UvMethod::Auto => crate::uv::ChartMode::Auto,
-                        UvMethod::Seams => crate::uv::ChartMode::Seams,
-                        UvMethod::Project => crate::uv::ChartMode::Project,
-                    };
-                }
-                for pair in seams.unwrap_or_default() {
-                    select::check_vertices(&o.mesh, &o.name, &pair)?;
-                    let h = o
-                        .mesh
-                        .find_halfedge(VertId::new(pair[0]), VertId::new(pair[1]))
-                        .ok_or_else(|| CommandError::EdgeNotFound {
-                            object: o.name.clone(),
-                            edge: pair,
-                        })?;
-                    opts.seams.push(h.edge());
-                }
-                let mut seam_warning = None;
-                if let Some(sel) = seams_select {
-                    let es = select::evaluate_edges(
-                        &o.mesh,
-                        &o.name,
-                        &o.selection,
-                        &sel,
-                        "seams_select",
-                    )?;
-                    if es.is_empty() {
-                        seam_warning = Some(
-                            "seams_select matched no edges; no seams were added from it"
-                                .to_string(),
-                        );
-                    }
-                    opts.seams.extend(es);
-                }
-                opts.keep_existing_seams = keep_seams.unwrap_or(false);
-                if let Some(mg) = margin {
-                    if !mg.is_finite() || !(0.0..=0.2).contains(&mg) {
-                        return Err(CommandError::invalid("margin", "must be in 0 ..= 0.2"));
-                    }
-                    opts.margin = mg;
-                }
-                if let Some(l) = layer {
-                    if l.is_empty() || l == NORMAL {
-                        return Err(CommandError::invalid(
-                            "layer",
-                            "must be a UV layer name such as uv0 or uv1",
-                        ));
-                    }
-                    opts.layer = l;
-                }
-                if let Some(fl) = flatten {
-                    opts.flatten = match fl {
-                        UvFlatten::Isometric => crate::uv::Flatten::Isometric,
-                        UvFlatten::Conformal => crate::uv::Flatten::Conformal,
-                    };
-                }
-                if let Some(r) = rotate {
-                    opts.rotation = match r {
-                        UvRotate::None => crate::uv::PackRotation::None,
-                        UvRotate::Ninety => crate::uv::PackRotation::Ninety,
-                        UvRotate::Arbitrary => crate::uv::PackRotation::Arbitrary,
-                    };
-                }
-                if let Some(d) = max_deviation_deg {
-                    #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags the NaN-safe form
-                    if !d.is_finite() || !(d > 0.0 && d <= 90.0) {
-                        return Err(CommandError::invalid(
-                            "max_deviation_deg",
-                            "must be in (0, 90]",
-                        ));
-                    }
-                    opts.max_deviation_deg = d;
-                }
-                if let Some(a) = angle_limit_deg {
-                    #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags the NaN-safe form
-                    if !a.is_finite() || !(a > 0.0 && a <= 180.0) {
-                        return Err(CommandError::invalid(
-                            "angle_limit_deg",
-                            "must be in (0, 180]",
-                        ));
-                    }
-                    opts.angle_limit_deg = a;
-                }
-                if let Some(w) = area_weight {
-                    if !w.is_finite() || !(0.0..=1.0).contains(&w) {
-                        return Err(CommandError::invalid("area_weight", "must be in 0 ..= 1"));
-                    }
-                    opts.area_weight = w;
-                }
-                if let Some(a) = o.mesh.attr(AttrDomain::Corner, &opts.layer) {
-                    if a.kind() != crate::attr::AttrKind::Vec2 {
-                        return Err(CommandError::invalid(
-                            "layer",
-                            "exists and is not a Vec2 layer",
-                        ));
-                    }
-                }
-                // Replacing a primitive's generated uv0 is expected: no warning.
-                let generated = opts.layer == crate::attr::UV0 && o.uv0_generated;
-                let mut res =
-                    self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts, generated))?;
-                res.warnings.extend(seam_warning);
-                if opts.layer == crate::attr::UV0 {
-                    self.obj_mut(idx).uv0_generated = false;
-                }
-                Ok(res)
-            }
+            cmd @ Command::UvUnwrap { .. } => self.op_uv_unwrap(op, tx, cmd),
             Command::MarkSeam {
                 object,
                 edges,
@@ -3865,36 +3121,7 @@ impl Session {
                 iterations,
                 selected_only,
             } => self.uv_relax(tx, op, object, layer, iterations, selected_only),
-            Command::Select {
-                object,
-                select,
-                mode,
-            } => {
-                let idx = self.require(&object)?;
-                let o = &self.objects[idx];
-                let sel = select::evaluate(&o.mesh, &o.name, &o.selection, &select, mode)?;
-                let empty = sel.is_empty() && select != Selector::None;
-                let tag_note = match &select {
-                    Selector::Tag(t) if empty => {
-                        let present: Vec<String> = tags::counts(&o.mesh).into_keys().collect();
-                        Some(format!(
-                            "select: no face of '{object}' has tag '{t}'; the selection is now empty. Tags here: {}",
-                            if present.is_empty() { "none".to_string() } else { present.join(", ") }
-                        ))
-                    }
-                    _ => None,
-                };
-                self.obj_mut(idx).selection = sel;
-                let mut res = self.base_result(op, idx);
-                if let Some(n) = tag_note {
-                    res.warnings.push(n);
-                } else if empty {
-                    res.warnings.push(format!(
-                        "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box; query bbox shows the object's (cage_bbox when it has modifiers: selectors act on the cage)"
-                    ));
-                }
-                Ok(res)
-            }
+            cmd @ Command::Select { .. } => self.op_select(op, cmd),
             Command::Query {
                 object,
                 objects,
@@ -3917,375 +3144,11 @@ impl Session {
                 )),
                 (object, _, include) => self.query(object, include, faces, vertices, limit),
             },
-            Command::ImportGltf { data, name, keep_nodes } => {
-                let bytes = decode_b64("data", &data)?;
-                // With its node tree a shared mesh is stored once.
-                let outline = gltf::outline(&bytes).unwrap_or_default();
-                let keep = keep_nodes.unwrap_or(true) && outline.tree;
-                let copies = outline.instances;
-                // Flattened, each instanced mesh is read once.
-                if keep && copies > self.max_total_faces() {
-                    return Err(CommandError::BudgetExceeded {
-                        op: op.into(),
-                        estimated_faces: copies,
-                        limit: self.max_total_faces(),
-                        limit_kind: Some("total".into()),
-                        field: Some("data".into()),
-                        hint: "each instance in the file counts as one face; thin the instances out first, or raise max_total_faces with set_limits".into(),
-                    });
-                }
-                let tris = if keep {
-                    Ok(outline.stored_triangles)
-                } else {
-                    gltf::estimate_triangles(&bytes)
-                };
-                if let Ok(tris) = tris {
-                    self.check_budget_faces(
-                        op,
-                        tris,
-                        Some("data"),
-                        "the file is too large for this session; decimate it first",
-                    )?;
-                }
-                let (read, from) =
-                    gltf::import_with_nodes(&bytes, keep).map_err(|e| CommandError::Import {
-                        format: "gltf".into(),
-                        reason: e.to_string(),
-                    })?;
-                let gltf::NodeImport { scene, stats, warnings: import_warnings, tree } = read;
-                if scene.objects.is_empty() && tree.as_ref().is_none_or(|t| t.nodes.is_empty()) {
-                    return Err(CommandError::Import {
-                        format: "gltf".into(),
-                        reason: "the file has no triangle meshes".into(),
-                    });
-                }
-                let single = scene.objects.len() == 1;
-                // Materials never fail an import that read its geometry: a
-                // problem reading them is a warning (faces keep placeholders).
-                let (file_set, set_error) = match gltf::read_material_set(&bytes, None) {
-                    Ok(s) => (s, None),
-                    Err(e) => (
-                        gltf::MaterialSet::default(),
-                        Some(format!("materials not read ({e}); faces keep placeholder materials")),
-                    ),
-                };
-                let plan = (!self.as_070())
-                    .then(|| self.import_names(&scene.objects, tree.as_ref(), &from, name.as_deref()));
-                // (Where nodes share the one mesh, nothing is called just `name`.)
-                let exact = plan.as_ref().is_none_or(|p| p.exact);
-                if let Some(n) = name.as_ref().filter(|n| single && (exact || n.trim().is_empty())) {
-                    self.check_new_name(n)?;
-                }
-                let mut skel_names = Vec::new();
-                for s in scene.skeletons {
-                    let n = self.unique_skeleton_name(name.as_deref().unwrap_or("skeleton"));
-                    tx.push(Saved::Skeleton {
-                        name: n.clone(),
-                        index: self.skeletons.len(),
-                        state: None,
-                    });
-                    self.skeletons.push(NamedSkeleton {
-                        name: n.clone(),
-                        skeleton: s,
-                    });
-                    skel_names.push(n);
-                }
-                let mut res = CommandResult {
-                    op: op.into(),
-                    ..Default::default()
-                };
-                res.warnings.extend(file_set.warnings.iter().cloned());
-                res.warnings.extend(set_error);
-                res.warnings.extend(import_warnings);
-                if copies > 0 && !keep {
-                    res.warnings.push(format!(
-                        "the file has {copies} instances (EXT_mesh_gpu_instancing), and keep_nodes false reads each instanced mesh once: import with keep_nodes true to keep them as a set"
-                    ));
-                }
-                let scene_actions = scene.actions;
-                // Scene object -> session name and shape key names.
-                let mut imported: Vec<(String, Vec<String>)> = Vec::new();
-                // File image index -> session image name (interned on first use).
-                let mut file_images: Vec<Option<Option<String>>> =
-                    vec![None; file_set.images.len()];
-                for (i, (o, st)) in scene
-                    .objects
-                    .into_iter()
-                    .zip(stats.iter().map(Some).chain(std::iter::repeat(None)))
-                    .enumerate()
-                {
-                    let n = match (&plan, &name, single) {
-                        (Some(p), _, _) => p.objects[i].clone(),
-                        // 0.7.0's names.
-                        (None, Some(n), true) => self.unique_name(n),
-                        (None, Some(n), false) => self.unique_name(&format!("{n}/{}", o.name)),
-                        (None, None, _) if o.name.is_empty() => self.unique_name("object"),
-                        (None, None, _) => self.unique_name(&o.name),
-                    };
-                    if let Some(st) = st {
-                        if st.split_vertices + st.nonmanifold_edges + st.dropped_faces > 0 {
-                            res.warnings.push(format!(
-                                "{n}: repaired on import ({} non-manifold edges cut, {} vertices split, {} degenerate faces dropped)",
-                                st.nonmanifold_edges, st.split_vertices, st.dropped_faces
-                            ));
-                        }
-                    }
-                    let sk = o.skeleton.and_then(|i| skel_names.get(i).cloned());
-                    let mut mesh = o.mesh;
-                    self.adopt_file_materials(
-                        tx,
-                        &mut mesh,
-                        &file_set,
-                        &mut file_images,
-                        &mut res.warnings,
-                    );
-                    self.insert_object(tx, n.clone(), mesh, sk);
-                    imported.push((
-                        n.clone(),
-                        o.shape_keys.iter().map(|k| k.name.clone()).collect(),
-                    ));
-                    if !o.shape_keys.is_empty() {
-                        let last = self.objects.len() - 1;
-                        self.obj_mut(last).shape_keys = o.shape_keys;
-                    }
-                    res.created_objects.push(n);
-                }
-                // The objects the file's animations drive.
-                let mut keyed = imported.clone();
-                if let Some(t) = tree {
-                    let names: Vec<String> = imported.iter().map(|x| x.0.clone()).collect();
-                    for (o, set) in self.place_tree(tx, t, name.as_deref(), &names, plan.as_ref(), &mut res) {
-                        keyed[o].0 = set;
-                    }
-                }
-                if res.created_objects.is_empty() {
-                    return Err(CommandError::Import {
-                        format: "gltf".into(),
-                        reason: "every node with a mesh is scaled to nothing or placed out of range".into(),
-                    });
-                }
-                let added =
-                    self.add_imported_actions(tx, scene_actions, &skel_names, &keyed, &mut res.warnings);
-                res.action = self.imported_actions_info(&added);
-                res.changed_objects = res.created_objects.clone();
-                // The mesh, not an empty made for a node above it.
-                let only = keyed.first().filter(|_| single).and_then(|x| self.find(&x.0));
-                if let Some(i) = only {
-                    let r = self.base_result(op, i);
-                    res.object = r.object;
-                    res.counts = r.counts;
-                }
-                Ok(res)
-            }
-            Command::ImportObj { data, name } => {
-                let bytes = decode_b64("data", &data)?;
-                let faces = bytes
-                    .split(|&b| b == b'\n')
-                    .filter(|l| l.starts_with(b"f ") || l.starts_with(b"f\t"))
-                    .count();
-                self.check_budget_faces(
-                    op,
-                    faces as u64,
-                    Some("data"),
-                    "the file is too large for this session; decimate it first",
-                )?;
-                let (mesh, report) =
-                    obj::import_obj_with_report(&bytes).map_err(|e| CommandError::Import {
-                        format: "obj".into(),
-                        reason: e.to_string(),
-                    })?;
-                let name = match name {
-                    Some(n) => {
-                        self.check_new_name(&n)?;
-                        n
-                    }
-                    None => self.unique_name("obj"),
-                };
-                self.insert_object(tx, name.clone(), mesh, None);
-                let mut res = self.base_result(op, self.objects.len() - 1);
-                if !report.is_clean() {
-                    res.warnings.push(format!(
-                        "repaired on import ({} non-manifold edges cut, {} vertices split, {} degenerate faces dropped)",
-                        report.nonmanifold_edges, report.split_vertices, report.dropped_faces.len()
-                    ));
-                }
-                res.created_objects = vec![name.clone()];
-                res.changed_objects = vec![name];
-                Ok(res)
-            }
-            Command::ImportStl {
-                data,
-                name,
-                weld_distance,
-                z_up,
-            } => {
-                let bytes = decode_b64("data", &data)?;
-                let weld = weld_distance.unwrap_or(crate::io::stl::DEFAULT_WELD_DISTANCE);
-                if !(weld.is_finite() && weld >= 0.0) {
-                    return Err(CommandError::invalid_with(
-                        "weld_distance",
-                        format!("must be a finite number >= 0, got {weld}"),
-                        ">= 0",
-                        "1e-5 welds float noise; 0 joins only identical corners",
-                    ));
-                }
-                let import_err = |e: crate::io::stl::StlError| CommandError::Import {
-                    format: "stl".into(),
-                    reason: e.to_string(),
-                };
-                let (_, tris) = crate::io::stl::stl_triangle_count(&bytes).map_err(import_err)?;
-                self.check_budget_faces(
-                    op,
-                    tris,
-                    Some("data"),
-                    "the file is too large for this session; decimate it first or raise max_faces",
-                )?;
-                let opts = crate::io::stl::StlOptions {
-                    weld_distance: weld,
-                    z_up: z_up.unwrap_or(false),
-                    ..Default::default()
-                };
-                let (mesh, rep) =
-                    crate::io::stl::import_stl_owned(bytes, &opts).map_err(import_err)?;
-                let name = match name {
-                    Some(n) => {
-                        self.check_new_name(&n)?;
-                        n
-                    }
-                    None => self.unique_name("stl"),
-                };
-                self.insert_object(tx, name.clone(), mesh, None);
-                let mut res = self.base_result(op, self.objects.len() - 1);
-                if let Some(p) = rep.problems() {
-                    res.warnings.push(format!(
-                        "input is not a clean closed mesh: {p}; booleans need a closed shell (try a larger weld_distance, or merge_by_distance)"
-                    ));
-                }
-                res.import = Some(ImportInfo {
-                    format: rep.format.into(),
-                    triangles: rep.triangles,
-                    vertices: rep.vertices,
-                    watertight: rep.is_watertight(),
-                    degenerate: rep.degenerate,
-                    nonmanifold_edges: rep.nonmanifold_edges,
-                    split_vertices: rep.split_vertices,
-                    boundary_edges: rep.boundary_edges,
-                });
-                res.created_objects = vec![name.clone()];
-                res.changed_objects = vec![name];
-                Ok(res)
-            }
-            Command::Helix {
-                name,
-                radius,
-                pitch,
-                turns,
-                taper,
-                handedness,
-                segments_per_turn,
-                center,
-                tube_radius,
-                tube_segments,
-                capped,
-                output,
-            } => {
-                let o = crate::helix::HelixOptions {
-                    radius: radius.unwrap_or(0.5),
-                    pitch: pitch.unwrap_or(0.25),
-                    turns: turns.unwrap_or(3.0),
-                    taper: taper.unwrap_or(1.0),
-                    left_handed: handedness == Some(Handedness::Left),
-                    segments_per_turn: segments_per_turn.unwrap_or(32),
-                };
-                let c = finite3("center", center.unwrap_or([0.0; 3]))?;
-                let helix_err =
-                    |e: crate::helix::HelixError| CommandError::invalid(e.field, e.reason);
-                if output == Some(HelixOutput::Path) {
-                    for (f, given) in [
-                        ("name", name.is_some()),
-                        ("tube_radius", tube_radius.is_some()),
-                        ("tube_segments", tube_segments.is_some()),
-                        ("capped", capped.is_some()),
-                    ] {
-                        if given {
-                            return Err(CommandError::invalid(
-                                f,
-                                format!("output \"path\" makes no object, so {f} does not apply; drop it or use output \"tube\""),
-                            ));
-                        }
-                    }
-                    let pts: Vec<[f32; 3]> = crate::helix::helix_points(&o)
-                        .map_err(helix_err)?
-                        .into_iter()
-                        .map(|p| add(p, c))
-                        .collect();
-                    return Ok(CommandResult {
-                        op: op.into(),
-                        path_length: Some(crate::helix::polyline_length(&pts)),
-                        points: Some(pts),
-                        ..Default::default()
-                    });
-                }
-                let (mut mesh, len) = crate::helix::helix_tube_with_length(
-                    &o,
-                    tube_radius.unwrap_or(0.05),
-                    tube_segments.unwrap_or(8),
-                    capped.unwrap_or(true),
-                )
-                .map_err(helix_err)?;
-                for p in mesh.positions_mut() {
-                    *p = add(*p, c);
-                }
-                tags::tag_generated(
-                    &mut mesh,
-                    tags::Generated::HelixTube {
-                        capped: capped.unwrap_or(true),
-                    },
-                );
-                let mut res = self.add_generated(tx, op, name, "helix", mesh)?;
-                res.path_length = Some(len);
-                Ok(res)
-            }
-            Command::Thread {
-                name,
-                radius,
-                length,
-                pitch,
-                depth,
-                segments,
-                rows_per_pitch,
-                handedness,
-                runout,
-                center,
-            } => {
-                let pitch = pitch.unwrap_or(0.1);
-                let o = crate::helix::ThreadOptions {
-                    radius: radius.unwrap_or(0.25),
-                    length: length.unwrap_or(1.0),
-                    pitch,
-                    depth: depth.unwrap_or(0.6 * pitch),
-                    segments: segments.unwrap_or(32),
-                    rows_per_pitch: rows_per_pitch.unwrap_or(12),
-                    left_handed: handedness == Some(Handedness::Left),
-                    runout: runout.unwrap_or(true),
-                };
-                let c = finite3("center", center.unwrap_or([0.0; 3]))?;
-                let mut mesh = crate::helix::screw_thread(&o).map_err(|e| {
-                    let mut reason = e.reason;
-                    if e.field == "depth" && depth.is_none() {
-                        reason.push_str(&format!(
-                            " (depth was not given: the default is 0.6 x pitch = {}; give a smaller depth or pitch)",
-                            0.6 * pitch
-                        ));
-                    }
-                    CommandError::invalid(e.field, reason)
-                })?;
-                for p in mesh.positions_mut() {
-                    *p = add(*p, c);
-                }
-                tags::tag_generated(&mut mesh, tags::Generated::Thread);
-                self.add_generated(tx, op, name, "thread", mesh)
-            }
+            cmd @ Command::ImportGltf { .. } => self.op_import_gltf(op, tx, cmd),
+            cmd @ Command::ImportObj { .. } => self.op_import_obj(op, tx, cmd),
+            cmd @ Command::ImportStl { .. } => self.op_import_stl(op, tx, cmd),
+            cmd @ Command::Helix { .. } => self.op_helix(op, tx, cmd),
+            cmd @ Command::Thread { .. } => self.op_thread(op, tx, cmd),
             Command::ExportStl {
                 objects,
                 apply_modifiers,
@@ -4328,54 +3191,7 @@ impl Session {
                 include_hidden.unwrap_or(false),
                 instancing.unwrap_or_default(),
             ),
-            Command::SetLimits {
-                max_faces,
-                max_total_faces,
-                default_reply,
-            } => {
-                if let Some(n) = max_faces {
-                    if !(1..=MAX_FACES_CEILING).contains(&n) {
-                        return Err(CommandError::invalid_with(
-                            "max_faces",
-                            format!("must be in 1..={MAX_FACES_CEILING}, got {n}"),
-                            format!("1..={MAX_FACES_CEILING}"),
-                            "",
-                        ));
-                    }
-                }
-                if let Some(n) = max_total_faces {
-                    if !(1..=MAX_TOTAL_FACES_CEILING).contains(&n) {
-                        return Err(CommandError::invalid_with(
-                            "max_total_faces",
-                            format!("must be in 1..={MAX_TOTAL_FACES_CEILING}, got {n}"),
-                            format!("1..={MAX_TOTAL_FACES_CEILING}"),
-                            "",
-                        ));
-                    }
-                }
-                if let Some(m) = default_reply {
-                    self.opts.default_reply = m;
-                }
-                if let Some(n) = max_faces {
-                    self.set_max_faces(n);
-                }
-                if let Some(n) = max_total_faces {
-                    self.set_max_total_faces(n);
-                }
-                let mut res = CommandResult {
-                    op: op.into(),
-                    limits: Some(self.limits()),
-                    ..Default::default()
-                };
-                let l = self.limits();
-                if l.total_faces > l.max_total_faces {
-                    res.warnings.push(format!(
-                        "the session already has {} faces, over max_total_faces {}: commands that add faces will fail until objects are removed or reduced",
-                        l.total_faces, l.max_total_faces
-                    ));
-                }
-                Ok(res)
-            }
+            cmd @ Command::SetLimits { .. } => self.op_set_limits(op, cmd),
             Command::Inset {
                 object,
                 faces,
@@ -4637,19 +3453,7 @@ impl Session {
             } => self.paint_vertex_colors(
                 tx, op, object, color, gradient, target, faces, vertices, remove,
             ),
-            Command::Duplicate {
-                object,
-                name,
-                translate,
-                rotate_deg,
-                scale: scl,
-                pivot,
-                linked,
-                on_edit,
-            } => {
-                let linked = linked.unwrap_or(false);
-                self.duplicate(tx, op, object, name, translate, rotate_deg, scl, pivot, linked, on_edit)
-            }
+            cmd @ Command::Duplicate { .. } => self.op_duplicate(op, tx, cmd),
             Command::Join {
                 objects,
                 name,
@@ -4677,56 +3481,7 @@ impl Session {
                 self.create_text(args, tx)
             }
             #[cfg(feature = "texgen")]
-            Command::GenerateTexture {
-                name,
-                preset,
-                recipe,
-                size,
-                seed,
-                tileable,
-                object,
-                material,
-                uv_scale,
-                target,
-                faces,
-                projection,
-                scale,
-                sharpness,
-            } => {
-                let recipe = match recipe {
-                    Some(v) => Some(Box::new(
-                        serde_json::from_value::<crate::texture::Recipe>(v).map_err(|e| {
-                            CommandError::invalid_with(
-                                "recipe",
-                                e.to_string(),
-                                "a recipe object (fields, base_color, roughness, metallic, height, normal, ao, wear)",
-                                "start from a preset, or see generate_texture in docs/command-api.md",
-                            )
-                        })?,
-                    )),
-                    None => None,
-                };
-                self.generate_texture(
-                    tx,
-                    op,
-                    texgen_cmd::GenArgs {
-                        name,
-                        preset,
-                        recipe,
-                        size,
-                        seed,
-                        tileable,
-                        object,
-                        material,
-                        uv_scale,
-                        target,
-                        faces,
-                        projection: projection.unwrap_or_default(),
-                        scale,
-                        sharpness,
-                    },
-                )
-            }
+            cmd @ Command::GenerateTexture { .. } => self.op_generate_texture(op, tx, cmd),
             #[cfg(not(feature = "texgen"))]
             Command::GenerateTexture { .. } => {
                 Err(CommandError::unsupported("generate_texture", "texgen"))
@@ -5085,11 +3840,1795 @@ impl Session {
             | Command::ConvexHull { .. }
             | Command::Spin { .. }
             | Command::Screw { .. }) => self.edit_b_cmd(tx, op, c),
+            c @ (Command::Remesh { .. } | Command::SkinMesh { .. }) => {
+                self.remesh_cmd(tx, op, c)
+            }
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
 
+    /// `create_primitive`.
+    #[inline(never)]
+    fn op_create_primitive(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::CreatePrimitive {
+            kind,
+            name,
+            size,
+            radius,
+            minor_radius,
+            height,
+            segments,
+            rings,
+            capped,
+            nx,
+            ny,
+            size_x,
+            size_y,
+            center,
+            subdivisions,
+            fill,
+        } = cmd else {
+            unreachable!()
+        };
+        let given = [
+            ("size", size.is_some()),
+            ("radius", radius.is_some()),
+            ("minor_radius", minor_radius.is_some()),
+            ("height", height.is_some()),
+            ("segments", segments.is_some()),
+            ("rings", rings.is_some()),
+            ("capped", capped.is_some()),
+            ("nx", nx.is_some()),
+            ("ny", ny.is_some()),
+            ("size_x", size_x.is_some()),
+            ("size_y", size_y.is_some()),
+            ("subdivisions", subdivisions.is_some()),
+            ("fill", fill.is_some()),
+        ];
+        let allowed: &[&str] = match kind {
+            PrimitiveKind::Cube => &["size"],
+            PrimitiveKind::Grid => &["nx", "ny", "size_x", "size_y"],
+            PrimitiveKind::UvSphere => &["radius", "segments", "rings"],
+            PrimitiveKind::Cylinder | PrimitiveKind::Cone => {
+                &["radius", "height", "segments", "capped"]
+            }
+            PrimitiveKind::Torus => &["radius", "minor_radius", "segments", "rings"],
+            PrimitiveKind::Capsule => &["radius", "height", "segments", "rings"],
+            PrimitiveKind::IcoSphere => &["radius", "subdivisions"],
+            PrimitiveKind::Circle => &["radius", "segments", "fill"],
+        };
+        if let Some((k, _)) = given.iter().find(|(k, g)| *g && !allowed.contains(k)) {
+            return Err(CommandError::invalid(
+                k,
+                format!(
+                    "{} does not take {k}; it takes {}",
+                    kind.as_str(),
+                    allowed.join(", ")
+                ),
+            ));
+        }
+        let mut mesh = match kind {
+            PrimitiveKind::Cube => match size {
+                Some(ScaleArg::PerAxis(s)) => {
+                    let s = finite3("size", s)?;
+                    for (i, &x) in s.iter().enumerate() {
+                        if x <= 0.0 {
+                            return Err(CommandError::invalid_with(
+                                "size",
+                                format!("size[{i}] must be > 0, got {x}"),
+                                "> 0 on every axis",
+                                "size is the box's [x, y, z] extent; every axis must be positive",
+                            ));
+                        }
+                    }
+                    let mut m = Mesh::cube(1.0);
+                    for p in m.positions_mut() {
+                        *p = [p[0] * s[0], p[1] * s[1], p[2] * s[2]];
+                    }
+                    m
+                }
+                Some(ScaleArg::Uniform(s)) => Mesh::cube(positive("size", Some(s), 1.0)?),
+                None => Mesh::cube(1.0),
+            },
+            PrimitiveKind::Grid => Mesh::grid(
+                in_range("nx", nx, 1, 1, MAX_GRID)?,
+                in_range("ny", ny, 1, 1, MAX_GRID)?,
+                positive("size_x", size_x, 1.0)?,
+                positive("size_y", size_y, 1.0)?,
+            ),
+            PrimitiveKind::UvSphere => Mesh::uv_sphere(
+                positive("radius", radius, 0.5)?,
+                in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
+                in_range("rings", rings, DEF_SPHERE_RINGS, 2, MAX_SEGMENTS)?,
+            ),
+            PrimitiveKind::Cylinder => Mesh::cylinder(
+                positive("radius", radius, 0.5)?,
+                positive("height", height, 1.0)?,
+                in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
+                capped.unwrap_or(true),
+            ),
+            PrimitiveKind::Cone => Mesh::cone(
+                positive("radius", radius, 0.5)?,
+                positive("height", height, 1.0)?,
+                in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
+                capped.unwrap_or(true),
+            ),
+            PrimitiveKind::Torus => {
+                let r = positive("radius", radius, 0.5)?;
+                let mr = positive("minor_radius", minor_radius, 0.15)?;
+                if mr >= r {
+                    return Err(CommandError::invalid_with(
+                        "minor_radius",
+                        format!("must be below radius ({r}), got {mr}"),
+                        format!("0 < minor_radius < {r}"),
+                        "the tube would pass through the centre and intersect itself; lower minor_radius or raise radius",
+                    ));
+                }
+                Mesh::torus(
+                    r,
+                    mr,
+                    in_range("segments", segments, DEF_TORUS_SEGMENTS, 3, MAX_SEGMENTS)?,
+                    in_range("rings", rings, DEF_TORUS_RINGS, 3, MAX_SEGMENTS)?,
+                )
+            }
+            PrimitiveKind::Capsule => {
+                let r = positive("radius", radius, 0.25)?;
+                let h = positive("height", height, 1.0)?;
+                if h < 2.0 * r {
+                    return Err(CommandError::invalid_with(
+                        "height",
+                        format!("must be at least 2 x radius ({}), got {h}", 2.0 * r),
+                        format!(">= {}", 2.0 * r),
+                        "height is the full length, tip to tip, including both rounded ends",
+                    ));
+                }
+                Mesh::capsule(
+                    r,
+                    h,
+                    in_range("segments", segments, DEF_SEGMENTS, 3, MAX_SEGMENTS)?,
+                    in_range("rings", rings, DEF_CAPSULE_RINGS, 1, MAX_SEGMENTS)?,
+                )
+            }
+            PrimitiveKind::IcoSphere => Mesh::ico_sphere(
+                positive("radius", radius, 0.5)?,
+                in_range(
+                    "subdivisions",
+                    subdivisions,
+                    budget::DEF_ICO_SUBDIVISIONS,
+                    1,
+                    10,
+                )?,
+            ),
+            PrimitiveKind::Circle => Mesh::circle(
+                positive("radius", radius, 0.5)?,
+                in_range(
+                    "segments",
+                    segments,
+                    budget::DEF_CIRCLE_VERTICES,
+                    3,
+                    MAX_SEGMENTS,
+                )?,
+                fill.unwrap_or_default() == CircleFill::TriangleFan,
+            ),
+        };
+        if let Some(c) = center {
+            let c = finite3("center", c)?;
+            for p in mesh.positions_mut() {
+                *p = add(*p, c);
+            }
+        }
+        tags::tag_primitive(&mut mesh, kind);
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(&n)?;
+                n
+            }
+            None => self.unique_name(kind.as_str()),
+        };
+        self.insert_object(tx, name.clone(), mesh, None);
+        let new = self.objects.len() - 1;
+        self.obj_mut(new).uv0_generated = true;
+        let mut res = self.base_result(op, new);
+        // The positional tags every primitive gets are documented,
+        // not listed: replies stay short.
+        res.created_objects = vec![name.clone()];
+        res.changed_objects = vec![name];
+        Ok(res)
+    }
+
+    /// `delete_object`.
+    #[inline(never)]
+    fn op_delete_object(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::DeleteObject { object } = cmd else {
+            unreachable!()
+        };
+        self.require(&object)?;
+        self.save_object(tx, &object);
+        let i = self.require(&object)?;
+        let gone = self.objects.remove(i);
+        let mut res = CommandResult {
+            op: op.into(),
+            object: Some(object.clone()),
+            warnings: [self.operand_users(&object), self.constraint_users(&object)].concat(),
+            deleted_objects: vec![object.clone()],
+            changed_objects: vec![object],
+            ..Default::default()
+        };
+        self.delete_animal(tx, &gone, &mut res);
+        Ok(res)
+    }
+
+    /// `extrude`.
+    #[inline(never)]
+    fn op_extrude(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Extrude {
+            object,
+            faces,
+            distance,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let faces = self.resolve_faces(idx, faces)?;
+        if !distance.is_finite() {
+            return Err(CommandError::invalid("distance", "must be a finite number"));
+        }
+        if !in_coord_range(distance) {
+            return Err(CommandError::invalid_with(
+                "distance",
+                format!("{distance} is outside ±1e9"),
+                "-1e9..=1e9",
+                COORD_HINT,
+            ));
+        }
+        if budget::region_border_edges(&self.objects[idx].mesh, &faces) == 0 {
+            let mut res = self.base_result(op, idx);
+            res.warnings.push(
+                "extrude: selection covers the whole closed surface; nothing to extrude. Did you mean inset or scale?".into(),
+            );
+            return Ok(res);
+        }
+        let fs: Vec<FaceId> = faces.into_iter().map(FaceId::new).collect();
+        let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Extrude, |m| {
+            edit_ops::extrude(m, &fs, distance)
+        })?;
+        if distance == 0.0 {
+            res.warnings.push(
+                "extrude: distance is 0, so the new side faces have zero area until the caps move; transform the selected caps next, or use inset".into(),
+            );
+        }
+        Ok(res)
+    }
+
+    /// `mirror`.
+    #[inline(never)]
+    fn op_mirror(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Mirror {
+            object,
+            axis,
+            merge_distance,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let d = merge_distance.unwrap_or(1e-4);
+        if !d.is_finite() || d < 0.0 {
+            return Err(CommandError::invalid("merge_distance", "must be >= 0"));
+        }
+        self.run_edit_tagged(tx, op, idx, tags::TagRule::Mirror(axis), |m| {
+            edit_ops::mirror(m, axis, d)
+        })
+    }
+
+    /// `merge_by_distance`.
+    #[inline(never)]
+    fn op_merge_by_distance(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::MergeByDistance {
+            object,
+            distance,
+            vertices,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let distance = positive("distance", Some(distance), 0.0)?;
+        let o = &self.objects[idx];
+        let vs: Option<Vec<VertId>> = match vertices {
+            Some(ids) => {
+                select::check_vertices(&o.mesh, &o.name, &ids)?;
+                Some(ids.into_iter().map(VertId::new).collect())
+            }
+            None if !o.selection.is_empty() => Some(
+                o.selection
+                    .vertex_ids(&o.mesh)
+                    .into_iter()
+                    .map(VertId::new)
+                    .collect(),
+            ),
+            None => None,
+        };
+        self.run_edit(tx, op, idx, |m| {
+            edit_ops::merge_by_distance(m, distance, vs.as_deref())
+        })
+    }
+
+    /// `loop_cut`.
+    #[inline(never)]
+    fn op_loop_cut(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::LoopCut {
+            object,
+            edge,
+            select,
+            cuts,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let cuts = in_range("cuts", cuts, 1, 1, 64)?;
+        let edge = match (edge, select) {
+            (Some(e), None) => e,
+            (None, Some(sel)) => {
+                let (reps, warnings) = self.loop_cut_rings(idx, &sel)?;
+                if reps.is_empty() {
+                    let mut res = self.base_result(op, idx);
+                    res.warnings = warnings;
+                    return Ok(res);
+                }
+                let mut res = self.run_edit(tx, op, idx, |m| {
+                    for &e in &reps {
+                        crate::ops::loop_cut(m, e, cuts, 0.5)
+                            .map_err(|e| edit_ops::failed("loop_cut", e))?;
+                    }
+                    Ok(Default::default())
+                })?;
+                res.warnings.extend(warnings);
+                return Ok(res);
+            }
+            (e, _) => {
+                return Err(CommandError::invalid_with(
+                    "edge",
+                    if e.is_some() {
+                        "give edge or select, not both"
+                    } else {
+                        "give edge (two vertex ids) or select (edges by rule)"
+                    },
+                    "edge or select",
+                    "e.g. \"select\":{\"edges\":\"vertical\"} cuts across every vertical edge's ring",
+                ))
+            }
+        };
+        let o = &self.objects[idx];
+        select::check_vertices(&o.mesh, &o.name, &edge)?;
+        let h = o
+            .mesh
+            .find_halfedge(VertId::new(edge[0]), VertId::new(edge[1]))
+            .ok_or_else(|| CommandError::EdgeNotFound {
+                object: o.name.clone(),
+                edge,
+            })?;
+        self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
+    }
+
+    /// `revolve`.
+    #[inline(never)]
+    fn op_revolve(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Revolve {
+            mut profile,
+            name,
+            segments,
+            angle_deg,
+            axis,
+            mut closed,
+            caps,
+            mut sharp,
+            center,
+        } = cmd else {
+            unreachable!()
+        };
+        let repeat = shapes::close_repeated_start(&mut profile, &mut closed, &mut sharp);
+        let opts = shapes::revolve_options(
+            segments,
+            angle_deg,
+            axis,
+            closed,
+            caps,
+            sharp.as_deref(),
+        );
+        let mut r = self.revolve_cmd(tx, op, &profile, name, opts, center)?;
+        if let Some(w) = repeat {
+            r.warnings.push(w.into());
+        }
+        Ok(r)
+    }
+
+    /// `boolean`.
+    #[cfg(feature = "boolean")]
+    #[inline(never)]
+    fn op_boolean(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Boolean { object, with, mode } = cmd else {
+            unreachable!()
+        };
+        // The face budget was checked in `predict` before dispatch;
+        // the op also enforces it strictly, stopping the intersection pass
+        // as soon as it is exceeded.
+        let idx = self.require(&object)?;
+        let widx = self.require(&with)?;
+        let mut other = self.objects[widx].mesh.clone();
+        crate::ops::boolean::cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
+        tags::mark_cutter(&mut other, mode);
+        let other_generated = self.objects[widx].uv0_generated;
+        let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
+        let res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Boolean(mode), |m| {
+            edit_ops::boolean(m, &other, mode, limit)
+        })?;
+        // The result carries the operand's UVs too.
+        self.obj_mut(idx).uv0_generated &= other_generated;
+        Ok(res)
+    }
+
+    /// `delete_faces`.
+    #[inline(never)]
+    fn op_delete_faces(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::DeleteFaces {
+            object,
+            faces,
+            keep_isolated_vertices,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let faces = self.resolve_faces(idx, faces)?;
+        self.run_edit(tx, op, idx, |m| {
+            for f in faces {
+                m.delete_face(FaceId::new(f), !keep_isolated_vertices)
+                    .map_err(|e| edit_ops::failed("delete_faces", e))?;
+            }
+            Ok(Default::default())
+        })
+    }
+
+    /// `decimate`.
+    #[cfg(feature = "decimate")]
+    #[inline(never)]
+    fn op_decimate(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Decimate {
+            object,
+            ratio,
+            triangles,
+            error,
+            lock_vertices,
+            lock_selection,
+            feature_angle,
+            lock_boundary,
+            keep_shells,
+            preserve_seams,
+        } = cmd else {
+            unreachable!()
+        };
+        use crate::ops::{DecimateOptions, DecimateTarget};
+        let idx = self.require(&object)?;
+        let target = match (ratio, triangles, error) {
+            (Some(r), None, None) => {
+                if !(r > 0.0 && r <= 1.0) {
+                    return Err(CommandError::invalid("ratio", "must be in (0, 1]"));
+                }
+                DecimateTarget::Ratio(r)
+            }
+            (None, Some(t), None) => DecimateTarget::Triangles(t as usize),
+            (None, None, Some(e)) => {
+                if !(e.is_finite() && e >= 0.0) {
+                    return Err(CommandError::invalid("error", "must be >= 0"));
+                }
+                DecimateTarget::Error(e)
+            }
+            _ => {
+                return Err(CommandError::invalid(
+                    "ratio",
+                    "give exactly one of ratio, triangles, error",
+                ))
+            }
+        };
+        if let Some(a) = feature_angle {
+            if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
+                return Err(CommandError::invalid(
+                    "feature_angle",
+                    "must be in [0, 180]",
+                ));
+            }
+        }
+        let o = &self.objects[idx];
+        let mut locked: Vec<VertId> = Vec::new();
+        if let Some(ids) = lock_vertices {
+            select::check_vertices(&o.mesh, &o.name, &ids)?;
+            locked.extend(ids.into_iter().map(VertId::new));
+        }
+        if lock_selection {
+            locked.extend(o.selection.vertex_ids(&o.mesh).into_iter().map(VertId::new));
+        }
+        let opts = DecimateOptions {
+            locked_vertices: locked,
+            feature_angle_deg: feature_angle,
+            lock_boundary,
+            keep_shells,
+            preserve_seams: preserve_seams.unwrap_or(true),
+            ..Default::default()
+        };
+        self.run_edit(tx, op, idx, |m| edit_ops::decimate(m, target, &opts))
+    }
+
+    /// `bevel`.
+    #[inline(never)]
+    fn op_bevel(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Bevel {
+            object,
+            edges,
+            faces,
+            vertices,
+            select,
+            affect,
+            width,
+            width_mode,
+            segments,
+            profile,
+            clamp,
+            harden_normals,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let segments =
+            in_range("segments", segments, 1, 1, crate::ops::MAX_BEVEL_SEGMENTS)?;
+        if !(0.0..=crate::ops::MAX_BEVEL_WIDTH).contains(&width) {
+            return Err(CommandError::invalid_with(
+                "width",
+                format!("must be a finite number in 0..=1000000, got {width}"),
+                "0..=1000000",
+                BEVEL_WIDTH_HINT,
+            ));
+        }
+        let profile = profile.unwrap_or(0.5);
+        if !(profile.is_finite() && profile > 0.0 && profile < 1.0) {
+            return Err(CommandError::invalid(
+                "profile",
+                "must be in (0, 1); 0.5 is circular, 0.25 a straight chamfer",
+            ));
+        }
+        let width_mode = width_mode.unwrap_or_default();
+        if width_mode == crate::ops::WidthMode::Percent && width > 100.0 {
+            return Err(CommandError::invalid(
+                "width",
+                "a percent width must be <= 100",
+            ));
+        }
+        let affect = affect.unwrap_or_default();
+        let target = self.bevel_target(idx, edges, faces, vertices, select, affect)?;
+        let opts = crate::ops::BevelOptions {
+            width_mode,
+            clamp_overlap: clamp.unwrap_or(true),
+            harden_normals: harden_normals.unwrap_or(false),
+        };
+        let mut warnings = target.warnings;
+        let empty = match &target.kind {
+            edit_ops::BevelTarget::Edges(e) => e.is_empty(),
+            edit_ops::BevelTarget::Vertices(v) => v.is_empty(),
+        };
+        if width == 0.0 {
+            warnings.push("width is 0; nothing was bevelled".into());
+        }
+        if empty || width == 0.0 {
+            let mut res = self.base_result(op, idx);
+            res.warnings = warnings;
+            return Ok(res);
+        }
+        let kind = target.kind;
+        let mut res = self.run_edit_tagged(tx, op, idx, tags::TagRule::Bevel, |m| {
+            edit_ops::bevel(m, &kind, width, segments, profile, &opts)
+        })?;
+        warnings.append(&mut res.warnings);
+        res.warnings = warnings;
+        Ok(res)
+    }
+
+    /// `array`.
+    #[inline(never)]
+    fn op_array(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Array {
+            object,
+            count,
+            offset,
+            axis,
+            angle_deg,
+            center,
+            merge_distance,
+            count2,
+            offset2,
+            count3,
+            offset3,
+            rotate_copies,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let opts = crate::modifiers::array_options(
+            count,
+            offset,
+            axis,
+            angle_deg,
+            center,
+            merge_distance.unwrap_or(0.0),
+            crate::modifiers::ArrayExtra {
+                count2,
+                offset2,
+                count3,
+                offset3,
+                rotate_copies,
+            },
+        )
+        .map_err(|e| CommandError::invalid(e.field, e.reason))?;
+        if opts.total_copies() == 1 {
+            let mut res = self.base_result(op, idx);
+            res.warnings.push("count is 1; nothing was copied".into());
+            return Ok(res);
+        }
+        self.run_edit(tx, op, idx, |m| edit_ops::array(m, &opts))
+    }
+
+    /// `solidify`.
+    #[inline(never)]
+    fn op_solidify(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Solidify {
+            object,
+            thickness,
+            offset,
+            even_thickness,
+            fill_rim,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        if !(thickness.is_finite() && thickness >= 0.0) {
+            return Err(CommandError::invalid(
+                "thickness",
+                "must be a finite number >= 0",
+            ));
+        }
+        let offset = offset.unwrap_or(-1.0);
+        if !(offset.is_finite() && (-1.0..=1.0).contains(&offset)) {
+            return Err(CommandError::invalid("offset", "must be in [-1, 1]"));
+        }
+        let opts = crate::modifiers::SolidifyOptions {
+            thickness,
+            offset,
+            even_thickness: even_thickness.unwrap_or(false),
+            fill_rim: fill_rim.unwrap_or(true),
+        };
+        let m = &self.objects[idx].mesh;
+        if thickness == 0.0 || m.num_faces() == 0 {
+            let mut res = self.base_result(op, idx);
+            res.warnings.push(if thickness == 0.0 {
+                "thickness is 0; nothing was done".into()
+            } else {
+                "the object has no faces; nothing was done".into()
+            });
+            return Ok(res);
+        }
+        self.run_edit(tx, op, idx, |m| edit_ops::solidify(m, &opts))
+    }
+
+    /// `add_modifier`.
+    #[inline(never)]
+    fn op_add_modifier(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::AddModifier {
+            object,
+            modifier,
+            index,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        check_modifier(&modifier)?;
+        let n = self.objects[idx].modifiers.len();
+        let at = index.unwrap_or(n);
+        if at > n {
+            return Err(CommandError::invalid(
+                "index",
+                format!("{at} is past the end of the stack ({n} modifiers)"),
+            ));
+        }
+        {
+            let mut st = self.objects[idx].modifiers.entries().to_vec();
+            st.insert(at, modifier.clone());
+            self.check_boolean_entries(idx, &st, &|k| k == at, &|k| {
+                if k == at {
+                    "modifier".into()
+                } else {
+                    format!("modifiers[{k}]")
+                }
+            })?;
+        }
+        let bound = self.newly_bound(idx, std::slice::from_ref(&modifier));
+        self.save_modifiers(tx, idx);
+        self.obj_mut(idx)
+            .modifiers
+            .entries_mut()
+            .insert(at, modifier);
+        let mut res = self.modifier_result(op, idx);
+        res.warnings.extend(self.visible_operand_tip(&bound));
+        Ok(res)
+    }
+
+    /// `set_modifier`.
+    #[inline(never)]
+    fn op_set_modifier(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::SetModifier {
+            object,
+            index,
+            modifier,
+            set,
+            enabled,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        self.check_modifier_index("index", idx, index)?;
+        if modifier.is_none() && set.is_none() && enabled.is_none() {
+            return Err(CommandError::invalid_with(
+                "set",
+                "give set (the keys to change), modifier (a whole new definition) and/or enabled",
+                "set, modifier or enabled",
+                "e.g. \"set\":{\"count\":5}",
+            ));
+        }
+        let partial = set.is_some();
+        let modifier = match (modifier, set) {
+            (Some(_), Some(_)) => return Err(CommandError::invalid_with(
+                "set",
+                "give either set (some keys) or modifier (the whole definition), not both",
+                "set or modifier",
+                "",
+            )),
+            (Some(m), None) => Some(m),
+            (None, Some(keys)) => Some(merge_modifier(
+                &self.objects[idx].modifiers.entries()[index],
+                &keys,
+            )?),
+            (None, None) => None,
+        };
+        if let Some(m) = &modifier {
+            check_modifier(m).map_err(|e| match e {
+                // A partial change names the key as given: set.count.
+                CommandError::InvalidArgument {
+                    field,
+                    reason,
+                    valid_range,
+                    hint,
+                } if partial => CommandError::InvalidArgument {
+                    field: field.replacen("modifier.", "set.", 1),
+                    reason,
+                    valid_range,
+                    hint,
+                },
+                e => e,
+            })?;
+            let mut st = self.objects[idx].modifiers.entries().to_vec();
+            // An entry that keeps its operand (a new mode, or
+            // enabling it) is not checked again.
+            let same_with = matches!(
+                (st[index].kind.operand_name(), m.kind.operand_name()),
+                (Some(a), Some(b)) if a == b
+            );
+            st[index] = m.clone();
+            let key = if partial { "set" } else { "modifier" };
+            self.check_boolean_entries(idx, &st, &|k| k == index && !same_with, &|k| {
+                if k == index {
+                    key.into()
+                } else {
+                    format!("modifiers[{k}]")
+                }
+            })?;
+        }
+        // A boolean entry given an operand the stack did not use.
+        let bound = match &modifier {
+            Some(m) => self.newly_bound(idx, std::slice::from_ref(m)),
+            None => Vec::new(),
+        };
+        self.save_modifiers(tx, idx);
+        let e = &mut self.obj_mut(idx).modifiers.entries_mut()[index];
+        if let Some(m) = modifier {
+            *e = m;
+        }
+        if let Some(b) = enabled {
+            e.enabled = b;
+        }
+        let mut res = self.modifier_result(op, idx);
+        res.warnings.extend(self.visible_operand_tip(&bound));
+        Ok(res)
+    }
+
+    /// `move_modifier`.
+    #[inline(never)]
+    fn op_move_modifier(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::MoveModifier { object, from, to } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        self.check_modifier_index("from", idx, from)?;
+        self.check_modifier_index("to", idx, to)?;
+        self.save_modifiers(tx, idx);
+        self.obj_mut(idx).modifiers.move_entry(from, to);
+        Ok(self.modifier_result(op, idx))
+    }
+
+    /// `set_modifiers`.
+    #[inline(never)]
+    fn op_set_modifiers(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::SetModifiers { object, modifiers } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        for (i, m) in modifiers.iter().enumerate() {
+            check_modifier(m).map_err(|e| match e {
+                CommandError::InvalidArgument {
+                    field,
+                    reason,
+                    valid_range,
+                    hint,
+                } => CommandError::InvalidArgument {
+                    field: format!("modifiers[{i}].{field}"),
+                    reason,
+                    valid_range,
+                    hint,
+                },
+                e => e,
+            })?;
+        }
+        {
+            // Entries naming an operand the stack already uses are
+            // not checked again (a stack read back with query can
+            // always be set again).
+            let old = self.objects[idx].modifiers.operand_names();
+            let fresh = |k: usize| {
+                modifiers[k]
+                    .kind
+                    .operand_name()
+                    .is_some_and(|w| !old.contains(&w))
+            };
+            self.check_boolean_entries(idx, &modifiers, &fresh, &|k| {
+                format!("modifiers[{k}]")
+            })?;
+        }
+        let bound = self.newly_bound(idx, &modifiers);
+        self.save_modifiers(tx, idx);
+        *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
+        let mut res = self.modifier_result(op, idx);
+        res.warnings.extend(self.visible_operand_tip(&bound));
+        Ok(res)
+    }
+
+    /// `apply_modifier`.
+    #[inline(never)]
+    fn op_apply_modifier(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::ApplyModifier { object, index, all } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        if all && index.is_some() {
+            return Err(CommandError::invalid(
+                "index",
+                "give index or all, not both",
+            ));
+        }
+        let n = self.objects[idx].modifiers.len();
+        if n == 0 {
+            return Err(CommandError::invalid(
+                "object",
+                format!("'{object}' has no modifiers to apply"),
+            ));
+        }
+        let index = index.unwrap_or(0);
+        if !all {
+            self.check_modifier_index("index", idx, index)?;
+        }
+        let mut stack = self.objects[idx].modifiers.clone();
+        let mut warnings = Vec::new();
+        let mut renumbered = false;
+        self.save_object(tx, &object);
+        let o = self.obj_mut(idx);
+        let before = EditSnapshot::capture(&o.mesh);
+        if all {
+            for st in stack.apply_all(&mut o.mesh) {
+                if let Some(e) = st.error {
+                    warnings.push(format!("{} was skipped: {e}", st.type_name));
+                }
+                warnings.extend(st.warnings);
+            }
+            renumbered = true;
+        } else {
+            if index > 0 {
+                warnings.push(format!(
+                    "modifier {index} was applied on its own; the {index} modifier(s) before it are not baked in"
+                ));
+            }
+            let out = stack
+                .apply_entry(&mut o.mesh, index)
+                .map_err(|e| edit_ops::failed("apply_modifier", e))?;
+            renumbered |= out.renumbered;
+            warnings.extend(out.warnings);
+        }
+        // The baked entries go before the reply reads the object:
+        // its stats evaluate the stack, so they would be evaluated
+        // a second time.
+        *o.modifiers.entries_mut() = stack.entries().to_vec();
+        let outcome = edit_ops::OpOutcome {
+            keep_normals: true,
+            ..Default::default()
+        };
+        let mut res = self.finish_edit(op, idx, before, tags::TagRule::Inherit, outcome)?;
+        let o = self.obj_mut(idx);
+        if renumbered {
+            o.selection = Selection::empty();
+            res.renumbered = true;
+            res.new_faces.clear();
+            res.new_vertices.clear();
+            res.deleted_faces.clear();
+            res.deleted_vertices.clear();
+            res.selection = Some(o.selection.info());
+        }
+        res.warnings.extend(warnings);
+        res.modifiers = Some(o.modifiers_info());
+        Ok(res)
+    }
+
+    /// `uv_unwrap`.
+    #[cfg(feature = "uv")]
+    #[inline(never)]
+    fn op_uv_unwrap(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::UvUnwrap {
+            object,
+            method,
+            seams,
+            seams_select,
+            keep_seams,
+            margin,
+            layer,
+            flatten,
+            rotate,
+            max_deviation_deg,
+            angle_limit_deg,
+            area_weight,
+            quality,
+            use_marked_seams,
+            use_pins,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let o = &self.objects[idx];
+        let mut opts = crate::uv::UnwrapOptions {
+            use_marked_seams: use_marked_seams.unwrap_or(true),
+            use_pins: use_pins.unwrap_or(true),
+            ..Default::default()
+        };
+        if let Some(q) = quality {
+            opts.quality = match q {
+                UvQualityLevel::Standard => crate::uv::UvQuality::Standard,
+                UvQualityLevel::High => crate::uv::UvQuality::High,
+            };
+        }
+        if let Some(mth) = method {
+            opts.charts = match mth {
+                UvMethod::Auto => crate::uv::ChartMode::Auto,
+                UvMethod::Seams => crate::uv::ChartMode::Seams,
+                UvMethod::Project => crate::uv::ChartMode::Project,
+            };
+        }
+        for pair in seams.unwrap_or_default() {
+            select::check_vertices(&o.mesh, &o.name, &pair)?;
+            let h = o
+                .mesh
+                .find_halfedge(VertId::new(pair[0]), VertId::new(pair[1]))
+                .ok_or_else(|| CommandError::EdgeNotFound {
+                    object: o.name.clone(),
+                    edge: pair,
+                })?;
+            opts.seams.push(h.edge());
+        }
+        let mut seam_warning = None;
+        if let Some(sel) = seams_select {
+            let es = select::evaluate_edges(
+                &o.mesh,
+                &o.name,
+                &o.selection,
+                &sel,
+                "seams_select",
+            )?;
+            if es.is_empty() {
+                seam_warning = Some(
+                    "seams_select matched no edges; no seams were added from it"
+                        .to_string(),
+                );
+            }
+            opts.seams.extend(es);
+        }
+        opts.keep_existing_seams = keep_seams.unwrap_or(false);
+        if let Some(mg) = margin {
+            if !mg.is_finite() || !(0.0..=0.2).contains(&mg) {
+                return Err(CommandError::invalid("margin", "must be in 0 ..= 0.2"));
+            }
+            opts.margin = mg;
+        }
+        if let Some(l) = layer {
+            if l.is_empty() || l == NORMAL {
+                return Err(CommandError::invalid(
+                    "layer",
+                    "must be a UV layer name such as uv0 or uv1",
+                ));
+            }
+            opts.layer = l;
+        }
+        if let Some(fl) = flatten {
+            opts.flatten = match fl {
+                UvFlatten::Isometric => crate::uv::Flatten::Isometric,
+                UvFlatten::Conformal => crate::uv::Flatten::Conformal,
+            };
+        }
+        if let Some(r) = rotate {
+            opts.rotation = match r {
+                UvRotate::None => crate::uv::PackRotation::None,
+                UvRotate::Ninety => crate::uv::PackRotation::Ninety,
+                UvRotate::Arbitrary => crate::uv::PackRotation::Arbitrary,
+            };
+        }
+        if let Some(d) = max_deviation_deg {
+            #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags the NaN-safe form
+            if !d.is_finite() || !(d > 0.0 && d <= 90.0) {
+                return Err(CommandError::invalid(
+                    "max_deviation_deg",
+                    "must be in (0, 90]",
+                ));
+            }
+            opts.max_deviation_deg = d;
+        }
+        if let Some(a) = angle_limit_deg {
+            #[allow(clippy::nonminimal_bool)] // older clippy (1.95) flags the NaN-safe form
+            if !a.is_finite() || !(a > 0.0 && a <= 180.0) {
+                return Err(CommandError::invalid(
+                    "angle_limit_deg",
+                    "must be in (0, 180]",
+                ));
+            }
+            opts.angle_limit_deg = a;
+        }
+        if let Some(w) = area_weight {
+            if !w.is_finite() || !(0.0..=1.0).contains(&w) {
+                return Err(CommandError::invalid("area_weight", "must be in 0 ..= 1"));
+            }
+            opts.area_weight = w;
+        }
+        if let Some(a) = o.mesh.attr(AttrDomain::Corner, &opts.layer) {
+            if a.kind() != crate::attr::AttrKind::Vec2 {
+                return Err(CommandError::invalid(
+                    "layer",
+                    "exists and is not a Vec2 layer",
+                ));
+            }
+        }
+        // Replacing a primitive's generated uv0 is expected: no warning.
+        let generated = opts.layer == crate::attr::UV0 && o.uv0_generated;
+        let mut res =
+            self.run_edit(tx, op, idx, |m| edit_ops::uv_unwrap(m, &opts, generated))?;
+        res.warnings.extend(seam_warning);
+        if opts.layer == crate::attr::UV0 {
+            self.obj_mut(idx).uv0_generated = false;
+        }
+        Ok(res)
+    }
+
+    /// `select`.
+    #[inline(never)]
+    fn op_select(
+        &mut self,
+        op: &'static str,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Select {
+            object,
+            select,
+            mode,
+        } = cmd else {
+            unreachable!()
+        };
+        let idx = self.require(&object)?;
+        let o = &self.objects[idx];
+        let sel = select::evaluate(&o.mesh, &o.name, &o.selection, &select, mode)?;
+        let empty = sel.is_empty() && select != Selector::None;
+        let tag_note = match &select {
+            Selector::Tag(t) if empty => {
+                let present: Vec<String> = tags::counts(&o.mesh).into_keys().collect();
+                Some(format!(
+                    "select: no face of '{object}' has tag '{t}'; the selection is now empty. Tags here: {}",
+                    if present.is_empty() { "none".to_string() } else { present.join(", ") }
+                ))
+            }
+            _ => None,
+        };
+        self.obj_mut(idx).selection = sel;
+        let mut res = self.base_result(op, idx);
+        if let Some(n) = tag_note {
+            res.warnings.push(n);
+        } else if empty {
+            res.warnings.push(format!(
+                "select: matched nothing on '{object}'; the selection is now empty, so edits that use it will fail. Check the direction / box; query bbox shows the object's (cage_bbox when it has modifiers: selectors act on the cage)"
+            ));
+        }
+        Ok(res)
+    }
+
+    /// `import_gltf`.
+    #[inline(never)]
+    fn op_import_gltf(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::ImportGltf { data, name, keep_nodes } = cmd else {
+            unreachable!()
+        };
+        let bytes = decode_b64("data", &data)?;
+        // With its node tree a shared mesh is stored once.
+        let outline = gltf::outline(&bytes).unwrap_or_default();
+        let keep = keep_nodes.unwrap_or(true) && outline.tree;
+        let copies = outline.instances;
+        // Flattened, each instanced mesh is read once.
+        if keep && copies > self.max_total_faces() {
+            return Err(CommandError::BudgetExceeded {
+                op: op.into(),
+                estimated_faces: copies,
+                limit: self.max_total_faces(),
+                limit_kind: Some("total".into()),
+                field: Some("data".into()),
+                hint: "each instance in the file counts as one face; thin the instances out first, or raise max_total_faces with set_limits".into(),
+            });
+        }
+        let tris = if keep {
+            Ok(outline.stored_triangles)
+        } else {
+            gltf::estimate_triangles(&bytes)
+        };
+        if let Ok(tris) = tris {
+            self.check_budget_faces(
+                op,
+                tris,
+                Some("data"),
+                "the file is too large for this session; decimate it first",
+            )?;
+        }
+        let (read, from) =
+            gltf::import_with_nodes(&bytes, keep).map_err(|e| CommandError::Import {
+                format: "gltf".into(),
+                reason: e.to_string(),
+            })?;
+        let gltf::NodeImport { scene, stats, warnings: import_warnings, tree } = read;
+        if scene.objects.is_empty() && tree.as_ref().is_none_or(|t| t.nodes.is_empty()) {
+            return Err(CommandError::Import {
+                format: "gltf".into(),
+                reason: "the file has no triangle meshes".into(),
+            });
+        }
+        let single = scene.objects.len() == 1;
+        // Materials never fail an import that read its geometry: a
+        // problem reading them is a warning (faces keep placeholders).
+        let (file_set, set_error) = match gltf::read_material_set(&bytes, None) {
+            Ok(s) => (s, None),
+            Err(e) => (
+                gltf::MaterialSet::default(),
+                Some(format!("materials not read ({e}); faces keep placeholder materials")),
+            ),
+        };
+        let plan = (!self.as_070())
+            .then(|| self.import_names(&scene.objects, tree.as_ref(), &from, name.as_deref()));
+        // (Where nodes share the one mesh, nothing is called just `name`.)
+        let exact = plan.as_ref().is_none_or(|p| p.exact);
+        if let Some(n) = name.as_ref().filter(|n| single && (exact || n.trim().is_empty())) {
+            self.check_new_name(n)?;
+        }
+        let mut skel_names = Vec::new();
+        for s in scene.skeletons {
+            let n = self.unique_skeleton_name(name.as_deref().unwrap_or("skeleton"));
+            tx.push(Saved::Skeleton {
+                name: n.clone(),
+                index: self.skeletons.len(),
+                state: None,
+            });
+            self.skeletons.push(NamedSkeleton {
+                name: n.clone(),
+                skeleton: s,
+            });
+            skel_names.push(n);
+        }
+        let mut res = CommandResult {
+            op: op.into(),
+            ..Default::default()
+        };
+        res.warnings.extend(file_set.warnings.iter().cloned());
+        res.warnings.extend(set_error);
+        res.warnings.extend(import_warnings);
+        if copies > 0 && !keep {
+            res.warnings.push(format!(
+                "the file has {copies} instances (EXT_mesh_gpu_instancing), and keep_nodes false reads each instanced mesh once: import with keep_nodes true to keep them as a set"
+            ));
+        }
+        let scene_actions = scene.actions;
+        // Scene object -> session name and shape key names.
+        let mut imported: Vec<(String, Vec<String>)> = Vec::new();
+        // File image index -> session image name (interned on first use).
+        let mut file_images: Vec<Option<Option<String>>> =
+            vec![None; file_set.images.len()];
+        for (i, (o, st)) in scene
+            .objects
+            .into_iter()
+            .zip(stats.iter().map(Some).chain(std::iter::repeat(None)))
+            .enumerate()
+        {
+            let n = match (&plan, &name, single) {
+                (Some(p), _, _) => p.objects[i].clone(),
+                // 0.7.0's names.
+                (None, Some(n), true) => self.unique_name(n),
+                (None, Some(n), false) => self.unique_name(&format!("{n}/{}", o.name)),
+                (None, None, _) if o.name.is_empty() => self.unique_name("object"),
+                (None, None, _) => self.unique_name(&o.name),
+            };
+            if let Some(st) = st {
+                if st.split_vertices + st.nonmanifold_edges + st.dropped_faces > 0 {
+                    res.warnings.push(format!(
+                        "{n}: repaired on import ({} non-manifold edges cut, {} vertices split, {} degenerate faces dropped)",
+                        st.nonmanifold_edges, st.split_vertices, st.dropped_faces
+                    ));
+                }
+            }
+            let sk = o.skeleton.and_then(|i| skel_names.get(i).cloned());
+            let mut mesh = o.mesh;
+            self.adopt_file_materials(
+                tx,
+                &mut mesh,
+                &file_set,
+                &mut file_images,
+                &mut res.warnings,
+            );
+            self.insert_object(tx, n.clone(), mesh, sk);
+            imported.push((
+                n.clone(),
+                o.shape_keys.iter().map(|k| k.name.clone()).collect(),
+            ));
+            if !o.shape_keys.is_empty() {
+                let last = self.objects.len() - 1;
+                self.obj_mut(last).shape_keys = o.shape_keys;
+            }
+            res.created_objects.push(n);
+        }
+        // The objects the file's animations drive.
+        let mut keyed = imported.clone();
+        if let Some(t) = tree {
+            let names: Vec<String> = imported.iter().map(|x| x.0.clone()).collect();
+            for (o, set) in self.place_tree(tx, t, name.as_deref(), &names, plan.as_ref(), &mut res) {
+                keyed[o].0 = set;
+            }
+        }
+        if res.created_objects.is_empty() {
+            return Err(CommandError::Import {
+                format: "gltf".into(),
+                reason: "every node with a mesh is scaled to nothing or placed out of range".into(),
+            });
+        }
+        let added =
+            self.add_imported_actions(tx, scene_actions, &skel_names, &keyed, &mut res.warnings);
+        res.action = self.imported_actions_info(&added);
+        res.changed_objects = res.created_objects.clone();
+        // The mesh, not an empty made for a node above it.
+        let only = keyed.first().filter(|_| single).and_then(|x| self.find(&x.0));
+        if let Some(i) = only {
+            let r = self.base_result(op, i);
+            res.object = r.object;
+            res.counts = r.counts;
+        }
+        Ok(res)
+    }
+
+    /// `import_obj`.
+    #[inline(never)]
+    fn op_import_obj(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::ImportObj { data, name } = cmd else {
+            unreachable!()
+        };
+        let bytes = decode_b64("data", &data)?;
+        let faces = bytes
+            .split(|&b| b == b'\n')
+            .filter(|l| l.starts_with(b"f ") || l.starts_with(b"f\t"))
+            .count();
+        self.check_budget_faces(
+            op,
+            faces as u64,
+            Some("data"),
+            "the file is too large for this session; decimate it first",
+        )?;
+        let (mesh, report) =
+            obj::import_obj_with_report(&bytes).map_err(|e| CommandError::Import {
+                format: "obj".into(),
+                reason: e.to_string(),
+            })?;
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(&n)?;
+                n
+            }
+            None => self.unique_name("obj"),
+        };
+        self.insert_object(tx, name.clone(), mesh, None);
+        let mut res = self.base_result(op, self.objects.len() - 1);
+        if !report.is_clean() {
+            res.warnings.push(format!(
+                "repaired on import ({} non-manifold edges cut, {} vertices split, {} degenerate faces dropped)",
+                report.nonmanifold_edges, report.split_vertices, report.dropped_faces.len()
+            ));
+        }
+        res.created_objects = vec![name.clone()];
+        res.changed_objects = vec![name];
+        Ok(res)
+    }
+
+    /// `import_stl`.
+    #[inline(never)]
+    fn op_import_stl(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::ImportStl {
+            data,
+            name,
+            weld_distance,
+            z_up,
+        } = cmd else {
+            unreachable!()
+        };
+        let bytes = decode_b64("data", &data)?;
+        let weld = weld_distance.unwrap_or(crate::io::stl::DEFAULT_WELD_DISTANCE);
+        if !(weld.is_finite() && weld >= 0.0) {
+            return Err(CommandError::invalid_with(
+                "weld_distance",
+                format!("must be a finite number >= 0, got {weld}"),
+                ">= 0",
+                "1e-5 welds float noise; 0 joins only identical corners",
+            ));
+        }
+        let import_err = |e: crate::io::stl::StlError| CommandError::Import {
+            format: "stl".into(),
+            reason: e.to_string(),
+        };
+        let (_, tris) = crate::io::stl::stl_triangle_count(&bytes).map_err(import_err)?;
+        self.check_budget_faces(
+            op,
+            tris,
+            Some("data"),
+            "the file is too large for this session; decimate it first or raise max_faces",
+        )?;
+        let opts = crate::io::stl::StlOptions {
+            weld_distance: weld,
+            z_up: z_up.unwrap_or(false),
+            ..Default::default()
+        };
+        let (mesh, rep) =
+            crate::io::stl::import_stl_owned(bytes, &opts).map_err(import_err)?;
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(&n)?;
+                n
+            }
+            None => self.unique_name("stl"),
+        };
+        self.insert_object(tx, name.clone(), mesh, None);
+        let mut res = self.base_result(op, self.objects.len() - 1);
+        if let Some(p) = rep.problems() {
+            res.warnings.push(format!(
+                "input is not a clean closed mesh: {p}; booleans need a closed shell (try a larger weld_distance, or merge_by_distance)"
+            ));
+        }
+        res.import = Some(ImportInfo {
+            format: rep.format.into(),
+            triangles: rep.triangles,
+            vertices: rep.vertices,
+            watertight: rep.is_watertight(),
+            degenerate: rep.degenerate,
+            nonmanifold_edges: rep.nonmanifold_edges,
+            split_vertices: rep.split_vertices,
+            boundary_edges: rep.boundary_edges,
+        });
+        res.created_objects = vec![name.clone()];
+        res.changed_objects = vec![name];
+        Ok(res)
+    }
+
+    /// `helix`.
+    #[inline(never)]
+    fn op_helix(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Helix {
+            name,
+            radius,
+            pitch,
+            turns,
+            taper,
+            handedness,
+            segments_per_turn,
+            center,
+            tube_radius,
+            tube_segments,
+            capped,
+            output,
+        } = cmd else {
+            unreachable!()
+        };
+        let o = crate::helix::HelixOptions {
+            radius: radius.unwrap_or(0.5),
+            pitch: pitch.unwrap_or(0.25),
+            turns: turns.unwrap_or(3.0),
+            taper: taper.unwrap_or(1.0),
+            left_handed: handedness == Some(Handedness::Left),
+            segments_per_turn: segments_per_turn.unwrap_or(32),
+        };
+        let c = finite3("center", center.unwrap_or([0.0; 3]))?;
+        let helix_err =
+            |e: crate::helix::HelixError| CommandError::invalid(e.field, e.reason);
+        if output == Some(HelixOutput::Path) {
+            for (f, given) in [
+                ("name", name.is_some()),
+                ("tube_radius", tube_radius.is_some()),
+                ("tube_segments", tube_segments.is_some()),
+                ("capped", capped.is_some()),
+            ] {
+                if given {
+                    return Err(CommandError::invalid(
+                        f,
+                        format!("output \"path\" makes no object, so {f} does not apply; drop it or use output \"tube\""),
+                    ));
+                }
+            }
+            let pts: Vec<[f32; 3]> = crate::helix::helix_points(&o)
+                .map_err(helix_err)?
+                .into_iter()
+                .map(|p| add(p, c))
+                .collect();
+            return Ok(CommandResult {
+                op: op.into(),
+                path_length: Some(crate::helix::polyline_length(&pts)),
+                points: Some(pts),
+                ..Default::default()
+            });
+        }
+        let (mut mesh, len) = crate::helix::helix_tube_with_length(
+            &o,
+            tube_radius.unwrap_or(0.05),
+            tube_segments.unwrap_or(8),
+            capped.unwrap_or(true),
+        )
+        .map_err(helix_err)?;
+        for p in mesh.positions_mut() {
+            *p = add(*p, c);
+        }
+        tags::tag_generated(
+            &mut mesh,
+            tags::Generated::HelixTube {
+                capped: capped.unwrap_or(true),
+            },
+        );
+        let mut res = self.add_generated(tx, op, name, "helix", mesh)?;
+        res.path_length = Some(len);
+        Ok(res)
+    }
+
+    /// `thread`.
+    #[inline(never)]
+    fn op_thread(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Thread {
+            name,
+            radius,
+            length,
+            pitch,
+            depth,
+            segments,
+            rows_per_pitch,
+            handedness,
+            runout,
+            center,
+        } = cmd else {
+            unreachable!()
+        };
+        let pitch = pitch.unwrap_or(0.1);
+        let o = crate::helix::ThreadOptions {
+            radius: radius.unwrap_or(0.25),
+            length: length.unwrap_or(1.0),
+            pitch,
+            depth: depth.unwrap_or(0.6 * pitch),
+            segments: segments.unwrap_or(32),
+            rows_per_pitch: rows_per_pitch.unwrap_or(12),
+            left_handed: handedness == Some(Handedness::Left),
+            runout: runout.unwrap_or(true),
+        };
+        let c = finite3("center", center.unwrap_or([0.0; 3]))?;
+        let mut mesh = crate::helix::screw_thread(&o).map_err(|e| {
+            let mut reason = e.reason;
+            if e.field == "depth" && depth.is_none() {
+                reason.push_str(&format!(
+                    " (depth was not given: the default is 0.6 x pitch = {}; give a smaller depth or pitch)",
+                    0.6 * pitch
+                ));
+            }
+            CommandError::invalid(e.field, reason)
+        })?;
+        for p in mesh.positions_mut() {
+            *p = add(*p, c);
+        }
+        tags::tag_generated(&mut mesh, tags::Generated::Thread);
+        self.add_generated(tx, op, name, "thread", mesh)
+    }
+
+    /// `set_limits`.
+    #[inline(never)]
+    fn op_set_limits(
+        &mut self,
+        op: &'static str,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::SetLimits {
+            max_faces,
+            max_total_faces,
+            default_reply,
+        } = cmd else {
+            unreachable!()
+        };
+        if let Some(n) = max_faces {
+            if !(1..=MAX_FACES_CEILING).contains(&n) {
+                return Err(CommandError::invalid_with(
+                    "max_faces",
+                    format!("must be in 1..={MAX_FACES_CEILING}, got {n}"),
+                    format!("1..={MAX_FACES_CEILING}"),
+                    "",
+                ));
+            }
+        }
+        if let Some(n) = max_total_faces {
+            if !(1..=MAX_TOTAL_FACES_CEILING).contains(&n) {
+                return Err(CommandError::invalid_with(
+                    "max_total_faces",
+                    format!("must be in 1..={MAX_TOTAL_FACES_CEILING}, got {n}"),
+                    format!("1..={MAX_TOTAL_FACES_CEILING}"),
+                    "",
+                ));
+            }
+        }
+        if let Some(m) = default_reply {
+            self.opts.default_reply = m;
+        }
+        if let Some(n) = max_faces {
+            self.set_max_faces(n);
+        }
+        if let Some(n) = max_total_faces {
+            self.set_max_total_faces(n);
+        }
+        let mut res = CommandResult {
+            op: op.into(),
+            limits: Some(self.limits()),
+            ..Default::default()
+        };
+        let l = self.limits();
+        if l.total_faces > l.max_total_faces {
+            res.warnings.push(format!(
+                "the session already has {} faces, over max_total_faces {}: commands that add faces will fail until objects are removed or reduced",
+                l.total_faces, l.max_total_faces
+            ));
+        }
+        Ok(res)
+    }
+
+    /// `duplicate`.
+    #[inline(never)]
+    fn op_duplicate(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Duplicate {
+            object,
+            name,
+            translate,
+            rotate_deg,
+            scale: scl,
+            pivot,
+            linked,
+            on_edit,
+        } = cmd else {
+            unreachable!()
+        };
+        let linked = linked.unwrap_or(false);
+        self.duplicate(tx, op, object, name, translate, rotate_deg, scl, pivot, linked, on_edit)
+    }
+
+    /// `generate_texture`.
+    #[cfg(feature = "texgen")]
+    #[inline(never)]
+    fn op_generate_texture(
+        &mut self,
+        op: &'static str,
+        tx: &mut Vec<Saved>,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::GenerateTexture {
+            name,
+            preset,
+            recipe,
+            size,
+            seed,
+            tileable,
+            object,
+            material,
+            uv_scale,
+            target,
+            faces,
+            projection,
+            scale,
+            sharpness,
+        } = cmd else {
+            unreachable!()
+        };
+        let recipe = match recipe {
+            Some(v) => Some(Box::new(
+                serde_json::from_value::<crate::texture::Recipe>(v).map_err(|e| {
+                    CommandError::invalid_with(
+                        "recipe",
+                        e.to_string(),
+                        "a recipe object (fields, base_color, roughness, metallic, height, normal, ao, wear)",
+                        "start from a preset, or see generate_texture in docs/command-api.md",
+                    )
+                })?,
+            )),
+            None => None,
+        };
+        self.generate_texture(
+            tx,
+            op,
+            texgen_cmd::GenArgs {
+                name,
+                preset,
+                recipe,
+                size,
+                seed,
+                tileable,
+                object,
+                material,
+                uv_scale,
+                target,
+                faces,
+                projection: projection.unwrap_or_default(),
+                scale,
+                sharpness,
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn transform(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -5263,6 +5802,7 @@ impl Session {
     /// A scene table: one [`SceneRow`] per object (`objects`: `"*"` or
     /// absent for all, else the names), with what `include` asks for
     /// (default bbox and closed).
+    #[inline(never)]
     fn scene_query(
         &self,
         objects: Option<NameList>,
@@ -5399,6 +5939,7 @@ impl Session {
         })
     }
 
+    #[inline(never)]
     fn query(
         &self,
         object: Option<String>,
@@ -5841,6 +6382,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::TrisToQuads { object, .. }
         | Command::Symmetrize { object, .. }
         | Command::ConvexHull { object, .. }
+        | Command::Remesh { object, .. }
         | Command::Spin { object, .. }
         | Command::Screw { object, .. } => Some(object),
         Command::Pose {
@@ -5894,6 +6436,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CurveCreate { name, .. }
+        | Command::SkinMesh { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
         Command::CurveToMesh { name, object, .. } => name.as_deref().or(Some(object)),
         Command::CurveEdit { object, .. } => Some(object),

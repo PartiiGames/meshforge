@@ -13,6 +13,7 @@ fn to_cmd_err(e: SweepError) -> CommandError {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn sweep_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

@@ -248,6 +248,7 @@ impl Session {
         Ok(x)
     }
 
+    #[inline(never)]
     pub(super) fn weights_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

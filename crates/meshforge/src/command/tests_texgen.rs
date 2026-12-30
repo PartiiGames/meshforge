@@ -355,3 +355,45 @@ fn rings_and_gradients_are_not_reported_seamless() {
     );
     assert_eq!(r["texture"]["tileable"], true);
 }
+
+/// Sessions that share their pictures give the same files as one alone, and
+/// the pictures are there once.
+#[cfg(feature = "texgen")]
+#[test]
+fn shared_pictures_change_nothing() {
+    let recipes = [
+        json!([{"op":"asset","kind":"well"}, {"op":"asset","kind":"house","center":[8,0,0]}]),
+        json!([{"op":"asset","kind":"well","far":true}]),
+        json!([{"op":"vehicle","color":"yellow"}]),
+        json!([{"op":"vehicle","color":"yellow","far":true}]),
+        json!([{"op":"vehicle","seed":3,"wheel_size":1.2}]),
+        json!([
+            {"op":"create_primitive","kind":"cube","name":"c"},
+            {"op":"generate_texture","name":"t","preset":"brick","size":32,"object":"c"},
+            {"op":"generate_texture","name":"t","preset":"brick","size":32,"seed":9,"object":"c"},
+            {"op":"generate_texture","name":"u","preset":"brick","size":64},
+            {"op":"generate_texture","name":"v","preset":"brick","size":32,"object":"c","projection":"triplanar"}
+        ]),
+    ];
+    let all = Pictures::default();
+    let mut shared = 0;
+    // Twice: the second time every picture is there already.
+    for r in recipes.iter().chain(&recipes) {
+        let [mut alone, mut with] = [Session::new(), Session::new()];
+        with.share_pictures(&all);
+        let made = [&mut alone, &mut with].map(|s| {
+            for c in r.as_array().unwrap() {
+                ok(s, c.clone());
+            }
+            ok(s, json!({"op":"export_glb"}))["glb_base64"].clone()
+        });
+        assert!(made[0].is_string() && made[0] == made[1], "{r}");
+        let kept = all.0.lock().unwrap();
+        for (a, b) in alone.images.iter().zip(&with.images) {
+            assert_eq!((&a.name, &a.image, a.width, a.height), (&b.name, &b.image, b.width, b.height), "{r}");
+            let b = b.image.data.as_ref().unwrap();
+            shared += usize::from(kept.iter().flat_map(|p| &p.1).any(|p| std::sync::Arc::ptr_eq(&p.3, b)));
+        }
+    }
+    assert!(shared > 20, "{shared}");
+}

@@ -814,9 +814,16 @@ impl Tri<'_> {
         self.mat.double_sided
     }
 
-    /// The material at barycentric weights `w`; `None` where it is cut out.
-    /// `solid`: blended textures are drawn as cut-outs (the debug style).
-    pub fn at(&self, w: [f32; 3], solid: bool) -> Option<Point> {
+    /// Whether [`Tri::base`] with `solid` can cut pixels out.
+    pub fn cuts(&self, solid: bool) -> bool {
+        let m = self.mat.mode;
+        m == Mode::Mask || (solid && m == Mode::Blend && self.maps[0].is_some())
+    }
+
+    /// The colour (linear) and alpha at barycentric weights `w`; `None` where
+    /// it is cut out. `solid`: blended textures are drawn as cut-outs (the
+    /// debug style).
+    pub fn base(&self, w: [f32; 3], solid: bool) -> Option<[f32; 4]> {
         let m = self.mat;
         let mut c = m.color;
         let mut cutoff = m.cutoff;
@@ -841,9 +848,17 @@ impl Tri<'_> {
                 c[i] *= if x.is_finite() { x.max(0.0) } else { 1.0 };
             }
         }
+        // Not `>=`: a cutoff that is not a number cuts nothing.
         if m.mode == Mode::Mask && c[3] < cutoff {
             return None;
         }
+        Some(c)
+    }
+
+    /// The material at barycentric weights `w`; `None` as [`Tri::base`].
+    pub fn at(&self, w: [f32; 3], solid: bool) -> Option<Point> {
+        let c = self.base(w, solid)?;
+        let m = self.mat;
         let mr = self.maps[1].as_ref().map_or([1.0; 4], |l| l.sample(w));
         let occlusion = self.maps[3].as_ref().map_or(1.0, |l| {
             // One image often holds both (red: occlusion).
@@ -986,6 +1001,76 @@ mod tests {
         // Opaque textures cut nothing at any size.
         let t = tex(8, 8, |_, _| [255; 4]);
         assert!(cutoffs(&t, 0.5).iter().all(|&c| c == 0.5));
+    }
+
+    /// The preview's first pass asks `cuts` and `base`, its second `at`: they
+    /// must agree on every pixel, cutoffs that are no usable number included.
+    #[test]
+    fn both_passes_cut_the_same_pixels() {
+        let mut s = 7u64;
+        let mut r = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 1.0, -1.0];
+        let (mut cut, mut kept, mut nan_kept) = (0, 0, 0);
+        for i in 0..4000 {
+            let mode = [Mode::Opaque, Mode::Mask, Mode::Mask, Mode::Blend][i % 4];
+            let cutoff = if i % 3 == 0 { odd[(r() * 6.0) as usize] } else { r() };
+            let alpha: Vec<u8> = (0..64).map(|_| (r() * 256.0) as u8).collect();
+            let t = tex(8, 8, |x, y| [200, 90, 30, alpha[y * 8 + x]]);
+            let mut mat = Mat::plain();
+            (mat.mode, mat.cutoff, mat.color[3]) = (mode, cutoff, r());
+            let mut texs = Vec::new();
+            if r() < 0.7 {
+                if mode == Mode::Mask {
+                    mat.cut = cutoffs(&t, cutoff / mat.color[3].max(1e-3));
+                }
+                let scale = 6.0 * r();
+                mat.slots[0] = Some(Slot {
+                    tex: 0,
+                    set: 0,
+                    m: [scale, 0.0, 0.0, 0.0, scale, 0.0],
+                    wrap: [WrapArg::Repeat; 2],
+                    nearest: r() < 0.3,
+                    strength: 1.0,
+                });
+                texs.push(t);
+            }
+            let mats = Materials {
+                mats: vec![Some(mat)],
+                plain: Mat::plain(),
+                texs,
+                sets: vec![0],
+                warnings: Vec::new(),
+            };
+            let corners = Corners {
+                uv: vec![Some(vec![[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]])],
+                color: (r() < 0.4).then(|| vec![[[1.0, 1.0, 1.0, r()], [0.5, 1.0, 1.0, r()], [f32::NAN; 4]]]),
+            };
+            let sv = [[0.0, 0.0], [16.0, 0.0], [0.0, 16.0]].map(|[x, y]| Sv { x, y, z: 0.0 });
+            let tri = mats.triangle(Some(0), &corners, 0, &sv, [[0.0; 3]; 3]).unwrap();
+            for solid in [false, true] {
+                for _ in 0..8 {
+                    let (a, b) = (r(), r());
+                    let w = [a, (1.0 - a) * b, (1.0 - a) * (1.0 - b)];
+                    let base = tri.base(w, solid).is_some();
+                    assert_eq!(base, tri.at(w, solid).is_some(), "{mode:?} {cutoff}");
+                    assert!(base || tri.cuts(solid), "{mode:?} {cutoff}");
+                    if mode == Mode::Mask && cutoff.is_nan() {
+                        nan_kept += usize::from(base);
+                    }
+                    if mode == Mode::Mask && cutoff == f32::INFINITY {
+                        // Between mipmap levels infinity becomes NaN: drawn.
+                        let between = tri.maps[0].as_ref().is_some_and(|l| l.lod > 0.0);
+                        assert_eq!(base, between);
+                    }
+                    cut += usize::from(!base);
+                    kept += usize::from(base);
+                }
+            }
+        }
+        assert!(cut > 5000 && kept > 5000 && nan_kept > 100, "{cut} {kept} {nan_kept}");
     }
 
     #[test]

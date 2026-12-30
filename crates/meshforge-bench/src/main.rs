@@ -47,6 +47,7 @@ mod normals;
 mod edit_b;
 mod modwrap;
 mod sceneio;
+mod remesh;
 mod modstack;
 mod curves;
 mod deform;
@@ -889,6 +890,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = modstack::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = remesh::prepare(op, &p) {
         return r;
     }
     if let Some(r) = modwrap::prepare(op, &p) {

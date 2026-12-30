@@ -609,6 +609,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn shape_key_add(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -716,6 +717,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn shape_key_set(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -836,6 +838,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn shape_key_apply(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -897,6 +900,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn shape_key_remove(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -950,6 +954,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn shape_key_mirror(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1094,6 +1099,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn keyframe(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1584,6 +1590,7 @@ impl Session {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn sample_action(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1791,6 +1798,7 @@ impl Session {
     /// Adds imported scene actions: `skels` (scene skeleton -> session
     /// name), `objects` (scene object -> session name and shape key names).
     /// Returns the names given (unique in the session).
+    #[inline(never)]
     pub(super) fn add_imported_actions(
         &mut self,
         tx: &mut Vec<Saved>,

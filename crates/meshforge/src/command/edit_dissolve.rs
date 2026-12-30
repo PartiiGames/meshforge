@@ -28,6 +28,7 @@ fn outcome(r: DissolveResult, what: &str) -> OpOutcome {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn dissolve_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

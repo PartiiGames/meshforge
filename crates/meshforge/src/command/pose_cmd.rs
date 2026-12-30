@@ -289,6 +289,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn pose(
         &mut self,
         tx: &mut Vec<Saved>,
