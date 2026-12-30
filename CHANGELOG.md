@@ -13,6 +13,8 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
 ### Added
 
 - **Voxel remesh** (`remesh`, op and modifier; library
