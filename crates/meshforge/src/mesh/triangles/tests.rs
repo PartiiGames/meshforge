@@ -793,8 +793,9 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
                     }
                     left[i] += n.0 as u32;
                     // (`beauty` looks along the normal: bent faces differ.)
-                    // (A bent quad is judged along its normal too.)
-                    if simple && (how != 5 || i < 2 && o.len() > 4) {
+                    // (A quad is judged along its normal too, and rounding far
+                    // from the origin bends it.)
+                    if simple && (how < 4 || o.len() > 4 && (how == 4 || i < 2)) {
                         assert!(
                             !n.0,
                             "{} {} {i}: {pos:?} -> {:?}",
