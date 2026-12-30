@@ -240,7 +240,17 @@ impl Walker<'_> {
             let [a, b] = [x.a, x.b].map(|at| self.place((*f, x.tri, at)));
             vlen(vsub(b, a))
         };
-        (a.0, a.1.tri, a.1.a, a.1.b) == (b.0, b.1.tri, b.1.b, b.1.a) && long(a) <= self.thr
+        // (Not where it turns on the outline and does not begin there: the
+        // line then ends on it, and what is left would end short of it.)
+        let fan = &self.fans[&a.0];
+        let outline = |at: At| match at {
+            At::Corner(_) => true,
+            At::Wire { w, .. } => fan.is_edge(w),
+            At::In { .. } => false,
+        };
+        (a.0, a.1.tri, a.1.a, a.1.b) == (b.0, b.1.tri, b.1.b, b.1.a)
+            && long(a) <= self.thr
+            && (outline(a.1.a) || !outline(a.1.b))
     }
 
     /// Every name the point `s` has: the vertices and the places on edges and
