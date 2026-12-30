@@ -2798,8 +2798,11 @@ impl Session {
 
     // ----- dispatch -------------------------------------------------------
 
-    /// Long arms are methods of their own, and not inlined: as one function this
-    /// was half a megabyte in a browser build, which engines compile slowly.
+    /// An arm of 7 or more lines is a method of its own, `#[inline(never)] fn
+    /// op_<name>(&mut self, op, tx, cmd)`, and longer methods an arm calls are
+    /// `#[inline(never)]` too: as one function this was half a megabyte in a
+    /// browser build, which engines compile slowly
+    /// (`scripts/wasm-functions.mjs`).
     fn dispatch(
         &mut self,
         cmd: Command,

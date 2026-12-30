@@ -296,9 +296,9 @@ impl<'de> MapAccess<'de> for Entries<'de> {
     }
 }
 
-/// Not inlined: a command's reader would otherwise hold those of all its
-/// fields' structs, and all commands' readers would be one function of half a
-/// megabyte, slow to start in a browser.
+/// Not inlined: linked with fat LTO, a command's reader would otherwise hold
+/// those of all its fields' structs, and all commands' readers would be one
+/// function of half a megabyte, slow to start in a browser.
 #[inline(never)]
 fn read_entries<'de, V: Visitor<'de>>(
     entries: &mut Entries<'de>,

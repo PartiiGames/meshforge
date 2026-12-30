@@ -112,7 +112,8 @@ node --test web/test/*.test.mjs  # uses the full build
 The script checks that the wasm-bindgen CLI matches the crate (pinned to
 `=0.2.122`), builds with the `release-wasm` profile (opt-level z, LTO,
 panic=abort; the weights builds use copies of it, `release-wasm-weights` and
-`release-wasm-lod`, so the caches stay apart), runs `wasm-bindgen --target
+`release-wasm-lod`, so the caches stay apart; these two link the cdylib only,
+which enables fat LTO, the others the rlib too), runs `wasm-bindgen --target
 web`, then `wasm-opt -Oz` when it is on PATH (`-O3` for the cloth builds, which are built for speed).
 
 ## Size

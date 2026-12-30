@@ -73,8 +73,10 @@ build() {
   local label=$1 profile=$2 out=$3 name=$4
   shift 4
   # Building only the cdylib enables fat LTO and shrinks weights packages.
-  # Keep the rlib for command builds. Fat LTO increases first-edit latency
-  # and peak process memory in Node even though the raw module is smaller.
+  # full keeps the rlib: with the cdylib alone the file is 0.8 MB smaller but
+  # 0.1 MB (5%) larger as brotli, which is what a page downloads, and it starts
+  # only 2.5 ms faster. core has the same commands and stays like full; it and
+  # the cloth builds were not measured with the cdylib alone.
   local args=(build)
   case "$label" in
     weights|lod) args=(rustc --lib --crate-type cdylib) ;;

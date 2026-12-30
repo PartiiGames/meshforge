@@ -181,10 +181,19 @@ program_size() {
 
 # The full browser wasm as wasm-bindgen writes it, before wasm-opt (which is
 # optional), from the size table of the wasm-build step.
-MAX_WASM_BYTES=7550000
+MAX_WASM_BYTES=7400000
 wasm_size() {
   awk -v max="$MAX_WASM_BYTES" '$1 == "full" && $3 + 0 > 0 { n = $3 }
     END { printf "wasm-size: %d bytes (limit %d)\n", n, max; exit !(n > 0 && n <= max) }' "$LOG/wasm-build.log"
+}
+
+# The largest function of the full browser wasm as cargo links it: one huge
+# function starts slowly and takes memory, and the size limit above does not
+# notice it (scripts/wasm-functions.mjs). For more room, move code out of the
+# function it names rather than raising the limit.
+MAX_WASM_FUNCTION=150000
+wasm_functions() {
+  node scripts/wasm-functions.mjs "$TD/wasm32-unknown-unknown/release-wasm/meshforge_wasm.wasm" --max "$MAX_WASM_FUNCTION"
 }
 
 # The commit under test: MESHFORGE_SHA when set (a `git archive` source has
@@ -199,6 +208,7 @@ step clippy-cli-lean cargo clippy -p meshforge-cli --all-targets --no-default-fe
 step features scripts/check-features.sh
 step wasm-bindgen-cli wasm_bindgen
 step wasm-build scripts/build-wasm.sh all
+step wasm-functions wasm_functions
 step wasm-core scripts/build-wasm.sh core
 step wasip1-cli cargo build -p meshforge-cli --target wasm32-wasip1 --profile release-wasm --no-default-features --locked
 step web-tests node --test web/test/core.test.mjs web/test/wasm-session.test.mjs web/test/wasm-core.test.mjs

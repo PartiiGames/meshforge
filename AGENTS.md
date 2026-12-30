@@ -171,6 +171,12 @@ joint). `constraint_add` puts live constraints on joints (`ik`, `copy_*`,
   `crates/meshforge/src/command/budget.rs` (the compiler enforces it) and a
   section in `docs/command-api.md`; then run `scripts/pack-docs.sh`, which packs
   it for the CLI crate (a test checks that the two match).
+- In `Session::dispatch` an arm of 7 or more lines goes into a method,
+  `#[inline(never)] fn op_<name>(&mut self, op, tx, cmd)` (without `op` or `tx`
+  if it doesn't use them), and the longer methods an arm calls get
+  `#[inline(never)]` too. Otherwise the browser build becomes one huge
+  function that engines compile slowly; `scripts/wasm-functions.mjs`, run by
+  `scripts/release-check.sh`, limits the largest one.
 - Licences: MIT/Apache-2.0 compatible only, recorded in `NOTICE`. Blender is
   GPL: never copy, port or read its source; benchmark it only as an external
   program.
