@@ -430,6 +430,7 @@ fn as_large(m: &Mesh, first: &Mesh, a: &Mesh, b: &Mesh, op: BooleanOp) -> bool {
 }
 
 /// One go; `no_thin`: with no triangle without area, where a face allows it.
+#[inline(never)]
 fn attempt(
     a: &Mesh,
     b: &Mesh,

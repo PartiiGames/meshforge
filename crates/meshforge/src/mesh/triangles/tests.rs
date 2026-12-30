@@ -908,6 +908,7 @@ fn workers_split_by_the_rule_of_their_caller() {
     assert_eq!(old(stl).unwrap(), stl());
 }
 
+#[cfg(feature = "boolean")]
 fn volume(m: &Mesh) -> f64 {
     let p = m.positions();
     let o = p[0].map(f64::from);
