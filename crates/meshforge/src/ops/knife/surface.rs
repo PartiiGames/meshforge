@@ -192,9 +192,12 @@ impl Walker<'_> {
             }
             for &x in at.iter().filter(|x| (x.0, x.1) != last) {
                 let (f, k, from) = x;
-                let on = vcross(self.normal(f, k), plane);
-                // (Along a triangle without area as before.)
-                let on = if vlen(on) > 1e-6 { unit(on) } else { heading };
+                let narrow = self.fans[&f].narrow(self.mesh, k as usize, self.thr);
+                // (Over a triangle without width on as before.)
+                let on = match narrow {
+                    true => heading,
+                    false => unit(vcross(self.normal(f, k), plane)),
+                };
                 let own = goal.binary_search_by_key(&(f, k), |g| (g.0, g.1));
                 let own = own.ok().map(|i| goal[i].2);
                 let mut near = false;
@@ -202,17 +205,25 @@ impl Walker<'_> {
                 let (end, there) = match own.filter(|&g| g != from && ahead) {
                     Some(g) => (g, true),
                     None => {
-                        let fan = &self.fans[&f];
-                        let end = fan.onward(self.mesh, k as usize, from, on, self.thr);
-                        let past = |end: &At| {
-                            let end = fan.point(self.mesh, k as usize, *end);
-                            ahead && vnear(self.place(x), end, to).1 <= self.thr
+                        let (fan, k) = (&self.fans[&f], k as usize);
+                        let place = |x: At| fan.point(self.mesh, k, x);
+                        let start = place(from);
+                        let end = if narrow {
+                            // To its other side, but not back or aside.
+                            fan.beside(self.mesh, k, from, start).filter(|&x| {
+                                let d = vsub(place(x), start);
+                                vdot(d, on) >= -self.thr && vdot(d, plane).abs() <= 2.0 * self.thr
+                            })
+                        } else {
+                            fan.onward(self.mesh, k, from, on, self.thr)
                         };
                         // Past the end, which is in a triangle beside this
                         // one too narrow to tell: over to that.
+                        let far = |x: At| vlen(vsub(place(x), to));
                         let aside = end
-                            .filter(past)
-                            .and_then(|_| fan.beside(self.mesh, k as usize, from, to));
+                            .filter(|&x| ahead && vnear(start, place(x), to).1 <= self.thr)
+                            .and_then(|_| fan.beside(self.mesh, k, from, to))
+                            .filter(|&x| far(x) <= 2.0 * self.thr);
                         match aside.or(end) {
                             Some(end) => {
                                 near = aside.is_some();
@@ -229,18 +240,31 @@ impl Walker<'_> {
                 } else {
                     0.0
                 };
-                let good = vdot(on, heading) + first;
+                let good = vdot(on, heading) + first - if narrow { 0.5 } else { 0.0 };
                 if best.as_ref().is_none_or(|b| good > b.0) {
                     best = Some((good, on, x, end, there));
                 }
             }
             let Some((_, on, (f, tri, a), b, there)) = best else {
+                #[cfg(test)]
+                {
+                    println!("STUCK to {to:?} heading {heading:?} plane {plane:?} last {last:?}");
+                    for &x in &at {
+                        let c = self.fans[&x.0].tris[x.1 as usize]
+                            .map(|c| self.fans[&x.0].corner(self.mesh, c));
+                        println!(" {x:?} at {:?} of {c:?}", self.place(x));
+                    }
+                    println!(
+                        " path {:?} goal {goal:?}",
+                        &out[out.len().saturating_sub(12)..]
+                    );
+                }
                 return Ok(None);
             };
             if out.len() >= MAX_KNIFE_PIECES {
                 return Err(KnifeError::TooComplex);
             }
-            let run = Run::Odd;
+            let run = Run::ODD;
             out.push((f, Bit { tri, a, b, run }));
             let next = self.spot(f, tri, b);
             if there || next == q {

@@ -564,7 +564,7 @@ fn face_bits(
                 let mut names = names.iter().flatten();
                 let a = *names.next().expect("it has a place");
                 for &b in names.filter(|&&b| b != a) {
-                    let run = Run::Link;
+                    let run = Run::LINK;
                     own.push(([r; 2], Bit { tri, a, b, run }));
                 }
             }
@@ -591,8 +591,8 @@ fn face_bits(
             // Corners on the segment count as just right of it, so it runs
             // along a side between two of them only in a triangle on its left.
             let run = match c.iter().filter(|c| c.0 == 0.0).count() {
-                2 if c.iter().any(|c| c.0 < 0.0) => Run::Even,
-                _ => Run::Odd,
+                2 if c.iter().any(|c| c.0 < 0.0) => Run::EVEN,
+                _ => Run::ODD,
             };
             let ((a, ra), (b, rb)) = (end(a, b), end(b, a));
             if a != b {

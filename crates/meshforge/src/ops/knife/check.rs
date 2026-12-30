@@ -546,14 +546,14 @@ fn reversed(m: &Mesh) -> Vec<bool> {
         }
         let c = t.map(|h| m.position(m.from_vertex(h)).map(|x| x as f64));
         let n = newell(&p);
-        let long = p
-            .iter()
-            .map(|&a| sub(a, p[0]))
-            .map(|d| dot(d, d))
-            .fold(0.0, f64::max);
         let far = p.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
-        let slack = (bent(&p) + 4.0 * far * f32::EPSILON as f64) * long.sqrt();
-        out[f.index()] = dot(newell(&c), unit(n)) < -4.0 * slack;
+        // (By more than [`kept`] allows a part.)
+        let play = bent(&p) + 4.0 * far * f32::EPSILON as f64;
+        let around: f64 = (0..3)
+            .map(|i| sub(c[(i + 1) % 3], c[i]))
+            .map(|d| dot(d, d).sqrt())
+            .sum();
+        out[f.index()] = 0.5 * dot(newell(&c), unit(n)) < -play * around;
     }
     out
 }

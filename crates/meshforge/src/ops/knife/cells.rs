@@ -188,13 +188,12 @@ impl Plan {
     }
 }
 
-/// Drops the links (see [`Run::Link`]) nothing needs, over all faces: the
-/// line meets a point an odd number of times if it stops there, and links
-/// stay only where they join two such points, over edges the line runs along
-/// an even number of times as well (these stay anyway). Vertices of the mesh,
+/// Keeps of the links (see [`Run::link`]) those needed, over all faces: the
+/// line meets a point an odd number of times if it stops there, and a link
+/// counts once more where that joins two such points. Vertices of the mesh,
 /// new ones too, have ids below `past`.
 fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
-    if nets.iter().all(|x| x.2.iter().all(|x| x.1 != Run::Link)) {
+    if nets.iter().all(|x| x.2.iter().all(|x| !x.1.link)) {
         return;
     }
     // Nodes by one id each, over all faces.
@@ -206,7 +205,7 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
         None => from + x,
     };
     for (f, (net, _, line)) in nets.iter().enumerate() {
-        for (i, (e, _)) in line.iter().enumerate().filter(|x| x.1 .1 != Run::Odd) {
+        for (i, (e, _)) in line.iter().enumerate().filter(|x| x.1 .1.link) {
             let e = e.map(|x| {
                 let n = place.len() as u32;
                 *place.entry(id(net, from, x)).or_insert(n)
@@ -218,7 +217,7 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
     let mut odd = vec![false; place.len()];
     let mut from = past;
     for (net, _, line) in nets.iter() {
-        for x in (line.iter().filter(|x| x.1 == Run::Odd)).flat_map(|x| x.0) {
+        for x in (line.iter().filter(|x| x.1.odd)).flat_map(|x| x.0) {
             if let Some(&k) = place.get(&id(net, from, x)) {
                 odd[k as usize] ^= true;
             }
@@ -258,14 +257,13 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
             }
         }
     }
-    let mut links = links.iter().zip(keep).map(|x| (x.0 .1, x.1)).peekable();
-    for (f, (_, _, line)) in nets.iter_mut().enumerate() {
-        let mut i = 0;
-        line.retain(|x| {
-            let own = links.next_if(|x| x.0 == [f, i]);
-            i += 1;
-            x.1 != Run::Link || own.is_some_and(|x| x.1)
-        });
+    for (([f, i], _), _) in (links.iter().map(|x| (x.1, x.0)).zip(keep)).filter(|x| x.1) {
+        let run = &mut nets[f].2[i].1;
+        run.odd = !run.odd;
+    }
+    for (_, _, line) in nets {
+        line.iter_mut().for_each(|x| x.1.link = false);
+        line.retain(|x| x.1.ran || x.1.odd);
     }
 }
 
@@ -327,7 +325,7 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
                     tri: k as u32,
                     a: at,
                     b: to,
-                    run: Run::Odd,
+                    run: Run::ODD,
                 });
                 let At::Wire { w, .. } = to else { break };
                 if fan.is_edge(w) {
@@ -653,7 +651,7 @@ impl Net {
         let n = self.from.len();
         self.twin = vec![NONE; n];
         self.line = vec![false; n];
-        self.run = vec![Run::Even; n];
+        self.run = vec![Run::EVEN; n];
         self.dead = vec![false; n];
         sides.sort_unstable();
         for two in sides.chunk_by(|a, b| a.0 == b.0) {
@@ -711,7 +709,7 @@ impl Net {
     }
 
     /// Takes away loose ends of the line (with [`KnifeEnds::Join`] only
-    /// stubs); returns how many, how many the line takes there and back, and
+    /// stubs and what it takes there and back); returns how many, how many the line takes there and back, and
     /// how many stubs.
     fn trim(&mut self, ends: KnifeEnds) -> [usize; 3] {
         let mut trimmed = [0; 3];
@@ -735,10 +733,10 @@ impl Net {
             }
             // An end a hair past an edge is as good as on it.
             let stub = len <= self.thr;
-            if ends == KnifeEnds::Join && !stub {
+            let odd = run.iter().any(|&d| self.run[d as usize].odd);
+            if ends == KnifeEnds::Join && !stub && odd {
                 continue;
             }
-            let odd = run.iter().any(|&d| self.run[d as usize] == Run::Odd);
             trimmed[match odd {
                 true if stub => 2,
                 true => 0,
@@ -1240,11 +1238,13 @@ impl Parts {
             of[x as usize] = h;
         }
         let ring = |d: u32| net.twin[d as usize] == NONE;
-        let on = |d: u32| net.line[d as usize] && net.run[d as usize] != Run::Link;
-        for d in (0..net.from.len() as u32).filter(|&d| ring(d) && on(d)) {
+        let on = |d: u32| net.line[d as usize] && net.run[d as usize].ran;
+        for d in (0..net.from.len() as u32).filter(|&d| ring(d) && net.line[d as usize]) {
             let e = EdgeId(of[net.from[d as usize] as usize] >> 1);
-            res.cut_edges.push(e);
-            if net.run[d as usize] == Run::Odd {
+            if on(d) {
+                res.cut_edges.push(e);
+            }
+            if net.run[d as usize].odd {
                 odd.push(e);
             }
         }
@@ -1285,9 +1285,9 @@ impl Parts {
                 let h = mesh.new_edge(a, b);
                 if on(d) {
                     res.cut_edges.push(EdgeId(h >> 1));
-                    if net.run[d as usize] == Run::Odd {
-                        odd.push(EdgeId(h >> 1));
-                    }
+                }
+                if net.line[d as usize] && net.run[d as usize].odd {
+                    odd.push(EdgeId(h >> 1));
                 }
                 h
             };

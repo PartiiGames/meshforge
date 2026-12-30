@@ -76,23 +76,39 @@ pub(super) struct Bit {
 /// node an even number of times, counting its edges as often as it takes
 /// them; what it takes twice, there and back, may go without a loss.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Run {
-    /// An odd number of times.
-    Odd,
-    /// An even number of times, or right beside it.
-    Even,
-    /// Not at all: this joins two names of one end (see `project::within`),
-    /// and goes again where nothing needs it.
-    Link,
+pub(super) struct Run {
+    /// Whether it does at all.
+    pub(super) ran: bool,
+    /// Whether an odd number of times.
+    pub(super) odd: bool,
+    /// Whether this joins two names of one end (see `project::within`): then
+    /// it may count once more where that is needed to close the line.
+    pub(super) link: bool,
 }
 
 impl Run {
+    pub(super) const ODD: Run = Run {
+        ran: true,
+        odd: true,
+        link: false,
+    };
+    /// (Also right beside it.)
+    pub(super) const EVEN: Run = Run {
+        odd: false,
+        ..Run::ODD
+    };
+    pub(super) const LINK: Run = Run {
+        ran: false,
+        odd: false,
+        link: true,
+    };
+
     /// Both together.
     pub(super) fn and(self, o: Run) -> Run {
-        match (self, o) {
-            (Run::Link, x) | (x, Run::Link) => x,
-            (a, b) if a == b => Run::Even,
-            _ => Run::Odd,
+        Run {
+            ran: self.ran | o.ran,
+            odd: self.odd ^ o.odd,
+            link: self.link | o.link,
         }
     }
 }
@@ -260,6 +276,14 @@ impl Fan {
 
     pub(super) fn point(&self, mesh: &Mesh, k: usize, x: At) -> V {
         self.place(mesh, k, self.coords(k, x).map(|x| x as f64))
+    }
+
+    /// Whether triangle `k` is no wider than `thr`: which way it faces means
+    /// nothing then.
+    pub(super) fn narrow(&self, mesh: &Mesh, k: usize, thr: f64) -> bool {
+        let c = self.tris[k].map(|c| self.corner(mesh, c));
+        let long = (0..3).fold(0.0f64, |m, k| m.max(vlen(vsub(c[(k + 1) % 3], c[k]))));
+        vlen(vcross(vsub(c[1], c[0]), vsub(c[2], c[0]))) <= thr * long
     }
 
     /// The point nearest to `p` on the sides of triangle `k` that `x` is not
