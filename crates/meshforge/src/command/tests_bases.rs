@@ -147,12 +147,9 @@ fn an_object_over_the_limit_can_shrink() {
     assert_eq!(r["stats"]["faces"], 127 * 8);
     assert_eq!(r["modifiers"]["stages"].as_array().unwrap().len(), 1);
     refused(&mut s, subdivide(1), "object");
-    // A copy is one more object over the limit.
-    refused(
-        &mut s,
-        json!({"op":"duplicate","object":"a","name":"b"}),
-        "object",
-    );
+    // A copy has no modifiers.
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"b"}));
+    assert_eq!(faces(&s, "b"), 127);
     ok(
         &mut s,
         json!({"op":"delete_faces","object":"a","faces":[4,5,6]}),
@@ -240,6 +237,7 @@ fn taking_off_what_held_a_stack_back_is_refused() {
 fn stacks_are_not_larger_than_predicted() {
     let sub = |l: u32| json!({"type":"subdivide","levels":l});
     let bevel = json!({"type":"bevel","width":0.001});
+    let smooth = |n: u32| json!({"type":"bevel","width":0.001,"segments":n});
     let wire = json!({"type":"wireframe","thickness":0.001});
     let stacks = [
         json!([sub(1), sub(1), sub(1)]),
@@ -249,6 +247,11 @@ fn stacks_are_not_larger_than_predicted() {
         json!([sub(1), wire]),
         json!([wire, sub(1), sub(1)]),
         json!([sub(1), wire, bevel]),
+        json!([smooth(3), sub(1)]),
+        json!([smooth(5), sub(2)]),
+        json!([sub(1), smooth(8)]),
+        json!([sub(1), smooth(7), sub(1)]),
+        json!([{"type":"solidify","thickness":0.01}, sub(1), sub(1)]),
     ];
     for kind in ["ico_sphere", "cube", "uv_sphere", "cylinder"] {
         for st in &stacks {
@@ -269,6 +272,26 @@ fn stacks_are_not_larger_than_predicted() {
             assert!(n <= most, "{kind} {st}: {n} of {most}; {}", r["warnings"]);
             println!("{kind} {st}: {n} of {most}");
         }
+    }
+}
+
+/// A bevel that finds no edge leaves the triangles as they are: no more is
+/// counted for the next stage than 0.7.1 did.
+#[test]
+fn a_bevel_of_few_edges_does_not_make_quads() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"ico_sphere","name":"a","subdivisions":3}),
+    );
+    limit(&mut s, "max_faces", 320 * 3);
+    for n in [1, 6] {
+        let bevel = json!({"type":"bevel","width":0.001,"segments":n,"angle_deg":170});
+        ok(
+            &mut s,
+            json!({"op":"set_modifiers","object":"a","modifiers":[bevel, {"type":"subdivide","levels":1}]}),
+        );
+        assert_eq!(faces(&s, "a"), 960);
     }
 }
 

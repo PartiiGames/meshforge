@@ -1937,9 +1937,9 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
 /// surface, without what stages before it add to that: objects with one are
 /// counted by their real faces ([`Session::check_live`]).
 ///
-/// Each stage is counted from the base's kind of face, but what subdivide,
-/// bevel and wireframe leave are quads, and those give more: 4 to a
-/// subdivide, where a triangle gives 3. `as_before`: without that, as up to
+/// The stages are measured on the base, but subdivide, wireframe and bevel
+/// leave quads, and those give more than triangles: 4 to a subdivide, not 3.
+/// So the sides of the faces are counted along with them. `as_before`: without that, as up to
 /// 0.7.1, whose estimate got low by a third with each such stage on triangles
 /// and so had no bound. Operands are still accepted by it, so that a stage
 /// that read its operand goes on reading it.
@@ -1975,6 +1975,21 @@ pub(super) fn stack_faces(
     // Remesh, skin, subdivide and others make quads, whatever the base's
     // faces are.
     let mut quads = false;
+    // The sides of all faces (two to an edge, borders too).
+    let base_sides = pm.num_edges() as u64 * 2;
+    let mut sides = if f == 0 { 0 } else { base_sides };
+    // `p` faces of the base, for faces that have more sides than its own.
+    let for_sides = |p: u64, sides: u64, f: u64| -> u64 {
+        const MANY: u64 = 1 << 40;
+        if f == 0 || base_sides == 0 {
+            return p;
+        }
+        if p.max(f).max(sides) > MANY {
+            return u64::MAX;
+        }
+        let (n, d) = (sides as u128 * base as u128, base_sides as u128 * f as u128);
+        (p as u128 * n).div_ceil(d).min(u64::MAX as u128) as u64
+    };
     for e in stack
         .iter()
         .filter(|e| e.enabled && e.kind.validate().is_ok())
@@ -1999,10 +2014,12 @@ pub(super) fn stack_faces(
                 } else {
                     u64::MAX / 16
                 };
+                let was = f;
                 f = f
                     .saturating_add(bf)
                     .saturating_add(bt.saturating_mul(2))
                     .saturating_add(seams.saturating_mul(8));
+                sides = sides.saturating_add((f - was).saturating_mul(4));
                 cut_tris = cut_tris.saturating_add(bt);
             }
             // Its count follows the surface's size, not the input's faces.
@@ -2013,6 +2030,7 @@ pub(super) fn stack_faces(
                     surface = f;
                     cut_tris = 0;
                     quads = true;
+                    sides = f.saturating_mul(4);
                 }
             }
             // Adds its own faces, whatever the input.
@@ -2021,6 +2039,7 @@ pub(super) fn stack_faces(
                 f = f.saturating_add(s);
                 surface = surface.saturating_add(s);
                 quads = true;
+                sides = sides.saturating_add(s.saturating_mul(4));
             }
             // Triangles, and no more than it was asked for.
             ModifierKind::Decimate(p) => {
@@ -2033,22 +2052,35 @@ pub(super) fn stack_faces(
                     .min(p.triangles.map_or(u64::MAX, u64::from));
                 surface = f;
                 quads = false;
+                sides = f.saturating_mul(3);
             }
             k => {
                 if let Some(p) = k.predict_faces(pm) {
                     let mut p = p as u64;
-                    let edges = pm.num_edges() as u64;
-                    let by_edge = matches!(k, ModifierKind::Bevel { .. } | ModifierKind::Wireframe { .. });
-                    if !as_before {
-                        if let (ModifierKind::Subdivide { levels }, true) = (k, quads) {
-                            p = base.saturating_mul(4u64.saturating_pow(*levels));
-                        } else if by_edge && quads && 2 * base > edges {
-                            // Quads have two edges a face.
-                            p = p.saturating_mul(2 * base).div_ceil(edges.max(1));
-                        }
-                        quads |= matches!(k, ModifierKind::Subdivide { .. }) || by_edge && edges <= 2 * base;
+                    // (What a bevel of one or two segments is taken for has
+                    // room for this: twice the corners there are.)
+                    let by_side = match k {
+                        ModifierKind::Bevel { segments, .. } => *segments > 2,
+                        ModifierKind::Subdivide { .. } | ModifierKind::Wireframe { .. } => true,
+                        _ => false,
+                    };
+                    let more_sides = sides as u128 * base as u128 > base_sides as u128 * f as u128;
+                    if !as_before && by_side && (more_sides || matches!(k, ModifierKind::Subdivide { .. })) {
+                        p = for_sides(p, sides, f);
                     }
+                    let was = f;
                     f = scale(f, p);
+                    let new = |of: u64| f.saturating_sub(of).saturating_mul(4);
+                    sides = match k {
+                        ModifierKind::Subdivide { .. } | ModifierKind::Wireframe { replace_original: true, .. } => new(0),
+                        ModifierKind::Wireframe { .. } => sides.saturating_add(new(was)),
+                        ModifierKind::Bevel { .. } if by_side => sides.saturating_add(new(was)),
+                        ModifierKind::Solidify { .. } => {
+                            sides.saturating_mul(2).saturating_add(new(was.saturating_mul(2)))
+                        }
+                        _ => scale(sides, p),
+                    };
+                    quads |= !as_before && by_side;
                     surface = scale(surface, p);
                     cut_tris = scale(cut_tris, p);
                 }

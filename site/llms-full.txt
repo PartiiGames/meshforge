@@ -1432,7 +1432,7 @@ through JSON commands. The same contract works natively
   names what helps, the best first: fewer copies, fewer levels, taking the
   modifier off, a higher limit. An object that is over already, because the
   limit was lowered, can still be moved, painted or made smaller, but not
-  copied or made larger. Imports are checked from the file header before decoding, and fail
+  made larger. Imports are checked from the file header before decoding, and fail
   with `budget_exceeded` (field `data`) too.
 * **Session face budget.** `max_total_faces` (default 1000000, at most
   67108864) caps the faces of all objects together, counting each object's

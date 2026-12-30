@@ -1,7 +1,7 @@
 //! The same promise as in `sessions_060.rs` for the files meshforge 0.7.0
 //! saved: `data/sessions-0.7.0` (`make.py` there makes them) covers what
 //! 0.7.0 added or changed, and files of 0.6.0 that it went on with.
-//! `data/sessions-0.7.1` has one that 0.7.1 saved, whose rules are the same.
+//! `data/sessions-0.7.1` has those that 0.7.1 saved, whose rules are the same.
 
 mod session_files;
 
@@ -29,12 +29,13 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
     assert!(bad.is_empty(), "{bad}");
 }
 
-/// Seams and sharp edges on a part that was turned, and turned back.
+/// Seams and sharp edges on a part that was turned, and turned back; edits
+/// that took a modifier stack over `max_faces`.
 #[test]
 fn sessions_of_071_open_and_are_what_they_were() {
-    let bad = open_all("0.7.1", expected("0.7.1", 1));
+    let bad = open_all("0.7.1", expected("0.7.1", 2));
     assert!(bad.is_empty(), "{bad}");
-    let bad = open_all_again("0.7.1", expected("0.7.1", 1), |log_060, _| log_060.clone());
+    let bad = open_all_again("0.7.1", expected("0.7.1", 2), |log_060, _| log_060.clone());
     assert!(bad.is_empty(), "{bad}");
 }
 
@@ -108,6 +109,27 @@ fn parents(d: &Path, file: &str) -> Result<Vec<(String, Value)>, String> {
         .enumerate()
         .map(|(i, n)| (n, up(i)))
         .collect())
+}
+
+/// Up to 0.7.1 an edit could take the modifiers on a mesh over `max_faces`.
+/// Such a file opens; what is added to it is held to the limit, but may
+/// make the object smaller.
+#[test]
+fn stacks_over_the_limit_open_and_cannot_grow() {
+    let d = tmpdir("grown");
+    let f = "grown_stacks.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let apply = |f: &str, c: Value| {
+        run_with(&d, &["apply", "-", "--session", f], &json!([c]).to_string())
+    };
+    let was = std::fs::read(d.join(f)).unwrap();
+    let grow = json!({"op": "subdivide", "object": "a", "levels": 1});
+    apply(f, grow).unwrap_err();
+    assert!(std::fs::read(d.join(f)).unwrap() == was, "it was saved");
+    // The extrude that 0.7.1 undid: going back to it is no new edit.
+    apply(f, json!({"op": "redo"})).unwrap();
+    apply(f, json!({"op": "delete_faces", "object": "a", "faces": [3]})).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A file with commands of 0.6.0, of 0.7.0 and of this version: each import

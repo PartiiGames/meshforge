@@ -3643,6 +3643,23 @@ fn instance_sets_over_the_budget_are_refused() {
     assert_eq!(r.json()["error"]["code"], "budget_exceeded", "{}", r.stdout);
 }
 
+/// An edit that takes the modifiers on its mesh over the limit ends like any
+/// other refusal of the budget, and the limit can be raised.
+#[test]
+fn an_edit_over_the_budget_with_its_modifiers_is_refused() {
+    let d = tmpdir("base-budget");
+    let cmds = format!(
+        r#"[{CUBE},{{"op":"set_modifiers","object":"box","modifiers":[{{"type":"array","count":20,"offset":[2,0,0]}}]}},{{"op":"subdivide","object":"box","levels":3}}]"#
+    );
+    let args = ["run", "-e", &cmds, "-o", "a.glb", "--max-faces", "5000"];
+    let j = assert_fixable(&run_in(&d, &args, None), 1);
+    assert_eq!(j["error"]["code"], "budget_exceeded", "{j}");
+    assert_eq!(j["error"]["estimated_faces"], 6 * 64 * 20);
+    assert!(!d.join("a.glb").exists());
+    let r = run_in(&d, &[&args[..6], &["8000"]].concat(), None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+}
+
 /// 0.6.0 let a mesh on an animated skeleton be stretched and mirrored, so a
 /// session saved by it holds such commands, and must open.
 #[test]

@@ -950,12 +950,12 @@ fn a_live_stage_lost_under_another_name_is_checked_on_undo() {
 #[test]
 fn an_array_over_the_limit_is_put_back_whole() {
     let mut s = Session::new();
-    s.set_max_faces(5000);
     for c in [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
         json!({"op":"set_modifiers","object":"a","modifiers":[copies(8)]}),
         json!({"op":"subdivide","object":"a","levels":1}),
         json!({"op":"subdivide","object":"a","levels":1}),
+        json!({"op":"set_limits","max_faces":5000}),
     ] {
         ok(&mut s, c);
     }

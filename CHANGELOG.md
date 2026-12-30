@@ -97,11 +97,14 @@ For game code written against rc.1, the short upgrade guide is
   edit) of a mesh whose modifier stack would then be over `max_faces`, or take
   the session over `max_total_faces`, is refused with `budget_exceeded` and
   changes nothing. Before, only the mesh itself was counted: three levels under
-  an `array` of 300 made 9.5 million faces and took 1.4 GB. So is a copy of an
-  object that is over. An object that is over already can be made smaller, and
+  an `array` of 300 made 9.5 million faces and took 1.4 GB. An object that is over already can be made smaller, and
   undo, redo and restore are never refused for it. Several `subdivide`,
   `bevel` or `wireframe` modifiers on triangles are no longer taken for fewer
-  faces than they make. Session files of 0.7.1 and older open as they were; a
+  faces than they make. The count is still an estimate, and on the high side:
+  close to the limit, a stack that would just fit can now be refused where
+  0.7.1 took it, such as a `bevel` of three or more segments together with a
+  `subdivide` on triangles, or an edit of a small open mesh under a
+  `subdivide` (`set_limits` raises the limit). Session files of 0.7.1 and older open as they were; a
   program that runs its own list of such commands needs
   `Session::set_replay_070`.
 - `meshforge make` paints the textures of a ready-made kind, a car or a
