@@ -300,7 +300,7 @@ impl Session {
 /// beside the base colour, and the bump strength.
 #[cfg(feature = "texgen")]
 struct Look {
-    /// Preset, or `foliage` for the leaf atlas.
+    /// Preset, `foliage` for the leaf atlas, or `strata` for bedded rock.
     preset: &'static str,
     tile: [f32; 2],
     normal: Option<f32>,
@@ -327,7 +327,7 @@ fn look(material: &str, as_070: bool) -> Option<Look> {
         // (Since 0.8.0 steel is plain: its vertex colours show the grinding.)
         "steel" if as_070 => l("iron", [1.4, 0.7], None, true, 1.0),
         "stone" => l("rock", [0.9, 0.9], Some(0.6), false, 1.0),
-        "rock" => l("plaster", [0.45, 0.45], None, false, 1.0),
+        "rock" => l("strata", [0.8, 0.8], Some(0.8), false, 1.0),
         "brick" => l("masonry", [0.75, 0.6], Some(1.0), false, 0.9),
         "roof" => l("roof_tiles", [1.8, 1.8], Some(1.0), false, 0.62),
         "wall" => l("plaster", [2.0, 2.0], None, false, 1.0),

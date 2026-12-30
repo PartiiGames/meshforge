@@ -21,6 +21,7 @@
 //! * is deterministic: plain `f32` arithmetic in a fixed order and `libm`
 //!   sines, no threads: the same bits on every platform.
 
+mod boulder;
 mod build;
 mod buildings;
 mod containers;
@@ -152,13 +153,13 @@ impl AssetKind {
             AssetKind::LampPost => &["segments", "far"],
             AssetKind::Sword => &["segments"],
             AssetKind::PotionBottle => &["fill", "segments"],
-            AssetKind::Axe => &["double"],
+            AssetKind::Axe => &["double", "far"],
             AssetKind::Shield => &["shape", "segments", "far"],
             AssetKind::Stool => &["shape", "legs", "rungs", "segments", "far"],
             AssetKind::Staircase => &["steps", "rails", "far"],
             AssetKind::Bridge => &["rails", "arch", "far"],
             AssetKind::Tree => &["shape", "crowns", "seed", "far"],
-            AssetKind::Rock => &["pieces", "seed"],
+            AssetKind::Rock => &["pieces", "seed", "far"],
             AssetKind::TreasureChest => &["open", "far"],
             AssetKind::Lantern => &["far"],
             AssetKind::Boat => &[],

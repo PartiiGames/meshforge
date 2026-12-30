@@ -221,7 +221,7 @@ pub(crate) fn boat(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     secs.push(section(1.0, true));
     let v0 = b.mark();
     b.loft(&secs);
-    b.shade_since(v0, |q| {
+    b.shade_since(v0, &|q| {
         // Dark inside, near the floor.
         let t = (q[2] + 1.5) / 3.0;
         let inside = q[0].abs() < 0.9 * beam(t) && q[1] < rail(t) - 0.02 && q[1] > keel(t) + 0.05;
@@ -577,7 +577,7 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         let m = b.mark();
         let wound = [[0.078, 0.0], [0.078, 0.19]];
         b.lathe(&wound, 6, false, 0.0, 0.0, 1.0, 1.0);
-        b.map_from(m, |q| [0.1 - q[1], 1.3 + q[0], q[2]]);
+        b.map_from(m, &|q| [0.1 - q[1], 1.3 + q[0], q[2]]);
         let rope = [[0.0, 1.3, 0.07], [0.0, 1.12, 0.07]];
         b.tube(&rope, &[0.014; 2], 3, [0.0, 0.0, 1.0]);
         b.part(&["bucket"], METAL);
@@ -614,7 +614,7 @@ pub(crate) fn well(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
         .collect();
     let m = b.mark();
     b.lathe(&wound, 10, true, 0.0, 0.0, 1.0, 1.0);
-    b.map_from(m, |q| [0.1 - q[1], 1.3 + q[0], q[2]]);
+    b.map_from(m, &|q| [0.1 - q[1], 1.3 + q[0], q[2]]);
     b.tube(
         &[[0.0, 1.3, 0.07], [0.0, 1.12, 0.07]],
         &[0.011, 0.011],
@@ -673,7 +673,7 @@ fn far_well_stones(b: &mut Builder, rng: &mut Rng) {
     let tones: Vec<f32> = (0..53).map(|_| rng.unit()).collect();
     let f0 = b.face_mark();
     b.lathe(&prof, 22, false, 0.0, 0.0, 1.0, 1.0);
-    b.tone_by(f0, |f| match (f / 22, f % 22) {
+    b.tone_by(f0, &|f| match (f / 22, f % 22) {
         (j @ 0..=3, s) => 0.7 + 0.3 * tones[11 * j + (s + 22 - j % 2) % 22 / 2],
         (4..=7, s) => 0.85 + 0.15 * tones[44 + (2 * s + 1) * 9 / 44],
         _ => 1.0,

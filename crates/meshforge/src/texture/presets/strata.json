@@ -1,0 +1,27 @@
+{
+  "size": 256, "seed": 3, "tileable": true,
+  "fields": [
+    {"name": "blot", "layers": [{"pattern": {"type": "noise", "scale": 3, "detail": 3, "roughness": 0.5}, "levels": [0.2, 0.7]}]},
+    {"name": "grit", "layers": [{"pattern": {"type": "noise", "scale": 32, "detail": 3, "roughness": 0.7}, "levels": [0.2, 0.8]}]},
+    {"name": "bed", "layers": [{"pattern": {"type": "noise", "scale": [3, 20], "detail": 3, "roughness": 0.5}, "levels": [0.24, 0.34]}]},
+    {"name": "pits", "layers": [{"pattern": {"type": "noise", "scale": 22, "detail": 2, "roughness": 0.5}, "levels": [0.24, 0.33]}]},
+    {"name": "cracks", "layers": [
+      {"pattern": {"type": "voronoi", "scale": 3, "feature": "edge", "randomness": 1.0}, "levels": [0.0, 0.018]},
+      {"pattern": {"type": "noise", "scale": 4, "detail": 3, "roughness": 0.5}, "levels": [0.38, 0.52], "blend": "lighten"}
+    ]},
+    {"name": "h", "layers": [
+      {"pattern": {"type": "field", "name": "blot"}, "levels": [-1.2, 1.1]},
+      {"pattern": {"type": "field", "name": "grit"}, "opacity": 0.3},
+      {"pattern": {"type": "field", "name": "bed"}, "blend": "multiply", "opacity": 0.4},
+      {"pattern": {"type": "field", "name": "pits"}, "blend": "multiply", "opacity": 0.22},
+      {"pattern": {"type": "field", "name": "cracks"}, "blend": "multiply", "opacity": 0.5}
+    ]}
+  ],
+  "base_color": [
+    {"field": "h", "ramp": [{"pos": 0, "color": "#3c3834"}, {"pos": 0.3, "color": "#8a847c"}, {"pos": 0.55, "color": "#b0a9a0"}, {"pos": 0.95, "color": "#d4cec4"}]}
+  ],
+  "roughness": {"value": 0.95},
+  "metallic": {"value": 0},
+  "height": {"field": "h", "depth": 0.03},
+  "normal": {}
+}
