@@ -1042,3 +1042,43 @@ fn booleans_on_such_faces_are_closed() {
     #[cfg(feature = "replay-060")]
     assert!(before > 0);
 }
+
+/// What cannot be split right is said, and what can is not.
+#[cfg(all(feature = "boolean", feature = "command"))]
+#[test]
+fn crossed_outlines_and_holes_are_said() {
+    use crate::ops::{boolean_with_report, BooleanOp};
+    let plain = |p: [f64; 3]| p.map(|x| x as f32);
+    let l: Out = vec![
+        [2.8, 2.5],
+        [1.2, 2.5],
+        [1.2, 1.4],
+        [1.2, 0.3],
+        [2.8, 0.3],
+        [2.8, 1.4],
+        [4.4, 1.4],
+        [4.4, 2.5],
+    ];
+    let a = prism(&l, [0.0, 1.0], &plain);
+    assert_eq!(a.crossed_outlines(), None);
+    // Two sides cross.
+    let crossed = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [1.0, -1.0], [0.0, 3.0]];
+    let w = prism(&crossed, [0.0, 1.0], &plain).crossed_outlines();
+    assert!(
+        w.as_ref().is_some_and(|w| w.starts_with("2 faces")),
+        "{w:?}"
+    );
+    let cut = prism(
+        &vec![[2.2, 0.9], [2.6, 0.9], [2.6, 1.3], [2.2, 1.3]],
+        [0.8, 1.2],
+        &plain,
+    );
+    let warnings = || {
+        let r = boolean_with_report(&a, &cut, BooleanOp::Difference, &Default::default());
+        r.unwrap().warnings
+    };
+    assert_eq!(warnings(), Vec::<String>::new());
+    if let Some(w) = old(warnings) {
+        assert!(w.len() == 1 && w[0].contains("has holes"), "{w:?}");
+    }
+}
