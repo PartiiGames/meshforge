@@ -145,6 +145,18 @@ For game code written against rc.1, the short upgrade guide is
   has one, and all of them are the same to the bit.
 - `look_frames_glb`: corners at a vertex that the builder has to copy, as on
   a closed pillow of two quads, had the UV (0, 0). They keep their own.
+- **A face with corners in line could get a reversed triangle** (an L-shaped
+  floor plan, a quad with a corner on one of its sides): a diagonal passed
+  through a corner and rounding hid it. It showed as a flipped or doubled
+  piece, and `boolean` left holes without a word. Every face whose
+  outline does not cross or touch itself is now split without one, in what is
+  drawn and exported, by every command that works on triangles and by
+  `triangulate`; faces that were split right are split the same.
+  Session files that 0.7.1 and older saved open as they were
+  (`Session::set_replay_070`), though modifiers still on an object and exports
+  follow the new rule.
+- `boolean` warns if its result has holes. `query` (`validate`) and
+  `meshforge check` warn of faces whose outline crosses itself.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces
   (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
   mark. Up to 0.7.1 at most one did, and joining them again could lose it. So

@@ -590,18 +590,31 @@ fn split_polygon(
     }
     let (u, v, sign) = plane_axes(n);
     let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
-    ear_clip(&p2, out);
-    if ngon == NgonMethod::Beauty && m <= MAX_FLIP_CORNERS {
-        let clipped = out.clone();
+    ear_clip_steps(&p2, out);
+    let flips = ngon == NgonMethod::Beauty && m <= MAX_FLIP_CORNERS;
+    let mut clipped = if flips { out.clone() } else { Vec::new() };
+    if flips {
         lawson_flips(pts, n, out);
-        // On a flat face a flip can still turn a hair-thin triangle.
-        if any_reversed(&p2, out)
-            && !any_reversed(&p2, &clipped)
-            && is_flat(pts, n)
-            && !Rule::keeps_reversed()
-        {
-            *out = clipped;
+    }
+    if !any_reversed(&p2, out) || Rule::keeps_reversed() {
+        return;
+    }
+    // Clipped once more with exact signs, if it was the clipping. It stays as
+    // it was if that finds no ears: the outline crosses itself.
+    if !flips || any_reversed(&p2, &clipped) {
+        let mut tris = Vec::with_capacity(m - 2);
+        if !clip(&p2, true, &mut tris).1 {
+            return;
         }
+        out.clone_from(&tris);
+        clipped = tris;
+        if flips {
+            lawson_flips(pts, n, out);
+        }
+    }
+    // On a flat face a flip can still turn a hair-thin triangle.
+    if flips && any_reversed(&p2, out) && is_flat(pts, n) {
+        *out = clipped;
     }
 }
 
@@ -732,26 +745,14 @@ fn quad_uses_alternate(p: &[Point3], n: Vec3, quad: QuadMethod) -> bool {
     }
 }
 
-/// Ear clipping in the plane of `n` (a fan when one is valid with no
-/// zero-area triangle; see `fan_apex`). Falls back to clipping the current corner when no ear is
-/// found in a full turn (degenerate polygons), so it always ends. If a
-/// triangle is reversed, all are clipped again with exact signs, and stay as
-/// they were only if that finds none (the outline crosses itself).
-fn ear_clip(p2: &[[f32; 2]], out: &mut Vec<[u32; 3]>) {
-    ear_clip_steps(p2, out);
-    if any_reversed(p2, out) && !Rule::keeps_reversed() {
-        let mut tris = Vec::with_capacity(out.len());
-        if clip(p2, true, &mut tris).1 {
-            *out = tris;
-        }
-    }
-}
-
-/// Bound on [`ear_clip`]'s steps for a polygon that does not fan, per
-/// corner squared (see `clip`; one that is clipped again takes more).
+/// Bound on the steps of [`ear_clip_steps`] for a polygon that does not fan,
+/// per corner squared (see there; one that is clipped again takes more).
 pub(crate) const CLIP_WORK_FACTOR: u64 = 4;
 
-/// The fan or the first clip of [`ear_clip`], returning its steps (corner visits: ear tests count the
+/// Splits `p2` (counter-clockwise) by rounded signs: a fan when one is valid
+/// with no zero-area triangle (see `fan_apex`), else [`clip`], which clips
+/// the current corner when a full turn finds no ear (degenerate polygons), so
+/// it always ends. Returns its steps (corner visits: ear tests count the
 /// ring corners they look at, scan moves count one). At most `m` for a
 /// fan, else at most [`CLIP_WORK_FACTOR`] `m²`: ear flags are computed once
 /// (≤ m²), then only the two neighbours of each clipped ear are tested

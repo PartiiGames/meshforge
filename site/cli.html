@@ -261,7 +261,11 @@ props that look different since 0.8.0 (<code>staircase</code>, <code>bridge</cod
 <code>sword</code>, <code>axe</code>, <code>rock</code>, <code>lantern</code>) keep their look of 0.7.0 there, with its faces and
 materials; one you add to such a file is today's. <code>flip_normals</code> and
 <code>recalculate_normals</code> there keep a seam or sharp edge that a turned part cuts in
-two on one of its halves at most, as they did up to 0.7.1. A session
+two on one of its halves at most, as they did up to 0.7.1. Commands there that
+work on triangles (<code>boolean</code>, <code>decimate</code>, <code>uv_unwrap</code>, <code>scatter</code> and others) also
+split a face with corners in line as they did, where one triangle could come
+out reversed, and so do the modifiers they read or apply. Modifiers that are still on an object, and
+what is drawn and exported, follow today's rule: such a face looks right now. A session
 you go on with keeps each command's own rules.</p>
 <p>A file without <code>log_070</code> is format 1, and all its commands count as 0.7.x's or
 older. The other way round is not promised: an older meshforge may not open a

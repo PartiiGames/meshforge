@@ -72,7 +72,7 @@ CASES = {
                      [op("uv_unwrap", object="all")]],
     "lined_triangulate": [[*TWO, *split(*BOTH), prism("e0", L), prism("e4", L, 4), *[op("triangulate", object=n, ngon_method="clip") for n in ("e0", "e4")]]],
     "lined_boolean": [[*TWO, CUT, *[op("boolean", object=n, mode="difference", **{"with": "cut"}) for n in BOTH], *split(*BOTH)]],
-    "lined_decimate": [[*TWO, *[op("decimate", object=n, ratio=0.5) for n in BOTH], *split(*BOTH)]],
+    "lined_decimate": [[*TWO, *[op("decimate", object=n, ratio=0.75) for n in BOTH], *split(*BOTH)]],
     "lined_unwrap": [[*TWO, *[op("uv_unwrap", object=n) for n in BOTH], *split(*BOTH)]],
     "lined_weights": [[*TWO, op("create_skeleton", name="rig", joints=[{"name": "low", "head": [2, 0.3, 0.5]}, {"name": "high", "parent": "low", "head": [2, 1.4, 0.5], "tail": [4.4, 2, 0.5]}]),
                        op("auto_weights", objects=list(BOTH), skeleton="rig"), *split(*BOTH)]],

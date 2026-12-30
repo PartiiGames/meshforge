@@ -830,7 +830,7 @@ fn a_diagonal_through_a_corner_reverses_nothing() {
         [4.4, 2.5],
     ];
     let quad: &[P2] = &[[0.0, 0.0], [0.0, 0.2], [-0.0354, 0.1458], [0.0, 0.0219]];
-    for (o, faulty) in [(l, 2), (quad, 2)] {
+    for (o, faulty) in [(l, 2), (quad, 4)] {
         let mut before = 0;
         for k in 0..o.len() {
             let mut p = o.to_vec();
@@ -979,6 +979,12 @@ fn booleans_on_such_faces_are_closed() {
                 |o: &Out| is_simple(&o.iter().map(|p| p.map(|x| x as f32)).collect::<Vec<P2>>());
             if o.len() < 4 || !flat(&o) {
                 continue;
+            }
+            // (Some of the random ones run clockwise.)
+            let turns =
+                |i: usize| o[i][0] * o[(i + 1) % o.len()][1] - o[i][1] * o[(i + 1) % o.len()][0];
+            if (0..o.len()).map(turns).sum::<f64>() < 0.0 {
+                o.reverse();
             }
             let k = r.below(o.len());
             o.rotate_left(k);
