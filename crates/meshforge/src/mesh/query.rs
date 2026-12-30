@@ -1,6 +1,6 @@
 //! Read-only queries: normals, bounds, topology statistics, triangulation.
 
-use super::triangles::{plane_axes, settle_quad, turn, Rule, THIN};
+use super::triangles::{plane_axes, settle_quad, surely_left, turn, Rule, THIN};
 use super::{Mesh, DEAD, NONE};
 use crate::handles::{FaceId, HalfEdgeId};
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Aabb, Point3, Vec3};
@@ -461,15 +461,18 @@ impl Mesh {
             let (p0, p1, p2, p3) = (p(h0), p(h1), p(h2), p(h3));
             let n = self.face_newell_at(pos, f);
             let along = |a: Point3, b: Point3, c: Point3| dot(cross(sub(b, a), sub(c, a)), n);
-            // The smaller half of each cut.
-            let a_low = along(p0, p1, p2).min(along(p0, p2, p3));
-            let b_low = along(p1, p2, p3).min(along(p1, p3, p0));
-            let mut use_a = match (a_low > 0.0, b_low > 0.0) {
+            // The halves of both cuts.
+            let (a1, a2) = (along(p0, p1, p2), along(p0, p2, p3));
+            let (b1, b2) = (along(p1, p2, p3), along(p1, p3, p0));
+            let mut use_a = match (a1 > 0.0 && a2 > 0.0, b1 > 0.0 && b2 > 0.0) {
                 (true, false) => true,
                 (false, true) => false,
                 _ => length(sub(p2, p0)) <= length(sub(p3, p1)),
             };
-            if (if use_a { a_low } else { b_low }) <= THIN * dot(n, n) {
+            // (Their sum is `dot(n, n)`.)
+            let (x, y) = if use_a { (a1, a2) } else { (b1, b2) };
+            let thin = THIN * (x + y);
+            if x <= thin || y <= thin {
                 use_a = settle_quad([p0, p1, p2, p3], n, use_a);
             }
             if use_a {
@@ -496,16 +499,24 @@ impl Mesh {
         };
         // Convex fast path: fan.
         let m = scratch.len();
-        let convex = (0..m).all(|i| {
-            cross2(
-                p2(scratch[i]),
-                p2(scratch[(i + 1) % m]),
-                p2(scratch[(i + 2) % m]),
-            ) >= 0.0
+        let (mut a, mut b) = (p2(scratch[m - 2]), p2(scratch[m - 1]));
+        let convex = scratch.iter().all(|&h| {
+            let c = p2(h);
+            let left = cross2(a, b, c) >= 0.0;
+            (a, b) = (b, c);
+            left
         });
         if convex {
+            let (first, mut last) = (p2(scratch[0]), p2(scratch[1]));
+            let mut sure = true;
             for i in 1..m - 1 {
                 out.push([id(scratch[0]), id(scratch[i]), id(scratch[i + 1])]);
+                let next = p2(scratch[i + 1]);
+                sure &= surely_left(first, last, next);
+                last = next;
+            }
+            if sure {
+                return true;
             }
         }
         let mut i = 0usize;

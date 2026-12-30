@@ -4,7 +4,7 @@
 //! More of them: `ROUNDS=3000 cargo test --profile loop -p meshforge
 //! --features replay-060,rayon --lib triangles:: -- --nocapture`.
 
-use super::{turn, Rule};
+use super::{surely_left, turn, Rule};
 use crate::ops::{triangulate_faces, NgonMethod, QuadMethod};
 use crate::Mesh;
 use std::collections::BTreeMap;
@@ -829,6 +829,33 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
 }
 
 /// The faces the fault was found on, from every first corner.
+/// The quick test never calls a flat or right turn a left one, at any size
+/// and place, and knows an ordinary left turn.
+#[test]
+fn surely_left_is_left() {
+    let r = &mut Rng(7);
+    let (mut sure, mut flat) = (0, 0);
+    for _ in 0..rounds(200) * 500 {
+        let size = 10f64.powf(r.range(-24.0, 6.0));
+        let far = size * 10f64.powf(r.range(-1.0, 3.0));
+        let o = [r.range(-far, far), r.range(-far, far)];
+        let mut p = || [r.range(-size, size), r.range(-size, size)];
+        let (a, b, e) = (p(), p(), p());
+        let (t, off) = (r.range(-0.5, 1.5), 10f64.powf(r.range(-9.0, 0.0)));
+        let c = [0, 1].map(|k| a[k] + (b[k] - a[k]) * t + e[k] * off);
+        let [a, b, c] = [a, b, c].map(|q| [(q[0] + o[0]) as f32, (q[1] + o[1]) as f32]);
+        let exact = turn(a, b, c);
+        if surely_left(a, b, c) {
+            assert!(exact > 0.0, "{a:?} {b:?} {c:?}");
+            sure += 1;
+        } else if exact > 0.0 {
+            flat += 1;
+        }
+    }
+    assert!(sure > 0 && flat > 0, "{sure} sure, {flat} not");
+    assert!(surely_left([0.0, 0.0], [1.0, 0.0], [1.0, 1.0]));
+}
+
 #[test]
 fn a_diagonal_through_a_corner_reverses_nothing() {
     let l: &[P2] = &[

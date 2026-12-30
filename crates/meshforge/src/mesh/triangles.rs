@@ -31,6 +31,16 @@ pub(crate) fn turn(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f64 {
     }
 }
 
+/// Whether (a, b, c) turns left beyond doubt, in `f32`: rounding makes less
+/// than 2.4e-7 of the sum, and nothing near 1e-36 where products are tiny.
+/// Else [`turn`] has to say.
+#[inline]
+pub(crate) fn surely_left(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let l = (b[0] - a[0]) * (c[1] - a[1]);
+    let r = (b[1] - a[1]) * (c[0] - a[0]);
+    l - r > 1e-6 * (l.abs() + r.abs()) + 1e-36
+}
+
 /// [`turn`] where it is rare: a call, not a copy.
 #[cold]
 #[inline(never)]
