@@ -122,8 +122,9 @@ pub struct KnifeResult {
     pub split_faces: usize,
     /// Loose parts of the line trimmed.
     pub trimmed: usize,
-    /// Pieces of the line that could not be cut (faces without area,
-    /// outlines that touch themselves).
+    /// Pieces of the line left out: in faces without area or no wider than
+    /// a few snapping distances, or whose outline touches itself. The mesh
+    /// is valid without them.
     pub skipped: usize,
 }
 
@@ -143,6 +144,8 @@ pub enum KnifeError {
     OffSurface(usize),
     /// The cutter has no outline seen from this direction.
     NoOutline,
+    /// The cutter's outline is narrower than the snapping distance.
+    TooSmall,
     /// The line crosses faces or itself too often (see
     /// [`MAX_KNIFE_PIECES`] and [`MAX_KNIFE_CROSSINGS`]), or a stage of the
     /// cut takes over 2^30 steps (counted, not timed: the same on every
@@ -163,6 +166,10 @@ impl fmt::Display for KnifeError {
             KnifeError::OffSurface(i) => write!(
                 f,
                 "the way over the surface from point {i} to the next runs into an open border or a fold"
+            ),
+            KnifeError::TooSmall => write!(
+                f,
+                "the cutter's outline is narrower than the snapping distance"
             ),
             KnifeError::NoOutline => {
                 write!(f, "the cutter has no outline seen from this direction")
@@ -292,6 +299,17 @@ fn threshold(mesh: &Mesh, given: Option<Scalar>) -> Result<f64, KnifeError> {
 fn rounding(b: &crate::math::Aabb) -> f64 {
     let far = (b.max.iter().chain(&b.min)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
     far * f32::EPSILON as f64
+}
+
+/// Why a cut of `mesh` can come out coarse, if its snapping distance is over
+/// a thousandth of its size: true for the rounding of its coordinates, false
+/// for the threshold given.
+#[cfg(feature = "command")]
+pub(crate) fn knife_is_coarse(mesh: &Mesh, given: Option<Scalar>) -> Option<bool> {
+    let thr = threshold(mesh, given).ok()?;
+    let b = mesh.bounding_box()?;
+    let size = (0..3).fold(0.0f64, |s, k| s.max((b.max[k] - b.min[k]) as f64));
+    (thr > 1e-3 * size).then(|| thr <= 4.0 * rounding(&b))
 }
 
 fn check_points(points: &[Point3], closed: bool) -> Result<(), KnifeError> {

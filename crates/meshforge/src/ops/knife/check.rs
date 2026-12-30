@@ -5,9 +5,13 @@
 //!
 //! After every cut: the mesh is valid and its numbers are finite; a closed
 //! mesh stays closed and, with flat faces, keeps its volume; the parts of
-//! each flat face cover it, none turned over and none over another; corners
-//! have the UVs of where they are; there are no more faces than predicted. A
-//! refused cut leaves the mesh as it was, bit for bit.
+//! each face cover it, and laid on the plane that fits the face best none is
+//! turned over or lies over another; corners of flat faces have the UVs of
+//! where they are; there are no more faces than predicted. All that also
+//! when pieces of the line had to be left out. A refused cut leaves the mesh
+//! as it was, bit for bit. Not looked at: overlaps in a face folded over
+//! itself (merged round a corner), and the volume and UVs of bent faces,
+//! which a cut does change.
 
 use super::meshforge;
 use meshforge::attr::{AttrData, AttrDomain, UV0};
@@ -190,8 +194,34 @@ fn volume(m: &Mesh, c: P3) -> f64 {
 pub struct Seen {
     pub cuts: usize,
     pub refused: usize,
-    /// Pieces of a line that were left out of a mesh with flat faces only.
-    pub skipped: usize,
+    /// Cuts with pieces of the line left out.
+    pub short: usize,
+    /// Cuts of meshes 0.1 to 10 in size within about 100 of the origin, and
+    /// those of them with pieces left out: with a threshold given (up to a
+    /// hundredth of the size), and with the default one.
+    pub near: [usize; 2],
+    pub near_short: [usize; 2],
+    /// Split faces whose parts were laid flat and looked at one by one, how
+    /// many of them are bent, and those folded over, which cannot be.
+    pub laid: usize,
+    pub laid_bent: usize,
+    pub folded: usize,
+}
+
+impl Seen {
+    #[allow(dead_code)] // (The fuzz target takes one input at a time.)
+    pub fn add(&mut self, o: &Seen) {
+        self.cuts += o.cuts;
+        self.refused += o.refused;
+        self.short += o.short;
+        for k in 0..2 {
+            self.near[k] += o.near[k];
+            self.near_short[k] += o.near_short[k];
+        }
+        self.laid += o.laid;
+        self.laid_bent += o.laid_bent;
+        self.folded += o.folded;
+    }
 }
 
 /// Makes a shape and cuts it up to three times, all as `data` says.
@@ -298,31 +328,37 @@ pub fn run(data: &[u8]) -> Seen {
         seen.cuts += 1;
         let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
         assert!(f <= most, "{what}: {f} faces, {most} predicted");
-        let view = (kind > 0).then_some(direction);
-        if let Some(thr) = kept(&before, &m, from, threshold, view, &what) {
-            // Only where faces are no wider than a few snapping distances
-            // may a piece find no place.
-            assert!(
-                r.skipped == 0 || thr > COARSE * s as f64,
-                "{what}: {} pieces left out",
-                r.skipped
-            );
-            seen.skipped += r.skipped;
+        let thr = kept(&before, &m, from, threshold, &mut seen, &what);
+        // Only where faces are no wider than a few snapping distances may a
+        // piece find no place.
+        assert!(
+            r.skipped == 0 || thr > COARSE * s as f64,
+            "{what}: {} pieces left out",
+            r.skipped
+        );
+        // At ordinary sizes near the origin.
+        let near = far <= 100.0 && (0.1..=10.0).contains(&s);
+        let own = usize::from(threshold.is_none());
+        if near {
+            seen.near[own] += 1;
+        }
+        if r.skipped > 0 {
+            seen.short += 1;
+            seen.near_short[own] += usize::from(near);
         }
     }
     seen
 }
 
-/// Compares the mesh before and after a cut, seen along `view` if it was
-/// projected. Returns the snapping distance if all faces were flat.
+/// Compares the mesh before and after a cut. Returns the snapping distance.
 fn kept(
     before: &Mesh,
     after: &Mesh,
     from: Point3,
     threshold: Option<f32>,
-    view: Option<Point3>,
+    seen: &mut Seen,
     what: &str,
-) -> Option<f64> {
+) -> f64 {
     if let Err(e) = after.validate() {
         panic!("{what}: {e:?}");
     }
@@ -356,25 +392,33 @@ fn kept(
     for (f, parts) in before.faces().map(|f| (f, &parts[f.index()])) {
         let old = face(before, f);
         let off = bent(&old);
+        planar &= off <= thr;
         even &= off <= round + 1e-6 * size;
-        if off > thr {
-            planar = false;
-            continue;
-        }
         assert!(!parts.is_empty(), "{what}: {f:?} is gone");
         if parts.len() < 2 {
             continue;
         }
-        // Seen along the view, where the line is straight, or, edge-on to
-        // it, along its own normal.
-        let mut n = unit(newell(&old));
-        if let Some(v) = view {
-            let v = unit(v.map(|x| -(x as f64)));
-            let front = dot(v, n);
-            if front.abs() > 1e-6 {
-                n = v.map(|x| x * front.signum());
-            }
+        let whole = newell(&old);
+        let sides: f64 = (0..old.len())
+            .map(|i| sub(old[(i + 1) % old.len()], old[i]))
+            .map(|d| dot(d, d).sqrt())
+            .sum();
+        // However the face lies, its parts' areas as vectors add up to its
+        // own: nothing is lost or doubled along the outline.
+        let left = parts
+            .iter()
+            .fold(whole, |n, &g| sub(n, newell(&face(after, g))));
+        assert!(
+            dot(left, left).sqrt() <= 2.0 * thr * sides,
+            "{what}: the parts of {f:?} miss {left:?} of {whole:?}"
+        );
+        // Laid on the plane that fits the face best (its normal is the sum
+        // of the corners', as the cut takes it).
+        if off.is_infinite() {
+            seen.folded += 1;
+            continue;
         }
+        let n = unit(whole);
         let u = unit(cross(
             if n[0].abs() < 0.6 {
                 [1.0, 0.0, 0.0]
@@ -390,12 +434,14 @@ fn kept(
                 .map(|d| [dot(d, u), dot(d, v)])
                 .collect()
         };
-        let o = flat(&old);
-        // (Dissolving can leave a face that lies over itself.)
-        if crossed(&o) > 0.01 * thr {
+        // A face folded over (merged round a corner) lies over itself there:
+        // no telling what overlaps, only the sum above holds.
+        if crossed(&flat(&old)) > 0.01 * thr {
+            seen.folded += 1;
             continue;
         }
-        let mut sum = 0.0;
+        seen.laid += 1;
+        seen.laid_bent += usize::from(off > thr);
         for &g in parts {
             let p = flat(&face(after, g));
             let ((a, l), x) = (measure(&p), crossed(&p));
@@ -407,13 +453,7 @@ fn kept(
                 x <= CROSSED * thr,
                 "{what}: {g:?} of {f:?} crosses itself by {x}, threshold {thr}"
             );
-            sum += a;
         }
-        let (a, l) = measure(&o);
-        assert!(
-            (sum - a).abs() <= thr * l,
-            "{what}: the parts of {f:?} have area {sum}, not {a}"
-        );
     }
 
     let uv = after
@@ -452,7 +492,7 @@ fn kept(
             );
         }
     }
-    planar.then_some(thr)
+    thr
 }
 
 /// Limits in snapping distances: how far a part may be turned over (its

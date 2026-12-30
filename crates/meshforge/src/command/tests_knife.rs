@@ -343,7 +343,7 @@ fn knife_in_scene_space_on_linked_and_hung_objects() {
 }
 
 /// Live modifiers stay and work on the cut mesh; tags and materials go over
-/// to the parts; the budget counts what the modifiers make of them.
+/// to the parts.
 #[test]
 fn knife_under_modifiers_with_tags_and_materials() {
     let mut s = boxed();
@@ -367,9 +367,11 @@ fn knife_under_modifiers_with_tags_and_materials() {
     let line = json!([[-3, 0, 0.1], [3, 0, 0.1]]);
     let cmd = json!({"op":"knife","object":"b","points":line,"direction":[0,-1,0]});
     let was = state(&s);
-    ok(&mut s, json!({"op":"set_limits","max_faces":100}));
+    // The limit counts the cage, as for every edit under modifiers.
+    ok(&mut s, json!({"op":"set_limits","max_faces":6}));
     let e = err(&mut s, cmd.clone(), "points");
     assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["estimated_faces"], 7, "{e}");
     assert!(state(&s) == was, "a refused cut changed the object");
     ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
     ok(&mut s, cmd);
@@ -433,4 +435,46 @@ fn knife_refusals_put_everything_back() {
         err(&mut s, cmd.clone(), field);
         assert!(state(&s) == was, "{cmd}");
     }
+}
+
+/// A small mesh far away is cut coarsely: what is left out is counted and
+/// refusals say what helps, and moved nearer the same cut is whole.
+#[test]
+fn knife_far_from_the_origin_says_what_helps() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":0.2}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"c","radius":0.003,"height":1,"segments":8}),
+    );
+    let there =
+        |d: f64| json!({"op":"transform","object":"*","target":"object","translate":[d,0,0]});
+    let cut = json!({"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0]});
+    let go = |s: &mut Session, d: f64| {
+        for o in ["b", "c"] {
+            let mut c = there(d);
+            c["object"] = json!(o);
+            ok(s, c);
+        }
+    };
+    go(&mut s, 30_000.0);
+    let e = err(&mut s, cut.clone(), "cutter");
+    assert!(
+        e["hint"].as_str().unwrap().contains("move it nearer"),
+        "{e}"
+    );
+    go(&mut s, -30_000.0);
+    ok(&mut s, cut);
+    assert!(s.objects()[0].mesh.num_faces() > 6);
+    // The same refusal for a threshold that is too wide.
+    ok(&mut s, json!({"op":"undo"}));
+    let e = err(
+        &mut s,
+        json!({"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0],"threshold":0.02}),
+        "cutter",
+    );
+    assert!(e["hint"].as_str().unwrap().contains("smaller one"), "{e}");
 }

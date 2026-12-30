@@ -1192,10 +1192,30 @@ fn inputs_the_fuzzer_stopped_at() {
             .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
             .collect();
         let seen = check::run(&data);
-        // (c4fa2cfe is refused now: its mesh is 5 snapping distances wide.)
+        // (c4fa2cfe is refused now: its cutter is narrower than the snapping
+        // distance at 30,000 from the origin.)
         assert!(seen.cuts + seen.refused > 0, "{name}: {seen:?}");
         assert_eq!(seen.cuts == 0, name == "c4fa2cfe", "{name}: {seen:?}");
     }
+}
+
+/// A cutter whose outline has edges shorter than the snapping distance: they
+/// are joined up, not dropped.
+#[test]
+fn a_cutter_finer_than_the_snapping_distance() {
+    let mut m = grid(1);
+    let c = Mesh::cylinder(0.5, 2.0, 4000, true);
+    let mut o = DOWN;
+    o.threshold = Some(0.002);
+    let mut c = c;
+    for p in c.positions_mut() {
+        *p = [p[0], -p[2], p[1]];
+    }
+    let r = knife_project_mesh(&mut m, &c, &o).unwrap();
+    sound(&m, 4.0);
+    assert_eq!((r.skipped, r.trimmed), (0, 0));
+    let a = area_of(&m, &r.inside);
+    assert!((a - 0.785).abs() < 0.01, "{a}");
 }
 
 /// Random bytes read as cuts ([`check::run`]): lines over the surface,
@@ -1231,9 +1251,7 @@ fn random_cuts_keep_what_they_must() {
             let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
             panic!("round {round} of seed {seed}, input {hex}");
         };
-        sum.cuts += seen.cuts;
-        sum.refused += seen.refused;
-        sum.skipped += seen.skipped;
+        sum.add(&seen);
     }
     println!("{rounds} rounds: {sum:?}");
     assert!(sum.cuts as u64 > rounds, "{sum:?}");

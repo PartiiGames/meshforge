@@ -12,7 +12,13 @@ use crate::ops::{
 
 const DIRECTION_HINT: &str = "the way you look, e.g. [0, -1, 0] from above";
 
-fn knife_error(op: &str, e: KnifeError) -> CommandError {
+/// The remedy where coordinates are too coarse for the cut.
+const FAR: &str =
+    "the mesh is far from the scene's origin for its size: move it nearer, cut, move it back";
+/// The same where the threshold given is.
+const WIDE: &str = "the threshold is large for the mesh: give a smaller one, or none";
+
+fn knife_error(op: &str, e: KnifeError, remedy: Option<&str>) -> CommandError {
     match e {
         KnifeError::PointCount(n) if op == "knife_project" => CommandError::invalid_with(
             "cutter",
@@ -37,6 +43,12 @@ fn knife_error(op: &str, e: KnifeError) -> CommandError {
             format!("the way over the surface from point {i} to the next runs into an open border or a fold"),
             "points joined over the surface",
             "add points in between, or give direction to project the line instead",
+        ),
+        KnifeError::TooSmall => CommandError::invalid_with(
+            "cutter",
+            "its outline is narrower than the snapping distance (threshold, or the rounding of coordinates far from the origin)",
+            "a cutter wider than the snapping distance",
+            remedy.unwrap_or("use a larger cutter"),
         ),
         KnifeError::NoOutline => CommandError::invalid_with(
             "cutter",
@@ -80,7 +92,7 @@ impl Session {
                             ends,
                             threshold,
                         };
-                        self.knife_run(tx, op, idx, |m| knife_project(m, &points, &o))
+                        self.knife_run(tx, op, idx, o.threshold, |m| knife_project(m, &points, &o))
                     }
                     None => {
                         if through {
@@ -96,7 +108,7 @@ impl Session {
                             ends,
                             threshold,
                         };
-                        self.knife_run(tx, op, idx, |m| knife_surface(m, &points, &o))
+                        self.knife_run(tx, op, idx, o.threshold, |m| knife_surface(m, &points, &o))
                     }
                 }
             }
@@ -123,7 +135,9 @@ impl Session {
                     ..Default::default()
                 };
                 let c = self.objects[ci].clone();
-                self.knife_run(tx, op, idx, |m| knife_project_mesh(m, &c.mesh, &o))
+                self.knife_run(tx, op, idx, o.threshold, |m| {
+                    knife_project_mesh(m, &c.mesh, &o)
+                })
             }
             _ => unreachable!("knife_cmd gets knife or knife_project"),
         }
@@ -136,13 +150,19 @@ impl Session {
         tx: &mut Vec<Saved>,
         op: &str,
         idx: usize,
+        threshold: Option<f32>,
         cut: impl FnOnce(&mut Mesh) -> Result<KnifeResult, KnifeError>,
     ) -> Result<CommandResult, CommandError> {
         let limit = self.max_faces();
         let before = self.objects[idx].mesh.num_faces() as u64;
         let (total, max_total) = (self.total_faces(), self.max_total_faces());
         self.run_edit(tx, op, idx, |m| {
-            let r = cut(m).map_err(|e| knife_error(op, e))?;
+            let remedy = match crate::ops::knife_is_coarse(m, threshold) {
+                Some(true) => Some(FAR),
+                Some(false) => Some(WIDE),
+                None => None,
+            };
+            let r = cut(m).map_err(|e| knife_error(op, e, remedy))?;
             let n = m.num_faces() as u64;
             let (over, total) = (n > limit, (total + n).saturating_sub(before));
             if (over || total > max_total) && r.split_faces > 0 {
@@ -174,8 +194,9 @@ impl Session {
             }
             if r.skipped > 0 {
                 warnings.push(format!(
-                    "{op}: {} piece(s) of the line could not be cut (faces without area, or outlines touching themselves)",
-                    r.skipped
+                    "{op}: {} piece(s) of the line were left out, the mesh is valid without them; {}",
+                    r.skipped,
+                    remedy.unwrap_or("they lie in faces without area or ones whose outline touches itself")
                 ));
             }
             if r.split_faces == 0 {

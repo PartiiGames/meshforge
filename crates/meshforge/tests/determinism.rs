@@ -1818,8 +1818,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // delimits). Native value with rayon from boat bx_4h65m2nd at 038f8c3c;
     // this test and bench-weights --det-hash ask wasm32 for the same.
     ("edit/wave6", 0x04bbd3ac85edd7e3, 0x04bbd3ac85edd7e3),
-    // Knife cuts.
-    ("edit/knife", 0, 0),
+    // Knife cuts (free lines and outlines projected). Native with rayon and
+    // wasm32 (bench-weights --det-hash under node), on boat.
+    ("edit/knife", 0xdd0f998a1377a37f, 0xdd0f998a1377a37f),
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
     // dissolve; corners on an open border keep their values): native with
     // rayon and wasm32 (bench-weights --det-hash under node, boat

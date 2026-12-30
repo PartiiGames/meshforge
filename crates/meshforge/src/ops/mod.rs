@@ -189,6 +189,8 @@ pub use knife::{
     predict_knife_surface_faces, KnifeEnds, KnifeError, KnifeOptions, KnifeProjectOptions,
     KnifeResult, MAX_KNIFE_CROSSINGS, MAX_KNIFE_PIECES, MAX_KNIFE_POINTS,
 };
+#[cfg(feature = "command")]
+pub(crate) use knife::knife_is_coarse;
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};
 #[cfg(feature = "command")]
 pub(crate) use loop_cut::edge_ring;

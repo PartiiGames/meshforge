@@ -4,7 +4,7 @@
 use super::super::fill_loops::plane_basis;
 use super::super::util::collect;
 use super::arrange::{edge_point, split_segments, Frame};
-use super::index::Cells;
+use super::index::{Cells, Points};
 use super::poly::{
     area2, cross2, interior_point, len2, lerp2, mean_value, nearest_on_seg, point_in_polygon,
     seg_cross, sub2, P2,
@@ -151,9 +151,28 @@ impl Outline {
                 *v = *k;
             }
         }
-        segs.retain(|s| len2(sub2(pts[s.0 as usize], pts[s.1 as usize])) > thr);
         if segs.is_empty() {
             return Err(KnifeError::NoOutline);
+        }
+        // Points within the snapping distance of an earlier one are that
+        // one. (Leaving short edges out instead would open the outline.)
+        let mut kept = Points::new(&pts);
+        let mut to: Vec<u32> = Vec::with_capacity(pts.len());
+        let mut work = Work::new();
+        for (i, &p) in pts.iter().enumerate() {
+            let near = kept.next(p, None, |_| false, &mut work)?;
+            let near = near.filter(|x| len2(sub2(p, pts[x.1 as usize])) <= thr);
+            if near.is_none() {
+                kept.turn_on(i as u32);
+            }
+            to.push(near.map_or(i as u32, |x| x.1));
+        }
+        for s in &mut segs {
+            *s = (to[s.0 as usize], to[s.1 as usize]);
+        }
+        segs.retain(|s| s.0 != s.1);
+        if segs.is_empty() {
+            return Err(KnifeError::TooSmall);
         }
         // Split the outlines where they cross; a part with the cutter on
         // both sides is not outline.
@@ -177,7 +196,7 @@ impl Outline {
         let mut k = keep.iter();
         parts.retain(|_| *k.next().expect("one flag per part"));
         if parts.is_empty() {
-            return Err(KnifeError::NoOutline);
+            return Err(KnifeError::TooSmall);
         }
         // What is left separates inside from outside everywhere, so even-odd
         // tests work on it.

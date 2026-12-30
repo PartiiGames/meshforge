@@ -2581,7 +2581,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("direction", "number[3]", "Project the line along this viewing direction, e.g. [0,-1,0] from above."),
             Field::opt("through", "bool", "With direction: cut hidden and back faces too.").def("false"),
             Field::opt("ends", "string", "A line ending inside a face is trimmed back to its last crossing, extended straight on to the face's outline, or left there and joined to the outline by a helper edge.").def("\"trim\"").enums(&["trim", "extend", "join"]),
-            Field::opt("threshold", "number", "Vertices and edges this close to the line are on it. Default: 5 millionths of the object's size; never less than the coordinates' rounding.").range(0.0, 1e9),
+            Field::opt("threshold", "number", "Vertices and edges this close to the line are on it. Default: 5 millionths of the object's size; never less than four rounding steps of the vertices' scene coordinates (about 0.00005 at 100 from the origin, 0.015 at 30,000).").range(0.0, 1e9),
         ],
         example: r#"{"op":"knife","object":"box","points":[[-0.2,0.5,-0.2],[0.2,0.5,-0.2],[0,0.5,0.2]],"closed":true}"#,
     },
