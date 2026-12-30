@@ -1089,7 +1089,10 @@ fn a_new_entry_is_sized_by_its_operand_as_it_is_now() {
         ok(&mut s, again.clone());
         // The rest of the session by today's rules.
         s.set_replay_070(false);
-        ok(&mut s, json!({"op":"remove_modifier","object":"a","index":0}));
+        ok(
+            &mut s,
+            json!({"op":"remove_modifier","object":"a","index":0}),
+        );
         refused(&mut s, again.clone());
         refused(&mut from, again);
     }
