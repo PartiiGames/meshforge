@@ -2,22 +2,21 @@
 //! decimate stages, under limits small enough that many are refused.
 //!
 //! Every command is checked for all that must hold after one (see
-//! [`play`]), applied directly and as JSON side by side. A failure prints its seed, the shortest sequence that began
-//! with that failure, and the few commands of it that are enough.
-//! `MESHFORGE_LIVE_SEQUENCES` runs more of them, `MESHFORGE_LIVE_SEED`
-//! starts elsewhere.
+//! [`play`]), applied directly and as JSON side by side. A failure prints
+//! its seed, the shortest sequence that began with that failure, and the few
+//! commands of it that are enough. `MESHFORGE_LIVE_SEQUENCES` runs more of
+//! them, `MESHFORGE_LIVE_SEED` starts elsewhere.
 //!
-//! Run on three older versions of this code (2,000 sequences on two of
-//! them), it found by itself: stacks over `max_faces` and live stages over
-//! the total when the last live stage goes, limits that stayed after a
-//! refusal, and a refused command that made a later `restore` an undo step
-//! (each in 1 to 20 sequences). It did NOT find three faults of taking a
-//! command back, which need more things at once than it brings together: an
-//! operand of the refused state that stayed bound, and a rollback that
-//! itself was cut or refused by a limit. Only the tests written for these in
-//! `tests_remesh.rs` cover them: `operands_are_put_back_after_*`,
+//! What it finds by itself, in brackets how many sequences it took to the
+//! first, with that fault put back or on the version that had it: a binding
+//! left from another state (1), a copy left in the history when several
+//! steps back are refused (453), stacks over `max_faces` (142) and live
+//! stages over the total (204) when the last live stage goes, a refused
+//! command that made a later `restore` an undo step (178). It has NOT found a
+//! rollback that itself was cut or refused by a limit in 10,000: only
 //! `an_array_over_the_limit_is_put_back_whole` and
-//! `refused_steps_forward_are_all_taken_back`.
+//! `refused_steps_forward_are_all_taken_back` in `tests_remesh.rs` cover
+//! that.
 
 use super::{MaterialInfo, Mesh, NamedSkeleton, Saved, Session, SessionObject};
 use serde_json::{json, Value};
