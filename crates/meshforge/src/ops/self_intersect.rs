@@ -100,11 +100,17 @@ pub(crate) fn pierce_point(t: [P; 3], s: [P; 3], eps: f64) -> Option<P> {
     None
 }
 
-/// Face pairs kept in a list to count them. A mesh with more (thousands of
-/// parts at one place have a number of pairs that grows with their square)
-/// is counted face by face instead: that takes about twice the time, and
-/// memory for the mesh only.
-const MAX_LISTED: usize = 1 << 20;
+/// Face pairs kept in a list to count them, 8 bytes each. A mesh with more
+/// (thousands of parts at one place have a number of pairs that grows with
+/// their square) is counted face by face instead, and so is one whose list
+/// the system has no memory for: that takes about twice the time, and memory
+/// for the mesh only. Both give the same result. The list never takes more
+/// than 96 MB, while it moves for the last time; 12 MB with 32-bit addresses.
+const MAX_LISTED: usize = if cfg!(target_pointer_width = "64") {
+    1 << 23
+} else {
+    1 << 20
+};
 
 /// The triangles of a mesh, sorted by where their boxes begin in x.
 struct Sweep<'a> {
@@ -194,20 +200,26 @@ impl Sweep<'_> {
             })
     }
 
-    /// The distinct face pairs, sorted; `None` if a list of them would grow
-    /// past `most`.
+    /// The distinct face pairs, sorted; `None` if a list of them, with
+    /// repeats, would grow past `most` or there is no memory for it.
     fn listed(&self, most: usize) -> Option<Vec<[u32; 2]>> {
         let mut found: Vec<[u32; 2]> = Vec::new();
+        let mut full = false;
         for i in (0..self.tris.len()).step_by(self.step) {
             // When every triangle is a probe, each pair is met from its
             // lower-ranked side.
             self.partners(i, self.step > 1, |j| {
-                if found.len() <= most {
+                if found.len() == found.capacity() && !full {
+                    // Twice the room, but none past `most`.
+                    let more = found.len().max(1024).min(most - found.len());
+                    full = more == 0 || found.try_reserve_exact(more).is_err();
+                }
+                if !full {
                     let (f, g) = (self.face[i], self.face[j]);
                     found.push([f.min(g), f.max(g)]);
                 }
             });
-            if found.len() > most {
+            if full {
                 return None;
             }
         }
@@ -553,7 +565,8 @@ mod tests {
             let n = m.triangulate().len();
             for most in [usize::MAX, n - 1, n / 2, n / 7 + 1, 3] {
                 let want = as_in_071(&m, most);
-                for listed in [usize::MAX, 0] {
+                // All in the list, not all of them (or just), none.
+                for listed in [usize::MAX, want.count, want.count / 2, 0] {
                     let got = count_pairs(&m, most, listed);
                     assert_eq!(got, want, "round {round}, {most} probes, {listed} listed");
                 }

@@ -150,8 +150,10 @@ For game code written against rc.1, the short upgrade guide is
 ### Fixed
 
 - `query` with `validate` (`ops::self_intersections`) counts crossing faces
-  without a list of all pairs once there are over a million: its memory then
-  follows the mesh. The numbers and examples are the same.
+  without a list of all pairs once there are over 8 million (1 million in the
+  32-bit wasm builds) or there is no memory for the list: its memory then
+  follows the mesh, and it takes about twice as long. The numbers and examples
+  are the same.
 - **Commands end with a reply when memory runs out or they panic.** Refused memory (on Unix:
   `ulimit -v`, a container that says no) and aborts ended `apply` and the others
   with an empty stdout, and a panic with exit 101. Now it is the usual JSON

@@ -3805,6 +3805,42 @@ fn run_walled_on(threads: u32, dir: &Path, args: &[&str], kib: u64) -> Run {
     }
 }
 
+/// The list of crossing faces is only a faster way to count them: where there
+/// is no room for it, `validate` counts without, and says the same.
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(debug_assertions, ignore = "slow without optimisation")]
+fn crossing_faces_are_counted_without_room_for_a_list() {
+    let d = tmpdir("crossing");
+    // The lowest limit from which on every call succeeds, MB. The list of
+    // 1,000 crossing cubes takes 64 MB, and 32 more while it grows.
+    let lowest = |cubes: usize| {
+        let call = format!(
+            r#"[{{"op":"create_primitive","kind":"cube","name":"a"}},
+                {{"op":"array","object":"a","count":{cubes},"offset":[0.0005,0.0003,0.0002]}},
+                {{"op":"query","object":"a","include":["validate"]}}]"#
+        );
+        let want = run_in(&d, &["apply", "--full", "-e", &call], None);
+        assert_eq!(want.code, 0, "{}", want.stderr);
+        let mut from = None;
+        for mb in (60..240).step_by(12) {
+            let r = run_walled(&d, &["apply", "--full", "-e", &call], mb << 10);
+            assert_eq!(r.stdout.lines().count(), 1, "{mb} MB: {}", r.stderr);
+            if r.code == 0 {
+                assert!(r.stdout == want.stdout, "{mb} MB: {}", r.stdout);
+                from = from.or(Some(mb));
+            } else {
+                assert_eq!(assert_fixable(&r, 1)["error"]["code"], "too_much_work", "{mb} MB");
+                from = None;
+            }
+        }
+        from.unwrap()
+    };
+    let (few, many) = (lowest(2), lowest(1000));
+    println!("2 cubes from {few} MB, 1,000 from {many} MB");
+    assert!(many < few + 60, "2 cubes from {few} MB, 1,000 from {many} MB");
+}
+
 /// Where the system gives `make` no memory or no threads, it says so and does
 /// not call that a bug.
 #[test]
