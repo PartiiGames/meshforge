@@ -204,7 +204,7 @@ returns a row per object (see "query" in `docs/command-api.md`).
 **Older files open.** Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; `tests/sessions_060.rs` checks files that 0.6.0
-wrote). So does every file 0.7.0 could save (`tests/sessions_070.rs`). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+wrote). So does every file 0.7.0 and 0.7.1 could save (`tests/sessions_070.rs`). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
 later version changed what a command does or refuses, the commands 0.6.0 logged
 replay by its rules: an object's transform keys and skeleton stay where they are when it is
 moved, stretched or deleted, an `asset` is the prop 0.6.0 built, `dissolve` and
@@ -226,11 +226,11 @@ materials; one you add to such a file is today's. `flip_normals` and
 two on one of its halves at most, as they did up to 0.7.1, and
 `cloth_simulate` has no limit on the parts of a cloth that lie in each other. Commands there that
 work on triangles (`boolean`, `decimate`, `uv_unwrap`, `scatter` and others) also
-split a face with corners in line as they did, where one triangle could come
+split a face with corners in line, or whose outline touches itself, as they did, where one triangle could come
 out reversed, and so do the modifiers they read or apply. Modifiers that are still on an object, and
 what is drawn and exported, follow today's rule. So the evaluated and the exported
 model can differ from what 0.7.1 made of the file in one case: a face with corners in
-line that came out with a reversed triangle. The stored meshes are the same.
+line, or whose outline touches itself, that came out with a reversed triangle. The stored meshes are the same.
 An edit there may take an object's modifiers over `max_faces`, which is refused
 since 0.8.0. A session
 you go on with keeps each command's own rules.

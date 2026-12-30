@@ -771,7 +771,7 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 
 ### remesh
 
-Rebuilds the object as an even grid of quads over the same volume (the voxel
+(since 0.8.0) Rebuilds the object as an even grid of quads over the same volume (the voxel
 method, Blender's Voxel Remesh): the surface is sampled on a grid of `voxel_size`, the quads'
 approximate edge length (it is adjusted a little along each axis, by up to
 half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
@@ -818,7 +818,7 @@ outwards. Every vertex and face gets a new id.
 
 ### skin_mesh
 
-Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
+(since 0.8.0) Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
 `points` (`[[x,y,z],...]`), `edges` (`[[a,b],...]` point indices; default a
 chain through the points in order) and half the tube's width: `radius`
 (0.25) for all points or `radii`, one per point. Ends get a flat cap at
@@ -1209,7 +1209,7 @@ are kept. As in Blender's Shrinkwrap modifier:
 - Not supported: Blender's Target Normal Project mode, the projection's
   temporary subdivision levels and auxiliary target, and vertex groups.
 
-A `remesh` modifier is a live [`remesh`](#remesh), a `decimate`
+(Since 0.8.0.) A `remesh` modifier is a live [`remesh`](#remesh), a `decimate`
 modifier a live [`decimate`](#decimate) and a `skin` modifier a live
 [`skin_mesh`](#skin_mesh); the fields mean the same. They re-evaluate when
 the mesh or an earlier modifier changes, so mirror, remesh and decimate can
@@ -3606,7 +3606,7 @@ cover its band as a dome (0.2..4 x the band's radius high) (all
 
 ### curve_create / curve_edit / curve_to_mesh
 
-A curve object holds splines, not faces: rails, cables, horns, roads,
+(since 0.8.0) A curve object holds splines, not faces: rails, cables, horns, roads,
 logos. `curve_to_mesh` makes a mesh of it, a `curve_deform` modifier lays
 another mesh along it, and `create_text` with `curve` sets text on it. The
 curve stays, so you can move a point with `curve_edit` and make the mesh
@@ -4617,7 +4617,7 @@ non-finite angle), `reset` (with rotations or merge).
 
 ### weights_normalize / weights_limit / weights_clean / weights_adjust / weights_mirror / weights_smooth
 
-(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
+(since 0.6.0; `weights_adjust` and `weights_mirror` since 0.8.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after `auto_weights`, `transfer_weights`, an import, or weights
 assigned by hand). A **group** is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -4919,7 +4919,7 @@ so a new object of the same name starts without keys.
 
 ### constraint_add / constraint_set / constraint_remove / constraint_bake
 
-Rig constraints move joints by rule: a hand reaches a target (`ik`), a
+(since 0.8.0) Rig constraints move joints by rule: a hand reaches a target (`ik`), a
 turret follows a joint (`damped_track`), a door stops at its hinge
 (`limit_rotation`). They are stored on the object with its pose and run on
 top of it whenever it is shown, after its keys or `pose` rotations;

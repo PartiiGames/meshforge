@@ -40,7 +40,7 @@ assert!(reply.contains(r#""ok":true"#));
 
 Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), the [command API](docs/command-api.md), and the [browser runtime](docs/partii-runtime.md) (three.js, workers, budgets).
 
-## What is in 0.7.1
+## What is in 0.8.0
 
 | Stable | |
 |---|---|
@@ -58,7 +58,9 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 | Animals | `animal`: a dog, cat or fox in one call, from sliders: skinned body, baked coat texture, skeleton with joint roles, idle and walk clips, far version |
 | Shapes | primitives (`ico_sphere` and `circle` too); `sweep`, `pipe` / `tube`, `revolve` / `lathe`, `loft`; `helix`, `thread`; `create_text` (3D text in a built-in font, or a TrueType font via `load_font`; CFF fonts are refused) |
 | Booleans | union, difference, intersection; exact predicates, watertight output |
-| Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify, wireframe, live boolean, live shrinkwrap, simple deform, lattice, wave, curve deform, weld, smooth, cast |
+| Curves | Bezier, poly and NURBS splines (`curve_create`, `curve_edit`) with tilt and radius per point; `curve_to_mesh` (round or custom profile, taper, caps, filled plates with holes); text on a curve; a mesh bent along a curve (`curve_deform` modifier) |
+| Remesh and skin | `remesh`: any mesh as an even, closed grid of quads, overlapping parts as their union; `skin_mesh`: closed tubes around a skeleton of points and edges |
+| Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify, wireframe, live boolean, live shrinkwrap, simple deform, lattice, wave, curve deform, weld, smooth, cast, live remesh, decimate and skin |
 | UVs | unwrap (LSCM + ARAP charts, or fast planar projection; `quality` standard or high) and packing; seams and pins (`mark_seam`, `uv_pin`), `uv_relax`, `uv_stitch`, `uv_align`, texel density (`uv_texel`), UDIM packing (`uv_udim`), lightmap UVs (`uv_lightmap`) |
 | Decimate | quadric edge collapse with UV seams, normals, colours and skin weights carried across |
 | Scene | parents (`parent`, `add_empty`, `set_transform`, `set_origin`), collections, linked duplicates (`duplicate` with `linked`), `scatter` over a surface, cameras and lights; kept in glTF, in and out |

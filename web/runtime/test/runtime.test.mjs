@@ -1,6 +1,6 @@
 // Node tests for the browser runtime wrapper, run against a release folder.
 //
-//   scripts/partii-release.sh 0.7.1
+//   scripts/partii-release.sh 0.8.0
 //   node --test web/runtime/test/*.test.mjs
 //
 // MESHFORGE_DIST=dist/partii/meshforge/<ver> picks the folder (default: the

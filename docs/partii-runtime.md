@@ -3,13 +3,49 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.7.1**.
+This page documents **meshforge 0.8.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.8.0 (upgrading from 0.7.1)
+
+From an older version, read every "Changes in ..." part from yours up.
+
+New: curves (`curve_create`, `curve_edit`, `curve_to_mesh`, the
+`curve_deform` modifier, `create_text` with `curve`), rig constraints and
+inverse kinematics (`constraint_add`, `constraint_set`, `constraint_remove`,
+`constraint_bake`), `weights_adjust` and `weights_mirror`, voxel `remesh`,
+`skin_mesh`, and `remesh`, `decimate` and `skin` as modifiers. No command,
+field or JavaScript name was removed. What can break a 0.7.1 game:
+
+* **`animal` makes another animal:** other shape, face and vertex numbers and
+  weights. `version: 1` gives the one of 0.7.1.
+* **Seven `asset` kinds are other models:** `staircase`, `bridge`,
+  `potion_bottle`, `sword`, `axe`, `rock` and `lantern`. Select by tag, not by
+  id. Materials have other names: the rock's is `rock` (was `stone`), the
+  lantern's `dark_iron` and `brass`, the axe's `steel` and `brass`, the sword's
+  guard `brass` (all were `metal`), the handrails' `wood` (was `wood_dark`).
+* **There is no switch for the old looks and rules** in the browser: a list of
+  commands you saved and replay gets today's.
+* **`import_gltf` gives every node its own name.** Where nodes share a mesh,
+  0.7.1 mixed them up. `created_objects` lists the names.
+* **An edit counts with the modifiers on the object:** `subdivide` under a
+  large `array` can now be refused with `budget_exceeded`. The hint names the
+  object and what to change.
+* **`cloth_simulate` with `self_collision`** ends with an error when parts of
+  the cloth lie in each other, instead of taking memory without end.
+* **`check_contacts`** lists at most 100 failures; `failures_total` has the
+  number if there are more.
+* **Faces with corners in line, or whose outline touches itself,** no longer
+  get a reversed triangle, so results on such faces can differ.
+* **`toThree` tries a picture again** that failed to load, after 1 second and
+  then more and more rarely, at most once a minute.
+* **The full build starts faster** and takes less memory.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.8.0"`.
 
 ## Changes in 0.7.1 (upgrading from 0.7.0)
 
@@ -217,22 +253,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.7.1):
+the Rust crate inside, the same for 0.8.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.7.1" "0.7.1"
-console.log(meshforge.version === "0.7.1"); // true
+console.log(info.version, info.crateVersion); // "0.8.0" "0.8.0"
+console.log(meshforge.version === "0.8.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.7.1/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.7.1/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.8.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.8.0/meshforge-weights.js"
 ```
 
 ### If init fails

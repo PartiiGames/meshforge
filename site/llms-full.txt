@@ -36,7 +36,7 @@ meshforge validate crate.glb --text
 
 ## Reference
 
-The reference documents meshforge 0.7.1; features marked "since 0.7.0" are new in 0.7.0.
+The reference documents meshforge 0.8.0; features marked "since 0.8.0" are new in 0.8.0.
 
 
 - [Command reference](commands.html): every JSON command, selectors, result fields, error codes (source: https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md)
@@ -524,7 +524,7 @@ returns a row per object (see "query" in `docs/command-api.md`).
 **Older files open.** Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; `tests/sessions_060.rs` checks files that 0.6.0
-wrote). So does every file 0.7.0 could save (`tests/sessions_070.rs`). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+wrote). So does every file 0.7.0 and 0.7.1 could save (`tests/sessions_070.rs`). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
 later version changed what a command does or refuses, the commands 0.6.0 logged
 replay by its rules: an object's transform keys and skeleton stay where they are when it is
 moved, stretched or deleted, an `asset` is the prop 0.6.0 built, `dissolve` and
@@ -546,11 +546,11 @@ materials; one you add to such a file is today's. `flip_normals` and
 two on one of its halves at most, as they did up to 0.7.1, and
 `cloth_simulate` has no limit on the parts of a cloth that lie in each other. Commands there that
 work on triangles (`boolean`, `decimate`, `uv_unwrap`, `scatter` and others) also
-split a face with corners in line as they did, where one triangle could come
+split a face with corners in line, or whose outline touches itself, as they did, where one triangle could come
 out reversed, and so do the modifiers they read or apply. Modifiers that are still on an object, and
 what is drawn and exported, follow today's rule. So the evaluated and the exported
 model can differ from what 0.7.1 made of the file in one case: a face with corners in
-line that came out with a reversed triangle. The stored meshes are the same.
+line, or whose outline touches itself, that came out with a reversed triangle. The stored meshes are the same.
 An edit there may take an object's modifiers over `max_faces`, which is refused
 since 0.8.0. A session
 you go on with keeps each command's own rules.
@@ -2165,7 +2165,7 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 
 ### remesh
 
-Rebuilds the object as an even grid of quads over the same volume (the voxel
+(since 0.8.0) Rebuilds the object as an even grid of quads over the same volume (the voxel
 method, Blender's Voxel Remesh): the surface is sampled on a grid of `voxel_size`, the quads'
 approximate edge length (it is adjusted a little along each axis, by up to
 half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
@@ -2212,7 +2212,7 @@ outwards. Every vertex and face gets a new id.
 
 ### skin_mesh
 
-Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
+(since 0.8.0) Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
 `points` (`[[x,y,z],...]`), `edges` (`[[a,b],...]` point indices; default a
 chain through the points in order) and half the tube's width: `radius`
 (0.25) for all points or `radii`, one per point. Ends get a flat cap at
@@ -2603,7 +2603,7 @@ are kept. As in Blender's Shrinkwrap modifier:
 - Not supported: Blender's Target Normal Project mode, the projection's
   temporary subdivision levels and auxiliary target, and vertex groups.
 
-A `remesh` modifier is a live [`remesh`](#remesh), a `decimate`
+(Since 0.8.0.) A `remesh` modifier is a live [`remesh`](#remesh), a `decimate`
 modifier a live [`decimate`](#decimate) and a `skin` modifier a live
 [`skin_mesh`](#skin_mesh); the fields mean the same. They re-evaluate when
 the mesh or an earlier modifier changes, so mirror, remesh and decimate can
@@ -5000,7 +5000,7 @@ cover its band as a dome (0.2..4 x the band's radius high) (all
 
 ### curve_create / curve_edit / curve_to_mesh
 
-A curve object holds splines, not faces: rails, cables, horns, roads,
+(since 0.8.0) A curve object holds splines, not faces: rails, cables, horns, roads,
 logos. `curve_to_mesh` makes a mesh of it, a `curve_deform` modifier lays
 another mesh along it, and `create_text` with `curve` sets text on it. The
 curve stays, so you can move a point with `curve_edit` and make the mesh
@@ -6011,7 +6011,7 @@ non-finite angle), `reset` (with rotations or merge).
 
 ### weights_normalize / weights_limit / weights_clean / weights_adjust / weights_mirror / weights_smooth
 
-(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
+(since 0.6.0; `weights_adjust` and `weights_mirror` since 0.8.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after `auto_weights`, `transfer_weights`, an import, or weights
 assigned by hand). A **group** is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -6313,7 +6313,7 @@ so a new object of the same name starts without keys.
 
 ### constraint_add / constraint_set / constraint_remove / constraint_bake
 
-Rig constraints move joints by rule: a hand reaches a target (`ik`), a
+(since 0.8.0) Rig constraints move joints by rule: a hand reaches a target (`ik`), a
 turret follows a joint (`damped_track`), a door stops at its hinge
 (`limit_rotation`). They are stored on the object with its pose and run on
 top of it whenever it is shown, after its keys or `pose` rotations;
@@ -7702,13 +7702,49 @@ SOURCE: https://github.com/PartiiGames/meshforge/blob/main/docs/partii-runtime.m
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.7.1**.
+This page documents **meshforge 0.8.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.8.0 (upgrading from 0.7.1)
+
+From an older version, read every "Changes in ..." part from yours up.
+
+New: curves (`curve_create`, `curve_edit`, `curve_to_mesh`, the
+`curve_deform` modifier, `create_text` with `curve`), rig constraints and
+inverse kinematics (`constraint_add`, `constraint_set`, `constraint_remove`,
+`constraint_bake`), `weights_adjust` and `weights_mirror`, voxel `remesh`,
+`skin_mesh`, and `remesh`, `decimate` and `skin` as modifiers. No command,
+field or JavaScript name was removed. What can break a 0.7.1 game:
+
+* **`animal` makes another animal:** other shape, face and vertex numbers and
+  weights. `version: 1` gives the one of 0.7.1.
+* **Seven `asset` kinds are other models:** `staircase`, `bridge`,
+  `potion_bottle`, `sword`, `axe`, `rock` and `lantern`. Select by tag, not by
+  id. Materials have other names: the rock's is `rock` (was `stone`), the
+  lantern's `dark_iron` and `brass`, the axe's `steel` and `brass`, the sword's
+  guard `brass` (all were `metal`), the handrails' `wood` (was `wood_dark`).
+* **There is no switch for the old looks and rules** in the browser: a list of
+  commands you saved and replay gets today's.
+* **`import_gltf` gives every node its own name.** Where nodes share a mesh,
+  0.7.1 mixed them up. `created_objects` lists the names.
+* **An edit counts with the modifiers on the object:** `subdivide` under a
+  large `array` can now be refused with `budget_exceeded`. The hint names the
+  object and what to change.
+* **`cloth_simulate` with `self_collision`** ends with an error when parts of
+  the cloth lie in each other, instead of taking memory without end.
+* **`check_contacts`** lists at most 100 failures; `failures_total` has the
+  number if there are more.
+* **Faces with corners in line, or whose outline touches itself,** no longer
+  get a reversed triangle, so results on such faces can differ.
+* **`toThree` tries a picture again** that failed to load, after 1 second and
+  then more and more rarely, at most once a minute.
+* **The full build starts faster** and takes less memory.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.8.0"`.
 
 ## Changes in 0.7.1 (upgrading from 0.7.0)
 
@@ -7916,22 +7952,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.7.1):
+the Rust crate inside, the same for 0.8.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.7.1" "0.7.1"
-console.log(meshforge.version === "0.7.1"); // true
+console.log(info.version, info.crateVersion); // "0.8.0" "0.8.0"
+console.log(meshforge.version === "0.8.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.7.1/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.7.1/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.8.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.8.0/meshforge-weights.js"
 ```
 
 ### If init fails

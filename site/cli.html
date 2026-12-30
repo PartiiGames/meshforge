@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.7.1.</strong> Features marked "since 0.7.0" are new in 0.7.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.8.0.</strong> Features marked "since 0.8.0" are new in 0.8.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/cli.md">docs/cli.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#quickstart">Quickstart</a></li>
 <li class="l2"><a href="#output-and-exit-codes">Output and exit codes</a></li>
@@ -252,7 +252,7 @@ returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
 <p><strong>Older files open.</strong> Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; <code>tests/sessions_060.rs</code> checks files that 0.6.0
-wrote). So does every file 0.7.0 could save (<code>tests/sessions_070.rs</code>). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
+wrote). So does every file 0.7.0 and 0.7.1 could save (<code>tests/sessions_070.rs</code>). A file of a version before 0.6.0 opens as 0.6.0 opened it. Where a
 later version changed what a command does or refuses, the commands 0.6.0 logged
 replay by its rules: an object's transform keys and skeleton stay where they are when it is
 moved, stretched or deleted, an <code>asset</code> is the prop 0.6.0 built, <code>dissolve</code> and
@@ -274,11 +274,11 @@ materials; one you add to such a file is today's. <code>flip_normals</code> and
 two on one of its halves at most, as they did up to 0.7.1, and
 <code>cloth_simulate</code> has no limit on the parts of a cloth that lie in each other. Commands there that
 work on triangles (<code>boolean</code>, <code>decimate</code>, <code>uv_unwrap</code>, <code>scatter</code> and others) also
-split a face with corners in line as they did, where one triangle could come
+split a face with corners in line, or whose outline touches itself, as they did, where one triangle could come
 out reversed, and so do the modifiers they read or apply. Modifiers that are still on an object, and
 what is drawn and exported, follow today's rule. So the evaluated and the exported
 model can differ from what 0.7.1 made of the file in one case: a face with corners in
-line that came out with a reversed triangle. The stored meshes are the same.
+line, or whose outline touches itself, that came out with a reversed triangle. The stored meshes are the same.
 An edit there may take an object's modifiers over <code>max_faces</code>, which is refused
 since 0.8.0. A session
 you go on with keeps each command's own rules.</p>
