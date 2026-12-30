@@ -46,9 +46,19 @@ pub(super) struct Bound {
     pub grew: i128,
     /// The count of live operands read so far.
     tally: Option<super::budget::Tally>,
-    /// Binding stopped: they took the session to this many faces, over
-    /// `max_total_faces`. The command must be refused.
+    /// Why the command must be refused, if it must.
+    pub stop: Stop,
+}
+
+/// Why binding found that the command must be refused.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stop {
+    /// Live operands took the session to this many faces, over
+    /// `max_total_faces`; binding stopped there.
     pub over: Option<u64>,
+    /// Without its last live stage a stack would have this many faces, over
+    /// `max_faces`; it keeps its stage limit.
+    pub left: Option<u64>,
 }
 
 /// Faces and triangles of `m`.
@@ -152,8 +162,13 @@ impl Session {
         let limit = self.max_faces().min(usize::MAX as u64) as usize;
         let mut hosts = false;
         for o in &self.objects {
+            if o.modifiers.needs_face_limit() {
+                o.modifiers.set_was_live(true);
+            }
             if o.modifiers.has_operands() {
                 hosts = true;
+            } else if !self.fits_without_live(o, &mut out) {
+                continue;
             } else if o.modifiers.needs_face_limit() {
                 if o.modifiers.set_face_limit(Some(limit)) {
                     out.changed.push(o.name.clone());
@@ -173,11 +188,31 @@ impl Session {
         out.tally = self.tally(|o| !o.modifiers.has_operands());
         for i in Self::bind_order(&edges) {
             self.bind_one(i, &index, &edges, &mut out);
-            if out.over.is_some() {
-                break;
+            if out.stop.over.is_some() {
+                return out;
             }
         }
+        for o in self.objects.iter().filter(|o| o.modifiers.has_operands()) {
+            self.fits_without_live(o, &mut out);
+        }
         out
+    }
+
+    /// False when `o` lost its last live stage and what is left of its stack
+    /// would be over `max_faces` on the mesh it has now: only the stage
+    /// limit held it back, so that stays, and the command must be refused.
+    fn fits_without_live(&self, o: &SessionObject, out: &mut Bound) -> bool {
+        if !o.modifiers.was_live() || o.modifiers.needs_face_limit() {
+            return true;
+        }
+        let faces = self.stack_prediction(&o.mesh, o.modifiers.entries(), &o.modifiers).faces;
+        let fits = faces <= self.max_faces() || faces <= o.mesh.num_faces() as u64;
+        if !fits {
+            out.stop.left = Some(faces);
+        } else {
+            o.modifiers.set_was_live(false);
+        }
+        fits
     }
 
     /// Objects in an order where each comes after the objects it uses as
@@ -331,7 +366,7 @@ impl Session {
             };
             if let Some(t) = &mut out.tally {
                 if self.count_live(t, j) {
-                    out.over = Some(t.total);
+                    out.stop.over = Some(t.total);
                     return;
                 }
             }

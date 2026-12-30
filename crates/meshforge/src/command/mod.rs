@@ -486,7 +486,7 @@ pub struct Session {
     faces_before: u64,
     /// [`Session::live_before`] of the running command; `None` while it is
     /// taken back.
-    live: Option<(u64, u64)>,
+    live: Option<(u64, u64, usize)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1372,7 +1372,7 @@ impl Session {
                     }
                     r.warnings.extend(b.warnings);
                     // Before anything else reads every evaluated stack.
-                    self.check_live(op, b.over)?;
+                    self.check_live(op, b.stop)?;
                     if self.live.is_some() && r.limits.is_some() {
                         r.limits = Some(self.limits());
                     }
@@ -1834,7 +1834,7 @@ impl Session {
                 res.changed_objects.push(n);
             }
         }
-        if let Err(e) = self.check_live(action, b.over) {
+        if let Err(e) = self.check_live(action, b.stop) {
             let done = (res.reverted.len() + res.reapplied.len()) as u32;
             self.live = None;
             self.undo_redo(!undo, Some(done))?;
@@ -2384,7 +2384,7 @@ impl Session {
         // that use this one as an operand change with it.
         let users = self.bind_operands();
         // (The total reads every live stack: not when they are too large.)
-        let total = match self.check_live(op, users.over) {
+        let total = match self.check_live(op, users.stop) {
             Ok(()) => self.total_after_operands(users.grew),
             Err(_) => None,
         };

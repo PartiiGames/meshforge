@@ -581,10 +581,14 @@ fn state(
 /// `c` goes over the session total, and leaves everything as it was, the
 /// evaluated meshes too.
 fn refused(s: &mut Session, c: Value) {
+    refused_by(s, c, "total");
+}
+
+fn refused_by(s: &mut Session, c: Value, kind: &str) {
     let was = state(s);
     let r = run(s, c.clone());
     assert_eq!(r["error"]["code"], "budget_exceeded", "{c}: {r}");
-    assert_eq!(r["error"]["limit_kind"], "total", "{c}: {r}");
+    assert_eq!(r["error"]["limit_kind"], kind, "{c}: {r}");
     assert!(state(s) == was, "{c} left something behind");
     assert_eq!(s.total_faces(), held(s), "{c}");
 }
@@ -759,6 +763,244 @@ fn applying_a_middle_entry_counts_the_live_stages_left() {
     assert_eq!(s.object("a").unwrap().modifiers.len(), 2);
     assert_eq!(r["modifiers"]["evaluated"]["faces"], held(&s), "{r}");
     assert!(held(&s) > 1000);
+}
+
+/// A sphere of 512 faces whose first stage keeps the rest of `stack` small.
+#[cfg(feature = "decimate")]
+fn held_back(name: &str, rest: &[Value]) -> Session {
+    let mut s = Session::new();
+    s.set_max_faces(5000);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"t","size":3}),
+    );
+    add_held_back(&mut s, name, rest);
+    s
+}
+
+#[cfg(feature = "decimate")]
+fn add_held_back(s: &mut Session, name: &str, rest: &[Value]) {
+    let mut stack = vec![json!({"type":"decimate","ratio":0.01})];
+    stack.extend_from_slice(rest);
+    ok(
+        s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":name}),
+    );
+    ok(
+        s,
+        json!({"op":"set_modifiers","object":name,"modifiers":stack}),
+    );
+}
+
+fn copies(n: u32) -> Value {
+    json!({"type":"array","count":n,"offset":[2,0,0]})
+}
+
+/// Without its last live stage nothing would limit the rest of the stack.
+#[cfg(feature = "decimate")]
+#[test]
+fn what_a_live_stage_held_back_is_checked_on_remove() {
+    let remove = json!({"op":"remove_modifier","object":"a","index":0});
+    refused_by(&mut held_back("a", &[copies(90)]), remove.clone(), "object");
+    // A host keeps its limit, but the reply would show a skipped stage.
+    let wrap = json!({"type":"shrinkwrap","target":"t"});
+    refused_by(
+        &mut held_back("a", &[wrap, copies(90)]),
+        remove.clone(),
+        "object",
+    );
+    // What fits may go, and the limit with it.
+    let mut s = held_back("a", &[copies(3)]);
+    ok(&mut s, remove);
+    assert_eq!(s.object("a").unwrap().modifiers.face_limit(), None);
+    assert_eq!(s.total_faces(), held(&s));
+}
+
+/// Applying the stages one by one makes the base large: the array is
+/// measured on what it will really copy.
+#[test]
+fn what_a_live_stage_held_back_is_checked_on_apply() {
+    let mut s = Session::new();
+    s.set_max_faces(5000);
+    let apply = json!({"op":"apply_modifier","object":"a","index":0});
+    for c in [
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":0.01}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[
+            {"type":"skin","points":[[0,0,0],[1,0,0]],"radius":0.5},
+            {"type":"remesh","voxel_size":0.05}, copies(8)]}),
+        apply.clone(),
+    ] {
+        ok(&mut s, c);
+    }
+    refused_by(&mut s, apply.clone(), "object");
+    ok(&mut s, json!({"op":"set_limits","max_faces":50000}));
+    ok(&mut s, apply);
+    assert!(held(&s) > 15_000);
+    assert_eq!(s.total_faces(), held(&s));
+}
+
+#[cfg(feature = "decimate")]
+#[test]
+fn what_a_live_stage_held_back_is_checked_on_undo() {
+    let mut s = Session::new();
+    for c in [
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[copies(4)]}),
+    ] {
+        ok(&mut s, c);
+    }
+    let was = state(&s).0;
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","index":0,"modifier":{"type":"decimate","ratio":0.01}}),
+    );
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    let undo = json!({"op":"undo"});
+    refused_by(&mut s, undo.clone(), "object");
+    let r = run(&mut s, undo.clone());
+    let hint = r["error"]["hint"].as_str().unwrap();
+    assert!(
+        hint.ends_with("raise max_faces with set_limits, then undo again"),
+        "{r}"
+    );
+    ok(&mut s, json!({"op":"set_limits","max_faces":5000}));
+    ok(&mut s, undo);
+    assert!(state(&s).0 == was);
+}
+
+/// Each stack fits by itself; together they go over the session total.
+#[cfg(feature = "decimate")]
+#[test]
+fn what_a_live_stage_held_back_is_checked_against_the_total() {
+    let mut s = held_back("a", &[copies(8)]);
+    s.set_max_total_faces(10_000);
+    for n in ["b", "c"] {
+        add_held_back(&mut s, n, &[copies(8)]);
+    }
+    let remove = |n: &str| json!({"op":"remove_modifier","object":n,"index":0});
+    ok(&mut s, remove("a"));
+    ok(&mut s, remove("b"));
+    refused(&mut s, remove("c"));
+}
+
+/// Every other way to change a live stage or what it reads: refused and
+/// taken back, or the object stays within `max_faces`.
+#[cfg(feature = "decimate")]
+#[test]
+fn no_command_gets_a_live_stack_over_its_limit() {
+    let sphere = json!({"op":"create_primitive","kind":"uv_sphere","name":"x"});
+    let one = |c: Value| vec![c];
+    let set = |k: &str, v: Value| {
+        let mut c = json!({"op":"set_modifier","object":"a","index":0});
+        c[k] = v;
+        vec![c]
+    };
+    let checkpoint = json!({"op":"checkpoint","name":"cp"});
+    let remove = |i: u32| json!({"op":"remove_modifier","object":"a","index":i});
+    let recipes: Vec<(bool, Vec<Value>)> = vec![
+        // (must the last command be refused, commands)
+        (true, set("enabled", json!(false))),
+        (true, set("modifier", json!({"type":"smooth"}))),
+        (true, set("set", json!({"ratio":1}))),
+        (
+            true,
+            one(json!({"op":"set_modifiers","object":"a","modifiers":[copies(90)]})),
+        ),
+        (
+            false,
+            one(json!({"op":"set_modifiers","object":"a","modifiers":[]})),
+        ),
+        (
+            false,
+            one(json!({"op":"move_modifier","object":"a","from":0,"to":2})),
+        ),
+        (
+            false,
+            one(json!({"op":"apply_modifier","object":"a","index":0})),
+        ),
+        (
+            false,
+            one(json!({"op":"apply_modifier","object":"a","all":true})),
+        ),
+        (
+            false,
+            one(json!({"op":"subdivide","object":"a","levels":1})),
+        ),
+        (
+            false,
+            one(json!({"op":"duplicate","object":"a","name":"b"})),
+        ),
+        (false, one(json!({"op":"delete_object","object":"t"}))),
+        (
+            false,
+            one(json!({"op":"subdivide","object":"t","levels":4})),
+        ),
+        (
+            false,
+            vec![
+                json!({"op":"rename_object","object":"t","name":"u"}),
+                sphere,
+            ],
+        ),
+        (
+            false,
+            vec![
+                remove(2),
+                json!({"op":"undo"}),
+                json!({"op":"redo"}),
+                json!({"op":"undo"}),
+            ],
+        ),
+        (
+            false,
+            vec![checkpoint, remove(2), json!({"op":"restore","name":"cp"})],
+        ),
+        // The host's operand stage goes first, then the live one.
+        (true, vec![remove(1), remove(0)]),
+        (
+            true,
+            vec![json!({"op":"subdivide","object":"a","levels":1}), remove(0)],
+        ),
+    ];
+    for (over, commands) in recipes {
+        let mut s = held_back(
+            "a",
+            &[json!({"type":"shrinkwrap","target":"t"}), copies(90)],
+        );
+        for (i, c) in commands.iter().enumerate() {
+            if over && i + 1 == commands.len() {
+                refused_by(&mut s, c.clone(), "object");
+            } else {
+                ok(&mut s, c.clone());
+            }
+            for o in s.objects() {
+                let n = o.evaluated().num_faces();
+                assert!(n <= 5000, "{c}: {} has {n} faces", o.name);
+            }
+            assert_eq!(s.total_faces(), held(&s), "{c}");
+        }
+    }
+}
+
+/// A stack that never was live is treated as it always was, also when an
+/// edit of its base took it over the limit.
+#[test]
+fn stacks_without_live_stages_are_left_alone() {
+    let mut s = Session::new();
+    s.set_max_faces(5000);
+    for c in [
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"smooth"}, copies(8)]}),
+        json!({"op":"subdivide","object":"a","levels":1}),
+        json!({"op":"remove_modifier","object":"a","index":0}),
+        json!({"op":"undo"}),
+        json!({"op":"redo"}),
+    ] {
+        ok(&mut s, c);
+    }
+    let o = s.object("a").unwrap();
+    assert_eq!(o.modifiers.face_limit(), None);
+    assert!(o.evaluated().num_faces() > 10_000);
 }
 
 /// The stage limit belongs to live stacks: it goes with the last live entry.

@@ -228,7 +228,7 @@ fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
 pub(super) struct Tally {
     limit: u64,
     /// [`Session::live_before`].
-    before: (u64, u64),
+    before: (u64, u64, usize),
     pub total: u64,
     live: u64,
     seen: Vec<bool>,
@@ -1317,7 +1317,7 @@ impl Session {
     /// (nothing when the binding is refused: that stage passes its input
     /// through), or, for an operand not bound yet, that object's
     /// evaluated mesh from the session.
-    fn stack_prediction(
+    pub(super) fn stack_prediction(
         &self,
         m: &Mesh,
         stack: &[crate::modifiers::ModifierEntry],
@@ -1357,10 +1357,10 @@ impl Session {
         }
     }
 
-    /// Faces of the session and of its live stacks (those with a remesh, skin
-    /// or decimate stage, whose size only shows once they are evaluated)
-    /// before `cmd`; `None` when it has none and `cmd` makes none.
-    pub(super) fn live_before(&self, cmd: &Command) -> Option<(u64, u64)> {
+    /// Faces of the session, faces of its live stacks (those with a remesh,
+    /// skin or decimate stage, whose size only shows once they are
+    /// evaluated) and how many these are, before `cmd`; `None` when it has none and `cmd` makes none.
+    pub(super) fn live_before(&self, cmd: &Command) -> Option<(u64, u64, usize)> {
         let makes = matches!(
             cmd,
             Command::AddModifier { .. }
@@ -1374,8 +1374,10 @@ impl Session {
         if !makes && live.peek().is_none() {
             return None;
         }
-        let live = live.map(|o| self.object_total_faces(o)).fold(0, u64::saturating_add);
-        Some((self.total_faces(), live))
+        let (n, live) = live
+            .map(|o| self.object_total_faces(o))
+            .fold((0, 0u64), |(n, a), f| (n + 1, a.saturating_add(f)));
+        Some((self.total_faces(), live, n))
     }
 
     /// A count of the session that starts with the objects `keep` accepts;
@@ -1411,32 +1413,55 @@ impl Session {
         over
     }
 
-    /// After the command and its binding (`over`: the total at which that
-    /// stopped): refused if its live stacks grew and took the session over
-    /// `max_total_faces` (the caller rolls it back). They are evaluated one
-    /// by one, up to the first that goes over. Other growth was checked by
+    /// Live stacks before the running command that are not live any more.
+    fn lost_live(&self) -> bool {
+        let live = self.objects.iter().filter(|o| o.modifiers.needs_face_limit()).count();
+        self.live.is_some_and(|b| b.2 > live)
+    }
+
+    /// After the command and its binding (`stop`: what that found): refused
+    /// if its live stacks grew and took the session over `max_total_faces`,
+    /// or if a stack that is not live any more did, or is over `max_faces`
+    /// itself (the caller rolls it back). Live stacks are evaluated one by
+    /// one, up to the first that goes over. Other growth was checked by
     /// [`Session::check_budget`], or is only warned about
     /// ([`Session::total_after_operands`]).
-    pub(super) fn check_live(&self, op: &str, over: Option<u64>) -> Result<(), CommandError> {
-        let over = over.or_else(|| {
+    pub(super) fn check_live(&self, op: &str, stop: super::operands::Stop) -> Result<(), CommandError> {
+        let refuse = |faces: u64, limit: u64, kind: &str| {
+            let hint = match op {
+                "undo" | "redo" | "restore" => {
+                    format!("live remesh, skin and decimate stages, or what they kept small, would grow back that far: raise max_{}faces with set_limits, then {op} again", if kind == "total" { "total_" } else { "" })
+                }
+                _ if kind == "object" => "only a live remesh, skin or decimate stage kept the rest of the stack below the limit: lower the other modifiers' count/levels first".into(),
+                _ => "live remesh, skin and decimate stages would grow that far (counted up to the first object over the limit): use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
+            };
+            Err(CommandError::BudgetExceeded {
+                op: op.into(),
+                estimated_faces: faces,
+                limit,
+                limit_kind: Some(kind.into()),
+                field: None,
+                hint,
+            })
+        };
+        if let Some(f) = stop.left {
+            return refuse(f, self.max_faces(), "object");
+        }
+        let over = stop.over.or_else(|| {
             let mut t = self.tally(|_| true)?;
             (0..self.objects.len()).any(|i| self.count_live(&mut t, i)).then_some(t.total)
         });
-        let Some(total) = over else { return Ok(()) };
-        let hint = match op {
-            "undo" | "redo" | "restore" => {
-                format!("live remesh, skin and decimate stages would grow back that far: raise max_total_faces with set_limits, then {op} again")
+        let limit = self.max_total_faces();
+        if let Some(total) = over {
+            return refuse(total, limit, "total");
+        }
+        if self.lost_live() {
+            let total = self.total_faces();
+            if total > limit && self.live.is_some_and(|b| total > b.0) {
+                return refuse(total, limit, "total");
             }
-            _ => "live remesh, skin and decimate stages would grow that far (counted up to the first object over the limit): use a larger voxel_size, or delete_object or decimate objects you no longer need".into(),
-        };
-        Err(CommandError::BudgetExceeded {
-            op: op.into(),
-            estimated_faces: total,
-            limit: self.max_total_faces(),
-            limit_kind: Some("total".into()),
-            field: None,
-            hint,
-        })
+        }
+        Ok(())
     }
 
     /// After a rebind grew the objects that use boolean operands by `grew`

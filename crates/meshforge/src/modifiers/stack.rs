@@ -2227,6 +2227,10 @@ pub struct ModifierStack {
     /// The owner's stamp of the state the bindings were made from (0:
     /// none); see [`ModifierStack::bind_stamp`].
     bind_stamp: AtomicU64,
+    /// The stack had a live stage when its owner last looked; see
+    /// [`ModifierStack::set_was_live`].
+    #[cfg(feature = "command")]
+    was_live: std::sync::atomic::AtomicBool,
     /// The owner's stamp of a state and the faces it evaluates to; see
     /// [`ModifierStack::faces_at`].
     #[cfg(feature = "command")]
@@ -2260,6 +2264,8 @@ impl Clone for ModifierStack {
             operands: Mutex::new(lock(&self.operands).clone()),
             face_limit: AtomicU64::new(self.face_limit.load(Ordering::Relaxed)),
             bind_stamp: AtomicU64::new(self.bind_stamp.load(Ordering::Relaxed)),
+            #[cfg(feature = "command")]
+            was_live: self.was_live().into(),
             #[cfg(feature = "command")]
             faces: Mutex::new(*lock(&self.faces)),
         }
@@ -2736,6 +2742,19 @@ impl ModifierStack {
     /// changed. Cloned with the stack.
     pub fn bind_stamp(&self) -> u64 {
         self.bind_stamp.load(Ordering::Relaxed)
+    }
+
+    /// Whether the stack was live ([`needs_face_limit`](Self::needs_face_limit))
+    /// and nobody has checked yet what is left without its live stages.
+    #[cfg(feature = "command")]
+    pub(crate) fn was_live(&self) -> bool {
+        self.was_live.load(Ordering::Relaxed)
+    }
+
+    /// Sets [`was_live`](Self::was_live).
+    #[cfg(feature = "command")]
+    pub(crate) fn set_was_live(&self, live: bool) {
+        self.was_live.store(live, Ordering::Relaxed);
     }
 
     /// Faces of the stack evaluated on `base`, remembered for `stamp` (not

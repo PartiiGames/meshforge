@@ -36,7 +36,8 @@ For game code written against rc.1, the short upgrade guide is
   input than Blender's (1.158 against 0.970% at a tenth of the faces).
   Such stacks count by their real faces in the session total; a command
   (undo, redo and restore too) that makes them grow past `max_total_faces`
-  is refused.
+  is refused, and so is taking off the last such stage when it alone kept
+  the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
   (19.7 MB, Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`
   (7.5 MB); the limits of the release check are now 19,700,000 and 7,500,000

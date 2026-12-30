@@ -4030,8 +4030,9 @@ runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (`"create_primitive drill (+2 more)"`). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
 oldest steps are dropped first). A step that would bring live `remesh`,
-`skin` or `decimate` stages back over a `max_total_faces` lowered since is
-refused and changes nothing: raise it with `set_limits`, then undo again.
+`skin` or `decimate` stages, or what they kept small, back over a limit
+(`max_faces`, `max_total_faces`) lowered since is refused and changes
+nothing: raise the limit with `set_limits`, then undo again.
 
 ```json
 {"op":"undo"}
