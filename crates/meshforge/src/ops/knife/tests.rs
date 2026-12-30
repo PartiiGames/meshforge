@@ -1307,13 +1307,17 @@ fn cuts_that_failed_before() {
 }
 
 /// So many cuts of each kind by itself, on other inputs than the tests
-/// above: `KNIFE_CUTS` of each, `KNIFE_SEED`.
+/// above: `KNIFE_CUTS` of each, `KNIFE_SEED`; only `KNIFE_KIND`, if given.
 #[test]
 fn every_kind_of_cut_by_itself() {
     let var = |k: &str, or: usize| std::env::var(k).map_or(or, |x| x.parse().unwrap());
     let (cuts, seed) = (var("KNIFE_CUTS", 500), var("KNIFE_SEED", 11));
+    let one = std::env::var("KNIFE_KIND").ok();
+    let mut kinds = check::Kind::ALL.to_vec();
+    kinds.retain(|k| one.as_ref().is_none_or(|x| *x == format!("{k:?}")));
+    assert!(!kinds.is_empty(), "no kind {one:?}");
     let bad: Vec<String> = std::thread::scope(|s| {
-        let all = check::Kind::ALL.map(|only| {
+        let all = kinds.into_iter().map(|only| {
             s.spawn(move || {
                 let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
                 let mut round = 0;
@@ -1346,6 +1350,7 @@ fn every_kind_of_cut_by_itself() {
                 (!bad.is_empty()).then(|| format!("{only:?}: {} failures", bad.len()))
             })
         });
+        let all: Vec<_> = all.collect();
         all.into_iter().filter_map(|x| x.join().unwrap()).collect()
     });
     assert!(bad.is_empty(), "{bad:?}");
@@ -1454,14 +1459,15 @@ fn random_bytes(seed: u64) -> Vec<u8> {
 
 /// Makes the fault `kind` in the mesh `m` a cut left, at a place by `k`:
 /// whether there was one for it, and whether in a part so narrow (or without
-/// area) that all of it is near the line.
+/// area) that all of it is near the line, or itself no larger than the margin;
+/// and how large it is, in snapping distances, if that has a meaning.
 fn spoil(
     kind: &str,
     k: usize,
     was: &check::Before,
     m: &mut Mesh,
     r: &mut KnifeResult,
-) -> Option<bool> {
+) -> Option<(bool, f64)> {
     let before = was.mesh;
     let of = m.attr(AttrDomain::Face, "part_of").unwrap();
     let of = of.as_i32().unwrap().to_vec();
@@ -1492,14 +1498,14 @@ fn spoil(
                 Ok(i) => drop(r.inside.remove(i)),
                 Err(i) => r.inside.insert(i, f),
             }
-            Some(narrow)
+            Some((narrow, 0.0))
         }
         "name" => {
             if r.cut_edges.is_empty() {
                 return None;
             }
             r.cut_edges.remove(k % r.cut_edges.len());
-            Some(false)
+            Some((false, 0.0))
         }
         "join" => {
             let on = |e: &&EdgeId| {
@@ -1513,11 +1519,11 @@ fn spoil(
             }
             let had = m.num_faces();
             crate::ops::dissolve_edges(m, &[some[k % some.len()]]);
-            (m.num_faces() < had).then_some(false)
+            (m.num_faces() < had).then_some((false, 0.0))
         }
         "turn" => {
             crate::ops::flip_faces(m, Some(&[f]));
-            Some(narrow)
+            Some((narrow, 0.0))
         }
         "uv" => {
             let hs: Vec<usize> = m.face_halfedges(f).map(|h| h.index()).collect();
@@ -1529,7 +1535,7 @@ fn spoil(
             let p = m.position(m.from_vertex(crate::handles::HalfEdgeId(h as u32)));
             let mut tris = Vec::new();
             before.triangulate_face_into(old, &mut tris, &mut Vec::new());
-            let spread = (tris.iter())
+            let (spread, rise, wide_top) = (tris.iter())
                 .map(|t| {
                     let c = t.map(|h| before.position(before.from_vertex(h)));
                     let area = |a, b, c| {
@@ -1540,7 +1546,17 @@ fn spoil(
                     let wide = x[0].max(x[1]).max(x[2]) - x[0].min(x[1]).min(x[2]);
                     let [a, b, c] = c;
                     let out = area(a, b, p) + area(b, c, p) + area(c, a, p) - area(a, b, c);
-                    (out, wide)
+                    // How fast it changes over the triangle.
+                    let [a, b, c] = [a, b, c].map(|p| p.map(|x| x as f64));
+                    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                    let (e, f) = (sub(b, a), sub(c, a));
+                    let (ee, ef, ff) = (dot(e, e), dot(e, f), dot(f, f));
+                    let (d, g) = ((x[1] - x[0]) as f64, (x[2] - x[0]) as f64);
+                    let det = (ee * ff - ef * ef).max(1e-300);
+                    let rise = ((d * d * ff - 2.0 * d * g * ef + g * g * ee) / det).max(0.0);
+                    let top = x[0].abs().max(x[1].abs()).max(x[2].abs());
+                    (out, (wide, rise.sqrt(), top))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .unwrap()
@@ -1550,7 +1566,11 @@ fn spoil(
             };
             let had = uv[h][0];
             uv[h][0] += 0.01 * spread;
-            (uv[h][0] != had).then_some(false)
+            // How far on the surface the place with that UV is.
+            let by = 0.01 * spread as f64 / rise.max(1e-300);
+            let top = wide_top as f64;
+            let small = 0.01 * spread as f64 <= 7.72 * was.thr * rise + 1e-5 * top;
+            (uv[h][0] != had).then_some((small, by / was.thr))
         }
         "shift" => {
             let old: Vec<[Point3; 2]> = (before.edges())
@@ -1588,7 +1608,7 @@ fn spoil(
                 x.min(check::from_edge(p.map(|x| x as f64), e))
             });
             m.positions_mut()[v.index()] = p;
-            Some(off <= 7.72 * was.thr)
+            Some((off <= 7.72 * was.thr, off / was.thr))
         }
         _ => unreachable!("{kind}"),
     }
@@ -1729,7 +1749,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
     };
     let good: Vec<u64> = (0..rounds).filter(|&k| clean(k)).collect();
     let mut out = format!("SPOIL {only:?}: {} of {rounds} inputs\n", good.len());
-    let mut bad = Vec::new();
+    let (mut bad, mut holds) = (Vec::new(), true);
     for kind in [
         "swap", "piece", "edge", "join", "turn", "uv", "shift", "name",
     ] {
@@ -1738,7 +1758,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         let mut count = BTreeMap::<String, [usize; 2]>::new();
         // (Of ordinary cuts, in parts with room.)
         let (mut made, mut missed, mut never) = (0, 0, 0);
-        // The same without the classes near the line and thin part.
+        // The same without the classes below the margin.
         let mut all = [0; 2];
         for &round in &good {
             let data = input(round);
@@ -1755,7 +1775,8 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             };
             let (mut at, mut gap, mut near) = (None, None, false);
             let mut hangs = String::new();
-            let mut thin = false;
+            // The class of a fault no larger than the margin, if it is one.
+            let mut below = None;
             let mut part = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
@@ -1782,18 +1803,25 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                             let by = check::away_from(&a_line, &b_line)
                                 .max(check::away_from(&b_line, &a_line));
                             gap = Some(by / x.3);
-                            // A gap, a loose end or two parts in one are
-                            // none however short what is gone was.
                             let two = [shape(&x.0, &x.2), shape(m, r)];
-                            near = by <= 7.72 * x.3 && two[0] == two[1];
-                            // A part gone that is no wider than the margin,
-                            // and the line whole without it.
                             let [a, b] = two;
+                            let small = by <= 7.72 * x.3;
+                            near = small && a == b;
+                            // Parts gone that are no wider than the margin,
+                            // and the line whole without them.
                             let gone = thin_parts_gone(&x.0, m, 7.72 * x.3);
-                            thin = by <= 7.72 * x.3
-                                && a[1..3] == b[1..3]
-                                && gone.is_some()
-                                && a[0] > b[0];
+                            let whole = a[1..3] == b[1..3];
+                            below = Some(match gone {
+                                _ if !small => "",
+                                Some(n) if whole && n > 0 && a[0] == b[0] + n => {
+                                    "part thinner than the snapping margin"
+                                }
+                                Some(_) if whole && a[0] > b[0] => {
+                                    "part thinner than the snapping margin, as widened"
+                                }
+                                _ => "below the margin, but other parts or ends",
+                            })
+                            .filter(|x| !x.is_empty());
                             hangs =
                                 format!("{two:?} thin parts gone {gone:?} unsure {} doubled {} trimmed {} stubs {} ", r.unsure, r.doubled, r.trimmed, r.stubs);
                             // What of the line is gone, and where it stops.
@@ -1821,9 +1849,9 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     if at.is_none() {
                         let had = r.inside.clone();
                         near = false;
-                        at = spoil(kind, k, x, m, r).map(|narrow| match kind {
-                            "shift" => {
-                                near = narrow;
+                        at = spoil(kind, k, x, m, r).map(|(narrow, size)| match kind {
+                            "shift" | "uv" => {
+                                (near, gap) = (narrow, Some(size));
                                 name(x, false)
                             }
                             _ => name(x, narrow),
@@ -1855,10 +1883,11 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 all[0] += 1;
                 all[1] += usize::from(why.is_none());
             }
-            let at = match (near, thin) {
-                (true, _) => format!("near the line: {at}"),
-                (_, true) => format!("part thinner than the snapping margin: {at}"),
-                _ => at,
+            let at = match below {
+                _ if near && kind == "uv" => format!("UV off by less than the margin: {at}"),
+                _ if near => format!("near the line: {at}"),
+                Some(class) => format!("{class}: {at}"),
+                None => at,
             };
             count.entry(at.clone()).or_default()[usize::from(why.is_none())] += 1;
             made += usize::from(!at.contains(':'));
@@ -1892,7 +1921,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         }
         writeln!(
             out,
-            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}; before the classes near the line and thin part {} of {}",
+            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}; before the classes below the margin {} of {}",
             all[1], all[0]
         )
         .unwrap();
@@ -1901,10 +1930,18 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         // closed mesh, may not be missed at all.)
         let never = ["swap", "piece"].contains(&kind) && never > 0;
         // (An edge left out of the reply alone: only counted yet.)
-        if ships && kind != "name" && (missed * 100 > made || never) {
+        let fails = kind != "name" && (missed * 100 > made || never);
+        holds &= !fails;
+        if ships && fails {
             bad.push(format!("{only:?} {kind}: {missed} missed of {made}"));
         }
     }
+    writeln!(
+        out,
+        "ROW {only:?} {}",
+        ["fails", "holds"][usize::from(holds)]
+    )
+    .unwrap();
     print!("{out}");
     bad
 }

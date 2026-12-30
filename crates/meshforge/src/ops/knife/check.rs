@@ -248,6 +248,9 @@ pub struct Seen {
     /// Places beside drawn outlines asked for the side of the part they are
     /// in.
     pub probed: usize,
+    /// Pieces no longer than the margin that hang on closed lines right
+    /// through by one end.
+    pub spurs: usize,
     /// Places of single steps of lines over the surface found cut.
     pub whole: usize,
     /// Edges of such lines not held against what was drawn, in faces with a
@@ -326,6 +329,7 @@ impl Seen {
         self.beside += o.beside;
         self.probed += o.probed;
         self.whole += o.whole;
+        self.spurs += o.spurs;
         self.folded_line += o.folded_line;
         self.cut_back += o.cut_back;
         for (n, o) in self.parted.iter_mut().zip(o.parted) {
@@ -560,7 +564,7 @@ pub fn run_only(
                 seen.covered += covered(&before, &m, &along, &drawn, &[], thr, &wrong, &what);
             }
             if shut && o.through {
-                ends_nowhere(&m, &r.cut_edges, &drawn, thr, &what);
+                seen.spurs += ends_nowhere(&m, &r.cut_edges, &drawn, thr, &what);
                 seen.probed += probed(&before, &m, &drawn, &r.inside, thr, &wrong, &what);
             }
             if shut {
@@ -1041,14 +1045,17 @@ fn probed(
 
 /// A closed line right through a mesh stops at an open border and nowhere
 /// else, but where two pieces of it are near (there and back may be left
-/// out).
-fn ends_nowhere(after: &Mesh, along: &[EdgeId], drawn: &Drawn, thr: f64, what: &str) {
+/// out). What hangs on it by one end and is no longer than the margin is only
+/// counted: returned.
+fn ends_nowhere(after: &Mesh, along: &[EdgeId], drawn: &Drawn, thr: f64, what: &str) -> usize {
     let mut n = vec![0; after.vertex_slots()];
+    let mut spurs = 0;
     let two = |e: EdgeId| [0, 1].map(|k| after.from_vertex(e.halfedge(k)));
     along
         .iter()
         .flat_map(|&e| two(e))
         .for_each(|v| n[v.index()] += 1);
+    let ways = n.clone();
     for e in after.edges() {
         if [0, 1].iter().any(|&k| after.face(e.halfedge(k)).is_none()) {
             two(e).iter().for_each(|v| n[v.index()] = 0);
@@ -1059,8 +1066,37 @@ fn ends_nowhere(after: &Mesh, along: &[EdgeId], drawn: &Drawn, thr: f64, what: &
         let q = drawn.at(p.map(|x| x as f64));
         let near = drawn.line.iter();
         let near = near.filter(|&&s| off(s, q) <= 2.0 * drawn.far * thr);
-        assert!(near.count() != 1, "{what}: the line stops at {p:?}");
+        if near.count() != 1 {
+            continue;
+        }
+        // To where the line goes on in more ways than one.
+        let (mut at, mut last, mut long) = (v, None, 0.0);
+        let to = loop {
+            let on = along
+                .iter()
+                .find(|&&e| Some(e) != last && two(e).iter().any(|x| x.index() == at));
+            let Some(&e) = on else { break 1 };
+            let [a, b] = two(e);
+            let d = sub(
+                after.position(a).map(|x| x as f64),
+                after.position(b).map(|x| x as f64),
+            );
+            long += dot(d, d).sqrt();
+            at = if a.index() == at { b } else { a }.index();
+            last = Some(e);
+            if ways[at] != 2 || long > drawn.far * thr {
+                break ways[at];
+            }
+        };
+        let spur = to > 2 && long <= drawn.far * thr;
+        assert!(
+            spur,
+            "{what}: the line stops at {p:?}, {} snapping distances from where {to} ways meet",
+            long / thr
+        );
+        spurs += 1;
     }
+    spurs
 }
 
 /// How far `q` is from a side.
@@ -1175,8 +1211,9 @@ fn steps(before: &Mesh, pts: &[Point3], back: bool, threshold: Option<f32>) -> V
 /// that way, as far as there is one way on.
 fn in_order(step: &Step, from: P3) -> Vec<(Bent, bool)> {
     let gap = |p: P3| dot(sub(p, from), sub(p, from));
-    let all = step.all.iter().flat_map(|x| x.0 .0);
-    let Some(mut at) = all.min_by(|a, b| gap(*a).total_cmp(&gap(*b))) else {
+    let all = || step.all.iter().flat_map(|x| x.0 .0);
+    let loose = all().filter(|p| all().filter(|q| p == q).count() == 1);
+    let Some(mut at) = loose.min_by(|a, b| gap(*a).total_cmp(&gap(*b))) else {
         return Vec::new();
     };
     let mut left: Vec<_> = step.all.clone();
@@ -1495,21 +1532,16 @@ fn joined(
     // Those that are at no point of it.
     let mut out = Vec::new();
     // Where on the surface each point of the line is.
-    let least: Vec<(P3, f64)> = (pts.iter().map(|p| p.map(|x| x as f64)))
-        .map(|p| {
-            (
-                p,
-                (tris.iter()).fold(f64::INFINITY, |m, t| m.min(away(p, t.1))),
-            )
+    let on: Vec<(usize, P3)> = (pts.iter().enumerate())
+        .flat_map(|(i, p)| {
+            let all = feet(p.map(|x| x as f64), &tris, thr);
+            all.into_iter().map(move |q| (i, q))
         })
         .collect();
+    let gap = |a: P3, b: P3| dot(sub(a, b), sub(a, b)).sqrt();
     for v in (0..n.len()).filter(|&v| n[v] == 1) {
         let q = after.position(VertId::new(v as u32)).map(|x| x as f64);
-        let at_one = least.iter().any(|&(p, d)| {
-            let x = sub(p, q);
-            // (As near to it as any place is, by the margin.)
-            dot(x, x).sqrt() <= d + 5.72 * thr
-        });
+        let at_one = on.iter().any(|x| gap(x.1, q) <= 5.72 * thr);
         // Where it turns back and what it takes twice is left out.
         let back = r.doubled > 0
             && 1 < (steps.iter())
@@ -1533,12 +1565,9 @@ fn joined(
     assert!(out.len() <= 2, "{what}: the line stops at all of {out:?}");
     // Two of them this near to each other are a gap in it, however short,
     // but for two points of it there, or its two ends.
-    let at = |q: P3| -> Vec<P3> {
-        let far = |&&(p, d): &&(P3, f64)| {
-            let x = sub(p, q);
-            dot(x, x).sqrt() <= d + 11.44 * thr
-        };
-        least.iter().filter(far).map(|x| x.0).collect()
+    let at = |q: P3| -> Vec<usize> {
+        let near = on.iter().filter(|x| gap(x.1, q) <= 11.44 * thr);
+        near.map(|x| x.0).collect()
     };
     for (i, &q) in stops.iter().enumerate() {
         for &o in &stops[..i] {
@@ -1887,6 +1916,29 @@ fn why(
         1 => 3,
         _ => 4,
     }
+}
+
+/// The points of the triangles nearest to `p`: one, or more as near as that.
+fn feet(p: P3, tris: &[(FaceId, [P3; 3])], thr: f64) -> Vec<P3> {
+    let d: Vec<f64> = tris.iter().map(|t| away(p, t.1)).collect();
+    let least = d.iter().fold(f64::INFINITY, |m, &d| m.min(d));
+    let near = tris.iter().zip(&d).filter(|x| *x.1 <= least + 0.1 * thr);
+    near.map(|((_, c), &d)| {
+        let on = (0..3).map(|i| -> P3 {
+            let e = [c[i], c[(i + 1) % 3]];
+            let t = nearest(p, e);
+            std::array::from_fn(|k| e[0][k] + t * (e[1][k] - e[0][k]))
+        });
+        let far = |q: P3| dot(sub(p, q), sub(p, q)).sqrt();
+        let rim: P3 = on.min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap();
+        if far(rim) <= d + 1e-9 * (d + thr) {
+            return rim;
+        }
+        let n = unit(newell(c));
+        let up = dot(n, sub(p, c[0]));
+        std::array::from_fn(|k| p[k] - up * n[k])
+    })
+    .collect()
 }
 
 /// How far `p` is from the triangle `c`.
