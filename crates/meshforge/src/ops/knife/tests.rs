@@ -1442,13 +1442,20 @@ fn spoil(
 fn the_check_finds_faults() {
     use std::collections::BTreeMap;
     let rounds = std::env::var("KNIFE_SPOIL").map_or(300, |x| x.parse().unwrap());
+    let input = |round: u64| random_bytes(0x5_0000_0001 + round);
+    // (What is found without a fault proves nothing.)
+    let clean = |round: u64| {
+        std::panic::catch_unwind(|| check::run(&input(round))).is_ok_and(|x| x.lost.is_empty())
+    };
+    let good: Vec<u64> = (0..rounds).filter(|&k| clean(k)).collect();
+    println!("SPOIL {} of {rounds} inputs", good.len());
     let mut bad = 0;
     for kind in ["swap", "piece", "edge", "join", "turn", "uv", "shift"] {
         // What finds them; faults found and not, for each kind of cut.
         let mut by = BTreeMap::<String, usize>::new();
         let mut count = BTreeMap::<String, [usize; 2]>::new();
-        for round in 0..rounds {
-            let data = random_bytes(0x5_0000_0001 + round);
+        for &round in &good {
+            let data = input(round);
             let k = round as usize * 7919 + 13;
             let name = |x: &check::Before, narrow: bool| {
                 let over = ["over the surface", "projected", "by a cutter"][x.kind];

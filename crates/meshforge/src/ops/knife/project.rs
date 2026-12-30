@@ -746,13 +746,13 @@ fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> ([f64;
     (best.map_or_else(middle, |b| b.1), false)
 }
 
-/// Whether the stretch of the border from `a` to `b` is inside `line`, and
-/// whether that is sure: not all along near the line.
+/// Whether the stretch from `a` to `b` is inside `line`, and whether that is
+/// sure: not all along near the line.
 pub(super) fn border_side(view: &View, line: &Outline, thr: f64, a: V, b: V) -> (bool, bool) {
     let (a, b) = (view.p64(a), view.p64(b));
     let at = |t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
     let sure = [0.5, 0.25, 0.75, 0.1, 0.9].map(at);
-    let sure = sure.iter().find(|&&q| line.off(q, FAR * thr) > FAR * thr);
+    let sure = sure.iter().find(|&&q| line.off(q, NEAR * thr) > NEAR * thr);
     (line.inside(*sure.unwrap_or(&at(0.5))), sure.is_some())
 }
 
@@ -760,6 +760,8 @@ pub(super) fn border_side(view: &View, line: &Outline, thr: f64, a: V, b: V) -> 
 /// point on its other side: it moves by that much at most (`Drawn::new` in
 /// `check.rs` counts them).
 const FAR: f64 = 7.0;
+/// What the line is said to run along is no farther from it than that.
+const NEAR: f64 = 5.5;
 
 /// Faces inside the closed outline, ascending. `odd`: the edges the line runs
 /// along an odd number of times.
