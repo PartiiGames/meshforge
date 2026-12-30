@@ -1330,6 +1330,34 @@ fn rig_weights_swap_hash() -> u64 {
     h
 }
 
+/// `hair_fur` on a cube and on a ball with an unwrap (vertices on UV seams,
+/// alone and shared), with gravity and with fins: FNV-1a 64 over positions,
+/// UVs and normals of shells and fins.
+#[cfg(feature = "command")]
+fn hair_fur_hash() -> u64 {
+    use meshforge::attr::{AttrDomain, NORMAL, UV0};
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c","size":0.2},{"op":"create_primitive","kind":"ico_sphere","name":"b","radius":0.1,"subdivisions":2},{"op":"hair_fur","object":"c","length":0.02,"layers":4,"texture":{"size":16}},{"op":"hair_fur","object":"b","length":0.02,"layers":3,"uv_scale":8,"gravity":0.7,"fin_min_angle_deg":20,"texture":{"size":16}}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["c_fur", "c_fur_fins", "b_fur", "b_fur_fins"] {
+        let m = &s.object(name).unwrap().mesh;
+        let uv = m.attr(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2()).unwrap();
+        let n = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()).unwrap();
+        for f in m.faces() {
+            for e in m.face_halfedges(f) {
+                let (p, e) = (m.position(m.from_vertex(e)), e.index());
+                for x in p.iter().chain(&uv[e]).chain(&n[e]) {
+                    fnv(&mut h, &x.to_bits().to_le_bytes());
+                }
+            }
+        }
+        fnv(&mut h, &(m.vertex_slots() as u32).to_le_bytes());
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -1365,6 +1393,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "rig/weights_swap".to_string(),
         run: Box::new(rig_weights_swap_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "hair/fur".to_string(),
+        run: Box::new(hair_fur_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -1731,6 +1764,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("rig/weights_mirror", 0xa91919d1adbc4b22, 0xa91919d1adbc4b22),
     // Swapped sides, an inverted group and a weight layer: the same.
     ("rig/weights_swap", 0xbf93cbcd84e94a2c, 0xbf93cbcd84e94a2c),
+    // Fur shells and fins (see `hair_fur_hash`): native with rayon, without,
+    // and wasm32 measured equal.
+    ("hair/fur", 0xafcd46350c2e4875, 0xafcd46350c2e4875),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.
