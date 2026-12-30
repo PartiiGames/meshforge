@@ -1540,8 +1540,11 @@ fn again(
     });
     let open = places(before, &open.collect::<Vec<_>>());
     let mut passed = [false; 5];
+    // What is let pass of the line: it may stop beside that, too.
+    let mut only: Vec<[P3; 2]> = Vec::new();
+    let names = ["it", "the same cut numbered otherwise"];
     for (a, b) in [(0, 1), (1, 0)] {
-        let who = ["it", "the same cut numbered otherwise"][a];
+        let who = names[a];
         let spots = |[p, q]: [P3; 2]| {
             [0.1, 0.3, 0.5, 0.7, 0.9]
                 .map(|t| -> P3 { std::array::from_fn(|k| p[k] + t * (q[k] - p[k])) })
@@ -1563,6 +1566,7 @@ fn again(
             }
             if says && all.iter().all(|&x| twice(x, i)) {
                 passed[2] = true;
+                only.push(e);
             } else {
                 lost.push((e, all[0]));
             }
@@ -1585,14 +1589,19 @@ fn again(
                 return Err(format!("{what}: only {who} cuts at {x:?}"));
             }
             passed[3] = true;
+            only.extend(own);
         }
+    }
+    for (a, b) in [(0, 1), (1, 0)] {
+        let who = names[a];
         // (Not so as near as that to where others of its pieces meet: it may
         // be on them in one and stop beside them in the other. Nor where the
         // other goes no farther, as at the tip of a wedge that is one piece in
         // one and two in the other; nor at an open border.)
         for &x in &ends[a] {
             let mut near = ends[b].iter().chain(&forks[b]);
-            if near.any(|&y| from_edge(x, [y; 2]) <= far) {
+            let near = near.any(|&y| from_edge(x, [y; 2]) <= far);
+            if near || only.iter().any(|&e| from_edge(x, e) <= far) {
                 continue;
             }
             let own = leaves(x, &lines[a], far);
