@@ -1792,9 +1792,13 @@ fn field_fix(c: &Value, goal: &[String], passes: &dyn Fn(&[Value]) -> bool) -> O
 /// Set by main: errors are printed as JSON too.
 pub static JSON: AtomicBool = AtomicBool::new(true);
 
-/// Runs `f`; a panic in it (a bug) is an error like any other.
+/// Runs `f`; a panic in it (a bug, or no threads to be had) is an error like
+/// any other.
 fn no_panic<T>(f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
     wall::no_panic(f, |t| {
+        if wall::no_thread(&t) {
+            return no_threads(&"the system has no room for them");
+        }
         CliError::command("internal", format!("meshforge has a bug: {t}"))
             .hint("nothing was written; build the model another way, or leave out the last thing you added")
     })

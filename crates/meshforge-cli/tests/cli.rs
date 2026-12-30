@@ -3783,11 +3783,17 @@ fn a_rig_and_its_prop_moved_together_replay_from_a_session() {
 /// Runs `meshforge ARGS` with `kib` of address space.
 #[cfg(target_os = "linux")]
 fn run_walled(dir: &Path, args: &[&str], kib: u64) -> Run {
+    run_walled_on(2, dir, args, kib)
+}
+
+/// The same, sharing the work among `threads`.
+#[cfg(target_os = "linux")]
+fn run_walled_on(threads: u32, dir: &Path, args: &[&str], kib: u64) -> Run {
     let o = Command::new("sh")
         .args(["-c", &format!("ulimit -v {kib} && exec \"$0\" \"$@\"")])
         .arg(BIN)
         .args(args)
-        .env("RAYON_NUM_THREADS", "2")
+        .env("RAYON_NUM_THREADS", threads.to_string())
         .env("MALLOC_ARENA_MAX", "2")
         .current_dir(dir)
         .output()
@@ -3797,6 +3803,30 @@ fn run_walled(dir: &Path, args: &[&str], kib: u64) -> Run {
         stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
     }
+}
+
+/// Where the system gives `make` no memory or no threads, it says so and does
+/// not call that a bug.
+#[test]
+#[cfg(target_os = "linux")]
+fn make_without_room_for_threads_is_no_bug() {
+    let d = tmpdir("make_threads");
+    let call = ["make", include_str!("recipes/car.json"), "-o", "out"];
+    let (mut refused, mut threads) = (0, 0);
+    for mb in (70..130).step_by(2) {
+        let r = run_walled_on(8, &d, &call, mb << 10);
+        assert_eq!(r.stdout.lines().count(), 1, "{mb} MB: {}", r.stderr);
+        if r.json()["error"].is_null() {
+            continue;
+        }
+        let j = assert_fixable(&r, 1);
+        assert_eq!(j["error"]["code"], "too_much_work", "{mb} MB: {j}");
+        refused += 1;
+        // The threads that share the work, not the one that watches it.
+        threads += u32::from(j["error"]["message"].as_str().unwrap().contains("no room for them"));
+    }
+    println!("{refused} refused, {threads} for want of threads");
+    assert!(threads > 0, "{refused} refused");
 }
 
 /// Wherever the system stops handing out memory, a call ends with one reply,

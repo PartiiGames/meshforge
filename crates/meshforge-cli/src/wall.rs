@@ -91,12 +91,15 @@ pub fn guarded<T>(json: bool, session: bool, f: impl FnOnce() -> CliResult<T>) -
     no_panic(f, |text| bug(&text))
 }
 
-fn bug(text: &str) -> CliError {
-    // How rayon and std put it that the system gives them no thread.
-    if ["ThreadPoolBuildError", "failed to spawn thread"]
+/// The text of a panic says that the system gave rayon or std no thread.
+pub fn no_thread(panic: &str) -> bool {
+    ["ThreadPoolBuildError", "failed to spawn thread"]
         .iter()
-        .any(|t| text.contains(t))
-    {
+        .any(|t| panic.contains(t))
+}
+
+fn bug(text: &str) -> CliError {
+    if no_thread(text) {
         return ended(
             "too_much_work",
             "the threads that share the work cannot be started",

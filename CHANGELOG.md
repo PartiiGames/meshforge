@@ -160,6 +160,8 @@ For game code written against rc.1, the short upgrade guide is
   it was. (`make --agent` had this already.) One case is left: where the limit
   leaves the main thread's stack no room to grow, the system ends the process
   with SIGSEGV and there is no reply.
+- `make` no longer says "meshforge has a bug" where the system gives it no
+  threads: the error is `too_much_work` and says what to allow.
 - `hair_fur` failed with an internal error on an object whose UVs agree at a
   corner but differ along the edges beside it, as on a plain cube: such a
   vertex now gets one copy per group of faces in each shell layer
