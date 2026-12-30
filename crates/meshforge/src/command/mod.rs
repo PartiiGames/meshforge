@@ -1137,10 +1137,15 @@ impl Session {
     ///   that of a later node;
     /// * `animal` without a `version` is version 1, the look of 0.7.0;
     /// * `asset` builds the staircase, bridge, potion bottle, sword, axe, rock
-    ///   and lantern of 0.7.0 (the other kinds have not changed).
+    ///   and lantern of 0.7.0 (the other kinds have not changed);
+    /// * `recalculate_normals` and `flip_normals` keep a seam or sharp edge
+    ///   that comes to lie on two borders on one of them at most;
+    /// * a boolean modifier added again is measured against the limits by its
+    ///   operand as it was when the modifier was removed.
     ///
-    /// 0.6.0 had only the second: its import was flat, and every node with a
-    /// mesh kept its name. With both on, 0.6.0's rules hold.
+    /// Of these only the second and the last two hold by 0.6.0's rules: its
+    /// import was flat, and every node with a mesh kept its name. With both
+    /// on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_070(&mut self, on: bool) {
         self.replay_070 = on;

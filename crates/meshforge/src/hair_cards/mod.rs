@@ -197,6 +197,23 @@ pub struct CardInfo {
     pub max_width: f32,
 }
 
+/// A mesh of `tris`, and the index into `pos` of each of its vertices. The
+/// builder keeps their order, but where the triangles around a vertex are
+/// not one fan (they meet there only, or are wound differently) it adds
+/// copies of the vertex at the end: values per vertex are to be read
+/// through the second part.
+pub(crate) fn soup_mesh(pos: &[Point3], tris: &[[u32; 3]]) -> (Mesh, impl Fn(usize) -> usize) {
+    let idx = tris.as_flattened();
+    let mut m = Mesh::from_triangles(pos, idx).unwrap_or_default();
+    let mut origin = Vec::new();
+    if m.vertex_slots() > pos.len() {
+        if let Ok((copied, r)) = Mesh::from_triangles_with_report(pos, idx) {
+            (m, origin) = (copied, r.vertex_origin);
+        }
+    }
+    (m, move |v| origin.get(v).map_or(v, |&o| o as usize))
+}
+
 /// One level of detail.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardLod {
@@ -221,14 +238,12 @@ pub struct CardLod {
 impl CardLod {
     /// The level as one mesh with `uv0`, corner normals and corner tangents.
     pub fn to_mesh(&self) -> Mesh {
-        let idx: Vec<u32> = self.triangles.iter().flatten().copied().collect();
-        let mut m = Mesh::from_triangles(&self.positions, &idx).unwrap_or_default();
-        // Strips own their vertices, so the builder keeps the vertex order.
+        let (mut m, origin) = soup_mesh(&self.positions, &self.triangles);
         let order: Vec<(usize, usize)> = m
             .faces()
             .flat_map(|f| {
                 m.face_halfedges(f)
-                    .map(|h| (h.index(), m.from_vertex(h).index()))
+                    .map(|h| (h.index(), origin(m.from_vertex(h).index())))
                     .collect::<Vec<_>>()
             })
             .collect();

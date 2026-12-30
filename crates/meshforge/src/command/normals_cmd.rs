@@ -409,11 +409,12 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let fs = self.shading_faces(idx, faces, target)?;
+        let old_marks = self.as_070();
         self.run_edit(tx, op, idx, move |m| {
             let had_custom = m.attr(AttrDomain::Corner, NORMAL).is_some();
             let r = match recalc {
-                Some(inside) => ops::recalculate_normals(m, inside, fs.as_deref()),
-                None => ops::flip_faces(m, fs.as_deref()),
+                Some(inside) => ops::recalculate_normals_as(m, inside, fs.as_deref(), old_marks),
+                None => ops::flip_faces_as(m, fs.as_deref(), old_marks),
             };
             let mut warnings = Vec::new();
             if r.flipped == 0 {

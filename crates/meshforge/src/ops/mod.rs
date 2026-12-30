@@ -202,6 +202,8 @@ pub use revolve::{
 pub use self_intersect::{self_intersections, SelfIntersections};
 #[cfg(feature = "command")]
 pub use shading::nearest_surface_normals;
+#[cfg(feature = "command")]
+pub(crate) use shading::{flip_faces_as, recalculate_normals_as};
 pub use shading::{
     add_shading_layer, auto_hard_edges, clear_shading, edges_sharper_than, effective_normals,
     ensure_shading, flip_faces, hard_edges, has_shading, is_flat, recalculate_normals,

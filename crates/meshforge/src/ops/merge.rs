@@ -257,7 +257,7 @@ pub(crate) fn rebuild_welded(
 /// merged vertex) were joined by a marked seam or sharp edge of `mesh`
 /// (ends through `merged`, an old slot's merged vertex). An edge that
 /// collapsed to a point leaves nothing.
-fn carry_edge_flags(mesh: &Mesh, merged: &[u32], origin: &[u32], out: &mut Mesh) {
+pub(crate) fn carry_edge_flags(mesh: &Mesh, merged: &[u32], origin: &[u32], out: &mut Mesh) {
     let key = |a: u32, b: u32| if a < b { (a, b) } else { (b, a) };
     let mut seams: Vec<(u32, u32)> = Vec::new();
     let mut sharp: Vec<(u32, u32)> = Vec::new();
