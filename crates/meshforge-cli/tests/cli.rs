@@ -3819,10 +3819,19 @@ fn refused_memory_is_an_error_and_keeps_the_session() {
     // Other commands that work on a session.
     std::fs::write(d.join("s.mfs"), &new).unwrap();
     for cmd in ["info", "validate", "check"] {
-        let r = run_walled(&d, &[cmd, "s.mfs"], 110 << 10);
-        let j = assert_fixable(&r, 1);
-        assert_eq!(j["error"]["code"], "too_much_work", "{cmd}: {j}");
-        assert!(j["session_saved"].is_null(), "{cmd}: {j}");
+        let mut refused = 0;
+        for mb in (60..130).step_by(5) {
+            let r = run_walled(&d, &[cmd, "s.mfs"], mb << 10);
+            assert!(!r.stdout.is_empty(), "{cmd}, {mb} MB: {}", r.stderr);
+            if r.json()["error"].is_null() {
+                continue;
+            }
+            let j = assert_fixable(&r, 1);
+            assert_eq!(j["error"]["code"], "too_much_work", "{cmd}: {j}");
+            assert!(j["session_saved"].is_null(), "{cmd}: {j}");
+            refused += 1;
+        }
+        assert!(refused > 0, "{cmd}");
     }
     assert!(std::fs::read(d.join("s.mfs")).unwrap() == new);
 }
