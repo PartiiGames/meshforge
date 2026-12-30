@@ -828,7 +828,6 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
     assert!(rows.iter().flatten().all(|r| r.faces > 0));
 }
 
-/// The faces the fault was found on, from every first corner.
 /// The quick test never calls a flat or right turn a left one, at any size
 /// and place, and knows an ordinary left turn.
 #[test]
@@ -854,8 +853,14 @@ fn surely_left_is_left() {
     }
     assert!(sure > 0 && flat > 0, "{sure} sure, {flat} not");
     assert!(surely_left([0.0, 0.0], [1.0, 0.0], [1.0, 1.0]));
+    // Products or corners that are too large, or no number: not sure.
+    let (big, inf, nan) = (3e38, f32::INFINITY, f32::NAN);
+    assert!(!surely_left([0.0, 0.0], [big, 0.0], [big, big]));
+    assert!(!surely_left([0.0, 0.0], [inf, 0.0], [1.0, 1.0]));
+    assert!(!surely_left([0.0, 0.0], [nan, 0.0], [1.0, 1.0]));
 }
 
+/// The faces the fault was found on, from every first corner.
 #[test]
 fn a_diagonal_through_a_corner_reverses_nothing() {
     let l: &[P2] = &[

@@ -5,6 +5,14 @@ use super::{Mesh, DEAD, NONE};
 use crate::handles::{FaceId, HalfEdgeId};
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Aabb, Point3, Vec3};
 
+/// Adds the part of the edge from `a` to `b` to the Newell normal `n`.
+#[inline(always)]
+fn newell_edge(n: &mut Vec3, a: Point3, b: Point3) {
+    n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+    n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+    n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+}
+
 impl Mesh {
     /// Newell vector of face `f`: direction = face normal, length = 2 x area.
     /// Robust for non-planar and concave polygons. Computed relative to the
@@ -26,18 +34,20 @@ impl Mesh {
     /// [`face_newell`](Self::face_newell) with positions `pos` (one per
     /// vertex slot) in place of the mesh's own: the same arithmetic in the
     /// same order (the plain method keeps its own copy so its code is
-    /// unchanged).
+    /// unchanged), each corner looked up once.
     pub(crate) fn face_newell_at(&self, pos: &[Point3], f: FaceId) -> Vec3 {
-        let o = pos[self.he[self.f_he[f.index()] as usize].from as usize];
-        let mut n = [0.0; 3];
-        for h in self.face_halfedges(f) {
-            let a = sub(pos[self.he[h.index()].from as usize], o);
-            let b = sub(pos[self.he[h.index() ^ 1].from as usize], o);
-            n[0] += (a[1] - b[1]) * (a[2] + b[2]);
-            n[1] += (a[2] - b[2]) * (a[0] + b[0]);
-            n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+        let start = self.f_he[f.index()];
+        let o = pos[self.he[start as usize].from as usize];
+        let (mut n, mut a, mut h) = ([0.0; 3], sub(o, o), start);
+        loop {
+            h = self.he[h as usize].next;
+            let b = sub(pos[self.he[h as usize].from as usize], o);
+            newell_edge(&mut n, a, b);
+            if h == start {
+                return n;
+            }
+            a = b;
         }
-        n
     }
 
     /// Unit normal of face `f` (zero for degenerate faces).
@@ -459,7 +469,13 @@ impl Mesh {
         let p = |h: u32| pos[self.he[h as usize].from as usize];
         if self.he[h3 as usize].next == h0 {
             let (p0, p1, p2, p3) = (p(h0), p(h1), p(h2), p(h3));
-            let n = self.face_newell_at(pos, f);
+            // `face_newell_at`, the same to the bit, with the corners at hand.
+            let (z, d1, d2, d3) = (sub(p0, p0), sub(p1, p0), sub(p2, p0), sub(p3, p0));
+            let mut n = [0.0; 3];
+            newell_edge(&mut n, z, d1);
+            newell_edge(&mut n, d1, d2);
+            newell_edge(&mut n, d2, d3);
+            newell_edge(&mut n, d3, z);
             let along = |a: Point3, b: Point3, c: Point3| dot(cross(sub(b, a), sub(c, a)), n);
             // The halves of both cuts.
             let (a1, a2) = (along(p0, p1, p2), along(p0, p2, p3));
@@ -469,9 +485,8 @@ impl Mesh {
                 (false, true) => false,
                 _ => length(sub(p2, p0)) <= length(sub(p3, p1)),
             };
-            // (Their sum is `dot(n, n)`.)
             let (x, y) = if use_a { (a1, a2) } else { (b1, b2) };
-            let thin = THIN * (x + y);
+            let thin = THIN * dot(n, n);
             if x <= thin || y <= thin {
                 use_a = settle_quad([p0, p1, p2, p3], n, use_a);
             }
@@ -500,20 +515,17 @@ impl Mesh {
         // Convex fast path: fan.
         let m = scratch.len();
         let (mut a, mut b) = (p2(scratch[m - 2]), p2(scratch[m - 1]));
-        let convex = scratch.iter().all(|&h| {
+        let (first, mut sure) = (p2(scratch[0]), true);
+        let convex = scratch.iter().enumerate().all(|(i, &h)| {
             let c = p2(h);
             let left = cross2(a, b, c) >= 0.0;
+            sure &= i < 2 || surely_left(first, b, c);
             (a, b) = (b, c);
             left
         });
         if convex {
-            let (first, mut last) = (p2(scratch[0]), p2(scratch[1]));
-            let mut sure = true;
             for i in 1..m - 1 {
                 out.push([id(scratch[0]), id(scratch[i]), id(scratch[i + 1])]);
-                let next = p2(scratch[i + 1]);
-                sure &= surely_left(first, last, next);
-                last = next;
             }
             if sure {
                 return true;
