@@ -4458,9 +4458,12 @@ the field is the larger extra's (the rest field given, <code>self_exclusion</cod
 size;
 <code>op_failed</code> if the simulation blows up, or if <code>self_collision</code> meets parts of
 the cloth that lie in each other (nothing changed): more than 256 pairs of a
-vertex and a near triangle for each vertex, but at least 16,777,216 and at most
-67,108,864 in all. Two layers on each other have about 60 a vertex, however
-fine the cloth is. Move the parts apart, simulate them one at a time, use fewer
+vertex and a near triangle for each free (unpinned) vertex, but at least
+16,777,216 and at most 67,108,864 in all. Two layers on each other have about
+50 a vertex, however fine the cloth is; a very uneven mesh has more where it is
+fine, as the search distance follows the mean edge. The limit is the same on
+every platform; in the threaded browser build, whose memory ends at 1 GiB, a
+large heap can run out of memory before it. Move the parts apart, simulate them one at a time, use fewer
 vertices, or leave <code>self_collision</code> off.</p>
 <h3 id="hair_generate-hair_interpolate">hair_generate / hair_interpolate</h3>
 <p>Hair and fur as strands (curves) rooted on any mesh, like a Blender hair
