@@ -503,7 +503,9 @@ fn sides(
             continue;
         }
         let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
-        let poly = face(after, f);
+        // As the viewer sees it, where the line parts it. (Its triangles are
+        // not to be trusted: one may be the wrong way round.)
+        let poly: Vec<P2> = face(after, f).into_iter().map(flat).collect();
         for s in [
             [1.0, 1.0, 1.0],
             [8.0, 1.0, 1.0],
@@ -515,7 +517,7 @@ fn sides(
         ] {
             let all: f64 = s.iter().sum();
             let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
-            let Some(q) = parity(flat(p)).filter(|_| on(&poly, p)) else {
+            let Some(q) = parity(flat(p)).filter(|_| on(&poly, flat(p))) else {
                 continue;
             };
             let known = *found[f.index()].get_or_insert(q);
@@ -535,17 +537,13 @@ fn sides(
     }
 }
 
-/// Whether the point `p` of the flat face `poly` is in its outline. (Its
-/// triangles are not to be trusted: one may be the wrong way round.)
-fn on(poly: &[P3], p: P3) -> bool {
-    let n = newell(poly);
-    let k = (0..3).fold(0, |m, k| if n[k].abs() > n[m].abs() { k } else { m });
-    let (x, y) = ((k + 1) % 3, (k + 2) % 3);
+/// Whether `p` is inside the outline `poly`.
+fn on(poly: &[P2], p: P2) -> bool {
     let mut odd = false;
     for i in 0..poly.len() {
         let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        if (a[y] > p[y]) != (b[y] > p[y]) {
-            odd ^= a[x] + (p[y] - a[y]) / (b[y] - a[y]) * (b[x] - a[x]) > p[x];
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            odd ^= a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > p[0];
         }
     }
     odd

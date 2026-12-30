@@ -737,9 +737,19 @@ impl Net {
         c
     }
 
+    /// Where the nodes round the cell at dart `d` are.
+    fn around(&self, d: u32) -> impl Iterator<Item = V> + '_ {
+        let mut at = Some(d);
+        std::iter::from_fn(move || {
+            let x = at?;
+            at = Some(self.next[x as usize]).filter(|&y| y != d);
+            Some(self.nodes[self.from[x as usize] as usize].p)
+        })
+    }
+
     /// Takes away loose ends of the line (with [`KnifeEnds::Join`] only
-    /// stubs and what it takes there and back); returns how many, how many the line takes there and back, and
-    /// how many stubs.
+    /// stubs and what it takes there and back). Returns how many, how many of
+    /// those it takes there and back, and how many stubs.
     fn trim(&mut self, ends: KnifeEnds) -> [usize; 3] {
         let mut trimmed = [0; 3];
         let lines =
@@ -956,17 +966,28 @@ impl Net {
     /// Joins the cells the line does not part.
     fn parts(mut self, mesh: &Mesh, ends: KnifeEnds, work: &mut Work) -> Result<Parts, KnifeError> {
         let trimmed = self.trim(ends);
-        // First those to nodes that go with them, then the longest: what must
-        // stay, so that no part has a hole, is short.
+        // First those to nodes that go with them, then those of cells narrower
+        // than the threshold, then the longest: what must stay, so that no
+        // part has a hole, is short. A part of wide cells alone is wide: its
+        // area is theirs, and its outline no longer than all theirs. So a
+        // narrow one is left only where the line makes it, or where nothing
+        // else can keep a hole out.
+        let thin: Vec<bool> = (0..self.dart.len())
+            .map(|c| width(self.around(self.dart[c])) < self.thr)
+            .collect();
         let pass = |d: u32| {
             let ends = [self.from[d as usize], self.to(d)];
             ends.iter()
                 .any(|&x| self.nodes[x as usize].kind == Kind::Pass)
         };
-        let mut inner: Vec<(bool, f64, u32)> = (0..self.from.len() as u32)
+        let thin = |d: u32| {
+            let two = [d, self.twin[d as usize]];
+            two.iter().any(|&d| thin[self.cell[d as usize] as usize])
+        };
+        let mut inner: Vec<([bool; 2], f64, u32)> = (0..self.from.len() as u32)
             .filter(|&d| self.twin[d as usize] != NONE && d < self.twin[d as usize])
             .filter(|&d| !self.line[d as usize])
-            .map(|d| (pass(d), self.long(d), d))
+            .map(|d| ([pass(d), thin(d)], self.long(d), d))
             .collect();
         inner.sort_unstable_by(|a, b| {
             let long = b.1.total_cmp(&a.1);
@@ -993,18 +1014,7 @@ impl Net {
         let whole = self.ring.iter().map(|&x| self.nodes[x as usize].p);
         if cells.len() > 1 && width(whole) >= self.thr {
             for &d in &cells {
-                let mut at = d;
-                let part = std::iter::from_fn(|| {
-                    let x = (at != NONE).then(|| self.nodes[self.from[at as usize] as usize].p);
-                    if at != NONE {
-                        at = self.next[at as usize];
-                    }
-                    if at == d {
-                        at = NONE;
-                    }
-                    x
-                });
-                narrow += usize::from(width(part) < self.thr);
+                narrow += usize::from(width(self.around(d)) < self.thr);
             }
         }
         Ok(Parts {
@@ -1269,12 +1279,10 @@ impl Parts {
             of[x as usize] = h;
         }
         let ring = |d: u32| net.twin[d as usize] == NONE;
-        let on = |d: u32| net.line[d as usize] && net.run[d as usize].ran;
-        for d in (0..net.from.len() as u32).filter(|&d| ring(d) && net.line[d as usize]) {
+        let on = |d: u32| net.line[d as usize];
+        for d in (0..net.from.len() as u32).filter(|&d| ring(d) && on(d)) {
             let e = EdgeId(of[net.from[d as usize] as usize] >> 1);
-            if on(d) {
-                res.cut_edges.push(e);
-            }
+            res.cut_edges.push(e);
             if net.run[d as usize].odd {
                 odd.push(e);
             }
@@ -1317,7 +1325,7 @@ impl Parts {
                 if on(d) {
                     res.cut_edges.push(EdgeId(h >> 1));
                 }
-                if net.line[d as usize] && net.run[d as usize].odd {
+                if on(d) && net.run[d as usize].odd {
                     odd.push(EdgeId(h >> 1));
                 }
                 h
