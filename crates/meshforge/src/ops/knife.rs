@@ -379,11 +379,8 @@ fn cut_outline(
             return Err(KnifeError::TooComplex);
         }
     }
-    // (A closed line through all of a closed mesh is cut whole.)
-    let whole = cfg!(debug_assertions)
-        && line.closed
-        && opts.through
-        && !mesh.edges().any(|e| mesh.is_boundary_edge(e));
+    // (A closed line through all of a mesh is cut whole.)
+    let whole = line.closed && opts.through;
     let (mut res, _) = cells::apply(mesh, cuts, thr, opts.ends, whole, &mut Work::new())?;
     if line.closed {
         res.inside = project::inside_faces(mesh, view, line, hidden.as_ref(), thr);

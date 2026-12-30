@@ -8,8 +8,10 @@
 //! bent; the parts of each face add up to it, area as a vector; every new
 //! corner lies on a triangle of its old face and has the UV that place has
 //! in it; no part of a flat face is turned over or lies over another; there
-//! are as many faces as predicted; a closed line right through a closed mesh
-//! is cut whole. A refused cut leaves the mesh as it was, bit for bit. Not
+//! are as many faces as predicted; a closed line right through a mesh is cut
+//! whole; every edge along the line lies on what was drawn, every part
+//! of a face is on one side of it, and `inside` names those inside, with no
+//! border but the line. A refused cut leaves the mesh as it was, bit for bit. Not
 //! looked at: which way up the parts of bent faces are, which has no meaning
 //! for them (the library asserts it triangle by triangle).
 
@@ -18,9 +20,9 @@ use meshforge::attr::{AttrData, AttrDomain, UV0};
 use meshforge::math::Point3;
 use meshforge::ops::{
     dissolve_faces, knife_project, knife_project_mesh, knife_surface, predict_knife_faces,
-    predict_knife_surface_faces, KnifeEnds, KnifeOptions, KnifeProjectOptions,
+    predict_knife_surface_faces, KnifeEnds, KnifeOptions, KnifeProjectOptions, KnifeResult,
 };
-use meshforge::{FaceId, HalfEdgeId, Mesh};
+use meshforge::{EdgeId, FaceId, HalfEdgeId, Mesh};
 
 type P2 = [f64; 2];
 type P3 = [f64; 3];
@@ -225,9 +227,21 @@ pub struct Seen {
     /// where the line crosses itself; at a corner of the face; between the
     /// line and one edge; between pieces of the line; and with any of these.
     pub narrow: [[usize; 6]; 2],
-    /// Parts of flat faces of closed lines right through, looked at on both
-    /// sides of the line.
-    pub sided: usize,
+    /// Parts of cut faces in cuts along a closed line or a cutter: asked
+    /// which side of it they are on; left out as their face had a triangle
+    /// the wrong way round, as no point was found in them, and as all that
+    /// were are near the line. In all cuts, and in those in `near`.
+    pub asked: [[usize; 4]; 2],
+    /// Parts inside the line asked whether they are in sight, all over.
+    pub sighted: usize,
+    /// Closed lines over a closed surface with the inside on one side of
+    /// them, looked at all along.
+    pub parted: usize,
+    /// Cuts whose edges along the line were held against what was drawn.
+    pub strayed: usize,
+    /// Cuts with nothing asked of sides and line: open lines carried on to
+    /// the outline, and lines over the surface.
+    pub unasked: usize,
     /// Cuts of closed lines right through closed meshes that left out pieces
     /// the line takes there and back, each hanging on the rest by one end.
     pub doubled: usize,
@@ -264,7 +278,18 @@ impl Seen {
         self.laid += o.laid;
         self.laid_bent += o.laid_bent;
         self.folded += o.folded;
-        self.sided += o.sided;
+        for (n, o) in self
+            .asked
+            .iter_mut()
+            .flatten()
+            .zip(o.asked.iter().flatten())
+        {
+            *n += o;
+        }
+        self.sighted += o.sighted;
+        self.parted += o.parted;
+        self.strayed += o.strayed;
+        self.unasked += o.unasked;
         self.doubled += o.doubled;
         self.surface += o.surface;
         self.stubs += o.stubs;
@@ -277,7 +302,18 @@ impl Seen {
 }
 
 /// Makes a shape and cuts it up to three times, all as `data` says.
+#[allow(dead_code)] // (The tests here spoil some.)
 pub fn run(data: &[u8]) -> Seen {
+    run_with(data, &mut |_, _, _, _| {})
+}
+
+/// The same with `spoil` at work on the mesh and the result after each cut:
+/// it gets the mesh before and the snapping distance too, and the kind of the
+/// cut.
+pub fn run_with(
+    data: &[u8],
+    spoil: &mut dyn FnMut((&Mesh, f64), usize, &mut Mesh, &mut KnifeResult),
+) -> Seen {
     let mut seen = Seen::default();
     let mut b = Bytes(data.iter());
     // Every other input is a flat grid.
@@ -352,6 +388,7 @@ pub fn run(data: &[u8]) -> Seen {
         m.set_attr(AttrDomain::Face, "part_of", AttrData::I32(ids))
             .unwrap();
         let before = m.clone();
+        let mut cutter = None;
         let (most, r) = match kind {
             0 => (
                 predict_knife_surface_faces(&m, &pts, &over),
@@ -362,13 +399,13 @@ pub fn run(data: &[u8]) -> Seen {
                 knife_project(&mut m, &pts, &o),
             ),
             _ => {
-                let mut cutter = b.closed();
+                let cutter = cutter.insert(b.closed());
                 for p in cutter.positions_mut() {
                     *p = std::array::from_fn(|k| c[k] + s * 0.4 * p[k]);
                 }
                 (
-                    predict_knife_faces(&m, Err(&cutter), &o),
-                    knife_project_mesh(&mut m, &cutter, &o),
+                    predict_knife_faces(&m, Err(cutter), &o),
+                    knife_project_mesh(&mut m, cutter, &o),
                 )
             }
         };
@@ -377,6 +414,9 @@ pub fn run(data: &[u8]) -> Seen {
             seen.refused += 1;
             continue;
         };
+        let mut r = r;
+        let (thr, _) = snap(&before, threshold);
+        spoil((&before, thr), kind as usize, &mut m, &mut r);
         seen.cuts += 1;
         let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
         assert!(f == most, "{what}: {f} faces, {most} predicted");
@@ -392,22 +432,31 @@ pub fn run(data: &[u8]) -> Seen {
         let own = usize::from(threshold.is_none());
         let wrong = reversed(&before);
         let far = near.then_some(s as f64);
-        let thr = kept(
+        kept(
             &before, &m, from, threshold, &along, &wrong, far, &mut thin, &mut seen, &what,
         );
-        if kind == 1 && back && o.through {
-            sides(
-                &before, &m, &pts, direction, thr, &wrong, &r.inside, &mut seen, &what,
-            );
+        let shut = back || kind == 2;
+        if kind > 0 && (shut || ends != KnifeEnds::Extend) {
+            let drawn = Drawn::new(direction, &pts, back, cutter.as_ref());
+            strays(&m, &r.cut_edges, &drawn, thr, &what);
+            seen.strayed += 1;
+            if shut {
+                sides(
+                    &before, &m, &drawn, o.through, thr, &wrong, &r.inside, near, &mut seen, &what,
+                );
+            }
+        } else {
+            seen.unasked += 1;
         }
-        // A closed line right through a closed mesh, or over its surface, has
-        // no ends anywhere.
-        let ends = whole
-            && if kind == 0 {
-                back
-            } else {
-                o.through && (back || kind == 2)
-            };
+        if shut && (kind == 0 || o.through) {
+            bounded(&m, &r.cut_edges, &r.inside, &what);
+        }
+        if kind == 0 && back && whole && r.doubled == 0 {
+            seen.parted += usize::from(parted(&m, &r.cut_edges, &r.inside, &what));
+        }
+        // A closed line right through a mesh ends nowhere but at an open
+        // border, and one over the surface of a closed mesh nowhere at all.
+        let ends = shut && if kind == 0 { whole } else { o.through };
         seen.doubled += usize::from(ends && r.doubled > 0);
         seen.stubs += usize::from(r.stubs > 0);
         let gone = if ends { r.trimmed + r.stubs } else { 0 };
@@ -429,117 +478,332 @@ pub fn run(data: &[u8]) -> Seen {
     seen
 }
 
-/// Whether the closed line `pts` goes round the same parts it goes round
-/// drawn on paper: every part of a flat face is inside or outside as a whole,
-/// and `inside` says which. A piece of the line that parts something cannot be
-/// missing then, whatever the cut says of it; one it goes there and back has
-/// the same on both sides.
+/// What was cut along, as the viewer sees it.
+struct Drawn {
+    u: P3,
+    v: P3,
+    o: P3,
+    /// The line, or the silhouette of the cutter.
+    line: Vec<[P2; 2]>,
+    /// The cutter's triangles that face the viewer.
+    cover: Option<Vec<[P2; 3]>>,
+    /// How far what the cut makes of the line may be from it, in snapping
+    /// distances: see [`Drawn::new`].
+    far: f64,
+}
+
+impl Drawn {
+    fn new(direction: Point3, pts: &[Point3], back: bool, cutter: Option<&Mesh>) -> Drawn {
+        let w = unit(direction.map(|x| x as f64));
+        let any = if w[0].abs() < 0.6 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let u = unit(cross(any, w));
+        // Each step starts where the last one ended:
+        //   1    points of the line this near to each other become one
+        //        (`weld`: never by way of a third);
+        //   1    an end, or a place where it meets an edge, this near to a
+        //        corner or side is there (`within`, `face_bits`);
+        //   1.5  points on one edge or diagonal become one, half way between
+        //        two of them (0.5), or its end if that is this near (1;
+        //        `join`);
+        //   1    a line is led over the ends of others beside it (`lead`);
+        //   1    nodes worth no vertex go where the way stays this near to
+        //        them (`straighten`: `play` is no more than that);
+        //   0.22 a vertex is rounded to f32: half a step along each axis, and
+        //        the snapping distance is no less than four steps.
+        // 5.72 in all, and 1 more for a cutter, whose outline is welded
+        // twice. (Three points in a row on one edge add 0.5 and so on.)
+        let mut drawn = Drawn {
+            u,
+            v: cross(w, u),
+            o: pts[0].map(|x| x as f64),
+            line: Vec::new(),
+            cover: None,
+            far: 5.72,
+        };
+        let Some(m) = cutter else {
+            let p: Vec<P2> = pts.iter().map(|&p| drawn.at(p.map(|x| x as f64))).collect();
+            let n = if back { p.len() } else { p.len() - 1 };
+            drawn.line = (0..n).map(|i| [p[i], p[(i + 1) % p.len()]]).collect();
+            return drawn;
+        };
+        let at = |h| drawn.at(m.position(m.from_vertex(h)).map(|x| x as f64));
+        let front = |f| dot(newell(&face(m, f)), w) < 0.0;
+        let line: Vec<_> = (m.edges())
+            .map(|e| [e.halfedge(0), e.halfedge(1)])
+            .filter(|h| front(m.face(h[0]).unwrap()) != front(m.face(h[1]).unwrap()))
+            .map(|h| h.map(at))
+            .collect();
+        let tris = m.triangulate().into_iter();
+        let cover = tris.filter(|t| front(m.face(t[0]).unwrap()));
+        let cover = Some(cover.map(|t| t.map(at)).collect());
+        (drawn.line, drawn.cover, drawn.far) = (line, cover, 6.72);
+        drawn
+    }
+
+    fn at(&self, p: P3) -> P2 {
+        [dot(sub(p, self.o), self.u), dot(sub(p, self.o), self.v)]
+    }
+
+    /// How far `q` is from the line.
+    fn off(&self, q: P2) -> f64 {
+        (self.line.iter())
+            .map(|[a, b]| {
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let e = [q[0] - a[0], q[1] - a[1]];
+                let t = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300);
+                let t = t.clamp(0.0, 1.0);
+                (e[0] - t * d[0]).hypot(e[1] - t * d[1])
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Whether `q` is inside.
+    fn holds(&self, q: P2) -> bool {
+        match &self.cover {
+            None => odd(&self.line, q),
+            Some(tris) => (tris.iter()).any(|t| {
+                let s = [0, 1, 2].map(|i| side(t[i], t[(i + 1) % 3], q));
+                s.iter().all(|&s| s >= 0.0) || s.iter().all(|&s| s <= 0.0)
+            }),
+        }
+    }
+}
+
+/// Whether the outline of `sides` goes round `q` an odd number of times.
+fn odd(sides: &[[P2; 2]], q: P2) -> bool {
+    let cross = sides.iter().filter(|[a, b]| {
+        (a[1] > q[1]) != (b[1] > q[1])
+            && a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > q[0]
+    });
+    cross.count() % 2 == 1
+}
+
+/// Every edge along the line lies on what was drawn, as the viewer sees it.
+fn strays(after: &Mesh, along: &[EdgeId], drawn: &Drawn, thr: f64, what: &str) {
+    for e in along {
+        let h = [e.halfedge(0), e.halfedge(1)];
+        let [a, b] = h.map(|h| drawn.at(after.position(after.from_vertex(h)).map(|x| x as f64)));
+        let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        for q in [a, mid, b] {
+            let off = drawn.off(q);
+            assert!(
+                off <= drawn.far * thr,
+                "{what}: {e:?} strays from the line by {off}, {} snapping distances",
+                off / thr
+            );
+        }
+    }
+}
+
+/// Nothing but the line parts what is inside from the rest.
+fn bounded(after: &Mesh, along: &[EdgeId], inside: &[FaceId], what: &str) {
+    let mut on = vec![false; after.halfedge_slots() / 2];
+    for e in along {
+        on[e.index()] = true;
+    }
+    let is_in = |h| after.face(h).map(|f| inside.binary_search(&f).is_ok());
+    for e in after.edges().filter(|e| !on[e.index()]) {
+        let two = [0, 1].map(|k| is_in(e.halfedge(k)));
+        if let [Some(a), Some(b)] = two {
+            assert!(a == b, "{what}: inside ends at {e:?}, which is not cut");
+        }
+    }
+}
+
+/// A closed line over a closed surface has the inside on one side all along
+/// it: looked at where it goes everywhere once, as many edges coming to every
+/// corner as leaving it. On a sphere it has one. Whether it was such a line.
+fn parted(after: &Mesh, along: &[EdgeId], inside: &[FaceId], what: &str) -> bool {
+    let mut at = vec![0; after.vertex_slots()];
+    for e in along {
+        for k in [0, 1] {
+            at[after.from_vertex(e.halfedge(k)).index()] += 1;
+        }
+    }
+    if along.is_empty() || at.iter().any(|n| n % 2 == 1) {
+        return false;
+    }
+    let ball = after.num_vertices() + after.num_faces() == after.edges().count() + 2;
+    assert!(
+        !ball || !inside.is_empty(),
+        "{what}: the line goes round nothing"
+    );
+    let is_in = |h| inside.binary_search(&after.face(h).unwrap()).is_ok();
+    for e in along.iter().filter(|_| !inside.is_empty()) {
+        assert!(
+            is_in(e.halfedge(0)) != is_in(e.halfedge(1)),
+            "{what}: {e:?} has the same side of the line on both of its own"
+        );
+    }
+    true
+}
+
+/// Whether a viewer sees `p`, a point of `m`, along `w`: not known where the
+/// line of sight passes near an edge of what may hide it, or near to `p`.
+fn hidden(tris: &[[P3; 3]], w: P3, p: P3, near: f64) -> Option<bool> {
+    let mut sure = true;
+    for c in tris {
+        let n = newell(c);
+        let long = dot(n, n).sqrt();
+        let slope = dot(n, w);
+        if slope.abs() < 1e-3 * long {
+            // (Seen edge-on: it may only if it is beside the line of sight.)
+            let d = c.map(|c| cross(sub(c, p), w)).map(|d| dot(d, d).sqrt());
+            let e = [0, 1, 2]
+                .map(|i| sub(c[(i + 1) % 3], c[i]))
+                .map(|e| dot(e, e).sqrt());
+            sure &=
+                d.iter().fold(f64::INFINITY, |a, &b| a.min(b)) > e[0].max(e[1]).max(e[2]) + near;
+            continue;
+        }
+        // How far before `p` it is met, and where in it.
+        let t = dot(n, sub(p, c[0])) / slope;
+        if t < -near {
+            continue;
+        }
+        let q: P3 = std::array::from_fn(|k| p[k] - t * w[k]);
+        let least = (0..3)
+            .map(|i| {
+                let e = sub(c[(i + 1) % 3], c[i]);
+                dot(cross(e, sub(q, c[i])), n) / long / dot(e, e).sqrt().max(1e-300)
+            })
+            .fold(f64::INFINITY, f64::min);
+        if least < -near {
+            continue;
+        }
+        if least > near && t > near {
+            return Some(true);
+        }
+        sure &= t.abs() <= 0.25 * near;
+    }
+    sure.then_some(false)
+}
+
+/// Whether the parts of the faces are on the same side of the drawn outline
+/// all over, and `inside` says on which: a piece of the line that parts
+/// something cannot be missing then, whatever the cut says of it; one it goes
+/// there and back has the same on both sides. Of a cut that is not `through`
+/// only what is outside, or faces away, is known not to be named.
+///
+/// The points asked are ones of the part in its own plane, however the viewer
+/// sees that. They are asked if farther from the line than the cut may move
+/// it, and twice what the face is bent: so much its border, and so much the
+/// point, may be off where they are in its plane.
+///
+/// A part that faces the viewer has to be named if all its points are in
+/// plain sight, and must not be if none is.
 #[allow(clippy::too_many_arguments)]
 fn sides(
     before: &Mesh,
     after: &Mesh,
-    pts: &[Point3],
-    direction: Point3,
+    drawn: &Drawn,
+    through: bool,
     thr: f64,
     wrong: &[bool],
     inside: &[FaceId],
+    near: bool,
     seen: &mut Seen,
     what: &str,
 ) {
-    let w = unit(direction.map(|x| x as f64));
-    let any = if w[0].abs() < 0.6 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 1.0, 0.0]
-    };
-    let u = unit(cross(any, w));
-    let v = cross(w, u);
-    let o = pts[0].map(|x| x as f64);
-    let flat = |p: P3| -> P2 { [dot(sub(p, o), u), dot(sub(p, o), v)] };
-    let line: Vec<P2> = pts.iter().map(|p| flat(p.map(|x| x as f64))).collect();
-    // How far the border of a part may be from the line drawn, in snapping
-    // distances. Each step starts where the last one ended:
-    //   1    points of the line this near to each other become one (`weld`:
-    //        never by way of a third);
-    //   1    an end, or a place where it meets an edge, this near to a corner
-    //        or side is there (`within`, `face_bits`);
-    //   1.5  points on one edge or diagonal become one, half way between two
-    //        of them (0.5), or its end if that is this near (1; `join`);
-    //   1    a line is led over the ends of others beside it (`lead`);
-    //   1    nodes worth no vertex go where the way stays this near to them
-    //        (`straighten`: `play` is no more than that);
-    //   0.22 a vertex is rounded to f32: half a step along each axis, and the
-    //        snapping distance is no less than four steps.
-    //   0.5  the face is bent by a quarter at most: so much its border, and so
-    //        much the point looked at, may be off where they are in its plane.
-    // 6.22 in all. (Three points in a row on one edge add 0.5 and so on; the
-    // two parts seen farthest had 4.5 and 4.3.)
-    const FAR: f64 = 6.22;
-    let parity = |q: P2| -> Option<bool> {
-        let mut odd = false;
-        for i in 0..line.len() {
-            let (a, b) = (line[i], line[(i + 1) % line.len()]);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let e = [q[0] - a[0], q[1] - a[1]];
-            let t = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300);
-            let t = t.clamp(0.0, 1.0);
-            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= FAR * thr {
-                return None;
-            }
-            if (a[1] > q[1]) != (b[1] > q[1]) {
-                odd ^= a[0] + e[1] / d[1] * d[0] > q[0];
-            }
-        }
-        Some(odd)
-    };
     let of = after.attr(AttrDomain::Face, "part_of").unwrap();
     let of = of.as_i32().unwrap();
-    let mut is_flat = vec![false; before.face_slots()];
-    for f in before.faces() {
-        is_flat[f.index()] = bent(&face(before, f)) <= 0.25 * thr && !wrong[f.index()];
+    let mut parts = vec![0; before.face_slots()];
+    for f in after.faces() {
+        parts[of[f.index()] as usize] += 1;
     }
-    // Parts with a triangle the wrong way round have others that lie outside
-    // them, so no point of a triangle is sure to be in the part.
-    let mut folded = vec![false; after.face_slots()];
+    let mut tris: Vec<Vec<[P3; 3]>> = vec![Vec::new(); after.face_slots()];
     for t in after.triangulate() {
-        let f = after.face(t[0]).unwrap();
         let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
-        folded[f.index()] |= dot(newell(&c), newell(&face(after, f))) < 0.0;
+        tris[after.face(t[0]).unwrap().index()].push(c);
     }
-    let mut found: Vec<Option<bool>> = vec![None; after.face_slots()];
-    for t in after.triangulate() {
-        let f = after.face(t[0]).unwrap();
-        if !is_flat[of[f.index()] as usize] || folded[f.index()] {
-            continue;
+    let w = cross(drawn.u, drawn.v);
+    let (_, round) = snap(before, None);
+    let size = before.bounding_box().unwrap().size().map(|x| x as f64);
+    let hair = (2e-4 * dot(size, size).sqrt()).max(16.0 * round);
+    let all: Vec<[P3; 3]> = (before.triangulate().iter())
+        .map(|t| t.map(|h| before.position(before.from_vertex(h)).map(|x| x as f64)))
+        .collect();
+    for f in after.faces() {
+        let o = of[f.index()] as usize;
+        let old = face(before, FaceId::new(o as u32));
+        let n = newell(&old);
+        let far = drawn.far * thr + 2.0 * bent(&old);
+        // The part in the plane of its face.
+        let n = unit(n);
+        let k = (0..3).fold(0, |m, k| if n[k].abs() < n[m].abs() { k } else { m });
+        let mut any = [0.0; 3];
+        any[k] = 1.0;
+        let u = unit(cross(any, n));
+        let v = cross(n, u);
+        let flat = |p: P3| -> P2 { [dot(sub(p, old[0]), u), dot(sub(p, old[0]), v)] };
+        let own: Vec<P2> = face(after, f).into_iter().map(flat).collect();
+        let own: Vec<[P2; 2]> = (0..own.len())
+            .map(|i| [own[i], own[(i + 1) % own.len()]])
+            .collect();
+        // Why none was asked: nowhere in it, or everywhere near the line.
+        let mut left = 2;
+        let mut found = None;
+        let mut looked = Vec::new();
+        for c in tris[f.index()].iter().filter(|_| !wrong[o]) {
+            for s in [
+                [1.0, 1.0, 1.0],
+                [8.0, 1.0, 1.0],
+                [1.0, 8.0, 1.0],
+                [1.0, 1.0, 8.0],
+                [4.5, 4.5, 1.0],
+                [1.0, 4.5, 4.5],
+                [4.5, 1.0, 4.5],
+            ] {
+                let all: f64 = s.iter().sum();
+                let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
+                if !odd(&own, flat(p)) {
+                    continue;
+                }
+                left = 3;
+                looked.push(p);
+                let q = drawn.at(p);
+                if drawn.off(q) <= far {
+                    continue;
+                }
+                let is_in = drawn.holds(q);
+                assert!(
+                    *found.get_or_insert(is_in) == is_in,
+                    "{what}: {f:?} is on both sides of the line at {p:?}"
+                );
+            }
         }
-        let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
-        for s in [
-            [1.0, 1.0, 1.0],
-            [8.0, 1.0, 1.0],
-            [1.0, 8.0, 1.0],
-            [1.0, 1.0, 8.0],
-            [4.5, 4.5, 1.0],
-            [1.0, 4.5, 4.5],
-            [4.5, 1.0, 4.5],
-        ] {
-            let all: f64 = s.iter().sum();
-            let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
-            let Some(q) = parity(flat(p)) else {
-                continue;
-            };
-            let known = *found[f.index()].get_or_insert(q);
-            assert!(
-                known == q,
-                "{what}: {f:?} is on both sides of the line at {p:?}"
-            );
-        }
-    }
-    for (f, q) in found.iter().enumerate() {
-        if let Some(q) = q {
-            let f = FaceId::new(f as u32);
+        if let Some(is_in) = found {
             let said = inside.binary_search(&f).is_ok();
-            assert!(*q == said, "{what}: {f:?} is inside: {q}, not {said}");
-            seen.sided += 1;
+            assert!(
+                said == is_in || !through && !said,
+                "{what}: {f:?} is inside: {is_in}, not {said}"
+            );
+            let front = dot(unit(newell(&face(after, f))), w);
+            assert!(through || !said || front < 1e-3, "{what}: {f:?} faces away");
+            if !through && is_in && front < -1e-3 && parts[o] > 1 && bent(&old) < 0.1 * hair {
+                let hid: Vec<_> = (looked.iter()).map(|&p| hidden(&all, w, p, hair)).collect();
+                if hid.iter().all(|h| h.is_some() && *h == hid[0]) {
+                    seen.sighted += 1;
+                    assert!(
+                        said != hid[0].unwrap(),
+                        "{what}: {f:?} is in sight: {}, but named: {said}",
+                        !said
+                    );
+                }
+            }
+        }
+        if parts[o] > 1 {
+            let why = match found {
+                Some(_) => 0,
+                None if wrong[o] => 1,
+                None => left,
+            };
+            seen.asked[0][why] += 1;
+            seen.asked[1][why] += usize::from(near);
         }
     }
 }
@@ -657,7 +921,7 @@ fn kept(
     thin: &mut [bool; 6],
     seen: &mut Seen,
     what: &str,
-) -> f64 {
+) {
     if let Err(e) = after.validate() {
         panic!("{what}: {e:?}");
     }
@@ -666,17 +930,13 @@ fn kept(
         after.positions().iter().all(|p| finite(p)),
         "{what}: not finite"
     );
-    let b = before.bounding_box().unwrap();
-    let far = (b.min.iter().chain(&b.max)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
     let size = {
-        let d = b.size().map(|x| x as f64);
+        let d = before.bounding_box().unwrap().size().map(|x| x as f64);
         dot(d, d).sqrt()
     };
-    // The snapping distance of the cut: points of the line move by up to
-    // that much, and so may the outline of a part, whose area then changes
-    // by up to that times its length.
-    let round = 4.0 * far * f32::EPSILON as f64;
-    let thr = threshold.map_or(size * 5e-6, |t| t as f64).max(round);
+    // Points of the line move by up to `thr`, and so may the outline of a
+    // part, whose area then changes by up to that times its length.
+    let (thr, round) = snap(before, threshold);
 
     let of = after
         .attr(AttrDomain::Face, "part_of")
@@ -777,7 +1037,7 @@ fn kept(
             let fits = own.iter().any(|t| {
                 let c = t.map(|h| before.position(before.from_vertex(h)).map(|x| x as f64));
                 let w = t.map(|h| old_uv[h.index()].map(|x| x as f64));
-                lies(p, got.map(|x| x as f64), c, w, 2.0 * round + thr)
+                lies(p, got.map(|x| x as f64), c, w, 2.0 * round)
             });
             assert!(fits, "{what}: {f:?} at {p:?} has UV {got:?}: {old:?}");
         }
@@ -834,7 +1094,17 @@ fn kept(
         assert!(closed(after), "{what}: opened");
         assert!(grown.abs() <= play, "{what}: volume {grown} more, {play}");
     }
-    thr
+}
+
+/// The snapping distance of a cut, and the least one: four steps of the
+/// coordinates.
+fn snap(m: &Mesh, threshold: Option<f32>) -> (f64, f64) {
+    let b = m.bounding_box().unwrap();
+    let far = (b.min.iter().chain(&b.max)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
+    let d = b.size().map(|x| x as f64);
+    let round = 4.0 * far * f32::EPSILON as f64;
+    let own = threshold.map_or(dot(d, d).sqrt() * 5e-6, |t| t as f64);
+    (own.max(round), round)
 }
 
 /// Whether `p` is on the triangle `c`, up to `far`, and `uv` what `w` at its

@@ -1275,6 +1275,220 @@ fn a_cutter_finer_than_the_snapping_distance() {
     assert!((a - 0.785).abs() < 0.01, "{a}");
 }
 
+/// Bytes for [`check::run`]. Runs of equal ones make equal points and special
+/// directions.
+fn random_bytes(seed: u64) -> Vec<u8> {
+    let mut s = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed);
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s >> 8
+    };
+    let (n, runs) = (40 + rnd() as usize % 120, rnd() % 3);
+    let mut last = 0u8;
+    (0..n)
+        .map(|_| {
+            if rnd() % 4 >= runs {
+                last = rnd() as u8;
+            }
+            last
+        })
+        .collect()
+}
+
+/// Makes the fault `kind` in the mesh `m` a cut left, at a place by `k`:
+/// whether there was one for it.
+fn spoil(
+    kind: &str,
+    k: usize,
+    (before, thr): (&Mesh, f64),
+    m: &mut Mesh,
+    r: &mut KnifeResult,
+) -> bool {
+    let of = m.attr(AttrDomain::Face, "part_of").unwrap();
+    let of = of.as_i32().unwrap().to_vec();
+    let mut n = vec![0; before.face_slots()];
+    m.faces().for_each(|f| n[of[f.index()] as usize] += 1);
+    let parts: Vec<FaceId> = m
+        .faces()
+        .filter(|f| n[of[f.index()] as usize] > 1)
+        .collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let f = parts[k % parts.len()];
+    match kind {
+        "swap" => {
+            // (Of a line that is not closed nothing is inside.)
+            if r.inside.is_empty() {
+                return false;
+            }
+            match r.inside.binary_search(&f) {
+                Ok(i) => drop(r.inside.remove(i)),
+                Err(i) => r.inside.insert(i, f),
+            }
+            true
+        }
+        "join" => {
+            let on = |e: &&EdgeId| {
+                let [a, b] = [0, 1].map(|k| m.face(e.halfedge(k)));
+                a.zip(b)
+                    .is_some_and(|(a, b)| a != b && of[a.index()] == of[b.index()])
+            };
+            let some: Vec<EdgeId> = r.cut_edges.iter().filter(on).copied().collect();
+            if some.is_empty() {
+                return false;
+            }
+            let had = m.num_faces();
+            crate::ops::dissolve_edges(m, &[some[k % some.len()]]);
+            m.num_faces() < had
+        }
+        "turn" => {
+            crate::ops::flip_faces(m, Some(&[f]));
+            true
+        }
+        "uv" => {
+            let hs: Vec<usize> = m.face_halfedges(f).map(|h| h.index()).collect();
+            let old = FaceId(of[f.index()] as u32);
+            let uv = before.attr(AttrDomain::Corner, UV0).unwrap();
+            let uv = uv.as_vec2().unwrap();
+            // A hundredth of the first triangle the corner lies in.
+            let h = hs[k % hs.len()];
+            let p = m.position(m.from_vertex(crate::handles::HalfEdgeId(h as u32)));
+            let mut tris = Vec::new();
+            before.triangulate_face_into(old, &mut tris, &mut Vec::new());
+            let spread = (tris.iter())
+                .map(|t| {
+                    let c = t.map(|h| before.position(before.from_vertex(h)));
+                    let area = |a, b, c| {
+                        use crate::math::{cross, length, sub};
+                        length(cross(sub(b, a), sub(c, a)))
+                    };
+                    let x = t.map(|h| uv[h.index()][0]);
+                    let wide = x[0].max(x[1]).max(x[2]) - x[0].min(x[1]).min(x[2]);
+                    let [a, b, c] = c;
+                    let out = area(a, b, p) + area(b, c, p) + area(c, a, p) - area(a, b, c);
+                    (out, wide)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap()
+                .1;
+            let Some(AttrData::Vec2(uv)) = m.attr_mut(AttrDomain::Corner, UV0) else {
+                panic!("UVs are there");
+            };
+            let was = uv[h][0];
+            uv[h][0] += 0.01 * spread;
+            uv[h][0] != was
+        }
+        "shift" => {
+            let old: Vec<[Point3; 2]> = (before.edges())
+                .map(|e| [0, 1].map(|k| before.position(before.from_vertex(e.halfedge(k)))))
+                .collect();
+            let by = 10.0 * thr as f32;
+            let ends = r
+                .cut_edges
+                .iter()
+                .flat_map(|e| [0, 1].map(|k| e.halfedge(k)));
+            let mut some: Vec<(VertId, Point3)> = Vec::new();
+            for v in ends.map(|h| m.from_vertex(h)) {
+                if v.index() < before.vertex_slots() {
+                    continue;
+                }
+                let p = m.position(v);
+                for &[a, b] in &old {
+                    let (ab, ap) = (crate::math::sub(b, a), crate::math::sub(p, a));
+                    let long = crate::math::length(ab);
+                    let t = crate::math::dot(ap, ab) / (long * long);
+                    let on: Point3 = std::array::from_fn(|k| a[k] + t * ab[k]);
+                    let off = crate::math::length(crate::math::sub(on, p));
+                    if off <= 0.1 * by && t > 0.0 && (1.0 - t) * long > 2.0 * by {
+                        some.push((v, std::array::from_fn(|k| p[k] + ab[k] * by / long)));
+                    }
+                }
+            }
+            if some.is_empty() {
+                return false;
+            }
+            let (v, p) = some[k % some.len()];
+            m.positions_mut()[v.index()] = p;
+            true
+        }
+        _ => unreachable!("{kind}"),
+    }
+}
+
+/// The check finds what is wrong: one fault of a kind made after (or, for a
+/// piece of the line left out, in) a cut of each input. More inputs with
+/// `KNIFE_SPOIL`.
+#[test]
+fn the_check_finds_faults() {
+    let rounds = std::env::var("KNIFE_SPOIL").map_or(300, |x| x.parse().unwrap());
+    let mut bad = Vec::new();
+    for kind in ["swap", "piece", "edge", "join", "turn", "uv", "shift"] {
+        // What finds them; faults made, found and not, for each kind of cut.
+        let mut by = std::collections::BTreeMap::<String, usize>::new();
+        let mut count = [[0usize; 2]; 3];
+        for round in 0..rounds {
+            let data = random_bytes(0x5_0000_0001 + round);
+            let mut at = None;
+            let k = round as usize * 7919 + 13;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
+                    let mut clean = Vec::new();
+                    check::run_with(&data, &mut |_, _, m, _| clean.push(m.clone()));
+                    cells::SPOIL.set(Some((first == 0, k)));
+                    let mut cut = 0;
+                    let spoilt = check::run_with(&data, &mut |_, kind, m, _| {
+                        if at.is_none() && clean.get(cut) != Some(&*m) {
+                            at = Some(kind);
+                        }
+                        cut += 1;
+                    });
+                    cells::SPOIL.set(None);
+                    return spoilt;
+                }
+                check::run_with(&data, &mut |before, cut, m, r| {
+                    if at.is_none() && spoil(kind, k, before, m, r) {
+                        at = Some(cut);
+                    }
+                })
+            }));
+            cells::SPOIL.set(None);
+            let why = match &result {
+                Ok(x) => x.lost.first().cloned(),
+                Err(e) => Some(match e.downcast_ref::<String>() {
+                    Some(x) => x.clone(),
+                    None => e.downcast_ref::<&str>().unwrap_or(&"?").to_string(),
+                }),
+            };
+            let Some(cut) = at.or(why.is_some().then_some(1)) else {
+                continue;
+            };
+            count[cut][usize::from(why.is_none())] += 1;
+            if let Some(why) = why {
+                // (Past the numbers and names of the cut.)
+                let why = why.rsplit("]]: ").next().unwrap();
+                let text = why.chars().filter(|c| c.is_alphabetic() || *c == ' ');
+                *by.entry(text.take(60).collect()).or_default() += 1;
+            } else {
+                let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
+                bad.push(format!("{kind} in a cut of kind {cut}: {hex}"));
+            }
+        }
+        println!(
+            "SPOIL {kind}: [found, missed] over the surface, projected, by a cutter {count:?}"
+        );
+        for (why, n) in by {
+            println!("SPOIL   {n} by {why:?}");
+        }
+    }
+    for x in bad.iter().take(400) {
+        println!("MISSED {x}");
+    }
+    assert!(bad.is_empty(), "{} faults missed", bad.len());
+}
+
 /// Random bytes read as cuts ([`check::run`]): lines over the surface,
 /// projected ones and outlines of other meshes, near and far from the
 /// origin, coarse and fine thresholds, all kinds of ends. More rounds with
@@ -1285,24 +1499,7 @@ fn random_cuts_keep_what_they_must() {
     let (rounds, seed) = (var("KNIFE_ROUNDS", 4000), var("KNIFE_SEED", 1));
     let mut sum = check::Seen::default();
     for round in 0..rounds {
-        let mut s = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed.wrapping_mul(1 << 32) + round + 1);
-        let mut rnd = move || {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            s >> 8
-        };
-        // Runs of equal bytes make equal points and special directions.
-        let (n, runs) = (40 + rnd() as usize % 120, rnd() % 3);
-        let mut last = 0u8;
-        let data: Vec<u8> = (0..n)
-            .map(|_| {
-                if rnd() % 4 >= runs {
-                    last = rnd() as u8;
-                }
-                last
-            })
-            .collect();
+        let data = random_bytes(seed.wrapping_mul(1 << 32) + round + 1);
         let seen = std::panic::catch_unwind(|| check::run(&data));
         let lost = seen.as_ref().map_or(&[][..], |s| &s.lost);
         if seen.is_err() || !lost.is_empty() {

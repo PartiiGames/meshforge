@@ -689,12 +689,20 @@ fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> [f64; 
         })
         .collect();
     large.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let rim: Vec<P2> = mesh
-        .face_vertices(f)
-        .map(|v| view.p(mesh.pos[v.index()]))
+    // In the plane of the face, which has room however it is seen.
+    let k = (0..3).fold(0, |m, k| {
+        if normal[k].abs() > normal[m].abs() {
+            k
+        } else {
+            m
+        }
+    });
+    let own = |p: [f64; 3]| -> P2 { [p[(k + 1) % 3], p[(k + 2) % 3]] };
+    let rim: Vec<P2> = (mesh.face_vertices(f))
+        .map(|v| own(mesh.pos[v.index()].map(|x| x as f64)))
         .collect();
-    let edge_on = large[0].0 <= 2e-6 * vlen(normal);
-    let mut first = None;
+    // The one farthest from the line, if all are near it.
+    let mut best: Option<(f64, [f64; 3])> = None;
     let mut near = Vec::new();
     for (_, p) in large.iter().take(16) {
         for w in [
@@ -710,27 +718,31 @@ fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> [f64; 
             let q: [f64; 3] =
                 std::array::from_fn(|k| w[0] * p[0][k] + w[1] * p[1][k] + w[2] * p[2][k]);
             let v = view.p64(q);
-            if !edge_on && rim.len() > 3 && !point_in_polygon(&rim, v) {
+            if rim.len() > 3 && !point_in_polygon(&rim, own(q)) {
                 continue;
             }
-            first = first.or(Some(q));
             let pad = 2.0 * thr;
             line.near(
                 [v[0] - pad, v[1] - pad],
                 [v[0] + pad, v[1] + pad],
                 &mut near,
             );
-            let clear = |&k: &u32| {
+            let off = near.iter().map(|&k| {
                 let (a, b) = line.seg(k as usize);
-                nearest_on_seg(a, b, v).1 > pad
-            };
-            if near.iter().all(clear) {
+                nearest_on_seg(a, b, v).1
+            });
+            let off = off.fold(f64::INFINITY, f64::min);
+            if off > pad {
                 return q;
+            }
+            if best.is_none_or(|b| off > b.0) {
+                best = Some((off, q));
             }
         }
     }
     let p = large[0].1;
-    first.unwrap_or_else(|| std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0))
+    let middle = || std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+    best.map_or_else(middle, |b| b.1)
 }
 
 /// Faces inside the closed outline, ascending.

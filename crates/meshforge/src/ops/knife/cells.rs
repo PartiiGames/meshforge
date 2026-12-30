@@ -106,6 +106,14 @@ fn find(splits: &[Split], e: u32, t: i64) -> u32 {
     splits[splits.partition_point(|s| (s.e, s.to) < (e, t))].vert
 }
 
+/// A fault for the tests to find: a piece of the line dropped (true) or an
+/// edge of it left out of a face, the one this number falls on.
+#[cfg(test)]
+thread_local! {
+    pub(super) static SPOIL: std::cell::Cell<Option<(bool, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// All a cut will do, worked out before the mesh is touched.
 struct Plan {
     /// By edge and place on it.
@@ -125,6 +133,18 @@ impl Plan {
         if ends == KnifeEnds::Extend {
             for c in &mut cuts {
                 extend(mesh, c, thr, work)?;
+            }
+        }
+        #[cfg(test)]
+        if let Some((true, k)) = SPOIL.get() {
+            let all = cuts.iter().map(|c| c.bits.len()).sum::<usize>().max(1);
+            let mut k = k % all;
+            for c in &mut cuts {
+                if k < c.bits.len() {
+                    c.bits.remove(k);
+                    break;
+                }
+                k -= c.bits.len();
             }
         }
         let mut at = Vec::new();
@@ -153,14 +173,33 @@ impl Plan {
             all.filter(|x| x.1.ran).map(|x| x.0).collect()
         };
         let before = cfg!(debug_assertions).then(|| ran(&nets));
-        drop_links(&mut nets, past);
+        // Vertices, new ones too, on an open border.
+        let old = mesh.v_he.len();
+        let mut border = vec![false; splits.len()];
+        for s in splits.iter().filter(|s| s.vert as usize >= old) {
+            border[s.vert as usize - old] = mesh.is_boundary_edge(EdgeId(s.e));
+        }
+        let rim = |v: u32| match (v as usize).checked_sub(old) {
+            Some(k) => border[k],
+            None => mesh.is_boundary_vertex(VertId(v)),
+        };
+        drop_links(&mut nets, past, &rim);
         if let Some(before) = before {
             assert!(before == ran(&nets), "links changed the line");
             // The links joined all odd nodes in pairs, so the names of each
             // end of the line were met an even number of times together, and
-            // every other node by itself.
-            let odd = odd_nodes(&nets, past);
+            // every other node by itself. It may stop at an open border.
+            let mut odd = odd_nodes(&nets, past);
+            odd.retain(|&v| v >= past || !rim(v));
             assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
+        }
+        #[cfg(test)]
+        if let Some((false, k)) = SPOIL.get() {
+            let some = nets.iter().filter(|x| !x.2.is_empty()).count().max(1);
+            let own = nets.iter_mut().filter(|x| !x.2.is_empty()).nth(k % some);
+            if let Some((_, _, line)) = own {
+                line.remove(k / some % line.len());
+            }
         }
         let mut faces = Vec::with_capacity(cuts.len());
         for (c, (mut net, cells, line)) in cuts.into_iter().zip(nets) {
@@ -206,9 +245,15 @@ impl Plan {
 
 /// Keeps of the links (see [`Run::link`]) those needed, over all faces: the
 /// line meets a point an odd number of times if it stops there, and a link
-/// counts once more where that joins two such points. Vertices of the mesh,
-/// new ones too, have ids below `past`.
-fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
+/// counts once more where that joins two such points. On an open border
+/// (`rim`) the line may stop, so there it need not go on, and where one point
+/// inside is left over it goes on to there. Vertices of the mesh, new ones
+/// too, have ids below `past`.
+fn drop_links(
+    nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)],
+    past: u32,
+    rim: impl Fn(u32) -> bool,
+) {
     if nets.iter().all(|x| x.2.iter().all(|x| !x.1.link)) {
         return;
     }
@@ -240,6 +285,11 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
         }
         from += net.nodes.len() as u32;
     }
+    let mut free = vec![false; odd.len()];
+    for (&v, &k) in place.iter().filter(|x| *x.0 < past) {
+        free[k as usize] = rim(v);
+        odd[k as usize] &= !free[k as usize];
+    }
     let mut at: Vec<Vec<(u32, usize)>> = vec![Vec::new(); odd.len()];
     for (k, (e, _)) in links.iter().enumerate() {
         at[e[0] as usize].push((e[1], k));
@@ -270,6 +320,15 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
             if odd[x as usize] {
                 keep[link] = true;
                 odd[up as usize] ^= true;
+            }
+        }
+        // One is left over: on to the nearest place on an open border.
+        let end = tree.iter().position(|x| free[x.0 as usize]);
+        if let Some(mut k) = end.filter(|_| odd[root as usize]) {
+            while k > 0 {
+                let (_, up, link) = tree[k];
+                keep[link] = !keep[link];
+                k = tree[..k].iter().rposition(|x| x.0 == up).unwrap_or(0);
             }
         }
     }
