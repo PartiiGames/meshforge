@@ -28,19 +28,32 @@ pub(super) struct Cut {
     pub(super) bits: Vec<Bit>,
 }
 
+/// Where a line may stop (but for its own two ends, if it has them).
+pub(super) enum Stop<'a> {
+    /// Nowhere: an open line over the surface.
+    Open,
+    /// Nowhere: a closed one, which is whole in the cuts.
+    Shut,
+    /// Anywhere on an open border: a line seen in part.
+    Border,
+    /// A closed line right through the mesh, whole in the cuts, crosses the
+    /// open border where that changes sides: whether the stretch between two
+    /// points of the border is inside, and whether that is sure.
+    Sides(&'a dyn Fn(V, V) -> (bool, bool)),
+}
+
 /// Splits `mesh` along `cuts` (`inside` of the result is left empty), and
 /// names the edges the line runs along an odd number of times. A refused cut
-/// leaves the mesh as it was. `whole`: nothing of a closed line is missing in
-/// `cuts` (looked at in debug builds).
+/// leaves the mesh as it was.
 pub(super) fn apply(
     mesh: &mut Mesh,
     cuts: Vec<Cut>,
     thr: f64,
     ends: KnifeEnds,
-    whole: bool,
+    stop: &Stop,
     work: &mut Work,
 ) -> Result<(KnifeResult, Vec<EdgeId>), KnifeError> {
-    Ok(Plan::new(mesh, cuts, thr, ends, whole, work)?.cut(mesh))
+    Ok(Plan::new(mesh, cuts, thr, ends, stop, work)?.cut(mesh))
 }
 
 /// How many faces cutting along `cuts` leaves.
@@ -49,8 +62,9 @@ pub(super) fn count_faces(
     cuts: Vec<Cut>,
     thr: f64,
     ends: KnifeEnds,
+    stop: &Stop,
 ) -> Result<u64, KnifeError> {
-    let plan = Plan::new(mesh, cuts, thr, ends, false, &mut Work::new())?;
+    let plan = Plan::new(mesh, cuts, thr, ends, stop, &mut Work::new())?;
     let more = plan.faces.iter().map(|x| x.1.cells.len() as u64 - 1);
     Ok(mesh.num_faces() as u64 + more.sum::<u64>())
 }
@@ -127,7 +141,7 @@ impl Plan {
         mut cuts: Vec<Cut>,
         thr: f64,
         ends: KnifeEnds,
-        whole: bool,
+        stop: &Stop,
         work: &mut Work,
     ) -> Result<Plan, KnifeError> {
         if ends == KnifeEnds::Extend {
@@ -173,24 +187,17 @@ impl Plan {
             all.filter(|x| x.1.ran).map(|x| x.0).collect()
         };
         let before = cfg!(debug_assertions).then(|| ran(&nets));
-        // Vertices, new ones too, on an open border.
-        let old = mesh.v_he.len();
-        let mut border = vec![false; splits.len()];
-        for s in splits.iter().filter(|s| s.vert as usize >= old) {
-            border[s.vert as usize - old] = mesh.is_boundary_edge(EdgeId(s.e));
-        }
-        let rim = |v: u32| match (v as usize).checked_sub(old) {
-            Some(k) => border[k],
-            None => mesh.is_boundary_vertex(VertId(v)),
-        };
-        drop_links(&mut nets, past, &rim);
+        drop_links(&mut nets, past, mesh, &splits, stop);
         if let Some(before) = before {
             assert!(before == ran(&nets), "links changed the line");
             // The links joined all odd nodes in pairs, so the names of each
             // end of the line were met an even number of times together, and
             // every other node by itself. It may stop at an open border.
+            let border = border(mesh, &splits);
             let mut odd = odd_nodes(&nets, past);
-            odd.retain(|&v| v >= past || !rim(v));
+            let shut = matches!(stop, Stop::Shut);
+            odd.retain(|&v| shut || v >= past || !rim(mesh, &border, v));
+            let whole = matches!(stop, Stop::Shut | Stop::Sides(_));
             assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
         }
         #[cfg(test)]
@@ -245,14 +252,14 @@ impl Plan {
 
 /// Keeps of the links (see [`Run::link`]) those needed, over all faces: the
 /// line meets a point an odd number of times if it stops there, and a link
-/// counts once more where that joins two such points. On an open border
-/// (`rim`) the line may stop, so there it need not go on, and where one point
-/// inside is left over it goes on to there. Vertices of the mesh, new ones
-/// too, have ids below `past`.
+/// counts once more where that joins two such points. On an open border it may
+/// (see [`Stop`]). Vertices of the mesh, new ones too, have ids below `past`.
 fn drop_links(
     nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)],
     past: u32,
-    rim: impl Fn(u32) -> bool,
+    mesh: &Mesh,
+    splits: &[Split],
+    stop: &Stop,
 ) {
     if nets.iter().all(|x| x.2.iter().all(|x| !x.1.link)) {
         return;
@@ -275,7 +282,45 @@ fn drop_links(
         }
         from += net.nodes.len() as u32;
     }
+    // The stretches of the open border: a point between two on different
+    // sides has the line once more, going out. If the side is not sure, as
+    // the line runs along there, it may as well be the other.
+    let mut turns: Vec<[u32; 2]> = Vec::new();
+    if let Stop::Sides(side) = stop {
+        for e in mesh.edges().filter(|&e| mesh.is_boundary_edge(e)) {
+            let k = e.0;
+            let own = &splits[splits.partition_point(|s| s.e < k)..];
+            let ends = [0, 1].map(|i| mesh.he[2 * k as usize + i].from);
+            let [a, b] = ends.map(|v| pos64(mesh, v));
+            let mut last = (ends[0], a);
+            let own = own.iter().take_while(|s| s.e == k);
+            let own = own.map(|s| (s.vert, vlerp(a, b, s.t as f64 / N as f64)));
+            for x in own.chain([(ends[1], b)]) {
+                if x.0 == last.0 {
+                    continue;
+                }
+                let two = [last.0, x.0];
+                let (is_in, sure) = side(last.1, x.1);
+                if !sure {
+                    let e = two.map(|v| {
+                        let n = place.len() as u32;
+                        *place.entry(v).or_insert(n)
+                    });
+                    links.push((e, [usize::MAX, 0]));
+                }
+                if is_in {
+                    turns.push(two);
+                }
+                last = x;
+            }
+        }
+    }
     let mut odd = vec![false; place.len()];
+    for v in turns.iter().flatten() {
+        if let Some(&k) = place.get(v) {
+            odd[k as usize] ^= true;
+        }
+    }
     let mut from = past;
     for (net, _, line) in nets.iter() {
         for x in (line.iter().filter(|x| x.1.odd)).flat_map(|x| x.0) {
@@ -286,9 +331,12 @@ fn drop_links(
         from += net.nodes.len() as u32;
     }
     let mut free = vec![false; odd.len()];
-    for (&v, &k) in place.iter().filter(|x| *x.0 < past) {
-        free[k as usize] = rim(v);
-        odd[k as usize] &= !free[k as usize];
+    if matches!(stop, Stop::Border) {
+        let border = border(mesh, splits);
+        for (&v, &k) in place.iter().filter(|x| *x.0 < past) {
+            free[k as usize] = rim(mesh, &border, v);
+            odd[k as usize] &= !free[k as usize];
+        }
     }
     let mut at: Vec<Vec<(u32, usize)>> = vec![Vec::new(); odd.len()];
     for (k, (e, _)) in links.iter().enumerate() {
@@ -332,13 +380,33 @@ fn drop_links(
             }
         }
     }
-    for (([f, i], _), _) in (links.iter().map(|x| (x.1, x.0)).zip(keep)).filter(|x| x.1) {
-        let run = &mut nets[f].2[i].1;
-        run.odd = !run.odd;
+    for ((_, [f, i]), _) in links.iter().zip(keep).filter(|x| x.1) {
+        if let Some(net) = nets.get_mut(*f) {
+            let run = &mut net.2[*i].1;
+            run.odd = !run.odd;
+        }
     }
     for (_, _, line) in nets {
         line.iter_mut().for_each(|x| x.1.link = false);
         line.retain(|x| x.1.ran || x.1.odd);
+    }
+}
+
+/// Which of the new vertices are on an open border.
+fn border(mesh: &Mesh, splits: &[Split]) -> Vec<bool> {
+    let old = mesh.v_he.len();
+    let mut out = vec![false; splits.len()];
+    for s in splits.iter().filter(|s| s.vert as usize >= old) {
+        out[s.vert as usize - old] = mesh.is_boundary_edge(EdgeId(s.e));
+    }
+    out
+}
+
+/// Whether vertex `v`, maybe a new one, is.
+fn rim(mesh: &Mesh, border: &[bool], v: u32) -> bool {
+    match (v as usize).checked_sub(mesh.v_he.len()) {
+        Some(k) => border[k],
+        None => mesh.is_boundary_vertex(VertId(v)),
     }
 }
 

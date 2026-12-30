@@ -957,13 +957,21 @@ fn a_refusal_halfway_changes_nothing() {
         let o = project::Outline::from_points(&view, &p, ends == KnifeEnds::Trim, thr);
         let cuts = || project::cuts(&m, &view, &o, None, thr).unwrap();
         let mut whole = m.clone();
-        cells::apply(&mut whole, cuts(), thr, ends, false, &mut Work::new()).unwrap();
+        cells::apply(
+            &mut whole,
+            cuts(),
+            thr,
+            ends,
+            &cells::Stop::Border,
+            &mut Work::new(),
+        )
+        .unwrap();
         let (mut refused, mut cut) = (0, 0);
         for steps in (0..25).map(|k| 1u64 << k) {
             for crossings in [3, 1 << 18] {
                 let mut x = m.clone();
                 let mut work = Work { steps, crossings };
-                match cells::apply(&mut x, cuts(), thr, ends, false, &mut work) {
+                match cells::apply(&mut x, cuts(), thr, ends, &cells::Stop::Border, &mut work) {
                     Ok(_) => {
                         assert!(x == whole, "{steps} {crossings}");
                         cut += 1;
@@ -1298,14 +1306,16 @@ fn random_bytes(seed: u64) -> Vec<u8> {
 }
 
 /// Makes the fault `kind` in the mesh `m` a cut left, at a place by `k`:
-/// whether there was one for it.
+/// whether there was one for it, and whether in a part so narrow (or without
+/// area) that all of it is near the line.
 fn spoil(
     kind: &str,
     k: usize,
-    (before, thr): (&Mesh, f64),
+    was: &check::Before,
     m: &mut Mesh,
     r: &mut KnifeResult,
-) -> bool {
+) -> Option<bool> {
+    let before = was.mesh;
     let of = m.attr(AttrDomain::Face, "part_of").unwrap();
     let of = of.as_i32().unwrap().to_vec();
     let mut n = vec![0; before.face_slots()];
@@ -1315,20 +1325,27 @@ fn spoil(
         .filter(|f| n[of[f.index()] as usize] > 1)
         .collect();
     if parts.is_empty() {
-        return false;
+        return None;
     }
     let f = parts[k % parts.len()];
+    let around: f32 = (m.face_halfedges(f))
+        .map(|h| {
+            let [a, b] = [h, m.next(h)].map(|h| m.position(m.from_vertex(h)));
+            crate::math::length(crate::math::sub(a, b))
+        })
+        .sum();
+    let narrow = 4.0 * m.face_area(f) as f64 <= 24.0 * was.thr * around as f64;
     match kind {
         "swap" => {
             // (Of a line that is not closed nothing is inside.)
             if r.inside.is_empty() {
-                return false;
+                return None;
             }
             match r.inside.binary_search(&f) {
                 Ok(i) => drop(r.inside.remove(i)),
                 Err(i) => r.inside.insert(i, f),
             }
-            true
+            Some(narrow)
         }
         "join" => {
             let on = |e: &&EdgeId| {
@@ -1338,15 +1355,15 @@ fn spoil(
             };
             let some: Vec<EdgeId> = r.cut_edges.iter().filter(on).copied().collect();
             if some.is_empty() {
-                return false;
+                return None;
             }
             let had = m.num_faces();
             crate::ops::dissolve_edges(m, &[some[k % some.len()]]);
-            m.num_faces() < had
+            (m.num_faces() < had).then_some(false)
         }
         "turn" => {
             crate::ops::flip_faces(m, Some(&[f]));
-            true
+            Some(narrow)
         }
         "uv" => {
             let hs: Vec<usize> = m.face_halfedges(f).map(|h| h.index()).collect();
@@ -1377,15 +1394,15 @@ fn spoil(
             let Some(AttrData::Vec2(uv)) = m.attr_mut(AttrDomain::Corner, UV0) else {
                 panic!("UVs are there");
             };
-            let was = uv[h][0];
+            let had = uv[h][0];
             uv[h][0] += 0.01 * spread;
-            uv[h][0] != was
+            (uv[h][0] != had).then_some(false)
         }
         "shift" => {
             let old: Vec<[Point3; 2]> = (before.edges())
                 .map(|e| [0, 1].map(|k| before.position(before.from_vertex(e.halfedge(k)))))
                 .collect();
-            let by = 10.0 * thr as f32;
+            let by = 10.0 * was.thr as f32;
             let ends = r
                 .cut_edges
                 .iter()
@@ -1408,11 +1425,11 @@ fn spoil(
                 }
             }
             if some.is_empty() {
-                return false;
+                return None;
             }
             let (v, p) = some[k % some.len()];
             m.positions_mut()[v.index()] = p;
-            true
+            Some(false)
         }
         _ => unreachable!("{kind}"),
     }
@@ -1423,34 +1440,53 @@ fn spoil(
 /// `KNIFE_SPOIL`.
 #[test]
 fn the_check_finds_faults() {
+    use std::collections::BTreeMap;
     let rounds = std::env::var("KNIFE_SPOIL").map_or(300, |x| x.parse().unwrap());
-    let mut bad = Vec::new();
+    let mut bad = 0;
     for kind in ["swap", "piece", "edge", "join", "turn", "uv", "shift"] {
-        // What finds them; faults made, found and not, for each kind of cut.
-        let mut by = std::collections::BTreeMap::<String, usize>::new();
-        let mut count = [[0usize; 2]; 3];
+        // What finds them; faults found and not, for each kind of cut.
+        let mut by = BTreeMap::<String, usize>::new();
+        let mut count = BTreeMap::<String, [usize; 2]>::new();
         for round in 0..rounds {
             let data = random_bytes(0x5_0000_0001 + round);
-            let mut at = None;
             let k = round as usize * 7919 + 13;
+            let name = |x: &check::Before, narrow: bool| {
+                let over = ["over the surface", "projected", "by a cutter"][x.kind];
+                let line = ["open", "closed"][usize::from(x.closed)];
+                let seen = ["", ", right through"][usize::from(x.through)];
+                let size = ["far off or of odd size: ", ""][usize::from(x.near)];
+                format!(
+                    "{size}{}{over}, {line}{seen}",
+                    ["", "narrow: "][usize::from(narrow)]
+                )
+            };
+            let mut at = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
                     let mut clean = Vec::new();
-                    check::run_with(&data, &mut |_, _, m, _| clean.push(m.clone()));
-                    cells::SPOIL.set(Some((first == 0, k)));
-                    let mut cut = 0;
-                    let spoilt = check::run_with(&data, &mut |_, kind, m, _| {
-                        if at.is_none() && clean.get(cut) != Some(&*m) {
-                            at = Some(kind);
-                        }
-                        cut += 1;
+                    check::run_with(&data, &mut |x, m, _| {
+                        clean.push((m.clone(), name(x, false)))
                     });
+                    cells::SPOIL.set(Some((first == 0, k)));
+                    // (A cut that panics is the one not reached.)
+                    at = clean.first().map(|x| x.1.clone());
+                    let (mut cut, mut same) = (0, true);
+                    let spoilt = check::run_with(&data, &mut |_, m, _| {
+                        same &= clean.get(cut).is_some_and(|x| x.0 == *m);
+                        cut += 1;
+                        if same {
+                            at = clean.get(cut).map(|x| x.1.clone());
+                        }
+                    });
+                    if same {
+                        at = None;
+                    }
                     cells::SPOIL.set(None);
                     return spoilt;
                 }
-                check::run_with(&data, &mut |before, cut, m, r| {
-                    if at.is_none() && spoil(kind, k, before, m, r) {
-                        at = Some(cut);
+                check::run_with(&data, &mut |x, m, r| {
+                    if at.is_none() {
+                        at = spoil(kind, k, x, m, r).map(|narrow| name(x, narrow));
                     }
                 })
             }));
@@ -1462,31 +1498,32 @@ fn the_check_finds_faults() {
                     None => e.downcast_ref::<&str>().unwrap_or(&"?").to_string(),
                 }),
             };
-            let Some(cut) = at.or(why.is_some().then_some(1)) else {
+            let Some(at) = at else {
+                assert!(why.is_none(), "without a fault: {why:?}");
                 continue;
             };
-            count[cut][usize::from(why.is_none())] += 1;
+            count.entry(at.clone()).or_default()[usize::from(why.is_none())] += 1;
             if let Some(why) = why {
                 // (Past the numbers and names of the cut.)
                 let why = why.rsplit("]]: ").next().unwrap();
                 let text = why.chars().filter(|c| c.is_alphabetic() || *c == ' ');
-                *by.entry(text.take(60).collect()).or_default() += 1;
+                let text: String = text.collect();
+                let text: Vec<&str> = text.split_whitespace().take(5).collect();
+                *by.entry(text.join(" ")).or_default() += 1;
             } else {
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
-                bad.push(format!("{kind} in a cut of kind {cut}: {hex}"));
+                println!("MISSED {kind} {at}: {hex}");
+                bad += usize::from(!at.contains(':'));
             }
         }
-        println!(
-            "SPOIL {kind}: [found, missed] over the surface, projected, by a cutter {count:?}"
-        );
+        for (at, [found, missed]) in count {
+            println!("SPOIL {kind}, {at}: {found} found, {missed} missed");
+        }
         for (why, n) in by {
-            println!("SPOIL   {n} by {why:?}");
+            println!("SPOIL    {n} by {why:?}");
         }
     }
-    for x in bad.iter().take(400) {
-        println!("MISSED {x}");
-    }
-    assert!(bad.is_empty(), "{} faults missed", bad.len());
+    assert!(bad == 0, "{bad} faults missed");
 }
 
 /// Random bytes read as cuts ([`check::run`]): lines over the surface,

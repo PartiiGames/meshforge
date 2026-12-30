@@ -48,6 +48,8 @@ mod poly;
 mod project;
 mod surface;
 
+use cells::Stop;
+
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::{Point3, Scalar, Vec3};
 use crate::mesh::Mesh;
@@ -321,7 +323,14 @@ pub fn knife_surface(
         return Err(KnifeError::NoFaces);
     }
     let cuts = surface::cuts(mesh, points, opts.closed, thr)?;
-    let (mut res, odd) = cells::apply(mesh, cuts, thr, opts.ends, opts.closed, &mut Work::new())?;
+    let (mut res, odd) = cells::apply(
+        mesh,
+        cuts,
+        thr,
+        opts.ends,
+        over(opts.closed),
+        &mut Work::new(),
+    )?;
     if opts.closed {
         res.inside = surface::smaller_side(mesh, &odd);
     }
@@ -352,6 +361,14 @@ pub fn knife_project_mesh(
     cut_outline(mesh, &view, &line, opts, thr)
 }
 
+/// Where a line over the surface may stop.
+fn over(closed: bool) -> &'static Stop<'static> {
+    match closed {
+        true => &Stop::Shut,
+        false => &Stop::Open,
+    }
+}
+
 fn view_of(mesh: &Mesh, opts: &KnifeProjectOptions) -> Result<(project::View, f64), KnifeError> {
     if !opts.direction.iter().all(|x| x.is_finite()) {
         return Err(KnifeError::NotFinite);
@@ -379,11 +396,14 @@ fn cut_outline(
             return Err(KnifeError::TooComplex);
         }
     }
-    // (A closed line through all of a mesh is cut whole.)
-    let whole = line.closed && opts.through;
-    let (mut res, _) = cells::apply(mesh, cuts, thr, opts.ends, whole, &mut Work::new())?;
+    let side = |a, b| project::border_side(view, line, thr, a, b);
+    let stop = match line.closed && opts.through {
+        true => Stop::Sides(&side),
+        false => Stop::Border,
+    };
+    let (mut res, odd) = cells::apply(mesh, cuts, thr, opts.ends, &stop, &mut Work::new())?;
     if line.closed {
-        res.inside = project::inside_faces(mesh, view, line, hidden.as_ref(), thr);
+        res.inside = project::inside_faces(mesh, view, line, hidden.as_ref(), &odd, thr);
     }
     Ok(res)
 }
@@ -405,7 +425,12 @@ pub fn predict_knife_faces(
     };
     let hidden = (!opts.through).then(|| project::Hidden::new(mesh, &view));
     let pieces = project::cuts(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
-    cells::count_faces(mesh, pieces, thr, opts.ends).ok()
+    let side = |a, b| project::border_side(&view, &line, thr, a, b);
+    let stop = match line.closed && opts.through {
+        true => Stop::Sides(&side),
+        false => Stop::Border,
+    };
+    cells::count_faces(mesh, pieces, thr, opts.ends, &stop).ok()
 }
 
 /// How many faces [`knife_surface`] leaves. `None` if the cut is
@@ -421,7 +446,7 @@ pub fn predict_knife_surface_faces(
         return None;
     }
     let cuts = surface::cuts(mesh, points, opts.closed, thr).ok()?;
-    cells::count_faces(mesh, cuts, thr, opts.ends).ok()
+    cells::count_faces(mesh, cuts, thr, opts.ends, over(opts.closed)).ok()
 }
 
 // (By this name for the check, which the fuzz target includes.)
