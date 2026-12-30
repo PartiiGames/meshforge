@@ -836,10 +836,10 @@ pub(crate) fn clip(
             return false;
         }
         for (k, &rk) in ring.iter().enumerate() {
-            *steps += 1;
             if k == ia || k == ib || k == ic {
                 continue;
             }
+            *steps += 1;
             let q = p2[rk as usize];
             if q == a || q == b || q == c {
                 continue;
