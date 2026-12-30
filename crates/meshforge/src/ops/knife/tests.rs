@@ -1327,7 +1327,11 @@ fn every_kind_of_cut_by_itself() {
                     let data = random_bytes(((seed as u64) << 40) + round);
                     let run = || check::run_only(&data, Some(only), &mut |_, _, _| {});
                     let why = match std::panic::catch_unwind(run) {
-                        Ok(x) => {
+                        Ok(mut x) => {
+                            for (_, what) in &mut x.turned_off {
+                                let hex = data.iter().map(|x| format!("{x:02x}"));
+                                *what = format!("{what}\n    {}", hex.collect::<String>());
+                            }
                             sum.add(&x);
                             x.lost.first().cloned()
                         }
@@ -1341,7 +1345,26 @@ fn every_kind_of_cut_by_itself() {
                 bad.sort_by_key(|x| x.0.len());
                 let mut out = format!("KIND {only:?}: {} cuts, {} failures\n", sum.cuts, bad.len());
                 sum.lost.clear();
+                let mut turned = std::mem::take(&mut sum.turned_off);
                 out += &format!("  {sum:?}\n");
+                let all = sum.again_near.iter().sum::<usize>().max(1);
+                out += &format!(
+                    "SKIPPED {only:?}: {:.1} % of {all} ordinary cuts not held against the same one numbered otherwise: {:?} (asked, near two places, unsure, not rebuilt)\n",
+                    100.0 * (all - sum.again_near[0].min(all)) as f64 / all as f64,
+                    sum.again_near
+                );
+                if only == check::Kind::Surface {
+                    // (For information: nothing fails by it.)
+                    out += &format!(
+                        "REVERSED {only:?}: {:?} (the same, off, off and aimed anew, refused, stopped by an assertion)\n",
+                        sum.turned
+                    );
+                    turned.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    for (off, what) in turned.iter().take(5) {
+                        let (what, hex) = what.rsplit_once("\n    ").unwrap();
+                        out += &format!("REVERSED {off:.1} snapping distances: {what} Surface:{hex}\n");
+                    }
+                }
                 for (hex, why) in bad.iter().take(25) {
                     let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
                     out += &format!("BAD {only:?}:{hex}\n    {}\n", &why[end..]);

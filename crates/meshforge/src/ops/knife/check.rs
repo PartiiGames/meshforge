@@ -248,6 +248,16 @@ pub struct Seen {
     /// surface; as that one could not tell where the line goes on; and as the
     /// mesh cannot be built from its faces.
     pub again: [usize; 4],
+    /// The same of those in `near`.
+    pub again_near: [usize; 4],
+    /// For information, of lines over the surface with their points in
+    /// reverse: as good as the same; farther off than twice the margin; so,
+    /// too, but aimed anew on one of the two ways by more than the snapping
+    /// distance; refused; stopped by an assertion.
+    pub turned: [usize; 5],
+    /// The second and last of those: how far off, in snapping distances, and
+    /// which cut.
+    pub turned_off: Vec<(f64, String)>,
     /// Edges of such lines not held against what was drawn, in faces with a
     /// triangle the wrong way round.
     pub folded_line: usize,
@@ -314,6 +324,13 @@ impl Seen {
         for (n, o) in self.again.iter_mut().zip(o.again) {
             *n += o;
         }
+        for (n, o) in self.again_near.iter_mut().zip(o.again_near) {
+            *n += o;
+        }
+        for (n, o) in self.turned.iter_mut().zip(o.turned) {
+            *n += o;
+        }
+        self.turned_off.extend_from_slice(&o.turned_off);
         self.folded_line += o.folded_line;
         for (n, o) in self.parted.iter_mut().zip(o.parted) {
             *n += o;
@@ -469,6 +486,8 @@ pub fn run_only(
             .unwrap();
         let before = m.clone();
         let mut cutter = None;
+        #[cfg(test)]
+        AIMED.set(0);
         let (most, r) = match kind {
             0 => (
                 predict_knife_surface_faces(&m, &pts, &over),
@@ -531,14 +550,16 @@ pub fn run_only(
         kept(
             &before, &m, from, threshold, &along, &wrong, far, &mut thin, &mut seen, &what,
         );
+        #[cfg(test)]
+        let aimed = AIMED.get();
         // (A point as near to two places may go to either.)
         let tris = tris(&before);
         let tie = |p: &Point3| {
             let all = feet(p.map(|x| x as f64), &tris, thr);
             all.iter().any(|&q| from_edge(q, [all[0]; 2]) > thr)
         };
-        if kind == 0 && pts.iter().any(tie) {
-            seen.again[1] += 1;
+        let why = if kind == 0 && pts.iter().any(tie) {
+            1
         } else {
             // (Each of the two may be off by the margin.)
             let far = 2.0 * if kind == 2 { 7.72 } else { 5.72 } * thr;
@@ -553,7 +574,14 @@ pub fn run_only(
                     _ => knife_project(m, &back, &o),
                 }
             };
-            seen.again[again(&before, &m, &r, &cut, kind == 0, far, &what)] += 1;
+            again(&before, &m, &r, &cut, kind == 0, far, &what)
+        };
+        seen.again[why] += 1;
+        seen.again_near[why] += usize::from(near);
+        #[cfg(test)]
+        if kind == 0 {
+            AIMED.set(aimed);
+            turned(&before, &m, &r, &pts, &over, thr, &what, &mut seen);
         }
         if kind > 0 {
             let drawn = Drawn::new(direction, &pts, back, cutter.as_ref());
@@ -968,6 +996,50 @@ thread_local! {
     /// Whether the cut being made is the one of [`again`]: the tests' faults
     /// are for the other.
     pub static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How often a way over the surface was aimed at its end anew by more
+    /// than the snapping distance there.
+    #[allow(dead_code)] // (Only the library's own tests count.)
+    pub static AIMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The line over the surface once more with its points in reverse, for
+/// information alone: see [`Seen::turned`].
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn turned(
+    before: &Mesh,
+    after: &Mesh,
+    r: &KnifeResult,
+    pts: &[Point3],
+    over: &KnifeOptions,
+    thr: f64,
+    what: &str,
+    seen: &mut Seen,
+) {
+    let back: Vec<Point3> = pts.iter().rev().copied().collect();
+    let mut m = before.clone();
+    ALONE.set(true);
+    let s = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        knife_surface(&mut m, &back, over)
+    }));
+    ALONE.set(false);
+    let (which, off) = match s {
+        Err(_) => (4, f64::INFINITY),
+        Ok(Err(_)) => (3, 0.0),
+        Ok(Ok(s)) => {
+            let [a, b] = [places(after, &r.cut_edges), places(&m, &s.cut_edges)];
+            let off = away_from(&a, &b).max(away_from(&b, &a)) / thr;
+            match (off > 2.0 * 5.72, AIMED.get() > 0) {
+                (false, _) => (0, off),
+                (true, false) => (1, off),
+                (true, true) => (2, off),
+            }
+        }
+    };
+    seen.turned[which] += 1;
+    if which == 1 || which == 4 {
+        seen.turned_off.push((off, what.to_string()));
+    }
 }
 
 /// The triangles with the faces they are of.

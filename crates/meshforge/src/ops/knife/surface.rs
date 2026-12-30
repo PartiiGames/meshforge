@@ -288,6 +288,10 @@ impl Walker<'_> {
             let left = vsub(to, self.place(here.tris[0].0));
             let anew = unit(vcross(left, n));
             if vlen(left) > 8.0 * self.thr && vdot(anew, plane) > 0.99 {
+                #[cfg(test)]
+                if vlen(vcross(anew, plane)) * vlen(left) > self.thr {
+                    super::check::AIMED.set(super::check::AIMED.get() + 1);
+                }
                 plane = anew;
             }
             let mut best: Option<(f64, V, usize, At)> = None;
