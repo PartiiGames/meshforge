@@ -1524,6 +1524,23 @@ fn spoil(
         .faces()
         .filter(|f| n[of[f.index()] as usize] > 1)
         .collect();
+    // (Of an open line nothing is inside, so no side can be the wrong one:
+    // instead an edge beside the line is named that is none of it.)
+    if kind == "extra" {
+        let mut on = vec![false; m.vertex_slots()];
+        for e in &r.cut_edges {
+            [0, 1].map(|k| on[m.from_vertex(e.halfedge(k)).index()] = true);
+        }
+        let ends = |e: EdgeId| [0, 1].map(|k| on[m.from_vertex(e.halfedge(k)).index()]);
+        let some: Vec<EdgeId> = (m.edges())
+            .filter(|&e| ends(e).contains(&true) && r.cut_edges.binary_search(&e).is_err())
+            .collect();
+        let e = *some.get(k % some.len().max(1))?;
+        let by = check::away_from(&check::places(m, &[e]), &check::places(m, &r.cut_edges));
+        r.cut_edges.push(e);
+        r.cut_edges.sort_unstable();
+        return Some((by <= 7.72 * was.thr, by / was.thr));
+    }
     if parts.is_empty() {
         return None;
     }
@@ -1841,8 +1858,9 @@ fn find_faults(only: check::Kind) -> Vec<String> {
     let good: Vec<u64> = (0..rounds).filter(|&k| clean(k)).collect();
     let mut out = format!("SPOIL {only:?}: {} of {rounds} inputs\n", good.len());
     let (mut bad, mut holds) = (Vec::new(), true);
+    let first = ["swap", "extra"][usize::from(matches!(only, check::Kind::Open))];
     for kind in [
-        "swap", "piece", "edge", "join", "turn", "uv", "shift", "name",
+        first, "piece", "edge", "join", "turn", "uv", "shift", "name",
     ] {
         // What finds them; faults found and not, for each kind of cut.
         let mut by = BTreeMap::<String, usize>::new();
@@ -1869,6 +1887,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             // The class of a fault no larger than the margin, if it is one.
             let mut below = None;
             let mut part = None;
+            let mut unasked = 0;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
                     let mut clean = Vec::new();
@@ -1963,6 +1982,8 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             // A part all of it near the line has no side to ask for.
             if let (Ok(x), Some(f)) = (&result, part) {
                 near |= x.unasked.contains(&(f.0, f.1, 3));
+                let own = x.unasked.iter().find(|x| (x.0, x.1) == f);
+                unasked = own.map_or(0, |x| x.2);
             }
             let why = match result {
                 Err(e) => Some(said(e)),
@@ -1995,7 +2016,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
                 writeln!(
                     out,
-                    "MISSED {only:?} {kind} {at}: gap {gap:.1?} {hangs}{hex}"
+                    "MISSED {only:?} {kind} {at}: gap {gap:.1?} not asked {unasked} {hangs}{hex}"
                 )
                 .unwrap();
                 missed += usize::from(!at.contains(':'));

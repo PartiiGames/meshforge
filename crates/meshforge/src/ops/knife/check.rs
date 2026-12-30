@@ -273,6 +273,8 @@ pub struct Seen {
     pub strayed: usize,
     /// Places on drawn lines found cut.
     pub covered: usize,
+    /// The same in faces all in sight, of cuts of what is in sight alone.
+    pub covered_in_sight: usize,
     /// Cuts over the surface looked at for gaps.
     pub joined: usize,
     /// Cuts of closed lines right through closed meshes that left out pieces
@@ -345,6 +347,7 @@ impl Seen {
         }
         self.strayed += o.strayed;
         self.covered += o.covered;
+        self.covered_in_sight += o.covered_in_sight;
         self.joined += o.joined;
         self.doubled += o.doubled;
         self.surface += o.surface;
@@ -601,17 +604,30 @@ pub fn run_only(
             if shut && o.through || ends != KnifeEnds::Extend {
                 strays(&m, &r.cut_edges, &drawn, thr, &what);
                 seen.strayed += 1;
+            } else {
+                // (But inside a face; no edge the mesh had is one.)
+                let of = m.attr(AttrDomain::Face, "part_of").unwrap();
+                let of = of.as_i32().unwrap();
+                let had = |e: &&EdgeId| {
+                    let two = [0, 1].map(|k| m.face(e.halfedge(k)).map(|f| of[f.index()]));
+                    two[0] != two[1]
+                };
+                let had: Vec<EdgeId> = r.cut_edges.iter().filter(had).copied().collect();
+                strays(&m, &had, &drawn, thr, &what);
             }
-            if kind == 1 && o.through {
+            // Where only what is in sight is cut: the faces all in sight.
+            let plain = (!o.through).then(|| plain(&before, &drawn, &wrong));
+            let plain = plain.as_deref();
+            if o.through || r.unsure == 0 {
                 let ends = [pts[0], pts[n - 1]].map(|p| drawn.at(p.map(|x| x as f64)));
-                let ends = if back { &[][..] } else { &ends[..] };
-                seen.covered += covered(&before, &m, &along, &drawn, ends, thr, &wrong, &what);
-            }
-            if kind == 2 && o.through {
-                seen.covered += covered(&before, &m, &along, &drawn, &[], thr, &wrong, &what);
-            }
-            if shut && o.through {
-                ends_nowhere(&m, &r.cut_edges, &what);
+                let ends = if shut { &[][..] } else { &ends[..] };
+                let at = ends_at(&before, &drawn, ends, thr, &wrong);
+                ends_nowhere(&m, &r.cut_edges, plain, &at, &what);
+                let n = covered(&before, &m, &along, &drawn, ends, thr, &wrong, plain, &what);
+                *(match plain {
+                    None => &mut seen.covered,
+                    Some(_) => &mut seen.covered_in_sight,
+                }) += n;
             }
             if shut {
                 sides(
@@ -649,7 +665,8 @@ pub fn run_only(
                 }
                 let ends = [on[0], on[n - 1]].map(|p| drawn.at(p.map(|x| x as f64)));
                 let ends = if back { &[][..] } else { &ends[..] };
-                seen.covered += covered(&before, &m, &along, &drawn, ends, thr, &wrong, &what);
+                seen.covered +=
+                    covered(&before, &m, &along, &drawn, ends, thr, &wrong, None, &what);
                 if back {
                     sides(
                         &before, &m, &drawn, true, thr, &wrong, &r.inside, near, true, &mut seen,
@@ -854,6 +871,7 @@ fn covered(
     ends: &[P2],
     thr: f64,
     wrong: &[bool],
+    plain: Option<&[bool]>,
     what: &str,
 ) -> usize {
     let of = after.attr(AttrDomain::Face, "part_of").unwrap();
@@ -911,8 +929,15 @@ fn covered(
         let d = [0, 1, 2].map(|i| side(c[i], c[(i + 1) % 3], q));
         d[0].min(d[1]).min(d[2])
     };
+    let all: Vec<[P2; 2]> = (after.edges().filter(|e| along[e.index()]))
+        .map(|e| [0, 1].map(|k| after.position(after.from_vertex(e.halfedge(k)))))
+        .map(|two| two.map(|p| drawn.at(p.map(|x| x as f64))))
+        .collect();
     let mut n = 0;
     for f in before.faces() {
+        if plain.is_some_and(|x| !x[f.index()]) {
+            continue;
+        }
         let own = &tris[f.index()];
         if ends
             .iter()
@@ -924,7 +949,7 @@ fn covered(
             // (A piece may be cut in one triangle of a bent face and not in
             // another before or behind it: it has to be near in space.)
             let slope = dot(m, w);
-            for &q in places.iter().filter(|&&q| deep(&c, q) > 2.0 * far) {
+            for &q in places.iter().filter(|&&q| deep(&c, q) > far) {
                 let p: P3 =
                     std::array::from_fn(|k| drawn.o[k] + q[0] * drawn.u[k] + q[1] * drawn.v[k]);
                 let t = dot(m, sub(from, p)) / slope;
@@ -938,6 +963,9 @@ fn covered(
                     let x: P3 = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]) - p[k]);
                     off(two, q) <= far && dot(x, x).sqrt() <= far / slope.abs() + 2.0 * thr
                 });
+                // (Near a side the cut may be over there.)
+                let near =
+                    near || deep(&c, q) <= 2.0 * far && all.iter().any(|&two| off(two, q) <= far);
                 assert!(near, "{what}: {f:?} is not cut where the line is, at {p:?}");
                 n += 1;
             }
@@ -946,9 +974,82 @@ fn covered(
     n
 }
 
+/// Which faces the viewer sees all of: those that face him and have nothing of
+/// another over them and before them.
+fn plain(m: &Mesh, drawn: &Drawn, wrong: &[bool]) -> Vec<bool> {
+    let w = cross(drawn.u, drawn.v);
+    let size = m.bounding_box().unwrap().size().map(|x| x as f64);
+    let hair = 1e-6 * dot(size, size).sqrt();
+    // Per triangle its face, corners, unit normal, and the view of it, all
+    // turned the same way round.
+    let tris: Vec<(usize, [P3; 3], P3, [P2; 3])> = (m.triangulate().iter())
+        .map(|t| {
+            let c = t.map(|h| m.position(m.from_vertex(h)).map(|x| x as f64));
+            let q = c.map(|c| drawn.at(c));
+            let turn = side(q[0], q[1], q[2]) < 0.0;
+            let q = if turn { [q[0], q[2], q[1]] } else { q };
+            let n = newell(&c);
+            let n = n.map(|x| x / dot(n, n).sqrt().max(1e-300));
+            (m.face(t[0]).unwrap().index(), c, n, q)
+        })
+        .collect();
+    let mut out: Vec<bool> = wrong.iter().map(|x| !x).collect();
+    // (Many faces take too long: none is looked at.)
+    if tris.len() > 3000 {
+        return vec![false; out.len()];
+    }
+    let apart = |a: &[P2; 3], b: &[P2; 3]| {
+        (0..3).any(|i| {
+            let (x, y) = (a[i], a[(i + 1) % 3]);
+            (y[0] - x[0]).hypot(y[1] - x[1]) > hair
+                && b.iter().all(|&q| side(x, y, q) <= 1e-3 * hair)
+        })
+    };
+    for (f, c, n, q) in &tris {
+        let area = dot(newell(c), newell(c)).sqrt();
+        if !out[*f] || area <= hair * hair {
+            continue;
+        }
+        let over = |x: &(usize, [P3; 3], P3, [P2; 3])| {
+            x.0 != *f
+                && x.1.iter().any(|&p| dot(*n, sub(p, c[0])) > hair)
+                && !apart(q, &x.3)
+                && !apart(&x.3, q)
+        };
+        out[*f] = dot(*n, w) < -0.05 && !tris.iter().any(over);
+    }
+    out
+}
+
+/// The faces an open line may stop in: those with one of its `ends` in them or
+/// near, as the viewer sees them, and those where that is not known, as they
+/// are seen nearly edge-on or have a triangle the wrong way round.
+fn ends_at(m: &Mesh, drawn: &Drawn, ends: &[P2], thr: f64, wrong: &[bool]) -> Vec<bool> {
+    if ends.is_empty() {
+        return vec![false; wrong.len()];
+    }
+    let w = cross(drawn.u, drawn.v);
+    let mut out = wrong.to_vec();
+    for t in m.triangulate() {
+        let c = t.map(|h| m.position(m.from_vertex(h)).map(|x| x as f64));
+        let n = newell(&c);
+        let q = c.map(|c| drawn.at(c));
+        let turn = side(q[0], q[1], q[2]).signum();
+        let near =
+            |e: &P2| (0..3).all(|i| turn * side(q[i], q[(i + 1) % 3], *e) > -2.0 * drawn.far * thr);
+        out[m.face(t[0]).unwrap().index()] |=
+            dot(n, w).abs() < 0.05 * dot(n, n).sqrt() || ends.iter().any(near);
+    }
+    out
+}
+
 /// A closed line right through a mesh stops at an open border and nowhere
-/// else.
-fn ends_nowhere(after: &Mesh, along: &[EdgeId], what: &str) {
+/// else; one that cuts what is in sight does so not amid faces all in sight
+/// either (`plain`), and an open one only in or beside a face where it was
+/// drawn to (`at`, by [`ends_at`]).
+fn ends_nowhere(after: &Mesh, along: &[EdgeId], plain: Option<&[bool]>, at: &[bool], what: &str) {
+    let of = after.attr(AttrDomain::Face, "part_of").unwrap();
+    let of = of.as_i32().unwrap();
     let mut free = vec![true; after.vertex_slots()];
     for e in after.edges() {
         if [0, 1].iter().any(|&k| after.face(e.halfedge(k)).is_none()) {
@@ -956,6 +1057,10 @@ fn ends_nowhere(after: &Mesh, along: &[EdgeId], what: &str) {
         }
     }
     for v in loose_ends(after, along) {
+        let own = || after.vertex_faces(v).map(|f| of[f.index()] as usize);
+        if plain.is_some_and(|x| !own().all(|f| x[f])) || own().any(|f| at[f]) {
+            continue;
+        }
         let p = after.position(v);
         assert!(!free[v.index()], "{what}: the line stops at {p:?}");
     }
@@ -1364,6 +1469,14 @@ fn hidden(tris: &[[P3; 3]], w: P3, p: P3, near: f64) -> Option<bool> {
         let n = newell(c);
         let long = dot(n, n).sqrt();
         let slope = dot(n, w);
+        // (One without area, as at a corner on a straight side, hides nothing.)
+        let flat = (0..3).any(|i| {
+            let e = sub(c[(i + 1) % 3], c[i]);
+            long <= 1e-9 * dot(e, e)
+        });
+        if flat {
+            continue;
+        }
         if slope.abs() < 1e-3 * long {
             // (Seen edge-on: it may only if it is beside the line of sight.)
             let d = c.map(|c| cross(sub(c, p), w)).map(|d| dot(d, d).sqrt());
