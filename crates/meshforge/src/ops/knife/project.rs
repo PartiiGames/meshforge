@@ -5,11 +5,9 @@ use super::super::fill_loops::plane_basis;
 use super::super::util::collect;
 use super::arrange::split_segments;
 use super::cells::Cut;
-use super::fan::{vlerp, At, Bit, Fan, N};
+use super::fan::{pos64, vcross, vlen, vlerp, vsub, At, Bit, Fan, Run, N};
 use super::index::Cells;
-use super::poly::{
-    area2, cross2, dot2, interior_point, len2, lerp2, mean_value, nearest_on_seg, sub2, P2,
-};
+use super::poly::{cross2, dot2, len2, lerp2, nearest_on_seg, sub2, P2};
 use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
 use crate::handles::FaceId;
 use crate::hash::FxHashMap;
@@ -475,6 +473,21 @@ fn face_bits(
                     None
                 };
             }
+            if hits.iter().all(|h| h.is_none()) {
+                continue;
+            }
+            // The names each end of the segment has here belong together.
+            // (A triangle seen edge-on may be all that joins them.)
+            let tri = t as u32;
+            let names = [(q0, id0), (q1, id1)].map(|(q, id)| within(&fan, t, &flat, q, id, thr));
+            for (names, r) in names.iter().zip([0.0, len]) {
+                let mut names = names.iter().flatten();
+                let a = *names.next().expect("it has a place");
+                for &b in names.filter(|&&b| b != a) {
+                    let run = Run::Link;
+                    own.push(([r; 2], Bit { tri, a, b, run }));
+                }
+            }
             let mut two = hits.into_iter().flatten();
             let (Some(a), Some(b), None) = (two.next(), two.next(), two.next()) else {
                 continue;
@@ -484,39 +497,30 @@ fn face_bits(
             }
             // From where it is met, or from the end of the segment within: of
             // its names there one beside where the segment is met, if any.
-            let tri = t as u32;
-            let mut end = |h: Hit, other: Hit| {
-                let (q, key, r) = match h.out {
+            let end = |h: Hit, other: Hit| {
+                let (names, r) = match h.out {
                     0 => return (h.at, h.r),
-                    -1 => (q0, id0, 0.0),
-                    _ => (q1, id1, len),
+                    -1 => (names[0], 0.0),
+                    _ => (names[1], len),
                 };
-                let names = within(&fan, t, &flat, q, key, thr);
                 let mut all = names.into_iter().flatten();
-                let first = all.next().expect("it has a place");
                 let beside = |x: &At| other.out == 0 && fan.same_side(t, *x, other.at);
-                let at = names.into_iter().flatten().find(beside).unwrap_or(first);
-                for b in names.into_iter().flatten().filter(|&b| b != at) {
-                    let (a, soft) = (at, true);
-                    own.push(([r; 2], Bit { tri, a, b, soft }));
-                }
-                (at, r)
+                let at = all.clone().find(beside).or(all.next());
+                (at.expect("it has a place"), r)
+            };
+            // Corners on the segment count as just right of it, so it runs
+            // along a side between two of them only in a triangle on its left.
+            let run = match c.iter().filter(|c| c.0 == 0.0).count() {
+                2 if c.iter().any(|c| c.0 < 0.0) => Run::Even,
+                _ => Run::Odd,
             };
             let ((a, ra), (b, rb)) = (end(a, b), end(b, a));
             if a != b {
-                let soft = false;
-                own.push(match ra <= rb {
-                    true => ([ra, rb], Bit { tri, a, b, soft }),
-                    false => (
-                        [rb, ra],
-                        Bit {
-                            tri,
-                            a: b,
-                            b: a,
-                            soft,
-                        },
-                    ),
-                });
+                let ([a, b], r) = match ra <= rb {
+                    true => ([a, b], [ra, rb]),
+                    false => ([b, a], [rb, ra]),
+                };
+                own.push((r, Bit { tri, a, b, run }));
             }
         }
         if let Some(h) = hidden {
@@ -602,31 +606,22 @@ pub(super) fn inside_faces(
         if hidden.is_some() && !view.front(newell) {
             return false;
         }
-        let vs: Vec<u32> = mesh.face_vertices(id).map(|v| v.0).collect();
-        let poly: Vec<P2> = vs.iter().map(|&v| view.p(mesh.pos[v as usize])).collect();
-        let q = if area2(&poly).abs() <= 1e-6 * length(newell) as f64 {
-            let k = 1.0 / vs.len() as f64;
-            poly.iter()
-                .fold([0.0; 2], |a, p| [a[0] + p[0] * k, a[1] + p[1] * k])
-        } else {
-            match interior_point(&poly) {
-                Some(q) => q,
-                None => return false,
+        // The middle of its largest triangle in the view speaks for it.
+        let mut tris = Vec::new();
+        mesh.triangulate_face_into(id, &mut tris, &mut Vec::new());
+        let mut best = (-1.0, [0.0; 3]);
+        for t in tris {
+            let p = t.map(|h| pos64(mesh, mesh.he[h.index()].from));
+            let [a, b, c] = p.map(|p| view.p64(p));
+            let all = vlen(vcross(vsub(p[1], p[0]), vsub(p[2], p[0])));
+            // (Edge-on the largest at all.)
+            let size = cross2(sub2(b, a), sub2(c, a)).abs() + 1e-6 * all;
+            if size > best.0 {
+                let mid = std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+                best = (size, mid);
             }
-        };
-        if !line.inside(q) {
-            return false;
         }
-        hidden.is_none_or(|h| {
-            let w = mean_value(&poly, q);
-            let mut p = [0.0; 3];
-            for (&v, &w) in vs.iter().zip(&w) {
-                for (k, p) in p.iter_mut().enumerate() {
-                    *p += w * mesh.pos[v as usize][k] as f64;
-                }
-            }
-            !h.hides(p)
-        })
+        line.inside(view.p64(best.1)) && hidden.is_none_or(|h| !h.hides(best.1))
     });
     (0..is_in.len())
         .filter(|&f| is_in[f])

@@ -273,7 +273,8 @@ fn through_vertices_along_edges_and_crossing_itself() {
     let r = knife_project(&mut m, &e, &DOWN).unwrap();
     sound(&m, 4.0);
     assert_eq!((r.new_vertices.len(), r.skipped), (5, 0));
-    assert!((area_of(&m, &r.inside) - 0.5).abs() < 1e-5);
+    let a = area_of(&m, &r.inside);
+    assert!((a - 0.5).abs() < 1e-5, "{a} {r:?} {:?}", m.positions());
 }
 
 #[test]

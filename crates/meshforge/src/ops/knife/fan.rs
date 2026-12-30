@@ -69,9 +69,32 @@ pub(super) struct Bit {
     pub(super) tri: u32,
     pub(super) a: At,
     pub(super) b: At,
-    /// Not of the line itself: it joins two names of one end (see
-    /// `project::within`), and goes again where nothing needs it.
-    pub(super) soft: bool,
+    pub(super) run: Run,
+}
+
+/// How the line runs along an edge of the net. A closed line meets every
+/// node an even number of times, counting its edges as often as it takes
+/// them; what it takes twice, there and back, may go without a loss.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Run {
+    /// An odd number of times.
+    Odd,
+    /// An even number of times, or right beside it.
+    Even,
+    /// Not at all: this joins two names of one end (see `project::within`),
+    /// and goes again where nothing needs it.
+    Link,
+}
+
+impl Run {
+    /// Both together.
+    pub(super) fn and(self, o: Run) -> Run {
+        match (self, o) {
+            (Run::Link, x) | (x, Run::Link) => x,
+            (a, b) if a == b => Run::Even,
+            _ => Run::Odd,
+        }
+    }
 }
 
 /// A face's corners and triangles. A side of a triangle is a *wire*: an edge

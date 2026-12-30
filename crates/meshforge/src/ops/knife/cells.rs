@@ -14,7 +14,7 @@ use super::super::exact::{lerp_point, HPoint, Proj};
 use super::super::loop_cut::split_edge;
 use super::super::poly2::{blend_into, blend_vertex};
 use super::super::util::dup_face;
-use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vnear, vsub, At, Bit, Fan, N, V};
+use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vnear, vsub, At, Bit, Fan, Run, N, V};
 use super::index::Segments;
 use super::{KnifeEnds, KnifeError, KnifeResult, Work};
 use crate::handles::{EdgeId, FaceId, VertId};
@@ -231,7 +231,7 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
                     tri: k as u32,
                     a: at,
                     b: to,
-                    soft: false,
+                    run: Run::Odd,
                 });
                 let At::Wire { w, .. } = to else { break };
                 if fan.is_edge(w) {
@@ -282,9 +282,9 @@ struct Net {
     prev: Vec<u32>,
     /// The other side, or [`NONE`] on the outline.
     twin: Vec<u32>,
-    /// Whether the line runs here, and only as a [`Bit::soft`] one.
+    /// Whether the line runs here, and how.
     line: Vec<bool>,
-    soft: Vec<bool>,
+    run: Vec<Run>,
     dead: Vec<bool>,
     /// The cell of each dart, through [`Net::cell`].
     cell: Vec<u32>,
@@ -318,6 +318,18 @@ fn along(a: P, b: P, c: P) -> Option<(i64, i64)> {
     let (d, r) = (b[k] - a[k], c[k] - a[k]);
     let (d, r) = if d < 0 { (-d, -r) } else { (d, r) };
     (r > 0 && r < d).then_some((r, d))
+}
+
+/// Every edge named once.
+fn once(line: &mut Vec<([u32; 2], Run)>) {
+    line.sort_unstable_by_key(|x| x.0);
+    line.dedup_by(|x, kept| {
+        let same = x.0 == kept.0;
+        if same {
+            kept.1 = kept.1.and(x.1);
+        }
+        same
+    });
 }
 
 impl Net {
@@ -413,13 +425,13 @@ impl Net {
             At::Wire { w, t } => find(&inner, w, t),
             At::In { .. } => NONE,
         };
-        let mut bits: Vec<(u32, [(u32, At); 2], bool)> = (c.bits.iter())
-            .map(|b| (b.tri, [b.a, b.b].map(|x| (node(x), x)), b.soft))
+        let mut bits: Vec<(u32, [(u32, At); 2], Run)> = (c.bits.iter())
+            .map(|b| (b.tri, [b.a, b.b].map(|x| (node(x), x)), b.run))
             .collect();
         bits.sort_by_key(|b| b.0);
 
         let mut cells: Vec<Vec<u32>> = Vec::new();
-        let mut line: Vec<([u32; 2], bool)> = Vec::new();
+        let mut line: Vec<([u32; 2], Run)> = Vec::new();
         let mut rest = &bits[..];
         for k in 0..fan.tris.len() {
             let own = rest.partition_point(|b| b.0 == k as u32);
@@ -430,8 +442,7 @@ impl Net {
             t.cells(mesh, fan, own, &mut net, &mut cells, &mut line, work)?;
             debug_assert!(net.fills(fan.tris[k], &cells[first..]), "{:?}", fan.f);
         }
-        line.sort_unstable();
-        line.dedup_by_key(|x| x.0);
+        once(&mut line);
         net.connect(&cells, &line);
         Ok(net)
     }
@@ -472,7 +483,7 @@ impl Net {
     }
 
     /// Builds the darts of `cells` (nodes once round, counter-clockwise).
-    fn connect(&mut self, cells: &[Vec<u32>], line: &[([u32; 2], bool)]) {
+    fn connect(&mut self, cells: &[Vec<u32>], line: &[([u32; 2], Run)]) {
         let mut sides: Vec<([u32; 2], u32)> = Vec::new();
         for (k, c) in cells.iter().enumerate() {
             let first = self.from.len() as u32;
@@ -492,15 +503,16 @@ impl Net {
         let n = self.from.len();
         self.twin = vec![NONE; n];
         self.line = vec![false; n];
-        self.soft = vec![false; n];
+        self.run = vec![Run::Even; n];
         self.dead = vec![false; n];
         sides.sort_unstable();
         for two in sides.chunk_by(|a, b| a.0 == b.0) {
             debug_assert!(two.len() <= 2, "an edge has two sides");
-            let on = line.binary_search_by_key(&two[0].0, |x| x.0);
-            for x in two {
-                self.line[x.1 as usize] = on.is_ok();
-                self.soft[x.1 as usize] = on.is_ok_and(|k| line[k].1);
+            if let Ok(k) = line.binary_search_by_key(&two[0].0, |x| x.0) {
+                for x in two {
+                    self.line[x.1 as usize] = true;
+                    self.run[x.1 as usize] = line[k].1;
+                }
             }
             if let [a, b] = two {
                 self.twin[a.1 as usize] = b.1;
@@ -558,7 +570,7 @@ impl Net {
             let mut at = i;
             while !self.is_outline(at) {
                 let &[d] = &lines(self, at)[..] else { break };
-                if !self.soft[d as usize] {
+                if self.run[d as usize] != Run::Link {
                     break;
                 }
                 self.line[d as usize] = false;
@@ -588,7 +600,7 @@ impl Net {
             if ends == KnifeEnds::Join && !stub {
                 continue;
             }
-            trimmed += usize::from(!stub && run.iter().any(|&d| !self.soft[d as usize]));
+            trimmed += usize::from(!stub && run.iter().any(|&d| self.run[d as usize] == Run::Odd));
             for d in run {
                 self.line[d as usize] = false;
                 self.line[self.twin[d as usize] as usize] = false;
@@ -825,10 +837,10 @@ impl Triangle {
         &self,
         mesh: &Mesh,
         fan: &Fan,
-        bits: &[(u32, [(u32, At); 2], bool)],
+        bits: &[(u32, [(u32, At); 2], Run)],
         net: &mut Net,
         cells: &mut Vec<Vec<u32>>,
-        line: &mut Vec<([u32; 2], bool)>,
+        line: &mut Vec<([u32; 2], Run)>,
         work: &mut Work,
     ) -> Result<(), KnifeError> {
         let around: Vec<u32> = (self.sides.iter())
@@ -851,7 +863,7 @@ impl Triangle {
         }
         let mut keys: FxHashMap<u32, u32> = FxHashMap::default();
         let mut same: FxHashMap<P, u32> = FxHashMap::default();
-        let mut chords: Vec<([u32; 2], bool)> = Vec::new();
+        let mut chords: Vec<([u32; 2], Run)> = Vec::new();
         work.step(8 * bits.len() + around.len())?;
         for b in bits {
             // (Places in `pts` from here on, not nodes.)
@@ -889,8 +901,7 @@ impl Triangle {
                 None => chords.push(([i, j], b.2)),
             }
         }
-        chords.sort_unstable();
-        chords.dedup_by_key(|x| x.0);
+        once(&mut chords);
         if chords.is_empty() {
             cells.push(around);
             return Ok(());
@@ -963,12 +974,12 @@ impl Triangle {
         &self,
         mesh: &Mesh,
         fan: &Fan,
-        chords: &[([u32; 2], bool)],
+        chords: &[([u32; 2], Run)],
         pts: &[(u32, P)],
         rim: usize,
         thr: f64,
         work: &mut Work,
-    ) -> Result<Vec<([u32; 2], bool)>, KnifeError> {
+    ) -> Result<Vec<([u32; 2], Run)>, KnifeError> {
         let flat = |i: u32| pts[i as usize].1.map(|x| x as f64);
         let place = |i: u32| fan.place(mesh, self.k, flat(i));
         let index = (chords.len() * (pts.len() - rim) > 4096).then(|| {
@@ -1005,16 +1016,15 @@ impl Triangle {
         on.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
         let mut led = Vec::with_capacity(chords.len() + on.len());
         let mut on = on.into_iter().peekable();
-        for (c, &(ends, soft)) in (0..).zip(chords) {
+        for (c, &(ends, run)) in (0..).zip(chords) {
             let mut at = ends[0];
             while let Some((_, _, i)) = on.next_if(|x| x.0 == c) {
-                led.push(([at.min(i), at.max(i)], soft));
+                led.push(([at.min(i), at.max(i)], run));
                 at = i;
             }
-            led.push(([at.min(ends[1]), at.max(ends[1])], soft));
+            led.push(([at.min(ends[1]), at.max(ends[1])], run));
         }
-        led.sort_unstable();
-        led.dedup_by_key(|x| x.0);
+        once(&mut led);
         Ok(led)
     }
 
@@ -1025,11 +1035,11 @@ impl Triangle {
         &self,
         mesh: &Mesh,
         fan: &Fan,
-        chords: &[([u32; 2], bool)],
+        chords: &[([u32; 2], Run)],
         pts: &[(u32, P)],
         net: &mut Net,
         work: &mut Work,
-    ) -> Result<(Vec<([u32; 2], bool)>, Vec<(u32, HPoint)>), KnifeError> {
+    ) -> Result<(Vec<([u32; 2], Run)>, Vec<(u32, HPoint)>), KnifeError> {
         let ends = |i: usize| chords[i].0.map(|x| pts[x as usize].1);
         // On each chord: how far along, and what.
         let mut on: Vec<Vec<((i64, i64), u32)>> = vec![Vec::new(); chords.len()];
@@ -1124,19 +1134,18 @@ impl Triangle {
                 }
             }
         }
-        let mut edges: Vec<([u32; 2], bool)> = Vec::with_capacity(chords.len());
-        for ((c, soft), on) in chords.iter().zip(&on) {
+        let mut edges: Vec<([u32; 2], Run)> = Vec::with_capacity(chords.len());
+        for ((c, run), on) in chords.iter().zip(&on) {
             let mut at = pts[c[0] as usize].0;
             for x in (on.iter().map(|x| x.1)).chain([pts[c[1] as usize].0]) {
                 let x = find(&same, x);
                 if x != at {
-                    edges.push(([at.min(x), at.max(x)], *soft));
+                    edges.push(([at.min(x), at.max(x)], *run));
                 }
                 at = x;
             }
         }
-        edges.sort_unstable();
-        edges.dedup_by_key(|x| x.0);
+        once(&mut edges);
         new.retain(|x| find(&same, x.0) == x.0);
         Ok((edges, new))
     }

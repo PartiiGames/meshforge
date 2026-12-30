@@ -180,13 +180,10 @@ fn closed(m: &Mesh) -> bool {
     m.edges().all(|e| !m.is_boundary_edge(e))
 }
 
-fn volume(m: &Mesh, c: P3) -> f64 {
-    m.faces()
-        .map(|f| {
-            let p = face(m, f);
-            dot(sub(p[0], c), newell(&p)) / 6.0
-        })
-        .sum()
+/// Six times the volume below a face, measured from its point `at`. (Bent
+/// ones have no one volume: it hangs on that point.)
+fn below(m: &Mesh, f: FaceId, at: P3) -> f64 {
+    dot(at, newell(&face(m, f)))
 }
 
 /// What [`run`] saw.
@@ -210,7 +207,8 @@ pub struct Seen {
     pub laid_bent: usize,
     pub folded: usize,
     /// Cuts that left parts narrower than the snapping distance.
-    pub narrow: usize,
+    /// With a threshold given, and with the default one.
+    pub narrow: [usize; 2],
 }
 
 impl Seen {
@@ -222,12 +220,12 @@ impl Seen {
         for k in 0..2 {
             self.near[k] += o.near[k];
             self.near_short[k] += o.near_short[k];
+            self.narrow[k] += o.narrow[k];
         }
         self.lost.extend_from_slice(&o.lost);
         self.laid += o.laid;
         self.laid_bent += o.laid_bent;
         self.folded += o.folded;
-        self.narrow += o.narrow;
     }
 }
 
@@ -359,7 +357,7 @@ pub fn run(data: &[u8]) -> Seen {
         if near {
             seen.near[own] += 1;
         }
-        seen.narrow += usize::from(r.narrow > 0);
+        seen.narrow[own] += usize::from(r.narrow > 0);
         if gone > 0 {
             seen.short += 1;
             seen.near_short[own] += usize::from(near);
@@ -420,6 +418,8 @@ fn kept(
     // How much the volume may change: a cut face bent by `off` lies within
     // that of its plane before and after.
     let mut play = 0.0;
+    let mut grown = 0.0;
+    let c = from.map(|x| x as f64);
     for (f, parts) in before.faces().map(|f| (f, &parts[f.index()])) {
         let old = face(before, f);
         let off = bent(&old).min(size);
@@ -430,6 +430,13 @@ fn kept(
             .map(|c| 0.5 * dot(c, c).sqrt())
             .sum();
         play += 2.0 * round * area;
+        // (An uncut face from the same point as before, wherever it starts.)
+        let base = sub(old[0], c);
+        for &g in parts {
+            let own = sub(face(after, g)[0], c);
+            grown += below(after, g, if parts.len() < 2 { base } else { own }) / 6.0;
+        }
+        grown -= below(before, f, base) / 6.0;
         if parts.len() < 2 {
             continue;
         }
@@ -459,7 +466,7 @@ fn kept(
                 let w = t.map(|h| old_uv[h.index()].map(|x| x as f64));
                 lies(p, got.map(|x| x as f64), c, w, 2.0 * round + thr)
             });
-            assert!(fits, "{what}: {g:?} at {p:?} has UV {got:?}", g = f);
+            assert!(fits, "{what}: {f:?} at {p:?} has UV {got:?}: {old:?}");
         }
         // Laid on the plane that fits a flat face.
         if off > thr {
@@ -490,24 +497,25 @@ fn kept(
         // New vertices are where the cut has them but for rounding, and up
         // to `off` from the plane.
         let play = round + off;
+        let all = flat(&old);
+        let at = |h| before.position(before.from_vertex(h)).map(|x| x as f64);
+        let tri: Vec<_> = own.iter().map(|t| flat(&t.map(at))).collect();
         for &g in parts {
             let p = flat(&face(after, g));
             let ((a, l), x) = (measure(&p), crossed(&p));
             assert!(
                 a >= -play * l,
-                "{what}: {g:?} of {f:?} is turned over: area {a}, length {l}, play {play}"
+                "{what}: {g:?} of {f:?} is turned over: area {a}, length {l}, play {play}: {p:?} of {all:?} {tri:?}"
             );
             assert!(
                 x <= play,
-                "{what}: {g:?} of {f:?} crosses itself by {x}, play {play}"
+                "{what}: {g:?} of {f:?} crosses itself by {x}, play {play}: {p:?} of {all:?} {tri:?}"
             );
         }
     }
     if closed(before) {
         assert!(closed(after), "{what}: opened");
-        let c = from.map(|x| x as f64);
-        let (v, w) = (volume(before, c), volume(after, c));
-        assert!((v - w).abs() <= play, "{what}: volume {v} -> {w}, {play}");
+        assert!(grown.abs() <= play, "{what}: volume {grown} more, {play}");
     }
     thr
 }
