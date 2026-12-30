@@ -299,6 +299,11 @@ struct Net {
     thr: f64,
     /// How far off a straight line a node may be and go.
     play: f64,
+    /// Four rounding steps.
+    round: f64,
+    /// The area of every cell as a vector, and its length round. (Only for
+    /// assertions.)
+    pieces: Vec<(V, f64)>,
 }
 
 /// `a / b` against `c / d` (positive denominators).
@@ -356,6 +361,7 @@ impl Net {
             off = off.max(vdot(vsub(x.p, net.nodes[0].p), normal).abs());
             far = x.p.iter().fold(far, |m, x| m.max(x.abs()));
         }
+        net.round = 4.0 * far * f32::EPSILON as f64;
         // On a flat face what is straight is so up to rounding.
         net.play = match off + 3.0 * far * f32::EPSILON as f64 {
             x if off <= thr => x,
@@ -441,6 +447,10 @@ impl Net {
             let t = Triangle::new(fan, k, &on);
             t.cells(mesh, fan, own, &mut net, &mut cells, &mut line, work)?;
             debug_assert!(net.fills(fan.tris[k], &cells[first..]), "{:?}", fan.f);
+            debug_assert!(net.keeps_volume(fan.tris[k], &cells[first..]), "volume");
+        }
+        if cfg!(debug_assertions) {
+            net.pieces = cells.iter().map(|c| net.newell(c)).collect();
         }
         once(&mut line);
         net.connect(&cells, &line);
@@ -480,6 +490,63 @@ impl Net {
             a > -1e-14
         });
         up && (sum - 1.0).abs() < 1e-9
+    }
+
+    /// Twice the area of an outline as a vector, and its length.
+    fn newell(&self, c: &[u32]) -> (V, f64) {
+        let p = |i: usize| {
+            self.nodes[c[i % c.len()] as usize]
+                .p
+                .map(|x| x as f32 as f64)
+        };
+        let (mut n, mut len) = ([0.0; 3], 0.0);
+        for i in 0..c.len() {
+            let x = vcross(vsub(p(i), p(0)), vsub(p(i + 1), p(0)));
+            n = std::array::from_fn(|k| n[k] + x[k]);
+            len += vlen(vsub(p(i + 1), p(i)));
+        }
+        (n, len)
+    }
+
+    /// Whether the cells of a triangle, with their nodes where the mesh will
+    /// have them, enclose the volume with a point that it does: none but for
+    /// rounding, seen from one of its corners. (Only asserted.)
+    fn keeps_volume(&self, t: [u32; 3], cells: &[Vec<u32>]) -> bool {
+        let at = |x: u32| self.nodes[x as usize].p.map(|x| x as f32 as f64);
+        let (whole, around) = self.newell(&t);
+        let six: f64 = (cells.iter())
+            .map(|c| vdot(vsub(at(c[0]), at(t[0])), self.newell(c).0))
+            .sum();
+        six.abs() <= 3.0 * self.round * (vlen(whole) + self.round * around) + 1e-300
+    }
+
+    /// Whether the parts are what their cells are together: the area of each
+    /// as a vector is the sum of theirs. (Only asserted.)
+    fn adds_up(&mut self, parts: &[u32]) -> bool {
+        let mut sums = vec![([0.0; 3], 0.0); self.up.len()];
+        for k in 0..self.pieces.len() {
+            let mut c = k;
+            while self.up[c] as usize != c {
+                c = self.up[c] as usize;
+            }
+            let (n, len) = self.pieces[k];
+            let s: &mut (V, f64) = &mut sums[c];
+            s.0 = std::array::from_fn(|k| s.0[k] + n[k]);
+            s.1 += len;
+        }
+        parts.iter().all(|&d| {
+            let (mut c, mut at) = (Vec::new(), d);
+            loop {
+                c.push(self.from[at as usize]);
+                at = self.next[at as usize];
+                if at == d {
+                    break;
+                }
+            }
+            let own = self.newell(&c).0;
+            let (n, len) = sums[self.cell(d) as usize];
+            vlen(vsub(own, n)) <= 4.0 * (self.round + self.play) * len
+        })
     }
 
     /// Builds the darts of `cells` (nodes once round, counter-clockwise).
@@ -562,8 +629,9 @@ impl Net {
 
     /// Takes away loose ends of the line (with [`KnifeEnds::Join`] only
     /// stubs); returns how many.
-    fn trim(&mut self, ends: KnifeEnds) -> usize {
-        let mut trimmed = 0;
+    fn trim(&mut self, ends: KnifeEnds) -> ([usize; 2], [[usize; 2]; 3]) {
+        let mut trimmed = [0; 2];
+        let mut stubs = [[0; 2]; 3];
         let lines =
             |s: &Net, x: u32| -> Vec<u32> { s.darts(x).filter(|&d| s.line[d as usize]).collect() };
         for i in self.verts.len() as u32..self.nodes.len() as u32 {
@@ -600,13 +668,25 @@ impl Net {
             if ends == KnifeEnds::Join && !stub {
                 continue;
             }
-            trimmed += usize::from(!stub && run.iter().any(|&d| self.run[d as usize] == Run::Odd));
+            let has = |x: Run| run.iter().any(|&d| self.run[d as usize] == x);
+            match (has(Run::Odd), has(Run::Even)) {
+                (false, false) => {}
+                _ if stub => {
+                    let k = usize::from(self.nodes[i as usize].kind != Kind::End);
+                    let long = len / self.thr;
+                    stubs[0][k] += 1;
+                    stubs[1][k] += usize::from(long > 1.0);
+                    stubs[2][k] = stubs[2][k].max((long * 1000.0) as usize);
+                }
+                (true, _) => trimmed[0] += 1,
+                _ => trimmed[1] += 1,
+            }
             for d in run {
                 self.line[d as usize] = false;
                 self.line[self.twin[d as usize] as usize] = false;
             }
         }
-        trimmed
+        (trimmed, stubs)
     }
 
     /// Joins the cells on both sides of dart `d` unless a node would then be
@@ -730,7 +810,7 @@ impl Net {
 
     /// Joins the cells the line does not part.
     fn parts(mut self, mesh: &Mesh, ends: KnifeEnds, work: &mut Work) -> Result<Parts, KnifeError> {
-        let trimmed = self.trim(ends);
+        let (trimmed, stubs) = self.trim(ends);
         // First those to nodes that go with them, then the longest: what must
         // stay, so that no part has a hole, is short.
         let pass = |d: u32| {
@@ -765,6 +845,7 @@ impl Net {
                 cells.push(self.dart[c as usize]);
             }
         }
+        debug_assert!(self.adds_up(&cells), "a part is not its cells");
         let mut narrow = 0;
         let whole = self.ring.iter().map(|&x| self.nodes[x as usize].p);
         if cells.len() > 1 && width(whole) >= self.thr {
@@ -787,6 +868,7 @@ impl Net {
             net: self,
             cells,
             trimmed,
+            stubs,
             narrow,
         })
     }
@@ -1156,7 +1238,9 @@ struct Parts {
     net: Net,
     /// A dart of each; the first is the one that stays the face.
     cells: Vec<u32>,
-    trimmed: usize,
+    /// Loose parts of the line, and those it takes there and back.
+    trimmed: [usize; 2],
+    stubs: [[usize; 2]; 3],
     /// Parts narrower than the snapping distance.
     narrow: usize,
 }
@@ -1165,7 +1249,13 @@ impl Parts {
     /// Splits the face.
     fn cut(&self, mesh: &mut Mesh, fan: &Fan, res: &mut KnifeResult) {
         let net = &self.net;
-        res.trimmed += self.trimmed;
+        res.trimmed += self.trimmed[0];
+        res.doubled += self.trimmed[1];
+        for k in 0..2 {
+            res.stubs[0][k] += self.stubs[0][k];
+            res.stubs[1][k] += self.stubs[1][k];
+            res.stubs[2][k] = res.stubs[2][k].max(self.stubs[2][k]);
+        }
         res.narrow += self.narrow;
         res.split_faces += usize::from(self.cells.len() > 1);
         // The half-edges round the face. (Splitting an edge may have moved
@@ -1181,7 +1271,8 @@ impl Parts {
             of[x as usize] = h;
         }
         let ring = |d: u32| net.twin[d as usize] == NONE;
-        for d in (0..net.from.len() as u32).filter(|&d| ring(d) && net.line[d as usize]) {
+        let on = |d: u32| net.line[d as usize] && net.run[d as usize] != Run::Link;
+        for d in (0..net.from.len() as u32).filter(|&d| ring(d) && on(d)) {
             res.cut_edges
                 .push(EdgeId(of[net.from[d as usize] as usize] >> 1));
         }
@@ -1213,7 +1304,7 @@ impl Parts {
             let (a, b) = (verts[x as usize], verts[y as usize]);
             let mut new = |a: u32, b: u32, mesh: &mut Mesh| {
                 let h = mesh.new_edge(a, b);
-                if net.line[d as usize] {
+                if on(d) {
                     res.cut_edges.push(EdgeId(h >> 1));
                 }
                 h

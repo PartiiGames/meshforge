@@ -206,9 +206,27 @@ pub struct Seen {
     pub laid: usize,
     pub laid_bent: usize,
     pub folded: usize,
-    /// Cuts that left parts narrower than the snapping distance.
-    /// With a threshold given, and with the default one.
-    pub narrow: [usize; 2],
+    /// Of the cuts in `near` those that left parts narrower than the snapping
+    /// distance: with a part that has an edge the line does not run along;
+    /// where the line crosses itself; at a corner of the face; between the
+    /// line and one edge; between pieces of the line; and with any of these.
+    pub narrow: [[usize; 6]; 2],
+    /// Parts of flat faces of closed lines right through, looked at on both
+    /// sides of the line.
+    pub sided: usize,
+    /// Cuts of closed lines right through closed meshes that left out pieces
+    /// the line takes there and back, each hanging on the rest by one end.
+    pub doubled: usize,
+    /// Of the cuts in `near`, for each kind of threshold: stubs taken away
+    /// that start at a point of the line and others, those of them longer
+    /// than one threshold, and the longest as a share of the mesh's size.
+    pub stubs: [[usize; 2]; 2],
+    pub stubs_over_one: [[usize; 2]; 2],
+    pub stub: [[f64; 2]; 2],
+    /// How far at most the triangles of a bent face's parts are from those
+    /// of the face, as a share of its size: for faces of four corners and for
+    /// others; and as a share of how far the face is bent.
+    pub moved: [f64; 3],
 }
 
 impl Seen {
@@ -220,12 +238,24 @@ impl Seen {
         for k in 0..2 {
             self.near[k] += o.near[k];
             self.near_short[k] += o.near_short[k];
-            self.narrow[k] += o.narrow[k];
+            for (n, o) in self.narrow[k].iter_mut().zip(o.narrow[k]) {
+                *n += o;
+            }
         }
         self.lost.extend_from_slice(&o.lost);
         self.laid += o.laid;
         self.laid_bent += o.laid_bent;
         self.folded += o.folded;
+        self.sided += o.sided;
+        self.doubled += o.doubled;
+        for (k, i) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            self.stubs[k][i] += o.stubs[k][i];
+            self.stubs_over_one[k][i] += o.stubs_over_one[k][i];
+            self.stub[k][i] = self.stub[k][i].max(o.stub[k][i]);
+        }
+        for (n, o) in self.moved.iter_mut().zip(o.moved) {
+            *n = n.max(o);
+        }
     }
 }
 
@@ -342,9 +372,22 @@ pub fn run(data: &[u8]) -> Seen {
             "{what}: {f} faces, {most} predicted"
         );
         let whole = closed(&before);
-        let thr = kept(&before, &m, from, threshold, &mut seen, &what);
+        let mut along = vec![false; m.halfedge_slots() / 2];
+        for e in &r.cut_edges {
+            along[e.index()] = true;
+        }
+        let mut thin = [false; 6];
+        let thr = kept(
+            &before, &m, from, threshold, &along, &mut thin, &mut seen, &what,
+        );
+        if kind == 1 && back && o.through {
+            sides(
+                &before, &m, &pts, direction, thr, &r.inside, &mut seen, &what,
+            );
+        }
         // A closed line right through a closed mesh has no ends anywhere.
         let ends = whole && o.through && (back || kind == 2);
+        seen.doubled += usize::from(ends && r.doubled > 0);
         let gone = r.skipped + if ends && kind > 0 { r.trimmed } else { 0 };
         // Only where faces are no wider than a few snapping distances may a
         // piece find no place.
@@ -356,8 +399,17 @@ pub fn run(data: &[u8]) -> Seen {
         let own = usize::from(threshold.is_none());
         if near {
             seen.near[own] += 1;
+            let stubs = r.stubs;
+            for i in 0..2 {
+                seen.stubs[own][i] += stubs[0][i];
+                seen.stubs_over_one[own][i] += stubs[1][i];
+                let long = stubs[2][i] as f64 / 1000.0 * thr / s as f64;
+                seen.stub[own][i] = seen.stub[own][i].max(long);
+            }
+            for (n, &thin) in seen.narrow[own].iter_mut().zip(&thin) {
+                *n += usize::from(thin);
+            }
         }
-        seen.narrow[own] += usize::from(r.narrow > 0);
         if gone > 0 {
             seen.short += 1;
             seen.near_short[own] += usize::from(near);
@@ -366,12 +418,177 @@ pub fn run(data: &[u8]) -> Seen {
     seen
 }
 
+/// Whether the closed line `pts` goes round the same parts it goes round
+/// drawn on paper: every part of a flat face is inside or outside as a whole,
+/// and `inside` says which. A piece of the line that parts something cannot be
+/// missing then, whatever the cut says of it; one it goes there and back has
+/// the same on both sides.
+#[allow(clippy::too_many_arguments)]
+fn sides(
+    before: &Mesh,
+    after: &Mesh,
+    pts: &[Point3],
+    direction: Point3,
+    thr: f64,
+    inside: &[FaceId],
+    seen: &mut Seen,
+    what: &str,
+) {
+    let w = unit(direction.map(|x| x as f64));
+    let any = if w[0].abs() < 0.6 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = unit(cross(any, w));
+    let v = cross(w, u);
+    let o = pts[0].map(|x| x as f64);
+    let flat = |p: P3| -> P2 { [dot(sub(p, o), u), dot(sub(p, o), v)] };
+    let line: Vec<P2> = pts.iter().map(|p| flat(p.map(|x| x as f64))).collect();
+    let parity = |q: P2| -> Option<bool> {
+        let mut odd = false;
+        for i in 0..line.len() {
+            let (a, b) = (line[i], line[(i + 1) % line.len()]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let e = [q[0] - a[0], q[1] - a[1]];
+            let t = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300);
+            let t = t.clamp(0.0, 1.0);
+            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= 8.0 * thr {
+                return None;
+            }
+            if (a[1] > q[1]) != (b[1] > q[1]) {
+                odd ^= a[0] + e[1] / d[1] * d[0] > q[0];
+            }
+        }
+        Some(odd)
+    };
+    let of = after.attr(AttrDomain::Face, "part_of").unwrap();
+    let of = of.as_i32().unwrap();
+    let mut is_flat = vec![false; before.face_slots()];
+    for f in before.faces() {
+        is_flat[f.index()] = bent(&face(before, f)) <= thr;
+    }
+    let mut found: Vec<Option<bool>> = vec![None; after.face_slots()];
+    for t in after.triangulate() {
+        let f = after.face(t[0]).unwrap();
+        if !is_flat[of[f.index()] as usize] {
+            continue;
+        }
+        let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
+        for s in [
+            [1.0, 1.0, 1.0],
+            [8.0, 1.0, 1.0],
+            [1.0, 8.0, 1.0],
+            [1.0, 1.0, 8.0],
+            [4.5, 4.5, 1.0],
+            [1.0, 4.5, 4.5],
+            [4.5, 1.0, 4.5],
+        ] {
+            let all: f64 = s.iter().sum();
+            let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
+            let Some(q) = parity(flat(p)) else { continue };
+            let known = *found[f.index()].get_or_insert(q);
+            assert!(
+                known == q,
+                "{what}: {f:?} is on both sides of the line at {p:?}"
+            );
+        }
+    }
+    for (f, q) in found.iter().enumerate() {
+        if let Some(q) = q {
+            let f = FaceId::new(f as u32);
+            let said = inside.binary_search(&f).is_ok();
+            assert!(*q == said, "{what}: {f:?} is inside: {q}, not {said}");
+            seen.sided += 1;
+        }
+    }
+}
+
+/// Why a part is as narrow as it is: see [`Seen::narrow`].
+fn why(
+    before: &Mesh,
+    after: &Mesh,
+    along: &[bool],
+    of: &[i32],
+    parts: &[FaceId],
+    g: FaceId,
+) -> usize {
+    let own = of[g.index()];
+    let hs: Vec<HalfEdgeId> = after.face_halfedges(g).collect();
+    let inner = |h: HalfEdgeId| {
+        let other = after.face(HalfEdgeId::new(h.index() as u32 ^ 1));
+        other.is_some_and(|o| of[o.index()] == own)
+    };
+    let on = |h: HalfEdgeId| along[h.index() / 2];
+    if hs.iter().any(|&h| inner(h) && !on(h)) {
+        return 0;
+    }
+    let crossing = |v| {
+        let all = parts.iter().flat_map(|&g| after.face_halfedges(g));
+        let n = all.filter(|&h| after.from_vertex(h) == v && inner(h) && on(h));
+        n.count() > 2
+    };
+    if hs.iter().any(|&h| crossing(after.from_vertex(h))) {
+        return 1;
+    }
+    if hs
+        .iter()
+        .any(|&h| after.from_vertex(h).index() < before.vertex_slots())
+    {
+        return 2;
+    }
+    let rim = |k: usize| !inner(hs[k % hs.len()]);
+    match (0..hs.len()).filter(|&k| rim(k) && !rim(k + 1)).count() {
+        1 => 3,
+        _ => 4,
+    }
+}
+
+/// How far `p` is from the triangle `c`.
+fn away(p: P3, c: [P3; 3]) -> f64 {
+    let n = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+    let len = |a: P3| dot(a, a).sqrt();
+    let within = (0..3).all(|i| {
+        let (a, b) = (c[i], c[(i + 1) % 3]);
+        dot(cross(sub(b, a), sub(p, a)), n) >= 0.0
+    });
+    if within && len(n) > 0.0 {
+        return dot(sub(p, c[0]), n).abs() / len(n);
+    }
+    (0..3).fold(f64::INFINITY, |m, i| {
+        let (a, d) = (c[i], sub(c[(i + 1) % 3], c[i]));
+        let t = (dot(sub(p, a), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+        m.min(len(sub(sub(p, a), d.map(|x| x * t))))
+    })
+}
+
+/// How far at most the middles of the triangles and their sides are from the
+/// other surface.
+fn apart(a: &[[P3; 3]], b: &[[P3; 3]]) -> f64 {
+    let mut far = 0.0f64;
+    for t in a {
+        for s in [
+            [2.0, 2.0, 2.0],
+            [3.0, 3.0, 0.0],
+            [0.0, 3.0, 3.0],
+            [3.0, 0.0, 3.0],
+        ] {
+            let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * t[i][k]).sum::<f64>() / 6.0);
+            far = far.max(b.iter().fold(f64::INFINITY, |m, &t| m.min(away(p, t))));
+        }
+    }
+    far
+}
+
 /// Compares the mesh before and after a cut. Returns the snapping distance.
+#[allow(clippy::too_many_arguments)]
 fn kept(
     before: &Mesh,
     after: &Mesh,
     from: Point3,
     threshold: Option<f32>,
+    along: &[bool],
+    thin: &mut [bool; 6],
     seen: &mut Seen,
     what: &str,
 ) -> f64 {
@@ -415,6 +632,20 @@ fn kept(
     for (k, t) in tris.iter().enumerate().rev() {
         first[before.face(t[0]).unwrap().index()] = k;
     }
+    let new_tris = after.triangulate();
+    let mut new_of: Vec<Vec<[P3; 3]>> = vec![Vec::new(); before.face_slots()];
+    for t in &new_tris {
+        let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
+        new_of[of[after.face(t[0]).unwrap().index()] as usize].push(c);
+    }
+    let width = |p: &[P3]| {
+        let around: f64 = (0..p.len())
+            .map(|i| sub(p[(i + 1) % p.len()], p[i]))
+            .map(|d| dot(d, d).sqrt())
+            .sum();
+        let n = newell(p);
+        dot(n, n).sqrt() / around.max(1e-300)
+    };
     // How much the volume may change: a cut face bent by `off` lies within
     // that of its plane before and after.
     let mut play = 0.0;
@@ -445,6 +676,26 @@ fn kept(
             .map(|i| sub(old[(i + 1) % old.len()], old[i]))
             .map(|d| dot(d, d).sqrt())
             .sum();
+        if width(&old) >= thr {
+            for &g in parts.iter().filter(|&&g| width(&face(after, g)) < thr) {
+                thin[why(before, after, along, of, parts, g)] = true;
+                thin[5] = true;
+            }
+        }
+        if off > thr {
+            let own = &tris[first[f.index()]..][..old.len() - 2];
+            let at = |h| before.position(before.from_vertex(h)).map(|x| x as f64);
+            let own: Vec<[P3; 3]> = own.iter().map(|t| t.map(at)).collect();
+            let new = &new_of[f.index()];
+            let far = apart(new, &own).max(apart(&own, new));
+            let long = old
+                .iter()
+                .flat_map(|a| old.iter().map(move |b| sub(*a, *b)));
+            let long = long.fold(0.0f64, |m, d| m.max(dot(d, d))).sqrt();
+            let k = usize::from(old.len() != 4);
+            seen.moved[k] = seen.moved[k].max(far / long);
+            seen.moved[2] = seen.moved[2].max(far / off);
+        }
         // However the face lies, its parts' areas as vectors add up to its
         // own: nothing is lost or doubled along the outline.
         let left = parts

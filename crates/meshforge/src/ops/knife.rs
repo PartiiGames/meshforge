@@ -124,6 +124,15 @@ pub struct KnifeResult {
     pub split_faces: usize,
     /// Loose parts of the line trimmed.
     pub trimmed: usize,
+    /// Of loose parts those the line takes an even number of times, there and
+    /// back. They hang on the rest by one end, so they part nothing; they are
+    /// not in `trimmed`.
+    pub doubled: usize,
+    /// For measuring: loose ends of up to eight thresholds taken away as
+    /// stubs, from a point of the line and from elsewhere; those of them
+    /// longer than one; the longest in thousandths of the threshold.
+    #[doc(hidden)]
+    pub stubs: [[usize; 2]; 3],
     /// Pieces of the line left out: in faces without area or no wider than
     /// a few snapping distances, or whose outline touches itself. The mesh
     /// is valid without them.
