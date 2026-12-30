@@ -296,7 +296,7 @@ impl Session {
             let (palette, index) = crate::texture::quantize(px, colors);
             encode_indexed(side, side, &palette, &index).map_err(|e| flat(&e.0))
         };
-        let paint = || {
+        let paint = || -> Result<super::Painted, String> {
             let atlas = ops::vehicle_atlas(p).map_err(|e| flat(&e.reason))?;
             let atlas = png(ops::VEHICLE_ATLAS, &atlas, 128)?;
             let metal = png(ops::VEHICLE_METAL, &ops::vehicle_metal(), 4)?;

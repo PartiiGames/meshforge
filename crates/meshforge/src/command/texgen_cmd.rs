@@ -479,7 +479,7 @@ mod imp {
                     find("base_color").map(|n| slot(&n, None)),
                     Some(slot(&orm, None)),
                     find("normal").map(|n| slot(&n, None)),
-                    maps.ao.as_ref().map(|_| slot(&orm, None)),
+                    r.ao.is_some().then(|| slot(&orm, None)),
                     None,
                     None,
                 ],
