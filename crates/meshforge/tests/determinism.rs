@@ -1337,6 +1337,28 @@ fn rig_weights_swap_hash() -> u64 {
     h
 }
 
+/// Knife cuts over the surface, projected and along other meshes'
+/// outlines, on a turned cube and a grid with merged faces: FNV-1a 64 over
+/// the flat preview buffers (positions, UVs, indices).
+#[cfg(feature = "command")]
+fn edit_knife_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"b","size":2},{"op":"subdivide","object":"b","levels":2},{"op":"transform","object":"b","rotate_deg":[20,35,10],"translate":[3,-1,0.5]},{"op":"knife","object":"b","points":[[2.4,0.4,0.9],[3.3,0.5,0.6],[4.1,-0.6,0.4],[3.1,-1.2,1.6]],"closed":true},{"op":"knife","object":"b","points":[[0,-1.3,2],[6,-0.4,2],[2,-0.2,2],[5,-1.9,2]],"direction":[0.1,-0.2,-1],"through":true,"ends":"join"},{"op":"create_primitive","kind":"grid","name":"g","nx":5,"ny":4,"size_x":3,"size_y":2},{"op":"dissolve","object":"g","edges":[[7,8],[8,9],[14,20]]},{"op":"knife","object":"g","points":[[-1.1,-0.7,0],[0.9,0.6,0],[-0.8,0.65,0],[1.05,-0.55,0]],"ends":"extend"},{"op":"create_primitive","kind":"ico_sphere","name":"s","radius":0.6,"subdivisions":2},{"op":"knife_project","object":"g","cutter":"s","direction":[0.2,0.1,-1],"through":true},{"op":"create_primitive","kind":"cylinder","name":"c","radius":0.3,"height":6,"segments":9,"center":[3,-1,0.5]},{"op":"knife_project","object":"b","cutter":"c","direction":[0,-1,0]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["b", "g"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -1437,6 +1459,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "edit/wave6".to_string(),
         run: Box::new(edit_wave6_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "edit/knife".to_string(),
+        run: Box::new(edit_knife_hash),
     });
     #[cfg(all(feature = "command", feature = "boolean"))]
     v.push(Case {
@@ -1791,6 +1818,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // delimits). Native value with rayon from boat bx_4h65m2nd at 038f8c3c;
     // this test and bench-weights --det-hash ask wasm32 for the same.
     ("edit/wave6", 0x04bbd3ac85edd7e3, 0x04bbd3ac85edd7e3),
+    // Knife cuts.
+    ("edit/knife", 0, 0),
     // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
     // dissolve; corners on an open border keep their values): native with
     // rayon and wasm32 (bench-weights --det-hash under node, boat

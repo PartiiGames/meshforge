@@ -252,3 +252,185 @@ fn a_cutter_with_too_long_an_outline() {
         "cutter",
     );
 }
+
+/// All that a command may change in a session, positions bit for bit.
+fn state(s: &Session) -> (Vec<SessionObject>, Vec<[u32; 3]>) {
+    let at = (s.objects().iter()).flat_map(|o| o.mesh.positions());
+    (
+        s.objects().to_vec(),
+        at.map(|p| p.map(f32::to_bits)).collect(),
+    )
+}
+
+/// Cuts of a linked copy (turned, scaled and hung on a parent) and with a
+/// linked cutter, in scene space: as on plain copies, and the link stays.
+#[test]
+fn knife_in_scene_space_on_linked_and_hung_objects() {
+    let scene = |linked: bool| {
+        let mut s = boxed();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cylinder","name":"c","radius":0.5,"height":9,"segments":12}),
+        );
+        ok(&mut s, json!({"op":"add_empty","name":"e"}));
+        for (from, name, at, turn, scale) in [
+            ("b", "b2", [9, 0, 0], [0, 30, 0], 2),
+            ("c", "c2", [9, 0, 0], [0, 0, 0], 1),
+        ] {
+            ok(
+                &mut s,
+                json!({"op":"duplicate","object":from,"name":name,"linked":linked,
+                    "translate":at,"rotate_deg":turn,"scale":[scale,scale,scale]}),
+            );
+        }
+        ok(
+            &mut s,
+            json!({"op":"parent","objects":["b2","c2"],"to":"e"}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"set_transform","object":"e","translate":[0,1,0]}),
+        );
+        s
+    };
+    let world = |s: &Session, name: &str| {
+        let o = s.object(name).unwrap();
+        o.world_mesh("test", u64::MAX).unwrap().into_owned()
+    };
+    // (The copy is 4 wide around [9, 1, 0], its top at 3.)
+    let line = json!([[8.5, 3, 0], [9.5, 3, 0.1], [9, 3, 0.8]]);
+    for (cmd, at) in [
+        (
+            json!({"op":"knife","object":"b2","points":line,"closed":true}),
+            3,
+        ),
+        (
+            json!({"op":"knife","object":"b2","points":line,"closed":true,"direction":[0,-1,0]}),
+            3,
+        ),
+        (
+            json!({"op":"knife_project","object":"b2","cutter":"c2","direction":[0,-1,0]}),
+            12,
+        ),
+    ] {
+        let (mut a, mut b) = (scene(true), scene(false));
+        let (whole, other) = (state(&a), a.object("c").unwrap().mesh.clone());
+        let r = ok(&mut a, cmd.clone());
+        assert_eq!(r["edges"], at, "{cmd}: {r}");
+        ok(&mut b, cmd.clone());
+        let (x, y) = (world(&a, "b2"), world(&b, "b2"));
+        x.validate().unwrap();
+        assert_eq!(
+            (x.num_faces(), x.num_vertices()),
+            (y.num_faces(), y.num_vertices()),
+            "{cmd}"
+        );
+        for v in x.vertices() {
+            let (p, q) = (x.position(v), y.position(v));
+            assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-4), "{p:?} {q:?}");
+        }
+        // Every new vertex is on the top, 3 up.
+        let up = x
+            .vertices()
+            .filter(|&v| (x.position(v)[1] - 3.0).abs() < 1e-4);
+        assert_eq!(up.count(), 4 + at, "{cmd}");
+        // The first copy was cut as well, the cutter not.
+        assert_eq!(world(&a, "b").num_faces(), x.num_faces(), "{cmd}");
+        assert_eq!(a.object("c").unwrap().mesh, other, "{cmd}");
+        ok(&mut a, json!({"op":"undo"}));
+        assert!(state(&a) == whole, "{cmd}: undo");
+    }
+}
+
+/// Live modifiers stay and work on the cut mesh; tags and materials go over
+/// to the parts; the budget counts what the modifiers make of them.
+#[test]
+fn knife_under_modifiers_with_tags_and_materials() {
+    let mut s = boxed();
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"b","modifier":{"type":"subdivide","levels":2}}),
+    );
+    let top = {
+        let m = &s.objects()[0].mesh;
+        let f = m.faces().find(|&f| m.face_centroid(f)[1] > 0.9).unwrap();
+        f.index()
+    };
+    ok(
+        &mut s,
+        json!({"op":"tag","object":"b","name":"lid","faces":[top]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"set_material","object":"b","name":"red","faces":[top]}),
+    );
+    let line = json!([[-3, 0, 0.1], [3, 0, 0.1]]);
+    let cmd = json!({"op":"knife","object":"b","points":line,"direction":[0,-1,0]});
+    let was = state(&s);
+    ok(&mut s, json!({"op":"set_limits","max_faces":100}));
+    let e = err(&mut s, cmd.clone(), "points");
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert!(state(&s) == was, "a refused cut changed the object");
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    ok(&mut s, cmd);
+    let o = &s.objects()[0];
+    // (Two halves on top, the bottom, and two sides with a corner more.)
+    assert_eq!(o.mesh.num_faces(), 7);
+    assert_eq!(o.evaluated().num_faces(), 4 * (2 * 4 + 4 + 2 * 4 + 2 * 5));
+    let r = ok(
+        &mut s,
+        json!({"op":"select","object":"b","select":{"tag":"lid"}}),
+    );
+    assert_eq!(s.objects()[0].selection.ids.len(), 2, "{r}");
+    let m = &s.objects()[0].mesh;
+    let of = m
+        .attr(crate::AttrDomain::Face, crate::attr::MATERIAL)
+        .unwrap();
+    let of = of.as_i32().unwrap();
+    let red = |up: bool| {
+        let fs = m.faces().filter(|&f| (m.face_centroid(f)[1] > 0.9) == up);
+        fs.map(|f| of[f.index()])
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert!(red(true).len() == 1 && red(true).is_disjoint(&red(false)));
+}
+
+/// A refusal by the cut itself, past the budget: nothing has changed. And
+/// `from_json` reads the commands as serde does.
+#[test]
+fn knife_refusals_put_everything_back() {
+    let mut s = boxed();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"duplicate","object":"b","name":"b2","linked":true,"translate":[5,0,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"select","object":"b","select":{"faces":[1]}}),
+    );
+    let was = state(&s);
+    for (cmd, field) in [
+        (
+            json!({"op":"knife_project","object":"b2","cutter":"g","direction":[1,0,0]}),
+            "cutter",
+        ),
+        (
+            json!({"op":"knife_project","object":"b2","cutter":"b2","direction":[1,0,0]}),
+            "cutter",
+        ),
+        (
+            json!({"op":"knife","object":"b2","points":[[0,0,0],[1,1,1]],"direction":[0,0,0]}),
+            "direction",
+        ),
+    ] {
+        let a = Command::from_json(&cmd).unwrap();
+        let b: Command = serde_json::from_value(cmd.clone()).unwrap();
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        err(&mut s, cmd.clone(), field);
+        assert!(state(&s) == was, "{cmd}");
+    }
+}

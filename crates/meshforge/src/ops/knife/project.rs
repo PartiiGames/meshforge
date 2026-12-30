@@ -382,8 +382,10 @@ fn face_pieces(
     let n = hs.len();
     let vs: Vec<u32> = hs.iter().map(|&h| mesh.he[h as usize].from).collect();
     let poly: Vec<P2> = vs.iter().map(|&v| view.p(mesh.pos[v as usize])).collect();
-    if area2(&poly).abs() <= 1e-6 * length(newell) as f64 {
-        // Seen edge-on: the cut runs through it along the view.
+    let around: f64 = (0..n).map(|i| len2(sub2(poly[(i + 1) % n], poly[i]))).sum();
+    if area2(&poly).abs() <= (1e-6 * length(newell) as f64).max(thr * around) {
+        // Seen edge-on (narrower than the snapping distance): the cut runs
+        // through it along the view.
         return edge_on_pieces(mesh, view, line, thr, f, &near, &hs, &vs, &poly, work, out);
     }
     let lift = |q: P2| -> [f64; 3] {
@@ -518,6 +520,9 @@ fn edge_on_pieces(
         if cross2(d, far).abs() <= 1e-6 * len2(d) * len2(far) {
             continue;
         }
+        // (Its ends count as far as a corner beside it does.)
+        let past = thr / len2(d);
+        let (r0, r1) = (lerp2(q0, q1, -past), lerp2(q0, q1, 1.0 + past));
         hits.clear();
         let before = out.len();
         work.add(8 * n as u64, 0).then_some(())?;
@@ -535,7 +540,7 @@ fn edge_on_pieces(
             }
             let e = hs[i] >> 1;
             let (ia, ib) = if hs[i] & 1 == 0 { (i, j) } else { (j, i) };
-            if let Some((t, _)) = seg_cross(poly[ia], poly[ib], q0, q1) {
+            if let Some((t, _)) = seg_cross(poly[ia], poly[ib], r0, r1) {
                 let p = edge_point(mesh, e, t);
                 hits.push((deep(p), End::Edge { e, t }, frame.p(p)));
             }

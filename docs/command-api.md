@@ -5934,8 +5934,9 @@ over the faces. With `direction` the line is projected as if drawn in that
 view, onto the visible faces, or with `"through":true` onto every layer.
 Crossed edges are split and crossed faces divided; the line may pass
 through vertices, run along edges, turn inside faces and cross itself
-(`threshold`: how close counts as on; default 5 millionths of the size, more
-far from the origin, where coordinates are coarser).
+(`threshold`: how close counts as on; default 5 millionths of the size).
+Far from the origin, where coordinates are coarser, neither is less
+than what these are rounded to: 0.00005 at 100, 0.015 at 30,000.
 Without `through`, each straight piece of the line within a face is cut
 whole or not at all, by whether its middle is hidden: a cut does not stop
 where something in front begins. The faces inside are selected the same

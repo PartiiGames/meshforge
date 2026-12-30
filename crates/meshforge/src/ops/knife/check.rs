@@ -1,0 +1,454 @@
+//! A knife cut read from bytes, and everything that must hold after it: one
+//! check for the fuzz target (`fuzz/fuzz_targets/knife.rs` includes this
+//! file) and for the tests here, which run random bytes and every input the
+//! fuzzer ever stopped at.
+//!
+//! After every cut: the mesh is valid and its numbers are finite; a closed
+//! mesh stays closed and, with flat faces, keeps its volume; the parts of
+//! each flat face cover it, none turned over and none over another; corners
+//! have the UVs of where they are; there are no more faces than predicted. A
+//! refused cut leaves the mesh as it was, bit for bit.
+
+use super::meshforge;
+use meshforge::attr::{AttrData, AttrDomain, UV0};
+use meshforge::math::Point3;
+use meshforge::ops::{
+    dissolve_faces, knife_project, knife_project_mesh, knife_surface, predict_knife_faces,
+    predict_knife_surface_faces, KnifeEnds, KnifeOptions, KnifeProjectOptions,
+};
+use meshforge::{FaceId, HalfEdgeId, Mesh};
+
+type P2 = [f64; 2];
+type P3 = [f64; 3];
+
+/// Numbers from bytes, zeros once there are none left. (As in the fuzz
+/// targets' `common`, and kept apart from it: past inputs mean the same cuts
+/// for good.)
+struct Bytes<'a>(std::slice::Iter<'a, u8>);
+
+impl Bytes<'_> {
+    fn u8(&mut self) -> u8 {
+        self.0.next().copied().unwrap_or(0)
+    }
+    fn bool(&mut self) -> bool {
+        self.u8() & 1 == 1
+    }
+    fn below(&mut self, m: usize) -> usize {
+        u16::from_le_bytes([self.u8(), self.u8()]) as usize % m.max(1)
+    }
+    /// One of 17 steps from `lo` to `hi`: equal numbers are common.
+    fn step(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * (self.u8() % 17) as f32 / 16.0
+    }
+    fn closed(&mut self) -> Mesh {
+        let seg = 3 + self.below(14) as u32;
+        let rings = 2 + self.below(8) as u32;
+        match self.u8() % 6 {
+            0 => Mesh::cube(self.step(0.25, 2.0)),
+            1 => Mesh::uv_sphere(self.step(0.25, 1.5), seg, rings),
+            2 => Mesh::cylinder(self.step(0.1, 1.0), self.step(0.25, 2.0), seg, true),
+            3 => Mesh::cone(self.step(0.1, 1.0), self.step(0.25, 2.0), seg, true),
+            4 => Mesh::torus(self.step(0.5, 1.0), self.step(0.05, 0.4), seg, rings + 1),
+            _ => Mesh::capsule(self.step(0.1, 0.6), self.step(0.0, 1.5), seg, rings),
+        }
+    }
+    fn shape(&mut self) -> Mesh {
+        match self.u8() % 4 {
+            0 => Mesh::grid(
+                1 + self.below(8) as u32,
+                1 + self.below(8) as u32,
+                self.step(0.1, 2.0),
+                self.step(0.1, 2.0),
+            ),
+            1 => Mesh::cylinder(
+                self.step(0.1, 1.0),
+                self.step(0.25, 2.0),
+                3 + self.below(14) as u32,
+                false,
+            ),
+            _ => self.closed(),
+        }
+    }
+    /// Turned, scaled by axis and moved.
+    fn placed(&mut self, m: &mut Mesh) {
+        let turn: [(f32, f32); 3] =
+            std::array::from_fn(|_| ((self.u8() % 24) as f32 * 15f32.to_radians()).sin_cos());
+        let s: [f32; 3] = std::array::from_fn(|_| self.step(0.25, 2.0));
+        let t: [f32; 3] = std::array::from_fn(|_| self.step(-1.0, 1.0));
+        let [x, y, z] = turn;
+        for p in m.positions_mut() {
+            let mut q = [p[0] * s[0], p[1] * s[1], p[2] * s[2]];
+            q = [q[0], x.1 * q[1] - x.0 * q[2], x.0 * q[1] + x.1 * q[2]];
+            q = [y.1 * q[0] + y.0 * q[2], q[1], -y.0 * q[0] + y.1 * q[2]];
+            q = [z.1 * q[0] - z.0 * q[1], z.0 * q[0] + z.1 * q[1], q[2]];
+            *p = [q[0] + t[0], q[1] + t[1], q[2] + t[2]];
+        }
+    }
+    fn some(&mut self, m: &Mesh) -> Vec<FaceId> {
+        let density = self.u8() as u32;
+        let mut x = 0x9e37_79b9u32 ^ (self.u8() as u32).wrapping_mul(0x85eb_ca6b);
+        m.faces()
+            .filter(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x & 255) < density
+            })
+            .collect()
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn unit(a: P3) -> P3 {
+    let l = dot(a, a).sqrt();
+    a.map(|x| x / l)
+}
+fn face(m: &Mesh, f: FaceId) -> Vec<P3> {
+    m.face_vertices(f)
+        .map(|v| m.position(v).map(|x| x as f64))
+        .collect()
+}
+/// Twice the area, along the normal.
+fn newell(p: &[P3]) -> P3 {
+    (0..p.len()).fold([0.0; 3], |n, i| {
+        let c = cross(sub(p[i], p[0]), sub(p[(i + 1) % p.len()], p[0]));
+        [n[0] + c[0], n[1] + c[1], n[2] + c[2]]
+    })
+}
+fn side(a: P2, b: P2, q: P2) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    (d[0] * (q[1] - a[1]) - d[1] * (q[0] - a[0])) / d[0].hypot(d[1]).max(1e-300)
+}
+/// Signed area and length of an outline.
+fn measure(p: &[P2]) -> (f64, f64) {
+    (0..p.len()).fold((0.0, 0.0), |(a, l), i| {
+        let (x, y) = (p[i], p[(i + 1) % p.len()]);
+        let c = (x[0] - p[0][0]) * (y[1] - p[0][1]) - (x[1] - p[0][1]) * (y[0] - p[0][0]);
+        (a + 0.5 * c, l + (y[0] - x[0]).hypot(y[1] - x[1]))
+    })
+}
+/// How deep edges of an outline cross each other.
+fn crossed(p: &[P2]) -> f64 {
+    let n = p.len();
+    let mut worst = 0.0f64;
+    for i in 0..n {
+        for j in i + 1..n {
+            let (a, b, c, d) = (p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]);
+            let (x, y, z, w) = (side(a, b, c), side(a, b, d), side(c, d, a), side(c, d, b));
+            if x * y < 0.0 && z * w < 0.0 {
+                worst = worst.max([y, z, w].iter().fold(x.abs(), |m, v| m.min(v.abs())));
+            }
+        }
+    }
+    worst
+}
+
+/// UVs that are a linear function of the position, seen from `c`.
+fn plan(p: Point3, c: Point3) -> P2 {
+    let d: P3 = std::array::from_fn(|k| p[k] as f64 - c[k] as f64);
+    [d[0] + 0.3 * d[2], d[1] - 0.2 * d[2]]
+}
+
+/// How far the farthest corner of a face is from its plane.
+fn bent(p: &[P3]) -> f64 {
+    let n = newell(p);
+    if dot(n, n) <= 0.0 {
+        return f64::INFINITY;
+    }
+    let n = unit(n);
+    p.iter()
+        .fold(0.0, |s, &q| s.max(dot(sub(q, p[0]), n).abs()))
+}
+
+fn closed(m: &Mesh) -> bool {
+    m.edges().all(|e| !m.is_boundary_edge(e))
+}
+
+fn volume(m: &Mesh, c: P3) -> f64 {
+    m.faces()
+        .map(|f| {
+            let p = face(m, f);
+            dot(sub(p[0], c), newell(&p)) / 6.0
+        })
+        .sum()
+}
+
+/// What [`run`] saw.
+#[derive(Default, Debug)]
+pub struct Seen {
+    pub cuts: usize,
+    pub refused: usize,
+    /// Pieces of a line that were left out of a mesh with flat faces only.
+    pub skipped: usize,
+}
+
+/// Makes a shape and cuts it up to three times, all as `data` says.
+pub fn run(data: &[u8]) -> Seen {
+    let mut seen = Seen::default();
+    let mut b = Bytes(data.iter());
+    // Every other input is a flat grid.
+    let flat = b.bool();
+    let mut m = if flat {
+        Mesh::grid(1 + b.below(6) as u32, 1 + b.below(6) as u32, 2.0, 2.0)
+    } else {
+        b.shape()
+    };
+    if b.bool() {
+        let some = b.some(&m);
+        dissolve_faces(&mut m, &some);
+    }
+    if !flat && b.bool() {
+        b.placed(&mut m);
+    }
+    let far = [0.0, 0.0, 100.0, 30_000.0][b.u8() as usize % 4];
+    for p in m.positions_mut() {
+        p[0] += far;
+        p[1] -= 0.5 * far;
+    }
+    let Some(from) = m.bounding_box().map(|b| b.center()) else {
+        return seen;
+    };
+    let uv = |h| match m.is_halfedge_alive(h) {
+        true => plan(m.position(m.from_vertex(h)), from).map(|x| x as f32),
+        false => [0.0; 2],
+    };
+    let uv = (0..m.halfedge_slots() as u32)
+        .map(|h| uv(HalfEdgeId::new(h)))
+        .collect();
+    m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
+        .unwrap();
+    for step in 0..1 + b.below(3) {
+        let Some(bb) = m
+            .bounding_box()
+            .filter(|_| (1..4000).contains(&m.num_faces()))
+        else {
+            break;
+        };
+        let (c, s) = (
+            bb.center(),
+            bb.size().iter().fold(1e-3f32, |a, &x| a.max(x)),
+        );
+        let n = 2 + b.below(12);
+        let pts: Vec<Point3> = (0..n)
+            .map(|_| std::array::from_fn(|k| c[k] + s * b.step(-0.6, 0.6)))
+            .collect();
+        let closed = b.bool();
+        let ends = [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join][b.u8() as usize % 3];
+        let threshold = b.bool().then(|| s * b.step(0.0, 0.01));
+        let direction = match flat {
+            true => [0.0, 0.0, -1.0],
+            false => std::array::from_fn(|_| b.step(-1.0, 1.0)),
+        };
+        let o = KnifeProjectOptions {
+            direction,
+            through: b.bool(),
+            closed,
+            ends,
+            threshold,
+        };
+        let over = KnifeOptions {
+            closed,
+            ends,
+            threshold,
+        };
+        let kind = b.u8() % 3;
+        let what = format!("cut {step} kind {kind} {o:?} {pts:?}");
+        // Which face each part comes from.
+        let ids = (0..m.face_slots() as i32).collect();
+        m.set_attr(AttrDomain::Face, "part_of", AttrData::I32(ids))
+            .unwrap();
+        let before = m.clone();
+        let (most, r) = match kind {
+            0 => (
+                predict_knife_surface_faces(&m, &pts, &over),
+                knife_surface(&mut m, &pts, &over),
+            ),
+            1 => (
+                predict_knife_faces(&m, Ok(&pts), &o),
+                knife_project(&mut m, &pts, &o),
+            ),
+            _ => {
+                let mut cutter = b.closed();
+                for p in cutter.positions_mut() {
+                    *p = std::array::from_fn(|k| c[k] + s * 0.4 * p[k]);
+                }
+                (
+                    predict_knife_faces(&m, Err(&cutter), &o),
+                    knife_project_mesh(&mut m, &cutter, &o),
+                )
+            }
+        };
+        let Ok(r) = r else {
+            assert_eq!(m, before, "{what}: a refused cut changed the mesh");
+            seen.refused += 1;
+            continue;
+        };
+        seen.cuts += 1;
+        let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
+        assert!(f <= most, "{what}: {f} faces, {most} predicted");
+        let view = (kind > 0).then_some(direction);
+        if kept(&before, &m, from, threshold, view, &what) {
+            seen.skipped += r.skipped;
+        }
+    }
+    seen
+}
+
+/// Compares the mesh before and after a cut, seen along `view` if it was
+/// projected. Returns whether all faces were flat.
+fn kept(
+    before: &Mesh,
+    after: &Mesh,
+    from: Point3,
+    threshold: Option<f32>,
+    view: Option<Point3>,
+    what: &str,
+) -> bool {
+    if let Err(e) = after.validate() {
+        panic!("{what}: {e:?}");
+    }
+    let finite = |p: &[f32]| p.iter().all(|x| x.is_finite());
+    assert!(
+        after.positions().iter().all(|p| finite(p)),
+        "{what}: not finite"
+    );
+    let b = before.bounding_box().unwrap();
+    let far = (b.min.iter().chain(&b.max)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
+    let size = {
+        let d = b.size().map(|x| x as f64);
+        dot(d, d).sqrt()
+    };
+    // The snapping distance of the cut: points of the line move by up to
+    // that much, and so may the outline of a part, whose area then changes
+    // by up to that times its length.
+    let round = 4.0 * far * f32::EPSILON as f64;
+    let thr = threshold.map_or(size * 5e-6, |t| t as f64).max(round);
+
+    let of = after
+        .attr(AttrDomain::Face, "part_of")
+        .unwrap()
+        .as_i32()
+        .unwrap();
+    let mut parts: Vec<Vec<FaceId>> = vec![Vec::new(); before.face_slots()];
+    for f in after.faces() {
+        parts[of[f.index()] as usize].push(f);
+    }
+    let (mut planar, mut even) = (true, true);
+    for (f, parts) in before.faces().map(|f| (f, &parts[f.index()])) {
+        let old = face(before, f);
+        let off = bent(&old);
+        even &= off <= round + 1e-6 * size;
+        if off > thr {
+            planar = false;
+            continue;
+        }
+        assert!(!parts.is_empty(), "{what}: {f:?} is gone");
+        if parts.len() < 2 {
+            continue;
+        }
+        // Seen along the view, where the line is straight, or, edge-on to
+        // it, along its own normal.
+        let mut n = unit(newell(&old));
+        if let Some(v) = view {
+            let v = unit(v.map(|x| -(x as f64)));
+            let front = dot(v, n);
+            if front.abs() > 1e-6 {
+                n = v.map(|x| x * front.signum());
+            }
+        }
+        let u = unit(cross(
+            if n[0].abs() < 0.6 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            },
+            n,
+        ));
+        let v = cross(n, u);
+        let flat = |p: &[P3]| -> Vec<P2> {
+            p.iter()
+                .map(|&q| sub(q, old[0]))
+                .map(|d| [dot(d, u), dot(d, v)])
+                .collect()
+        };
+        let o = flat(&old);
+        // (Dissolving can leave a face that lies over itself.)
+        if crossed(&o) > 0.01 * thr {
+            continue;
+        }
+        let mut sum = 0.0;
+        for &g in parts {
+            let p = flat(&face(after, g));
+            let ((a, l), x) = (measure(&p), crossed(&p));
+            assert!(
+                a >= -TURNED * thr * l,
+                "{what}: {g:?} of {f:?} is turned over: area {a}, length {l}, threshold {thr}"
+            );
+            assert!(
+                x <= CROSSED * thr,
+                "{what}: {g:?} of {f:?} crosses itself by {x}, threshold {thr}"
+            );
+            sum += a;
+        }
+        let (a, l) = measure(&o);
+        assert!(
+            (sum - a).abs() <= thr * l,
+            "{what}: the parts of {f:?} have area {sum}, not {a}"
+        );
+    }
+
+    let uv = after
+        .attr(AttrDomain::Corner, UV0)
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    assert!(uv.iter().all(|x| finite(x)), "{what}: UV not finite");
+    if even {
+        let tol = 2.0 * round + 1e-5 * size;
+        for f in after.faces() {
+            for h in after.face_halfedges(f) {
+                let p = after.position(after.from_vertex(h));
+                let (u, q) = (uv[h.index()], plan(p, from));
+                assert!(
+                    (0..2).all(|k| (u[k] as f64 - q[k]).abs() <= tol),
+                    "{what}: {f:?} at {p:?} has UV {u:?}, not {q:?}"
+                );
+            }
+        }
+    }
+    if closed(before) {
+        assert!(closed(after), "{what}: opened");
+        if planar {
+            let c = from.map(|x| x as f64);
+            let (v, w) = (volume(before, c), volume(after, c));
+            let area: f64 = before
+                .faces()
+                .map(|f| newell(&face(before, f)))
+                .map(|n| 0.5 * dot(n, n).sqrt())
+                .sum();
+            // (A flat face may be bent by up to `thr`.)
+            assert!(
+                (v - w).abs() <= 2.0 * thr * area,
+                "{what}: volume {v} -> {w}"
+            );
+        }
+    }
+    planar
+}
+
+/// Limits in snapping distances: how far a part may be turned over (its
+/// area by its length) and its edges cross.
+const TURNED: f64 = 1.0;
+const CROSSED: f64 = 2.0;

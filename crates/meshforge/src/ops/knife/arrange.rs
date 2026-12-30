@@ -364,6 +364,35 @@ impl Graph {
             }
             !on
         });
+        // One that leaves the face (its ends were moved, or the view and the
+        // face disagree) would lay parts over others.
+        let of = |k: usize| (pts[k], pts[(k + 1) % n]);
+        let index = (n * edges.len() > 4096).then(|| Segments::new(n, of, eps));
+        let was = edges.len();
+        let mut steps = 0;
+        edges.retain(|&(a, b)| {
+            let (p, q) = (pts[a as usize], pts[b as usize]);
+            let clear = |k: usize| {
+                let j = ((k + 1) % n) as u32;
+                let apart = k as u32 != a && k as u32 != b && j != a && j != b;
+                !(apart && passes(p, q, of(k).0, of(k).1) > eps)
+            };
+            let mut ok = true;
+            match &index {
+                None => {
+                    steps += n;
+                    ok = (0..n).all(clear);
+                }
+                Some(i) => i.along(p, q, |k| {
+                    steps += 4;
+                    ok = clear(k as usize);
+                    ok
+                }),
+            }
+            ok
+        });
+        work.step(steps)?;
+        skipped += was - edges.len();
         let mut g = Graph {
             f,
             vs,
@@ -772,6 +801,18 @@ pub(super) fn split_segments(
     out.sort_unstable();
     out.dedup();
     Ok((out, moved))
+}
+
+/// How far the segments `a-b` and `c-d` reach over each other: 0 unless they
+/// cross.
+fn passes(a: P2, b: P2, c: P2, d: P2) -> f64 {
+    let (e, g) = (sub2(b, a), sub2(d, c));
+    let (x, y) = (cross2(e, sub2(c, a)), cross2(e, sub2(d, a)));
+    let (z, w) = (cross2(g, sub2(a, c)), cross2(g, sub2(b, c)));
+    if x * y >= 0.0 || z * w >= 0.0 {
+        return 0.0;
+    }
+    (x.abs().min(y.abs()) / len2(e)).min(z.abs().min(w.abs()) / len2(g))
 }
 
 /// Makes points within `eps` of each other one (the lowest; the first

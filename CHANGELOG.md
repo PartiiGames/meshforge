@@ -15,6 +15,20 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Knife and knife project** (`knife`, `knife_project`;
+  `ops::{knife_surface, knife_project, knife_project_mesh}`): cut faces
+  along a line over the surface or projected along a direction, or along
+  another object's outline; through vertices, along edges, ending inside
+  faces (`ends`: trimmed back, extended to the outline, or kept with
+  `join` and a helper edge), visible faces only or the whole mesh. A piece
+  of the line that is half hidden is cut whole or not at all, by its
+  middle. Lines over 1,048,576 pieces or 262,144 self-crossings
+  (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`), and ones that take over a
+  fixed number of steps to join in one face (over about 10,000 separate
+  outlines, fewer with loose ends to join), are refused with the object as
+  it was. Rust: `Command` has the two new variants, so a `match` that names
+  them all needs them. Fuzz target `knife`; new determinism pin
+  `edit/knife`, every existing pin is unchanged.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
   copy location / rotation / scale / transforms, limit location / rotation

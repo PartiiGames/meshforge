@@ -1144,160 +1144,95 @@ fn many_outlines_in_one_face() {
     assert_eq!((r.inside.len(), r.skipped, r.trimmed), (400, 0, 0));
 }
 
-/// UVs that are a linear function of the position, seen from `c`.
-fn plan(p: Point3, c: Point3) -> [f64; 2] {
-    let d: [f64; 3] = std::array::from_fn(|k| p[k] as f64 - c[k] as f64);
-    [d[0] + 0.3 * d[2], d[1] - 0.2 * d[2]]
-}
+/// Inputs the fuzz target stopped at (they are in `fuzz/regressions/knife`
+/// too). 3210ce2d: a line whose plane lies nearly flat to a face, where
+/// corners far from the line counted as on it, and a part ran over a notch.
+/// 9095b4da: two corners nearer to each other than the snapping distance,
+/// where a path was put in at the wrong one. 62fb0645, 8545c405 and c4fa2cfe:
+/// a threshold of 0 at 30,000 from the origin, where the crossings of the
+/// rounded line are not those that had been counted.
+const STOPPED: [(&str, &str); 6] = [
+    (
+        "3210ce2d",
+        "3a2b75dfb6f6fdffffebef3cb6d9040a240000003a25492a00fff9152dffa2fa54ca4f5bdfb6f6fdffffebef\
+         3cb6d9040a3a0025002400492a00fff9152dffa2fa54ca4f",
+    ),
+    (
+        "4e22df49",
+        "0aff36012cf5f5f5f5f5f5f5f5f5f5f5f5f5a2a25e58b60a0a0a0a06f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5\
+         f5f5f5f5f5f5f5f5f5a2a2a2bf",
+    ),
+    (
+        "9095b4da",
+        "f6ff20ffeffffffffffffc85000080efff00000000000000ff2679efefefffffff00ffffffffff01ffff5357\
+         efd4d4b2efefefefeffc37ffff2679efef7aefafefffff00000800e5d4010000000000000cd0",
+    ),
+    (
+        "62fb0645",
+        "0020ff10fffffffffff973ffbf2a7efffffffffffffffefffffe08ffe53d7b000018003af5ba1800a60abab6\
+         8700240800001a000000000000000000000000000000000000000000000000000000000000ffffffff004e24\
+         012c020000000004d3",
+    ),
+    (
+        "8545c405",
+        "2063dfff49006f4fb1ac056e91d050001caa0faa43dffffffffe279f2ef50c0042000000000000c3e9151955\
+         555555f55581c3c3c39fc313e91929",
+    ),
+    (
+        "c4fa2cfe",
+        "f27027ff6f0000004bfffe575953003600fffdffffffffbdffffffffffffffcf0000f7280001000027ff70ff\
+         ff35aaff4f2ffed82800fffffd00ff379723",
+    ),
+];
 
-/// Puts [`plan`] on every corner. Returns whether all faces are flat.
-fn lay_out(m: &mut Mesh, c: Point3) -> bool {
-    let uv: Vec<[f32; 2]> = (0..m.halfedge_slots() as u32)
-        .map(HalfEdgeId::new)
-        .map(|h| match m.is_halfedge_alive(h) {
-            true => plan(m.position(m.from_vertex(h)), c).map(|x| x as f32),
-            false => [0.0; 2],
-        })
-        .collect();
-    m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv))
-        .unwrap();
-    let size = m
-        .bounding_box()
-        .map_or(0.0, |b| crate::math::length(b.size()));
-    let flat = |f: FaceId| {
-        let n = crate::math::normalize(m.face_newell(f));
-        let p: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
-        p.iter().all(|&q| {
-            let d = crate::math::dot(n, crate::math::sub(q, p[0]));
-            d.abs() <= 1e-6 * size
-        })
-    };
-    m.faces().all(flat)
-}
-
-/// After a cut of flat faces: every corner's UVs are still those of its
-/// position and, with `area`, the faces cover what they did (one that is
-/// turned over or overlaps adds to the sum), both to a few f32 steps.
-fn kept(before: &Mesh, after: &Mesh, c: Point3, area: bool, what: &str) {
-    let b = before.bounding_box().unwrap();
-    let far = (b.min.iter().chain(&b.max)).fold(0.0f64, |a, x| a.max(x.abs() as f64));
-    let size = crate::math::length(b.size()) as f64;
-    let tol = 8.0 * far * f32::EPSILON as f64 + 1e-5 * size;
-    let uv = after
-        .attr(AttrDomain::Corner, UV0)
-        .unwrap()
-        .as_vec2()
-        .unwrap();
-    let sums = |m: &Mesh| {
-        m.faces().fold((0.0f64, 0.0f64), |(s, round), f| {
-            let p: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
-            let r: f64 = (0..p.len())
-                .map(|i| crate::math::length(crate::math::sub(p[i], p[(i + 1) % p.len()])) as f64)
-                .sum();
-            let a = 0.5 * crate::math::length(m.face_newell(f)) as f64;
-            (s + a, round + r)
-        })
-    };
-    for f in after.faces() {
-        for h in after.face_halfedges(f) {
-            let p = after.position(after.from_vertex(h));
-            let (u, q) = (uv[h.index()], plan(p, c));
-            assert!(
-                (0..2).all(|k| (u[k] as f64 - q[k]).abs() <= tol),
-                "{what}: {f:?} at {p:?} has UV {u:?}, not {q:?}"
-            );
-        }
-    }
-    let ((a, _), (z, round)) = (sums(before), sums(after));
-    assert!(
-        !area || (z - a).abs() <= tol * round,
-        "{what}: area {a} -> {z}, more than {} off",
-        tol * round
-    );
-}
-
-/// Short lines on small shapes, near and far from the origin, coarse and
-/// fine thresholds, all kinds of ends: a cut ends, leaves a valid mesh (a
-/// refused one the same mesh) with the UVs and the area it had, and no more
-/// faces than predicted. More rounds
-/// with `KNIFE_ROUNDS`.
 #[test]
-fn random_small_cuts_end_and_stay_within_the_prediction() {
-    let rounds = std::env::var("KNIFE_ROUNDS").map_or(3000, |x| x.parse().unwrap());
-    // 5,571: a point a hair beside an edge. 20,944: a line in a folded face
-    // that takes a helper edge more than it has points.
-    for round in (0..rounds).chain([5_571, 20_944]) {
-        let mut seed = 0x9e37_79b9u32.wrapping_mul(round + 1) | 1;
-        let mut rnd = move |n: u32| {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            (seed >> 4) % n
-        };
-        let flat = rnd(2) == 0;
-        let mut m = match rnd(3) {
-            _ if flat => Mesh::grid(1 + rnd(5), 1 + rnd(5), 2.0, 2.0),
-            0 => Mesh::cube(1.0),
-            1 => Mesh::uv_sphere(1.0, 3 + rnd(9), 2 + rnd(6)),
-            _ => Mesh::cylinder(0.5, 1.0, 3 + rnd(9), rnd(2) == 0),
-        };
-        if rnd(2) == 0 {
-            let fs: Vec<FaceId> = m.faces().filter(|_| rnd(3) > 0).collect();
-            crate::ops::dissolve_faces(&mut m, &fs);
-        }
-        let far = [0.0, 0.0, 100.0, 30_000.0][rnd(4) as usize];
-        for p in m.positions_mut() {
-            p[0] += far;
-            p[1] -= 0.5 * far;
-        }
-        let from = m.bounding_box().unwrap().center();
-        let planar = lay_out(&mut m, from);
-        for _ in 0..1 + rnd(3) {
-            let Some(b) = m.bounding_box() else { break };
-            let (c, d) = (b.center(), b.size());
-            let s = d[0].max(d[1]).max(d[2]);
-            let at = |r: u32| (r as f32 / 16.0 - 0.5) * 1.2 * s;
-            let p: Vec<Point3> = (0..2 + rnd(10))
-                .map(|_| [c[0] + at(rnd(17)), c[1] + at(rnd(17)), c[2] + at(rnd(17))])
-                .collect();
-            let o = KnifeProjectOptions {
-                direction: match flat {
-                    true => [0.0, 0.0, -1.0],
-                    false => [1.0, rnd(9) as f32 / 4.0 - 1.0, rnd(9) as f32 / 4.0 - 1.0],
-                },
-                through: rnd(2) == 0,
-                closed: rnd(2) == 0,
-                ends: [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join][rnd(3) as usize],
-                threshold: (rnd(3) == 0).then(|| s * rnd(17) as f32 * 6e-4),
-            };
-            let over = KnifeOptions {
-                closed: o.closed,
-                ends: o.ends,
-                threshold: o.threshold,
-            };
-            let before = m.clone();
-            let (most, r) = if rnd(2) == 0 {
-                let most = predict_knife_surface_faces(&m, &p, &over);
-                (most, knife_surface(&mut m, &p, &over))
-            } else {
-                (
-                    predict_knife_faces(&m, Ok(&p), &o),
-                    knife_project(&mut m, &p, &o),
-                )
-            };
-            let what = format!("round {round} {o:?}");
-            match r {
-                Err(_) => assert_eq!(m, before, "{what}"),
-                Ok(_) => {
-                    m.validate().unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                    if planar {
-                        // (A wide threshold moves the line, and slivers with it.)
-                        kept(&before, &m, from, o.threshold.is_none(), &what);
-                    }
-                    let f = m.num_faces() as u64;
-                    assert!(most.is_some_and(|x| f <= x), "{what}: {f} faces, {most:?}");
-                }
-            }
-        }
+fn inputs_the_fuzzer_stopped_at() {
+    for (name, hex) in STOPPED {
+        let data: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        let seen = check::run(&data);
+        assert!(seen.cuts > 0, "{name}: {seen:?}");
     }
+}
+
+/// Random bytes read as cuts ([`check::run`]): lines over the surface,
+/// projected ones and outlines of other meshes, near and far from the
+/// origin, coarse and fine thresholds, all kinds of ends. More rounds with
+/// `KNIFE_ROUNDS`, others with `KNIFE_SEED`.
+#[test]
+fn random_cuts_keep_what_they_must() {
+    let var = |k: &str, or: u64| std::env::var(k).map_or(or, |x| x.parse().unwrap());
+    let (rounds, seed) = (var("KNIFE_ROUNDS", 4000), var("KNIFE_SEED", 1));
+    let mut sum = check::Seen::default();
+    for round in 0..rounds {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed.wrapping_mul(1 << 32) + round + 1);
+        let mut rnd = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s >> 8
+        };
+        // Runs of equal bytes make equal points and special directions.
+        let (n, runs) = (40 + rnd() as usize % 120, rnd() % 3);
+        let mut last = 0u8;
+        let data: Vec<u8> = (0..n)
+            .map(|_| {
+                if rnd() % 4 >= runs {
+                    last = rnd() as u8;
+                }
+                last
+            })
+            .collect();
+        let seen = std::panic::catch_unwind(|| check::run(&data));
+        let Ok(seen) = seen else {
+            let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
+            panic!("round {round} of seed {seed}, input {hex}");
+        };
+        sum.cuts += seen.cuts;
+        sum.refused += seen.refused;
+        sum.skipped += seen.skipped;
+    }
+    println!("{rounds} rounds: {sum:?}");
+    assert!(sum.cuts as u64 > rounds, "{sum:?}");
 }

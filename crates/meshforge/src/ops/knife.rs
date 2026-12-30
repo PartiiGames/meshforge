@@ -77,7 +77,8 @@ pub struct KnifeOptions {
     /// Ends inside a face.
     pub ends: KnifeEnds,
     /// Vertices and edges closer to the line than this are on it. `None`:
-    /// 5 millionths of the mesh's size.
+    /// 5 millionths of the mesh's size. Never less than four steps of the
+    /// coordinates, which are coarser far from the origin.
     pub threshold: Option<Scalar>,
 }
 
@@ -418,5 +419,10 @@ pub fn predict_knife_surface_faces(
     arrange::count_faces(mesh, pieces, thr, opts.ends).ok()
 }
 
+// (By this name for the check, which the fuzz target includes.)
+#[cfg(test)]
+use crate as meshforge;
+#[cfg(test)]
+mod check;
 #[cfg(test)]
 mod tests;
