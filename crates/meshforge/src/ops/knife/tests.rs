@@ -1890,6 +1890,39 @@ fn hidden_pieces_leave_no_points() {
     assert!(!r.inside.is_empty());
 }
 
+/// The middle of a square is on its diagonal: a line that ends there goes on
+/// from there like any other.
+#[test]
+fn an_end_on_a_diagonal_goes_on() {
+    let pts = [[0.75, 0.3, 0.0], [0.25, 0.25, 0.0]];
+    for over in [true, false] {
+        let mut m = grid(4);
+        let r = if over {
+            let o = KnifeOptions {
+                ends: KnifeEnds::Extend,
+                ..Default::default()
+            };
+            knife_surface(&mut m, &pts, &o)
+        } else {
+            let o = KnifeProjectOptions {
+                closed: false,
+                ends: KnifeEnds::Extend,
+                ..DOWN
+            };
+            knife_project(&mut m, &pts, &o)
+        };
+        let r = r.unwrap();
+        m.validate().unwrap();
+        assert_eq!(r.trimmed + r.stubs, 0, "{r:?}");
+        let line = check::places(&m, &r.cut_edges);
+        let x = line.iter().flatten().map(|p| p[0]);
+        let (from, to) = (x.clone().fold(2.0, f64::min), x.fold(-2.0, f64::max));
+        assert_eq!((from, to), (0.0, 1.0), "over the surface: {over}");
+        let near = |e: &[[f64; 3]; 2]| check::from_edge([0.25, 0.25, 0.0], *e) < 1e-6;
+        assert!(line.iter().any(near), "{line:?}");
+    }
+}
+
 /// A hidden piece crosses an edge of the mesh that the line runs along: its
 /// point there goes, and the edge is still named, as far as the line goes.
 #[test]

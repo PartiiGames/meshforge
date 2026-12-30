@@ -153,7 +153,7 @@ impl Plan {
             }
         }
         #[cfg(test)]
-        if let Some((true, k)) = SPOIL.get() {
+        if let Some((true, k)) = SPOIL.get().filter(|_| !super::check::ALONE.get()) {
             let all = cuts.iter().map(|c| c.bits.len()).sum::<usize>().max(1);
             let mut k = k % all;
             for c in &mut cuts {
@@ -215,7 +215,7 @@ impl Plan {
             assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
         }
         #[cfg(test)]
-        if let Some((false, k)) = SPOIL.get() {
+        if let Some((false, k)) = SPOIL.get().filter(|_| !super::check::ALONE.get()) {
             let some = nets.iter().filter(|x| !x.2.is_empty()).count().max(1);
             let own = nets.iter_mut().filter(|x| !x.2.is_empty()).nth(k % some);
             if let Some((_, _, line)) = own {
@@ -693,8 +693,10 @@ fn place(mesh: &Mesh, s: &Split) -> Point3 {
 /// end on another piece (a line back at its first point) is not loose.
 fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), KnifeError> {
     let fan = &c.fan;
+    // (One on a diagonal, as the middle of a square is, is inside, too.)
     let key = |k: u32, x: At| match x {
         At::In { key, .. } => Some((k, key)),
+        At::Wire { w, t } if !fan.is_edge(w) => Some((u32::MAX - w, t as u32)),
         _ => None,
     };
     let mut uses: Vec<(u32, u32)> = (c.bits.iter())
@@ -711,15 +713,23 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
                 continue;
             }
             let k = b.tri as usize;
+            // The triangle it goes on in.
+            let next = match x {
+                At::Wire { w, .. } => {
+                    let two = fan.at[w as usize];
+                    two[usize::from(two[0] == b.tri)] as usize
+                }
+                _ => k,
+            };
             let (p, from) = (fan.point(mesh, k, x), fan.point(mesh, k, y));
             work.step(8 * c.bits.len())?;
             if c.bits.iter().enumerate().any(|(j, o)| {
                 let ends = [o.a, o.b];
                 let near = || {
-                    let [a, b] = ends.map(|x| fan.point(mesh, k, x));
+                    let [a, b] = ends.map(|x| fan.point(mesh, o.tri as usize, x));
                     vnear(a, b, p).1 <= thr
                 };
-                j != i && o.tri == b.tri && near()
+                j != i && [k, next].contains(&(o.tri as usize)) && near()
             }) {
                 continue;
             }
@@ -729,7 +739,11 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
             };
             let mut dir = vsub(p, from);
             let plane = vcross(dir, normal(k));
-            let (mut k, mut at) = (k, x);
+            if next != k {
+                let d = vcross(normal(next), plane);
+                dir = if vlen(d) > 0.0 { d } else { dir };
+            }
+            let (mut k, mut at) = (next, x);
             for _ in 0..fan.tris.len() + 4 {
                 let back = dir.map(|x| -x);
                 let Some(to) = (fan.onward(mesh, k, at, dir, thr))

@@ -250,6 +250,9 @@ pub struct Seen {
     /// Edges of such lines not held against what was drawn, in faces with a
     /// triangle the wrong way round.
     pub folded_line: usize,
+    /// Lines over the surface with an end that was to stay or go on and was
+    /// cut back.
+    pub cut_back: usize,
     /// Parts not asked for their side: in which cut, and why (by the place
     /// in `asked`).
     pub unasked: Vec<(usize, FaceId, usize)>,
@@ -320,6 +323,7 @@ impl Seen {
         self.beside += o.beside;
         self.whole += o.whole;
         self.folded_line += o.folded_line;
+        self.cut_back += o.cut_back;
         for (n, o) in self.parted.iter_mut().zip(o.parted) {
             *n += o;
         }
@@ -562,6 +566,7 @@ pub fn run_only(
                 let ends = [pts[0], pts[n - 1]].map(|p| p.map(|x| x as f64));
                 // (An end cut back is not at its point.)
                 let kept = ends_kept(&over) && r.trimmed + r.stubs == 0;
+                seen.cut_back += usize::from(ends_kept(&over) && r.trimmed > 0);
                 joined(
                     &before,
                     &m,
@@ -945,8 +950,15 @@ pub fn away_from(a: &[[P3; 2]], b: &[[P3; 2]]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// An edge, end to end, and how far the faces beside it are bent.
-type Bent = ([P3; 2], f64);
+thread_local! {
+    /// Whether the cut being made is one of [`steps`]: the tests' faults are
+    /// for the others.
+    pub static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An edge, end to end, how far the faces beside it are bent, and the first
+/// and last of those.
+type Bent = ([P3; 2], f64, [i32; 2]);
 
 /// The edges with how far the faces they came from are bent.
 fn with_bent(before: &Mesh, after: &Mesh, es: &[EdgeId]) -> Vec<Bent> {
@@ -956,8 +968,11 @@ fn with_bent(before: &Mesh, after: &Mesh, es: &[EdgeId]) -> Vec<Bent> {
         .map(|(e, p)| {
             let two = [0, 1].map(|k| after.face(e.halfedge(k)));
             let own = two.iter().flatten();
-            let own = own.map(|f| bent(&face(before, FaceId::new(of[f.index()] as u32))));
-            (p, own.fold(0.0, f64::max))
+            let own: Vec<i32> = own.map(|f| of[f.index()]).collect();
+            let off = own
+                .iter()
+                .map(|&f| bent(&face(before, FaceId::new(f as u32))));
+            (p, off.fold(0.0, f64::max), [own[0], own[own.len() - 1]])
         })
         .collect()
 }
@@ -978,15 +993,18 @@ fn steps(
             threshold,
         };
         let mut m = before.clone();
-        let r = knife_surface(&mut m, &[pts[i], pts[(i + 1) % pts.len()]], &o).ok()?;
+        ALONE.set(true);
+        let r = knife_surface(&mut m, &[pts[i], pts[(i + 1) % pts.len()]], &o);
+        ALONE.set(false);
+        let r = r.ok()?;
         (r.doubled + r.trimmed + r.stubs == 0).then(|| with_bent(before, &m, &r.cut_edges))
     };
     (0..n).map(alone).collect()
 }
 
 /// Every step of the line is cut in the whole of it, too: looked at in five
-/// places of each edge, but for the faces with an end that is trimmed.
-/// Returns how many places were.
+/// places of each edge, but for the faces with an end that is trimmed, up to
+/// where the line first leaves them. Returns how many places were.
 fn whole(
     before: &Mesh,
     after: &Mesh,
@@ -1003,24 +1021,37 @@ fn whole(
             (before.face(t[0]).unwrap(), c)
         })
         .collect();
-    // The triangles of all faces an end may be on.
-    let mut open: Vec<[P3; 3]> = Vec::new();
-    for p in trimmed.into_iter().flatten() {
+    // The triangles of all faces each end may be on.
+    let open = trimmed.unwrap_or_default().map(|p| {
         let d: Vec<f64> = tris.iter().map(|t| away(p, t.1)).collect();
         let least = d.iter().fold(f64::INFINITY, |a, &b| a.min(b));
         let own = |f| (tris.iter().zip(&d)).any(|(t, &d)| t.0 == f && d <= least + 2.0 * thr);
         let own: Vec<FaceId> = before.faces().filter(|&f| own(f)).collect();
-        open.extend(tris.iter().filter(|t| own.contains(&t.0)).map(|t| t.1));
-    }
+        let own = tris.iter().filter(|t| own.contains(&t.0));
+        own.map(|t| t.1).collect::<Vec<[P3; 3]>>()
+    });
+    // The first and the last step that goes from face to face.
+    let leaves = |x: &Option<Vec<Bent>>| {
+        let own = x.iter().flatten().flat_map(|x| x.2);
+        let first = own.clone().next();
+        own.into_iter().any(|f| Some(f) != first)
+    };
+    let first = steps.iter().position(leaves).unwrap_or(steps.len());
+    let last = steps.iter().rposition(leaves).unwrap_or(0);
     let line = with_bent(before, after, along);
     let mut n = 0;
-    for &([a, b], off) in steps.iter().flatten().flatten() {
+    let all = steps.iter().enumerate();
+    for (i, &([a, b], off, _)) in all.flat_map(|(i, x)| x.iter().flatten().map(move |x| (i, x))) {
         for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
             let q: P3 = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]));
-            if open.iter().any(|&t| away(q, t) <= far + off) {
+            let loose = trimmed.is_some() && {
+                let on = |k: usize| open[k].iter().any(|&t| away(q, t) <= far + off);
+                i <= first && on(0) || i >= last && on(1)
+            };
+            if loose {
                 continue;
             }
-            let near = (line.iter()).any(|&(e, own)| from_edge(q, e) <= 2.0 * far + off + own);
+            let near = (line.iter()).any(|&(e, own, _)| from_edge(q, e) <= 2.0 * far + off + own);
             assert!(near, "{what}: the line is not cut at {q:?}");
             n += 1;
         }
@@ -1031,7 +1062,8 @@ fn whole(
 /// The two sides of an edge of a closed line over the surface: different ones
 /// if the line runs there an odd number of times. How often it does is known
 /// from the steps of it by themselves. Asked of edges long against the
-/// snapping distance, where every step runs all along or is well away.
+/// snapping distance, where every step runs all along, exactly, or is well
+/// away: of one that leaves it at a narrow angle the cut makes its own edge.
 /// Returns how many were.
 fn counted(
     before: &Mesh,
@@ -1047,7 +1079,8 @@ fn counted(
     let far = 5.72 * thr;
     let is_in = |f: FaceId| r.inside.binary_search(&f).is_ok();
     let mut n = 0;
-    for (e, &([a, b], own)) in (r.cut_edges.iter()).zip(&with_bent(before, after, &r.cut_edges)) {
+    for (e, &([a, b], own, _)) in (r.cut_edges.iter()).zip(&with_bent(before, after, &r.cut_edges))
+    {
         let two = [0, 1].map(|k| after.face(e.halfedge(k)));
         let [Some(f), Some(g)] = two else { continue };
         let long = sub(b, a);
@@ -1062,7 +1095,7 @@ fn counted(
             })
         });
         let off: Vec<[f64; 3]> = off.collect();
-        let on = |d: &[f64; 3]| d.iter().all(|&d| d <= far);
+        let on = |d: &[f64; 3]| d.iter().all(|&d| d <= 0.01 * thr);
         if !(off.iter()).all(|d| on(d) || d.iter().all(|&d| d > 3.0 * far)) {
             continue;
         }
