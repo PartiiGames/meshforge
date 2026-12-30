@@ -2131,6 +2131,46 @@ fn an_end_on_a_diagonal_goes_on() {
     }
 }
 
+/// A corner the surface passes twice, one way on up and one down, both as
+/// straight ahead: which is taken does not hang on how the faces are numbered.
+#[test]
+fn two_ways_as_straight_go_by_place() {
+    let pos = [
+        [0.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.25, 1.0, 0.25],
+        [1.0, 0.0, 0.5],
+        [0.25, -1.0, 0.25],
+        [-1.0, 0.0, 0.75],
+        [0.25, 1.0, -0.125],
+        [1.0, 0.0, -0.5],
+        [-0.5, -1.0, 0.25],
+        [2.0, 0.0, 1.0],
+        [2.0, 0.0, -1.0],
+    ];
+    let mut faces: Vec<Vec<u32>> = (1..9).map(|i| vec![0, i, i % 8 + 1]).collect();
+    faces.extend([[2, 9, 3], [3, 9, 4], [6, 10, 7], [7, 10, 8]].map(|f| f.to_vec()));
+    for turn in 0..2 * faces.len() {
+        let mut fs = faces.clone();
+        fs.rotate_left(turn / 2);
+        if turn % 2 == 1 {
+            fs.reverse();
+        }
+        let cut = |z: f32| {
+            let mut m = Mesh::from_polygons(&pos, &fs).unwrap();
+            let line = [[-1.0, 0.0, 0.0], [2.0, 0.0, z]];
+            knife_surface(&mut m, &line, &KnifeOptions::default()).map(|r| r.cut_edges.len())
+        };
+        // (Up is where the way does not go, so what is there is not reached.)
+        assert_eq!(cut(-1.0), Ok(3), "down, faces turned by {turn}");
+        let up = cut(1.0);
+        assert!(
+            matches!(up, Err(KnifeError::OffSurface(_))),
+            "{up:?}, by {turn}"
+        );
+    }
+}
+
 /// A hidden piece crosses an edge of the mesh that the line runs along: its
 /// point there goes, and the edge is still named, as far as the line goes.
 #[test]
