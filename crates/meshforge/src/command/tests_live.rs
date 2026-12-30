@@ -6,6 +6,18 @@
 //! with that failure, and the few commands of it that are enough.
 //! `MESHFORGE_LIVE_SEQUENCES` runs more of them, `MESHFORGE_LIVE_SEED`
 //! starts elsewhere.
+//!
+//! Run on three older versions of this code (2,000 sequences on two of
+//! them), it found by itself: stacks over `max_faces` and live stages over
+//! the total when the last live stage goes, limits that stayed after a
+//! refusal, and a refused command that made a later `restore` an undo step
+//! (each in 1 to 20 sequences). It did NOT find three faults of taking a
+//! command back, which need more things at once than it brings together: an
+//! operand of the refused state that stayed bound, and a rollback that
+//! itself was cut or refused by a limit. Only the tests written for these in
+//! `tests_remesh.rs` cover them: `operands_are_put_back_after_*`,
+//! `an_array_over_the_limit_is_put_back_whole` and
+//! `refused_steps_forward_are_all_taken_back`.
 
 use super::{Mesh, Session};
 use serde_json::{json, Value};

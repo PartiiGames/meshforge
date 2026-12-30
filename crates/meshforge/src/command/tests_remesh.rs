@@ -982,29 +982,35 @@ fn a_refused_command_does_not_part_an_object_from_its_checkpoint() {
 }
 
 /// Steps forward that are refused at the end are all taken back, under the
-/// same low limits that refused them.
+/// same low limits that refused them: also the first, which put a live stage
+/// on an array that is over `max_faces` without it.
 #[cfg(feature = "decimate")]
 #[test]
 fn refused_steps_forward_are_all_taken_back() {
     let mut s = Session::new();
-    let live = json!({"type":"decimate","ratio":1});
-    for n in ["a", "b"] {
+    s.opts.batch_undo_step = true;
+    for n in ["a", "b", "c"] {
         ok(
             &mut s,
             json!({"op":"create_primitive","kind":"uv_sphere","name":n}),
         );
     }
+    let live = json!({"type":"decimate","ratio":1});
+    let grow = |n: &str| json!({"op":"set_modifiers","object":n,"modifiers":[live, {"type":"subdivide","levels":2}]});
     for c in [
-        json!({"op":"set_modifiers","object":"a","modifiers":[live, copies(8)]}),
-        json!({"op":"set_modifiers","object":"b","modifiers":[live, copies(8)]}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[copies(40)]}),
+        json!({"op":"add_modifier","object":"a","index":0,"modifier":live}),
+        json!([grow("b"), grow("c")]),
         json!({"op":"undo","steps":2}),
+        json!({"op":"set_limits","max_faces":3000}),
     ] {
         ok(&mut s, c);
     }
+    assert_eq!(s.object("a").unwrap().evaluated().num_faces(), 5120);
     let n = s.total_faces();
     total_limit(&mut s, n + 100);
     refused(&mut s, json!({"op":"redo","steps":2}));
-    assert_eq!((s.history().undo, s.history().redo), (2, 2));
+    assert_eq!((s.history().undo, s.history().redo), (4, 2));
 }
 
 /// Every other way to change a live stage or what it reads: refused and
