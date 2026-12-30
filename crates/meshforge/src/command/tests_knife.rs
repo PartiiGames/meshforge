@@ -499,3 +499,50 @@ fn knife_far_from_the_origin_says_what_helps() {
     );
     assert!(e["hint"].as_str().unwrap().contains("smaller one"), "{e}");
 }
+
+/// Every cut of a shape far from the origin for its size says so, whatever
+/// else it does; near the origin none does, however large the threshold.
+#[test]
+fn knife_far_from_the_origin_always_warns() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":1}),
+    );
+    let mid = json!({"op":"knife","object":"b","points":[[-1,0.1,0],[1,0.2,0]],"direction":[0,0,-1],"through":true,"threshold":0.02});
+    let r = ok(&mut s, mid);
+    assert!(!warned(&r, "far from the scene's origin"), "{r}");
+    ok(&mut s, json!({"op":"undo"}));
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"b","target":"object","translate":[30000,0,0]}),
+    );
+    for through in [json!(true), json!(false)] {
+        let r = ok(
+            &mut s,
+            json!({"op":"knife","object":"b","points":[[29999,0.1,0],[30001,0.2,0]],"direction":[0,0,-1],"through":through}),
+        );
+        assert!(warned(&r, "move it to the origin"), "{r}");
+        ok(&mut s, json!({"op":"undo"}));
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"knife","object":"b","points":[[29999.8,0.1,0.5],[30000.2,0.2,0.5]],"ends":"extend"}),
+    );
+    assert!(warned(&r, "move it to the origin"), "{r}");
+}
+
+/// A closed line that encloses nothing is refused with what to do.
+#[test]
+fn knife_round_nothing_is_refused() {
+    let mut s = boxed();
+    let was = state(&s);
+    let e = err(
+        &mut s,
+        json!({"op":"knife","object":"b","points":[[-0.2,0.1,1],[0.2,0.1,1],[0,0.1,1]],"closed":true}),
+        "points",
+    );
+    let hint = e["hint"].as_str().unwrap();
+    assert!(hint.contains("leave out closed"), "{e}");
+    assert!(was == state(&s));
+}

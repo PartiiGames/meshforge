@@ -43,7 +43,10 @@ fn knife_error(op: &str, e: KnifeError, remedy: Option<&str>) -> CommandError {
             "points",
             format!("the way over the surface from point {i} to the next runs into an open border or a fold"),
             "points joined over the surface",
-            "add points in between, or give direction to project the line instead",
+            match remedy {
+                Some(FAR) => "the mesh is far from the scene's origin for its size, so narrow parts of it may be lost: move it nearer, cut, move it back; or give direction to project the line instead",
+                _ => "add points in between, or give direction to project the line instead",
+            },
         ),
         KnifeError::NothingInside => CommandError::invalid_with(
             "points",
@@ -165,11 +168,8 @@ impl Session {
         let before = self.objects[idx].mesh.num_faces() as u64;
         let (total, max_total) = (self.total_faces(), self.max_total_faces());
         self.run_edit(tx, op, idx, |m| {
-            let remedy = match crate::ops::knife_is_coarse(m, threshold) {
-                Some(true) => Some(FAR),
-                Some(false) => Some(WIDE),
-                None => None,
-            };
+            let coarse = crate::ops::knife_is_coarse(m, threshold);
+            let remedy = coarse.map(|x| if x.0 { FAR } else { WIDE });
             let size = m.bounding_box().map_or(0.0, |b| {
                 b.size().into_iter().fold(0.0f32, Scalar::max)
             });
@@ -192,6 +192,13 @@ impl Session {
                 });
             }
             let mut warnings = Vec::new();
+            if let Some((true, thr)) = coarse {
+                // (7.72 at the most: a cutter's outline.)
+                warnings.push(format!(
+                    "{op}: the mesh is far from the scene's origin for its size, so points of the cut can be off by up to about {:.1} % of that; move it to the origin, cut, move it back, or give a larger threshold if a rough cut will do",
+                    100.0 * 7.72 * thr / size.max(1e-30) as f64
+                ));
+            }
             if r.trimmed > 0 {
                 warnings.push(format!(
                     "{op}: {} end(s) of the line inside a face were trimmed back to its last crossing (a face cannot hold a loose edge){}",

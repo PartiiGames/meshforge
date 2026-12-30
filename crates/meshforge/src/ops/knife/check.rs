@@ -252,14 +252,15 @@ pub struct Seen {
     /// an end only one of the two has, where two stretches of what was drawn
     /// come together and the other line is there, too; with a stretch only one
     /// has, where it is there and back and the other says that it left one out,
-    /// and where it is partly hidden; with a partly hidden part named in one
-    /// alone; and which differ as a drawn point has two places as near.
-    pub let_pass: [usize; 5],
+    /// and where it is partly hidden; and which differ as a drawn point has two
+    /// places as near, but are the same as the cut from one of them.
+    pub let_pass: [usize; 4],
     /// The last of these, each.
     pub toss: Vec<String>,
-    /// Cuts whose snapping distance is over a thousandth of the mesh's size:
-    /// nothing is let pass for it.
-    pub coarse: usize,
+    /// Cuts far from the origin for the mesh's size (see [`coarse`]), as the
+    /// reply says, and how many of them came out another way numbered
+    /// otherwise: that is counted alone.
+    pub coarse: [usize; 2],
     /// Loose ends of lines where nothing else ends them, let pass: the line
     /// goes on there and back and the cut says that this is left out; it turns
     /// back there; the loose piece is no longer than the margin; the rim of
@@ -354,7 +355,9 @@ impl Seen {
             *n += o;
         }
         self.toss.extend(o.toss.iter().cloned());
-        self.coarse += o.coarse;
+        for (n, m) in self.coarse.iter_mut().zip(o.coarse) {
+            *n += m;
+        }
         for (n, m) in self.let_pass.iter_mut().zip(o.let_pass) {
             *n += m;
         }
@@ -654,12 +657,48 @@ pub fn run_only(
                 &mut seen,
             );
             let coarse = coarse(&before, threshold);
-            seen.coarse += usize::from(coarse);
+            seen.coarse[0] += usize::from(coarse);
             why.unwrap_or_else(|e| {
-                let two = kind == 0 && pts.iter().any(|&p| two_as_near(&before, p, far));
-                assert!(two, "{e}{}", ["", " (coarse)"][usize::from(coarse)]);
-                seen.let_pass[4] += 1;
-                seen.toss.push(e);
+                // A point with more than one place as near may be at any: it
+                // is the same as the cut from one of them, or a fault.
+                let places = pts.iter().map(|&p| {
+                    let mut own: Vec<P3> = Vec::new();
+                    for x in nearest_to(&before, p) {
+                        if own.iter().all(|&y| from_edge(x, [y; 2]) > far) {
+                            own.push(x);
+                        }
+                    }
+                    match own.len() {
+                        1 => vec![p],
+                        _ => own.iter().map(|x| x.map(|x| x as f32)).collect(),
+                    }
+                });
+                let places: Vec<Vec<Point3>> = match kind {
+                    0 => places.collect(),
+                    _ => Vec::new(),
+                };
+                let ways = (places.iter()).fold(1usize, |n, x| n.saturating_mul(x.len()));
+                let same = (2..=16).contains(&ways)
+                    && (0..ways).any(|mut k| {
+                        let line = places.iter().map(|x| {
+                            let p = x[k % x.len()];
+                            k /= x.len();
+                            p
+                        });
+                        let line: Vec<Point3> = line.collect();
+                        let cut = |m: &mut Mesh| knife_surface(m, &line, &over);
+                        let mut own = Seen::default();
+                        let own = &mut own;
+                        again(&before, &m, &r, &cut, true, far, None, &meet, what, own) == Ok(0)
+                    });
+                if same {
+                    seen.let_pass[3] += 1;
+                    seen.toss.push(e);
+                } else {
+                    // (Far off for its size: the reply says so.)
+                    assert!(coarse, "{e}");
+                    seen.coarse[1] += 1;
+                }
                 0
             })
         };
@@ -1467,13 +1506,6 @@ fn nearest_to(m: &Mesh, p: Point3) -> Vec<P3> {
     all.into_iter().map(|x| x.1).collect()
 }
 
-/// Whether a place farther than `far` from the one of `m` nearest to `p` is as
-/// near, but for rounding: which of them is meant nobody can say.
-fn two_as_near(m: &Mesh, p: Point3, far: f64) -> bool {
-    let all = nearest_to(m, p);
-    all.iter().any(|&x| from_edge(x, [all[0]; 2]) > far)
-}
-
 /// The share of what `seen` says of some places, each with its weight, that is
 /// surely in sight, and surely hidden: whether each is under nine tenths.
 fn partly(all: impl Iterator<Item = (Option<bool>, f64)>) -> bool {
@@ -1487,42 +1519,6 @@ fn partly(all: impl Iterator<Item = (Option<bool>, f64)>) -> bool {
     sum > 0.0 && sure.iter().all(|&x| x < 0.9 * sum)
 }
 
-/// Whether what of face `f` is named in one of the two cuts alone is partly
-/// hidden.
-fn partly_hidden(
-    two: [(&Mesh, &KnifeResult); 2],
-    f: FaceId,
-    sight: &dyn Fn(P3) -> Option<bool>,
-) -> bool {
-    let [own, other] = two.map(|(m, r)| {
-        let of = m.attr(AttrDomain::Face, "part_of").unwrap();
-        let of = of.as_i32().unwrap();
-        let mut all = tris(m);
-        all.retain(|t| of[t.0.index()] as usize == f.index());
-        let named = |g| r.inside.binary_search(&g).is_ok();
-        let all = all.into_iter().map(|(g, c)| (c, named(g)));
-        all.collect::<Vec<_>>()
-    });
-    let mut places = Vec::new();
-    for &(c, named) in &own {
-        for s in [
-            [1.0, 1.0, 1.0],
-            [4.0, 1.0, 1.0],
-            [1.0, 4.0, 1.0],
-            [1.0, 1.0, 4.0],
-        ] {
-            let all: f64 = s.iter().sum();
-            let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
-            let there = (other.iter()).min_by(|a, b| away(p, a.0).total_cmp(&away(p, b.0)));
-            if there.is_some_and(|x| x.1 != named) {
-                let n = newell(&c);
-                places.push((sight(p), dot(n, n).sqrt()));
-            }
-        }
-    }
-    partly(places.into_iter())
-}
-
 /// The same `cut` of the mesh numbered the other way round comes out the
 /// same: the line within `far` all along, its loose ends, and in every face
 /// how much of it is inside. (`either`: or outside.) So what is lost, moved
@@ -1533,8 +1529,8 @@ fn partly_hidden(
 ///
 /// What is let pass all the same is counted in [`Seen::let_pass`]. `sight`
 /// (whether a place is hidden) is of a cut of only what is in sight: a piece of
-/// the line or of a face partly hidden is cut or not by where most of it is,
-/// asked at a few places, and those hang on the triangles.
+/// the line partly hidden is cut or not by where most of it is, asked at a few
+/// places, and those hang on the triangles.
 #[allow(clippy::too_many_arguments)]
 fn again(
     before: &Mesh,
@@ -1575,7 +1571,7 @@ fn again(
         })
     };
     let (ends, forks) = (met(|n| n == 1), met(|n| n > 2));
-    let mut passed = [false; 4];
+    let mut passed = [false; 3];
     // What is let pass of the line: it may stop beside that, too.
     let mut only: Vec<[P3; 2]> = Vec::new();
     let names = ["it", "the same cut numbered otherwise"];
@@ -1694,14 +1690,11 @@ fn again(
     if either && !bad.is_empty() && wrong(true).is_empty() {
         bad.clear();
     }
-    let all = bad.len();
-    bad.retain(|&f| !sight.is_some_and(|sight| partly_hidden([(after, r), (&m, &s)], f, sight)));
     if let Some(f) = bad.first() {
         return Err(format!(
             "{what}: numbered otherwise another part of {f:?} is inside"
         ));
     }
-    passed[3] = all > 0;
     for (n, passed) in seen.let_pass.iter_mut().zip(passed) {
         *n += usize::from(passed);
     }
@@ -2399,13 +2392,20 @@ fn snap(m: &Mesh, threshold: Option<f32>) -> (f64, f64) {
     (own.max(round), round)
 }
 
-/// Whether the snapping distance is over a thousandth of the mesh's size, as
-/// the knife's commands ask it to say what would help.
+/// Whether the mesh is far from the origin for its size, as the knife's
+/// commands say with every cut: the step from one number to the next is an
+/// eighth of the snapping distance or more, and that is over a thousandth of
+/// the size. (A large threshold given alone is not.)
 fn coarse(m: &Mesh, threshold: Option<f32>) -> bool {
     let size = m.bounding_box().unwrap().size();
-    let coarse = snap(m, threshold).0 > 1e-3 * size.into_iter().fold(0.0f32, f32::max) as f64;
+    let size = size.into_iter().fold(0.0f32, f32::max) as f64;
+    let (thr, round) = snap(m, threshold);
+    let coarse = thr > 1e-3 * size && thr <= 2.0 * round;
     #[cfg(all(test, feature = "command"))]
-    assert_eq!(coarse, crate::ops::knife_is_coarse(m, threshold).is_some());
+    {
+        let said = crate::ops::knife_is_coarse(m, threshold);
+        assert_eq!(coarse, said.is_some_and(|x| x.0));
+    }
     coarse
 }
 

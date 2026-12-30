@@ -312,15 +312,16 @@ fn rounding(b: &crate::math::Aabb) -> f64 {
     far * f32::EPSILON as f64
 }
 
-/// Why a cut of `mesh` can come out coarse, if its snapping distance is over
-/// a thousandth of its size: true for the rounding of its coordinates, false
-/// for the threshold given.
+/// Why a cut of `mesh` can come out coarse, if its snapping distance (the
+/// second number) is over a thousandth of its size: true for the rounding of
+/// its coordinates, a step of which is an eighth of that or more (a quarter is
+/// the most there is), false for the threshold given.
 #[cfg(feature = "command")]
-pub(crate) fn knife_is_coarse(mesh: &Mesh, given: Option<Scalar>) -> Option<bool> {
+pub(crate) fn knife_is_coarse(mesh: &Mesh, given: Option<Scalar>) -> Option<(bool, f64)> {
     let thr = threshold(mesh, given).ok()?;
     let b = mesh.bounding_box()?;
     let size = (0..3).fold(0.0f64, |s, k| s.max((b.max[k] - b.min[k]) as f64));
-    (thr > 1e-3 * size).then(|| thr <= 4.0 * rounding(&b))
+    (thr > 1e-3 * size).then(|| (thr <= 8.0 * rounding(&b), thr))
 }
 
 fn check_points(points: &[Point3], closed: bool) -> Result<(), KnifeError> {

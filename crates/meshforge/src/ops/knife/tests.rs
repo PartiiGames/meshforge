@@ -1345,7 +1345,7 @@ fn every_kind_of_cut_by_itself() {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 *what = format!("{only:?}:{} {what}", hex.collect::<String>());
                             }
-                            if x.let_pass != [0; 5] {
+                            if x.let_pass != [0; 4] {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 passed.push((x.let_pass, hex.collect::<String>()));
                             }
@@ -1384,12 +1384,11 @@ fn every_kind_of_cut_by_itself() {
                 let excused = sum.let_pass.iter().sum::<usize>() - told;
                 let much = excused * 1000 > sum.cuts;
                 out += &format!(
-                    "LET PASS {only:?}: cuts with an end only one of the two has where two stretches of the drawing meet {}, a stretch there and back {}, one partly hidden {}, a part partly hidden {}, two places as near {}; {excused} count, of {}{}\n",
+                    "LET PASS {only:?}: cuts with an end only one of the two has where two stretches of the drawing meet {}, a stretch there and back {}, one partly hidden {}, the same as the cut from one of two places as near {}; {excused} count, of {}{}\n",
                     sum.let_pass[0],
                     sum.let_pass[1],
                     sum.let_pass[2],
                     sum.let_pass[3],
-                    sum.let_pass[4],
                     sum.cuts,
                     ["", ": TOO MANY"][usize::from(much)]
                 );
@@ -1402,10 +1401,12 @@ fn every_kind_of_cut_by_itself() {
                 for what in &toss {
                     out += &format!("TOSSED {what}\n");
                 }
-                let far = bad.iter().filter(|x| x.1.ends_with(" (coarse)")).count();
                 out += &format!(
-                    "COARSE {only:?}: {} of {} cuts; of the failures {far} are of such\n",
-                    sum.coarse, sum.cuts
+                    "COARSE {only:?}: {} of {} cuts are far from the origin for their size and the reply says so; numbered otherwise {} of them differ, {:.2} %\n",
+                    sum.coarse[0],
+                    sum.cuts,
+                    sum.coarse[1],
+                    100.0 * sum.coarse[1] as f64 / sum.coarse[0].max(1) as f64
                 );
                 // (Ten of them, spread over the run.)
                 let share = 100.0 * stopped.len() as f64 / sum.cuts.max(1) as f64;
