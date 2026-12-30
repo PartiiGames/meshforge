@@ -511,6 +511,7 @@ pub fn run_only(
         let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
         assert!(f == most, "{what}: {f} faces, {most} predicted");
         seen.surface += usize::from(kind == 0);
+        named(&before, &m, &r.cut_edges, &what);
         let mut along = vec![false; m.halfedge_slots() / 2];
         for e in &r.cut_edges {
             along[e.index()] = true;
@@ -1053,10 +1054,35 @@ fn joined(
     if !how.closed {
         let mut n = vec![0; after.vertex_slots()];
         along.iter().flat_map(two).for_each(|v| n[v] += 1);
+        let loose = n.iter().filter(|&&n| n == 1).count();
+        assert!(loose <= 2, "{what}: the line has {loose} ends");
         for v in (0..n.len()).filter(|&v| n[v] == 1) {
             let q = after.position(VertId::new(v as u32)).map(|x| x as f64);
             let ok = (tris.iter()).any(|t| goals.contains(&t.0) && away(q, t.1) <= 5.72 * thr);
             assert!(ok, "{what}: the line stops at {q:?}");
+        }
+    }
+}
+
+/// Every edge named is there and named once, and a new one has another part
+/// of the face on each side.
+fn named(before: &Mesh, after: &Mesh, along: &[EdgeId], what: &str) {
+    let of = after.attr(AttrDomain::Face, "part_of").unwrap();
+    let of = of.as_i32().unwrap();
+    for (k, e) in along.iter().enumerate() {
+        assert!(k == 0 || along[k - 1] < *e, "{what}: {e:?} is named twice");
+        let there =
+            e.index() * 2 < after.halfedge_slots() && after.is_halfedge_alive(e.halfedge(0));
+        assert!(there, "{what}: {e:?} is named and not there");
+        let two = [0, 1].map(|k| after.face(e.halfedge(k)));
+        if two[0] == two[1] {
+            // (Only an edge the old face had on both sides itself.)
+            let f = two[0].expect("a face beside it");
+            let vs: Vec<VertId> = before
+                .face_vertices(FaceId::new(of[f.index()] as u32))
+                .collect();
+            let twice = (1..vs.len()).any(|i| vs[..i].contains(&vs[i]));
+            assert!(twice, "{what}: {e:?} has {f:?} on both sides");
         }
     }
 }

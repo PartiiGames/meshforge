@@ -1484,6 +1484,13 @@ fn spoil(
             }
             Some(narrow)
         }
+        "name" => {
+            if r.cut_edges.is_empty() {
+                return None;
+            }
+            r.cut_edges.remove(k % r.cut_edges.len());
+            Some(false)
+        }
         "join" => {
             let on = |e: &&EdgeId| {
                 let [a, b] = [0, 1].map(|k| m.face(e.halfedge(k)));
@@ -1590,6 +1597,58 @@ fn the_check_finds_faults() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// How a cut hangs together: faces, pieces of the line, their loose ends and
+/// how many ways round they have.
+fn shape(m: &Mesh, r: &KnifeResult) -> [usize; 4] {
+    let mut up: Vec<usize> = (0..m.vertex_slots()).collect();
+    let mut ways = vec![0; m.vertex_slots()];
+    let (mut pieces, mut round) = (0, 0);
+    for e in &r.cut_edges {
+        let mut two = [0, 1].map(|k| m.from_vertex(e.halfedge(k)).index());
+        for v in &mut two {
+            pieces += usize::from(ways[*v] == 0);
+            ways[*v] += 1;
+            while up[*v] != *v {
+                *v = up[*v];
+            }
+        }
+        match two[0] == two[1] {
+            true => round += 1,
+            false => pieces -= 1,
+        }
+        up[two[0]] = two[1];
+    }
+    let loose = ways.iter().filter(|&&n| n == 1).count();
+    [m.num_faces(), pieces, loose, round]
+}
+
+/// All of the cuts of the input in `KNIFE_SHOW`: the mesh before each, the
+/// line, and what was cut.
+#[test]
+fn show_a_cut() {
+    let Ok(hex) = std::env::var("KNIFE_SHOW") else {
+        return;
+    };
+    let run = || {
+        check::run_with(&unhex(&hex), &mut |x, m, r| {
+            println!("SHOW thr {} kind {} closed {}", x.thr, x.kind, x.closed);
+            for (name, m) in [("before", x.mesh), ("after", &*m)] {
+                for f in m.faces() {
+                    let c: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
+                    println!("SHOW {name} {f:?} {c:?}");
+                }
+            }
+            for (e, p) in r.cut_edges.iter().zip(check::places(m, &r.cut_edges)) {
+                println!("SHOW cut {e:?} {p:?}");
+            }
+        })
+    };
+    match std::panic::catch_unwind(run) {
+        Ok(x) => println!("SHOW lost {:?}", x.lost),
+        Err(e) => println!("SHOW stops: {}", said(e)),
+    }
+}
+
 fn find_faults(only: check::Kind) -> Vec<String> {
     use std::collections::BTreeMap;
     use std::fmt::Write;
@@ -1603,12 +1662,16 @@ fn find_faults(only: check::Kind) -> Vec<String> {
     let good: Vec<u64> = (0..rounds).filter(|&k| clean(k)).collect();
     let mut out = format!("SPOIL {only:?}: {} of {rounds} inputs\n", good.len());
     let mut bad = Vec::new();
-    for kind in ["swap", "piece", "edge", "join", "turn", "uv", "shift"] {
+    for kind in [
+        "swap", "piece", "edge", "join", "turn", "uv", "shift", "name",
+    ] {
         // What finds them; faults found and not, for each kind of cut.
         let mut by = BTreeMap::<String, usize>::new();
         let mut count = BTreeMap::<String, [usize; 2]>::new();
         // (Of ordinary cuts, in parts with room.)
         let (mut made, mut missed, mut never) = (0, 0, 0);
+        // The same without the class of faults near the line.
+        let mut all = [0; 2];
         for &round in &good {
             let data = input(round);
             let k = round as usize * 7919 + 13;
@@ -1622,7 +1685,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     ["", "narrow: "][usize::from(narrow)]
                 )
             };
-            let (mut at, mut gap) = (None, None);
+            let (mut at, mut gap, mut near) = (None, None, false);
             let mut part = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
@@ -1648,10 +1711,10 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                             let [a, b] = two.map(|(m, r)| check::places(m, &r.cut_edges));
                             let by = check::away_from(&a, &b).max(check::away_from(&b, &a));
                             gap = Some(by / x.3);
-                            at = Some(match by <= 7.72 * x.3 {
-                                true => format!("narrow: {}", x.1),
-                                false => x.1.clone(),
-                            });
+                            // A gap, a loose end or two parts in one are
+                            // none however short what is gone was.
+                            near = by <= 7.72 * x.3 && shape(&x.0, &x.2) == shape(m, r);
+                            at = Some(x.1.clone());
                         }
                         cut += 1;
                         if same {
@@ -1669,7 +1732,14 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     cut += 1;
                     if at.is_none() {
                         let had = r.inside.clone();
-                        at = spoil(kind, k, x, m, r).map(|narrow| name(x, narrow));
+                        near = false;
+                        at = spoil(kind, k, x, m, r).map(|narrow| match kind {
+                            "shift" => {
+                                near = narrow;
+                                name(x, false)
+                            }
+                            _ => name(x, narrow),
+                        });
                         let new = r.inside.iter().find(|f| !had.contains(f));
                         part =
                             (had.iter().find(|f| !r.inside.contains(f)).or(new)).map(|&f| (cut, f));
@@ -1683,9 +1753,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             };
             // A part all of it near the line has no side to ask for.
             if let (Ok(x), Some(f)) = (&result, part) {
-                if x.unasked.contains(&(f.0, f.1, 3)) {
-                    at = at.map(|at| format!("narrow: {at}"));
-                }
+                near |= x.unasked.contains(&(f.0, f.1, 3));
             }
             let why = match result {
                 Err(e) => Some(said(e)),
@@ -1694,6 +1762,14 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             let Some(at) = at else {
                 assert!(why.is_none(), "without a fault: {why:?}");
                 continue;
+            };
+            if !at.contains(':') {
+                all[0] += 1;
+                all[1] += usize::from(why.is_none());
+            }
+            let at = match near {
+                true => format!("near the line: {at}"),
+                false => at,
             };
             count.entry(at.clone()).or_default()[usize::from(why.is_none())] += 1;
             made += usize::from(!at.contains(':'));
@@ -1723,14 +1799,16 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         }
         writeln!(
             out,
-            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}"
+            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}; before the class near the line {} of {}",
+            all[1], all[0]
         )
         .unwrap();
         let ships = matches!(only, check::Kind::Through | check::Kind::Surface);
         // (A side taken for the other or a piece of the line lost, on a
         // closed mesh, may not be missed at all.)
         let never = ["swap", "piece"].contains(&kind) && never > 0;
-        if ships && (missed * 100 > made || never) {
+        // (An edge left out of the reply alone: only counted yet.)
+        if ships && kind != "name" && (missed * 100 > made || never) {
             bad.push(format!("{only:?} {kind}: {missed} missed of {made}"));
         }
     }
@@ -1795,6 +1873,42 @@ fn hidden_pieces_leave_no_points() {
         assert!(ways[v.index()] > 2, "{:?}", m.position(v));
     }
     assert!(!r.inside.is_empty());
+}
+
+/// A hidden piece crosses an edge of the mesh that the line runs along: its
+/// point there goes, and the edge is still named, as far as the line goes.
+#[test]
+fn an_edge_along_the_line_stays_named() {
+    let mut roofs = [Mesh::grid(1, 1, 3.0, 0.9), Mesh::grid(1, 1, 3.0, 0.9)];
+    for (roof, y) in roofs.iter_mut().zip([-0.55, 0.55]) {
+        for p in roof.positions_mut() {
+            *p = [p[0], p[1] + y, 1.0];
+        }
+    }
+    let [a, b] = &roofs;
+    let mut m = crate::ops::join_meshes(&[&grid(4), a, b]).unwrap();
+    let line = [
+        [-0.75, 0.0, 2.0],
+        [0.75, 0.0, 2.0],
+        [0.75, -0.8, 2.0],
+        [0.2, -0.8, 2.0],
+        [0.2, 0.8, 2.0],
+        [-0.75, 0.8, 2.0],
+    ];
+    let r = knife_project(&mut m, &line, &DOWN).unwrap();
+    m.validate().unwrap();
+    let floor = check::places(&m, &r.cut_edges);
+    let mut floor: Vec<[f64; 2]> = (floor.iter())
+        .filter(|e| e[0][2] == 0.0)
+        .map(|[a, b]| {
+            assert!(a[1] == 0.0 && b[1] == 0.0, "{a:?} {b:?}");
+            [a[0].min(b[0]), a[0].max(b[0])]
+        })
+        .collect();
+    floor.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(floor, [[-0.75, -0.5], [-0.5, 0.0], [0.0, 0.5], [0.5, 0.75]]);
+    let new = (r.new_vertices.iter()).filter(|&&v| m.position(v)[2] == 0.0);
+    assert_eq!(new.count(), 2);
 }
 
 /// Along an axis half the faces of a box are seen edge-on: that alone leaves

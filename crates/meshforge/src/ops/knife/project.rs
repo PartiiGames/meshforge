@@ -213,13 +213,6 @@ impl Outline {
         }
     }
 
-    /// The outline of a polygon.
-    pub(super) fn of_polygon(poly: &[P2]) -> Outline {
-        let n = poly.len() as u32;
-        let segs = (0..n).map(|i| (i, (i + 1) % n)).collect();
-        Outline::new(poly.to_vec(), segs, true, 0.0)
-    }
-
     /// Entries in one row of the grid on average: what an inside test costs.
     pub(super) fn row_len(&self) -> u64 {
         (self.ids.len() / self.cells.g + 1) as u64

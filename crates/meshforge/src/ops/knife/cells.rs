@@ -428,6 +428,9 @@ fn leave_out(splits: &mut Vec<Split>, faces: &mut [(Fan, Parts)], old: u32) {
             at[(v - old) as usize].push((f, x));
         }
     }
+    let lines =
+        |faces: &[(Fan, Parts)]| -> Vec<f64> { faces.iter().map(|x| x.1.net.on_edges()).collect() };
+    let had = cfg!(debug_assertions).then(|| lines(faces));
     // What stays gets the ids in the order it had.
     let (mut ids, mut id) = (Vec::with_capacity(new), old);
     for at in &at {
@@ -448,6 +451,13 @@ fn leave_out(splits: &mut Vec<Split>, faces: &mut [(Fan, Parts)], old: u32) {
     };
     splits.iter_mut().for_each(|s| to(&mut s.vert));
     splits.retain(|s| s.vert != NONE);
+    if let Some(had) = had {
+        // The line runs as far along every face's edges as before.
+        for ((_, parts), (had, has)) in faces.iter().zip(had.iter().zip(lines(faces))) {
+            let play = parts.net.thr * (1 + parts.net.ring.len()) as f64;
+            assert!((had - has).abs() <= play, "of {had} along edges {has} left");
+        }
+    }
     for (_, parts) in faces {
         let net = &mut parts.net;
         net.verts.iter_mut().for_each(to);
@@ -1114,6 +1124,16 @@ impl Net {
         c
     }
 
+    /// How long the line is along the edges of the face.
+    fn on_edges(&self) -> f64 {
+        let p = |x: u32| self.nodes[x as usize].p;
+        (0..self.from.len() as u32)
+            .filter(|&d| self.twin[d as usize] == NONE && !self.dead[d as usize])
+            .filter(|&d| self.line[d as usize])
+            .map(|d| vlen(vsub(p(self.to(d)), p(self.from[d as usize]))))
+            .sum()
+    }
+
     /// If node `x` on an edge is where nothing happens in this face, and the
     /// nodes beside it are not joined otherwise: the edge's dart from there.
     fn spare(&self, x: u32) -> Option<u32> {
@@ -1688,8 +1708,10 @@ impl Parts {
         let ring = |d: u32| net.twin[d as usize] == NONE;
         let on = |d: u32| net.line[d as usize];
         let stays = |d: &u32| !net.dead[*d as usize];
+        let had = res.cut_edges.len();
         for d in (0..net.from.len() as u32).filter(|&d| stays(&d) && ring(d) && on(d)) {
             let e = EdgeId(of[net.from[d as usize] as usize] >> 1);
+            debug_assert!(of[net.from[d as usize] as usize] != NONE, "no such edge");
             res.cut_edges.push(e);
             if net.run[d as usize].odd {
                 odd.push(e);
@@ -1812,6 +1834,36 @@ impl Parts {
                     break;
                 }
             }
+        }
+        if cfg!(debug_assertions) {
+            // Named is every edge between two parts but those that only keep
+            // holes out, and no other; of the old ones those along the line.
+            let named: FxHashMap<u32, ()> =
+                (res.cut_edges[had..].iter()).map(|e| (e.0, ())).collect();
+            let mut keeps: FxHashMap<u32, ()> = FxHashMap::default();
+            for d in (0..net.from.len() as u32).filter(|d| stays(d) && !ring(*d) && !on(*d)) {
+                keeps.insert(he[d as usize] >> 1, ());
+            }
+            for (d, g, _) in mid.iter().filter(|x| !on(x.0)) {
+                keeps.insert(he[*d as usize] >> 1, ());
+                keeps.insert(*g >> 1, ());
+            }
+            let old: FxHashMap<u32, ()> = hs.iter().map(|h| (h >> 1, ())).collect();
+            let mut met = FxHashMap::default();
+            for &f in &parts {
+                for h in mesh.face_halfedges(FaceId(f)) {
+                    let (e, over) = (h.0 >> 1, mesh.he[(h.0 ^ 1) as usize].face);
+                    if named.contains_key(&e) {
+                        met.insert(e, ());
+                    }
+                    if !old.contains_key(&e) {
+                        assert!(over != f && parts.contains(&over), "edge {e} parts nothing");
+                        let two = [&named, &keeps].map(|x| x.contains_key(&e));
+                        assert!(two[0] != two[1], "edge {e} between parts: {two:?}");
+                    }
+                }
+            }
+            assert!(met.len() == named.len(), "an edge named is not there");
         }
         if let Some(old) = bent {
             let mut tris = Vec::new();

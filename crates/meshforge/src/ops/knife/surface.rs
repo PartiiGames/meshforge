@@ -1,7 +1,7 @@
 //! Lines over the surface: from point to point, triangle by triangle.
 
 use super::cells::Cut;
-use super::fan::{pos64, unit, vcross, vdot, vlen, vnear, vsub, At, Bit, Fan, Run, N, V};
+use super::fan::{unit, vcross, vdot, vlen, vnear, vsub, At, Bit, Fan, Run, N, V};
 use super::{KnifeError, Work, MAX_KNIFE_PIECES};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
