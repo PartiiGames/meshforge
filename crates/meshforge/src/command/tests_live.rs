@@ -14,23 +14,51 @@ use std::collections::BTreeMap;
 /// What went wrong: a short kind, and the details.
 type Fault = (&'static str, String);
 
-struct Rng(u64);
+/// Random numbers, and what one sequence is made of.
+struct Rng {
+    state: u64,
+    /// Kinds of modifiers and commands this sequence uses, about half of
+    /// all: a fault that needs a few of them together shows up far more
+    /// often than when every sequence has a little of everything.
+    modifiers: Vec<usize>,
+    commands: Vec<usize>,
+}
 
 impl Rng {
     fn new(seed: u64) -> Self {
         // SplitMix64, so that neighbouring seeds share nothing.
         let mut z = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        Rng((z ^ (z >> 27)) | 1)
+        let mut r = Rng {
+            state: (z ^ (z >> 27)) | 1,
+            modifiers: Vec::new(),
+            commands: Vec::new(),
+        };
+        while r.modifiers.is_empty() {
+            r.modifiers = (0..16).filter(|_| r.below(2) == 0).collect();
+        }
+        // Stacks and limits change in every sequence.
+        r.commands = (0..32)
+            .filter(|k| [0, 4, 5, 28].contains(k) || r.below(2) == 0)
+            .collect();
+        r
     }
     fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        ((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n as u64) as usize
+        self.state ^= self.state >> 12;
+        self.state ^= self.state << 25;
+        self.state ^= self.state >> 27;
+        ((self.state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n as u64) as usize
     }
     fn of<T: Clone>(&mut self, all: &[T]) -> T {
         all[self.below(all.len())].clone()
+    }
+
+    /// A name for a new object: one of four that is not taken, if any.
+    fn free(&mut self, taken: &[String]) -> &'static str {
+        let mut names = vec!["a", "b", "c", "d"];
+        names.retain(|n| !taken.iter().any(|t| t == n));
+        names.push("a");
+        self.of(&names)
     }
 
     fn path(&mut self) -> Value {
@@ -39,7 +67,8 @@ impl Rng {
 
     fn modifier(&mut self) -> Value {
         let other = self.of(&["a", "b", "c", "d"]);
-        match self.below(16) {
+        let kinds = self.modifiers.clone();
+        match self.of(&kinds) {
             0..=2 => json!({"type":"remesh","voxel_size":self.of(&[0.05, 0.1, 0.25])}),
             3 => {
                 json!({"type":"skin","points":[[0,0,0],[self.of(&[0.5, 1.0, 3.0]),0,0]],"radius":0.3})
@@ -65,7 +94,7 @@ impl Rng {
         let mut on: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
         on.retain(|n| n != "p");
         if on.len() < 2 || (on.len() < 4 && self.below(12) == 0) {
-            let new = self.of(&["a", "b", "c", "d"]);
+            let new = self.free(&on);
             return match self.below(3) {
                 0 => json!({"op":"create_primitive","kind":"cube","name":new,"size":0.4}),
                 n => json!({"op":"create_primitive","kind":"uv_sphere","name":new,"radius":0.3,
@@ -77,7 +106,8 @@ impl Rng {
         // Now and then one past the end.
         let past = self.below(8) == 0 || stack == 0;
         let i = self.below(stack + usize::from(past));
-        match self.below(32) {
+        let kinds = self.commands.clone();
+        match self.of(&kinds) {
             0..=3 => {
                 json!({"op":"add_modifier","object":o,"index":self.below(stack + 1),"modifier":self.modifier()})
             }
@@ -98,9 +128,9 @@ impl Rng {
             21 => match self.below(3) {
                 0 => json!({"op":"delete_object","object":o}),
                 1 => {
-                    json!({"op":"duplicate","object":o,"name":self.of(&["a", "b", "c", "d"]),"linked":self.below(3) == 0})
+                    json!({"op":"duplicate","object":o,"name":self.free(&on),"linked":self.below(3) == 0})
                 }
-                _ => json!({"op":"rename_object","object":o,"name":self.of(&["a", "b", "c", "d"])}),
+                _ => json!({"op":"rename_object","object":o,"name":self.free(&on)}),
             },
             22..=24 => json!({"op":"undo","steps":1 + self.below(3)}),
             25 => json!({"op":"redo","steps":1 + self.below(3)}),
@@ -432,11 +462,8 @@ fn random_sequences_keep_live_stages_in_their_limits() {
             "invalid_argument result",
         ];
         for e in least {
-            assert!(
-                refusals.get(e).is_some_and(|&n| n > 20),
-                "{e}: {refusals:?}"
-            );
+            assert!(refusals.get(e).is_some_and(|&n| n > 5), "{e}: {refusals:?}");
         }
-        assert!(good > 3000, "{good}");
+        assert!(good > 2000, "{good}");
     }
 }
