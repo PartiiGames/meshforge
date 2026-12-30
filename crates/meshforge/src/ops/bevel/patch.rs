@@ -62,19 +62,19 @@ pub(super) struct Patch {
     pub(super) cap: bool,
 }
 
-/// Faces a patch with `n` sides and `seg` segments creates.
-#[cfg(test)]
+/// Faces a patch with `n` sides and `seg` segments creates (at most: one
+/// with a single side can be one polygon).
+#[cfg(any(test, all(feature = "command", feature = "modifiers")))]
 pub(crate) fn patch_faces(n: usize, seg: usize) -> usize {
     match n {
         0 => 0,
-        1 => seg,
-        2 => seg,
+        1 | 2 => seg,
         _ => {
             let m = seg / 2;
             if seg % 2 == 0 {
-                n * m * m
+                n.saturating_mul(m * m)
             } else {
-                n * m * (m + 1) + 1
+                n.saturating_mul(m * (m + 1)).saturating_add(1)
             }
         }
     }

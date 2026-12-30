@@ -102,7 +102,8 @@ For game code written against rc.1, the short upgrade guide is
   separated. Modifiers that read no other object are built up to a bound on
   the memory and their real faces counted, where an estimate from the mesh
   decided before: too low for a `bevel` by angle after `solidify`, and so high
-  for a plain `bevel` that stacks were refused that fit. `total_faces` gives
+  for a plain `bevel` that stacks were refused that fit. The same for one entry
+  baked with `apply_modifier`. `total_faces` gives
   the real count for them too. Session files of 0.7.1 and older open as they
   were, and what they hold counts as before until it is changed; a program
   that runs its own list of such commands needs `Session::set_replay_070`.

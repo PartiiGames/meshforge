@@ -3811,6 +3811,7 @@ impl Session {
                 if !all {
                     self.check_modifier_index("index", idx, index)?;
                 }
+                let one = if all { None } else { self.one_entry(op, idx, index)? };
                 let mut stack = self.objects[idx].modifiers.clone();
                 let mut warnings = Vec::new();
                 let mut renumbered = false;
@@ -3831,9 +3832,16 @@ impl Session {
                             "modifier {index} was applied on its own; the {index} modifier(s) before it are not baked in"
                         ));
                     }
-                    let out = stack
-                        .apply_entry(&mut o.mesh, index)
-                        .map_err(|e| edit_ops::failed("apply_modifier", e))?;
+                    let out = match one {
+                        Some((m, out)) => {
+                            o.mesh = m;
+                            stack.entries_mut().remove(index);
+                            out
+                        }
+                        None => stack
+                            .apply_entry(&mut o.mesh, index)
+                            .map_err(|e| edit_ops::failed("apply_modifier", e))?,
+                    };
                     renumbered |= out.renumbered;
                     warnings.extend(out.warnings);
                 }

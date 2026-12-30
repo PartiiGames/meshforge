@@ -57,8 +57,6 @@ pub use lattice::{
 pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
 };
-#[cfg(all(test, feature = "command"))]
-pub(crate) use stack::foreseen;
 pub use stack::{
     array_options, is_limit_refusal, mesh_content_hash, predict_boolean_faces, ArrayExtra, AxisArg,
     BooleanModifierMode, Evaluation, EvaluationView, ModAxis, Modifier, ModifierEntry, ModifierKind,

@@ -135,6 +135,9 @@ impl Prediction {
     }
 }
 
+/// What to do about one that was refused for its own arguments.
+const LOWER: &str = "lower the modifier's segments/count/levels, or disable it";
+
 /// What to do about a modifier stack that got too large, best first.
 const LESS: &str = "use fewer array copies, then fewer levels or segments in its modifiers, or take them off with remove_modifier (apply_modifier keeps the faces but stops the next edits from multiplying them)";
 
@@ -176,9 +179,11 @@ fn before(tx: &[Saved]) -> Vec<(&str, Before<'_>)> {
 }
 
 /// How large a stage may be predicted to get, from its real input, when the
-/// stack is to end at `limit` faces or less. Predictions can be up to twice
-/// too high, and a stage that merges can follow; the 4 million (about 0.6 GB)
-/// keep what is built for nothing within bounds where `limit` is large.
+/// stack is to end at `limit` faces or less: a stage is foreseen at least as
+/// large as it gets, some larger (`no_stage_makes_more_than_foreseen` in
+/// `tests_bases.rs` prints by how much), and a stage that merges can follow.
+/// The 4 million (about 0.6 GB) keep what is built for nothing within bounds
+/// where `limit` is large.
 fn build_cap(limit: u64) -> u64 {
     limit.saturating_mul(4).min(limit.saturating_add(4_000_000))
 }
@@ -1402,7 +1407,7 @@ impl Session {
         let f = stack_faces(m, stack, &|with| self.operand_now(bound, with, find(with)));
         let mut p = Prediction::grow(m, f)
             .field("modifier")
-            .hint("lower the modifier's segments/count/levels, or disable it");
+            .hint(LOWER);
         p.unlimited = Self::is_unlimited(stack);
         p
     }
@@ -1569,6 +1574,33 @@ impl Session {
         // (One is left when the last stage that needed it just went.)
         o.modifiers.set_face_limit(None);
         o.modifiers.faces_within(Self::state_stamp(o), &o.mesh, cap)
+    }
+
+    /// The mesh of object `idx` with entry `index` of its stack alone applied,
+    /// for `apply_modifier`, refused by the faces it really has. `None`: the
+    /// entry's stages have a limit or an old log runs, and
+    /// [`Session::check_budget`] has checked the estimate.
+    pub(super) fn one_entry(
+        &self,
+        op: &str,
+        idx: usize,
+        index: usize,
+    ) -> Result<Option<(Mesh, crate::modifiers::ModifierOutput)>, CommandError> {
+        let o = &self.objects[idx];
+        let one = o.modifiers.entries().get(index..index + 1).unwrap_or_default();
+        if self.as_070() || !Self::is_unlimited(one) {
+            return Ok(None);
+        }
+        let cap = build_cap(self.max_faces().max(o.mesh.num_faces() as u64));
+        let made = o
+            .modifiers
+            .entry_within(&o.mesh, index, cap)
+            .map_err(|e| super::edit_ops::failed("apply_modifier", e))?;
+        let n = made.as_ref().map_or_else(|&n| n, |(m, _)| m.num_faces() as u64);
+        let p = Prediction::grow(&o.mesh, n).field("modifier").hint(LOWER);
+        self.check_prediction(op, p, self.object_total_faces(o))?;
+        // (Over the cap is over the limit and more than there was.)
+        Ok(made.ok())
     }
 
     /// Whether `o` has an unlimited stack of more than `max_faces`.
@@ -1881,10 +1913,13 @@ impl Session {
                 {
                     return Ok(())
                 }
+                // One alone: counted where it is built ([`Session::one_entry`]).
+                Command::ApplyModifier { all: false, .. } if p.unlimited => return Ok(()),
                 // What it bakes is built anyway.
                 Command::ApplyModifier { object, all: true, .. } if p.unlimited => {
                     if let Some(o) = self.object(object) {
-                        let (Ok(n) | Err(n)) = Self::build(o, build_cap(self.max_faces()));
+                        let cap = build_cap(self.max_faces().max(p.current));
+                        let (Ok(n) | Err(n)) = Self::build(o, cap);
                         p.faces = n;
                     }
                 }

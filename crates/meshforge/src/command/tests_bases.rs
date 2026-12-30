@@ -2,7 +2,9 @@
 //! `max_faces` or `max_total_faces` ([`Session::check_bases`]).
 
 use super::Session;
+use crate::modifiers::{ModifierEntry, ModifierStack};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn run(s: &mut Session, c: &Value) -> Value {
     serde_json::from_str(&s.apply_json(&c.to_string())).unwrap()
@@ -289,35 +291,212 @@ fn cages() -> Vec<Session> {
     all
 }
 
+/// Radial waves so narrow that a fine flat grid gets sharp edges all over.
+fn steep() -> Value {
+    json!({"type":"wave","height":1.0,"width":0.03,"narrowness":60.0,"time":100.0})
+}
+
+/// A stage that only moves vertices, and one after it that depends on angles
+/// or positions, or just on the mesh.
+fn moved() -> Vec<Value> {
+    let bevel = |n: u32| json!({"type":"bevel","width":0.001,"segments":n,"angle_deg":30});
+    let mut all = Vec::new();
+    for m in [
+        steep(),
+        json!({"type":"wave","height":0.5,"width":0.2,"narrowness":4.0}),
+        json!({"type":"smooth","factor":1.0,"repeat":3}),
+        json!({"type":"cast","factor":1.0}),
+        json!({"type":"simple_deform","mode":"twist","axis":"z","angle_deg":180}),
+        json!({"type":"simple_deform","mode":"bend","axis":"z","angle_deg":170}),
+        json!({"type":"lattice","resolution":[3,3,3],"points":[{"index":[1,1,1],"offset":[0,0,2]}]}),
+    ] {
+        for d in [
+            bevel(1),
+            bevel(4),
+            bevel(8),
+            bevel(64),
+            json!({"type":"bevel","width":0.001,"segments":3}),
+            json!({"type":"weld","distance":0.05}),
+            json!({"type":"merge","distance":0.05}),
+            json!({"type":"mirror","axis":"x"}),
+            json!({"type":"wireframe","thickness":0.01}),
+            json!({"type":"solidify","thickness":0.01}),
+        ] {
+            all.push(json!([m, d, bevel(2)]));
+        }
+        all.push(json!([m, m, bevel(8)]));
+    }
+    all
+}
+
+/// Builds `st` as a command does ([`ModifierStack::faces_within`]), without a
+/// limit: each stage's faces, foreseen and made. The same whatever was built
+/// before. (A later stage may fail on what a deform left; it is taken out then.)
+fn foreseen(base: &crate::Mesh, st: &Value) -> Vec<(u64, u64)> {
+    let entries: Vec<ModifierEntry> =
+        serde_json::from_value(st.clone()).unwrap_or_else(|e| panic!("{st}: {e}"));
+    let ask = |s: &ModifierStack| {
+        assert!(s.faces_within(1, base, u64::MAX).is_ok());
+        s.foreseen_and_made(base)
+    };
+    let fresh = ModifierStack::from_entries(entries.clone());
+    let all = ask(&fresh);
+    for k in 1..=entries.len() {
+        let s = ModifierStack::from_entries(entries.clone());
+        // (Whole meshes of the first stages in the cache.)
+        s.evaluate_until(base, k);
+        assert_eq!(ask(&s), all, "{st} with the first {k} built");
+    }
+    for (k, x) in fresh.evaluate(base).stages.iter().enumerate() {
+        let deformed = k > 0 && moved().iter().any(|m| m == st);
+        assert!(
+            x.error.is_none() || deformed,
+            "{st}, stage {k}: {:?}",
+            x.error
+        );
+    }
+    all.into_iter().map(|(f, n)| (f.unwrap(), n)).collect()
+}
+
 /// The guard for the memory holds: no stage makes more than it is taken for
-/// from its real input. And it is not much too high, or it would refuse what
-/// fits.
+/// from its real input, also when stages before it only moved the vertices.
+/// And it is not much too high, or it would refuse what fits.
 #[test]
 fn no_stage_makes_more_than_foreseen() {
-    use crate::modifiers::{foreseen, ModifierEntry, ModifierStack};
-    let mut worst = (0.0f64, String::new());
+    let mut worst = BTreeMap::<String, (f64, String)>::new();
     for s in cages() {
         let base = &s.object("a").unwrap().mesh;
-        for st in mixed() {
-            let entries: Vec<ModifierEntry> = serde_json::from_value(st.clone()).unwrap();
-            let stack = ModifierStack::from_entries(entries.clone());
-            for (k, e) in entries.iter().enumerate() {
-                let input = stack.evaluate_until(base, k).mesh;
-                let out = stack.evaluate_until(base, k + 1);
-                let most = foreseen(&e.kind, &input).unwrap();
-                let n = out.mesh.num_faces() as u64;
+        for st in mixed().into_iter().chain(moved()) {
+            for (k, (most, n)) in foreseen(base, &st).into_iter().enumerate() {
                 let what = format!("{} faces, {st}, stage {k}: {n} of {most}", base.num_faces());
                 assert!(n <= most, "{what}");
-                assert!(out.stages[k].error.is_none(), "{what}: {:?}", out.stages[k]);
-                let r = most as f64 / n as f64;
-                assert!(r <= 4.0, "{what}");
-                if r > worst.0 {
-                    worst = (r, what);
+                let r = most as f64 / n.max(1) as f64;
+                let w = worst
+                    .entry(st[k]["type"].to_string())
+                    .or_insert((0.0, String::new()));
+                if r > w.0 {
+                    *w = (r, what);
                 }
             }
         }
     }
-    println!("highest: {:.2} times, {}", worst.0, worst.1);
+    for (kind, (r, what)) in &worst {
+        println!("highest for {kind}: {r:.2} times, {what}");
+        // (What a weld or merge will take away, nobody knows beforehand.)
+        assert!(
+            *r <= 4.0 || kind.contains("weld") || kind.contains("merge"),
+            "{what}"
+        );
+    }
+}
+
+/// Along a rim the bevelled edges pass straight through each vertex: no patch.
+#[test]
+fn a_bevelled_rim_is_foreseen_to_the_face() {
+    let can = |n: u32| json!({"op":"create_primitive","kind":"cylinder","name":"a","segments":n});
+    let bevel = |n: u32| json!([{"type":"bevel","width":0.001,"segments":n,"angle_deg":30}]);
+    for sides in [32, 100] {
+        for segments in [4u64, 8, 64] {
+            let mut s = Session::new();
+            ok(&mut s, can(sides));
+            let made = u64::from(sides) * (1 + 2 * segments) + 2;
+            let st = bevel(segments as u32);
+            let mesh = |s: &Session| s.object("a").unwrap().mesh.clone();
+            assert_eq!(foreseen(&mesh(&s), &st), [(made, made)]);
+            // Caps of triangles: more edges end at the rim than are told apart.
+            ok(&mut s, json!({"op":"triangulate","object":"a"}));
+            let (most, n) = foreseen(&mesh(&s), &st)[0];
+            println!("triangulated, {sides} sides, {segments} segments: {n} of {most}");
+            assert!(n <= most && most <= 2 * n);
+        }
+    }
+    // 163,800 faces, which fit.
+    let mut s = Session::new();
+    for c in [
+        can(32),
+        json!({"op":"set_modifiers","object":"a","modifiers":bevel(8)}),
+        json!({"op":"array","object":"a","count":300,"offset":[2,0,0]}),
+    ] {
+        ok(&mut s, c);
+    }
+    assert_eq!(s.total_faces(), 163_800);
+}
+
+/// The same answer to a command whatever was looked at before it, through
+/// [`Session::apply`] and as JSON: a bevel after a wave finds the edges the
+/// wave made, not those of the flat grid.
+#[test]
+fn a_stage_after_moved_vertices_is_foreseen_from_where_they_are() {
+    let bevel = |n: u32| {
+        let m = json!({"type":"bevel","width":0.0001,"segments":n,"angle_deg":30});
+        json!({"op":"add_modifier","object":"a","modifier":m})
+    };
+    let mut answers = BTreeSet::new();
+    for k in 0..16 {
+        let [json, checkpoint, look, two] = [k & 1, k & 2, k & 4, k & 8].map(|x| x > 0);
+        let mut s = Session::new();
+        let mut run = |c: Value| {
+            if json {
+                return serde_json::from_str::<Value>(&s.apply_json(&c.to_string())).unwrap();
+            }
+            match s.apply(super::Command::from_json(&c).unwrap()) {
+                Ok(r) => json!({"ok":true,"result":r}),
+                Err(e) => json!({"ok":false,"error":super::error_json(&e)}),
+            }
+        };
+        for c in [
+            Some(json!({"op":"create_primitive","kind":"grid","name":"a","nx":30,"ny":30})),
+            Some(json!({"op":"set_modifiers","object":"a","modifiers":[steep()]})),
+            two.then(|| json!({"op":"add_modifier","object":"a","modifier":{"type":"cast","factor":0.0}})),
+            checkpoint.then(|| json!({"op":"checkpoint","name":"cp"})),
+            look.then(|| json!({"op":"query","object":"a"})),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let r = run(c);
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        let e = run(bevel(64))["error"].clone();
+        assert_eq!(e["code"], "budget_exceeded", "{k}: {e}");
+        let r = run(bevel(2));
+        assert_eq!(r["ok"], true, "{k}: {r}");
+        answers.insert(format!(
+            "{} {} {}",
+            e["estimated_faces"], e["limit_kind"], r["result"]["stats"]
+        ));
+        // More than the build cap: it was foreseen, not built and counted.
+        assert!(e["estimated_faces"].as_u64().unwrap() > 800_000, "{e}");
+    }
+    assert_eq!(answers.len(), 1, "{answers:?}");
+}
+
+/// `apply_modifier` for one entry goes by the faces it makes, as `all` does.
+#[test]
+fn applying_one_entry_goes_by_the_real_count() {
+    let grid = json!({"op":"create_primitive","kind":"grid","name":"a","nx":110,"ny":110});
+    let set = json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"bevel","width":0.001,"segments":2}]});
+    for how in [json!({"index":0}), json!({"all":true})] {
+        let mut c = json!({"op":"apply_modifier","object":"a"});
+        for (k, v) in how.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        let mut s = Session::new();
+        ok(&mut s, grid.clone());
+        ok(&mut s, set.clone());
+        let n = faces(&s, "a") as u64;
+        limit(&mut s, "max_faces", n - 1);
+        let e = refused(&mut s, c.clone(), "object");
+        assert_eq!(
+            (&e["estimated_faces"], &e["field"]),
+            (&json!(n), &json!("modifier")),
+            "{e}"
+        );
+        limit(&mut s, "max_faces", 200_000);
+        limit(&mut s, "max_total_faces", n);
+        ok(&mut s, c);
+        assert_eq!(s.object("a").unwrap().mesh.num_faces() as u64, n);
+    }
 }
 
 /// The real number of faces decides, to the face: also of a stack whose

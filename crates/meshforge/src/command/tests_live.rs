@@ -120,13 +120,19 @@ impl Rng {
             11 | 12 => json!({"type":"curve_deform","curve":"p","stretch":true,"bounds":true}),
             13 | 14 => json!({"type":"shrinkwrap","target":other}),
             15 => json!({"type":"smooth"}),
-            18 => json!({"type":"bevel","width":0.01,"segments":1 + self.below(3)}),
+            18 => {
+                json!({"type":"bevel","width":0.01,"segments":self.of(&[1, 2, 3, 8, 64])})
+            }
             19 | 20 => {
-                json!({"type":"bevel","width":0.01,"segments":1 + self.below(3),"angle_deg":30})
+                json!({"type":"bevel","width":0.01,"segments":self.of(&[1, 2, 3, 8, 64]),"angle_deg":30})
             }
             21 => json!({"type":"solidify","thickness":0.02}),
             22 => json!({"type":"wireframe","thickness":0.02}),
-            23 => json!({"type":"wave","height":0.3,"width":0.2,"narrowness":4.0}),
+            // (At this time the waves are everywhere; some are steep.)
+            23 => {
+                let (width, narrowness) = self.of(&[(0.2, 4.0), (0.05, 40.0), (0.03, 60.0)]);
+                json!({"type":"wave","height":0.3,"width":width,"narrowness":narrowness,"time":100})
+            }
             _ => {
                 json!({"type":"boolean","with":other,"mode":self.of(&["difference", "union"])})
             }
@@ -474,30 +480,47 @@ fn start() -> Session {
     s
 }
 
-/// `Err`: code and limit kind of the refusal.
 fn apply(s: &mut Session, c: &Value) -> Result<(), String> {
+    reply(s, c).map(|_| ())
+}
+
+/// The result as JSON; `Err`: code and limit kind of the refusal.
+fn reply(s: &mut Session, c: &Value) -> Result<Value, String> {
     if let Some(on) = c.get("batch") {
         // As `apply_json` runs a batch, with checks between its commands.
         s.batch_step = (on == true).then_some(false);
-        return Ok(());
+        return Ok(Value::Null);
     }
     let c = super::Command::from_json(c).map_err(|e| format!("parse {e}"))?;
-    let Err(e) = s.apply(c) else { return Ok(()) };
-    Err(short(&super::error_json(&e)))
+    match s.apply(c) {
+        Ok(r) => Ok(serde_json::to_value(r).unwrap()),
+        Err(e) => Err(short(&super::error_json(&e))),
+    }
 }
 
 /// The same through `apply_json`, which holds every object while it runs:
 /// each edit works on a copy there, and on the object itself in [`apply`].
-fn apply_as_json(s: &mut Session, c: &Value) -> Result<(), String> {
+fn apply_as_json(s: &mut Session, c: &Value) -> Result<Value, String> {
     if c.get("batch").is_some() {
-        return apply(s, c);
+        return reply(s, c);
     }
     let r: Value = serde_json::from_str(&s.apply_json(&c.to_string())).unwrap();
     if r["ok"] == true {
-        return Ok(());
+        return Ok(r["result"].clone());
     }
     Err(short(&r["error"]))
 }
+
+/// What a reply says of the scene.
+const SAID: [&str; 7] = [
+    "object",
+    "created_objects",
+    "changed_objects",
+    "counts",
+    "stats",
+    "modifiers",
+    "warnings",
+];
 
 fn short(e: &Value) -> String {
     let kind = e["limit_kind"].as_str().or(e["field"].as_str());
@@ -521,21 +544,29 @@ fn play(
     if s.batch_step.is_none() && log.len() % 2 == 0 {
         look(s, log.len() / 2);
     }
+    let mut said = Value::Null;
     let refused = if let Some(all) = c.as_array() {
         let (on, off) = (json!({"batch":true}), json!({"batch":false}));
-        let mut refused = step(s, log, &on)?;
+        let mut refused = step(s, log, &on, &mut said)?;
         for c in all {
-            refused = step(s, log, c)?;
+            refused = step(s, log, c, &mut said)?;
             if refused.is_some() {
                 break;
             }
         }
-        step(s, log, &off)?;
+        step(s, log, &off, &mut said)?;
         refused
     } else {
-        step(s, log, c)?
+        step(s, log, c, &mut said)?
     };
-    let as_json = apply_as_json(twin, c).err();
+    let answer = apply_as_json(twin, c);
+    if let (Ok(a), None, false) = (&answer, &refused, c.is_array()) {
+        if let Some(k) = SAID.iter().find(|k| a.get(**k) != said.get(**k)) {
+            let text = format!("{k}: {:?}, {:?}", said.get(*k), a.get(*k));
+            return Err(("apply and apply_json answer differently", text));
+        }
+    }
+    let as_json = answer.err();
     if as_json.is_some() {
         twin.batch_step = None;
     }
@@ -552,13 +583,25 @@ fn play(
     Ok(refused)
 }
 
-fn step(s: &mut Session, log: &mut Log, c: &Value) -> Result<Option<String>, Fault> {
+/// `said`: what it was answered.
+fn step(
+    s: &mut Session,
+    log: &mut Log,
+    c: &Value,
+    said: &mut Value,
+) -> Result<Option<String>, Fault> {
     let (was, before) = (state(s), sizes(s));
     let live_before = live_after_renames(s, c);
     let live = |b: &BTreeMap<String, (bool, usize, usize)>| -> usize {
         b.values().filter(|x| x.0).map(|x| x.1).sum()
     };
-    let refused = apply(s, c).err();
+    let refused = match reply(s, c) {
+        Ok(r) => {
+            *said = r;
+            None
+        }
+        Err(e) => Some(e),
+    };
     if let Some(e) = &refused {
         // It ends a batch.
         s.batch_step = None;
