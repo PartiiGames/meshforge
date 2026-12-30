@@ -30,15 +30,17 @@ pub(super) struct Cut {
 
 /// Splits `mesh` along `cuts` (`inside` of the result is left empty), and
 /// names the edges the line runs along an odd number of times. A refused cut
-/// leaves the mesh as it was.
+/// leaves the mesh as it was. `whole`: nothing of a closed line is missing in
+/// `cuts` (looked at in debug builds).
 pub(super) fn apply(
     mesh: &mut Mesh,
     cuts: Vec<Cut>,
     thr: f64,
     ends: KnifeEnds,
+    whole: bool,
     work: &mut Work,
 ) -> Result<(KnifeResult, Vec<EdgeId>), KnifeError> {
-    Ok(Plan::new(mesh, cuts, thr, ends, work)?.cut(mesh))
+    Ok(Plan::new(mesh, cuts, thr, ends, whole, work)?.cut(mesh))
 }
 
 /// How many faces cutting along `cuts` leaves.
@@ -48,7 +50,7 @@ pub(super) fn count_faces(
     thr: f64,
     ends: KnifeEnds,
 ) -> Result<u64, KnifeError> {
-    let plan = Plan::new(mesh, cuts, thr, ends, &mut Work::new())?;
+    let plan = Plan::new(mesh, cuts, thr, ends, false, &mut Work::new())?;
     let more = plan.faces.iter().map(|x| x.1.cells.len() as u64 - 1);
     Ok(mesh.num_faces() as u64 + more.sum::<u64>())
 }
@@ -117,6 +119,7 @@ impl Plan {
         mut cuts: Vec<Cut>,
         thr: f64,
         ends: KnifeEnds,
+        whole: bool,
         work: &mut Work,
     ) -> Result<Plan, KnifeError> {
         if ends == KnifeEnds::Extend {
@@ -144,8 +147,21 @@ impl Plan {
         for c in &cuts {
             nets.push(Net::new(mesh, c, &splits, thr, work)?);
         }
-        let past = mesh.v_he.len() + splits.len();
-        drop_links(&mut nets, past as u32);
+        let past = (mesh.v_he.len() + splits.len()) as u32;
+        let ran = |nets: &[(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)]| -> Vec<[u32; 2]> {
+            let all = nets.iter().flat_map(|x| &x.2);
+            all.filter(|x| x.1.ran).map(|x| x.0).collect()
+        };
+        let before = cfg!(debug_assertions).then(|| ran(&nets));
+        drop_links(&mut nets, past);
+        if let Some(before) = before {
+            assert!(before == ran(&nets), "links changed the line");
+            // The links joined all odd nodes in pairs, so the names of each
+            // end of the line were met an even number of times together, and
+            // every other node by itself.
+            let odd = odd_nodes(&nets, past);
+            assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
+        }
         let mut faces = Vec::with_capacity(cuts.len());
         for (c, (mut net, cells, line)) in cuts.into_iter().zip(nets) {
             net.connect(&cells, &line);
@@ -265,6 +281,19 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
         line.iter_mut().for_each(|x| x.1.link = false);
         line.retain(|x| x.1.ran || x.1.odd);
     }
+}
+
+/// The nodes the line meets an odd number of times, over all faces.
+fn odd_nodes(nets: &[(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) -> Vec<u32> {
+    let (mut all, mut from) = (Vec::new(), past);
+    for (net, _, line) in nets {
+        let id = |x: u32| net.verts.get(x as usize).copied().unwrap_or(from + x);
+        all.extend(line.iter().filter(|x| x.1.odd).flat_map(|x| x.0.map(id)));
+        from += net.nodes.len() as u32;
+    }
+    all.sort_unstable();
+    let odd = all.chunk_by(|a, b| a == b).filter(|x| x.len() % 2 == 1);
+    odd.map(|x| x[0]).collect()
 }
 
 /// Where a new vertex on an edge is, rounded as the mesh will have it.
@@ -737,11 +766,13 @@ impl Net {
             if ends == KnifeEnds::Join && !stub && odd {
                 continue;
             }
-            trimmed[match odd {
-                true if stub => 2,
-                true => 0,
-                false => 1,
-            }] += 1;
+            match (odd, stub) {
+                (true, true) => trimmed[2] += 1,
+                (true, false) => trimmed[0] += 1,
+                (false, false) => trimmed[1] += 1,
+                // (Snapping makes such ones; nobody drew them.)
+                (false, true) => {}
+            }
             for d in run {
                 self.line[d as usize] = false;
                 self.line[self.twin[d as usize] as usize] = false;

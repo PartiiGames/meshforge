@@ -4883,6 +4883,8 @@ way, by one point in each. Subdivide first where that is too coarse.
 An end inside a face is trimmed back to the last crossing; with
 <code>"ends":"extend"</code> it is carried straight on to the face's outline, and
 with <code>"join"</code> it stays where it is, joined to the outline by a helper edge.
+A stretch drawn there and back inside a face parts nothing and is left out,
+with a warning.
 <code>closed</code> joins the last point to the first and selects the faces inside
 (over the surface: the smaller side). A closed line inside one face cuts
 a hole in it, joined to the face's outline by helper edges, since a face
@@ -4894,7 +4896,8 @@ faces keep their material.</p>
 ]</code></pre>
 <pre><code>{"op":"knife","object":"crate","points":[[-1,0.1,0],[1,0.2,0]],"direction":[0,0,-1],"through":true}</code></pre>
 <p>Result: <code>edges</code> along the line (new and existing), <code>new_vertices</code>,
-<code>new_faces</code>. Warnings: nothing cut; loose ends trimmed; how many parts are
+<code>new_faces</code>. Warnings: nothing cut; loose ends trimmed; stretches drawn there and back
+left out; how many parts are
 narrower than the snapping distance (slivers), with the remedy (for a small
 mesh far from the origin: move it nearer, cut, move it back); and by how
 much the surface of a bent face moved, if over 1% of the object's size: such

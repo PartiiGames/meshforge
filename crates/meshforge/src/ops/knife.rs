@@ -136,9 +136,10 @@ pub struct KnifeResult {
     pub trimmed: usize,
     /// The same, but no longer than that.
     pub stubs: usize,
-    /// Of loose parts those the line takes an even number of times, there and
-    /// back. They hang on the rest by one end, so they part nothing; they are
-    /// not in `trimmed`.
+    /// Loose parts the line takes an even number of times, there and back,
+    /// each longer than the snapping distance. They hang on the rest by one
+    /// end, so they part nothing, and are left out whatever `ends` says; they
+    /// are not in `trimmed`.
     pub doubled: usize,
     /// Parts narrower than the snapping distance: slivers where the line
     /// crosses itself at a narrow angle or passes close to a corner or edge.
@@ -320,7 +321,7 @@ pub fn knife_surface(
         return Err(KnifeError::NoFaces);
     }
     let cuts = surface::cuts(mesh, points, opts.closed, thr)?;
-    let (mut res, odd) = cells::apply(mesh, cuts, thr, opts.ends, &mut Work::new())?;
+    let (mut res, odd) = cells::apply(mesh, cuts, thr, opts.ends, opts.closed, &mut Work::new())?;
     if opts.closed {
         res.inside = surface::smaller_side(mesh, &odd);
     }
@@ -378,7 +379,12 @@ fn cut_outline(
             return Err(KnifeError::TooComplex);
         }
     }
-    let (mut res, _) = cells::apply(mesh, cuts, thr, opts.ends, &mut Work::new())?;
+    // (A closed line through all of a closed mesh is cut whole.)
+    let whole = cfg!(debug_assertions)
+        && line.closed
+        && opts.through
+        && !mesh.edges().any(|e| mesh.is_boundary_edge(e));
+    let (mut res, _) = cells::apply(mesh, cuts, thr, opts.ends, whole, &mut Work::new())?;
     if line.closed {
         res.inside = project::inside_faces(mesh, view, line, hidden.as_ref(), thr);
     }

@@ -957,13 +957,13 @@ fn a_refusal_halfway_changes_nothing() {
         let o = project::Outline::from_points(&view, &p, ends == KnifeEnds::Trim, thr);
         let cuts = || project::cuts(&m, &view, &o, None, thr).unwrap();
         let mut whole = m.clone();
-        cells::apply(&mut whole, cuts(), thr, ends, &mut Work::new()).unwrap();
+        cells::apply(&mut whole, cuts(), thr, ends, false, &mut Work::new()).unwrap();
         let (mut refused, mut cut) = (0, 0);
         for steps in (0..25).map(|k| 1u64 << k) {
             for crossings in [3, 1 << 18] {
                 let mut x = m.clone();
                 let mut work = Work { steps, crossings };
-                match cells::apply(&mut x, cuts(), thr, ends, &mut work) {
+                match cells::apply(&mut x, cuts(), thr, ends, false, &mut work) {
                     Ok(_) => {
                         assert!(x == whole, "{steps} {crossings}");
                         cut += 1;

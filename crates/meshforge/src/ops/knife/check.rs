@@ -457,6 +457,22 @@ fn sides(
     let o = pts[0].map(|x| x as f64);
     let flat = |p: P3| -> P2 { [dot(sub(p, o), u), dot(sub(p, o), v)] };
     let line: Vec<P2> = pts.iter().map(|p| flat(p.map(|x| x as f64))).collect();
+    // How far the border of a part may be from the line drawn, in snapping
+    // distances. Each step starts where the last one ended:
+    //   1    points of the line this near to each other become one (`weld`:
+    //        never by way of a third);
+    //   1    an end, or a place where it meets an edge, this near to a corner
+    //        or side is there (`within`, `face_bits`);
+    //   1.5  points on one edge or diagonal become one, half way between two
+    //        of them (0.5), or its end if that is this near (1; `join`);
+    //   1    a line is led over the ends of others beside it (`lead`);
+    //   1    nodes worth no vertex go where the way stays this near to them
+    //        (`straighten`: `play` is no more than that);
+    //   0.22 a vertex is rounded to f32: half a step along each axis, and the
+    //        snapping distance is no less than four steps.
+    // 5.72 in all. (Three points in a row on one edge add 0.5 and so on; the
+    // two parts seen farthest had 4.5 and 4.3.)
+    const FAR: f64 = 5.72;
     let parity = |q: P2| -> Option<bool> {
         let mut odd = false;
         for i in 0..line.len() {
@@ -465,7 +481,7 @@ fn sides(
             let e = [q[0] - a[0], q[1] - a[1]];
             let t = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300);
             let t = t.clamp(0.0, 1.0);
-            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= 8.0 * thr {
+            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= FAR * thr {
                 return None;
             }
             if (a[1] > q[1]) != (b[1] > q[1]) {

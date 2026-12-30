@@ -196,6 +196,12 @@ impl Session {
                     }
                 ));
             }
+            if r.doubled > 0 {
+                warnings.push(format!(
+                    "{op}: {} stretch(es) of the line that run there and back inside a face were left out, as they part nothing; draw the line there once, or close it round an area",
+                    r.doubled
+                ));
+            }
             if r.narrow > 0 {
                 warnings.push(format!(
                     "{op}: {} part(s) are narrower than the snapping distance, slivers where the line crosses itself at a narrow angle or passes close to a corner or edge; {}",

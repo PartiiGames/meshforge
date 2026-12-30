@@ -437,6 +437,27 @@ fn knife_refusals_put_everything_back() {
     }
 }
 
+/// A stretch drawn there and back inside a face is left out, and said to be;
+/// one no longer than the snapping distance is not worth a word.
+#[test]
+fn knife_says_what_it_leaves_out() {
+    for (tip, said) in [(0.3, true), (1e-6, false)] {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":"b"}),
+        );
+        let r = ok(
+            &mut s,
+            json!({"op":"knife","object":"b","direction":[0,0,-1],"ends":"join",
+                "points":[[-1,0,0],[0,0,0],[0,tip,0],[0,0,0],[1,0,0]]}),
+        );
+        let has = r["warnings"].to_string().contains("there and back");
+        assert_eq!(has, said, "{tip}: {r}");
+        assert_eq!(s.objects()[0].mesh.num_faces(), 7);
+    }
+}
+
 /// A small mesh far away is cut coarsely: refusals say what helps, and moved
 /// nearer the same cut is whole.
 #[test]
