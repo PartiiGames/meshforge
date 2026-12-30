@@ -87,7 +87,19 @@ impl Rng {
     }
 
     fn modifiers(&mut self) -> Value {
-        (0..1 + self.below(4)).map(|_| self.modifier()).collect()
+        let mut all: Vec<Value> = (0..1 + self.below(4)).map(|_| self.modifier()).collect();
+        // Often an object that reads two others, one of which (or both)
+        // others read too: a change of one then reaches it by two ways.
+        if self.below(4) == 0 {
+            let at = self.below(all.len() + 1);
+            let target = self.of(&["a", "b", "c", "d"]);
+            all.insert(at, json!({"type":"shrinkwrap","target":target}));
+        }
+        if self.below(4) == 0 {
+            let curve = json!({"type":"curve_deform","curve":"p","stretch":true,"bounds":true});
+            all.insert(0, curve);
+        }
+        json!(all)
     }
 
     fn command(&mut self, s: &Session) -> Value {
@@ -394,8 +406,9 @@ fn random_sequences_keep_live_stages_in_their_limits() {
     let start_time = std::time::Instant::now();
     let mut refusals = BTreeMap::<String, usize>::new();
     let mut good = 0;
-    // The shortest failing sequence of each kind, and how many failed so.
-    let mut bad = BTreeMap::<&str, (usize, u64, Vec<Value>, String)>::new();
+    // By kind: how many failed so, seed, commands and details of the
+    // shortest, and how many sequences it took to find the first.
+    let mut bad = BTreeMap::<&str, (usize, u64, Vec<Value>, String, u64)>::new();
     for seed in first..first + count {
         let mut r = Rng::new(seed);
         let (mut s, mut commands, mut accepted) = (start(), Vec::new(), Vec::new());
@@ -419,9 +432,13 @@ fn random_sequences_keep_live_stages_in_their_limits() {
             }
         }
         if let Some((kind, text)) = fault.or_else(|| replay(&s, &accepted).err()) {
-            let b = bad
-                .entry(kind)
-                .or_insert((0, seed, commands.clone(), text.clone()));
+            let b = bad.entry(kind).or_insert((
+                0,
+                seed,
+                commands.clone(),
+                text.clone(),
+                seed - first + 1,
+            ));
             b.0 += 1;
             if commands.len() < b.2.len() {
                 (b.1, b.2, b.3) = (seed, commands, text);
@@ -433,7 +450,7 @@ fn random_sequences_keep_live_stages_in_their_limits() {
         start_time.elapsed()
     );
     let mut report = String::new();
-    for (kind, (n, seed, commands, text)) in &bad {
+    for (kind, (n, seed, commands, text, needed)) in &bad {
         // Which of the commands are enough: drop one after the other.
         let mut few = commands.clone();
         let mut i = few.len();
@@ -446,7 +463,7 @@ fn random_sequences_keep_live_stages_in_their_limits() {
             }
         }
         report += &format!(
-            "\n{n} of {count} sequences: {kind}; shortest: seed {seed}, {} commands: {text}\n",
+            "\n{n} of {count} sequences (the first is number {needed}): {kind}; shortest: seed {seed}, {} commands: {text}\n",
             commands.len()
         );
         for c in commands {
