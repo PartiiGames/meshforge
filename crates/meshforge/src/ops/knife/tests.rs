@@ -1454,6 +1454,7 @@ fn the_check_finds_faults() {
         // What finds them; faults found and not, for each kind of cut.
         let mut by = BTreeMap::<String, usize>::new();
         let mut count = BTreeMap::<String, [usize; 2]>::new();
+        let mut all = [0; 2];
         for &round in &good {
             let data = input(round);
             let k = round as usize * 7919 + 13;
@@ -1471,15 +1472,20 @@ fn the_check_finds_faults() {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
                     let mut clean = Vec::new();
-                    check::run_with(&data, &mut |x, m, _| {
-                        clean.push((m.clone(), name(x, false)))
+                    check::run_with(&data, &mut |x, m, r| {
+                        clean.push((m.clone(), name(x, false), r.clone()))
                     });
                     cells::SPOIL.set(Some((first == 0, k)));
                     // (A cut that panics is the one not reached.)
                     at = clean.first().map(|x| x.1.clone());
                     let (mut cut, mut same) = (0, true);
-                    let spoilt = check::run_with(&data, &mut |_, m, _| {
-                        same &= clean.get(cut).is_some_and(|x| x.0 == *m);
+                    let spoilt = check::run_with(&data, &mut |_, m, r| {
+                        // (One along an edge of the mesh changes only what
+                        // is said of it. A warning is no harm.)
+                        let harm = |x: &KnifeResult| (x.cut_edges.clone(), x.inside.clone());
+                        same &= clean
+                            .get(cut)
+                            .is_some_and(|x| x.0 == *m && harm(&x.2) == harm(r));
                         cut += 1;
                         if same {
                             at = clean.get(cut).map(|x| x.1.clone());
@@ -1524,11 +1530,13 @@ fn the_check_finds_faults() {
             }
         }
         for (at, [found, missed]) in count {
+            all = [all[0] + found, all[1] + missed];
             println!("SPOIL {kind}, {at}: {found} found, {missed} missed");
         }
         for (why, n) in by {
             println!("SPOIL    {n} by {why:?}");
         }
+        println!("SPOIL {kind}: {} found, {} missed", all[0], all[1]);
     }
     assert!(bad == 0, "{bad} faults missed");
 }
@@ -1555,6 +1563,34 @@ fn random_cuts_keep_what_they_must() {
     }
     println!("{rounds} rounds: {sum:?}");
     assert!(sum.cuts as u64 > rounds, "{sum:?}");
+}
+
+/// Along an axis half the faces of a box are seen edge-on: that alone leaves
+/// nothing to guess.
+#[test]
+fn a_box_seen_straight_on_is_sure() {
+    let zig = [[-0.9, 0.1, 0.0], [0.2, 0.2, 0.0], [0.9, -0.1, 0.0]];
+    let square = [
+        [-0.2, -0.2, 0.0],
+        [0.7, -0.2, 0.0],
+        [0.7, 0.2, 0.0],
+        [-0.2, 0.2, 0.0],
+    ];
+    for (pts, closed) in [(&zig[..], false), (&square[..], true)] {
+        for through in [false, true] {
+            let mut m = Mesh::cube(1.0);
+            let o = KnifeProjectOptions {
+                direction: [0.0, 0.0, -1.0],
+                through,
+                closed,
+                ..Default::default()
+            };
+            let r = knife_project(&mut m, pts, &o).unwrap();
+            assert_eq!(r.unsure, 0, "closed {closed}, through {through}");
+            assert_eq!(r.trimmed, 0, "closed {closed}, through {through}");
+            assert!(m.num_faces() > 6);
+        }
+    }
 }
 
 /// Cuts `m` along a closed line right through it; whatever the faces are

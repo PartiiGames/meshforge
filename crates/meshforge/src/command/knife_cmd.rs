@@ -209,6 +209,12 @@ impl Session {
                     remedy.unwrap_or("undo and move the line a little, or give a larger threshold so that it snaps")
                 ));
             }
+            if r.unsure > 0 {
+                warnings.push(format!(
+                    "{op}: in {} place(s) only faces seen edge-on join the pieces of the line, in more ways than one, so a piece of it may be missing there; look at the result, or undo and turn the direction or move the line a little",
+                    r.unsure
+                ));
+            }
             if r.moved > 0.01 * size {
                 warnings.push(format!(
                     "{op}: the surface of a bent face moved by up to {:.1}% of the object's size, as its parts are split into triangles another way; undo and triangulate those faces first to keep it",

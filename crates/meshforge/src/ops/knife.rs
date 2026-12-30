@@ -52,7 +52,7 @@ use cells::Stop;
 
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::{Point3, Scalar, Vec3};
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, NONE};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -146,6 +146,10 @@ pub struct KnifeResult {
     /// Parts narrower than the snapping distance: slivers where the line
     /// crosses itself at a narrow angle or passes close to a corner or edge.
     pub narrow: usize,
+    /// Places where the knife could not tell where the line goes on, and may
+    /// have left a piece of it out or let it end somewhere else: where only
+    /// faces seen edge-on join its pieces, and in more ways than one.
+    pub unsure: usize,
     /// How far at most the surface of a cut face moved: a face whose corners
     /// are not in a plane is drawn as triangles, and its parts as others.
     /// Looked up only where it can be over a hundredth of the mesh's size,
@@ -396,15 +400,55 @@ fn cut_outline(
             return Err(KnifeError::TooComplex);
         }
     }
-    let side = |a, b| project::border_side(view, line, thr, a, b);
-    let stop = match line.closed && opts.through {
-        true => Stop::Sides(&side),
-        false => Stop::Border,
+    let ids = |x: Vec<bool>| {
+        (0..x.len())
+            .filter(move |&f| x[f])
+            .map(|f| FaceId(f as u32))
     };
-    let (mut res, odd) = cells::apply(mesh, cuts, thr, opts.ends, &stop, &mut Work::new())?;
-    if line.closed {
-        res.inside = project::inside_faces(mesh, view, line, hidden.as_ref(), &odd, thr);
+    if !(line.closed && opts.through) {
+        let work = &mut Work::new();
+        let mut res = cells::apply(mesh, cuts, thr, opts.ends, &Stop::Border, work)?.0;
+        if line.closed {
+            res.inside = ids(project::inside_faces(
+                mesh,
+                view,
+                line,
+                hidden.as_ref(),
+                thr,
+            ))
+            .collect();
+        }
+        return Ok(res);
     }
+    let mut sides = project::Sides {
+        view,
+        line,
+        thr,
+        faces: project::inside_faces(mesh, view, line, None, thr),
+        whole: false,
+    };
+    // Between two faces that are not cut the line runs along their edge.
+    let mut whole = vec![true; mesh.f_he.len()];
+    for c in &cuts {
+        whole[c.fan.f as usize] = false;
+    }
+    let between: Vec<EdgeId> = (mesh.edges())
+        .filter(|e| {
+            let two = [0, 1].map(|k| mesh.he[2 * e.index() + k].face);
+            two.iter().all(|&f| f != NONE && whole[f as usize])
+                && sides.faces[two[0] as usize] != sides.faces[two[1] as usize]
+        })
+        .collect();
+    sides.whole = between.is_empty();
+    let stop = Stop::Sides(&sides);
+    let mut res = cells::apply(mesh, cuts, thr, opts.ends, &stop, &mut Work::new())?.0;
+    res.cut_edges.extend(between);
+    res.cut_edges.sort_unstable();
+    for (own, whole) in sides.faces.iter_mut().zip(whole) {
+        *own &= whole;
+    }
+    res.inside.extend(ids(sides.faces));
+    res.inside.sort_unstable();
     Ok(res)
 }
 
@@ -425,9 +469,15 @@ pub fn predict_knife_faces(
     };
     let hidden = (!opts.through).then(|| project::Hidden::new(mesh, &view));
     let pieces = project::cuts(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
-    let side = |a, b| project::border_side(&view, &line, thr, a, b);
+    let sides = project::Sides {
+        view: &view,
+        line: &line,
+        thr,
+        faces: Vec::new(),
+        whole: false,
+    };
     let stop = match line.closed && opts.through {
-        true => Stop::Sides(&side),
+        true => Stop::Sides(&sides),
         false => Stop::Border,
     };
     cells::count_faces(mesh, pieces, thr, opts.ends, &stop).ok()

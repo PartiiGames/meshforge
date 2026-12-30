@@ -250,6 +250,9 @@ pub struct Seen {
     pub surface: usize,
     /// Cuts that left out loose pieces no longer than the snapping distance.
     pub stubs: usize,
+    /// Cuts where the knife said it could not tell how the line goes on, in
+    /// all and in those in `near`.
+    pub unsure: [usize; 2],
     /// Cut faces that have a triangle the wrong way round before the cut: the
     /// parts of these cannot be right.
     pub reversed: usize,
@@ -295,6 +298,8 @@ impl Seen {
         self.doubled += o.doubled;
         self.surface += o.surface;
         self.stubs += o.stubs;
+        self.unsure[0] += o.unsure[0];
+        self.unsure[1] += o.unsure[1];
         self.reversed += o.reversed;
         self.moved_much += o.moved_much;
         for (n, o) in self.moved.iter_mut().zip(&o.moved) {
@@ -488,6 +493,8 @@ pub fn run_with(data: &[u8], spoil: &mut dyn FnMut(&Before, &mut Mesh, &mut Knif
         let ends = shut && (kind == 0 || o.through);
         seen.doubled += usize::from(ends && r.doubled > 0);
         seen.stubs += usize::from(r.stubs > 0);
+        seen.unsure[0] += usize::from(r.unsure > 0);
+        seen.unsure[1] += usize::from(r.unsure > 0 && near);
         let gone = if ends { r.trimmed + r.stubs } else { 0 };
         if gone > 0 {
             seen.lost.push(format!("{what}: {gone} pieces left out"));
@@ -519,6 +526,8 @@ struct Drawn {
     /// How far what the cut makes of the line may be from it, in snapping
     /// distances: see [`Drawn::new`].
     far: f64,
+    /// What rounding may be out by, asking on which side of a line a point is.
+    hair: f64,
 }
 
 impl Drawn {
@@ -543,8 +552,9 @@ impl Drawn {
         //        them (`straighten`: `play` is no more than that);
         //   0.22 a vertex is rounded to f32: half a step along each axis, and
         //        the snapping distance is no less than four steps.
-        // 5.72 in all, and 1 more for a cutter, whose outline is welded
-        // twice. (Three points in a row on one edge add 0.5 and so on.)
+        // 5.72 in all. (Three points in a row on one edge add 0.5 and so on.)
+        // A cutter's outline adds 2: it is welded twice, and led straight
+        // past spikes narrower than the snapping distance (`spikes`).
         let mut drawn = Drawn {
             u,
             v: cross(w, u),
@@ -552,6 +562,7 @@ impl Drawn {
             line: Vec::new(),
             cover: None,
             far: 5.72,
+            hair: 1e-9 * (pts.iter().flatten()).fold(0.0f64, |m, x| m.max(x.abs() as f64)),
         };
         let Some(m) = cutter else {
             let p: Vec<P2> = pts.iter().map(|&p| drawn.at(p.map(|x| x as f64))).collect();
@@ -569,7 +580,7 @@ impl Drawn {
         let tris = m.triangulate().into_iter();
         let cover = tris.filter(|t| front(m.face(t[0]).unwrap()));
         let cover = Some(cover.map(|t| t.map(at)).collect());
-        (drawn.line, drawn.cover, drawn.far) = (line, cover, 6.72);
+        (drawn.line, drawn.cover, drawn.far) = (line, cover, 7.72);
         drawn
     }
 
@@ -589,7 +600,11 @@ impl Drawn {
             None => odd(&self.line, q),
             Some(tris) => (tris.iter()).any(|t| {
                 let s = [0, 1, 2].map(|i| side(t[i], t[(i + 1) % 3], q));
-                s.iter().all(|&s| s >= 0.0) || s.iter().all(|&s| s <= 0.0)
+                // (Or on a seam, which rounding may leave to neither: it is
+                // asked far from the outline alone.)
+                (0..3).any(|i| off([t[i], t[(i + 1) % 3]], q) <= self.hair)
+                    || s.iter().all(|&s| s >= 0.0)
+                    || s.iter().all(|&s| s <= 0.0)
             }),
         }
     }

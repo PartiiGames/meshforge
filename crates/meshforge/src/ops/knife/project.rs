@@ -9,7 +9,7 @@ use super::fan::{pos64, vcross, vdot, vlen, vlerp, vsub, At, Bit, Fan, Run, N, V
 use super::index::Cells;
 use super::poly::{cross2, dot2, len2, nearest_on_seg, point_in_polygon, sub2, P2};
 use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
-use crate::handles::{EdgeId, FaceId, HalfEdgeId};
+use crate::handles::{FaceId, HalfEdgeId};
 use crate::hash::FxHashMap;
 use crate::math::{dot, length, normalize, Point3, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -48,6 +48,9 @@ impl View {
 /// Which surface points something else hides from the viewer.
 pub(super) struct Hidden {
     bvh: Bvh,
+    /// What was taken off every position: far from the origin the tests
+    /// would be as coarse as the coordinates are there.
+    mid: [f64; 3],
     back: Vec3,
     near: f32,
 }
@@ -63,14 +66,18 @@ impl Hidden {
             let d: Vec3 = std::array::from_fn(|k| b.max[k] - b.min[k]);
             (length(d) * 1e-4).max(8.0 * rounding(&b) as f32)
         });
+        let mid = (mesh.bounding_box()).map_or([0.0; 3], |b| b.center().map(|x| x as f64));
+        let own = |p: &Point3| std::array::from_fn(|k| (p[k] as f64 - mid[k]) as f32);
+        let pos: Vec<Point3> = mesh.positions().iter().map(own).collect();
         Hidden {
-            bvh: Bvh::new(mesh.positions(), &tris),
+            bvh: Bvh::new(&pos, &tris),
+            mid,
             back: view.w.map(|x| -x),
             near,
         }
     }
     fn hides(&self, p: [f64; 3]) -> bool {
-        let p = p.map(|x| x as f32);
+        let p = std::array::from_fn(|k| (p[k] - self.mid[k]) as f32);
         self.bvh
             .intersect_any(p, self.back, self.near, f32::INFINITY)
     }
@@ -170,6 +177,7 @@ impl Outline {
             *s = (to[s.0 as usize], to[s.1 as usize]);
         }
         segs.retain(|s| s.0 != s.1);
+        spikes(&pts, &mut segs, thr);
         if segs.is_empty() {
             return Err(KnifeError::TooSmall);
         }
@@ -406,6 +414,53 @@ fn border(mut pts: Vec<P2>, segs: &[(u32, u32)]) -> Result<(Vec<P2>, Vec<(u32, u
         }
     }
     Ok((pts, out))
+}
+
+/// Takes spikes out of an outline: where it runs on past a point and comes
+/// back to within the threshold of it, as round a face of the cutter seen
+/// edge-on, it goes straight there. (Nothing with room is in between.)
+fn spikes(pts: &[P2], segs: &mut Vec<(u32, u32)>, thr: f64) {
+    let mut at: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for (i, s) in (0..).zip(segs.iter()) {
+        at.entry(s.0).or_default().push(i);
+        at.entry(s.1).or_default().push(i);
+    }
+    let p = |i: u32| pts[i as usize];
+    // (By segment, not by the map's order. Each time one goes.)
+    let mut open: Vec<u32> = segs.iter().flat_map(|s| [s.0, s.1]).collect();
+    while let Some(b) = open.pop() {
+        let &[i, j] = &at[&b][..] else { continue };
+        let far = |i: u32| {
+            let s = segs[i as usize];
+            if s.0 == b {
+                s.1
+            } else {
+                s.0
+            }
+        };
+        let (a, c) = (far(i), far(j));
+        let near = |x: u32, y: u32| nearest_on_seg(p(b), p(y), p(x)).1 <= thr;
+        if a != c && !near(a, c) && !near(c, a) {
+            continue;
+        }
+        let of = at.get_mut(&b).expect("it is there");
+        of.clear();
+        // `a` to `c` takes the place of the first.
+        at.get_mut(&a)
+            .expect("it is there")
+            .retain(|&x| x != i && x != j);
+        at.get_mut(&c)
+            .expect("it is there")
+            .retain(|&x| x != i && x != j);
+        segs[j as usize] = (b, b);
+        segs[i as usize] = if a == c { (b, b) } else { (a, c) };
+        if a != c {
+            at.get_mut(&a).expect("it is there").push(i);
+            at.get_mut(&c).expect("it is there").push(i);
+        }
+        open.extend([a, c]);
+    }
+    segs.retain(|s| s.0 != s.1);
 }
 
 /// For every point itself or, within the threshold, the nearest earlier point
@@ -682,10 +737,10 @@ fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit
     *own = keep;
 }
 
-/// The point that speaks for a face, and whether it is far from the line. If
-/// none is, it is the farthest. (A line there and back, or a tip of it
-/// narrower than the threshold, may run through the middle of a face.)
-fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> ([f64; 3], bool) {
+/// The point that speaks for a face: one far from the line, or the farthest.
+/// (A line there and back, or a tip of it narrower than the threshold, may
+/// run through the middle of a face.)
+fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> [f64; 3] {
     let mut tris = Vec::new();
     mesh.triangulate_face_into(f, &mut tris, &mut Vec::new());
     let at = |h: HalfEdgeId| pos64(mesh, mesh.he[h.index()].from);
@@ -734,7 +789,7 @@ fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> ([f64;
             }
             let off = line.off(v, FAR * thr);
             if off > FAR * thr {
-                return (q, true);
+                return q;
             }
             if best.is_none_or(|b| off > b.0) {
                 best = Some((off, q));
@@ -743,74 +798,54 @@ fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> ([f64;
     }
     let p = large[0].1;
     let middle = || std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
-    (best.map_or_else(middle, |b| b.1), false)
+    best.map_or_else(middle, |b| b.1)
 }
 
-/// Whether the stretch from `a` to `b` is inside `line`, and whether that is
-/// sure: not all along near the line.
-pub(super) fn border_side(view: &View, line: &Outline, thr: f64, a: V, b: V) -> (bool, bool) {
-    let (a, b) = (view.p64(a), view.p64(b));
-    let at = |t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-    let sure = [0.5, 0.25, 0.75, 0.1, 0.9].map(at);
-    let sure = sure.iter().find(|&&q| line.off(q, NEAR * thr) > NEAR * thr);
-    (line.inside(*sure.unwrap_or(&at(0.5))), sure.is_some())
+/// What is inside a closed line right through a mesh.
+pub(super) struct Sides<'a> {
+    pub(super) view: &'a View,
+    pub(super) line: &'a Outline,
+    pub(super) thr: f64,
+    /// Whether each face is that is not cut. (Empty if only the parts are to
+    /// be counted, which these change nothing about.)
+    pub(super) faces: Vec<bool>,
+    /// Whether all of the line is in or round the faces that are cut. (Only
+    /// asserted.)
+    pub(super) whole: bool,
+}
+
+impl Sides<'_> {
+    /// Whether `p` is inside, how far from the line it is (up to a point),
+    /// and whether that is so far that nothing can change it.
+    pub(super) fn at(&self, p: V) -> (bool, f64, bool) {
+        let (q, far) = (self.view.p64(p), FAR * self.thr);
+        let off = self.line.off(q, far).min(2.0 * far);
+        (self.line.inside(q), off, off > far)
+    }
 }
 
 /// Nearer to the line than so many snapping distances the cut may have a
 /// point on its other side: it moves by that much at most (`Drawn::new` in
 /// `check.rs` counts them).
-const FAR: f64 = 7.0;
-/// What the line is said to run along is no farther from it than that.
-const NEAR: f64 = 5.5;
+const FAR: f64 = 8.0;
 
-/// Faces inside the closed outline, ascending. `odd`: the edges the line runs
-/// along an odd number of times.
+/// Which faces are inside the closed outline (and not `hidden`).
 pub(super) fn inside_faces(
     mesh: &Mesh,
     view: &View,
     line: &Outline,
     hidden: Option<&Hidden>,
-    odd: &[EdgeId],
     thr: f64,
-) -> Vec<FaceId> {
-    // With whether it is sure.
-    let mut is_in: Vec<(bool, bool)> = collect(mesh.f_he.len(), |f| {
+) -> Vec<bool> {
+    collect(mesh.f_he.len(), |f| {
         if mesh.f_he[f] == DEAD || seen(mesh, view, line, f as u32, 0.0).is_none() {
-            return (false, true);
+            return false;
         }
         let id = FaceId(f as u32);
-        let newell = mesh.face_newell(id);
-        if hidden.is_some() && !view.front(newell) {
-            return (false, true);
+        if hidden.is_some() && !view.front(mesh.face_newell(id)) {
+            return false;
         }
-        let (q, sure) = spot(mesh, view, line, id, thr);
-        let is_in = line.inside(view.p64(q)) && hidden.is_none_or(|h| !h.hides(q));
-        (is_in, sure || hidden.is_some())
-    });
-    // Those all near the line have the side of a neighbour, or the other one
-    // over the line.
-    if is_in.iter().any(|x| !x.1) {
-        let mut wall = vec![false; mesh.he.len() / 2];
-        for e in odd {
-            wall[e.index()] = true;
-        }
-        let mut open: Vec<u32> = (0..is_in.len() as u32)
-            .filter(|&f| mesh.f_he[f as usize] != DEAD && is_in[f as usize].1)
-            .collect();
-        let mut k = 0;
-        while let Some(&f) = open.get(k) {
-            k += 1;
-            for h in mesh.face_halfedges(FaceId(f)) {
-                let g = mesh.he[h.index() ^ 1].face;
-                if g != NONE && !is_in[g as usize].1 {
-                    is_in[g as usize] = (is_in[f as usize].0 ^ wall[h.index() >> 1], true);
-                    open.push(g);
-                }
-            }
-        }
-    }
-    (0..is_in.len())
-        .filter(|&f| is_in[f].0)
-        .map(|f| FaceId(f as u32))
-        .collect()
+        let q = spot(mesh, view, line, id, thr);
+        line.inside(view.p64(q)) && hidden.is_none_or(|h| !h.hides(q))
+    })
 }
