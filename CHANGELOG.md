@@ -121,6 +121,10 @@ For game code written against rc.1, the short upgrade guide is
   the real count for them too. Session files of 0.7.1 and older open as they
   were, and what they hold counts as before until it is changed; a program
   that runs its own list of such commands needs `Session::set_replay_070`.
+  Editing a session of many objects with modifiers is faster too, as the count
+  of the others is kept: with 200 of them, an `extrude` takes 0.86 instead of
+  2.68 ms, and 1,000 mixed commands 629 instead of 1,043 ms (medians of 9 runs
+  each on one VM).
 - `undo`, `redo` and `restore` may take the last `remesh`, `skin` or `decimate`
   stage off a stack whatever is left of it: it was accepted once.
 - The full browser build starts faster and takes less memory: from the file to
@@ -132,7 +136,7 @@ For game code written against rc.1, the short upgrade guide is
   7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
   x86-64) and as fast as before. Results, replies and error texts are the same.
 - The limits of the release check are now 7,400,000 bytes for the full wasm
-  and 19,400,000 for the program, and there is a new one: no function of the
+  and 19,450,000 for the program, and there is a new one: no function of the
   full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
   largest was 466,155, now 78,954).
 - `scripts/build-wasm.sh` and `scripts/npm-package.sh` no longer run `wasm-opt`
