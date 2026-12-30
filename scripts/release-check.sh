@@ -11,7 +11,9 @@
 # (Playwright, installed when missing), the npm package (+ WASI CLI smoke), the release
 # folder, crate file lists (no hlab data), cargo publish dry runs, licences,
 # the CLI's long-session memory (scripts/session-rss.sh) and its size
-# (scripts/size-check.sh), and the full wasm's size.
+# (scripts/size-check.sh), the full wasm's size and its largest function
+# (scripts/wasm-functions.mjs), and that the wasm files of the npm package hold
+# no machine paths, function names or debug info (scripts/wasm-clean.mjs).
 #
 # Farm (Linux x86_64):
 #   --needs "rust@1.100.1+target:wasm32-unknown-unknown+target:wasm32-wasip1,node@22"

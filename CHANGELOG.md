@@ -39,7 +39,7 @@ For game code written against rc.1, the short upgrade guide is
   is refused, and so is taking off the last such stage when it alone kept
   the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
-  (Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`.
+  (Linux x86-64) and 0.1 MB to the full wasm.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - Library: `Session::share_pictures` and `command::Pictures`. Sessions that
   share one paint a texture of `asset`, `vehicle` or a `preset` of
@@ -80,7 +80,7 @@ For game code written against rc.1, the short upgrade guide is
   variant `Curve`, `Command` the three commands, and `Command::CreateText`
   the two fields: a `match` or literal that names them all needs them.
   Constraints and curves add about 0.8 MB to the program (Linux x86-64) and
-  0.4 MB to the full wasm before `wasm-opt`.
+  0.4 MB to the full wasm.
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
   field `animal`, so a literal that names every field needs it.

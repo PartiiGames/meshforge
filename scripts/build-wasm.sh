@@ -37,6 +37,8 @@
 # The files are used as wasm-bindgen writes them, so that a build doesn't depend
 # on the tools that happen to be installed. An optimiser that inlines after the
 # link undoes the work on small functions (scripts/wasm-functions.mjs).
+# rustflags of a cargo config file do not apply here: pass them in RUSTFLAGS
+# (scripts/wasm-env.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/wasm-env.sh
@@ -113,11 +115,19 @@ fi
 if [ "$WHICH" = cloth-threads ]; then
   # Shared memory for the workers: the std library is rebuilt with atomics
   # and the module links a shared, imported memory with its TLS exports
-  # (wasm-bindgen's threads transform needs them). RUSTFLAGS is exported in
-  # a subshell so it stays scoped to this build.
+  # (wasm-bindgen's threads transform needs them). The flags are added in a
+  # subshell so they stay scoped to this build.
   row=$(mktemp)
   (
-    export RUSTFLAGS="$RUSTFLAGS -C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
+    add_rustflags -Ctarget-feature=+atomics,+bulk-memory,+mutable-globals \
+      -Clink-arg=--shared-memory \
+      -Clink-arg=--max-memory=1073741824 \
+      -Clink-arg=--import-memory \
+      -Clink-arg=--export=__wasm_init_tls \
+      -Clink-arg=--export=__tls_size \
+      -Clink-arg=--export=__tls_align \
+      -Clink-arg=--export=__tls_base \
+      -Clink-arg=--export=__heap_base
     MF_CARGO="cargo +${NIGHTLY:-nightly}"
     build cloth-mt release-wasm-cloth-mt web/pkg-cloth-threads meshforge_cloth_threads \
       --no-default-features --features threads -Z build-std=panic_abort,std
