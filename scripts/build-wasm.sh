@@ -39,6 +39,7 @@
 # link undoes the work on small functions (scripts/wasm-functions.mjs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/wasm-env.sh
 
 WHICH=${1:-all}
 case "$WHICH" in
@@ -116,7 +117,7 @@ if [ "$WHICH" = cloth-threads ]; then
   # a subshell so it stays scoped to this build.
   row=$(mktemp)
   (
-    export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
+    export RUSTFLAGS="$RUSTFLAGS -C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
     MF_CARGO="cargo +${NIGHTLY:-nightly}"
     build cloth-mt release-wasm-cloth-mt web/pkg-cloth-threads meshforge_cloth_threads \
       --no-default-features --features threads -Z build-std=panic_abort,std

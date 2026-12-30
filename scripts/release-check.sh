@@ -194,6 +194,18 @@ wasm_functions() {
   node scripts/wasm-functions.mjs "$TD/wasm32-unknown-unknown/release-wasm/meshforge_wasm.wasm" --max "$MAX_WASM_FUNCTION"
 }
 
+# The CLI's wasm as scripts/npm-package.sh builds it.
+wasip1_cli() (
+  set -euo pipefail
+  . scripts/wasm-env.sh
+  CARGO_PROFILE_RELEASE_WASM_STRIP=symbols \
+    cargo build -p meshforge-cli --target wasm32-wasip1 --profile release-wasm --no-default-features --locked
+)
+
+# No path of this machine, no function names and no debug info in the wasm
+# files of the npm package.
+wasm_clean() { node scripts/wasm-clean.mjs dist/npm/meshforge/*.wasm; }
+
 # The commit under test: MESHFORGE_SHA when set (a `git archive` source has
 # no .git), else git's HEAD.
 HEAD_SHA=${MESHFORGE_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
@@ -208,13 +220,14 @@ step wasm-bindgen-cli wasm_bindgen
 step wasm-build scripts/build-wasm.sh all
 step wasm-functions wasm_functions
 step wasm-core scripts/build-wasm.sh core
-step wasip1-cli cargo build -p meshforge-cli --target wasm32-wasip1 --profile release-wasm --no-default-features --locked
+step wasip1-cli wasip1_cli
 step web-tests node --test web/test/core.test.mjs web/test/wasm-session.test.mjs web/test/wasm-core.test.mjs
 step release-folder env FORCE=1 SKIP_BUILD=1 scripts/partii-release.sh "$VER"
 step runtime-tests env MESHFORGE_DIST="dist/partii/meshforge/$VER" node --test web/runtime/test/runtime.test.mjs
 step lighting lighting
 step determinism det_hashes
 step npm env SKIP_BUILD=1 scripts/npm-package.sh "$VER"
+step wasm-clean wasm_clean
 step npm-cli-smoke scripts/wasi-cli-smoke.sh dist/npm/meshforge
 step npm-install-smoke npm_install_smoke
 step package-lists package_lists

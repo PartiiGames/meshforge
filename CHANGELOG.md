@@ -106,6 +106,8 @@ For game code written against rc.1, the short upgrade guide is
 - `scripts/build-wasm.sh` and `scripts/npm-package.sh` no longer run `wasm-opt`
   when they find it: the result depended on the machine. The releases since
   0.5.0 were made without it.
+- The wasm files no longer hold paths of the machine that built them: panic
+  messages name a dependency's file as `/cargo/registry/...`.
 - `meshforge make` paints the textures of a ready-made kind, a car or a
   `preset` of `generate_texture` once for a model, its far version and the
   fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).
