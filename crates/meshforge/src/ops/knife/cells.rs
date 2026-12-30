@@ -16,7 +16,7 @@ use super::super::util::dup_face;
 use super::cross::{crossings, triangles, Edge, P};
 use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vnear, vsub, At, Bit, Fan, Run, N, V};
 use super::index::Segments;
-use super::project::Sides;
+use super::project::{Hidden, Sides};
 use super::{KnifeEnds, KnifeError, KnifeResult, Work};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
@@ -35,9 +35,9 @@ pub(super) enum Stop<'a> {
     Open,
     /// Nowhere: a closed one, which is whole in the cuts.
     Shut,
-    /// Anywhere on an open border: a line seen in part.
+    /// Anywhere on an open border: an open line seen along a direction.
     Border,
-    /// At open borders: a closed line right through the mesh, whole in the
+    /// At open borders: a closed line seen along a direction, whole in the
     /// cuts. It runs wherever what is beside it is on different sides.
     Sides(&'a Sides<'a>),
 }
@@ -174,7 +174,7 @@ impl Plan {
                 }
             }
         }
-        let splits = join(at, thr, mesh.v_he.len() as u32, |e| {
+        let mut splits = join(at, thr, mesh.v_he.len() as u32, |e| {
             [0, 1].map(|k| {
                 let v = mesh.he[2 * e as usize + k].from;
                 (v, pos64(mesh, v))
@@ -228,10 +228,21 @@ impl Plan {
             net.connect(&cells, &line);
             let mut parts = net.parts(mesh, ends, work)?;
             if let Some(cells) = inside.next() {
+                // (Where a hidden piece was left out a part has both.)
+                let mut all = vec![true; cells.len()];
+                for (mut c, own) in cells.into_iter().enumerate() {
+                    while parts.net.up[c] as usize != c {
+                        c = parts.net.up[c] as usize;
+                    }
+                    all[c] &= own;
+                }
                 let own = parts.cells.iter().map(|&d| parts.net.cell(d));
-                parts.inside = own.map(|c| cells[c as usize]).collect();
+                parts.inside = own.map(|c| all[c as usize]).collect();
             }
             faces.push((c.fan, parts));
+        }
+        if matches!(stop, Stop::Sides(s) if s.hidden.is_some()) {
+            leave_out(&mut splits, &mut faces, mesh.v_he.len() as u32);
         }
         Ok(Plan {
             splits,
@@ -406,11 +417,112 @@ fn pair_up(
     (keep, unsure)
 }
 
-/// Where a closed line right through the mesh runs: along every edge of the
+/// Leaves out the new points on edges that no face has a use for: those where
+/// only hidden pieces of the line would have met the edge. In a face one is
+/// of use if a part has a side there, or the line stops there on the edge.
+fn leave_out(splits: &mut Vec<Split>, faces: &mut [(Fan, Parts)], old: u32) {
+    let new = splits.iter().filter(|s| s.vert >= old).count();
+    let mut at: Vec<Vec<(usize, u32)>> = vec![Vec::new(); new];
+    for (f, (_, parts)) in faces.iter().enumerate() {
+        for (&v, x) in parts.net.verts.iter().zip(0..).filter(|x| *x.0 >= old) {
+            at[(v - old) as usize].push((f, x));
+        }
+    }
+    // What stays gets the ids in the order it had.
+    let (mut ids, mut id) = (Vec::with_capacity(new), old);
+    for at in &at {
+        if at.iter().all(|&(f, x)| faces[f].1.net.spare(x).is_some()) {
+            for &(f, x) in at {
+                faces[f].1.take_off(x);
+            }
+            ids.push(NONE);
+        } else {
+            ids.push(id);
+            id += 1;
+        }
+    }
+    let to = |v: &mut u32| {
+        if *v >= old {
+            *v = ids[(*v - old) as usize];
+        }
+    };
+    splits.iter_mut().for_each(|s| to(&mut s.vert));
+    splits.retain(|s| s.vert != NONE);
+    for (_, parts) in faces {
+        let net = &mut parts.net;
+        net.verts.iter_mut().for_each(to);
+        net.ring.retain(|&x| net.verts[x as usize] != NONE);
+    }
+}
+
+/// Keeps the pieces of a closed line in a face that are in sight: each whole,
+/// from the face's outline or a crossing to the next, if at least half of it
+/// is, by the middles of its edges.
+fn keep_seen(net: &Net, line: &mut Vec<Edge<Run>>, hidden: &Hidden) {
+    let n = net.ring.len();
+    let mut rim: Vec<[u32; 2]> = (0..n)
+        .map(|i| [net.ring[i], net.ring[(i + 1) % n]])
+        .map(|[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    rim.sort_unstable();
+    let edge: Vec<bool> = (line.iter())
+        .map(|x| rim.binary_search(&x.0).is_ok())
+        .collect();
+    let mut at: Vec<(u32, u32)> = (0..)
+        .zip(line.iter())
+        .filter(|x: &(u32, _)| !edge[x.0 as usize])
+        .flat_map(|(k, x)| x.0.map(|v| (v, k)))
+        .collect();
+    at.sort_unstable();
+    let on = |x: u32| {
+        let first = at.partition_point(|a| a.0 < x);
+        let rest = &at[first..];
+        &rest[..rest.partition_point(|a| a.0 == x)]
+    };
+    let mut done = vec![false; line.len()];
+    let mut keep = vec![false; line.len()];
+    for k in 0..line.len() {
+        if done[k] {
+            continue;
+        }
+        done[k] = true;
+        let mut way = vec![k];
+        for mut x in line[k].0.into_iter().filter(|_| !edge[k]) {
+            while !net.is_outline(x) {
+                let &[(_, a), (_, b)] = on(x) else { break };
+                let next = if done[a as usize] { b } else { a } as usize;
+                if done[next] {
+                    break;
+                }
+                done[next] = true;
+                way.push(next);
+                let [a, b] = line[next].0;
+                x = if a == x { b } else { a };
+            }
+        }
+        let (mut all, mut seen) = (0.0, 0.0);
+        for &k in &way {
+            let [a, b] = line[k].0.map(|x| net.nodes[x as usize].p);
+            let long = vlen(vsub(a, b));
+            all += long;
+            if !hidden.hides(vlerp(a, b, 0.5)) {
+                seen += long;
+            }
+        }
+        for k in way {
+            keep[k] = 2.0 * seen >= all;
+        }
+    }
+    let mut keep = keep.into_iter();
+    line.retain(|_| keep.next() == Some(true));
+}
+
+/// Where a closed line seen along a direction runs: along every edge of the
 /// nets, and of the mesh, that has the inside of it on one side alone. What
 /// the line cuts the faces into has one side each, asked of the outline, so
 /// it has no gaps or ends, whatever was near what, and `inside` is the same
-/// sides. An edge it takes there and back stays in as such.
+/// sides. An edge it takes there and back stays in as such. If only what is
+/// in sight is to be cut, the pieces that are not go after that, whole.
 ///
 /// Returns per net which cells are inside, and how many places with room for
 /// it are on both sides: the line should part them and does not.
@@ -506,7 +618,7 @@ fn by_sides(
             Some(x) => Some(x.1),
             None => ([0, 1].map(|k| mesh.he[2 * e as usize + k].face).into_iter())
                 .find(|&g| g != cuts[f].fan.f && g != NONE)
-                .and_then(|g| sides.faces.get(g as usize).copied()),
+                .and_then(|g| sides.faces.get(g as usize).copied().flatten()),
         };
         let net = &nets[f].0;
         let ends = [net.ring[i], net.ring[(i + 1) % net.ring.len()]];
@@ -515,10 +627,16 @@ fn by_sides(
         let line = &mut nets[f].2;
         match (line.binary_search_by_key(&ends, |x| x.0), other) {
             (Ok(k), Some(other)) => line[k].1.odd = own != other,
-            // (On an open border it runs along that.)
+            // (On an open border, or beside a face that faces away if those
+            // are not cut, it runs along that.)
             (Ok(k), None) => line[k].1.odd = true,
             (Err(k), Some(other)) if own != other => line.insert(k, (ends, Run::ODD)),
             _ => {}
+        }
+    }
+    if let Some(hidden) = sides.hidden {
+        for (net, _, line) in nets.iter_mut() {
+            keep_seen(net, line, hidden);
         }
     }
     (inside, unsure)
@@ -994,6 +1112,18 @@ impl Net {
         }
         self.cell[d as usize] = c;
         c
+    }
+
+    /// If node `x` on an edge is where nothing happens in this face, and the
+    /// nodes beside it are not joined otherwise: the edge's dart from there.
+    fn spare(&self, x: u32) -> Option<u32> {
+        let mut d = self.darts(x);
+        let on = d.next().filter(|_| d.next().is_none())?;
+        let back = self.prev[on as usize];
+        let (a, b) = (self.from[back as usize], self.to(on));
+        let joined = |a: u32, b: u32| self.darts(a).any(|d| self.to(d) == b);
+        let same = self.line[on as usize] == self.line[back as usize];
+        (same && a != b && !joined(a, b) && !joined(b, a)).then_some(on)
     }
 
     /// Where the nodes round the cell at dart `d` are.
@@ -1512,6 +1642,21 @@ struct Parts {
 }
 
 impl Parts {
+    /// Takes the [`Net::spare`] node `x` out of its edge.
+    fn take_off(&mut self, x: u32) {
+        let net = &mut self.net;
+        let Some(on) = net.spare(x) else { return };
+        let (back, after) = (net.prev[on as usize], net.next[on as usize]);
+        net.link(back, after);
+        net.dead[on as usize] = true;
+        let c = net.cell(back) as usize;
+        net.size[c] -= 1;
+        net.dart[c] = back;
+        for d in self.cells.iter_mut().filter(|d| **d == on) {
+            *d = back;
+        }
+    }
+
     /// Splits the face. If its surface may move by over `much` that way, how
     /// far it does is looked up.
     fn cut(

@@ -211,7 +211,7 @@ impl Session {
             }
             if r.unsure > 0 {
                 warnings.push(format!(
-                    "{op}: in {} place(s) only faces seen edge-on join the pieces of the line, in more ways than one, so a piece of it may be missing there; look at the result, or undo and turn the direction or move the line a little",
+                    "{op}: in {} place(s) it is not clear how the line goes on (as where faces seen edge-on join its pieces in more ways than one), so a piece of it may be missing there; look at the result, or undo and turn the direction or move the line a little",
                     r.unsure
                 ));
             }

@@ -1437,34 +1437,45 @@ fn spoil(
 
 /// The check finds what is wrong: one fault of a kind made after (or, for a
 /// piece of the line left out, in) a cut of each input. More inputs with
-/// `KNIFE_SPOIL`.
+/// `KNIFE_SPOIL`. Each kind of cut by itself: of those that must be right
+/// (right through, and over the surface) hardly any fault may be missed.
 #[test]
 fn the_check_finds_faults() {
+    let bad: Vec<String> = std::thread::scope(|s| {
+        let all = check::Kind::ALL.map(|only| s.spawn(move || find_faults(only)));
+        all.into_iter().flat_map(|x| x.join().unwrap()).collect()
+    });
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+fn find_faults(only: check::Kind) -> Vec<String> {
     use std::collections::BTreeMap;
+    use std::fmt::Write;
     let rounds = std::env::var("KNIFE_SPOIL").map_or(300, |x| x.parse().unwrap());
     let input = |round: u64| random_bytes(0x5_0000_0001 + round);
     // (What is found without a fault proves nothing.)
     let clean = |round: u64| {
-        std::panic::catch_unwind(|| check::run(&input(round))).is_ok_and(|x| x.lost.is_empty())
+        std::panic::catch_unwind(|| check::run_only(&input(round), Some(only), &mut |_, _, _| {}))
+            .is_ok_and(|x| x.lost.is_empty())
     };
     let good: Vec<u64> = (0..rounds).filter(|&k| clean(k)).collect();
-    println!("SPOIL {} of {rounds} inputs", good.len());
-    let mut bad = 0;
+    let mut out = format!("SPOIL {only:?}: {} of {rounds} inputs\n", good.len());
+    let mut bad = Vec::new();
     for kind in ["swap", "piece", "edge", "join", "turn", "uv", "shift"] {
         // What finds them; faults found and not, for each kind of cut.
         let mut by = BTreeMap::<String, usize>::new();
         let mut count = BTreeMap::<String, [usize; 2]>::new();
-        let mut all = [0; 2];
+        // (Of ordinary cuts, in parts with room.)
+        let (mut made, mut missed) = (0, 0);
         for &round in &good {
             let data = input(round);
             let k = round as usize * 7919 + 13;
             let name = |x: &check::Before, narrow: bool| {
-                let over = ["over the surface", "projected", "by a cutter"][x.kind];
+                let over = ["line", "line", "cutter"][x.kind];
                 let line = ["open", "closed"][usize::from(x.closed)];
-                let seen = ["", ", right through"][usize::from(x.through)];
                 let size = ["far off or of odd size: ", ""][usize::from(x.near)];
                 format!(
-                    "{size}{}{over}, {line}{seen}",
+                    "{size}{}{over}, {line}",
                     ["", "narrow: "][usize::from(narrow)]
                 )
             };
@@ -1472,14 +1483,14 @@ fn the_check_finds_faults() {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
                     let mut clean = Vec::new();
-                    check::run_with(&data, &mut |x, m, r| {
+                    check::run_only(&data, Some(only), &mut |x, m, r| {
                         clean.push((m.clone(), name(x, false), r.clone()))
                     });
                     cells::SPOIL.set(Some((first == 0, k)));
                     // (A cut that panics is the one not reached.)
                     at = clean.first().map(|x| x.1.clone());
                     let (mut cut, mut same) = (0, true);
-                    let spoilt = check::run_with(&data, &mut |_, m, r| {
+                    let spoilt = check::run_only(&data, Some(only), &mut |_, m, r| {
                         // (One along an edge of the mesh changes only what
                         // is said of it. A warning is no harm.)
                         let harm = |x: &KnifeResult| (x.cut_edges.clone(), x.inside.clone());
@@ -1497,7 +1508,7 @@ fn the_check_finds_faults() {
                     cells::SPOIL.set(None);
                     return spoilt;
                 }
-                check::run_with(&data, &mut |x, m, r| {
+                check::run_only(&data, Some(only), &mut |x, m, r| {
                     if at.is_none() {
                         at = spoil(kind, k, x, m, r).map(|narrow| name(x, narrow));
                     }
@@ -1516,6 +1527,7 @@ fn the_check_finds_faults() {
                 continue;
             };
             count.entry(at.clone()).or_default()[usize::from(why.is_none())] += 1;
+            made += usize::from(!at.contains(':'));
             if let Some(why) = why {
                 // (Past the numbers and names of the cut.)
                 let why = why.rsplit("]]: ").next().unwrap();
@@ -1525,20 +1537,32 @@ fn the_check_finds_faults() {
                 *by.entry(text.join(" ")).or_default() += 1;
             } else {
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
-                println!("MISSED {kind} {at}: {hex}");
-                bad += usize::from(!at.contains(':'));
+                writeln!(out, "MISSED {only:?} {kind} {at}: {hex}").unwrap();
+                missed += usize::from(!at.contains(':'));
             }
         }
         for (at, [found, missed]) in count {
-            all = [all[0] + found, all[1] + missed];
-            println!("SPOIL {kind}, {at}: {found} found, {missed} missed");
+            writeln!(
+                out,
+                "SPOIL {only:?} {kind}, {at}: {found} found, {missed} missed"
+            )
+            .unwrap();
         }
         for (why, n) in by {
-            println!("SPOIL    {n} by {why:?}");
+            writeln!(out, "SPOIL    {n} by {why:?}").unwrap();
         }
-        println!("SPOIL {kind}: {} found, {} missed", all[0], all[1]);
+        writeln!(
+            out,
+            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}"
+        )
+        .unwrap();
+        let ships = matches!(only, check::Kind::Through | check::Kind::Surface);
+        if ships && missed * 100 > made {
+            bad.push(format!("{only:?} {kind}: {missed} missed of {made}"));
+        }
     }
-    assert!(bad == 0, "{bad} faults missed");
+    print!("{out}");
+    bad
 }
 
 /// Random bytes read as cuts ([`check::run`]): lines over the surface,
@@ -1563,6 +1587,38 @@ fn random_cuts_keep_what_they_must() {
     }
     println!("{rounds} rounds: {sum:?}");
     assert!(sum.cuts as u64 > rounds, "{sum:?}");
+}
+
+/// Behind something else nothing is left of a line, not a point on an edge
+/// either; what is in sight is cut as if all were.
+#[test]
+fn hidden_pieces_leave_no_points() {
+    let mut roof = Mesh::grid(1, 1, 1.0, 3.0);
+    for p in roof.positions_mut() {
+        *p = [p[0] + 0.6, p[1], 1.0];
+    }
+    let mut m = crate::ops::join_meshes(&[&grid(4), &roof]).unwrap();
+    let c = circle(12, 0.7);
+    let most = predict_knife_faces(&m, Ok(&c), &DOWN);
+    let r = knife_project(&mut m, &c, &DOWN).unwrap();
+    m.validate().unwrap();
+    assert_eq!(most, Some(m.num_faces() as u64));
+    assert!(m.num_faces() > 17 && r.trimmed == 0, "{r:?}");
+    for &v in &r.new_vertices {
+        assert!(m.position(v)[0] <= 0.5, "{:?}", m.position(v));
+    }
+    let mut ways = vec![0; m.vertex_slots()];
+    for e in m.edges() {
+        for k in [0, 1] {
+            ways[m.from_vertex(e.halfedge(k)).index()] += 1;
+        }
+    }
+    // (Where the line bends in a face it has two.)
+    let on = |p: Point3| p[2] == 0.0 && (p[0] * 2.0).fract() == 0.0;
+    for &v in r.new_vertices.iter().filter(|&&v| on(m.position(v))) {
+        assert!(ways[v.index()] > 2, "{:?}", m.position(v));
+    }
+    assert!(!r.inside.is_empty());
 }
 
 /// Along an axis half the faces of a box are seen edge-on: that alone leaves

@@ -6,7 +6,7 @@ use super::super::util::collect;
 use super::cells::Cut;
 use super::cross::{crossings, triangles, Edge, P};
 use super::fan::{pos64, vcross, vdot, vlen, vlerp, vsub, At, Bit, Fan, Run, N, V};
-use super::index::Cells;
+use super::index::{Cells, Segments};
 use super::poly::{cross2, dot2, len2, nearest_on_seg, point_in_polygon, sub2, P2};
 use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
 use crate::handles::{FaceId, HalfEdgeId};
@@ -76,7 +76,7 @@ impl Hidden {
             near,
         }
     }
-    fn hides(&self, p: [f64; 3]) -> bool {
+    pub(super) fn hides(&self, p: [f64; 3]) -> bool {
         let p = std::array::from_fn(|k| (p[k] - self.mid[k]) as f32);
         self.bvh
             .intersect_any(p, self.back, self.near, f32::INFINITY)
@@ -177,7 +177,7 @@ impl Outline {
             *s = (to[s.0 as usize], to[s.1 as usize]);
         }
         segs.retain(|s| s.0 != s.1);
-        spikes(&pts, &mut segs, thr);
+        cancel(&pts, &mut segs, thr, &mut Work::new())?;
         if segs.is_empty() {
             return Err(KnifeError::TooSmall);
         }
@@ -416,51 +416,54 @@ fn border(mut pts: Vec<P2>, segs: &[(u32, u32)]) -> Result<(Vec<P2>, Vec<(u32, u
     Ok((pts, out))
 }
 
-/// Takes spikes out of an outline: where it runs on past a point and comes
-/// back to within the threshold of it, as round a face of the cutter seen
-/// edge-on, it goes straight there. (Nothing with room is in between.)
-fn spikes(pts: &[P2], segs: &mut Vec<(u32, u32)>, thr: f64) {
-    let mut at: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-    for (i, s) in (0..).zip(segs.iter()) {
-        at.entry(s.0).or_default().push(i);
-        at.entry(s.1).or_default().push(i);
-    }
-    let p = |i: u32| pts[i as usize];
-    // (By segment, not by the map's order. Each time one goes.)
-    let mut open: Vec<u32> = segs.iter().flat_map(|s| [s.0, s.1]).collect();
-    while let Some(b) = open.pop() {
-        let &[i, j] = &at[&b][..] else { continue };
-        let far = |i: u32| {
-            let s = segs[i as usize];
-            if s.0 == b {
-                s.1
-            } else {
-                s.0
+/// Takes out what an outline goes over twice, there and back, as round a face
+/// of the cutter seen edge-on: it is led over its points beside it (within
+/// the threshold, which is where a cut would lead it over them), so that both
+/// ways are the same pieces, and those cancel.
+fn cancel(
+    pts: &[P2],
+    segs: &mut Vec<(u32, u32)>,
+    thr: f64,
+    work: &mut Work,
+) -> Result<(), KnifeError> {
+    let at = |i: usize| (pts[segs[i].0 as usize], pts[segs[i].1 as usize]);
+    let index = Segments::new(segs.len(), at, thr);
+    let mut used: Vec<u32> = segs.iter().flat_map(|s| [s.0, s.1]).collect();
+    used.sort_unstable();
+    used.dedup();
+    let mut on: Vec<(u32, f64, u32)> = Vec::new();
+    let mut near: Vec<u32> = Vec::new();
+    for i in used {
+        let p = pts[i as usize];
+        near.clear();
+        index.along(p, p, |s| near.push(s));
+        near.sort_unstable();
+        near.dedup();
+        work.step(8 * near.len())?;
+        for &s in &near {
+            let (a, b) = segs[s as usize];
+            let (r, d) = nearest_on_seg(pts[a as usize], pts[b as usize], p);
+            if d <= thr && a != i && b != i && r > 0.0 && r < 1.0 {
+                on.push((s, r, i));
             }
-        };
-        let (a, c) = (far(i), far(j));
-        let near = |x: u32, y: u32| nearest_on_seg(p(b), p(y), p(x)).1 <= thr;
-        if a != c && !near(a, c) && !near(c, a) {
-            continue;
         }
-        let of = at.get_mut(&b).expect("it is there");
-        of.clear();
-        // `a` to `c` takes the place of the first.
-        at.get_mut(&a)
-            .expect("it is there")
-            .retain(|&x| x != i && x != j);
-        at.get_mut(&c)
-            .expect("it is there")
-            .retain(|&x| x != i && x != j);
-        segs[j as usize] = (b, b);
-        segs[i as usize] = if a == c { (b, b) } else { (a, c) };
-        if a != c {
-            at.get_mut(&a).expect("it is there").push(i);
-            at.get_mut(&c).expect("it is there").push(i);
-        }
-        open.extend([a, c]);
     }
-    segs.retain(|s| s.0 != s.1);
+    on.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let mut led = Vec::with_capacity(segs.len() + on.len());
+    let mut on = on.into_iter().peekable();
+    for (k, &(a, b)) in (0..).zip(segs.iter()) {
+        let mut from = a;
+        while let Some((_, _, i)) = on.next_if(|x| x.0 == k) {
+            led.push((from.min(i), from.max(i)));
+            from = i;
+        }
+        led.push((from.min(b), from.max(b)));
+    }
+    led.sort_unstable();
+    segs.clear();
+    let odd = led.chunk_by(|a, b| a == b).filter(|x| x.len() % 2 == 1);
+    segs.extend(odd.map(|x| x[0]));
+    Ok(())
 }
 
 /// For every point itself or, within the threshold, the nearest earlier point
@@ -670,7 +673,8 @@ fn face_bits(
                 own.push((r, Bit { tri, a, b, run }));
             }
         }
-        if let Some(h) = hidden {
+        // (What a closed line has hidden goes once it is joined.)
+        if let Some(h) = hidden.filter(|_| !line.closed) {
             visible(mesh, &fan, h, &mut own);
         }
         work.add(0, own.len() as u64).then_some(())?;
@@ -740,7 +744,7 @@ fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit
 /// The point that speaks for a face: one far from the line, or the farthest.
 /// (A line there and back, or a tip of it narrower than the threshold, may
 /// run through the middle of a face.)
-fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> [f64; 3] {
+pub(super) fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> [f64; 3] {
     let mut tris = Vec::new();
     mesh.triangulate_face_into(f, &mut tris, &mut Vec::new());
     let at = |h: HalfEdgeId| pos64(mesh, mesh.he[h.index()].from);
@@ -801,14 +805,16 @@ fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> [f64; 
     best.map_or_else(middle, |b| b.1)
 }
 
-/// What is inside a closed line right through a mesh.
+/// What is inside a closed line.
 pub(super) struct Sides<'a> {
     pub(super) view: &'a View,
     pub(super) line: &'a Outline,
     pub(super) thr: f64,
-    /// Whether each face is that is not cut. (Empty if only the parts are to
-    /// be counted, which these change nothing about.)
-    pub(super) faces: Vec<bool>,
+    /// Whether each face is that is not cut (see [`inside_faces`]). (Empty if
+    /// only the parts are to be counted, which these change nothing about.)
+    pub(super) faces: Vec<Option<bool>>,
+    /// If only what is in sight is to be cut.
+    pub(super) hidden: Option<&'a Hidden>,
     /// Whether all of the line is in or round the faces that are cut. (Only
     /// asserted.)
     pub(super) whole: bool,
@@ -829,23 +835,38 @@ impl Sides<'_> {
 /// `check.rs` counts them).
 const FAR: f64 = 8.0;
 
-/// Which faces are inside the closed outline (and not `hidden`).
+/// Which faces are inside the closed outline. `None`: not known, as they face
+/// away and only the others are to be cut (`front`).
 pub(super) fn inside_faces(
     mesh: &Mesh,
     view: &View,
     line: &Outline,
-    hidden: Option<&Hidden>,
+    front: bool,
     thr: f64,
-) -> Vec<bool> {
+) -> Vec<Option<bool>> {
     collect(mesh.f_he.len(), |f| {
-        if mesh.f_he[f] == DEAD || seen(mesh, view, line, f as u32, 0.0).is_none() {
-            return false;
-        }
         let id = FaceId(f as u32);
-        if hidden.is_some() && !view.front(mesh.face_newell(id)) {
-            return false;
+        if mesh.f_he[f] == DEAD || front && !view.front(mesh.face_newell(id)) {
+            return None;
         }
-        let q = spot(mesh, view, line, id, thr);
-        line.inside(view.p64(q)) && hidden.is_none_or(|h| !h.hides(q))
+        let near = seen(mesh, view, line, f as u32, 0.0).is_some();
+        Some(near && line.inside(view.p64(spot(mesh, view, line, id, thr))))
     })
+}
+
+/// Those of `faces` the viewer sees.
+pub(super) fn in_sight(
+    mesh: &Mesh,
+    view: &View,
+    line: &Outline,
+    hidden: &Hidden,
+    faces: &[FaceId],
+    thr: f64,
+) -> Vec<FaceId> {
+    let see = collect(faces.len(), |k| {
+        view.front(mesh.face_newell(faces[k]))
+            && !hidden.hides(spot(mesh, view, line, faces[k], thr))
+    });
+    let seen = faces.iter().zip(see).filter(|x| x.1);
+    seen.map(|x| *x.0).collect()
 }
