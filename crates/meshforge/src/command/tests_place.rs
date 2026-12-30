@@ -708,7 +708,8 @@ fn a_long_list_of_failures_is_cut() {
             assert!(e.get("failures_total").is_none() && hint.starts_with("run each failure's fix"), "{e}");
         } else {
             assert_eq!(e["failures_total"], total);
-            assert!(hint.starts_with(&format!("failures lists only 100 of {total}, any with a fix first; run")), "{hint}");
+            let first = if floating > 100 { ", any with a fix first" } else { "" };
+            assert!(hint.starts_with(&format!("failures lists only 100 of {total}{first}; run")), "{hint}");
         }
     }
 }

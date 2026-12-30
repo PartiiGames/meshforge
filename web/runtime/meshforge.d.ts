@@ -2973,7 +2973,7 @@ declare module "meshforge" {
     thickness?: number;
     /** Friction coefficient against colliders. Default 0.5. Range >= 0, <= 100. */
     friction?: number;
-    /** Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it. Refused when parts of the cloth lie in each other: more than 256 near pairs a vertex (at least 16.8 million, at most 67.1 million). Default false. */
+    /** Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it. Refused when parts of the cloth lie in each other: more than 256 near pairs a free vertex (at least 16.8 million, at most 67.1 million). Default false. */
     self_collision?: boolean;
     /** Which pairs self-collision leaves out: rings (triangles within four links of a vertex, the default; a crease folding one to three edges onto itself can pass through) or rest (only triangles nearer than the contact distance at rest along the cloth, so creases are held apart; at most 64 candidate triangles a vertex, the nearest, so where more are in reach a layer can still pass through). rest is slower and charged to the call's work and memory budgets. Default "rings". */
     self_exclusion?: "rings" | "rest";

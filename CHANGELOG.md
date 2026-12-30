@@ -67,8 +67,8 @@ For game code written against rc.1, the short upgrade guide is
   of the cloth lie in each other: more than 256 pairs of a vertex and a near
   triangle for each free vertex (at least 16,777,216, at most 67,108,864 in
   all). Until now it took memory until the system stopped it. Two layers have
-  about 60 a vertex, however fine the cloth is; no pair is left out to stay
-  below the limit. It can take many seconds to get there. Session files that
+  about 50 a vertex, however fine the cloth is (more in the fine parts of a
+  very uneven mesh); no pair is left out to stay below the limit. It can take many seconds to get there. Session files that
   0.7.1 and older saved have no such limit (`Session::set_replay_070`).
 - **`check_contacts` lists at most 100 failures.** With `require`, a scene
   of many objects in each other got a reply that grew with the square of their

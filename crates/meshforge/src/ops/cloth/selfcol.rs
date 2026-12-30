@@ -114,11 +114,18 @@ pub(super) const REST_CAND_CAP: usize = 64;
 /// Candidate pairs a cloth may have in all, by its free vertices. Pairs are
 /// never left out to stay below it: the simulation ends with an error.
 ///
-/// The search distance grows with the cloth's edges, so what a vertex has
-/// depends on the layers around it and not on how fine the cloth is: about
-/// 60 where two layers lie on each other, and with eight layers pressed flat
-/// still fewer than [`PAIRS_PER_VERTEX`] (`layers_stay_below_the_limit`).
-/// Parts that lie in each other have more, by the square of their number.
+/// The search distance grows with the cloth's mean edge, so with edges of
+/// about one length what a vertex has depends on the layers around it and not
+/// on how fine the cloth is: about 50 where two layers lie on each other, and
+/// with eight layers pressed flat still fewer than [`PAIRS_PER_VERTEX`]. Above
+/// 262,144 free vertices the upper bound holds, which leaves the largest cloth
+/// 160 a vertex: four such layers, not six (`layers_stay_below_the_limit`).
+/// Where the mesh is much finer than its mean a vertex has more. Parts that
+/// lie in each other have more by the square of their number.
+///
+/// The limit is the same on every platform, so that a cloth is refused
+/// everywhere or nowhere. In the threaded browser build, whose memory ends at
+/// 1 GiB, a heap can use that up before it gets here.
 ///
 /// A pair is 8 bytes, held up to three times while a list is made (the old
 /// list, what was found, the new list): at most 1.6 GB for the largest
@@ -1474,15 +1481,19 @@ mod tests {
         (x.len(), c.cand.len())
     }
 
-    /// Layers pressed flat on each other, at the distance contacts keep them,
-    /// never reach the limit, however large the cloth is.
+    /// Layers pressed flat on each other, at the distance contacts keep them:
+    /// up to 262,144 free vertices eight stay below the limit, and in the
+    /// largest cloth that is let in (about 419,000) four do and six do not.
     #[test]
     fn layers_stay_below_the_limit() {
         for layers in [2, 3, 4, 6, 8] {
             let (n, pairs) = stacked(40, layers, 0.4);
-            let each = pairs as f32 / n as f32;
+            let each = pairs as f64 / n as f64;
             eprintln!("{layers} layers: {n} vertices, {each:.1} pairs a vertex");
-            assert!(pairs < n * PAIRS_PER_VERTEX, "{layers} layers: {each}");
+            assert!(pairs < max_candidates(n), "{layers} layers: {each}");
+            let fits = |n: usize| each * (n as f64) < max_candidates(n) as f64;
+            assert!(fits(65_536) && fits(262_144), "{layers} layers: {each}");
+            assert_eq!(fits(419_000), layers <= 4, "{layers} layers: {each}");
         }
         assert_eq!(max_candidates(65_536), 1 << 24);
         assert_eq!(max_candidates(100_000), 25_600_000);

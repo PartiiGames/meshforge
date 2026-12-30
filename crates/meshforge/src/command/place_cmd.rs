@@ -1013,6 +1013,8 @@ impl Session {
         if let Some(req) = require {
             let mut fails = Vec::new();
             let mut total = 0;
+            // The list of floating objects is cut.
+            let mut sorted = false;
             let mut why = Vec::new();
             if let Some(max) = req.floating {
                 if info.floating.len() > max {
@@ -1023,9 +1025,9 @@ impl Session {
                     ));
                     total += info.floating.len();
                     // Cut, the list has the ones with a fix first.
-                    let cut = info.floating.len() > MAX_LISTED;
+                    sorted = info.floating.len() > MAX_LISTED;
                     let mut order: Vec<_> = info.floating.iter().collect();
-                    if cut {
+                    if sorted {
                         order.sort_by_key(|f| f.fix.is_none());
                     }
                     fails.extend(order.iter().take(MAX_LISTED).map(|f| CheckFailure {
@@ -1060,7 +1062,8 @@ impl Session {
             }
             if !why.is_empty() {
                 let cut = if total > fails.len() {
-                    format!("failures lists only {MAX_LISTED} of {total}, any with a fix first; ")
+                    let first = if sorted { ", any with a fix first" } else { "" };
+                    format!("failures lists only {MAX_LISTED} of {total}{first}; ")
                 } else {
                     String::new()
                 };
