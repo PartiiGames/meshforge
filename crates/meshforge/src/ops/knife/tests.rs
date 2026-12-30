@@ -1622,16 +1622,24 @@ fn shape(m: &Mesh, r: &KnifeResult) -> [usize; 4] {
     [m.num_faces(), pieces, loose, round]
 }
 
-/// All of the cuts of the input in `KNIFE_SHOW`: the mesh before each, the
-/// line, and what was cut.
+/// All of the cuts of the input in `KNIFE_SHOW`, "Kind:bytes": the mesh before
+/// and after each, and what was cut.
 #[test]
 fn show_a_cut() {
-    let Ok(hex) = std::env::var("KNIFE_SHOW") else {
+    let Ok(show) = std::env::var("KNIFE_SHOW") else {
         return;
     };
+    let (kind, hex) = show.split_once(':').unwrap();
+    let only = check::Kind::ALL
+        .into_iter()
+        .find(|x| format!("{x:?}") == kind);
     let run = || {
-        check::run_with(&unhex(&hex), &mut |x, m, r| {
+        check::run_only(&unhex(hex), only, &mut |x, m, r| {
             println!("SHOW thr {} kind {} closed {}", x.thr, x.kind, x.closed);
+            println!(
+                "SHOW trimmed {} doubled {} stubs {} narrow {}",
+                r.trimmed, r.doubled, r.stubs, r.narrow
+            );
             for (name, m) in [("before", x.mesh), ("after", &*m)] {
                 for f in m.faces() {
                     let c: Vec<Point3> = m.face_vertices(f).map(|v| m.position(v)).collect();
@@ -1686,6 +1694,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 )
             };
             let (mut at, mut gap, mut near) = (None, None, false);
+            let mut hangs = String::new();
             let mut part = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
@@ -1713,7 +1722,9 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                             gap = Some(by / x.3);
                             // A gap, a loose end or two parts in one are
                             // none however short what is gone was.
-                            near = by <= 7.72 * x.3 && shape(&x.0, &x.2) == shape(m, r);
+                            let two = [shape(&x.0, &x.2), shape(m, r)];
+                            near = by <= 7.72 * x.3 && two[0] == two[1];
+                            hangs = format!("{two:?} ");
                             at = Some(x.1.clone());
                         }
                         cut += 1;
@@ -1782,7 +1793,11 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 *by.entry(text.join(" ")).or_default() += 1;
             } else {
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
-                writeln!(out, "MISSED {only:?} {kind} {at}: gap {gap:.1?} {hex}").unwrap();
+                writeln!(
+                    out,
+                    "MISSED {only:?} {kind} {at}: gap {gap:.1?} {hangs}{hex}"
+                )
+                .unwrap();
                 missed += usize::from(!at.contains(':'));
                 never += usize::from(!at.contains(':') && at.contains("closed mesh"));
             }
