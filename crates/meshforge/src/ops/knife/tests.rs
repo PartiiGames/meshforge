@@ -1192,7 +1192,9 @@ fn inputs_the_fuzzer_stopped_at() {
             .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
             .collect();
         let seen = check::run(&data);
-        assert!(seen.cuts > 0, "{name}: {seen:?}");
+        // (c4fa2cfe is refused now: its mesh is 5 snapping distances wide.)
+        assert!(seen.cuts + seen.refused > 0, "{name}: {seen:?}");
+        assert_eq!(seen.cuts == 0, name == "c4fa2cfe", "{name}: {seen:?}");
     }
 }
 
