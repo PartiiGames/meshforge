@@ -178,6 +178,11 @@ fn before(tx: &[Saved]) -> Vec<(&str, Before<'_>)> {
     was
 }
 
+/// The argument to change when command `op` makes a stack too large.
+fn stack_field(op: &str) -> Option<String> {
+    matches!(op, "add_modifier" | "set_modifier" | "set_modifiers").then(|| "modifier".into())
+}
+
 /// How large a stage may be predicted to get, from its real input, when the
 /// stack is to end at `limit` faces or less: a stage is foreseen at least as
 /// large as it gets, some larger (`no_stage_makes_more_than_foreseen` in
@@ -1643,6 +1648,14 @@ impl Session {
         }
     }
 
+    /// Whether the command is a `decimate` that left fewer triangles under
+    /// its modifiers. It can count more faces all the same, as it makes
+    /// triangles of quads; that is no growth.
+    fn decimated(op: &str, o: &SessionObject, b: &Before) -> bool {
+        let triangles = |o: &SessionObject| super::mesh_tris(o.evaluated_view().topology());
+        matches!(b, Before::Object(w) if op == "decimate" && triangles(o) < triangles(w))
+    }
+
     /// Builds the unlimited modifier stacks on the meshes that the command
     /// which recorded `tx` changed or made, counts their real faces
     /// ([`SessionObject::built`]), and refuses the command if one has more
@@ -1691,16 +1704,15 @@ impl Session {
                     // As large as it was it may stay.
                     now = Self::build(o, build_cap(old));
                 }
-                if !matches!(now, Ok(n) if n <= old) {
+                if !matches!(now, Ok(n) if n <= old || Self::decimated(op, o, b)) {
                     o.modifiers.clear_cache();
                     let (Ok(n) | Err(n)) = now;
-                    let stack = matches!(op, "add_modifier" | "set_modifier" | "set_modifiers");
                     return Err(CommandError::BudgetExceeded {
                         op: op.into(),
                         estimated_faces: n,
                         limit,
                         limit_kind: Some("object".into()),
-                        field: stack.then(|| "modifier".into()),
+                        field: stack_field(op),
                         hint: format!(
                             "that is '{name}' with its modifiers ({} on the mesh itself): {LESS}",
                             o.mesh.num_faces()
@@ -1743,7 +1755,11 @@ impl Session {
                 (_, None) => 0,
             };
             old = old.saturating_add(had);
-            now = now.saturating_add(o.map_or(0, |o| self.object_total_faces(o)));
+            now = now.saturating_add(match o {
+                Some(o) if Self::decimated(op, o, &b) => had.min(self.object_total_faces(o)),
+                Some(o) => self.object_total_faces(o),
+                None => 0,
+            });
         }
         if now <= old {
             return Ok(());
@@ -1753,7 +1769,7 @@ impl Session {
             estimated_faces: total,
             limit,
             limit_kind: Some("total".into()),
-            field: None,
+            field: stack_field(op),
             hint: format!("objects count with their modifiers: {LESS}, or delete_object what you no longer need"),
         })
     }

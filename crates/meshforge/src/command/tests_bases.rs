@@ -670,3 +670,139 @@ fn old_logs_run_as_they_did() {
         json!({"op":"delete_faces","object":"a","faces":[3]}),
     );
 }
+
+/// Bytes of each object, with what its stack has built.
+fn held(s: &Session) -> Vec<usize> {
+    s.objects()
+        .iter()
+        .map(|o| super::checkpoints::object_bytes(o))
+        .collect()
+}
+
+/// A command refused after its stack was built (for the session's total, or
+/// for coordinates out of range) leaves nothing of that in the caches, where
+/// a stack without modifiers would keep it for good.
+#[test]
+fn a_refused_command_leaves_nothing_built() {
+    let set = |m: Value| json!({"op":"set_modifiers","object":"a","modifiers":m});
+    let add = |m: Value| json!({"op":"add_modifier","object":"a","modifier":m});
+    let far = json!({"type":"array","count":8,"offset":[2e8,0,0]});
+    for (first, c, kind) in [
+        (json!([]), set(json!([array(20)])), "total"),
+        (json!([]), add(array(20)), "total"),
+        (json!([]), add(far.clone()), ""),
+        (json!([{"type":"smooth"}]), add(array(20)), "total"),
+        (
+            json!([array(2)]),
+            set(json!([array(2), array(10)])),
+            "total",
+        ),
+        (
+            json!([array(2)]),
+            json!({"op":"set_modifier","object":"a","index":0,"modifier":array(20)}),
+            "total",
+        ),
+        (json!([array(2)]), subdivide(1), "total"),
+        (json!([array(2)]), set(json!([far])), ""),
+    ] {
+        for (batch, checkpoint) in [(false, false), (true, false), (false, true)] {
+            let mut s = ball(first.clone());
+            limit(
+                &mut s,
+                "max_total_faces",
+                if kind.is_empty() { 5000 } else { 700 },
+            );
+            if checkpoint {
+                ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+            }
+            faces(&s, "a");
+            let was = held(&s);
+            let r = run(&mut s, &if batch { json!([c]) } else { c.clone() });
+            assert_eq!(r["ok"], false, "{first}, {c}: {r}");
+            if !kind.is_empty() {
+                assert_eq!(r["error"]["limit_kind"], kind, "{r}");
+                let field = if c["op"] == "subdivide" {
+                    Value::Null
+                } else {
+                    json!("modifier")
+                };
+                assert_eq!(r["error"]["field"], field, "{r}");
+            }
+            let now = held(&s);
+            assert!(now[0] <= was[0], "{first}, {c}: {was:?} bytes, now {now:?}");
+            if first == json!([]) {
+                assert!(s.object("a").unwrap().modifiers.cached_meshes().is_empty());
+            }
+        }
+    }
+}
+
+/// The same for a stack that reads the object the command changed.
+#[cfg(feature = "boolean")]
+#[test]
+fn a_refused_command_leaves_nothing_built_in_other_stacks() {
+    let mut s = ball(json!([]));
+    for c in [
+        json!({"op":"create_primitive","kind":"cube","name":"h","size":3}),
+        json!({"op":"add_modifier","object":"h","modifier":{"type":"boolean","mode":"union","with":"a"}}),
+    ] {
+        ok(&mut s, c);
+    }
+    limit(&mut s, "max_total_faces", 1500);
+    faces(&s, "a");
+    faces(&s, "h");
+    let was = held(&s);
+    let c = json!({"op":"set_modifiers","object":"a","modifiers":[array(20)]});
+    let r = run(&mut s, &c);
+    assert_eq!(r["error"]["limit_kind"], "total", "{r}");
+    let now = held(&s);
+    assert!(
+        now.iter().zip(&was).all(|(n, w)| n <= w),
+        "{was:?} bytes, now {now:?}"
+    );
+}
+
+/// `decimate` makes triangles of quads: under an array that can be more faces
+/// of a smaller model, which is no growth. Under a wireframe, which makes
+/// faces of the edges, it can really grow.
+#[cfg(feature = "decimate")]
+#[test]
+fn decimate_is_refused_only_if_the_model_grows() {
+    let triangles = |s: &Session| super::mesh_tris(&s.object("a").unwrap().evaluated());
+    let decimate = |r: f32| json!({"op":"decimate","object":"a","ratio":r});
+    for key in ["max_faces", "max_total_faces"] {
+        let mut s = ball(json!([array(8)]));
+        let was = (faces(&s, "a"), triangles(&s));
+        limit(&mut s, key, 1100);
+        ok(&mut s, decimate(0.8));
+        let now = (faces(&s, "a"), triangles(&s));
+        assert!(
+            now.0 > 1100 && now.0 > was.0 && now.1 < was.1,
+            "{was:?}, {now:?}"
+        );
+        // From there it goes on as any object over the limit.
+        ok(&mut s, decimate(0.5));
+        refused(
+            &mut s,
+            subdivide(1),
+            if key == "max_faces" {
+                "object"
+            } else {
+                "total"
+            },
+        );
+
+        let mut s = ball(json!([{"type":"wireframe","thickness":0.01}]));
+        let was = faces(&s, "a") as u64;
+        limit(&mut s, key, was);
+        refused(
+            &mut s,
+            decimate(0.95),
+            if key == "max_faces" {
+                "object"
+            } else {
+                "total"
+            },
+        );
+    }
+}

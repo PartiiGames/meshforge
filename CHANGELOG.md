@@ -125,6 +125,13 @@ For game code written against rc.1, the short upgrade guide is
   of the others is kept: with 200 of them, an `extrude` takes 0.86 instead of
   2.68 ms, and 1,000 mixed commands 629 instead of 1,043 ms (medians of 9 runs
   each on one VM).
+  A refusal for this has a hint that names the object and what to change; as
+  before, `field` is `modifier` for the commands that set modifiers. Those
+  commands check their other arguments first now: a wrong `index` is said
+  before the size. `decimate` is not refused for more faces if it leaves
+  fewer triangles. The `bytes` of a checkpoint count what the stacks have
+  built, which is now something else at times: they can be higher or lower
+  than before for the same commands.
 - `undo`, `redo` and `restore` may take the last `remesh`, `skin` or `decimate`
   stage off a stack whatever is left of it: it was accepted once.
 - The full browser build starts faster and takes less memory: from the file to

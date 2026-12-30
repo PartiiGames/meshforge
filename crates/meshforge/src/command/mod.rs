@@ -546,8 +546,9 @@ pub struct Session {
     live: Option<budget::Live>,
     /// The objects before the running command, where they are shared
     /// ([`if_shared`]), and each one's
-    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp).
-    shared: Vec<(Option<Arc<SessionObject>>, u64)>,
+    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp) and
+    /// [`times_built`](crate::modifiers::ModifierStack::times_built).
+    shared: Vec<(Option<Arc<SessionObject>>, u64, u64)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1457,7 +1458,7 @@ impl Session {
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         let _rule = self.triangle_rule().enter();
         self.live = self.live_before(&cmd);
-        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp());
+        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp(), o.modifiers.times_built());
         self.shared.clear();
         self.shared.extend(self.objects.iter().map(kept));
         let r = self.apply_live(cmd);
@@ -1864,14 +1865,16 @@ impl Session {
     /// been put back as it was. An object that was shared with a checkpoint
     /// is that one again and no copy of it, as `restore` makes no step when
     /// it finds the same objects. What the stacks derive from that (stage
-    /// limits and operands) is made again from nothing but the state now.
+    /// limits and operands) is made again from nothing but the state now, and
+    /// what the command built of them is dropped: it could be large, and
+    /// nothing would push it out of a stack that has no modifiers now.
     ///
     /// This cannot fail or refuse: binding has no error, and each check
     /// that can stop it, or keep a limit, compares with `self.live`, which
     /// is gone. `mark`: [`Session::rebound`]'s length before the command.
     fn derive_afresh(&mut self, mark: usize) {
         self.live = None;
-        for (o, (was, stamp)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
+        for (o, (was, stamp, built)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
             if let Some(was) = was {
                 *o = was;
             }
@@ -1879,6 +1882,9 @@ impl Session {
             // a large scene again would make each refusal slow.)
             if o.modifiers.bind_stamp() != stamp {
                 o.modifiers.set_bind_stamp(0);
+            }
+            if o.modifiers.times_built() != built {
+                o.modifiers.clear_cache();
             }
         }
         self.bind_operands();

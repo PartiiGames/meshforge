@@ -2265,6 +2265,10 @@ pub struct ModifierStack {
     /// [`ModifierStack::faces_within`].
     #[cfg(feature = "command")]
     within: Mutex<Option<Within>>,
+    /// How often the cache was given something new; see
+    /// [`ModifierStack::times_built`].
+    #[cfg(feature = "command")]
+    times_built: AtomicU64,
 }
 
 /// Stamp, cap and result of [`ModifierStack::faces_within`].
@@ -2302,6 +2306,8 @@ impl Clone for ModifierStack {
             faces: Mutex::new(*lock(&self.faces)),
             #[cfg(feature = "command")]
             within: Mutex::new(*lock(&self.within)),
+            #[cfg(feature = "command")]
+            times_built: AtomicU64::new(self.times_built()),
         }
     }
 }
@@ -2885,6 +2891,14 @@ impl ModifierStack {
             .unwrap_or_default()
     }
 
+    /// A number that changes when the cache is given a mesh it did not hold:
+    /// for telling whether a refused command left one
+    /// ([`clear_cache`](Self::clear_cache) drops it).
+    #[cfg(feature = "command")]
+    pub(crate) fn times_built(&self) -> u64 {
+        self.times_built.load(Ordering::Relaxed)
+    }
+
     /// Drops every cached stage.
     pub fn clear_cache(&self) {
         if let Ok(mut c) = self.cache.lock() {
@@ -3078,6 +3092,12 @@ impl ModifierStack {
             });
             cur = Some(c.mesh.clone());
             keep.push(c);
+        }
+        #[cfg(feature = "command")]
+        if stages.iter().any(|s| s.enabled && !s.cached)
+            || build && cur.as_ref().is_some_and(|s| !(s.over.is_some() && s.is_whole()))
+        {
+            self.times_built.fetch_add(1, Ordering::Relaxed);
         }
         let result = match cur {
             Some(s) if build && !(s.over.is_some() && s.is_whole()) => {
