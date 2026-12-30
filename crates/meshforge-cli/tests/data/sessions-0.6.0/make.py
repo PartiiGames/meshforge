@@ -361,6 +361,9 @@ def glb(path):
                "attributes": {k: acc(i) for k, i in p["attributes"].items()},
                "targets": [{k: acc(i) for k, i in t.items()} for t in p.get("targets", [])]} for p in m["primitives"]]
         meshes.append({"name": m.get("name"), "weights": m.get("weights"), "primitives": ps})
+        # (Newer than the corpora of 0.6.0 and 0.7.0.)
+        if "targetNames" in m.get("extras", {}):
+            meshes[-1]["target_names"] = m["extras"]["targetNames"]
     clips = [{"name": a["name"], "channels": [
         {"target": c["target"], "interpolation": a["samplers"][c["sampler"]].get("interpolation"), "times": acc(a["samplers"][c["sampler"]]["input"]),
          "values": acc(a["samplers"][c["sampler"]]["output"])} for c in a["channels"]]} for a in d.get("animations", [])]

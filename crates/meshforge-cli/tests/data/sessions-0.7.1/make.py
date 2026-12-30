@@ -239,9 +239,11 @@ CASES = {
                      op("set_material", object="peach", name="peach", base_color_texture={"image": "peach_curvature"}, emissive=[1, 1, 1], emissive_texture={"image": "peach_thickness"})],
                     [cube("arm"), op("subdivide", object="arm", levels=2), old.RIG, op("auto_weights", objects=["arm"], skeleton="rig"), op("vertex_group_add", object="arm", group="mask"),
                      op("vertex_group_add", object="arm", group="cuff"), op("vertex_group_remove", object="arm", group="mask"),
+                     op("duplicate", object="arm", name="glove", translate=[3, 0, 0]), op("vertex_group_remove", object="glove", group="high"),
                      old.ball("sleeve", radius=0.8), op("transfer_weights", object="sleeve", **{"from": "arm"}), op("weights_clean", object="sleeve", threshold=0.3), op("weights_limit", object="arm", limit=1),
-                     old.ball("face"), op("duplicate", object="face", name="wide", scale=[1.2, 0.9, 1]), *[op("shape_key_add", object="face", name=n, from_object="wide", value=0.5) for n in ("a", "b", "c")],
-                     op("shape_key_apply", object="face", name="a"), op("shape_key_remove", object="face", name="b"),
+                     old.ball("face"), *[c for n, size, v in (("wide", [1.2, 0.9, 1], 0.5), ("tall", [1, 1.5, 1], 0.25), ("deep", [1, 1, 0.6], 1), ("flat", [1, 0.3, 1], 0.75))
+                       for c in (op("duplicate", object="face", name=n + "_face", scale=size), op("shape_key_add", object="face", name=n, from_object=n + "_face", value=v), op("delete_object", object=n + "_face"))],
+                     op("shape_key_apply", object="face", name="wide"), op("shape_key_remove", object="face", name="tall"),
                      op("create_primitive", kind="capsule", name="doll", radius=0.15, height=0.8, segments=12, rings=3), tube("coat", radius=0.12, height=0.3, capped=False),
                      op("loop_cut", object="coat", select={"edges": "vertical"}, cuts=3), op("shrinkwrap", object="coat", target="doll", offset=0.01, smooth=2)]],
 }
