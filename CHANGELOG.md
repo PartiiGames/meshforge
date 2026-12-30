@@ -62,6 +62,8 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- `meshforge make` paints a texture once for a model, its far version and the
+  fixes it tries (library: `Session::share_pictures`). The files are the same.
 - The preview and the picture of `make` are drawn faster: a pixel is shaded
   once, for the face that is seen there, and only pixels inside a triangle's
   rows are looked at. The pictures are the same to the byte.

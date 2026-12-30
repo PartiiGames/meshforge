@@ -330,7 +330,18 @@ mod imp {
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             let t0 = std::time::Instant::now();
             let mut coverage = None;
-            let maps = if let Some(surf) = &surf {
+            let pngs = |maps: &texture::PbrTextures| -> Result<super::super::Painted, CommandError> {
+                let mut out = vec![(
+                    "base_color",
+                    png::encode8(&maps.base_color, true).map_err(png_err)?,
+                )];
+                if let Some(n) = &maps.normal {
+                    out.push(("normal", png::encode_normal(n).map_err(png_err)?));
+                }
+                out.push(("orm", png::encode_orm(maps).map_err(png_err)?));
+                Ok(out.into_iter().map(|(m, png)| (m, w, h, png.into())).collect())
+            };
+            let pngs = if let Some(surf) = &surf {
                 let t = texture::generate_triplanar(&r, surf, &opts).map_err(|e| {
                     let f = if e.0.starts_with("scale") {
                         "scale"
@@ -344,25 +355,18 @@ mod imp {
                     CommandError::invalid(f, e.0)
                 })?;
                 coverage = Some(t.coverage);
-                t.maps
+                pngs(&t.maps)?
             } else {
-                texture::generate(&r).map_err(tex_err)?
+                let paint = || pngs(&texture::generate(&r).map_err(tex_err)?);
+                self.painted(|| format!("texture {r:?}"), paint)?
             };
-            let mut pngs = vec![(
-                "base_color",
-                png::encode8(&maps.base_color, true).map_err(png_err)?,
-            )];
-            if let Some(n) = &maps.normal {
-                pngs.push(("normal", png::encode_normal(n).map_err(png_err)?));
-            }
-            pngs.push(("orm", png::encode_orm(&maps).map_err(png_err)?));
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             let ms = 0.0;
 
             // Image limits, checked before anything is stored.
-            let names: Vec<String> = pngs.iter().map(|(m, _)| format!("{name}_{m}")).collect();
+            let names: Vec<String> = pngs.iter().map(|(m, ..)| format!("{name}_{m}")).collect();
             let replaced: Vec<Option<usize>> = names
                 .iter()
                 .map(|n| self.images.iter().position(|i| &i.name == n))
@@ -373,7 +377,7 @@ mod imp {
                 .flatten()
                 .map(|&i| self.images[i].image.data.as_ref().map_or(0, |d| d.len()))
                 .sum();
-            let add_bytes: usize = pngs.iter().map(|(_, b)| b.len()).sum();
+            let add_bytes: usize = pngs.iter().map(|(.., b)| b.len()).sum();
             let total: usize = self
                 .images
                 .iter()
@@ -387,7 +391,7 @@ mod imp {
                     "reuse a name to replace those images",
                 ));
             }
-            if pngs.iter().any(|(_, b)| b.len() > MAX_IMAGE_BYTES)
+            if pngs.iter().any(|(.., b)| b.len() > MAX_IMAGE_BYTES)
                 || total - old_bytes + add_bytes > MAX_TOTAL_IMAGE_BYTES
             {
                 return Err(CommandError::invalid_with(
@@ -411,14 +415,14 @@ mod imp {
             let images_before = self.images.len();
             let mut overwritten: Vec<(usize, SessionImage)> = Vec::new();
             let mut images = Vec::new();
-            for (((map, bytes), n), rep) in pngs.into_iter().zip(names).zip(replaced) {
+            for (((map, _, _, bytes), n), rep) in pngs.into_iter().zip(names).zip(replaced) {
                 let len = bytes.len();
                 let img = SessionImage {
                     name: n.clone(),
                     image: gltf::Image {
                         name: n.clone(),
                         mime_type: "image/png".into(),
-                        data: Some(bytes.into()),
+                        data: Some(bytes),
                         uri: None,
                     },
                     width: w,
