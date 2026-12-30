@@ -142,6 +142,8 @@ pub use bevel::{
     predict_bevel_vertex_faces, region_border_edges, BevelError, BevelOptions, BevelResult,
     WidthMode, MAX_BEVEL_SEGMENTS, MAX_BEVEL_WIDTH,
 };
+#[cfg(all(feature = "command", feature = "modifiers"))]
+pub(crate) use bevel::{edges_by_angle_at, foresee_bevel_edge_faces};
 pub use bisect::{
     bisect, predict_bisect_faces, BisectError, BisectOptions, BisectResult,
     DEFAULT_BISECT_THRESHOLD,

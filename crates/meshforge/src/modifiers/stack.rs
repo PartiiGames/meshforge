@@ -2212,6 +2212,36 @@ struct Cached {
     key: u64,
     mesh: StageMesh,
     out: Result<ModifierOutput, String>,
+    /// How many faces it was taken for beforehand ([`foreseen`]), once asked.
+    foreseen: Option<u64>,
+}
+
+/// What a stage can make at most of its real input (`None` for a custom one
+/// that cannot tell): what [`Modifier::predict_faces`] says of the input with
+/// the positions it has now (`topo` alone still has those from before the
+/// last stages that only moved vertices), and a bevel closer than that.
+#[cfg(feature = "command")]
+fn foreseen(kind: &ModifierKind, input: &StageMesh, base: &Mesh) -> Option<u64> {
+    let m = input.topo(base);
+    let f = match kind {
+        ModifierKind::Bevel {
+            segments,
+            angle_deg,
+            ..
+        } => Some(match angle_deg {
+            Some(a) => {
+                let e = ops::edges_by_angle_at(m, input.positions(base), *a);
+                ops::foresee_bevel_edge_faces(m, e.into_iter(), *segments)
+            }
+            None => ops::foresee_bevel_edge_faces(m, m.edges(), *segments),
+        }),
+        // These measure the surface, or may read anything.
+        ModifierKind::Remesh(_) | ModifierKind::Custom(_) if !input.is_whole() => {
+            kind.predict_faces(&input.to_mesh(base))
+        }
+        k => k.predict_faces(m),
+    };
+    f.map(|f| f as u64)
 }
 
 /// An ordered list of modifiers with a per-stage cache.
@@ -2231,7 +2261,15 @@ pub struct ModifierStack {
     /// [`ModifierStack::faces_at`].
     #[cfg(feature = "command")]
     faces: Mutex<(u64, u64)>,
+    /// The same with the cap it was asked with, and the answer; see
+    /// [`ModifierStack::faces_within`].
+    #[cfg(feature = "command")]
+    within: Mutex<Option<Within>>,
 }
+
+/// Stamp, cap and result of [`ModifierStack::faces_within`].
+#[cfg(feature = "command")]
+type Within = (u64, u64, Result<u64, u64>);
 
 /// An operand binding: the name, what it stands for, and its key (the
 /// mesh's content hash, or a hash of the reason it is unavailable).
@@ -2262,6 +2300,8 @@ impl Clone for ModifierStack {
             bind_stamp: AtomicU64::new(self.bind_stamp.load(Ordering::Relaxed)),
             #[cfg(feature = "command")]
             faces: Mutex::new(*lock(&self.faces)),
+            #[cfg(feature = "command")]
+            within: Mutex::new(*lock(&self.within)),
         }
     }
 }
@@ -2757,6 +2797,26 @@ impl ModifierStack {
         f
     }
 
+    /// Faces of the stack evaluated on `base`, which it builds stage by stage
+    /// as any evaluation does (`stamp` as in [`faces_at`](Self::faces_at)).
+    /// `Err`: a stage would make more than `cap`, foreseen from its real
+    /// input, or did; then nothing of this evaluation is kept. The answer
+    /// does not depend on what the cache holds.
+    #[cfg(feature = "command")]
+    pub(crate) fn faces_within(&self, stamp: u64, base: &Mesh, cap: u64) -> Result<u64, u64> {
+        if let Some((s, c, r)) = *lock(&self.within) {
+            if (s, c) == (stamp, cap) {
+                return r;
+            }
+        }
+        let n = self.entries.len();
+        let r = self
+            .run_within(base, n, false, Some(cap))
+            .map(|(m, _)| m.map_or(base.num_faces(), |m| m.topo(base).num_faces()) as u64);
+        *lock(&self.within) = Some((stamp, cap, r));
+        r
+    }
+
     /// Sets [`bind_stamp`](Self::bind_stamp).
     pub fn set_bind_stamp(&self, stamp: u64) {
         self.bind_stamp.store(stamp, Ordering::Relaxed);
@@ -2887,6 +2947,20 @@ impl ModifierStack {
     /// as the last stage's cache entry (what [`evaluate`](Self::evaluate)
     /// returns); without, it stays as the stage left it.
     fn run(&self, base: &Mesh, n: usize, build: bool) -> (Option<StageMesh>, Vec<StageInfo>) {
+        self.run_within(base, n, build, None).expect("there is no cap")
+    }
+
+    /// The same, given up with `Err` at a stage that is foreseen to make more
+    /// than `cap` faces, or makes them (see
+    /// [`faces_within`](Self::faces_within)).
+    #[allow(clippy::type_complexity)]
+    fn run_within(
+        &self,
+        base: &Mesh,
+        n: usize,
+        build: bool,
+        cap: Option<u64>,
+    ) -> Result<(Option<StageMesh>, Vec<StageInfo>), u64> {
         let n = n.min(self.entries.len());
         let mut cache = match self.cache.lock() {
             Ok(c) => c,
@@ -2929,7 +3003,17 @@ impl ModifierStack {
                 key = chain(key, self.operand(with).1);
             }
             let hit = cache.iter().find(|c| c.key == key).cloned();
-            let (c, cached) = match hit {
+            #[allow(unused_mut)]
+            let mut most = hit.as_ref().and_then(|c| c.foreseen);
+            #[cfg(feature = "command")]
+            if let Some(cap) = cap {
+                let whole = StageMesh::default();
+                most = most.or_else(|| foreseen(&e.kind, cur.as_ref().unwrap_or(&whole), base));
+                if let Some(f) = most.filter(|&f| f > cap) {
+                    return Err(f);
+                }
+            }
+            let (mut c, cached) = match hit {
                 Some(c) => (c, true),
                 None => {
                     // The stage's input; a failing stage passes it through.
@@ -2969,9 +3053,15 @@ impl ModifierStack {
                             }
                         }
                     };
-                    (Cached { key, mesh, out }, false)
+                    let foreseen = None;
+                    (Cached { key, mesh, out, foreseen }, false)
                 }
             };
+            c.foreseen = most;
+            let made = c.mesh.topo(base).num_faces() as u64;
+            if cap.is_some_and(|cap| made > cap) {
+                return Err(made);
+            }
             let (error, warnings) = match &c.out {
                 Ok(o) => (None, o.warnings.clone()),
                 Err(s) => (Some(s.clone()), Vec::new()),
@@ -3013,20 +3103,53 @@ impl ModifierStack {
             }
         }
         *cache = keep;
-        (result, stages)
+        Ok((result, stages))
     }
 
     /// Applies entry `index` alone to `base` (like applying a modifier in
     /// Blender: the modifiers before it are not baked in) and removes it
     /// from the stack.
     pub fn apply_entry(&mut self, base: &mut Mesh, index: usize) -> Result<ModifierOutput, String> {
+        let (m, out) = self.entry_on(base, index)?;
+        *base = m;
+        self.entries.remove(index);
+        Ok(out)
+    }
+
+    /// What entry `index` alone makes of `base`.
+    fn entry_on(&self, base: &Mesh, index: usize) -> Result<(Mesh, ModifierOutput), String> {
         let e = self.entries.get(index).ok_or("no such modifier")?;
         let mut m = base.clone();
         let out = self.apply_kind(&e.kind, &mut m)?;
         check_stage(&e.kind, &m).map_err(|errs| invalid_stage(&errs))?;
-        *base = m;
-        self.entries.remove(index);
-        Ok(out)
+        Ok((m, out))
+    }
+
+    /// The same without the stage limit of this stack; `Ok(Err(_))`: it is
+    /// foreseen to make more than `cap` faces, this many.
+    #[cfg(feature = "command")]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn entry_within(
+        &self,
+        base: &Mesh,
+        index: usize,
+        cap: u64,
+    ) -> Result<Result<(Mesh, ModifierOutput), u64>, String> {
+        let e = self.entries.get(index).ok_or("no such modifier")?;
+        if let Some(f) = foreseen(&e.kind, &StageMesh::default(), base).filter(|&f| f > cap) {
+            return Ok(Err(f));
+        }
+        Self::from_entries(vec![e.clone()]).entry_on(base, 0).map(Ok)
+    }
+
+    /// Of the last evaluation, each enabled stage's faces: foreseen (where
+    /// [`faces_within`](Self::faces_within) asked) and made.
+    #[cfg(all(test, feature = "command"))]
+    pub(crate) fn foreseen_and_made(&self, base: &Mesh) -> Vec<(Option<u64>, u64)> {
+        let n = self.entries.iter().filter(|e| e.enabled).count();
+        let cache = self.cache.lock().unwrap();
+        let made = |c: &Cached| c.mesh.topo(base).num_faces() as u64;
+        cache.iter().take(n).map(|c| (c.foreseen, made(c))).collect()
     }
 
     /// Bakes the whole stack into `base` and empties it. Returns the stage

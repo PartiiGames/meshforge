@@ -14,7 +14,7 @@ use std::path::Path;
 /// Files in the corpus.
 const CASES: usize = 57;
 /// Files that 0.7.1 saved.
-const CASES_071: usize = 14;
+const CASES_071: usize = 15;
 /// The one of them that shows another model today.
 const KEPT: &str = "lined_kept";
 /// The one of them where this version says more: its boolean leaves holes.
@@ -39,7 +39,8 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
 
 /// Seams and sharp edges on a part that was turned, and turned back; faces
 /// that 0.7.1 split into triangles one of which was reversed, however many
-/// threads there are; and a cloth that is refused today.
+/// threads there are; a cloth that is refused today; and edits that took a
+/// modifier stack over `max_faces`.
 #[test]
 fn sessions_of_071_open_and_are_what_they_were() {
     let cases = || {
@@ -280,6 +281,27 @@ fn parents(d: &Path, file: &str) -> Result<Vec<(String, Value)>, String> {
         .enumerate()
         .map(|(i, n)| (n, up(i)))
         .collect())
+}
+
+/// Up to 0.7.1 an edit could take the modifiers on a mesh over `max_faces`.
+/// Such a file opens; what is added to it is held to the limit, but may
+/// make the object smaller.
+#[test]
+fn stacks_over_the_limit_open_and_cannot_grow() {
+    let d = tmpdir("grown");
+    let f = "grown_stacks.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let apply = |f: &str, c: Value| {
+        run_with(&d, &["apply", "-", "--session", f], &json!([c]).to_string())
+    };
+    let was = std::fs::read(d.join(f)).unwrap();
+    let grow = json!({"op": "subdivide", "object": "a", "levels": 1});
+    apply(f, grow).unwrap_err();
+    assert!(std::fs::read(d.join(f)).unwrap() == was, "it was saved");
+    // The extrude that 0.7.1 undid: going back to it is no new edit.
+    apply(f, json!({"op": "redo"})).unwrap();
+    apply(f, json!({"op": "delete_faces", "object": "a", "faces": [3]})).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A file with commands of 0.6.0, of 0.7.0 and of this version: each import

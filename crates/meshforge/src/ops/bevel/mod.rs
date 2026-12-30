@@ -179,13 +179,58 @@ fn check(width: f32, segments: u32, profile: f32) -> Result<(), BevelError> {
 /// with `faces` faces into `segments` segments. A pure function of counts,
 /// for budget checks before any work: every edge adds `segments` strip
 /// quads, and the corner patches at its two ends add at most
-/// `m (m + 1) + 1` faces per edge end (`m = segments / 2`).
+/// `m (m + 1) + 1` faces per edge end (`m = segments / 2`). Where two
+/// bevelled edges pass straight through a vertex there is no patch, so a
+/// loop of edges (a cylinder's rim) gets far fewer.
 pub fn predict_bevel_edge_faces(faces: usize, edges: usize, segments: u32) -> usize {
     let s = segments.max(1) as usize;
     let m = s / 2;
     faces
         .saturating_add(edges.saturating_mul(s))
         .saturating_add(edges.saturating_mul(2).saturating_mul(m * (m + 1) + 1))
+}
+
+/// The same from the mesh, each vertex counted for what it gets: nothing where
+/// two bevelled edges pass through or one ends at three edges, a patch of its
+/// number of bevelled edges elsewhere ([`patch::patch_faces`]). Boundary edges
+/// and repeated ones are skipped, as [`bevel_edges`] does. Never too low.
+#[cfg(all(feature = "command", feature = "modifiers"))]
+pub(crate) fn foresee_bevel_edge_faces(
+    mesh: &Mesh,
+    edges: impl Iterator<Item = EdgeId>,
+    segments: u32,
+) -> usize {
+    let seg = segments.max(1) as usize;
+    let mut bev = vec![false; mesh.he.len() / 2];
+    let mut ends = vec![0u32; mesh.vertex_slots()];
+    let mut n = mesh.num_faces();
+    for e in edges {
+        if mesh.is_boundary_edge(e) || std::mem::replace(&mut bev[e.index()], true) {
+            continue;
+        }
+        n = n.saturating_add(seg);
+        for h in [2 * e.index(), 2 * e.index() + 1] {
+            ends[mesh.he[h].from as usize] += 1;
+        }
+    }
+    for (v, &k) in ends.iter().enumerate().filter(|(_, &k)| k > 0) {
+        let v = VertId(v as u32);
+        let none = match k {
+            1 => mesh.valence(v) == 3,
+            2 => {
+                // At most one kept edge on either side: each side is one
+                // point then (see `edges.rs`). With more it can be a chain.
+                let ring: Vec<bool> = mesh.vertex_outgoing(v).map(|h| bev[h.0 as usize / 2]).collect();
+                let at: Vec<usize> = (0..ring.len()).filter(|&i| ring[i]).collect();
+                matches!(at[..], [a, b] if b - a <= 2 && ring.len() + a - b <= 2)
+            }
+            _ => false,
+        };
+        if !none {
+            n = n.saturating_add(patch::patch_faces(k as usize, seg));
+        }
+    }
+    n
 }
 
 /// Upper bound on the face count after bevelling vertices whose valences
@@ -208,7 +253,16 @@ pub fn predict_bevel_vertex_faces(
 /// `min_angle_deg` degrees. Boundary edges are never returned. Use it to
 /// bevel "all sharp edges", e.g. `edges_by_angle(&m, 30.0)`.
 pub fn edges_by_angle(mesh: &Mesh, min_angle_deg: f32) -> Vec<EdgeId> {
-    let fnorm = mesh.face_normals();
+    sharp_edges(mesh, &mesh.face_normals(), min_angle_deg)
+}
+
+/// [`edges_by_angle`] with positions `pos` in place of the mesh's own.
+#[cfg(all(feature = "command", feature = "modifiers"))]
+pub(crate) fn edges_by_angle_at(mesh: &Mesh, pos: &[crate::math::Point3], min_angle_deg: f32) -> Vec<EdgeId> {
+    sharp_edges(mesh, &mesh.face_normals_at(pos), min_angle_deg)
+}
+
+fn sharp_edges(mesh: &Mesh, fnorm: &[crate::math::Vec3], min_angle_deg: f32) -> Vec<EdgeId> {
     let c = min_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     mesh.edges()
         .filter(|&e| {

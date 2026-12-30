@@ -945,9 +945,13 @@ fn make_for_an_agent() {
     );
     assert_eq!((r.code, &r.json()["error"]["field"]), (1, &json!("budget")));
     // Neither text of a refused size names a limit to raise.
-    for more in [&[][..], &["--agent"]] {
-        let big = json!({"commands":[{"op":"create_primitive","kind":"uv_sphere","segments":2000,"rings":2000}]});
-        let r = run_make(&d, &big, more);
+    let sphere = json!([{"op":"create_primitive","kind":"uv_sphere","segments":2000,"rings":2000}]);
+    let under_array = json!([{"op":"create_primitive","kind":"cube","name":"a"},
+        {"op":"set_modifiers","object":"a","modifiers":[{"type":"array","count":300,"offset":[2,0,0]}]},
+        {"op":"subdivide","object":"a","levels":4}]);
+    let both = [&[][..], &["--agent"]];
+    for (commands, more) in [&sphere, &under_array].iter().flat_map(|c| both.map(|m| (*c, m))) {
+        let r = run_make(&d, &json!({ "commands": commands }), more);
         assert_eq!(
             (r.code, &r.json()["error"]["code"]),
             (1, &json!("budget_exceeded"))

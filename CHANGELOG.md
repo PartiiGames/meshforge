@@ -35,7 +35,7 @@ For game code written against rc.1, the short upgrade guide is
   within `max_faces`, as stacks with a boolean do. Its result lies further from the
   input than Blender's (1.158 against 0.970% at a tenth of the faces).
   Such stacks count by their real faces in the session total; a command
-  (undo, redo and restore too) that makes them grow past `max_total_faces`
+  (undo, redo and restore too) that makes live ones grow past `max_total_faces`
   is refused, and so is taking off the last such stage when it alone kept
   the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
@@ -107,6 +107,22 @@ For game code written against rc.1, the short upgrade guide is
   its warnings about open objects and for `weak`, and the memory it needs grows
   with the objects, not with their pairs; the time still grows with the pairs. Rust: `CommandError::CheckFailed` has
   the new field `failures_total`.
+- **An edit counts with the modifiers on the mesh, by the faces they really
+  make.** `subdivide` (or any other edit) of a mesh whose modifier stack would
+  then be over `max_faces`, or take the session over `max_total_faces`, is
+  refused with `budget_exceeded` and changes nothing. Before, only the mesh
+  itself was counted: three levels under an `array` of 300 made 9.5 million
+  faces and took 1.4 GB. An object that is over already can be made smaller or
+  separated. Modifiers that read no other object are built up to a bound on
+  the memory and their real faces counted, where an estimate from the mesh
+  decided before: too low for a `bevel` by angle after `solidify`, and so high
+  for a plain `bevel` that stacks were refused that fit. The same for one entry
+  baked with `apply_modifier`. `total_faces` gives
+  the real count for them too. Session files of 0.7.1 and older open as they
+  were, and what they hold counts as before until it is changed; a program
+  that runs its own list of such commands needs `Session::set_replay_070`.
+- `undo`, `redo` and `restore` may take the last `remesh`, `skin` or `decimate`
+  stage off a stack whatever is left of it: it was accepted once.
 - The full browser build starts faster and takes less memory: from the file to
   the result of a first small job 26.7 instead of 36.5 ms, and the process at
   94 instead of 174 MB after a small and a medium job (Node 24, medians of 15
