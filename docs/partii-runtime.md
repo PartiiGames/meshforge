@@ -3,13 +3,22 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.7.0**.
+This page documents **meshforge 0.7.1**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.7.1 (upgrading from 0.7.0)
+
+One fix, nothing to change in a game:
+
+* **`apply_modifier`** needed much more memory than its result. Its reply
+  also gave wrong sizes in `stats`: those of a model with the modifiers
+  applied twice. Models and exported files were always right.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.7.1"`.
 
 ## Changes in 0.7.0 (upgrading from 0.6.0)
 
@@ -208,22 +217,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.7.0):
+the Rust crate inside, the same for 0.7.1):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.7.0" "0.7.0"
-console.log(meshforge.version === "0.7.0"); // true
+console.log(info.version, info.crateVersion); // "0.7.1" "0.7.1"
+console.log(meshforge.version === "0.7.1"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.7.0/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.7.0/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.7.1/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.7.1/meshforge-weights.js"
 ```
 
 ### If init fails
