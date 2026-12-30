@@ -175,7 +175,8 @@ For game code written against rc.1, the short upgrade guide is
   brass inlays and straps down its handle too, the `rock` is bedded stone,
   broken off in ledges, and the `lantern` is dark iron with a brass ring.
   Sizes and tags are as they were, and so are the fields, but that `axe` and
-  `rock` now take `far` like most kinds. Materials: the sword has `brass`
+  `rock` now take `far` like most kinds. Materials: the handrails of the `staircase` and
+  the `bridge` are `wood` instead of `wood_dark`, the sword has `brass`
   for `metal`, the axe `steel` and `brass`, the rock `rock` for `stone`, the
   lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
   keep the props they had, to the bit. Both looks together add 0.08 MB to the
