@@ -584,8 +584,25 @@ fn refused(s: &mut Session, c: Value) {
     refused_by(s, c, "total");
 }
 
+/// `c` as a Rust caller sends it. `apply_json` holds every object while it
+/// runs, so each edit works on a copy and taking it back is putting the
+/// object itself back; here the object itself was changed.
+fn refused_directly(s: &mut Session, c: &Value) -> String {
+    let c = super::Command::from_json(c).unwrap();
+    format!("{:?}", s.apply(c).unwrap_err())
+}
+
 fn refused_by(s: &mut Session, c: Value, kind: &str) {
     let was = state(s);
+    let e = refused_directly(s, &c);
+    assert!(
+        e.contains(&format!("limit_kind: Some(\"{kind}\")")),
+        "{c}: {e}"
+    );
+    assert!(
+        state(s) == was,
+        "{c} left something behind, applied directly"
+    );
     let r = run(s, c.clone());
     assert_eq!(r["error"]["code"], "budget_exceeded", "{c}: {r}");
     assert_eq!(r["error"]["limit_kind"], kind, "{c}: {r}");
@@ -945,11 +962,13 @@ fn an_array_over_the_limit_is_put_back_whole() {
     let was = state(&s);
     // (A triangle at a pole becomes three quads.)
     assert_eq!(held(&s), 15_360);
-    let r = run(
-        &mut s,
-        json!({"op":"set_modifiers","object":"a","modifiers":[
-            {"type":"decimate","ratio":0.01}, {"type":"array","count":8,"offset":[2e8,0,0]}]}),
-    );
+    let far = json!({"op":"set_modifiers","object":"a","modifiers":[
+        {"type":"decimate","ratio":0.01}, {"type":"array","count":8,"offset":[2e8,0,0]}]});
+    let e = refused_directly(&mut s, &far);
+    assert!(e.contains("outside ±1e9"), "{e}");
+    assert!(state(&s) == was);
+    assert_eq!(s.object("a").unwrap().modifiers.face_limit(), None);
+    let r = run(&mut s, far);
     assert_eq!(r["error"]["field"], "result", "{r}");
     assert!(state(&s) == was);
     assert_eq!(s.object("a").unwrap().modifiers.face_limit(), None);
