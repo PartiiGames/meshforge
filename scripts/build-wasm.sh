@@ -72,12 +72,14 @@ SIZES=()
 build() {
   local label=$1 profile=$2 out=$3 name=$4
   shift 4
-  # Building only the cdylib enables fat LTO and shrinks weights packages.
-  # Keep the rlib for command builds. Fat LTO increases first-edit latency
-  # and peak process memory in Node even though the raw module is smaller.
+  # Building only the cdylib enables fat LTO: smaller packages. In the full
+  # build it is safe because the command dispatch and the readers of commands
+  # are many functions, not two huge ones (#[inline(never)] in
+  # crates/meshforge/src/command and wire/read.rs): without that, the first
+  # command takes twice as long and Node four times the memory.
   local args=(build)
   case "$label" in
-    weights|lod) args=(rustc --lib --crate-type cdylib) ;;
+    full|weights|lod) args=(rustc --lib --crate-type cdylib) ;;
   esac
   ${MF_CARGO:-cargo} "${args[@]}" -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
   mkdir -p "$out"
