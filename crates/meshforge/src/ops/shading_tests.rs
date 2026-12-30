@@ -637,3 +637,34 @@ fn recalculate_welds_only_conflicting_borders() {
     assert_eq!(winding_conflicts(&m), 0);
     m.validate().unwrap();
 }
+
+/// Two cubes with one edge in common, welded there: the builder cuts them
+/// apart again, and all four edges it makes of that one keep their marks.
+#[test]
+fn a_rebuild_keeps_marks_on_copied_edges() {
+    let cube = &Mesh::cube(1.0);
+    let mut pos = cube.positions().to_vec();
+    pos.extend(cube.positions().iter().map(|p| add(*p, [1.0, 1.0, 0.0])));
+    let faces: Vec<Vec<u32>> = [0, 8]
+        .iter()
+        .flat_map(|k| {
+            cube.faces()
+                .map(move |f| cube.face_vertices(f).map(|v| v.raw() + k).collect())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut m = Mesh::from_polygons(&pos, &faces).unwrap();
+    for e in m.edges().collect::<Vec<_>>() {
+        m.set_seam(e, true);
+        m.set_sharp(e, true);
+    }
+    let rep: Vec<u32> = pos
+        .iter()
+        .map(|p| pos.iter().position(|q| q == p).unwrap() as u32)
+        .collect();
+    assert_eq!((8..16).filter(|&v| rep[v] < 8).count(), 2);
+    let flip = vec![true; m.face_slots()];
+    rebuild_flipped(&mut m, &flip, &rep);
+    assert_eq!((m.num_vertices(), m.num_edges()), (16, 26));
+    assert_eq!((m.seam_edges().len(), m.sharp_edges().len()), (26, 26));
+}
