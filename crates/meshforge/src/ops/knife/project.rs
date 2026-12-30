@@ -6,12 +6,13 @@ use super::super::util::collect;
 use super::arrange::split_segments;
 use super::cells::Cut;
 use super::fan::{vlerp, At, Bit, Fan, N};
-use super::index::{Cells, Points};
+use super::index::Cells;
 use super::poly::{
     area2, cross2, dot2, interior_point, len2, lerp2, mean_value, nearest_on_seg, sub2, P2,
 };
 use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
 use crate::handles::FaceId;
+use crate::hash::FxHashMap;
 use crate::math::{dot, length, normalize, Point3, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
 use crate::weights::bvh::Bvh;
@@ -97,13 +98,7 @@ impl Outline {
         if closed {
             segs.push((n - 1, 0));
         }
-        // Points on top of the last one are the same point.
-        let mut same: Vec<u32> = (0..n).collect();
-        for i in 1..n as usize {
-            if len2(sub2(pts[i], pts[same[i - 1] as usize])) <= thr {
-                same[i] = same[i - 1];
-            }
-        }
+        let same = weld(&pts, thr);
         for s in &mut segs {
             *s = (same[s.0 as usize], same[s.1 as usize]);
         }
@@ -161,19 +156,8 @@ impl Outline {
         if segs.is_empty() || cover.abs() <= 1e-9 * len * len {
             return Err(KnifeError::NoOutline);
         }
-        // Points within the snapping distance of an earlier one are that
-        // one. (Leaving short edges out instead would open the outline.)
-        let mut kept = Points::new(&pts);
-        let mut to: Vec<u32> = Vec::with_capacity(pts.len());
-        let mut work = Work::new();
-        for (i, &p) in pts.iter().enumerate() {
-            let near = kept.next(p, None, |_| false, &mut work)?;
-            let near = near.filter(|x| len2(sub2(p, pts[x.1 as usize])) <= thr);
-            if near.is_none() {
-                kept.turn_on(i as u32);
-            }
-            to.push(near.map_or(i as u32, |x| x.1));
-        }
+        // (Leaving short edges out instead would open the outline.)
+        let to = weld(&pts, thr);
         for s in &mut segs {
             *s = (to[s.0 as usize], to[s.1 as usize]);
         }
@@ -334,6 +318,36 @@ impl Outline {
     }
 }
 
+/// For every point itself or, within the threshold, the nearest earlier point
+/// that stayed itself.
+fn weld(pts: &[P2], thr: f64) -> Vec<u32> {
+    let far = (pts.iter().flatten()).fold(0.0f64, |m, x| m.max(x.abs()));
+    let size = thr.max(1e-12 * far).max(1e-300);
+    // (Points that stayed are apart, so few share a cell.)
+    let mut last: FxHashMap<[i64; 2], u32> = FxHashMap::default();
+    let mut before = vec![NONE; pts.len()];
+    let mut to = Vec::with_capacity(pts.len());
+    for (i, &p) in (0..).zip(pts) {
+        let c = p.map(|x| (x / size).floor() as i64);
+        let mut best = (f64::INFINITY, i);
+        for k in 0..9 {
+            let mut at = last.get(&[c[0] + k % 3 - 1, c[1] + k / 3 - 1]).copied();
+            while let Some(q) = at.filter(|&q| q != NONE) {
+                let d = len2(sub2(p, pts[q as usize]));
+                if d <= thr && (d, q) < best {
+                    best = (d, q);
+                }
+                at = Some(before[q as usize]);
+            }
+        }
+        if best.1 == i {
+            before[i as usize] = last.insert(c, i).unwrap_or(NONE);
+        }
+        to.push(best.1);
+    }
+    to
+}
+
 /// The bits the outline cuts in every face.
 pub(super) fn cuts(
     mesh: &Mesh,
@@ -468,26 +482,40 @@ fn face_bits(
             if a.out == b.out && a.out != 0 {
                 continue;
             }
-            // From where it is met, or from the end of the segment within.
-            let end = |h: Hit, own: &mut Vec<([f64; 2], Bit)>| {
+            // From where it is met, or from the end of the segment within: of
+            // its names there one beside where the segment is met, if any.
+            let tri = t as u32;
+            let mut end = |h: Hit, other: Hit| {
                 let (q, key, r) = match h.out {
                     0 => return (h.at, h.r),
                     -1 => (q0, id0, 0.0),
                     _ => (q1, id1, len),
                 };
-                let (at, more) = within(&fan, t, &flat, q, key, thr);
-                own.extend(more.into_iter().flatten().map(|b| {
-                    let tri = t as u32;
-                    ([r; 2], Bit { tri, a: at, b })
-                }));
+                let names = within(&fan, t, &flat, q, key, thr);
+                let mut all = names.into_iter().flatten();
+                let first = all.next().expect("it has a place");
+                let beside = |x: &At| other.out == 0 && fan.same_side(t, *x, other.at);
+                let at = names.into_iter().flatten().find(beside).unwrap_or(first);
+                for b in names.into_iter().flatten().filter(|&b| b != at) {
+                    let (a, soft) = (at, true);
+                    own.push(([r; 2], Bit { tri, a, b, soft }));
+                }
                 (at, r)
             };
-            let ((a, ra), (b, rb)) = (end(a, &mut own), end(b, &mut own));
+            let ((a, ra), (b, rb)) = (end(a, b), end(b, a));
             if a != b {
-                let tri = t as u32;
+                let soft = false;
                 own.push(match ra <= rb {
-                    true => ([ra, rb], Bit { tri, a, b }),
-                    false => ([rb, ra], Bit { tri, a: b, b: a }),
+                    true => ([ra, rb], Bit { tri, a, b, soft }),
+                    false => (
+                        [rb, ra],
+                        Bit {
+                            tri,
+                            a: b,
+                            b: a,
+                            soft,
+                        },
+                    ),
                 });
             }
         }
@@ -500,44 +528,42 @@ fn face_bits(
     (!bits.is_empty()).then_some(Cut { fan, bits })
 }
 
-/// Where the point `q` of the line is in triangle `t`: at a corner or side
-/// within the threshold, or inside. The same for every segment that ends
-/// there. Further sides as near are named too, to be joined to it: another
-/// triangle there may have taken one of them.
-fn within(fan: &Fan, t: usize, flat: &[P2], q: P2, key: u32, thr: f64) -> (At, [Option<At>; 3]) {
+/// Where the point `q` of the line is in triangle `t`: at a corner, or on a
+/// side, within the threshold, or inside. The same for every segment that
+/// ends there. All the sides as near are named, the nearest first: another
+/// triangle there may have taken any of them.
+fn within(fan: &Fan, t: usize, flat: &[P2], q: P2, key: u32, thr: f64) -> [Option<At>; 4] {
     let c = fan.tris[t];
     let p = c.map(|c| flat[c as usize]);
-    let mut found: Option<(f64, At)> = None;
+    let mut near = [(f64::INFINITY, None); 4];
     for i in 0..3 {
         let d = len2(sub2(q, p[i]));
-        if d <= thr * (1.0 - 1e-6) && found.is_none_or(|x| d < x.0) {
-            found = Some((d, At::Corner(c[i])));
+        if d <= thr * (1.0 - 1e-6) && (near[0].1.is_none() || -d > near[0].0) {
+            // (Before any side.)
+            near[0] = (-d, Some(At::Corner(c[i])));
         }
-    }
-    let corner = found.is_some();
-    let mut more = [None; 3];
-    for (i, m) in more.iter_mut().enumerate() {
         let w = fan.sides[t][i];
         let [a, b] = fan.wires[w as usize].map(|c| flat[c as usize]);
         let (r, d) = nearest_on_seg(a, b, q);
         if d <= thr * (1.0 + 1e-6) {
-            let at = fan.on(w, (r * N as f64).round() as i64);
-            *m = Some(at);
-            if !corner && found.is_none_or(|x| d < x.0) {
-                found = Some((d, at));
-            }
+            near[i + 1] = (d, Some(fan.on(w, (r * N as f64).round() as i64)));
         }
     }
-    if let Some((_, at)) = found {
-        return (at, more.map(|m| m.filter(|&m| m != at)));
+    near[0].0 = if near[0].1.is_some() {
+        -1.0
+    } else {
+        f64::INFINITY
+    };
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if near[0].1.is_some() {
+        return near.map(|x| x.1);
     }
     let (u, v, x) = (sub2(p[1], p[0]), sub2(p[2], p[0]), sub2(q, p[0]));
     let all = cross2(u, v);
     let part = |x: f64| ((x / all * N as f64).round() as i64).clamp(1, N - 2);
     let x1 = part(cross2(x, v));
     let y = part(cross2(u, x)).min(N - 1 - x1);
-    let at = At::In { key, x: x1, y };
-    (at, [None; 3])
+    [Some(At::In { key, x: x1, y }), None, None, None]
 }
 
 /// Keeps what the viewer sees of the bits of one segment. A run of bits

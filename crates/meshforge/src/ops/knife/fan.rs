@@ -69,6 +69,9 @@ pub(super) struct Bit {
     pub(super) tri: u32,
     pub(super) a: At,
     pub(super) b: At,
+    /// Not of the line itself: it joins two names of one end (see
+    /// `project::within`), and goes again where nothing needs it.
+    pub(super) soft: bool,
 }
 
 /// A face's corners and triangles. A side of a triangle is a *wire*: an edge
@@ -185,6 +188,16 @@ impl Fan {
             At::Wire { w, t } => self.on_side(k, side(w).expect("its side"), t),
             At::In { x, y, .. } => [x, y],
         }
+    }
+
+    /// Whether two points of triangle `k` lie on one side of it.
+    pub(super) fn same_side(&self, k: usize, a: At, b: At) -> bool {
+        let on = |w: u32, x: At| match x {
+            At::Corner(c) => self.wires[w as usize].contains(&c),
+            At::Wire { w: v, .. } => v == w,
+            At::In { .. } => false,
+        };
+        self.sides[k].iter().any(|&w| on(w, a) && on(w, b))
     }
 
     /// How much of each corner of a triangle is in a point.
