@@ -120,8 +120,8 @@ fn find(splits: &[Split], e: u32, t: i64) -> u32 {
     splits[splits.partition_point(|s| (s.e, s.to) < (e, t))].vert
 }
 
-/// A fault for the tests to find: a piece of the line dropped (true) or an
-/// edge of it left out of a face, the one this number falls on.
+// A fault for the tests to find: a piece of the line dropped (true) or an
+// edge of it left out of a face, the one this number falls on.
 #[cfg(test)]
 thread_local! {
     pub(super) static SPOIL: std::cell::Cell<Option<(bool, usize)>> =

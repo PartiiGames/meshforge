@@ -702,24 +702,6 @@ fn off([a, b]: [P2; 2], q: P2) -> f64 {
     (e[0] - t * d[0]).hypot(e[1] - t * d[1])
 }
 
-/// How far `p` is from a triangle.
-fn away(p: P3, c: [P3; 3]) -> f64 {
-    let n = newell(&c);
-    let nn = dot(n, n);
-    let e = |i: usize| sub(c[(i + 1) % 3], c[i]);
-    if nn > 0.0 && (0..3).all(|i| dot(cross(e(i), sub(p, c[i])), n) >= 0.0) {
-        return dot(sub(p, c[0]), n).abs() / nn.sqrt();
-    }
-    (0..3)
-        .map(|i| {
-            let (d, q) = (e(i), sub(p, c[i]));
-            let t = (dot(d, q) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
-            let q = sub(q, d.map(|x| t * x));
-            dot(q, q).sqrt()
-        })
-        .fold(f64::INFINITY, f64::min)
-}
-
 /// A line over the surface has no gaps: what is cut hangs together, and
 /// starts and ends at (or in) the faces its first and last point are on.
 fn joined(before: &Mesh, after: &Mesh, along: &[EdgeId], ends: [P3; 2], thr: f64, what: &str) {

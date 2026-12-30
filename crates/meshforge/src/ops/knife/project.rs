@@ -683,8 +683,8 @@ fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit
 }
 
 /// The point that speaks for a face, and whether it is far from the line. If
-/// none is, it is the farthest. (A line there and back, or a tip of it narrower than the
-/// threshold, may run through the middle of a face.)
+/// none is, it is the farthest. (A line there and back, or a tip of it
+/// narrower than the threshold, may run through the middle of a face.)
 fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> ([f64; 3], bool) {
     let mut tris = Vec::new();
     mesh.triangulate_face_into(f, &mut tris, &mut Vec::new());
