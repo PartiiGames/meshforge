@@ -664,7 +664,7 @@ fn a_rebuild_keeps_marks_on_copied_edges() {
         .collect();
     assert_eq!((8..16).filter(|&v| rep[v] < 8).count(), 2);
     let flip = vec![true; m.face_slots()];
-    rebuild_flipped(&mut m, &flip, &rep);
+    rebuild_flipped(&mut m, &flip, &rep, false);
     assert_eq!((m.num_vertices(), m.num_edges()), (16, 26));
     assert_eq!((m.seam_edges().len(), m.sharp_edges().len()), (26, 26));
 }
