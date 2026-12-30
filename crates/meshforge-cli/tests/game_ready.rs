@@ -1247,13 +1247,16 @@ fn make_for_an_agent_does_not_need_the_main_stack() {
             .current_dir(&d)
             .output()
             .unwrap();
-        let answered = serde_json::from_slice::<Value>(&o.stdout).is_ok();
+        // A full stack has a reply too, `internal`: not the one that is meant.
+        let answered = serde_json::from_slice::<Value>(&o.stdout)
+            .is_ok_and(|j| j["error"]["code"] != "internal");
         (o.status.code().filter(|_| answered), o)
     };
     let least = (128..4096)
         .step_by(8)
         .find(|&kib| run(kib, r#"{"kind":"nothing"}"#).0 == Some(1))
         .expect("a stack that will do");
+    println!("a refusal takes {least} KiB of stack");
     // Where the stack starts is random: two runs do not need quite the same.
     let kib = least + 16;
     for kind in ["chair", "dog"] {

@@ -122,7 +122,8 @@ fn contacts() {
     });
 }
 
-/// Fewer pairs of faces than are listed to count them (8 million), and more.
+/// Fewer entries than the list of crossing faces may have (8 million), and
+/// more.
 fn self_intersections() {
     let cmd = json!({"op":"query","object":"a","include":["validate"]});
     grows_with_the_objects("query", [750, 1500], true, &cmd, |n, r| {

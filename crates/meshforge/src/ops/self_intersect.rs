@@ -100,12 +100,14 @@ pub(crate) fn pierce_point(t: [P; 3], s: [P; 3], eps: f64) -> Option<P> {
     None
 }
 
-/// Face pairs kept in a list to count them, 8 bytes each. A mesh with more
-/// (thousands of parts at one place have a number of pairs that grows with
-/// their square) is counted face by face instead, and so is one whose list
-/// the system has no memory for: that takes about twice the time, and memory
-/// for the mesh only. Both give the same result. The list never takes more
-/// than 96 MB, while it moves for the last time; 12 MB with 32-bit addresses.
+/// Entries of the list that face pairs are counted from, 8 bytes each; a pair
+/// has one for each two triangles that cross. A mesh with more (thousands of
+/// parts at one place have a number of pairs that grows with their square) is
+/// counted face by face instead, and so is one whose list the system has no
+/// memory for. Both give the same result, and counting needs memory for the
+/// mesh only, but takes 1.6 to 1.9 times as long, or up to 2.5 times with the
+/// list that was begun. The list never takes more than 96 MB, while it moves
+/// for the last time; 12 MB with 32-bit addresses.
 const MAX_LISTED: usize = if cfg!(target_pointer_width = "64") {
     1 << 23
 } else {
