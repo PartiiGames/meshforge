@@ -269,19 +269,21 @@ impl SharedWork {
 }
 
 /// The snapping distance: `given`, else from the mesh's size, and not less
-/// than what its coordinates are rounded to.
+/// than what its coordinates are rounded to (nearer points could change
+/// places, and the line cross itself or the outline).
 fn threshold(mesh: &Mesh, given: Option<Scalar>) -> Result<f64, KnifeError> {
-    match given {
-        Some(t) if t.is_finite() && t >= 0.0 => Ok(t as f64),
-        Some(_) => Err(KnifeError::NotFinite),
-        None => Ok(mesh.bounding_box().map_or(0.0, |b| {
-            let size = (0..3)
-                .map(|k| (b.max[k] as f64 - b.min[k] as f64).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            (size * 5e-6).max(4.0 * rounding(&b))
-        })),
+    if given.is_some_and(|t| !(t.is_finite() && t >= 0.0)) {
+        return Err(KnifeError::NotFinite);
     }
+    Ok(mesh.bounding_box().map_or(0.0, |b| {
+        let size = (0..3)
+            .map(|k| (b.max[k] as f64 - b.min[k] as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        given
+            .map_or(size * 5e-6, |t| t as f64)
+            .max(4.0 * rounding(&b))
+    }))
 }
 
 /// The step between neighbouring f32 numbers as large as the box's farthest
@@ -381,8 +383,7 @@ fn cut_outline(
 }
 
 /// At most how many faces [`knife_project`] (or, given a cutter,
-/// [`knife_project_mesh`]) leaves, self-crossings of the line included; the
-/// faces hidden from the viewer count too. `None` if the cut is refused.
+/// [`knife_project_mesh`]) leaves. `None` if the cut is refused.
 pub fn predict_knife_faces(
     mesh: &Mesh,
     points: Result<&[Point3], &Mesh>,
@@ -396,9 +397,7 @@ pub fn predict_knife_faces(
         }
         Err(cutter) => project::Outline::from_mesh(&view, cutter, thr).ok()?,
     };
-    // Which ends are loose, and so carried on, depends on what is hidden.
-    let visible = !opts.through && opts.ends == KnifeEnds::Extend;
-    let hidden = visible.then(|| project::Hidden::new(mesh, &view));
+    let hidden = (!opts.through).then(|| project::Hidden::new(mesh, &view));
     let pieces = project::pieces(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
     arrange::count_faces(mesh, pieces, thr, opts.ends).ok()
 }

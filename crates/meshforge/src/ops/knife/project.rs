@@ -158,7 +158,7 @@ impl Outline {
         // Split the outlines where they cross; a part with the cutter on
         // both sides is not outline.
         let whole = Outline::new(pts.clone(), segs.clone(), true, thr);
-        let mut parts = split_segments(&mut pts, &segs, thr, &mut Work::new())?;
+        let (mut parts, _) = split_segments(&mut pts, &segs, thr, &mut Work::new())?;
         if (parts.len() as u64).saturating_mul(whole.row_len()) > super::MAX_STEPS {
             return Err(KnifeError::TooComplex);
         }

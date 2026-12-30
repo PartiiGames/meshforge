@@ -300,6 +300,18 @@ pub(super) fn close_pairs(
     work: &mut Work,
     mut f: impl FnMut(u32, u32),
 ) -> Result<(), KnifeError> {
+    let new = pts.len() - fixed;
+    if new * pts.len() <= 2048 {
+        work.step(new * pts.len())?;
+        for a in fixed..pts.len() {
+            for b in 0..a {
+                if len2(sub2(pts[a], pts[b])) <= eps {
+                    f(b as u32, a as u32);
+                }
+            }
+        }
+        return Ok(());
+    }
     let (lo, hi) = pts
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {

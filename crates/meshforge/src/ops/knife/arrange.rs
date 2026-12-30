@@ -11,7 +11,7 @@ use super::poly::{
 use super::project::Outline;
 use super::{End, KnifeEnds, KnifeError, KnifeResult, Piece, Work};
 use crate::handles::{EdgeId, FaceId, VertId};
-use crate::math::{length, normalize};
+use crate::math::{length, normalize, Point3};
 use crate::mesh::{Mesh, NONE};
 use std::collections::HashMap;
 
@@ -68,35 +68,21 @@ pub(super) fn apply_with(
     ends: KnifeEnds,
     mut work: Work,
 ) -> Result<KnifeResult, KnifeError> {
-    let mut pieces = pieces.to_vec();
-    if ends == KnifeEnds::Extend {
-        extend_ends(mesh, &mut pieces, thr, &mut work)?;
-    }
-    let mut order: Vec<u32> = (0..pieces.len() as u32)
-        .filter(|&k| !pieces[k as usize].along)
-        .collect();
-    order.sort_by_key(|&k| pieces[k as usize].face);
+    let plan = Plan::new(mesh, pieces.to_vec(), thr, ends, &mut work)?;
     // A refusal halfway needs a copy to go back to. No copy when even the
-    // worst case stays within the limit. A lone piece from outline to
-    // outline just splits its face. Else the new nodes are at most the q
-    // ends inside and crossings, and each may need a helper edge, looked for
-    // among q * (q + n) pairs that take a few hundred steps per node (n
+    // worst case stays within the limit: a path looks at the corners of its
+    // face, and each of the q nodes inside may need a helper edge, looked
+    // for among q * (q + n) pairs that take a few hundred steps per node (n
     // corners) to rule out.
-    // (Two pieces count at most 4 crossings.)
-    let (mut steps, mut crossings) = (0u64, 0u64);
-    for o in order.chunk_by(|&a, &b| pieces[a as usize].face == pieces[b as usize].face) {
-        let n = mesh.face_degree(FaceId(pieces[o[0] as usize].face)) as u64;
-        let k = o.len() as u64;
-        let ends = (o.iter()).flat_map(|&i| [pieces[i as usize].a, pieces[i as usize].b]);
-        let inside = ends.filter(|x| matches!(x, End::Inside { .. })).count() as u64;
-        let q = inside + k * (k - 1) / 2;
+    let most = plan.graphs.iter().fold(0u64, |s, g| {
+        let (n, k) = (g.vs.len() as u64, g.edges.len() as u64);
+        let q = g.pts.len() as u64 - n;
         let pairs = q.saturating_mul(q + n);
-        let join = pairs.saturating_mul(pairs).saturating_mul(600);
-        steps = steps.saturating_add(join).saturating_add(256 * (k + n + 8));
-        crossings += 2 * k * (k - 1);
-    }
-    let back = (steps > work.steps || crossings > work.crossings).then(|| mesh.clone());
-    let r = apply_pieces(mesh, &pieces, &order, thr, ends, &mut work);
+        s.saturating_add(pairs.saturating_mul(pairs).saturating_mul(600))
+            .saturating_add((64 * k).saturating_mul(k + n + 8))
+    });
+    let back = (most > work.steps).then(|| mesh.clone());
+    let r = plan.cut(mesh, &mut work);
     if r.is_err() {
         debug_assert!(back.is_some(), "the worst case was over the limit");
         if let Some(back) = back {
@@ -106,20 +92,114 @@ pub(super) fn apply_with(
     r
 }
 
-/// [`apply`] for the pieces `order` (sorted by face) and those along edges.
-fn apply_pieces(
-    mesh: &mut Mesh,
-    pieces: &[Piece],
-    order: &[u32],
-    thr: f64,
-    ends: KnifeEnds,
-    work: &mut Work,
-) -> Result<KnifeResult, KnifeError> {
-    let mut res = KnifeResult::default();
-    // Edge splits, points within the threshold being one.
-    let mut cuts: Vec<(u32, f64)> = pieces
-        .iter()
-        .filter(|p| !p.along)
+/// Points of the line on one edge that become one vertex.
+struct Split {
+    e: u32,
+    /// The first and the last of them.
+    from: f64,
+    to: f64,
+    /// Where the vertex goes, and its id: a new one or an end of the edge.
+    t: f64,
+    vert: u32,
+}
+
+impl Split {
+    /// Where the new vertex is, rounded as the mesh will have it: the faces
+    /// at the edge must be cut up as they are afterwards.
+    fn pos(&self, mesh: &Mesh) -> Point3 {
+        edge_point(mesh, self.e, self.t).map(|x| x as f32)
+    }
+}
+
+/// All a cut will do, worked out before the mesh is touched.
+struct Plan {
+    /// By edge and place on it.
+    splits: Vec<Split>,
+    graphs: Vec<Graph>,
+    /// Vertices joined by pieces along edges.
+    along: Vec<(u32, u32)>,
+    skipped: usize,
+}
+
+impl Plan {
+    fn new(
+        mesh: &Mesh,
+        mut pieces: Vec<Piece>,
+        thr: f64,
+        ends: KnifeEnds,
+        work: &mut Work,
+    ) -> Result<Plan, KnifeError> {
+        if ends == KnifeEnds::Extend {
+            extend_ends(mesh, &mut pieces, thr, work)?;
+        }
+        let splits = splits(mesh, &pieces, thr);
+        let vertex = |x: End| -> Option<u32> {
+            match x {
+                End::Vert(v) => Some(v),
+                End::Edge { e, t } => {
+                    let k = splits.partition_point(|s| s.e < e || (s.e == e && s.to < t));
+                    let s = splits.get(k)?;
+                    (s.e == e && s.from <= t).then_some(s.vert)
+                }
+                End::Inside { .. } => None,
+            }
+        };
+        let along = (pieces.iter())
+            .filter(|p| p.along)
+            .filter_map(|p| Some((vertex(p.a)?, vertex(p.b)?)))
+            .collect();
+        pieces.retain(|p| !p.along);
+        pieces.sort_by_key(|p| p.face);
+        let (mut graphs, mut skipped) = (Vec::new(), 0);
+        for c in pieces.chunk_by(|a, b| a.face == b.face) {
+            match Graph::new(mesh, c, &splits, &vertex, thr, ends, work)? {
+                Some(g) => graphs.push(g),
+                None => skipped += c.len(),
+            }
+        }
+        Ok(Plan {
+            splits,
+            graphs,
+            along,
+            skipped,
+        })
+    }
+
+    fn cut(self, mesh: &mut Mesh, work: &mut Work) -> Result<KnifeResult, KnifeError> {
+        let mut res = KnifeResult {
+            skipped: self.skipped,
+            ..Default::default()
+        };
+        // In the order of the new ids.
+        let old = mesh.v_he.len() as u32;
+        for c in self.splits.chunk_by(|a, b| a.e == b.e) {
+            let mut done = 1.0;
+            let at: Vec<Point3> = c.iter().map(|s| s.pos(mesh)).collect();
+            // From the far end, so half-edge 2e stays the first part.
+            for (s, &at) in c.iter().zip(&at).rev().filter(|x| x.0.vert >= old) {
+                let m = split_edge(mesh, 2 * s.e, (s.t / done) as f32);
+                debug_assert_eq!(m, s.vert);
+                mesh.pos[m as usize] = at;
+                done = s.t;
+                res.new_vertices.push(VertId(m));
+            }
+        }
+        for g in self.graphs {
+            g.cut(mesh, work, &mut res)?;
+        }
+        // Pieces along edges only mark them.
+        for (a, b) in self.along {
+            mark_run(mesh, a, b, &mut res.cut_edges);
+        }
+        res.cut_edges.sort_unstable();
+        res.cut_edges.dedup();
+        Ok(res)
+    }
+}
+
+/// Where the pieces split edges, points within the threshold being one.
+fn splits(mesh: &Mesh, pieces: &[Piece], thr: f64) -> Vec<Split> {
+    let mut cuts: Vec<(u32, f64)> = (pieces.iter().filter(|p| !p.along))
         .flat_map(|p| [p.a, p.b])
         .filter_map(|x| match x {
             End::Edge { e, t } => Some((e, t)),
@@ -127,73 +207,293 @@ fn apply_pieces(
         })
         .collect();
     cuts.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    // (edge, first t, last t, vertex), sorted.
-    let mut splits: Vec<(u32, f64, f64, u32)> = Vec::new();
-    let mut i = 0;
-    while i < cuts.len() {
-        let e = cuts[i].0;
-        let (a, b) = (
-            mesh.he[2 * e as usize].from,
-            mesh.he[2 * e as usize + 1].from,
-        );
+    let mut out: Vec<Split> = Vec::new();
+    let mut id = mesh.v_he.len() as u32;
+    for c in cuts.chunk_by(|a, b| a.0 == b.0) {
+        let e = c[0].0;
+        let [a, b] = [0, 1].map(|k| mesh.he[2 * e as usize + k].from);
         let (pa, pb) = (pos64(mesh, a), pos64(mesh, b));
         let len = (0..3).map(|k| (pa[k] - pb[k]).powi(2)).sum::<f64>().sqrt();
         let tol = if len > 0.0 { thr / len } else { 1.0 };
-        let first = splits.len();
-        while i < cuts.len() && cuts[i].0 == e {
-            let t = cuts[i].1;
-            i += 1;
-            if splits.len() > first {
-                let last = splits.last_mut().expect("one there");
-                if t - last.1 <= tol {
-                    last.2 = t;
-                    continue;
-                }
-            }
-            splits.push((e, t, t, NONE));
-        }
-        // From the far end, so half-edge 2e stays the first part.
-        let mut done = 1.0;
-        for s in splits[first..].iter_mut().rev() {
-            let t = 0.5 * (s.1 + s.2);
-            s.3 = if t <= tol.min(0.25) || t <= 0.0 {
+        let first = out.len();
+        for c in c.chunk_by(|a, b| b.1 - a.1 <= tol) {
+            let (from, to) = (c[0].1, c[c.len() - 1].1);
+            let t = 0.5 * (from + to);
+            let vert = if t <= tol.min(0.25) || t <= 0.0 {
                 a
             } else if t >= 1.0 - tol.min(0.25) || t >= 1.0 {
                 b
             } else {
-                let m = split_edge(mesh, 2 * e, (t / done) as f32);
-                done = t;
-                res.new_vertices.push(VertId(m));
-                m
+                NONE
             };
+            out.push(Split {
+                e,
+                from,
+                to,
+                t,
+                vert,
+            });
+        }
+        for s in out[first..].iter_mut().rev().filter(|s| s.vert == NONE) {
+            s.vert = id;
+            id += 1;
         }
     }
-    let vertex = |x: End| -> Option<u32> {
-        match x {
-            End::Vert(v) => Some(v),
-            End::Edge { e, t } => {
-                let k = splits.partition_point(|s| s.0 < e || (s.0 == e && s.2 < t));
-                splits.get(k).filter(|s| s.0 == e && s.1 <= t).map(|s| s.3)
+    out
+}
+
+/// The planar graph of the line in one face.
+struct Graph {
+    f: u32,
+    /// The face's corners once its edges are split.
+    vs: Vec<u32>,
+    /// The corners, then the nodes inside.
+    pts: Vec<P2>,
+    /// Where nodes inside given by the line are.
+    pos: Vec<Option<[f64; 3]>>,
+    edges: Vec<(u32, u32)>,
+    /// Parts of the line on the outline, by the corner they start at.
+    outline: Vec<u32>,
+    eps: f64,
+    skipped: usize,
+    trimmed: usize,
+    /// At most how many faces it adds.
+    more: usize,
+}
+
+impl Graph {
+    /// `None` if the face cannot be cut.
+    fn new(
+        mesh: &Mesh,
+        pieces: &[Piece],
+        splits: &[Split],
+        vertex: &dyn Fn(End) -> Option<u32>,
+        thr: f64,
+        ends: KnifeEnds,
+        work: &mut Work,
+    ) -> Result<Option<Graph>, KnifeError> {
+        let f = pieces[0].face;
+        let Some(frame) = Frame::of(mesh, f) else {
+            return Ok(None);
+        };
+        let old = mesh.v_he.len() as u32;
+        let (mut vs, mut poly) = (Vec::new(), Vec::new());
+        for h in mesh.face_halfedges(FaceId(f)).map(|h| h.0) {
+            let v = mesh.he[h as usize].from;
+            vs.push(v);
+            poly.push(frame.p(pos64(mesh, v)));
+            let e = h >> 1;
+            let first = splits.partition_point(|s| s.e < e);
+            let of_e = splits[first..].iter().take_while(|s| s.e == e);
+            let at = vs.len();
+            for s in of_e.filter(|s| s.vert >= old) {
+                vs.push(s.vert);
+                poly.push(frame.p(s.pos(mesh).map(|x| x as f64)));
             }
-            End::Inside { .. } => None,
+            if h & 1 == 1 {
+                vs[at..].reverse();
+                poly[at..].reverse();
+            }
         }
-    };
-    // Pieces along edges only mark them.
-    let along: Vec<(u32, u32)> = pieces
-        .iter()
-        .filter(|p| p.along)
-        .filter_map(|p| Some((vertex(p.a)?, vertex(p.b)?)))
-        .collect();
-    for c in order.chunk_by(|&a, &b| pieces[a as usize].face == pieces[b as usize].face) {
-        let own: Vec<Piece> = c.iter().map(|&k| pieces[k as usize]).collect();
-        cut_face(mesh, own[0].face, &own, &vertex, thr, ends, work, &mut res)?;
+        let n = vs.len();
+        // (Small faces need no map.)
+        let mut slot: HashMap<u32, u32> = HashMap::new();
+        let twice = if n > 16 {
+            slot.extend(vs.iter().zip(0..).map(|(&v, i)| (v, i)));
+            slot.len() < n
+        } else {
+            (1..n).any(|i| vs[..i].contains(&vs[i]))
+        };
+        if twice {
+            // An outline touching itself.
+            return Ok(None);
+        }
+        let slot = |v: u32| {
+            if n > 16 {
+                slot.get(&v).copied()
+            } else {
+                vs.iter().position(|&x| x == v).map(|i| i as u32)
+            }
+        };
+        let (lo, hi) = poly.iter().fold((poly[0], poly[0]), |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        });
+        let eps = thr.max(1e-7 * len2(sub2(hi, lo)));
+        let mut pts = poly;
+        let mut pos: Vec<Option<[f64; 3]>> = vec![None; n];
+        let mut keys: HashMap<u32, u32> = HashMap::new();
+        let mut edges: Vec<(u32, u32)> = Vec::with_capacity(pieces.len());
+        let mut skipped = 0;
+        for p in pieces {
+            let mut id = |x: End| -> Option<u32> {
+                if let End::Inside { key, pos: q } = x {
+                    return Some(*keys.entry(key).or_insert_with(|| {
+                        pts.push(frame.p(q));
+                        pos.push(Some(q));
+                        pts.len() as u32 - 1
+                    }));
+                }
+                slot(vertex(x)?)
+            };
+            match (id(p.a), id(p.b)) {
+                (Some(a), Some(b)) if a != b => edges.push((a, b)),
+                (Some(_), Some(_)) => {}
+                _ => skipped += 1,
+            }
+        }
+        weld(&pts, &mut edges, n, eps, work)?;
+        // Moving a line onto a point beside it may take it over another.
+        for _ in 0..8 {
+            let (parts, moved) = split_segments(&mut pts, &edges, eps, work)?;
+            edges = parts;
+            if !weld(&pts, &mut edges, n, eps, work)? && !moved {
+                break;
+            }
+        }
+        pos.resize(pts.len(), None);
+        // Parts that are outline edges.
+        let next = |i: u32| (i + 1) % n as u32;
+        let mut outline = Vec::new();
+        edges.retain(|&(a, b)| {
+            let on = (a as usize) < n && (b as usize) < n && (next(a) == b || next(b) == a);
+            if on {
+                outline.push(if next(a) == b { a } else { b });
+            }
+            !on
+        });
+        let mut g = Graph {
+            f,
+            vs,
+            pts,
+            pos,
+            edges,
+            outline,
+            eps,
+            skipped,
+            trimmed: 0,
+            more: 0,
+        };
+        if g.pts.len() > n {
+            g.trim(ends);
+        }
+        g.more = g.count();
+        Ok(Some(g))
     }
-    for (a, b) in along {
-        mark_run(mesh, a, b, &mut res.cut_edges);
+
+    /// Per node its neighbours and the edges to them.
+    fn links(&self) -> Vec<Vec<(u32, u32)>> {
+        let mut adj: Vec<Vec<(u32, u32)>> = vec![Vec::new(); self.pts.len()];
+        for (k, &(a, b)) in self.edges.iter().enumerate() {
+            adj[a as usize].push((b, k as u32));
+            adj[b as usize].push((a, k as u32));
+        }
+        adj
     }
-    res.cut_edges.sort_unstable();
-    res.cut_edges.dedup();
-    Ok(res)
+
+    /// Takes away loose ends (with [`KnifeEnds::Join`] only stubs).
+    fn trim(&mut self, ends: KnifeEnds) {
+        let n = self.vs.len();
+        let adj = self.links();
+        let mut used = vec![false; self.edges.len()];
+        let mut degree: Vec<u32> = adj.iter().map(|x| x.len() as u32).collect();
+        for i in n..adj.len() {
+            if adj[i].len() != 1 || degree[i] != 1 {
+                continue;
+            }
+            // The loose part up to a branch or the mesh.
+            let (mut at, mut run, mut len) = (i, Vec::new(), 0.0);
+            while at >= n && (at == i || degree[at] == 2) {
+                let last = run.last().copied();
+                let Some(&(b, k)) = adj[at]
+                    .iter()
+                    .find(|x| !used[x.1 as usize] && Some(x.1) != last)
+                else {
+                    break;
+                };
+                len += len2(sub2(self.pts[at], self.pts[b as usize]));
+                run.push(k);
+                at = b as usize;
+            }
+            // A corner a hair past an edge leaves a stub: not an end of the
+            // line, and never worth keeping.
+            let stub = len <= 8.0 * self.eps;
+            if ends == KnifeEnds::Join && !stub {
+                continue;
+            }
+            self.trimmed += usize::from(!stub);
+            for k in run {
+                used[k as usize] = true;
+                degree[self.edges[k as usize].0 as usize] -= 1;
+                degree[self.edges[k as usize].1 as usize] -= 1;
+            }
+        }
+        let mut kept = used.iter().map(|&u| !u);
+        self.edges
+            .retain(|_| kept.next().expect("one flag per edge"));
+    }
+
+    /// At most how many faces cutting along the edges adds. Every edge adds
+    /// one, but the first at each node inside. A helper edge adds one, and
+    /// each joins to the mesh a separate part or at least one more block
+    /// (edges on common circles, the outline's own aside) of a part.
+    fn count(&self) -> usize {
+        let n = self.vs.len();
+        if self.pts.len() == n {
+            return self.edges.len();
+        }
+        let adj = self.links();
+        // Depth first over the outline as one circle and the nodes inside;
+        // `low`: how far back a node's branch reaches.
+        let mut seen = vec![0u32; adj.len()];
+        let mut low = vec![0u32; adj.len()];
+        let mut time = 0;
+        let (mut nodes, mut blocks) = (0, 0);
+        let mut stack: Vec<(u32, u32, usize)> = Vec::new();
+        for i in 0..adj.len() {
+            if seen[i] != 0 || i >= n && adj[i].is_empty() {
+                continue;
+            }
+            // (The outline is found from node 0; a part not joined to it
+            // needs a helper edge more: it counts as a block.)
+            blocks += 1;
+            time += 1;
+            (seen[i], low[i]) = (time, time);
+            nodes += usize::from(i >= n);
+            stack.push((i as u32, NONE, 0));
+            while let Some(&mut (x, from, ref mut at)) = stack.last_mut() {
+                let x = x as usize;
+                let around = [(x + 1) % n, (x + n - 1) % n];
+                let ring = if x < n { 2 } else { 0 };
+                let y = match *at {
+                    k if k < ring => around[k],
+                    k if k < ring + adj[x].len() => adj[x][k - ring].0 as usize,
+                    _ => {
+                        stack.pop();
+                        if from != NONE {
+                            let up = from as usize;
+                            low[up] = low[up].min(low[x]);
+                            blocks += usize::from(low[x] >= seen[up]);
+                        }
+                        continue;
+                    }
+                };
+                *at += 1;
+                if seen[y] == 0 {
+                    time += 1;
+                    (seen[y], low[y]) = (time, time);
+                    nodes += usize::from(y >= n);
+                    stack.push((y as u32, x as u32, 0));
+                } else if y as u32 != from {
+                    low[x] = low[x].min(seen[y]);
+                }
+            }
+        }
+        // (Less the outline's block and its part.)
+        self.edges.len() + blocks - 2 - nodes
+    }
 }
 
 /// Where an end lies.
@@ -205,85 +505,16 @@ fn end_point(mesh: &Mesh, x: End) -> [f64; 3] {
     }
 }
 
-/// At most how many faces cutting along `pieces` leaves: each piece, each
-/// crossing of two and each end of one on another adds at most one (a helper
-/// edge is paid for by the corner it starts at).
+/// At most how many faces cutting along `pieces` leaves.
 pub(super) fn count_faces(
     mesh: &Mesh,
-    mut pieces: Vec<Piece>,
+    pieces: Vec<Piece>,
     thr: f64,
     ends: KnifeEnds,
 ) -> Result<u64, KnifeError> {
-    let mut work = Work::new();
-    if ends == KnifeEnds::Extend {
-        extend_ends(mesh, &mut pieces, thr, &mut work)?;
-    }
-    pieces.retain(|p| !p.along);
-    pieces.sort_by_key(|p| p.face);
-    let before = work.crossings;
-    let (mut welded, mut loose) = (0, 0);
-    for c in pieces.chunk_by(|a, b| a.face == b.face) {
-        // Joining a part of the line that touches no edge of the face takes
-        // up to one helper edge more than it has nodes, so up to a face more
-        // than it has pieces. (A lone piece inside is kept by `Join` only.)
-        let inside = |x: &End| matches!(x, End::Inside { .. });
-        if c.len() == 1 {
-            loose += u64::from(ends == KnifeEnds::Join && inside(&c[0].a) && inside(&c[0].b));
-        } else {
-            loose += parts_inside(c);
-        }
-        let Some(frame) = (c.len() > 1).then(|| Frame::of(mesh, c[0].face)).flatten() else {
-            continue;
-        };
-        // Ends that are one point are one node, as in the cut.
-        let mut ids: HashMap<(u32, u32, u64), u32> = HashMap::new();
-        let mut pts: Vec<P2> = Vec::with_capacity(c.len() + 1);
-        let mut id = |x: End| {
-            let key = match x {
-                End::Vert(v) => (0, v, 0),
-                End::Edge { e, t } => (1, e, t.to_bits()),
-                End::Inside { key, .. } => (2, key, 0),
-            };
-            *ids.entry(key).or_insert_with(|| {
-                pts.push(frame.p(end_point(mesh, x)));
-                pts.len() as u32 - 1
-            })
-        };
-        let segs: Vec<(u32, u32)> = c.iter().map(|p| (id(p.a), id(p.b))).collect();
-        let mut inner: Vec<bool> = vec![false; pts.len()];
-        for (p, s) in c.iter().zip(&segs) {
-            inner[s.0 as usize] = inside(&p.a);
-            inner[s.1 as usize] = inside(&p.b);
-        }
-        let (lo, hi) = pts.iter().fold((pts[0], pts[0]), |(lo, hi), p| {
-            (
-                [lo[0].min(p[0]), lo[1].min(p[1])],
-                [hi[0].max(p[0]), hi[1].max(p[1])],
-            )
-        });
-        // (Welding moves both ends of a piece and the point beside it.)
-        let eps = 4.0 * thr.max(1e-7 * len2(sub2(hi, lo)));
-        let own = pts.len();
-        split_segments(&mut pts, &segs, eps, &mut work)?;
-        inner.resize(pts.len(), true);
-        // A node inside pays for one of the edges at it. One that is welded
-        // to the outline or to another node does not: a face more.
-        let mut all: Vec<P2> = (mesh.face_vertices(FaceId(c[0].face)))
-            .map(|v| frame.p(pos64(mesh, v.0)))
-            .collect();
-        all.extend((0..own).filter(|&i| !inner[i]).map(|i| pts[i]));
-        let corners = all.len();
-        all.extend((0..pts.len()).filter(|&i| inner[i]).map(|i| pts[i]));
-        if all.len() == corners {
-            continue;
-        }
-        let mut merged = vec![false; all.len()];
-        close_pairs(&all, corners, eps, &mut work, |_, hi| {
-            merged[hi as usize] = true;
-        })?;
-        welded += merged.iter().filter(|&&x| x).count() as u64;
-    }
-    Ok((mesh.num_faces() + pieces.len()) as u64 + before - work.crossings + welded + loose)
+    let plan = Plan::new(mesh, pieces, thr, ends, &mut Work::new())?;
+    let more: u64 = plan.graphs.iter().map(|g| g.more as u64).sum();
+    Ok(mesh.num_faces() as u64 + more)
 }
 
 /// Adds the edges from `a` to `b` where they are joined by one edge or by a
@@ -416,43 +647,17 @@ pub(super) fn edge_point(mesh: &Mesh, e: u32, t: f64) -> [f64; 3] {
     std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
 }
 
-/// How many connected parts of these pieces have no end on an edge or corner
-/// of the mesh.
-fn parts_inside(pieces: &[Piece]) -> u64 {
-    // Union-find over the points inside; 0 is the outline.
-    let mut ids: HashMap<u32, usize> = HashMap::new();
-    let mut up: Vec<usize> = vec![0];
-    fn root(up: &mut [usize], mut x: usize) -> usize {
-        while up[x] != x {
-            up[x] = up[up[x]];
-            x = up[x];
-        }
-        x
-    }
-    for p in pieces {
-        let [a, b] = [p.a, p.b].map(|x| match x {
-            End::Inside { key, .. } => *ids.entry(key).or_insert_with(|| {
-                up.push(up.len());
-                up.len() - 1
-            }),
-            _ => 0,
-        });
-        let (a, b) = (root(&mut up, a), root(&mut up, b));
-        // (The outline, 0, stays a root.)
-        up[a.max(b)] = a.min(b);
-    }
-    (1..up.len()).filter(|&i| up[i] == i).count() as u64
-}
-
 /// Splits the segments `segs` (index pairs into `pts`) where they meet:
 /// ends and crossings within `eps` of a segment split it. New crossing
-/// points are appended to `pts`. Returns the parts, each once, sorted.
+/// points are appended to `pts`. Returns the parts, each once, sorted, and
+/// whether any part left its segment to reach a point beside it.
 pub(super) fn split_segments(
     pts: &mut Vec<P2>,
     segs: &[(u32, u32)],
     eps: f64,
     work: &mut Work,
-) -> Result<Vec<(u32, u32)>, KnifeError> {
+) -> Result<(Vec<(u32, u32)>, bool), KnifeError> {
+    let mut moved = false;
     let mut order: Vec<u32> = (0..segs.len() as u32).collect();
     let span = |s: (u32, u32), k: usize| {
         let (a, b) = (pts[s.0 as usize][k], pts[s.1 as usize][k]);
@@ -523,6 +728,7 @@ pub(super) fn split_segments(
                         work.crossing()?;
                         if r > 0.0 && r < 1.0 {
                             on[k].push((r, n));
+                            moved |= d > 1e-3 * eps;
                         }
                     }
                 }
@@ -542,6 +748,7 @@ pub(super) fn split_segments(
                     .chain(&on[j])
                     .map(|x| x.1)
                     .find(|&n| len2(sub2(pts[n as usize], q)) <= eps);
+                moved |= near.is_some();
                 let n = near.unwrap_or_else(|| {
                     pts.push(q);
                     pts.len() as u32 - 1
@@ -564,19 +771,19 @@ pub(super) fn split_segments(
     }
     out.sort_unstable();
     out.dedup();
-    Ok(out)
+    Ok((out, moved))
 }
 
 /// Makes points within `eps` of each other one (the lowest; the first
 /// `fixed` points never join each other): remaps `segs` and drops the ones
-/// left without length and the doubles.
+/// left without length and the doubles. Returns whether there were any.
 fn weld(
     pts: &[P2],
     segs: &mut Vec<(u32, u32)>,
     fixed: usize,
     eps: f64,
     work: &mut Work,
-) -> Result<(), KnifeError> {
+) -> Result<bool, KnifeError> {
     let mut to: Vec<u32> = (0..pts.len() as u32).collect();
     let mut any = false;
     close_pairs(pts, fixed, eps, work, |lo, hi| {
@@ -584,7 +791,7 @@ fn weld(
         any = true;
     })?;
     if !any {
-        return Ok(());
+        return Ok(false);
     }
     // Lower ids are final before higher ones look them up.
     for i in 0..to.len() {
@@ -597,7 +804,7 @@ fn weld(
     segs.retain(|s| s.0 != s.1);
     segs.sort_unstable();
     segs.dedup();
-    Ok(())
+    Ok(true)
 }
 
 /// True if direction `d` points into the corner that runs counter-clockwise
@@ -818,131 +1025,51 @@ impl Cutter<'_> {
     }
 }
 
-/// Splits face `f` along its pieces.
-#[allow(clippy::too_many_arguments)]
+impl Graph {
+    /// Splits the face along the graph.
+    fn cut(
+        self,
+        mesh: &mut Mesh,
+        work: &mut Work,
+        res: &mut KnifeResult,
+    ) -> Result<(), KnifeError> {
+        res.skipped += self.skipped;
+        res.trimmed += self.trimmed;
+        let mut hs: Vec<u32> = (mesh.face_halfedges(FaceId(self.f))).map(|h| h.0).collect();
+        // (Splitting an edge may move the half-edge a face starts with.)
+        let from = |h: &u32| mesh.he[*h as usize].from;
+        let first = hs.iter().position(|h| from(h) == self.vs[0]);
+        hs.rotate_left(first.expect("a corner stays"));
+        debug_assert!(hs.iter().map(from).eq(self.vs.iter().copied()));
+        (res.cut_edges).extend(self.outline.iter().map(|&i| EdgeId(hs[i as usize] >> 1)));
+        if self.edges.is_empty() {
+            return Ok(());
+        }
+        cut_face(mesh, self, hs, work, res)
+    }
+}
+
+/// Splits a face along `g`; `hs`: its corners.
 fn cut_face(
     mesh: &mut Mesh,
-    f: u32,
-    pieces: &[Piece],
-    vertex: &dyn Fn(End) -> Option<u32>,
-    thr: f64,
-    ends: KnifeEnds,
+    g: Graph,
+    hs: Vec<u32>,
     work: &mut Work,
     res: &mut KnifeResult,
 ) -> Result<(), KnifeError> {
-    let Some(frame) = Frame::of(mesh, f) else {
-        res.skipped += pieces.len();
-        return Ok(());
-    };
-    let hs: Vec<u32> = mesh.face_halfedges(FaceId(f)).map(|h| h.0).collect();
-    let vs: Vec<u32> = hs.iter().map(|&h| mesh.he[h as usize].from).collect();
-    let poly: Vec<P2> = vs.iter().map(|&v| frame.p(pos64(mesh, v))).collect();
+    let mut adj = g.links();
+    let Graph {
+        f,
+        vs,
+        pts,
+        pos,
+        mut edges,
+        eps,
+        more,
+        ..
+    } = g;
     let n = vs.len();
-    let mut slot: HashMap<u32, u32> = HashMap::with_capacity(n);
-    for (i, &v) in vs.iter().enumerate() {
-        if slot.insert(v, i as u32).is_some() {
-            // An outline touching itself.
-            res.skipped += pieces.len();
-            return Ok(());
-        }
-    }
-    let (mut lo, mut hi) = (poly[0], poly[0]);
-    for p in &poly {
-        for k in 0..2 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
-    let eps = thr.max(1e-7 * len2(sub2(hi, lo)));
-    // Nodes: the outline, then points inside.
-    let mut pts = poly.clone();
-    let mut pos: Vec<Option<[f64; 3]>> = vec![None; n];
-    let mut keys: HashMap<u32, u32> = HashMap::new();
-    let mut segs: Vec<(u32, u32)> = Vec::with_capacity(pieces.len());
-    for p in pieces {
-        let mut id = |x: End| -> Option<u32> {
-            if let End::Inside { key, pos: q } = x {
-                return Some(*keys.entry(key).or_insert_with(|| {
-                    pts.push(frame.p(q));
-                    pos.push(Some(q));
-                    pts.len() as u32 - 1
-                }));
-            }
-            slot.get(&vertex(x)?).copied()
-        };
-        match (id(p.a), id(p.b)) {
-            (Some(a), Some(b)) if a != b => segs.push((a, b)),
-            (Some(_), Some(_)) => {}
-            _ => res.skipped += 1,
-        }
-    }
-    weld(&pts, &mut segs, n, eps, work)?;
-    let mut edges = split_segments(&mut pts, &segs, eps, work)?;
-    weld(&pts, &mut edges, n, eps, work)?;
-    pos.resize(pts.len(), None);
-    // Parts that are outline edges.
-    let next = |i: u32| (i + 1) % n as u32;
-    edges.retain(|&(a, b)| {
-        let outline = (a as usize) < n && (b as usize) < n && (next(a) == b || next(b) == a);
-        if outline {
-            let h = if next(a) == b {
-                hs[a as usize]
-            } else {
-                hs[b as usize]
-            };
-            res.cut_edges.push(EdgeId(h >> 1));
-        }
-        !outline
-    });
-    // Trim loose ends.
-    let links = |edges: &[(u32, u32)]| {
-        let mut adj: Vec<Vec<(u32, u32)>> = vec![Vec::new(); pts.len()];
-        for (k, &(a, b)) in edges.iter().enumerate() {
-            adj[a as usize].push((b, k as u32));
-            adj[b as usize].push((a, k as u32));
-        }
-        adj
-    };
-    let adj = links(&edges);
-    let mut used = vec![false; edges.len()];
-    let mut degree: Vec<u32> = adj.iter().map(|x| x.len() as u32).collect();
-    for i in n..pts.len() {
-        if adj[i].len() != 1 || degree[i] != 1 {
-            continue;
-        }
-        // The loose part up to a branch or the mesh.
-        let (mut at, mut run, mut len) = (i, Vec::new(), 0.0);
-        while at >= n && (at == i || degree[at] == 2) {
-            let last = run.last().copied();
-            let Some(&(b, k)) = adj[at]
-                .iter()
-                .find(|x| !used[x.1 as usize] && Some(x.1) != last)
-            else {
-                break;
-            };
-            len += len2(sub2(pts[at], pts[b as usize]));
-            run.push(k);
-            at = b as usize;
-        }
-        // A corner a hair past an edge leaves a stub: not an end of the
-        // line, and never worth keeping.
-        let stub = len <= 8.0 * eps;
-        if ends == KnifeEnds::Join && !stub {
-            continue;
-        }
-        res.trimmed += usize::from(!stub);
-        for k in run {
-            used[k as usize] = true;
-            degree[edges[k as usize].0 as usize] -= 1;
-            degree[edges[k as usize].1 as usize] -= 1;
-        }
-    }
-    let mut kept = used.iter().map(|&u| !u);
-    edges.retain(|_| kept.next().expect("one flag per edge"));
-    if edges.is_empty() {
-        return Ok(());
-    }
-    let mut adj = links(&edges);
+    let poly = pts[..n].to_vec();
     let mut used = vec![false; edges.len()];
     let mut c = Cutter {
         first_new: mesh.f_he.len() as u32,
@@ -1008,7 +1135,14 @@ fn cut_face(
                 for &e in &along {
                     used[e as usize] = true;
                 }
-                match c.insert(&path, work)? {
+                // (Once a path did not fit, more helper edges may be looked
+                // for than counted: never more faces than that.)
+                let new = if c.parts.len() <= more {
+                    c.insert(&path, work)?
+                } else {
+                    None
+                };
+                match new {
                     Some(new) => {
                         // (A path with a helper edge is not all cut line.)
                         for (i, e) in new.iter().enumerate() {

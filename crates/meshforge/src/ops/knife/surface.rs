@@ -1,7 +1,7 @@
 //! Lines over the surface: from point to point, face by face.
 
 use super::arrange::{edge_point, Frame};
-use super::poly::{lerp2, point_in_polygon, P2};
+use super::poly::{cross2, dot2, len2, lerp2, point_in_polygon, sub2, P2};
 use super::{along_edge, End, KnifeError, Piece, Work, MAX_KNIFE_PIECES};
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::Point3;
@@ -12,6 +12,9 @@ type V = [f64; 3];
 
 fn vsub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn vadd(a: V, b: V) -> V {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 fn vdot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -206,9 +209,9 @@ fn walk(
             if f == last {
                 continue;
             }
-            work.step(32 * mesh.face_degree(FaceId(f)))?;
+            work.step(48 * mesh.face_degree(FaceId(f)))?;
             let goal = goal.contains(&f).then_some(q);
-            let Some(s) = step(mesh, f, &at, p.pos, plane, goal, thr) else {
+            let Some(s) = step(mesh, f, &at, plane, goal, thr) else {
                 continue;
             };
             let d = vdot(s.dir, heading) + if s.arrived { 2.0 } else { 0.0 };
@@ -243,94 +246,84 @@ fn walk(
     Ok(None)
 }
 
-/// From `at`, on through face `f` in `plane` (through `o`) to where the
-/// plane leaves the face or, if `goal` lies on the way, to it. `None` if the
-/// plane does not lead into the face from there.
-fn step(
-    mesh: &Mesh,
-    f: u32,
-    at: &Loc,
-    o: V,
-    plane: V,
-    goal: Option<&Loc>,
-    thr: f64,
-) -> Option<Step> {
+/// From `at`, on through face `f` along `plane` to where that line leaves
+/// the face or, if `goal` can be reached first, straight to it. `None` if
+/// the plane does not lead into the face from there.
+///
+/// The line is taken within the face, from `at` itself: where the plane lies
+/// nearly flat to the face, the rounding of a corner moves their common line
+/// a long way, and the outline must be tested against the way really cut.
+fn step(mesh: &Mesh, f: u32, at: &Loc, plane: V, goal: Option<&Loc>, thr: f64) -> Option<Step> {
     let frame = Frame::of(mesh, f)?;
     let dir = vcross(normal(mesh, f), plane);
-    // (The plane may lie flat to the face: distances from their common line
-    // count, within the face, not those from the plane.)
-    let slope = vlen(dir);
-    if slope <= 1e-6 {
+    if vlen(dir) <= 1e-6 {
         return None;
     }
     let dir = unit(dir);
     let hs: Vec<u32> = mesh.face_halfedges(FaceId(f)).map(|h| h.0).collect();
     let n = hs.len();
     let vs: Vec<u32> = hs.iter().map(|&h| mesh.he[h as usize].from).collect();
-    let ps: Vec<V> = vs
-        .iter()
-        .map(|&v| mesh.pos[v as usize].map(|x| x as f64))
-        .collect();
-    let side: Vec<f64> = ps
-        .iter()
-        .map(|&p| {
-            let d = vdot(vsub(p, o), plane);
-            if d.abs() <= thr * slope {
-                0.0
-            } else {
-                d
-            }
-        })
-        .collect();
-    let poly: Vec<P2> = ps.iter().map(|&p| frame.p(p)).collect();
-    let mut hits: Vec<(f64, Loc, f64)> = Vec::new();
-    for i in 0..n {
-        let j = (i + 1) % n;
-        if side[i] == 0.0 {
-            hits.push((
-                vdot(vsub(ps[i], o), dir),
-                Loc {
-                    end: End::Vert(vs[i]),
-                    pos: ps[i],
-                    face: f,
-                },
-                0.0,
-            ));
-        }
-        if side[i] * side[j] < 0.0 {
-            let (a, b) = if hs[i] & 1 == 0 { (i, j) } else { (j, i) };
-            let t = side[a] / (side[a] - side[b]);
-            let e = hs[i] >> 1;
-            let pos = edge_point(mesh, e, t);
-            hits.push((
-                vdot(vsub(pos, o), dir),
-                Loc {
-                    end: End::Edge { e, t },
-                    pos,
-                    face: f,
-                },
-                vlen(vsub(ps[a], ps[b])),
-            ));
-        }
-    }
-    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let here = vdot(vsub(at.pos, o), dir);
+    let pos = |i: usize| mesh.pos[vs[i] as usize].map(|x| x as f64);
     let from = frame.p(at.pos);
+    let poly: Vec<P2> = (0..n).map(|i| sub2(frame.p(pos(i)), from)).collect();
+    // Straight on along `d` (length 1): where the outline is met first (how
+    // far, the place and the length of the edge met).
+    let ahead = |d: P2| -> Option<(f64, Loc, f64)> {
+        let side: Vec<f64> = poly
+            .iter()
+            .map(|&p| cross2(d, p))
+            .map(|s| if s.abs() <= thr { 0.0 } else { s })
+            .collect();
+        let mut best: Option<(f64, Loc, f64)> = None;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (far, to, len) = if side[i] == 0.0 {
+                let to = Loc {
+                    end: End::Vert(vs[i]),
+                    pos: pos(i),
+                    face: f,
+                };
+                (dot2(d, poly[i]), to, 0.0)
+            } else if side[i] * side[j] < 0.0 {
+                let (a, b) = if hs[i] & 1 == 0 { (i, j) } else { (j, i) };
+                let t = side[a] / (side[a] - side[b]);
+                let e = hs[i] >> 1;
+                let to = Loc {
+                    end: End::Edge { e, t },
+                    pos: edge_point(mesh, e, t),
+                    face: f,
+                };
+                (
+                    dot2(d, lerp2(poly[a], poly[b], t)),
+                    to,
+                    len2(sub2(poly[a], poly[b])),
+                )
+            } else {
+                continue;
+            };
+            if far > 0.0 && best.is_none_or(|b| far < b.0) && !same(&to.end, &at.end, len, thr) {
+                best = Some((far, to, len));
+            }
+        }
+        best
+    };
     // Straight to `to`: does the way lie in the face, and along its edge?
     let way = |to: &Loc| -> Option<bool> {
-        let m = lerp2(from, frame.p(to.pos), 0.5);
+        let m = lerp2([0.0; 2], sub2(frame.p(to.pos), from), 0.5);
         if along_edge(mesh, &hs, at.end, to.end) {
             Some(true)
         } else {
             point_in_polygon(&poly, m).then_some(false)
         }
     };
-    let next = hits
-        .iter()
-        .find(|x| x.0 > here && !same(&x.1.end, &at.end, x.2, thr));
+    let d = sub2(frame.p(vadd(at.pos, dir)), from);
     if let Some(g) = goal {
-        let there = vdot(vsub(g.pos, o), dir);
-        if there > here - thr && next.is_none_or(|x| there <= x.0 + thr) {
+        let to = sub2(frame.p(g.pos), from);
+        let far = len2(to);
+        // (Not even a gap narrower than `thr` may be jumped.)
+        let free = |x: (f64, Loc, f64)| far <= x.0 || same(&x.1.end, &g.end, x.2, thr);
+        if dot2(to, d) > -thr && (far <= thr || ahead([to[0] / far, to[1] / far]).is_none_or(free))
+        {
             if let Some(along) = way(g) {
                 return Some(Step {
                     to: *g,
@@ -341,10 +334,10 @@ fn step(
             }
         }
     }
-    let next = next?;
-    let along = way(&next.1)?;
+    let (_, next, _) = ahead(d)?;
+    let along = way(&next)?;
     Some(Step {
-        to: next.1,
+        to: next,
         along,
         dir,
         arrived: false,
