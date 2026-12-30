@@ -177,7 +177,7 @@ fn ordinary_cloth_is_far_below_the_candidate_limit() {
             most = most.max(sim.selfc.as_ref().map_or(0, |c| c.candidates()));
         }
         let n = m.num_vertices();
-        let factor = selfcol::MAX_CANDIDATES / most.max(1);
+        let factor = selfcol::max_candidates(n) / most.max(1);
         eprintln!("{what}: {n} vertices, at most {most} candidates ({:.1} a vertex), 1 / {factor} of the limit", most as f32 / n as f32);
         assert!(factor > 20, "{what}: {most} candidates");
     }

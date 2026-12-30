@@ -4409,7 +4409,8 @@ check passes. Runtime (`meshforge.js`): the build stays (the reply says
 `"min_support": s` (world units, e.g. 0.05) also requires each contact
 that holds a part up to spread at least `s` (see `spread` below), so a
 part balanced on a single vertex or a sliver floats; intersecting pairs
-always hold.
+always hold. An entry of `floating` then names the parts it touches too thinly
+in `weak`: the first 100, and `and N more` as the last if there are more.
 
 ```json
 {"op":"check_contacts","objects":["cottage"],"ground":"hill","require":{"floating":0}}
@@ -4417,8 +4418,9 @@ always hold.
 
 A floating rail fails like this:
 `{"code":"check_failed","reason":"1 floating object (allowed 0)","failures":[{"object":"rail_left","problem":"floating","detail":"rail_left floats 0.04 above deck: place it on deck","fix":{"op":"place","object":"rail_left","on":"deck"}}],"message":"check_contacts failed: 1 floating object (allowed 0): rail_left floats 0.04 above deck: place it on deck",...}`.
-Run the `fix`, then check again. `failures` lists the first 100; if there are
-more, `failures_total` says how many and the hint that the list is cut.
+Run the `fix`, then check again. `failures` lists at most 100; if there are
+more, those with a `fix` come first, `failures_total` says how many there are
+and the hint that the list is cut.
 Result `contacts`: `objects`, `ground`,
 `tolerance`, the pair counts `contact`, `intersecting`, `gap`, `floating`,
 and in full replies `pairs` (`{a, b, kind, distance, support, spread}`,
@@ -5391,7 +5393,12 @@ vertex (and work per vertex and substep) and `untangle` its scans and
 the field is the larger extra's (the rest field given, `self_exclusion`,
 `untangle` or `check_crossings`), and the hint names each extra and its
 size;
-`op_failed` if the simulation blows up (nothing changed).
+`op_failed` if the simulation blows up, or if `self_collision` meets parts of
+the cloth that lie in each other (nothing changed): more than 256 pairs of a
+vertex and a near triangle for each vertex, but at least 16,777,216 and at most
+67,108,864 in all. Two layers on each other have about 60 a vertex, however
+fine the cloth is. Move the parts apart, simulate them one at a time, use fewer
+vertices, or leave `self_collision` off.
 
 ### hair_generate / hair_interpolate
 
@@ -6168,7 +6175,7 @@ these codes with their fields, generated from the parser.
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
-| `check_failed` | a check's `require` was not met (`check_contacts`); `reason` says what, `failures` lists `{object, problem, detail, fix}` per object (`fix`: a ready command or batch), at most 100: `failures_total` is there when it is cut and says how many there are; nothing changed, and a batch that ends in the check changes nothing either |
+| `check_failed` | a check's `require` was not met (`check_contacts`); `reason` says what, `failures` lists `{object, problem, detail, fix}` per object (`fix`: a ready command or batch), at most 100, any with a `fix` first: `failures_total` is there when it is cut and says how many there are; nothing changed, and a batch that ends in the check changes nothing either |
 | `import`, `export` | file decoding / encoding failed |
 | `unknown_checkpoint` | no checkpoint has that name; `available` lists them |
 | `checkpoint_limit` | a new checkpoint would go over the checkpoint memory cap (`"limit_kind":"memory"`) or count (`"count"`); `would_hold`, `limit`, `checkpoints` (largest first); nothing changed, drop one with `drop_checkpoint` |

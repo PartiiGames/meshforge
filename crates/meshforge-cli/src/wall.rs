@@ -112,9 +112,10 @@ fn bug(text: &str) -> CliError {
     )
 }
 
-/// `save` puts the session file in place. The answers say so from the moment
-/// it has.
-pub fn saving(json: bool, save: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+/// `save` writes the session file and puts it in place. The answers say so
+/// from the moment it has; they are made before it starts, so that a refusal
+/// leaves nothing half written.
+pub fn saving(json: bool, save: impl FnOnce() -> CliResult<()>) -> CliResult<()> {
     let after = endings(json, true);
     save()?;
     SAVED.store(true, Ordering::SeqCst);

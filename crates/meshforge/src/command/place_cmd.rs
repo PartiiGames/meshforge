@@ -1022,7 +1022,13 @@ impl Session {
                         if info.floating.len() == 1 { "" } else { "s" }
                     ));
                     total += info.floating.len();
-                    fails.extend(info.floating.iter().take(MAX_LISTED).map(|f| CheckFailure {
+                    // Cut, the list has the ones with a fix first.
+                    let cut = info.floating.len() > MAX_LISTED;
+                    let mut order: Vec<_> = info.floating.iter().collect();
+                    if cut {
+                        order.sort_by_key(|f| f.fix.is_none());
+                    }
+                    fails.extend(order.iter().take(MAX_LISTED).map(|f| CheckFailure {
                         object: f.object.clone(),
                         problem: "floating".into(),
                         detail: floating_detail(f),
@@ -1054,7 +1060,7 @@ impl Session {
             }
             if !why.is_empty() {
                 let cut = if total > fails.len() {
-                    format!("failures lists only the first {MAX_LISTED} of {total}; ")
+                    format!("failures lists only {MAX_LISTED} of {total}, any with a fix first; ")
                 } else {
                     String::new()
                 };

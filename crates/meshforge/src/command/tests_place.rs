@@ -674,8 +674,8 @@ fn place_positions_hash_is_pinned() {
 
 const PLACE_POS_FNV: &str = "52d7436a09536c12";
 
-/// Failures are listed in full up to 100, then the first 100 in the same
-/// order, with their number beside them.
+/// Failures are listed in full up to 100, then 100 of them, with their number
+/// beside them.
 #[test]
 fn a_long_list_of_failures_is_cut() {
     for (cubes, floating) in [(14usize, 0usize), (15, 0), (14, 9), (14, 10), (2, 120)] {
@@ -708,7 +708,37 @@ fn a_long_list_of_failures_is_cut() {
             assert!(e.get("failures_total").is_none() && hint.starts_with("run each failure's fix"), "{e}");
         } else {
             assert_eq!(e["failures_total"], total);
-            assert!(hint.starts_with(&format!("failures lists only the first 100 of {total}; run")), "{hint}");
+            assert!(hint.starts_with(&format!("failures lists only 100 of {total}, any with a fix first; run")), "{hint}");
         }
+    }
+}
+
+/// A floating stack made from the top down: only its base, the last part, has
+/// a fix. A list that is cut names it first and goes on in order.
+#[test]
+fn a_cut_list_keeps_the_fix() {
+    for parts in [100usize, 101, 150] {
+        let mut s = Session::new();
+        for i in 0..parts {
+            ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":format!("p{i}"),"center":[0, 1.5 + (parts - 1 - i) as f64, 0]}));
+        }
+        let e = err(&mut s, json!({"op":"check_contacts","require":{"floating":0}}));
+        let list = e["failures"].as_array().unwrap();
+        assert_eq!(list.len(), 100);
+        let base = parts - 1;
+        let mut want: Vec<usize> = (0..parts).collect();
+        if parts > 100 {
+            want.insert(0, base);
+        }
+        for (f, i) in list.iter().zip(want) {
+            assert_eq!(f["object"], format!("p{i}"));
+            assert_eq!(f.get("fix").is_some_and(|x| !x.is_null()), i == base, "{f}");
+        }
+        // The fix does what it says.
+        let fix = list.iter().find_map(|f| f.get("fix").filter(|x| !x.is_null())).unwrap();
+        for c in fix.as_array().cloned().unwrap_or_else(|| vec![fix.clone()]) {
+            ok(&mut s, c);
+        }
+        ok(&mut s, json!({"op":"check_contacts","require":{"floating":0}}));
     }
 }

@@ -111,13 +111,24 @@ pub(super) const RING_CAP: usize = 128;
 /// meet the nearest are the other layer's.
 pub(super) const REST_CAND_CAP: usize = 64;
 
-/// Most candidate pairs in all. Pairs are never left out to stay below it:
-/// the simulation ends with an error. A cloth with this many has dozens of
-/// layers or whole parts at one place, where the pairs grow with the square
-/// of the parts (8 bytes each, held twice while the lists are built).
-/// Ordinary cloth has far fewer (see the test
-/// `ordinary_cloth_is_far_below_the_candidate_limit`).
-pub(super) const MAX_CANDIDATES: usize = 1 << 24;
+/// Candidate pairs a cloth may have in all, by its free vertices. Pairs are
+/// never left out to stay below it: the simulation ends with an error.
+///
+/// The search distance grows with the cloth's edges, so what a vertex has
+/// depends on the layers around it and not on how fine the cloth is: about
+/// 60 where two layers lie on each other, and with eight layers pressed flat
+/// still fewer than [`PAIRS_PER_VERTEX`] (`layers_stay_below_the_limit`).
+/// Parts that lie in each other have more, by the square of their number.
+///
+/// A pair is 8 bytes, held up to three times while a list is made (the old
+/// list, what was found, the new list): at most 1.6 GB for the largest
+/// cloth, beside the 1 GiB of [`super::budget::MAX_CLOTH_BYTES`].
+pub(super) fn max_candidates(free: usize) -> usize {
+    (free.saturating_mul(PAIRS_PER_VERTEX)).clamp(1 << 24, 1 << 26)
+}
+
+/// See [`max_candidates`].
+pub(super) const PAIRS_PER_VERTEX: usize = 256;
 
 /// Grid levels: level `L` has cells `4^L` times the base cell, and each
 /// triangle is binned at the lowest level where it spans at most three
@@ -183,11 +194,11 @@ pub(super) struct SelfCollision {
     /// Most candidates a vertex keeps (the nearest): [`REST_CAND_CAP`]
     /// with the rest exclusion, unbounded with the rings.
     cand_cap: usize,
-    /// Most candidates in all: [`MAX_CANDIDATES`], or no limit.
-    pub(super) most: usize,
-    /// There were more than `most`: nothing is held apart any
+    /// No [`max_candidates`].
+    pub(super) any_number: bool,
+    /// There were more candidates than this limit: nothing is held apart any
     /// more, and the frame ends with an error.
-    pub(super) too_many: bool,
+    pub(super) too_many: Option<usize>,
     /// The cloth's edges (each once, lower slot first).
     edges: Vec<[u32; 2]>,
     /// Connected piece of the cloth each vertex slot is in.
@@ -278,8 +289,8 @@ impl SelfCollision {
             cand_start: Vec::new(),
             cand: Vec::new(),
             cand_cap,
-            most: MAX_CANDIDATES,
-            too_many: false,
+            any_number: false,
+            too_many: None,
             edges,
             shell,
             region: vec![0; n],
@@ -643,7 +654,7 @@ impl SelfCollision {
         }
         let this = &*self;
         let n = x.len();
-        let most = self.most;
+        let most = if self.any_number { usize::MAX } else { max_candidates(free.len()) };
         let find2 = find;
         // Candidates found by all groups so far.
         let all = AtomicUsize::new(0);
@@ -823,7 +834,7 @@ impl SelfCollision {
         let per: Vec<Found> = groups.iter().map(run).collect();
         self.cand_start.resize(free.len() + 1, 0);
         if all.load(Relaxed) > most {
-            self.too_many = true;
+            self.too_many = Some(most);
             return;
         }
         // Candidates by free index: each vertex is in one group, its
@@ -891,7 +902,7 @@ impl SelfCollision {
     /// cloth was put in a new shape: the next solve analyses and builds
     /// afresh.
     pub(super) fn forget(&mut self) {
-        self.too_many = false;
+        self.too_many = None;
         self.built_at.clear();
         self.cand_start.clear();
         self.cand.clear();
@@ -911,7 +922,7 @@ impl SelfCollision {
         free: &[u32],
         friction: f32,
     ) {
-        if free.is_empty() || self.too_many {
+        if free.is_empty() || self.too_many.is_some() {
             self.contacts = 0;
             return;
         }
@@ -1427,6 +1438,65 @@ mod tests {
             links.push((nv * w + u, nv * w + u + 1));
         }
         (x, tris, links, dent)
+    }
+
+    /// Pairs in a stack of square sheets of `side` by `side` edges of 1,
+    /// `gap` apart, each half an edge aside from the one below.
+    fn stacked(side: u32, layers: u32, gap: f32) -> (usize, usize) {
+        let w = side + 1;
+        let (mut x, mut tris, mut links) = (Vec::new(), Vec::new(), Vec::new());
+        for l in 0..layers {
+            let (first, aside) = (l * w * w, (l % 2) as f32 * 0.5);
+            for v in 0..w {
+                for u in 0..w {
+                    x.push([u as f32 + aside, l as f32 * gap, v as f32 + aside]);
+                    let a = first + v * w + u;
+                    if u < side {
+                        links.push((a, a + 1));
+                    }
+                    if v < side {
+                        links.push((a, a + w));
+                    }
+                    if u < side && v < side {
+                        links.extend([(a, a + w + 1), (a + 1, a + w)]);
+                        tris.extend([[a, a + w, a + w + 1], [a, a + w + 1, a + 1]]);
+                    }
+                }
+            }
+        }
+        // Thicker than the layers can be told apart: the contact distance is
+        // 0.4 edges.
+        let mut c = SelfCollision::new(x.len(), tris, &links, 1.0, 1.0, Exclusion::Rings).unwrap();
+        assert_eq!(c.radius, 0.4);
+        let free: Vec<u32> = (0..x.len() as u32).collect();
+        c.build(&x, &free);
+        assert_eq!(c.too_many, None, "{layers} layers of {side} by {side}");
+        (x.len(), c.cand.len())
+    }
+
+    /// Layers pressed flat on each other, at the distance contacts keep them,
+    /// never reach the limit, however large the cloth is.
+    #[test]
+    fn layers_stay_below_the_limit() {
+        for layers in [2, 3, 4, 6, 8] {
+            let (n, pairs) = stacked(40, layers, 0.4);
+            let each = pairs as f32 / n as f32;
+            eprintln!("{layers} layers: {n} vertices, {each:.1} pairs a vertex");
+            assert!(pairs < n * PAIRS_PER_VERTEX, "{layers} layers: {each}");
+        }
+        assert_eq!(max_candidates(65_536), 1 << 24);
+        assert_eq!(max_candidates(100_000), 25_600_000);
+        assert_eq!(max_candidates(usize::MAX), 1 << 26);
+    }
+
+    /// Two layers of 300,000 vertices in all: more pairs than small cloth may
+    /// have.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow without optimisation")]
+    fn a_fine_cloth_of_two_layers_is_no_heap() {
+        let (n, pairs) = stacked(387, 2, 0.4);
+        eprintln!("{n} vertices, {pairs} pairs, limit {}", max_candidates(n));
+        assert!(n > 300_000 && pairs > 1 << 23, "{n} {pairs}");
     }
 
     #[test]

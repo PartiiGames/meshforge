@@ -2167,7 +2167,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("damping", "number", "Velocity damping (1/s); default 1.").range(0.0, 1e4),
             Field::opt("thickness", "number", "Distance kept from colliders. Stiff cloth with shape matching (no self-collision) rests between half and the whole of it from a collider.").def("0.005").range(0.0, 1e3),
             Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").range(0.0, 100.0),
-            Field::opt("self_collision", "bool", "Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it.").def("false"),
+            Field::opt("self_collision", "bool", "Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it. Refused when parts of the cloth lie in each other: more than 256 near pairs a vertex (at least 16.8 million, at most 67.1 million).").def("false"),
             Field::opt("self_exclusion", "string", "Which pairs self-collision leaves out: rings (triangles within four links of a vertex, the default; a crease folding one to three edges onto itself can pass through) or rest (only triangles nearer than the contact distance at rest along the cloth, so creases are held apart; at most 64 candidate triangles a vertex, the nearest, so where more are in reach a layer can still pass through). rest is slower and charged to the call's work and memory budgets.").enums(&["rings", "rest"]).def("\"rings\""),
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24").range(1e-3, 1e4),
@@ -3557,7 +3557,7 @@ errors! {
     OpFailed { op: String::new(), reason: String::new() } =>
         "the kernel refused the edit; reason says why";
     CheckFailed { op: String::new(), reason: String::new(), failures: Vec::new(), failures_total: Some(0), hint: String::new() } =>
-        "a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch), at most 100; failures_total, when present, is how many there are";
+        "a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch), at most 100, any with a fix first; failures_total, when present, is how many there are";
     Import { format: String::new(), reason: String::new() } =>
         "decoding an imported file failed";
     Export { reason: String::new() } =>

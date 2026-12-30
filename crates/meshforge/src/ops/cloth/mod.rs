@@ -1388,8 +1388,8 @@ impl ClothSim {
                 SelfExclusion::Rest => selfcol::Exclusion::Rest(&rest_lens),
             };
             let mut c = selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge, exclusion);
-            if let Some(c) = c.as_mut().filter(|_| opts.any_self_pairs) {
-                c.most = usize::MAX;
+            if let Some(c) = &mut c {
+                c.any_number = opts.any_self_pairs;
             }
             c
         } else {
@@ -1702,15 +1702,15 @@ impl ClothSim {
     /// Counts the frame, checks stability and updates speeds and rest.
     fn end_frame(&mut self) -> Result<(), ClothError> {
         self.frame += 1;
-        if self.selfc.as_ref().is_some_and(|c| c.too_many) {
+        if let Some(most) = self.selfc.as_ref().and_then(|c| c.too_many) {
             return Err(ClothError::BadOption(
                 "self_collision",
                 format!(
-                    "at frame {} more than {} pairs of a vertex and a triangle are near each other: \
-                     parts of the cloth lie in each other, or dozens of layers at one place; \
-                     move the parts apart, simulate them one at a time, or turn self_collision off",
-                    self.frame,
-                    selfcol::MAX_CANDIDATES
+                    "at frame {} more than {most} pairs of a vertex and a triangle are near each other: \
+                     parts of the cloth lie in each other, or many layers at one place; \
+                     move the parts apart, simulate them one at a time, use fewer vertices, \
+                     or turn self_collision off",
+                    self.frame
                 ),
             ));
         }

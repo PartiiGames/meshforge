@@ -61,8 +61,10 @@ A call that is ended by a bug in meshforge replies in the same form (code
 a call may have written files by then, and the one it was writing may be
 incomplete; the hint says so. The session file is saved last and replaced in
 one step: with `--session` the reply has `session_saved`, and after `false` the
-file is what it was before the call. (A process that the system kills outright
-says nothing: a tool should treat an empty stdout as a failure too.)
+file is what it was before the call. (Two ends have no reply: a process that
+the system kills outright, and one whose main thread has no room left for its
+stack, which ends with SIGSEGV. So a tool should treat an empty stdout as a
+failure too.)
 
 Every error says how to fix it. Examples:
 

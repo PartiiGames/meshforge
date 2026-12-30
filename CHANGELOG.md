@@ -62,19 +62,21 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
-- **Self-collision has a limit.** `cloth_simulate` with `self_collision` (and
-  `ClothSim`) ends with an error that says so once more than 16,777,216 pairs of
-  a vertex and a triangle are near each other: parts of the cloth lie in each
-  other. Until now it took memory until the system stopped it. Ordinary cloth
-  stays far below; no pair is left out to stay below it. Session files that 0.7.1
-  and older saved have no such limit (`Session::set_replay_070`).
+- **Self-collision has a limit on memory.** `cloth_simulate` with
+  `self_collision` (and `ClothSim`) ends with an error that says so once parts
+  of the cloth lie in each other: more than 256 pairs of a vertex and a near
+  triangle for each free vertex (at least 16,777,216, at most 67,108,864 in
+  all). Until now it took memory until the system stopped it. Two layers have
+  about 60 a vertex, however fine the cloth is; no pair is left out to stay
+  below the limit. It can take many seconds to get there. Session files that
+  0.7.1 and older saved have no such limit (`Session::set_replay_070`).
 - **`check_contacts` lists at most 100 failures.** With `require`, a scene
   of many objects in each other got a reply that grew with the square of their
-  number (71 MB for 1,000). `failures` now holds the first 100 in the same
-  order; if there are more, `failures_total` says how many and the hint says
-  that the list is cut. Up to 100, the reply is what it was. The same holds for
+  number (71 MB for 1,000). `failures` now holds 100 at most; if there are
+  more, those with a `fix` come first, `failures_total` says how many there are
+  and the hint says that the list is cut. Up to 100, the reply is what it was. The same holds for
   its warnings about open objects and for `weak`, and the memory it needs grows
-  with the objects, not with their pairs. Rust: `CommandError::CheckFailed` has
+  with the objects, not with their pairs; the time still grows with the pairs. Rust: `CommandError::CheckFailed` has
   the new field `failures_total`.
 - **A smaller program**: the command reference that `meshforge ops` prints from
   is packed inside it and unpacked only when it is asked for: 217,296 bytes
@@ -150,12 +152,14 @@ For game code written against rc.1, the short upgrade guide is
 - `query` with `validate` (`ops::self_intersections`) counts crossing faces
   without a list of all pairs once there are over a million: its memory then
   follows the mesh. The numbers and examples are the same.
-- **Every command of the program ends with a reply.** Refused memory (on Unix:
+- **Commands end with a reply when memory runs out or they panic.** Refused memory (on Unix:
   `ulimit -v`, a container that says no) and aborts ended `apply` and the others
   with an empty stdout, and a panic with exit 101. Now it is the usual JSON
   error, exit 1, with a hint that says what may have been written; with
   `--session` it has `session_saved`, and after `false` the session file is as
-  it was. (`make --agent` had this already.)
+  it was. (`make --agent` had this already.) One case is left: where the limit
+  leaves the main thread's stack no room to grow, the system ends the process
+  with SIGSEGV and there is no reply.
 - `hair_fur` failed with an internal error on an object whose UVs agree at a
   corner but differ along the edges beside it, as on a plain cube: such a
   vertex now gets one copy per group of faces in each shell layer
