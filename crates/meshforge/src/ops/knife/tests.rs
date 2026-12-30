@@ -2195,6 +2195,54 @@ fn an_end_on_a_diagonal_goes_on() {
     }
 }
 
+/// A face with corners in the middle of its straight sides: whichever it starts
+/// at, a line gets to its outline, though a triangle's diagonal lies along
+/// that, and one along a diagonal inside goes on to it.
+#[test]
+fn the_corner_a_face_starts_at_does_not_matter() {
+    let ring = [
+        [-1.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+    ];
+    let to_side = [[0.5, -1.0, 0.0], [-1.0, 0.5, 0.0]];
+    let along = [[-0.5, -0.5, 0.0], [0.25, 0.25, 0.0]];
+    for (by, over) in (0..16).map(|i| (i / 2, i % 2 == 0)) {
+        let mut face: Vec<u32> = (0..8).collect();
+        face.rotate_left(by);
+        for (pts, ends) in [(to_side, KnifeEnds::Trim), (along, KnifeEnds::Extend)] {
+            let mut m = Mesh::from_polygons(&ring, std::slice::from_ref(&face)).unwrap();
+            let r = if over {
+                let o = KnifeOptions {
+                    ends,
+                    ..Default::default()
+                };
+                knife_surface(&mut m, &pts, &o)
+            } else {
+                let o = KnifeProjectOptions {
+                    closed: false,
+                    ends,
+                    ..DOWN
+                };
+                knife_project(&mut m, &pts, &o)
+            };
+            let r = r.unwrap();
+            m.validate().unwrap();
+            let what = format!("{ends:?} from corner {by}, over the surface: {over}");
+            assert_eq!((m.num_faces(), r.trimmed), (2, 0), "{what}");
+            let line = check::places(&m, &r.cut_edges);
+            let long: f64 = line.iter().map(|&[a, b]| check::from_edge(a, [b; 2])).sum();
+            let want = [1.5, 2.0][usize::from(ends == KnifeEnds::Extend)] * 2f64.sqrt();
+            assert!((long - want).abs() < 1e-4, "{what}: {long}");
+        }
+    }
+}
+
 /// A way that goes round the far side from one end and the short one from the
 /// other, or gets there from one alone: the line is the same drawn backwards.
 #[test]
