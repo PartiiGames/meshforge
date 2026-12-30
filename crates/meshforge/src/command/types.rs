@@ -4914,7 +4914,8 @@ pub struct FloatingInfo {
     /// object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below: Option<String>,
-    /// Objects it touches too thinly for `require.min_support`.
+    /// Objects it touches too thinly for `require.min_support`: the first 100,
+    /// then `and N more` if there are more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weak: Vec<String>,
     /// The base of the floating group it belongs to, when not itself.
@@ -8527,8 +8528,12 @@ pub enum CommandError {
         op: String,
         /// What failed.
         reason: String,
-        /// One entry per failing object.
+        /// One entry per failing object or pair, at most 100: with more
+        /// floating objects, those with a fix first.
         failures: Vec<CheckFailure>,
+        /// How many there are, if `failures` does not list them all.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failures_total: Option<usize>,
         /// What to do.
         hint: String,
     },
@@ -8841,6 +8846,7 @@ impl fmt::Display for CommandError {
                 op,
                 reason,
                 failures,
+                failures_total,
                 ..
             } => {
                 write!(f, "{op} failed: {reason}")?;
@@ -8848,8 +8854,9 @@ impl fmt::Display for CommandError {
                 if !lines.is_empty() {
                     write!(f, ": {}", lines.join("; "))?;
                 }
-                if failures.len() > 8 {
-                    write!(f, "; and {} more", failures.len() - 8)?;
+                let all = failures_total.unwrap_or(failures.len());
+                if all > 8 {
+                    write!(f, "; and {} more", all - 8)?;
                 }
                 Ok(())
             }

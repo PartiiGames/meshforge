@@ -1798,26 +1798,15 @@ fn field_fix(c: &Value, goal: &[String], passes: &dyn Fn(&[Value]) -> bool) -> O
 /// Set by main: errors are printed as JSON too.
 pub static JSON: AtomicBool = AtomicBool::new(true);
 
-/// Runs `f`; a panic in it (a bug) is an error like any other.
+/// Runs `f`; a panic in it (a bug, or no threads to be had) is an error like
+/// any other.
 fn no_panic<T>(f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
-    let text = Arc::new(Mutex::new(String::new()));
-    let hook = std::panic::take_hook();
-    let t = text.clone();
-    std::panic::set_hook(Box::new(move |i| {
-        let i = i.to_string();
-        // Said on stderr if this one cannot be caught.
-        wall::panicked(Some(&i));
-        if let Ok(mut t) = t.lock() {
-            *t = i;
+    wall::no_panic(f, |t| {
+        if wall::no_thread(&t) {
+            return no_threads(&"the system has no room for them");
         }
-    }));
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    std::panic::set_hook(hook);
-    wall::panicked(None);
-    r.unwrap_or_else(|_| {
-        let t = text.lock().map(|t| t.clone()).unwrap_or_default();
-        Err(CliError::command("internal", format!("meshforge has a bug: {}", t.replace('\n', " ")))
-            .hint("nothing was written; build the model another way, or leave out the last thing you added"))
+        CliError::command("internal", format!("meshforge has a bug: {t}"))
+            .hint("nothing was written; build the model another way, or leave out the last thing you added")
     })
 }
 
@@ -1915,10 +1904,10 @@ fn arm() {
         "the work was aborted (a full stack, no memory for a thread, or a bug in meshforge)",
     )
     .hint("nothing was written; make fewer or simpler parts, or build the model another way");
-    wall::answer(Some([
+    wall::answer(Some(Box::new([
         stopped("the recipe takes more memory than this process may use".into()),
         Answer::error(&aborted, JSON.load(Ordering::SeqCst)),
-    ]));
+    ])));
 }
 
 impl Watch {
@@ -2005,7 +1994,7 @@ impl Watch {
         let json = JSON.load(Ordering::SeqCst);
         let a = Answer::result(out, code, json);
         if self.wall {
-            wall::answer(Some([a.clone(), a.clone()]));
+            wall::answer(Some(Box::new([a.clone(), a.clone()])));
             wall::spare(false);
         }
         a

@@ -1,0 +1,1 @@
+{"format":"meshforge-session","version":1,"meshforge":"0.7.1","max_faces":null,"max_total_faces":null,"log_060":0,"log":[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"array","object":"a","count":500,"offset":[0.0005,0.0003,0.0002]},{"op":"cloth_simulate","object":"a","frames":1,"substeps":4,"self_collision":true}]}

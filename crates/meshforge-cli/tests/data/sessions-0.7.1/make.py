@@ -5,7 +5,7 @@
 
 As ../sessions-0.6.0/make.py, whose code it uses: seams and sharp edges that
 end up on two borders when a part of a mesh is turned, and what is left of
-them when it is turned back; and, in `lined_*`, faces with corners in line that
+them when it is turned back; a cloth of many parts in each other; and, in `lined_*`, faces with corners in line that
 0.7.1 split into triangles one of which was reversed, by each command that
 works on triangles. tests/sessions_070.rs opens each file with the
 current program and compares. Only our own generated shapes.
@@ -77,6 +77,9 @@ CASES = {
                       cube("sharp", center=[8, 0, 0]), op("shade_smooth", object="sharp"), op("mark_sharp", object="sharp", edges=[[0, 4]])],
                      [turn(n) for n in ("seam", "both", "cut", "all", "sharp")], [back(n) for n in ("seam", "both", "all", "sharp")],
                      [op("uv_unwrap", object="all")]],
+    # More near pairs than self-collision takes now.
+    "cloth_heap": [[cube("a"), op("array", object="a", count=500, offset=[0.0005, 0.0003, 0.0002])],
+                   [op("cloth_simulate", object="a", frames=1, substeps=4, self_collision=True)]],
     "lined_triangulate": [[*TWO, *split(*BOTH), prism("e0", L), prism("e4", L, 4), *[op("triangulate", object=n, ngon_method="clip") for n in ("e0", "e4")]]],
     "lined_boolean": [[*TWO, CUT, *[op("boolean", object=n, mode="difference", **{"with": "cut"}) for n in BOTH], *split(*BOTH)]],
     "lined_decimate": [[*TWO, *[op("decimate", object=n, ratio=0.75) for n in BOTH], *split(*BOTH)]],

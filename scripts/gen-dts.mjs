@@ -137,6 +137,7 @@ const ERROR_FIELDS = {
   feature: ['string', 'The cargo feature the op needs.'],
   format: ['string', 'The file format being decoded.'],
   failures: ['{ object: string; problem: "floating" | "intersecting"; detail: string; fix?: Command | Command[] }[]', 'check_failed: one entry per failing object; detail says what to do, fix is a ready command (or batch) to run.'],
+  failures_total: ['number', 'check_failed: how many failures there are, when `failures` holds only 100 of them.'],
 };
 
 // Error codes the runtime wrapper itself uses (thrown as MeshforgeError or
