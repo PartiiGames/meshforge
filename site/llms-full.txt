@@ -7452,9 +7452,9 @@ with `"join"` it stays where it is, joined to the outline by a helper edge.
 A stretch drawn there and back inside a face parts nothing and is left out,
 with a warning.
 `closed` joins the last point to the first and selects the faces inside
-(over the surface: the smaller side; a line that encloses less than its
+(over the surface: the smaller side; a line with less on one side than its
 length times about six times `threshold` is refused, as it runs there and
-back or is all at one place). A closed line inside one face cuts
+back, is all at one place or follows the object's border). A closed line inside one face cuts
 a hole in it, joined to the face's outline by helper edges, since a face
 has one outline. New vertices interpolate UVs, weights and shape keys;
 faces keep their material.
@@ -7481,8 +7481,8 @@ a face is drawn as triangles, and its parts may be split into others, so
 not clear how the line goes on (as where faces seen edge-on join its pieces in
 more ways than one), so that a piece may be missing. A mesh so far from the origin that the
 rounding of its coordinates is an eighth of the snapping distance or more, and
-that distance over a thousandth of its size, is warned of with every cut: move
-it to the origin, cut, move it back. Errors: `invalid_argument` for `points` (fewer than 2, 3 when
+that distance over a thousandth of its size, is warned of with every cut, with how
+far off its points can be, in scene units: move it to the origin, cut, move it back. Errors: `invalid_argument` for `points` (fewer than 2, 3 when
 closed, over 65536, a closed line round nothing, a way over the surface that runs into an open
 border, or a line crossing faces over 1,048,576 or itself over 262,144
 times; also over about 10,000 separate outlines in one face, fewer if they

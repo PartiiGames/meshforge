@@ -1327,9 +1327,14 @@ fn every_kind_of_cut_by_itself() {
                 let (mut round, mut passed) = (0, Vec::new());
                 let mut stopped = Vec::new();
                 // (A failure counts as a cut, so that this ends.)
-                while sum.cuts + bad.len() < cuts {
+                // (Coarse ones don't count, and of the shapes far off only 2 in 5
+                // are cut: some 10 % of the cuts are coarse, not 21.)
+                while sum.cuts - sum.coarse[0] + bad.len() < cuts {
                     round += 1;
                     let data = random_bytes(((seed as u64) << 40) + round);
+                    if round % 5 > 1 && check::far_off(&data) {
+                        continue;
+                    }
                     let run = || check::run_only(&data, Some(only), &mut |_, _, _| {});
                     let why = match std::panic::catch_unwind(run) {
                         Ok(mut x) => {
@@ -1338,6 +1343,10 @@ fn every_kind_of_cut_by_itself() {
                                 *what = format!("{what}\n    {}", hex.collect::<String>());
                             }
                             for what in &mut x.other_parts {
+                                let hex = data.iter().map(|x| format!("{x:02x}"));
+                                *what = format!("{only:?}:{} {what}", hex.collect::<String>());
+                            }
+                            for what in &mut x.larger {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 *what = format!("{only:?}:{} {what}", hex.collect::<String>());
                             }
@@ -1364,11 +1373,17 @@ fn every_kind_of_cut_by_itself() {
                     }
                 }
                 bad.sort_by_key(|x| x.0.len());
-                let mut out = format!("KIND {only:?}: {} cuts, {} failures\n", sum.cuts, bad.len());
+                let mut out = format!(
+"KIND {only:?}: {} cuts, {} of them not coarse, {} failures\n",
+sum.cuts,
+sum.cuts - sum.coarse[0],
+bad.len()
+);
                 sum.lost.clear();
                 let mut turned = std::mem::take(&mut sum.turned_off);
                 let parts = std::mem::take(&mut sum.other_parts);
                 let toss = std::mem::take(&mut sum.toss);
+                let larger = std::mem::take(&mut sum.larger);
                 out += &format!("  {sum:?}\n");
                 let all = sum.again_near.iter().sum::<usize>().max(1);
                 out += &format!(
@@ -1382,7 +1397,7 @@ fn every_kind_of_cut_by_itself() {
                 let told = matches!(only, check::Kind::Open | check::Kind::Sight);
                 let told = if told { sum.let_pass[1] } else { 0 };
                 let excused = sum.let_pass.iter().sum::<usize>() - told;
-                let much = excused * 1000 > sum.cuts;
+                let much = excused * 1000 > sum.cuts - sum.coarse[0];
                 out += &format!(
                     "LET PASS {only:?}: cuts with an end only one of the two has where two stretches of the drawing meet {}, a stretch there and back {}, one partly hidden {}, the same as the cut from one of two places as near {}; {excused} count, of {}{}\n",
                     sum.let_pass[0],
@@ -1408,6 +1423,27 @@ fn every_kind_of_cut_by_itself() {
                     sum.coarse[1],
                     100.0 * sum.coarse[1] as f64 / sum.coarse[0].max(1) as f64
                 );
+                let tried = (sum.cuts + sum.refused).max(1);
+                let share = |n: usize| 100.0 * n as f64 / tried as f64;
+                let names = [
+                    "too few points",
+                    "off the surface",
+                    "no outline",
+                    "too small",
+                    "nothing inside",
+                    "other",
+                ];
+                out += &format!("REFUSED {only:?}: {} of {tried}", sum.refused);
+                for (name, &n) in names.iter().zip(&sum.refusals) {
+                    out += &format!(", {name} {n} ({:.2} %)", share(n));
+                }
+                let [under, twice, bent, more] = sum.measured;
+                out += &format!(
+                    "; measured from the line drawn: under the limit {under}, up to twice it {twice}, not flat and guessed so {bent}, not flat and guessed to be more {more}\n"
+                );
+                for what in larger.iter().take(10) {
+                    out += &format!("LARGER {what}\n");
+                }
                 // (Ten of them, spread over the run.)
                 let share = 100.0 * stopped.len() as f64 / sum.cuts.max(1) as f64;
                 out += &format!(
@@ -2744,4 +2780,32 @@ fn a_closed_line_round_nothing_is_refused() {
     let line = [[0.0, 0.0, 0.0], [a, 0.0, 0.0], [a, a, 0.0], [0.0, a, 0.0]];
     let r = knife_surface(&mut m, &line, &o).unwrap();
     assert_eq!((r.inside.len(), r.split_faces), (1, 0));
+}
+
+/// The check finds a refusal that is wrong, by the line drawn alone.
+#[test]
+fn the_check_finds_wrong_refusals() {
+    let s = |p: &[[f64; 2]]| -> Vec<[[f64; 2]; 2]> {
+        (0..p.len()).map(|i| [p[i], p[(i + 1) % p.len()]]).collect()
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-12, "{a}, not {b}");
+    let square = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
+    near(check::enclosed(&s(&square)), 2.0);
+    near(check::enclosed(&s(&[square, square].concat())), 0.0);
+    let bow = [[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]];
+    near(check::enclosed(&s(&bow)), 2.0);
+    let asked = |e: KnifeError, kind: u8, wide: f32| {
+        let w = 0.5 * wide * 5.72 * 0.001;
+        let line = [[-0.5, -w], [0.5, -w], [0.5, w], [-0.5, w]].map(|[x, y]| [x, 0.1 + y, 0.0]);
+        check::asked_why(&grid(3), &e, kind, &line, 0.001)
+    };
+    for wide in [0.5, 1.5] {
+        assert_eq!(asked(KnifeError::NothingInside, 0, wide), Ok(()));
+    }
+    // (Its length is twice the slot's: from four margins wide on it is sure.)
+    for wide in [5.0, 50.0, 300.0] {
+        assert!(asked(KnifeError::NothingInside, 0, wide).is_err(), "{wide}");
+        assert!(asked(KnifeError::TooSmall, 1, wide).is_err(), "{wide}");
+    }
+    assert_eq!(asked(KnifeError::TooSmall, 1, 0.5), Ok(()));
 }

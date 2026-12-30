@@ -50,7 +50,7 @@ fn knife_error(op: &str, e: KnifeError, remedy: Option<&str>) -> CommandError {
         ),
         KnifeError::NothingInside => CommandError::invalid_with(
             "points",
-            "the closed line encloses next to nothing: it runs there and back, or is all at one place",
+            "the closed line has next to nothing on one side: it runs there and back, is all at one place, or follows the object's border",
             "a closed line round an area wider than about 12 snapping distances (threshold)",
             "move the points apart, give a smaller threshold, or leave out closed to cut along the line once",
         ),
@@ -103,7 +103,9 @@ impl Session {
                             ends,
                             threshold,
                         };
-                        self.knife_run(tx, op, idx, o.threshold, |m| knife_project(m, &points, &o))
+                        self.knife_run(tx, op, idx, (o.threshold, 6.72), |m| {
+                            knife_project(m, &points, &o)
+                        })
                     }
                     None => {
                         if through {
@@ -119,7 +121,9 @@ impl Session {
                             ends,
                             threshold,
                         };
-                        self.knife_run(tx, op, idx, o.threshold, |m| knife_surface(m, &points, &o))
+                        self.knife_run(tx, op, idx, (o.threshold, 5.72), |m| {
+                            knife_surface(m, &points, &o)
+                        })
                     }
                 }
             }
@@ -146,7 +150,7 @@ impl Session {
                     ..Default::default()
                 };
                 let c = self.objects[ci].clone();
-                self.knife_run(tx, op, idx, o.threshold, |m| {
+                self.knife_run(tx, op, idx, (o.threshold, 7.72), |m| {
                     knife_project_mesh(m, &c.mesh, &o)
                 })
             }
@@ -161,7 +165,9 @@ impl Session {
         tx: &mut Vec<Saved>,
         op: &str,
         idx: usize,
-        threshold: Option<f32>,
+        // (And how far off a point may be, in snapping distances: the margins
+        // of the check in ops/knife.)
+        (threshold, margin): (Option<f32>, f64),
         cut: impl FnOnce(&mut Mesh) -> Result<KnifeResult, KnifeError>,
     ) -> Result<CommandResult, CommandError> {
         let limit = self.max_faces();
@@ -193,10 +199,14 @@ impl Session {
             }
             let mut warnings = Vec::new();
             if let Some((true, thr)) = coarse {
-                // (7.72 at the most: a cutter's outline.)
+                // (Two digits that count.)
+                let off = margin * thr;
+                let (mut digits, mut x) = (0, off);
+                while x < 10.0 && digits < 9 {
+                    (digits, x) = (digits + 1, 10.0 * x);
+                }
                 warnings.push(format!(
-                    "{op}: the mesh is far from the scene's origin for its size, so points of the cut can be off by up to about {:.1} % of that; move it to the origin, cut, move it back, or give a larger threshold if a rough cut will do",
-                    100.0 * 7.72 * thr / size.max(1e-30) as f64
+                    "{op}: the mesh is far from the scene's origin for its size, so points of the cut can be off by up to about {off:.digits$} units; move it to the origin, cut, move it back, or give a larger threshold if a rough cut will do"
                 ));
             }
             if r.trimmed > 0 {

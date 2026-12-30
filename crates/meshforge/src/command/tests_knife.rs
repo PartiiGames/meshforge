@@ -522,14 +522,20 @@ fn knife_far_from_the_origin_always_warns() {
             &mut s,
             json!({"op":"knife","object":"b","points":[[29999,0.1,0],[30001,0.2,0]],"direction":[0,0,-1],"through":through}),
         );
-        assert!(warned(&r, "move it to the origin"), "{r}");
+        assert!(
+            warned(&r, "up to about 0.096 units; move it to the origin"),
+            "{r}"
+        );
         ok(&mut s, json!({"op":"undo"}));
     }
     let r = ok(
         &mut s,
         json!({"op":"knife","object":"b","points":[[29999.8,0.1,0.5],[30000.2,0.2,0.5]],"ends":"extend"}),
     );
-    assert!(warned(&r, "move it to the origin"), "{r}");
+    assert!(
+        warned(&r, "up to about 0.082 units; move it to the origin"),
+        "{r}"
+    );
 }
 
 /// A closed line that encloses nothing is refused with what to do.

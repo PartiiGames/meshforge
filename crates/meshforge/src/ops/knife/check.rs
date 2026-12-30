@@ -212,6 +212,15 @@ pub struct Seen {
     /// By [`Kind`].
     pub kinds: [usize; 4],
     pub refused: usize,
+    /// Those by reason: too few points; off the surface; no outline; too
+    /// small; nothing inside; any other.
+    pub refusals: [usize; 6],
+    /// Those for what the line encloses, by what the check measures of the
+    /// line drawn: under the limit; up to twice it, which the margin allows; on
+    /// a surface that is not flat, where it can only be guessed, so as well; and
+    /// there more than that, each in `larger`.
+    pub measured: [usize; 4],
+    pub larger: Vec<String>,
     /// Cuts of closed lines right through closed meshes, or over their
     /// surface, with pieces left out: there should be none.
     pub short: usize,
@@ -327,6 +336,13 @@ impl Seen {
             *n += o;
         }
         self.refused += o.refused;
+        for (n, m) in self.refusals.iter_mut().zip(o.refusals) {
+            *n += m;
+        }
+        for (n, m) in self.measured.iter_mut().zip(o.measured) {
+            *n += m;
+        }
+        self.larger.extend_from_slice(&o.larger);
         self.short += o.short;
         for k in 0..2 {
             self.near[k] += o.near[k];
@@ -439,14 +455,8 @@ pub fn run_with(data: &[u8], spoil: &mut dyn FnMut(&Before, &mut Mesh, &mut Knif
     run_only(data, None, spoil)
 }
 
-/// The same with cuts of the kind `only` alone.
-pub fn run_only(
-    data: &[u8],
-    only: Option<Kind>,
-    spoil: &mut dyn FnMut(&Before, &mut Mesh, &mut KnifeResult),
-) -> Seen {
-    let mut seen = Seen::default();
-    let mut b = Bytes(data.iter());
+/// The shape cut, whether it is a flat grid, and how far from the origin.
+fn made(b: &mut Bytes) -> (Mesh, bool, f32) {
     // Every other input is a flat grid.
     let flat = b.bool();
     let mut m = if flat {
@@ -466,6 +476,25 @@ pub fn run_only(
         p[0] += far;
         p[1] -= 0.5 * far;
     }
+    (m, flat, far)
+}
+
+/// Whether the shape of an input is so far from the origin that its cuts are
+/// coarse, but for a large threshold: random ones have too many of them.
+#[allow(dead_code)]
+pub fn far_off(data: &[u8]) -> bool {
+    made(&mut Bytes(data.iter())).2 > 1000.0
+}
+
+/// The same with cuts of the kind `only` alone.
+pub fn run_only(
+    data: &[u8],
+    only: Option<Kind>,
+    spoil: &mut dyn FnMut(&Before, &mut Mesh, &mut KnifeResult),
+) -> Seen {
+    let mut seen = Seen::default();
+    let mut b = Bytes(data.iter());
+    let (mut m, flat, far) = made(&mut b);
     let Some(from) = m.bounding_box().map(|b| b.center()) else {
         return seen;
     };
@@ -553,10 +582,49 @@ pub fn run_only(
                 )
             }
         };
-        let Ok(r) = r else {
-            assert_eq!(m, before, "{what}: a refused cut changed the mesh");
-            seen.refused += 1;
-            continue;
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                assert_eq!(m, before, "{what}: a refused cut changed the mesh");
+                let (thr, _) = snap(&before, threshold);
+                let mut why = Ok(());
+                if e == KnifeError::NothingInside {
+                    // Numbered otherwise it is refused, too.
+                    let own = AREA.get();
+                    let far = 2.0 * 5.72 * thr;
+                    if let Some(mut m) = renumbered(&before, 0.01 * far, &mut [0; 2]) {
+                        ALONE.set(true);
+                        let s = knife_surface(&mut m, &pts, &over);
+                        ALONE.set(false);
+                        if s != Err(KnifeError::NothingInside) {
+                            let s = s.map(|_| "cut");
+                            let areas = areas(own, AREA.get());
+                            why = Err(format!("only it is refused ({s:?} otherwise); {areas}"));
+                        }
+                    }
+                }
+                let shut = back || kind == 2;
+                let drawn = Drawn::new(direction, &pts, back, cutter.as_ref());
+                let why = why.and(refusal(
+                    &before,
+                    &e,
+                    (kind, shut),
+                    &pts,
+                    &drawn,
+                    thr,
+                    &mut seen,
+                ));
+                if let Err(why) = why {
+                    // (As with any difference: see [`coarse`].)
+                    assert!(coarse(&before, threshold), "{what}: {why}");
+                    seen.coarse[1] += 1;
+                }
+                if let Some(x) = seen.larger.last_mut().filter(|x| !x.contains("cut ")) {
+                    *x = format!("{what}: {x}");
+                }
+                seen.refused += 1;
+                continue;
+            }
         };
         let mut r = r;
         let (thr, _) = snap(&before, threshold);
@@ -929,6 +997,150 @@ fn odd(sides: &[[P2; 2]], q: P2) -> bool {
             && a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > q[0]
     });
     cross.count() % 2 == 1
+}
+
+/// The area of all places `sides` goes round an odd number of times: strip by
+/// strip, from one end or crossing to the next.
+pub fn enclosed(sides: &[[P2; 2]]) -> f64 {
+    let mut at: Vec<f64> = sides.iter().flatten().map(|p| p[1]).collect();
+    for (i, &[a, b]) in sides.iter().enumerate() {
+        for &[c, d] in &sides[..i] {
+            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+            let by = u[0] * v[1] - u[1] * v[0];
+            let t = ((c[0] - a[0]) * v[1] - (c[1] - a[1]) * v[0]) / by;
+            if (0.0..=1.0).contains(&t) {
+                at.push(a[1] + t * u[1]);
+            }
+        }
+    }
+    at.sort_by(f64::total_cmp);
+    let strips = at.windows(2).map(|w| {
+        let y = 0.5 * (w[0] + w[1]);
+        let on = sides.iter().filter(|[a, b]| (a[1] > y) != (b[1] > y));
+        let mut x: Vec<f64> = on
+            .map(|[a, b]| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
+            .collect();
+        x.sort_by(f64::total_cmp);
+        let wide: f64 = x.chunks_exact(2).map(|x| x[1] - x[0]).sum();
+        wide * (w[1] - w[0])
+    });
+    strips.sum()
+}
+
+/// Two areas of the same line, each with the least that is cut, as text.
+fn areas(own: [f64; 2], other: [f64; 2]) -> String {
+    let by = 100.0 * (own[0] - other[0]).abs() / own[0].max(other[0]).max(1e-300);
+    format!(
+        "AREAS {:e} (limit {:e}), otherwise {:e} (limit {:e}), {by:.3} % apart",
+        own[0], own[1], other[0], other[1]
+    )
+}
+
+/// Whether a refusal for what a line encloses is right, by the line as drawn
+/// alone. Everything the knife makes of it is within the margin of it, so what
+/// it finds inside is less by the margin times the length at the most: a
+/// line that encloses more than that can't be too small, and one with more than
+/// twice that on both sides not be refused over the surface, where once is
+/// the limit. There that holds where the line lies in one plane of the mesh.
+fn refusal(
+    m: &Mesh,
+    e: &KnifeError,
+    (kind, shut): (u8, bool),
+    pts: &[Point3],
+    drawn: &Drawn,
+    thr: f64,
+    seen: &mut Seen,
+) -> Result<(), String> {
+    let which = match e {
+        KnifeError::PointCount(_) => 0,
+        KnifeError::OffSurface(_) => 1,
+        KnifeError::NoOutline => 2,
+        KnifeError::TooSmall => 3,
+        KnifeError::NothingInside => 4,
+        _ => 5,
+    };
+    seen.refusals[which] += 1;
+    if !(2..=4).contains(&which) || !shut {
+        return Ok(());
+    }
+    let long = |line: &[[P2; 2]]| -> f64 {
+        let long = line.iter().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]));
+        long.sum()
+    };
+    if kind > 0 {
+        // (What a cutter's silhouette goes round an odd number of times it
+        // covers.)
+        let (area, least) = (enclosed(&drawn.line), drawn.far * thr * long(&drawn.line));
+        if area > least {
+            return Err(format!(
+                "refused, {e:?}, but it encloses {area:e}, over {least:e}"
+            ));
+        }
+        seen.measured[0] += 1;
+        return Ok(());
+    }
+    let mut all: Vec<[P3; 3]> = tris(m).into_iter().map(|t| t.1).collect();
+    // (One without area says nothing of which way is up.)
+    all.retain(|t| newell(t) != [0.0; 3]);
+    if all.is_empty() {
+        return Ok(());
+    }
+    let at: Vec<P3> = pts.iter().map(|&p| nearest_to(m, p)[0]).collect();
+    let up = |p: P3| {
+        let near = |a: &&[P3; 3], b: &&[P3; 3]| away(p, **a).total_cmp(&away(p, **b));
+        unit(newell(all.iter().min_by(near).unwrap()))
+    };
+    let ups: Vec<P3> = at.iter().map(|&p| up(p)).collect();
+    let sum = (ups.iter()).fold([0.0; 3], |s, n| std::array::from_fn(|k| s[k] + n[k]));
+    let n = unit(sum);
+    // The triangles in the plane, and whether every step stays on them.
+    let level = |p: P3| dot(sub(p, at[0]), n).abs() <= 0.5 * thr;
+    let own: Vec<[P3; 3]> = (all.iter())
+        .filter(|t| dot(unit(newell(&t[..])), n) > 0.999 && t.iter().all(|&p| level(p)))
+        .copied()
+        .collect();
+    let steps = || (0..at.len()).map(|i| [at[i], at[(i + 1) % at.len()]]);
+    let flat = steps().all(|[a, b]| {
+        (0..=32).all(|k| {
+            let p = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k as f64 / 32.0);
+            own.iter().any(|&t| away(p, t) <= thr)
+        })
+    });
+    let down = Drawn::new(n.map(|x| -x as f32), pts, true, None);
+    let line: Vec<[P2; 2]> = steps().map(|e| e.map(|p| down.at(p))).collect();
+    let whole: f64 = (all.iter())
+        .map(|t| 0.5 * dot(newell(t), newell(t)).sqrt())
+        .sum();
+    let area = enclosed(&line);
+    let (area, least) = (area.min(whole - area), 5.72 * thr * long(&line));
+    match (flat, area > least, area > 2.0 * least) {
+        (true, false, _) => seen.measured[0] += 1,
+        (true, true, false) => seen.measured[1] += 1,
+        (true, ..) => {
+            return Err(format!(
+                "refused, {e:?}, but it encloses {area:e}, over twice {least:e}"
+            ));
+        }
+        (false, _, false) => seen.measured[2] += 1,
+        (false, ..) => {
+            seen.measured[3] += 1;
+            seen.larger.push(format!("{area:e} of {least:e}"));
+        }
+    }
+    Ok(())
+}
+
+/// [`refusal`] of a closed line on a mesh seen from above.
+#[cfg(test)]
+pub fn asked_why(
+    m: &Mesh,
+    e: &KnifeError,
+    kind: u8,
+    pts: &[Point3],
+    thr: f64,
+) -> Result<(), String> {
+    let drawn = Drawn::new([0.0, 0.0, -1.0], pts, true, None);
+    refusal(m, e, (kind, true), pts, &drawn, thr, &mut Seen::default())
 }
 
 /// How far along the segment the point nearest to `p` is, 0 to 1.
@@ -1343,6 +1555,10 @@ thread_local! {
     /// Whether [`again`] prints its cut.
     #[allow(dead_code)]
     pub static SHOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What the last closed line over the surface had on its smaller side, and
+    /// the least that is cut.
+    #[allow(dead_code)] // (Only the library's own tests set it.)
+    pub static AREA: std::cell::Cell<[f64; 2]> = const { std::cell::Cell::new([0.0; 2]) };
     /// How often a way over the surface was aimed at its end anew by more
     /// than the snapping distance there.
     #[allow(dead_code)] // (Only the library's own tests count.)
@@ -1549,9 +1765,16 @@ fn again(
         return Ok(2);
     };
     ALONE.set(true);
+    let own = AREA.get();
     let s = cut(&mut m);
     ALONE.set(false);
-    let s = s.map_err(|e| format!("{what}: numbered otherwise it is refused: {e:?}"))?;
+    let s = s.map_err(|e| {
+        let areas = match e {
+            KnifeError::NothingInside => areas(own, AREA.get()),
+            _ => String::new(),
+        };
+        format!("{what}: numbered otherwise it is refused: {e:?} {areas}")
+    })?;
     if SHOW.get() {
         println!("SHOW otherwise doubled {} trimmed {}", s.doubled, s.trimmed);
         for [a, b] in places(&m, &s.cut_edges) {

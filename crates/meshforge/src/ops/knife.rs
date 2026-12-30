@@ -188,8 +188,9 @@ pub enum KnifeError {
     NoOutline,
     /// The cutter's outline is narrower than the snapping distance.
     TooSmall,
-    /// Over the surface, the closed line encloses less than its length times
-    /// 5.72 snapping distances: it runs there and back, or is all at one place.
+    /// Over the surface, the closed line has less on one side of it than its
+    /// length times 5.72 snapping distances: it runs there and back, is all at
+    /// one place, or follows the mesh's border.
     NothingInside,
     /// The line crosses faces or itself too often (see
     /// [`MAX_KNIFE_PIECES`] and [`MAX_KNIFE_CROSSINGS`]), or a stage of the
@@ -218,7 +219,7 @@ impl fmt::Display for KnifeError {
             ),
             KnifeError::NothingInside => write!(
                 f,
-                "the closed line encloses next to nothing (it runs there and back, or is all at one place)"
+                "the closed line has next to nothing on one side (it runs there and back, is all at one place or follows the border)"
             ),
             KnifeError::NoOutline => {
                 write!(f, "the cutter has no outline seen from this direction")
@@ -354,11 +355,23 @@ pub fn knife_surface(
     // be off by cuts nothing out: there and back, or all at one place. (So a
     // slot three times as wide as that is cut from twice its width on.)
     let least = MARGIN * thr;
+    // The smaller side of the line, and how long the line is.
+    let sides = |m: &Mesh, odd: &[EdgeId], res: &mut KnifeResult| {
+        res.inside = surface::smaller_side(m, odd);
+        let long = (odd.iter())
+            .map(|e| [0, 1].map(|k| pos64(m, m.he[2 * e.index() + k].from)))
+            .map(|[a, b]| vlen(vsub(b, a)));
+        let area = res.inside.iter().map(|&f| m.face_area(f) as f64);
+        let found: (f64, f64) = (area.sum(), long.sum());
+        #[cfg(test)]
+        check::AREA.set([found.0, least * found.1]);
+        found
+    };
     let (area, long) = plan.encloses();
     let mut res = if !opts.closed || area >= least * long && area > 0.0 {
         let (mut res, odd) = plan.cut(mesh);
         if opts.closed {
-            res.inside = surface::smaller_side(mesh, &odd);
+            sides(mesh, &odd, &mut res);
         }
         res
     } else {
@@ -366,12 +379,7 @@ pub fn knife_surface(
         // where both sides are known.
         let mut copy = mesh.clone();
         let (mut res, odd) = plan.cut(&mut copy);
-        res.inside = surface::smaller_side(&copy, &odd);
-        let long: f64 = (odd.iter())
-            .map(|e| [0, 1].map(|k| pos64(&copy, copy.he[2 * e.index() + k].from)))
-            .map(|[a, b]| vlen(vsub(b, a)))
-            .sum();
-        let area: f64 = (res.inside.iter()).map(|&f| copy.face_area(f) as f64).sum();
+        let (area, long) = sides(&copy, &odd, &mut res);
         // (No smaller side: round a handle, with the same place on both.)
         if odd.is_empty() || !res.inside.is_empty() && area < least * long {
             return Err(KnifeError::NothingInside);
