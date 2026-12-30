@@ -314,7 +314,6 @@ fn moved() -> Vec<Value> {
             bevel(1),
             bevel(4),
             bevel(8),
-            bevel(64),
             json!({"type":"bevel","width":0.001,"segments":3}),
             json!({"type":"weld","distance":0.05}),
             json!({"type":"merge","distance":0.05}),
@@ -326,6 +325,8 @@ fn moved() -> Vec<Value> {
         }
         all.push(json!([m, m, bevel(8)]));
     }
+    // (Once, and nothing after it: it makes most of all the faces here.)
+    all.push(json!([steep(), bevel(64)]));
     all
 }
 
@@ -462,7 +463,9 @@ fn a_stage_after_moved_vertices_is_foreseen_from_where_they_are() {
                 return serde_json::from_str::<Value>(&s.apply_json(&c.to_string())).unwrap();
             }
             match s.apply(super::Command::from_json(&c).unwrap()) {
-                Ok(r) => json!({"ok":true,"result":r}),
+                // (By way of text, as the other: reading a number back can
+                // change its last digit.)
+                Ok(r) => serde_json::from_str(&json!({"ok":true,"result":r}).to_string()).unwrap(),
                 Err(e) => json!({"ok":false,"error":super::error_json(&e)}),
             }
         };

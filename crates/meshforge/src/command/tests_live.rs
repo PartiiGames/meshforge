@@ -493,7 +493,9 @@ fn reply(s: &mut Session, c: &Value) -> Result<Value, String> {
     }
     let c = super::Command::from_json(c).map_err(|e| format!("parse {e}"))?;
     match s.apply(c) {
-        Ok(r) => Ok(serde_json::to_value(r).unwrap()),
+        // (By way of text, as `apply_json` answers: reading a number back can
+        // change its last digit.)
+        Ok(r) => Ok(serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap()),
         Err(e) => Err(short(&super::error_json(&e))),
     }
 }
