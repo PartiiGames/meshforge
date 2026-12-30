@@ -1372,14 +1372,14 @@ fn every_kind_of_cut_by_itself() {
                     ["", ": TOO MANY"][usize::from(much)]
                 );
                 out += &format!(
-                    "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; faces free to start at another corner {}, not flat {}, folded {}\n",
+                    "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; faces free to start at another corner {}, not flat {}; cut faces with a reversed triangle {}\n",
                     sum.slivers[0],
                     sum.slivers[1],
                     sum.cuts,
                     sum.slivers[2],
                     sum.turns[0],
                     sum.turns[1],
-                    sum.turns[2]
+                    sum.reversed
                 );
                 for what in parts.iter().take(4) {
                     out += &format!("PARTS {only:?}: {what}\n");
@@ -1995,7 +1995,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             };
             // A part all of it near the line has no side to ask for.
             if let (Ok(x), Some(f)) = (&result, part) {
-                near |= x.unasked.contains(&(f.0, f.1, 3));
+                near |= x.unasked.contains(&(f.0, f.1, 2));
                 let own = x.unasked.iter().find(|x| (x.0, x.1) == f);
                 unasked = own.map_or(0, |x| x.2);
             }

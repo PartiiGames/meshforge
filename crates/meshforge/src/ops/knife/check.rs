@@ -233,10 +233,9 @@ pub struct Seen {
     /// line and one edge; between pieces of the line; and with any of these.
     pub narrow: [[usize; 6]; 2],
     /// Parts of cut faces in cuts along a closed line or a cutter: asked
-    /// which side of it they are on; left out as their face had a triangle
-    /// the wrong way round, as no point was found in them, and as all that
-    /// were are near the line. In all cuts, and in those in `near`.
-    pub asked: [[usize; 4]; 2],
+    /// which side of it they are on; left out as no point was found in them, and
+    /// as all that were are near the line. In all cuts, and in those in `near`.
+    pub asked: [[usize; 3]; 2],
     /// Parts inside the line asked whether they are in sight, all over.
     pub sighted: usize,
     /// Closed lines over the surface with the inside on one side of them,
@@ -254,8 +253,8 @@ pub struct Seen {
     /// itself (see [`again`]).
     pub let_pass: [usize; 2],
     /// Faces of the meshes numbered otherwise that may start at another corner,
-    /// that are not flat, and that have a triangle the wrong way round.
-    pub turns: [usize; 3],
+    /// and that are not flat.
+    pub turns: [usize; 2],
     /// Cuts that numbered otherwise leave faces in another number of parts:
     /// where so many are narrower than the margin, where they are not, and how
     /// many parts it is in all.
@@ -272,9 +271,6 @@ pub struct Seen {
     /// The second and last of those: how far off, in snapping distances, and
     /// which cut.
     pub turned_off: Vec<(f64, String)>,
-    /// Edges of such lines not held against what was drawn, in faces with a
-    /// triangle the wrong way round.
-    pub folded_line: usize,
     /// Parts not asked for their side: in which cut, and why (by the place
     /// in `asked`).
     pub unasked: Vec<(usize, FaceId, usize)>,
@@ -296,8 +292,8 @@ pub struct Seen {
     /// Cuts where the knife said it could not tell how the line goes on, in
     /// all and in those in `near`.
     pub unsure: [usize; 2],
-    /// Cut faces that have a triangle the wrong way round before the cut: the
-    /// parts of these cannot be right.
+    /// For information, cut faces that have a triangle the wrong way round
+    /// before the cut, as only an outline that crosses itself may.
     pub reversed: usize,
     /// How far at most the triangles of each bent face's parts are from those
     /// of the face, as a share of the mesh's size, in the cuts in `near`: for
@@ -357,7 +353,6 @@ impl Seen {
             *n += o;
         }
         self.turned_off.extend_from_slice(&o.turned_off);
-        self.folded_line += o.folded_line;
         for (n, o) in self.parted.iter_mut().zip(o.parted) {
             *n += o;
         }
@@ -573,10 +568,11 @@ pub fn run_only(
         }
         let mut thin = [false; 6];
         let own = usize::from(threshold.is_none());
-        let wrong = reversed(&before);
+        // (For information: none is left out for it.)
+        let reversed = reversed(&before);
         let far = near.then_some(s as f64);
         kept(
-            &before, &m, from, threshold, &along, &wrong, far, &mut thin, &mut seen, &what,
+            &before, &m, from, threshold, &along, &reversed, far, &mut thin, &mut seen, &what,
         );
         #[cfg(test)]
         let aimed = AIMED.get();
@@ -588,7 +584,7 @@ pub fn run_only(
                 match (kind, &cutter) {
                     (0, _) => knife_surface(m, &pts, &over),
                     (_, Some(cutter)) => {
-                        let other = renumbered(cutter, 0.1 * thr, &mut [0; 3]);
+                        let other = renumbered(cutter, 0.1 * thr, &mut [0; 2]);
                         knife_project_mesh(m, other.as_ref().unwrap_or(cutter), &o)
                     }
                     _ => knife_project(m, &back, &o),
@@ -623,14 +619,14 @@ pub fn run_only(
                 strays(&m, &had, &drawn, thr, &what);
             }
             // Where only what is in sight is cut: the faces all in sight.
-            let plain = (!o.through).then(|| plain(&before, &drawn, &wrong));
+            let plain = (!o.through).then(|| plain(&before, &drawn));
             let plain = plain.as_deref();
             if o.through || r.unsure == 0 {
                 let ends = [pts[0], pts[n - 1]].map(|p| drawn.at(p.map(|x| x as f64)));
                 let ends = if shut { &[][..] } else { &ends[..] };
-                let at = ends_at(&before, &drawn, ends, thr, &wrong);
+                let at = ends_at(&before, &drawn, ends, thr);
                 ends_nowhere(&m, &r.cut_edges, plain, &at, &what);
-                let n = covered(&before, &m, &along, &drawn, ends, thr, &wrong, plain, &what);
+                let n = covered(&before, &m, &along, &drawn, ends, thr, plain, &what);
                 *(match plain {
                     None => &mut seen.covered,
                     Some(_) => &mut seen.covered_in_sight,
@@ -638,12 +634,11 @@ pub fn run_only(
             }
             if shut {
                 sides(
-                    &before, &m, &drawn, o.through, thr, &wrong, &r.inside, near, false, &mut seen,
-                    &what,
+                    &before, &m, &drawn, o.through, thr, &r.inside, near, false, &mut seen, &what,
                 );
             }
         } else {
-            let folded: Vec<usize> = (0..wrong.len()).filter(|&f| wrong[f]).collect();
+            let folded: Vec<usize> = (0..reversed.len()).filter(|&f| reversed[f]).collect();
             let what = format!("{what} (reversed triangles in {folded:?})");
             joined(&before, &m, &r, &pts, thr, &what);
             seen.joined += 1;
@@ -656,28 +651,15 @@ pub fn run_only(
                 let on: Vec<Point3> = pts.iter().map(on).collect();
                 let drawn = Drawn::new([0.0, 0.0, -1.0], &on, back, None);
                 if ends != KnifeEnds::Extend || back {
-                    // (The way over a face with a triangle the wrong way
-                    // round folds back there: `triangulate` is at fault.)
-                    let of = m.attr(AttrDomain::Face, "part_of").unwrap();
-                    let of = of.as_i32().unwrap();
-                    let folded = |e: &EdgeId| {
-                        let mut own = [0, 1].iter().filter_map(|&k| m.face(e.halfedge(k)));
-                        own.all(|f| wrong[of[f.index()] as usize])
-                    };
-                    let (skip, asked): (Vec<EdgeId>, _) =
-                        r.cut_edges.iter().partition(|e| folded(e));
-                    seen.folded_line += skip.len();
-                    strays(&m, &asked, &drawn, thr, &what);
+                    strays(&m, &r.cut_edges, &drawn, thr, &what);
                     seen.strayed += 1;
                 }
                 let ends = [on[0], on[n - 1]].map(|p| drawn.at(p.map(|x| x as f64)));
                 let ends = if back { &[][..] } else { &ends[..] };
-                seen.covered +=
-                    covered(&before, &m, &along, &drawn, ends, thr, &wrong, None, &what);
+                seen.covered += covered(&before, &m, &along, &drawn, ends, thr, None, &what);
                 if back {
                     sides(
-                        &before, &m, &drawn, true, thr, &wrong, &r.inside, near, true, &mut seen,
-                        &what,
+                        &before, &m, &drawn, true, thr, &r.inside, near, true, &mut seen, &what,
                     );
                     // (Either side can be the inside, but the smaller is.)
                     let area = |f: FaceId| dot(newell(&face(&m, f)), newell(&face(&m, f))).sqrt();
@@ -877,7 +859,6 @@ fn covered(
     drawn: &Drawn,
     ends: &[P2],
     thr: f64,
-    wrong: &[bool],
     plain: Option<&[bool]>,
     what: &str,
 ) -> usize {
@@ -923,7 +904,7 @@ fn covered(
         let c = t.map(|h| before.position(before.from_vertex(h)).map(|x| x as f64));
         let n = newell(&c);
         let f = before.face(t[0]).unwrap().index();
-        if wrong[f] || dot(n, w).abs() < 0.05 * dot(n, n).sqrt() {
+        if dot(n, w).abs() < 0.05 * dot(n, n).sqrt() {
             continue;
         }
         let (from, c) = (c[0], c.map(|c| drawn.at(c)));
@@ -983,7 +964,7 @@ fn covered(
 
 /// Which faces the viewer sees all of: those that face him and have nothing of
 /// another over them and before them.
-fn plain(m: &Mesh, drawn: &Drawn, wrong: &[bool]) -> Vec<bool> {
+fn plain(m: &Mesh, drawn: &Drawn) -> Vec<bool> {
     let w = cross(drawn.u, drawn.v);
     let size = m.bounding_box().unwrap().size().map(|x| x as f64);
     let hair = 1e-6 * dot(size, size).sqrt();
@@ -1000,7 +981,7 @@ fn plain(m: &Mesh, drawn: &Drawn, wrong: &[bool]) -> Vec<bool> {
             (m.face(t[0]).unwrap().index(), c, n, q)
         })
         .collect();
-    let mut out: Vec<bool> = wrong.iter().map(|x| !x).collect();
+    let mut out = vec![true; m.face_slots()];
     // (Many faces take too long: none is looked at.)
     if tris.len() > 3000 {
         return vec![false; out.len()];
@@ -1030,13 +1011,13 @@ fn plain(m: &Mesh, drawn: &Drawn, wrong: &[bool]) -> Vec<bool> {
 
 /// The faces an open line may stop in: those with one of its `ends` in them or
 /// near, as the viewer sees them, and those where that is not known, as they
-/// are seen nearly edge-on or have a triangle the wrong way round.
-fn ends_at(m: &Mesh, drawn: &Drawn, ends: &[P2], thr: f64, wrong: &[bool]) -> Vec<bool> {
+/// are seen nearly edge-on.
+fn ends_at(m: &Mesh, drawn: &Drawn, ends: &[P2], thr: f64) -> Vec<bool> {
+    let mut out = vec![false; m.face_slots()];
     if ends.is_empty() {
-        return vec![false; wrong.len()];
+        return out;
     }
     let w = cross(drawn.u, drawn.v);
-    let mut out = wrong.to_vec();
     for t in m.triangulate() {
         let c = t.map(|h| m.position(m.from_vertex(h)).map(|x| x as f64));
         let n = newell(&c);
@@ -1216,10 +1197,9 @@ fn narrowest(p: &[P3]) -> f64 {
 /// The same mesh with its vertices and faces numbered the other way round, and
 /// every face starting at any corner, by chance. Those that are not flat, up to
 /// `play`, start where they did, as other triangles make another shape of
-/// them; so do those with a triangle the wrong way round, before or then.
-/// Counts the faces in `turns`: those that start at another corner or are free
-/// to, those not flat, and those with such a triangle.
-fn renumbered(m: &Mesh, play: f64, turns: &mut [usize; 3]) -> Option<Mesh> {
+/// them. Counts the faces in `turns`: those free to start at another corner,
+/// and those not flat.
+fn renumbered(m: &Mesh, play: f64, turns: &mut [usize; 2]) -> Option<Mesh> {
     let mut vs: Vec<VertId> = m.vertices().collect();
     vs.reverse();
     let mut to = vec![0; m.vertex_slots()];
@@ -1234,38 +1214,20 @@ fn renumbered(m: &Mesh, play: f64, turns: &mut [usize; 3]) -> Option<Mesh> {
         .collect();
     let chance =
         (p.iter().flatten()).fold(p.len() as u64, |n, x| n.rotate_left(5) ^ x.to_bits() as u64);
-    let wrong = reversed(m);
-    let mut by = vec![0; fs.len()];
-    let mut kept = [0; 2];
     for (i, f) in fs.iter().enumerate() {
-        if wrong[f.index()] {
-            kept[1] += 1;
-        } else if bent(&face(m, *f)) > play {
-            kept[0] += 1;
-        } else {
-            let any = (chance ^ i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            by[i] = (any >> 33) as usize % faces[i].len();
-            faces[i].rotate_left(by[i]);
+        if bent(&face(m, *f)) > play {
+            turns[1] += 1;
+            continue;
         }
+        turns[0] += 1;
+        let any = (chance ^ i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let by = (any >> 33) as usize % faces[i].len();
+        faces[i].rotate_left(by);
     }
     let mut out = Mesh::from_polygons(&p, &faces).ok()?;
     if out.face_slots() != fs.len() {
         return None;
     }
-    let bad: Vec<usize> = (reversed(&out).into_iter().enumerate())
-        .filter(|x| x.1 && !wrong[fs[x.0].index()])
-        .map(|x| x.0)
-        .collect();
-    if !bad.is_empty() {
-        for &i in &bad {
-            faces[i].rotate_right(by[i]);
-        }
-        kept[1] += bad.len();
-        out = Mesh::from_polygons(&p, &faces).ok()?;
-    }
-    turns[0] += fs.len() - kept[0] - kept[1];
-    turns[1] += kept[0];
-    turns[2] += kept[1];
     let of = fs.iter().map(|f| f.index() as i32).collect();
     out.set_attr(AttrDomain::Face, "part_of", AttrData::I32(of))
         .unwrap();
@@ -1629,7 +1591,6 @@ fn sides(
     drawn: &Drawn,
     through: bool,
     thr: f64,
-    wrong: &[bool],
     inside: &[FaceId],
     near: bool,
     either: bool,
@@ -1673,10 +1634,10 @@ fn sides(
             .map(|i| [own[i], own[(i + 1) % own.len()]])
             .collect();
         // Why none was asked: nowhere in it, or everywhere near the line.
-        let mut left = 2;
+        let mut left = 1;
         let mut found = [false; 2];
         let mut looked = Vec::new();
-        for c in tris[f.index()].iter().filter(|_| !wrong[o]) {
+        for c in tris[f.index()].iter() {
             for s in [
                 [1.0, 1.0, 1.0],
                 [8.0, 1.0, 1.0],
@@ -1698,7 +1659,7 @@ fn sides(
                 if !odd(&own, flat(p)) {
                     continue;
                 }
-                left = 3;
+                left = 2;
                 looked.push(p);
                 let q = drawn.at(p);
                 if drawn.off(q) <= far {
@@ -1747,7 +1708,6 @@ fn sides(
         }
         if parts[o] > 1 {
             let why = match found {
-                [false, false] if wrong[o] => 1,
                 [false, false] => left,
                 _ => 0,
             };
@@ -1868,7 +1828,7 @@ fn kept(
     from: Point3,
     threshold: Option<f32>,
     along: &[bool],
-    wrong: &[bool],
+    reversed: &[bool],
     near: Option<f64>,
     thin: &mut [bool; 6],
     seen: &mut Seen,
@@ -1993,10 +1953,7 @@ fn kept(
             });
             assert!(fits, "{what}: {f:?} at {p:?} has UV {got:?}: {old:?}");
         }
-        if wrong[f.index()] {
-            seen.reversed += 1;
-            continue;
-        }
+        seen.reversed += usize::from(reversed[f.index()]);
         // Laid on the plane that fits a flat face.
         if off > thr {
             seen.laid_bent += 1;
