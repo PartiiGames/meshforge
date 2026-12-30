@@ -1663,7 +1663,7 @@ impl Session {
         };
         // The parts of an object come from it, not from nothing.
         let whole = touched.iter().find_map(|(_, b)| match b {
-            Before::Object(o) if op == "separate" => Some(Before::Object(*o)),
+            Before::Object(o) if op == "separate" => Some(Before::Object(o)),
             _ => None,
         });
         let limit = self.max_faces();
