@@ -719,14 +719,27 @@ fn a_refused_command_leaves_nothing_built() {
     ] {
         for how in ["direct", "json", "batch", "after others"] {
             for checkpoint in [false, true] {
-                let mut s = ball(first.clone());
-                let most = if kind.is_empty() { 5000 } else { 700 };
-                limit(&mut s, "max_total_faces", most);
-                if checkpoint {
-                    ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
-                }
-                faces(&s, "a");
-                let was = held(&s);
+                let start = || {
+                    let mut s = ball(first.clone());
+                    let most = if kind.is_empty() { 5000 } else { 700 };
+                    limit(&mut s, "max_total_faces", most);
+                    if checkpoint {
+                        ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+                    }
+                    faces(&s, "a");
+                    s
+                };
+                let mut s = start();
+                // A failed batch keeps what ran before the refused command:
+                // the stack on the moved mesh, beside the one from before.
+                let was = if how == "after others" {
+                    let mut t = start();
+                    let r = run(&mut t, &json!([select, shift]));
+                    assert_eq!(r["ok"], true, "{r}");
+                    held(&t)
+                } else {
+                    held(&s)
+                };
                 let e = match how {
                     "direct" => error(&mut s, &c),
                     "json" => run(&mut s, &c)["error"].clone(),
