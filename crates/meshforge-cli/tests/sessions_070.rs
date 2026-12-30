@@ -344,16 +344,19 @@ fn stacks_over_the_limit_open_and_cannot_grow() {
     let d = tmpdir("grown");
     let f = "grown_stacks.mfs";
     std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
-    let apply = |f: &str, c: Value| {
-        run_with(&d, &["apply", "-", "--session", f], &json!([c]).to_string())
-    };
+    let apply =
+        |f: &str, c: Value| run_with(&d, &["apply", "-", "--session", f], &json!([c]).to_string());
     let was = std::fs::read(d.join(f)).unwrap();
     let grow = json!({"op": "subdivide", "object": "a", "levels": 1});
     apply(f, grow).unwrap_err();
     assert!(std::fs::read(d.join(f)).unwrap() == was, "it was saved");
     // The extrude that 0.7.1 undid: going back to it is no new edit.
     apply(f, json!({"op": "redo"})).unwrap();
-    apply(f, json!({"op": "delete_faces", "object": "a", "faces": [3]})).unwrap();
+    apply(
+        f,
+        json!({"op": "delete_faces", "object": "a", "faces": [3]}),
+    )
+    .unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }
 
