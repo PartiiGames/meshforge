@@ -262,6 +262,19 @@ impl Fan {
         self.place(mesh, k, self.coords(k, x).map(|x| x as f64))
     }
 
+    /// The point nearest to `p` on the sides of triangle `k` that `x` is not
+    /// on, but `x`.
+    pub(super) fn beside(&self, mesh: &Mesh, k: usize, x: At, p: V) -> Option<At> {
+        let on = |w: u32| matches!(x, At::Wire { w: v, .. } if v == w);
+        let to = (self.sides[k].iter().filter(|&&w| !on(w))).map(|&w| {
+            let [a, b] = self.wires[w as usize].map(|c| self.corner(mesh, c));
+            let (r, d) = vnear(a, b, p);
+            (d, self.on(w, (r * N as f64).round() as i64))
+        });
+        let to = to.filter(|y| y.1 != x);
+        to.min_by(|a, b| a.0.total_cmp(&b.0)).map(|y| y.1)
+    }
+
     /// From `x` straight on along `dir` through triangle `k` to where it is
     /// left. `None` if that way does not lead into it.
     pub(super) fn onward(&self, mesh: &Mesh, k: usize, x: At, dir: V, thr: f64) -> Option<At> {
@@ -274,14 +287,7 @@ impl Fan {
         let on = |w: u32| matches!(x, At::Wire { w: v, .. } if v == w);
         if vlen(across) <= 0.5 {
             // No area: over to the nearest point of another side.
-            let to = (0..3).filter(|&s| !on(self.sides[k][s])).map(|s| {
-                let w = self.sides[k][s];
-                let [a, b] = self.wires[w as usize].map(|c| self.corner(mesh, c));
-                let (r, d) = vnear(a, b, from);
-                (d, self.on(w, (r * N as f64).round() as i64))
-            });
-            let to = to.filter(|y| y.1 != x);
-            return to.min_by(|a, b| a.0.total_cmp(&b.0)).map(|y| y.1);
+            return self.beside(mesh, k, x, from);
         }
         let s = c.map(|c| vdot(c, across));
         let s = s.map(|s| if s.abs() <= thr { 0.0 } else { s });

@@ -177,13 +177,19 @@ impl Walker<'_> {
         if vlen(plane) <= 1e-6 {
             return Ok(None);
         }
-        let plane = unit(plane);
+        let mut plane = unit(plane);
         goal.sort_unstable_by_key(|x| (x.0, x.1));
         let mut heading = dir;
         let mut last = (NONE, NONE);
         for _ in 0..8 * self.mesh.num_halfedges() + 16 {
             let mut best: Option<(f64, V, (u32, u32, At), At, bool)> = None;
             work.step(32 * at.len())?;
+            // (Snapping to a corner moves the line; aim at the end again.)
+            let left = vsub(to, self.place(at[0]));
+            let anew = unit(vcross(left, n));
+            if vlen(left) > 8.0 * self.thr && vdot(anew, plane) > 0.99 {
+                plane = anew;
+            }
             for &x in at.iter().filter(|x| (x.0, x.1) != last) {
                 let (f, k, from) = x;
                 let on = vcross(self.normal(f, k), plane);
@@ -191,18 +197,39 @@ impl Walker<'_> {
                 let on = if vlen(on) > 1e-6 { unit(on) } else { heading };
                 let own = goal.binary_search_by_key(&(f, k), |g| (g.0, g.1));
                 let own = own.ok().map(|i| goal[i].2);
+                let mut near = false;
                 let ahead = vdot(vsub(to, self.place(x)), on) > -self.thr;
                 let (end, there) = match own.filter(|&g| g != from && ahead) {
                     Some(g) => (g, true),
                     None => {
                         let fan = &self.fans[&f];
-                        match fan.onward(self.mesh, k as usize, from, on, self.thr) {
-                            Some(end) => (end, false),
+                        let end = fan.onward(self.mesh, k as usize, from, on, self.thr);
+                        let past = |end: &At| {
+                            let end = fan.point(self.mesh, k as usize, *end);
+                            ahead && vnear(self.place(x), end, to).1 <= self.thr
+                        };
+                        // Past the end, which is in a triangle beside this
+                        // one too narrow to tell: over to that.
+                        let aside = end
+                            .filter(past)
+                            .and_then(|_| fan.beside(self.mesh, k as usize, from, to));
+                        match aside.or(end) {
+                            Some(end) => {
+                                near = aside.is_some();
+                                (end, false)
+                            }
                             None => continue,
                         }
                     }
                 };
-                let good = vdot(on, heading) + if there { 2.0 } else { 0.0 };
+                let first = if there {
+                    4.0
+                } else if near {
+                    2.0
+                } else {
+                    0.0
+                };
+                let good = vdot(on, heading) + first;
                 if best.as_ref().is_none_or(|b| good > b.0) {
                     best = Some((good, on, x, end, there));
                 }

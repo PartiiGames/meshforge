@@ -465,7 +465,7 @@ fn sides(
             let e = [q[0] - a[0], q[1] - a[1]];
             let t = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300);
             let t = t.clamp(0.0, 1.0);
-            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= 4.0 * thr {
+            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= 8.0 * thr {
                 return None;
             }
             if (a[1] > q[1]) != (b[1] > q[1]) {

@@ -485,7 +485,7 @@ fn loose_branches_and_stubs() {
     };
     let r = knife_project(&mut m, &t, &o).unwrap();
     sound(&m, 4.0);
-    assert_eq!((m.num_faces(), r.split_faces, r.trimmed), (1, 0, 0));
+    assert_eq!((m.num_faces(), r.split_faces, r.stubs), (1, 0, 0));
     assert!(r.cut_edges.is_empty(), "{r:?}");
     assert!(r.trimmed > 0);
     for ends in [KnifeEnds::Trim, KnifeEnds::Join] {

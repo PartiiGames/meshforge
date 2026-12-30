@@ -190,9 +190,13 @@ impl Plan {
 
 /// Drops the links (see [`Run::Link`]) nothing needs, over all faces: the
 /// line meets a point an odd number of times if it stops there, and links
-/// stay only where they join two such points. Vertices of the mesh, new ones
-/// too, have ids below `past`.
+/// stay only where they join two such points, over edges the line runs along
+/// an even number of times as well (these stay anyway). Vertices of the mesh,
+/// new ones too, have ids below `past`.
 fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
+    if nets.iter().all(|x| x.2.iter().all(|x| x.1 != Run::Link)) {
+        return;
+    }
     // Nodes by one id each, over all faces.
     let mut from = past;
     let mut links: Vec<([u32; 2], [usize; 2])> = Vec::new();
@@ -202,7 +206,7 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
         None => from + x,
     };
     for (f, (net, _, line)) in nets.iter().enumerate() {
-        for (i, (e, _)) in line.iter().enumerate().filter(|x| x.1 .1 == Run::Link) {
+        for (i, (e, _)) in line.iter().enumerate().filter(|x| x.1 .1 != Run::Odd) {
             let e = e.map(|x| {
                 let n = place.len() as u32;
                 *place.entry(id(net, from, x)).or_insert(n)
@@ -210,9 +214,6 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
             links.push((e, [f, i]));
         }
         from += net.nodes.len() as u32;
-    }
-    if links.is_empty() {
-        return;
     }
     let mut odd = vec![false; place.len()];
     let mut from = past;
@@ -260,10 +261,10 @@ fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
     let mut links = links.iter().zip(keep).map(|x| (x.0 .1, x.1)).peekable();
     for (f, (_, _, line)) in nets.iter_mut().enumerate() {
         let mut i = 0;
-        line.retain(|_| {
+        line.retain(|x| {
             let own = links.next_if(|x| x.0 == [f, i]);
             i += 1;
-            own.is_none_or(|x| x.1)
+            x.1 != Run::Link || own.is_some_and(|x| x.1)
         });
     }
 }
