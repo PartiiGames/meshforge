@@ -1137,12 +1137,33 @@ fn crossed_outlines_and_holes_are_said() {
         [0.8, 1.2],
         &plain,
     );
-    let warnings = || {
-        let r = boolean_with_report(&a, &cut, BooleanOp::Difference, &Default::default());
+    let warnings = |a: &Mesh, b: &Mesh| {
+        let r = boolean_with_report(a, b, BooleanOp::Difference, &Default::default());
         r.unwrap().warnings
     };
-    assert_eq!(warnings(), Vec::<String>::new());
-    if let Some(w) = old(warnings) {
+    assert_eq!(warnings(&a, &cut), Vec::<String>::new());
+    // A corner halfway along a side left holes.
+    let bar = vec![
+        [-1.6, 1.55],
+        [-1.6, 1.0],
+        [-1.05, 1.0],
+        [-0.5, 1.0],
+        [-0.5, 1.55],
+        [-1.05, 1.55],
+    ];
+    let bar = prism(&bar, [-0.85, -0.37], &plain);
+    let bit = prism(
+        &vec![
+            [-1.436, 1.471],
+            [-1.278, 1.471],
+            [-1.278, 1.629],
+            [-1.436, 1.629],
+        ],
+        [-0.449, -0.291],
+        &plain,
+    );
+    assert_eq!(warnings(&bar, &bit), Vec::<String>::new());
+    if let Some(w) = old(|| warnings(&bar, &bit)) {
         assert!(w.len() == 1 && w[0].contains("has holes"), "{w:?}");
     }
 }

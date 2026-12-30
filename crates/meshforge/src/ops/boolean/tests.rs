@@ -762,10 +762,10 @@ fn dense_coplanar_operands_are_refused_early() {
     );
 }
 
-/// A second go replaces a result with holes only if it is closed and has the
-/// volume: not nothing, a part or the cutter.
+/// A second go replaces a result with holes only if it is closed and right:
+/// not nothing, a part or the cutter.
 #[test]
-fn a_second_go_must_be_as_large_as_the_first() {
+fn a_second_go_must_be_right() {
     // A bar with a corner halfway along two sides, and a cut over one.
     let bar = [[-1.6, 1.55], [-1.6, 1.0], [-1.05, 1.0], [-0.5, 1.0], [-0.5, 1.55], [-1.05, 1.55f32]];
     let at = |z: f32| bar.map(|p| [p[0], p[1], z]);

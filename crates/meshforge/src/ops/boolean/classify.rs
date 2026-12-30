@@ -213,6 +213,11 @@ fn orient3d_w(a: &P3, b: &P3, c: &P3, d: &P3) -> i32 {
 /// `op`: `Some(true)` inside, `Some(false)` outside, `None` on the surface or
 /// undecidable.
 fn ray_inside(op: &Operand, p: P3, mult: i64) -> Option<bool> {
+    ray_winding(op, p, mult).map(|n| n > 0)
+}
+
+/// How many times `op` winds round `p`, see [`ray_inside`].
+pub(crate) fn ray_winding(op: &Operand, p: P3, mult: i64) -> Option<i32> {
     let mut lo = [i64::MAX; 3];
     let mut hi = [i64::MIN; 3];
     for t in &op.tris {
@@ -224,7 +229,7 @@ fn ray_inside(op: &Operand, p: P3, mult: i64) -> Option<bool> {
         }
     }
     if op.tris.is_empty() || (0..3).any(|k| p[k] < lo[k] || p[k] > hi[k]) {
-        return Some(false);
+        return Some(0);
     }
     let mut seed: u64 = 0x9E37_79B9_7F4A_7C15 ^ (p[0] as u64).wrapping_mul(31);
     let mut rnd = || {
@@ -280,7 +285,7 @@ fn ray_inside(op: &Operand, p: P3, mult: i64) -> Option<bool> {
             }
             wind += if sp < 0 { 1 } else { -1 };
         }
-        return Some(wind > 0);
+        return Some(wind);
     }
     None
 }

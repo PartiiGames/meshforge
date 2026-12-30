@@ -211,9 +211,10 @@ For game code written against rc.1, the short upgrade guide is
   that is still on an object (it is split by the new rule); or a boolean modifier
   that is still on an object left the holes of the next entry (they are closed).
 - `boolean` left holes where it cut a flat face that has a corner between two
-  others on one side (a bar with a point halfway along an edge); fixed.
+  others on one side (a bar with a point halfway along an edge); fixed, except
+  on large meshes (from about 100,000 triangles), where it now warns.
 - `boolean` warns if its result has holes. `query` (`validate`) and
-  `meshforge check` warn of faces whose outline crosses itself.
+  `meshforge check` (not of glTF, which has triangles) warn of faces whose outline crosses itself.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces
   (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
   mark. Up to 0.7.1 at most one did, and joining them again could lose it. So
