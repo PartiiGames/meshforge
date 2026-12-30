@@ -633,7 +633,12 @@ fn step(s: &mut Session, log: &mut Log, c: &Value) -> Result<Option<String>, Fau
     );
     let mut grew = false;
     for o in s.objects.iter().filter(|_| refused.is_none() && edit) {
-        let had = before.get(&o.name).map_or(0, |x| x.1);
+        // (A part that `separate` made comes from its object, not from nothing.)
+        let from = match c["op"].as_str() {
+            Some("separate") => before.get(c["object"].as_str().unwrap_or("")),
+            _ => None,
+        };
+        let had = before.get(&o.name).or(from).map_or(0, |x| x.1);
         let (is_live, n, cage) = after[&o.name];
         if o.modifiers.is_empty() || is_live || o.modifiers.has_operands() || n <= had {
             continue;

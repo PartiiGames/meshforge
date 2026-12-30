@@ -1001,14 +1001,15 @@ fn a_refused_command_does_not_part_an_object_from_its_checkpoint() {
 #[cfg(feature = "decimate")]
 #[test]
 fn refused_steps_do_not_part_the_history_from_its_checkpoint() {
-    let limit = |n: u32| json!({"op":"set_limits","max_faces":n});
+    let limit = |n: u32| json!({"op":"set_limits","max_total_faces":n});
+    let ratio = |r: f32| json!({"op":"set_modifier","object":"a","index":0,"modifier":{"type":"decimate","ratio":r}});
     let commands = [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
-        json!({"op":"set_modifiers","object":"a","modifiers":[copies(8)]}),
-        json!({"op":"add_modifier","object":"a","index":0,"modifier":{"type":"decimate","ratio":0.1}}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"decimate","ratio":1}, copies(8)]}),
+        ratio(0.05),
         json!({"op":"checkpoint","name":"cp"}),
         json!({"op":"subdivide","object":"a","levels":1}),
-        limit(500),
+        limit(900),
         json!({"op":"undo","steps":2}),
         limit(200_000),
         json!({"op":"undo"}),
@@ -1018,7 +1019,7 @@ fn refused_steps_do_not_part_the_history_from_its_checkpoint() {
     let (mut s, mut again) = (Session::new(), Session::new());
     for (i, c) in commands.iter().enumerate() {
         if i == 6 {
-            refused_by(&mut s, c.clone(), "object");
+            refused_by(&mut s, c.clone(), "total");
         } else {
             ok(&mut s, c.clone());
             ok(&mut again, c.clone());
