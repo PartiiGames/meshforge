@@ -1375,7 +1375,7 @@ fn a_swapped_side_on_a_closed_shape_is_found() {
                         return;
                     }
                     let had = r.inside.clone();
-                    let Some(narrow) = spoil("swap", k, x, m, r) else {
+                    let Some((narrow, _)) = spoil("swap", k, x, m, r) else {
                         return;
                     };
                     let f = *(had.iter().find(|f| !r.inside.contains(f)))
