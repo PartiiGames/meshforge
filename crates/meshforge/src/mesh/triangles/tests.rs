@@ -691,6 +691,7 @@ fn projected(m: &Mesh) -> Vec<P2> {
 }
 
 /// Whether a triangle is reversed, and by how much of the outline's area.
+/// Panics if they do not cover it, each side used as it should be.
 fn reversed(m: &Mesh, at: &[P2], tris: &[[u32; 3]]) -> (bool, f64) {
     assert_eq!(tris.len(), at.len() - 2);
     let first: Vec<usize> = m
@@ -702,13 +703,32 @@ fn reversed(m: &Mesh, at: &[P2], tris: &[[u32; 3]]) -> (bool, f64) {
         by[v] = at[k];
     }
     let (mut bad, mut sum, mut neg) = (false, 0.0, 0.0);
+    let mut sides = std::collections::BTreeSet::new();
     for t in tris {
         let [a, b, c] = t.map(|i| by[i as usize]);
         let x = turn(a, b, c);
         bad |= x < 0.0;
         sum += x;
         neg -= x.min(0.0);
+        for k in 0..3 {
+            let side = (t[k] as usize, t[(k + 1) % 3] as usize);
+            assert!(sides.insert(side), "{side:?} twice: {tris:?}");
+        }
     }
+    // Each side of the outline once, each other one there and back.
+    let next = |k: usize| (first[k], first[(k + 1) % first.len()]);
+    for side in (0..first.len()).map(next) {
+        assert!(sides.remove(&side), "{side:?} missing: {tris:?}");
+    }
+    let back = |s: &(usize, usize)| sides.contains(&(s.1, s.0));
+    assert!(sides.iter().all(back), "{tris:?}");
+    // They have the area that the outline has.
+    let parts = (2..at.len()).map(|k| turn(at[0], at[k - 1], at[k]));
+    let (area, size) = parts.fold((0.0, 0.0), |s, x| (s.0 + x, s.1 + x.abs()));
+    assert!(
+        (sum - area).abs() <= 1e-9 * (size + 2.0 * neg + sum.abs()),
+        "{sum}, {area}"
+    );
     (bad, neg / sum.abs().max(1e-300))
 }
 
@@ -893,153 +913,74 @@ fn a_diagonal_through_a_corner_reverses_nothing() {
     }
 }
 
-/// An outline over whole cells and halves of cells that touches itself at
-/// corners, but does not cross itself; if there are holes, bridges lead to
-/// them. With `sides`, a corner of one part lies on a side of another. None
-/// if this try gave no such outline.
-fn touching(r: &mut Rng, bridges: bool, sides: bool) -> Option<Out> {
+/// A random outline that touches itself but does not cross itself, from
+/// triangles of a grid put together over their sides, each at most once; two
+/// that lie side by side but were not put together have a slit between them.
+/// With `corners`, some are put on at a corner, once per place (so that the
+/// ways through it do not cross). Corners in line go by chance, so that others
+/// lie on sides.
+fn put_together(r: &mut Rng, corners: bool) -> Option<Vec<P2>> {
     type C = (i64, i64);
-    // Directions in eighths of a turn, and how many `x` is left of `from`.
-    let dir = |a: C, b: C| match (b.0 - a.0, b.1 - a.1) {
-        (1, 0) => 0,
-        (1, 1) => 1,
-        (0, 1) => 2,
-        (-1, 1) => 3,
-        (-1, 0) => 4,
-        (-1, -1) => 5,
-        (0, -1) => 6,
-        _ => 7,
-    };
-    let left = |from: i64, x: i64| (x - from).rem_euclid(8);
-    // Whether direction `d` leads inside at corner `i` of `o`.
-    let inside = |o: &[C], i: usize, d: i64| {
-        let (v, n) = (o[i], o.len());
-        let (p, q) = (dir(v, o[(i + n - 1) % n]), dir(v, o[(i + 1) % n]));
-        let all = if p == q { 8 } else { left(q, p) };
-        left(q, d) > 0 && left(q, d) < all
-    };
-    let n = r.int(2, 6);
+    let n = r.int(1, 4);
+    let missing = [0.0, 0.1, 0.3][r.below(3)];
+    let stop = [0.0, 0.05, 0.1, 0.2][r.below(4)];
     let mut tris: Vec<[C; 3]> = Vec::new();
     for x in 0..n {
         for y in 0..n {
             let q = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
             let s = r.below(2);
-            let half = [0, 2].map(|k| [0, 1, 2].map(|i| q[(s + k + i) % 4]));
-            match r.below(100) {
-                0..=44 => tris.extend(half),
-                45..=54 => tris.push(half[0]),
-                55..=64 => tris.push(half[1]),
-                _ => {}
+            for k in [0, 2] {
+                if r.unit() >= missing {
+                    tris.push([0, 1, 2].map(|i| q[(s + k + i) % 4]));
+                }
             }
         }
     }
-    // What hangs together with the first, at least by a corner.
-    let mut part = vec![*tris.first()?];
-    loop {
-        let on: Vec<C> = part.iter().flatten().copied().collect();
-        let more: Vec<[C; 3]> = tris
-            .iter()
-            .filter(|t| !part.contains(t) && t.iter().any(|v| on.contains(v)))
-            .copied()
-            .collect();
-        if more.is_empty() {
-            break;
-        }
-        part.extend(more);
-    }
-    let edges: Vec<(C, C)> = part
-        .iter()
-        .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
-        .collect();
-    let rim: Vec<(C, C)> = edges
-        .iter()
-        .filter(|e| !edges.contains(&(e.1, e.0)))
-        .copied()
-        .collect();
-    let mut out: BTreeMap<C, Vec<C>> = BTreeMap::new();
-    for e in &rim {
-        out.entry(e.0).or_default().push(e.1);
-    }
-    if out.values().any(|v| v.len() > 2) {
+    if tris.is_empty() {
         return None;
     }
-    // At a corner passed twice, either way on is one that does not cross.
-    let mut next: BTreeMap<(C, C), (C, C)> = BTreeMap::new();
-    for (v, to) in &out {
-        let from: Vec<C> = rim.iter().filter(|e| e.1 == *v).map(|e| e.0).collect();
-        let s = r.below(to.len());
-        for (k, a) in from.iter().enumerate() {
-            next.insert((*a, *v), (*v, to[(k + s) % to.len()]));
-        }
-    }
-    let mut loops: Vec<Vec<C>> = Vec::new();
-    while let Some((&start, _)) = next.iter().next() {
-        let (mut o, mut e) = (Vec::new(), start);
-        while let Some(to) = next.remove(&e) {
-            o.push(e.0);
-            e = to;
-        }
-        loops.push(o);
-    }
-    if (loops.len() > 1) != bridges {
-        return None;
-    }
-    let mut o = loops.remove(0);
-    while !loops.is_empty() {
-        let mut ways = Vec::new();
-        for (l, h) in loops.iter().enumerate() {
-            for i in 0..o.len() {
-                for j in 0..h.len() {
-                    let e = (o[i], h[j]);
-                    if edges.contains(&e)
-                        && edges.contains(&(e.1, e.0))
-                        && inside(&o, i, dir(e.0, e.1))
-                        && inside(h, j, dir(e.1, e.0))
-                    {
-                        ways.push((l, i, j));
+    let mut o = tris.swap_remove(r.below(tris.len())).to_vec();
+    let mut taken: Vec<C> = Vec::new();
+    while r.unit() >= stop {
+        let (mut sides, mut tips) = (Vec::new(), Vec::new());
+        for (k, &a) in o.iter().enumerate() {
+            let b = o[(k + 1) % o.len()];
+            for (j, t) in tris.iter().enumerate() {
+                for h in 0..3 {
+                    if (t[h], t[(h + 1) % 3]) == (b, a) {
+                        sides.push((k, j, h));
+                    }
+                    if corners && t[h] == a && !taken.contains(&a) {
+                        tips.push((k, j, h));
                     }
                 }
             }
         }
-        if ways.is_empty() {
-            return None;
-        }
-        let (l, i, j) = ways[r.below(ways.len())];
-        let h = loops.remove(l);
-        let there = h[j..].iter().chain(&h[..=j]).copied();
-        let around: Vec<C> = there.chain([o[i]]).collect();
-        let _ = o.splice(i + 1..i + 1, around);
-    }
-    // Bridges to one place can cross other passes there.
-    let m = o.len();
-    let at = |i: usize| (dir(o[i], o[(i + m - 1) % m]), dir(o[i], o[(i + 1) % m]));
-    for i in 0..m {
-        for j in (i + 1..m).filter(|&j| o[j] == o[i]) {
-            let ((p, q), (u, v)) = (at(i), at(j));
-            let apart = p != q && u != v && ![u, v].contains(&p) && ![u, v].contains(&q);
-            if apart && (left(q, u) < left(q, p)) != (left(q, v) < left(q, p)) {
-                return None;
-            }
+        if !tips.is_empty() && (sides.is_empty() || r.unit() < 0.3) {
+            let (k, j, h) = tips[r.below(tips.len())];
+            let t = tris.swap_remove(j);
+            taken.push(o[k]);
+            let _ = o.splice(k + 1..k + 1, [t[(h + 1) % 3], t[(h + 2) % 3], t[h]]);
+        } else if !sides.is_empty() {
+            let (k, j, h) = sides[r.below(sides.len())];
+            o.insert(k + 1, tris.swap_remove(j)[(h + 2) % 3]);
+        } else {
+            break;
         }
     }
-    // Corners in line go, but where parts touch; there one, with `sides`.
-    let (mut kept, mut hit) = (Vec::new(), false);
-    for i in 0..m {
-        let (p, q) = at(i);
-        let passes = o.iter().filter(|v| **v == o[i]).count();
-        if left(p, q) == 4 {
-            if passes == 1 && r.unit() < 0.6 {
-                continue;
-            }
-            if passes == 2 && sides && !hit {
-                hit = true;
-                continue;
-            }
+    let gone = [0.0, 0.3, 0.6, 1.0][r.below(4)];
+    let mut i = 0;
+    while i < o.len() && o.len() > 4 {
+        let (a, b, c) = (o[(i + o.len() - 1) % o.len()], o[i], o[(i + 1) % o.len()]);
+        let (d, e) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+        let straight = d.0 * e.1 == d.1 * e.0 && d.0 * e.0 + d.1 * e.1 > 0;
+        if straight && r.unit() < gone {
+            o.remove(i);
+        } else {
+            i += 1;
         }
-        kept.push(o[i]);
     }
-    let twice = kept.iter().enumerate().any(|(i, v)| kept[..i].contains(v));
-    if kept.len() < 5 || sides != hit || !(twice || sides) {
+    if o.len() < 5 {
         return None;
     }
     // Sheared and stretched by whole numbers: exact in `f32`.
@@ -1047,10 +988,10 @@ fn touching(r: &mut Rng, bridges: bool, sides: bool) -> Option<Out> {
     if a[0] * a[3] - a[1] * a[2] <= 0 {
         a = [1, 0, 0, 1];
     }
-    let k = r.below(kept.len());
-    kept.rotate_left(k);
-    let map = |p: &C| [p.0 * a[0] + p.1 * a[1], p.0 * a[2] + p.1 * a[3]].map(|x| x as f64);
-    Some(kept.iter().map(map).collect())
+    let k = r.below(o.len());
+    o.rotate_left(k);
+    let map = |p: &C| [p.0 * a[0] + p.1 * a[1], p.0 * a[2] + p.1 * a[3]].map(|x| x as f32);
+    Some(o.iter().map(map).collect())
 }
 
 fn flat(p: &[P2]) -> Mesh {
@@ -1058,8 +999,9 @@ fn flat(p: &[P2]) -> Mesh {
     Mesh::from_polygons(&pos, &[(0..p.len() as u32).collect::<Vec<_>>()]).unwrap()
 }
 
-/// Two parts that meet at a corner: what `knife` can leave, from every first
-/// corner. Old logs keep what they had.
+/// What `knife` and `boolean` can leave, from every first corner: two parts
+/// that meet at a corner (the second as it occurred), one with two corners on
+/// other sides, one with slits. Old logs keep what they had.
 #[test]
 fn a_face_that_touches_itself_is_not_folded() {
     let six: &[P2] = &[
@@ -1079,7 +1021,35 @@ fn a_face_that_touches_itself_is_not_folded() {
         [29999.771, -14999.475],
         [29999.771, -14999.623],
     ];
-    for (o, faulty) in [(six, 5), (seven, 6)] {
+    let whole = |o: &[[i8; 2]]| o.iter().map(|p| p.map(f32::from)).collect::<Vec<P2>>();
+    let on_sides = whole(&[[1, 0], [2, 0], [2, 2], [1, 1], [0, 2], [0, 1], [2, 1]]);
+    let slits = whole(&[
+        [1, 3],
+        [2, 3],
+        [1, 3],
+        [1, 2],
+        [1, 4],
+        [0, 4],
+        [0, 1],
+        [1, 1],
+        [2, 2],
+        [1, 1],
+        [2, 1],
+        [0, 1],
+        [0, 0],
+        [3, 0],
+        [3, 1],
+        [3, 0],
+        [4, 0],
+        [4, 1],
+        [3, 2],
+        [4, 1],
+        [4, 4],
+        [3, 3],
+        [4, 4],
+        [1, 4],
+    ]);
+    for (o, faulty) in [(six, 5), (seven, 6), (&on_sides[..], 7), (&slits[..], 24)] {
         let mut before = 0;
         for k in 0..o.len() {
             let mut p = o.to_vec();
@@ -1100,85 +1070,85 @@ fn a_face_that_touches_itself_is_not_folded() {
 
 #[test]
 fn outlines_that_touch_themselves_are_split_right() {
-    for (what, bridges, sides) in [
-        ("at corners", false, false),
-        ("with bridges", true, false),
-        ("on sides", false, true),
-    ] {
+    for (what, corners) in [("over sides", false), ("over corners too", true)] {
         let mut r = Rng(11);
-        let (mut all, mut before, mut tries) = (0, 0, 0u64);
-        while all < rounds(300) {
+        let (mut all, mut before, mut refused, mut tries) = (0, 0, 0, 0u64);
+        while all < rounds(300) * 5 {
             tries += 1;
-            assert!(tries < rounds(300) * 1000, "{what}: only {all}");
-            let Some(o) = touching(&mut r, bridges, sides) else {
+            assert!(tries < rounds(300) * 100, "{what}: only {all}");
+            let Some(p) = put_together(&mut r, corners) else {
                 continue;
             };
-            all += 1;
-            let p: Vec<P2> = o.iter().map(|q| q.map(|x| x as f32)).collect();
-            let m = flat(&p);
-            for (i, t) in split(&m).iter().enumerate() {
-                assert!(!reversed(&m, &p, t).0, "{what}, {i}: {p:?} -> {t:?}");
+            if is_simple(&p) {
+                continue;
             }
+            all += 1;
+            let m = flat(&p);
+            let now = split(&m);
+            assert!(!reversed(&m, &p, &now[0]).0, "{what}: {p:?} -> {now:?}");
             #[cfg(feature = "command")]
             assert_eq!(m.crossed_outlines(), None, "{what}: {p:?}");
             before += old(|| m.to_triangles()).is_some_and(|t| reversed(&m, &p, &t).0) as u64;
+            // The command stops at the work that it is charged for.
+            refused += reversed(&m, &p, &now[1]).0 as u64;
         }
-        println!("TOUCHING {what}: {all}, folded before {before}, of {tries} tries");
+        println!("TOUCHING {what}: {all} of {tries}, before folded {before}, by the command now {refused}");
+        assert!(refused * 50 <= all, "{what}: {refused} of {all}");
         #[cfg(feature = "replay-060")]
-        assert!(before * 4 > all, "{what}: {before} of {all}");
+        assert!(before * 10 > all, "{what}: {before} of {all}");
     }
 }
 
-/// `ops::triangulate::clip` with exact signs as it was before it knew
-/// outlines that touch themselves.
-fn clip_of_simple(p: &[P2]) -> Option<Vec<[u32; 3]>> {
-    let ear = |ring: &[u32], k: usize| {
-        let r = ring.len();
-        let at = [(k + r - 1) % r, k, (k + 1) % r];
-        let [a, b, c] = at.map(|i| p[ring[i] as usize]);
-        turn(a, b, c) > 0.0
-            && !(0..r).filter(|i| !at.contains(i)).any(|i| {
-                let q = p[ring[i] as usize];
-                let inside = [(a, b), (b, c), (c, a)].map(|(s, t)| turn(s, t, q) >= 0.0);
-                ![a, b, c].contains(&q) && inside == [true; 3]
-            })
-    };
-    let mut ring: Vec<u32> = (0..p.len() as u32).collect();
-    let mut ears: Vec<bool> = (0..ring.len()).map(|k| ear(&ring, k)).collect();
-    let (mut out, mut i, mut misses) = (Vec::new(), 0, 0);
-    while ring.len() > 3 {
-        let r = ring.len();
-        let k = i % r;
-        if misses >= r {
-            misses = 0;
-            ears = (0..r).map(|k| ear(&ring, k)).collect();
-            if !ears.contains(&true) {
-                return None;
-            }
-        } else if ears[k] {
-            out.push([ring[(k + r - 1) % r], ring[k], ring[(k + 1) % r]]);
-            ring.remove(k);
-            ears.remove(k);
-            misses = 0;
-            let r = ring.len();
-            if r > 3 {
-                for n in [(k + r - 1) % r, k % r] {
-                    ears[n] = ear(&ring, n);
-                }
-            }
-            i = k.saturating_sub(1);
-        } else {
-            i = (i + 1) % r;
-            misses += 1;
-        }
-    }
-    out.push([ring[0], ring[1], ring[2]]);
-    Some(out)
+/// Two parts with `n` corners on their far sides that meet at the origin.
+fn lobes(n: i32) -> Vec<P2> {
+    let y = |x: i32| (2 * n) as f32 + (x * (2 * n - x)) as f32 / 1024.0;
+    let mut o: Vec<P2> = (0..=n).map(|i| [(2 * i) as f32, -y(2 * i)]).collect();
+    o.push([0.0, 0.0]);
+    o.extend((0..=n).rev().map(|i| [(2 * i) as f32, y(2 * i)]));
+    o.push([0.0, 0.0]);
+    o
 }
 
-/// What is done for outlines that touch themselves changes no other.
+/// A face that is too large to be split right keeps the triangles that it had,
+/// and it is said; the search ends when it is told to.
 #[test]
-fn simple_outlines_are_clipped_as_before() {
+fn too_large_a_face_stays_as_it_was_and_is_said() {
+    use crate::ops::triangulate::{split_exact, MAX_SEARCH_CORNERS};
+    let p = lobes(30);
+    assert!(!reversed(&flat(&p), &p, &flat(&p).to_triangles()).0);
+    let p = lobes(600);
+    assert!(p.len() > MAX_SEARCH_CORNERS);
+    let m = flat(&p);
+    let now = m.to_triangles();
+    assert!(reversed(&m, &p, &now).0);
+    if let Some(was) = old(|| m.to_triangles()) {
+        assert!(now == was);
+    }
+    #[cfg(feature = "command")]
+    {
+        let w = m.crossed_outlines().unwrap();
+        assert!(w.contains("touches itself and has too many corners"), "{w}");
+    }
+    let square = |p: &[P2]| (p.len() * p.len()) as u64;
+    let mut out = Vec::new();
+    let (steps, done) = split_exact(&p, &mut |s| s < 16 * square(&p), &mut out);
+    assert!(!done && steps <= 17 * square(&p), "{steps}");
+    // However little it may take.
+    let p = lobes(30);
+    let (all, done) = split_exact(&p, &mut |_| true, &mut Vec::new());
+    assert!(done && all <= 16 * square(&p), "{all}");
+    for most in [0, 1, 100, all / 2, all - 1] {
+        let (steps, done) = split_exact(&p, &mut |s| s < most, &mut Vec::new());
+        let over = steps.saturating_sub(most);
+        assert!(over <= 2 * p.len() as u64, "{steps} of {most}");
+        assert!(!done || most == all - 1, "{most} of {all}");
+    }
+}
+
+/// The search is for outlines that touch themselves: clipping is enough for
+/// all others.
+#[test]
+fn simple_outlines_need_no_search() {
     let mut r = Rng(13);
     let mut all = 0;
     while all < rounds(300) * 10 {
@@ -1188,20 +1158,13 @@ fn simple_outlines_are_clipped_as_before() {
         if p.len() < 4 || !is_simple(&p) {
             continue;
         }
-        let area = |p: &[P2]| -> f64 {
-            let at = |i: usize| p[i % p.len()].map(f64::from);
-            (0..p.len())
-                .map(|i| at(i)[0] * at(i + 1)[1] - at(i)[1] * at(i + 1)[0])
-                .sum()
-        };
-        if area(&p) < 0.0 {
+        let around: f64 = (2..p.len()).map(|i| turn(p[0], p[i - 1], p[i])).sum();
+        if around < 0.0 {
             p.reverse();
         }
         let k = r.below(p.len());
         p.rotate_left(k);
-        let mut now = Vec::new();
-        let (_, done) = crate::ops::triangulate::clip(&p, Some(&mut |_| true), &mut now);
-        assert_eq!(done.then_some(now), clip_of_simple(&p), "{p:?}");
+        let (_, done) = crate::ops::triangulate::clip(&p, Some(&mut |_| true), &mut Vec::new());
         assert!(done, "{p:?}");
         all += 1;
     }

@@ -6,7 +6,7 @@
 //! as the outline winds round it if none of them is reversed: inside a simple
 //! outline once. So a polygon is split as it always was, and only if a
 //! triangle came out reversed (rounded signs, a corner on a diagonal) it is
-//! split again with exact ones (`ops::triangulate::clip`).
+//! split again with exact ones (`ops::triangulate::split_exact`).
 //!
 //! Up to 0.7.1 it was not. What such triangles made is part of the sessions
 //! that those versions saved, so their commands run by the old [`Rule`]. It

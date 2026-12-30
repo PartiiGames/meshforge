@@ -21,11 +21,11 @@
 //! layers of the source corner at each vertex. Only original polygon edges
 //! keep their seam marks; new diagonals are never seams. A flat face whose
 //! outline does not cross itself gets no reversed triangle, whichever way its
-//! corners line up, also if it touches itself (then some have no area). Not
-//! so: `Fixed`, `FixedAlternate` and the two
+//! corners line up; if it touches itself, some have no area. Not so: `Fixed`, `FixedAlternate` and the two
 //! diagonal lengths, which cut a quad as they say; a quad that is bent, or bent
 //! by rounding far from the origin; `Beauty`'s flips on a bent face; and a
-//! polygon that would take more than [`triangulate_work`] to clip once more.
+//! polygon that would take more than [`triangulate_work`] to clip once more
+//! (which happens to a few whose outline touches itself).
 //!
 //! [`tris_to_quads`] does the opposite: it joins pairs of adjacent triangles
 //! into quads, best pairs first. A pair is a candidate when the angle
@@ -603,9 +603,9 @@ fn split_polygon(
     if !any_reversed(&p2, out) || Rule::keeps_reversed() {
         return;
     }
-    // Clipped once more with exact signs, if it was the clipping, with the
+    // Split once more with exact signs, if it was the clipping, with the
     // work that is left of [`triangulate_work`]. It stays as it was if that
-    // runs out or finds no ears: the outline crosses itself.
+    // runs out or finds nothing: the outline crosses itself.
     if !flips || any_reversed(&p2, &clipped) {
         let Some(tris) = clip_within(&p2, steps).1 else {
             return;
@@ -622,7 +622,7 @@ fn split_polygon(
     }
 }
 
-/// [`clip`] with exact signs, for a polygon on which [`ear_clip_steps`] took
+/// [`split_exact`] for a polygon on which [`ear_clip_steps`] took
 /// `steps`: all steps together, at most [`CLIP_WORK_FACTOR`] `m²`, and the
 /// triangles if it finished.
 fn clip_within(p2: &[[f32; 2]], steps: u64) -> (u64, Option<Vec<[u32; 3]>>) {
@@ -630,7 +630,7 @@ fn clip_within(p2: &[[f32; 2]], steps: u64) -> (u64, Option<Vec<[u32; 3]>>) {
     let left = (CLIP_WORK_FACTOR * m * m).saturating_sub(steps);
     let mut tris = Vec::with_capacity(p2.len() - 2);
     // (A test and the turn to the next take two steps per corner and one.)
-    let (more, done) = clip(p2, Some(&mut |s| s + 2 * m < left), &mut tris);
+    let (more, done) = split_exact(p2, &mut |s| s + 2 * m < left, &mut tris);
     (steps + more, done.then_some(tris))
 }
 
@@ -792,13 +792,104 @@ fn ear_clip_steps(p2: &[[f32; 2]], out: &mut Vec<[u32; 3]>) -> u64 {
     m as u64 + clip(p2, None, out).0
 }
 
-/// Whether a corner is an ear for [`clip`].
-#[derive(Clone, Copy, PartialEq)]
-enum Ear {
-    No,
-    Yes,
-    /// Two of its three corners are at one place.
-    Flat,
+/// Splits `p2` (counter-clockwise) with exact signs so that no triangle is
+/// reversed: [`clip`], and where that finds no ear, [`search`]. Returns the
+/// steps, and whether there is such a split; also stops once `go`, told the
+/// steps so far, says no.
+pub(crate) fn split_exact(
+    p2: &[[f32; 2]],
+    go: &mut dyn FnMut(u64) -> bool,
+    out: &mut Vec<[u32; 3]>,
+) -> (u64, bool) {
+    let (mut steps, mut done) = clip(p2, Some(&mut *go), out);
+    if !done {
+        out.clear();
+        done = search(p2, &mut steps, go, out);
+    }
+    (steps, done)
+}
+
+/// Most corners of an outline that [`search`] takes: it notes two bits per
+/// pair of them (256 KB).
+pub(crate) const MAX_SEARCH_CORNERS: usize = 1024;
+
+/// Finds triangles of `p2` of which none is reversed, some without area, if
+/// there are any: an outline that touches itself needs such, and a clipped ear
+/// can lie outside of it or leave a rest that has none.
+///
+/// The part from corner `i` to `j` is split by the first corner `k` between
+/// them that turns left or lies in line and leaves two parts that can be
+/// split. What is known of a part is noted, so none is looked at twice: at
+/// most `m³/6` steps.
+#[cold]
+fn search(
+    p2: &[[f32; 2]],
+    steps: &mut u64,
+    go: &mut dyn FnMut(u64) -> bool,
+    out: &mut Vec<[u32; 3]>,
+) -> bool {
+    const YES: u64 = 1;
+    const NO: u64 = 2;
+    let m = p2.len();
+    if m > MAX_SEARCH_CORNERS {
+        return false;
+    }
+    let mut notes = vec![0u64; m * m / 32 + 1];
+    let slot = |i: usize, j: usize| ((i * m + j) / 32, (i * m + j) % 32 * 2);
+    let known = |notes: &[u64], i: usize, j: usize| {
+        let (at, shift) = slot(i, j);
+        if j - i < 2 {
+            YES
+        } else {
+            (notes[at] >> shift) & 3
+        }
+    };
+    let turns = |i: usize, k: usize, j: usize| turn_call(p2[i], p2[k], p2[j]) >= 0.0;
+    // Parts under way: from, to, the corner between, and whether it fits.
+    let mut parts = vec![(0, m - 1, 1, false)];
+    while let Some((i, j, k, fits)) = parts.pop() {
+        let (at, shift) = slot(i, j);
+        if k == j {
+            notes[at] |= NO << shift;
+            continue;
+        }
+        if !fits {
+            if !go(*steps) {
+                return false;
+            }
+            *steps += 1;
+        }
+        let half = [(i, k), (k, j)].map(|(a, b)| (known(&notes, a, b), a, b));
+        if half.iter().any(|h| h.0 == NO) || !(fits || turns(i, k, j)) {
+            parts.push((i, j, k + 1, false));
+        } else if let Some(&(_, a, b)) = half.iter().find(|h| h.0 != YES) {
+            parts.push((i, j, k, true));
+            parts.push((a, b, a + 1, false));
+        } else {
+            notes[at] |= YES << shift;
+        }
+    }
+    if known(&notes, 0, m - 1) != YES {
+        return false;
+    }
+    let mut parts = vec![(0, m - 1)];
+    while let Some((i, j)) = parts.pop() {
+        if j - i < 2 {
+            continue;
+        }
+        let good = |a, b| known(&notes, a, b) == YES;
+        // The same corner as above.
+        let Some(k) = (i + 1..j).find(|&k| good(i, k) && good(k, j) && turns(i, k, j)) else {
+            return false;
+        };
+        if !go(*steps) {
+            return false;
+        }
+        *steps += (k - i) as u64;
+        out.push([i as u32, k as u32, j as u32]);
+        parts.extend([(k, j), (i, k)]);
+    }
+    true
 }
 
 /// Clips the ears of `p2` (counter-clockwise) in the order of its corners.
@@ -809,13 +900,6 @@ enum Ear {
 /// that neither crosses nor touches itself: a corner on a diagonal counts as
 /// inside the ear, so what is left is such an outline again. It also stops
 /// once `go`, told the steps so far before each test of a corner, says no.
-///
-/// An outline that touches itself needs triangles without area, and has ears
-/// that lie outside of it. So with exact signs an ear with two corners at one
-/// place counts, before all others (it takes off a tip or a doubled corner,
-/// so the area stays); and one does not count if the outline passes the
-/// place of its tip once more, with a side that leads into the ear or with
-/// both along the ear's own (the gap between two parts).
 pub(crate) fn clip(
     p2: &[[f32; 2]],
     mut go: Option<&mut dyn FnMut(u64) -> bool>,
@@ -832,19 +916,14 @@ pub(crate) fn clip(
             f64::from(cross2(a, b, c))
         }
     };
-    // Whether `p` and `q` lie the same way from `b`.
-    let along = |b: [f32; 2], p: [f32; 2], q: [f32; 2]| {
-        let d = |k: usize| (p[k] as f64 - b[k] as f64) * (q[k] as f64 - b[k] as f64);
-        side(b, p, q) == 0.0 && d(0) + d(1) > 0.0
-    };
     // Whether ring corner `ib` is an ear: it turns left and no other ring
     // corner lies in (or on) its triangle.
-    let mut is_ear = |ring: &[u32], ib: usize, steps: &mut u64, stop: &mut bool| -> Ear {
+    let mut is_ear = |ring: &[u32], ib: usize, steps: &mut u64, stop: &mut bool| -> bool {
         let r = ring.len();
         if let Some(go) = &mut go {
             *stop = *stop || !go(*steps);
             if *stop {
-                return Ear::No;
+                return false;
             }
         }
         let (ia, ic) = ((ib + r - 1) % r, (ib + 1) % r);
@@ -854,11 +933,8 @@ pub(crate) fn clip(
             p2[ring[ic] as usize],
         );
         *steps += 1;
-        if exact && (a == b || b == c || a == c) {
-            return Ear::Flat;
-        }
         if side(a, b, c) <= 0.0 {
-            return Ear::No;
+            return false;
         }
         for (k, &rk) in ring.iter().enumerate() {
             if k == ia || k == ib || k == ic {
@@ -866,24 +942,17 @@ pub(crate) fn clip(
             }
             *steps += 1;
             let q = p2[rk as usize];
-            if exact && q == b {
-                let [p, n] = [r - 1, 1].map(|d| p2[ring[(k + d) % r] as usize]);
-                let into = |w| side(b, c, w) > 0.0 && side(a, b, w) > 0.0;
-                if into(p) || into(n) || along(b, p, c) && along(b, n, a) {
-                    return Ear::No;
-                }
-            }
             if q == a || q == b || q == c {
                 continue;
             }
             if side(a, b, q) >= 0.0 && side(b, c, q) >= 0.0 && side(c, a, q) >= 0.0 {
-                return Ear::No;
+                return false;
             }
         }
-        Ear::Yes
+        true
     };
     let mut ring: Vec<u32> = (0..m as u32).collect();
-    let mut ear: Vec<Ear> = (0..m)
+    let mut ear: Vec<bool> = (0..m)
         .map(|k| is_ear(&ring, k, &mut steps, &mut stop))
         .collect();
     let mut i = 0usize;
@@ -894,12 +963,7 @@ pub(crate) fn clip(
             return (steps, false);
         }
         let r = ring.len();
-        let flat = if exact {
-            ear.iter().position(|&e| e == Ear::Flat)
-        } else {
-            None
-        };
-        let ib = flat.unwrap_or(i % r);
+        let ib = i % r;
         let forced = !exact && misses >= r && recomputed;
         if misses >= r && (exact || !recomputed) {
             // A full turn without a flagged ear: refresh every flag once
@@ -909,12 +973,12 @@ pub(crate) fn clip(
             for (k, e) in ear.iter_mut().enumerate() {
                 *e = is_ear(&ring, k, &mut steps, &mut stop);
             }
-            if exact && ear.iter().all(|&e| e == Ear::No) {
+            if exact && !ear.contains(&true) {
                 return (steps, false);
             }
             continue;
         }
-        if ear[ib] != Ear::No || forced {
+        if ear[ib] || forced {
             let (ia, ic) = ((ib + r - 1) % r, (ib + 1) % r);
             out.push([ring[ia], ring[ib], ring[ic]]);
             ring.remove(ib);

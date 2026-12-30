@@ -263,17 +263,22 @@ For game code written against rc.1, the short upgrade guide is
 - `look_frames_glb`: corners at a vertex that the builder has to copy, as on
   a closed pillow of two quads, had the UV (0, 0). They keep their own.
 - **A face with corners in line could get a reversed triangle** (an L-shaped
-  floor plan, a quad with a corner on one of its sides): a diagonal passed
-  through a corner and rounding hid it. It showed as a flipped or doubled
-  piece, and `boolean` left holes without a word. A flat face whose
-  outline does not cross itself is now split without one, also if it touches
-  itself (two parts that meet at a corner), in what is
-  drawn and exported, by every command that works on triangles and by
-  `triangulate`; faces that were split right are split the same. Exceptions:
-  quads that are bent, or that lie so far from the origin that rounding bends
-  them, `beauty` on bent faces, polygons that take more work to split than the limit
-  allows, and quads that `triangulate` cuts by a `fixed` or a `shortest` or
-  `longest` diagonal as told.
+  floor plan, a quad with a corner on one of its sides), and so did most faces
+  whose outline touches itself (two parts that meet at a corner): a diagonal
+  passed through a corner, or outside the face. It showed as a flipped or
+  doubled piece, and `boolean` left holes without a word. A flat face whose
+  outline does not cross itself is now split without one, in what is drawn and
+  exported, by every command that works on triangles and by `triangulate`;
+  faces that were split right are split the same. An outline that touches
+  itself needs some triangles without area, which `query` with `validate`
+  counts as `zero_area_faces` once they are faces, and which can still leave holes in
+  a `boolean`. Exceptions: quads that are bent, or that lie so far from the
+  origin that rounding bends them, `beauty` on bent faces, polygons that take
+  more work to split than the limit allows (outlines that touch themselves:
+  a few of those with more than 128 corners, all with more than 1024, and with
+  `triangulate`, which allows less, about 1 in 200 of the small ones measured),
+  and quads that `triangulate` cuts by a `fixed` or a `shortest` or `longest`
+  diagonal as told.
   Session files that 0.7.1 and older saved open with the meshes they held
   (`Session::set_replay_070`). Only the evaluated and exported model can differ
   from 0.7.1, and only where such a face is still there or is read by a modifier

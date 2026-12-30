@@ -228,7 +228,8 @@ impl Mesh {
     /// that plane, one can be left in a quad that is bent, or bent by the
     /// rounding of its corners very far from the origin (it is judged along
     /// its normal), and in a polygon that is so hard to split that it takes
-    /// more than 16 looks at a corner per pair of its corners.
+    /// more than 16 looks at a corner per pair of its corners, or that touches
+    /// itself and has more than 1024 corners.
     #[inline]
     pub fn triangulate(&self) -> Vec<[HalfEdgeId; 3]> {
         self.triangulate_at(&self.pos)
@@ -359,11 +360,12 @@ impl Mesh {
 
     /// A warning if there are faces that no triangles cover without one lying
     /// reversed over the others, by more than rounding makes: seen from the
-    /// front their outline crosses itself.
+    /// front their outline crosses itself, or touches itself and is too large
+    /// to be split right.
     #[cfg(feature = "command")]
     pub fn crossed_outlines(&self) -> Option<String> {
         let (mut tris, mut scratch, mut parts) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut bad, mut first) = (0, 0);
+        let (mut bad, mut first, mut most_corners) = (0, 0, 0);
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         for f in self.faces() {
             tris.clear();
@@ -405,10 +407,17 @@ impl Mesh {
                     first = f.raw();
                 }
                 bad += 1;
+                most_corners = most_corners.max(tris.len() + 2);
             }
         }
+        // (Up to 64 corners every split is tried: m³/6 is less than 16 m².)
+        let large = if most_corners > 64 {
+            " (or touches itself and has too many corners to split it right)"
+        } else {
+            ""
+        };
         (bad > 0).then(|| {
-            format!("{bad} faces have an outline that crosses itself, or are bent so far that they fold (the first: {first}): they cannot be split into triangles without overlap, and booleans may leave holes there")
+            format!("{bad} faces have an outline that crosses itself{large}, or are bent so far that they fold (the first: {first}): they cannot be split into triangles without overlap, and booleans may leave holes there")
         })
     }
 
@@ -595,9 +604,9 @@ impl Mesh {
         !out.iter().any(reversed) || self.split_again(f, out, &at, spend)
     }
 
-    /// Replaces the triangles of face `f`, one of which is reversed, by some
-    /// that are not: not by the old [`Rule`], nor if
-    /// there are none (the outline crosses itself). False once `spend`, told
+    /// Replaces the triangles of face `f`, one of which is reversed, by as many
+    /// of which none is: not by the old [`Rule`], nor if none are found (the
+    /// outline crosses itself, or is too much work). False once `spend`, told
     /// how many vertices were looked at since the last call, is.
     #[cold]
     #[inline(never)]
@@ -621,7 +630,7 @@ impl Mesh {
             told = steps;
             paid && steps < most
         };
-        let (steps, done) = crate::ops::triangulate::clip(&p, Some(&mut go), &mut tris);
+        let (steps, done) = crate::ops::triangulate::split_exact(&p, &mut go, &mut tris);
         paid = paid && spend((steps - told) as usize);
         if done {
             for (o, t) in out.iter_mut().zip(tris) {
