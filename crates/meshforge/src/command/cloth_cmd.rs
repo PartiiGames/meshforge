@@ -882,6 +882,7 @@ impl Session {
             ));
         }
         let mut opts = opts;
+        opts.any_self_pairs = self.as_070();
         // Shape matching over the whole cloth: given, or the stiff preset's.
         let whole_shape = a.shape_stiffness.or_else(|| Self::cloth_preset(&a).ok().flatten().and_then(|p| p.shape_stiffness()));
         if let Some(s) = whole_shape.filter(|&s| s > 0.0) {

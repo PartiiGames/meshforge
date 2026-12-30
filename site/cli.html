@@ -269,7 +269,8 @@ props that look different since 0.8.0 (<code>staircase</code>, <code>bridge</cod
 <code>sword</code>, <code>axe</code>, <code>rock</code>, <code>lantern</code>) keep their look of 0.7.0 there, with its faces and
 materials; one you add to such a file is today's. <code>flip_normals</code> and
 <code>recalculate_normals</code> there keep a seam or sharp edge that a turned part cuts in
-two on one of its halves at most, as they did up to 0.7.1. A session
+two on one of its halves at most, as they did up to 0.7.1, and
+<code>cloth_simulate</code> has no limit on the parts of a cloth that lie in each other. A session
 you go on with keeps each command's own rules.</p>
 <p>A file without <code>log_070</code> is format 1, and all its commands count as 0.7.x's or
 older. The other way round is not promised: an older meshforge may not open a

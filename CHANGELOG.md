@@ -66,7 +66,8 @@ For game code written against rc.1, the short upgrade guide is
   `ClothSim`) ends with an error that says so once more than 16,777,216 pairs of
   a vertex and a triangle are near each other: parts of the cloth lie in each
   other. Until now it took memory until the system stopped it. Ordinary cloth
-  stays far below; no pair is left out to stay below it.
+  stays far below; no pair is left out to stay below it. Session files that 0.7.1
+  and older saved have no such limit (`Session::set_replay_070`).
 - **`check_contacts` lists at most 100 failures.** With `require`, a scene
   of many objects in each other got a reply that grew with the square of their
   number (71 MB for 1,000). `failures` now holds the first 100 in the same

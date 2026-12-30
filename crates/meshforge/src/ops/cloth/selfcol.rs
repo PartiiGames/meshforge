@@ -183,7 +183,9 @@ pub(super) struct SelfCollision {
     /// Most candidates a vertex keeps (the nearest): [`REST_CAND_CAP`]
     /// with the rest exclusion, unbounded with the rings.
     cand_cap: usize,
-    /// There were more than [`MAX_CANDIDATES`]: nothing is held apart any
+    /// Most candidates in all: [`MAX_CANDIDATES`], or no limit.
+    pub(super) most: usize,
+    /// There were more than `most`: nothing is held apart any
     /// more, and the frame ends with an error.
     pub(super) too_many: bool,
     /// The cloth's edges (each once, lower slot first).
@@ -276,6 +278,7 @@ impl SelfCollision {
             cand_start: Vec::new(),
             cand: Vec::new(),
             cand_cap,
+            most: MAX_CANDIDATES,
             too_many: false,
             edges,
             shell,
@@ -640,6 +643,7 @@ impl SelfCollision {
         }
         let this = &*self;
         let n = x.len();
+        let most = self.most;
         let find2 = find;
         // Candidates found by all groups so far.
         let all = AtomicUsize::new(0);
@@ -650,7 +654,7 @@ impl SelfCollision {
         // candidates, and the candidates (triangle, side) in that order.
         type Found = (Vec<(u32, u32)>, Vec<(u32, f32)>);
         let run = |&(g0, g1): &(u32, u32)| -> Found {
-            if all.load(Relaxed) > MAX_CANDIDATES {
+            if all.load(Relaxed) > most {
                 return Default::default();
             }
             let c0 = vs[g0 as usize].1;
@@ -799,7 +803,7 @@ impl SelfCollision {
                         cur.sort_unstable_by_key(|a| a.0);
                     }
                     if !cur.is_empty() {
-                        if all.fetch_add(cur.len(), Relaxed) + cur.len() > MAX_CANDIDATES {
+                        if all.fetch_add(cur.len(), Relaxed) + cur.len() > most {
                             return Default::default();
                         }
                         counts.push((k, cur.len() as u32));
@@ -818,7 +822,7 @@ impl SelfCollision {
         #[cfg(not(feature = "rayon"))]
         let per: Vec<Found> = groups.iter().map(run).collect();
         self.cand_start.resize(free.len() + 1, 0);
-        if all.load(Relaxed) > MAX_CANDIDATES {
+        if all.load(Relaxed) > most {
             self.too_many = true;
             return;
         }

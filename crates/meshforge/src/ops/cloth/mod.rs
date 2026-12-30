@@ -249,6 +249,9 @@ pub struct ClothOptions {
     /// [`ClothTarget`]). [`ClothReport::target_distance`] says how close
     /// it came. CPU only.
     pub target: Option<ClothTarget>,
+    /// No limit on self-collision's near pairs, as up to 0.7.1: for the
+    /// commands of older session files.
+    pub(crate) any_self_pairs: bool,
 }
 
 /// Which vertex-triangle pairs self-collision leaves out
@@ -317,6 +320,7 @@ impl Default for ClothOptions {
             chebyshev_rho: 0.0,
             bend_links: 0.0,
             target: None,
+            any_self_pairs: false,
         }
     }
 }
@@ -1383,7 +1387,11 @@ impl ClothSim {
                 SelfExclusion::Rings => selfcol::Exclusion::Rings,
                 SelfExclusion::Rest => selfcol::Exclusion::Rest(&rest_lens),
             };
-            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge, exclusion)
+            let mut c = selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge, exclusion);
+            if let Some(c) = c.as_mut().filter(|_| opts.any_self_pairs) {
+                c.most = usize::MAX;
+            }
+            c
         } else {
             None
         };

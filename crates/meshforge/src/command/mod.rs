@@ -1098,10 +1098,13 @@ impl Session {
     /// * `asset` builds the staircase, bridge, potion bottle, sword, axe, rock
     ///   and lantern of 0.7.0 (the other kinds have not changed);
     /// * `recalculate_normals` and `flip_normals` keep a seam or sharp edge
-    ///   that comes to lie on two borders on one of them at most.
+    ///   that comes to lie on two borders on one of them at most;
+    /// * `cloth_simulate` with `self_collision` takes any number of near pairs,
+    ///   and the memory for them.
     ///
-    /// 0.6.0 had only the second and the last: its import was flat, and every node with a
-    /// mesh kept its name. With both on, 0.6.0's rules hold.
+    /// Of the two for imports 0.6.0 had only the second: its import was flat,
+    /// and every node with a mesh kept its name. With both on, 0.6.0's rules
+    /// hold.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_070(&mut self, on: bool) {
         self.replay_070 = on;

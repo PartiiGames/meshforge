@@ -1,7 +1,7 @@
 //! The same promise as in `sessions_060.rs` for the files meshforge 0.7.0
 //! saved: `data/sessions-0.7.0` (`make.py` there makes them) covers what
 //! 0.7.0 added or changed, and files of 0.6.0 that it went on with.
-//! `data/sessions-0.7.1` has one that 0.7.1 saved, whose rules are the same.
+//! `data/sessions-0.7.1` has two that 0.7.1 saved, whose rules are the same.
 
 mod session_files;
 
@@ -29,13 +29,36 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
     assert!(bad.is_empty(), "{bad}");
 }
 
-/// Seams and sharp edges on a part that was turned, and turned back.
+/// Seams and sharp edges on a part that was turned, and turned back; and a
+/// cloth that is refused today.
 #[test]
 fn sessions_of_071_open_and_are_what_they_were() {
-    let bad = open_all("0.7.1", expected("0.7.1", 1));
+    let bad = open_all("0.7.1", expected("0.7.1", 2));
     assert!(bad.is_empty(), "{bad}");
-    let bad = open_all_again("0.7.1", expected("0.7.1", 1), |log_060, _| log_060.clone());
+    let bad = open_all_again("0.7.1", expected("0.7.1", 2), |log_060, _| log_060.clone());
     assert!(bad.is_empty(), "{bad}");
+}
+
+/// A new command has the limit on parts that lie in each other, also in a
+/// file whose old command had none, and changes nothing.
+#[test]
+fn a_heap_of_cloth_is_refused_from_this_version_on() {
+    let d = tmpdir("heap");
+    let f = "cloth_heap.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let old: Value = serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap();
+    let last = old["log"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["op"], "cloth_simulate");
+    let e = run_with(
+        &d,
+        &["apply", "-", "--session", f],
+        &json!([last]).to_string(),
+    );
+    let e = e.unwrap_err();
+    assert!(e.contains("parts of the cloth lie in each other"), "{e}");
+    let now: Value = serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap();
+    assert_eq!(now["log"], old["log"]);
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Up to 0.7.1 turning a part and turning it back lost the marks on its

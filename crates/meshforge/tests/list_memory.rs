@@ -99,7 +99,10 @@ fn grows_with_the_objects(
 /// Nearly all pairs cross; the nearest neighbours count as touching.
 fn crossing(n: usize, count: &Value) {
     let (count, pairs) = (count.as_u64().unwrap() as usize, n * (n - 1) / 2);
-    assert!(count <= pairs && count > pairs * 9 / 10, "{count} of {pairs}");
+    assert!(
+        count <= pairs && count > pairs * 9 / 10,
+        "{count} of {pairs}"
+    );
 }
 
 fn contacts() {
