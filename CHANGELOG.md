@@ -64,8 +64,8 @@ For game code written against rc.1, the short upgrade guide is
 
 - **A smaller program**: the command reference that `meshforge ops` prints from
   is packed inside it and unpacked only when it is asked for: 217,296 bytes
-  less (Linux x86-64), and the limit of the release check is as much lower
-  (19,182,704). What `ops` prints is unchanged.
+  less (Linux x86-64). The limit of the release check is now 19,200,000. What
+  `ops` prints is unchanged.
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
   cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
   with their own proportions; all three have a new coat with clean borders.
