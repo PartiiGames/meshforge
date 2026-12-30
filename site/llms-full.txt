@@ -7304,10 +7304,14 @@ through vertices, run along edges, turn inside faces and cross itself
 It is never less than four rounding steps of the mesh's coordinates, about
 0.00005 at 100 from the origin and 0.015 at 30,000; what counts is where the
 vertices are in the scene, which moving the object changes.
-Without `through`, each straight piece of the line within a face is cut
-whole or not at all, by whether its middle is hidden: a cut does not stop
-where something in front begins. The faces inside are selected the same
-way, by one point in each. Subdivide first where that is too coarse.
+Without `through`, each piece of the line within a face is cut whole or not
+at all: a cut does not stop where something in front begins. Of an open line
+a piece is each straight stretch, and its middle must be in sight. Of a
+closed line, or a cutter's outline, a piece runs from the face's outline (or
+where the line crosses itself) to the next such place, bends included, and
+is cut if at least half its length is in sight, each straight stretch of it
+judged by its middle. The faces inside are selected if one point in each is
+in sight. Subdivide first where that is too coarse.
 An end inside a face is trimmed back to the last crossing; with
 `"ends":"extend"` it is carried straight on to the face's outline, and
 with `"join"` it stays where it is, joined to the outline by a helper edge.
@@ -7351,7 +7355,7 @@ to a few seconds, and counted, so the same cut is refused everywhere), `directio
 (since 0.8.0) Cuts an object along another object's outline seen along `direction`,
 like Blender's Knife Project: an open cutter's border edges, a closed
 one's silhouette. `through` cuts every layer instead of only the visible
-one (piece by piece, as in `knife`). The faces inside the outline are selected (ready to extrude, tag or
+one (piece by piece, each if at least half its length is in sight, as in `knife`). The faces inside the outline are selected (ready to extrude, tag or
 delete) and the cutter stays.
 
 ```json

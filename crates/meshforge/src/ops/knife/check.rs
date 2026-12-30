@@ -240,6 +240,14 @@ pub struct Seen {
     /// looked at all along; not looked at, as they run along an edge more
     /// than once; and as they do so inside a face.
     pub parted: [usize; 3],
+    /// Edges of closed lines over the surface held against each step of the
+    /// line cut by itself, and edges of lines in a plane or along a direction
+    /// against the one piece drawn there.
+    pub counted: usize,
+    pub beside: usize,
+    /// Parts not asked for their side: in which cut, and why (by the place
+    /// in `asked`).
+    pub unasked: Vec<(usize, FaceId, usize)>,
     /// Cuts whose edges along the line were held against what was drawn.
     pub strayed: usize,
     /// Places on drawn lines found cut.
@@ -297,6 +305,8 @@ impl Seen {
             *n += o;
         }
         self.sighted += o.sighted;
+        self.counted += o.counted;
+        self.beside += o.beside;
         for (n, o) in self.parted.iter_mut().zip(o.parted) {
             *n += o;
         }
@@ -533,7 +543,7 @@ pub fn run_only(
         } else {
             if r.doubled == 0 {
                 let ends = [pts[0], pts[n - 1]].map(|p| p.map(|x| x as f64));
-                joined(&before, &m, &r.cut_edges, ends, thr, &what);
+                joined(&before, &m, &r.cut_edges, ends, &over, thr, &what);
                 seen.joined += 1;
             }
             if flat {
@@ -545,6 +555,8 @@ pub fn run_only(
                 let on: Vec<Point3> = pts.iter().map(on).collect();
                 let drawn = Drawn::new([0.0, 0.0, -1.0], &on, back, None);
                 if ends != KnifeEnds::Extend || back {
+                    let folded: Vec<usize> = (0..wrong.len()).filter(|&f| wrong[f]).collect();
+                    let what = format!("{what} (reversed triangles in {folded:?})");
                     strays(&m, &r.cut_edges, &drawn, thr, &what);
                     seen.strayed += 1;
                 }
@@ -558,11 +570,34 @@ pub fn run_only(
                     );
                     // (Either side can be the inside, but the smaller is.)
                     let area = |f: FaceId| dot(newell(&face(&m, f)), newell(&face(&m, f))).sqrt();
+                    seen.beside += beside(
+                        &before,
+                        &m,
+                        &r.cut_edges,
+                        &drawn,
+                        &r.inside,
+                        thr,
+                        &wrong,
+                        &what,
+                    );
                     let own: f64 = r.inside.iter().map(|&f| area(f)).sum();
                     let all: f64 = m.faces().map(area).sum();
                     assert!(own <= 0.501 * all, "{what}: inside is the larger side");
                 }
             }
+        }
+        if kind > 0 && shut && o.through {
+            let drawn = Drawn::new(direction, &pts, back, cutter.as_ref());
+            seen.beside += beside(
+                &before,
+                &m,
+                &r.cut_edges,
+                &drawn,
+                &r.inside,
+                thr,
+                &wrong,
+                &what,
+            );
         }
         if shut && (kind == 0 || o.through) {
             bounded(&m, &r.cut_edges, &r.inside, &what);
@@ -573,6 +608,9 @@ pub fn run_only(
                 _ => 2,
             };
             seen.parted[why] += 1;
+            if why > 0 && !flat {
+                seen.counted += counted(&before, &m, &r, &pts, threshold, thr, &what);
+            }
         }
         // A closed line right through a mesh ends nowhere but at an open
         // border, and one over the surface nowhere at all.
@@ -712,6 +750,12 @@ fn odd(sides: &[[P2; 2]], q: P2) -> bool {
     cross.count() % 2 == 1
 }
 
+/// How far along the segment the point nearest to `p` is, 0 to 1.
+fn nearest(p: P3, [a, b]: [P3; 2]) -> f64 {
+    let d = sub(b, a);
+    (dot(d, sub(p, a)) / dot(d, d).max(1e-300)).clamp(0.0, 1.0)
+}
+
 /// Every edge along the line lies on what was drawn, as the viewer sees it.
 fn strays(after: &Mesh, along: &[EdgeId], drawn: &Drawn, thr: f64, what: &str) {
     for e in along {
@@ -722,8 +766,12 @@ fn strays(after: &Mesh, along: &[EdgeId], drawn: &Drawn, thr: f64, what: &str) {
             let off = drawn.off(q);
             assert!(
                 off <= drawn.far * thr,
-                "{what}: {e:?} strays from the line by {off}, {} snapping distances",
-                off / thr
+                "{what}: {e:?} strays from the line by {off}, {} snapping distances, from {:?} to {:?}, in faces {:?} of {:?}",
+                off / thr,
+                after.position(after.from_vertex(h[0])),
+                after.position(after.from_vertex(h[1])),
+                h.map(|h| after.face(h).map(|f| face(after, f))),
+                h.map(|h| after.face(h).map(|f| after.attr(AttrDomain::Face, "part_of").unwrap().as_i32().unwrap()[f.index()]))
             );
         }
     }
@@ -810,9 +858,145 @@ fn off([a, b]: [P2; 2], q: P2) -> f64 {
     (e[0] - t * d[0]).hypot(e[1] - t * d[1])
 }
 
+/// How far `p` is from the segment `a`-`b`.
+pub fn from_edge(p: P3, [a, b]: [P3; 2]) -> f64 {
+    let (d, e, t) = (sub(b, a), sub(p, a), nearest(p, [a, b]));
+    let x: P3 = std::array::from_fn(|k| e[k] - t * d[k]);
+    dot(x, x).sqrt()
+}
+
+/// Where the edges are, end to end.
+pub fn places(m: &Mesh, es: &[EdgeId]) -> Vec<[P3; 2]> {
+    let at = |h| m.position(m.from_vertex(h)).map(|x| x as f64);
+    es.iter()
+        .map(|e| [at(e.halfedge(0)), at(e.halfedge(1))])
+        .collect()
+}
+
+/// How far at most the edges `a` are from the edges `b`, at five places each.
+#[allow(dead_code)]
+pub fn away_from(a: &[[P3; 2]], b: &[[P3; 2]]) -> f64 {
+    let place = |[p, q]: [P3; 2], t: f64| std::array::from_fn(|k| p[k] + t * (q[k] - p[k]));
+    let from = |p| (b.iter()).fold(f64::INFINITY, |m: f64, &e| m.min(from_edge(p, e)));
+    (a.iter())
+        .flat_map(|&e| [0.1, 0.3, 0.5, 0.7, 0.9].map(|t| from(place(e, t))))
+        .fold(0.0, f64::max)
+}
+
+/// The two sides of an edge of a closed line over the surface: different ones
+/// if the line runs there an odd number of times. How often it does is known
+/// from cutting every step of it, point to point, by itself. Not asked where
+/// a step is neither along the edge nor well away from it. Returns how many
+/// edges were.
+fn counted(
+    before: &Mesh,
+    after: &Mesh,
+    r: &KnifeResult,
+    pts: &[Point3],
+    threshold: Option<f32>,
+    thr: f64,
+    what: &str,
+) -> usize {
+    if r.inside.is_empty() {
+        return 0;
+    }
+    let mut steps = Vec::new();
+    for i in 0..pts.len() {
+        let two = [pts[i], pts[(i + 1) % pts.len()]];
+        let o = KnifeOptions {
+            closed: false,
+            ends: KnifeEnds::Join,
+            threshold,
+        };
+        let mut m = before.clone();
+        match knife_surface(&mut m, &two, &o) {
+            Ok(r) if r.doubled == 0 => steps.push(places(&m, &r.cut_edges)),
+            _ => return 0,
+        }
+    }
+    let far = 5.72 * thr;
+    let is_in = |f: FaceId| r.inside.binary_search(&f).is_ok();
+    let mut n = 0;
+    for (e, [a, b]) in r.cut_edges.iter().zip(places(after, &r.cut_edges)) {
+        let two = [0, 1].map(|k| after.face(e.halfedge(k)));
+        let [Some(f), Some(g)] = two else { continue };
+        let mid = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
+        let off = steps
+            .iter()
+            .map(|s| (s.iter()).fold(f64::INFINITY, |m: f64, &e| m.min(from_edge(mid, e))));
+        let off: Vec<f64> = off.collect();
+        if off.iter().any(|&d| d > far && d <= 3.0 * far) {
+            continue;
+        }
+        let odd = off.iter().filter(|&&d| d <= far).count() % 2 == 1;
+        n += 1;
+        assert!(
+            (is_in(f) != is_in(g)) == odd,
+            "{what}: {f:?} and {g:?} are on the wrong sides of {e:?}, where the line runs, an odd number of times: {odd}"
+        );
+    }
+    n
+}
+
+/// Where one piece of the line alone was drawn, the two parts of a face at it
+/// are on different sides. Returns at how many edges.
+#[allow(clippy::too_many_arguments)]
+fn beside(
+    before: &Mesh,
+    after: &Mesh,
+    along: &[EdgeId],
+    drawn: &Drawn,
+    inside: &[FaceId],
+    thr: f64,
+    wrong: &[bool],
+    what: &str,
+) -> usize {
+    let of = after.attr(AttrDomain::Face, "part_of").unwrap();
+    let of = of.as_i32().unwrap();
+    let w = cross(drawn.u, drawn.v);
+    let is_in = |f: FaceId| inside.binary_search(&f).is_ok();
+    let mut n = 0;
+    for (e, [a, b]) in along.iter().zip(places(after, along)) {
+        let two = [0, 1].map(|k| after.face(e.halfedge(k)));
+        let [Some(f), Some(g)] = two else { continue };
+        let o = of[f.index()] as usize;
+        if f == g || of[g.index()] as usize != o || wrong[o] {
+            continue;
+        }
+        let old = face(before, FaceId::new(o as u32));
+        if dot(unit(newell(&old)), w).abs() < 0.05 || bent(&old) > thr {
+            continue;
+        }
+        let q = drawn.at(std::array::from_fn(|k| 0.5 * (a[k] + b[k])));
+        let near = drawn
+            .line
+            .iter()
+            .filter(|&&s| off(s, q) <= 2.0 * drawn.far * thr);
+        if near.count() != 1 {
+            continue;
+        }
+        n += 1;
+        assert!(
+            is_in(f) != is_in(g),
+            "{what}: {f:?} and {g:?} are on the same side of the one piece of the line at {e:?}"
+        );
+    }
+    n
+}
+
 /// A line over the surface has no gaps: what is cut hangs together, and
-/// starts and ends at (or in) the faces its first and last point are on.
-fn joined(before: &Mesh, after: &Mesh, along: &[EdgeId], ends: [P3; 2], thr: f64, what: &str) {
+/// starts and ends at (or in) the faces its first and last point are on, and
+/// stops nowhere else. If its ends are kept or carried on it gets to those
+/// points themselves.
+fn joined(
+    before: &Mesh,
+    after: &Mesh,
+    along: &[EdgeId],
+    ends: [P3; 2],
+    how: &KnifeOptions,
+    thr: f64,
+    what: &str,
+) {
     let mut up: Vec<usize> = (0..after.vertex_slots()).collect();
     fn top(up: &mut [usize], mut x: usize) -> usize {
         while up[x] != x {
@@ -839,6 +1023,7 @@ fn joined(before: &Mesh, after: &Mesh, along: &[EdgeId], ends: [P3; 2], thr: f64
             (before.face(t[0]).unwrap(), c)
         })
         .collect();
+    let mut goals = Vec::new();
     for p in ends {
         let far: Vec<f64> = tris.iter().map(|t| away(p, t.1)).collect();
         let least = far.iter().fold(f64::INFINITY, |a, &b| a.min(b));
@@ -852,6 +1037,27 @@ fn joined(before: &Mesh, after: &Mesh, along: &[EdgeId], ends: [P3; 2], thr: f64
             there,
             "{what}: the line does not get to {own:?}, where {p:?} is"
         );
+        if how.ends != KnifeEnds::Trim || how.closed {
+            // (Any place as near to it may be the one.)
+            let line = places(after, along);
+            let gets = line.iter().any(|&[a, b]| {
+                let t = nearest(p, [a, b]);
+                let q = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]));
+                let d = sub(p, q);
+                dot(d, d).sqrt() <= least + 7.72 * thr
+            });
+            assert!(gets, "{what}: the line does not get to {p:?}");
+        }
+        goals.extend(own);
+    }
+    if !how.closed {
+        let mut n = vec![0; after.vertex_slots()];
+        along.iter().flat_map(two).for_each(|v| n[v] += 1);
+        for v in (0..n.len()).filter(|&v| n[v] == 1) {
+            let q = after.position(VertId::new(v as u32)).map(|x| x as f64);
+            let ok = (tris.iter()).any(|t| goals.contains(&t.0) && away(q, t.1) <= 5.72 * thr);
+            assert!(ok, "{what}: the line stops at {q:?}");
+        }
     }
 }
 
@@ -1088,6 +1294,9 @@ fn sides(
                 _ => 0,
             };
             seen.asked[0][why] += 1;
+            if why > 0 {
+                seen.unasked.push((seen.cuts, f, why));
+            }
             seen.asked[1][why] += usize::from(near);
         }
     }
@@ -1422,7 +1631,7 @@ fn lies(p: P3, uv: P2, c: [P3; 3], w: [P2; 3], far: f64) -> bool {
         && s.iter().all(|&x| x >= -slack)
         && (0..2).all(|k| {
             let x: f64 = (0..3).map(|i| s[i] * w[i][k]).sum();
-            let top = w.iter().fold(1.0f64, |m, w| m.max(w[k].abs()));
+            let top = w.iter().fold(0.0f64, |m, w| m.max(w[k].abs()));
             (x - uv[k]).abs() <= 2.0 * slack * spread + 1e-5 * top
         })
 }

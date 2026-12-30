@@ -1687,7 +1687,8 @@ impl Parts {
         }
         let ring = |d: u32| net.twin[d as usize] == NONE;
         let on = |d: u32| net.line[d as usize];
-        for d in (0..net.from.len() as u32).filter(|&d| ring(d) && on(d)) {
+        let stays = |d: &u32| !net.dead[*d as usize];
+        for d in (0..net.from.len() as u32).filter(|&d| stays(&d) && ring(d) && on(d)) {
             let e = EdgeId(of[net.from[d as usize] as usize] >> 1);
             res.cut_edges.push(e);
             if net.run[d as usize].odd {
@@ -1746,6 +1747,9 @@ impl Parts {
                 let [p, q] = [x, y].map(|x| net.nodes[x as usize].p);
                 let p = vlerp(p, q, 0.5);
                 let of = fan.shares_at(mesh, p);
+                // (On the face, too, if that is bent.)
+                let on = of.0.map(|c| fan.corner(mesh, c));
+                let p = std::array::from_fn(|k| (0..3).map(|i| of.1[i] * on[i][k]).sum());
                 let kind = Kind::End;
                 let v = vertex(mesh, fan, &Node { kind, p, of });
                 res.new_vertices.push(VertId(v));

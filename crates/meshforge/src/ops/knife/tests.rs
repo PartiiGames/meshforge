@@ -1565,8 +1565,13 @@ fn spoil(
                 return None;
             }
             let (v, p) = some[k % some.len()];
+            // (Along the line, or nearly, it is not off it.)
+            let line = check::places(m, &r.cut_edges);
+            let off = line.iter().fold(f64::INFINITY, |x: f64, &e| {
+                x.min(check::from_edge(p.map(|x| x as f64), e))
+            });
             m.positions_mut()[v.index()] = p;
-            Some(false)
+            Some(off <= 7.72 * was.thr)
         }
         _ => unreachable!("{kind}"),
     }
@@ -1617,12 +1622,13 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     ["", "narrow: "][usize::from(narrow)]
                 )
             };
-            let mut at = None;
+            let (mut at, mut gap) = (None, None);
+            let mut part = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
                     let mut clean = Vec::new();
                     check::run_only(&data, Some(only), &mut |x, m, r| {
-                        clean.push((m.clone(), name(x, false), r.clone()))
+                        clean.push((m.clone(), name(x, false), r.clone(), x.thr))
                     });
                     cells::SPOIL.set(Some((first == 0, k)));
                     // (A cut that panics is the one not reached.)
@@ -1635,6 +1641,18 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                         same &= clean
                             .get(cut)
                             .is_some_and(|x| x.0 == *m && harm(&x.2) == harm(r));
+                        if !same && gap.is_none() {
+                            // How far the line is from where it was.
+                            let Some(x) = clean.get(cut) else { return };
+                            let two = [(&x.0, &x.2), (&*m, &*r)];
+                            let [a, b] = two.map(|(m, r)| check::places(m, &r.cut_edges));
+                            let by = check::away_from(&a, &b).max(check::away_from(&b, &a));
+                            gap = Some(by / x.3);
+                            at = Some(match by <= 7.72 * x.3 {
+                                true => format!("narrow: {}", x.1),
+                                false => x.1.clone(),
+                            });
+                        }
                         cut += 1;
                         if same {
                             at = clean.get(cut).map(|x| x.1.clone());
@@ -1646,16 +1664,32 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     cells::SPOIL.set(None);
                     return spoilt;
                 }
+                let mut cut = 0;
                 check::run_only(&data, Some(only), &mut |x, m, r| {
+                    cut += 1;
                     if at.is_none() {
+                        let had = r.inside.clone();
                         at = spoil(kind, k, x, m, r).map(|narrow| name(x, narrow));
+                        let new = r.inside.iter().find(|f| !had.contains(f));
+                        part =
+                            (had.iter().find(|f| !r.inside.contains(f)).or(new)).map(|&f| (cut, f));
                     }
                 })
             }));
             cells::SPOIL.set(None);
-            let why = match result {
+            let why = match &result {
                 Ok(x) => x.lost.first().cloned(),
+                Err(_) => Some(String::new()),
+            };
+            // A part all of it near the line has no side to ask for.
+            if let (Ok(x), Some(f)) = (&result, part) {
+                if x.unasked.contains(&(f.0, f.1, 3)) {
+                    at = at.map(|at| format!("narrow: {at}"));
+                }
+            }
+            let why = match result {
                 Err(e) => Some(said(e)),
+                Ok(_) => why,
             };
             let Some(at) = at else {
                 assert!(why.is_none(), "without a fault: {why:?}");
@@ -1672,7 +1706,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 *by.entry(text.join(" ")).or_default() += 1;
             } else {
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
-                writeln!(out, "MISSED {only:?} {kind} {at}: {hex}").unwrap();
+                writeln!(out, "MISSED {only:?} {kind} {at}: gap {gap:.1?} {hex}").unwrap();
                 missed += usize::from(!at.contains(':'));
                 never += usize::from(!at.contains(':') && at.contains("closed mesh"));
             }
@@ -1743,7 +1777,10 @@ fn hidden_pieces_leave_no_points() {
     m.validate().unwrap();
     assert_eq!(most, Some(m.num_faces() as u64));
     assert!(m.num_faces() > 17 && r.trimmed == 0, "{r:?}");
-    for &v in &r.new_vertices {
+    // (The roof is in sight itself.)
+    let floor = || (r.new_vertices.iter()).filter(|&&v| m.position(v)[2] == 0.0);
+    assert!(floor().count() > 0);
+    for &v in floor() {
         assert!(m.position(v)[0] <= 0.5, "{:?}", m.position(v));
     }
     let mut ways = vec![0; m.vertex_slots()];
