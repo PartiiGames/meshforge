@@ -222,8 +222,9 @@ impl Mesh {
     /// Triangles are passed through, quads are split along the diagonal that
     /// keeps both halves facing the face normal (shorter one if both do),
     /// larger polygons are ear-clipped in their best-fit plane. A flat face
-    /// whose outline does not cross or touch itself gets no reversed
-    /// triangle, also when corners lie in line (exact signs decide). Seen in
+    /// whose outline does not cross itself gets no reversed triangle, also
+    /// when corners lie in line or it touches itself (exact signs decide; a
+    /// touching one gets some triangles without area). Seen in
     /// that plane, one can be left in a quad that is bent, or bent by the
     /// rounding of its corners very far from the origin (it is judged along
     /// its normal), and in a polygon that is so hard to split that it takes
@@ -595,7 +596,7 @@ impl Mesh {
     }
 
     /// Replaces the triangles of face `f`, one of which is reversed, by some
-    /// that all have an area and are not: not by the old [`Rule`], nor if
+    /// that are not: not by the old [`Rule`], nor if
     /// there are none (the outline crosses itself). False once `spend`, told
     /// how many vertices were looked at since the last call, is.
     #[cold]

@@ -266,7 +266,8 @@ For game code written against rc.1, the short upgrade guide is
   floor plan, a quad with a corner on one of its sides): a diagonal passed
   through a corner and rounding hid it. It showed as a flipped or doubled
   piece, and `boolean` left holes without a word. A flat face whose
-  outline does not cross or touch itself is now split without one, in what is
+  outline does not cross itself is now split without one, also if it touches
+  itself (two parts that meet at a corner), in what is
   drawn and exported, by every command that works on triangles and by
   `triangulate`; faces that were split right are split the same. Exceptions:
   quads that are bent, or that lie so far from the origin that rounding bends

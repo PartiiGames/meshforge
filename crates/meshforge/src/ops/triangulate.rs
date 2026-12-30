@@ -20,8 +20,9 @@
 //! Every triangle keeps the face layers of its source face and the corner
 //! layers of the source corner at each vertex. Only original polygon edges
 //! keep their seam marks; new diagonals are never seams. A flat face whose
-//! outline does not cross or touch itself gets no reversed triangle, whichever
-//! way its corners line up. Not so: `Fixed`, `FixedAlternate` and the two
+//! outline does not cross itself gets no reversed triangle, whichever way its
+//! corners line up, also if it touches itself (then some have no area). Not
+//! so: `Fixed`, `FixedAlternate` and the two
 //! diagonal lengths, which cut a quad as they say; a quad that is bent, or bent
 //! by rounding far from the origin; `Beauty`'s flips on a bent face; and a
 //! polygon that would take more than [`triangulate_work`] to clip once more.
@@ -791,6 +792,15 @@ fn ear_clip_steps(p2: &[[f32; 2]], out: &mut Vec<[u32; 3]>) -> u64 {
     m as u64 + clip(p2, None, out).0
 }
 
+/// Whether a corner is an ear for [`clip`].
+#[derive(Clone, Copy, PartialEq)]
+enum Ear {
+    No,
+    Yes,
+    /// Two of its three corners are at one place.
+    Flat,
+}
+
 /// Clips the ears of `p2` (counter-clockwise) in the order of its corners.
 /// Returns the steps, and whether every triangle was an ear.
 ///
@@ -799,6 +809,13 @@ fn ear_clip_steps(p2: &[[f32; 2]], out: &mut Vec<[u32; 3]>) -> u64 {
 /// that neither crosses nor touches itself: a corner on a diagonal counts as
 /// inside the ear, so what is left is such an outline again. It also stops
 /// once `go`, told the steps so far before each test of a corner, says no.
+///
+/// An outline that touches itself needs triangles without area, and has ears
+/// that lie outside of it. So with exact signs an ear with two corners at one
+/// place counts, before all others (it takes off a tip or a doubled corner,
+/// so the area stays); and one does not count if the outline passes the
+/// place of its tip once more, with a side that leads into the ear or with
+/// both along the ear's own (the gap between two parts).
 pub(crate) fn clip(
     p2: &[[f32; 2]],
     mut go: Option<&mut dyn FnMut(u64) -> bool>,
@@ -815,14 +832,19 @@ pub(crate) fn clip(
             f64::from(cross2(a, b, c))
         }
     };
+    // Whether `p` and `q` lie the same way from `b`.
+    let along = |b: [f32; 2], p: [f32; 2], q: [f32; 2]| {
+        let d = |k: usize| (p[k] as f64 - b[k] as f64) * (q[k] as f64 - b[k] as f64);
+        side(b, p, q) == 0.0 && d(0) + d(1) > 0.0
+    };
     // Whether ring corner `ib` is an ear: it turns left and no other ring
     // corner lies in (or on) its triangle.
-    let mut is_ear = |ring: &[u32], ib: usize, steps: &mut u64, stop: &mut bool| -> bool {
+    let mut is_ear = |ring: &[u32], ib: usize, steps: &mut u64, stop: &mut bool| -> Ear {
         let r = ring.len();
         if let Some(go) = &mut go {
             *stop = *stop || !go(*steps);
             if *stop {
-                return false;
+                return Ear::No;
             }
         }
         let (ia, ic) = ((ib + r - 1) % r, (ib + 1) % r);
@@ -832,8 +854,11 @@ pub(crate) fn clip(
             p2[ring[ic] as usize],
         );
         *steps += 1;
+        if exact && (a == b || b == c || a == c) {
+            return Ear::Flat;
+        }
         if side(a, b, c) <= 0.0 {
-            return false;
+            return Ear::No;
         }
         for (k, &rk) in ring.iter().enumerate() {
             if k == ia || k == ib || k == ic {
@@ -841,17 +866,24 @@ pub(crate) fn clip(
             }
             *steps += 1;
             let q = p2[rk as usize];
+            if exact && q == b {
+                let [p, n] = [r - 1, 1].map(|d| p2[ring[(k + d) % r] as usize]);
+                let into = |w| side(b, c, w) > 0.0 && side(a, b, w) > 0.0;
+                if into(p) || into(n) || along(b, p, c) && along(b, n, a) {
+                    return Ear::No;
+                }
+            }
             if q == a || q == b || q == c {
                 continue;
             }
             if side(a, b, q) >= 0.0 && side(b, c, q) >= 0.0 && side(c, a, q) >= 0.0 {
-                return false;
+                return Ear::No;
             }
         }
-        true
+        Ear::Yes
     };
     let mut ring: Vec<u32> = (0..m as u32).collect();
-    let mut ear: Vec<bool> = (0..m)
+    let mut ear: Vec<Ear> = (0..m)
         .map(|k| is_ear(&ring, k, &mut steps, &mut stop))
         .collect();
     let mut i = 0usize;
@@ -862,7 +894,12 @@ pub(crate) fn clip(
             return (steps, false);
         }
         let r = ring.len();
-        let ib = i % r;
+        let flat = if exact {
+            ear.iter().position(|&e| e == Ear::Flat)
+        } else {
+            None
+        };
+        let ib = flat.unwrap_or(i % r);
         let forced = !exact && misses >= r && recomputed;
         if misses >= r && (exact || !recomputed) {
             // A full turn without a flagged ear: refresh every flag once
@@ -872,12 +909,12 @@ pub(crate) fn clip(
             for (k, e) in ear.iter_mut().enumerate() {
                 *e = is_ear(&ring, k, &mut steps, &mut stop);
             }
-            if exact && !ear.contains(&true) {
+            if exact && ear.iter().all(|&e| e == Ear::No) {
                 return (steps, false);
             }
             continue;
         }
-        if ear[ib] || forced {
+        if ear[ib] != Ear::No || forced {
             let (ia, ic) = ((ib + r - 1) % r, (ib + 1) % r);
             out.push([ring[ia], ring[ib], ring[ic]]);
             ring.remove(ib);
