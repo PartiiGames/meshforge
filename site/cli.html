@@ -121,6 +121,14 @@ with the API's own error fields (<code>field</code>, <code>reason</code>, <code>
 <tr><td>2</td><td>usage error: unknown flag, bad <code>--views</code>, wrong output extension, ...</td></tr>
 <tr><td>3</td><td><code>check</code> and <code>make</code> only: the model was read (or made and written), but failed a check. The result is on stdout.</td></tr>
 </tbody></table></div>
+<p>A call that is ended by a bug in meshforge replies in the same form (code
+<code>internal</code>), and so does, on Unix, one that is refused memory by the system
+(<code>ulimit -v</code>, a container that says no; code <code>too_much_work</code>) or aborted. Such
+a call may have written files by then, and the one it was writing may be
+incomplete; the hint says so. The session file is saved last and replaced in
+one step: with <code>--session</code> the reply has <code>session_saved</code>, and after <code>false</code> the
+file is what it was before the call. (A process that the system kills outright
+says nothing: a tool should treat an empty stdout as a failure too.)</p>
 <p>Every error says how to fix it. Examples:</p>
 <pre><code>error: face 99 does not exist; mesh 'box' has 6 faces (ids 0..5)
   fix: Run 'meshforge apply - --in box.glb' with {"op":"query","object":"box","include":["faces"]} on stdin to list faces, or select by direction instead of ids: {"op":"select","object":"box","select":{"faces_facing":[0,1,0]}}
