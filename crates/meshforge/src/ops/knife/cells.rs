@@ -874,6 +874,8 @@ impl Triangle {
             // Both on one side: along it.
             let (i, j) = (i.min(j), i.max(j));
             let side = (0..3).find_map(|s| match (i, j) {
+                // (From `rim` on they are inside.)
+                _ if j >= c[3] => None,
                 (i, j) if c[s] <= i && j <= c[s + 1] => Some((i, j)),
                 // (The last side ends at the first corner.)
                 (0, j) if s == 2 && c[2] <= j && j < c[3] => Some((j, c[3])),
