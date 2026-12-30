@@ -1303,16 +1303,16 @@ fn no_command_gets_a_live_stack_over_its_limit() {
     }
 }
 
-/// A stack that never was live is treated as it always was, also when an
-/// edit of its base took it over the limit.
+/// A stack that never was live gets no stage limit, also when the limit is
+/// lowered to less than it makes.
 #[test]
 fn stacks_without_live_stages_are_left_alone() {
     let mut s = Session::new();
-    s.set_max_faces(5000);
     for c in [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}),
         json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"smooth"}, copies(8)]}),
         json!({"op":"subdivide","object":"a","levels":1}),
+        json!({"op":"set_limits","max_faces":5000}),
         json!({"op":"remove_modifier","object":"a","index":0}),
         json!({"op":"undo"}),
         json!({"op":"redo"}),

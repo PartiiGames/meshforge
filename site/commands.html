@@ -246,7 +246,13 @@ anything. Over the session's <code>max_faces</code> (default 200000, see
 <code>set_limits</code>) it fails with <code>budget_exceeded</code> and changes nothing:
 <code>{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}</code>.
 Commands that do not add faces (transform, delete, merge, ...) never hit
-it. Imports are checked from the file header before decoding, and fail
+it. An object counts with its modifiers: an edit of its mesh that would take
+the whole stack over <code>max_faces</code> is refused too, before the stack is built
+(<code>subdivide</code> under an <code>array</code> of 300 multiplies all 300 copies). The <code>hint</code>
+names what helps, the best first: fewer copies, fewer levels, taking the
+modifier off, a higher limit. An object that is over already, because the
+limit was lowered, can still be moved, painted or made smaller, but not
+copied or made larger. Imports are checked from the file header before decoding, and fail
 with <code>budget_exceeded</code> (field <code>data</code>) too.</li>
 <li><strong>Session face budget.</strong> <code>max_total_faces</code> (default 1000000, at most
 67108864) caps the faces of all objects together, counting each object's
@@ -1920,7 +1926,8 @@ largest face count one object may reach through any command, and
 <code>max_total_faces</code> (1..=67108864, default 1000000): the most faces all
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current <code>total_faces</code>. Lowering a limit
-below what the session already holds succeeds with a warning; an <code>undo</code>,
+below what the session already holds succeeds with a warning, and undo, redo
+and restore still go back to it, whatever its size; only an <code>undo</code>,
 <code>redo</code> or <code>restore</code> that would then bring live <code>remesh</code>, <code>skin</code> or
 <code>decimate</code> stages back over it is refused until it is raised. Not recorded
 in undo history. The CLI's <code>--max-faces</code> and <code>--max-total-faces</code> set the

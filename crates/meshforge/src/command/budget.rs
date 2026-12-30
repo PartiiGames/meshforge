@@ -64,7 +64,8 @@
 //! [`Session::predict_faces`] (the CLI's `--dry-run` uses it).
 
 use super::types::{Command, CommandError, PrimitiveKind};
-use super::Session;
+use super::{Saved, Session, SessionObject};
+use crate::modifiers::{ModifierEntry, ModifierKind};
 use std::sync::Arc;
 use crate::{FaceId, Mesh, VertId};
 
@@ -127,6 +128,47 @@ impl Prediction {
         self.hint = h;
         self
     }
+}
+
+/// What to do about a modifier stack that got too large, best first.
+const LESS: &str = "use fewer array copies, then fewer levels or segments in its modifiers, or take them off with remove_modifier (apply_modifier keeps the faces but stops the next edits from multiplying them)";
+
+/// What an object was before a command, by what the command recorded.
+enum Before<'a> {
+    /// It was not there.
+    None,
+    Object(&'a SessionObject),
+    /// Its mesh is the same, its stack was this one.
+    Stack(&'a [ModifierEntry]),
+    Both(&'a SessionObject, &'a [ModifierEntry]),
+    /// Only its vertices moved, from here.
+    Places(&'a [crate::Point3]),
+}
+
+/// The objects of `tx` as they were: of each, what was recorded first.
+fn before(tx: &[Saved]) -> Vec<(&str, Before<'_>)> {
+    let mut was: Vec<(&str, Before)> = Vec::new();
+    let mut at = std::collections::HashMap::new();
+    for item in tx {
+        let (name, b) = match item {
+            Saved::Object { name, state, .. } => (name, state.as_deref().map_or(Before::None, Before::Object)),
+            Saved::Modifiers { name, entries } => (name, Before::Stack(entries)),
+            Saved::Positions { name, positions, .. } => (name, Before::Places(positions)),
+            _ => continue,
+        };
+        let k = *at.entry(name.as_str()).or_insert(was.len());
+        if k == was.len() {
+            was.push((name, b));
+        } else if let Before::Object(o) = b {
+            // (A mesh is recorded before it changes.)
+            match was[k].1 {
+                Before::Stack(st) => was[k].1 = Before::Both(o, st),
+                Before::Places(_) => was[k].1 = Before::Object(o),
+                _ => {}
+            }
+        }
+    }
+    was
 }
 
 /// Faces of a primitive, from its arguments (defaults as in dispatch).
@@ -1356,7 +1398,7 @@ impl Session {
         bound: &crate::modifiers::ModifierStack,
         find: &dyn Fn(&str) -> Option<usize>,
     ) -> Prediction {
-        let f = stack_faces(m, stack, &|with| self.operand_now(bound, with, find(with)));
+        let f = stack_faces(m, stack, self.as_070(), &|with| self.operand_now(bound, with, find(with)));
         Prediction::grow(m, f)
             .field("modifier")
             .hint("lower the modifier's segments/count/levels, or disable it")
@@ -1497,6 +1539,130 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Whether nothing but [`Session::check_bases`] holds `o`'s stack to
+    /// `max_faces`: it has no stage that reads an operand or makes its own
+    /// number of faces, so its stages have no limit.
+    fn is_unlimited(entries: &[ModifierEntry]) -> bool {
+        use ModifierKind as K;
+        !entries.is_empty()
+            && !entries.iter().any(|e| {
+                e.kind.operand_name().is_some()
+                    || matches!(e.kind, K::Remesh(_) | K::Decimate(_) | K::Skin(_))
+            })
+    }
+
+    /// Whether `o` has such a stack and it would give more than `max_faces`.
+    pub(super) fn is_over(&self, o: &super::SessionObject) -> bool {
+        let st = o.modifiers.entries();
+        !self.as_070()
+            && Self::is_unlimited(st)
+            && self.stack_prediction(&o.mesh, st, &o.modifiers).faces > self.max_faces()
+    }
+
+    /// Refuses the command that recorded `tx` if a modifier stack on a mesh it
+    /// changed, or made, now gives more than `max_faces` and more than it did
+    /// before. The size is worked out from the mesh as it is now, and no stack
+    /// is built. Stacks whose stages have a limit are left to that and to
+    /// [`Session::check_live`]. True if a stack grew and is within
+    /// `max_faces`: then [`Session::check_bases_total`] has to follow.
+    /// (Commands of 0.6.0 and 0.7.0 had no such check, and `restore` only
+    /// goes back to what was accepted once.)
+    pub(super) fn check_bases(&self, op: &str, tx: &[Saved]) -> Result<bool, CommandError> {
+        if self.as_070() || op == "restore" {
+            return Ok(false);
+        }
+        let was = before(tx);
+        // Many items: a map built once, not a scan for each.
+        let index = (was.len() > 8).then(|| self.name_index());
+        let mut grew = false;
+        for (name, b) in &was {
+            let i = match &index {
+                Some(m) => m.get(name).copied(),
+                None => self.objects.iter().position(|o| o.name == *name),
+            };
+            let Some(o) = i.map(|i| &self.objects[i]) else { continue };
+            let st = o.modifiers.entries();
+            if !Self::is_unlimited(st) || self.lost_live(o) {
+                continue;
+            }
+            let size = |m: &Mesh, st: &[ModifierEntry]| self.stack_prediction(m, st, &o.modifiers).faces;
+            // With a limit on its stages before, it was no larger than that:
+            // any size over its mesh's is new.
+            let old = |m: &Mesh, st: &[ModifierEntry]| match st.is_empty() || Self::is_unlimited(st) {
+                true => size(m, st),
+                false => m.num_faces() as u64,
+            };
+            let old = match b {
+                Before::None => 0,
+                Before::Object(b) => old(&b.mesh, b.modifiers.entries()),
+                Before::Both(b, st) => old(&b.mesh, st),
+                Before::Stack(st) => old(&o.mesh, st),
+                // Only a bevel by angle counts places.
+                Before::Places(p) if st.iter().any(|e| matches!(e.kind, ModifierKind::Bevel { .. })) => {
+                    let mut m = o.mesh.clone();
+                    if m.pos.len() == p.len() {
+                        m.pos.copy_from_slice(p);
+                    }
+                    old(&m, st)
+                }
+                Before::Places(_) => continue,
+            };
+            let now = size(&o.mesh, st);
+            if now > old && now > self.max_faces() {
+                return Err(CommandError::BudgetExceeded {
+                    op: op.into(),
+                    estimated_faces: now,
+                    limit: self.max_faces(),
+                    limit_kind: Some("object".into()),
+                    field: None,
+                    hint: format!("that is '{name}' with its modifiers ({} on the mesh itself): {LESS}", o.mesh.num_faces()),
+                });
+            }
+            grew |= now > old;
+        }
+        Ok(grew)
+    }
+
+    /// When a stack grew ([`Session::check_bases`]): refused if that took the
+    /// session over `max_total_faces`. After [`Session::check_live`], as the
+    /// total reads every live stack.
+    pub(super) fn check_bases_total(&self, op: &str, tx: &[Saved]) -> Result<(), CommandError> {
+        let (total, limit) = (self.total_faces(), self.max_total_faces());
+        if total <= limit {
+            return Ok(());
+        }
+        let grown = match &self.live {
+            Some(l) => total > l.total,
+            None => {
+                let (mut old, mut now) = (0u64, 0u64);
+                for (name, b) in before(tx) {
+                    let o = self.objects.iter().find(|o| o.name == name);
+                    let has = o.map_or(0, |o| self.object_total_faces(o));
+                    let had = match (b, o) {
+                        (Before::Object(b), _) => self.object_total_faces(b),
+                        (Before::Both(b, st), _) => self.stack_prediction(&b.mesh, st, &b.modifiers).faces,
+                        (Before::Stack(st), Some(o)) => self.stack_prediction(&o.mesh, st, &o.modifiers).faces,
+                        (Before::Places(_), _) => has,
+                        _ => 0,
+                    };
+                    (old, now) = (old.saturating_add(had), now.saturating_add(has));
+                }
+                now > old
+            }
+        };
+        if !grown {
+            return Ok(());
+        }
+        Err(CommandError::BudgetExceeded {
+            op: op.into(),
+            estimated_faces: total,
+            limit,
+            limit_kind: Some("total".into()),
+            field: None,
+            hint: format!("objects count with their modifiers: {LESS}, or delete_object what you no longer need"),
+        })
     }
 
     /// After a rebind grew the objects that use boolean operands by `grew`
@@ -1770,9 +1936,17 @@ pub(crate) fn predict_loop_cuts(m: &Mesh, reps: &[crate::EdgeId], cuts: u32) -> 
 /// only refuses commands early. A remesh stage is estimated on the base's
 /// surface, without what stages before it add to that: objects with one are
 /// counted by their real faces ([`Session::check_live`]).
+///
+/// Each stage is counted from the base's kind of face, but what subdivide,
+/// bevel and wireframe leave are quads, and those give more: 4 to a
+/// subdivide, where a triangle gives 3. `as_before`: without that, as up to
+/// 0.7.1, whose estimate got low by a third with each such stage on triangles
+/// and so had no bound. Operands are still accepted by it, so that a stage
+/// that read its operand goes on reading it.
 pub(super) fn stack_faces(
     m: &Mesh,
     stack: &[crate::modifiers::ModifierEntry],
+    as_before: bool,
     operand: &dyn Fn(&str) -> Option<(u64, u64)>,
 ) -> u64 {
     use crate::modifiers::{Modifier, ModifierKind};
@@ -1798,7 +1972,8 @@ pub(super) fn stack_faces(
     let mut surface = f;
     let mut cut_tris = 0u64;
     let mut tris_per_face: Option<f64> = None;
-    // Remesh and skin make quads, whatever the base's faces are.
+    // Remesh, skin, subdivide and others make quads, whatever the base's
+    // faces are.
     let mut quads = false;
     for e in stack
         .iter()
@@ -1861,9 +2036,21 @@ pub(super) fn stack_faces(
             }
             k => {
                 if let Some(p) = k.predict_faces(pm) {
-                    f = scale(f, p as u64);
-                    surface = scale(surface, p as u64);
-                    cut_tris = scale(cut_tris, p as u64);
+                    let mut p = p as u64;
+                    let edges = pm.num_edges() as u64;
+                    let by_edge = matches!(k, ModifierKind::Bevel { .. } | ModifierKind::Wireframe { .. });
+                    if !as_before {
+                        if let (ModifierKind::Subdivide { levels }, true) = (k, quads) {
+                            p = base.saturating_mul(4u64.saturating_pow(*levels));
+                        } else if by_edge && quads && 2 * base > edges {
+                            // Quads have two edges a face.
+                            p = p.saturating_mul(2 * base).div_ceil(edges.max(1));
+                        }
+                        quads |= matches!(k, ModifierKind::Subdivide { .. }) || by_edge && edges <= 2 * base;
+                    }
+                    f = scale(f, p);
+                    surface = scale(surface, p);
+                    cut_tris = scale(cut_tris, p);
                 }
             }
         }

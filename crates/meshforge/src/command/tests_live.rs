@@ -36,7 +36,8 @@ struct Rng {
     modifiers: Vec<usize>,
     commands: Vec<usize>,
     /// What it is about: 0 objects that read each other and a curve that
-    /// changes, 1 steps back and forth, else nothing in particular.
+    /// changes, 1 steps back and forth, 2 edits of meshes under modifiers,
+    /// else nothing in particular.
     about: usize,
     /// The objects there are.
     on: Vec<String>,
@@ -60,14 +61,15 @@ impl Rng {
         while r.modifiers.is_empty() {
             r.modifiers = (0..18).filter(|_| r.below(2) == 0).collect();
         }
-        r.about = r.below(3);
+        r.about = r.below(4);
         // Stacks and limits change in every sequence.
         let always: &[usize] = match r.about {
             0 => &[0, 4, 5, 18, 19, 20, 28, 29],
             1 => &[0, 4, 5, 16, 22, 23, 24, 25, 26, 27, 28, 29],
+            2 => &[0, 4, 5, 9, 16, 28, 42, 43],
             _ => &[0, 4, 5, 28],
         };
-        r.commands = (0..42)
+        r.commands = (0..44)
             .filter(|k| always.contains(k) || r.below(2) == 0)
             .collect();
         r
@@ -274,6 +276,8 @@ impl Rng {
             38 => json!({"op":"set_visibility","object":o,"hidden":self.below(2) == 0}),
             39 => json!({"op":"drop_checkpoint","name":self.of(&["cp", "cq"])}),
             40 => json!({"op":"select","object":o,"select":{"faces":[self.below(6)]}}),
+            42 => json!({"op":"extrude","object":o,"faces":[self.below(6)],"distance":0.1}),
+            43 => json!({"op":"triangulate","object":o}),
             _ => json!({"op":"set_material","object":o,"name":self.of(&["red", "blue"]),
                 "color":[self.of(&[0.2, 0.9]),0,0]}),
         }
@@ -597,7 +601,31 @@ fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<Strin
             ));
         }
     }
+    // Edits, new objects and new stacks; steps back and forth only go to
+    // what was accepted once.
+    let edit = !matches!(c["op"].as_str(), None | Some("undo" | "redo" | "restore" | "rename_object"));
+    let mut grew = false;
+    for o in s.objects.iter().filter(|_| refused.is_none() && edit) {
+        let had = before.get(&o.name).map_or(0, |x| x.1);
+        let (is_live, n, cage) = after[&o.name];
+        if o.modifiers.is_empty() || is_live || o.modifiers.has_operands() || n <= had {
+            continue;
+        }
+        grew = true;
+        if n > max && n > cage {
+            return Err((
+                "a mesh was edited to more than max_faces under its modifiers",
+                format!("'{}': {had}, now {n} faces, {cage} on the mesh", o.name),
+            ));
+        }
+    }
     let (total, limit) = (s.total_faces(), s.max_total_faces());
+    if grew && total > limit && total > was.total {
+        return Err((
+            "a mesh was edited to more than max_total_faces under its modifiers",
+            format!("{total} of {limit}"),
+        ));
+    }
     if total > limit && total > was.total && (lost || live(&after) > live(&before)) {
         return Err((
             "live stages went over max_total_faces",

@@ -57,7 +57,13 @@ through JSON commands. The same contract works natively
   `set_limits`) it fails with `budget_exceeded` and changes nothing:
   `{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}`.
   Commands that do not add faces (transform, delete, merge, ...) never hit
-  it. Imports are checked from the file header before decoding, and fail
+  it. An object counts with its modifiers: an edit of its mesh that would take
+  the whole stack over `max_faces` is refused too, before the stack is built
+  (`subdivide` under an `array` of 300 multiplies all 300 copies). The `hint`
+  names what helps, the best first: fewer copies, fewer levels, taking the
+  modifier off, a higher limit. An object that is over already, because the
+  limit was lowered, can still be moved, painted or made smaller, but not
+  copied or made larger. Imports are checked from the file header before decoding, and fail
   with `budget_exceeded` (field `data`) too.
 * **Session face budget.** `max_total_faces` (default 1000000, at most
   67108864) caps the faces of all objects together, counting each object's
@@ -2221,7 +2227,8 @@ largest face count one object may reach through any command, and
 `max_total_faces` (1..=67108864, default 1000000): the most faces all
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current `total_faces`. Lowering a limit
-below what the session already holds succeeds with a warning; an `undo`,
+below what the session already holds succeeds with a warning, and undo, redo
+and restore still go back to it, whatever its size; only an `undo`,
 `redo` or `restore` that would then bring live `remesh`, `skin` or
 `decimate` stages back over it is refused until it is raised. Not recorded
 in undo history. The CLI's `--max-faces` and `--max-total-faces` set the

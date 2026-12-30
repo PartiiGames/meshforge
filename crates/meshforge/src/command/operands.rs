@@ -495,7 +495,7 @@ impl Session {
     /// `host`'s predicted size with its current bindings (a refused or
     /// missing binding counts as pass-through).
     fn host_faces(host: &SessionObject) -> u64 {
-        super::budget::stack_faces(&host.mesh, host.modifiers.entries(), &|n| {
+        super::budget::stack_faces(&host.mesh, host.modifiers.entries(), true, &|n| {
             match host.modifiers.bound_operand(n) {
                 Some(Operand::Mesh(m)) => Some(face_tris(&m)),
                 _ => None,
@@ -545,7 +545,7 @@ impl Session {
     ) -> Result<(), u64> {
         let st = host.modifiers.entries();
         let earlier = |n: &str| accepted.iter().find(|(a, _)| *a == n).map(|(_, x)| *x);
-        let with = super::budget::stack_faces(&host.mesh, st, &|n| {
+        let with = super::budget::stack_faces(&host.mesh, st, true, &|n| {
             if n == name {
                 Some(ft)
             } else {
@@ -555,7 +555,7 @@ impl Session {
         if with <= limit {
             return Ok(());
         }
-        let without = super::budget::stack_faces(&host.mesh, st, &earlier);
+        let without = super::budget::stack_faces(&host.mesh, st, true, &earlier);
         if with > without {
             Err(with)
         } else {

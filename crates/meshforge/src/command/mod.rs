@@ -123,6 +123,8 @@ mod tests_hair_fur;
 #[cfg(test)]
 mod tests_edit_b;
 #[cfg(test)]
+mod tests_bases;
+#[cfg(test)]
 mod tests_live;
 #[cfg(test)]
 mod tests_remesh;
@@ -1160,9 +1162,13 @@ impl Session {
     /// * `recalculate_normals` and `flip_normals` keep a seam or sharp edge
     ///   that comes to lie on two borders on one of them at most;
     /// * a boolean modifier added again is measured against the limits by its
-    ///   operand as it was when the modifier was removed.
+    ///   operand as it was when the modifier was removed;
+    /// * an edit of a mesh is measured against the limits without the
+    ///   modifiers on it, also when they make it larger than `max_faces`;
+    /// * several `subdivide`, `bevel` or `wireframe` modifiers on triangles
+    ///   are taken for fewer faces than they make.
     ///
-    /// Of these only the second and the last two hold by 0.6.0's rules: its
+    /// Of these only the second and the last four hold by 0.6.0's rules: its
     /// import was flat, and every node with a mesh kept its name. With both
     /// on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]
@@ -1454,6 +1460,8 @@ impl Session {
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     self.settle_scene(&mut tx, &mut r, &lifted)?;
                     self.drop_keys(&mut tx, &mut r, remade);
+                    // Before anything reads the evaluated stacks.
+                    let stack_grew = self.check_bases(op, &tx)?;
                     if !left_out.is_empty() {
                         // Said once, and with the real reason.
                         r.warnings.retain(|w| {
@@ -1473,6 +1481,15 @@ impl Session {
                     r.warnings.extend(b.warnings);
                     // Before anything else reads every evaluated stack.
                     self.check_live(op, b.stop)?;
+                    if stack_grew {
+                        self.check_bases_total(op, &tx)?;
+                    }
+                    if let (None, Some(o)) = (&r.stats, r.object.as_ref().and_then(|n| self.object(n))) {
+                        // It was over the limit before, and still is.
+                        if self.is_over(o) {
+                            r.stats = Some(object_stats(o));
+                        }
+                    }
                     if self.live.is_some() && r.limits.is_some() {
                         r.limits = Some(self.limits());
                     }
@@ -2230,7 +2247,9 @@ impl Session {
             object: Some(o.name.clone()),
             counts: Some(object_counts(o)),
             selection: Some(o.selection.info()),
-            stats: Some(object_stats(o)),
+            // (Not of a stack that is too large to build: `check_bases`
+            // refuses the command, or asks for them.)
+            stats: (!self.is_over(o)).then(|| object_stats(o)),
             ..Default::default()
         }
     }
@@ -2536,7 +2555,14 @@ impl Session {
         ))
     }
 
-    fn modifier_result(&mut self, op: &str, idx: usize) -> CommandResult {
+    fn modifier_result(
+        &mut self,
+        tx: &[Saved],
+        op: &str,
+        idx: usize,
+    ) -> Result<CommandResult, CommandError> {
+        // (Binding evaluates it when another object reads it.)
+        self.check_bases(op, tx)?;
         // A new or changed boolean entry reads its operand now; objects
         // that use this one as an operand change with it.
         let users = self.bind_operands();
@@ -2565,7 +2591,7 @@ impl Session {
             }
         }
         res.modifiers = Some(info);
-        res
+        Ok(res)
     }
 
     /// Resolves `bevel`'s target to edges or vertices.
@@ -3610,7 +3636,7 @@ impl Session {
                     .modifiers
                     .entries_mut()
                     .insert(at, modifier);
-                let mut res = self.modifier_result(op, idx);
+                let mut res = self.modifier_result(tx, op, idx)?;
                 res.warnings.extend(self.visible_operand_tip(&bound));
                 Ok(res)
             }
@@ -3692,7 +3718,7 @@ impl Session {
                 if let Some(b) = enabled {
                     e.enabled = b;
                 }
-                let mut res = self.modifier_result(op, idx);
+                let mut res = self.modifier_result(tx, op, idx)?;
                 res.warnings.extend(self.visible_operand_tip(&bound));
                 Ok(res)
             }
@@ -3701,7 +3727,7 @@ impl Session {
                 self.check_modifier_index("index", idx, index)?;
                 self.save_modifiers(tx, idx);
                 self.obj_mut(idx).modifiers.entries_mut().remove(index);
-                Ok(self.modifier_result(op, idx))
+                self.modifier_result(tx, op, idx)
             }
             Command::MoveModifier { object, from, to } => {
                 let idx = self.require(&object)?;
@@ -3709,7 +3735,7 @@ impl Session {
                 self.check_modifier_index("to", idx, to)?;
                 self.save_modifiers(tx, idx);
                 self.obj_mut(idx).modifiers.move_entry(from, to);
-                Ok(self.modifier_result(op, idx))
+                self.modifier_result(tx, op, idx)
             }
             Command::SetModifiers { object, modifiers } => {
                 let idx = self.require(&object)?;
@@ -3747,7 +3773,7 @@ impl Session {
                 let bound = self.newly_bound(idx, &modifiers);
                 self.save_modifiers(tx, idx);
                 *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
-                let mut res = self.modifier_result(op, idx);
+                let mut res = self.modifier_result(tx, op, idx)?;
                 res.warnings.extend(self.visible_operand_tip(&bound));
                 Ok(res)
             }
@@ -3800,6 +3826,8 @@ impl Session {
                 // its stats evaluate the stack, so they would be evaluated
                 // a second time.
                 *o.modifiers.entries_mut() = stack.entries().to_vec();
+                // (The reply builds what is left of the stack.)
+                self.check_bases(op, tx)?;
                 let outcome = edit_ops::OpOutcome {
                     keep_normals: true,
                     ..Default::default()

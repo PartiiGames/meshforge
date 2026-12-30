@@ -3579,6 +3579,11 @@ mod tests {
                 json!([ball("a"), {"op":"subdivide","object":"a","levels":1}]),
             ),
             (
+                "budget_exceeded",
+                "",
+                json!([cube, {"op":"set_modifiers","object":"a","modifiers":[{"type":"array","count":300,"offset":[1,0,0]}]}, {"op":"subdivide","object":"a","levels":4}]),
+            ),
+            (
                 "face_not_found",
                 "",
                 json!([cube, {"op":"extrude","object":"a","faces":[99],"distance":1}]),

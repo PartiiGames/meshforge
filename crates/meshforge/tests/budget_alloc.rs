@@ -1,7 +1,8 @@
 //! The face budget is checked before allocating: a 4096 x 4096 UV sphere
 //! (16.7M faces, about 4 GB to build) must fail with `budget_exceeded`
 //! while allocating almost nothing. Measured with a counting global
-//! allocator, so this test lives in its own binary.
+//! allocator, so this test lives in its own binary. And an edit that is
+//! refused for the modifiers on its mesh must not build them.
 //!
 //! (The `unsafe` here is the test harness's allocator wrapper; the library
 //! itself is `#![forbid(unsafe_code)]`.)
@@ -34,8 +35,39 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// One test at a time: they count the same memory.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Peak memory of `cmd` on a sphere of 512 faces with these modifiers.
+fn subdivide_under(modifiers: &str, limit: u32) -> (usize, String) {
+    let mut s = Session::new();
+    let setup = format!(
+        r#"[{{"op":"set_limits","max_faces":{limit}}},{{"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}},{{"op":"set_modifiers","object":"a","modifiers":{modifiers}}}]"#
+    );
+    let out = s.apply_json(&setup);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let base = CUR.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let out = s.apply_json(r#"{"op":"subdivide","object":"a","levels":3}"#);
+    (PEAK.load(Ordering::Relaxed) - base, out)
+}
+
+/// 9.5 million faces, over a gigabyte when they were built.
+#[test]
+fn an_edit_under_a_large_array_is_refused_before_the_array_is_built() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (alone, out) = subdivide_under("[]", 200_000);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let (peak, out) = subdivide_under(r#"[{"type":"array","count":300,"offset":[2,0,0]}]"#, 200_000);
+    assert!(out.contains("\"budget_exceeded\""), "{out}");
+    assert!(out.contains("\"estimated_faces\":9523200"), "{out}");
+    eprintln!("peak {peak} bytes, {alone} for the mesh alone");
+    assert!(peak < alone + alone / 4, "{peak} bytes, {alone} for the mesh alone");
+}
+
 #[test]
 fn huge_sphere_is_refused_with_negligible_memory() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Session::new();
     let cmd = r#"{"op":"create_primitive","kind":"uv_sphere","segments":4096,"rings":4096}"#;
     let base = CUR.load(Ordering::Relaxed);

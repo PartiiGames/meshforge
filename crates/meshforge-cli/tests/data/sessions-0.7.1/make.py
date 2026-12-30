@@ -5,7 +5,8 @@
 
 As ../sessions-0.6.0/make.py, whose code it uses: seams and sharp edges that
 end up on two borders when a part of a mesh is turned, and what is left of
-them when it is turned back. tests/sessions_070.rs opens each file with the
+them when it is turned back; edits that took a modifier stack over
+`max_faces`. tests/sessions_070.rs opens each file with the
 current program and compares. Only our own generated shapes.
 """
 import importlib.util
@@ -39,6 +40,12 @@ CASES = {
                       cube("sharp", center=[8, 0, 0]), op("shade_smooth", object="sharp"), op("mark_sharp", object="sharp", edges=[[0, 4]])],
                      [turn(n) for n in ("seam", "both", "cut", "all", "sharp")], [back(n) for n in ("seam", "both", "all", "sharp")],
                      [op("uv_unwrap", object="all")]],
+    # Edited to more than max_faces under its modifiers, and two subdivides
+    # on triangles, which 0.7.1 took for 180 faces of 240: today both are refused.
+    "grown_stacks": [[op("set_limits", max_faces=200), op("create_primitive", kind="ico_sphere", name="b", subdivisions=1),
+                      op("set_modifiers", object="b", modifiers=[{"type": "subdivide", "levels": 1}] * 2)],
+                     [op("set_limits", max_faces=2000), old.ball("a"), op("set_modifiers", object="a", modifiers=[{"type": "array", "count": 8, "offset": [3, 0, 0]}])],
+                     [op("subdivide", object="a", levels=1)], [op("extrude", object="a", faces=[3], distance=0.1), op("undo")]],
 }
 
 if __name__ == "__main__":
