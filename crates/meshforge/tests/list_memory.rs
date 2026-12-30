@@ -115,6 +115,18 @@ fn contacts() {
     });
 }
 
+/// More pairs of faces than are listed to count them (about a million).
+fn self_intersections() {
+    let cmd = json!({"op":"query","object":"a","include":["validate"]});
+    grows_with_the_objects("query", [750, 1500], true, &cmd, |n, r| {
+        let v = &r["result"]["query"]["validate"];
+        assert!(
+            v["overlapping_parts"].as_u64().unwrap() as usize > n * n,
+            "{v}"
+        );
+    });
+}
+
 /// Self-collision of parts in each other is refused before their pairs fill
 /// the memory.
 fn cloth() {
@@ -141,5 +153,6 @@ fn cloth() {
 #[test]
 fn memory_follows_the_objects_not_their_pairs() {
     contacts();
+    self_intersections();
     cloth();
 }

@@ -136,6 +136,9 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `query` with `validate` (`ops::self_intersections`) counts crossing faces
+  without a list of all pairs once there are over a million: its memory then
+  follows the mesh. The numbers and examples are the same.
 - **Every command of the program ends with a reply.** Refused memory (on Unix:
   `ulimit -v`, a container that says no) and aborts ended `apply` and the others
   with an empty stdout, and a panic with exit 101. Now it is the usual JSON
