@@ -155,6 +155,8 @@ For game code written against rc.1, the short upgrade guide is
   Session files that 0.7.1 and older saved open as they were
   (`Session::set_replay_070`), though modifiers still on an object and exports
   follow the new rule.
+- `boolean` left holes where it cut a flat face that has a corner between two
+  others on one side (a bar with a point halfway along an edge); fixed.
 - `boolean` warns if its result has holes. `query` (`validate`) and
   `meshforge check` warn of faces whose outline crosses itself.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces

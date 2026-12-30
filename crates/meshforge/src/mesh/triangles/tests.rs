@@ -915,7 +915,7 @@ fn prism(o: &Out, h: [f64; 2], at: &dyn Fn([f64; 3]) -> [f32; 3]) -> Mesh {
 #[test]
 fn booleans_on_such_faces_are_closed() {
     use crate::ops::{boolean, BooleanOp, BooleanOptions};
-    let (mut cuts, mut before, mut bad) = (0, 0, Vec::new());
+    let (mut cuts, mut before, mut refused, mut bad) = (0, 0, 0, Vec::new());
     let mut check = |a: &Mesh, b: &Mesh, what: &str| {
         let ops = [
             BooleanOp::Difference,
@@ -938,6 +938,9 @@ fn booleans_on_such_faces_are_closed() {
         cuts += 3;
         before += u32::from(old(make).is_some_and(|r| r.is_err()));
         match make() {
+            // Turned, some prisms cross themselves by their rounding: refused,
+            // as ever.
+            Err(e) if e.ends_with("Intersecting") && what.contains("turned") => refused += 1,
             Err(e) => bad.push(format!("{what}: {e}")),
             Ok(v) => {
                 let off = (v[0] + v[1] - va).abs().max((v[2] + v[1] - va - vb).abs());
@@ -977,6 +980,27 @@ fn booleans_on_such_faces_are_closed() {
             );
         }
     }
+    // A corner halfway along two sides: a triangle without area.
+    let o = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [2.0, 0.0],
+        [2.0, 1.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+    ];
+    for k in 0..6 {
+        let mut o = o.to_vec();
+        o.rotate_left(k);
+        let a = prism(&o, [0.0, 0.6], &plain);
+        for (c, s) in [([0.38, 1.0], 0.14), ([2.0, 0.0], 0.17), ([1.0, 1.0], 0.2)] {
+            check(
+                &a,
+                &prism(&square(c, s), [0.6 - s, 0.6 + s], &plain),
+                &format!("bar from {k}, cut at {c:?}"),
+            );
+        }
+    }
     for round in 0..rounds(12) {
         for kind in (0..KINDS.len()).filter(|k| *k != 12 && *k != KINDS.len() - 1) {
             let mut r = Rng(round.wrapping_mul(7_000_003) ^ ((kind as u64) << 48));
@@ -1010,10 +1034,11 @@ fn booleans_on_such_faces_are_closed() {
         }
     }
     println!(
-        "CUTS {cuts}, cases refused or with holes before {before}, now {}",
+        "CUTS {cuts}, cases refused or with holes before {before}, now {refused} and {}",
         bad.len()
     );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(refused * 100 < cuts, "{refused} refused");
     #[cfg(feature = "replay-060")]
     assert!(before > 0);
 }

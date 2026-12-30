@@ -25,7 +25,7 @@ pub(crate) struct Operand<'m> {
 }
 
 impl<'m> Operand<'m> {
-    pub(crate) fn new(mesh: &'m Mesh, scale: f64) -> Operand<'m> {
+    pub(crate) fn new(mesh: &'m Mesh, scale: f64, no_thin: bool) -> Operand<'m> {
         let pos: Vec<P3> = mesh
             .positions()
             .iter()
@@ -38,7 +38,11 @@ impl<'m> Operand<'m> {
                 }
             })
             .collect();
-        let tri_he: Vec<[u32; 3]> = mesh.triangulate().iter().map(|t| t.map(|h| h.0)).collect();
+        let mut tri_he = mesh.triangulate();
+        if no_thin {
+            mesh.split_thin(&mut tri_he);
+        }
+        let tri_he: Vec<[u32; 3]> = tri_he.iter().map(|t| t.map(|h| h.0)).collect();
         let tris: Vec<[u32; 3]> = tri_he
             .iter()
             .map(|t| t.map(|h| mesh.from_vertex(crate::HalfEdgeId(h)).0))

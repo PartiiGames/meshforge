@@ -64,6 +64,7 @@ mod intersect;
 mod tests;
 
 use crate::hash::FxBuild;
+use crate::mesh::triangles::Rule;
 use crate::mesh::{BuildError, Mesh};
 use crate::ops::util::join;
 use exact::{cmp_coord, HPoint};
@@ -357,6 +358,37 @@ pub fn boolean_with_report(
     op: BooleanOp,
     opts: &BooleanOptions,
 ) -> Result<BooleanOutput, BooleanError> {
+    let open =
+        |o: &BooleanOutput| (o.mesh.he.iter().filter(|h| h.face == crate::mesh::NONE)).count();
+    let mut out = attempt(a, b, op, opts, false)?;
+    let n = open(&out);
+    if n == 0 {
+        return Ok(out);
+    }
+    // A triangle without area along a side (a face with a corner between
+    // two others) is cut in other points than the face behind that side.
+    if !Rule::keeps_reversed() {
+        if let Ok(o) = attempt(a, b, op, opts, true) {
+            if open(&o) == 0 {
+                return Ok(o);
+            }
+        }
+    }
+    out.warnings.push(format!(
+        "boolean {}: the result has holes ({n} open edges): an operand passes through itself, or the outline of one of its faces crosses itself",
+        op.as_str()
+    ));
+    Ok(out)
+}
+
+/// One go; `no_thin`: with no triangle without area, where a face allows it.
+fn attempt(
+    a: &Mesh,
+    b: &Mesh,
+    op: BooleanOp,
+    opts: &BooleanOptions,
+    no_thin: bool,
+) -> Result<BooleanOutput, BooleanError> {
     for (m, which) in [(a, BooleanOperand::A), (b, BooleanOperand::B)] {
         if m.vertices()
             .any(|v| !m.position(v).iter().all(|x| x.is_finite()))
@@ -385,7 +417,10 @@ pub fn boolean_with_report(
         }
     }
     let scale = input::grid_scale(a, b);
-    let (oa, ob) = join(|| Operand::new(a, scale), || Operand::new(b, scale));
+    let (oa, ob) = join(
+        || Operand::new(a, scale, no_thin),
+        || Operand::new(b, scale, no_thin),
+    );
     let ops = [oa, ob];
     let nva = a.vertex_slots() as u32;
     let nvb = b.vertex_slots() as u32;
@@ -577,17 +612,6 @@ pub fn boolean_with_report(
         warnings.push(no_overlap_warning(op, &labels));
     }
     warnings.extend(warn);
-    let open = mesh
-        .he
-        .iter()
-        .filter(|h| h.face == crate::mesh::NONE)
-        .count();
-    if open > 0 {
-        warnings.push(format!(
-            "boolean {}: the result has holes ({open} open edges): an operand passes through itself, or the outline of one of its faces crosses itself",
-            op.as_str()
-        ));
-    }
     Ok(BooleanOutput {
         mesh,
         warnings,

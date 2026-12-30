@@ -522,13 +522,32 @@ impl Mesh {
         }
         let reversed = |t: &[HalfEdgeId; 3]| turn(p2(t[0].0), p2(t[1].0), p2(t[2].0)) < 0.0;
         if out[start..].iter().any(reversed) {
-            return spend(self.split_again(f, out, start, &|h| p2(h.0)));
+            return spend(self.split_again(f, &mut out[start..], &|h| p2(h.0)));
         }
         true
     }
 
-    /// Replaces the triangles of face `f` (from `start` on), one of which is
-    /// reversed, by some of which none is: not by the old [`Rule`], nor if
+    /// Splits the faces again that have a triangle without area in `tris`,
+    /// which [`triangulate`](Self::triangulate) made.
+    #[cfg(feature = "boolean")]
+    pub(crate) fn split_thin(&self, tris: &mut [[HalfEdgeId; 3]]) {
+        for tris in tris.chunk_by_mut(|a, b| self.face(a[0]) == self.face(b[0])) {
+            let Some(f) = self.face(tris[0][0]) else {
+                continue;
+            };
+            let (u, v, sign) = plane_axes(self.face_newell(f));
+            let at = |h: HalfEdgeId| {
+                let q = self.pos[self.he[h.index()].from as usize];
+                [q[u], q[v] * sign]
+            };
+            if tris.len() > 1 && (tris.iter()).any(|t| turn(at(t[0]), at(t[1]), at(t[2])) <= 0.0) {
+                self.split_again(f, tris, &at);
+            }
+        }
+    }
+
+    /// Replaces the triangles of face `f`, one of which is reversed, by some
+    /// that all have an area and are not: not by the old [`Rule`], nor if
     /// there are none (the outline crosses itself). Returns how many vertices
     /// it looked at.
     #[cold]
@@ -537,7 +556,6 @@ impl Mesh {
         &self,
         f: FaceId,
         out: &mut [[HalfEdgeId; 3]],
-        start: usize,
         at: &dyn Fn(HalfEdgeId) -> [f32; 2],
     ) -> usize {
         if Rule::keeps_reversed() {
@@ -548,7 +566,7 @@ impl Mesh {
         let mut tris = Vec::with_capacity(p.len() - 2);
         let (steps, done) = crate::ops::triangulate::clip(&p, true, &mut tris);
         if done {
-            for (o, t) in out[start..].iter_mut().zip(tris) {
+            for (o, t) in out.iter_mut().zip(tris) {
                 *o = t.map(|i| corners[i as usize]);
             }
         }
