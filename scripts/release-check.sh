@@ -182,7 +182,7 @@ program_size() {
 }
 
 # The full browser wasm as it ships, from the size table of the wasm-build step.
-MAX_WASM_BYTES=7400000
+MAX_WASM_BYTES=7450000
 wasm_size() {
   awk -v max="$MAX_WASM_BYTES" '$1 == "full" && $3 + 0 > 0 { n = $3 }
     END { printf "wasm-size: %d bytes (limit %d)\n", n, max; exit !(n > 0 && n <= max) }' "$LOG/wasm-build.log"

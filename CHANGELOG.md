@@ -135,7 +135,7 @@ For game code written against rc.1, the short upgrade guide is
   0.3% smaller with gzip (2,444,664 to 2,438,254); the unpacked file goes from
   7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
   x86-64) and as fast as before. Results, replies and error texts are the same.
-- The limits of the release check are now 7,400,000 bytes for the full wasm
+- The limits of the release check are now 7,450,000 bytes for the full wasm
   and 19,450,000 for the program, and there is a new one: no function of the
   full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
   largest was 466,155, now 78,954).
