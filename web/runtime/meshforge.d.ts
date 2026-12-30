@@ -4841,7 +4841,7 @@ declare module "meshforge" {
     | "unsupported_op"
     /** the kernel refused the edit; reason says why */
     | "op_failed"
-    /** a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch) */
+    /** a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch), at most 100; failures_total, when present, is how many there are */
     | "check_failed"
     /** decoding an imported file failed */
     | "import"
