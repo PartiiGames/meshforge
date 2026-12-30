@@ -1529,6 +1529,26 @@ mod tests {
         assert_eq!(cover(&[&arms([3.0, 0.5], [1.0, 3.2])]), Cover::Folds);
     }
 
+    /// The mesh's own triangles of such a cap would overlap with all signs
+    /// right: it is told, and goes on to the exact clipping.
+    #[test]
+    fn a_cap_that_winds_round_twice_folds() {
+        let p = [
+            [5.0, 0.0],
+            [7.0, 5.0],
+            [1.0, 1.0],
+            [8.0, 3.0],
+            [5.0, 9.0],
+            [5.0, 1.0],
+        ];
+        let pos = p.map(|q: [f32; 2]| [q[0], q[1], 0.0]);
+        let m = Mesh::from_polygons(&pos, &[[0u32, 1, 2, 3, 4, 5]]).unwrap();
+        let f = m.faces().next().unwrap();
+        let proj = |q: Point3| [q[0] as f64, q[1] as f64];
+        let mut steps = Steps(FOLD_WORK);
+        assert_eq!(ngon_folds(&m, f, &proj, 1e-6, &mut steps), Some(true));
+    }
+
     #[test]
     fn a_check_out_of_steps_says_so() {
         let bow: &[[f64; 2]] = &[[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [2.0, 2.0], [0.0, 2.0]];

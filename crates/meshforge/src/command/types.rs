@@ -3770,7 +3770,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
-    /// Splits faces with more than three corners into triangles.
+    /// Splits faces with more than three corners into triangles. Warns of
+    /// polygons whose triangles lie folded over others.
     Triangulate {
         /// Object name.
         object: String,

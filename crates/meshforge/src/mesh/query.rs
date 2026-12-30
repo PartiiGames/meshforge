@@ -1,9 +1,12 @@
 //! Read-only queries: normals, bounds, topology statistics, triangulation.
 
+#[cfg(feature = "command")]
+use super::triangles::any_folded;
 use super::triangles::{plane_axes, settle_quad, surely_left, turn, Rule, THIN};
 use super::{Mesh, DEAD, NONE};
 use crate::handles::{FaceId, HalfEdgeId};
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Aabb, Point3, Vec3};
+use crate::ops::triangulate::{split_exact, EXACT_WORK_FACTOR};
 
 /// Adds the part of the edge from `a` to `b` to the Newell normal `n`.
 #[inline(always)]
@@ -222,12 +225,14 @@ impl Mesh {
     /// Triangles are passed through, quads are split along the diagonal that
     /// keeps both halves facing the face normal (shorter one if both do),
     /// larger polygons are ear-clipped in their best-fit plane. A flat face
-    /// whose outline does not cross or touch itself gets no reversed
-    /// triangle, also when corners lie in line (exact signs decide). Seen in
+    /// whose outline does not cross itself gets no reversed triangle, also
+    /// when corners lie in line or it touches itself (exact signs decide; a
+    /// touching one gets some triangles without area). Seen in
     /// that plane, one can be left in a quad that is bent, or bent by the
     /// rounding of its corners very far from the origin (it is judged along
     /// its normal), and in a polygon that is so hard to split that it takes
-    /// more than 16 looks at a corner per pair of its corners.
+    /// more than 16 looks at a corner per pair of its corners, or that touches
+    /// itself, needs triangles without area and has more than 256 corners.
     #[inline]
     pub fn triangulate(&self) -> Vec<[HalfEdgeId; 3]> {
         self.triangulate_at(&self.pos)
@@ -358,56 +363,35 @@ impl Mesh {
 
     /// A warning if there are faces that no triangles cover without one lying
     /// reversed over the others, by more than rounding makes: seen from the
-    /// front their outline crosses itself.
+    /// front their outline crosses itself, or touches itself and is too large
+    /// to be split right.
     #[cfg(feature = "command")]
     pub fn crossed_outlines(&self) -> Option<String> {
-        let (mut tris, mut scratch, mut parts) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut bad, mut first) = (0, 0);
-        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (mut tris, mut scratch) = (Vec::new(), Vec::new());
+        let (mut bad, mut first, mut most_corners) = (0, 0, 0);
         for f in self.faces() {
             tris.clear();
             self.triangulate_face_into_at(f, &self.pos, &mut tris, &mut scratch);
             if tris.len() < 2 {
                 continue;
             }
-            let at = |h: HalfEdgeId| self.pos[self.he[h.index()].from as usize];
-            let (mut n, mut most, mut sum) = ([0.0; 3], [0.0; 3], 0.0);
-            parts.clear();
-            for t in &tris {
-                let [a, b, c] = t.map(at);
-                let d = |p: Point3, k: usize| p[k] as f64 - a[k] as f64;
-                let x: [f64; 3] = std::array::from_fn(|k| {
-                    let (u, v) = ((k + 1) % 3, (k + 2) % 3);
-                    d(b, u) * d(c, v) - d(b, v) * d(c, u)
-                });
-                n = [n[0] + x[0], n[1] + x[1], n[2] + x[2]];
-                sum += dot(x, x).sqrt();
-                if dot(x, x) > dot(most, most) {
-                    most = x;
-                }
-                parts.push(x);
-            }
-            // If they cancel out, as in a bow tie: seen along the largest.
-            let mut along = self.face_newell(f);
-            if dot(n, n).sqrt() < 1e-4 * sum {
-                n = most;
-                along = n.map(|x| x as f32);
-            }
-            let (u, v, sign) = plane_axes(along);
-            // By more than rounding makes, and (long thin faces) really.
-            let folds = |(t, x): (&[HalfEdgeId; 3], &[f64; 3])| {
-                let [a, b, c] = t.map(|h| [at(h)[u], at(h)[v] * sign]);
-                dot(*x, n) < -1e-4 * dot(n, n) && turn(a, b, c) < 0.0
-            };
-            if tris.iter().zip(&parts).any(folds) {
+            let at = |k: usize| tris[k].map(|h| self.pos[self.he[h.index()].from as usize]);
+            if any_folded(self.face_newell(f), tris.len(), &at) {
                 if bad == 0 {
                     first = f.raw();
                 }
                 bad += 1;
+                most_corners = most_corners.max(tris.len() + 2);
             }
         }
+        // (Up to 64 corners every split is tried: m³/6 is less than 16 m².)
+        let large = if most_corners > 64 {
+            " (or touches itself and has too many corners to split it right)"
+        } else {
+            ""
+        };
         (bad > 0).then(|| {
-            format!("{bad} faces have an outline that crosses itself, or are bent so far that they fold (the first: {first}): they cannot be split into triangles without overlap, and booleans may leave holes there")
+            format!("{bad} faces have an outline that crosses itself{large}, or are bent so far that they fold (the first: {first}): they cannot be split into triangles without overlap, and booleans may leave holes there")
         })
     }
 
@@ -594,9 +578,9 @@ impl Mesh {
         !out.iter().any(reversed) || self.split_again(f, out, &at, spend)
     }
 
-    /// Replaces the triangles of face `f`, one of which is reversed, by some
-    /// that all have an area and are not: not by the old [`Rule`], nor if
-    /// there are none (the outline crosses itself). False once `spend`, told
+    /// Replaces the triangles of face `f`, one of which is reversed, by as many
+    /// of which none is: not by the old [`Rule`], nor if none are found (the
+    /// outline crosses itself, or is too much work). False once `spend`, told
     /// how many vertices were looked at since the last call, is.
     #[cold]
     #[inline(never)]
@@ -614,13 +598,13 @@ impl Mesh {
         let p: Vec<[f32; 2]> = corners.iter().map(|&h| at(h)).collect();
         let mut tris = Vec::with_capacity(p.len() - 2);
         let (mut told, mut paid) = (0, true);
-        let most = 16 * (p.len() * p.len()) as u64;
+        let most = EXACT_WORK_FACTOR * (p.len() * p.len()) as u64;
         let mut go = |steps: u64| {
             paid = paid && spend((steps - told) as usize);
             told = steps;
             paid && steps < most
         };
-        let (steps, done) = crate::ops::triangulate::clip(&p, Some(&mut go), &mut tris);
+        let (steps, done) = split_exact(&p, &mut go, &mut tris);
         paid = paid && spend((steps - told) as usize);
         if done {
             for (o, t) in out.iter_mut().zip(tris) {

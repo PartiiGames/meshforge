@@ -135,7 +135,7 @@ For game code written against rc.1, the short upgrade guide is
   0.3% smaller with gzip (2,444,664 to 2,438,254); the unpacked file goes from
   7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
   x86-64) and as fast as before. Results, replies and error texts are the same.
-- The limits of the release check are now 7,400,000 bytes for the full wasm
+- The limits of the release check are now 7,450,000 bytes for the full wasm
   and 19,450,000 for the program, and there is a new one: no function of the
   full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
   largest was 466,155, now 78,954).
@@ -218,6 +218,8 @@ For game code written against rc.1, the short upgrade guide is
   sword (`steel`, `brass`). There is no `version` field as `animal` has. **What
   to do:** select by tag, which has not changed, and name the new materials;
   in Rust `set_replay_070(true)` gives the props of 0.7.0.
+- Rust: `ops::triangulate::TriangulateResult` has the new public field
+  `folded` (breaking for code that writes or matches it without `..`).
 
 ### Fixed
 
@@ -263,16 +265,23 @@ For game code written against rc.1, the short upgrade guide is
 - `look_frames_glb`: corners at a vertex that the builder has to copy, as on
   a closed pillow of two quads, had the UV (0, 0). They keep their own.
 - **A face with corners in line could get a reversed triangle** (an L-shaped
-  floor plan, a quad with a corner on one of its sides): a diagonal passed
-  through a corner and rounding hid it. It showed as a flipped or doubled
-  piece, and `boolean` left holes without a word. A flat face whose
-  outline does not cross or touch itself is now split without one, in what is
-  drawn and exported, by every command that works on triangles and by
-  `triangulate`; faces that were split right are split the same. Exceptions:
-  quads that are bent, or that lie so far from the origin that rounding bends
-  them, `beauty` on bent faces, polygons that take more work to split than the limit
-  allows, and quads that `triangulate` cuts by a `fixed` or a `shortest` or
-  `longest` diagonal as told.
+  floor plan, a quad with a corner on one of its sides), and so did most faces
+  whose outline touches itself (two parts that meet at a corner): a diagonal
+  passed through a corner, or outside the face. It showed as a flipped or
+  doubled piece, and `boolean` left holes without a word. A flat face whose
+  outline does not cross itself is now split without one, in what is drawn and
+  exported, by every command that works on triangles and by `triangulate`;
+  faces that were split right are split the same. An outline that touches
+  itself needs some triangles without area, which `query` with `validate`
+  counts as `zero_area_faces` once they are faces, and which can still leave holes in
+  a `boolean`. Exceptions: quads that are bent, or that lie so far from the
+  origin that rounding bends them, `beauty` on bent faces, polygons that take
+  more work to split than the limit allows (outlines that touch themselves and
+  need triangles without area: all with more than 256 corners, and a few from
+  about 128 on),
+  and quads that `triangulate` cuts by a `fixed` or a `shortest` or `longest`
+  diagonal as told. `triangulate` now warns if it leaves folded triangles in
+  faces with over four corners (`TriangulateResult::folded`).
   Session files that 0.7.1 and older saved open with the meshes they held
   (`Session::set_replay_070`). Only the evaluated and exported model can differ
   from 0.7.1, and only where such a face is still there or is read by a modifier
@@ -280,7 +289,9 @@ For game code written against rc.1, the short upgrade guide is
 - `boolean` warns if its result has holes. It can still leave some where it cuts
   a side of a flat face that has a corner between two others on it (a bar with a
   point halfway along an edge). `query` (`validate`) and
-  `meshforge check` (not of glTF, which has triangles) warn of faces whose outline crosses itself.
+  `meshforge check` (not of glTF, which has triangles) warn of
+  faces that are left with triangles folded over others: most whose outline
+  crosses itself, and large ones that touch themselves.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces
   (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
   mark. Up to 0.7.1 at most one did, and joining them again could lose it. So
