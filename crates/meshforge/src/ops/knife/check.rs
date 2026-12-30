@@ -281,7 +281,7 @@ pub fn run(data: &[u8]) -> Seen {
         let pts: Vec<Point3> = (0..n)
             .map(|_| std::array::from_fn(|k| c[k] + s * b.step(-0.6, 0.6)))
             .collect();
-        let closed = b.bool();
+        let back = b.bool();
         let ends = [KnifeEnds::Trim, KnifeEnds::Extend, KnifeEnds::Join][b.u8() as usize % 3];
         let threshold = b.bool().then(|| s * b.step(0.0, 0.01));
         let direction = match flat {
@@ -291,12 +291,12 @@ pub fn run(data: &[u8]) -> Seen {
         let o = KnifeProjectOptions {
             direction,
             through: b.bool(),
-            closed,
+            closed: back,
             ends,
             threshold,
         };
         let over = KnifeOptions {
-            closed,
+            closed: back,
             ends,
             threshold,
         };
@@ -346,7 +346,7 @@ pub fn run(data: &[u8]) -> Seen {
         let whole = closed(&before);
         let thr = kept(&before, &m, from, threshold, &mut seen, &what);
         // A closed line right through a closed mesh has no ends anywhere.
-        let ends = whole && o.through && (closed || kind == 2);
+        let ends = whole && o.through && (back || kind == 2);
         let gone = r.skipped + if ends && kind > 0 { r.trimmed } else { 0 };
         // Only where faces are no wider than a few snapping distances may a
         // piece find no place.

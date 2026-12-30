@@ -957,15 +957,15 @@ fn a_refusal_halfway_changes_nothing() {
         let m = grid(12);
         let (view, thr) = view_of(&m, &DOWN).unwrap();
         let o = project::Outline::from_points(&view, &p, ends == KnifeEnds::Trim, thr);
-        let pieces = project::pieces(&m, &view, &o, None, thr).unwrap();
+        let cuts = || project::cuts(&m, &view, &o, None, thr).unwrap();
         let mut whole = m.clone();
-        arrange::apply(&mut whole, &pieces, thr, ends).unwrap();
+        cells::apply(&mut whole, cuts(), thr, ends, &mut Work::new()).unwrap();
         let (mut refused, mut cut) = (0, 0);
         for steps in (0..25).map(|k| 1u64 << k) {
             for crossings in [3, 1 << 18] {
                 let mut x = m.clone();
-                let work = Work { steps, crossings };
-                match arrange::apply_with(&mut x, &pieces, thr, ends, work) {
+                let mut work = Work { steps, crossings };
+                match cells::apply(&mut x, cuts(), thr, ends, &mut work) {
                     Ok(_) => {
                         assert!(x == whole, "{steps} {crossings}");
                         cut += 1;
@@ -1382,7 +1382,7 @@ fn cut_at_random(ms: &[Mesh], rounds: u32) {
 fn triangles_without_area() {
     let poly = |p: &[[f32; 2]]| {
         let pos: Vec<Point3> = p.iter().map(|p| [p[0], p[1], 0.0]).collect();
-        let ids = (0..p.len() as u32).collect();
+        let ids: Vec<u32> = (0..p.len() as u32).collect();
         Mesh::from_polygons(&pos, &[ids]).unwrap()
     };
     // Corners in a row along the sides.

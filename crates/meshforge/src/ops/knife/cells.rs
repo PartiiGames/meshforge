@@ -55,8 +55,7 @@ pub(super) fn count_faces(
 struct Split {
     /// Mesh edge, or wire of a face.
     e: u32,
-    /// The first and the last of them.
-    from: i64,
+    /// The last of them.
     to: i64,
     /// Where the point goes; [`N`] steps are the whole edge.
     t: i64,
@@ -89,13 +88,7 @@ fn join(
                 t if t >= N - tol.min(N / 4) => b.0,
                 _ => NONE,
             };
-            out.push(Split {
-                e,
-                from,
-                to,
-                t,
-                vert,
-            });
+            out.push(Split { e, to, t, vert });
         }
         for s in out[first..].iter_mut().rev().filter(|s| s.vert == NONE) {
             s.vert = id;
