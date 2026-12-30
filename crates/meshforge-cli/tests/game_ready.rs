@@ -949,12 +949,8 @@ fn make_for_an_agent() {
     let under_array = json!([{"op":"create_primitive","kind":"cube","name":"a"},
         {"op":"set_modifiers","object":"a","modifiers":[{"type":"array","count":300,"offset":[2,0,0]}]},
         {"op":"subdivide","object":"a","levels":4}]);
-    for (commands, more) in [
-        (&sphere, &[][..]),
-        (&sphere, &["--agent"]),
-        (&under_array, &[]),
-        (&under_array, &["--agent"]),
-    ] {
+    let both = [&[][..], &["--agent"]];
+    for (commands, more) in [&sphere, &under_array].iter().flat_map(|c| both.map(|m| (*c, m))) {
         let r = run_make(&d, &json!({ "commands": commands }), more);
         assert_eq!(
             (r.code, &r.json()["error"]["code"]),
