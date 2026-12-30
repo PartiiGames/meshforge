@@ -153,6 +153,21 @@ impl Walker<'_> {
             .or_else(|| before(self.facing(a.0), self.facing(b.0), 1e-6))
     }
 
+    /// Of two steps as straight, to `a` and to `b`, whether that to `a` is
+    /// taken: by [`Walker::first`], as between front and back; on one side, as
+    /// all over a flat shape, by which ends nearer to `plane` through `from`,
+    /// and last by the place.
+    fn rather(&self, a: (u32, u32, At), b: (u32, u32, At), from: V, plane: V) -> bool {
+        self.first((a.0, a.1), (b.0, b.1)).unwrap_or_else(|| {
+            let [p, q] = [a, b].map(|x| self.place(x));
+            let off = |p: V| vdot(vsub(p, from), plane).abs();
+            match off(p) - off(q) {
+                d if d.abs() > 1e-3 * self.thr => d < 0.0,
+                _ => before(p, q, self.thr) == Some(true),
+            }
+        })
+    }
+
     fn place(&self, x: (u32, u32, At)) -> V {
         self.fans[&x.0].point(self.mesh, x.1 as usize, x.2)
     }
@@ -346,6 +361,7 @@ impl Walker<'_> {
                 }
                 plane = anew;
             }
+            let from = self.place(here.tris[0].0);
             let mut best: Option<(f64, V, usize, At)> = None;
             for (i, &((f, tri, a), _)) in here.tris.iter().enumerate() {
                 let (fan, k) = (&self.fans[&f], tri as usize);
@@ -359,23 +375,24 @@ impl Walker<'_> {
                     vlen(vsub(b, a)) > self.thr
                 };
                 // (A shorter step leads to a name of the same point.)
-                let Some(b) = end.filter(long) else { continue };
+                let Some(end) = end.filter(long) else {
+                    continue;
+                };
                 let good = vdot(on, heading);
                 let better = |b: &(f64, V, usize, At)| match good - b.0 {
                     d if d.abs() > 1e-6 => d > 0.0,
                     _ => {
                         let (g, k, _) = here.tris[b.2].0;
-                        self.first((f, tri), (g, k)) == Some(true)
+                        self.rather((f, tri, end), (g, k, b.3), from, plane)
                     }
                 };
                 if best.as_ref().is_none_or(better) {
-                    best = Some((good, on, i, b));
+                    best = Some((good, on, i, end));
                 }
             }
             let Some((_, on, i, b)) = best else {
                 // Only triangles smaller than the threshold here: on to the
                 // name farthest ahead.
-                let from = self.place(here.tris[0].0);
                 let mut far = (1e-3 * self.thr, None);
                 for &(x, i) in &here.tris {
                     let d = vsub(self.place(x), from);
