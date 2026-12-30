@@ -130,7 +130,6 @@ mod imp {
             op: &str,
             a: GenArgs,
         ) -> Result<CommandResult, CommandError> {
-            let own = a.recipe.is_some();
             let mut r = match (a.preset.as_deref(), a.recipe) {
                 (Some(p), None) => texture::presets::get(p).map_err(tex_err)?,
                 (None, Some(r)) => *r,
@@ -359,7 +358,7 @@ mod imp {
                 pngs(&t.maps)?
             } else {
                 let paint = || pngs(&texture::generate(&r).map_err(tex_err)?);
-                match a.preset.as_deref().filter(|_| !own) {
+                match a.preset.as_deref() {
                     Some(p) => {
                         let key = || format!("texture {p} {w} {h} {} {}", r.seed, r.tileable);
                         self.painted(key, paint)?
