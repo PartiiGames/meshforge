@@ -1284,7 +1284,7 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 340);
+    assert!(all.len() >= 341);
     let mut bad = 0;
     for hex in &all {
         // ("Kind:" before it: read as cuts of that kind alone.)
