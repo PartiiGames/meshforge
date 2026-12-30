@@ -786,6 +786,8 @@ fn render_view(
     // a depth jump from a steep but continuous surface (see `outlines`).
     let mut back: Vec<bool> = Vec::new();
     let mut grads: Vec<[f32; 2]> = Vec::new();
+    // The item and triangle of each id.
+    let mut drawn: Vec<(u32, u32)> = Vec::new();
     let (r, u, bk) = view.basis();
     // Frame: extents of every vertex used by a triangle or an edge.
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
@@ -905,6 +907,21 @@ fn render_view(
         }
     };
 
+    // Geometric normal of a triangle, and whether it faces the camera.
+    let facing = |it: &Item, ti: usize| -> ([f32; 3], bool) {
+        let [pa, pb, pc] = it.tris[ti].map(|i| it.pos[i as usize]);
+        let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let gn = norm([
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ]);
+        (gn, dot(gn, bk) >= 0.0)
+    };
+
+    // First which triangle is seen at each pixel; its colour later, once.
+    //
     // Beauty: see-through triangles (alpha < 1, blended) are drawn after
     // every opaque one, back to front, blended over what is behind them
     // (no depth or id written, so they hide nothing and back faces behind
@@ -913,23 +930,9 @@ fn render_view(
     let mut see_through: Vec<(f32, usize, usize)> = Vec::new();
     for (ii, &it) in items.iter().enumerate() {
         let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p, ss as f32)).collect();
-        // Geometric normal and facing of every triangle first: a back
-        // face's silhouette edges are those shared with a front face.
-        let geo: Vec<([f32; 3], bool)> = it
-            .tris
-            .iter()
-            .map(|t| {
-                let [pa, pb, pc] = t.map(|i| it.pos[i as usize]);
-                let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-                let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-                let gn = norm([
-                    e1[1] * e2[2] - e1[2] * e2[1],
-                    e1[2] * e2[0] - e1[0] * e2[2],
-                    e1[0] * e2[1] - e1[1] * e2[0],
-                ]);
-                (gn, dot(gn, bk) >= 0.0)
-            })
-            .collect();
+        // Every triangle's facing first: a back face's silhouette edges are
+        // those shared with a front face.
+        let geo: Vec<([f32; 3], bool)> = (0..it.tris.len()).map(|ti| facing(it, ti)).collect();
         for (ti, t) in it.tris.iter().enumerate() {
             let [a, b, c] = t.map(|i| i as usize);
             let tri_sv = [sv[a], sv[b], sv[c]];
@@ -940,12 +943,14 @@ fn render_view(
                 continue;
             }
             let (gn, front) = geo[ti];
-            let sign = if front { 1.0 } else { -1.0 };
             let id = back.len() as u32;
             // The back of a double-sided material (a leaf card) is meant to
             // be seen.
             back.push(!front && !surface.as_ref().is_some_and(Tri::double_sided));
-            grads.push(depth_gradient(tri_sv));
+            if opts.depth_cue && !beauty {
+                grads.push(depth_gradient(tri_sv));
+            }
+            drawn.push((ii as u32, ti as u32));
             // Back faces: per corner k, 1 / (distance in pixels from corner
             // k to the opposite edge) when that edge is a silhouette edge
             // (0: not one), so `w_k / h_k` is a pixel's distance to it.
@@ -987,40 +992,60 @@ fn render_view(
                 }
                 back_bias * ramp
             };
-            // Back faces are shaded like front ones here (lit from the side
-            // the camera sees) and, in the debug style, hatched after the
-            // depth test (see `hatch_back_faces`).
-            let albedo = if it.tri_sel[ti] {
-                SELECTED
-            } else {
-                it.tri_color[ti].unwrap_or(BASE)
-            };
-            let surface = surface.filter(|s| !it.tri_sel[ti] && (beauty || s.varies()));
-            if let Some(s) = surface {
-                cv.triangle_cut(tri_sv, id, zoff, |w0, w1, w2| {
-                    let w = [w0, w1, w2];
-                    let p = s.at(w, !beauty)?;
-                    let n = normal_at(it, ti, gn, w);
-                    Some(if beauty {
-                        lit(s.bend(n, w).map(|x| x * sign), &p)
-                    } else {
-                        light(n.map(|x| x * sign), p.albedo)
-                    })
-                });
-            } else if opts.shading != Shading::Flat {
-                let [na, nb, nc] = it.nrm[ti];
-                cv.triangle_zoff(tri_sv, id, zoff, |w0, w1, w2| {
-                    let n = norm([
-                        (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,
-                        (na[1] * w0 + nb[1] * w1 + nc[1] * w2) * sign,
-                        (na[2] * w0 + nb[2] * w1 + nc[2] * w2) * sign,
-                    ]);
-                    light(n, albedo)
-                });
-            } else {
-                let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
-                cv.triangle_zoff(tri_sv, id, zoff, |_, _, _| col);
+            // Only the material knows where a cut-out has holes.
+            match surface.filter(|s| !it.tri_sel[ti] && s.cuts(!beauty)) {
+                Some(s) => {
+                    cv.triangle_cut(tri_sv, id, zoff, |w0, w1, w2| s.at([w0, w1, w2], !beauty).map(|_| [0.0; 3]))
+                }
+                None => cv.triangle_zoff(tri_sv, id, zoff, |_, _, _| [0.0; 3]),
             }
+        }
+    }
+    let mut seen = vec![false; drawn.len()];
+    for &id in cv.id.iter().filter(|&&id| id != NO_ID) {
+        seen[id as usize] = true;
+    }
+    for (id, &(ii, ti)) in drawn.iter().enumerate().filter(|x| seen[x.0]) {
+        let (it, ti, id) = (items[ii as usize], ti as usize, id as u32);
+        let tri_sv = it.tris[ti].map(|i| project(it.pos[i as usize], ss as f32));
+        // Back faces are shaded like front ones here (lit from the side
+        // the camera sees) and, in the debug style, hatched afterwards
+        // (see `hatch_back_faces`).
+        let (gn, front) = facing(it, ti);
+        let sign = if front { 1.0 } else { -1.0 };
+        let albedo = if it.tri_sel[ti] {
+            SELECTED
+        } else {
+            it.tri_color[ti].unwrap_or(BASE)
+        };
+        let surface = surface_of(mats, it, ti, tri_sv);
+        let surface = surface.filter(|s| !it.tri_sel[ti] && (beauty || s.varies()));
+        if let Some(s) = surface {
+            cv.paint(tri_sv, id, |w0, w1, w2| {
+                let w = [w0, w1, w2];
+                let Some(p) = s.at(w, !beauty) else {
+                    unreachable!("a pixel that is cut out has no id");
+                };
+                let n = normal_at(it, ti, gn, w);
+                if beauty {
+                    lit(s.bend(n, w).map(|x| x * sign), &p)
+                } else {
+                    light(n.map(|x| x * sign), p.albedo)
+                }
+            });
+        } else if opts.shading != Shading::Flat {
+            let [na, nb, nc] = it.nrm[ti];
+            cv.paint(tri_sv, id, |w0, w1, w2| {
+                let n = norm([
+                    (na[0] * w0 + nb[0] * w1 + nc[0] * w2) * sign,
+                    (na[1] * w0 + nb[1] * w1 + nc[1] * w2) * sign,
+                    (na[2] * w0 + nb[2] * w1 + nc[2] * w2) * sign,
+                ]);
+                light(n, albedo)
+            });
+        } else {
+            let col = light([gn[0] * sign, gn[1] * sign, gn[2] * sign], albedo);
+            cv.paint(tri_sv, id, |_, _, _| col);
         }
     }
     // Farthest first; ties in drawing order, so the bytes are stable.
@@ -1032,15 +1057,8 @@ fn render_view(
             svs[ii].get_or_insert_with(|| it.pos.iter().map(|&p| project(p, ss as f32)).collect());
         let [a, b, c] = it.tris[ti].map(|i| i as usize);
         let tri_sv = [sv[a], sv[b], sv[c]];
-        let [pa, pb, pc] = [a, b, c].map(|i| it.pos[i]);
-        let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-        let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-        let gn = norm([
-            e1[1] * e2[2] - e1[2] * e2[1],
-            e1[2] * e2[0] - e1[0] * e2[2],
-            e1[0] * e2[1] - e1[1] * e2[0],
-        ]);
-        let sign = if dot(gn, bk) >= 0.0 { 1.0 } else { -1.0 };
+        let (gn, front) = facing(it, ti);
+        let sign = if front { 1.0 } else { -1.0 };
         let Some(s) = surface_of(mats, it, ti, tri_sv) else {
             continue;
         };

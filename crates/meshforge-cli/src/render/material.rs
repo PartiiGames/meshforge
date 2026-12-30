@@ -814,6 +814,12 @@ impl Tri<'_> {
         self.mat.double_sided
     }
 
+    /// Whether [`Tri::at`] with `solid` can cut pixels out.
+    pub fn cuts(&self, solid: bool) -> bool {
+        let m = self.mat.mode;
+        m == Mode::Mask || (solid && m == Mode::Blend && self.maps[0].is_some())
+    }
+
     /// The material at barycentric weights `w`; `None` where it is cut out.
     /// `solid`: blended textures are drawn as cut-outs (the debug style).
     pub fn at(&self, w: [f32; 3], solid: bool) -> Option<Point> {

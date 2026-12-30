@@ -62,6 +62,9 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- The preview and the picture of `make` are drawn faster: a pixel is shaded
+  once, for the face that is seen there, and only pixels inside a triangle's
+  rows are looked at. The pictures are the same to the byte.
 - **A smaller program**: the command reference that `meshforge ops` prints from
   is packed inside it and unpacked only when it is asked for: 217,296 bytes
   less (Linux x86-64). The limit of the release check is now 19,200,000. What
