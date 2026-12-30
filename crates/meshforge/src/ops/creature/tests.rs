@@ -578,8 +578,7 @@ fn all_dials_low_or_high() {
     check_all(v);
 }
 
-#[test]
-fn random_mixes() {
+fn mixes(count: usize) -> Vec<(String, AnimalSpec)> {
     let mut x = 0x1234_5678u32;
     let mut next = || {
         x ^= x << 13;
@@ -588,7 +587,7 @@ fn random_mixes() {
         x
     };
     let mut v = Vec::new();
-    for i in 0..if cfg!(debug_assertions) { 2 } else { 36 } {
+    for i in 0..count {
         let mut s = AnimalSpec::new(Species::ALL[i % 3]);
         for (_, set, lo, hi) in &DIALS {
             // Half the draws sit on an end, where trouble is.
@@ -600,7 +599,52 @@ fn random_mixes() {
         s.seed = next();
         v.push((format!("mix {i} {}", s.species.name()), s));
     }
-    check_all(v);
+    v
+}
+
+#[test]
+fn random_mixes() {
+    check_all(mixes(if cfg!(debug_assertions) { 2 } else { 36 }));
+}
+
+/// A vertex that the builder has to copy keeps its place in both copies.
+#[test]
+fn copied_skin_vertices_keep_their_place() {
+    let lens = Lens::new(&layout::layout(&AnimalSpec::new(Species::Dog)), 1.75);
+    // Two tetrahedra that share the vertex 0.
+    let a = [0.3f32, 0.4, 0.5];
+    let mut pos = vec![a];
+    for s in [1.0f32, -1.0] {
+        pos.extend([[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]].map(|d| add(a, scale(d, 0.1))));
+    }
+    let tet = |[a, b, c, d]: [u32; 4]| [[a, c, b], [a, b, d], [b, c, d], [c, a, d]];
+    let tris = [tet([0, 1, 2, 3]), tet([0, 5, 4, 6])].concat();
+    let m = magnified(&lens, &pos, &tris).unwrap();
+    assert_eq!(m.vertex_slots(), 8);
+    let Some(AttrData::Vec3(rest)) = m.attr(AttrDomain::Vertex, "rest") else { panic!("rest") };
+    assert_eq!(rest[..7], pos[..]);
+    assert_eq!(rest[7], a);
+    assert!((0..8).all(|v| m.positions()[v] == lens.apply(rest[v])));
+}
+
+/// Whether any animal has such a vertex: none of these does, nor did any of
+/// the first 300, which take some ten minutes.
+#[test]
+fn skins_need_no_copied_vertices() {
+    let mut copied = Vec::new();
+    let all = mixes(if cfg!(debug_assertions) { 2 } else { 12 });
+    for (i, (name, mut s)) in all.into_iter().enumerate() {
+        s.version = 1 + (i / 3 % 2) as u32;
+        let (s, _) = s.validated().unwrap();
+        let l = layout::layout(&s);
+        let soup = field::extract(&l.field, CELL);
+        let (pos, tris) = largest_piece(soup.pos, soup.tris);
+        let m = magnified(&Lens::new(&l, 1.75), &pos, &tris).unwrap();
+        if m.vertex_slots() != pos.len() {
+            copied.push(format!("{name}, version {}: {}", s.version, m.vertex_slots() - pos.len()));
+        }
+    }
+    assert!(copied.is_empty(), "{copied:?}");
 }
 
 /// The horse is not on offer until this passes: tiny folds at the ear base,

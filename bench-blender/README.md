@@ -2532,6 +2532,41 @@ Median of the round medians (ms); speed-up = median of the rounds' ratios (all r
 
 `text_on_curve_ttf` differs on purpose: letters keep their shape and stand by true arc length, where Blender places them by its own rule and squeezes them in tight bends.
 
+## Voxel remesh, live decimate and skin (`remesh_bench.py`, phase `remesh`)
+
+The Rust side is `crates/meshforge-bench/src/remesh.rs` (library calls, no session).
+
+| case | input and settings | ours | Blender |
+|---|---|---|---|
+| `voxel_remesh_50k`, `voxel_remesh_500k` | a UV sphere of 256 x 128 with noise of 0.02, voxel 0.02 and 0.0062 | `voxel_remesh` | Remesh modifier, Voxel mode, evaluated depsgraph |
+| `voxel_remesh_body` | the CC0 MakeHuman body, voxel 1 cm (numbers only, nothing is rendered) | the same | the same |
+| `voxel_remesh_cube` | a cube of 32 x 32 quads a side, voxel 0.013 | the same | the same |
+| `voxel_remesh_project` | the noisy sphere at 0.02, projected onto the source | `project: true` | `object.voxel_remesh` with Preserve Volume |
+| `decimate_modifier_10pct` | the noisy sphere to 10% | `ModifierStack` of one `decimate` (no guard) | Decimate modifier, Collapse, triangulated |
+| `skin_creature` | a wavy spine of 2,000 points with three-point legs, a radius per point | `skin_mesh` | Skin modifier, branch smoothing 0 |
+
+Quality: each result against the input (Hausdorff and mean distance), closed and manifold, and the shape of the faces (share of quads and of vertices with four edges, corner angles, aspect; the limits are in `remesh_quality.rs`). Face counts must agree within 2%; a row outside that differs and its speed is bracketed.
+
+### Results (boat.dev default VM, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `remesh` at 2c208961; 5 rounds, alternating which side runs first; 1-minute load 0.20 at timing start, 1.68 at the end, at most 2.07 between rounds)
+
+Median of the rounds (ms); speed-up = median of the rounds' ratios (all rounds in brackets; the whole in brackets where the row differs); memory = median peak extra memory of the op (KiB). An earlier run (db154aeb) on a host about twice as fast gave the same outputs and 13.0, 4.6, 11.8, 5.4, 5.8, 2.0 and 73x.
+
+| case | ours ms | Blender ms | speed-up | ours KiB | Blender KiB | faces ours / Blender | quality |
+|---|---:|---:|---|---:|---:|---:|---|
+| `voxel_remesh_50k` | 17.2 | 186 | 10.38x (9.91, 9.68, 10.38, 11.55, 11.38) | 11,344 | 37,076 | 51,204 / 50,740 | within tolerance: mean distance 0.122 / 0.173%; slightly fewer four-edge vertices, 38.7 / 40.5% (limit 2 points) |
+| `voxel_remesh_500k` | 173 | 843 | (4.85x: 4.79, 4.91, 5.09, 4.51, 4.85) | 117,140 | 150,244 | 718,314 / 671,154 | **differs in count**: 7.0% more faces |
+| `voxel_remesh_body` | 5.75 | 56.8 | 9.88x (9.88, 12.78, 9.13, 9.84, 9.96) | 4,948 | 35,300 | 22,512 / 22,270 | no worse; Hausdorff 0.647 / 3.232% |
+| `voxel_remesh_cube` | 23.3 | 125 | 5.49x (5.14, 5.49, 5.74, 6.01, 5.46) | 21,052 | 46,008 | 129,654 / 129,654 | no worse |
+| `voxel_remesh_project` | 40.5 | 210 | (5.31x: 5.58, 5.31, 6.15, 4.64, 5.15) | 15,320 | 38,792 | 51,204 / 52,808 | **differs, worse than Blender** in distance to the input: Hausdorff 0.782 / 0.742%; 3.0% fewer faces; mean distance 0.087 / 0.092% |
+| `decimate_modifier_10pct` | 198 | 313 | 1.60x (1.56, 1.35, 1.60, 1.69, 1.79) | 24,872 | 39,960 | 6,502 / 6,502 | **worse than Blender** in distance to the input: Hausdorff 1.158 / 0.970%, mean 0.164 / 0.158% (inside the row's limit of 1.25x) |
+| `skin_creature` | 38.3 | 2,858 | (68.14x: 80.95, 61.65, 59.20, 75.68, 68.14) | 26,468 | 62,956 | 66,238 / 73,861 | **differs in count**: 10.3% fewer faces; slightly worse shape: corner angles off by 3.9 / 3.3 degrees (limit 1 more), aspect 1.28 / 1.23 |
+
+`voxel_remesh_500k`: at the same voxel size Blender's surface lies further from the input (mean 0.064% against our 0.016%) and has fewer steps, so fewer faces. Ours stays closer.
+
+`skin_creature`: the two cut tubes and build joints by different rules, so the counts are not expected to agree.
+
+How the evening of single-node noise was chosen: on the noisy sphere without it, ours made 20% more faces than Blender and had 28% four-edge vertices against 40.5%. The rule (`ops/remesh/even.rs`) was picked among about 50 variants (filters, vertex placements, relaxations) by comparing outputs on the rows above, then checked on five inputs not used for choosing. Three were no worse than Blender (a sphere with noise 0.01 at voxel 0.012, a smooth sphere at 0.02, the body at 1.4 cm). Two had fewer four-edge vertices: a sphere with noise 0.05 at 0.031 (36.5 against 39.5%; without the evening 20.1%) and the body at 2 cm (55.3 against 57.4%; without it 56.6%, which passes). On both, ours was closer to the input in mean distance.
+
 ## Scatter, hierarchy and files (`sceneio_bench.py`, phase `scene-io`)
 
 The Rust side is `crates/meshforge-bench/src/sceneio.rs`. Both sides record what they made in `extra`.

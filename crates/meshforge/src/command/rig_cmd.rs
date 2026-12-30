@@ -463,7 +463,7 @@ impl Session {
         });
     }
 
-    fn check_new_skeleton(&self, field: &str, name: &str) -> Result<(), CommandError> {
+    pub(super) fn check_new_skeleton(&self, field: &str, name: &str) -> Result<(), CommandError> {
         if name.trim().is_empty() {
             return Err(CommandError::invalid(field, "must not be empty"));
         }

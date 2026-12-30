@@ -78,6 +78,7 @@ mod scatter_cmd;
 mod scene_cmd;
 mod select;
 mod shapes;
+mod remesh_cmd;
 mod sweep_cmd;
 mod tags;
 mod weights_cmd;
@@ -121,6 +122,10 @@ mod tests_hair_cards;
 mod tests_hair_fur;
 #[cfg(test)]
 mod tests_edit_b;
+#[cfg(test)]
+mod tests_live;
+#[cfg(test)]
+mod tests_remesh;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -318,14 +323,23 @@ pub struct SessionObject {
 /// changed. Always equal under `==`, so it never changes how objects
 /// compare.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Gen(pub(crate) u64);
+pub(crate) struct Gen {
+    pub(crate) now: u64,
+    /// For the plain copy that stands in for a linked object while a command
+    /// runs: the linked object's stamp (0 for any other). Bindings made
+    /// from that object hold for its copy.
+    pub(crate) linked: u64,
+}
 
 impl Gen {
     /// A value no object has had (never 0).
     pub(crate) fn fresh() -> Gen {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Gen(NEXT.fetch_add(1, Ordering::Relaxed))
+        Gen {
+            now: NEXT.fetch_add(1, Ordering::Relaxed),
+            linked: 0,
+        }
     }
 }
 
@@ -462,6 +476,40 @@ struct UndoEntry {
     commands: usize,
 }
 
+impl UndoEntry {
+    /// The whole objects the step holds, in a fixed order.
+    fn objects_mut(&mut self) -> impl Iterator<Item = &mut Arc<SessionObject>> {
+        self.items.iter_mut().flat_map(|i| match i {
+            Saved::Object { state: Some(o), .. } => std::slice::from_mut(o),
+            Saved::Scene { objects, .. } => objects.as_mut_slice(),
+            _ => Default::default(),
+        })
+    }
+}
+
+/// `o`, if a checkpoint, an undo step or the session holds it as well. (Of
+/// one held in a single place there is nothing to keep, and one more
+/// reference would make every edit copy it.)
+fn if_shared(o: &Arc<SessionObject>) -> Option<Arc<SessionObject>> {
+    (Arc::strong_count(o) > 1).then(|| o.clone())
+}
+
+/// The pictures commands painted, by what they were painted from, for
+/// sessions that paint the same ones ([`Session::share_pictures`]). The
+/// sessions and this share the bytes. It holds up to 16 MB until it and all
+/// sessions that share it are dropped; what no longer fits is painted again.
+#[cfg(feature = "texgen")]
+#[derive(Clone, Debug, Default)]
+pub struct Pictures(std::sync::Arc<std::sync::Mutex<Vec<(String, Painted)>>>);
+
+/// Most bytes that [`Pictures`] keeps, keys included.
+#[cfg(feature = "texgen")]
+const MAX_PICTURES: usize = 16 << 20;
+
+/// Maps: name, width, height, PNG.
+#[cfg(feature = "texgen")]
+type Painted = Vec<(&'static str, u32, u32, std::sync::Arc<[u8]>)>;
+
 /// A modelling session: named objects and skeletons, per-object selections,
 /// and a bounded undo/redo history.
 #[derive(Debug, Default)]
@@ -481,6 +529,15 @@ pub struct Session {
     left_out: Vec<String>,
     /// [`Session::total_faces`] before the running command.
     faces_before: u64,
+    /// The live stacks before the running command
+    /// ([`Session::live_before`]): what the checks of their growth compare
+    /// with. `None` outside a command and while one is taken back, and then
+    /// none of these checks can run.
+    live: Option<budget::Live>,
+    /// The objects before the running command, where they are shared
+    /// ([`if_shared`]), and each one's
+    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp).
+    shared: Vec<(Option<Arc<SessionObject>>, u64)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -490,6 +547,9 @@ pub struct Session {
     /// Texture images from `load_image` and imports, by name (not part of
     /// the undo history).
     images: Vec<texture_cmd::SessionImage>,
+    /// Where pictures that commands paint are kept ([`Session::share_pictures`]).
+    #[cfg(feature = "texgen")]
+    painted: Option<Pictures>,
     /// Named checkpoints, oldest first.
     checkpoints: Vec<checkpoints::Checkpoint>,
     /// Actions (keyframed clips), in creation order.
@@ -1096,13 +1156,49 @@ impl Session {
     ///   that of a later node;
     /// * `animal` without a `version` is version 1, the look of 0.7.0;
     /// * `asset` builds the staircase, bridge, potion bottle, sword, axe, rock
-    ///   and lantern of 0.7.0 (the other kinds have not changed).
+    ///   and lantern of 0.7.0 (the other kinds have not changed);
+    /// * `recalculate_normals` and `flip_normals` keep a seam or sharp edge
+    ///   that comes to lie on two borders on one of them at most;
+    /// * a boolean modifier added again is measured against the limits by its
+    ///   operand as it was when the modifier was removed.
     ///
-    /// 0.6.0 had only the second: its import was flat, and every node with a
-    /// mesh kept its name. With both on, 0.6.0's rules hold.
+    /// Of these only the second and the last two hold by 0.6.0's rules: its
+    /// import was flat, and every node with a mesh kept its name. With both
+    /// on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_070(&mut self, on: bool) {
         self.replay_070 = on;
+    }
+
+    /// Pictures that `asset`, `vehicle` and `generate_texture` paint are
+    /// taken from `from` when a session that shares it has painted the same
+    /// one, and kept there. (Of `generate_texture` only a `preset` that is not
+    /// `triplanar`.) Every result stays the same; only the time to paint them
+    /// again is saved.
+    #[cfg(feature = "texgen")]
+    pub fn share_pictures(&mut self, from: &Pictures) {
+        self.painted = Some(from.clone());
+    }
+
+    /// What `paint` makes, or made before for the same `key`.
+    #[cfg(feature = "texgen")]
+    fn painted<E>(&self, key: impl FnOnce() -> String, paint: impl FnOnce() -> Result<Painted, E>) -> Result<Painted, E> {
+        let Some(Pictures(all)) = &self.painted else {
+            return paint();
+        };
+        let key = key();
+        let lock = || all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(p) = lock().iter().find(|p| p.0 == key) {
+            return Ok(p.1.clone());
+        }
+        let made = paint()?;
+        let mut all = lock();
+        all.push((key, made.clone()));
+        let bytes: usize = all.iter().map(|(k, p)| k.len() + p.iter().map(|p| p.3.len()).sum::<usize>()).sum();
+        if bytes > MAX_PICTURES {
+            all.pop();
+        }
+        Ok(made)
     }
 
     /// Whether commands run by the rules 0.7.0 still had
@@ -1307,6 +1403,17 @@ impl Session {
 
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
+        self.live = self.live_before(&cmd);
+        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp());
+        self.shared.clear();
+        self.shared.extend(self.objects.iter().map(kept));
+        let r = self.apply_live(cmd);
+        self.live = None;
+        self.shared.clear();
+        r
+    }
+
+    fn apply_live(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         if !self.in_json {
             self.rebound.clear();
         }
@@ -1324,6 +1431,8 @@ impl Session {
                 self.check_hair_operands(&cmd)?;
                 self.moves.clear();
                 self.left_out.clear();
+                // Not in the undo history, so kept here.
+                let (opts, images) = (self.opts, self.images.clone());
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
@@ -1362,6 +1471,11 @@ impl Session {
                         }
                     }
                     r.warnings.extend(b.warnings);
+                    // Before anything else reads every evaluated stack.
+                    self.check_live(op, b.stop)?;
+                    if self.live.is_some() && r.limits.is_some() {
+                        r.limits = Some(self.limits());
+                    }
                     r.warnings.extend(self.total_after_operands(grew));
                     // Objects changed only through an operand are checked
                     // too (their boolean stage read a new mesh); a stage
@@ -1391,12 +1505,13 @@ impl Session {
                         r
                     }
                     Err(e) => {
+                        self.opts = opts;
+                        self.images = images;
                         for item in tx.into_iter().rev() {
                             self.swap(item);
                         }
                         self.restore_lifted(lifted);
-                        self.bind_operands();
-                        self.rebound.truncate(mark);
+                        self.derive_afresh(mark);
                         return Err(e);
                     }
                 }
@@ -1600,6 +1715,9 @@ impl Session {
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
             Saved::Rename { from, to, .. } => {
                 let i = self.find(&to).expect("history is linear: object exists");
+                if let Some(l) = &mut self.live {
+                    l.renamed(&to, &from);
+                }
                 let copied = self.rename_at(i, &from);
                 Saved::Rename {
                     from: to,
@@ -1675,6 +1793,73 @@ impl Session {
         }
     }
 
+    /// The end of taking a refused command back, when all it changed has
+    /// been put back as it was. An object that was shared with a checkpoint
+    /// is that one again and no copy of it, as `restore` makes no step when
+    /// it finds the same objects. What the stacks derive from that (stage
+    /// limits and operands) is made again from nothing but the state now.
+    ///
+    /// This cannot fail or refuse: binding has no error, and each check
+    /// that can stop it, or keep a limit, compares with `self.live`, which
+    /// is gone. `mark`: [`Session::rebound`]'s length before the command.
+    fn derive_afresh(&mut self, mark: usize) {
+        self.live = None;
+        for (o, (was, stamp)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
+            if let Some(was) = was {
+                *o = was;
+            }
+            // Bound since: again. (Not the others: reading every operand of
+            // a large scene again would make each refusal slow.)
+            if o.modifiers.bind_stamp() != stamp {
+                o.modifiers.set_bind_stamp(0);
+            }
+        }
+        self.bind_operands();
+        self.rebound.truncate(mark);
+    }
+
+    /// Moves the newest step of one history to the other by swapping its
+    /// items with the session's; returns the names it touched. Nothing here
+    /// checks a limit or can fail, so the same step the other way (it is
+    /// the newest there now) always takes it back.
+    fn swap_step(&mut self, undo: bool) -> Vec<String> {
+        let e = if undo { self.undo.pop_back() } else { self.redo.pop() };
+        let mut e = e.expect("the caller counted the steps");
+        self.history_bytes -= e.bytes;
+        // Items are stored in the order they were recorded. Undo swaps
+        // them back newest first; redo replays them oldest first (this
+        // matters for a batch step, where later commands depend on
+        // earlier ones).
+        if undo {
+            e.items.reverse();
+        }
+        let mut names = Vec::new();
+        let mut back = Vec::with_capacity(e.items.len());
+        for item in e.items {
+            names.extend(self.saved_names(&item));
+            back.push(self.swap(item));
+        }
+        if undo {
+            back.reverse();
+        }
+        e.items = back;
+        e.bytes = e.items.iter().map(saved_bytes).sum();
+        self.history_bytes += e.bytes;
+        if undo {
+            self.redo.push(e);
+        } else {
+            self.undo.push_back(e);
+        }
+        names
+    }
+
+    /// The newest `n` steps to undo (or redo), newest first.
+    fn newest(&mut self, undo: bool, n: usize) -> impl Iterator<Item = &mut UndoEntry> {
+        let (undone, redone) = if undo { (n, 0) } else { (0, n) };
+        let undo = self.undo.iter_mut().rev().take(undone);
+        undo.chain(self.redo.iter_mut().rev().take(redone))
+    }
+
     fn push_undo(&mut self, label: String, items: Vec<Saved>) {
         let bytes = items.iter().map(saved_bytes).sum();
         for e in self.redo.drain(..) {
@@ -1732,12 +1917,11 @@ impl Session {
         }
     }
 
+    /// Limits are not part of the history, so a step can bring live stages
+    /// back over lower ones: it is refused then, and changes nothing.
     fn undo_redo(&mut self, undo: bool, steps: Option<u32>) -> Result<CommandResult, CommandError> {
         let action = if undo { "undo" } else { "redo" };
-        // Inside a batch, undo/redo closes the batch's step.
-        if self.batch_step.is_some() {
-            self.batch_step = Some(false);
-        }
+        let mark = self.rebound.len();
         let steps = steps.unwrap_or(1);
         if steps == 0 {
             return Err(CommandError::invalid("steps", "must be >= 1"));
@@ -1754,53 +1938,35 @@ impl Session {
                 CommandError::NothingToRedo
             });
         }
+        // Inside a batch, undo/redo closes the batch's step.
+        let batch_step = self.batch_step;
+        if self.batch_step.is_some() {
+            self.batch_step = Some(false);
+        }
         let mut res = CommandResult {
             op: action.into(),
             ..Default::default()
         };
+        // For taking the steps back: how the history was, objects it shares
+        // with checkpoints included (a swapped object can be changed by the
+        // next step, on a copy then).
+        let n = (steps as usize).min(available);
+        let history_bytes = self.history_bytes;
+        let mut bytes = Vec::new();
+        let stored: Vec<_> = self.newest(undo, n).flat_map(UndoEntry::objects_mut).map(|o| if_shared(o)).collect();
         for _ in 0..steps.min(available as u32) {
-            let e = if undo {
-                self.undo.pop_back()
-            } else {
-                self.redo.pop()
-            }
-            .expect("checked");
-            self.history_bytes -= e.bytes;
-            let mut back = Vec::with_capacity(e.items.len());
-            let label = Self::step_label(&e);
-            // Items are stored in the order they were recorded. Undo swaps
-            // them back newest first; redo replays them oldest first (this
-            // matters for a batch step, where later commands depend on
-            // earlier ones).
-            let mut items = e.items;
-            if undo {
-                items.reverse();
-            }
-            for item in items {
-                let names = self.saved_names(&item);
-                back.push(self.swap(item));
-                for n in names {
-                    if !res.changed_objects.contains(&n) {
-                        res.changed_objects.push(n);
-                    }
+            let e = if undo { self.undo.back() } else { self.redo.last() };
+            let e = e.expect("checked");
+            bytes.push(e.bytes);
+            let label = Self::step_label(e);
+            for n in self.swap_step(undo) {
+                if !res.changed_objects.contains(&n) {
+                    res.changed_objects.push(n);
                 }
             }
             if undo {
-                back.reverse();
-            }
-            let bytes = back.iter().map(saved_bytes).sum();
-            self.history_bytes += bytes;
-            let entry = UndoEntry {
-                label: e.label,
-                items: back,
-                bytes,
-                commands: e.commands,
-            };
-            if undo {
-                self.redo.push(entry);
                 res.reverted.push(label);
             } else {
-                self.undo.push_back(entry);
                 res.reapplied.push(label);
             }
         }
@@ -1813,6 +1979,24 @@ impl Session {
             if !res.changed_objects.contains(&n) {
                 res.changed_objects.push(n);
             }
+        }
+        if let Err(e) = self.check_live(action, b.stop) {
+            self.live = None;
+            for b in bytes.into_iter().rev() {
+                self.swap_step(!undo);
+                // (Counted anew, it depends on what is shared now.)
+                let e = if undo { self.undo.back_mut() } else { self.redo.last_mut() };
+                e.expect("just put back").bytes = b;
+            }
+            for (o, was) in self.newest(undo, n).flat_map(UndoEntry::objects_mut).zip(stored) {
+                if let Some(was) = was {
+                    *o = was;
+                }
+            }
+            self.history_bytes = history_bytes;
+            self.batch_step = batch_step;
+            self.derive_afresh(mark);
+            return Err(e);
         }
         res.warnings.extend(self.total_after_operands(b.grew));
         // Operands refused for size are reported again (the restored
@@ -2356,7 +2540,11 @@ impl Session {
         // A new or changed boolean entry reads its operand now; objects
         // that use this one as an operand change with it.
         let users = self.bind_operands();
-        let total = self.total_after_operands(users.grew);
+        // (The total reads every live stack: not when they are too large.)
+        let total = match self.check_live(op, users.stop) {
+            Ok(()) => self.total_after_operands(users.grew),
+            Err(_) => None,
+        };
         let o = &self.objects[idx];
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![o.name.clone()];
@@ -5080,6 +5268,9 @@ impl Session {
             | Command::ConvexHull { .. }
             | Command::Spin { .. }
             | Command::Screw { .. }) => self.edit_b_cmd(tx, op, c),
+            c @ (Command::Remesh { .. } | Command::SkinMesh { .. }) => {
+                self.remesh_cmd(tx, op, c)
+            }
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -5836,6 +6027,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::TrisToQuads { object, .. }
         | Command::Symmetrize { object, .. }
         | Command::ConvexHull { object, .. }
+        | Command::Remesh { object, .. }
         | Command::Spin { object, .. }
         | Command::Screw { object, .. } => Some(object),
         Command::Pose {
@@ -5889,6 +6081,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CurveCreate { name, .. }
+        | Command::SkinMesh { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
         Command::CurveToMesh { name, object, .. } => name.as_deref().or(Some(object)),
         Command::CurveEdit { object, .. } => Some(object),

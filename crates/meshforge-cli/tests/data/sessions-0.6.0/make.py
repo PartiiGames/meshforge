@@ -24,6 +24,7 @@ OBJ = {"target": "object"}
 RELEASED = {
     "0.6.0": "f374cfb662774b5ebf9a468f1e7b9e15a2bd9a2f226f2e8456ec15c76330f173",
     "0.7.0": "b7dc65a1edfc10031095b75bcfddbe8f156809f0ead0a84490652b0ff6cd190c",
+    "0.7.1": "2fe93078f77637bbe6e7170ac3bb4943e1908690b12d7daba024324577d24982",
 }
 
 

@@ -69,8 +69,12 @@ fn bake(n: usize, how: &str) -> (usize, usize) {
 }
 
 /// What stays in the session: the baked mesh (the one before it was there
-/// already, and is now the undo step's).
-const MAX_KEPT: f64 = 1.3;
+/// already, and is now the undo step's). Tight, because this is what tells
+/// a second evaluation of a type that only moves vertices: such a type
+/// keeps 1.01 x the mesh, and 1.11 x with its positions held once more. A
+/// second evaluation of `weld` shows in neither number: it finds nothing
+/// left to weld.
+const MAX_KEPT: f64 = 1.05;
 
 /// For a type: commands before the modifier, the modifier, and the most
 /// `apply_modifier` may peak at with `index` and with `all`, in sizes of the
@@ -137,6 +141,13 @@ fn case(ty: &str) -> Option<(&'static [&'static str], &'static str, [f64; 2])> {
             r#"{"type":"wave","height":0.1,"width":0.5,"time":10}"#,
             [4.0, 4.0],
         ),
+        "remesh" => (&[], r#"{"type":"remesh","voxel_size":0.05}"#, [6.0, 3.0]),
+        "decimate" => (&[], r#"{"type":"decimate","ratio":0.5}"#, [14.0, 3.0]),
+        "skin" => (
+            &[],
+            r#"{"type":"skin","points":[[0,0,0],[1,0,0],[1,1,0]],"radius":0.2}"#,
+            [6.0, 4.0],
+        ),
         _ => return None,
     })
 }
@@ -159,7 +170,9 @@ fn every_type_takes_memory_in_proportion_to_its_result() {
         let ty = spec.ty;
         let (setup, modifier, limits) = case(ty)
             .unwrap_or_else(|| panic!("no case for modifier type '{ty}': add one to `case`"));
-        if ty == "boolean" && !cfg!(feature = "boolean") {
+        if ty == "boolean" && !cfg!(feature = "boolean")
+            || ty == "decimate" && !cfg!(feature = "decimate")
+        {
             continue;
         }
         for (how, limit) in [r#""index":0"#, r#""all":true"#].into_iter().zip(limits) {

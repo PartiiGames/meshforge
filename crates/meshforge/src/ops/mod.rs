@@ -29,6 +29,8 @@
 //! | [`recalculate_normals`], [`flip_faces`] | rebuild the mesh (welds rejoined borders; result remaps) |
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
+//! | [`voxel_remesh`] | returns a new mesh (even quads over the same volume, closed) |
+//! | [`skin_mesh`] | builds a new mesh (tubes around a skeleton of points and edges) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
 //! | [`revolve`] | builds a new mesh from a 2D profile (lathe), faces tagged |
 //! | [`scatter::scatter`] | read-only: transforms for copies of a mesh over a surface |
@@ -102,7 +104,9 @@ mod normals;
 pub(crate) mod poly2;
 mod proportional;
 pub(crate) mod rebuild;
+mod remesh;
 mod separate;
+mod skin_mesh;
 mod smooth;
 mod spin;
 mod symmetrize;
@@ -185,6 +189,12 @@ pub use proportional::{
     proportional_transform, proportional_weights, Falloff, WeightedTransform,
 };
 pub(crate) use normals::vertex_normals_at;
+pub use remesh::{
+    predict_voxel_faces, voxel_remesh, VoxelRemeshError, VoxelRemeshOptions, VoxelRemeshReport,
+};
+pub use skin_mesh::{
+    predict_skin_faces, skin_mesh, SkinMeshError, SkinMeshOutput, SkinParams, MAX_SKIN_POINTS,
+};
 pub use revolve::{
     predict_revolve_faces, revolve, RevolveAxis, RevolveOptions, ShapeError, ShapeOutput,
     MAX_PROFILE_POINTS,
@@ -192,6 +202,8 @@ pub use revolve::{
 pub use self_intersect::{self_intersections, SelfIntersections};
 #[cfg(feature = "command")]
 pub use shading::nearest_surface_normals;
+#[cfg(feature = "command")]
+pub(crate) use shading::{flip_faces_as, recalculate_normals_as};
 pub use shading::{
     add_shading_layer, auto_hard_edges, clear_shading, edges_sharper_than, effective_normals,
     ensure_shading, flip_faces, hard_edges, has_shading, is_flat, recalculate_normals,

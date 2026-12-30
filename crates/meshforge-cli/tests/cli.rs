@@ -272,6 +272,36 @@ fn session_keeps_quads_ids_and_history() {
     assert!(j["error"]["hint"].as_str().unwrap().contains(".mfs"));
 }
 
+/// A session file opens again after a live stage was taken off a stack, and
+/// what it held back is there.
+#[test]
+fn session_reopens_after_a_live_stage_is_removed() {
+    let d = tmpdir("live removed");
+    let faces = |commands: &str| {
+        let r = run_in(
+            &d,
+            &["apply", "--session", "s.mfs", "--full", "-e", commands],
+            None,
+        );
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        let limits = run_in(
+            &d,
+            &["apply", "--session", "s.mfs", "--full", "-e", r#"{"op":"set_limits"}"#],
+            None,
+        );
+        assert_eq!(limits.code, 0, "{}", limits.stderr);
+        limits.json()["result"]["limits"]["total_faces"].clone()
+    };
+    let held = faces(
+        r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"subdivide","object":"a","levels":2},
+        {"op":"set_modifiers","object":"a","modifiers":[{"type":"decimate","ratio":0.1},{"type":"array","count":3,"offset":[2,0,0]}]}]"#,
+    );
+    assert!(held.as_u64().unwrap() < 200, "{held}");
+    assert_eq!(faces(r#"{"op":"remove_modifier","object":"a","index":0}"#), 288);
+    assert_eq!(faces(r#"{"op":"undo"}"#), held);
+    assert_eq!(faces(r#"{"op":"redo"}"#), 288);
+}
+
 #[test]
 fn session_file_is_written_only_after_success() {
     let d = tmpdir("nosession");
@@ -2309,8 +2339,10 @@ fn ops_index_signatures_and_several_ops() {
         // 2,000 until the nine weight-editing ops (rig-weights) took it to
         // about 2,130; the fifteen scene and file ops (scene-io) to about
         // 2,360; the six of constraints and three of curves fit with a
-        // shorter usage line.
-        assert!(r.stdout.len() < 2_450, "{args:?}: {} bytes", r.stdout.len());
+        // shorter usage line. 2,500 for `remesh` and `skin_mesh`: the index
+        // may grow by the names of new ops only; the texts in it stay as
+        // short as they are.
+        assert!(r.stdout.len() < 2_500, "{args:?}: {} bytes", r.stdout.len());
         for op in all_ops {
             assert!(r.stdout.contains(op), "{args:?} lacks {op}");
         }

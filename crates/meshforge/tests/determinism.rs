@@ -843,6 +843,40 @@ fn prop_maps_hash(names: &[&str]) -> u64 {
     h
 }
 
+/// Voxel remesh (overlapping balls and a holed cube, even, projected and
+/// adaptive; live and as an op), a live decimate, and skins (live under
+/// subdivide, and skin_mesh with its skeleton, weights included). FNV-1a 64
+/// over the evaluated positions as f32 bits and the indices.
+#[cfg(all(feature = "command", feature = "decimate"))]
+fn modifiers_remesh_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"a","radius":1,"subdivisions":3},{"op":"create_primitive","kind":"cube","name":"b","size":1.1,"center":[0.9,0.4,0.2]},{"op":"delete_faces","object":"b","faces":[2]},{"op":"join","objects":["a","b"]},{"op":"duplicate","object":"a","name":"p"},{"op":"duplicate","object":"a","name":"v"},{"op":"add_modifier","object":"a","modifier":{"type":"remesh","voxel_size":0.09}},{"op":"add_modifier","object":"a","modifier":{"type":"decimate","ratio":0.4}},{"op":"add_modifier","object":"v","modifier":{"type":"remesh","voxel_size":0.11,"adaptivity":0.4}},{"op":"remesh","object":"p","voxel_size":0.07,"project":true},{"op":"skin_mesh","name":"s","points":[[0,0,0],[0,1,0.1],[0.7,1.7,0],[-0.6,1.5,0.3],[0.1,0.9,1.2],[0.2,0.8,2]],"edges":[[0,1],[1,2],[1,3],[1,4],[4,5]],"radii":[0.2,0.18,0.1,0.12,0.15,0.05],"skeleton":"bones"},{"op":"create_primitive","kind":"cube","name":"t","size":0.3,"center":[4,0,0]},{"op":"add_modifier","object":"t","modifier":{"type":"skin","points":[[0,0,0],[1,0.2,0],[1.5,1,0.4]],"radius":0.14}},{"op":"add_modifier","object":"t","modifier":{"type":"subdivide","levels":1}}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["a", "v", "p", "s", "t"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(info.stages.iter().all(|st| st.error.is_none()), "{name}: {:?}", info.stages);
+        if let Some(w) = o.mesh.skin_weights() {
+            for v in o.mesh.vertices() {
+                for i in w.get(v.index()) {
+                    fnv(&mut h, &u32::from(i.bone).to_le_bytes());
+                    fnv(&mut h, &i.weight.to_bits().to_le_bytes());
+                }
+            }
+        }
+        let b = s.preview_buffers(name, false).unwrap();
+        for x in &b.positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in &b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 /// Simple deforms on a bar of 64 vertices a ring and 201 rings (12,864
 /// vertices: the limit range is scanned in more than one run) whose limit
 /// coordinate (z) starts at exactly -0.0: twist, bend about x with limits,
@@ -1337,6 +1371,34 @@ fn rig_weights_swap_hash() -> u64 {
     h
 }
 
+/// `hair_fur` on a cube and on an ico sphere, neither unwrapped, the second
+/// with gravity and with fins from 20 degrees: FNV-1a 64 over positions, UVs
+/// and normals of shells and fins.
+#[cfg(feature = "command")]
+fn hair_fur_hash() -> u64 {
+    use meshforge::attr::{AttrDomain, NORMAL, UV0};
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c","size":0.2},{"op":"create_primitive","kind":"ico_sphere","name":"b","radius":0.1,"subdivisions":2},{"op":"hair_fur","object":"c","length":0.02,"layers":4,"texture":{"size":16}},{"op":"hair_fur","object":"b","length":0.02,"layers":3,"uv_scale":8,"gravity":0.7,"fin_min_angle_deg":20,"texture":{"size":16}}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["c_fur", "c_fur_fins", "b_fur", "b_fur_fins"] {
+        let m = &s.object(name).unwrap().mesh;
+        let uv = m.attr(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2()).unwrap();
+        let n = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()).unwrap();
+        for f in m.faces() {
+            for e in m.face_halfedges(f) {
+                let (p, e) = (m.position(m.from_vertex(e)), e.index());
+                for x in p.iter().chain(&uv[e]).chain(&n[e]) {
+                    fnv(&mut h, &x.to_bits().to_le_bytes());
+                }
+            }
+        }
+        fnv(&mut h, &(m.vertex_slots() as u32).to_le_bytes());
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -1372,6 +1434,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "rig/weights_swap".to_string(),
         run: Box::new(rig_weights_swap_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "hair/fur".to_string(),
+        run: Box::new(hair_fur_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -1462,6 +1529,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "modifiers/wrap_project".to_string(),
         run: Box::new(modifiers_wrap_project_hash),
+    });
+    #[cfg(all(feature = "command", feature = "decimate"))]
+    v.push(Case {
+        name: "modifiers/remesh".to_string(),
+        run: Box::new(modifiers_remesh_hash),
     });
     #[cfg(feature = "modifiers")]
     v.push(Case {
@@ -1743,6 +1815,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("rig/weights_mirror", 0xa91919d1adbc4b22, 0xa91919d1adbc4b22),
     // Swapped sides, an inverted group and a weight layer: the same.
     ("rig/weights_swap", 0xbf93cbcd84e94a2c, 0xbf93cbcd84e94a2c),
+    // Fur shells and fins (see `hair_fur_hash`): native with rayon, without,
+    // and wasm32 measured equal.
+    ("hair/fur", 0xafcd46350c2e4875, 0xafcd46350c2e4875),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.
@@ -1860,6 +1935,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("curves/ops", 0xf792298a920b304b, 0xf792298a920b304b),
     // Native (rayon and no rayon) and wasm32 measured equal.
     ("curves/more", 0xb703df5978816c54, 0xb703df5978816c54),
+    // Voxel remesh, live decimate and skin: native (rayon and no rayon) and
+    // wasm32 measured equal.
+    ("modifiers/remesh", 0xc9472ef2197cf75b, 0xc9472ef2197cf75b),
 ];
 
 fn expected(name: &str) -> Option<u64> {
