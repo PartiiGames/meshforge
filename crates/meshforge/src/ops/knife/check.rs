@@ -470,9 +470,11 @@ fn sides(
     //        (`straighten`: `play` is no more than that);
     //   0.22 a vertex is rounded to f32: half a step along each axis, and the
     //        snapping distance is no less than four steps.
-    // 5.72 in all. (Three points in a row on one edge add 0.5 and so on; the
+    //   0.5  the face is bent by a quarter at most: so much its border, and so
+    //        much the point looked at, may be off where they are in its plane.
+    // 6.22 in all. (Three points in a row on one edge add 0.5 and so on; the
     // two parts seen farthest had 4.5 and 4.3.)
-    const FAR: f64 = 5.72;
+    const FAR: f64 = 6.22;
     let parity = |q: P2| -> Option<bool> {
         let mut odd = false;
         for i in 0..line.len() {
@@ -494,18 +496,23 @@ fn sides(
     let of = of.as_i32().unwrap();
     let mut is_flat = vec![false; before.face_slots()];
     for f in before.faces() {
-        is_flat[f.index()] = bent(&face(before, f)) <= thr && !wrong[f.index()];
+        is_flat[f.index()] = bent(&face(before, f)) <= 0.25 * thr && !wrong[f.index()];
+    }
+    // Parts with a triangle the wrong way round have others that lie outside
+    // them, so no point of a triangle is sure to be in the part.
+    let mut folded = vec![false; after.face_slots()];
+    for t in after.triangulate() {
+        let f = after.face(t[0]).unwrap();
+        let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
+        folded[f.index()] |= dot(newell(&c), newell(&face(after, f))) < 0.0;
     }
     let mut found: Vec<Option<bool>> = vec![None; after.face_slots()];
     for t in after.triangulate() {
         let f = after.face(t[0]).unwrap();
-        if !is_flat[of[f.index()] as usize] {
+        if !is_flat[of[f.index()] as usize] || folded[f.index()] {
             continue;
         }
         let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
-        // As the viewer sees it, where the line parts it. (Its triangles are
-        // not to be trusted: one may be the wrong way round.)
-        let poly: Vec<P2> = face(after, f).into_iter().map(flat).collect();
         for s in [
             [1.0, 1.0, 1.0],
             [8.0, 1.0, 1.0],
@@ -517,7 +524,7 @@ fn sides(
         ] {
             let all: f64 = s.iter().sum();
             let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
-            let Some(q) = parity(flat(p)).filter(|_| on(&poly, flat(p))) else {
+            let Some(q) = parity(flat(p)) else {
                 continue;
             };
             let known = *found[f.index()].get_or_insert(q);
@@ -537,18 +544,6 @@ fn sides(
     }
 }
 
-/// Whether `p` is inside the outline `poly`.
-fn on(poly: &[P2], p: P2) -> bool {
-    let mut odd = false;
-    for i in 0..poly.len() {
-        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            odd ^= a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > p[0];
-        }
-    }
-    odd
-}
-
 /// The flat faces with a triangle that lies the wrong way round.
 fn reversed(m: &Mesh) -> Vec<bool> {
     let mut out = vec![false; m.face_slots()];
@@ -561,13 +556,14 @@ fn reversed(m: &Mesh) -> Vec<bool> {
         let c = t.map(|h| m.position(m.from_vertex(h)).map(|x| x as f64));
         let n = newell(&p);
         let far = p.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
-        // (By more than [`kept`] allows a part.)
+        // (By more than its corners make of it that are off by as much as
+        // [`kept`] allows: each side of its smallest height by that.)
         let play = bent(&p) + 4.0 * far * f32::EPSILON as f64;
-        let around: f64 = (0..3)
+        let long = (0..3)
             .map(|i| sub(c[(i + 1) % 3], c[i]))
             .map(|d| dot(d, d).sqrt())
-            .sum();
-        out[f.index()] = 0.5 * dot(newell(&c), unit(n)) < -play * around;
+            .fold(0.0, f64::max);
+        out[f.index()] = dot(newell(&c), unit(n)) < -2.0 * play * long;
     }
     out
 }
