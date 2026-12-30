@@ -39,8 +39,8 @@ For game code written against rc.1, the short upgrade guide is
   is refused, and so is taking off the last such stage when it alone kept
   the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
-  (19.7 MB, Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`
-  (7.5 MB); the limits of the release check are now 19,750,000 and 7,500,000
+  (19.5 MB, Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`
+  (7.5 MB); the limits of the release check are now 19,500,000 and 7,500,000
   bytes.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
@@ -92,8 +92,7 @@ For game code written against rc.1, the short upgrade guide is
 
 - **A smaller program**: the command reference that `meshforge ops` prints from
   is packed inside it and unpacked only when it is asked for: 217,296 bytes
-  less (Linux x86-64). The limit of the release check is now 19,200,000. What
-  `ops` prints is unchanged.
+  less (Linux x86-64). What `ops` prints is unchanged.
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
   cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
   with their own proportions; all three have a new coat with clean borders.
