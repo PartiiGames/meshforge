@@ -1354,6 +1354,7 @@ fn every_kind_of_cut_by_itself() {
                 let mut out = format!("KIND {only:?}: {} cuts, {} failures\n", sum.cuts, bad.len());
                 sum.lost.clear();
                 let mut turned = std::mem::take(&mut sum.turned_off);
+                let parts = std::mem::take(&mut sum.other_parts);
                 out += &format!("  {sum:?}\n");
                 let all = sum.again_near.iter().sum::<usize>().max(1);
                 out += &format!(
@@ -1370,6 +1371,19 @@ fn every_kind_of_cut_by_itself() {
                     sum.cuts,
                     ["", ": TOO MANY"][usize::from(much)]
                 );
+                out += &format!(
+                    "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; faces free to start at another corner {}, not flat {}, folded {}\n",
+                    sum.slivers[0],
+                    sum.slivers[1],
+                    sum.cuts,
+                    sum.slivers[2],
+                    sum.turns[0],
+                    sum.turns[1],
+                    sum.turns[2]
+                );
+                for what in parts.iter().take(4) {
+                    out += &format!("PARTS {only:?}: {what}\n");
+                }
                 for hex in passed.iter().take(4) {
                     out += &format!("PASSED {only:?}:{hex}\n");
                 }

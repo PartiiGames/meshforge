@@ -253,6 +253,15 @@ pub struct Seen {
     /// two has, let pass at an open border and where the other turns back on
     /// itself (see [`again`]).
     pub let_pass: [usize; 2],
+    /// Faces of the meshes numbered otherwise that may start at another corner,
+    /// that are not flat, and that have a triangle the wrong way round.
+    pub turns: [usize; 3],
+    /// Cuts that numbered otherwise leave faces in another number of parts:
+    /// where so many are narrower than the margin, where they are not, and how
+    /// many parts it is in all.
+    pub slivers: [usize; 3],
+    /// Those where they are not.
+    pub other_parts: Vec<String>,
     /// Lines over the surface with a step that could go either way round.
     pub either: usize,
     /// For information, of lines over the surface with their points in
@@ -336,6 +345,13 @@ impl Seen {
         }
         self.let_pass[0] += o.let_pass[0];
         self.let_pass[1] += o.let_pass[1];
+        for (n, o) in self.turns.iter_mut().zip(o.turns) {
+            *n += o;
+        }
+        for (n, o) in self.slivers.iter_mut().zip(o.slivers) {
+            *n += o;
+        }
+        self.other_parts.extend_from_slice(&o.other_parts);
         self.either += o.either;
         for (n, o) in self.turned.iter_mut().zip(o.turned) {
             *n += o;
@@ -572,22 +588,13 @@ pub fn run_only(
                 match (kind, &cutter) {
                     (0, _) => knife_surface(m, &pts, &over),
                     (_, Some(cutter)) => {
-                        let other = renumbered(cutter);
+                        let other = renumbered(cutter, 0.1 * thr, &mut [0; 3]);
                         knife_project_mesh(m, other.as_ref().unwrap_or(cutter), &o)
                     }
                     _ => knife_project(m, &back, &o),
                 }
             };
-            again(
-                &before,
-                &m,
-                &r,
-                &cut,
-                kind == 0,
-                far,
-                &what,
-                &mut seen.let_pass,
-            )
+            again(&before, &m, &r, &cut, kind == 0, far, &what, &mut seen)
         };
         seen.again[why] += 1;
         seen.again_near[why] += usize::from(near);
@@ -1182,9 +1189,37 @@ fn tris(m: &Mesh) -> Vec<(FaceId, [P3; 3])> {
         .collect()
 }
 
-/// The same mesh with its vertices and faces numbered the other way round.
-/// Every face starts at the corner it did, so its triangles are the same.
-fn renumbered(m: &Mesh) -> Option<Mesh> {
+/// The least width of a flat outline: across a line through two of its
+/// corners, as of all directions the narrowest is along one of those.
+fn narrowest(p: &[P3]) -> f64 {
+    let n = unit(newell(p));
+    let mut least = f64::INFINITY;
+    for a in p {
+        for b in p {
+            let over = cross(n, sub(*b, *a));
+            let long = dot(over, over).sqrt();
+            if long > 0.0 {
+                let at = p.iter().map(|&q| dot(sub(q, *a), over) / long);
+                let (lo, hi) = at.fold((0.0f64, 0.0f64), |m, x| (m.0.min(x), m.1.max(x)));
+                least = least.min(hi - lo);
+            }
+        }
+    }
+    // (One without area has no direction: it is as narrow as can be.)
+    if least.is_finite() {
+        least
+    } else {
+        0.0
+    }
+}
+
+/// The same mesh with its vertices and faces numbered the other way round, and
+/// every face starting at any corner, by chance. Those that are not flat, up to
+/// `play`, start where they did, as other triangles make another shape of
+/// them; so do those with a triangle the wrong way round, before or then.
+/// Counts the faces in `turns`: those that start at another corner or are free
+/// to, those not flat, and those with such a triangle.
+fn renumbered(m: &Mesh, play: f64, turns: &mut [usize; 3]) -> Option<Mesh> {
     let mut vs: Vec<VertId> = m.vertices().collect();
     vs.reverse();
     let mut to = vec![0; m.vertex_slots()];
@@ -1194,13 +1229,43 @@ fn renumbered(m: &Mesh) -> Option<Mesh> {
     let mut fs: Vec<FaceId> = m.faces().collect();
     fs.reverse();
     let p: Vec<Point3> = vs.iter().map(|&v| m.position(v)).collect();
-    let faces: Vec<Vec<u32>> = (fs.iter())
+    let mut faces: Vec<Vec<u32>> = (fs.iter())
         .map(|&f| m.face_vertices(f).map(|v| to[v.index()]).collect())
         .collect();
+    let chance =
+        (p.iter().flatten()).fold(p.len() as u64, |n, x| n.rotate_left(5) ^ x.to_bits() as u64);
+    let wrong = reversed(m);
+    let mut by = vec![0; fs.len()];
+    let mut kept = [0; 2];
+    for (i, f) in fs.iter().enumerate() {
+        if wrong[f.index()] {
+            kept[1] += 1;
+        } else if bent(&face(m, *f)) > play {
+            kept[0] += 1;
+        } else {
+            let any = (chance ^ i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            by[i] = (any >> 33) as usize % faces[i].len();
+            faces[i].rotate_left(by[i]);
+        }
+    }
     let mut out = Mesh::from_polygons(&p, &faces).ok()?;
     if out.face_slots() != fs.len() {
         return None;
     }
+    let bad: Vec<usize> = (reversed(&out).into_iter().enumerate())
+        .filter(|x| x.1 && !wrong[fs[x.0].index()])
+        .map(|x| x.0)
+        .collect();
+    if !bad.is_empty() {
+        for &i in &bad {
+            faces[i].rotate_right(by[i]);
+        }
+        kept[1] += bad.len();
+        out = Mesh::from_polygons(&p, &faces).ok()?;
+    }
+    turns[0] += fs.len() - kept[0] - kept[1];
+    turns[1] += kept[0];
+    turns[2] += kept[1];
     let of = fs.iter().map(|f| f.index() as i32).collect();
     out.set_attr(AttrDomain::Face, "part_of", AttrData::I32(of))
         .unwrap();
@@ -1229,7 +1294,8 @@ fn turns_back(x: P3, line: &[[P3; 2]], far: f64) -> bool {
 /// same: the line within `far` all along, its loose ends, and in every face
 /// how much of it is inside. (`either`: or outside.) So what is lost, moved
 /// or taken for the other side in one of them shows, whatever the reason; a
-/// fault that both have does not. Returns the place in [`Seen::again`].
+/// fault that both have does not. Parts thinner than the margin may be there in
+/// one alone: see [`Seen::slivers`]. Returns the place in [`Seen::again`].
 #[allow(clippy::too_many_arguments)]
 fn again(
     before: &Mesh,
@@ -1239,9 +1305,10 @@ fn again(
     either: bool,
     far: f64,
     what: &str,
-    let_pass: &mut [usize; 2],
+    seen: &mut Seen,
 ) -> usize {
-    let Some(mut m) = renumbered(before) else {
+    // (Twice the margin is some ten snapping distances: this is one in ten.)
+    let Some(mut m) = renumbered(before, 0.01 * far, &mut seen.turns) else {
         return 2;
     };
     ALONE.set(true);
@@ -1296,7 +1363,7 @@ fn again(
             passed[usize::from(!at_border)] = true;
         }
     }
-    for (n, passed) in let_pass.iter_mut().zip(passed) {
+    for (n, passed) in seen.let_pass.iter_mut().zip(passed) {
         *n += usize::from(passed);
     }
     // What is inside of every face, as an area vector, and how much of the
@@ -1342,6 +1409,34 @@ fn again(
         wrong.is_none(),
         "{what}: numbered otherwise another part of {wrong:?} is inside"
     );
+    // Faces in more parts in one of the two: are so many narrower than the
+    // margin there?
+    let parts = [after, &m].map(|m| {
+        let of = m.attr(AttrDomain::Face, "part_of").unwrap();
+        let of = of.as_i32().unwrap();
+        let mut all: Vec<Vec<FaceId>> = vec![Vec::new(); before.face_slots()];
+        m.faces().for_each(|f| all[of[f.index()] as usize].push(f));
+        all
+    });
+    let (mut more, mut wide) = (0, false);
+    for (a, b) in parts[0].iter().zip(&parts[1]) {
+        let by = a.len().abs_diff(b.len());
+        let (m, own) = if a.len() > b.len() {
+            (after, a)
+        } else {
+            (&m, b)
+        };
+        let thin = |f: &&FaceId| narrowest(&face(m, **f)) <= 0.5 * far;
+        more += by;
+        wide |= by > 0 && own.iter().filter(thin).count() < by;
+    }
+    if more > 0 {
+        seen.slivers[usize::from(wide)] += 1;
+        seen.slivers[2] += more;
+    }
+    if wide {
+        seen.other_parts.push(what.to_string());
+    }
     0
 }
 
