@@ -414,6 +414,8 @@ mod tests {
     #[test]
     fn numbers_in_order() {
         let v = [
+            -f32::NAN,
+            f32::NAN,
             -f32::INFINITY,
             f32::MIN,
             -1.5,
