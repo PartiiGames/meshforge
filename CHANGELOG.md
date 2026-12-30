@@ -123,6 +123,13 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `hair_fur` failed with an internal error on an object whose UVs agree at a
+  corner but differ along the edges beside it, as on a plain cube: such a
+  vertex now gets one copy per group of faces in each shell layer
+  (`hair_cards::fur::shells`). Fur that worked before is the same.
+- `hair::HairCards::to_mesh` and `to_scene`: where a card's winding turns
+  between two rows, the mesh has copies of the vertices there, and those had
+  no UVs, normals or weights. They now carry the vertex's own.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a

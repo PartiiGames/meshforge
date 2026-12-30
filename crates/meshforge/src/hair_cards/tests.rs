@@ -731,3 +731,258 @@ fn huge_radius_stays_finite() {
     );
     assert_eq!(t.alpha.len(), 32 * 32);
 }
+
+/// A seeded generator for the tests below (splitmix64).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    /// In -1..1.
+    fn unit(&mut self) -> f32 {
+        (self.next() % 2001) as f32 / 1000.0 - 1.0
+    }
+    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+        xs[self.below(xs.len())]
+    }
+}
+
+/// A mesh nobody would model: single triangles and one-face objects,
+/// zero-area faces, needles, boxes and balls, up to three of each at the
+/// same place, near and far from the origin, with no UVs, smooth ones, or
+/// ones that differ and agree at random from corner to corner.
+fn odd_mesh(r: &mut Rng) -> crate::Mesh {
+    let (mut pos, mut faces): (Vec<Point3>, Vec<Vec<u32>>) = (Vec::new(), Vec::new());
+    let far = r.pick(&[0.0f32, 0.0, 0.0, 1e3, 1e6, 9e8]);
+    for _ in 0..1 + r.below(3) {
+        let (p, f): (Vec<Point3>, Vec<Vec<u32>>) = match r.below(8) {
+            0 => (
+                (0..3).map(|_| [r.unit(), r.unit(), r.unit()]).collect(),
+                vec![vec![0, 1, 2]],
+            ),
+            1 => {
+                let n = 4 + r.below(4);
+                let at = |i: usize| std::f32::consts::TAU * i as f32 / n as f32;
+                (
+                    (0..n).map(|i| [at(i).cos(), 0.0, at(i).sin()]).collect(),
+                    vec![(0..n as u32).collect()],
+                )
+            }
+            // No area: three points in a line, or two at one place.
+            2 => (
+                vec![[0.0; 3], [1.0, 0.0, 0.0], [r.pick(&[0.0, 0.5, 1.0, 3.0]), 0.0, 0.0]],
+                vec![vec![0, 1, 2]],
+            ),
+            // All in one point.
+            3 => (vec![[0.3; 3]; 3], vec![vec![0, 1, 2]]),
+            k => {
+                let m = match k {
+                    4 | 5 => crate::Mesh::cube(1.0),
+                    6 => crate::Mesh::uv_sphere(0.5, 5, 3),
+                    _ => crate::Mesh::cylinder(0.5, 1.0, 3, true),
+                };
+                (
+                    m.positions().to_vec(),
+                    m.faces()
+                        .map(|f| m.face_vertices(f).map(|v| v.raw()).collect())
+                        .collect(),
+                )
+            }
+        };
+        let s = r.pick(&[1e-3f32, 0.1, 1.0, 1.0, 100.0]);
+        let thin = r.pick(&[1.0f32, 1.0, 1.0, 1e-4, 1e-7]);
+        let at = [far + r.unit(), r.unit(), far * r.unit()];
+        for _ in 0..1 + r.below(3) {
+            let first = pos.len() as u32;
+            pos.extend(
+                p.iter()
+                    .map(|q| [at[0] + q[0] * s, at[1] + q[1] * s * thin, at[2] + q[2] * s * thin]),
+            );
+            faces.extend(f.iter().map(|f| f.iter().map(|i| i + first).collect::<Vec<u32>>()));
+        }
+    }
+    let mut m = crate::Mesh::from_polygons(&pos, &faces).unwrap();
+    let kind = r.below(4);
+    if kind > 0 {
+        let uv = (0..m.halfedge_slots())
+            .map(|_| match kind {
+                1 => [r.pick(&[0.0, 1.0]), r.pick(&[0.0, 1.0])],
+                2 => [r.pick(&[0.0, 1.0]), 0.0],
+                _ => [r.unit(), r.unit()],
+            })
+            .collect();
+        m.set_attr(
+            crate::attr::AttrDomain::Corner,
+            crate::attr::UV0,
+            crate::attr::AttrData::Vec2(uv),
+        )
+        .unwrap();
+    }
+    m
+}
+
+fn all_finite<const N: usize>(what: &str, xs: &[[f32; N]]) {
+    for x in xs {
+        assert!(x.iter().all(|c| c.is_finite()), "{what}: {x:?}");
+    }
+}
+
+/// Fur on odd meshes: every triangle in every layer, in the documented
+/// order, with the source's own UVs, in a valid mesh.
+#[test]
+fn fur_on_odd_meshes_is_whole() {
+    use crate::attr::{AttrDomain, NORMAL, UV0};
+    let mut split = 0;
+    for seed in 0..600u64 {
+        let r = &mut Rng(seed);
+        let src = odd_mesh(r);
+        let o = fur::FurOptions {
+            layers: 1 + r.below(4) as u32,
+            length: r.pick(&[1e-4, 0.03, 1.0]),
+            gravity: r.pick(&[0.0, 0.4, 1.0]),
+            uv_scale: r.pick(&[1.0, 8.0]),
+            fin_min_angle_deg: r.pick(&[0.0, 30.0]),
+        };
+        let tris = src.triangulate();
+        let sh = fur::shells(&src, &o).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let (v, t) = (sh.vertices_per_layer(), sh.triangles.len());
+        assert_eq!((sh.uvs.len(), t), (v, tris.len()), "seed {seed}");
+        assert!(sh.positions.iter().all(|l| l.len() == v), "seed {seed}");
+        sh.positions.iter().for_each(|l| all_finite("positions", l));
+        all_finite("uvs", &sh.uvs);
+        for n in &sh.normals {
+            assert!((length(*n) - 1.0).abs() < 1e-3, "seed {seed}: normal {n:?}");
+        }
+        if let Some(uv) = src.attr(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2()) {
+            let mut keys = std::collections::HashSet::new();
+            for (a, b) in tris.iter().zip(&sh.triangles) {
+                for (h, &i) in a.iter().zip(b) {
+                    let want = uv[h.index()].map(|c| c * o.uv_scale);
+                    assert_eq!(sh.uvs[i as usize], want, "seed {seed}");
+                    keys.insert((src.from_vertex(*h).raw(), want.map(f32::to_bits)));
+                }
+            }
+            split += usize::from(v > keys.len());
+        }
+        let m = sh.mesh();
+        m.validate().unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+        let layers = o.layers as usize;
+        assert_eq!((m.num_faces(), m.vertex_slots()), (t * layers, v * layers), "seed {seed}");
+        let uv = m.attr(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2()).unwrap();
+        let nrm = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()).unwrap();
+        for (i, f) in m.faces().enumerate() {
+            let mut have: Vec<u32> = Vec::new();
+            for h in m.face_halfedges(f) {
+                let x = m.from_vertex(h).index();
+                assert_eq!(sh.layer_of_vertex(x), i / t, "seed {seed}");
+                assert_eq!((uv[h.index()], nrm[h.index()]), (sh.uvs[x % v], sh.normals[x % v]));
+                have.push((x % v) as u32);
+            }
+            let k = have.iter().position(|&x| x == sh.triangles[i % t][0]).unwrap();
+            have.rotate_left(k);
+            assert_eq!(have, sh.triangles[i % t], "seed {seed}");
+        }
+        sh.layer_mesh(0).validate().unwrap();
+        let fins = fur::fins(&src, &o).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        all_finite("fin positions", &fins.positions);
+        all_finite("fin normals", &fins.normals);
+        all_finite("fin uvs", &fins.uvs);
+        let m = fins.to_mesh();
+        m.validate().unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+        assert_eq!(m.num_faces(), fins.triangles.len(), "seed {seed}");
+    }
+    // The case this is about did come up.
+    assert!(split > 50, "{split}");
+}
+
+/// Shells put together by hand, two triangles meeting at a point: the
+/// copy the mesh needs carries the point's own values.
+#[test]
+fn hand_made_shells_keep_their_uvs() {
+    let sh = fur::FurShells {
+        positions: vec![vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [-1.0, -1.0, 0.0]]],
+        normals: vec![[0.0, 0.0, 1.0]; 5],
+        uvs: vec![[0.5, 0.5], [1.0, 0.0], [1.0, 1.0], [2.0, 0.0], [2.0, 2.0]],
+        triangles: vec![[0, 1, 2], [0, 3, 4]],
+        cutoffs: vec![0.5],
+    };
+    let m = sh.mesh();
+    m.validate().unwrap();
+    assert_eq!((m.num_faces(), m.vertex_slots()), (2, 6));
+    let uv = m
+        .attr(crate::attr::AttrDomain::Corner, crate::attr::UV0)
+        .and_then(|a| a.as_vec2())
+        .unwrap();
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            let i = sh.positions[0].iter().position(|p| *p == m.position(m.from_vertex(h)));
+            assert_eq!(uv[h.index()], sh.uvs[i.unwrap()]);
+        }
+    }
+}
+
+/// Cards from odd strands: single points, no length, a hair's breadth, many
+/// at one place, near and far. Each level is whole, finite and valid.
+#[test]
+fn cards_from_odd_strands_are_whole() {
+    for seed in 0..400u64 {
+        let r = &mut Rng(seed ^ 0xca2d);
+        let far = r.pick(&[0.0f32, 0.0, 0.0, 1e3, 1e6, 9e8]);
+        let (mut offsets, mut positions) = (vec![0u32], Vec::new());
+        for _ in 0..1 + r.below(12) {
+            let root = [far + r.unit(), r.unit(), r.unit()];
+            let n = r.pick(&[1usize, 2, 2, 3, 8, 70]);
+            let step = r.pick(&[0.0f32, 1e-7, 1e-3, 0.05, 10.0]);
+            let bend = r.pick(&[0.0f32, 1.0]);
+            let one: Vec<Point3> = (0..n)
+                .map(|k| {
+                    let k = k as f32;
+                    [root[0] + bend * step * r.unit(), root[1] + k * step, root[2]]
+                })
+                .collect();
+            for _ in 0..r.pick(&[1usize, 1, 2, 30]) {
+                positions.extend_from_slice(&one);
+                offsets.push(positions.len() as u32);
+            }
+        }
+        let n = offsets.len() - 1;
+        let radius = vec![[r.pick(&[0.0, 1e-5, 0.1]), 0.0]; r.pick(&[0, n])];
+        let o = CardOptions {
+            cards: r.pick(&[&[][..], &[1], &[8, 3, 1], &[500, 1]]).to_vec(),
+            max_width: r.pick(&[0.0, 0.01]),
+            ..Default::default()
+        };
+        let s = StrandsRef {
+            offsets: &offsets,
+            positions: &positions,
+            radius: &radius,
+            root_normals: &[],
+        };
+        let h = match cards_from_strands(s, &o) {
+            Ok(h) => h,
+            Err(e) => {
+                assert!(e.to_string().len() > 8, "seed {seed}: {e}");
+                continue;
+            }
+        };
+        for l in &h.lods {
+            let v = l.positions.len();
+            assert_eq!((l.normals.len(), l.tangents.len(), l.uvs.len()), (v, v, v), "seed {seed}");
+            all_finite("positions", &l.positions);
+            all_finite("normals", &l.normals);
+            all_finite("tangents", &l.tangents);
+            all_finite("uvs", &l.uvs);
+            let m = l.to_mesh();
+            m.validate().unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+            assert_eq!((m.num_faces(), m.vertex_slots()), (l.triangles.len(), v), "seed {seed}");
+        }
+    }
+}

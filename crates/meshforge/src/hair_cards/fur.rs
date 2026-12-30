@@ -142,13 +142,12 @@ impl FurFins {
 }
 
 fn strip_mesh(pos: &[Point3], nrm: &[Vec3], uvs: &[[f32; 2]], tris: &[[u32; 3]]) -> Mesh {
-    let idx: Vec<u32> = tris.iter().flatten().copied().collect();
-    let mut m = Mesh::from_triangles(pos, &idx).unwrap_or_default();
+    let (mut m, origin) = super::soup_mesh(pos, tris);
     let order: Vec<(usize, usize)> = m
         .faces()
         .flat_map(|f| {
             m.face_halfedges(f)
-                .map(|h| (h.index(), m.from_vertex(h).index()))
+                .map(|h| (h.index(), origin(m.from_vertex(h).index())))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -201,7 +200,9 @@ fn check(o: &FurOptions) -> Result<(), FurError> {
 }
 
 /// Triangulated surface with one UV per vertex: vertices are split where
-/// `uv0` corners differ.
+/// `uv0` corners differ. That can leave two groups of triangles meeting at
+/// one vertex only (corners with equal UVs across a seam): [`split_fans`]
+/// parts them where a mesh is made of it.
 struct Flat {
     pos: Vec<Point3>,
     nrm: Vec<Vec3>,
@@ -262,6 +263,34 @@ fn flatten(mesh: &Mesh, uv_scale: f32) -> Result<Flat, FurError> {
     Ok(out)
 }
 
+/// Gives every fan of triangles its own vertex, as [`Mesh`] needs it: the
+/// mesh builder would add those copies at the end, past every layer's own
+/// vertices. Nothing changes where each vertex has one fan.
+fn split_fans(fl: &mut Flat) {
+    let idx: Vec<u32> = fl.tris.iter().flatten().copied().collect();
+    let v = fl.pos.len();
+    match Mesh::from_triangles(&fl.pos, &idx) {
+        Ok(m) if m.vertex_slots() > v => {}
+        _ => return,
+    }
+    let Ok((m, r)) = Mesh::from_triangles_with_report(&fl.pos, &idx) else {
+        return;
+    };
+    for &o in &r.vertex_origin[v..] {
+        let o = o as usize;
+        fl.pos.push(fl.pos[o]);
+        fl.nrm.push(fl.nrm[o]);
+        fl.uv.push(fl.uv[o]);
+        fl.src.push(fl.src[o]);
+    }
+    for (h, &c) in r.corner_origin.iter().enumerate() {
+        if c != u32::MAX {
+            let from = m.from_vertex(crate::HalfEdgeId::new(h as u32));
+            fl.tris[c as usize / 3][c as usize % 3] = from.raw();
+        }
+    }
+}
+
 /// Box projection: the two axes across the normal's largest component.
 fn box_uv(p: Point3, n: Vec3, s: f32) -> [f32; 2] {
     let (ax, ay, az) = (n[0].abs(), n[1].abs(), n[2].abs());
@@ -284,7 +313,8 @@ fn droop(p: Point3, n: Vec3, h: f32, o: &FurOptions) -> Point3 {
 /// Shell layers over `mesh`.
 pub fn shells(mesh: &Mesh, o: &FurOptions) -> Result<FurShells, FurError> {
     check(o)?;
-    let fl = flatten(mesh, o.uv_scale)?;
+    let mut fl = flatten(mesh, o.uv_scale)?;
+    split_fans(&mut fl);
     let n = o.layers as usize;
     let positions = (0..n)
         .map(|k| {

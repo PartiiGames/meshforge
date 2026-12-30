@@ -379,13 +379,16 @@ pub struct HairCards {
 impl HairCards {
     /// The cards as one mesh with `uv0`, corner normals and skin weights.
     pub fn to_mesh(&self) -> Mesh {
-        let idx: Vec<u32> = self.triangles.iter().flatten().copied().collect();
-        let mut m = Mesh::from_triangles(&self.positions, &idx).unwrap_or_default();
-        // Cards are separate strips with their own vertices, so the builder
-        // keeps the vertex order; corner layers come from the vertex values.
+        // Corner layers come from the vertex values. A card whose winding
+        // turns between two rows is cut there: the copies keep the values.
+        let (mut m, origin) = crate::hair_cards::soup_mesh(&self.positions, &self.triangles);
         let order: Vec<(usize, usize)> = m
             .faces()
-            .flat_map(|f| m.face_halfedges(f).map(|h| (h.index(), m.from_vertex(h).index())).collect::<Vec<_>>())
+            .flat_map(|f| {
+                m.face_halfedges(f)
+                    .map(|h| (h.index(), origin(m.from_vertex(h).index())))
+                    .collect::<Vec<_>>()
+            })
             .collect();
         {
             let layer = m.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2).as_vec2_mut().expect("vec2");
@@ -404,8 +407,10 @@ impl HairCards {
             }
         }
         let mut w = SkinWeights::new(m.vertex_slots());
-        for v in 0..m.vertex_slots().min(self.weights.len()) {
-            let (j, wt) = self.weights[v];
+        for v in 0..m.vertex_slots() {
+            let Some(&(j, wt)) = self.weights.get(origin(v)) else {
+                continue;
+            };
             let infl: Vec<Influence> = (0..4)
                 .filter(|&k| wt[k] > 0.0)
                 .map(|k| Influence {
