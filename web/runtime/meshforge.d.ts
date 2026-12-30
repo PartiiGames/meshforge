@@ -3950,6 +3950,38 @@ declare module "meshforge" {
     /** Joining: largest corner deviation from 90 degrees. Default 40. Range >= 0, <= 180. */
     shape_threshold_deg?: number;
   }
+  /** Rebuilds the object as an even grid of quads over the same volume, always closed and manifold (the voxel method, Blender's Voxel Remesh). Overlapping and self-intersecting parts become their union; holes are closed by a fan to their centre; a sheet without volume is refused (solidify it first). Vertex colours, weights, shape keys, materials and tags carry over; UVs do not.
+   *  @example {"object":"statue","op":"remesh","project":true,"voxel_size":0.05} */
+  export interface RemeshCommand {
+    op: "remesh";
+    /** Object name. */
+    object: string;
+    /** Voxel edge length, about the new quads' edge length. Parts thinner than it can break up. Range > 0. */
+    voxel_size: number;
+    /** Simplify flat areas into triangles, with up to this many voxels of error (a part only a few voxels across can shrink to a few triangles); 0 keeps the quads. Default 0. Range >= 0, <= 1. */
+    adaptivity?: number;
+    /** Move the new vertices onto the old surface. Default false. */
+    project?: boolean;
+  }
+  /** Creates a mesh of square tubes around a skeleton of points and edges, with clean closed joints (Blender's Skin modifier); subdivide it for a smooth creature. With skeleton it also comes rigged.
+   *  @example {"edges":[[0,1],[1,2],[1,3]],"name":"critter","op":"skin_mesh","points":[[0,0,0],[0,1,0],[0.6,1.6,0],[-0.6,1.6,0]],"radius":0.15} */
+  export interface SkinMeshCommand {
+    op: "skin_mesh";
+    /** Skeleton points [[x,y,z],...]. */
+    points: Vec3[];
+    /** Edges, each [a, b] point indices (default: a chain through the points in order). */
+    edges?: Array<[number, number]>;
+    /** Half the tube's width. Default 0.25. Range > 0. */
+    radius?: number;
+    /** One radius per point, instead of radius. */
+    radii?: number[];
+    /** Cut the tubes into about square faces; false: one long face per side and edge. Default true. */
+    even?: boolean;
+    /** Also create this skeleton, a joint point_<i> per point, and weight the mesh to it. */
+    skeleton?: string;
+    /** Object name (default skin). */
+    name?: string;
+  }
   /** Sweeps faces around an axis in steps, building walls from their border and moving them to the end (Blender's Spin). A loose profile gets a start cap; a full turn joins up; vertices on the axis are not copied.
    *  @example {"angle_deg":180,"axis":[1,0,0],"center":[0,0,-2],"object":"slice","op":"spin","steps":16} */
   export interface SpinCommand {
@@ -4382,6 +4414,8 @@ declare module "meshforge" {
     | TrisToQuadsCommand
     | SymmetrizeCommand
     | ConvexHullCommand
+    | RemeshCommand
+    | SkinMeshCommand
     | SpinCommand
     | ScrewCommand
     | ParentCommand
@@ -4599,6 +4633,56 @@ declare module "meshforge" {
     /** Close the struts along open borders. Default false. */
     boundary?: boolean;
   }
+  /** Rebuilds the input as an even grid of quads, closed and manifold (Blender's Remesh, Voxel mode); see the remesh op for open and overlapping input. */
+  export interface RemeshModifier {
+    type: "remesh";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Voxel edge length, about the quads' edge length. Range > 0. */
+    voxel_size: number;
+    /** Simplify flat areas into triangles, with up to this many voxels of error; a part only a few voxels across can shrink to a few triangles. Default 0. Range >= 0, <= 1. */
+    adaptivity?: number;
+    /** Move the vertices onto the input's surface. Default false. */
+    project?: boolean;
+  }
+  /** Simplifies by edge collapse (Blender's Decimate, Collapse mode), live. Give exactly one of ratio, triangles, error; the result is all triangles. */
+  export interface DecimateModifier {
+    type: "decimate";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Keep this fraction of the triangles. Range > 0, <= 1. */
+    ratio?: number;
+    /** Keep at most this many triangles. */
+    triangles?: number;
+    /** Collapse while the error stays below this, relative to the bounding-box diagonal. Range >= 0. */
+    error?: number;
+    /** Keep edges sharper than this many degrees. Default: none. Range >= 0, <= 180. */
+    feature_angle?: number;
+    /** Never move border vertices. Default false. */
+    lock_boundary?: boolean;
+    /** Never remove a small shell entirely. Default false. */
+    keep_shells?: boolean;
+    /** Keep UV seams in place. Default true. */
+    preserve_seams?: boolean;
+    /** Also bound the largest error, as the decimate op does; several times slower. Default false. */
+    guard?: boolean;
+  }
+  /** Adds square tubes around a skeleton of points and edges to the input (Blender's Skin); follow it with subdivide for a smooth shape. The skin_mesh op makes the same as a new object, optionally rigged. */
+  export interface SkinModifier {
+    type: "skin";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** Skeleton points [[x,y,z],...]. */
+    points: Vec3[];
+    /** Edges, each [a, b] point indices (default: a chain in order). */
+    edges?: Array<[number, number]>;
+    /** Half the tube's width. Default 0.25. Range > 0. */
+    radius?: number;
+    /** One radius per point, instead of radius. */
+    radii?: number[];
+    /** Cut the tubes into about square faces; false: one long face per side and edge. Default true. */
+    even?: boolean;
+  }
   /** Twist, bend, taper or stretch along an axis (Blender's Simple Deform), in the frame of origin and origin_rotate_deg (Blender's origin object). */
   export interface SimpleDeformModifier {
     type: "simple_deform";
@@ -4706,6 +4790,9 @@ declare module "meshforge" {
     | CastModifier
     | ShrinkwrapModifier
     | WireframeModifier
+    | RemeshModifier
+    | DecimateModifier
+    | SkinModifier
     | SimpleDeformModifier
     | LatticeModifier
     | CurveDeformModifier

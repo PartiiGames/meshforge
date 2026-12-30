@@ -80,6 +80,8 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#tris_to_quads">tris_to_quads</a></li>
 <li class="l3"><a href="#symmetrize">symmetrize</a></li>
 <li class="l3"><a href="#convex_hull">convex_hull</a></li>
+<li class="l3"><a href="#remesh">remesh</a></li>
+<li class="l3"><a href="#skin_mesh">skin_mesh</a></li>
 <li class="l3"><a href="#spin">spin</a></li>
 <li class="l3"><a href="#screw">screw</a></li>
 <li class="l3"><a href="#decimate">decimate</a></li>
@@ -765,6 +767,65 @@ is not welded to the faces that stay (they can cross it). The result's
 <code>hull</code> field says what was made: <code>{object, hull_vertices, triangles,
 faces, interior_points}</code> (<code>triangles</code> before joining, <code>faces</code> after).</p>
 <pre><code>{"op":"convex_hull","object":"tyre","name":"tyre_collider"}</code></pre>
+<h3 id="remesh">remesh</h3>
+<p>Rebuilds the object as an even grid of quads over the same volume (the voxel
+method, Blender's Voxel Remesh): the surface is sampled on a grid of <code>voxel_size</code>, the quads'
+approximate edge length (it is adjusted a little along each axis, by up to
+half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
+sculpts, kitbashed parts and generated meshes: closed, manifold and facing
+outwards. Every vertex and face gets a new id.</p>
+<ul>
+<li><code>voxel_size</code> (required, &gt; 0). A fiftieth of the object's size is a good
+start; halving it makes four times the faces. Details thinner than a voxel
+can break up or vanish. Sharp edges stay sharp on the sides of the
+bounding box; elsewhere they can get a bevel up to a voxel wide.</li>
+<li><code>project</code> (false) then moves every vertex onto the old surface (its
+nearest point), for a closer fit on coarse grids.</li>
+<li><code>adaptivity</code> (0, in 0..=1) then simplifies flat areas into triangles,
+with up to that many voxels of error; a part only a few voxels across can
+shrink to a few triangles.</li>
+<li>Overlapping and self-intersecting parts become their union; parts wholly
+inside another disappear unless they face inwards (a cavity stays). A
+part that is inside out by itself counts as solid.</li>
+<li>Holes are closed: seams whose border edges coincide are not holes; every
+other border loop is covered by a fan to its centre, with a warning that
+counts them. For better covers run <code>fill</code> first. A sheet with no
+volume is refused (field <code>voxel_size</code>): <code>solidify</code> it first.</li>
+<li>Bumps and pits of a single voxel are evened out on parts thicker than
+about three voxels (noise would only add steps); thinner parts, narrow
+gaps and the edges of boxes keep every voxel.</li>
+<li>Vertex colours, other vertex and corner layers, skin weights and shape
+keys are interpolated on the old surface: at each vertex's own point with
+<code>project</code>, else within about a voxel of it. Materials, tags and
+other face layers come from the face under each quad. UVs, tangents and
+custom normals belong to the old topology and are dropped (UVs with a
+warning).</li>
+<li>Bounded: over the face limit it fails with <code>budget_exceeded</code> and names a
+<code>voxel_size</code> that fits; grids over 16,384 voxels long, or needing over
+1 GiB, are refused before they are built (<code>invalid_argument</code> on
+<code>voxel_size</code>, with a size that fits).</li>
+</ul>
+<pre><code>{"op":"create_primitive","kind":"ico_sphere","name":"statue","radius":0.5,"subdivisions":3}</code></pre>
+<pre><code>{"op":"remesh","object":"statue","voxel_size":0.02,"project":true}</code></pre>
+<h3 id="skin_mesh">skin_mesh</h3>
+<p>Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
+<code>points</code> (<code>[[x,y,z],...]</code>), <code>edges</code> (<code>[[a,b],...]</code> point indices; default a
+chain through the points in order) and half the tube's width: <code>radius</code>
+(0.25) for all points or <code>radii</code>, one per point. Ends get a flat cap at
+the point, bends one mitred ring, and points with three or more
+edges a closed joint of mostly quads. The tubes are cut along their length
+into about square faces; <code>even: false</code> leaves one long face per side. <code>subdivide</code> (or a live <code>subdivide</code>
+modifier) makes it smooth: a quick base mesh for a creature or a tree.</p>
+<p>With <code>skeleton: "name"</code> it also creates that skeleton, a joint <code>point_&lt;i&gt;</code>
+per point (parents towards the first point of each connected piece), and
+weights the mesh to it, ready for <code>pose</code>.</p>
+<p>The result is closed and manifold. Where an edge is too short, or two edges
+too close together, for the radius at a joint, the tubes are narrowed there
+(a warning lists the points). Two edges leaving a point less than 2 degrees
+apart, repeated edges and points at the same place are refused. Tubes that
+run through each other are not merged; <code>remesh</code> does that. Not
+supported: separate X and Y radii and Blender's branch smoothing.</p>
+<pre><code>{"op":"skin_mesh","name":"critter","points":[[0,0,0],[0,1,0],[0.6,1.6,0],[-0.6,1.6,0]],"edges":[[0,1],[1,2],[1,3]],"radius":0.15,"skeleton":"critter_bones"}</code></pre>
 <h3 id="spin">spin</h3>
 <p>(since 0.6.0) Sweeps faces around an axis (Blender's Spin): <code>faces</code>, else the face
 selection, else all. <code>axis</code> ([0,1,0]) through <code>center</code> ([0,0,0]),
@@ -925,6 +986,9 @@ optional <code>"enabled"</code> (default true). Since 0.6.0: <code>boolean</code
 <tr><td><code>boolean</code></td><td><code>with</code> (another object), <code>mode</code> (<code>union</code>, <code>difference</code>, <code>intersection</code>)</td></tr>
 <tr><td><code>shrinkwrap</code></td><td><code>target</code> (another object); <code>mode</code> (<code>nearest</code>, <code>project</code>, <code>nearest_vertex</code>), <code>snap</code> (<code>on_surface</code>), <code>offset</code> (0); project only: <code>axis</code> (each vertex's normal), <code>positive</code> (true), <code>negative</code> (false), <code>cull</code> (<code>off</code>), <code>invert_cull</code> (false), <code>limit</code> (0: none)</td></tr>
 <tr><td><code>wireframe</code></td><td><code>thickness</code> (0.02); <code>offset</code> (0), <code>even_thickness</code> (true), <code>relative_thickness</code> (false), <code>replace_original</code> (true), <code>boundary</code> (false)</td></tr>
+<tr><td><code>remesh</code></td><td><code>voxel_size</code> (required); <code>adaptivity</code> (0), <code>project</code> (false)</td></tr>
+<tr><td><code>decimate</code></td><td>exactly one of <code>ratio</code>, <code>triangles</code>, <code>error</code>; <code>feature_angle</code> (none), <code>lock_boundary</code> (false), <code>keep_shells</code> (false), <code>preserve_seams</code> (true), <code>guard</code> (false)</td></tr>
+<tr><td><code>skin</code></td><td><code>points</code> (required); <code>edges</code> (a chain), <code>radius</code> (0.25), <code>radii</code> (one per point), <code>even</code> (true)</td></tr>
 <tr><td><code>simple_deform</code></td><td><code>mode</code> (<code>twist</code>, <code>bend</code>, <code>taper</code>, <code>stretch</code>); <code>angle_deg</code> (45; twist, bend) or <code>factor</code> (0.785398; taper, stretch), <code>axis</code> (<code>x</code>), <code>limits</code> ([0,1]), <code>origin</code> ([0,0,0]), <code>origin_rotate_deg</code> ([0,0,0]), <code>lock</code> ([]; taper, stretch)</td></tr>
 <tr><td><code>lattice</code></td><td><code>resolution</code> ([2,2,2], 2..=64 each), <code>interpolation</code> (<code>bspline</code>; <code>linear</code>, <code>catmull_rom</code>, <code>cardinal</code>), <code>bounds_min</code>/<code>bounds_max</code> (the input's bounding box), <code>points</code> ([] of <code>{index:[i,j,k], offset:[x,y,z]}</code> or <code>{index, position:[x,y,z]}</code>), <code>strength</code> (1)</td></tr>
 <tr><td><code>curve_deform</code></td><td><code>curve</code> (a curve object); <code>axis</code> (<code>x</code>; <code>y</code>, <code>z</code>, <code>-x</code>, <code>-y</code>, <code>-z</code>), <code>stretch</code> (false), <code>bounds</code> (false), <code>radius</code> (true)</td></tr>
@@ -1069,6 +1133,16 @@ project-only fields are refused with other modes.</li>
 <li>Not supported: Blender's Target Normal Project mode, the projection's
 temporary subdivision levels and auxiliary target, and vertex groups.</li>
 </ul>
+<p>A <code>remesh</code> modifier is a live <a href="#remesh"><code>remesh</code></a>, a <code>decimate</code>
+modifier a live <a href="#decimate"><code>decimate</code></a> and a <code>skin</code> modifier a live
+<a href="#skin_mesh"><code>skin_mesh</code></a>; the fields mean the same. They re-evaluate when
+the mesh or an earlier modifier changes, so mirror, remesh and decimate can
+stack while the cage stays editable. <code>skin</code> adds its tubes to the faces it
+gets (a separate shell; follow it with <code>remesh</code> to merge them) and makes no
+skeleton. A remesh over the face limit leaves its input as it was and
+reports the error on its stage. <code>decimate</code>
+leaves out the op's bound on the largest error, which costs several times
+the rest; <code>guard: true</code> turns it on for the op's exact result.</p>
 <p>A <code>wireframe</code> modifier turns every face edge into a thin four-sided strut,
 as Blender's Wireframe modifier: each vertex gets two shell vertices on its
 normal (<code>thickness</code> apart; <code>offset</code> in [-1, 1] puts the struts inside, -1,
@@ -1846,7 +1920,9 @@ largest face count one object may reach through any command, and
 <code>max_total_faces</code> (1..=67108864, default 1000000): the most faces all
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current <code>total_faces</code>. Lowering a limit
-below what the session already holds succeeds with a warning. Not recorded
+below what the session already holds succeeds with a warning; an <code>undo</code>,
+<code>redo</code> or <code>restore</code> that would then bring live <code>remesh</code>, <code>skin</code> or
+<code>decimate</code> stages back over it is refused until it is raised. Not recorded
 in undo history. The CLI's <code>--max-faces</code> and <code>--max-total-faces</code> set the
 same values.</p>
 <pre><code>{"op":"set_limits","max_faces":500000}</code></pre>
@@ -2146,7 +2222,12 @@ command is one step; a session made with <code>batch_undo_step</code> (the brows
 runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (<code>"create_primitive drill (+2 more)"</code>). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
-oldest steps are dropped first).</p>
+oldest steps are dropped first). A step that would bring live <code>remesh</code>,
+<code>skin</code> or <code>decimate</code> stages, or what they kept small, back over a limit
+(<code>max_faces</code>, <code>max_total_faces</code>) lowered since is refused and changes
+nothing: raise the limit with <code>set_limits</code>, then undo again. So undoing
+an <code>add_modifier</code> of <code>decimate</code> on a stack that was over <code>max_faces</code> without
+it is refused until <code>max_faces</code> is raised.</p>
 <pre><code>{"op":"undo"}</code></pre>
 <pre><code>{"op":"redo","steps":1}</code></pre>
 <p>Result: <code>reverted</code> for undo, <code>reapplied</code> for redo (labels such as
@@ -2213,7 +2294,8 @@ attributes, selections and cached modifier outputs), not only what
 changed: an object shared between checkpoints, or still unchanged in the
 live scene, counts once. So a checkpoint of a 100k-triangle scene counts
 about 6 MB even though making it copied nothing.</li>
-<li><code>restore</code> warns when the restored scene is over <code>max_total_faces</code>.</li>
+<li><code>restore</code> warns when the restored scene is over <code>max_total_faces</code>; growth
+of live <code>remesh</code>, <code>skin</code> or <code>decimate</code> stages past it is refused, as by <code>undo</code>.</li>
 <li>Checkpoints live in the session (and replay from a CLI <code>.mfs</code> session
 file); they are not written to exported files.</li>
 </ul>

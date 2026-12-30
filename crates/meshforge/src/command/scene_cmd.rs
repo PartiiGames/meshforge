@@ -686,7 +686,10 @@ impl Session {
         if let Some(n) = &mut plain.node {
             n.content = ObjectContent::Mesh;
         }
-        plain.gen = Gen::fresh();
+        plain.gen = Gen {
+            linked: orig.gen.now,
+            ..Gen::fresh()
+        };
         let plain = Arc::new(plain);
         let orig = std::mem::replace(&mut self.objects[i], Arc::clone(&plain));
         Lifted { name: orig.name.clone(), index: i, orig, plain }

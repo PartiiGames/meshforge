@@ -414,9 +414,12 @@ impl Session {
             names[k].0.clone()
         };
         if names.iter().any(|n| !n.1) {
-            let made = match texture::prop_maps(look.preset, &maps) {
+            let made = match self.painted(
+                || format!("asset {} {maps:?}", look.preset),
+                || Ok(texture::prop_maps(look.preset, &maps)?.into_iter().map(|(m, w, h, png)| (m, w, h, png.into())).collect()),
+            ) {
                 Ok(x) => x,
-                Err(e) => return Some(format!("asset: material '{}' stays flat: {}", m.name, e.0)),
+                Err(texture::TexError(e)) => return Some(format!("asset: material '{}' stays flat: {}", m.name, e)),
             };
             let new: Vec<_> = made
                 .into_iter()
@@ -440,7 +443,7 @@ impl Session {
                     image: gltf::Image {
                         name: name(map),
                         mime_type: "image/png".into(),
-                        data: Some(png.into()),
+                        data: Some(png),
                         uri: None,
                     },
                     width,

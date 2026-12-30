@@ -12,7 +12,7 @@ use crate::hints::{error_in_recipe, in_recipe, RecipeEnv};
 use crate::load::{self, Format, ModelFile};
 use crate::wall::{self, Answer};
 use crate::{render, run, Out};
-use meshforge::command::{schema, ObjectContent, Session, SessionObject, SharedMesh};
+use meshforge::command::{schema, ObjectContent, Pictures, Session, SessionObject, SharedMesh};
 use meshforge::io::gltf;
 use meshforge::io::image::sniff;
 use meshforge::ops::AssetKind;
@@ -514,6 +514,8 @@ struct Recipe {
     sent: Vec<Value>,
     /// `--agent`.
     agent: bool,
+    /// Painted once for the model, its far version and the fixes tried.
+    pictures: Pictures,
 }
 
 fn budget_of(v: Option<Value>, default: &str) -> CliResult<Budget> {
@@ -647,6 +649,7 @@ fn parse_for(v: Value, agent: bool) -> CliResult<Recipe> {
                 seed,
                 sent: Vec::new(),
                 agent,
+                pictures: Pictures::default(),
             })
         }
         (None, Some(c)) => {
@@ -669,6 +672,7 @@ fn parse_for(v: Value, agent: bool) -> CliResult<Recipe> {
                 seed,
                 sent: Vec::new(),
                 agent,
+                pictures: Pictures::default(),
             })
         }
     }
@@ -726,6 +730,7 @@ fn build(r: &mut Recipe, warnings: &mut Vec<Value>) -> CliResult<Session> {
     }
     loop {
         let mut s = Session::new();
+        s.share_pictures(&r.pictures);
         crate::limits::apply(&mut s, None, Some(MAX_ALL_FACES));
         let batch = Value::Array(r.commands.clone());
         let mut reply = run::apply_reply(&mut s, &batch)?;
@@ -989,6 +994,7 @@ fn far_command(r: &Recipe) -> Option<Value> {
 fn built_far(r: &Recipe) -> Option<Vec<u8>> {
     let c = far_command(r)?;
     let mut s = Session::new();
+    s.share_pictures(&r.pictures);
     if run::apply_reply(&mut s, &c).ok()?["ok"] != json!(true) {
         return None;
     }

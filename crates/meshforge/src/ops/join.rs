@@ -43,6 +43,17 @@ fn union_layers(parts: &[&AttrLayers]) -> Result<Vec<(String, AttrKind)>, JoinEr
     Ok(out)
 }
 
+/// A layer without values, with room for `n`.
+fn empty_layer(kind: AttrKind, n: usize) -> AttrData {
+    match kind {
+        AttrKind::F32 => AttrData::F32(Vec::with_capacity(n)),
+        AttrKind::Vec2 => AttrData::Vec2(Vec::with_capacity(n)),
+        AttrKind::Vec3 => AttrData::Vec3(Vec::with_capacity(n)),
+        AttrKind::Vec4 => AttrData::Vec4(Vec::with_capacity(n)),
+        AttrKind::I32 => AttrData::I32(Vec::with_capacity(n)),
+    }
+}
+
 /// Appends `len` values of layer `name` from `part` (or a default fill) to `dst`.
 fn append_layer(dst: &mut AttrData, name: &str, part: Option<&AttrData>, len: usize) {
     match (dst, part) {
@@ -88,15 +99,23 @@ pub fn join_meshes(parts: &[&Mesh]) -> Result<Mesh, JoinError> {
     let cl = union_layers(&ms.iter().map(|m| &m.cattrs).collect::<Vec<_>>())?;
     let fl = union_layers(&ms.iter().map(|m| &m.fattrs).collect::<Vec<_>>())?;
     let mut out = Mesh::new();
-    let new_layers = |l: &[(String, AttrKind)]| AttrLayers {
+    let new_layers = |l: &[(String, AttrKind)], room: usize| AttrLayers {
         layers: l
             .iter()
-            .map(|(n, k)| (n.clone(), AttrData::new(*k, 0)))
+            .map(|(n, k)| (n.clone(), empty_layer(*k, room)))
             .collect(),
     };
-    out.vattrs = new_layers(&vl);
-    out.cattrs = new_layers(&cl);
-    out.fattrs = new_layers(&fl);
+    // Room for exactly what there will be: growing would leave up to as
+    // much again unused in the result.
+    let sum = |n: fn(&Mesh) -> usize| ms.iter().map(|m| n(m)).sum::<usize>();
+    let (nv, nh, nf) = (sum(|m| m.v_he.len()), sum(|m| m.he.len()), sum(|m| m.f_he.len()));
+    out.v_he.reserve_exact(nv);
+    out.pos.reserve_exact(nv);
+    out.he.reserve_exact(nh);
+    out.f_he.reserve_exact(nf);
+    out.vattrs = new_layers(&vl, nv);
+    out.cattrs = new_layers(&cl, nh);
+    out.fattrs = new_layers(&fl, nf);
     let skinned = ms.iter().any(|m| m.weights.is_some());
     let mut weights = skinned.then(|| SkinWeights::new(0));
     let off = |x: u32, o: u32| if x == NONE || x == DEAD { x } else { x + o };
