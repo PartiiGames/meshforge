@@ -828,6 +828,9 @@ fn examine_as(
         if b > 0.01 * a {
             no_uv.push(&o.name);
         }
+        if let Some(w) = m.crossed_outlines() {
+            warnings.push(json!(format!("{}: {w}", o.name)));
+        }
         let k = not_finite(m);
         if k > 0 {
             nan += k;

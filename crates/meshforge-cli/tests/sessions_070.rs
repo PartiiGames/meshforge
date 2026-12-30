@@ -1,16 +1,20 @@
 //! The same promise as in `sessions_060.rs` for the files meshforge 0.7.0
 //! saved: `data/sessions-0.7.0` (`make.py` there makes them) covers what
 //! 0.7.0 added or changed, and files of 0.6.0 that it went on with.
-//! `data/sessions-0.7.1` has one that 0.7.1 saved, whose rules are the same.
+//! `data/sessions-0.7.1` has some that 0.7.1 saved, whose rules are the same.
 
 mod session_files;
 
 use serde_json::{json, Value};
-use session_files::{ask, data, expected, open_all, open_all_again, run, run_with, tmpdir};
+use session_files::{
+    ask, data, expected, open_all, open_all_again, run, run_with, tmpdir, THREADS,
+};
 use std::path::Path;
 
 /// Files in the corpus.
 const CASES: usize = 57;
+/// Files that 0.7.1 saved.
+const CASES_071: usize = 11;
 
 #[test]
 fn sessions_of_070_open_and_are_what_they_were() {
@@ -29,12 +33,19 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
     assert!(bad.is_empty(), "{bad}");
 }
 
-/// Seams and sharp edges on a part that was turned, and turned back.
+/// Seams and sharp edges on a part that was turned, and turned back; faces
+/// that 0.7.1 split into triangles one of which was reversed, however many
+/// threads there are.
 #[test]
 fn sessions_of_071_open_and_are_what_they_were() {
-    let bad = open_all("0.7.1", expected("0.7.1", 1));
-    assert!(bad.is_empty(), "{bad}");
-    let bad = open_all_again("0.7.1", expected("0.7.1", 1), |log_060, _| log_060.clone());
+    for n in [1, 4, 0] {
+        THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
+        let bad = open_all("0.7.1", expected("0.7.1", CASES_071));
+        assert!(bad.is_empty(), "{n} threads: {bad}");
+    }
+    let bad = open_all_again("0.7.1", expected("0.7.1", CASES_071), |log_060, _| {
+        log_060.clone()
+    });
     assert!(bad.is_empty(), "{bad}");
 }
 
@@ -85,6 +96,74 @@ fn turned_parts_keep_their_marks_from_this_version_on() {
     assert_eq!(read(f)["log_070"], json!(log.len()));
     let all = ["seam", "both", "cut", "sharp", "late"];
     assert_eq!(marks(f, &all), [[0, 0], [0, 0], [0, 0], [0, 0], [1, 1]]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The commands of those files entered anew: closed, with the right area and
+/// volume, also what modifiers still on an object give.
+#[test]
+fn faces_with_corners_in_line_are_split_right_from_this_version_on() {
+    let d = tmpdir("lined");
+    let log = |case: &str| -> Vec<Value> {
+        let raw = std::fs::read(data("0.7.1").join(format!("{case}.mfs"))).unwrap();
+        let v: Value = serde_json::from_slice(&raw).unwrap();
+        v["log"].as_array().unwrap().clone()
+    };
+    let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-4;
+    let look = |file: &str, names: &[&str]| -> Vec<Value> {
+        let q = |n: &&str| json!({"op": "query", "object": n, "include": ["volume"]});
+        let mut cmds = vec![json!({"op": "query"})];
+        cmds.extend(names.iter().map(q));
+        let r = ask(&d, file, &cmds).unwrap();
+        r[1..].iter().map(|x| x["query"].clone()).collect()
+    };
+    let apply = |f: &str, c: &[Value]| {
+        run_with(&d, &["apply", "-", "--session", f], &json!(c).to_string()).unwrap()
+    };
+    // The prism, and with a corner of a cube cut out of its lid.
+    let (whole, cut) = ((5.28, 21.36), (5.28 - 0.032, 21.36 + 4.0 * 0.4 * 0.2));
+    for (case, names, (volume, area)) in [
+        ("lined_triangulate", &["l0", "l4", "e0", "e4"][..], whole),
+        ("lined_boolean", &["l0", "l4"], cut),
+        ("lined_decimate", &["l0", "l4"], whole),
+        ("lined_unwrap", &["l0", "l4"], whole),
+        ("lined_weights", &["l0", "l4"], whole),
+        ("lined_scatter", &["l0", "l4"], whole),
+        ("lined_modifier", &["l0", "l4"], cut),
+    ] {
+        let f = format!("{case}.mfs");
+        apply(&f, &log(case));
+        for (n, q) in names.iter().zip(look(&f, names)) {
+            assert_eq!(q["closed"], true, "{case} {n}: {q}");
+            assert!(
+                near(&q["volume"], volume) && near(&q["area"], area),
+                "{case} {n}: {q}"
+            );
+        }
+    }
+    // The old file: what its commands made stays, a modifier that is still on
+    // an object follows today's rule once the file is open.
+    let mut old = log("lined_live");
+    old.truncate(old.iter().position(|c| c["op"] == "delete_object").unwrap());
+    let n = old.len();
+    let file = |log_070: usize| {
+        json!({"format": "meshforge-session", "version": 2, "meshforge": "0.7.1", "max_faces": null,
+            "max_total_faces": null, "log_060": 0, "log_070": log_070, "log": old})
+    };
+    std::fs::write(d.join("old.mfs"), file(n).to_string()).unwrap();
+    std::fs::write(d.join("new.mfs"), file(0).to_string()).unwrap();
+    let (was, now) = (look("old.mfs", &["b"]), look("new.mfs", &["b"]));
+    assert_ne!(was, now);
+    for f in ["old.mfs", "new.mfs"] {
+        apply(
+            f,
+            &[json!({"op": "apply_modifier", "object": "a", "all": true})],
+        );
+    }
+    let (a, b) = (look("old.mfs", &["a"]), look("new.mfs", &["a"]));
+    assert_eq!(a, b);
+    assert_eq!(a[0]["closed"], true);
+    assert_eq!(look("old.mfs", &["b"]), was);
     let _ = std::fs::remove_dir_all(&d);
 }
 

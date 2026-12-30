@@ -1072,7 +1072,19 @@ impl Session {
     /// Undo works across the switch.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_060(&mut self, on: bool) {
+        let old = self.as_070();
         self.replay_060 = on;
+        self.rebind_if(old != self.as_070());
+    }
+
+    /// After a change of the rule for triangles: operands were bound to what
+    /// their stacks made by the other one.
+    #[cfg(feature = "replay-060")]
+    fn rebind_if(&mut self, changed: bool) {
+        if changed {
+            let _rule = self.triangle_rule().enter();
+            self.bind_operands();
+        }
     }
 
     /// Whether commands run by 0.6.0's rules ([`Session::set_replay_060`]).
@@ -1098,13 +1110,19 @@ impl Session {
     /// * `asset` builds the staircase, bridge, potion bottle, sword, axe, rock
     ///   and lantern of 0.7.0 (the other kinds have not changed);
     /// * `recalculate_normals` and `flip_normals` keep a seam or sharp edge
-    ///   that comes to lie on two borders on one of them at most.
+    ///   that comes to lie on two borders on one of them at most;
+    /// * faces with corners in line can be split into triangles one of which
+    ///   is reversed, for every command that works on triangles, modifiers
+    ///   that it reads or applies included. Modifiers still on an object, and
+    ///   what is drawn and exported, are today's once this is off.
     ///
-    /// 0.6.0 had only the second and the last: its import was flat, and every node with a
+    /// 0.6.0 had only the second and the last two: its import was flat, and every node with a
     /// mesh kept its name. With both on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]
     pub fn set_replay_070(&mut self, on: bool) {
+        let old = self.as_070();
         self.replay_070 = on;
+        self.rebind_if(old != self.as_070());
     }
 
     /// Whether commands run by the rules 0.7.0 still had
@@ -1118,6 +1136,15 @@ impl Session {
         {
             false
         }
+    }
+
+    /// Which triangles the commands make now.
+    fn triangle_rule(&self) -> crate::mesh::triangles::Rule {
+        #[cfg(feature = "replay-060")]
+        if self.as_070() {
+            return crate::mesh::triangles::Rule::Old;
+        }
+        crate::mesh::triangles::Rule::Today
     }
 
     /// Undo / redo depths.
@@ -1309,6 +1336,7 @@ impl Session {
 
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
+        let _rule = self.triangle_rule().enter();
         if !self.in_json {
             self.rebound.clear();
         }

@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_meshforge");
 
@@ -50,10 +51,14 @@ pub fn tmpdir(name: &str) -> PathBuf {
     d
 }
 
+/// Threads the program may use; 0: its own choice.
+pub static THREADS: AtomicUsize = AtomicUsize::new(0);
+
 /// Runs the program; the JSON it prints, or its error text.
 pub fn run_with(dir: &Path, args: &[&str], stdin: &str) -> Result<Value, String> {
     let mut c = Command::new(BIN)
         .args(args)
+        .env("RAYON_NUM_THREADS", THREADS.load(Relaxed).to_string())
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -473,12 +478,12 @@ fn on_each(
     cases: Vec<(String, Value)>,
     f: impl Fn(&Path, &str, Value) -> Result<(), String> + Sync,
 ) -> String {
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = AtomicUsize::new(0);
     let some = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     let work = || {
         let mut bad = Vec::new();
         loop {
-            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let i = next.fetch_add(1, Relaxed);
             let Some((name, was)) = cases.get(i) else {
                 return bad;
             };

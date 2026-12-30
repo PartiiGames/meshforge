@@ -2819,6 +2819,10 @@ impl ModifierStack {
         if let Some(l) = self.face_limit() {
             key = chain(key, 0x6c69_6d69_7400_0000 ^ l as u64);
         }
+        // What the stages made by the old rule is not found by today's.
+        if crate::mesh::triangles::Rule::here().is_old() {
+            key = chain(key, 0x6f6c_6400);
+        }
         let mut cur: Option<StageMesh> = None;
         let mut stages = Vec::with_capacity(n);
         let mut keep: Vec<Cached> = Vec::new();

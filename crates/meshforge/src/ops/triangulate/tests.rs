@@ -654,7 +654,8 @@ fn large_ngon_work_estimate() {
 fn clip_within_work(p: &[Point3]) -> u64 {
     let m = p.len();
     let mut tris = Vec::new();
-    let steps = ear_clip_steps(p, [0.0, 0.0, 1.0], &mut tris);
+    let p2: Vec<[f32; 2]> = p.iter().map(|q| [q[0], q[1]]).collect();
+    let steps = ear_clip_steps(&p2, &mut tris);
     assert_eq!(tris.len(), m - 2);
     let mut area = 0.0f64;
     for t in &tris {

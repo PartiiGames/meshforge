@@ -89,6 +89,9 @@ pub(super) fn validate_info(m: &Mesh) -> ValidateInfo {
             info.overlapping_parts, info.overlapping_part_pairs
         ));
     }
+    if let Some(w) = m.crossed_outlines() {
+        info.warnings.push(w);
+    }
     info.valid = info.errors.is_empty();
     info
 }

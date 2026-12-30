@@ -193,7 +193,7 @@ impl Session {
     }
 
     /// A stamp of object `j`'s state as an operand: its [`Gen`], its stage
-    /// limit and its own bindings.
+    /// limit, its own bindings and the rule for triangles.
     pub(super) fn operand_stamp(&self, j: usize) -> u64 {
         let o = &self.objects[j];
         let mut h = mix(0x6d66_6f70, o.gen.0);
@@ -201,6 +201,9 @@ impl Session {
         h = mix(h, o.modifiers.face_limit().map_or(0, |l| l as u64 + 1));
         for n in o.modifiers.operand_names() {
             h = mix(h, o.modifiers.operand_key(n).unwrap_or(0));
+        }
+        if crate::mesh::triangles::Rule::here().is_old() {
+            h = mix(h, 1);
         }
         h.max(1)
     }

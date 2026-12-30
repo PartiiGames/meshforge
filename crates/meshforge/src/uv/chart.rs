@@ -36,7 +36,9 @@ impl<'a> Ctx<'a> {
         const CHUNK: usize = 2048;
         let nf = mesh.face_slots();
         let chunks: Vec<usize> = (0..nf.div_ceil(CHUNK)).collect();
+        let rule = crate::mesh::triangles::Rule::here();
         let parts: Vec<(Vec<[HalfEdgeId; 3]>, Vec<u32>)> = super::par_map(&chunks, |&c| {
+            let _rule = rule.enter();
             let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(nf));
             let mut out = Vec::with_capacity(2 * (b - a));
             let mut counts = Vec::with_capacity(b - a);
