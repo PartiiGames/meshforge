@@ -232,27 +232,6 @@ impl Walker<'_> {
         self.fans[&x.0].point(self.mesh, x.1 as usize, x.2)
     }
 
-    /// Whether `b` goes back over `a`, from one name of a point to another: the
-    /// way to a drawn point may end so and the next one begin so, and nobody
-    /// drew that.
-    fn there_and_back(&self, a: &(u32, Bit), b: &(u32, Bit)) -> bool {
-        let long = |(f, x): &(u32, Bit)| {
-            let [a, b] = [x.a, x.b].map(|at| self.place((*f, x.tri, at)));
-            vlen(vsub(b, a))
-        };
-        // (Not where it turns on the outline and does not begin there: the
-        // line then ends on it, and what is left would end short of it.)
-        let fan = &self.fans[&a.0];
-        let outline = |at: At| match at {
-            At::Corner(_) => true,
-            At::Wire { w, .. } => fan.is_edge(w),
-            At::In { .. } => false,
-        };
-        (a.0, a.1.tri, a.1.a, a.1.b) == (b.0, b.1.tri, b.1.b, b.1.a)
-            && long(a) <= self.thr
-            && (outline(a.1.a) || !outline(a.1.b))
-    }
-
     /// Every name the point `s` has: the vertices and the places on edges and
     /// diagonals within the threshold of it, each reached from the last
     /// through a triangle that has both; and all triangles at any of them.
@@ -713,18 +692,11 @@ pub(super) fn cuts(
     for i in 0..if closed && n > 1 { n } else { n - 1 } {
         let (p, q) = (&spots[i], &spots[(i + 1) % n]);
         if p.2 != q.2 {
-            let at = bits.len();
+            // (What two steps share at a drawn point stays, however short: the
+            // point may be all that ties the line to the outline.)
             let way = walker.walk(p.2, q.2, &mut work, &mut bits)?;
             either += usize::from(way.ok_or(KnifeError::OffSurface(p.0))?);
-            let n = (0..at.min(bits.len() - at))
-                .take_while(|&k| walker.there_and_back(&bits[at - 1 - k], &bits[at + k]))
-                .count();
-            bits.drain(at - n..at + n);
         }
-    }
-    while closed && bits.len() > 1 && walker.there_and_back(&bits[bits.len() - 1], &bits[0]) {
-        bits.pop();
-        bits.remove(0);
     }
     let ends = |(f, x): &(u32, Bit)| [(*f, x.tri, x.a), (*f, x.tri, x.b)];
     let back = |x: &(u32, Bit)| {
