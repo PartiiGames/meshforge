@@ -1372,6 +1372,10 @@ fn every_kind_of_cut_by_itself() {
                     ["", ": TOO MANY"][usize::from(much)]
                 );
                 out += &format!(
+                    "STOPS {only:?}: loose ends let pass where the line is drawn there and back {}, of pieces no longer than the margin {}, as near as that to the rim of what is in sight {}, in {} cuts\n",
+                    sum.stops[0], sum.stops[1], sum.stops[2], sum.cuts
+                );
+                out += &format!(
                     "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; faces free to start at another corner {}, not flat {}; cut faces with a reversed triangle {}\n",
                     sum.slivers[0],
                     sum.slivers[1],
@@ -2317,13 +2321,18 @@ fn two_ways_as_straight_go_by_place() {
             let line = [[-1.0, 0.0, 0.0], [2.0, 0.0, z]];
             knife_surface(&mut m, &line, &KnifeOptions::default()).map(|r| r.cut_edges.len())
         };
-        // (Up is where the way does not go, so what is there is not reached.)
-        assert_eq!(cut(-1.0), Ok(3), "down, faces turned by {turn}");
-        let up = cut(1.0);
+        // (Up is where the way does not go, so what is there is not reached,
+        // but from there.)
+        check::ONCE.set(true);
+        let two = [-1.0, 1.0].map(cut);
+        check::ONCE.set(false);
+        assert_eq!(two[0], Ok(3), "down, faces turned by {turn}");
+        let up = &two[1];
         assert!(
             matches!(up, Err(KnifeError::OffSurface(_))),
             "{up:?}, by {turn}"
         );
+        assert_eq!([-1.0, 1.0].map(cut), [Ok(3), Ok(3)], "by {turn}");
     }
 }
 
