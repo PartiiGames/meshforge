@@ -30,6 +30,7 @@ fn pair(field: &str, v: Option<[f32; 2]>, def: [f32; 2], least: f32) -> Result<[
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn scatter(
         &mut self,
         tx: &mut Vec<Saved>,

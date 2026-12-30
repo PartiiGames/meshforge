@@ -316,6 +316,7 @@ const PATTERN_HINT: &str =
     "points in metres; each edge starts where the last ended; outlines counter-clockwise seen from outside";
 
 impl Session {
+    #[inline(never)]
     pub(super) fn garment_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

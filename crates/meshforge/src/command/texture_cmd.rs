@@ -657,6 +657,7 @@ impl Session {
     }
 
     /// `load_image`.
+    #[inline(never)]
     pub(super) fn load_image(
         &mut self,
         name: Option<String>,
@@ -924,6 +925,7 @@ impl Session {
 
     /// `paint_vertex_colors`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn paint_vertex_colors(
         &mut self,
         tx: &mut Vec<Saved>,

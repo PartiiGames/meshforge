@@ -26,6 +26,7 @@ pub(super) fn skin_params(
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn remesh_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

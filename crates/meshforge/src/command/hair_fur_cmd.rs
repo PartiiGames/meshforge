@@ -55,6 +55,7 @@ fn png(w: u32, h: u32, px: &[[u8; 4]]) -> Result<Vec<u8>, CommandError> {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn hair_fur_cmd(
         &mut self,
         tx: &mut Vec<Saved>,
