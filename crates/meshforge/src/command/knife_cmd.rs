@@ -45,6 +45,12 @@ fn knife_error(op: &str, e: KnifeError, remedy: Option<&str>) -> CommandError {
             "points joined over the surface",
             "add points in between, or give direction to project the line instead",
         ),
+        KnifeError::NothingInside => CommandError::invalid_with(
+            "points",
+            "the closed line encloses next to nothing: it runs there and back, or is all at one place",
+            "a closed line round an area wider than about 12 snapping distances (threshold)",
+            "move the points apart, give a smaller threshold, or leave out closed to cut along the line once",
+        ),
         KnifeError::TooSmall => CommandError::invalid_with(
             "cutter",
             "its outline is narrower than the snapping distance (threshold, or the rounding of coordinates far from the origin)",

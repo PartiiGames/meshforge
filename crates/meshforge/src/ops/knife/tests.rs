@@ -2704,3 +2704,43 @@ fn outlines_that_cross_themselves() {
     }
     cut_at_random(&all, 600);
 }
+
+/// A closed line over the surface that encloses nothing is refused, and the
+/// mesh is as it was; a narrow slot, three times as wide as what a cut may be
+/// off by, is cut out.
+#[test]
+fn a_closed_line_round_nothing_is_refused() {
+    let thr = 0.001;
+    let o = KnifeOptions {
+        closed: true,
+        threshold: Some(thr),
+        ..Default::default()
+    };
+    let slot = |wide: f32| {
+        let w = 0.5 * wide * 5.72 * thr;
+        [[-0.5, -w], [0.5, -w], [0.5, w], [-0.5, w]].map(|[x, y]| [x, 0.1 + y, 0.0])
+    };
+    let there_and_back = [[-0.5, 0.1, 0.0], [0.5, 0.3, 0.0], [0.1, 0.22, 0.0]];
+    let one_place = [[0.1, 0.1, 0.0], [0.102, 0.1, 0.0], [0.1, 0.102, 0.0]];
+    for n in [1, 3, 8] {
+        for line in [&there_and_back[..], &one_place, &slot(1.0)] {
+            let mut m = grid(n);
+            let was = m.clone();
+            let r = knife_surface(&mut m, line, &o);
+            assert!(matches!(r, Err(KnifeError::NothingInside)), "{n}: {r:?}");
+            assert_eq!(m, was);
+        }
+        let mut m = grid(n);
+        let r = knife_surface(&mut m, &slot(3.0), &o).unwrap();
+        sound(&m, 4.0);
+        let area: f32 = r.inside.iter().map(|&f| m.face_area(f)).sum();
+        let want = 3.0 * 5.72 * thr;
+        assert!((area - want).abs() < 0.2 * want, "{n}: {area}, not {want}");
+    }
+    // Along the edges of the mesh, round a whole face.
+    let mut m = grid(4);
+    let a = 0.5;
+    let line = [[0.0, 0.0, 0.0], [a, 0.0, 0.0], [a, a, 0.0], [0.0, a, 0.0]];
+    let r = knife_surface(&mut m, &line, &o).unwrap();
+    assert_eq!((r.inside.len(), r.split_faces), (1, 0));
+}

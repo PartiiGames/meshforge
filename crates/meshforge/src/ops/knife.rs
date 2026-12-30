@@ -50,7 +50,7 @@ mod project;
 mod surface;
 
 use cells::Stop;
-use fan::{pos64, vlerp};
+use fan::{pos64, vlen, vlerp, vsub};
 
 use crate::handles::{EdgeId, FaceId, VertId};
 use crate::math::{Point3, Scalar, Vec3};
@@ -71,6 +71,10 @@ pub const MAX_KNIFE_CROSSINGS: usize = 1 << 18;
 /// Most elementary steps one stage of a cut may take (following the line,
 /// joining its parts): a few seconds on one core, far beyond any drawn line.
 const MAX_STEPS: u64 = 1 << 30;
+
+/// How far a cut over the surface may be from the line drawn, in snapping
+/// distances (why, step by step: `Drawn::new` in the check).
+const MARGIN: f64 = 5.72;
 
 /// What happens to a line that ends inside a face.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,6 +188,9 @@ pub enum KnifeError {
     NoOutline,
     /// The cutter's outline is narrower than the snapping distance.
     TooSmall,
+    /// Over the surface, the closed line encloses less than its length times
+    /// 5.72 snapping distances: it runs there and back, or is all at one place.
+    NothingInside,
     /// The line crosses faces or itself too often (see
     /// [`MAX_KNIFE_PIECES`] and [`MAX_KNIFE_CROSSINGS`]), or a stage of the
     /// cut takes over 2^30 steps (counted, not timed: the same on every
@@ -208,6 +215,10 @@ impl fmt::Display for KnifeError {
             KnifeError::TooSmall => write!(
                 f,
                 "the cutter's outline is narrower than the snapping distance"
+            ),
+            KnifeError::NothingInside => write!(
+                f,
+                "the closed line encloses next to nothing (it runs there and back, or is all at one place)"
             ),
             KnifeError::NoOutline => {
                 write!(f, "the cutter has no outline seen from this direction")
@@ -336,18 +347,38 @@ pub fn knife_surface(
         return Err(KnifeError::NoFaces);
     }
     let (cuts, either) = surface::cuts(mesh, points, opts.closed, thr)?;
-    let (mut res, odd) = cells::apply(
-        mesh,
-        cuts,
-        thr,
-        opts.ends,
-        over(opts.closed),
-        &mut Work::new(),
-    )?;
+    let work = &mut Work::new();
+    let plan = cells::Plan::new(mesh, cuts, thr, opts.ends, over(opts.closed), work)?;
+    // A closed line that encloses less than its length times what a cut may
+    // be off by cuts nothing out: there and back, or all at one place. (So a
+    // slot three times as wide as that is cut from twice its width on.)
+    let least = MARGIN * thr;
+    let (area, long) = plan.encloses();
+    let mut res = if !opts.closed || area >= least * long && area > 0.0 {
+        let (mut res, odd) = plan.cut(mesh);
+        if opts.closed {
+            res.inside = surface::smaller_side(mesh, &odd);
+        }
+        res
+    } else {
+        // Seldom: also a line along edges, round whole faces. Tried on a copy,
+        // where both sides are known.
+        let mut copy = mesh.clone();
+        let (mut res, odd) = plan.cut(&mut copy);
+        res.inside = surface::smaller_side(&copy, &odd);
+        let long: f64 = (odd.iter())
+            .map(|e| [0, 1].map(|k| pos64(&copy, copy.he[2 * e.index() + k].from)))
+            .map(|[a, b]| vlen(vsub(b, a)))
+            .sum();
+        let area: f64 = (res.inside.iter()).map(|&f| copy.face_area(f) as f64).sum();
+        // (No smaller side: round a handle, with the same place on both.)
+        if odd.is_empty() || !res.inside.is_empty() && area < least * long {
+            return Err(KnifeError::NothingInside);
+        }
+        *mesh = copy;
+        res
+    };
     res.either = either;
-    if opts.closed {
-        res.inside = surface::smaller_side(mesh, &odd);
-    }
     Ok(res)
 }
 

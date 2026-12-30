@@ -81,6 +81,59 @@ pub(super) fn count_faces(
     Ok(mesh.num_faces() as u64 + more.sum::<u64>())
 }
 
+impl Parts {
+    /// See [`Plan::encloses`]: the smaller of the two sides of the line in this
+    /// face, and how long the line is in it.
+    fn encloses(&self) -> (f64, f64) {
+        let net = &self.net;
+        let part = |d: u32| {
+            let mut c = net.cell[d as usize];
+            while net.up[c as usize] != c {
+                c = net.up[c as usize];
+            }
+            c
+        };
+        let mut long = 0.0;
+        // Which parts are beside each other, and whether the line is between.
+        let mut two: Vec<(u32, u32, bool)> = Vec::new();
+        let mut round: FxHashMap<u32, u32> = FxHashMap::default();
+        for d in (0..net.from.len() as u32).filter(|&d| !net.dead[d as usize]) {
+            let twin = net.twin[d as usize];
+            let odd = net.line[d as usize] && net.run[d as usize].odd;
+            round.insert(part(d), d);
+            if odd && (twin == NONE || d < twin) {
+                long += net.long(d);
+            }
+            if twin != NONE {
+                two.push((part(d), part(twin), odd));
+            }
+        }
+        two.sort_unstable();
+        let mut side: FxHashMap<u32, bool> = FxHashMap::default();
+        let mut area = [0.0; 2];
+        for &d in &self.cells {
+            let mut open = vec![(part(d), false)];
+            let mut own = [0.0; 2];
+            while let Some((c, s)) = open.pop() {
+                if side.insert(c, s).is_some() {
+                    continue;
+                }
+                let p: Vec<V> = net.around(round[&c]).collect();
+                let n = (1..p.len().max(2) - 1).fold([0.0; 3], |n: V, i| {
+                    let x = vcross(vsub(p[i], p[0]), vsub(p[i + 1], p[0]));
+                    std::array::from_fn(|k| n[k] + x[k])
+                });
+                own[usize::from(s)] += 0.5 * vlen(n);
+                let first = two.partition_point(|x| x.0 < c);
+                let next = two[first..].iter().take_while(|x| x.0 == c);
+                open.extend(next.map(|x| (x.1, s ^ x.2)));
+            }
+            area = [0, 1].map(|k| area[k] + own[k]);
+        }
+        (area[0].min(area[1]), long)
+    }
+}
+
 /// Points of the line on one edge or diagonal that become one.
 struct Split {
     /// Mesh edge, or wire of a face.
@@ -141,7 +194,7 @@ thread_local! {
 }
 
 /// All a cut will do, worked out before the mesh is touched.
-struct Plan {
+pub(super) struct Plan {
     /// By edge and place on it.
     splits: Vec<Split>,
     faces: Vec<(Fan, Parts)>,
@@ -152,7 +205,7 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(
+    pub(super) fn new(
         mesh: &Mesh,
         mut cuts: Vec<Cut>,
         thr: f64,
@@ -271,7 +324,16 @@ impl Plan {
         })
     }
 
-    fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>) {
+    /// The least a closed line can enclose, whichever side of it is inside,
+    /// and the most it can be long. What it cuts out of the faces it runs
+    /// through is looked at, each by itself: an enclosed face it runs round
+    /// counts for nothing.
+    pub(super) fn encloses(&self) -> (f64, f64) {
+        let all = self.faces.iter().map(|x| x.1.encloses());
+        all.fold((0.0, 0.0), |s, x| (s.0 + x.0, s.1 + x.1))
+    }
+
+    pub(super) fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>) {
         let mut res = KnifeResult {
             unsure: self.unsure,
             doubled: self.doubled,
