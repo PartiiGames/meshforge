@@ -40,7 +40,7 @@ For game code written against rc.1, the short upgrade guide is
   the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
   (19.5 MB, Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`
-  (7.5 MB); the limits of the release check are now 19,500,000 and 7,550,000
+  (7.5 MB); the limits of the release check are now 19,550,000 and 7,550,000
   bytes.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - Library: `Session::share_pictures` and `command::Pictures`. Sessions that
