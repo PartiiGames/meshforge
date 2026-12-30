@@ -1341,9 +1341,13 @@ fn every_kind_of_cut_by_itself() {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 *what = format!("{only:?}:{} {what}", hex.collect::<String>());
                             }
+                            for what in &mut x.toss {
+                                let hex = data.iter().map(|x| format!("{x:02x}"));
+                                *what = format!("{only:?}:{} {what}", hex.collect::<String>());
+                            }
                             if x.let_pass != [0; 6] {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
-                                passed.push(hex.collect::<String>());
+                                passed.push((x.let_pass, hex.collect::<String>()));
                             }
                             if x.stops != [0; 4] {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
@@ -1364,6 +1368,7 @@ fn every_kind_of_cut_by_itself() {
                 sum.lost.clear();
                 let mut turned = std::mem::take(&mut sum.turned_off);
                 let parts = std::mem::take(&mut sum.other_parts);
+                let toss = std::mem::take(&mut sum.toss);
                 out += &format!("  {sum:?}\n");
                 let all = sum.again_near.iter().sum::<usize>().max(1);
                 out += &format!(
@@ -1372,9 +1377,14 @@ fn every_kind_of_cut_by_itself() {
                     sum.again_near
                 );
                 // (A thousandth of the cuts is the most that needs no cause.)
-                let much = sum.let_pass.iter().any(|n| n * 1000 > sum.cuts);
+                // (All together. That an open line or one in sight leaves out what
+                // it takes there and back, and says so, is what it is to do.)
+                let told = matches!(only, check::Kind::Open | check::Kind::Sight);
+                let told = if told { sum.let_pass[2] } else { 0 };
+                let excused = sum.let_pass.iter().sum::<usize>() - told;
+                let much = excused * 1000 > sum.cuts;
                 out += &format!(
-                    "LET PASS {only:?}: cuts with an end only one of the two has where the other goes no farther {}, at an open border {}, a stretch there and back {}, one partly hidden {}, a part partly hidden {}, two places as near {}, of {}{}\n",
+                    "LET PASS {only:?}: cuts with an end only one of the two has where the other goes no farther {}, at an open border {}, a stretch there and back {}, one partly hidden {}, a part partly hidden {}, two places as near {}; {excused} count, of {}{}\n",
                     sum.let_pass[0],
                     sum.let_pass[1],
                     sum.let_pass[2],
@@ -1383,6 +1393,20 @@ fn every_kind_of_cut_by_itself() {
                     sum.let_pass[5],
                     sum.cuts,
                     ["", ": TOO MANY"][usize::from(much)]
+                );
+                out += &format!(
+                    "TOSS {only:?}: {} of {} cuts with two places as near that differ{}\n",
+                    toss.len(),
+                    sum.cuts,
+                    ["", ": NEEDS A RULE"][usize::from(toss.len() * 5000 > sum.cuts)]
+                );
+                for what in &toss {
+                    out += &format!("TOSSED {what}\n");
+                }
+                let far = bad.iter().filter(|x| x.1.ends_with(" (coarse)")).count();
+                out += &format!(
+                    "COARSE {only:?}: {} of {} cuts; of the failures {far} are of such\n",
+                    sum.coarse, sum.cuts
                 );
                 // (Ten of them, spread over the run.)
                 let share = 100.0 * stopped.len() as f64 / sum.cuts.max(1) as f64;
@@ -1413,8 +1437,8 @@ fn every_kind_of_cut_by_itself() {
                 for what in parts.iter().take(4) {
                     out += &format!("PARTS {what}\n");
                 }
-                for hex in passed.iter().take(4) {
-                    out += &format!("PASSED {only:?}:{hex}\n");
+                for (n, hex) in passed.iter().take(10) {
+                    out += &format!("PASSED {only:?}:{hex} {n:?}\n");
                 }
                 if only == check::Kind::Surface {
                     out += &format!(
@@ -1912,6 +1936,8 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         let (mut made, mut missed, mut never) = (0, 0, 0);
         // The same without the classes below the margin.
         let mut all = [0; 2];
+        // Faults not found where something is let pass that is not without them.
+        let mut through = [0; 10];
         for &round in &good {
             let data = input(round);
             let k = round as usize * 7919 + 13;
@@ -2028,6 +2054,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let own = x.unasked.iter().find(|x| (x.0, x.1) == f);
                 unasked = own.map_or(0, |x| x.2);
             }
+            let excused = (result.as_ref().ok()).map(|x| [&x.let_pass[..], &x.stops[..]].concat());
             let why = match result {
                 Err(e) => Some(said(e)),
                 Ok(_) => why,
@@ -2056,16 +2083,30 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let text: Vec<&str> = text.split_whitespace().take(5).collect();
                 *by.entry(text.join(" ")).or_default() += 1;
             } else {
+                let excuses = |x: &check::Seen| [&x.let_pass[..], &x.stops[..]].concat();
+                let had = excuses(&check::run_only(&data, Some(only), &mut |_, _, _| {}));
+                let now = excused.unwrap_or_default();
+                let more: Vec<usize> = (now.iter().zip(had))
+                    .map(|(n, m)| n.saturating_sub(m))
+                    .collect();
+                for (n, m) in through.iter_mut().zip(&more) {
+                    *n += usize::from(*m > 0);
+                }
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
                 writeln!(
                     out,
-                    "MISSED {only:?} {kind} {at}: gap {gap:.1?} not asked {unasked} {hangs}{hex}"
+                    "MISSED {only:?} {kind} {at}: gap {gap:.1?} not asked {unasked} let pass {more:?} {hangs}{hex}"
                 )
                 .unwrap();
                 missed += usize::from(!at.contains(':'));
                 never += usize::from(!at.contains(':') && at.contains("closed mesh"));
             }
         }
+        writeln!(
+            out,
+            "EXCUSED {only:?} {kind}: faults not found with one more of each excuse (LET PASS, then STOPS): {through:?}"
+        )
+        .unwrap();
         for (at, [found, missed]) in count {
             writeln!(
                 out,

@@ -255,6 +255,11 @@ pub struct Seen {
     /// with a partly hidden part named in one alone; and which differ as a drawn
     /// point has two places as near.
     pub let_pass: [usize; 6],
+    /// The last of these, each.
+    pub toss: Vec<String>,
+    /// Cuts whose snapping distance is over a thousandth of the mesh's size:
+    /// nothing is let pass for it.
+    pub coarse: usize,
     /// Loose ends of lines where nothing else ends them, let pass: the line
     /// goes on there and back and the cut says that this is left out; it turns
     /// back there; the loose piece is no longer than the margin; the rim of
@@ -348,6 +353,8 @@ impl Seen {
         for (n, o) in self.again_near.iter_mut().zip(o.again_near) {
             *n += o;
         }
+        self.toss.extend(o.toss.iter().cloned());
+        self.coarse += o.coarse;
         for (n, m) in self.let_pass.iter_mut().zip(o.let_pass) {
             *n += m;
         }
@@ -625,10 +632,13 @@ pub fn run_only(
                 what,
                 &mut seen,
             );
+            let coarse = coarse(&before, threshold);
+            seen.coarse += usize::from(coarse);
             why.unwrap_or_else(|e| {
                 let two = kind == 0 && pts.iter().any(|&p| two_as_near(&before, p, far));
-                assert!(two, "{e}");
+                assert!(two, "{e}{}", ["", " (coarse)"][usize::from(coarse)]);
                 seen.let_pass[5] += 1;
+                seen.toss.push(e);
                 0
             })
         };
@@ -2359,6 +2369,16 @@ fn snap(m: &Mesh, threshold: Option<f32>) -> (f64, f64) {
     let round = 4.0 * far * f32::EPSILON as f64;
     let own = threshold.map_or(dot(d, d).sqrt() * 5e-6, |t| t as f64);
     (own.max(round), round)
+}
+
+/// Whether the snapping distance is over a thousandth of the mesh's size, as
+/// the knife's commands ask it to say what would help.
+fn coarse(m: &Mesh, threshold: Option<f32>) -> bool {
+    let size = m.bounding_box().unwrap().size();
+    let coarse = snap(m, threshold).0 > 1e-3 * size.into_iter().fold(0.0f32, f32::max) as f64;
+    #[cfg(all(test, feature = "command"))]
+    assert_eq!(coarse, crate::ops::knife_is_coarse(m, threshold).is_some());
+    coarse
 }
 
 /// Whether `p` is on the triangle `c`, up to `far`, and `uv` what `w` at its
