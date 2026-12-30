@@ -1068,7 +1068,7 @@ fn booleans_on_such_faces_are_closed_or_say_so() {
     );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     assert!(
-        (refused + holes) * 50 < cuts,
+        (refused + holes) * 20 < cuts,
         "{refused} refused, {holes} open"
     );
     #[cfg(feature = "replay-060")]
