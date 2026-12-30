@@ -943,7 +943,8 @@ fn an_array_over_the_limit_is_put_back_whole() {
         ok(&mut s, c);
     }
     let was = state(&s);
-    assert_eq!(held(&s), 16_384);
+    // (A triangle at a pole becomes three quads.)
+    assert_eq!(held(&s), 15_360);
     let r = run(
         &mut s,
         json!({"op":"set_modifiers","object":"a","modifiers":[
