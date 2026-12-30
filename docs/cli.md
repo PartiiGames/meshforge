@@ -217,10 +217,8 @@ work on triangles (`boolean`, `decimate`, `uv_unwrap`, `scatter` and others) als
 split a face with corners in line as they did, where one triangle could come
 out reversed, and so do the modifiers they read or apply. Modifiers that are still on an object, and
 what is drawn and exported, follow today's rule. So the evaluated and the exported
-model can differ from what 0.7.1 made of the file in two cases: a face with corners in
-line that came out with a reversed triangle, and a boolean modifier still on an
-object that left holes at a corner lying on a side between two others, which it now
-closes, though no triangle is reversed. The stored meshes are the same. A session
+model can differ from what 0.7.1 made of the file in one case: a face with corners in
+line that came out with a reversed triangle. The stored meshes are the same. A session
 you go on with keeps each command's own rules.
 
 A file without `log_070` is format 1, and all its commands count as 0.7.x's or

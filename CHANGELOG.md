@@ -207,13 +207,11 @@ For game code written against rc.1, the short upgrade guide is
   `longest` diagonal as told.
   Session files that 0.7.1 and older saved open with the meshes they held
   (`Session::set_replay_070`). Only the evaluated and exported model can differ
-  from 0.7.1, in two cases: such a face is still there or is read by a modifier
-  that is still on an object (it is split by the new rule); or a boolean modifier
-  that is still on an object left the holes of the next entry (they are closed).
-- `boolean` left holes where it cut a flat face that has a corner between two
-  others on one side (a bar with a point halfway along an edge); fixed, except
-  on large meshes (from about 100,000 triangles), where it now warns.
-- `boolean` warns if its result has holes. `query` (`validate`) and
+  from 0.7.1, and only where such a face is still there or is read by a modifier
+  that is still on an object: it is split by the new rule.
+- `boolean` warns if its result has holes. It can still leave some where it cuts
+  a side of a flat face that has a corner between two others on it (a bar with a
+  point halfway along an edge). `query` (`validate`) and
   `meshforge check` (not of glTF, which has triangles) warn of faces whose outline crosses itself.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces
   (`recalculate_normals`, `flip_normals`): both copies of the edge keep the

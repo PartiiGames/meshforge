@@ -552,25 +552,6 @@ impl Mesh {
         true
     }
 
-    /// Splits the faces again that have a triangle without area in `tris`,
-    /// which [`triangulate`](Self::triangulate) made.
-    #[cfg(feature = "boolean")]
-    pub(crate) fn split_thin(&self, tris: &mut [[HalfEdgeId; 3]]) {
-        for tris in tris.chunk_by_mut(|a, b| self.face(a[0]) == self.face(b[0])) {
-            let Some(f) = self.face(tris[0][0]) else {
-                continue;
-            };
-            let (u, v, sign) = plane_axes(self.face_newell(f));
-            let at = |h: HalfEdgeId| {
-                let q = self.pos[self.he[h.index()].from as usize];
-                [q[u], q[v] * sign]
-            };
-            if tris.len() > 1 && (tris.iter()).any(|t| turn(at(t[0]), at(t[1]), at(t[2])) <= 0.0) {
-                self.split_again(f, tris, &at, &mut |_| true);
-            }
-        }
-    }
-
     /// Replaces the triangles of face `f`, one of which is reversed, by some
     /// that all have an area and are not: not by the old [`Rule`], nor if
     /// there are none (the outline crosses itself). False once `spend`, told

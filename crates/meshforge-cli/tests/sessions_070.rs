@@ -15,8 +15,8 @@ use std::path::Path;
 const CASES: usize = 57;
 /// Files that 0.7.1 saved.
 const CASES_071: usize = 13;
-/// Those of them that show another model today.
-const KEPT: [&str; 2] = ["lined_kept", "lined_bar"];
+/// The one of them that shows another model today.
+const KEPT: &str = "lined_kept";
 
 #[test]
 fn sessions_of_070_open_and_are_what_they_were() {
@@ -42,7 +42,7 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
 fn sessions_of_071_open_and_are_what_they_were() {
     let cases = || {
         let mut all = expected("0.7.1", CASES_071);
-        all.retain(|c| !KEPT.contains(&c.0.as_str()));
+        all.retain(|c| c.0 != KEPT);
         all
     };
     for n in [1, 4, 0] {
@@ -170,34 +170,31 @@ fn faces_with_corners_in_line_are_split_right_from_this_version_on() {
 
 /// Where a file of 0.7.1 shows another model than 0.7.1 did: a face that came
 /// out with a reversed triangle, and what a modifier that is still on an object
-/// makes of one; and a boolean one that left holes at a corner in line. What
-/// the file holds itself is the same to the bit.
+/// makes of one. What the file holds itself is the same to the bit.
 #[test]
 fn live_modifiers_and_exports_are_todays() {
     let d = tmpdir("kept");
-    // The cube less the part of the prism in it; the bar less a quarter of a cube.
-    let volumes = [8.0 - 2.94, 1.1 * 0.55 - 0.158 * 0.079 * 0.079];
-    for (case, want) in KEPT.iter().zip(volumes) {
-        let f = &format!("{case}.mfs");
-        std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
-        let all = expected("0.7.1", CASES_071);
-        let was = &all.iter().find(|c| c.0 == *case).unwrap().1;
-        let now = holds(&d, f, was).unwrap();
-        let mut out = Vec::new();
-        compare("", was, &now, 1e-12, &mut out);
-        let shown = ["/glb/", "/cage_glb/", "/own/a/modifiers/"];
-        let shown = |x: &String| shown.iter().any(|s| x.starts_with(s));
-        assert!(!out.is_empty() && out.iter().all(shown), "{case}: {out:?}");
-        println!("KEPT {case} {}", now["own"]["a"]["modifiers"]);
-        let bake = json!([{"op": "apply_modifier", "object": "a", "all": true}]);
-        run_with(&d, &["apply", "-", "--session", f], &bake.to_string()).unwrap();
-        let ask_a = json!({"op": "query", "object": "a", "include": ["volume"]});
-        let r = ask(&d, f, &[ask_a.clone(), ask_a]).unwrap();
-        let q = &r[0]["query"];
-        assert_eq!(q["closed"], true, "{case}: {q}");
-        let volume = q["volume"].as_f64().unwrap();
-        assert!((volume - want).abs() < 1e-4, "{case}: {q}");
-    }
+    let f = "lined_kept.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let mut all = expected("0.7.1", CASES_071);
+    all.retain(|c| c.0 == KEPT);
+    let was = &all[0].1;
+    let now = holds(&d, f, was).unwrap();
+    let mut out = Vec::new();
+    compare("", was, &now, 1e-12, &mut out);
+    let shown = ["/glb/", "/cage_glb/", "/own/a/modifiers/"];
+    let shown = |x: &String| shown.iter().any(|s| x.starts_with(s));
+    assert!(!out.is_empty() && out.iter().all(shown), "{out:?}");
+    println!("KEPT {}", now["own"]["a"]["modifiers"]);
+    // The cube less the part of the prism in it.
+    let bake = json!([{"op": "apply_modifier", "object": "a", "all": true}]);
+    run_with(&d, &["apply", "-", "--session", f], &bake.to_string()).unwrap();
+    let ask_a = json!({"op": "query", "object": "a", "include": ["volume"]});
+    let r = ask(&d, f, &[ask_a.clone(), ask_a]).unwrap();
+    let q = &r[0]["query"];
+    assert_eq!(q["closed"], true, "{q}");
+    let volume = q["volume"].as_f64().unwrap();
+    assert!((volume - (8.0 - 2.94)).abs() < 1e-4, "{q}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

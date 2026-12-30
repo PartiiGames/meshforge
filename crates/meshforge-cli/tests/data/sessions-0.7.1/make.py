@@ -89,12 +89,12 @@ CASES = {
     # Live stacks that a later command reads, through another live one too.
     "lined_live": [[*TWO, cube("a", size=2, center=[2.4, 1.1, 1]), less("a", "l0"), cube("b", size=3, center=[2.4, 1.1, 1]), less("b", "a"), op("apply_modifier", object="b", all=True)],
                    [op("delete_object", object="a"), *split("b", *BOTH)]],
-    # The two kinds of file that show another model today (expected.json has what
-    # 0.7.1 showed; `live_modifiers_and_exports_are_todays` says what is new):
-    # such a face, and a modifier that is still on the object and reads one; and
-    # a boolean one that left holes at a corner halfway along a side, though no
-    # triangle is reversed.
+    # The one kind of file that shows another model today: such a face, and a
+    # modifier that is still on the object and reads one. (expected.json has what
+    # 0.7.1 showed; `live_modifiers_and_exports_are_todays` says what is new.)
     "lined_kept": [[TWO[0], cube("a", size=2, center=[2.4, 1.1, 1]), less("a", "l0")]],
+    # A live boolean that leaves holes at a corner halfway along a side, though no
+    # triangle is reversed: the same today.
     "lined_bar": [[prism("a", BAR), cube("cut", size=0.158, center=[-1.357, 1.55, 1]), less("a", "cut")]],
     "lined_quad": [[prism("q", QUAD), prism("t", QUAD), prism("c", QUAD), cube("bit", size=0.05, center=[-0.01, 0.1, 1]), op("boolean", object="c", mode="difference", **{"with": "bit"}),
                     op("uv_unwrap", object="t"), *split("q", "t", "c")]],

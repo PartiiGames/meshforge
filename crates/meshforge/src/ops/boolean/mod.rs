@@ -64,7 +64,6 @@ mod intersect;
 mod tests;
 
 use crate::hash::FxBuild;
-use crate::mesh::triangles::Rule;
 use crate::mesh::{BuildError, Mesh, NONE};
 use crate::ops::util::join;
 use exact::{cmp_coord, HPoint};
@@ -358,111 +357,6 @@ pub fn boolean_with_report(
     op: BooleanOp,
     opts: &BooleanOptions,
 ) -> Result<BooleanOutput, BooleanError> {
-    let first = attempt(a, b, op, opts, false)?;
-    Ok(without_holes(first, a, b, op, || {
-        attempt(a, b, op, opts, true)
-    }))
-}
-
-/// `first`, or if that has holes, what `again` makes.
-///
-/// A triangle without area along a side (a face with a corner between two
-/// others) is cut in other points than the face behind that side; `again` has
-/// none. It counts if it is closed and [right](is_right). Else
-/// `first` stays, with a warning.
-fn without_holes(
-    mut first: BooleanOutput,
-    a: &Mesh,
-    b: &Mesh,
-    op: BooleanOp,
-    again: impl FnOnce() -> Result<BooleanOutput, BooleanError>,
-) -> BooleanOutput {
-    let open = |m: &Mesh| m.he.iter().filter(|h| h.face == NONE).count();
-    let n = open(&first.mesh);
-    if n == 0 {
-        return first;
-    }
-    if !Rule::keeps_reversed() {
-        if let Ok(o) = again() {
-            if open(&o.mesh) == 0 && is_right(&o.mesh, &first.mesh, a, b, op) {
-                return o;
-            }
-        }
-    }
-    first.warnings.push(format!(
-        "boolean {}: the result has holes ({n} open edges): an operand passes through itself, or the outline of one of its faces crosses itself",
-        op.as_str()
-    ));
-    first
-}
-
-/// Whether closed `m` is what `op` makes of `a` and `b`, as far as points
-/// beside every corner of the rims of `first`, which has holes, and beside some
-/// corners of both operands tell: it winds once round those that `op` keeps and
-/// not round the others. (The volume of `first` would not tell: where the cut
-/// has a gap, all of `b` can be missing in it, or be left.) False if that is too
-/// much work.
-fn is_right(m: &Mesh, first: &Mesh, a: &Mesh, b: &Mesh, op: BooleanOp) -> bool {
-    let scale = input::grid_scale(a, b);
-    let snap = |p: [f32; 3]| p.map(|x| (x as f64 * scale).round() as i64);
-    let mut at: Vec<exact::P3> = (first.he.iter())
-        .filter(|h| h.face == NONE)
-        .map(|h| snap(first.pos[h.from as usize]))
-        .collect();
-    for o in [a, b] {
-        let step = o.num_vertices() / 16 + 1;
-        at.extend(o.vertices().step_by(step).map(|v| snap(o.position(v))));
-    }
-    at.sort_unstable();
-    at.dedup();
-    let ops = [m, a, b].map(|o| Operand::new(o, scale, false));
-    let tris: usize = ops.iter().map(|o| o.tris.len()).sum();
-    if m.num_faces() == 0 || at.len().saturating_mul(tris) > 8_000_000 {
-        return false;
-    }
-    let right = |p: exact::P3| {
-        let [m, a, b] = [0, 1, 2].map(|i| classify::ray_winding(&ops[i], p, 1));
-        let (Some(m), Some(a), Some(b)) = (m, a, b) else {
-            return true;
-        };
-        let (a, b) = (a > 0, b > 0);
-        m == i32::from(match op {
-            BooleanOp::Union => a || b,
-            BooleanOp::Difference => a && !b,
-            BooleanOp::Intersection => a && b,
-        })
-    };
-    // Three points in each octant, 6e-5 of the size away (one alone can lie
-    // where rounding moves a face over it).
-    const NEAR: [exact::P3; 3] = [
-        [16384, 11469, 7373],
-        [14021, 13109, 8209],
-        [9103, 10111, 17509],
-    ];
-    at.iter().all(|p| {
-        (0..8).all(|o| {
-            NEAR.iter().any(|d| {
-                right([0, 1, 2].map(|k| {
-                    if o >> k & 1 == 0 {
-                        p[k] + d[k]
-                    } else {
-                        p[k] - d[k]
-                    }
-                }))
-            })
-        })
-    })
-}
-
-/// One go; `no_thin`: with no triangle without area, where a face allows it.
-#[inline(never)]
-fn attempt(
-    a: &Mesh,
-    b: &Mesh,
-    op: BooleanOp,
-    opts: &BooleanOptions,
-    no_thin: bool,
-) -> Result<BooleanOutput, BooleanError> {
     for (m, which) in [(a, BooleanOperand::A), (b, BooleanOperand::B)] {
         if m.vertices()
             .any(|v| !m.position(v).iter().all(|x| x.is_finite()))
@@ -491,10 +385,7 @@ fn attempt(
         }
     }
     let scale = input::grid_scale(a, b);
-    let (oa, ob) = join(
-        || Operand::new(a, scale, no_thin),
-        || Operand::new(b, scale, no_thin),
-    );
+    let (oa, ob) = join(|| Operand::new(a, scale), || Operand::new(b, scale));
     let ops = [oa, ob];
     let nva = a.vertex_slots() as u32;
     let nvb = b.vertex_slots() as u32;
@@ -686,6 +577,13 @@ fn attempt(
         warnings.push(no_overlap_warning(op, &labels));
     }
     warnings.extend(warn);
+    let open = mesh.he.iter().filter(|h| h.face == NONE).count();
+    if open > 0 {
+        warnings.push(format!(
+            "boolean {}: the result has holes ({open} open edges): an operand passes through itself, or a face's outline crosses itself or has a corner halfway along a side",
+            op.as_str()
+        ));
+    }
     Ok(BooleanOutput {
         mesh,
         warnings,

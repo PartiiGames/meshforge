@@ -1176,11 +1176,9 @@ impl Session {
     ///   operand as it was when the modifier was removed;
     /// * faces with corners in line can be split into triangles one of which
     ///   is reversed, for every command that works on triangles, modifiers
-    ///   that it reads or applies included; and `boolean`, also as a modifier,
-    ///   can leave holes at a corner lying on a side between two others.
-    ///   Modifiers still on an object, and what is drawn and exported, are
-    ///   today's once this is off: in these two cases the evaluated model
-    ///   can differ from the one 0.7.1 showed.
+    ///   that it reads or applies included. Modifiers still on an object, and
+    ///   what is drawn and exported, are today's once this is off: in this
+    ///   case the evaluated model can differ from the one 0.7.1 showed.
     ///   (The rule belongs to the thread that runs the command. If other
     ///   threads of the same rayon pool replay such a session meanwhile, work
     ///   that waits in that pool can be done by one of them, by its rule. The
