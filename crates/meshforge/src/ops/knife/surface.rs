@@ -144,9 +144,72 @@ impl Walker<'_> {
         self.fans[&x.0].point(self.mesh, x.1 as usize, x.2)
     }
 
+    /// Every name the point `s` has: the vertices and the places on edges and
+    /// diagonals within the threshold of it, each reached from the last
+    /// through a triangle that has both; and all triangles at any of them.
+    fn names(&mut self, s: Spot, work: &mut Work) -> Result<Names, KnifeError> {
+        let mut names = Names {
+            spots: vec![(s, None)],
+            tris: Vec::new(),
+        };
+        let mut seen: FxHashMap<(u32, u32), ()> = FxHashMap::default();
+        let (mut at, mut p, mut i) = (Vec::new(), [0.0; 3], 0);
+        while i < names.spots.len() {
+            self.around(names.spots[i].0, &mut at, work)?;
+            work.step(16 * at.len())?;
+            if i == 0 {
+                p = self.place(at[0]);
+            }
+            for &(f, tri, x) in &at {
+                if seen.insert((f, tri), ()).is_some() {
+                    continue;
+                }
+                names.tris.push(((f, tri, x), i));
+                // The other names here. (Where a corner is one, all at the
+                // sides from it is met there; so it is with this one's own.)
+                let fan = &self.fans[&f];
+                let k = tri as usize;
+                let corner = |c: u32| vlen(vsub(fan.corner(self.mesh, c), p)) <= self.thr;
+                let own = |w: u32| match x {
+                    At::Corner(c) => fan.wires[w as usize].contains(&c),
+                    At::Wire { w: v, .. } => v == w,
+                    At::In { .. } => false,
+                };
+                let corners = fan.tris[k].iter().filter(|&&c| corner(c));
+                let sides = fan.sides[k].iter().filter(|&&w| {
+                    let ends = fan.wires[w as usize];
+                    !own(w) && !ends.iter().any(|&c| corner(c))
+                });
+                let near = sides.filter_map(|&w| {
+                    let [a, b] = fan.wires[w as usize].map(|c| fan.corner(self.mesh, c));
+                    let (r, d) = vnear(a, b, p);
+                    (d <= self.thr).then(|| fan.on(w, (r * N as f64).round() as i64))
+                });
+                for b in corners.map(|&c| At::Corner(c)).chain(near) {
+                    let spot = self.spot(f, tri, b);
+                    if b != x && names.spots.iter().all(|x| x.0 != spot) {
+                        work.step(names.spots.len())?;
+                        let run = Run::ODD;
+                        let hop = (f, Bit { tri, a: x, b, run });
+                        names.spots.push((spot, Some((i, hop))));
+                    }
+                }
+            }
+            i += 1;
+        }
+        Ok(names)
+    }
+
     /// Follows the plane through `p` and `q` that stands on the surface from
     /// `p` to `q`; `None` if that way ends before. Every step starts where
     /// the last one ended, so the line has no gaps whatever is rounded.
+    ///
+    /// The way ends in the first triangle that has a name of `q`: straight
+    /// over it, then by way of the names to `q`. A step starts at any name of
+    /// where the last one ended. So nothing hangs on which way a triangle no
+    /// wider than the threshold faces: no step crosses one, as all its points
+    /// have a name on its longest side. (Where there are only such, the names
+    /// themselves lead on.)
     fn walk(
         &mut self,
         p: Spot,
@@ -154,12 +217,13 @@ impl Walker<'_> {
         work: &mut Work,
         out: &mut Vec<(u32, Bit)>,
     ) -> Result<Option<()>, KnifeError> {
-        let (mut at, mut goal) = (Vec::new(), Vec::new());
+        let mut here = self.names(p, work)?;
+        let goal = self.names(q, work)?;
         let mut n = [0.0; 3];
-        for (s, list) in [(p, &mut at), (q, &mut goal)] {
-            self.around(s, list, work)?;
-            // Each face once, by its own normal.
-            let mut fs: Vec<u32> = list.iter().map(|x| x.0).collect();
+        for names in [&here, &goal] {
+            // Each face at the point itself once, by its own normal.
+            let own = names.tris.iter().take_while(|x| x.1 == 0);
+            let mut fs: Vec<u32> = own.map(|x| x.0 .0).collect();
             fs.dedup();
             let own = fs.iter().fold([0.0; 3], |s, &f| {
                 let n = unit(self.mesh.face_newell(FaceId(f)).map(|x| x as f64));
@@ -168,117 +232,119 @@ impl Walker<'_> {
             let own = unit(own);
             n = std::array::from_fn(|k| n[k] + own[k]);
         }
-        let to = self.place(goal[0]);
-        let dir = unit(vsub(to, self.place(at[0])));
+        let (from, to) = (self.place(here.tris[0].0), self.place(goal.tris[0].0));
+        let dir = unit(vsub(to, from));
         let mut plane = vcross(dir, n);
         if vlen(plane) <= 1e-6 {
-            plane = vcross(dir, self.normal(at[0].0, at[0].1));
+            plane = vcross(dir, self.normal(here.tris[0].0 .0, here.tris[0].0 .1));
         }
         if vlen(plane) <= 1e-6 {
             return Ok(None);
         }
         let mut plane = unit(plane);
-        goal.sort_unstable_by_key(|x| (x.0, x.1));
+        let goals: FxHashMap<(u32, u32), usize> = (goal.tris.iter().enumerate())
+            .map(|(i, x)| ((x.0 .0, x.0 .1), i))
+            .collect();
         let mut heading = dir;
-        let mut last = (NONE, NONE);
         for _ in 0..8 * self.mesh.num_halfedges() + 16 {
-            let mut best: Option<(f64, V, (u32, u32, At), At, bool)> = None;
-            work.step(32 * at.len())?;
+            if out.len() >= MAX_KNIFE_PIECES {
+                return Err(KnifeError::TooComplex);
+            }
+            let last = (here.tris.iter()).find_map(|x| Some((x, goals.get(&(x.0 .0, x.0 .1))?)));
+            if let Some((&((f, tri, a), i), &g)) = last {
+                let ((_, _, b), j) = goal.tris[g];
+                here.to(i, out);
+                if a != b {
+                    let run = Run::ODD;
+                    out.push((f, Bit { tri, a, b, run }));
+                }
+                goal.back(j, out);
+                return Ok(Some(()));
+            }
+            work.step(32 * here.tris.len())?;
             // (Snapping to a corner moves the line; aim at the end again.)
-            let left = vsub(to, self.place(at[0]));
+            let left = vsub(to, self.place(here.tris[0].0));
             let anew = unit(vcross(left, n));
             if vlen(left) > 8.0 * self.thr && vdot(anew, plane) > 0.99 {
                 plane = anew;
             }
-            for &x in at.iter().filter(|x| (x.0, x.1) != last) {
-                let (f, k, from) = x;
-                let narrow = self.fans[&f].narrow(self.mesh, k as usize, self.thr);
-                // (Over a triangle without width on as before.)
-                let on = match narrow {
-                    true => heading,
-                    false => unit(vcross(self.normal(f, k), plane)),
+            let mut best: Option<(f64, V, usize, At)> = None;
+            for (i, &((f, tri, a), _)) in here.tris.iter().enumerate() {
+                let (fan, k) = (&self.fans[&f], tri as usize);
+                if fan.narrow(self.mesh, k, self.thr) {
+                    continue;
+                }
+                let on = unit(vcross(self.normal(f, tri), plane));
+                let end = fan.onward(self.mesh, k, a, on, self.thr);
+                let long = |b: &At| {
+                    let [a, b] = [a, *b].map(|x| fan.point(self.mesh, k, x));
+                    vlen(vsub(b, a)) > self.thr
                 };
-                let own = goal.binary_search_by_key(&(f, k), |g| (g.0, g.1));
-                let own = own.ok().map(|i| goal[i].2);
-                let mut near = false;
-                let ahead = vdot(vsub(to, self.place(x)), on) > -self.thr;
-                let (end, there) = match own.filter(|&g| g != from && ahead) {
-                    Some(g) => (g, true),
-                    None => {
-                        let (fan, k) = (&self.fans[&f], k as usize);
-                        let place = |x: At| fan.point(self.mesh, k, x);
-                        let start = place(from);
-                        let end = if narrow {
-                            // To its other side, but not back or aside.
-                            fan.beside(self.mesh, k, from, start).filter(|&x| {
-                                let d = vsub(place(x), start);
-                                vdot(d, on) >= -self.thr && vdot(d, plane).abs() <= 2.0 * self.thr
-                            })
-                        } else {
-                            fan.onward(self.mesh, k, from, on, self.thr)
-                        };
-                        // Past the end, which is in a triangle beside this
-                        // one too narrow to tell: over to that.
-                        let far = |x: At| vlen(vsub(place(x), to));
-                        let aside = end
-                            .filter(|&x| ahead && vnear(start, place(x), to).1 <= self.thr)
-                            .and_then(|_| fan.beside(self.mesh, k, from, to))
-                            .filter(|&x| far(x) <= 2.0 * self.thr);
-                        match aside.or(end) {
-                            Some(end) => {
-                                near = aside.is_some();
-                                (end, false)
-                            }
-                            None => continue,
-                        }
-                    }
-                };
-                let first = if there {
-                    4.0
-                } else if near {
-                    2.0
-                } else {
-                    0.0
-                };
-                let good = vdot(on, heading) + first - if narrow { 0.5 } else { 0.0 };
+                // (A shorter step leads to a name of the same point.)
+                let Some(b) = end.filter(long) else { continue };
+                let good = vdot(on, heading);
                 if best.as_ref().is_none_or(|b| good > b.0) {
-                    best = Some((good, on, x, end, there));
+                    best = Some((good, on, i, b));
                 }
             }
-            let Some((_, on, (f, tri, a), b, there)) = best else {
-                #[cfg(test)]
-                {
-                    println!("STUCK to {to:?} heading {heading:?} plane {plane:?} last {last:?}");
-                    for &x in &at {
-                        let c = self.fans[&x.0].tris[x.1 as usize]
-                            .map(|c| self.fans[&x.0].corner(self.mesh, c));
-                        println!(" {x:?} at {:?} of {c:?}", self.place(x));
+            let Some((_, on, i, b)) = best else {
+                // Only triangles smaller than the threshold here: on to the
+                // name farthest ahead.
+                let from = self.place(here.tris[0].0);
+                let mut far = (1e-3 * self.thr, None);
+                for &(x, i) in &here.tris {
+                    let d = vsub(self.place(x), from);
+                    let ahead = vdot(d, heading) - 0.5 * vdot(d, plane).abs();
+                    if ahead > far.0 {
+                        far = (ahead, Some((x, i)));
                     }
-                    println!(
-                        " path {:?} goal {goal:?}",
-                        &out[out.len().saturating_sub(12)..]
-                    );
                 }
-                return Ok(None);
+                let Some(((f, tri, x), i)) = far.1 else {
+                    return Ok(None);
+                };
+                here.to(i, out);
+                here = self.names(self.spot(f, tri, x), work)?;
+                continue;
             };
-            if out.len() >= MAX_KNIFE_PIECES {
-                return Err(KnifeError::TooComplex);
-            }
+            let ((f, tri, a), i) = here.tris[i];
+            here.to(i, out);
             let run = Run::ODD;
             out.push((f, Bit { tri, a, b, run }));
-            let next = self.spot(f, tri, b);
-            if there || next == q {
-                return Ok(Some(()));
-            }
-            // (From a corner the way may lead on along the same triangle.)
-            last = match next {
-                Spot::Vert(_) => (NONE, NONE),
-                _ => (f, tri),
-            };
             heading = on;
-            self.around(next, &mut at, work)?;
+            here = self.names(self.spot(f, tri, b), work)?;
         }
         Ok(None)
+    }
+}
+
+/// All names of one point (see [`Walker::names`]).
+struct Names {
+    /// Each with the one before it on the way from the first, by its place
+    /// here, and the bit from there.
+    #[allow(clippy::type_complexity)]
+    spots: Vec<(Spot, Option<(usize, (u32, Bit))>)>,
+    /// Triangles, what the point is in each, and which of `spots` that is.
+    tris: Vec<((u32, u32, At), usize)>,
+}
+
+impl Names {
+    /// The way from name `i` back to the first.
+    fn back(&self, mut i: usize, out: &mut Vec<(u32, Bit)>) {
+        while let Some((up, (f, bit))) = self.spots[i].1 {
+            let (a, b) = (bit.b, bit.a);
+            out.push((f, Bit { a, b, ..bit }));
+            i = up;
+        }
+    }
+
+    /// The way from the first name to `i`.
+    fn to(&self, i: usize, out: &mut Vec<(u32, Bit)>) {
+        let first = out.len();
+        self.back(i, out);
+        out[first..].reverse();
+        for (_, bit) in &mut out[first..] {
+            (bit.a, bit.b) = (bit.b, bit.a);
+        }
     }
 }
 
