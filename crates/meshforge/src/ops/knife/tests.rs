@@ -1622,6 +1622,55 @@ fn shape(m: &Mesh, r: &KnifeResult) -> [usize; 4] {
     [m.num_faces(), pieces, loose, round]
 }
 
+/// How many parts of the faces are gone, if every one of them is no wider than
+/// `margin` in some direction, all of it, and all others are where they were
+/// but for so much.
+fn thin_parts_gone(was: &Mesh, now: &Mesh, margin: f64) -> Option<usize> {
+    use crate::math::{cross, dot, length, sub};
+    let parts = |m: &Mesh| -> Vec<(i32, Vec<Point3>)> {
+        let of = m.attr(AttrDomain::Face, "part_of").unwrap();
+        let of = of.as_i32().unwrap();
+        let at = |f: FaceId| m.face_vertices(f).map(|v| m.position(v)).collect();
+        m.faces().map(|f| (of[f.index()], at(f))).collect()
+    };
+    let near = |a: &[Point3], b: &[Point3]| {
+        let b: Vec<[[f64; 3]; 2]> = (0..b.len())
+            .map(|i| [b[i], b[(i + 1) % b.len()]].map(|p| p.map(|x| x as f64)))
+            .collect();
+        a.iter().all(|p| {
+            let p = p.map(|x| x as f64);
+            b.iter().any(|&e| check::from_edge(p, e) <= margin)
+        })
+    };
+    let now = parts(now);
+    let gone: Vec<(i32, Vec<Point3>)> = (parts(was).into_iter())
+        .filter(|(f, p)| {
+            let same = |x: &&(i32, Vec<Point3>)| x.0 == *f && near(p, &x.1) && near(&x.1, p);
+            !now.iter().any(|x| same(&x))
+        })
+        .collect();
+    let thin = |p: &[Point3]| {
+        let n = (1..p.len() - 1).fold([0.0; 3], |n, i| {
+            let c = cross(sub(p[i], p[0]), sub(p[i + 1], p[0]));
+            [n[0] + c[0], n[1] + c[1], n[2] + c[2]]
+        });
+        // (Of all directions the narrowest is along two of its corners.)
+        p.iter().any(|&a| {
+            p.iter().any(|&b| {
+                let over = cross(n, sub(b, a));
+                let long = length(over);
+                if long <= 0.0 {
+                    return false;
+                }
+                let at = p.iter().map(|&q| (dot(sub(q, a), over) / long) as f64);
+                let (lo, hi) = at.fold((0.0f64, 0.0f64), |m, x| (m.0.min(x), m.1.max(x)));
+                hi - lo <= margin
+            })
+        })
+    };
+    gone.iter().all(|x| thin(&x.1)).then_some(gone.len())
+}
+
 /// All of the cuts of the input in `KNIFE_SHOW`, "Kind:bytes": the mesh before
 /// and after each, and what was cut.
 #[test]
@@ -1678,7 +1727,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         let mut count = BTreeMap::<String, [usize; 2]>::new();
         // (Of ordinary cuts, in parts with room.)
         let (mut made, mut missed, mut never) = (0, 0, 0);
-        // The same without the class of faults near the line.
+        // The same without the classes near the line and thin part.
         let mut all = [0; 2];
         for &round in &good {
             let data = input(round);
@@ -1695,6 +1744,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
             };
             let (mut at, mut gap, mut near) = (None, None, false);
             let mut hangs = String::new();
+            let mut thin = false;
             let mut part = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(first) = ["piece", "edge"].iter().position(|x| *x == kind) {
@@ -1724,7 +1774,15 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                             // none however short what is gone was.
                             let two = [shape(&x.0, &x.2), shape(m, r)];
                             near = by <= 7.72 * x.3 && two[0] == two[1];
-                            hangs = format!("{two:?} ");
+                            // A part gone that is no wider than the margin,
+                            // and the line whole without it.
+                            let [a, b] = two;
+                            let gone = thin_parts_gone(&x.0, m, 7.72 * x.3);
+                            thin = by <= 7.72 * x.3
+                                && a[1..3] == b[1..3]
+                                && gone.is_some_and(|n| n > 0 && a[0] == b[0] + n);
+                            hangs =
+                                format!("{two:?} thin parts gone {gone:?} unsure {} ", r.unsure);
                             at = Some(x.1.clone());
                         }
                         cut += 1;
@@ -1778,9 +1836,10 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 all[0] += 1;
                 all[1] += usize::from(why.is_none());
             }
-            let at = match near {
-                true => format!("near the line: {at}"),
-                false => at,
+            let at = match (near, thin) {
+                (true, _) => format!("near the line: {at}"),
+                (_, true) => format!("part thinner than the snapping margin: {at}"),
+                _ => at,
             };
             count.entry(at.clone()).or_default()[usize::from(why.is_none())] += 1;
             made += usize::from(!at.contains(':'));
@@ -1814,7 +1873,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         }
         writeln!(
             out,
-            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}; before the class near the line {} of {}",
+            "SPOIL {only:?} {kind}: ordinary {missed} missed of {made}; before the classes near the line and thin part {} of {}",
             all[1], all[0]
         )
         .unwrap();

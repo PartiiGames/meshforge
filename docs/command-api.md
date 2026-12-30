@@ -5938,6 +5938,7 @@ through vertices, run along edges, turn inside faces and cross itself
 It is never less than four rounding steps of the mesh's coordinates, about
 0.00005 at 100 from the origin and 0.015 at 30,000; what counts is where the
 vertices are in the scene, which moving the object changes.
+A part of a face thinner than about eight times that may merge with the line.
 Without `through`, each piece of the line within a face is cut whole or not
 at all: a cut does not stop where something in front begins. Of an open line
 a piece is each straight stretch, and its middle must be in sight. Of a
