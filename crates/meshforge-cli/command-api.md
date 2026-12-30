@@ -4416,7 +4416,9 @@ always hold.
 
 A floating rail fails like this:
 `{"code":"check_failed","reason":"1 floating object (allowed 0)","failures":[{"object":"rail_left","problem":"floating","detail":"rail_left floats 0.04 above deck: place it on deck","fix":{"op":"place","object":"rail_left","on":"deck"}}],"message":"check_contacts failed: 1 floating object (allowed 0): rail_left floats 0.04 above deck: place it on deck",...}`.
-Run the `fix`, then check again. Result `contacts`: `objects`, `ground`,
+Run the `fix`, then check again. `failures` lists the first 100; if there are
+more, `failures_total` says how many and the hint that the list is cut.
+Result `contacts`: `objects`, `ground`,
 `tolerance`, the pair counts `contact`, `intersecting`, `gap`, `floating`,
 and in full replies `pairs` (`{a, b, kind, distance, support, spread}`,
 the first `limit`, default 64).
@@ -6165,7 +6167,7 @@ these codes with their fields, generated from the parser.
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
-| `check_failed` | a check's `require` was not met (`check_contacts`); `reason` says what, `failures` lists `{object, problem, detail, fix}` per object (`fix`: a ready command or batch); nothing changed, and a batch that ends in the check changes nothing either |
+| `check_failed` | a check's `require` was not met (`check_contacts`); `reason` says what, `failures` lists `{object, problem, detail, fix}` per object (`fix`: a ready command or batch), at most 100: `failures_total` is there when it is cut and says how many there are; nothing changed, and a batch that ends in the check changes nothing either |
 | `import`, `export` | file decoding / encoding failed |
 | `unknown_checkpoint` | no checkpoint has that name; `available` lists them |
 | `checkpoint_limit` | a new checkpoint would go over the checkpoint memory cap (`"limit_kind":"memory"`) or count (`"count"`); `would_hold`, `limit`, `checkpoints` (largest first); nothing changed, drop one with `drop_checkpoint` |
