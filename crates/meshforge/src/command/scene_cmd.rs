@@ -1332,6 +1332,7 @@ impl Session {
     }
 
     /// `parent` / `unparent`.
+    #[inline(never)]
     pub(super) fn set_parent(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1422,6 +1423,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn add_empty(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1474,6 +1476,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn set_transform(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1539,6 +1542,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn set_origin(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1633,6 +1637,7 @@ impl Session {
             .count()
     }
 
+    #[inline(never)]
     pub(super) fn collection(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1883,6 +1888,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn make_single_user(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -2013,6 +2019,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn set_camera(&mut self, tx: &mut Vec<Saved>, op: &str, cmd: Command) -> Result<CommandResult, CommandError> {
         let Command::SetCamera {
             name, projection, fov_deg, height, aspect, near, far, translate, rotate_deg, look_at,
@@ -2093,6 +2100,7 @@ impl Session {
         self.put_device(tx, op, at, ObjectContent::Camera(cam), translate, rotate_deg, look_at)
     }
 
+    #[inline(never)]
     pub(super) fn set_light(&mut self, tx: &mut Vec<Saved>, op: &str, cmd: Command) -> Result<CommandResult, CommandError> {
         let Command::SetLight {
             name, kind, color, intensity, range, angle_deg, blend, translate, rotate_deg, look_at,

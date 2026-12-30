@@ -207,6 +207,7 @@ impl Session {
         }
     }
 
+    #[inline(never)]
     pub(super) fn create_text(
         &mut self,
         a: TextArgs,
@@ -392,6 +393,7 @@ impl Session {
     }
 
     #[cfg(feature = "ttf")]
+    #[inline(never)]
     pub(super) fn load_font(
         &mut self,
         name: Option<String>,

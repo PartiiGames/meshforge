@@ -1650,6 +1650,7 @@ impl Session {
     /// [`Session::check_bases_total`] has to follow. Stacks whose stages have
     /// a limit are left to that and to [`Session::check_live`]. (Commands of
     /// 0.6.0 and 0.7.0 had no such check: they leave the stack uncounted.)
+    #[inline(never)]
     pub(super) fn check_bases(&mut self, op: &str, tx: &[Saved]) -> Result<bool, CommandError> {
         let touched = before(tx);
         // Many items: a map built once, not a scan for each.

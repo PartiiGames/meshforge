@@ -39,9 +39,7 @@ For game code written against rc.1, the short upgrade guide is
   is refused, and so is taking off the last such stage when it alone kept
   the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
-  (19.5 MB, Linux x86-64) and 0.1 MB to the full wasm before `wasm-opt`
-  (7.5 MB); the limits of the release check are now 19,550,000 and 7,550,000
-  bytes.
+  (Linux x86-64) and 0.1 MB to the full wasm.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
 - Library: `Session::share_pictures` and `command::Pictures`. Sessions that
   share one paint a texture of `asset`, `vehicle` or a `preset` of
@@ -81,8 +79,8 @@ For game code written against rc.1, the short upgrade guide is
   Rust: `ModifierKind` has a new variant `CurveDeform`, `Operand` a new
   variant `Curve`, `Command` the three commands, and `Command::CreateText`
   the two fields: a `match` or literal that names them all needs them.
-  Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
-  x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB).
+  Constraints and curves add about 0.8 MB to the program (Linux x86-64) and
+  0.4 MB to the full wasm.
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
   field `animal`, so a literal that names every field needs it.
@@ -109,6 +107,23 @@ For game code written against rc.1, the short upgrade guide is
   that runs its own list of such commands needs `Session::set_replay_070`.
 - `undo`, `redo` and `restore` may take the last `remesh`, `skin` or `decimate`
   stage off a stack whatever is left of it: it was accepted once.
+- The full browser build starts faster and takes less memory: from the file to
+  the result of a first small job 26.7 instead of 36.5 ms, and the process at
+  94 instead of 174 MB after a small and a medium job (Node 24, medians of 15
+  rounds, old and new in turn on one VM). Repeated jobs take the same time.
+  The download is 0.4% larger with brotli (1,802,042 to 1,809,424 bytes) and
+  0.3% smaller with gzip (2,444,664 to 2,438,254); the unpacked file goes from
+  7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
+  x86-64) and as fast as before. Results, replies and error texts are the same.
+- The limits of the release check are now 7,400,000 bytes for the full wasm
+  and 19,400,000 for the program, and there is a new one: no function of the
+  full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
+  largest was 466,155, now 78,954).
+- `scripts/build-wasm.sh` and `scripts/npm-package.sh` no longer run `wasm-opt`
+  when they find it: the result depended on the machine. The releases since
+  0.5.0 were made without it.
+- The wasm files no longer hold paths of the machine that built them: panic
+  messages name a dependency's file as `/cargo/registry/...`.
 - `meshforge make` paints the textures of a ready-made kind, a car or a
   `preset` of `generate_texture` once for a model, its far version and the
   fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).

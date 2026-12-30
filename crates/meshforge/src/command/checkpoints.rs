@@ -166,6 +166,7 @@ impl Session {
             })
     }
 
+    #[inline(never)]
     pub(super) fn checkpoint(
         &mut self,
         op: &str,
@@ -232,6 +233,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn restore(
         &mut self,
         tx: &mut Vec<Saved>,

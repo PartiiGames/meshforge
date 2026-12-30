@@ -103,7 +103,7 @@ scripts/build-wasm.sh            # full, weights, lod and cloth, then a size tab
 scripts/build-wasm.sh full       # web/pkg/meshforge_wasm.js + meshforge_wasm_bg.wasm
 scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights.js + _bg.wasm
 scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod.js + _bg.wasm
-scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth.js + _bg.wasm (opt-level 3, wasm-opt -O3)
+scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth.js + _bg.wasm (opt-level 3)
 scripts/build-wasm.sh cloth-threads  # web/pkg-cloth-threads/... (nightly + rust-src)
 scripts/build-wasm.sh cloth-gpu      # web/pkg-cloth-gpu/... (cloth + gpu; experimental)
 node --test web/test/*.test.mjs  # uses the full build
@@ -112,8 +112,12 @@ node --test web/test/*.test.mjs  # uses the full build
 The script checks that the wasm-bindgen CLI matches the crate (pinned to
 `=0.2.122`), builds with the `release-wasm` profile (opt-level z, LTO,
 panic=abort; the weights builds use copies of it, `release-wasm-weights` and
-`release-wasm-lod`, so the caches stay apart), runs `wasm-bindgen --target
-web`, then `wasm-opt -Oz` when it is on PATH (`-O3` for the cloth builds, which are built for speed).
+`release-wasm-lod`, so the caches stay apart; these two link the cdylib only,
+which enables fat LTO, the others the rlib too), runs `wasm-bindgen --target
+web`. The files are used as they come out of it; no optimiser runs after it.
+The script sets the compiler's flags itself (`scripts/wasm-env.sh`), and cargo
+takes them from one place only: `rustflags` in a cargo config file do not apply
+to these builds, those in `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` do.
 
 ## Size
 
@@ -121,9 +125,9 @@ In 0.7.1 the full build is 7,658,406 bytes (2,404,129 gzipped), weights-only
 796,123 (309,701).
 
 The split by feature below was measured on 2026-11-27 (0.1.x, M-series Mac, rustc
-1.98, wasm-bindgen 0.2.122, Binaryen 125), shipped = after `wasm-opt -Oz`:
+1.98, wasm-bindgen 0.2.122, Binaryen 125), after `wasm-opt -Oz`, which builds no longer use:
 
-| build | features | shipped bytes | gzip -9 |
+| build | features | bytes | gzip -9 |
 |---|---|---|---|
 | full | everything | 1,540,076 | 591,021 |
 | weights-only | mesh core, glTF, auto/transfer weights | 654,600 | 262,344 |

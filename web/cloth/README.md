@@ -161,7 +161,7 @@ at the end. ms per frame: median of 72 frames, the middle of 3 runs (the
 
 | build | structured | soft |
 |---|---|---|
-| web, shipped (pkg-cloth, wasm-opt -O3, no SIMD) | 14.4 (12.8 to 15.5); mean 15.0 to 19.0 | 12.9 (11.9 to 14.0); mean 14.9 to 18.0 |
+| web, pkg-cloth after `wasm-opt -O3`, no SIMD | 14.4 (12.8 to 15.5); mean 15.0 to 19.0 | 12.9 (11.9 to 14.0); mean 14.9 to 18.0 |
 | web, same with simd128 (not shipped) | 13.4 (12.1 to 13.7) | 12.8 (12.2 to 13.0) |
 | wasm32-wasip1, simd128 (`cloth_cap`) | 10.6 (10.5 to 11.4) | 11.5 (9.9 to 13.3) |
 | native, one thread (`cloth_cap`) | 9.1 (7.7 to 10.3) | 8.0 (7.2 to 9.2) |
@@ -170,7 +170,7 @@ The median frame fits a 60 Hz budget (16.7 ms) on one thread; the mean
 does not always (the turn's frames cost more than the still ones: up to
 19 ms mean in one run). Same strain as natively (max 4.2 % structured,
 4.4 % soft), no penetrations, 3.0 MB engine memory. At res 24 (3,880
-vertices, one run) the shipped build takes 22.1 ms median, 26.8 mean.
+vertices, one run) the same build takes 22.1 ms median, 26.8 mean.
 
 ## Threads
 
@@ -190,10 +190,10 @@ Milliseconds per 30 Hz frame, median (p95) of 60 frames after 10 warm-up
 frames; the quad-grid shirt (`shirt=grid`: these runs predate the pattern
 shirt; the CHANGELOG has the pattern shirt's timing) on the turning form, cotton, stretch iterations 8 unless
 noted; headless Chromium 143 in a module Worker. One default boat VM (4
-vCPU, 8 GB), sandbox bx_x75esvu9, commit 27bba1f. "Shipped" is the exact
-file the release folder serves (web/pkg-cloth/meshforge_cloth_bg.wasm,
-opt-level 3 then `wasm-opt -O3`, Binaryen 125; byte-identical to
-meshforge-cloth_bg.wasm, sha256 168b6290...). The 1-minute load average
+vCPU, 8 GB), sandbox bx_x75esvu9, commit 27bba1f. "Shipped" here is
+the file of that day's release folder (web/pkg-cloth/meshforge_cloth_bg.wasm,
+opt-level 3 then `wasm-opt -O3`, Binaryen 125, sha256 168b6290...); builds no
+longer run `wasm-opt`. The 1-minute load average
 was 0.93 to 0.98 at the start of every run and 0.96 to 1.16 at the end.
 Logs: bench-runs/cloth-web-27bba1f/gate.log in the modelii workspace.
 Every row gave the same position hash in every build and at 1 and 4
@@ -237,8 +237,8 @@ threads, and no vertex inside the form.
 
 ## Size
 
-wasm bytes after wasm-opt (Binaryen 125; -O3 for the cloth builds, -Oz
-for the others), raw and gzip -9, the same boat run (bx_x75esvu9).
+wasm bytes after wasm-opt, which builds no longer use (Binaryen 125; -O3
+for the cloth builds, -Oz for the others), raw and gzip -9, the same boat run (bx_x75esvu9).
 
 | build | raw | gzip |
 |---|---|---|
@@ -246,7 +246,7 @@ for the others), raw and gzip -9, the same boat run (bx_x75esvu9).
 | full without cloth | 4,509,884 | 1,656,679 |
 | weights-only | 782,043 | 314,759 |
 | weights-lod | 883,081 | 358,106 |
-| cloth-only (shipped) | 382,115 | 164,944 |
+| cloth-only | 382,115 | 164,944 |
 | cloth-threads | 532,927 | 210,076 |
 
 Cloth adds 25 KB raw and 12 KB gzipped to the full build, so it stays in
