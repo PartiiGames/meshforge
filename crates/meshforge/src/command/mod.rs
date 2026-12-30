@@ -1172,6 +1172,8 @@ impl Session {
     ///   and lantern of 0.7.0 (the other kinds have not changed);
     /// * `recalculate_normals` and `flip_normals` keep a seam or sharp edge
     ///   that comes to lie on two borders on one of them at most;
+    /// * `cloth_simulate` with `self_collision` takes any number of near pairs,
+    ///   and the memory for them;
     /// * a boolean modifier added again is measured against the limits by its
     ///   operand as it was when the modifier was removed;
     /// * faces with corners in line can be split into triangles one of which
@@ -1186,7 +1188,7 @@ impl Session {
     ///   other calls in a pool of your own, such as `Mesh::triangulate`,
     ///   replay in a pool apart.)
     ///
-    /// Of these only the second and the last three hold by 0.6.0's rules: its
+    /// Of these only the second and the last four hold by 0.6.0's rules: its
     /// import was flat, and every node with a mesh kept its name. With both
     /// on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]

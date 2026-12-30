@@ -55,6 +55,17 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
 | 2 | usage error: unknown flag, bad `--views`, wrong output extension, ... |
 | 3 | `check` and `make` only: the model was read (or made and written), but failed a check. The result is on stdout. |
 
+A call that is ended by a bug in meshforge replies in the same form (code
+`internal`), and so does, on Unix, one that is refused memory by the system
+(`ulimit -v`, a container that says no; code `too_much_work`) or aborted. Such
+a call may have written files by then, and the one it was writing may be
+incomplete; the hint says so. The session file is saved last and replaced in
+one step: with `--session` the reply has `session_saved`, and after `false` the
+file is what it was before the call. (Two ends have no reply: a process that
+the system kills outright, and one whose main thread has no room left for its
+stack, which ends with SIGSEGV. So a tool should treat an empty stdout as a
+failure too.)
+
 Every error says how to fix it. Examples:
 
 ```text
@@ -212,7 +223,8 @@ props that look different since 0.8.0 (`staircase`, `bridge`, `potion_bottle`,
 `sword`, `axe`, `rock`, `lantern`) keep their look of 0.7.0 there, with its faces and
 materials; one you add to such a file is today's. `flip_normals` and
 `recalculate_normals` there keep a seam or sharp edge that a turned part cuts in
-two on one of its halves at most, as they did up to 0.7.1. Commands there that
+two on one of its halves at most, as they did up to 0.7.1, and
+`cloth_simulate` has no limit on the parts of a cloth that lie in each other. Commands there that
 work on triangles (`boolean`, `decimate`, `uv_unwrap`, `scatter` and others) also
 split a face with corners in line as they did, where one triangle could come
 out reversed, and so do the modifiers they read or apply. Modifiers that are still on an object, and

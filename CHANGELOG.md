@@ -91,6 +91,22 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- **Self-collision has a limit on memory.** `cloth_simulate` with
+  `self_collision` (and `ClothSim`) ends with an error that says so once parts
+  of the cloth lie in each other: more than 256 pairs of a vertex and a near
+  triangle for each free vertex (at least 16,777,216, at most 67,108,864 in
+  all). Until now it took memory until the system stopped it. Two layers have
+  about 50 a vertex, however fine the cloth is (more in the fine parts of a
+  very uneven mesh); no pair is left out to stay below the limit. It can take many seconds to get there. Session files that
+  0.7.1 and older saved have no such limit (`Session::set_replay_070`).
+- **`check_contacts` lists at most 100 failures.** With `require`, a scene
+  of many objects in each other got a reply that grew with the square of their
+  number (71 MB for 1,000). `failures` now holds 100 at most; if there are
+  more, those with a `fix` come first, `failures_total` says how many there are
+  and the hint says that the list is cut. Up to 100, the reply is what it was. The same holds for
+  its warnings about open objects and for `weak`, and the memory it needs grows
+  with the objects, not with their pairs; the time still grows with the pairs. Rust: `CommandError::CheckFailed` has
+  the new field `failures_total`.
 - The full browser build starts faster and takes less memory: from the file to
   the result of a first small job 26.7 instead of 36.5 ms, and the process at
   94 instead of 174 MB after a small and a medium job (Node 24, medians of 15
@@ -185,6 +201,23 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `query` with `validate` (`ops::self_intersections`) counts crossing faces
+  without a list of all pairs once that would have over 8 million entries (1
+  million in the 32-bit wasm builds; a pair of faces can have several) or there
+  is no memory for it: its memory then follows the mesh. Up to there it is as
+  fast as before; just above it takes up to 2.5 times as long, and 1.3 times
+  for 2,000 cubes in each other (4.8 to 6.1 s, with 115 instead of 264 MB). The
+  numbers and examples are the same.
+- **Commands end with a reply when memory runs out or they panic.** Refused memory (on Unix:
+  `ulimit -v`, a container that says no) and aborts ended `apply` and the others
+  with an empty stdout, and a panic with exit 101. Now it is the usual JSON
+  error, exit 1, with a hint that says what may have been written; with
+  `--session` it has `session_saved`, and after `false` the session file is as
+  it was. (`make --agent` had this already.) One case is left: where the limit
+  leaves the main thread's stack no room to grow, the system ends the process
+  with SIGSEGV and there is no reply.
+- `make` no longer says "meshforge has a bug" where the system gives it no
+  threads: the error is `too_much_work` and says what to allow.
 - Library and browser runtime: after a refused command on an object that a
   checkpoint holds, a `restore` of that checkpoint made an undo step although
   nothing had changed. A session replayed from its accepted commands lacked

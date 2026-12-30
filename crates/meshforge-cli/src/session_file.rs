@@ -244,11 +244,15 @@ impl SessionFile {
             v.as_object_mut().expect("an object").remove("log_070");
         }
         let tmp = format!("{}.tmp{}", self.path, tmp_suffix());
-        crate::error::write_file(&tmp, v.to_string().as_bytes())?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            CliError::io(format!("cannot write session '{}': {e}", self.path))
-                .hint("check that the directory is writable")
+        let text = v.to_string();
+        let json = crate::make::JSON.load(std::sync::atomic::Ordering::SeqCst);
+        crate::wall::saving(json, || {
+            crate::error::write_file(&tmp, text.as_bytes())?;
+            std::fs::rename(&tmp, &self.path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                CliError::io(format!("cannot write session '{}': {e}", self.path))
+                    .hint("check that the directory is writable")
+            })
         })
     }
 }

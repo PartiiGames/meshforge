@@ -3731,11 +3731,15 @@ check passes. Runtime (<code>meshforge.js</code>): the build stays (the reply sa
 <code>"min_support": s</code> (world units, e.g. 0.05) also requires each contact
 that holds a part up to spread at least <code>s</code> (see <code>spread</code> below), so a
 part balanced on a single vertex or a sliver floats; intersecting pairs
-always hold.</p>
+always hold. An entry of <code>floating</code> then names the parts it touches too thinly
+in <code>weak</code>: the first 100, and <code>and N more</code> as the last if there are more.</p>
 <pre><code>{"op":"check_contacts","objects":["cottage"],"ground":"hill","require":{"floating":0}}</code></pre>
 <p>A floating rail fails like this:
 <code>{"code":"check_failed","reason":"1 floating object (allowed 0)","failures":[{"object":"rail_left","problem":"floating","detail":"rail_left floats 0.04 above deck: place it on deck","fix":{"op":"place","object":"rail_left","on":"deck"}}],"message":"check_contacts failed: 1 floating object (allowed 0): rail_left floats 0.04 above deck: place it on deck",...}</code>.
-Run the <code>fix</code>, then check again. Result <code>contacts</code>: <code>objects</code>, <code>ground</code>,
+Run the <code>fix</code>, then check again. <code>failures</code> lists at most 100; if there are
+more, those with a <code>fix</code> come first, <code>failures_total</code> says how many there are
+and the hint that the list is cut.
+Result <code>contacts</code>: <code>objects</code>, <code>ground</code>,
 <code>tolerance</code>, the pair counts <code>contact</code>, <code>intersecting</code>, <code>gap</code>, <code>floating</code>,
 and in full replies <code>pairs</code> (<code>{a, b, kind, distance, support, spread}</code>,
 the first <code>limit</code>, default 64).</p>
@@ -4534,7 +4538,15 @@ vertex (and work per vertex and substep) and <code>untangle</code> its scans and
 the field is the larger extra's (the rest field given, <code>self_exclusion</code>,
 <code>untangle</code> or <code>check_crossings</code>), and the hint names each extra and its
 size;
-<code>op_failed</code> if the simulation blows up (nothing changed).</p>
+<code>op_failed</code> if the simulation blows up, or if <code>self_collision</code> meets parts of
+the cloth that lie in each other (nothing changed): more than 256 pairs of a
+vertex and a near triangle for each free (unpinned) vertex, but at least
+16,777,216 and at most 67,108,864 in all. Two layers on each other have about
+50 a vertex, however fine the cloth is; a very uneven mesh has more where it is
+fine, as the search distance follows the mean edge. The limit is the same on
+every platform; in the threaded browser build, whose memory ends at 1 GiB, a
+large heap can run out of memory before it. Move the parts apart, simulate them one at a time, use fewer
+vertices, or leave <code>self_collision</code> off.</p>
 <h3 id="hair_generate-hair_interpolate">hair_generate / hair_interpolate</h3>
 <p>Hair and fur as strands (curves) rooted on any mesh, like a Blender hair
 curves object. A <strong>hair object</strong> holds strands, not faces: it takes
@@ -5131,7 +5143,7 @@ these codes with their fields, generated from the parser.</p>
 <tr><td><code>not_implemented</code></td><td>the op is part of the API but not in this build yet</td></tr>
 <tr><td><code>unsupported_op</code></td><td>this meshforge build was compiled without the cargo feature the op needs (<code>boolean</code> needs <code>boolean</code>, <code>uv_unwrap</code> needs <code>uv</code>, <code>decimate</code> needs <code>decimate</code>); <code>op</code>, <code>feature</code> and <code>hint</code> say which; nothing changed</td></tr>
 <tr><td><code>op_failed</code></td><td>the kernel refused the edit; <code>reason</code> says why</td></tr>
-<tr><td><code>check_failed</code></td><td>a check's <code>require</code> was not met (<code>check_contacts</code>); <code>reason</code> says what, <code>failures</code> lists <code>{object, problem, detail, fix}</code> per object (<code>fix</code>: a ready command or batch); nothing changed, and a batch that ends in the check changes nothing either</td></tr>
+<tr><td><code>check_failed</code></td><td>a check's <code>require</code> was not met (<code>check_contacts</code>); <code>reason</code> says what, <code>failures</code> lists <code>{object, problem, detail, fix}</code> per object (<code>fix</code>: a ready command or batch), at most 100, any with a <code>fix</code> first: <code>failures_total</code> is there when it is cut and says how many there are; nothing changed, and a batch that ends in the check changes nothing either</td></tr>
 <tr><td><code>import</code>, <code>export</code></td><td>file decoding / encoding failed</td></tr>
 <tr><td><code>unknown_checkpoint</code></td><td>no checkpoint has that name; <code>available</code> lists them</td></tr>
 <tr><td><code>checkpoint_limit</code></td><td>a new checkpoint would go over the checkpoint memory cap (<code>"limit_kind":"memory"</code>) or count (<code>"count"</code>); <code>would_hold</code>, <code>limit</code>, <code>checkpoints</code> (largest first); nothing changed, drop one with <code>drop_checkpoint</code></td></tr>
