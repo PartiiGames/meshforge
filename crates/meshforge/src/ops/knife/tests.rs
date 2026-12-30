@@ -1280,10 +1280,20 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 232);
+    assert!(all.len() >= 236);
     let mut bad = 0;
     for hex in &all {
-        let why = match std::panic::catch_unwind(|| check::run(&unhex(hex))) {
+        // ("Kind:" before it: read as cuts of that kind alone.)
+        let run = || match hex.split_once(':') {
+            Some((kind, hex)) => {
+                let mut kinds = check::Kind::ALL.into_iter();
+                let only = kinds.find(|x| format!("{x:?}") == kind);
+                assert!(only.is_some(), "no kind {kind}");
+                check::run_only(&unhex(hex), only, &mut |_, _, _| {})
+            }
+            None => check::run(&unhex(hex)),
+        };
+        let why = match std::panic::catch_unwind(run) {
             Ok(x) => x.lost.first().cloned(),
             Err(e) => Some(said(e)),
         };
@@ -1624,7 +1634,8 @@ fn shape(m: &Mesh, r: &KnifeResult) -> [usize; 4] {
 
 /// How many parts of the faces are gone, if every one of them is no wider than
 /// `margin` in some direction, all of it, and all others are where they were
-/// but for so much.
+/// but for so much. (Not counted is one so close to a part still there that it
+/// passes for that.)
 fn thin_parts_gone(was: &Mesh, now: &Mesh, margin: f64) -> Option<usize> {
     use crate::math::{cross, dot, length, sub};
     let parts = |m: &Mesh| -> Vec<(i32, Vec<Point3>)> {
@@ -1767,8 +1778,9 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                             // How far the line is from where it was.
                             let Some(x) = clean.get(cut) else { return };
                             let two = [(&x.0, &x.2), (&*m, &*r)];
-                            let [a, b] = two.map(|(m, r)| check::places(m, &r.cut_edges));
-                            let by = check::away_from(&a, &b).max(check::away_from(&b, &a));
+                            let [a_line, b_line] = two.map(|(m, r)| check::places(m, &r.cut_edges));
+                            let by = check::away_from(&a_line, &b_line)
+                                .max(check::away_from(&b_line, &a_line));
                             gap = Some(by / x.3);
                             // A gap, a loose end or two parts in one are
                             // none however short what is gone was.
@@ -1780,9 +1792,16 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                             let gone = thin_parts_gone(&x.0, m, 7.72 * x.3);
                             thin = by <= 7.72 * x.3
                                 && a[1..3] == b[1..3]
-                                && gone.is_some_and(|n| n > 0 && a[0] == b[0] + n);
+                                && gone.is_some()
+                                && a[0] > b[0];
                             hangs =
-                                format!("{two:?} thin parts gone {gone:?} unsure {} ", r.unsure);
+                                format!("{two:?} thin parts gone {gone:?} unsure {} doubled {} trimmed {} stubs {} ", r.unsure, r.doubled, r.trimmed, r.stubs);
+                            // What of the line is gone, and where it stops.
+                            let gone = a_line
+                                .iter()
+                                .filter(|&&e| check::away_from(&[e], &b_line) > 0.1 * x.3);
+                            let gone: Vec<_> = gone.take(4).collect();
+                            write!(hangs, "gone {gone:.4?} ").unwrap();
                             at = Some(x.1.clone());
                         }
                         cut += 1;

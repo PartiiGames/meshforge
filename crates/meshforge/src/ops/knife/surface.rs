@@ -200,6 +200,27 @@ impl Walker<'_> {
         Ok(names)
     }
 
+    /// From the first of `names` to `i`, after a step of a way that began at
+    /// `start` in `out`. If that goes back to the side of the triangle the
+    /// step began at, it goes there at once: else, near a corner, the way
+    /// could leave that side and come back where it left, there and back.
+    fn go_on(&self, names: &Names, i: usize, start: usize, out: &mut Vec<(u32, Bit)>) {
+        let had = out.len();
+        names.to(i, out);
+        if had == start || out.len() == had {
+            return;
+        }
+        let ((f, step), (g, hop)) = (out[had - 1], out[had]);
+        let one = (f, step.tri, step.b) == (g, hop.tri, hop.a);
+        if one && self.fans[&f].same_side(step.tri as usize, step.a, hop.b) {
+            out.remove(had);
+            out[had - 1].1.b = hop.b;
+            if step.a == hop.b {
+                out.remove(had - 1);
+            }
+        }
+    }
+
     /// Follows the plane through `p` and `q` that stands on the surface from
     /// `p` to `q`; `None` if that way ends before. Every step starts where
     /// the last one ended, so the line has no gaps whatever is rounded.
@@ -246,6 +267,7 @@ impl Walker<'_> {
             .map(|(i, x)| ((x.0 .0, x.0 .1), i))
             .collect();
         let mut heading = dir;
+        let start = out.len();
         for _ in 0..8 * self.mesh.num_halfedges() + 16 {
             if out.len() >= MAX_KNIFE_PIECES {
                 return Err(KnifeError::TooComplex);
@@ -253,7 +275,7 @@ impl Walker<'_> {
             let last = (here.tris.iter()).find_map(|x| Some((x, goals.get(&(x.0 .0, x.0 .1))?)));
             if let Some((&((f, tri, a), i), &g)) = last {
                 let ((_, _, b), j) = goal.tris[g];
-                here.to(i, out);
+                self.go_on(&here, i, start, out);
                 if a != b {
                     let run = Run::ODD;
                     out.push((f, Bit { tri, a, b, run }));
@@ -302,12 +324,12 @@ impl Walker<'_> {
                 let Some(((f, tri, x), i)) = far.1 else {
                     return Ok(None);
                 };
-                here.to(i, out);
+                self.go_on(&here, i, start, out);
                 here = self.names(self.spot(f, tri, x), work)?;
                 continue;
             };
             let ((f, tri, a), i) = here.tris[i];
-            here.to(i, out);
+            self.go_on(&here, i, start, out);
             let run = Run::ODD;
             out.push((f, Bit { tri, a, b, run }));
             heading = on;

@@ -560,6 +560,7 @@ pub fn run_only(
                 seen.covered += covered(&before, &m, &along, &drawn, &[], thr, &wrong, &what);
             }
             if shut && o.through {
+                ends_nowhere(&m, &r.cut_edges, &drawn, thr, &what);
                 seen.probed += probed(&before, &m, &drawn, &r.inside, thr, &wrong, &what);
             }
             if shut {
@@ -569,37 +570,38 @@ pub fn run_only(
                 );
             }
         } else {
-            if r.doubled == 0 {
-                let ends = [pts[0], pts[n - 1]].map(|p| p.map(|x| x as f64));
-                let folded: Vec<usize> = (0..wrong.len()).filter(|&f| wrong[f]).collect();
-                let what = format!("{what} (reversed triangles in {folded:?})");
+            let two = [pts[0], pts[n - 1]].map(|p| p.map(|x| x as f64));
+            let folded: Vec<usize> = (0..wrong.len()).filter(|&f| wrong[f]).collect();
+            let what = format!("{what} (reversed triangles in {folded:?})");
+            seen.cut_back += usize::from(ends_kept(&over) && r.trimmed > 0);
+            let alone = steps(&before, &pts, back, threshold);
+            joined(
+                &before,
+                &m,
+                &r,
+                &alone,
+                &pts,
+                back,
                 // (An end cut back is not at its point.)
-                let kept = ends_kept(&over) && r.trimmed + r.stubs == 0;
-                seen.cut_back += usize::from(ends_kept(&over) && r.trimmed > 0);
-                joined(
-                    &before,
-                    &m,
-                    &r.cut_edges,
-                    ends,
-                    &pts,
-                    back,
-                    kept,
-                    thr,
-                    &what,
-                );
-                seen.joined += 1;
-                let alone = steps(&before, &pts, back, threshold);
-                if ends_kept(&over) || back {
-                    if r.trimmed == 0 {
-                        seen.whole += whole(&before, &m, &r.cut_edges, &alone, None, thr, &what);
-                    }
-                } else {
-                    let cut = Some(ends);
-                    seen.whole += whole(&before, &m, &r.cut_edges, &alone, cut, thr, &what);
-                }
-                if back {
-                    seen.counted += counted(&before, &m, &r, &alone, thr, &what);
-                }
+                ends_kept(&over) && r.trimmed + r.stubs + r.doubled == 0,
+                thr,
+                &what,
+            );
+            seen.joined += 1;
+            let cut = !back && (!ends_kept(&over) || r.trimmed > 0);
+            seen.whole += whole(
+                &before,
+                &m,
+                &r.cut_edges,
+                &alone,
+                cut.then_some(two),
+                r.doubled > 0,
+                !back && ends == KnifeEnds::Extend,
+                thr,
+                &what,
+            );
+            if back {
+                seen.counted += counted(&before, &m, &r, &alone, thr, &what);
             }
             if flat {
                 // Over a flat rectangle the way from point to point is
@@ -857,10 +859,10 @@ fn covered(
 ) -> usize {
     let of = after.attr(AttrDomain::Face, "part_of").unwrap();
     let of = of.as_i32().unwrap();
-    let mut cut: Vec<Vec<[P2; 2]>> = vec![Vec::new(); before.face_slots()];
+    let mut cut: Vec<Vec<[P3; 2]>> = vec![Vec::new(); before.face_slots()];
     for e in after.edges().filter(|e| along[e.index()]) {
         let h = [e.halfedge(0), e.halfedge(1)];
-        let at = h.map(|h| drawn.at(after.position(after.from_vertex(h)).map(|x| x as f64)));
+        let at = h.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
         for f in h.iter().filter_map(|&h| after.face(h)) {
             cut[of[f.index()] as usize].push(at);
         }
@@ -891,7 +893,8 @@ fn covered(
             }
         }
     }
-    let mut tris: Vec<Vec<[P2; 3]>> = vec![Vec::new(); before.face_slots()];
+    #[allow(clippy::type_complexity)]
+    let mut tris: Vec<Vec<([P2; 3], P3, P3)>> = vec![Vec::new(); before.face_slots()];
     for t in before.triangulate() {
         let c = t.map(|h| before.position(before.from_vertex(h)).map(|x| x as f64));
         let n = newell(&c);
@@ -899,10 +902,11 @@ fn covered(
         if wrong[f] || dot(n, w).abs() < 0.05 * dot(n, n).sqrt() {
             continue;
         }
-        let c = c.map(|c| drawn.at(c));
+        let (from, c) = (c[0], c.map(|c| drawn.at(c)));
         // (Turned the same way round.)
         let turn = side(c[0], c[1], c[2]) < 0.0;
-        tris[f].push(if turn { [c[0], c[2], c[1]] } else { c });
+        let c = if turn { [c[0], c[2], c[1]] } else { c };
+        tris[f].push((c, from, unit(n)));
     }
     let deep = |c: &[P2; 3], q: P2| {
         let d = [0, 1, 2].map(|i| side(c[i], c[(i + 1) % 3], q));
@@ -911,15 +915,33 @@ fn covered(
     let mut n = 0;
     for f in before.faces() {
         let own = &tris[f.index()];
-        let hold = |q: &P2, far: f64| own.iter().any(|c| deep(c, *q) > far);
-        if ends.iter().any(|q| hold(q, -2.0 * far)) {
+        if ends
+            .iter()
+            .any(|&q| own.iter().any(|c| deep(&c.0, q) > -2.0 * far))
+        {
             continue;
         }
-        let far = far + 2.0 * bent(&face(before, f));
-        for q in places.iter().filter(|q| hold(q, 2.0 * far)) {
-            let near = cut[f.index()].iter().any(|&e| off(e, *q) <= far);
-            assert!(near, "{what}: {f:?} is not cut where the line is, at {q:?}");
-            n += 1;
+        for &(c, from, m) in own {
+            // (A piece may be cut in one triangle of a bent face and not in
+            // another before or behind it: it has to be near in space.)
+            let slope = dot(m, w);
+            for &q in places.iter().filter(|&&q| deep(&c, q) > 2.0 * far) {
+                let p: P3 =
+                    std::array::from_fn(|k| drawn.o[k] + q[0] * drawn.u[k] + q[1] * drawn.v[k]);
+                let t = dot(m, sub(from, p)) / slope;
+                let p: P3 = std::array::from_fn(|k| p[k] + t * w[k]);
+                let near = cut[f.index()].iter().any(|&[a, b]| {
+                    let two = [a, b].map(|x| drawn.at(x));
+                    let d = [two[1][0] - two[0][0], two[1][1] - two[0][1]];
+                    let e = [q[0] - two[0][0], q[1] - two[0][1]];
+                    let t = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300);
+                    let t = t.clamp(0.0, 1.0);
+                    let x: P3 = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]) - p[k]);
+                    off(two, q) <= far && dot(x, x).sqrt() <= far / slope.abs() + 2.0 * thr
+                });
+                assert!(near, "{what}: {f:?} is not cut where the line is, at {p:?}");
+                n += 1;
+            }
         }
     }
     n
@@ -941,22 +963,6 @@ fn probed(
     what: &str,
 ) -> usize {
     let far = drawn.far * thr;
-    let mut places = Vec::new();
-    for &[a, b] in &drawn.line {
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let long = d[0].hypot(d[1]);
-        if long <= 0.0 {
-            continue;
-        }
-        for t in [0.1, 0.5, 0.9] {
-            for by in [-4.0, -1.1, 1.1, 4.0].map(|x| x * far / long) {
-                let q = [a[0] + t * d[0] - by * d[1], a[1] + t * d[1] + by * d[0]];
-                if drawn.off(q) > 1.05 * far {
-                    places.push((q, drawn.holds(q)));
-                }
-            }
-        }
-    }
     let of = after.attr(AttrDomain::Face, "part_of").unwrap();
     let of = of.as_i32().unwrap();
     let mut parts: Vec<Vec<FaceId>> = vec![Vec::new(); before.face_slots()];
@@ -980,13 +986,42 @@ fn probed(
             lo = [lo[0].min(p[0]), lo[1].min(p[1])];
             hi = [hi[0].max(p[0]), hi[1].max(p[1])];
         }
+        let mut places = Vec::new();
+        for &[a, b] in &drawn.line {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let long = d[0].hypot(d[1]);
+            let out = |k: usize| a[k].max(b[k]) < lo[k] || a[k].min(b[k]) > hi[k];
+            if long <= 0.0 || out(0) || out(1) {
+                continue;
+            }
+            // Of every stretch of it over the face.
+            let mut ts = vec![0.0, 1.0];
+            for &[c, e] in &old {
+                let (s, t) = (side(c, e, a), side(c, e, b));
+                if (s > 0.0) != (t > 0.0) {
+                    ts.push(s / (s - t));
+                }
+            }
+            ts.retain(|t| (0.0..=1.0).contains(t));
+            ts.sort_unstable_by(f64::total_cmp);
+            for two in ts.windows(2) {
+                for t in [0.1, 0.5, 0.9].map(|t| two[0] + t * (two[1] - two[0])) {
+                    for by in [-4.0, -1.1, 1.1, 4.0].map(|x| x * far / long) {
+                        let q = [a[0] + t * d[0] - by * d[1], a[1] + t * d[1] + by * d[0]];
+                        if odd(&old, q) && drawn.off(q) > 1.05 * far {
+                            places.push((q, drawn.holds(q)));
+                        }
+                    }
+                }
+            }
+        }
+        if places.is_empty() {
+            continue;
+        }
         let own: Vec<_> = (parts[f.index()].iter())
             .map(|&g| (g, outline(after, g)))
             .collect();
         for &(q, is_in) in &places {
-            if (0..2).any(|k| q[k] < lo[k] || q[k] > hi[k]) || !odd(&old, q) {
-                continue;
-            }
             // (On an edge between two parts, or the face's, it is in either.)
             if own.iter().any(|x| x.1.iter().any(|&e| off(e, q) <= thr)) {
                 continue;
@@ -1002,6 +1037,30 @@ fn probed(
         }
     }
     n
+}
+
+/// A closed line right through a mesh stops at an open border and nowhere
+/// else, but where two pieces of it are near (there and back may be left
+/// out).
+fn ends_nowhere(after: &Mesh, along: &[EdgeId], drawn: &Drawn, thr: f64, what: &str) {
+    let mut n = vec![0; after.vertex_slots()];
+    let two = |e: EdgeId| [0, 1].map(|k| after.from_vertex(e.halfedge(k)));
+    along
+        .iter()
+        .flat_map(|&e| two(e))
+        .for_each(|v| n[v.index()] += 1);
+    for e in after.edges() {
+        if [0, 1].iter().any(|&k| after.face(e.halfedge(k)).is_none()) {
+            two(e).iter().for_each(|v| n[v.index()] = 0);
+        }
+    }
+    for v in (0..n.len()).filter(|&v| n[v] == 1) {
+        let p = after.position(VertId::new(v as u32));
+        let q = drawn.at(p.map(|x| x as f64));
+        let near = drawn.line.iter();
+        let near = near.filter(|&&s| off(s, q) <= 2.0 * drawn.far * thr);
+        assert!(near.count() != 1, "{what}: the line stops at {p:?}");
+    }
 }
 
 /// How far `q` is from a side.
@@ -1067,14 +1126,18 @@ fn with_bent(before: &Mesh, after: &Mesh, es: &[EdgeId]) -> Vec<Bent> {
 
 /// One step of a line over the surface.
 struct Step {
-    /// What it cuts by itself.
-    all: Vec<Bent>,
-    /// The edges of these that go if loose ends are cut back.
-    tail: Vec<Bent>,
+    /// What it cuts by itself, and whether that goes if loose ends are cut
+    /// back.
+    all: Vec<(Bent, bool)>,
+    /// From where to where.
+    ends: [P3; 2],
+    /// Whether it goes there and back itself somewhere.
+    folds: bool,
 }
 
 /// Every step of a line over the surface, point to point, cut by itself; none
-/// if that leaves out a piece.
+/// if that is refused. (A loose end no longer than the snapping distance may
+/// be missing.)
 fn steps(before: &Mesh, pts: &[Point3], back: bool, threshold: Option<f32>) -> Vec<Option<Step>> {
     let n = if back { pts.len() } else { pts.len() - 1 };
     let far = 5.72 * snap(before, threshold).0;
@@ -1089,37 +1152,80 @@ fn steps(before: &Mesh, pts: &[Point3], back: bool, threshold: Option<f32>) -> V
         let r = knife_surface(&mut m, &[pts[i], pts[(i + 1) % pts.len()]], &o);
         ALONE.set(false);
         let r = r.ok()?;
-        Some((
-            r.doubled,
-            r.trimmed + r.stubs,
-            with_bent(before, &m, &r.cut_edges),
-        ))
+        Some((r.doubled, r.trimmed, with_bent(before, &m, &r.cut_edges)))
     };
     let alone = |i: usize| {
-        let (doubled, short, all) = cut(i, KnifeEnds::Join)?;
-        if doubled + short > 0 {
-            return None;
-        }
+        let (doubled, trimmed, all) = cut(i, KnifeEnds::Join)?;
+        assert!(trimmed == 0, "a kept end is cut back");
         let stays = cut(i, KnifeEnds::Trim).map_or(Vec::new(), |x| x.2);
-        let goes = |&&([a, b], off, _): &&Bent| {
+        let goes = |&([a, b], _, _): &Bent| {
             let mid = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
-            !(stays.iter()).any(|&(e, own, _)| from_edge(mid, e) <= far + off + own)
+            !(stays.iter()).any(|&(e, _, _)| from_edge(mid, e) <= far)
         };
-        let tail = all.iter().filter(goes).copied().collect();
-        Some(Step { all, tail })
+        Some(Step {
+            all: all.iter().map(|x| (*x, goes(x))).collect(),
+            ends: [i, (i + 1) % pts.len()].map(|i| pts[i].map(|x| x as f64)),
+            folds: doubled > 0,
+        })
     };
     (0..n).map(alone).collect()
 }
 
+/// The edges of a step in the order they come in from its end `from`, turned
+/// that way, as far as there is one way on.
+fn in_order(step: &Step, from: P3) -> Vec<(Bent, bool)> {
+    let gap = |p: P3| dot(sub(p, from), sub(p, from));
+    let all = step.all.iter().flat_map(|x| x.0 .0);
+    let Some(mut at) = all.min_by(|a, b| gap(*a).total_cmp(&gap(*b))) else {
+        return Vec::new();
+    };
+    let mut left: Vec<_> = step.all.clone();
+    let mut out = Vec::new();
+    loop {
+        let mut on = (0..left.len()).filter(|&i| left[i].0 .0.contains(&at));
+        let (Some(i), None) = (on.next(), on.next()) else {
+            return out;
+        };
+        let ((e, off, f), goes) = left.swap_remove(i);
+        let e = if e[0] == at { e } else { [e[1], e[0]] };
+        at = e[1];
+        out.push(((e, off, f), goes));
+    }
+}
+
+/// How far along `e` the edge `o` crosses it, both going on for more than
+/// `far` on both sides of the other.
+fn crosses(e: [P3; 2], o: [P3; 2], far: f64) -> Option<f64> {
+    let (d, g) = (sub(e[1], e[0]), sub(o[1], o[0]));
+    let n = cross(d, g);
+    let nn = dot(n, n);
+    if nn <= 1e-24 * dot(d, d) * dot(g, g) {
+        return None;
+    }
+    let x = sub(o[0], e[0]);
+    let (t, u) = (dot(cross(x, g), n) / nn, dot(cross(x, d), n) / nn);
+    // How far each end is from the line of the other.
+    let sin = (nn / dot(d, d) / dot(g, g)).sqrt();
+    let room = |t: f64, long: P3| t.min(1.0 - t) * dot(long, long).sqrt() * sin;
+    let apart = dot(x, n).abs() / nn.sqrt();
+    (apart <= far && room(t, d) > far && room(u, g) > far).then_some(t)
+}
+
 /// Every step of the line is cut in the whole of it, too: looked at in five
-/// places of each edge, but for the way from an end inside a face to its
-/// outline if that is trimmed. Returns how many places were.
+/// places of each edge. Not there may be the way from an end of the line
+/// inside a face to its outline, or to where it first crosses the line, if it
+/// is `trimmed`; and, if the cut said it left out such, what two steps take.
+/// And but for ends `carried` on nothing else is cut. Returns how many places
+/// were asked.
+#[allow(clippy::too_many_arguments)]
 fn whole(
     before: &Mesh,
     after: &Mesh,
     along: &[EdgeId],
     steps: &[Option<Step>],
     trimmed: Option<[P3; 2]>,
+    doubled: bool,
+    carried: bool,
     thr: f64,
     what: &str,
 ) -> usize {
@@ -1130,42 +1236,74 @@ fn whole(
             (before.face(t[0]).unwrap(), c)
         })
         .collect();
-    // The triangles of all faces each end may be on.
-    let open = trimmed.unwrap_or_default().map(|p| {
-        let d: Vec<f64> = tris.iter().map(|t| away(p, t.1)).collect();
+    // From each end what may be gone.
+    let mut loose: Vec<[P3; 2]> = Vec::new();
+    for (k, p) in trimmed.iter().flatten().enumerate() {
+        // The triangles of all faces it may be on.
+        let d: Vec<f64> = tris.iter().map(|t| away(*p, t.1)).collect();
         let least = d.iter().fold(f64::INFINITY, |a, &b| a.min(b));
         let own = |f| (tris.iter().zip(&d)).any(|(t, &d)| t.0 == f && d <= least + 2.0 * thr);
         let own: Vec<FaceId> = before.faces().filter(|&f| own(f)).collect();
-        let own = tris.iter().filter(|t| own.contains(&t.0));
-        own.map(|t| t.1).collect::<Vec<[P3; 3]>>()
-    });
-    // The first and the last step that goes from face to face.
-    let leaves = |x: &Option<Step>| {
-        let own = x.iter().flat_map(|x| &x.all).flat_map(|x| x.2);
-        let first = own.clone().next();
-        own.into_iter().any(|f| Some(f) != first)
-    };
-    let first = steps.iter().position(leaves).unwrap_or(steps.len());
-    let last = steps.iter().rposition(leaves).unwrap_or(0);
-    let mut loose: Vec<Bent> = Vec::new();
-    for (i, x) in steps.iter().enumerate().filter(|_| trimmed.is_some()) {
-        for &(e, off, f) in x.iter().flat_map(|x| &x.tail) {
-            let mid = std::array::from_fn(|k| 0.5 * (e[0][k] + e[1][k]));
-            let on = |k: usize| open[k].iter().any(|&t| away(mid, t) <= far + off);
-            if i <= first && on(0) || i >= last && on(1) {
-                loose.push((e, off, f));
+        let open: Vec<[P3; 3]> = (tris.iter().filter(|t| own.contains(&t.0)))
+            .map(|t| t.1)
+            .collect();
+        let mut i = if k == 0 { 0 } else { steps.len() - 1 };
+        'way: while let Some(step) = steps.get(i) {
+            i = if k == 0 { i + 1 } else { i.wrapping_sub(1) };
+            // (Two points on one place: no step.)
+            let Some(step) = step else { continue };
+            let way = in_order(step, step.ends[k]);
+            for &((e, _, _), goes) in &way {
+                let mid = std::array::from_fn(|k| 0.5 * (e[0][k] + e[1][k]));
+                if !goes || !open.iter().any(|&t| away(mid, t) <= far) {
+                    break 'way;
+                }
+                // (What goes there and back may be no crossing.)
+                let all = steps.iter().flatten().flat_map(|x| &x.all);
+                let met = all
+                    .filter(|_| !doubled)
+                    .filter_map(|x| crosses(e, x.0 .0, 2.0 * far))
+                    .fold(1.0, f64::min);
+                let to = std::array::from_fn(|k| e[0][k] + met * (e[1][k] - e[0][k]));
+                loose.push([e[0], to]);
+                if met < 1.0 {
+                    break 'way;
+                }
+            }
+            if way.len() < step.all.len() {
+                // (It meets itself: all of it may be.)
+                loose.extend(step.all.iter().filter(|x| x.1).map(|x| x.0 .0));
+                break;
             }
         }
     }
-    let line = with_bent(before, after, along);
+    let line = places(after, along);
+    let five = [0.1, 0.3, 0.5, 0.7, 0.9];
+    let at = |[a, b]: [P3; 2], t: f64| -> P3 { std::array::from_fn(|k| a[k] + t * (b[k] - a[k])) };
+    let near = |s: &Step, q: P3| s.all.iter().any(|x| from_edge(q, x.0 .0) <= 2.0 * far);
     let mut n = 0;
-    for &([a, b], off, _) in steps.iter().flatten().flat_map(|x| &x.all) {
-        for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
-            let q: P3 = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]));
-            let near = (line.iter().chain(&loose))
-                .any(|&(e, own, _)| from_edge(q, e) <= 2.0 * far + off + own);
-            assert!(near, "{what}: the line is not cut at {q:?}");
+    for (e, _) in steps.iter().flatten().flat_map(|x| &x.all) {
+        for q in five.map(|t| at(e.0, t)) {
             n += 1;
+            if (line.iter().chain(&loose)).any(|&e| from_edge(q, e) <= 2.0 * far) {
+                continue;
+            }
+            let twice = (steps.iter())
+                .map(|s| {
+                    s.as_ref()
+                        .map_or(1, |s| usize::from(near(s, q)) * (1 + usize::from(s.folds)))
+                })
+                .sum::<usize>();
+            assert!(
+                doubled && twice > 1,
+                "{what}: the line is not cut at {q:?}, where {twice} steps go"
+            );
+        }
+    }
+    if !carried && steps.iter().all(|x| x.as_ref().is_some_and(|x| !x.folds)) {
+        for q in line.iter().flat_map(|&e| five.map(|t| at(e, t))) {
+            let on = steps.iter().flatten().any(|s| near(s, q));
+            assert!(on, "{what}: it is cut at {q:?}, where no step goes");
         }
     }
     n
@@ -1185,7 +1323,8 @@ fn counted(
     thr: f64,
     what: &str,
 ) -> usize {
-    if r.inside.is_empty() || steps.iter().any(|x| x.is_none()) {
+    let sure = |x: &Option<Step>| x.as_ref().is_some_and(|x| !x.folds);
+    if r.inside.is_empty() || !steps.iter().all(sure) {
         return 0;
     }
     let far = 5.72 * thr;
@@ -1203,7 +1342,7 @@ fn counted(
         let off = steps.iter().flatten().map(|s| {
             [0.2, 0.5, 0.8].map(|t| {
                 let q = std::array::from_fn(|k| a[k] + t * long[k]);
-                (s.all.iter()).fold(f64::INFINITY, |m: f64, x| m.min(from_edge(q, x.0)))
+                (s.all.iter()).fold(f64::INFINITY, |m: f64, x| m.min(from_edge(q, x.0 .0)))
             })
         });
         let off: Vec<[f64; 3]> = off.collect();
@@ -1287,14 +1426,16 @@ fn ends_kept(o: &KnifeOptions) -> bool {
 fn joined(
     before: &Mesh,
     after: &Mesh,
-    along: &[EdgeId],
-    ends: [P3; 2],
+    r: &KnifeResult,
+    steps: &[Option<Step>],
     pts: &[Point3],
     closed: bool,
     kept: bool,
     thr: f64,
     what: &str,
 ) {
+    let along = &r.cut_edges[..];
+    let ends = [pts[0], pts[pts.len() - 1]].map(|p| p.map(|x| x as f64));
     let mut up: Vec<usize> = (0..after.vertex_slots()).collect();
     fn top(up: &mut [usize], mut x: usize) -> usize {
         while up[x] != x {
@@ -1335,7 +1476,7 @@ fn joined(
             there,
             "{what}: the line does not get to {own:?}, where {p:?} is"
         );
-        if kept || closed {
+        if kept || closed && r.doubled == 0 {
             // (Any place as near to it may be the one.)
             let line = places(after, along);
             let gets = line.iter().any(|&[a, b]| {
@@ -1350,7 +1491,9 @@ fn joined(
     }
     let mut n = vec![0; after.vertex_slots()];
     along.iter().flat_map(two).for_each(|v| n[v] += 1);
-    let mut stops: Vec<(P3, bool)> = Vec::new();
+    let mut stops: Vec<P3> = Vec::new();
+    // Those that are at no point of it.
+    let mut out = Vec::new();
     // Where on the surface each point of the line is.
     let least: Vec<(P3, f64)> = (pts.iter().map(|p| p.map(|x| x as f64)))
         .map(|p| {
@@ -1362,18 +1505,34 @@ fn joined(
         .collect();
     for v in (0..n.len()).filter(|&v| n[v] == 1) {
         let q = after.position(VertId::new(v as u32)).map(|x| x as f64);
+        let at_one = least.iter().any(|&(p, d)| {
+            let x = sub(p, q);
+            // (As near to it as any place is, by the margin.)
+            dot(x, x).sqrt() <= d + 5.72 * thr
+        });
+        // Where it turns back and what it takes twice is left out.
+        let back = r.doubled > 0
+            && 1 < (steps.iter())
+                .map(|s| match s {
+                    Some(s) => {
+                        let on = |x: &(Bent, bool)| from_edge(q, x.0 .0) <= 11.44 * thr;
+                        usize::from(s.all.iter().any(on)) * (1 + usize::from(s.folds))
+                    }
+                    None => 1,
+                })
+                .sum::<usize>();
         let inside = (tris.iter()).any(|t| goals.contains(&t.0) && away(q, t.1) <= 5.72 * thr);
-        let ok = !closed && inside
-            || least.iter().any(|&(p, d)| {
-                let x = sub(p, q);
-                // (As near to it as any place is, by the margin.)
-                dot(x, x).sqrt() <= d + 5.72 * thr
-            });
+        let ok = !closed && inside || at_one || back;
         assert!(ok, "{what}: the line stops at {q:?}");
-        stops.push((q, inside));
+        stops.push(q);
+        if !at_one && !back {
+            out.push(q);
+        }
     }
+    // (Each end cut back, or carried on, stops at one place at most.)
+    assert!(out.len() <= 2, "{what}: the line stops at all of {out:?}");
     // Two of them this near to each other are a gap in it, however short,
-    // but for two points of it there, or two ends cut back.
+    // but for two points of it there, or its two ends.
     let at = |q: P3| -> Vec<P3> {
         let far = |&&(p, d): &&(P3, f64)| {
             let x = sub(p, q);
@@ -1381,14 +1540,15 @@ fn joined(
         };
         least.iter().filter(far).map(|x| x.0).collect()
     };
-    for (i, &(q, one)) in stops.iter().enumerate() {
-        for &(o, two) in &stops[..i] {
+    for (i, &q) in stops.iter().enumerate() {
+        for &o in &stops[..i] {
             let x = sub(o, q);
-            if dot(x, x).sqrt() > 11.44 * thr || !closed && !kept && one && two {
+            if dot(x, x).sqrt() > 11.44 * thr || r.doubled > 0 {
                 continue;
             }
             let (a, b) = (at(q), at(o));
-            let ok = a.iter().any(|x| b.iter().any(|y| x != y));
+            let ok =
+                out.contains(&q) && out.contains(&o) || a.iter().any(|x| b.iter().any(|y| x != y));
             assert!(ok, "{what}: a gap in the line between {o:?} and {q:?}");
         }
     }
@@ -1975,10 +2135,6 @@ fn lies(p: P3, uv: P2, c: [P3; 3], w: [P2; 3], far: f64) -> bool {
     let long = long[0].max(long[1]).max(long[2]);
     // Its smallest height; across less than `far` any share is as good.
     let high = nn.sqrt() / long.max(1e-300);
-    let spread = (0..2).fold(0.0f64, |m, k| {
-        let x = w.map(|w| w[k]);
-        m.max(x[0].max(x[1]).max(x[2]) - x[0].min(x[1]).min(x[2]))
-    });
     let slack = far / high.max(1e-300) + 1e-6;
     if slack >= 1.0 {
         // (A triangle without width: near its corners' box is all there is.)
@@ -1995,6 +2151,13 @@ fn lies(p: P3, uv: P2, c: [P3; 3], w: [P2; 3], far: f64) -> bool {
         && (0..2).all(|k| {
             let x: f64 = (0..3).map(|i| s[i] * w[i][k]).sum();
             let top = w.iter().fold(0.0f64, |m, w| m.max(w[k].abs()));
-            (x - uv[k]).abs() <= 2.0 * slack * spread + 1e-5 * top
+            // (So much it changes within `far`.)
+            let [d, e] = [w[1][k] - w[0][k], w[2][k] - w[0][k]];
+            let (f, g) = (cross(b, n), cross(n, a));
+            let rise: P3 = std::array::from_fn(|i| (d * f[i] + e * g[i]) / nn);
+            // (And as shares below nothing are taken for nothing.)
+            let out: f64 = s.iter().map(|x| (-x).max(0.0)).sum();
+            let wide = d.abs().max(e.abs()).max((d - e).abs());
+            (x - uv[k]).abs() <= 4.0 * far * dot(rise, rise).sqrt() + 2.0 * out * wide + 1e-5 * top
         })
 }
