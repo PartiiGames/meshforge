@@ -1284,7 +1284,7 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 344);
+    assert!(all.len() >= 388);
     let mut bad = 0;
     for hex in &all {
         // ("Kind:" before it: read as cuts of that kind alone.)
@@ -1337,7 +1337,11 @@ fn every_kind_of_cut_by_itself() {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 *what = format!("{what}\n    {}", hex.collect::<String>());
                             }
-                            if x.let_pass != [0; 2] {
+                            for what in &mut x.other_parts {
+                                let hex = data.iter().map(|x| format!("{x:02x}"));
+                                *what = format!("{only:?}:{} {what}", hex.collect::<String>());
+                            }
+                            if x.let_pass != [0; 6] {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 passed.push(hex.collect::<String>());
                             }
@@ -1370,9 +1374,13 @@ fn every_kind_of_cut_by_itself() {
                 // (A thousandth of the cuts is the most that needs no cause.)
                 let much = sum.let_pass.iter().any(|n| n * 1000 > sum.cuts);
                 out += &format!(
-                    "LET PASS {only:?}: cuts with an end only one of the two has, at an open border {}, where the other turns back {}, of {}{}\n",
+                    "LET PASS {only:?}: cuts with an end only one of the two has where the other goes no farther {}, at an open border {}, a stretch there and back {}, one partly hidden {}, a part partly hidden {}, two places as near {}, of {}{}\n",
                     sum.let_pass[0],
                     sum.let_pass[1],
+                    sum.let_pass[2],
+                    sum.let_pass[3],
+                    sum.let_pass[4],
+                    sum.let_pass[5],
                     sum.cuts,
                     ["", ": TOO MANY"][usize::from(much)]
                 );
@@ -1402,7 +1410,7 @@ fn every_kind_of_cut_by_itself() {
                     sum.reversed
                 );
                 for what in parts.iter().take(4) {
-                    out += &format!("PARTS {only:?}: {what}\n");
+                    out += &format!("PARTS {what}\n");
                 }
                 for hex in passed.iter().take(4) {
                     out += &format!("PASSED {only:?}:{hex}\n");

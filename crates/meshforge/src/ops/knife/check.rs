@@ -248,10 +248,13 @@ pub struct Seen {
     pub again: [usize; 3],
     /// The same of those in `near`.
     pub again_near: [usize; 3],
-    /// Of the cuts held against each other those with an end only one of the
-    /// two has, let pass at an open border and where the other turns back on
-    /// itself (see [`again`]).
-    pub let_pass: [usize; 2],
+    /// Of the cuts held against each other those let pass (see [`again`]): with
+    /// an end only one of the two has, where the other goes no farther, and at
+    /// an open border; with a stretch only one has, where it is there and back
+    /// and the other says that it left one out, and where it is partly hidden;
+    /// with a partly hidden part named in one alone; and which differ as a drawn
+    /// point has two places as near.
+    pub let_pass: [usize; 6],
     /// Loose ends of lines where nothing else ends them, let pass: the line
     /// goes on there and back and the cut says that this is left out; it turns
     /// back there; the loose piece is no longer than the margin; the rim of
@@ -344,8 +347,9 @@ impl Seen {
         for (n, o) in self.again_near.iter_mut().zip(o.again_near) {
             *n += o;
         }
-        self.let_pass[0] += o.let_pass[0];
-        self.let_pass[1] += o.let_pass[1];
+        for (n, m) in self.let_pass.iter_mut().zip(o.let_pass) {
+            *n += m;
+        }
         for (n, o) in self.stops.iter_mut().zip(o.stops) {
             *n += o;
         }
@@ -598,7 +602,34 @@ pub fn run_only(
                     _ => knife_project(m, &back, &o),
                 }
             };
-            again(&before, &m, &r, &cut, kind == 0, far, &what, &mut seen)
+            // (What is in sight of a face by half is cut by a rule that has to
+            // draw the line somewhere.)
+            let w = unit(direction.map(|x| x as f64));
+            let all = std::cell::OnceCell::new();
+            let sight = |p: P3| {
+                let all: &Vec<[P3; 3]> =
+                    all.get_or_init(|| tris(&before).into_iter().map(|t| t.1).collect());
+                hidden(all, w, p, hair(&before))
+            };
+            let sight = (kind > 0 && !o.through).then_some(&sight as &dyn Fn(P3) -> Option<bool>);
+            let what = &what[..];
+            let why = again(
+                &before,
+                &m,
+                &r,
+                &cut,
+                kind == 0,
+                far,
+                sight,
+                what,
+                &mut seen,
+            );
+            why.unwrap_or_else(|e| {
+                let two = kind == 0 && pts.iter().any(|&p| two_as_near(&before, p, far));
+                assert!(two, "{e}");
+                seen.let_pass[5] += 1;
+                0
+            })
         };
         seen.again[why] += 1;
         seen.again_near[why] += usize::from(near);
@@ -1088,7 +1119,13 @@ fn ends_nowhere(
                 })
             };
             let (long, kept) = loose_piece(after, along, v);
-            match beyond(drawn, q, drawn.at(kept), thr) {
+            // (Not what is cut there all the same, as part of others.)
+            let there = places(after, along);
+            let there = |z: P2| {
+                let mut all = there.iter().map(|e| e.map(|p| drawn.at(p)));
+                all.any(|e| off(e, z) <= 2.0 * thr)
+            };
+            match beyond(drawn, q, drawn.at(kept), &there, thr) {
                 Some(true) => {
                     assert!(
                         says,
@@ -1111,8 +1148,9 @@ fn ends_nowhere(
 /// Of a line that stops at `q`, whose piece there comes from towards `kept`:
 /// whether it was drawn there and back beyond `q` (two pieces of it, and as
 /// near to each other a margin further on, or where the first of them ends),
-/// or turns back at `q`, so that nothing is beyond. `None` if neither.
-fn beyond(drawn: &Drawn, q: P2, kept: P2, thr: f64) -> Option<bool> {
+/// or turns back at `q`, so that nothing is beyond but pieces that are cut
+/// `there`. `None` if neither.
+fn beyond(drawn: &Drawn, q: P2, kept: P2, there: &dyn Fn(P2) -> bool, thr: f64) -> Option<bool> {
     let by = 2.0 * thr;
     let own: Vec<[P2; 2]> = (drawn.line.iter().copied())
         .filter(|&e| off(e, q) <= by)
@@ -1133,7 +1171,10 @@ fn beyond(drawn: &Drawn, q: P2, kept: P2, thr: f64) -> Option<bool> {
             if len > 2.0 * by {
                 let along = to[0] * back[0] + to[1] * back[1];
                 let two = (own.iter().enumerate()).any(|(k, &e)| k != i && off(e, z) <= by);
-                ways.push((along <= 0.5 * len * back[0].hypot(back[1]), two));
+                let on = along <= 0.5 * len * back[0].hypot(back[1]);
+                if !on || !there(z) {
+                    ways.push((on, two));
+                }
             }
         }
     }
@@ -1349,22 +1390,96 @@ fn renumbered(m: &Mesh, play: f64, turns: &mut [usize; 2]) -> Option<Mesh> {
     Some(out)
 }
 
-/// Whether all of `line` that comes near `x` comes from one side: where it
-/// leaves the ball of twice `far` around that it is at one place, up to `far`.
-fn turns_back(x: P3, line: &[[P3; 2]], far: f64) -> bool {
-    let out: Vec<P3> = (line.iter())
-        .flat_map(|&[p, q]| {
-            let (d, e) = (sub(q, p), sub(p, x));
-            let (a, b) = (dot(d, d).max(1e-300), dot(d, e));
-            let root = b * b - a * (dot(e, e) - 4.0 * far * far);
-            let at = [-1.0, 1.0].map(|s| (s * root.max(0.0).sqrt() - b) / a);
-            let at = at
-                .into_iter()
-                .filter(move |t| root > 0.0 && (0.0..=1.0).contains(t));
-            at.map(move |t| std::array::from_fn(|k| p[k] + t * d[k]))
-        })
-        .collect();
-    out.iter().all(|&p| from_edge(p, [out[0]; 2]) <= far)
+/// Where what of `line` hangs together with its place nearest to `x` leaves the
+/// ball round `x` of twice `far`: two lines leave it at the same places, up to
+/// `far`, if one goes no farther than the other.
+fn leaves(x: P3, line: &[[P3; 2]], far: f64) -> Vec<P3> {
+    let r = 2.0 * far;
+    let mut near: Vec<[P3; 2]> = line.iter().copied().collect();
+    near.retain(|&e| from_edge(x, e) <= r);
+    let first =
+        (0..near.len()).min_by(|&a, &b| from_edge(x, near[a]).total_cmp(&from_edge(x, near[b])));
+    let mut own: Vec<[P3; 2]> = first.map(|i| near.swap_remove(i)).into_iter().collect();
+    let (mut out, mut k) = (Vec::new(), 0);
+    while k < own.len() {
+        let [p, q] = own[k];
+        let in_it = [p, q].map(|p| from_edge(x, [p; 2]) <= r);
+        let joined = |e: &[P3; 2]| (0..2).any(|k| in_it[k] && e.contains(&[p, q][k]));
+        let (more, rest): (Vec<_>, Vec<_>) = near.into_iter().partition(joined);
+        (own, near) = ([own, more].concat(), rest);
+        let (d, e) = (sub(q, p), sub(p, x));
+        let (a, b) = (dot(d, d).max(1e-300), dot(d, e));
+        let root = b * b - a * (dot(e, e) - r * r);
+        for s in [-1.0, 1.0] {
+            let t = (s * root.max(0.0).sqrt() - b) / a;
+            if root > 0.0 && (0.0..=1.0).contains(&t) {
+                out.push(std::array::from_fn(|k| p[k] + t * d[k]));
+            }
+        }
+        k += 1;
+    }
+    out
+}
+
+/// Whether a place farther than `far` from the one of `m` nearest to `p` is as
+/// near, but for rounding: which of them is meant nobody can say.
+fn two_as_near(m: &Mesh, p: Point3, far: f64) -> bool {
+    let p = p.map(|x| x as f64);
+    let all = tris(m).into_iter().map(|t| t.1);
+    let all: Vec<(f64, P3)> = all.map(|c| (away(p, c), foot(p, c))).collect();
+    let least = (all.iter()).fold((f64::INFINITY, p), |a, &b| if b.0 < a.0 { b } else { a });
+    let size = (p.iter().chain(&least.1)).fold(0.0f64, |a, x| a.max(x.abs()));
+    let step = 2.0 * f32::EPSILON as f64 * size;
+    (all.iter()).any(|x| x.0 <= least.0 + step && from_edge(x.1, [least.1; 2]) > far)
+}
+
+/// The share of what `seen` says of some places, each with its weight, that is
+/// surely in sight, and surely hidden: whether each is under nine tenths.
+fn partly(all: impl Iterator<Item = (Option<bool>, f64)>) -> bool {
+    let (mut sum, mut sure) = (0.0, [0.0; 2]);
+    for (hidden, w) in all {
+        sum += w;
+        if let Some(hidden) = hidden {
+            sure[usize::from(hidden)] += w;
+        }
+    }
+    sum > 0.0 && sure.iter().all(|&x| x < 0.9 * sum)
+}
+
+/// Whether what of face `f` is named in one of the two cuts alone is partly
+/// hidden.
+fn partly_hidden(
+    two: [(&Mesh, &KnifeResult); 2],
+    f: FaceId,
+    sight: &dyn Fn(P3) -> Option<bool>,
+) -> bool {
+    let [own, other] = two.map(|(m, r)| {
+        let of = m.attr(AttrDomain::Face, "part_of").unwrap();
+        let of = of.as_i32().unwrap();
+        let mut all = tris(m);
+        all.retain(|t| of[t.0.index()] as usize == f.index());
+        let named = |g| r.inside.binary_search(&g).is_ok();
+        let all = all.into_iter().map(|(g, c)| (c, named(g)));
+        all.collect::<Vec<_>>()
+    });
+    let mut places = Vec::new();
+    for &(c, named) in &own {
+        for s in [
+            [1.0, 1.0, 1.0],
+            [4.0, 1.0, 1.0],
+            [1.0, 4.0, 1.0],
+            [1.0, 1.0, 4.0],
+        ] {
+            let all: f64 = s.iter().sum();
+            let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
+            let there = (other.iter()).min_by(|a, b| away(p, a.0).total_cmp(&away(p, b.0)));
+            if there.is_some_and(|x| x.1 != named) {
+                let n = newell(&c);
+                places.push((sight(p), dot(n, n).sqrt()));
+            }
+        }
+    }
+    partly(places.into_iter())
 }
 
 /// The same `cut` of the mesh numbered the other way round comes out the
@@ -1372,7 +1487,13 @@ fn turns_back(x: P3, line: &[[P3; 2]], far: f64) -> bool {
 /// how much of it is inside. (`either`: or outside.) So what is lost, moved
 /// or taken for the other side in one of them shows, whatever the reason; a
 /// fault that both have does not. Parts thinner than the margin may be there in
-/// one alone: see [`Seen::slivers`]. Returns the place in [`Seen::again`].
+/// one alone: see [`Seen::slivers`]. Returns the place in [`Seen::again`], or
+/// what is not the same.
+///
+/// What is let pass all the same is counted in [`Seen::let_pass`]. `sight`
+/// (whether a place is hidden) is of a cut of only what is in sight: a piece of
+/// the line or of a face partly hidden is cut or not by where most of it is,
+/// asked at a few places, and those hang on the triangles.
 #[allow(clippy::too_many_arguments)]
 fn again(
     before: &Mesh,
@@ -1381,24 +1502,26 @@ fn again(
     cut: &dyn Fn(&mut Mesh) -> Result<KnifeResult, KnifeError>,
     either: bool,
     far: f64,
+    sight: Option<&dyn Fn(P3) -> Option<bool>>,
     what: &str,
     seen: &mut Seen,
-) -> usize {
+) -> Result<usize, String> {
     // (Twice the margin is some ten snapping distances: this is one in ten.)
     let Some(mut m) = renumbered(before, 0.01 * far, &mut seen.turns) else {
-        return 2;
+        return Ok(2);
     };
     ALONE.set(true);
     let s = cut(&mut m);
     ALONE.set(false);
-    let s = s.unwrap_or_else(|e| panic!("{what}: numbered otherwise it is refused: {e:?}"));
+    let s = s.map_err(|e| format!("{what}: numbered otherwise it is refused: {e:?}"))?;
     if SHOW.get() {
+        println!("SHOW otherwise doubled {} trimmed {}", s.doubled, s.trimmed);
         for [a, b] in places(&m, &s.cut_edges) {
             println!("SHOW other {a:?} {b:?}");
         }
     }
     if r.unsure + s.unsure > 0 {
-        return 1;
+        return Ok(1);
     }
     let lines = [places(after, &r.cut_edges), places(&m, &s.cut_edges)];
     let met = |want: fn(usize) -> bool| {
@@ -1415,33 +1538,70 @@ fn again(
         two[0] || two[1]
     });
     let open = places(before, &open.collect::<Vec<_>>());
-    let mut passed = [false; 2];
+    let mut passed = [false; 5];
     for (a, b) in [(0, 1), (1, 0)] {
         let who = ["it", "the same cut numbered otherwise"][a];
-        for &[p, q] in &lines[a] {
-            for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
-                let x: P3 = std::array::from_fn(|k| p[k] + t * (q[k] - p[k]));
-                let near = lines[b].iter().any(|&e| from_edge(x, e) <= far);
-                assert!(near, "{what}: only {who} cuts at {x:?}");
+        let spots = |[p, q]: [P3; 2]| {
+            [0.1, 0.3, 0.5, 0.7, 0.9]
+                .map(|t| -> P3 { std::array::from_fn(|k| p[k] + t * (q[k] - p[k])) })
+        };
+        let missed = |x: &P3| !lines[b].iter().any(|&e| from_edge(*x, e) <= far);
+        // (Another piece of the line has a point abreast, within the margin.)
+        let twice = |x: P3, i: usize| {
+            (lines[a].iter().enumerate()).any(|(k, &e)| {
+                let t = nearest(x, e);
+                k != i && t > 0.0 && t < 1.0 && from_edge(x, e) <= 0.5 * far
+            })
+        };
+        let says = [r.doubled, s.doubled][b] > 0;
+        let mut lost: Vec<([P3; 2], P3)> = Vec::new();
+        for (i, &e) in lines[a].iter().enumerate() {
+            let all: Vec<P3> = spots(e).into_iter().filter(missed).collect();
+            if all.is_empty() {
+                continue;
+            }
+            if says && all.iter().all(|&x| twice(x, i)) {
+                passed[2] = true;
+            } else {
+                lost.push((e, all[0]));
             }
         }
-        // (Not so at an open border, where a line may stop, nor as near as
-        // that to where others of its pieces meet: it may be on them in one
-        // and stop beside them in the other. Nor where the other does not go
-        // on either, but turns back on itself.)
+        // Each run of those that hang together.
+        while let Some((e, x)) = lost.pop() {
+            let mut own = vec![e];
+            while let Some(i) =
+                (lost.iter()).position(|(e, _)| own.iter().any(|o| e.iter().any(|p| o.contains(p))))
+            {
+                own.push(lost.swap_remove(i).0);
+            }
+            let hides = sight.is_some_and(|sight| {
+                partly(own.iter().flat_map(|&e| {
+                    let long = from_edge(e[0], [e[1]; 2]);
+                    spots(e).map(|p| (sight(p), long))
+                }))
+            });
+            if !hides {
+                return Err(format!("{what}: only {who} cuts at {x:?}"));
+            }
+            passed[3] = true;
+        }
+        // (Not so as near as that to where others of its pieces meet: it may
+        // be on them in one and stop beside them in the other. Nor where the
+        // other goes no farther, as at the tip of a wedge that is one piece in
+        // one and two in the other; nor at an open border.)
         for &x in &ends[a] {
             let mut near = ends[b].iter().chain(&forks[b]);
             if near.any(|&y| from_edge(x, [y; 2]) <= far) {
                 continue;
             }
-            let at_border = open.iter().any(|&e| from_edge(x, e) <= far);
-            let pass = at_border || turns_back(x, &lines[b], far);
-            assert!(pass, "{what}: only {who} stops at {x:?}");
-            passed[usize::from(!at_border)] = true;
+            let own = leaves(x, &lines[a], far);
+            let more = |y: &P3| own.iter().all(|&z| from_edge(z, [*y; 2]) > far);
+            let on = leaves(x, &lines[b], far).iter().any(more);
+            if on && !open.iter().any(|&e| from_edge(x, e) <= far) {
+                return Err(format!("{what}: only {who} stops at {x:?}"));
+            }
+            passed[usize::from(on)] = true;
         }
-    }
-    for (n, passed) in seen.let_pass.iter_mut().zip(passed) {
-        *n += usize::from(passed);
     }
     // What is inside of every face, as an area vector, and how much of the
     // line is in it: that alone may be off, all along, and round its ends.
@@ -1471,21 +1631,32 @@ fn again(
         }
         all
     });
-    let same = |other: bool| {
-        before.faces().find(|&f| {
+    let wrong = |other: bool| -> Vec<FaceId> {
+        let differs = |f: &FaceId| {
             let [(a, l), (b, o)] = [&inner[0], &inner[1]].map(|x| x[f.index()]);
-            let whole = newell(&face(before, f));
+            let whole = newell(&face(before, *f));
             let b = if other { sub(whole, b) } else { b };
             let d = sub(a, b);
             // (Newell's vector is twice the area.)
             dot(d, d).sqrt() > 2.0 * far * (l.max(o) + 2.0 * far)
-        })
+        };
+        before.faces().filter(differs).collect()
     };
-    let wrong = same(false).filter(|_| !either || same(true).is_some());
-    assert!(
-        wrong.is_none(),
-        "{what}: numbered otherwise another part of {wrong:?} is inside"
-    );
+    let mut bad = wrong(false);
+    if either && !bad.is_empty() && wrong(true).is_empty() {
+        bad.clear();
+    }
+    let all = bad.len();
+    bad.retain(|&f| !sight.is_some_and(|sight| partly_hidden([(after, r), (&m, &s)], f, sight)));
+    if let Some(f) = bad.first() {
+        return Err(format!(
+            "{what}: numbered otherwise another part of {f:?} is inside"
+        ));
+    }
+    passed[4] = all > 0;
+    for (n, passed) in seen.let_pass.iter_mut().zip(passed) {
+        *n += usize::from(passed);
+    }
     // Faces in more parts in one of the two: are so many narrower than the
     // margin there?
     let parts = [after, &m].map(|m| {
@@ -1514,7 +1685,7 @@ fn again(
     if wide {
         seen.other_parts.push(what.to_string());
     }
-    0
+    Ok(0)
 }
 
 /// A line over the surface hangs together and gets to the faces its first and
@@ -1633,6 +1804,13 @@ fn parted(after: &Mesh, along: &[EdgeId], inside: &[FaceId], what: &str) -> bool
     true
 }
 
+/// How near to an edge a line of sight is too near to tell.
+fn hair(m: &Mesh) -> f64 {
+    let (_, round) = snap(m, None);
+    let size = m.bounding_box().unwrap().size().map(|x| x as f64);
+    (2e-4 * dot(size, size).sqrt()).max(16.0 * round)
+}
+
 /// Whether a viewer sees `p`, a point of `m`, along `w`: not known where the
 /// line of sight passes near an edge of what may hide it, or near to `p`.
 fn hidden(tris: &[[P3; 3]], w: P3, p: P3, near: f64) -> Option<bool> {
@@ -1724,9 +1902,7 @@ fn sides(
         tris[after.face(t[0]).unwrap().index()].push(c);
     }
     let w = cross(drawn.u, drawn.v);
-    let (_, round) = snap(before, None);
-    let size = before.bounding_box().unwrap().size().map(|x| x as f64);
-    let hair = (2e-4 * dot(size, size).sqrt()).max(16.0 * round);
+    let hair = hair(before);
     let all: Vec<[P3; 3]> = (before.triangulate().iter())
         .map(|t| t.map(|h| before.position(before.from_vertex(h)).map(|x| x as f64)))
         .collect();
@@ -1901,20 +2077,28 @@ fn why(
 
 /// How far `p` is from the triangle `c`.
 fn away(p: P3, c: [P3; 3]) -> f64 {
+    from_edge(p, [foot(p, c); 2])
+}
+
+/// The point of the triangle `c` nearest to `p`.
+fn foot(p: P3, c: [P3; 3]) -> P3 {
     let n = cross(sub(c[1], c[0]), sub(c[2], c[0]));
-    let len = |a: P3| dot(a, a).sqrt();
     let within = (0..3).all(|i| {
         let (a, b) = (c[i], c[(i + 1) % 3]);
         dot(cross(sub(b, a), sub(p, a)), n) >= 0.0
     });
-    if within && len(n) > 0.0 {
-        return dot(sub(p, c[0]), n).abs() / len(n);
+    if within && dot(n, n) > 0.0 {
+        let t = dot(sub(p, c[0]), n) / dot(n, n);
+        return std::array::from_fn(|k| p[k] - t * n[k]);
     }
-    (0..3).fold(f64::INFINITY, |m, i| {
-        let (a, d) = (c[i], sub(c[(i + 1) % 3], c[i]));
-        let t = (dot(sub(p, a), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
-        m.min(len(sub(sub(p, a), d.map(|x| x * t))))
-    })
+    let all = (0..3).map(|i| -> P3 {
+        let (a, b) = (c[i], c[(i + 1) % 3]);
+        let t = nearest(p, [a, b]);
+        std::array::from_fn(|k| a[k] + t * (b[k] - a[k]))
+    });
+    let off = |q: &P3| from_edge(p, [*q; 2]);
+    let least = all.min_by(|a, b| off(a).total_cmp(&off(b)));
+    least.expect("three sides")
 }
 
 /// How far at most the middles of the triangles and their sides are from the
