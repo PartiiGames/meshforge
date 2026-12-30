@@ -811,6 +811,8 @@ pub(super) struct Sides<'a> {
     /// Whether all of the line is in or round the faces that are cut. (Only
     /// asserted.)
     pub(super) whole: bool,
+    /// The vertices at which it goes on between two faces that are not.
+    pub(super) goes_on: Vec<bool>,
 }
 
 impl Sides<'_> {

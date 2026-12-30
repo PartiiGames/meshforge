@@ -217,8 +217,10 @@ impl Plan {
             assert!(!whole || odd.is_empty(), "the line stops at {odd:?}");
         }
         let (mut doubled, mut spurs) = (0, false);
-        if matches!(stop, Stop::Sides(s) if s.whole) {
-            (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, thr);
+        if let Stop::Sides(sides) = stop {
+            if sides.hidden.is_none() {
+                (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, &sides.goes_on, thr);
+            }
         }
         #[cfg(test)]
         if let Some((false, k)) = SPOIL.get().filter(|_| !super::check::ALONE.get()) {
@@ -434,6 +436,7 @@ fn drop_spurs(
     past: u32,
     mesh: &Mesh,
     splits: &[Split],
+    goes_on: &[bool],
     thr: f64,
 ) -> (usize, bool) {
     struct Piece {
@@ -486,7 +489,8 @@ fn drop_spurs(
         let here = at[first..].iter().take_while(|x| x.0 == v);
         let mut left = here.map(|x| x.1).filter(|&k| !pieces[k].gone);
         let one = left.next().filter(|_| left.next().is_none())?;
-        let free = v >= past || !rim(mesh, &border, v);
+        let on = goes_on.get(v as usize) == Some(&true);
+        let free = v >= past || !on && !rim(mesh, &border, v);
         (free && !pieces[one].odd).then_some(one)
     };
     let (mut longer, mut any) = (0, false);

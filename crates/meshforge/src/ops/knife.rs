@@ -388,6 +388,57 @@ fn view_of(mesh: &Mesh, opts: &KnifeProjectOptions) -> Result<(project::View, f6
     Ok((project::View::new(opts.direction), thr))
 }
 
+/// The sides of a closed line, which faces it does not cut, and the edges
+/// between two of those that it runs along. (Its cut and what is foretold of
+/// it ask the same, so that they agree on what hangs loose.)
+#[allow(clippy::type_complexity)]
+fn sides_of<'a>(
+    mesh: &Mesh,
+    view: &'a project::View,
+    line: &'a project::Outline,
+    hidden: Option<&'a project::Hidden>,
+    cuts: &[cells::Cut],
+    thr: f64,
+) -> Result<(project::Sides<'a>, Vec<bool>, Vec<EdgeId>), KnifeError> {
+    // (Every cut piece leaves at most one more face to look at.)
+    let faces = (mesh.num_faces() + cuts.iter().map(|c| c.bits.len()).sum::<usize>()) as u64;
+    if faces.saturating_mul(line.row_len()) > 4 * MAX_STEPS {
+        return Err(KnifeError::TooComplex);
+    }
+    let faces = project::inside_faces(mesh, view, line, hidden.is_some(), thr);
+    let mut whole = vec![true; mesh.f_he.len()];
+    for c in cuts {
+        whole[c.fan.f as usize] = false;
+    }
+    let between: Vec<EdgeId> = (mesh.edges())
+        .filter(|e| {
+            let own = |k: usize| {
+                let f = mesh.he[2 * e.index() + k].face;
+                (f != NONE && whole[f as usize]).then(|| faces[f as usize])?
+            };
+            let [a, b] = [0, 1].map(|k| pos64(mesh, mesh.he[2 * e.index() + k].from));
+            own(0).zip(own(1)).is_some_and(|(a, b)| a != b)
+                && hidden.is_none_or(|h| !h.hides(vlerp(a, b, 0.5)))
+        })
+        .collect();
+    let mut goes_on = vec![false; mesh.v_he.len()];
+    for e in &between {
+        for k in [0, 1] {
+            goes_on[mesh.he[2 * e.index() + k].from as usize] = true;
+        }
+    }
+    let sides = project::Sides {
+        view,
+        line,
+        thr,
+        faces,
+        hidden,
+        whole: between.is_empty() && hidden.is_none(),
+        goes_on,
+    };
+    Ok((sides, whole, between))
+}
+
 fn cut_outline(
     mesh: &mut Mesh,
     view: &project::View,
@@ -397,43 +448,12 @@ fn cut_outline(
 ) -> Result<KnifeResult, KnifeError> {
     let hidden = (!opts.through).then(|| project::Hidden::new(mesh, view));
     let cuts = project::cuts(mesh, view, line, hidden.as_ref(), thr)?;
-    if line.closed {
-        // (Every cut piece leaves at most one more face to look at.)
-        let faces = (mesh.num_faces() + cuts.iter().map(|c| c.bits.len()).sum::<usize>()) as u64;
-        if faces.saturating_mul(line.row_len()) > 4 * MAX_STEPS {
-            return Err(KnifeError::TooComplex);
-        }
-    }
     if !line.closed {
         let work = &mut Work::new();
         return Ok(cells::apply(mesh, cuts, thr, opts.ends, &Stop::Border, work)?.0);
     }
     let hidden = hidden.as_ref();
-    let mut sides = project::Sides {
-        view,
-        line,
-        thr,
-        faces: project::inside_faces(mesh, view, line, hidden.is_some(), thr),
-        hidden,
-        whole: false,
-    };
-    // Between two faces that are not cut the line runs along their edge.
-    let mut whole = vec![true; mesh.f_he.len()];
-    for c in &cuts {
-        whole[c.fan.f as usize] = false;
-    }
-    let between: Vec<EdgeId> = (mesh.edges())
-        .filter(|e| {
-            let own = |k: usize| {
-                let f = mesh.he[2 * e.index() + k].face;
-                (f != NONE && whole[f as usize]).then(|| sides.faces[f as usize])?
-            };
-            let [a, b] = [0, 1].map(|k| pos64(mesh, mesh.he[2 * e.index() + k].from));
-            own(0).zip(own(1)).is_some_and(|(a, b)| a != b)
-                && hidden.is_none_or(|h| !h.hides(vlerp(a, b, 0.5)))
-        })
-        .collect();
-    sides.whole = between.is_empty() && opts.through;
+    let (sides, whole, between) = sides_of(mesh, view, line, hidden, &cuts, thr)?;
     let stop = Stop::Sides(&sides);
     let mut res = cells::apply(mesh, cuts, thr, opts.ends, &stop, &mut Work::new())?.0;
     res.cut_edges.extend(between);
@@ -465,18 +485,12 @@ pub fn predict_knife_faces(
     };
     let hidden = (!opts.through).then(|| project::Hidden::new(mesh, &view));
     let pieces = project::cuts(mesh, &view, &line, hidden.as_ref(), thr).ok()?;
-    let sides = project::Sides {
-        view: &view,
-        line: &line,
-        thr,
-        faces: Vec::new(),
-        hidden: hidden.as_ref(),
-        whole: false,
-    };
-    let stop = match line.closed {
-        true => Stop::Sides(&sides),
-        false => Stop::Border,
-    };
+    if !line.closed {
+        return cells::count_faces(mesh, pieces, thr, opts.ends, &Stop::Border).ok();
+    }
+    let sides = sides_of(mesh, &view, &line, hidden.as_ref(), &pieces, thr);
+    let (sides, ..) = sides.ok()?;
+    let stop = Stop::Sides(&sides);
     cells::count_faces(mesh, pieces, thr, opts.ends, &stop).ok()
 }
 
