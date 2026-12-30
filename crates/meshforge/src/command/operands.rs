@@ -44,6 +44,21 @@ pub(super) struct Bound {
     /// How much the rebound hosts' predicted sizes grew together (negative:
     /// shrank).
     pub grew: i128,
+    /// The count of live operands read so far.
+    tally: Option<super::budget::Tally>,
+    /// Why the command must be refused, if it must.
+    pub stop: Stop,
+}
+
+/// Why binding found that the command must be refused.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stop {
+    /// Live operands took the session to this many faces, over
+    /// `max_total_faces`; binding stopped there.
+    pub over: Option<u64>,
+    /// Without its last live stage a stack would have this many faces, over
+    /// `max_faces`; it keeps its stage limit.
+    pub left: Option<u64>,
 }
 
 /// Faces and triangles of `m`.
@@ -55,11 +70,16 @@ pub(super) fn face_tris(m: &Mesh) -> (u64, u64) {
 /// One operand name of a host before binding: a fixed reason (with a code
 /// for the host's stamp) or an object index and its state stamp.
 enum Candidate {
-    Fixed(u64, String),
+    /// The code, the stamp of what the reason was found on
+    /// ([`Session::reason_stamp`]), the reason.
+    Fixed(u64, u64, String),
     Mesh(usize, u64),
     /// A curve object (never over a size limit).
     Curve(usize, u64),
 }
+
+/// The source stamp of a binding to a name no object has.
+const NO_OPERAND: u64 = 0x6e6f_6e65;
 
 /// Text every size refusal contains (see [`refusal`]).
 const SIZE_MARK: &str = "over max_faces";
@@ -79,7 +99,7 @@ fn mix(h: u64, x: u64) -> u64 {
 
 impl Session {
     /// Object index by name, built once per call.
-    fn name_index(&self) -> HashMap<&str, usize> {
+    pub(super) fn name_index(&self) -> HashMap<&str, usize> {
         self.objects
             .iter()
             .enumerate()
@@ -142,11 +162,25 @@ impl Session {
     fn bind_all(&self) -> Bound {
         let mut out = Bound::default();
         // An object whose last boolean was removed drops its stage limit
-        // (the limit belongs to hosts only).
+        // (the limit belongs to hosts, and to stacks that can outgrow the
+        // estimate made from their base).
+        let limit = self.max_faces().min(usize::MAX as u64) as usize;
         let mut hosts = false;
         for o in &self.objects {
             if o.modifiers.has_operands() {
                 hosts = true;
+                continue;
+            }
+            // (`as_070`: see `operand_now`.)
+            if !self.as_070() {
+                o.modifiers.retain_operands();
+            }
+            if !self.fits_without_live(o, &mut out) {
+                continue;
+            } else if o.modifiers.needs_face_limit() {
+                if o.modifiers.set_face_limit(Some(limit)) {
+                    out.changed.push(o.name.clone());
+                }
             } else if o.modifiers.face_limit().is_some() {
                 o.modifiers.set_face_limit(None);
                 out.changed.push(o.name.clone());
@@ -157,10 +191,35 @@ impl Session {
         }
         let index = self.name_index();
         let edges = self.operand_edges(&index);
+        // Hosts' sizes can still change, so they are left out of this count:
+        // it is never more than the session will have.
+        out.tally = self.tally(|o| !o.modifiers.has_operands());
         for i in Self::bind_order(&edges) {
             self.bind_one(i, &index, &edges, &mut out);
+            if out.stop.over.is_some() {
+                return out;
+            }
+        }
+        for o in self.objects.iter().filter(|o| o.modifiers.has_operands()) {
+            self.fits_without_live(o, &mut out);
         }
         out
+    }
+
+    /// False when `o` lost its last live stage and what is left of its stack
+    /// would be over `max_faces` on the mesh it has now: only the stage
+    /// limit held it back, so that stays until the refused command is taken
+    /// back. Always true without a running command (`self.live`).
+    fn fits_without_live(&self, o: &SessionObject, out: &mut Bound) -> bool {
+        if !self.lost_live(o) {
+            return true;
+        }
+        let faces = self.stack_prediction(&o.mesh, o.modifiers.entries(), &o.modifiers).faces;
+        let fits = faces <= self.max_faces() || faces <= o.mesh.num_faces() as u64;
+        if !fits {
+            out.stop.left = Some(faces);
+        }
+        fits
     }
 
     /// Objects in an order where each comes after the objects it uses as
@@ -193,16 +252,98 @@ impl Session {
     }
 
     /// A stamp of object `j`'s state as an operand: its [`Gen`], its stage
-    /// limit and its own bindings.
+    /// limit, its own bindings and the rule for triangles.
     pub(super) fn operand_stamp(&self, j: usize) -> u64 {
-        let o = &self.objects[j];
-        let mut h = mix(0x6d66_6f70, o.gen.0);
+        Self::state_stamp(&self.objects[j])
+    }
+
+    /// [`operand_stamp`](Self::operand_stamp) of an object.
+    pub(super) fn state_stamp(o: &SessionObject) -> u64 {
+        Self::state_stamp_at(o, o.gen.now)
+    }
+
+    fn state_stamp_at(o: &SessionObject, gen: u64) -> u64 {
+        let mut h = mix(0x6d66_6f70, gen);
         // Its stage limit changes what its stack makes (a nested host).
         h = mix(h, o.modifiers.face_limit().map_or(0, |l| l as u64 + 1));
         for n in o.modifiers.operand_names() {
             h = mix(h, o.modifiers.operand_key(n).unwrap_or(0));
         }
+        if crate::mesh::triangles::Rule::here().is_old() {
+            h = mix(h, 1);
+        }
         h.max(1)
+    }
+
+    /// A stamp of an object that is refused as an operand for what it is,
+    /// not for its size. Without its bindings: in a cycle they come and go
+    /// while the cycle is bound.
+    fn reason_stamp(o: &SessionObject) -> u64 {
+        Self::reason_stamp_at(o.gen.now)
+    }
+
+    fn reason_stamp_at(gen: u64) -> u64 {
+        mix(0x7768_7900, gen).max(1)
+    }
+
+    /// Whether binding `b`, made from `source`, is what `o` (`None`: no
+    /// object of that name) gives as an operand now.
+    fn is_current(b: &Operand, source: Option<u64>, o: Option<&SessionObject>) -> bool {
+        let Some(o) = o else {
+            return source == Some(NO_OPERAND);
+        };
+        let at = |gen: u64| {
+            source == Some(Self::state_stamp_at(o, gen))
+                || matches!(b, Operand::Unavailable(_)) && source == Some(Self::reason_stamp_at(gen))
+        };
+        at(o.gen.now) || o.gen.linked != 0 && at(o.gen.linked)
+    }
+
+    /// Faces and triangles that operand `name` brings into a stack of the
+    /// object whose stack is `bound` now; `None` when its stage passes its
+    /// input through. The one way to judge a size by a binding: bindings
+    /// are derived, and one can be left from an earlier state (its entry
+    /// was removed, the operand edited since). So it counts only if it was
+    /// made from the operand as it is now; otherwise the operand itself is
+    /// read. `at`: the operand's index, if there is one.
+    pub(super) fn operand_now(
+        &self,
+        bound: &crate::modifiers::ModifierStack,
+        name: &str,
+        at: Option<usize>,
+    ) -> Option<(u64, u64)> {
+        let o = at.map(|j| &*self.objects[j]);
+        let current = |b: &Operand| {
+            // A reason is about the stack it was found for, so not about
+            // an entry that is new in it.
+            let about_it = !matches!(b, Operand::Unavailable(_)) || bound.operand_names().contains(&name);
+            // (A log of 0.7.0 holds what its budgets accepted, and they took
+            // any binding they found.)
+            self.as_070() || about_it && Self::is_current(b, bound.operand_source(name), o)
+        };
+        match bound.bound_operand(name).filter(current) {
+            Some(Operand::Mesh(m)) => Some(face_tris(&m)),
+            // A curve deform moves vertices only.
+            Some(Operand::Curve(_)) => Some((0, 0)),
+            Some(Operand::Unavailable(_)) => None,
+            None => self.operand_mesh(at?).map(|m| face_tris(&m)),
+        }
+    }
+
+    /// Whether every binding is the one the session as it is now asks for:
+    /// none without an entry, each made from its operand's present state.
+    #[cfg(test)]
+    pub(super) fn bindings_are_current(&self) -> bool {
+        let index = self.name_index();
+        self.objects.iter().all(|o| {
+            let names = o.modifiers.operand_names();
+            o.modifiers.num_bound() == names.len()
+                && names.iter().all(|n| {
+                    let b = o.modifiers.bound_operand(n);
+                    let now = index.get(n).map(|&j| &*self.objects[j]);
+                    b.is_some_and(|b| Self::is_current(&b, o.modifiers.operand_source(n), now))
+                })
+        })
     }
 
     /// Binds object `i`'s operands. The whole host is skipped when nothing
@@ -228,18 +369,20 @@ impl Session {
             .set_face_limit(Some(limit.min(usize::MAX as u64) as usize));
         host.modifiers.retain_operands();
         let names = host.modifiers.operand_names();
-        let mut hs = mix(mix(0x686f_7374, host.gen.0), limit);
+        let mut hs = mix(mix(0x686f_7374, host.gen.now), limit);
         let mut cands: Vec<Candidate> = Vec::with_capacity(names.len());
         for name in names.iter().copied() {
             let c = match index.get(name).copied() {
                 None => Candidate::Fixed(
                     1,
+                    NO_OPERAND,
                     format!(
                         "operand '{name}' does not exist (deleted or renamed?); the stage passed its input through"
                     ),
                 ),
                 Some(j) if Self::operand_reaches(edges, j, i) => Candidate::Fixed(
                     2,
+                    Self::reason_stamp(&self.objects[j]),
                     format!(
                         "operand '{name}' uses '{}' through its own boolean or shrinkwrap modifiers (a cycle); the stage passed its input through",
                         host.name
@@ -247,6 +390,7 @@ impl Session {
                 ),
                 Some(j) if self.objects[j].hair.is_some() => Candidate::Fixed(
                     3,
+                    Self::reason_stamp(&self.objects[j]),
                     format!(
                         "operand '{name}' is a hair object (strands, no faces); the stage passed its input through"
                     ),
@@ -260,6 +404,7 @@ impl Session {
                 {
                     Candidate::Fixed(
                         4,
+                        Self::reason_stamp(&self.objects[j]),
                         format!(
                             "operand '{name}' has no mesh of its own ({}); the stage passed its input through",
                             self.objects[j].content().kind()
@@ -271,7 +416,7 @@ impl Session {
             hs = mix(
                 hs,
                 match &c {
-                    Candidate::Fixed(code, _) => *code,
+                    Candidate::Fixed(code, st, _) => mix(*code, *st),
                     Candidate::Mesh(_, st) | Candidate::Curve(_, st) => *st,
                 },
             );
@@ -285,11 +430,17 @@ impl Session {
             return;
         }
         let before = Self::host_faces(host);
+        // Not bound until the end: a stop half way must not pass for done.
+        host.modifiers.set_bind_stamp(0);
         let mut accepted: Vec<(&str, (u64, u64))> = Vec::new();
         for (name, c) in names.iter().copied().zip(cands) {
             let (j, stamp) = match c {
-                Candidate::Fixed(_, why) => {
-                    any |= host.modifiers.set_operand(name, Operand::Unavailable(why));
+                Candidate::Fixed(_, stamp, why) => {
+                    any |= host.modifiers.set_operand_from(
+                        name,
+                        Operand::Unavailable(why),
+                        stamp,
+                    );
                     continue;
                 }
                 Candidate::Curve(j, stamp) => {
@@ -306,6 +457,12 @@ impl Session {
                 }
                 Candidate::Mesh(j, stamp) => (j, stamp),
             };
+            if let Some(t) = &mut out.tally {
+                if self.count_live(t, j) {
+                    out.stop.over = Some(t.total);
+                    return;
+                }
+            }
             let mesh = self.read_operand(host, name, j, stamp);
             let ft = face_tris(&mesh);
             match Self::operand_fits(host, &accepted, name, ft, limit) {
@@ -317,9 +474,11 @@ impl Session {
                 }
                 Err(est) => {
                     let why = refusal(name, &host.name, est, limit);
-                    let changed = host
-                        .modifiers
-                        .set_operand(name, Operand::Unavailable(why.clone()));
+                    let changed = host.modifiers.set_operand_from(
+                        name,
+                        Operand::Unavailable(why.clone()),
+                        stamp,
+                    );
                     if changed {
                         out.warnings.push(why);
                     }
@@ -434,6 +593,7 @@ impl Session {
     /// so a stack read back with `query` can always be set again.
     /// `field(i)` names entry `i`'s field prefix in errors (e.g.
     /// `"modifier"`, `"modifiers[2]"`).
+    #[inline(never)]
     pub(super) fn check_boolean_entries(
         &self,
         idx: usize,
@@ -594,8 +754,8 @@ impl Session {
 
     /// The evaluated mesh of operand `name` for face budgets (`None`: no
     /// such mesh object). Borrowed when the object has no modifiers.
-    pub(super) fn operand_mesh(&self, name: &str) -> Option<OperandRef<'_>> {
-        let o = self.objects.iter().find(|o| o.name == name)?;
+    fn operand_mesh(&self, j: usize) -> Option<OperandRef<'_>> {
+        let o = &self.objects[j];
         if o.hair.is_some() || o.curve.is_some() {
             None
         } else if o.modifiers.is_empty() {

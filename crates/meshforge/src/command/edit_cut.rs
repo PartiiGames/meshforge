@@ -21,6 +21,7 @@ fn direction(field: &str, v: [f32; 3]) -> Result<[f32; 3], CommandError> {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn cut_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

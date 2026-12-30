@@ -318,7 +318,7 @@ headless Chromium can run the GPU cloth's correctness and smoke tests.
 The `cloth-gpu` wasm build (`scripts/build-wasm.sh cloth-gpu`: `cloth-only`
 plus the wasm crate's `gpu` feature; 801,189 bytes, 314,718 gzipped,
 against 618,683 and 248,535 for `cloth-only`: both from one gate build at
-a3e96dc3, without wasm-opt, so both shrink when it runs) adds `GpuClothEngine` and `gpu_cloth_choice`.
+a3e96dc3, without wasm-opt) adds `GpuClothEngine` and `gpu_cloth_choice`.
 `web/runtime/meshforge-cloth-gpu.js` registers them as the runtime's "gpu"
 cloth backend (`registerGpuCloth(meshforge)`), so a page keeps the
 streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,

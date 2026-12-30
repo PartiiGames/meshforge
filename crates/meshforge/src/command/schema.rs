@@ -2167,7 +2167,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("damping", "number", "Velocity damping (1/s); default 1.").range(0.0, 1e4),
             Field::opt("thickness", "number", "Distance kept from colliders. Stiff cloth with shape matching (no self-collision) rests between half and the whole of it from a collider.").def("0.005").range(0.0, 1e3),
             Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").range(0.0, 100.0),
-            Field::opt("self_collision", "bool", "Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it.").def("false"),
+            Field::opt("self_collision", "bool", "Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it. Refused when parts of the cloth lie in each other: more than 256 near pairs a free vertex (at least 16.8 million, at most 67.1 million).").def("false"),
             Field::opt("self_exclusion", "string", "Which pairs self-collision leaves out: rings (triangles within four links of a vertex, the default; a crease folding one to three edges onto itself can pass through) or rest (only triangles nearer than the contact distance at rest along the cloth, so creases are held apart; at most 64 candidate triangles a vertex, the nearest, so where more are in reach a layer can still pass through). rest is slower and charged to the call's work and memory budgets.").enums(&["rings", "rest"]).def("\"rings\""),
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24").range(1e-3, 1e4),
@@ -2783,6 +2783,31 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"convex_hull","object":"tyre","name":"tyre_collider"}"#,
     },
     OpSpec {
+        op: "remesh",
+        summary: "Rebuilds the object as an even grid of quads over the same volume, always closed and manifold (the voxel method, Blender's Voxel Remesh). Overlapping and self-intersecting parts become their union; holes are closed by a fan to their centre; a sheet without volume is refused (solidify it first). Vertex colours, weights, shape keys, materials and tags carry over; UVs do not.",
+        fields: &[
+            OBJECT,
+            Field::req("voxel_size", "number", "Voxel edge length, about the new quads' edge length. Parts thinner than it can break up.").positive(),
+            Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error (a part only a few voxels across can shrink to a few triangles); 0 keeps the quads.").def("0").range(0.0, 1.0),
+            Field::opt("project", "bool", "Move the new vertices onto the old surface.").def("false"),
+        ],
+        example: r#"{"op":"remesh","object":"statue","voxel_size":0.05,"project":true}"#,
+    },
+    OpSpec {
+        op: "skin_mesh",
+        summary: "Creates a mesh of square tubes around a skeleton of points and edges, with clean closed joints (Blender's Skin modifier); subdivide it for a smooth creature. With skeleton it also comes rigged.",
+        fields: &[
+            Field::req("points", "number[3][]", "Skeleton points [[x,y,z],...]."),
+            Field::opt("edges", "int[2][]", "Edges, each [a, b] point indices (default: a chain through the points in order)."),
+            Field::opt("radius", "number", "Half the tube's width.").def("0.25").positive(),
+            Field::opt("radii", "number[]", "One radius per point, instead of radius."),
+            Field::opt("even", "bool", "Cut the tubes into about square faces; false: one long face per side and edge.").def("true"),
+            Field::opt("skeleton", "string", "Also create this skeleton, a joint point_<i> per point, and weight the mesh to it."),
+            Field::opt("name", "string", "Object name (default skin)."),
+        ],
+        example: r#"{"op":"skin_mesh","name":"critter","points":[[0,0,0],[0,1,0],[0.6,1.6,0],[-0.6,1.6,0]],"edges":[[0,1],[1,2],[1,3]],"radius":0.15}"#,
+    },
+    OpSpec {
         op: "spin",
         summary: "Sweeps faces around an axis in steps, building walls from their border and moving them to the end (Blender's Spin). A loose profile gets a start cap; a full turn joins up; vertices on the axis are not copied.",
         fields: &[
@@ -3383,6 +3408,45 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         example: r#"{"type":"wireframe","thickness":0.02}"#,
     },
     ModifierSpec {
+        ty: "remesh",
+        summary: "Rebuilds the input as an even grid of quads, closed and manifold (Blender's Remesh, Voxel mode); see the remesh op for open and overlapping input.",
+        fields: &[
+            Field::req("voxel_size", "number", "Voxel edge length, about the quads' edge length.").positive(),
+            Field::opt("adaptivity", "number", "Simplify flat areas into triangles, with up to this many voxels of error; a part only a few voxels across can shrink to a few triangles.")
+                .def("0")
+                .range(0.0, 1.0),
+            Field::opt("project", "bool", "Move the vertices onto the input's surface.").def("false"),
+        ],
+        example: r#"{"type":"remesh","voxel_size":0.05}"#,
+    },
+    ModifierSpec {
+        ty: "decimate",
+        summary: "Simplifies by edge collapse (Blender's Decimate, Collapse mode), live. Give exactly one of ratio, triangles, error; the result is all triangles.",
+        fields: &[
+            Field::opt("ratio", "number", "Keep this fraction of the triangles.").above_up_to(0.0, 1.0),
+            Field::opt("triangles", "int", "Keep at most this many triangles."),
+            Field::opt("error", "number", "Collapse while the error stays below this, relative to the bounding-box diagonal.").at_least(0.0),
+            Field::opt("feature_angle", "number", "Keep edges sharper than this many degrees. Default: none.").range(0.0, 180.0),
+            Field::opt("lock_boundary", "bool", "Never move border vertices.").def("false"),
+            Field::opt("keep_shells", "bool", "Never remove a small shell entirely.").def("false"),
+            Field::opt("preserve_seams", "bool", "Keep UV seams in place.").def("true"),
+            Field::opt("guard", "bool", "Also bound the largest error, as the decimate op does; several times slower.").def("false"),
+        ],
+        example: r#"{"type":"decimate","ratio":0.25}"#,
+    },
+    ModifierSpec {
+        ty: "skin",
+        summary: "Adds square tubes around a skeleton of points and edges to the input (Blender's Skin); follow it with subdivide for a smooth shape. The skin_mesh op makes the same as a new object, optionally rigged.",
+        fields: &[
+            Field::req("points", "number[3][]", "Skeleton points [[x,y,z],...]."),
+            Field::opt("edges", "int[2][]", "Edges, each [a, b] point indices (default: a chain in order)."),
+            Field::opt("radius", "number", "Half the tube's width.").def("0.25").positive(),
+            Field::opt("radii", "number[]", "One radius per point, instead of radius."),
+            Field::opt("even", "bool", "Cut the tubes into about square faces; false: one long face per side and edge.").def("true"),
+        ],
+        example: r#"{"type":"skin","points":[[0,0,0],[0,1,0]],"radius":0.1}"#,
+    },
+    ModifierSpec {
         ty: "simple_deform",
         summary: "Twist, bend, taper or stretch along an axis (Blender's Simple Deform), in the frame of origin and origin_rotate_deg (Blender's origin object).",
         fields: &[
@@ -3582,8 +3646,8 @@ errors! {
         "this meshforge build was compiled without the cargo feature the op needs (see unavailable_ops); nothing changed";
     OpFailed { op: String::new(), reason: String::new() } =>
         "the kernel refused the edit; reason says why";
-    CheckFailed { op: String::new(), reason: String::new(), failures: Vec::new(), hint: String::new() } =>
-        "a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch)";
+    CheckFailed { op: String::new(), reason: String::new(), failures: Vec::new(), failures_total: Some(0), hint: String::new() } =>
+        "a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch), at most 100, any with a fix first; failures_total, when present, is how many there are";
     Import { format: String::new(), reason: String::new() } =>
         "decoding an imported file failed";
     Export { reason: String::new() } =>

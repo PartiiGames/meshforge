@@ -20,6 +20,9 @@ use serde_json::{json, Value};
 pub(crate) const DEFAULT_TOLERANCE: f32 = 0.002;
 /// Most pairs `check_contacts` lists.
 pub(crate) const MAX_PAIRS: usize = 1024;
+/// Failures (and warnings of a kind) `check_contacts` lists: with many
+/// objects at one place there are as many as the square of their number.
+const MAX_LISTED: usize = 100;
 /// Most contact points `place` reports.
 const MAX_CONTACT_POINTS: usize = 4;
 /// Interior grid samples per side of a footprint.
@@ -469,6 +472,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn place(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -654,6 +658,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn align(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -721,6 +726,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn check_contacts(
         &self,
         op: &str,
@@ -804,15 +810,26 @@ impl Session {
         let n = geos.len();
         let ground_name = gpos.map_or_else(|| "y=0".to_string(), |g| names[g].clone());
         let tol64 = tol as f64;
-        // Pairs with near boxes, classified.
-        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        // Pairs with near boxes, classified. There can be as many as the
+        // square of the objects, so only those that the reply names are kept;
+        // `held` joins the objects that hold each other.
+        let mut held: Vec<usize> = (0..n).collect();
+        fn root(held: &mut [usize], mut i: usize) -> usize {
+            while held[i] != i {
+                held[i] = held[held[i]];
+                i = held[i];
+            }
+            i
+        }
         let mut info = ContactsInfo {
             objects: n,
             ground: ground_name.clone(),
             tolerance: tol,
             ..Default::default()
         };
-        let mut inter_pairs: Vec<(usize, usize, V)> = Vec::new();
+        // Intersecting pairs without the ground: how many, and the first.
+        let mut crossed = 0;
+        let mut first_crossed: Vec<(usize, usize, V)> = Vec::new();
         let min_support = require.and_then(|r| r.min_support).unwrap_or(0.0);
         if !(min_support.is_finite() && min_support >= 0.0) {
             return Err(CommandError::invalid_with(
@@ -823,8 +840,16 @@ impl Session {
             ));
         }
         let ms = min_support as f64;
-        // Contacts too thin to hold a part up: (object, other).
-        let mut weak: Vec<(usize, usize)> = Vec::new();
+        // Contacts too thin to hold a part up, by object: how many, and the
+        // first others.
+        let mut weak: Vec<(usize, Vec<usize>)> = vec![(0, Vec::new()); n];
+        let mut thin = |x: usize, other: usize| {
+            weak[x].0 += 1;
+            if weak[x].1.len() < MAX_LISTED {
+                weak[x].1.push(other);
+            }
+        };
+        let mut open = 0;
         for i in 0..n {
             for j in i + 1..n {
                 if !boxes_near(&geos[i].bbox, &geos[j].bbox, tol) {
@@ -838,7 +863,12 @@ impl Session {
                 };
                 let mut sup = None;
                 let (kind, dist) = if let Some(x) = sunk() {
-                    inter_pairs.push((i, j, x));
+                    if Some(i) != gpos && Some(j) != gpos {
+                        crossed += 1;
+                        if first_crossed.len() < MAX_LISTED {
+                            first_crossed.push((i, j, x));
+                        }
+                    }
                     ("intersecting", 0.0)
                 } else {
                     let (dd, _, _) = closest(a, b, f64::INFINITY);
@@ -846,10 +876,18 @@ impl Session {
                         sup = Some(support(a, b, tol64));
                         ("contact", dd)
                     } else {
-                        if contains_open(a, b) {
-                            warnings.push(format!("check_contacts: '{}' is open, so whether '{}' inside its box is inside it cannot be told (only closed meshes contain); it counts as a gap", names[i], names[j]));
+                        let pair = if contains_open(a, b) {
+                            Some((i, j))
                         } else if contains_open(b, a) {
-                            warnings.push(format!("check_contacts: '{}' is open, so whether '{}' inside its box is inside it cannot be told (only closed meshes contain); it counts as a gap", names[j], names[i]));
+                            Some((j, i))
+                        } else {
+                            None
+                        };
+                        if let Some((o, x)) = pair {
+                            open += 1;
+                            if open <= MAX_LISTED {
+                                warnings.push(format!("check_contacts: '{}' is open, so whether '{}' inside its box is inside it cannot be told (only closed meshes contain); it counts as a gap", names[o], names[x]));
+                            }
                         }
                         ("gap", dd)
                     }
@@ -864,16 +902,16 @@ impl Session {
                     ("contact", Some((_, sp))) => {
                         let ok = sp >= ms;
                         if !ok {
-                            weak.push((i, j));
-                            weak.push((j, i));
+                            thin(i, j);
+                            thin(j, i);
                         }
                         ok
                     }
                     _ => false,
                 };
                 if holds {
-                    adj[i].push(j);
-                    adj[j].push(i);
+                    let (a, b) = (root(&mut held, i), root(&mut held, j));
+                    held[a.max(b)] = a.min(b);
                 }
                 if info.pairs.len() < limit {
                     info.pairs.push(ContactPair {
@@ -887,11 +925,17 @@ impl Session {
                 }
             }
         }
+        if open > MAX_LISTED {
+            warnings.push(format!(
+                "check_contacts: {} more pairs with an open object like these",
+                open - MAX_LISTED
+            ));
+        }
         // Grounded: connected to the ground object, or standing on y = 0
         // (its lowest point within the tolerance of it, its top not buried,
         // and with min_support, its points there spread that far).
         let mut grounded = vec![false; n];
-        let mut stack: Vec<usize> = match gpos {
+        let standing: Vec<usize> = match gpos {
             Some(g) => vec![g],
             None => (0..n)
                 .filter(|&i| {
@@ -910,37 +954,23 @@ impl Session {
                 })
                 .collect(),
         };
-        for &s in &stack {
-            grounded[s] = true;
+        for s in standing {
+            grounded[root(&mut held, s)] = true;
         }
-        while let Some(x) = stack.pop() {
-            for &y in &adj[x] {
-                if !grounded[y] {
-                    grounded[y] = true;
-                    stack.push(y);
-                }
-            }
+        // The objects that hold each other, by the first of them.
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for i in 0..n {
+            let r = root(&mut held, i);
+            grounded[i] = grounded[r];
+            groups[r].push(i);
         }
-        // Floating groups (connected among themselves), each with a base.
-        let mut group = vec![usize::MAX; n];
-        let mut failures = Vec::new();
-        for s in 0..n {
-            if grounded[s] || group[s] != usize::MAX {
+        // Floating groups, each with a base; the reply names their objects in
+        // the order of the call.
+        let mut floating: Vec<Option<FloatingInfo>> = vec![None; n];
+        for members in groups {
+            let Some(&s) = members.first().filter(|&&s| !grounded[s]) else {
                 continue;
-            }
-            let mut members = vec![s];
-            group[s] = s;
-            let mut k = 0;
-            while k < members.len() {
-                for &y in &adj[members[k]] {
-                    if !grounded[y] && group[y] == usize::MAX {
-                        group[y] = s;
-                        members.push(y);
-                    }
-                }
-                k += 1;
-            }
-            members.sort_unstable();
+            };
             let base = *members
                 .iter()
                 .min_by(|&&a, &&b| {
@@ -969,24 +999,16 @@ impl Session {
                     }
                 };
                 let mut entry = entry;
-                entry.weak = weak
-                    .iter()
-                    .filter(|&&(x, _)| x == m)
-                    .map(|&(_, y)| names[y].clone())
-                    .collect();
-                info.floating.push(entry);
+                let (all, first) = &weak[m];
+                entry.weak = first.iter().map(|&y| names[y].clone()).collect();
+                if *all > first.len() {
+                    let more = all - first.len();
+                    entry.weak.push(format!("and {more} more"));
+                }
+                floating[m] = Some(entry);
             }
         }
-        info.floating
-            .sort_by_key(|f| names.iter().position(|n| *n == f.object));
-        for f in &info.floating {
-            failures.push(CheckFailure {
-                object: f.object.clone(),
-                problem: "floating".into(),
-                detail: floating_detail(f),
-                fix: f.fix.clone(),
-            });
-        }
+        info.floating = floating.into_iter().flatten().collect();
         let mut res = CommandResult {
             op: op.into(),
             ..Default::default()
@@ -994,6 +1016,9 @@ impl Session {
         res.warnings = warnings;
         if let Some(req) = require {
             let mut fails = Vec::new();
+            let mut total = 0;
+            // The list of floating objects is cut.
+            let mut sorted = false;
             let mut why = Vec::new();
             if let Some(max) = req.floating {
                 if info.floating.len() > max {
@@ -1002,21 +1027,29 @@ impl Session {
                         info.floating.len(),
                         if info.floating.len() == 1 { "" } else { "s" }
                     ));
-                    fails.extend(failures);
+                    total += info.floating.len();
+                    // Cut, the list has the ones with a fix first.
+                    sorted = info.floating.len() > MAX_LISTED;
+                    let (first, rest): (Vec<_>, Vec<_>) =
+                        info.floating.iter().partition(|f| !sorted || f.fix.is_some());
+                    let order = first.into_iter().chain(rest);
+                    fails.extend(order.take(MAX_LISTED).map(|f| CheckFailure {
+                        object: f.object.clone(),
+                        problem: "floating".into(),
+                        detail: floating_detail(f),
+                        fix: f.fix.clone(),
+                    }));
                 }
             }
             if let Some(max) = req.intersecting {
-                let bad: Vec<&(usize, usize, V)> = inter_pairs
-                    .iter()
-                    .filter(|(i, j, _)| Some(*i) != gpos && Some(*j) != gpos)
-                    .collect();
-                if bad.len() > max {
+                if crossed > max {
                     why.push(format!(
-                        "{} intersecting pair{} (allowed {max}; pairs with the ground do not count)",
-                        bad.len(),
-                        if bad.len() == 1 { "" } else { "s" }
+                        "{crossed} intersecting pair{} (allowed {max}; pairs with the ground do not count)",
+                        if crossed == 1 { "" } else { "s" }
                     ));
-                    for &&(i, j, x) in &bad {
+                    total += crossed;
+                    let room = MAX_LISTED - fails.len();
+                    for &(i, j, x) in first_crossed.iter().take(room) {
                         let p = f3(x);
                         fails.push(CheckFailure {
                             object: names[i].clone(),
@@ -1031,10 +1064,17 @@ impl Session {
                 }
             }
             if !why.is_empty() {
+                let cut = if total > fails.len() {
+                    let first = if sorted { ", any with a fix first" } else { "" };
+                    format!("failures lists only {MAX_LISTED} of {total}{first}; ")
+                } else {
+                    String::new()
+                };
                 return Err(CommandError::CheckFailed {
                     op: op.into(),
                     reason: why.join(", "),
-                    hint: "run each failure's fix (or move the part yourself), then check_contacts again; name the terrain with \"ground\" if it is not the plane y = 0".into(),
+                    hint: format!("{cut}run each failure's fix (or move the part yourself), then check_contacts again; name the terrain with \"ground\" if it is not the plane y = 0"),
+                    failures_total: (total > fails.len()).then_some(total),
                     failures: fails,
                 });
             }

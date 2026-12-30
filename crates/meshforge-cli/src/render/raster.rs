@@ -57,6 +57,27 @@ impl Edge {
     fn eval(&self, x: f32, y: f32) -> f32 {
         self.dx * (y - self.py) - self.dy * (x - self.px)
     }
+
+    /// Takes pixels of the row `y` off both ends of `lo..=hi` where `eval`
+    /// times `side` (1 or -1) is negative: they are outside. Where the edge
+    /// crosses the row is only a guess, with a pixel to spare, and the first
+    /// pixel left out is tried: along a row `eval` only rises or only falls,
+    /// rounding included, so all beyond it are outside too.
+    fn narrow(&self, y: f32, side: f32, lo: &mut i64, hi: &mut i64) {
+        let out = |x: i64| self.eval(x as f32 + 0.5, y) * side < 0.0;
+        let at = self.px + self.dx * (y - self.py) / self.dy - 0.5;
+        if self.dy * side < 0.0 {
+            let l = (at.floor() as i64).saturating_sub(1).min(*hi + 1);
+            if l > *lo && out(l - 1) {
+                *lo = l;
+            }
+        } else {
+            let h = (at.ceil() as i64).saturating_add(1).max(*lo - 1);
+            if h < *hi && out(h + 1) {
+                *hi = h;
+            }
+        }
+    }
 }
 
 /// Twice the signed area of (p, q, (x, y)); `edge(p, q) == -edge(q, p)`
@@ -69,6 +90,54 @@ fn edge(p: Sv, q: Sv, x: f32, y: f32) -> f32 {
 
 fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Calls `f(x, y, weights)` for each pixel of a `w` x `h` canvas whose centre
+/// is in the triangle `v`, row by row.
+fn pixels(w: usize, h: usize, v: [Sv; 3], mut f: impl FnMut(usize, usize, [f32; 3])) {
+    let [a, b, c] = v;
+    let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if !area.is_finite() || area.abs() < 1e-12 {
+        return;
+    }
+    let inv = 1.0 / area;
+    let minx = a.x.min(b.x).min(c.x).floor().max(0.0) as i64;
+    let maxx = (a.x.max(b.x).max(c.x).ceil() as i64).min(w as i64 - 1);
+    let miny = a.y.min(b.y).min(c.y).floor().max(0.0) as i64;
+    let maxy = (a.y.max(b.y).max(c.y).ceil() as i64).min(h as i64 - 1);
+    // Edges opposite a, b, c. A pixel centre on an edge (value exactly
+    // 0) goes to the triangle on the edge's positive side only (`own`):
+    // the same as nudging the sample by (-0, +0) towards +y, so every
+    // pixel of a closed fan of triangles is drawn exactly once, and the
+    // ids do not depend on the drawing order.
+    let edges = [Edge::new(b, c), Edge::new(c, a), Edge::new(a, b)];
+    let sgn = area.signum();
+    let own = edges.map(|e| e.flip * sgn > 0.0);
+    let inv_k = edges.map(|e| e.flip * inv);
+    for py in miny..=maxy {
+        let fy = py as f32 + 0.5;
+        let (mut lo, mut hi) = (minx, maxx);
+        for e in &edges {
+            e.narrow(fy, e.flip * sgn, &mut lo, &mut hi);
+        }
+        for px in lo..=hi {
+            let fx = px as f32 + 0.5;
+            // Edge functions evaluated the same way (bit for bit) by
+            // both triangles sharing an edge, with opposite signs, so a
+            // pixel centre on a shared edge belongs to exactly one of
+            // them: no cracks for the background or a back face to
+            // show through (the old `1 - w0 - w1` rounded both ways).
+            let mut w = [0.0f32; 3];
+            let inside = (0..3).all(|k| {
+                let e = edges[k].eval(fx, fy);
+                w[k] = e * inv_k[k];
+                w[k] > 0.0 || (e == 0.0 && own[k])
+            });
+            if inside {
+                f(px as usize, py as usize, w);
+            }
+        }
+    }
 }
 
 impl Canvas {
@@ -131,7 +200,13 @@ impl Canvas {
         zoff: impl FnMut(f32, f32, f32) -> f32,
         mut shade: impl FnMut(f32, f32, f32) -> Option<Rgb>,
     ) {
-        self.raster(v, id, zoff, |a, b, c| shade(a, b, c).map(|c| (c, 1.0)), false);
+        self.raster(
+            v,
+            id,
+            zoff,
+            |a, b, c| shade(a, b, c).map(|c| (c, 1.0)),
+            false,
+        );
     }
 
     /// A see-through triangle: blended over the canvas with the opacity
@@ -148,6 +223,23 @@ impl Canvas {
         self.raster(v, NO_ID, |_, _, _| -bias, shade, true);
     }
 
+    /// Colours the pixels where `id`, drawn as `v` before, won the depth
+    /// test (`None`: left as it is). Depth and ids stay as they are.
+    pub fn paint(
+        &mut self,
+        v: [Sv; 3],
+        id: u32,
+        mut shade: impl FnMut(f32, f32, f32) -> Option<Rgb>,
+    ) {
+        pixels(self.w, self.h, v, |x, y, [w0, w1, w2]| {
+            if self.id[y * self.w + x] == id {
+                if let Some(c) = shade(w0, w1, w2) {
+                    self.put(x, y, c.map(to_u8));
+                }
+            }
+        });
+    }
+
     fn raster(
         &mut self,
         v: [Sv; 3],
@@ -157,79 +249,27 @@ impl Canvas {
         blend: bool,
     ) {
         let [a, b, c] = v;
-        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-        if !area.is_finite() || area.abs() < 1e-12 {
-            return;
-        }
-        let inv = 1.0 / area;
-        let minx = a.x.min(b.x).min(c.x).floor().max(0.0) as i64;
-        let maxx = (a.x.max(b.x).max(c.x).ceil() as i64).min(self.w as i64 - 1);
-        let miny = a.y.min(b.y).min(c.y).floor().max(0.0) as i64;
-        let maxy = (a.y.max(b.y).max(c.y).ceil() as i64).min(self.h as i64 - 1);
-        if minx > maxx || miny > maxy {
-            return;
-        }
-        // Edges opposite a, b, c. A pixel centre on an edge (value exactly
-        // 0) goes to the triangle on the edge's positive side only (`own`):
-        // the same as nudging the sample by (-0, +0) towards +y, so every
-        // pixel of a closed fan of triangles is drawn exactly once, and the
-        // ids do not depend on the drawing order.
-        let edges = [Edge::new(b, c), Edge::new(c, a), Edge::new(a, b)];
-        let sgn = area.signum();
-        let own = edges.map(|e| e.flip * sgn > 0.0);
-        let inv_k = edges.map(|e| e.flip * inv);
-        for py in miny..=maxy {
-            let fy = py as f32 + 0.5;
-            for px in minx..=maxx {
-                let fx = px as f32 + 0.5;
-                // Edge functions evaluated the same way (bit for bit) by
-                // both triangles sharing an edge, with opposite signs, so a
-                // pixel centre on a shared edge belongs to exactly one of
-                // them: no cracks for the background or a back face to
-                // show through (the old `1 - w0 - w1` rounded both ways).
-                let mut w = [0.0f32; 3];
-                let mut inside = true;
-                for k in 0..3 {
-                    let e = edges[k].eval(fx, fy);
-                    w[k] = e * inv_k[k];
-                    if !(w[k] > 0.0 || (e == 0.0 && own[k])) {
-                        inside = false;
-                        break;
-                    }
+        pixels(self.w, self.h, v, |px, py, [w0, w1, w2]| {
+            let z = w0 * a.z + w1 * b.z + w2 * c.z + zoff(w0, w1, w2);
+            let i = py * self.w + px;
+            let front = z > self.z[i];
+            let Some((col, a)) = front.then(|| shade(w0, w1, w2)).flatten() else {
+                return;
+            };
+            if blend {
+                let j = i * 3;
+                for (px, &c) in self.rgb[j..j + 3].iter_mut().zip(&col) {
+                    let dst = *px as f32 / 255.0;
+                    *px = to_u8(c * a + dst * (1.0 - a));
                 }
-                if !inside {
-                    continue;
-                }
-                let [w0, w1, w2] = w;
-                let z = w0 * a.z + w1 * b.z + w2 * c.z + zoff(w0, w1, w2);
-                let i = py as usize * self.w + px as usize;
-                if blend {
-                    if z > self.z[i] {
-                        let Some((col, a)) = shade(w0, w1, w2) else {
-                            continue;
-                        };
-                        let j = i * 3;
-                        for (px, &c) in self.rgb[j..j + 3].iter_mut().zip(&col) {
-                            let dst = *px as f32 / 255.0;
-                            *px = to_u8(c * a + dst * (1.0 - a));
-                        }
-                    }
-                } else if z > self.z[i] {
-                    let Some((col, _)) = shade(w0, w1, w2) else {
-                        continue;
-                    };
-                    self.z[i] = z;
-                    if let Some(slot) = self.id.get_mut(i) {
-                        *slot = id;
-                    }
-                    self.put(
-                        px as usize,
-                        py as usize,
-                        [to_u8(col[0]), to_u8(col[1]), to_u8(col[2])],
-                    );
-                }
+                return;
             }
-        }
+            self.z[i] = z;
+            if let Some(slot) = self.id.get_mut(i) {
+                *slot = id;
+            }
+            self.put(px, py, col.map(to_u8));
+        });
     }
 
     /// Draws a line, depth-tested with `bias` (lines in front of or on the
@@ -366,6 +406,189 @@ mod tests {
                 2.5,
                 1.5
             )
+        );
+    }
+
+    /// What a triangle of the random scenes does with its pixels.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Kind {
+        Solid,
+        /// Cut out in stripes.
+        Cut,
+        /// Pushed back by an amount that differs from pixel to pixel.
+        Offset,
+        Glass,
+    }
+
+    fn hole(w: [f32; 3]) -> bool {
+        (w[0] * 7.0) as i32 % 2 == 1
+    }
+
+    fn colour(id: usize, w: [f32; 3]) -> Rgb {
+        [
+            w[0],
+            w[1] * 0.5 + 0.1 * (id % 5) as f32,
+            (id * 37 % 101) as f32 / 100.0,
+        ]
+    }
+
+    fn offset(k: Kind, w: [f32; 3]) -> f32 {
+        if k == Kind::Offset {
+            0.25 - 0.5 * w[1]
+        } else {
+            0.0
+        }
+    }
+
+    /// The plain way: every pixel of the box tried, every hit coloured at
+    /// once.
+    fn plain(cv: &mut Canvas, v: [Sv; 3], id: usize, k: Kind) {
+        let [a, b, c] = v;
+        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if !area.is_finite() || area.abs() < 1e-12 {
+            return;
+        }
+        let ends = |f: fn(&Sv) -> f32, n: usize| {
+            let (lo, hi) = v
+                .iter()
+                .map(f)
+                .fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+            lo.floor().max(0.0) as i64..=(hi.ceil() as i64).min(n as i64 - 1)
+        };
+        for y in ends(|p| p.y, cv.h) {
+            for x in ends(|p| p.x, cv.w) {
+                let mut w = [0.0f32; 3];
+                let mut inside = true;
+                for (n, (p, q)) in [(b, c), (c, a), (a, b)].into_iter().enumerate() {
+                    let e = Edge::new(p, q);
+                    let at = e.eval(x as f32 + 0.5, y as f32 + 0.5);
+                    w[n] = at * (e.flip * (1.0 / area));
+                    inside &= w[n] > 0.0 || (at == 0.0 && e.flip * area.signum() > 0.0);
+                }
+                let i = y as usize * cv.w + x as usize;
+                let z = w[0] * a.z + w[1] * b.z + w[2] * c.z + offset(k, w);
+                if !inside
+                    || (k == Kind::Cut && hole(w))
+                    || z.partial_cmp(&cv.z[i]) != Some(std::cmp::Ordering::Greater)
+                {
+                    continue;
+                }
+                let col = colour(id, w);
+                let mut px = col.map(to_u8);
+                if k == Kind::Glass {
+                    for (n, p) in px.iter_mut().enumerate() {
+                        *p = to_u8(col[n] * 0.4 + cv.rgb[i * 3 + n] as f32 / 255.0 * (1.0 - 0.4));
+                    }
+                } else {
+                    (cv.z[i], cv.id[i]) = (z, id as u32);
+                }
+                cv.put(x as usize, y as usize, px);
+            }
+        }
+    }
+
+    #[test]
+    fn colouring_only_what_is_seen_changes_nothing() {
+        const N: usize = 48;
+        let mut seed = 7u32;
+        let mut rnd = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % n
+        };
+        let (mut ties, mut holes, mut hidden) = (0, 0, 0);
+        for scene in 0..3000 {
+            // Points on pixel centres and corners (edges and pixels that
+            // coincide), anywhere, or far off the canvas; few depths, so
+            // that many faces lie in one plane.
+            let grid = scene % 3;
+            let mut tris: Vec<([Sv; 3], Kind)> = Vec::new();
+            for _ in 0..1 + rnd(12) {
+                let mut p = |_| {
+                    let mut at = || match grid {
+                        0 => rnd(2 * N as u32 + 9) as f32 * 0.5 - 2.0,
+                        1 => rnd(1 << 20) as f32 / (1 << 20) as f32 * 60.0 - 6.0,
+                        _ => rnd(1 << 20) as f32 / 97.0 - 5000.0,
+                    };
+                    let (x, y) = (at(), at());
+                    Sv {
+                        x,
+                        y,
+                        z: rnd(3) as f32,
+                    }
+                };
+                let mut v = [p(0), p(1), p(2)];
+                let old = tris.get(rnd(8) as usize).map(|t| t.0);
+                match (rnd(6), old) {
+                    // The same triangle again, turned round or not.
+                    (0, Some(o)) => v = o,
+                    (1, Some(o)) => v = [o[1], o[0], o[2]],
+                    // Another on one of its edges.
+                    (2, Some(o)) => (v[0], v[1]) = (o[1], o[0]),
+                    // A sliver.
+                    (3, _) => {
+                        v[2] = Sv {
+                            x: v[1].x + 0.01,
+                            ..v[1]
+                        }
+                    }
+                    // Flat to the screen.
+                    (4, _) => v.iter_mut().for_each(|p| p.z = 1.0),
+                    _ => {}
+                }
+                tris.push((
+                    v,
+                    [
+                        Kind::Solid,
+                        Kind::Solid,
+                        Kind::Cut,
+                        Kind::Offset,
+                        Kind::Glass,
+                    ][rnd(5) as usize],
+                ));
+            }
+            // Glass comes last, as in a picture.
+            tris.sort_by_key(|t| t.1 == Kind::Glass);
+            let new = || Canvas::new(N, N, [9, 9, 9]).with_ids();
+            let (mut want, mut got) = (new(), new());
+            for (id, &(v, k)) in tris.iter().enumerate() {
+                plain(&mut want, v, id, k);
+            }
+            let solid = tris.iter().enumerate().filter(|t| t.1 .1 != Kind::Glass);
+            for (id, &(v, k)) in solid.clone() {
+                let zoff = |a, b, c| offset(k, [a, b, c]);
+                if k == Kind::Cut {
+                    got.triangle_cut(v, id as u32, zoff, |a, b, c| {
+                        (!hole([a, b, c])).then_some([0.0; 3])
+                    });
+                } else {
+                    got.triangle_zoff(v, id as u32, zoff, |_, _, _| [0.0; 3]);
+                }
+            }
+            for (id, &(v, _)) in solid {
+                got.paint(v, id as u32, |a, b, c| Some(colour(id, [a, b, c])));
+                hidden += usize::from(!got.id.contains(&(id as u32)));
+            }
+            for (id, &(v, _)) in tris.iter().enumerate().filter(|t| t.1 .1 == Kind::Glass) {
+                got.triangle_blend(v, 0.0, |a, b, c| Some((colour(id, [a, b, c]), 0.4)));
+            }
+            assert_eq!(want.id, got.id, "scene {scene}: {tris:?}");
+            assert_eq!(want.rgb, got.rgb, "scene {scene}: {tris:?}");
+            let bits = |c: &Canvas| c.z.iter().map(|z| z.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&want), bits(&got), "scene {scene}: {tris:?}");
+            let same = |a: &[Sv; 3], b: &[Sv; 3]| {
+                a.iter()
+                    .zip(b)
+                    .all(|(p, q)| (p.x, p.y, p.z) == (q.x, q.y, q.z))
+            };
+            ties += (1..tris.len())
+                .filter(|&i| tris[..i].iter().any(|t| same(&t.0, &tris[i].0)))
+                .count();
+            holes += tris.iter().filter(|t| t.1 == Kind::Cut).count();
+        }
+        // The scenes hold what they are for.
+        assert!(
+            ties > 100 && holes > 1000 && hidden > 100,
+            "{ties} {holes} {hidden}"
         );
     }
 

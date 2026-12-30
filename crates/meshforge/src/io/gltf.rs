@@ -41,7 +41,7 @@ use crate::math::{
     mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize,
     Mat4, Point3, MAT4_IDENTITY,
 };
-use crate::mesh::{flatten::flatten, BuildError, Mesh};
+use crate::mesh::{flatten::flatten, triangles::Rule, BuildError, Mesh};
 use crate::scene::{Object, Scene};
 use crate::skin::{Influence, Skeleton, SkinWeights, MAX_INFLUENCES};
 use serde_json::{json, Map, Value};
@@ -504,6 +504,16 @@ pub fn export_glb_with_stats(
     scene: &Scene,
     opts: &ExportOptions,
 ) -> Result<(Vec<u8>, ExportStats), GltfError> {
+    let _rule = Rule::Today.enter();
+    write_glb(scene, opts)
+}
+
+/// [`export_glb_with_stats`] with triangles by this thread's [`Rule`]: for
+/// commands.
+pub(crate) fn write_glb(
+    scene: &Scene,
+    opts: &ExportOptions,
+) -> Result<(Vec<u8>, ExportStats), GltfError> {
     let (mut doc, bin, stats) = build_document(scene, opts)?;
     doc["buffers"] = json!([{ "byteLength": bin.len() }]);
     let mut js = serde_json::to_vec(&doc).map_err(|e| GltfError::Json(e.to_string()))?;
@@ -532,6 +542,7 @@ pub fn export_glb_with_stats(
 
 /// Exports a scene as `.gltf` JSON with the buffer embedded as a base64 data URI.
 pub fn export_gltf_embedded(scene: &Scene) -> Result<String, GltfError> {
+    let _rule = Rule::Today.enter();
     let (mut doc, bin, _) = build_document(scene, &ExportOptions::default())?;
     if !bin.is_empty() {
         doc["buffers"] = json!([{

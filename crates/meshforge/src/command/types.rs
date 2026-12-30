@@ -3904,6 +3904,47 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_threshold_deg: Option<f32>,
     },
+    /// Rebuilds the object as an even grid of quads over the same volume,
+    /// closed and manifold (Blender's Voxel Remesh). Every id changes; UVs
+    /// go, vertex colours, weights, shape keys and materials carry over.
+    Remesh {
+        /// Object name.
+        object: String,
+        /// Voxel edge length (> 0), about the new quads' edge length.
+        voxel_size: f32,
+        /// Simplify flat areas into triangles, 0..=1 voxels of error (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adaptivity: Option<f32>,
+        /// Move the new vertices onto the old surface (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<bool>,
+    },
+    /// Creates a mesh of square tubes around a skeleton of points and edges
+    /// with clean joints (Blender's Skin modifier), optionally with a
+    /// matching skeleton.
+    SkinMesh {
+        /// New object's name (default `skin`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Skeleton points.
+        points: Vec<[f32; 3]>,
+        /// Edges, each two point indices (default: a chain in order).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Half the tube's width (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// One radius per point, instead of `radius`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radii: Option<Vec<f32>>,
+        /// Cut the tubes into about square faces (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        even: Option<bool>,
+        /// Also create this skeleton, a joint per point (`point_<i>`), and
+        /// weight the mesh to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+    },
     /// Sweeps faces around an axis in steps (Blender's Spin).
     Spin {
         /// Object name.
@@ -4941,7 +4982,8 @@ pub struct FloatingInfo {
     /// object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below: Option<String>,
-    /// Objects it touches too thinly for `require.min_support`.
+    /// Objects it touches too thinly for `require.min_support`: the first 100,
+    /// then `and N more` if there are more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weak: Vec<String>,
     /// The base of the floating group it belongs to, when not itself.
@@ -5584,6 +5626,8 @@ pub const ALL_OPS: &[&str] = &[
     "tris_to_quads",
     "symmetrize",
     "convex_hull",
+    "remesh",
+    "skin_mesh",
     "spin",
     "screw",
     "parent",
@@ -5770,6 +5814,8 @@ impl Command {
             Command::TrisToQuads { .. } => "tris_to_quads",
             Command::Symmetrize { .. } => "symmetrize",
             Command::ConvexHull { .. } => "convex_hull",
+            Command::Remesh { .. } => "remesh",
+            Command::SkinMesh { .. } => "skin_mesh",
             Command::Spin { .. } => "spin",
             Command::Screw { .. } => "screw",
             Command::Parent { .. } => "parent",
@@ -8554,8 +8600,12 @@ pub enum CommandError {
         op: String,
         /// What failed.
         reason: String,
-        /// One entry per failing object.
+        /// One entry per failing object or pair, at most 100: with more
+        /// floating objects, those with a fix first.
         failures: Vec<CheckFailure>,
+        /// How many there are, if `failures` does not list them all.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failures_total: Option<usize>,
         /// What to do.
         hint: String,
     },
@@ -8868,6 +8918,7 @@ impl fmt::Display for CommandError {
                 op,
                 reason,
                 failures,
+                failures_total,
                 ..
             } => {
                 write!(f, "{op} failed: {reason}")?;
@@ -8875,8 +8926,9 @@ impl fmt::Display for CommandError {
                 if !lines.is_empty() {
                     write!(f, ": {}", lines.join("; "))?;
                 }
-                if failures.len() > 8 {
-                    write!(f, "; and {} more", failures.len() - 8)?;
+                let all = failures_total.unwrap_or(failures.len());
+                if all > 8 {
+                    write!(f, "; and {} more", all - 8)?;
                 }
                 Ok(())
             }

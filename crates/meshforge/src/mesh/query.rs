@@ -1,5 +1,6 @@
 //! Read-only queries: normals, bounds, topology statistics, triangulation.
 
+use super::triangles::{plane_axes, settle_quad, turn, Rule, THIN};
 use super::{Mesh, DEAD, NONE};
 use crate::handles::{FaceId, HalfEdgeId};
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Aabb, Point3, Vec3};
@@ -210,7 +211,13 @@ impl Mesh {
     ///
     /// Triangles are passed through, quads are split along the diagonal that
     /// keeps both halves facing the face normal (shorter one if both do),
-    /// larger polygons are ear-clipped in their best-fit plane.
+    /// larger polygons are ear-clipped in their best-fit plane. A flat face
+    /// whose outline does not cross or touch itself gets no reversed
+    /// triangle, also when corners lie in line (exact signs decide). Seen in
+    /// that plane, one can be left in a quad that is bent, or bent by the
+    /// rounding of its corners very far from the origin (it is judged along
+    /// its normal), and in a polygon that is so hard to split that it takes
+    /// more than 16 looks at a corner per pair of its corners.
     #[inline]
     pub fn triangulate(&self) -> Vec<[HalfEdgeId; 3]> {
         self.triangulate_at(&self.pos)
@@ -339,6 +346,61 @@ impl Mesh {
             .collect()
     }
 
+    /// A warning if there are faces that no triangles cover without one lying
+    /// reversed over the others, by more than rounding makes: seen from the
+    /// front their outline crosses itself.
+    #[cfg(feature = "command")]
+    pub fn crossed_outlines(&self) -> Option<String> {
+        let (mut tris, mut scratch, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut bad, mut first) = (0, 0);
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        for f in self.faces() {
+            tris.clear();
+            self.triangulate_face_into_at(f, &self.pos, &mut tris, &mut scratch);
+            if tris.len() < 2 {
+                continue;
+            }
+            let at = |h: HalfEdgeId| self.pos[self.he[h.index()].from as usize];
+            let (mut n, mut most, mut sum) = ([0.0; 3], [0.0; 3], 0.0);
+            parts.clear();
+            for t in &tris {
+                let [a, b, c] = t.map(at);
+                let d = |p: Point3, k: usize| p[k] as f64 - a[k] as f64;
+                let x: [f64; 3] = std::array::from_fn(|k| {
+                    let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+                    d(b, u) * d(c, v) - d(b, v) * d(c, u)
+                });
+                n = [n[0] + x[0], n[1] + x[1], n[2] + x[2]];
+                sum += dot(x, x).sqrt();
+                if dot(x, x) > dot(most, most) {
+                    most = x;
+                }
+                parts.push(x);
+            }
+            // If they cancel out, as in a bow tie: seen along the largest.
+            let mut along = self.face_newell(f);
+            if dot(n, n).sqrt() < 1e-4 * sum {
+                n = most;
+                along = n.map(|x| x as f32);
+            }
+            let (u, v, sign) = plane_axes(along);
+            // By more than rounding makes, and (long thin faces) really.
+            let folds = |(t, x): (&[HalfEdgeId; 3], &[f64; 3])| {
+                let [a, b, c] = t.map(|h| [at(h)[u], at(h)[v] * sign]);
+                dot(*x, n) < -1e-4 * dot(n, n) && turn(a, b, c) < 0.0
+            };
+            if tris.iter().zip(&parts).any(folds) {
+                if bad == 0 {
+                    first = f.raw();
+                }
+                bad += 1;
+            }
+        }
+        (bad > 0).then(|| {
+            format!("{bad} faces have an outline that crosses itself, or are bent so far that they fold (the first: {first}): they cannot be split into triangles without overlap, and booleans may leave holes there")
+        })
+    }
+
     /// The triangles of face `f` as [`triangulate`](Self::triangulate)
     /// gives them, appended to `out` (the STL writer for meshes).
     pub(crate) fn triangulate_face_into(
@@ -398,14 +460,18 @@ impl Mesh {
         if self.he[h3 as usize].next == h0 {
             let (p0, p1, p2, p3) = (p(h0), p(h1), p(h2), p(h3));
             let n = self.face_newell_at(pos, f);
-            let ok = |a: Point3, b: Point3, c: Point3| dot(cross(sub(b, a), sub(c, a)), n) > 0.0;
-            let a_ok = ok(p0, p1, p2) && ok(p0, p2, p3);
-            let b_ok = ok(p1, p2, p3) && ok(p1, p3, p0);
-            let use_a = match (a_ok, b_ok) {
+            let along = |a: Point3, b: Point3, c: Point3| dot(cross(sub(b, a), sub(c, a)), n);
+            // The smaller half of each cut.
+            let a_low = along(p0, p1, p2).min(along(p0, p2, p3));
+            let b_low = along(p1, p2, p3).min(along(p1, p3, p0));
+            let mut use_a = match (a_low > 0.0, b_low > 0.0) {
                 (true, false) => true,
                 (false, true) => false,
                 _ => length(sub(p2, p0)) <= length(sub(p3, p1)),
             };
+            if (if use_a { a_low } else { b_low }) <= THIN * dot(n, n) {
+                use_a = settle_quad([p0, p1, p2, p3], n, use_a);
+            }
             if use_a {
                 out.push([id(h0), id(h1), id(h2)]);
                 out.push([id(h0), id(h2), id(h3)]);
@@ -419,19 +485,8 @@ impl Mesh {
         scratch.clear();
         scratch.extend(self.face_halfedges(f).map(|h| h.0));
         let n = self.face_newell_at(pos, f);
-        let ax = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
-            0
-        } else if n[1].abs() >= n[2].abs() {
-            1
-        } else {
-            2
-        };
-        let (u, v) = match ax {
-            0 => (1, 2),
-            1 => (2, 0),
-            _ => (0, 1),
-        };
-        let sign = if n[ax] < 0.0 { -1.0 } else { 1.0 };
+        let (u, v, sign) = plane_axes(n);
+        let start = out.len();
         let p2 = |h: u32| {
             let q = p(h);
             [q[u], q[v] * sign]
@@ -452,11 +507,10 @@ impl Mesh {
             for i in 1..m - 1 {
                 out.push([id(scratch[0]), id(scratch[i]), id(scratch[i + 1])]);
             }
-            return true;
         }
         let mut i = 0usize;
         let mut misses = 0usize;
-        while scratch.len() > 3 {
+        while !convex && scratch.len() > 3 {
             let m = scratch.len();
             let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
             let (a, b, c) = (p2(scratch[ia]), p2(scratch[ib]), p2(scratch[ic]));
@@ -492,8 +546,65 @@ impl Mesh {
                 misses += 1;
             }
         }
-        out.push([id(scratch[0]), id(scratch[1]), id(scratch[2])]);
-        true
+        if !convex {
+            out.push([id(scratch[0]), id(scratch[1]), id(scratch[2])]);
+        }
+        self.reverse_none(f, &mut out[start..], pos, (u, v, sign), &mut spend)
+    }
+
+    /// Splits face `f` again if one of its triangles `out` is reversed, seen
+    /// along `axes` ([`plane_axes`]). False once `spend` is.
+    #[inline(never)]
+    fn reverse_none(
+        &self,
+        f: FaceId,
+        out: &mut [[HalfEdgeId; 3]],
+        pos: &[Point3],
+        (u, v, sign): (usize, usize, f32),
+        spend: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
+        let at = |h: HalfEdgeId| {
+            let q = pos[self.he[h.index()].from as usize];
+            [q[u], q[v] * sign]
+        };
+        let reversed = |t: &[HalfEdgeId; 3]| turn(at(t[0]), at(t[1]), at(t[2])) < 0.0;
+        !out.iter().any(reversed) || self.split_again(f, out, &at, spend)
+    }
+
+    /// Replaces the triangles of face `f`, one of which is reversed, by some
+    /// that all have an area and are not: not by the old [`Rule`], nor if
+    /// there are none (the outline crosses itself). False once `spend`, told
+    /// how many vertices were looked at since the last call, is.
+    #[cold]
+    #[inline(never)]
+    fn split_again(
+        &self,
+        f: FaceId,
+        out: &mut [[HalfEdgeId; 3]],
+        at: &dyn Fn(HalfEdgeId) -> [f32; 2],
+        spend: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
+        if Rule::keeps_reversed() {
+            return true;
+        }
+        let corners: Vec<HalfEdgeId> = self.face_halfedges(f).collect();
+        let p: Vec<[f32; 2]> = corners.iter().map(|&h| at(h)).collect();
+        let mut tris = Vec::with_capacity(p.len() - 2);
+        let (mut told, mut paid) = (0, true);
+        let most = 16 * (p.len() * p.len()) as u64;
+        let mut go = |steps: u64| {
+            paid = paid && spend((steps - told) as usize);
+            told = steps;
+            paid && steps < most
+        };
+        let (steps, done) = crate::ops::triangulate::clip(&p, Some(&mut go), &mut tris);
+        paid = paid && spend((steps - told) as usize);
+        if done {
+            for (o, t) in out.iter_mut().zip(tris) {
+                *o = t.map(|i| corners[i as usize]);
+            }
+        }
+        paid
     }
 }
 

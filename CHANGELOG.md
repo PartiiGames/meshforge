@@ -31,6 +31,37 @@ For game code written against rc.1, the short upgrade guide is
   it was. Rust: `Command` has the two new variants, so a `match` that names
   them all needs them. Fuzz target `knife`; new determinism pin
   `edit/knife`, every existing pin is unchanged.
+- **Voxel remesh** (`remesh`, op and modifier; library
+  `ops::voxel_remesh`): any mesh rebuilt as an even grid of quads over the
+  same volume, closed and manifold. Overlapping parts become their union,
+  holes are closed (with a warning), a flat sheet is refused. Vertex
+  colours, weights, shape keys, materials and tags carry over
+  (approximately without `project`), UVs do not.
+  Optional projection onto the old surface and adaptive simplification.
+  Against Blender 5.0.1: with projection it lies further from the input than
+  Blender's (largest distance 0.782 against 0.742% of the size) and has 3%
+  fewer faces; on fine grids over noise it has more faces (7% at 700,000).
+- **`skin_mesh`** and the `skin` modifier (`ops::skin_mesh`): square tubes
+  with closed joints around a skeleton of points and edges, one radius per
+  point; the op can also make the skeleton and the weights. X/Y radii and
+  branch smoothing are not supported. Joints are built by other rules than
+  Blender's, so face counts differ (10% fewer on the benchmark's creature).
+- **`decimate` modifier**: edge collapse as a live stage of the stack.
+  Stacks with a `remesh`, `decimate` or `skin` stage keep every stage
+  within `max_faces`, as stacks with a boolean do. Its result lies further from the
+  input than Blender's (1.158 against 0.970% at a tenth of the faces).
+  Such stacks count by their real faces in the session total; a command
+  (undo, redo and restore too) that makes them grow past `max_total_faces`
+  is refused, and so is taking off the last such stage when it alone kept
+  the rest of the stack below `max_faces`.
+- Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
+  (Linux x86-64) and 0.1 MB to the full wasm.
+- New determinism pin `modifiers/remesh`; every existing pin is unchanged.
+- Library: `Session::share_pictures` and `command::Pictures`. Sessions that
+  share one paint a texture of `asset`, `vehicle` or a `preset` of
+  `generate_texture` once between them, with the same results. It holds up to
+  16 MB until it is dropped; triplanar bakes and textures from a `recipe` of
+  your own are not shared.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
   copy location / rotation / scale / transforms, limit location / rotation
@@ -64,10 +95,8 @@ For game code written against rc.1, the short upgrade guide is
   Rust: `ModifierKind` has a new variant `CurveDeform`, `Operand` a new
   variant `Curve`, `Command` the three commands, and `Command::CreateText`
   the two fields: a `match` or literal that names them all needs them.
-  Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
-  x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
-  of the release check went to 19,400,000 and 7,400,000 bytes, with the new
-  props below.
+  Constraints and curves add about 0.8 MB to the program (Linux x86-64) and
+  0.4 MB to the full wasm.
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
   field `animal`, so a literal that names every field needs it.
@@ -78,10 +107,49 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- **Self-collision has a limit on memory.** `cloth_simulate` with
+  `self_collision` (and `ClothSim`) ends with an error that says so once parts
+  of the cloth lie in each other: more than 256 pairs of a vertex and a near
+  triangle for each free vertex (at least 16,777,216, at most 67,108,864 in
+  all). Until now it took memory until the system stopped it. Two layers have
+  about 50 a vertex, however fine the cloth is (more in the fine parts of a
+  very uneven mesh); no pair is left out to stay below the limit. It can take many seconds to get there. Session files that
+  0.7.1 and older saved have no such limit (`Session::set_replay_070`).
+- **`check_contacts` lists at most 100 failures.** With `require`, a scene
+  of many objects in each other got a reply that grew with the square of their
+  number (71 MB for 1,000). `failures` now holds 100 at most; if there are
+  more, those with a `fix` come first, `failures_total` says how many there are
+  and the hint says that the list is cut. Up to 100, the reply is what it was. The same holds for
+  its warnings about open objects and for `weak`, and the memory it needs grows
+  with the objects, not with their pairs; the time still grows with the pairs. Rust: `CommandError::CheckFailed` has
+  the new field `failures_total`.
+- The full browser build starts faster and takes less memory: from the file to
+  the result of a first small job 26.7 instead of 36.5 ms, and the process at
+  94 instead of 174 MB after a small and a medium job (Node 24, medians of 15
+  rounds, old and new in turn on one VM). Repeated jobs take the same time.
+  The download is 0.4% larger with brotli (1,802,042 to 1,809,424 bytes) and
+  0.3% smaller with gzip (2,444,664 to 2,438,254); the unpacked file goes from
+  7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
+  x86-64) and as fast as before. Results, replies and error texts are the same.
+- The limits of the release check are now 7,400,000 bytes for the full wasm
+  and 19,400,000 for the program, and there is a new one: no function of the
+  full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
+  largest was 466,155, now 78,954).
+- `scripts/build-wasm.sh` and `scripts/npm-package.sh` no longer run `wasm-opt`
+  when they find it: the result depended on the machine. The releases since
+  0.5.0 were made without it.
+- The wasm files no longer hold paths of the machine that built them: panic
+  messages name a dependency's file as `/cargo/registry/...`.
+- `meshforge make` paints the textures of a ready-made kind, a car or a
+  `preset` of `generate_texture` once for a model, its far version and the
+  fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).
+  The files are the same.
+- The preview and the picture of `make` are drawn faster: a pixel is shaded
+  once, for the face that is seen there, and only pixels inside a triangle's
+  rows are looked at. The pictures are the same to the byte.
 - **A smaller program**: the command reference that `meshforge ops` prints from
   is packed inside it and unpacked only when it is asked for: 217,296 bytes
-  less (Linux x86-64). The limit of the release check is now 19,200,000. What
-  `ops` prints is unchanged.
+  less (Linux x86-64). What `ops` prints is unchanged.
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
   cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
   with their own proportions; all three have a new coat with clean borders.
@@ -149,6 +217,77 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `query` with `validate` (`ops::self_intersections`) counts crossing faces
+  without a list of all pairs once that would have over 8 million entries (1
+  million in the 32-bit wasm builds; a pair of faces can have several) or there
+  is no memory for it: its memory then follows the mesh. Up to there it is as
+  fast as before; just above it takes up to 2.5 times as long, and 1.3 times
+  for 2,000 cubes in each other (4.8 to 6.1 s, with 115 instead of 264 MB). The
+  numbers and examples are the same.
+- **Commands end with a reply when memory runs out or they panic.** Refused memory (on Unix:
+  `ulimit -v`, a container that says no) and aborts ended `apply` and the others
+  with an empty stdout, and a panic with exit 101. Now it is the usual JSON
+  error, exit 1, with a hint that says what may have been written; with
+  `--session` it has `session_saved`, and after `false` the session file is as
+  it was. (`make --agent` had this already.) One case is left: where the limit
+  leaves the main thread's stack no room to grow, the system ends the process
+  with SIGSEGV and there is no reply.
+- `make` no longer says "meshforge has a bug" where the system gives it no
+  threads: the error is `too_much_work` and says what to allow.
+- Library and browser runtime: after a refused command on an object that a
+  checkpoint holds, a `restore` of that checkpoint made an undo step although
+  nothing had changed. A session replayed from its accepted commands lacked
+  that step, so a later `undo` could leave another scene there. The program
+  and its session files were not affected: a call stops at a refused command.
+- A boolean modifier added again after its operand had changed was measured
+  against the limits by the operand as it was when the modifier was removed.
+  It could be refused although it fits, or accepted although it takes the
+  session past `max_total_faces`. Sessions of 0.7.x still open as they were.
+  A program that replays a list of commands it kept from 0.7.1 itself can
+  meet the new refusal: turn on `set_replay_070` (feature `replay-060`) for
+  them.
+- `hair_fur` failed with an internal error on an object whose UVs agree at a
+  corner but differ along the edges beside it, as on a plain cube: such a
+  vertex now gets one copy per group of faces in each shell layer
+  (`hair_cards::fur::shells`). Fur that worked before is the same.
+- `hair::HairCards::to_mesh` and `to_scene`: where a card's winding turns
+  between two rows, the mesh has copies of the vertices there, and those had
+  no UVs, normals or weights. They now carry the vertex's own.
+- `animal`: should the skin ever have a vertex that the builder must copy, the
+  copy now keeps its place instead of jumping to the origin. No animal known
+  has one, and all of them are the same to the bit.
+- `look_frames_glb`: corners at a vertex that the builder has to copy, as on
+  a closed pillow of two quads, had the UV (0, 0). They keep their own.
+- **A face with corners in line could get a reversed triangle** (an L-shaped
+  floor plan, a quad with a corner on one of its sides): a diagonal passed
+  through a corner and rounding hid it. It showed as a flipped or doubled
+  piece, and `boolean` left holes without a word. A flat face whose
+  outline does not cross or touch itself is now split without one, in what is
+  drawn and exported, by every command that works on triangles and by
+  `triangulate`; faces that were split right are split the same. Exceptions:
+  quads that are bent, or that lie so far from the origin that rounding bends
+  them, `beauty` on bent faces, polygons that take more work to split than the limit
+  allows, and quads that `triangulate` cuts by a `fixed` or a `shortest` or
+  `longest` diagonal as told.
+  Session files that 0.7.1 and older saved open with the meshes they held
+  (`Session::set_replay_070`). Only the evaluated and exported model can differ
+  from 0.7.1, and only where such a face is still there or is read by a modifier
+  that is still on an object: it is split by the new rule.
+- `boolean` warns if its result has holes. It can still leave some where it cuts
+  a side of a flat face that has a corner between two others on it (a bar with a
+  point halfway along an edge). `query` (`validate`) and
+  `meshforge check` (not of glTF, which has triangles) warn of faces whose outline crosses itself.
+- Turning faces so that a seam or a sharp edge ends up on two pairs of faces
+  (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
+  mark. Up to 0.7.1 at most one did, and joining them again could lose it. So
+  seams, normals and unwraps after such a step can differ in a script that you
+  run again; session files that 0.7.1 and older saved open as they were
+  (`Session::set_replay_070`).
+- `meshforge make` of a dog, cat or fox takes 1.12 to 1.27 times as long as in
+  0.7.1, not 1.46 to 1.58 times (medians of five runs, Linux x86-64, 4 cores),
+  and 1.03 to 1.06 times with `"version":1`, the animals of 0.7.0. Part of it:
+  the distance function no longer tests for bent ears in its innermost loop.
+  Every animal is the same to the bit.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a

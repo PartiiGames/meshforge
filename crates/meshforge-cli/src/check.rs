@@ -1138,13 +1138,22 @@ pub fn finish(j: Value) -> (Out, u8) {
 /// `meshforge check FILE`.
 pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
     let name = load::stem(path);
+    // Before the export, which splits the faces.
+    let mut crossed = Vec::new();
+    let mut export = |s: &mut Session| {
+        for o in s.objects() {
+            let w = o.mesh.crossed_outlines();
+            crossed.extend(w.map(|w| json!(format!("{}: {w}", o.name))));
+        }
+        run::export_glb(s)
+    };
     let (glb, disk) = if path.to_ascii_lowercase().ends_with(".mfs") {
         if !std::path::Path::new(path).exists() {
             return Err(CliError::io(format!("session '{path}' does not exist"))
                 .hint("create it with 'meshforge apply --session FILE.mfs -e <command>'"));
         }
         let mut s = crate::session_file::SessionFile::open(path)?.1;
-        let glb = run::export_glb(&mut s)?.0;
+        let glb = export(&mut s)?.0;
         let n = glb.len() as u64;
         (glb, n)
     } else {
@@ -1164,13 +1173,16 @@ pub fn check(path: &str, budget: &Budget) -> CliResult<(Out, u8)> {
                 let mut s = Session::new();
                 load::load_into(&mut s, &f, &name)?;
                 let n = f.bytes.len() as u64;
-                (run::export_glb(&mut s)?.0, n)
+                (export(&mut s)?.0, n)
             }
         }
     };
     let Examined {
         mut reply, repairs, ..
     } = examine(&glb, disk, &name, budget, None)?;
+    if let Some(all) = reply["warnings"].as_array_mut() {
+        all.append(&mut crossed);
+    }
     // Runs a fix on the file as `apply --in` would, and checks the result.
     let after = |fix: &[Value]| -> Option<Value> {
         let file = ModelFile {

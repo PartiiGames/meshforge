@@ -12,6 +12,7 @@ use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
 use crate::handles::{FaceId, HalfEdgeId};
 use crate::hash::FxHashMap;
 use crate::math::{dot, length, normalize, Point3, Vec3};
+use crate::mesh::triangles::Rule;
 use crate::mesh::{Mesh, DEAD, NONE};
 use crate::weights::bvh::Bvh;
 
@@ -529,6 +530,15 @@ fn weld(pts: &[P2], thr: f64) -> Vec<u32> {
     to
 }
 
+/// [`collect`] for what splits polygons: by this thread's [`Rule`].
+fn by_rule<T: Send, F: Fn(usize) -> T + Sync + Send>(n: usize, f: F) -> Vec<T> {
+    let rule = Rule::here();
+    collect(n, |k| {
+        let _rule = rule.enter();
+        f(k)
+    })
+}
+
 /// The bits the outline cuts in every face.
 pub(super) fn cuts(
     mesh: &Mesh,
@@ -538,7 +548,7 @@ pub(super) fn cuts(
     thr: f64,
 ) -> Result<Vec<Cut>, KnifeError> {
     let work = SharedWork::default();
-    let per_face: Vec<Option<Cut>> = collect(mesh.f_he.len(), |f| {
+    let per_face: Vec<Option<Cut>> = by_rule(mesh.f_he.len(), |f| {
         // (Over the limit nothing is kept.)
         (mesh.f_he[f] != DEAD)
             .then(|| face_bits(mesh, view, line, hidden, thr, f as u32, &work))
@@ -935,7 +945,7 @@ pub(super) fn inside_faces(
     front: bool,
     thr: f64,
 ) -> Vec<Option<bool>> {
-    collect(mesh.f_he.len(), |f| {
+    by_rule(mesh.f_he.len(), |f| {
         let id = FaceId(f as u32);
         if mesh.f_he[f] == DEAD || front && !view.front(mesh.face_newell(id)) {
             return None;
@@ -954,7 +964,7 @@ pub(super) fn in_sight(
     faces: &[FaceId],
     thr: f64,
 ) -> Vec<FaceId> {
-    let see = collect(faces.len(), |k| {
+    let see = by_rule(faces.len(), |k| {
         view.front(mesh.face_newell(faces[k]))
             && !hidden.hides(spot(mesh, view, line, faces[k], thr))
     });

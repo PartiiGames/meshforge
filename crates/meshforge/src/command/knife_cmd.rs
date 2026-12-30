@@ -62,6 +62,7 @@ fn knife_error(op: &str, e: KnifeError, remedy: Option<&str>) -> CommandError {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn knife_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

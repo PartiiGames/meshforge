@@ -143,6 +143,7 @@ fn mesh_of(o: &VehicleObject, materials: &[i32; 4]) -> Mesh {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn vehicle_cmd(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -296,18 +297,21 @@ impl Session {
             let (palette, index) = crate::texture::quantize(px, colors);
             encode_indexed(side, side, &palette, &index).map_err(|e| flat(&e.0))
         };
-        let atlas = ops::vehicle_atlas(p).map_err(|e| flat(&e.reason))?;
-        let made = [
-            ("vehicle", ops::VEHICLE_ATLAS, png(ops::VEHICLE_ATLAS, &atlas, 128)?),
-            (
-                "vehicle_metal",
-                ops::VEHICLE_METAL,
-                png(ops::VEHICLE_METAL, &ops::vehicle_metal(), 4)?,
-            ),
-        ];
+        let paint = || -> Result<super::Painted, String> {
+            let atlas = ops::vehicle_atlas(p).map_err(|e| flat(&e.reason))?;
+            let atlas = png(ops::VEHICLE_ATLAS, &atlas, 128)?;
+            let metal = png(ops::VEHICLE_METAL, &ops::vehicle_metal(), 4)?;
+            Ok(vec![
+                ("vehicle", ops::VEHICLE_ATLAS, ops::VEHICLE_ATLAS, atlas.into()),
+                ("vehicle_metal", ops::VEHICLE_METAL, ops::VEHICLE_METAL, metal.into()),
+            ])
+        };
+        // The version for far away wears the same pictures.
+        let near = VehicleParams { far: false, ..p.clone() };
+        let made = self.painted(|| format!("vehicle {near:?}"), paint)?;
         let mut names = Vec::new();
         let mut added: Vec<SessionImage> = Vec::new();
-        for (base, side, png) in made {
+        for (base, side, _, png) in made {
             let same = |i: &&SessionImage| {
                 i.image.data.as_ref().is_some_and(|d| d[..] == png[..])
                     && (i.name == base || i.name.starts_with(&format!("{base}.")))
@@ -327,7 +331,7 @@ impl Session {
                 image: gltf::Image {
                     name,
                     mime_type: "image/png".into(),
-                    data: Some(png.into()),
+                    data: Some(png),
                     uri: None,
                 },
                 width: side,

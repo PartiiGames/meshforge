@@ -51,6 +51,41 @@ pub(crate) fn collect<T: Send, F: Fn(usize) -> T + Sync + Send>(n: usize, f: F) 
     }
 }
 
+/// `(f(), g())`, concurrently with the `rayon` feature. Both split polygons
+/// by this thread's rule ([`Rule`](crate::mesh::triangles::Rule)).
+#[cfg(any(
+    feature = "boolean",
+    all(
+        feature = "modifiers",
+        any(
+            feature = "cloth",
+            feature = "weights",
+            feature = "command",
+            feature = "decimate"
+        )
+    )
+))]
+pub(crate) fn join<A: Send, B: Send>(f: impl FnOnce() -> A + Send, g: impl FnOnce() -> B + Send) -> (A, B) {
+    #[cfg(feature = "rayon")]
+    {
+        let rule = crate::mesh::triangles::Rule::here();
+        rayon::join(
+            || {
+                let _rule = rule.enter();
+                f()
+            },
+            || {
+                let _rule = rule.enter();
+                g()
+            },
+        )
+    }
+    #[cfg(not(feature = "rayon"))]
+    {
+        (f(), g())
+    }
+}
+
 /// Values that can be combined linearly (`acc += s * x`).
 pub(crate) trait Lin: Copy + Default + Send + Sync {
     fn axpy(acc: &mut Self, s: f32, x: Self);

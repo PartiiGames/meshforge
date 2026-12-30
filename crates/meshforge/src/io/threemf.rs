@@ -64,6 +64,17 @@ pub fn export_3mf(
     materials: &[ThreemfMaterial],
     mm_per_unit: f32,
 ) -> Result<Vec<u8>, ThreemfError> {
+    let _rule = crate::mesh::triangles::Rule::Today.enter();
+    write_3mf(parts, materials, mm_per_unit)
+}
+
+/// [`export_3mf`] with triangles by this thread's
+/// [`Rule`](crate::mesh::triangles::Rule): for commands.
+pub(crate) fn write_3mf(
+    parts: &[Part],
+    materials: &[ThreemfMaterial],
+    mm_per_unit: f32,
+) -> Result<Vec<u8>, ThreemfError> {
     let tris: usize = parts.iter().map(|p| p.mesh.num_halfedges() / 3).sum();
     let mut o: Vec<u8> = Vec::with_capacity(tris * 72 + 1024);
     o.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n<metadata name=\"Application\">meshforge</metadata>\n<resources>\n");

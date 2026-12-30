@@ -750,6 +750,79 @@ faces, interior_points}` (`triangles` before joining, `faces` after).
 {"op":"convex_hull","object":"tyre","name":"tyre_collider"}
 ```
 
+### remesh
+
+Rebuilds the object as an even grid of quads over the same volume (the voxel
+method, Blender's Voxel Remesh): the surface is sampled on a grid of `voxel_size`, the quads'
+approximate edge length (it is adjusted a little along each axis, by up to
+half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
+sculpts, kitbashed parts and generated meshes: closed, manifold and facing
+outwards. Every vertex and face gets a new id.
+
+- `voxel_size` (required, > 0). A fiftieth of the object's size is a good
+  start; halving it makes four times the faces. Details thinner than a voxel
+  can break up or vanish. Sharp edges stay sharp on the sides of the
+  bounding box; elsewhere they can get a bevel up to a voxel wide.
+- `project` (false) then moves every vertex onto the old surface (its
+  nearest point), for a closer fit on coarse grids.
+- `adaptivity` (0, in 0..=1) then simplifies flat areas into triangles,
+  with up to that many voxels of error; a part only a few voxels across can
+  shrink to a few triangles.
+- Overlapping and self-intersecting parts become their union; parts wholly
+  inside another disappear unless they face inwards (a cavity stays). A
+  part that is inside out by itself counts as solid.
+- Holes are closed: seams whose border edges coincide are not holes; every
+  other border loop is covered by a fan to its centre, with a warning that
+  counts them. For better covers run `fill` first. A sheet with no
+  volume is refused (field `voxel_size`): `solidify` it first.
+- Bumps and pits of a single voxel are evened out on parts thicker than
+  about three voxels (noise would only add steps); thinner parts, narrow
+  gaps and the edges of boxes keep every voxel.
+- Vertex colours, other vertex and corner layers, skin weights and shape
+  keys are interpolated on the old surface: at each vertex's own point with
+  `project`, else within about a voxel of it. Materials, tags and
+  other face layers come from the face under each quad. UVs, tangents and
+  custom normals belong to the old topology and are dropped (UVs with a
+  warning).
+- Bounded: over the face limit it fails with `budget_exceeded` and names a
+  `voxel_size` that fits; grids over 16,384 voxels long, or needing over
+  1 GiB, are refused before they are built (`invalid_argument` on
+  `voxel_size`, with a size that fits).
+
+```json
+{"op":"create_primitive","kind":"ico_sphere","name":"statue","radius":0.5,"subdivisions":3}
+```
+
+```json
+{"op":"remesh","object":"statue","voxel_size":0.02,"project":true}
+```
+
+### skin_mesh
+
+Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
+`points` (`[[x,y,z],...]`), `edges` (`[[a,b],...]` point indices; default a
+chain through the points in order) and half the tube's width: `radius`
+(0.25) for all points or `radii`, one per point. Ends get a flat cap at
+the point, bends one mitred ring, and points with three or more
+edges a closed joint of mostly quads. The tubes are cut along their length
+into about square faces; `even: false` leaves one long face per side. `subdivide` (or a live `subdivide`
+modifier) makes it smooth: a quick base mesh for a creature or a tree.
+
+With `skeleton: "name"` it also creates that skeleton, a joint `point_<i>`
+per point (parents towards the first point of each connected piece), and
+weights the mesh to it, ready for `pose`.
+
+The result is closed and manifold. Where an edge is too short, or two edges
+too close together, for the radius at a joint, the tubes are narrowed there
+(a warning lists the points). Two edges leaving a point less than 2 degrees
+apart, repeated edges and points at the same place are refused. Tubes that
+run through each other are not merged; `remesh` does that. Not
+supported: separate X and Y radii and Blender's branch smoothing.
+
+```json
+{"op":"skin_mesh","name":"critter","points":[[0,0,0],[0,1,0],[0.6,1.6,0],[-0.6,1.6,0]],"edges":[[0,1],[1,2],[1,3]],"radius":0.15,"skeleton":"critter_bones"}
+```
+
 ### spin
 
 (since 0.6.0) Sweeps faces around an axis (Blender's Spin): `faces`, else the face
@@ -969,6 +1042,9 @@ optional `"enabled"` (default true). Since 0.6.0: `boolean`, `shrinkwrap`,
 | `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
 | `shrinkwrap` | `target` (another object); `mode` (`nearest`, `project`, `nearest_vertex`), `snap` (`on_surface`), `offset` (0); project only: `axis` (each vertex's normal), `positive` (true), `negative` (false), `cull` (`off`), `invert_cull` (false), `limit` (0: none) |
 | `wireframe` | `thickness` (0.02); `offset` (0), `even_thickness` (true), `relative_thickness` (false), `replace_original` (true), `boundary` (false) |
+| `remesh` | `voxel_size` (required); `adaptivity` (0), `project` (false) |
+| `decimate` | exactly one of `ratio`, `triangles`, `error`; `feature_angle` (none), `lock_boundary` (false), `keep_shells` (false), `preserve_seams` (true), `guard` (false) |
+| `skin` | `points` (required); `edges` (a chain), `radius` (0.25), `radii` (one per point), `even` (true) |
 | `simple_deform` | `mode` (`twist`, `bend`, `taper`, `stretch`); `angle_deg` (45; twist, bend) or `factor` (0.785398; taper, stretch), `axis` (`x`), `limits` ([0,1]), `origin` ([0,0,0]), `origin_rotate_deg` ([0,0,0]), `lock` ([]; taper, stretch) |
 | `lattice` | `resolution` ([2,2,2], 2..=64 each), `interpolation` (`bspline`; `linear`, `catmull_rom`, `cardinal`), `bounds_min`/`bounds_max` (the input's bounding box), `points` ([] of `{index:[i,j,k], offset:[x,y,z]}` or `{index, position:[x,y,z]}`), `strength` (1) |
 | `curve_deform` | `curve` (a curve object); `axis` (`x`; `y`, `z`, `-x`, `-y`, `-z`), `stretch` (false), `bounds` (false), `radius` (true) |
@@ -1113,6 +1189,17 @@ are kept. As in Blender's Shrinkwrap modifier:
   project-only fields are refused with other modes.
 - Not supported: Blender's Target Normal Project mode, the projection's
   temporary subdivision levels and auxiliary target, and vertex groups.
+
+A `remesh` modifier is a live [`remesh`](#remesh), a `decimate`
+modifier a live [`decimate`](#decimate) and a `skin` modifier a live
+[`skin_mesh`](#skin_mesh); the fields mean the same. They re-evaluate when
+the mesh or an earlier modifier changes, so mirror, remesh and decimate can
+stack while the cage stays editable. `skin` adds its tubes to the faces it
+gets (a separate shell; follow it with `remesh` to merge them) and makes no
+skeleton. A remesh over the face limit leaves its input as it was and
+reports the error on its stage. `decimate`
+leaves out the op's bound on the largest error, which costs several times
+the rest; `guard: true` turns it on for the op's exact result.
 
 A `wireframe` modifier turns every face edge into a thin four-sided strut,
 as Blender's Wireframe modifier: each vertex gets two shell vertices on its
@@ -2134,7 +2221,9 @@ largest face count one object may reach through any command, and
 `max_total_faces` (1..=67108864, default 1000000): the most faces all
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current `total_faces`. Lowering a limit
-below what the session already holds succeeds with a warning. Not recorded
+below what the session already holds succeeds with a warning; an `undo`,
+`redo` or `restore` that would then bring live `remesh`, `skin` or
+`decimate` stages back over it is refused until it is raised. Not recorded
 in undo history. The CLI's `--max-faces` and `--max-total-faces` set the
 same values.
 
@@ -2574,7 +2663,12 @@ command is one step; a session made with `batch_undo_step` (the browser
 runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (`"create_primitive drill (+2 more)"`). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
-oldest steps are dropped first).
+oldest steps are dropped first). A step that would bring live `remesh`,
+`skin` or `decimate` stages, or what they kept small, back over a limit
+(`max_faces`, `max_total_faces`) lowered since is refused and changes
+nothing: raise the limit with `set_limits`, then undo again. So undoing
+an `add_modifier` of `decimate` on a stack that was over `max_faces` without
+it is refused until `max_faces` is raised.
 
 ```json
 {"op":"undo"}
@@ -2663,7 +2757,8 @@ restore.
   changed: an object shared between checkpoints, or still unchanged in the
   live scene, counts once. So a checkpoint of a 100k-triangle scene counts
   about 6 MB even though making it copied nothing.
-* `restore` warns when the restored scene is over `max_total_faces`.
+* `restore` warns when the restored scene is over `max_total_faces`; growth
+  of live `remesh`, `skin` or `decimate` stages past it is refused, as by `undo`.
 * Checkpoints live in the session (and replay from a CLI `.mfs` session
   file); they are not written to exported files.
 
@@ -4409,7 +4504,8 @@ check passes. Runtime (`meshforge.js`): the build stays (the reply says
 `"min_support": s` (world units, e.g. 0.05) also requires each contact
 that holds a part up to spread at least `s` (see `spread` below), so a
 part balanced on a single vertex or a sliver floats; intersecting pairs
-always hold.
+always hold. An entry of `floating` then names the parts it touches too thinly
+in `weak`: the first 100, and `and N more` as the last if there are more.
 
 ```json
 {"op":"check_contacts","objects":["cottage"],"ground":"hill","require":{"floating":0}}
@@ -4417,7 +4513,10 @@ always hold.
 
 A floating rail fails like this:
 `{"code":"check_failed","reason":"1 floating object (allowed 0)","failures":[{"object":"rail_left","problem":"floating","detail":"rail_left floats 0.04 above deck: place it on deck","fix":{"op":"place","object":"rail_left","on":"deck"}}],"message":"check_contacts failed: 1 floating object (allowed 0): rail_left floats 0.04 above deck: place it on deck",...}`.
-Run the `fix`, then check again. Result `contacts`: `objects`, `ground`,
+Run the `fix`, then check again. `failures` lists at most 100; if there are
+more, those with a `fix` come first, `failures_total` says how many there are
+and the hint that the list is cut.
+Result `contacts`: `objects`, `ground`,
 `tolerance`, the pair counts `contact`, `intersecting`, `gap`, `floating`,
 and in full replies `pairs` (`{a, b, kind, distance, support, spread}`,
 the first `limit`, default 64).
@@ -5389,7 +5488,15 @@ vertex (and work per vertex and substep) and `untangle` its scans and
 the field is the larger extra's (the rest field given, `self_exclusion`,
 `untangle` or `check_crossings`), and the hint names each extra and its
 size;
-`op_failed` if the simulation blows up (nothing changed).
+`op_failed` if the simulation blows up, or if `self_collision` meets parts of
+the cloth that lie in each other (nothing changed): more than 256 pairs of a
+vertex and a near triangle for each free (unpinned) vertex, but at least
+16,777,216 and at most 67,108,864 in all. Two layers on each other have about
+50 a vertex, however fine the cloth is; a very uneven mesh has more where it is
+fine, as the search distance follows the mean edge. The limit is the same on
+every platform; in the threaded browser build, whose memory ends at 1 GiB, a
+large heap can run out of memory before it. Move the parts apart, simulate them one at a time, use fewer
+vertices, or leave `self_collision` off.
 
 ### hair_generate / hair_interpolate
 
@@ -6248,7 +6355,7 @@ these codes with their fields, generated from the parser.
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |
-| `check_failed` | a check's `require` was not met (`check_contacts`); `reason` says what, `failures` lists `{object, problem, detail, fix}` per object (`fix`: a ready command or batch); nothing changed, and a batch that ends in the check changes nothing either |
+| `check_failed` | a check's `require` was not met (`check_contacts`); `reason` says what, `failures` lists `{object, problem, detail, fix}` per object (`fix`: a ready command or batch), at most 100, any with a `fix` first: `failures_total` is there when it is cut and says how many there are; nothing changed, and a batch that ends in the check changes nothing either |
 | `import`, `export` | file decoding / encoding failed |
 | `unknown_checkpoint` | no checkpoint has that name; `available` lists them |
 | `checkpoint_limit` | a new checkpoint would go over the checkpoint memory cap (`"limit_kind":"memory"`) or count (`"count"`); `would_hold`, `limit`, `checkpoints` (largest first); nothing changed, drop one with `drop_checkpoint` |

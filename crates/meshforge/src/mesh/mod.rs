@@ -17,6 +17,7 @@ pub(crate) mod flatten;
 mod query;
 mod seam;
 mod sharp;
+pub(crate) mod triangles;
 mod validate;
 mod view;
 

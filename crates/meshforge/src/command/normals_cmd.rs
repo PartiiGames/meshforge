@@ -114,6 +114,7 @@ impl Session {
 
     /// `shade_smooth` / `shade_flat`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn shade(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -213,6 +214,7 @@ impl Session {
 
     /// `mark_sharp` / `clear_sharp`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn mark_sharp(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -346,6 +348,7 @@ impl Session {
 
     /// `weighted_normals`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn weighted_normals_cmd(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -398,6 +401,7 @@ impl Session {
     }
 
     /// `recalculate_normals` / `flip_normals`.
+    #[inline(never)]
     pub(super) fn orient(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -409,11 +413,12 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let fs = self.shading_faces(idx, faces, target)?;
+        let old_marks = self.as_070();
         self.run_edit(tx, op, idx, move |m| {
             let had_custom = m.attr(AttrDomain::Corner, NORMAL).is_some();
             let r = match recalc {
-                Some(inside) => ops::recalculate_normals(m, inside, fs.as_deref()),
-                None => ops::flip_faces(m, fs.as_deref()),
+                Some(inside) => ops::recalculate_normals_as(m, inside, fs.as_deref(), old_marks),
+                None => ops::flip_faces_as(m, fs.as_deref(), old_marks),
             };
             let mut warnings = Vec::new();
             if r.flipped == 0 {
@@ -445,6 +450,7 @@ impl Session {
 
     /// `set_normals`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn set_normals(
         &mut self,
         tx: &mut Vec<Saved>,

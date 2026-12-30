@@ -156,3 +156,43 @@ fn errors_and_budget() {
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert!(s.object("big").is_none() && s.materials().len() == n);
 }
+
+/// A plain cube, whose faces have UVs of their own: neighbours agree at
+/// some corners and not at others. Also two at one place, and a needle.
+#[test]
+fn fur_on_boxes() {
+    for (what, extra, boxes) in [
+        ("cube", vec![], 1),
+        (
+            "two at one place",
+            vec![
+                json!({"op":"array","object":"a","count":2,"offset":[0,0,0]}),
+            ],
+            2,
+        ),
+        (
+            "needle",
+            vec![json!({"op":"transform","object":"a","target":"object","scale":[1,0.0001,0.0001]})],
+            1,
+        ),
+    ] {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+        for c in extra {
+            ok(&mut s, c);
+        }
+        let r = ok(
+            &mut s,
+            json!({"op":"hair_fur","object":"a","layers":3,"length":0.03,"texture":{"size":16}}),
+        );
+        assert_eq!(r["hair_fur"]["triangles"][0], 36 * boxes, "{what}: {r}");
+        let m = &s.object("a_fur").unwrap().mesh;
+        m.validate().unwrap();
+        let mats = m.attr(crate::attr::AttrDomain::Face, crate::attr::MATERIAL).and_then(|a| a.as_i32()).unwrap();
+        for (i, f) in m.faces().enumerate() {
+            let name = &s.materials()[mats[f.index()] as usize].name;
+            assert_eq!(*name, format!("a_fur_layer{}", i / (12 * boxes)), "{what}");
+        }
+        ok(&mut s, json!({"op":"export_glb","objects":["a_fur","a_fur_fins"]}));
+    }
+}

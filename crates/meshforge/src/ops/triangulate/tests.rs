@@ -654,7 +654,8 @@ fn large_ngon_work_estimate() {
 fn clip_within_work(p: &[Point3]) -> u64 {
     let m = p.len();
     let mut tris = Vec::new();
-    let steps = ear_clip_steps(p, [0.0, 0.0, 1.0], &mut tris);
+    let p2: Vec<[f32; 2]> = p.iter().map(|q| [q[0], q[1]]).collect();
+    let steps = ear_clip_steps(&p2, &mut tris);
     assert_eq!(tris.len(), m - 2);
     let mut area = 0.0f64;
     for t in &tris {
@@ -671,6 +672,38 @@ fn clip_within_work(p: &[Point3]) -> u64 {
     let work = triangulate_work(&mesh, f, NgonMethod::Clip);
     assert!(steps <= work, "{m} corners: {steps} steps over {work} work units");
     steps
+}
+
+/// Outlines that are clipped twice stay within the work charged for one.
+#[test]
+fn clipping_again_stays_within_the_work() {
+    let circle = |i: usize, m: usize, r: f64| {
+        let a = i as f64 * std::f64::consts::TAU / m as f64;
+        [(r * a.cos()) as f32, (r * a.sin()) as f32]
+    };
+    let m = 8001;
+    // It winds round 4000 times: each corner turns left, none is an ear.
+    let star: Vec<[f32; 2]> = (0..m).map(|i| circle(i * 4000 % m, m, 1.0)).collect();
+    // Teeth whose sides cross those of their neighbours.
+    let saw: Vec<[f32; 2]> = (0..m).map(|i| circle(i * 5 % m, m, 1.0 + (i % 2) as f64)).collect();
+    // Teeth with corners in line, on a slope, so that rounding decides.
+    let mut comb = vec![];
+    for i in 0..m / 4 {
+        let x = i as f32 / 3.0;
+        comb.extend([[x, 0.7 * x], [x + 0.1, 0.7 * x + 9.0], [x + 0.2, 0.7 * x]]);
+    }
+    comb.extend([[m as f32 / 12.0, 200.0 + m as f32], [0.0, 100.0 + m as f32]]);
+    for p in [star, saw, comb] {
+        let bound = CLIP_WORK_FACTOR * (p.len() * p.len()) as u64;
+        let first = ear_clip_steps(&p, &mut Vec::new());
+        let (all, _) = clip_within(&p, first);
+        assert!(all <= bound, "{all} steps of {bound}");
+        // However little is left.
+        for left in [0, 1, p.len() as u64, 10 * p.len() as u64, bound / 7] {
+            let (all, tris) = clip_within(&p, bound - left);
+            assert!(all <= bound && (left > bound / 8 || tris.is_none()), "{all} of {bound}");
+        }
+    }
 }
 
 #[test]

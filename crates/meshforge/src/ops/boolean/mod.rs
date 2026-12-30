@@ -63,7 +63,8 @@ mod tests;
 
 use super::{cdt, exact};
 use crate::hash::FxBuild;
-use crate::mesh::{BuildError, Mesh};
+use crate::mesh::{BuildError, Mesh, NONE};
+use crate::ops::util::join;
 use exact::{cmp_coord, HPoint};
 use input::Operand;
 use intersect::{Ctx, Key, Loc};
@@ -575,23 +576,18 @@ pub fn boolean_with_report(
         warnings.push(no_overlap_warning(op, &labels));
     }
     warnings.extend(warn);
+    let open = mesh.he.iter().filter(|h| h.face == NONE).count();
+    if open > 0 {
+        warnings.push(format!(
+            "boolean {}: the result has holes ({open} open edges): an operand passes through itself, or a face's outline crosses itself or has a corner halfway along a side",
+            op.as_str()
+        ));
+    }
     Ok(BooleanOutput {
         mesh,
         warnings,
         stats,
     })
-}
-
-/// `(f(), g())`, concurrently with the `rayon` feature.
-fn join<A: Send, B: Send>(f: impl FnOnce() -> A + Send, g: impl FnOnce() -> B + Send) -> (A, B) {
-    #[cfg(feature = "rayon")]
-    {
-        rayon::join(f, g)
-    }
-    #[cfg(not(feature = "rayon"))]
-    {
-        (f(), g())
-    }
 }
 
 /// Warning for operands whose surfaces never cross.

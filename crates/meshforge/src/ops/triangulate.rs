@@ -19,7 +19,12 @@
 //!
 //! Every triangle keeps the face layers of its source face and the corner
 //! layers of the source corner at each vertex. Only original polygon edges
-//! keep their seam marks; new diagonals are never seams.
+//! keep their seam marks; new diagonals are never seams. A flat face whose
+//! outline does not cross or touch itself gets no reversed triangle, whichever
+//! way its corners line up. Not so: `Fixed`, `FixedAlternate` and the two
+//! diagonal lengths, which cut a quad as they say; a quad that is bent, or bent
+//! by rounding far from the origin; `Beauty`'s flips on a bent face; and a
+//! polygon that would take more than [`triangulate_work`] to clip once more.
 //!
 //! [`tris_to_quads`] does the opposite: it joins pairs of adjacent triangles
 //! into quads, best pairs first. A pair is a candidate when the angle
@@ -39,6 +44,7 @@ use super::rebuild::{rebuild, soup_of, Soup, Src};
 use crate::attr::{AttrData, AttrDomain, COLOR0, MATERIAL, NORMAL, UV0};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, length, sub, Point3, Vec3};
+use crate::mesh::triangles::{plane_axes, settle_quad, turn, turn_call, Rule};
 use crate::mesh::{BuildReport, Mesh, NONE};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -584,33 +590,67 @@ fn split_polygon(
         }
         return;
     }
-    ear_clip(pts, n, out);
-    if ngon == NgonMethod::Beauty && m <= MAX_FLIP_CORNERS {
-        lawson_flips(pts, n, out);
+    let (u, v, sign) = plane_axes(n);
+    let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
+    let steps = ear_clip_steps(&p2, out);
+    let flips = ngon == NgonMethod::Beauty && m <= MAX_FLIP_CORNERS;
+    let mut clipped = if flips { out.clone() } else { Vec::new() };
+    let mut flips_left = (m * m).max(16);
+    if flips {
+        flips_left -= lawson_flips(pts, n, out, flips_left);
     }
+    if !any_reversed(&p2, out) || Rule::keeps_reversed() {
+        return;
+    }
+    // Clipped once more with exact signs, if it was the clipping, with the
+    // work that is left of [`triangulate_work`]. It stays as it was if that
+    // runs out or finds no ears: the outline crosses itself.
+    if !flips || any_reversed(&p2, &clipped) {
+        let Some(tris) = clip_within(&p2, steps).1 else {
+            return;
+        };
+        out.clone_from(&tris);
+        clipped = tris;
+        if flips {
+            lawson_flips(pts, n, out, flips_left);
+        }
+    }
+    // On a flat face a flip can still turn a hair-thin triangle.
+    if flips && any_reversed(&p2, out) && is_flat(pts, n) {
+        *out = clipped;
+    }
+}
+
+/// [`clip`] with exact signs, for a polygon on which [`ear_clip_steps`] took
+/// `steps`: all steps together, at most [`CLIP_WORK_FACTOR`] `m²`, and the
+/// triangles if it finished.
+fn clip_within(p2: &[[f32; 2]], steps: u64) -> (u64, Option<Vec<[u32; 3]>>) {
+    let m = p2.len() as u64;
+    let left = (CLIP_WORK_FACTOR * m * m).saturating_sub(steps);
+    let mut tris = Vec::with_capacity(p2.len() - 2);
+    // (A test and the turn to the next take two steps per corner and one.)
+    let (more, done) = clip(p2, Some(&mut |s| s + 2 * m < left), &mut tris);
+    (steps + more, done.then_some(tris))
+}
+
+fn any_reversed(p2: &[[f32; 2]], tris: &[[u32; 3]]) -> bool {
+    tris.iter().any(|t| {
+        let [a, b, c] = t.map(|i| p2[i as usize]);
+        turn(a, b, c) < 0.0
+    })
+}
+
+/// Whether `pts` lie in the plane of `n` but for their rounding.
+fn is_flat(pts: &[Point3], n: Vec3) -> bool {
+    let size = pts.iter().flatten().fold(0.0f32, |s, x| s.max(x.abs()));
+    let off = 8.0 * f32::EPSILON * size * length(n);
+    pts.iter().all(|&q| dot(sub(q, pts[0]), n).abs() <= off)
 }
 
 /// N-gons with more corners than this are not refined by `Beauty`'s
 /// Lawson flips (their cost grows with the square of the corners); they
 /// keep the ear-clipped (or fan) triangles.
 pub const MAX_FLIP_CORNERS: usize = 4096;
-
-/// The plane projection [`ear_clip`] works in: `(u, v, sign)`.
-fn plane_axes(n: Vec3) -> (usize, usize, f32) {
-    let ax = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
-        0
-    } else if n[1].abs() >= n[2].abs() {
-        1
-    } else {
-        2
-    };
-    let (u, v) = match ax {
-        0 => (1, 2),
-        1 => (2, 0),
-        _ => (0, 1),
-    };
-    (u, v, if n[ax] < 0.0 { -1.0 } else { 1.0 })
-}
 
 fn cross2(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
@@ -706,7 +746,7 @@ fn quad_uses_alternate(p: &[Point3], n: Vec3, quad: QuadMethod) -> bool {
         QuadMethod::Beauty => {
             let a_ok = faces_along(p0, p1, p2, n) && faces_along(p0, p2, p3, n);
             let b_ok = faces_along(p1, p2, p3, n) && faces_along(p1, p3, p0, n);
-            match (a_ok, b_ok) {
+            let alt = match (a_ok, b_ok) {
                 (true, false) => false,
                 (false, true) => true,
                 _ => {
@@ -714,23 +754,20 @@ fn quad_uses_alternate(p: &[Point3], n: Vec3, quad: QuadMethod) -> bool {
                     let mb = min_angle(p1, p2, p3).min(min_angle(p1, p3, p0));
                     mb > ma + ANGLE_TIE
                 }
-            }
+            };
+            !settle_quad([p0, p1, p2, p3], n, !alt)
         }
     }
 }
 
-/// Ear clipping in the plane of `n` (a fan when one is valid with no
-/// zero-area triangle; see `fan_apex`). Falls back to clipping the current corner when no ear is
-/// found in a full turn (degenerate polygons), so it always ends.
-fn ear_clip(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) {
-    ear_clip_steps(pts, n, out);
-}
-
-/// Bound on [`ear_clip`]'s steps for a polygon that does not fan, per
-/// corner squared (see `ear_clip_steps`).
+/// Bound on the steps of [`ear_clip_steps`] for a polygon that does not fan,
+/// per corner squared, one that is clipped again included (see there).
 pub(crate) const CLIP_WORK_FACTOR: u64 = 4;
 
-/// [`ear_clip`], returning its steps (corner visits: ear tests count the
+/// Splits `p2` (counter-clockwise) by rounded signs: a fan when one is valid
+/// with no zero-area triangle (see `fan_apex`), else [`clip`], which clips
+/// the current corner when a full turn finds no ear (degenerate polygons), so
+/// it always ends. Returns its steps (corner visits: ear tests count the
 /// ring corners they look at, scan moves count one). At most `m` for a
 /// fan, else at most [`CLIP_WORK_FACTOR`] `m²`: ear flags are computed once
 /// (≤ m²), then only the two neighbours of each clipped ear are tested
@@ -739,25 +776,55 @@ pub(crate) const CLIP_WORK_FACTOR: u64 = 4;
 /// finds no flag (a stale flag in a degenerate polygon) every flag is
 /// recomputed once per polygon (≤ m², plus one more turn) before the
 /// current corner is clipped anyway.
-fn ear_clip_steps(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) -> u64 {
-    let (u, v, sign) = plane_axes(n);
-    let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
-    let m = pts.len();
-    let mut steps = m as u64;
+fn ear_clip_steps(p2: &[[f32; 2]], out: &mut Vec<[u32; 3]>) -> u64 {
+    let m = p2.len();
     // A fan only when every fan triangle has positive area (see
     // fan_apex). Others are clipped, and a straight corner is never an ear.
-    if let Some(k) = fan_apex(&p2) {
+    if let Some(k) = fan_apex(p2) {
         let k = k as u32;
         let mm = m as u32;
         for i in 1..mm - 1 {
             out.push([k, (k + i) % mm, (k + i + 1) % mm]);
         }
-        return steps;
+        return m as u64;
     }
+    m as u64 + clip(p2, None, out).0
+}
+
+/// Clips the ears of `p2` (counter-clockwise) in the order of its corners.
+/// Returns the steps, and whether every triangle was an ear.
+///
+/// Without `go` it uses rounded signs, and clips what it finds. With `go`
+/// they are exact, and it stops when a turn finds no ear, which no outline has
+/// that neither crosses nor touches itself: a corner on a diagonal counts as
+/// inside the ear, so what is left is such an outline again. It also stops
+/// once `go`, told the steps so far before each test of a corner, says no.
+pub(crate) fn clip(
+    p2: &[[f32; 2]],
+    mut go: Option<&mut dyn FnMut(u64) -> bool>,
+    out: &mut Vec<[u32; 3]>,
+) -> (u64, bool) {
+    let m = p2.len();
+    let exact = go.is_some();
+    let mut stop = false;
+    let mut steps = 0u64;
+    let side = |a, b, c| {
+        if exact {
+            turn_call(a, b, c)
+        } else {
+            f64::from(cross2(a, b, c))
+        }
+    };
     // Whether ring corner `ib` is an ear: it turns left and no other ring
     // corner lies in (or on) its triangle.
-    let is_ear = |ring: &[u32], ib: usize, steps: &mut u64| -> bool {
+    let mut is_ear = |ring: &[u32], ib: usize, steps: &mut u64, stop: &mut bool| -> bool {
         let r = ring.len();
+        if let Some(go) = &mut go {
+            *stop = *stop || !go(*steps);
+            if *stop {
+                return false;
+            }
+        }
         let (ia, ic) = ((ib + r - 1) % r, (ib + 1) % r);
         let (a, b, c) = (
             p2[ring[ia] as usize],
@@ -765,39 +832,48 @@ fn ear_clip_steps(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) -> u64 {
             p2[ring[ic] as usize],
         );
         *steps += 1;
-        if cross2(a, b, c) <= 0.0 {
+        if side(a, b, c) <= 0.0 {
             return false;
         }
         for (k, &rk) in ring.iter().enumerate() {
-            *steps += 1;
             if k == ia || k == ib || k == ic {
                 continue;
             }
+            *steps += 1;
             let q = p2[rk as usize];
             if q == a || q == b || q == c {
                 continue;
             }
-            if cross2(a, b, q) >= 0.0 && cross2(b, c, q) >= 0.0 && cross2(c, a, q) >= 0.0 {
+            if side(a, b, q) >= 0.0 && side(b, c, q) >= 0.0 && side(c, a, q) >= 0.0 {
                 return false;
             }
         }
         true
     };
     let mut ring: Vec<u32> = (0..m as u32).collect();
-    let mut ear: Vec<bool> = (0..m).map(|k| is_ear(&ring, k, &mut steps)).collect();
+    let mut ear: Vec<bool> = (0..m)
+        .map(|k| is_ear(&ring, k, &mut steps, &mut stop))
+        .collect();
     let mut i = 0usize;
     let mut misses = 0usize;
     let mut recomputed = false;
     while ring.len() > 3 {
+        if stop {
+            return (steps, false);
+        }
         let r = ring.len();
         let ib = i % r;
-        let forced = misses >= r && recomputed;
-        if misses >= r && !recomputed {
-            // A full turn without a flagged ear: refresh every flag once.
+        let forced = !exact && misses >= r && recomputed;
+        if misses >= r && (exact || !recomputed) {
+            // A full turn without a flagged ear: refresh every flag once
+            // (or until no ear is left).
             recomputed = true;
             misses = 0;
             for (k, e) in ear.iter_mut().enumerate() {
-                *e = is_ear(&ring, k, &mut steps);
+                *e = is_ear(&ring, k, &mut steps, &mut stop);
+            }
+            if exact && !ear.contains(&true) {
+                return (steps, false);
             }
             continue;
         }
@@ -813,8 +889,8 @@ fn ear_clip_steps(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) -> u64 {
                 // keep their flags.
                 let left = if ib == 0 { r - 1 } else { ib - 1 };
                 let right = ib % r;
-                ear[left] = is_ear(&ring, left, &mut steps);
-                ear[right] = is_ear(&ring, right, &mut steps);
+                ear[left] = is_ear(&ring, left, &mut steps, &mut stop);
+                ear[right] = is_ear(&ring, right, &mut steps, &mut stop);
             }
             i = if ib == 0 { 0 } else { ib - 1 };
         } else {
@@ -824,7 +900,8 @@ fn ear_clip_steps(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) -> u64 {
         }
     }
     out.push([ring[0], ring[1], ring[2]]);
-    steps
+    let [a, b, c] = [0, 1, 2].map(|k| p2[ring[k] as usize]);
+    (steps, exact && turn_call(a, b, c) >= 0.0)
 }
 
 /// The corner of triangle `t` after the directed edge `a -> b`.
@@ -836,9 +913,9 @@ fn third(t: [u32; 3], a: u32, b: u32) -> Option<u32> {
 
 /// Lawson flips of the inner diagonals of a polygon's triangulation: a
 /// diagonal flips when both new triangles face along `n` and the pair's
-/// smallest angle grows by more than [`FLIP_GAIN`]. Bounded by `m * m`
-/// flips.
-fn lawson_flips(pts: &[Point3], n: Vec3, tris: &mut [[u32; 3]]) {
+/// smallest angle grows by more than [`FLIP_GAIN`]. At most `max_flips`;
+/// returns how many.
+fn lawson_flips(pts: &[Point3], n: Vec3, tris: &mut [[u32; 3]], max_flips: usize) -> usize {
     let m = pts.len() as u32;
     let mut owner: BTreeMap<(u32, u32), usize> = BTreeMap::new();
     for (ti, t) in tris.iter().enumerate() {
@@ -853,7 +930,6 @@ fn lawson_flips(pts: &[Point3], n: Vec3, tris: &mut [[u32; 3]]) {
         .copied()
         .collect();
     stack.reverse();
-    let max_flips = (pts.len().saturating_mul(pts.len())).max(16);
     let mut flips = 0usize;
     let p = |i: u32| pts[i as usize];
     while let Some((a, b)) = stack.pop() {
@@ -902,6 +978,7 @@ fn lawson_flips(pts: &[Point3], n: Vec3, tris: &mut [[u32; 3]]) {
             }
         }
     }
+    flips
 }
 
 #[cfg(test)]

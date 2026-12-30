@@ -70,7 +70,9 @@ pub(super) struct Prim {
     hi: Vec3,
 }
 
-fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32, ends: [bool; 2]) -> f32 {
+/// `BENT`: `cup` is not 0. Known when compiled: few parts are bent, and with
+/// the tests in the loop an animal took up to half as long again.
+fn seg_eval<const BENT: bool>(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32, ends: [bool; 2]) -> f32 {
     let d = sub(p, s.a);
     let w = dot(d, s.t);
     let f = if s.len > 0.0 { (w / s.len).clamp(0.0, 1.0) } else { 0.0 };
@@ -78,7 +80,7 @@ fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32, ends: [bool; 2]) 
     let mut ru = s.ra[0] + (s.rb[0] - s.ra[0]) * f;
     let mut rv = s.ra[1] + (s.rb[1] - s.ra[1]) * f;
     let mut rw = (0.5 * (ru + rv) * cap).max(1e-4);
-    if cup != 0.0 && !ends[(over > 0.0) as usize] {
+    if BENT && !ends[(over > 0.0) as usize] {
         // Inside the chain a round cap would stand out where a flat part
         // gets narrower, and make a saw of its edge: it goes on as before.
         rw = rw.min(0.8 * rv);
@@ -86,13 +88,22 @@ fn seg_eval(s: &Seg, p: Vec3, square: f32, cap: f32, cup: f32, ends: [bool; 2]) 
         ru = (ru + (s.rb[0] - s.ra[0]) * e).max(0.5 * ru);
         rv = (rv + (s.rb[1] - s.ra[1]) * e).max(0.5 * rv);
     }
-    let (u, v) = bent(dot(d, s.side), dot(d, s.n), ru, cup);
-    if cup != 0.0 {
+    let (mut u, mut v) = (dot(d, s.side), dot(d, s.n));
+    if BENT {
+        (u, v) = bent(u, v, ru, cup);
         // A sheet of even thickness with a round edge: the thin edge of an
         // ellipse falls between the points of the grid.
         return quad([(u.abs() - (ru - rv).max(0.0)).max(0.0), v, over], [ru.min(rv), rv, rw], square);
     }
     quad([u, v, over], [ru, rv, rw], square)
+}
+
+fn chain_eval<const BENT: bool>(segs: &[SegBox], p: Vec3, square: f32, cap: f32, cup: f32) -> f32 {
+    let mut d = f32::MAX;
+    for (i, s) in segs.iter().enumerate() {
+        d = d.min(seg_eval::<BENT>(&s.0, p, square, cap, cup, [i == 0, i + 1 == segs.len()]));
+    }
+    d
 }
 
 /// A point of a section bent by `cup`, as if it were flat.
@@ -130,11 +141,11 @@ impl Shape {
     fn eval(&self, p: Vec3) -> f32 {
         match self {
             Shape::Sweep { segs, square, cap, cup } => {
-                let mut d = f32::MAX;
-                for (i, s) in segs.iter().enumerate() {
-                    d = d.min(seg_eval(&s.0, p, *square, *cap, *cup, [i == 0, i + 1 == segs.len()]));
+                if *cup == 0.0 {
+                    chain_eval::<false>(segs, p, *square, *cap, *cup)
+                } else {
+                    chain_eval::<true>(segs, p, *square, *cap, *cup)
                 }
-                d
             }
             Shape::Blob { c, r, ax } => {
                 let q = sub(p, *c);

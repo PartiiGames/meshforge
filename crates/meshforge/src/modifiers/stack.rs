@@ -520,6 +520,15 @@ pub enum ModifierKind {
     /// boolean's operand; Blender's Curve modifier; see
     /// [`super::curve_deform`]). Topology is kept.
     CurveDeform(super::CurveDeformParams),
+    /// Rebuilds the input as an even grid of quads (Blender's Remesh in
+    /// Voxel mode; see [`crate::ops::voxel_remesh`]).
+    Remesh(super::RemeshParams),
+    /// Simplifies by edge collapse (Blender's Decimate in Collapse mode;
+    /// see [`crate::ops::decimate`]). Needs the `decimate` feature.
+    Decimate(super::DecimateParams),
+    /// Adds square tubes around a skeleton of points and edges to the
+    /// input (Blender's Skin; see [`crate::ops::skin_mesh`]).
+    Skin(ops::SkinParams),
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -786,6 +795,9 @@ impl ModifierKind {
                 field: lattice_field(&f),
                 reason: if lattice_field(&f) == f { r } else { format!("{f}: {r}") },
             })?,
+            ModifierKind::Remesh(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Decimate(p) => p.validate().map_err(|(f, r)| bad(f, r))?,
+            ModifierKind::Skin(p) => p.validate().map_err(|e| bad(e.field, e.reason))?,
             ModifierKind::Custom(_) => {}
         }
         Ok(())
@@ -1223,6 +1235,9 @@ impl Modifier for ModifierKind {
             ModifierKind::CurveDeform(_) => "curve_deform",
             ModifierKind::Lattice(_) => "lattice",
             ModifierKind::Wave(_) => "wave",
+            ModifierKind::Remesh(_) => "remesh",
+            ModifierKind::Decimate(_) => "decimate",
+            ModifierKind::Skin(_) => "skin",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -1327,6 +1342,12 @@ impl Modifier for ModifierKind {
                 *boundary,
                 *replace_original,
             )),
+            // An estimate: the stage checks its real count itself.
+            ModifierKind::Remesh(p) => {
+                Some(ops::predict_voxel_faces(mesh, p.voxel_size).min(usize::MAX as u64) as usize)
+            }
+            ModifierKind::Decimate(p) => Some(p.predict_faces(mesh)),
+            ModifierKind::Skin(p) => Some(f.saturating_add(super::remesh::skin_faces(p))),
             ModifierKind::Custom(c) => c.predict_faces(mesh),
         }
     }
@@ -1528,6 +1549,15 @@ impl Modifier for ModifierKind {
             ModifierKind::Wave(p) => {
                 out.warnings = super::wave(mesh, p)?.warnings;
             }
+            ModifierKind::Remesh(p) => {
+                let (m, o) = super::remesh::remesh_stage(p, mesh, None)?;
+                if let Some(m) = m {
+                    *mesh = m;
+                }
+                return Ok(o);
+            }
+            ModifierKind::Decimate(p) => return super::remesh::decimate_stage(p, mesh),
+            ModifierKind::Skin(p) => return super::remesh::skin_stage(p, mesh),
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
         Ok(out)
@@ -1791,7 +1821,7 @@ fn apply_boolean_meshes(
 }
 
 /// The refusal of a stage over the face limit.
-fn over_limit(faces: usize, limit: usize) -> String {
+pub(super) fn over_limit(faces: usize, limit: usize) -> String {
     format!(
         "{LIMIT_PREFIX} {faces} faces, over max_faces {limit}; it passed its input through (lower this modifier's count/levels/segments or its operand's detail, or raise max_faces with set_limits)"
     )
@@ -2197,6 +2227,10 @@ pub struct ModifierStack {
     /// The owner's stamp of the state the bindings were made from (0:
     /// none); see [`ModifierStack::bind_stamp`].
     bind_stamp: AtomicU64,
+    /// The owner's stamp of a state and the faces it evaluates to; see
+    /// [`ModifierStack::faces_at`].
+    #[cfg(feature = "command")]
+    faces: Mutex<(u64, u64)>,
 }
 
 /// An operand binding: the name, what it stands for, and its key (the
@@ -2226,6 +2260,8 @@ impl Clone for ModifierStack {
             operands: Mutex::new(lock(&self.operands).clone()),
             face_limit: AtomicU64::new(self.face_limit.load(Ordering::Relaxed)),
             bind_stamp: AtomicU64::new(self.bind_stamp.load(Ordering::Relaxed)),
+            #[cfg(feature = "command")]
+            faces: Mutex::new(*lock(&self.faces)),
         }
     }
 }
@@ -2404,6 +2440,21 @@ impl ModifierStack {
         out
     }
 
+    /// Whether a stage's face count follows something else than the base's
+    /// faces (remesh: the surface before it; decimate: its triangles; skin:
+    /// the skeleton). No estimate made from the base holds for such a stack:
+    /// its owner sets a [`set_face_limit`](Self::set_face_limit) and counts
+    /// its real faces.
+    #[cfg(feature = "command")]
+    pub(crate) fn needs_face_limit(&self) -> bool {
+        self.entries().iter().any(|e| {
+            matches!(
+                e.kind,
+                ModifierKind::Remesh(_) | ModifierKind::Decimate(_) | ModifierKind::Skin(_)
+            )
+        })
+    }
+
     /// True if any entry reads an operand (a boolean, a shrinkwrap or a
     /// curve deform).
     pub fn has_operands(&self) -> bool {
@@ -2494,6 +2545,12 @@ impl ModifierStack {
         lock(&self.operands).retain(|b| names.contains(&b.name));
     }
 
+    /// How many names are bound, with an entry or without.
+    #[cfg(all(test, feature = "command"))]
+    pub(crate) fn num_bound(&self) -> usize {
+        lock(&self.operands).len()
+    }
+
     /// The binding of `name` and its key.
     fn operand(&self, name: &str) -> (Operand, u64) {
         lock(&self.operands)
@@ -2507,16 +2564,19 @@ impl ModifierStack {
             })
     }
 
-    /// Applies `kind` to `m`, reading its operand when it is a boolean.
-    /// A weld stage builds its result from its input without copying it
-    /// first (the copy would be a third of its memory peak): `None` for
-    /// other kinds; `Ok((None, _))` when nothing welds (the input stands).
+    /// A weld or remesh stage builds its result from its input without
+    /// copying it first (the copy would be a third of a weld's memory
+    /// peak): `None` for other kinds; `Ok((None, _))` when nothing changes
+    /// (the input stands).
     #[allow(clippy::type_complexity)]
     fn weld_stage(
         &self,
         kind: &ModifierKind,
         input: &Mesh,
     ) -> Option<Result<(Option<Mesh>, ModifierOutput), String>> {
+        if let ModifierKind::Remesh(p) = kind {
+            return Some(super::remesh::remesh_stage(p, input, self.face_limit()));
+        }
         let ModifierKind::Weld { distance, mode } = kind else {
             return None;
         };
@@ -2606,8 +2666,18 @@ impl ModifierStack {
         }))
     }
 
+    /// Applies `kind` to `m`, reading its operand when it has one.
     fn apply_kind(&self, kind: &ModifierKind, m: &mut Mesh) -> Result<ModifierOutput, String> {
         let limit = self.face_limit();
+        if let ModifierKind::Remesh(p) = kind {
+            // Its face estimate counts walls that vanish, so it checks the
+            // limit itself.
+            let (r, o) = super::remesh::remesh_stage(p, m, limit)?;
+            if let Some(r) = r {
+                *m = r;
+            }
+            return Ok(o);
+        }
         let over = over_limit;
         if let Some(limit) = limit {
             // The stage's real input, so the prediction is exact for
@@ -2672,6 +2742,19 @@ impl ModifierStack {
     /// changed. Cloned with the stack.
     pub fn bind_stamp(&self) -> u64 {
         self.bind_stamp.load(Ordering::Relaxed)
+    }
+
+    /// Faces of the stack evaluated on `base`, remembered for `stamp` (not
+    /// 0; it must change with the base, the entries and the bindings).
+    #[cfg(feature = "command")]
+    pub(crate) fn faces_at(&self, stamp: u64, base: &Mesh) -> u64 {
+        let known = *lock(&self.faces);
+        if known.0 == stamp {
+            return known.1;
+        }
+        let f = self.evaluate_view(base).num_faces() as u64;
+        *lock(&self.faces) = (stamp, f);
+        f
     }
 
     /// Sets [`bind_stamp`](Self::bind_stamp).
@@ -2819,6 +2902,10 @@ impl ModifierStack {
         if let Some(l) = self.face_limit() {
             key = chain(key, 0x6c69_6d69_7400_0000 ^ l as u64);
         }
+        // What the stages made by the old rule is not found by today's.
+        if crate::mesh::triangles::Rule::here().is_old() {
+            key = chain(key, 0x6f6c_6400);
+        }
         let mut cur: Option<StageMesh> = None;
         let mut stages = Vec::with_capacity(n);
         let mut keep: Vec<Cached> = Vec::new();
@@ -2859,7 +2946,7 @@ impl ModifierStack {
                         None => {
                             // The stage's result: a new mesh, or None when
                             // its input stands.
-                            let welds = matches!(e.kind, ModifierKind::Weld { .. });
+                            let welds = matches!(e.kind, ModifierKind::Weld { .. } | ModifierKind::Remesh(_));
                             let welded = if welds && !input.is_whole() {
                                 self.weld_stage(&e.kind, &input.to_mesh(base))
                             } else {

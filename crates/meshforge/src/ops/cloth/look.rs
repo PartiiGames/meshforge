@@ -330,16 +330,15 @@ pub fn look_frames_glb(name: &str, frames: &[Mesh]) -> Result<Vec<u8>, crate::io
                 "frames differ in topology; build them with look_frames".into(),
             ));
         }
-        let mut t = Mesh::from_polygons(m.positions(), &tris)
+        let (mut t, report) = Mesh::from_polygons_with_report(m.positions(), &tris)
             .map_err(|e| GltfError::Invalid(format!("frame triangles: {e:?}")))?;
         if let Some(uv) = uv_of(m) {
             let mut out = vec![[0.0f32; 2]; t.he.len()];
-            for (k, src) in tri.iter().enumerate() {
-                for h in t.face_halfedges(crate::FaceId(k as u32)) {
-                    let v = t.from_vertex(h);
-                    if let Some(s) = src.iter().find(|s| m.from_vertex(**s) == v) {
-                        out[h.index()] = uv[s.index()];
-                    }
+            // By corner: where the builder copied a vertex, a corner's
+            // vertex is not the one in `m`.
+            for (o, &c) in out.iter_mut().zip(&report.corner_origin) {
+                if c != u32::MAX {
+                    *o = uv[tri[c as usize / 3][c as usize % 3].index()];
                 }
             }
             t.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
@@ -444,6 +443,44 @@ mod tests {
             let downs = up.iter().filter(|&&z| z < -0.5).count();
             assert_eq!(ups, downs, "outer and inner shells mirror each other");
             assert!(ups > 0);
+        }
+    }
+
+    /// A closed pillow of two quads, cut into triangles along the same
+    /// diagonal: the builder copies vertices there, and their corners keep
+    /// their UVs.
+    #[cfg(all(feature = "gltf", feature = "face"))]
+    #[test]
+    fn frames_keep_the_uvs_of_a_pillow() {
+        use crate::attr::UV0;
+        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.1], [1.0, 1.0, 0.0], [0.0, 1.0, 0.1]];
+        let mut m = Mesh::from_polygons(&pos, &[[0u32, 1, 2, 3], [0, 3, 2, 1]]).unwrap();
+        let mut uv = vec![[0.0f32; 2]; m.he.len()];
+        for f in m.faces() {
+            for h in m.face_halfedges(f) {
+                let p = m.position(m.from_vertex(h));
+                uv[h.index()] = [0.1 + 0.3 * p[0] + 0.5 * f.index() as f32, 0.2 + 0.6 * p[1]];
+            }
+        }
+        m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv)).unwrap();
+        let look = ClothLook {
+            thickness: 0.0,
+            subdivide: 0,
+            ..ClothLook::default()
+        };
+        let moved: Vec<Point3> = pos.iter().map(|p| [p[0], p[1], p[2] * 2.0]).collect();
+        let frames = look_frames(&m, &[&pos, &moved], &look).unwrap();
+        let glb = look_frames_glb("pillow", &frames).unwrap();
+        let raw = crate::io::gltf::read_primitive(&glb, 0, 0).unwrap();
+        assert_eq!(raw.indices.len(), 12);
+        let (p, t) = (
+            raw.attribute("POSITION").unwrap(),
+            raw.attribute("TEXCOORD_0").unwrap(),
+        );
+        for (k, &i) in raw.indices.iter().enumerate() {
+            let (i, f) = (i as usize, k / 6);
+            let want = [0.1 + 0.3 * p[3 * i] + 0.5 * f as f32, 0.2 + 0.6 * p[3 * i + 1]];
+            assert_eq!([t[2 * i], t[2 * i + 1]], want, "corner {k}");
         }
     }
 

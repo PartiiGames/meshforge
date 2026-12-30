@@ -34,6 +34,7 @@ pub fn preview_buffers(mesh: &Mesh, flat: bool) -> PreviewBuffers {
 /// [`crate::modifiers::EvaluationView::mesh_view`]): the same buffers as
 /// `preview_buffers` of the mesh the view stands for, built without it.
 pub fn preview_buffers_view(view: MeshView<'_>, flat: bool) -> PreviewBuffers {
+    let _rule = crate::mesh::triangles::Rule::Today.enter();
     let mesh = view.topology();
     let tris = view.triangulate();
     let tri_faces: Vec<u32> = tris

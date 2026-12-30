@@ -180,6 +180,7 @@ mod imp {
     use crate::math::{add, dot, length, normalize, scale, sub, Point3};
     use crate::mesh::Mesh;
     use crate::modifiers::moved::{split, Topo};
+    use crate::ops::util::join;
     use crate::strands::kdtree::{KdTree, Nearest};
     use super::target::WrapTarget;
 
@@ -458,18 +459,6 @@ mod imp {
                 prof::mark("wrap: rays + snap (write_runs)", &mut tp);
                 rep
             }
-        }
-    }
-
-    /// `(f(), g())`, concurrently with the `rayon` feature.
-    fn join<A: Send, B: Send>(f: impl FnOnce() -> A + Send, g: impl FnOnce() -> B + Send) -> (A, B) {
-        #[cfg(feature = "rayon")]
-        {
-            rayon::join(f, g)
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            (f(), g())
         }
     }
 

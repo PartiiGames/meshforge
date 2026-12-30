@@ -156,6 +156,33 @@ fn sphere_drape_with_self_collision_does_not_blow_up() {
     assert!(contacts < m.positions().len() as u32, "{contacts} contacts in a substep");
 }
 
+/// The self-collision candidates of ordinary cloth stay far below the limit
+/// where a simulation is refused: a sheet folding over a ball, and a closed
+/// pillow falling flat on it, layer on layer.
+#[test]
+fn ordinary_cloth_is_far_below_the_candidate_limit() {
+    let ball = Mesh::uv_sphere(0.3, 32, 16);
+    let col = ClothCollider::new(&ball).unwrap();
+    let mut pillow = Mesh::uv_sphere(0.35, 64, 32);
+    for p in pillow.positions_mut() {
+        p[1] += 0.7;
+    }
+    let frames = if cfg!(debug_assertions) { 12 } else { 72 };
+    for (what, m) in [("sheet", sheet(60, 1.2, 0.4)), ("pillow", pillow)] {
+        let opts = ClothOptions { self_collision: true, ..Default::default() };
+        let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+        let mut most = 0;
+        for _ in 0..frames {
+            sim.step_frame(&[&col]).unwrap();
+            most = most.max(sim.selfc.as_ref().map_or(0, |c| c.candidates()));
+        }
+        let n = m.num_vertices();
+        let factor = selfcol::max_candidates(n) / most.max(1);
+        eprintln!("{what}: {n} vertices, at most {most} candidates ({:.1} a vertex), 1 / {factor} of the limit", most as f32 / n as f32);
+        assert!(factor > 20, "{what}: {most} candidates");
+    }
+}
+
 #[test]
 fn free_fall_without_constraints_violations() {
     // No gravity, no motion: a flat sheet stays exactly where it is.

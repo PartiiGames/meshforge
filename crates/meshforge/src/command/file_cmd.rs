@@ -7,7 +7,7 @@ use crate::anim::Trs;
 use crate::io::obj::{export_obj, ObjMaterial, ObjOptions, GROUP};
 use crate::io::part::Part;
 use crate::io::ply::{export_ply, import_ply, ply_face_count, PlyOptions};
-use crate::io::threemf::{export_3mf, ThreemfMaterial};
+use crate::io::threemf::{write_3mf, ThreemfMaterial};
 use crate::ops::NormalMode;
 use crate::scene_graph::{transform_mesh, Affine, NodeContent, NodeTree, TreeNode, SHEAR_TOLERANCE};
 
@@ -162,6 +162,7 @@ impl Session {
     /// `plan`: the names of the nodes; without it, 0.7.0's.
     /// Returns the sets that stand for a scene object under another name.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn place_tree(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -418,6 +419,7 @@ impl Session {
         Ok(a)
     }
 
+    #[inline(never)]
     pub(super) fn export_obj_cmd(&self, op: &str, cmd: Command) -> Result<CommandResult, CommandError> {
         let Command::ExportObj {
             objects, apply_modifiers, normals, angle_deg, z_up, path, include_hidden,
@@ -505,6 +507,7 @@ impl Session {
         Ok(Self::file_result(op, bytes, &meshes, path, warnings))
     }
 
+    #[inline(never)]
     pub(super) fn export_3mf_cmd(&self, op: &str, cmd: Command) -> Result<CommandResult, CommandError> {
         let Command::Export3mf { objects, apply_modifiers, mm_per_unit, path, include_hidden } = cmd else {
             unreachable!("dispatched on Export3mf")
@@ -539,10 +542,11 @@ impl Session {
             .filter(|_| painted)
             .map(|m| ThreemfMaterial { name: m.name.clone(), color: m.color })
             .collect();
-        let bytes = export_3mf(&parts, &mats, mm).map_err(|e| CommandError::Export { reason: e.to_string() })?;
+        let bytes = write_3mf(&parts, &mats, mm).map_err(|e| CommandError::Export { reason: e.to_string() })?;
         Ok(Self::file_result(op, bytes, &meshes, path, warnings))
     }
 
+    #[inline(never)]
     pub(super) fn import_ply_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

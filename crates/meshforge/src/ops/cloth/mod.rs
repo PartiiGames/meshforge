@@ -249,6 +249,9 @@ pub struct ClothOptions {
     /// [`ClothTarget`]). [`ClothReport::target_distance`] says how close
     /// it came. CPU only.
     pub target: Option<ClothTarget>,
+    /// No limit on self-collision's near pairs, as up to 0.7.1: for the
+    /// commands of older session files.
+    pub(crate) any_self_pairs: bool,
 }
 
 /// Which vertex-triangle pairs self-collision leaves out
@@ -317,6 +320,7 @@ impl Default for ClothOptions {
             chebyshev_rho: 0.0,
             bend_links: 0.0,
             target: None,
+            any_self_pairs: false,
         }
     }
 }
@@ -1383,7 +1387,11 @@ impl ClothSim {
                 SelfExclusion::Rings => selfcol::Exclusion::Rings,
                 SelfExclusion::Rest => selfcol::Exclusion::Rest(&rest_lens),
             };
-            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge, exclusion)
+            let mut c = selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge, exclusion);
+            if let Some(c) = &mut c {
+                c.any_number = opts.any_self_pairs;
+            }
+            c
         } else {
             None
         };
@@ -1694,6 +1702,18 @@ impl ClothSim {
     /// Counts the frame, checks stability and updates speeds and rest.
     fn end_frame(&mut self) -> Result<(), ClothError> {
         self.frame += 1;
+        if let Some(most) = self.selfc.as_ref().and_then(|c| c.too_many) {
+            return Err(ClothError::BadOption(
+                "self_collision",
+                format!(
+                    "at frame {} more than {most} pairs of a vertex and a triangle are near each other: \
+                     parts of the cloth lie in each other, or many layers at one place; \
+                     move the parts apart, simulate them one at a time, use fewer vertices, \
+                     or turn self_collision off",
+                    self.frame
+                ),
+            ));
+        }
         // Speeds and stability.
         let mut sum = 0.0f64;
         let mut substep_sum = 0.0f64;

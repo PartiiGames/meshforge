@@ -121,6 +121,16 @@ with the API's own error fields (<code>field</code>, <code>reason</code>, <code>
 <tr><td>2</td><td>usage error: unknown flag, bad <code>--views</code>, wrong output extension, ...</td></tr>
 <tr><td>3</td><td><code>check</code> and <code>make</code> only: the model was read (or made and written), but failed a check. The result is on stdout.</td></tr>
 </tbody></table></div>
+<p>A call that is ended by a bug in meshforge replies in the same form (code
+<code>internal</code>), and so does, on Unix, one that is refused memory by the system
+(<code>ulimit -v</code>, a container that says no; code <code>too_much_work</code>) or aborted. Such
+a call may have written files by then, and the one it was writing may be
+incomplete; the hint says so. The session file is saved last and replaced in
+one step: with <code>--session</code> the reply has <code>session_saved</code>, and after <code>false</code> the
+file is what it was before the call. (Two ends have no reply: a process that
+the system kills outright, and one whose main thread has no room left for its
+stack, which ends with SIGSEGV. So a tool should treat an empty stdout as a
+failure too.)</p>
 <p>Every error says how to fix it. Examples:</p>
 <pre><code>error: face 99 does not exist; mesh 'box' has 6 faces (ids 0..5)
   fix: Run 'meshforge apply - --in box.glb' with {"op":"query","object":"box","include":["faces"]} on stdin to list faces, or select by direction instead of ids: {"op":"select","object":"box","select":{"faces_facing":[0,1,0]}}
@@ -259,7 +269,16 @@ those files keeps its look too: one logged without a <code>version</code> is ver
 the same animal to the bit, and a new one is logged with its <code>version</code>. The
 props that look different since 0.8.0 (<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>,
 <code>sword</code>, <code>axe</code>, <code>rock</code>, <code>lantern</code>) keep their look of 0.7.0 there, with its faces and
-materials; one you add to such a file is today's. A session
+materials; one you add to such a file is today's. <code>flip_normals</code> and
+<code>recalculate_normals</code> there keep a seam or sharp edge that a turned part cuts in
+two on one of its halves at most, as they did up to 0.7.1, and
+<code>cloth_simulate</code> has no limit on the parts of a cloth that lie in each other. Commands there that
+work on triangles (<code>boolean</code>, <code>decimate</code>, <code>uv_unwrap</code>, <code>scatter</code> and others) also
+split a face with corners in line as they did, where one triangle could come
+out reversed, and so do the modifiers they read or apply. Modifiers that are still on an object, and
+what is drawn and exported, follow today's rule. So the evaluated and the exported
+model can differ from what 0.7.1 made of the file in one case: a face with corners in
+line that came out with a reversed triangle. The stored meshes are the same. A session
 you go on with keeps each command's own rules.</p>
 <p>A file without <code>log_070</code> is format 1, and all its commands count as 0.7.x's or
 older. The other way round is not promised: an older meshforge may not open a

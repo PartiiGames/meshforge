@@ -272,6 +272,36 @@ fn session_keeps_quads_ids_and_history() {
     assert!(j["error"]["hint"].as_str().unwrap().contains(".mfs"));
 }
 
+/// A session file opens again after a live stage was taken off a stack, and
+/// what it held back is there.
+#[test]
+fn session_reopens_after_a_live_stage_is_removed() {
+    let d = tmpdir("live removed");
+    let faces = |commands: &str| {
+        let r = run_in(
+            &d,
+            &["apply", "--session", "s.mfs", "--full", "-e", commands],
+            None,
+        );
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        let limits = run_in(
+            &d,
+            &["apply", "--session", "s.mfs", "--full", "-e", r#"{"op":"set_limits"}"#],
+            None,
+        );
+        assert_eq!(limits.code, 0, "{}", limits.stderr);
+        limits.json()["result"]["limits"]["total_faces"].clone()
+    };
+    let held = faces(
+        r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"subdivide","object":"a","levels":2},
+        {"op":"set_modifiers","object":"a","modifiers":[{"type":"decimate","ratio":0.1},{"type":"array","count":3,"offset":[2,0,0]}]}]"#,
+    );
+    assert!(held.as_u64().unwrap() < 200, "{held}");
+    assert_eq!(faces(r#"{"op":"remove_modifier","object":"a","index":0}"#), 288);
+    assert_eq!(faces(r#"{"op":"undo"}"#), held);
+    assert_eq!(faces(r#"{"op":"redo"}"#), 288);
+}
+
 #[test]
 fn session_file_is_written_only_after_success() {
     let d = tmpdir("nosession");
@@ -2309,8 +2339,10 @@ fn ops_index_signatures_and_several_ops() {
         // 2,000 until the nine weight-editing ops (rig-weights) took it to
         // about 2,130; the fifteen scene and file ops (scene-io) to about
         // 2,360; the six of constraints and three of curves fit with a
-        // shorter usage line.
-        assert!(r.stdout.len() < 2_450, "{args:?}: {} bytes", r.stdout.len());
+        // shorter usage line. 2,500 for `remesh` and `skin_mesh`: the index
+        // may grow by the names of new ops only; the texts in it stay as
+        // short as they are.
+        assert!(r.stdout.len() < 2_500, "{args:?}: {} bytes", r.stdout.len());
         for op in all_ops {
             assert!(r.stdout.contains(op), "{args:?} lacks {op}");
         }
@@ -3778,4 +3810,152 @@ fn a_rig_and_its_prop_moved_together_replay_from_a_session() {
     near(place(&r), [1.0, 0.0, 5.0]);
     assert_eq!(place(&apply(json!([{"op":"undo"}, look]))), moved);
     near(place(&apply(json!([{"op":"undo"}, look]))), [0.0, 1.0, 0.0]);
+}
+
+/// Runs `meshforge ARGS` with `kib` of address space.
+#[cfg(target_os = "linux")]
+fn run_walled(dir: &Path, args: &[&str], kib: u64) -> Run {
+    run_walled_on(2, dir, args, kib)
+}
+
+/// The same, sharing the work among `threads`.
+#[cfg(target_os = "linux")]
+fn run_walled_on(threads: u32, dir: &Path, args: &[&str], kib: u64) -> Run {
+    let o = Command::new("sh")
+        .args(["-c", &format!("ulimit -v {kib} && exec \"$0\" \"$@\"")])
+        .arg(BIN)
+        .args(args)
+        .env("RAYON_NUM_THREADS", threads.to_string())
+        .env("MALLOC_ARENA_MAX", "2")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    Run {
+        code: o.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+/// The list of crossing faces is only a faster way to count them: where there
+/// is no room for it, `validate` counts without, and says the same.
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(debug_assertions, ignore = "slow without optimisation")]
+fn crossing_faces_are_counted_without_room_for_a_list() {
+    let d = tmpdir("crossing");
+    // The lowest limit at which a call succeeds, MB; one above it may still be
+    // refused. The list of 1,000 crossing cubes takes 64 MB.
+    let lowest = |cubes: usize| {
+        let call = format!(
+            r#"[{{"op":"create_primitive","kind":"cube","name":"a"}},
+                {{"op":"array","object":"a","count":{cubes},"offset":[0.0005,0.0003,0.0002]}},
+                {{"op":"query","object":"a","include":["validate"]}}]"#
+        );
+        let want = run_in(&d, &["apply", "--full", "-e", &call], None);
+        assert_eq!(want.code, 0, "{}", want.stderr);
+        let mut lowest = None;
+        for mb in (60..240).step_by(12) {
+            let r = run_walled(&d, &["apply", "--full", "-e", &call], mb << 10);
+            assert_eq!(r.stdout.lines().count(), 1, "{mb} MB: {}", r.stderr);
+            if r.code == 0 {
+                assert!(r.stdout == want.stdout, "{mb} MB: {}", r.stdout);
+                lowest = lowest.or(Some(mb));
+            } else {
+                assert_eq!(assert_fixable(&r, 1)["error"]["code"], "too_much_work", "{mb} MB");
+            }
+        }
+        lowest.expect("a call that succeeds")
+    };
+    let (few, many) = (lowest(2), lowest(1000));
+    println!("2 cubes from {few} MB, 1,000 from {many} MB");
+    // Below `few - 12` not even two cubes fit, so there the list has less than
+    // 60 MB.
+    assert!(many <= few + 48, "2 cubes from {few} MB, 1,000 from {many} MB");
+}
+
+/// Where the system gives `make` no memory or no threads, it says so and does
+/// not call that a bug.
+#[test]
+#[cfg(target_os = "linux")]
+fn make_without_room_for_threads_is_no_bug() {
+    let d = tmpdir("make_threads");
+    let call = ["make", include_str!("recipes/car.json"), "-o", "out"];
+    let (mut refused, mut threads) = (0, 0);
+    for mb in (70..130).step_by(2) {
+        let r = run_walled_on(8, &d, &call, mb << 10);
+        assert_eq!(r.stdout.lines().count(), 1, "{mb} MB: {}", r.stderr);
+        if r.json()["error"].is_null() {
+            continue;
+        }
+        let j = assert_fixable(&r, 1);
+        assert_eq!(j["error"]["code"], "too_much_work", "{mb} MB: {j}");
+        refused += 1;
+        // The threads that share the work, not the one that watches it.
+        threads += u32::from(j["error"]["message"].as_str().unwrap().contains("no room for them"));
+    }
+    println!("{refused} refused, {threads} for want of threads");
+    assert!(threads > 0, "{refused} refused");
+}
+
+/// Wherever the system stops handing out memory, a call ends with one reply,
+/// and the session file is the old one or the new one, as the reply says.
+#[test]
+#[cfg(target_os = "linux")]
+fn refused_memory_is_an_error_and_keeps_the_session() {
+    let d = tmpdir("refused");
+    let run = |args: &[&str]| assert_eq!(run_in(&d, args, None).code, 0, "{args:?}");
+    let ball = r#"{"op":"create_primitive","kind":"uv_sphere","name":"a","segments":64,"rings":48}"#;
+    run(&["apply", "--session", "s.mfs", "-e", ball]);
+    let old = std::fs::read(d.join("s.mfs")).unwrap();
+    let more = r#"{"op":"subdivide","object":"a","levels":3}"#;
+    let call = ["apply", "--session", "s.mfs", "-e", more, "-o", "a.glb"];
+    run(&call);
+    let new = std::fs::read(d.join("s.mfs")).unwrap();
+    assert_ne!(old, new);
+    let (mut refused, mut done) = (0, 0);
+    let limits = (80..160).step_by(5);
+    for mb in limits.chain([180, 210, 250, 300, 360, 430, 520, 1000, 4000]) {
+        std::fs::write(d.join("s.mfs"), &old).unwrap();
+        let r = run_walled(&d, &call, mb << 10);
+        assert!(!r.stdout.is_empty(), "{mb} MB: no reply: {}", r.stderr);
+        let j = r.json();
+        assert_eq!(r.stdout.lines().count(), 1, "{mb}: {}", r.stdout);
+        let now = std::fs::read(d.join("s.mfs")).unwrap();
+        if j["ok"] == true {
+            assert_eq!(r.code, 0, "{mb}: {j}");
+            assert!(now == new, "{mb}: {j}");
+            done += 1;
+        } else {
+            assert_fixable(&r, 1);
+            assert_eq!(j["error"]["code"], "too_much_work", "{mb}: {j}");
+            let hint = j["error"]["hint"].as_str().unwrap();
+            assert!(!hint.contains("nothing was written"), "{mb}: {hint}");
+            let saved = j["session_saved"].as_bool().unwrap();
+            assert!(now == *if saved { &new } else { &old }, "{mb}: {j}");
+            refused += 1;
+        }
+        let left = std::fs::read_dir(&d).unwrap();
+        let left = left.filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().contains(".tmp"));
+        assert_eq!(left.count(), 0, "{mb}");
+    }
+    assert!(refused > 3 && done > 0, "{refused} refused, {done} done");
+    // Other commands that work on a session.
+    std::fs::write(d.join("s.mfs"), &new).unwrap();
+    for cmd in ["info", "validate", "check"] {
+        let mut refused = 0;
+        for mb in (60..130).step_by(5) {
+            let r = run_walled(&d, &[cmd, "s.mfs"], mb << 10);
+            assert!(!r.stdout.is_empty(), "{cmd}, {mb} MB: {}", r.stderr);
+            if r.json()["error"].is_null() {
+                continue;
+            }
+            let j = assert_fixable(&r, 1);
+            assert_eq!(j["error"]["code"], "too_much_work", "{cmd}: {j}");
+            assert!(j["session_saved"].is_null(), "{cmd}: {j}");
+            refused += 1;
+        }
+        assert!(refused > 0, "{cmd}");
+    }
+    assert!(std::fs::read(d.join("s.mfs")).unwrap() == new);
 }
