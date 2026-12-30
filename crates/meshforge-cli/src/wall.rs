@@ -1,10 +1,12 @@
-//! The last words of `meshforge make`: an answer prepared while there is
-//! memory, given when there is none.
+//! The last words of `meshforge`: an answer prepared while there is memory,
+//! given when there is none.
 //!
 //! [`Answer::give`] writes it and ends the process without allocating. The
-//! watch of `make` uses it at its limits. With `--agent`, [`answer`] also
-//! has it given when an allocation fails before that, at a limit somebody
-//! else set (`ulimit -v`, a container): Rust would abort with no reply.
+//! watch of `make` uses it at its limits. [`answer`] also has it given when
+//! an allocation fails, at a limit somebody else set (`ulimit -v`, a
+//! container): Rust would abort with no reply. Every command has one
+//! ([`guarded`]); `make --agent` puts its own in its place, as it knows that
+//! nothing was written, and does more to have room for it.
 //!
 //! How: a failed allocation returns null to whoever asked. Code that copes
 //! (`try_reserve`, reading a file) goes on as ever; all other code ends in
@@ -15,9 +17,132 @@
 //!
 //! One end has no answer: the main thread's stack grows as it is used, and
 //! where the limit leaves it no room the kernel sends SIGSEGV. So the work
-//! runs on a stack that is all there from the start ([`on_fixed_stack`]).
+//! of `make --agent` runs on a stack that is all there from the start
+//! ([`on_fixed_stack`]).
 
-use crate::error::CliError;
+use crate::error::{CliError, CliResult};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// This command keeps its state in a session file.
+static SESSION: AtomicBool = AtomicBool::new(false);
+/// That file has been saved.
+static SAVED: AtomicBool = AtomicBool::new(false);
+
+/// The error of a command that was ended in the middle of its work. It may
+/// have written files by then; the session file is saved last and in one
+/// step (`SessionFile::save`), so that one is known.
+fn ended(code: &str, message: &str, help: &str, saved: bool) -> CliError {
+    let e = CliError::command(code, message);
+    let session = SESSION.load(Ordering::SeqCst);
+    let first = match (session, saved) {
+        (true, true) => {
+            "the session file was saved with this call's commands, so do not run them again; "
+        }
+        (true, false) => "the session file was not saved: it is as it was before this call; ",
+        _ => "",
+    };
+    let mut e = e.hint(format!(
+        "{first}files that the command wrote before this are there, and the one it was writing may be incomplete; {help}"
+    ));
+    if session {
+        e.body.insert("session_saved".into(), saved.into());
+    }
+    e
+}
+
+/// The answers for [`answer`] of a command that is not `make --agent`.
+fn endings(json: bool, saved: bool) -> Box<[Answer; 2]> {
+    Box::new([
+        ended(
+            "too_much_work",
+            "the command takes more memory than this process may use",
+            "use fewer or simpler objects and smaller images, or allow meshforge more memory",
+            saved,
+        ),
+        ended(
+            "internal",
+            "the command was aborted (a full stack, no memory for a thread, or a bug in meshforge)",
+            "use fewer or simpler objects, or build the model another way",
+            saved,
+        ),
+    ]
+    .map(|e| Answer::error(&e, json)))
+}
+
+/// Runs a command; if it panics or runs out of memory, that is an error like
+/// any other. `session`: it has a session file.
+pub fn guarded<T>(json: bool, session: bool, f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
+    SESSION.store(session, Ordering::SeqCst);
+    SAVED.store(false, Ordering::SeqCst);
+    answer(Some(endings(json, false)));
+    if cfg!(panic = "abort") {
+        // Nothing can catch it: it is said where it happens.
+        std::panic::set_hook(Box::new(move |i| {
+            Answer::error(&bug(&i.to_string().replace('\n', " ")), json).give();
+        }));
+    }
+    no_panic(f, |text| bug(&text))
+}
+
+fn bug(text: &str) -> CliError {
+    // How rayon and std put it that the system gives them no thread.
+    if ["ThreadPoolBuildError", "failed to spawn thread"]
+        .iter()
+        .any(|t| text.contains(t))
+    {
+        return ended(
+            "too_much_work",
+            "the threads that share the work cannot be started",
+            "allow meshforge threads and more memory, or set RAYON_NUM_THREADS lower",
+            SAVED.load(Ordering::SeqCst),
+        );
+    }
+    ended(
+        "internal",
+        &format!("meshforge has a bug: {text}"),
+        "leave out the last thing you added, or build the model another way",
+        SAVED.load(Ordering::SeqCst),
+    )
+}
+
+/// `save` puts the session file in place. The answers say so from the moment
+/// it has.
+pub fn saving(json: bool, save: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    let after = endings(json, true);
+    save()?;
+    SAVED.store(true, Ordering::SeqCst);
+    answer(Some(after));
+    Ok(())
+}
+
+/// Runs `f`; a panic in it (a bug) is the error that `say` makes of its text.
+pub fn no_panic<T>(
+    f: impl FnOnce() -> CliResult<T>,
+    say: impl FnOnce(String) -> CliError,
+) -> CliResult<T> {
+    if cfg!(panic = "abort") {
+        return f();
+    }
+    let text = Arc::new(Mutex::new(String::new()));
+    let hook = std::panic::take_hook();
+    let t = text.clone();
+    std::panic::set_hook(Box::new(move |i| {
+        let i = i.to_string();
+        // Said on stderr if this one cannot be caught.
+        panicked(Some(&i));
+        if let Ok(mut t) = t.lock() {
+            *t = i;
+        }
+    }));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(hook);
+    panicked(None);
+    r.unwrap_or_else(|_| {
+        let t = text.lock().map(|t| t.clone()).unwrap_or_default();
+        Err(say(t.replace('\n', " ")))
+    })
+}
 
 /// A finished reply.
 #[derive(Clone)]
@@ -64,7 +189,6 @@ impl Answer {
     /// Writes the answer and ends the process, once however many threads
     /// ask. Allocates nothing and waits for no lock.
     pub fn give(&self) -> ! {
-        use std::sync::atomic::{AtomicBool, Ordering};
         static GIVEN: AtomicBool = AtomicBool::new(false);
         if !GIVEN.swap(true, Ordering::SeqCst) {
             sys::end(&self.out, &self.err, self.code);
@@ -90,7 +214,7 @@ pub fn on_fixed_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<
     })
 }
 
-pub use sys::{answer, answers, give_up, panicked, small_steps, spare, Memory};
+pub use sys::{answer, give_up, panicked, small_steps, spare, Memory};
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -104,7 +228,7 @@ mod sys {
     use std::os::fd::FromRawFd;
     use std::os::unix::fs::FileExt;
     use std::ptr::null_mut;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicPtr, Ordering};
 
     unsafe extern "C" {
         fn _exit(code: i32) -> !;
@@ -140,8 +264,6 @@ mod sys {
     /// What to say if that ends the process, and if something else aborts it;
     /// null: nothing.
     static ANSWER: AtomicPtr<[Answer; 2]> = AtomicPtr::new(null_mut());
-    /// There has been one.
-    static ANSWERS: AtomicBool = AtomicBool::new(false);
     /// The panics nobody has caught yet, as text; null: none.
     static PANICS: AtomicPtr<String> = AtomicPtr::new(null_mut());
     /// Memory kept for when there is no other.
@@ -232,12 +354,11 @@ mod sys {
     /// From here on the first is given if the process would end for want of
     /// memory, the second if it would abort for another reason. `None`: it
     /// aborts, as without this.
-    pub fn answer(a: Option<[Answer; 2]>) {
-        let p = a.map_or(null_mut(), |a| Box::into_raw(Box::new(a)));
+    pub fn answer(a: Option<Box<[Answer; 2]>>) {
+        let p = a.map_or(null_mut(), Box::into_raw);
         // The old one is leaked: another thread may be reading it.
         ANSWER.store(p, Ordering::SeqCst);
         if !p.is_null() {
-            ANSWERS.store(true, Ordering::SeqCst);
             // SAFETY: `aborted` reads atomics and a thread local, writes to
             // files and exits. The thread local has no destructor. On Linux
             // it is part of the thread's own block and reading it is a load.
@@ -248,12 +369,6 @@ mod sys {
             // ends the process, or it ends without a reply.
             unsafe { signal(SIGABRT, aborted) };
         }
-    }
-
-    /// Whether [`answer`] is in use: then the last word is an [`Answer`] too,
-    /// so that there is only one.
-    pub fn answers() -> bool {
-        ANSWERS.load(Ordering::SeqCst)
     }
 
     /// Gives the last [`answer`] for want of memory, if there is one.
@@ -340,10 +455,7 @@ mod sys {
         let _ = std::io::stderr().write_all(err);
         std::process::exit(i32::from(code))
     }
-    pub fn answer(_: Option<[Answer; 2]>) {}
-    pub fn answers() -> bool {
-        false
-    }
+    pub fn answer(_: Option<Box<[Answer; 2]>>) {}
     pub fn panicked(_: Option<&str>) {}
     pub fn spare(_: bool) -> bool {
         true
@@ -391,6 +503,49 @@ mod tests {
                 now > 1000 && now.abs_diff(old_way) < 200_000,
                 "{now} {old_way}"
             );
+        }
+    }
+
+    /// It says what is known: nothing was saved, or the session was.
+    #[test]
+    fn a_panic_in_a_command_is_an_error() {
+        let run = |session, f: fn()| {
+            let r = guarded(true, session, || -> CliResult<()> {
+                f();
+                panic!("oh\nno")
+            });
+            answer(None);
+            let e = r.unwrap_err();
+            assert_eq!((e.code.as_str(), e.exit.code()), ("internal", 1));
+            assert!(e.message.contains("meshforge has a bug") && e.message.contains("oh no"));
+            (
+                e.hint.clone().unwrap(),
+                e.to_json()["session_saved"].clone(),
+            )
+        };
+        let (h, saved) = run(false, || {});
+        assert!(h.starts_with("files that") && saved.is_null(), "{h}");
+        let (h, saved) = run(true, || {});
+        assert!(
+            h.contains("as it was before this call") && saved == false,
+            "{h}"
+        );
+        // Not saved: what was said stays.
+        let (h, saved) = run(true, || {
+            assert!(saving(true, || Err(std::io::ErrorKind::NotFound.into())).is_err());
+        });
+        assert!(
+            h.contains("as it was before this call") && saved == false,
+            "{h}"
+        );
+        let (h, saved) = run(true, || saving(true, || Ok(())).unwrap());
+        assert!(h.contains("do not run them again") && saved == true, "{h}");
+        for a in endings(true, false)
+            .iter()
+            .chain(endings(true, true).iter())
+        {
+            let j: serde_json::Value = serde_json::from_slice(&a.out).unwrap();
+            assert!(j["ok"] == false && !j.to_string().contains("nothing was written"));
         }
     }
 

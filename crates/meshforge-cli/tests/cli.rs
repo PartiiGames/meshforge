@@ -3754,3 +3754,73 @@ fn a_rig_and_its_prop_moved_together_replay_from_a_session() {
     assert_eq!(place(&apply(json!([{"op":"undo"}, look]))), moved);
     near(place(&apply(json!([{"op":"undo"}, look]))), [0.0, 1.0, 0.0]);
 }
+
+/// Runs `meshforge ARGS` with `kib` of address space.
+#[cfg(target_os = "linux")]
+fn run_walled(dir: &Path, args: &[&str], kib: u64) -> Run {
+    let o = Command::new("sh")
+        .args(["-c", &format!("ulimit -v {kib} && exec \"$0\" \"$@\"")])
+        .arg(BIN)
+        .args(args)
+        .env("RAYON_NUM_THREADS", "2")
+        .env("MALLOC_ARENA_MAX", "2")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    Run {
+        code: o.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+/// Wherever the system stops handing out memory, a call ends with one reply,
+/// and the session file is the old one or the new one, as the reply says.
+#[test]
+#[cfg(target_os = "linux")]
+fn refused_memory_is_an_error_and_keeps_the_session() {
+    let d = tmpdir("refused");
+    let run = |args: &[&str]| assert_eq!(run_in(&d, args, None).code, 0, "{args:?}");
+    let ball = r#"{"op":"create_primitive","kind":"uv_sphere","name":"a","segments":64,"rings":48}"#;
+    run(&["apply", "--session", "s.mfs", "-e", ball]);
+    let old = std::fs::read(d.join("s.mfs")).unwrap();
+    let more = r#"{"op":"subdivide","object":"a","levels":3}"#;
+    let call = ["apply", "--session", "s.mfs", "-e", more, "-o", "a.glb"];
+    run(&call);
+    let new = std::fs::read(d.join("s.mfs")).unwrap();
+    assert_ne!(old, new);
+    let (mut refused, mut done) = (0, 0);
+    for mb in [90, 110, 130, 150, 180, 210, 250, 300, 360, 430, 520, 1000, 4000] {
+        std::fs::write(d.join("s.mfs"), &old).unwrap();
+        let r = run_walled(&d, &call, mb << 10);
+        let j = r.json();
+        assert_eq!(r.stdout.lines().count(), 1, "{mb}: {}", r.stdout);
+        let now = std::fs::read(d.join("s.mfs")).unwrap();
+        if j["ok"] == true {
+            assert_eq!(r.code, 0, "{mb}: {j}");
+            assert!(now == new, "{mb}: {j}");
+            done += 1;
+        } else {
+            assert_fixable(&r, 1);
+            assert_eq!(j["error"]["code"], "too_much_work", "{mb}: {j}");
+            let hint = j["error"]["hint"].as_str().unwrap();
+            assert!(!hint.contains("nothing was written"), "{mb}: {hint}");
+            let saved = j["session_saved"].as_bool().unwrap();
+            assert!(now == *if saved { &new } else { &old }, "{mb}: {j}");
+            refused += 1;
+        }
+        let left = std::fs::read_dir(&d).unwrap();
+        let left = left.filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().contains(".tmp"));
+        assert_eq!(left.count(), 0, "{mb}");
+    }
+    assert!(refused > 3 && done > 0, "{refused} refused, {done} done");
+    // Other commands that work on a session.
+    std::fs::write(d.join("s.mfs"), &new).unwrap();
+    for cmd in ["info", "validate", "check"] {
+        let r = run_walled(&d, &[cmd, "s.mfs"], 110 << 10);
+        let j = assert_fixable(&r, 1);
+        assert_eq!(j["error"]["code"], "too_much_work", "{cmd}: {j}");
+        assert!(j["session_saved"].is_null(), "{cmd}: {j}");
+    }
+    assert!(std::fs::read(d.join("s.mfs")).unwrap() == new);
+}

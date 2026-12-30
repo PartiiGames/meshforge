@@ -123,6 +123,12 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- **Every command of the program ends with a reply.** Refused memory (on Unix:
+  `ulimit -v`, a container that says no) and aborts ended `apply` and the others
+  with an empty stdout, and a panic with exit 101. Now it is the usual JSON
+  error, exit 1, with a hint that says what may have been written; with
+  `--session` it has `session_saved`, and after `false` the session file is as
+  it was. (`make --agent` had this already.)
 - `hair_fur` failed with an internal error on an object whose UVs agree at a
   corner but differ along the edges beside it, as on a plain cube: such a
   vertex now gets one copy per group of faces in each shell layer

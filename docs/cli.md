@@ -55,6 +55,15 @@ meshforge apply --session crate.mfs -o crate.glb   # write the asset when it loo
 | 2 | usage error: unknown flag, bad `--views`, wrong output extension, ... |
 | 3 | `check` and `make` only: the model was read (or made and written), but failed a check. The result is on stdout. |
 
+A call that is ended by a bug in meshforge replies in the same form (code
+`internal`), and so does, on Unix, one that is refused memory by the system
+(`ulimit -v`, a container that says no; code `too_much_work`) or aborted. Such
+a call may have written files by then, and the one it was writing may be
+incomplete; the hint says so. The session file is saved last and replaced in
+one step: with `--session` the reply has `session_saved`, and after `false` the
+file is what it was before the call. (A process that the system kills outright
+says nothing: a tool should treat an empty stdout as a failure too.)
+
 Every error says how to fix it. Examples:
 
 ```text

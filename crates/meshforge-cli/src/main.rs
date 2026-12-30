@@ -1192,9 +1192,12 @@ fn real_main() -> ExitCode {
         _ => cli.json,
     };
     make::JSON.store(json_mode, std::sync::atomic::Ordering::SeqCst);
-    let done = dispatch(cli.cmd);
-    if wall::answers() {
-        // The one reply, and the end, also if a thread fails just now.
+    // `make --agent`: the watch and the threads may still end the process, so
+    // its one reply, and its end, is an `Answer` too.
+    let watched = matches!(cli.cmd, Cmd::Make { agent: true, .. });
+    let session = matches!(&cli.cmd, Cmd::Apply { session: Some(_), .. });
+    let done = wall::guarded(json_mode, session, || dispatch(cli.cmd));
+    if cfg!(unix) && watched {
         match done {
             Ok((out, code)) => wall::Answer::result(&out, code, json_mode),
             Err(e) => wall::Answer::error(&e, json_mode),
@@ -1208,15 +1211,21 @@ fn real_main() -> ExitCode {
                 if let Value::Object(m) = &mut j {
                     m.entry("ok").or_insert(json!(true));
                 }
-                print_stdout(&format!("{j}\n"));
+                let j = format!("{j}\n");
+                // This is the reply now, so there is no other any more.
+                wall::answer(None);
+                print_stdout(&j);
             } else {
+                wall::answer(None);
                 print_stdout(&out.text);
             }
             ExitCode::from(code)
         }
         Err(e) => {
-            if json_mode {
-                print_stdout(&format!("{}\n", e.to_json()));
+            let j = json_mode.then(|| format!("{}\n", e.to_json()));
+            wall::answer(None);
+            if let Some(j) = j {
+                print_stdout(&j);
             }
             eprintln!("{e}");
             ExitCode::from(e.exit.code())
