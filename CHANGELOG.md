@@ -77,9 +77,7 @@ For game code written against rc.1, the short upgrade guide is
   variant `Curve`, `Command` the three commands, and `Command::CreateText`
   the two fields: a `match` or literal that names them all needs them.
   Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
-  x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
-  of the release check went to 19,400,000 and 7,400,000 bytes, with the new
-  props below.
+  x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB).
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
   field `animal`, so a literal that names every field needs it.

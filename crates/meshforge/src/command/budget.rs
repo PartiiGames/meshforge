@@ -241,6 +241,9 @@ impl Live {
     pub(super) fn renamed(&mut self, from: &str, to: &str) {
         if self.names.remove(from) {
             self.names.insert(to.to_string());
+        } else {
+            // The name now means another object, which was not live.
+            self.names.remove(to);
         }
     }
 }

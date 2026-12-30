@@ -1000,6 +1000,63 @@ fn a_refused_command_does_not_part_an_object_from_its_checkpoint() {
     assert_eq!(s.history().undo, 1);
 }
 
+/// The same for the objects inside the steps: one that the first step puts
+/// back is changed by the second, and must be the checkpoint's again after
+/// both are refused.
+#[cfg(feature = "decimate")]
+#[test]
+fn refused_steps_do_not_part_the_history_from_its_checkpoint() {
+    let limit = |n: u32| json!({"op":"set_limits","max_faces":n});
+    let commands = [
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[copies(8)]}),
+        json!({"op":"add_modifier","object":"a","index":0,"modifier":{"type":"decimate","ratio":0.1}}),
+        json!({"op":"checkpoint","name":"cp"}),
+        json!({"op":"subdivide","object":"a","levels":1}),
+        limit(500),
+        json!({"op":"undo","steps":2}),
+        limit(200_000),
+        json!({"op":"undo"}),
+        json!({"op":"restore","name":"cp"}),
+        json!({"op":"undo"}),
+    ];
+    let (mut s, mut again) = (Session::new(), Session::new());
+    for (i, c) in commands.iter().enumerate() {
+        if i == 6 {
+            refused_by(&mut s, c.clone(), "object");
+        } else {
+            ok(&mut s, c.clone());
+            ok(&mut again, c.clone());
+        }
+        assert!(state(&s) == state(&again), "{c}");
+    }
+}
+
+/// An array over the limit that was renamed is not the new object with a
+/// live stage that has its name since.
+#[cfg(feature = "decimate")]
+#[test]
+fn a_new_object_under_an_old_name_is_not_what_it_was() {
+    let mut s = Session::new();
+    s.opts.batch_undo_step = true;
+    for c in [
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[copies(8)]}),
+        json!({"op":"set_limits","max_faces":500}),
+    ] {
+        ok(&mut s, c);
+    }
+    let was = state(&s).0;
+    ok(
+        &mut s,
+        json!([{"op":"rename_object","object":"a","name":"b"},
+            {"op":"create_primitive","kind":"uv_sphere","name":"a"},
+            {"op":"add_modifier","object":"a","modifier":{"type":"decimate","ratio":0.1}}]),
+    );
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(state(&s).0 == was);
+}
+
 /// Steps forward that are refused at the end are all taken back, under the
 /// same low limits that refused them: also the first, which put a live stage
 /// on an array that is over `max_faces` without it.

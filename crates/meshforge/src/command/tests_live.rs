@@ -19,9 +19,10 @@
 //! `an_array_over_the_limit_is_put_back_whole` and
 //! `refused_steps_forward_are_all_taken_back`.
 
-use super::{Mesh, Session};
+use super::{MaterialInfo, Mesh, NamedSkeleton, Saved, Session, SessionObject};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// What went wrong: a short kind, and the details.
 type Fault = (&'static str, String);
@@ -54,16 +55,16 @@ impl Rng {
             on: Vec::new(),
         };
         while r.modifiers.is_empty() {
-            r.modifiers = (0..16).filter(|_| r.below(2) == 0).collect();
+            r.modifiers = (0..18).filter(|_| r.below(2) == 0).collect();
         }
         r.about = r.below(3);
         // Stacks and limits change in every sequence.
         let always: &[usize] = match r.about {
             0 => &[0, 4, 5, 18, 19, 20, 28, 29],
-            1 => &[0, 4, 5, 22, 23, 24, 25, 28, 29],
+            1 => &[0, 4, 5, 16, 22, 23, 24, 25, 26, 27, 28, 29],
             _ => &[0, 4, 5, 28],
         };
-        r.commands = (0..32)
+        r.commands = (0..42)
             .filter(|k| always.contains(k) || r.below(2) == 0)
             .collect();
         r
@@ -108,7 +109,10 @@ impl Rng {
             10 => json!({"type":"subdivide","levels":1 + self.below(3)}),
             11 | 12 => json!({"type":"curve_deform","curve":"p","stretch":true,"bounds":true}),
             13 | 14 => json!({"type":"shrinkwrap","target":other}),
-            _ => json!({"type":"smooth"}),
+            15 => json!({"type":"smooth"}),
+            _ => {
+                json!({"type":"boolean","with":other,"mode":self.of(&["difference", "union"])})
+            }
         }
     }
 
@@ -179,8 +183,8 @@ impl Rng {
             },
             22..=24 => json!({"op":"undo","steps":1 + self.below(3)}),
             25 => json!({"op":"redo","steps":1 + self.below(3)}),
-            26 => json!({"op":"checkpoint","name":"cp"}),
-            27 => json!({"op":"restore","name":"cp"}),
+            26 => json!({"op":"checkpoint","name":self.of(&["cp", "cq"])}),
+            27 => json!({"op":"restore","name":self.of(&["cp", "cq"])}),
             28 | 29 => {
                 let mut c = json!({"op":"set_limits"});
                 if self.below(2) == 0 {
@@ -201,7 +205,36 @@ impl Rng {
                 }
                 c
             }
-            _ => json!({"batch": s.batch_step.is_none()}),
+            30 => json!({"batch": s.batch_step.is_none()}),
+            // A batch as `apply_json` gets it.
+            31 if s.batch_step.is_none() => {
+                let n = 2 + self.below(3);
+                let mut all = Vec::new();
+                while all.len() < n {
+                    let c = self.command(s);
+                    if c.get("op").is_some() {
+                        all.push(c);
+                    }
+                }
+                json!(all)
+            }
+            32 | 33 => {
+                let mut c = json!({"op":"join","objects":[o, self.of(&on)]});
+                if self.below(2) == 0 {
+                    c["name"] = json!(self.of(&["a", "b", "c", "d"]));
+                }
+                c
+            }
+            34 => json!({"op":"separate","object":o,"faces":[0, 1],"name":self.free(&on)}),
+            35 => json!({"op":"remesh","object":o,"voxel_size":self.of(&[0.05, 0.1, 0.25])}),
+            36 => json!({"op":"decimate","object":o,"ratio":self.of(&[0.1, 0.5])}),
+            37 => json!({"op":"skin_mesh","name":self.free(&on),
+                "points":[[0,0,0],[self.of(&[0.5, 2.0]),0,0]],"radius":0.2}),
+            38 => json!({"op":"set_visibility","object":o,"hidden":self.below(2) == 0}),
+            39 => json!({"op":"drop_checkpoint","name":self.of(&["cp", "cq"])}),
+            40 => json!({"op":"select","object":o,"select":{"faces":[self.below(6)]}}),
+            _ => json!({"op":"set_material","object":o,"name":self.of(&["red", "blue"]),
+                "color":[self.of(&[0.2, 0.9]),0,0]}),
         }
     }
 }
@@ -209,35 +242,52 @@ impl Rng {
 /// All a refused command must leave as it was.
 #[derive(PartialEq)]
 struct State {
-    /// Name, cage, evaluated mesh, stack, stage limit.
-    objects: Vec<(String, Mesh, Mesh, Value, Option<usize>)>,
-    skeletons: usize,
+    /// Everything that is stored of each object.
+    objects: Vec<SessionObject>,
+    evaluated: Vec<Mesh>,
+    stage_limits: Vec<Option<usize>>,
+    skeletons: Vec<NamedSkeleton>,
+    materials: Vec<MaterialInfo>,
+    /// Images by name and size.
+    images: Vec<(String, usize)>,
     limits: Value,
     /// Label and number of items of each step.
     history: Vec<(String, usize)>,
     /// Steps to undo and redo, checkpoints.
     counts: [usize; 3],
+    /// Which objects of the scene, the checkpoints and the steps are the
+    /// same one: for each in turn the first place it is in.
+    shared: Vec<usize>,
     total: u64,
     /// What each step of the history is taken to hold, and all together.
     bytes: (Vec<usize>, usize),
 }
 
 fn state(s: &Session) -> State {
-    let objects = s.objects.iter().map(|o| {
-        let m = serde_json::to_value(o.modifiers.entries()).unwrap();
-        let limit = o.modifiers.face_limit();
-        (
-            o.name.clone(),
-            o.mesh.clone(),
-            (*o.evaluated()).clone(),
-            m,
-            limit,
-        )
-    });
     let steps = || s.undo.iter().chain(&s.redo);
+    let mut held: Vec<&Arc<SessionObject>> = s.objects.iter().collect();
+    held.extend(s.checkpoints.iter().flat_map(|c| &c.objects));
+    for i in steps().flat_map(|e| &e.items) {
+        match i {
+            Saved::Object { state, .. } => held.extend(state),
+            Saved::Scene { objects, .. } => held.extend(objects),
+            _ => {}
+        }
+    }
+    let mut first = HashMap::new();
+    let place = |(i, o): (usize, &Arc<SessionObject>)| *first.entry(Arc::as_ptr(o)).or_insert(i);
     State {
-        objects: objects.collect(),
-        skeletons: s.skeletons.len(),
+        // (Copies: one more reference would change what is run.)
+        objects: s.objects.iter().map(|o| SessionObject::clone(o)).collect(),
+        evaluated: s.objects.iter().map(|o| (*o.evaluated()).clone()).collect(),
+        stage_limits: s.objects.iter().map(|o| o.modifiers.face_limit()).collect(),
+        skeletons: s.skeletons.clone(),
+        materials: s.materials.clone(),
+        images: s
+            .images
+            .iter()
+            .map(|i| (i.name.clone(), i.bytes()))
+            .collect(),
         limits: json!([
             s.max_faces(),
             s.max_total_faces(),
@@ -245,6 +295,7 @@ fn state(s: &Session) -> State {
         ]),
         history: steps().map(|e| (e.label.clone(), e.items.len())).collect(),
         counts: [s.undo.len(), s.redo.len(), s.checkpoints.len()],
+        shared: held.into_iter().enumerate().map(place).collect(),
         total: s.total_faces(),
         bytes: (steps().map(|e| e.bytes).collect(), s.history_bytes),
     }
@@ -253,19 +304,28 @@ fn state(s: &Session) -> State {
 /// Which part of the state differs.
 fn difference(a: &State, b: &State) -> String {
     let mut out = Vec::new();
-    for (x, y) in a.objects.iter().zip(&b.objects) {
-        let (n, m) = (x.2.num_faces(), y.2.num_faces());
+    for (i, (x, y)) in a.objects.iter().zip(&b.objects).enumerate() {
+        let (m, n) = (a.evaluated.get(i), b.evaluated.get(i));
         for (same, what) in [
-            (x.0 == y.0, "name"),
-            (x.1 == y.1, "cage"),
-            (x.2 == y.2, "evaluated mesh"),
-            (x.3 == y.3, "stack"),
-            (x.4 == y.4, "stage limit"),
+            (x.name == y.name, "name"),
+            (x.mesh == y.mesh, "cage"),
+            (m == n, "evaluated mesh"),
+            (x.modifiers == y.modifiers, "stack"),
+            (
+                a.stage_limits.get(i) == b.stage_limits.get(i),
+                "stage limit",
+            ),
+            (x.selection == y.selection, "selection"),
+            (x.hidden == y.hidden, "visibility"),
+            (x == y, "object"),
         ] {
             if !same {
+                let faces = |m: Option<&Mesh>| m.map_or(0, |m| m.num_faces());
                 out.push(format!(
-                    "{what} of '{}' ({n}, now {m} faces, limits {:?}, {:?})",
-                    x.0, x.4, y.4
+                    "{what} of '{}' ({}, now {} faces)",
+                    x.name,
+                    faces(m),
+                    faces(n)
                 ));
             }
         }
@@ -273,9 +333,12 @@ fn difference(a: &State, b: &State) -> String {
     for (same, what) in [
         (a.objects.len() == b.objects.len(), "number of objects"),
         (a.skeletons == b.skeletons, "skeletons"),
+        (a.materials == b.materials, "materials"),
+        (a.images == b.images, "images"),
         (a.limits == b.limits, "limits"),
         (a.history == b.history, "history"),
         (a.counts == b.counts, "counts"),
+        (a.shared == b.shared, "which objects are shared"),
         (a.total == b.total, "total"),
         (a.bytes == b.bytes, "bytes of the history"),
     ] {
@@ -296,6 +359,50 @@ fn sizes(s: &Session) -> BTreeMap<String, (bool, usize, usize)> {
         )
     };
     s.objects.iter().map(|o| (o.name.clone(), one(o))).collect()
+}
+
+/// The live objects before `c`, under the names they have after it: steps
+/// back and forth follow each rename, as every other command keeps names.
+fn live_after_renames(s: &Session, c: &Value) -> BTreeSet<String> {
+    let mut live: BTreeSet<String> = sizes(s)
+        .into_iter()
+        .filter(|x| x.1 .0)
+        .map(|x| x.0)
+        .collect();
+    let mut rename = |from: &str, to: &str| {
+        if live.remove(from) {
+            live.insert(to.into());
+        } else {
+            live.remove(to);
+        }
+    };
+    let n = c["steps"].as_u64().unwrap_or(1) as usize;
+    let of = |i: &Saved| match i {
+        Saved::Rename { from, to, .. } => Some((to.clone(), from.clone())),
+        _ => None,
+    };
+    let renames: Vec<_> = match c["op"].as_str() {
+        Some("undo") => {
+            let steps = s.undo.iter().rev().take(n);
+            steps
+                .flat_map(|e| e.items.iter().rev())
+                .filter_map(of)
+                .collect()
+        }
+        Some("redo") => {
+            let steps = s.redo.iter().rev().take(n);
+            steps.flat_map(|e| &e.items).filter_map(of).collect()
+        }
+        Some("rename_object") => {
+            let name = |k: &str| c[k].as_str().unwrap_or("").to_string();
+            vec![(name("object"), name("name"))]
+        }
+        _ => Vec::new(),
+    };
+    for (from, to) in renames {
+        rename(&from, &to);
+    }
+    live
 }
 
 fn start() -> Session {
@@ -344,26 +451,30 @@ fn short(e: &Value) -> String {
     )
 }
 
-/// Runs `c` and checks what must hold after every command. `Ok(Some(_))`:
-/// it was refused, which is fine. `twin` gets the same commands as JSON and
-/// must always be in the same state.
-fn play(s: &mut Session, twin: &mut Session, c: &Value) -> Result<Option<String>, Fault> {
-    let (was, before) = (state(s), sizes(s));
-    let live = |b: &BTreeMap<String, (bool, usize, usize)>| -> usize {
-        b.values().filter(|x| x.0).map(|x| x.1).sum()
-    };
-    let refused = apply(s, c).err();
-    if let Some(e) = &refused {
-        // It ends a batch.
-        s.batch_step = None;
-        let now = state(s);
-        if now != was {
-            return Err((
-                "a refused command left something behind",
-                format!("{e}: {}", difference(&was, &now)),
-            ));
+/// Runs `c` (a command, a batch, or the start or end of one) on `s` and as
+/// JSON on `twin`, which must always be in the same state, and checks what
+/// must hold after every command. `Ok(Some(_))`: it was refused, which is
+/// fine. What was accepted goes to `log`.
+fn play(
+    s: &mut Session,
+    twin: &mut Session,
+    log: &mut Vec<Value>,
+    c: &Value,
+) -> Result<Option<String>, Fault> {
+    let refused = if let Some(all) = c.as_array() {
+        let (on, off) = (json!({"batch":true}), json!({"batch":false}));
+        let mut refused = step(s, log, &on)?;
+        for c in all {
+            refused = step(s, log, c)?;
+            if refused.is_some() {
+                break;
+            }
         }
-    }
+        step(s, log, &off)?;
+        refused
+    } else {
+        step(s, log, c)?
+    };
     let as_json = apply_as_json(twin, c).err();
     if as_json.is_some() {
         twin.batch_step = None;
@@ -374,6 +485,30 @@ fn play(s: &mut Session, twin: &mut Session, c: &Value) -> Result<Option<String>
     if as_json != refused || now != other {
         let text = format!("{refused:?}, {as_json:?}: {}", difference(&now, &other));
         return Err(("apply and apply_json differ", text));
+    }
+    Ok(refused)
+}
+
+fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<String>, Fault> {
+    let (was, before) = (state(s), sizes(s));
+    let live_before = live_after_renames(s, c);
+    let live = |b: &BTreeMap<String, (bool, usize, usize)>| -> usize {
+        b.values().filter(|x| x.0).map(|x| x.1).sum()
+    };
+    let refused = apply(s, c).err();
+    if let Some(e) = &refused {
+        // It ends a batch.
+        s.batch_step = None;
+        log.push(json!({"batch":false}));
+        let now = state(s);
+        if now != was {
+            return Err((
+                "a refused command left something behind",
+                format!("{e}: {}", difference(&was, &now)),
+            ));
+        }
+    } else {
+        log.push(c.clone());
     }
     // One that changes nothing runs the same checks as any other.
     let none = json!({"op":"list_checkpoints"});
@@ -393,20 +528,22 @@ fn play(s: &mut Session, twin: &mut Session, c: &Value) -> Result<Option<String>
     let max = s.max_faces() as usize;
     let after = sizes(s);
     let mut lost = false;
-    for (o, (name, &(is_live, n, cage))) in s.objects.iter().zip(sizes_in_order(s, &after)) {
-        // (Not when a step back over a rename gave its name to another.)
-        let moved = before.values().any(|b| !b.0 && b.1 == n);
-        let was_live = before.get(name).is_some_and(|b| b.0) && !moved;
+    for o in &s.objects {
+        let (is_live, n, cage) = after[&o.name];
+        let was_live = refused.is_none() && live_before.contains(&o.name);
         lost |= was_live && !is_live;
         // (An input over a lowered limit passes through.)
         if n > max && n > cage && (is_live || was_live) {
-            return Err(("a stack is over max_faces", format!("'{name}': {n} faces")));
+            return Err((
+                "a stack is over max_faces",
+                format!("'{}': {n} faces", o.name),
+            ));
         }
         let limited = is_live || o.modifiers.has_operands();
         if o.modifiers.face_limit() != limited.then_some(max) {
             return Err((
                 "a wrong stage limit",
-                format!("'{name}': {:?}", o.modifiers.face_limit()),
+                format!("'{}': {:?}", o.name, o.modifiers.face_limit()),
             ));
         }
     }
@@ -420,16 +557,6 @@ fn play(s: &mut Session, twin: &mut Session, c: &Value) -> Result<Option<String>
     Ok(refused)
 }
 
-fn sizes_in_order<'a>(
-    s: &Session,
-    of: &'a BTreeMap<String, (bool, usize, usize)>,
-) -> Vec<(&'a String, &'a (bool, usize, usize))> {
-    s.objects
-        .iter()
-        .map(|o| of.get_key_value(&o.name).unwrap())
-        .collect()
-}
-
 /// The commands that were accepted, run again, make the same scene.
 fn replay(s: &Session, accepted: &[Value]) -> Result<(), Fault> {
     let mut again = start();
@@ -439,7 +566,7 @@ fn replay(s: &Session, accepted: &[Value]) -> Result<(), Fault> {
         }
     }
     let (mut a, b) = (state(s), state(&again));
-    // What is shared with a checkpoint may differ: not part of the scene.
+    // (Sizes in the history depend on what was shared when.)
     a.bytes = b.bytes.clone();
     if a != b {
         return Err(("the replay differs", difference(&a, &b)));
@@ -451,10 +578,8 @@ fn replay(s: &Session, accepted: &[Value]) -> Result<(), Fault> {
 fn faults(commands: &[Value]) -> Option<(usize, Fault)> {
     let (mut s, mut twin, mut accepted) = (start(), start(), Vec::new());
     for (i, c) in commands.iter().enumerate() {
-        match play(&mut s, &mut twin, c) {
-            Err(f) => return Some((i + 1, f)),
-            Ok(None) => accepted.push(c.clone()),
-            Ok(Some(_)) => accepted.push(json!({"batch":false})),
+        if let Err(f) = play(&mut s, &mut twin, &mut accepted, c) {
+            return Some((i + 1, f));
         }
     }
     replay(&s, &accepted).err().map(|f| (commands.len(), f))
@@ -485,19 +610,13 @@ fn random_sequences_keep_live_stages_in_their_limits() {
         for _ in 0..30 {
             let c = r.command(&s);
             commands.push(c.clone());
-            match play(&mut s, &mut twin, &c) {
+            match play(&mut s, &mut twin, &mut accepted, &c) {
                 Err(f) => {
                     fault = Some(f);
                     break;
                 }
-                Ok(None) => {
-                    good += 1;
-                    accepted.push(c);
-                }
-                Ok(Some(e)) => {
-                    *refusals.entry(e).or_default() += 1;
-                    accepted.push(json!({"batch":false}));
-                }
+                Ok(None) => good += 1,
+                Ok(Some(e)) => *refusals.entry(e).or_default() += 1,
             }
         }
         if let Some((kind, text)) = fault.or_else(|| replay(&s, &accepted).err()) {

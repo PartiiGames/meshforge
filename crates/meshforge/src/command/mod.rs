@@ -467,6 +467,24 @@ struct UndoEntry {
     commands: usize,
 }
 
+impl UndoEntry {
+    /// The whole objects the step holds, in a fixed order.
+    fn objects_mut(&mut self) -> impl Iterator<Item = &mut Arc<SessionObject>> {
+        self.items.iter_mut().flat_map(|i| match i {
+            Saved::Object { state: Some(o), .. } => std::slice::from_mut(o),
+            Saved::Scene { objects, .. } => objects.as_mut_slice(),
+            _ => Default::default(),
+        })
+    }
+}
+
+/// `o`, if a checkpoint, an undo step or the session holds it as well. (Of
+/// one held in a single place there is nothing to keep, and one more
+/// reference would make every edit copy it.)
+fn if_shared(o: &Arc<SessionObject>) -> Option<Arc<SessionObject>> {
+    (Arc::strong_count(o) > 1).then(|| o.clone())
+}
+
 /// A modelling session: named objects and skeletons, per-object selections,
 /// and a bounded undo/redo history.
 #[derive(Debug, Default)]
@@ -491,10 +509,10 @@ pub struct Session {
     /// with. `None` outside a command and while one is taken back, and then
     /// none of these checks can run.
     live: Option<budget::Live>,
-    /// The objects before the running command that a checkpoint or an undo
-    /// step holds too (the others are only `None` here: holding one more
-    /// reference would make every edit copy its object).
-    shared: Vec<Option<Arc<SessionObject>>>,
+    /// The objects before the running command, where they are shared
+    /// ([`if_shared`]), and each one's
+    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp).
+    shared: Vec<(Option<Arc<SessionObject>>, u64)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1322,9 +1340,9 @@ impl Session {
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         self.live = self.live_before(&cmd);
-        let shared = |o: &Arc<SessionObject>| (Arc::strong_count(o) > 1).then(|| o.clone());
+        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp());
         self.shared.clear();
-        self.shared.extend(self.objects.iter().map(shared));
+        self.shared.extend(self.objects.iter().map(kept));
         let r = self.apply_live(cmd);
         self.live = None;
         self.shared.clear();
@@ -1722,13 +1740,15 @@ impl Session {
     /// is gone. `mark`: [`Session::rebound`]'s length before the command.
     fn derive_afresh(&mut self, mark: usize) {
         self.live = None;
-        for (o, was) in self.objects.iter_mut().zip(self.shared.drain(..)) {
+        for (o, (was, stamp)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
             if let Some(was) = was {
                 *o = was;
             }
-        }
-        for o in &self.objects {
-            o.modifiers.set_bind_stamp(0);
+            // Bound since: again. (Not the others: reading every operand of
+            // a large scene again would make each refusal slow.)
+            if o.modifiers.bind_stamp() != stamp {
+                o.modifiers.set_bind_stamp(0);
+            }
         }
         self.bind_operands();
         self.rebound.truncate(mark);
@@ -1767,6 +1787,13 @@ impl Session {
             self.undo.push_back(e);
         }
         names
+    }
+
+    /// The newest `n` steps to undo (or redo), newest first.
+    fn newest(&mut self, undo: bool, n: usize) -> impl Iterator<Item = &mut UndoEntry> {
+        let (undone, redone) = if undo { (n, 0) } else { (0, n) };
+        let undo = self.undo.iter_mut().rev().take(undone);
+        undo.chain(self.redo.iter_mut().rev().take(redone))
     }
 
     fn push_undo(&mut self, label: String, items: Vec<Saved>) {
@@ -1856,8 +1883,13 @@ impl Session {
             op: action.into(),
             ..Default::default()
         };
+        // For taking the steps back: how the history was, objects it shares
+        // with checkpoints included (a swapped object can be changed by the
+        // next step, on a copy then).
+        let n = (steps as usize).min(available);
         let history_bytes = self.history_bytes;
         let mut bytes = Vec::new();
+        let stored: Vec<_> = self.newest(undo, n).flat_map(UndoEntry::objects_mut).map(|o| if_shared(o)).collect();
         for _ in 0..steps.min(available as u32) {
             let e = if undo { self.undo.back() } else { self.redo.last() };
             let e = e.expect("checked");
@@ -1891,6 +1923,11 @@ impl Session {
                 // (Counted anew, it depends on what is shared now.)
                 let e = if undo { self.undo.back_mut() } else { self.redo.last_mut() };
                 e.expect("just put back").bytes = b;
+            }
+            for (o, was) in self.newest(undo, n).flat_map(UndoEntry::objects_mut).zip(stored) {
+                if let Some(was) = was {
+                    *o = was;
+                }
             }
             self.history_bytes = history_bytes;
             self.batch_step = batch_step;
