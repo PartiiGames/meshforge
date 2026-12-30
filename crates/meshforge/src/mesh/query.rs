@@ -1,5 +1,7 @@
 //! Read-only queries: normals, bounds, topology statistics, triangulation.
 
+#[cfg(feature = "command")]
+use super::triangles::any_folded;
 use super::triangles::{plane_axes, settle_quad, surely_left, turn, Rule, THIN};
 use super::{Mesh, DEAD, NONE};
 use crate::handles::{FaceId, HalfEdgeId};
@@ -365,45 +367,16 @@ impl Mesh {
     /// to be split right.
     #[cfg(feature = "command")]
     pub fn crossed_outlines(&self) -> Option<String> {
-        let (mut tris, mut scratch, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut tris, mut scratch) = (Vec::new(), Vec::new());
         let (mut bad, mut first, mut most_corners) = (0, 0, 0);
-        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         for f in self.faces() {
             tris.clear();
             self.triangulate_face_into_at(f, &self.pos, &mut tris, &mut scratch);
             if tris.len() < 2 {
                 continue;
             }
-            let at = |h: HalfEdgeId| self.pos[self.he[h.index()].from as usize];
-            let (mut n, mut most, mut sum) = ([0.0; 3], [0.0; 3], 0.0);
-            parts.clear();
-            for t in &tris {
-                let [a, b, c] = t.map(at);
-                let d = |p: Point3, k: usize| p[k] as f64 - a[k] as f64;
-                let x: [f64; 3] = std::array::from_fn(|k| {
-                    let (u, v) = ((k + 1) % 3, (k + 2) % 3);
-                    d(b, u) * d(c, v) - d(b, v) * d(c, u)
-                });
-                n = [n[0] + x[0], n[1] + x[1], n[2] + x[2]];
-                sum += dot(x, x).sqrt();
-                if dot(x, x) > dot(most, most) {
-                    most = x;
-                }
-                parts.push(x);
-            }
-            // If they cancel out, as in a bow tie: seen along the largest.
-            let mut along = self.face_newell(f);
-            if dot(n, n).sqrt() < 1e-4 * sum {
-                n = most;
-                along = n.map(|x| x as f32);
-            }
-            let (u, v, sign) = plane_axes(along);
-            // By more than rounding makes, and (long thin faces) really.
-            let folds = |(t, x): (&[HalfEdgeId; 3], &[f64; 3])| {
-                let [a, b, c] = t.map(|h| [at(h)[u], at(h)[v] * sign]);
-                dot(*x, n) < -1e-4 * dot(n, n) && turn(a, b, c) < 0.0
-            };
-            if tris.iter().zip(&parts).any(folds) {
+            let at = |k: usize| tris[k].map(|h| self.pos[self.he[h.index()].from as usize]);
+            if any_folded(self.face_newell(f), tris.len(), &at) {
                 if bad == 0 {
                     first = f.raw();
                 }

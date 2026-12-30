@@ -46,7 +46,7 @@ use super::rebuild::{rebuild, soup_of, Soup, Src};
 use crate::attr::{AttrData, AttrDomain, COLOR0, MATERIAL, NORMAL, UV0};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, length, sub, Point3, Vec3};
-use crate::mesh::triangles::{plane_axes, settle_quad, turn, turn_call, Rule};
+use crate::mesh::triangles::{any_folded, plane_axes, settle_quad, turn, turn_call, Rule};
 use crate::mesh::{BuildReport, Mesh, NONE};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -611,15 +611,18 @@ fn split_polygon(
     if flips {
         flips_left -= lawson_flips(pts, n, out, flips_left);
     }
+    let folded =
+        |tris: &[[u32; 3]]| any_folded(n, tris.len(), &|k| tris[k].map(|i| pts[i as usize]));
     if !any_reversed(&p2, out) || Rule::keeps_reversed() {
-        return false;
+        // (Without a normal, as in a bow tie, the signs say nothing.)
+        return folded(out) && !Rule::keeps_reversed();
     }
     // Split once more with exact signs, if it was the clipping, with the
     // work that is left of [`triangulate_work`] and the pool. It stays as it
     // was if that runs out or finds nothing: the outline crosses itself.
     if !flips || any_reversed(&p2, &clipped) {
         let Some(tris) = clip_within(&p2, steps, pool).1 else {
-            return any_folded(pts, n, &p2, out);
+            return folded(out);
         };
         out.clone_from(&tris);
         clipped = tris;
@@ -631,7 +634,7 @@ fn split_polygon(
     if flips && any_reversed(&p2, out) && is_flat(pts, n) {
         *out = clipped;
     }
-    any_folded(pts, n, &p2, out)
+    folded(out)
 }
 
 /// [`split_exact`] for a polygon on which [`ear_clip_steps`] took
@@ -653,16 +656,6 @@ fn any_reversed(p2: &[[f32; 2]], tris: &[[u32; 3]]) -> bool {
     tris.iter().any(|t| {
         let [a, b, c] = t.map(|i| p2[i as usize]);
         turn(a, b, c) < 0.0
-    })
-}
-
-/// Whether one of `tris` is reversed, and by more than rounding makes also
-/// along `n` (as `Mesh::crossed_outlines` judges).
-fn any_folded(pts: &[Point3], n: Vec3, p2: &[[f32; 2]], tris: &[[u32; 3]]) -> bool {
-    tris.iter().any(|t| {
-        let [a, b, c] = t.map(|i| pts[i as usize]);
-        any_reversed(p2, std::slice::from_ref(t))
-            && dot(cross(sub(b, a), sub(c, a)), n) < -1e-4 * dot(n, n)
     })
 }
 

@@ -1160,6 +1160,24 @@ fn triangles_that_overlap_are_refused() {
     }
     #[cfg(feature = "command")]
     assert!(m.crossed_outlines().is_some());
+    // Two halves that cancel out leave no normal: said as well.
+    let eight = [[0.0, 0.0], [2.0, 2.0], [2.0, 1.0], [2.0, 0.0], [0.0, 2.0]];
+    let m = flat(&eight);
+    #[cfg(feature = "command")]
+    assert!(m.crossed_outlines().is_some());
+    for ngon in [NgonMethod::Clip, NgonMethod::Beauty] {
+        assert_eq!(by_command(&m, ngon).1, 1, "{ngon:?}");
+        // Without a normal one plane is looked at first: this one is in it.
+        let up = eight.map(|p| [0.0, p[0], p[1]]);
+        let mut m = Mesh::from_polygons(&up, &[(0..5).collect::<Vec<u32>>()]).unwrap();
+        let r = triangulate_faces(&mut m, None, QuadMethod::Beauty, ngon);
+        assert_eq!(r.folded, 1, "{ngon:?}");
+        // All in line has no area to fold.
+        let line = eight.map(|p| [p[0] + p[1], 0.0, 0.0]);
+        let mut m = Mesh::from_polygons(&line, &[(0..5).collect::<Vec<u32>>()]).unwrap();
+        let r = triangulate_faces(&mut m, None, QuadMethod::Beauty, ngon);
+        assert_eq!(r.folded, 0, "{ngon:?}");
+    }
 }
 
 /// Two parts with `n` corners on their far sides that meet at the origin.

@@ -75,6 +75,40 @@ pub(crate) fn plane_axes(n: Vec3) -> (usize, usize, f32) {
     (u, v, if n[ax] < 0.0 { -1.0 } else { 1.0 })
 }
 
+/// Whether one of the `count` triangles `tri` of a face with Newell normal `n`
+/// lies reversed over others: by more than rounding makes, and (long thin
+/// faces) really.
+pub(crate) fn any_folded(n: Vec3, count: usize, tri: &dyn Fn(usize) -> [Point3; 3]) -> bool {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let area = |[a, b, c]: [Point3; 3]| -> [f64; 3] {
+        let d = |p: Point3, k: usize| p[k] as f64 - a[k] as f64;
+        std::array::from_fn(|k| {
+            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            d(b, u) * d(c, v) - d(b, v) * d(c, u)
+        })
+    };
+    let (mut all, mut most, mut sum) = ([0.0; 3], [0.0; 3], 0.0);
+    for k in 0..count {
+        let x = area(tri(k));
+        all = [all[0] + x[0], all[1] + x[1], all[2] + x[2]];
+        sum += dot(x, x).sqrt();
+        if dot(x, x) > dot(most, most) {
+            most = x;
+        }
+    }
+    // If they cancel out, as in a bow tie: seen along the largest.
+    let mut along = n;
+    if dot(all, all).sqrt() < 1e-4 * sum {
+        all = most;
+        along = most.map(|x| x as f32);
+    }
+    let (u, v, sign) = plane_axes(along);
+    (0..count).any(|k| {
+        let [a, b, c] = tri(k).map(|p| [p[u], p[v] * sign]);
+        dot(area(tri(k)), all) < -1e-4 * dot(all, all) && turn(a, b, c) < 0.0
+    })
+}
+
 /// A half of a quad with less than this part of `dot(n, n)` along the quad's
 /// normal `n` (its share of the area) may be reversed for all that rounded
 /// signs say: [`settle_quad`] decides.

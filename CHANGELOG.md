@@ -218,6 +218,8 @@ For game code written against rc.1, the short upgrade guide is
   sword (`steel`, `brass`). There is no `version` field as `animal` has. **What
   to do:** select by tag, which has not changed, and name the new materials;
   in Rust `set_replay_070(true)` gives the props of 0.7.0.
+- Rust: `ops::triangulate::TriangulateResult` has the new public field
+  `folded` (breaking for code that writes or matches it without `..`).
 
 ### Fixed
 
