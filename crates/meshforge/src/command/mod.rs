@@ -1160,7 +1160,7 @@ impl Session {
     /// * `recalculate_normals` and `flip_normals` keep a seam or sharp edge
     ///   that comes to lie on two borders on one of them at most;
     /// * `cloth_simulate` with `self_collision` takes any number of near pairs,
-    ///   and the memory for them.
+    ///   and the memory for them;
     /// * a boolean modifier added again is measured against the limits by its
     ///   operand as it was when the modifier was removed.
     ///

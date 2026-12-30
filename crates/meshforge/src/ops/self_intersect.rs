@@ -272,6 +272,16 @@ fn keep_lowest(list: &mut Vec<[u32; 2]>, p: [u32; 2]) {
     }
 }
 
+/// Numbers in the order that `f32::total_cmp` gives.
+fn in_order(x: f32) -> u32 {
+    let b = x.to_bits();
+    if b >> 31 == 1 {
+        !b
+    } else {
+        b | (1 << 31)
+    }
+}
+
 /// Finds faces of `m` that pass through each other (see the module docs).
 pub fn self_intersections(m: &Mesh, max_triangles: usize) -> SelfIntersections {
     count_pairs(m, max_triangles, MAX_LISTED)
@@ -316,8 +326,14 @@ fn count_pairs(m: &Mesh, max_triangles: usize, max_listed: usize) -> SelfInterse
             (mn, mx)
         })
         .collect();
-    let mut order: Vec<u32> = (0..tris.len() as u32).collect();
-    order.sort_unstable_by(|&a, &b| boxes[a as usize].0[0].total_cmp(&boxes[b as usize].0[0]));
+    // As pairs of numbers: the sort that the list of pairs has already.
+    let mut keys: Vec<[u32; 2]> = (0u32..)
+        .zip(&boxes)
+        .map(|(i, b)| [in_order(b.0[0]), i])
+        .collect();
+    keys.sort_unstable();
+    let order: Vec<u32> = keys.iter().map(|k| k[1]).collect();
+    drop(keys);
     let mut rank = vec![0usize; tris.len()];
     for (r, &t) in order.iter().enumerate() {
         rank[t as usize] = r;
@@ -393,6 +409,29 @@ mod tests {
         let s = Mesh::uv_sphere(1.0, 64, 32);
         let r = self_intersections(&s, 100);
         assert!(!r.complete && r.probed <= 100 && r.count == 0, "{r:?}");
+    }
+
+    #[test]
+    fn numbers_in_order() {
+        let v = [
+            -f32::INFINITY,
+            f32::MIN,
+            -1.5,
+            -1.0,
+            -1e-40,
+            -0.0,
+            0.0,
+            1e-40,
+            1.0,
+            1.5,
+            f32::MAX,
+            f32::INFINITY,
+        ];
+        for a in v {
+            for b in v {
+                assert_eq!(in_order(a).cmp(&in_order(b)), a.total_cmp(&b), "{a} {b}");
+            }
+        }
     }
 
     /// The check of meshforge 0.7.1, which lists every pair to count them.

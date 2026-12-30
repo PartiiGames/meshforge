@@ -964,7 +964,9 @@ impl Session {
             grounded[i] = grounded[r];
             groups[r].push(i);
         }
-        // Floating groups, each with a base.
+        // Floating groups, each with a base; the reply names their objects in
+        // the order of the call.
+        let mut floating: Vec<Option<FloatingInfo>> = vec![None; n];
         for members in groups {
             let Some(&s) = members.first().filter(|&&s| !grounded[s]) else {
                 continue;
@@ -1003,11 +1005,10 @@ impl Session {
                     let more = all - first.len();
                     entry.weak.push(format!("and {more} more"));
                 }
-                info.floating.push(entry);
+                floating[m] = Some(entry);
             }
         }
-        info.floating
-            .sort_by_key(|f| names.iter().position(|n| *n == f.object));
+        info.floating = floating.into_iter().flatten().collect();
         let mut res = CommandResult {
             op: op.into(),
             ..Default::default()
@@ -1029,11 +1030,10 @@ impl Session {
                     total += info.floating.len();
                     // Cut, the list has the ones with a fix first.
                     sorted = info.floating.len() > MAX_LISTED;
-                    let mut order: Vec<_> = info.floating.iter().collect();
-                    if sorted {
-                        order.sort_by_key(|f| f.fix.is_none());
-                    }
-                    fails.extend(order.iter().take(MAX_LISTED).map(|f| CheckFailure {
+                    let (first, rest): (Vec<_>, Vec<_>) =
+                        info.floating.iter().partition(|f| !sorted || f.fix.is_some());
+                    let order = first.into_iter().chain(rest);
+                    fails.extend(order.take(MAX_LISTED).map(|f| CheckFailure {
                         object: f.object.clone(),
                         problem: "floating".into(),
                         detail: floating_detail(f),

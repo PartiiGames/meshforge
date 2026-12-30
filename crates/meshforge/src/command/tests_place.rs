@@ -714,6 +714,35 @@ fn a_long_list_of_failures_is_cut() {
     }
 }
 
+/// Floating objects are named in the order of the scene, however their groups
+/// lie in each other; a list that is cut has the ones with a fix first, both
+/// parts in that order.
+#[test]
+fn floating_objects_keep_their_order() {
+    for (stacks, high) in [(7usize, 4usize), (30, 4)] {
+        let mut s = Session::new();
+        // Layer by layer from the top, so that every stack's base comes last.
+        for i in 0..stacks * high {
+            let (stack, up) = (i % stacks, high - 1 - i / stacks);
+            ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":format!("p{i}"),"center":[3 * stack, 5 + up, 0]}));
+        }
+        let names = |v: &Value| -> Vec<String> {
+            v.as_array().unwrap().iter().map(|f| f["object"].as_str().unwrap().into()).collect()
+        };
+        let n = stacks * high;
+        let all: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+        let r = ok(&mut s, json!({"op":"check_contacts"}));
+        assert_eq!(names(&r["contacts"]["floating"]), all);
+        let e = err(&mut s, json!({"op":"check_contacts","require":{"floating":0}}));
+        let mut want = all;
+        if n > 100 {
+            want.rotate_right(stacks);
+            want.truncate(100);
+        }
+        assert_eq!(names(&e["failures"]), want);
+    }
+}
+
 /// A floating stack made from the top down: only its base, the last part, has
 /// a fix. A list that is cut names it first and goes on in order.
 #[test]
