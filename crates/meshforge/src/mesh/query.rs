@@ -351,49 +351,53 @@ impl Mesh {
     /// front their outline crosses itself.
     #[cfg(feature = "command")]
     pub fn crossed_outlines(&self) -> Option<String> {
-        let (mut tris, mut scratch, mut bad) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut tris, mut scratch, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut bad, mut first) = (0, 0);
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         for f in self.faces() {
             tris.clear();
-            self.triangulate_face_into(f, &mut tris, &mut scratch);
+            self.triangulate_face_into_at(f, &self.pos, &mut tris, &mut scratch);
             if tris.len() < 2 {
                 continue;
             }
             let at = |h: HalfEdgeId| self.pos[self.he[h.index()].from as usize];
-            let part = |t: &[HalfEdgeId; 3]| {
-                let [a, b, c] = t.map(|h| at(h).map(f64::from));
-                let d = |p: [f64; 3], k: usize| p[k] - a[k];
-                [(1, 2), (2, 0), (0, 1)].map(|(u, v)| d(b, u) * d(c, v) - d(b, v) * d(c, u))
-            };
-            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
             let (mut n, mut most, mut sum) = ([0.0; 3], [0.0; 3], 0.0);
-            for x in tris.iter().map(part) {
+            parts.clear();
+            for t in &tris {
+                let [a, b, c] = t.map(at);
+                let d = |p: Point3, k: usize| p[k] as f64 - a[k] as f64;
+                let x: [f64; 3] = std::array::from_fn(|k| {
+                    let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+                    d(b, u) * d(c, v) - d(b, v) * d(c, u)
+                });
                 n = [n[0] + x[0], n[1] + x[1], n[2] + x[2]];
                 sum += dot(x, x).sqrt();
                 if dot(x, x) > dot(most, most) {
                     most = x;
                 }
+                parts.push(x);
             }
             // If they cancel out, as in a bow tie: seen along the largest.
-            let mut axes = plane_axes(self.face_newell(f));
+            let mut along = self.face_newell(f);
             if dot(n, n).sqrt() < 1e-4 * sum {
                 n = most;
-                axes = plane_axes(n.map(|x| x as f32));
+                along = n.map(|x| x as f32);
             }
-            let (u, v, sign) = axes;
+            let (u, v, sign) = plane_axes(along);
             // By more than rounding makes, and (long thin faces) really.
-            if tris.iter().any(|t| {
+            let folds = |(t, x): (&[HalfEdgeId; 3], &[f64; 3])| {
                 let [a, b, c] = t.map(|h| [at(h)[u], at(h)[v] * sign]);
-                dot(part(t), n) < -1e-4 * dot(n, n) && turn(a, b, c) < 0.0
-            }) {
-                bad.push(f.raw());
+                dot(*x, n) < -1e-4 * dot(n, n) && turn(a, b, c) < 0.0
+            };
+            if tris.iter().zip(&parts).any(folds) {
+                if bad == 0 {
+                    first = f.raw();
+                }
+                bad += 1;
             }
         }
-        let first = &bad[..bad.len().min(16)];
-        (!bad.is_empty()).then(|| {
-            format!(
-                "{} faces have an outline that crosses itself, or are bent so far that they fold (e.g. {first:?}): they cannot be split into triangles without overlap, and booleans may leave holes there",
-                bad.len()
-            )
+        (bad > 0).then(|| {
+            format!("{bad} faces have an outline that crosses itself, or are bent so far that they fold (the first: {first}): they cannot be split into triangles without overlap, and booleans may leave holes there")
         })
     }
 
@@ -545,11 +549,26 @@ impl Mesh {
         if !convex {
             out.push([id(scratch[0]), id(scratch[1]), id(scratch[2])]);
         }
-        let reversed = |t: &[HalfEdgeId; 3]| turn(p2(t[0].0), p2(t[1].0), p2(t[2].0)) < 0.0;
-        if out[start..].iter().any(reversed) {
-            return self.split_again(f, &mut out[start..], &|h| p2(h.0), &mut spend);
-        }
-        true
+        self.reverse_none(f, &mut out[start..], pos, (u, v, sign), &mut spend)
+    }
+
+    /// Splits face `f` again if one of its triangles `out` is reversed, seen
+    /// along `axes` ([`plane_axes`]). False once `spend` is.
+    #[inline(never)]
+    fn reverse_none(
+        &self,
+        f: FaceId,
+        out: &mut [[HalfEdgeId; 3]],
+        pos: &[Point3],
+        (u, v, sign): (usize, usize, f32),
+        spend: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
+        let at = |h: HalfEdgeId| {
+            let q = pos[self.he[h.index()].from as usize];
+            [q[u], q[v] * sign]
+        };
+        let reversed = |t: &[HalfEdgeId; 3]| turn(at(t[0]), at(t[1]), at(t[2])) < 0.0;
+        !out.iter().any(reversed) || self.split_again(f, out, &at, spend)
     }
 
     /// Replaces the triangles of face `f`, one of which is reversed, by some

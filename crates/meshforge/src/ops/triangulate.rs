@@ -44,7 +44,7 @@ use super::rebuild::{rebuild, soup_of, Soup, Src};
 use crate::attr::{AttrData, AttrDomain, COLOR0, MATERIAL, NORMAL, UV0};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, length, sub, Point3, Vec3};
-use crate::mesh::triangles::{plane_axes, settle_quad, turn, Rule};
+use crate::mesh::triangles::{plane_axes, settle_quad, turn, turn_call, Rule};
 use crate::mesh::{BuildReport, Mesh, NONE};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -810,7 +810,7 @@ pub(crate) fn clip(
     let mut steps = 0u64;
     let side = |a, b, c| {
         if exact {
-            turn(a, b, c)
+            turn_call(a, b, c)
         } else {
             f64::from(cross2(a, b, c))
         }
@@ -901,7 +901,7 @@ pub(crate) fn clip(
     }
     out.push([ring[0], ring[1], ring[2]]);
     let [a, b, c] = [0, 1, 2].map(|k| p2[ring[k] as usize]);
-    (steps, exact && turn(a, b, c) >= 0.0)
+    (steps, exact && turn_call(a, b, c) >= 0.0)
 }
 
 /// The corner of triangle `t` after the directed edge `a -> b`.

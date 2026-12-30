@@ -31,6 +31,13 @@ pub(crate) fn turn(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f64 {
     }
 }
 
+/// [`turn`] where it is rare: a call, not a copy.
+#[cold]
+#[inline(never)]
+pub(crate) fn turn_call(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f64 {
+    turn(a, b, c)
+}
+
 #[cold]
 #[inline(never)]
 fn exact_turn(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f64 {
@@ -71,35 +78,30 @@ pub(crate) const THIN: f32 = 1e-3;
 #[inline(never)]
 pub(crate) fn settle_quad(p: [Point3; 4], n: Vec3, first: bool) -> bool {
     let (u, v, sign) = plane_axes(n);
-    let cut = |first: bool| {
-        if first {
-            [[0, 1, 2], [0, 2, 3]]
-        } else {
-            [[1, 2, 3], [1, 3, 0]]
-        }
-    };
-    let worst = |first: bool| {
-        let [a, b] = cut(first).map(|t| {
-            let [a, b, c] = t.map(|i: usize| [p[i][u], p[i][v] * sign]);
-            turn(a, b, c)
-        });
-        a.min(b)
-    };
-    let w = worst(first);
-    if w >= 0.0 || worst(!first) <= w {
+    // Two halves of the first cut, two of the other.
+    const HALVES: [[usize; 3]; 4] = [[0, 1, 2], [0, 2, 3], [1, 2, 3], [1, 3, 0]];
+    let (this, other) = if first { (0, 2) } else { (2, 0) };
+    let mut worst = [0.0f64; 4];
+    for (w, h) in worst.iter_mut().zip(HALVES) {
+        let [a, b, c] = h.map(|i| [p[i][u], p[i][v] * sign]);
+        *w = turn(a, b, c);
+    }
+    let w = worst[this].min(worst[this + 1]);
+    if w >= 0.0 || worst[other].min(worst[other + 1]) <= w {
         return first;
     }
     // Seen along the normal (a bent quad looks otherwise in the plane): the
     // chosen cut is not clearly good, and the other one folds nothing.
-    let low = |first: bool| {
-        let [a, b] = cut(first).map(|t| {
-            let [a, b, c] = t.map(|i| p[i]);
-            dot(cross(sub(b, a), sub(c, a)), n)
-        });
-        a.min(b)
-    };
+    let mut low = [0.0f32; 4];
+    for (l, h) in low.iter_mut().zip(HALVES) {
+        let [a, b, c] = h.map(|i| p[i]);
+        *l = dot(cross(sub(b, a), sub(c, a)), n);
+    }
     let thin = THIN * dot(n, n);
-    if low(first) > thin || low(!first) < -thin || Rule::keeps_reversed() {
+    if low[this].min(low[this + 1]) > thin
+        || low[other].min(low[other + 1]) < -thin
+        || Rule::keeps_reversed()
+    {
         return first;
     }
     !first
