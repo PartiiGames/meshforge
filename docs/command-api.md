@@ -5963,10 +5963,12 @@ faces keep their material.
 ```
 
 Result: `edges` along the line (new and existing), `new_vertices`,
-`new_faces`. Warnings: nothing cut, loose ends trimmed, and how
-many pieces of the line were left out, with the remedy (for a small mesh far
-from the origin: move it nearer, cut, move it back); the mesh is valid
-without them. Errors: `invalid_argument` for `points` (fewer than 2, 3 when
+`new_faces`. Warnings: nothing cut; loose ends trimmed; how many parts are
+narrower than the snapping distance (slivers), with the remedy (for a small
+mesh far from the origin: move it nearer, cut, move it back); and by how
+much the surface of a bent face moved, if over 1% of the object's size: such
+a face is drawn as triangles, and its parts may be split into others, so
+`triangulate` it first to keep its surface. Errors: `invalid_argument` for `points` (fewer than 2, 3 when
 closed, over 65536, a way over the surface that runs into an open
 border, or a line crossing faces over 1,048,576 or itself over 262,144
 times; also over about 10,000 separate outlines in one face, fewer if they

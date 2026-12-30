@@ -437,8 +437,8 @@ fn knife_refusals_put_everything_back() {
     }
 }
 
-/// A small mesh far away is cut coarsely: what is left out is counted and
-/// refusals say what helps, and moved nearer the same cut is whole.
+/// A small mesh far away is cut coarsely: refusals say what helps, and moved
+/// nearer the same cut is whole.
 #[test]
 fn knife_far_from_the_origin_says_what_helps() {
     let mut s = Session::new();

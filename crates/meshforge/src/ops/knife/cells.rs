@@ -10,16 +10,16 @@
 //! and a line is led over ends of lines beside it, once, from where they all
 //! were at first.
 
-use super::super::exact::{lerp_point, HPoint, Proj};
 use super::super::loop_cut::split_edge;
 use super::super::poly2::{blend_into, blend_vertex};
 use super::super::util::dup_face;
+use super::cross::{crossings, triangles, Edge, P};
 use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vnear, vsub, At, Bit, Fan, Run, N, V};
 use super::index::Segments;
 use super::{KnifeEnds, KnifeError, KnifeResult, Work};
-use crate::handles::{EdgeId, FaceId, VertId};
+use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
-use crate::math::Point3;
+use crate::math::{Point3, Scalar};
 use crate::mesh::{Mesh, NONE};
 
 /// A face and the bits of the line in it.
@@ -28,15 +28,16 @@ pub(super) struct Cut {
     pub(super) bits: Vec<Bit>,
 }
 
-/// Splits `mesh` along `cuts` (`inside` of the result is left empty). A
-/// refused cut leaves the mesh as it was.
+/// Splits `mesh` along `cuts` (`inside` of the result is left empty), and
+/// names the edges the line runs along an odd number of times. A refused cut
+/// leaves the mesh as it was.
 pub(super) fn apply(
     mesh: &mut Mesh,
     cuts: Vec<Cut>,
     thr: f64,
     ends: KnifeEnds,
     work: &mut Work,
-) -> Result<KnifeResult, KnifeError> {
+) -> Result<(KnifeResult, Vec<EdgeId>), KnifeError> {
     Ok(Plan::new(mesh, cuts, thr, ends, work)?.cut(mesh))
 }
 
@@ -139,16 +140,26 @@ impl Plan {
                 (v, pos64(mesh, v))
             })
         });
+        let mut nets = Vec::with_capacity(cuts.len());
+        for c in &cuts {
+            nets.push(Net::new(mesh, c, &splits, thr, work)?);
+        }
+        let past = mesh.v_he.len() + splits.len();
+        drop_links(&mut nets, past as u32);
         let mut faces = Vec::with_capacity(cuts.len());
-        for c in cuts {
-            let parts = Net::new(mesh, &c, &splits, thr, work)?.parts(mesh, ends, work)?;
-            faces.push((c.fan, parts));
+        for (c, (mut net, cells, line)) in cuts.into_iter().zip(nets) {
+            net.connect(&cells, &line);
+            faces.push((c.fan, net.parts(mesh, ends, work)?));
         }
         Ok(Plan { splits, faces })
     }
 
-    fn cut(self, mesh: &mut Mesh) -> KnifeResult {
+    fn cut(self, mesh: &mut Mesh) -> (KnifeResult, Vec<EdgeId>) {
         let mut res = KnifeResult::default();
+        let mut odd = Vec::new();
+        let size = (mesh.bounding_box()).map_or(0.0, |b| {
+            (0..3).fold(0.0f64, |s, k| s.max((b.max[k] - b.min[k]) as f64))
+        });
         // In the order of the new ids.
         let old = mesh.v_he.len() as u32;
         for c in self.splits.chunk_by(|a, b| a.e == b.e) {
@@ -165,11 +176,95 @@ impl Plan {
             }
         }
         for (fan, parts) in &self.faces {
-            parts.cut(mesh, fan, &mut res);
+            parts.cut(mesh, fan, 0.01 * size, &mut res, &mut odd);
         }
         res.cut_edges.sort_unstable();
         res.cut_edges.dedup();
-        res
+        // (Along an edge of the mesh each of its two faces may count one.)
+        odd.sort_unstable();
+        let odd = odd.chunk_by(|a, b| a == b);
+        let odd = odd.filter(|x| x.len() % 2 == 1).map(|x| x[0]).collect();
+        (res, odd)
+    }
+}
+
+/// Drops the links (see [`Run::Link`]) nothing needs, over all faces: the
+/// line meets a point an odd number of times if it stops there, and links
+/// stay only where they join two such points. Vertices of the mesh, new ones
+/// too, have ids below `past`.
+fn drop_links(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)], past: u32) {
+    // Nodes by one id each, over all faces.
+    let mut from = past;
+    let mut links: Vec<([u32; 2], [usize; 2])> = Vec::new();
+    let mut place: FxHashMap<u32, u32> = FxHashMap::default();
+    let id = |net: &Net, from: u32, x: u32| match net.verts.get(x as usize) {
+        Some(&v) => v,
+        None => from + x,
+    };
+    for (f, (net, _, line)) in nets.iter().enumerate() {
+        for (i, (e, _)) in line.iter().enumerate().filter(|x| x.1 .1 == Run::Link) {
+            let e = e.map(|x| {
+                let n = place.len() as u32;
+                *place.entry(id(net, from, x)).or_insert(n)
+            });
+            links.push((e, [f, i]));
+        }
+        from += net.nodes.len() as u32;
+    }
+    if links.is_empty() {
+        return;
+    }
+    let mut odd = vec![false; place.len()];
+    let mut from = past;
+    for (net, _, line) in nets.iter() {
+        for x in (line.iter().filter(|x| x.1 == Run::Odd)).flat_map(|x| x.0) {
+            if let Some(&k) = place.get(&id(net, from, x)) {
+                odd[k as usize] ^= true;
+            }
+        }
+        from += net.nodes.len() as u32;
+    }
+    let mut at: Vec<Vec<(u32, usize)>> = vec![Vec::new(); odd.len()];
+    for (k, (e, _)) in links.iter().enumerate() {
+        at[e[0] as usize].push((e[1], k));
+        at[e[1] as usize].push((e[0], k));
+    }
+    // A tree from every such point; of its links those with an odd number of
+    // them beyond.
+    let mut keep = vec![false; links.len()];
+    let mut seen = vec![false; odd.len()];
+    for root in 0..odd.len() as u32 {
+        if !odd[root as usize] || seen[root as usize] {
+            continue;
+        }
+        seen[root as usize] = true;
+        let mut tree = vec![(root, root, 0)];
+        let mut k = 0;
+        while k < tree.len() {
+            let x = tree[k].0;
+            for &(y, link) in &at[x as usize] {
+                if !seen[y as usize] {
+                    seen[y as usize] = true;
+                    tree.push((y, x, link));
+                }
+            }
+            k += 1;
+        }
+        for &(x, up, link) in tree[1..].iter().rev() {
+            if odd[x as usize] {
+                keep[link] = true;
+                odd[up as usize] ^= true;
+            }
+        }
+    }
+    let mut links = links.iter().zip(keep).map(|x| (x.0 .1, x.1)).peekable();
+    for (f, (_, _, line)) in nets.iter_mut().enumerate() {
+        let mut i = 0;
+        line.retain(|_| {
+            let own = links.next_if(|x| x.0 == [f, i]);
+            i += 1;
+            own.is_none_or(|x| x.1)
+        });
     }
 }
 
@@ -299,6 +394,8 @@ struct Net {
     thr: f64,
     /// How far off a straight line a node may be and go.
     play: f64,
+    /// Between what heights over its plane the face's corners are.
+    bent: f64,
     /// Four rounding steps.
     round: f64,
     /// The area of every cell as a vector, and its length round. (Only for
@@ -306,27 +403,8 @@ struct Net {
     pieces: Vec<(V, f64)>,
 }
 
-/// `a / b` against `c / d` (positive denominators).
-fn less(a: (i64, i64), b: (i64, i64)) -> std::cmp::Ordering {
-    (a.0 as i128 * b.1 as i128).cmp(&(b.0 as i128 * a.1 as i128))
-}
-
-type P = [i64; 2];
-
-fn orient(a: P, b: P, c: P) -> i64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-/// How far along `a-b` the point `c` of that line lies, if between them.
-fn along(a: P, b: P, c: P) -> Option<(i64, i64)> {
-    let k = usize::from((b[0] - a[0]).abs() < (b[1] - a[1]).abs());
-    let (d, r) = (b[k] - a[k], c[k] - a[k]);
-    let (d, r) = if d < 0 { (-d, -r) } else { (d, r) };
-    (r > 0 && r < d).then_some((r, d))
-}
-
 /// Every edge named once.
-fn once(line: &mut Vec<([u32; 2], Run)>) {
+fn once(line: &mut Vec<Edge<Run>>) {
     line.sort_unstable_by_key(|x| x.0);
     line.dedup_by(|x, kept| {
         let same = x.0 == kept.0;
@@ -338,13 +416,15 @@ fn once(line: &mut Vec<([u32; 2], Run)>) {
 }
 
 impl Net {
+    /// The net, its cells and the edges of the line.
+    #[allow(clippy::type_complexity)]
     fn new(
         mesh: &Mesh,
         c: &Cut,
         splits: &[Split],
         thr: f64,
         work: &mut Work,
-    ) -> Result<Net, KnifeError> {
+    ) -> Result<(Net, Vec<Vec<u32>>, Vec<Edge<Run>>), KnifeError> {
         let fan = &c.fan;
         let n = fan.hs.len() as u32;
         let mut net = Net {
@@ -356,13 +436,16 @@ impl Net {
         }
         net.verts.extend_from_slice(&fan.vs);
         let normal = unit(mesh.face_newell(FaceId(fan.f)).map(|x| x as f64));
-        let (mut off, mut far) = (0.0f64, 0.0f64);
+        let (mut lo, mut hi, mut far) = (0.0f64, 0.0f64, 0.0f64);
         for x in &net.nodes {
-            off = off.max(vdot(vsub(x.p, net.nodes[0].p), normal).abs());
+            let up = vdot(vsub(x.p, net.nodes[0].p), normal);
+            (lo, hi) = (lo.min(up), hi.max(up));
             far = x.p.iter().fold(far, |m, x| m.max(x.abs()));
         }
         net.round = 4.0 * far * f32::EPSILON as f64;
         // On a flat face what is straight is so up to rounding.
+        let off = hi.max(-lo);
+        net.bent = hi - lo;
         net.play = match off + 3.0 * far * f32::EPSILON as f64 {
             x if off <= thr => x,
             _ => thr,
@@ -437,7 +520,7 @@ impl Net {
         bits.sort_by_key(|b| b.0);
 
         let mut cells: Vec<Vec<u32>> = Vec::new();
-        let mut line: Vec<([u32; 2], Run)> = Vec::new();
+        let mut line: Vec<Edge<Run>> = Vec::new();
         let mut rest = &bits[..];
         for k in 0..fan.tris.len() {
             let own = rest.partition_point(|b| b.0 == k as u32);
@@ -453,8 +536,7 @@ impl Net {
             net.pieces = cells.iter().map(|c| net.newell(c)).collect();
         }
         once(&mut line);
-        net.connect(&cells, &line);
-        Ok(net)
+        Ok((net, cells, line))
     }
 
     fn node(&mut self, kind: Kind, p: V, c: [u32; 3], w: [f64; 3]) -> u32 {
@@ -550,7 +632,7 @@ impl Net {
     }
 
     /// Builds the darts of `cells` (nodes once round, counter-clockwise).
-    fn connect(&mut self, cells: &[Vec<u32>], line: &[([u32; 2], Run)]) {
+    fn connect(&mut self, cells: &[Vec<u32>], line: &[Edge<Run>]) {
         let mut sides: Vec<([u32; 2], u32)> = Vec::new();
         for (k, c) in cells.iter().enumerate() {
             let first = self.from.len() as u32;
@@ -628,24 +710,12 @@ impl Net {
     }
 
     /// Takes away loose ends of the line (with [`KnifeEnds::Join`] only
-    /// stubs); returns how many.
-    fn trim(&mut self, ends: KnifeEnds) -> ([usize; 2], [[usize; 2]; 3]) {
-        let mut trimmed = [0; 2];
-        let mut stubs = [[0; 2]; 3];
+    /// stubs); returns how many, how many the line takes there and back, and
+    /// how many stubs.
+    fn trim(&mut self, ends: KnifeEnds) -> [usize; 3] {
+        let mut trimmed = [0; 3];
         let lines =
             |s: &Net, x: u32| -> Vec<u32> { s.darts(x).filter(|&d| s.line[d as usize]).collect() };
-        for i in self.verts.len() as u32..self.nodes.len() as u32 {
-            let mut at = i;
-            while !self.is_outline(at) {
-                let &[d] = &lines(self, at)[..] else { break };
-                if self.run[d as usize] != Run::Link {
-                    break;
-                }
-                self.line[d as usize] = false;
-                self.line[self.twin[d as usize] as usize] = false;
-                at = self.to(d);
-            }
-        }
         for i in self.verts.len() as u32..self.nodes.len() as u32 {
             if lines(self, i).len() != 1 {
                 continue;
@@ -662,31 +732,29 @@ impl Net {
                 }
                 d = on[usize::from(on[0] == self.twin[d as usize])];
             }
-            // A corner a hair past an edge leaves a stub: not an end of the
-            // line, and never worth keeping.
-            let stub = len <= 8.0 * self.thr;
+            // An end a hair past an edge is as good as on it.
+            let stub = len <= self.thr;
             if ends == KnifeEnds::Join && !stub {
                 continue;
             }
-            let has = |x: Run| run.iter().any(|&d| self.run[d as usize] == x);
-            match (has(Run::Odd), has(Run::Even)) {
-                (false, false) => {}
-                _ if stub => {
-                    let k = usize::from(self.nodes[i as usize].kind != Kind::End);
-                    let long = len / self.thr;
-                    stubs[0][k] += 1;
-                    stubs[1][k] += usize::from(long > 1.0);
-                    stubs[2][k] = stubs[2][k].max((long * 1000.0) as usize);
-                }
-                (true, _) => trimmed[0] += 1,
-                _ => trimmed[1] += 1,
-            }
+            let odd = run.iter().any(|&d| self.run[d as usize] == Run::Odd);
+            trimmed[match odd {
+                true if stub => 2,
+                true => 0,
+                false => 1,
+            }] += 1;
             for d in run {
                 self.line[d as usize] = false;
                 self.line[self.twin[d as usize] as usize] = false;
             }
         }
-        (trimmed, stubs)
+        // Points without the line are worth no vertex.
+        for i in self.verts.len() as u32..self.nodes.len() as u32 {
+            if lines(self, i).is_empty() {
+                self.nodes[i as usize].kind = Kind::Pass;
+            }
+        }
+        trimmed
     }
 
     /// Joins the cells on both sides of dart `d` unless a node would then be
@@ -764,23 +832,70 @@ impl Net {
         self.prev[b as usize] = a;
     }
 
-    /// Takes node `x` out of the line going through it.
-    fn straighten(&mut self, mesh: &Mesh, x: u32) {
-        let two: Vec<u32> = self.darts(x).collect();
-        let &[y, z] = &two[..] else { return };
-        if self.nodes[x as usize].kind != Kind::Pass
-            || self.line[y as usize] != self.line[z as usize]
-        {
-            return;
+    /// Where only one way goes on through node `x` and it is worth no vertex:
+    /// its two darts.
+    fn passed(&self, x: u32) -> Option<[u32; 2]> {
+        let mut d = self.darts(x);
+        let two = [d.next()?, d.next()?];
+        let [a, b] = two.map(|d| (self.line[d as usize], self.run[d as usize]));
+        let pass = self.nodes[x as usize].kind == Kind::Pass;
+        (pass && d.next().is_none() && a == b).then_some(two)
+    }
+
+    /// Takes the nodes worth no vertex out of the ways through them, but for
+    /// those where a way bends.
+    fn straighten(&mut self, mesh: &Mesh) {
+        let mut seen = vec![false; self.nodes.len()];
+        for x in self.verts.len() as u32..self.nodes.len() as u32 {
+            let Some(two) = self.passed(x).filter(|_| !seen[x as usize]) else {
+                continue;
+            };
+            // The whole way from node to node that stays.
+            let mut way = vec![x];
+            for mut d in two {
+                loop {
+                    let y = self.to(d);
+                    way.push(y);
+                    let Some(on) = self.passed(y).filter(|_| y != x) else {
+                        break;
+                    };
+                    d = on[usize::from(on[0] == self.twin[d as usize])];
+                }
+                if way.len() > 1 && way[way.len() - 1] == x {
+                    // (Round and back.)
+                    break;
+                }
+                way.reverse();
+            }
+            for &y in &way {
+                seen[y as usize] = true;
+            }
+            // Straight from end to end if all are near that, else by the
+            // farthest.
+            let p = |i: usize| self.nodes[way[i] as usize].p;
+            let mut stays = vec![false; way.len()];
+            let mut open = vec![(0, way.len() - 1)];
+            while let Some((i, j)) = open.pop() {
+                (stays[i], stays[j]) = (true, true);
+                let off = (i + 1..j).map(|k| (vnear(p(i), p(j), p(k)).1, k));
+                let far = off.fold((self.play, i), |m, x| if x.0 > m.0 { x } else { m });
+                if far.1 != i {
+                    open.extend([(i, far.1), (far.1, j)]);
+                }
+            }
+            for (&y, _) in way.iter().zip(&stays).filter(|x| !x.1) {
+                self.take_out(mesh, y);
+            }
         }
+    }
+
+    /// Takes node `x` out of the way through it, unless its two neighbours
+    /// would be joined twice then.
+    fn take_out(&mut self, mesh: &Mesh, x: u32) {
+        let Some([y, z]) = self.passed(x) else { return };
         let (a, b) = (self.to(y), self.to(z));
-        let [p, q, r] = [a, b, x].map(|x| self.nodes[x as usize].p);
-        if vnear(p, q, r).1 > self.play {
-            return;
-        }
-        // The two would be joined twice.
         let far = |d: u32| self.to(d) == b || self.from[self.prev[d as usize] as usize] == b;
-        if self.darts(a).any(far) || self.joined(mesh, a, b) {
+        if a == b || self.darts(a).any(far) || self.joined(mesh, a, b) {
             return;
         }
         let (ty, tz) = (self.twin[y as usize], self.twin[z as usize]);
@@ -810,7 +925,7 @@ impl Net {
 
     /// Joins the cells the line does not part.
     fn parts(mut self, mesh: &Mesh, ends: KnifeEnds, work: &mut Work) -> Result<Parts, KnifeError> {
-        let (trimmed, stubs) = self.trim(ends);
+        let trimmed = self.trim(ends);
         // First those to nodes that go with them, then the longest: what must
         // stay, so that no part has a hole, is short.
         let pass = |d: u32| {
@@ -830,9 +945,7 @@ impl Net {
         for (_, _, d) in inner {
             self.merge(d, work)?;
         }
-        for x in self.verts.len() as u32..self.nodes.len() as u32 {
-            self.straighten(mesh, x);
-        }
+        self.straighten(mesh);
         // The cell at the face's first corner stays the face.
         let ring: Vec<u32> = (0..self.from.len() as u32)
             .filter(|&d| self.twin[d as usize] == NONE)
@@ -868,7 +981,6 @@ impl Net {
             net: self,
             cells,
             trimmed,
-            stubs,
             narrow,
         })
     }
@@ -922,7 +1034,7 @@ impl Triangle {
         bits: &[(u32, [(u32, At); 2], Run)],
         net: &mut Net,
         cells: &mut Vec<Vec<u32>>,
-        line: &mut Vec<([u32; 2], Run)>,
+        line: &mut Vec<Edge<Run>>,
         work: &mut Work,
     ) -> Result<(), KnifeError> {
         let around: Vec<u32> = (self.sides.iter())
@@ -945,7 +1057,7 @@ impl Triangle {
         }
         let mut keys: FxHashMap<u32, u32> = FxHashMap::default();
         let mut same: FxHashMap<P, u32> = FxHashMap::default();
-        let mut chords: Vec<([u32; 2], Run)> = Vec::new();
+        let mut chords: Vec<Edge<Run>> = Vec::new();
         work.step(8 * bits.len() + around.len())?;
         for b in bits {
             // (Places in `pts` from here on, not nodes.)
@@ -992,7 +1104,16 @@ impl Triangle {
         if pts.len() > rim && chords.len() > 1 {
             chords = self.lead(mesh, fan, &chords, &pts, rim, net.thr, work)?;
         }
-        let (edges, cross) = self.crossings(mesh, fan, &chords, &pts, net, work)?;
+        let first = net.nodes.len() as u32;
+        let made = |xy: [f64; 2]| {
+            let p = fan.place(mesh, self.k, xy).map(|x| x as f32 as f64);
+            net.node(Kind::Pass, p, fan.tris[self.k], Fan::shares(xy));
+        };
+        let (mut edges, cross) = crossings(&chords, &pts, first, made, work)?;
+        for (e, _) in &mut edges {
+            e.sort_unstable();
+        }
+        once(&mut edges);
         line.extend_from_slice(&edges);
         // Chords from side to side that do not meet part a convex shape.
         if pts.len() == rim && cross.is_empty() && edges.len() == chords.len() && edges.len() <= 16
@@ -1012,40 +1133,9 @@ impl Triangle {
             cells.append(&mut own);
             return Ok(());
         }
-        let mut h: Vec<HPoint> = (pts.iter())
-            .map(|p| HPoint::explicit(&[p.1[0], p.1[1], 0]))
-            .collect();
-        let mut ids: Vec<u32> = pts.iter().map(|p| p.0).collect();
-        for (id, p) in cross {
-            ids.push(id);
-            h.push(p);
-        }
-        work.step(64 * h.len())?;
         let c = [c[0], c[1], c[2]];
-        let mut t = super::super::cdt::Cdt::new(&h, Proj { i: 0, j: 1, k: 2 }, c);
-        // (Every point is one of its own: the net joined equal ones.)
-        let wrong = |_| KnifeError::TooComplex;
-        let mut local = vec![NONE; h.len()];
-        for (k, &c) in (0..).zip(&c) {
-            local[c as usize] = k;
-        }
-        for i in 0..h.len() {
-            if local[i] == NONE {
-                local[i] = t.insert_point(i as u32).map_err(wrong)?;
-            }
-        }
-        let mut by: Vec<(u32, u32)> = ids.iter().zip(0..).map(|(&x, i)| (x, i)).collect();
-        by.sort_unstable();
-        let of = |x: u32| {
-            let k = by.binary_search_by_key(&x, |b| b.0).expect("a node of it");
-            local[by[k].1 as usize]
-        };
-        for (e, _) in &edges {
-            t.insert_constraint(of(e[0]), of(e[1])).map_err(wrong)?;
-        }
-        for x in t.finish(true).tris {
-            cells.push(x.map(|i| ids[i as usize]).to_vec());
-        }
+        let tris = triangles(&pts, c, &cross, &edges, work)?;
+        cells.extend(tris.iter().map(|x| x.to_vec()));
         Ok(())
     }
 
@@ -1056,12 +1146,12 @@ impl Triangle {
         &self,
         mesh: &Mesh,
         fan: &Fan,
-        chords: &[([u32; 2], Run)],
+        chords: &[Edge<Run>],
         pts: &[(u32, P)],
         rim: usize,
         thr: f64,
         work: &mut Work,
-    ) -> Result<Vec<([u32; 2], Run)>, KnifeError> {
+    ) -> Result<Vec<Edge<Run>>, KnifeError> {
         let flat = |i: u32| pts[i as usize].1.map(|x| x as f64);
         let place = |i: u32| fan.place(mesh, self.k, flat(i));
         let index = (chords.len() * (pts.len() - rim) > 4096).then(|| {
@@ -1078,10 +1168,7 @@ impl Triangle {
         for i in rim as u32..pts.len() as u32 {
             if let Some(x) = &index {
                 near.clear();
-                x.along(flat(i), flat(i), |c| {
-                    near.push(c);
-                    true
-                });
+                x.along(flat(i), flat(i), |c| near.push(c));
                 near.sort_unstable();
                 near.dedup();
             }
@@ -1109,128 +1196,6 @@ impl Triangle {
         once(&mut led);
         Ok(led)
     }
-
-    /// Where the chords meet, exactly. Returns the edges between the nodes
-    /// along them, and the new nodes.
-    #[allow(clippy::type_complexity)]
-    fn crossings(
-        &self,
-        mesh: &Mesh,
-        fan: &Fan,
-        chords: &[([u32; 2], Run)],
-        pts: &[(u32, P)],
-        net: &mut Net,
-        work: &mut Work,
-    ) -> Result<(Vec<([u32; 2], Run)>, Vec<(u32, HPoint)>), KnifeError> {
-        let ends = |i: usize| chords[i].0.map(|x| pts[x as usize].1);
-        // On each chord: how far along, and what.
-        let mut on: Vec<Vec<((i64, i64), u32)>> = vec![Vec::new(); chords.len()];
-        let old = net.nodes.len() as u32;
-        let mut new: Vec<(u32, HPoint)> = Vec::new();
-        let index = (chords.len() > 64).then(|| {
-            let seg = |i: usize| {
-                let [a, b] = ends(i).map(|p| p.map(|x| x as f64));
-                (a, b)
-            };
-            Segments::new(chords.len(), seg, 1.0)
-        });
-        let mut near: Vec<u32> = Vec::new();
-        for i in 0..chords.len() {
-            near.clear();
-            match &index {
-                None => near.extend(i as u32 + 1..chords.len() as u32),
-                Some(x) => {
-                    let [a, b] = ends(i).map(|p| p.map(|x| x as f64));
-                    x.along(a, b, |j| {
-                        near.push(j);
-                        true
-                    });
-                    work.step(near.len())?;
-                    near.retain(|&j| j > i as u32);
-                    near.sort_unstable();
-                    near.dedup();
-                }
-            }
-            work.step(4 * near.len())?;
-            let [a, b] = ends(i);
-            for &j in &near {
-                let j = j as usize;
-                let [c, d] = ends(j);
-                let apart =
-                    |k: usize| a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k]);
-                if apart(0) || apart(1) {
-                    continue;
-                }
-                let (oc, od) = (orient(a, b, c), orient(a, b, d));
-                let (oa, ob) = (orient(c, d, a), orient(c, d, b));
-                for (o, p, q, k, x) in [
-                    (oc, [a, b], c, i, chords[j].0[0]),
-                    (od, [a, b], d, i, chords[j].0[1]),
-                    (oa, [c, d], a, j, chords[i].0[0]),
-                    (ob, [c, d], b, j, chords[i].0[1]),
-                ] {
-                    if o == 0 {
-                        if let Some(r) = along(p[0], p[1], q) {
-                            work.crossing()?;
-                            on[k].push((r, pts[x as usize].0));
-                        }
-                    }
-                }
-                let apart = |x: i64, y: i64| x != 0 && y != 0 && (x < 0) != (y < 0);
-                if apart(oc, od) && apart(oa, ob) {
-                    work.crossing()?;
-                    let part = |x: i64, y: i64| match x - y {
-                        d if d < 0 => (-x, -d),
-                        d => (x, d),
-                    };
-                    let (r, s) = (part(oa, ob), part(oc, od));
-                    let [p, q] = [a, b].map(|p| [p[0], p[1], 0]);
-                    let at = lerp_point(&p, &q, r.0 as i128, r.1 as i128);
-                    let t = r.0 as f64 / r.1 as f64;
-                    let xy = [0, 1].map(|k| a[k] as f64 + (b[k] - a[k]) as f64 * t);
-                    let place = fan.place(mesh, self.k, xy);
-                    let place = place.map(|x| x as f32 as f64);
-                    let id = net.node(Kind::Pass, place, fan.tris[self.k], Fan::shares(xy));
-                    new.push((id, at));
-                    on[i].push((r, id));
-                    on[j].push((s, id));
-                }
-            }
-        }
-        // Several through one point: one node, the first.
-        let mut same: Vec<u32> = (0..new.len() as u32).map(|k| old + k).collect();
-        let find = |same: &[u32], mut x: u32| {
-            while x >= old && same[(x - old) as usize] != x {
-                x = same[(x - old) as usize];
-            }
-            x
-        };
-        for on in &mut on {
-            on.sort_unstable_by(|a, b| less(a.0, b.0).then(a.1.cmp(&b.1)));
-            for x in on.windows(2) {
-                if less(x[0].0, x[1].0).is_eq() {
-                    let [a, b] = [x[0].1, x[1].1].map(|x| find(&same, x));
-                    if a != b {
-                        same[(a.max(b) - old) as usize] = a.min(b);
-                    }
-                }
-            }
-        }
-        let mut edges: Vec<([u32; 2], Run)> = Vec::with_capacity(chords.len());
-        for ((c, run), on) in chords.iter().zip(&on) {
-            let mut at = pts[c[0] as usize].0;
-            for x in (on.iter().map(|x| x.1)).chain([pts[c[1] as usize].0]) {
-                let x = find(&same, x);
-                if x != at {
-                    edges.push(([at.min(x), at.max(x)], *run));
-                }
-                at = x;
-            }
-        }
-        once(&mut edges);
-        new.retain(|x| find(&same, x.0) == x.0);
-        Ok((edges, new))
-    }
 }
 
 /// The parts of a face.
@@ -1238,24 +1203,27 @@ struct Parts {
     net: Net,
     /// A dart of each; the first is the one that stays the face.
     cells: Vec<u32>,
-    /// Loose parts of the line, and those it takes there and back.
-    trimmed: [usize; 2],
-    stubs: [[usize; 2]; 3],
+    /// What [`Net::trim`] took away.
+    trimmed: [usize; 3],
     /// Parts narrower than the snapping distance.
     narrow: usize,
 }
 
 impl Parts {
-    /// Splits the face.
-    fn cut(&self, mesh: &mut Mesh, fan: &Fan, res: &mut KnifeResult) {
+    /// Splits the face. If its surface may move by over `much` that way, how
+    /// far it does is looked up.
+    fn cut(
+        &self,
+        mesh: &mut Mesh,
+        fan: &Fan,
+        much: f64,
+        res: &mut KnifeResult,
+        odd: &mut Vec<EdgeId>,
+    ) {
         let net = &self.net;
         res.trimmed += self.trimmed[0];
         res.doubled += self.trimmed[1];
-        for k in 0..2 {
-            res.stubs[0][k] += self.stubs[0][k];
-            res.stubs[1][k] += self.stubs[1][k];
-            res.stubs[2][k] = res.stubs[2][k].max(self.stubs[2][k]);
-        }
+        res.stubs += self.trimmed[2];
         res.narrow += self.narrow;
         res.split_faces += usize::from(self.cells.len() > 1);
         // The half-edges round the face. (Splitting an edge may have moved
@@ -1273,8 +1241,11 @@ impl Parts {
         let ring = |d: u32| net.twin[d as usize] == NONE;
         let on = |d: u32| net.line[d as usize] && net.run[d as usize] != Run::Link;
         for d in (0..net.from.len() as u32).filter(|&d| ring(d) && on(d)) {
-            res.cut_edges
-                .push(EdgeId(of[net.from[d as usize] as usize] >> 1));
+            let e = EdgeId(of[net.from[d as usize] as usize] >> 1);
+            res.cut_edges.push(e);
+            if net.run[d as usize] == Run::Odd {
+                odd.push(e);
+            }
         }
         if self.cells.len() < 2 {
             return;
@@ -1284,13 +1255,20 @@ impl Parts {
         verts.resize(net.nodes.len(), NONE);
         for x in net.verts.len()..net.nodes.len() {
             if net.darts(x as u32).next().is_some() {
-                verts[x] = vertex(mesh, fan, &net.nodes[x], res);
+                verts[x] = vertex(mesh, fan, &net.nodes[x]);
+                res.new_vertices.push(VertId(verts[x]));
             }
         }
         let mut he = vec![NONE; net.from.len()];
+        // The surface as it is, if it may move by much.
+        let bent = (net.bent > much).then(|| -> Vec<[V; 3]> {
+            (fan.tris.iter())
+                .map(|t| t.map(|c| fan.corner(mesh, c)))
+                .collect()
+        });
         // Darts with a vertex in the middle: the half-edge from there on, and
-        // the two outline half-edges it lies between.
-        let mut mid: Vec<(u32, u32, [u32; 2])> = Vec::new();
+        // where in the face that is.
+        let mut mid: Vec<(u32, u32, ([u32; 3], [f64; 3]))> = Vec::new();
         for d in 0..net.from.len() as u32 {
             let t = net.twin[d as usize];
             if net.dead[d as usize] || he[d as usize] != NONE {
@@ -1306,6 +1284,9 @@ impl Parts {
                 let h = mesh.new_edge(a, b);
                 if on(d) {
                     res.cut_edges.push(EdgeId(h >> 1));
+                    if net.run[d as usize] == Run::Odd {
+                        odd.push(EdgeId(h >> 1));
+                    }
                 }
                 h
             };
@@ -1313,13 +1294,15 @@ impl Parts {
             if outer(x) && outer(y) && mesh.find_halfedge(VertId(a), VertId(b)).is_some() {
                 // Joined outside this face: a vertex keeps the edges apart.
                 let [p, q] = [x, y].map(|x| net.nodes[x as usize].p);
-                let v = mesh.add_vertex(vlerp(p, q, 0.5).map(|x| x as f32)).0;
-                blend_vertex(mesh, v, &[a, b], &[0.5; 2]);
+                let p = vlerp(p, q, 0.5);
+                let of = fan.shares_at(mesh, p);
+                let kind = Kind::End;
+                let v = vertex(mesh, fan, &Node { kind, p, of });
                 res.new_vertices.push(VertId(v));
                 let (h, g) = (new(a, v, mesh), new(v, b, mesh));
                 (he[d as usize], he[t as usize]) = (h, g ^ 1);
                 mesh.v_he[v as usize] = g;
-                mid.push((d, g, [x, y].map(|x| of[x as usize])));
+                mid.push((d, g, of));
             } else {
                 let h = new(a, b, mesh);
                 (he[d as usize], he[t as usize]) = (h, h ^ 1);
@@ -1339,17 +1322,19 @@ impl Parts {
                 mesh.v_he[verts[x as usize] as usize] = h;
             }
         }
-        for (d, g, two) in &mid {
+        for (d, g, (c, w)) in &mid {
             for h in [*g, he[*d as usize] ^ 1] {
-                blend(mesh, two, &[0.5; 2], h);
+                blend(mesh, &c.map(|c| of[c as usize]), w, h);
             }
         }
+        let mut parts = Vec::with_capacity(self.cells.len());
         for (k, &first) in self.cells.iter().enumerate() {
             let f = match k {
                 0 => fan.f,
                 _ => dup_face(mesh, fan.f, he[first as usize]),
             };
             mesh.f_he[f as usize] = he[first as usize];
+            parts.push(f);
             let mut d = first;
             loop {
                 let next = net.next[d as usize];
@@ -1371,15 +1356,57 @@ impl Parts {
                 }
             }
         }
+        if let Some(old) = bent {
+            let mut tris = Vec::new();
+            for f in parts {
+                mesh.triangulate_face_into(FaceId(f), &mut tris, &mut Vec::new());
+            }
+            let at = |h: HalfEdgeId| pos64(mesh, mesh.he[h.index()].from);
+            let new: Vec<[V; 3]> = tris.iter().map(|t| t.map(at)).collect();
+            let moved = apart(&new, &old).max(apart(&old, &new));
+            res.moved = res.moved.max(moved as Scalar);
+        }
     }
 }
 
+/// How far the middles of the triangles `a` and of their sides are from the
+/// surface `b` at most. (Of very many every so many are looked at.)
+fn apart(a: &[[V; 3]], b: &[[V; 3]]) -> f64 {
+    let from = |p: V, t: &[V; 3]| {
+        let n = unit(vcross(vsub(t[1], t[0]), vsub(t[2], t[0])));
+        let (mut near, mut over) = (f64::INFINITY, true);
+        for i in 0..3 {
+            let (x, y) = (t[i], t[(i + 1) % 3]);
+            near = near.min(vnear(x, y, p).1);
+            over &= vdot(vcross(vsub(y, x), vsub(p, x)), n) > 0.0;
+        }
+        if over {
+            vdot(vsub(p, t[0]), n).abs()
+        } else {
+            near
+        }
+    };
+    let every = (a.len() * b.len()).div_ceil(1 << 20).max(1);
+    let mut far = 0.0f64;
+    for [x, y, z] in a.iter().step_by(every).copied() {
+        let mid = |a: V, b: V| vlerp(a, b, 0.5);
+        for p in [
+            vlerp(z, mid(x, y), 2.0 / 3.0),
+            mid(x, y),
+            mid(y, z),
+            mid(z, x),
+        ] {
+            far = far.max(b.iter().fold(f64::INFINITY, |m, t| m.min(from(p, t))));
+        }
+    }
+    far
+}
+
 /// The vertex of a new node.
-fn vertex(mesh: &mut Mesh, fan: &Fan, x: &Node, res: &mut KnifeResult) -> u32 {
+fn vertex(mesh: &mut Mesh, fan: &Fan, x: &Node) -> u32 {
     let v = mesh.add_vertex(x.p.map(|x| x as f32)).0;
     let c = x.of.0.map(|c| fan.vs[c as usize]);
     blend_vertex(mesh, v, &c, &x.of.1);
-    res.new_vertices.push(VertId(v));
     v
 }
 

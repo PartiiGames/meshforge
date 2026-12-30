@@ -106,7 +106,7 @@ fn closed_outlines_match_blender_counts() {
         let res = knife_project(&mut m, &c, &DOWN).unwrap();
         sound(&m, 4.0);
         assert_eq!(counts(&m), want, "n {n}, {k} corners: {res:?}");
-        assert_eq!((res.trimmed, res.skipped), (0, 0));
+        assert_eq!((res.trimmed, res.stubs), (0, 0));
         let (a, b) = (area_of(&m, &res.inside), polygon_area(&c));
         assert!((a - b).abs() < 1e-4, "inside {a} vs {b}");
         // The same line over the surface.
@@ -134,7 +134,7 @@ fn open_lines_trim_or_extend() {
     let r = knife_project(&mut m, &line, &open).unwrap();
     sound(&m, 4.0);
     assert_eq!(counts(&m), (74, 93, 166));
-    assert_eq!((r.trimmed, r.skipped), (2, 0));
+    assert_eq!((r.trimmed, r.stubs), (2, 0));
     assert!(r.inside.is_empty());
     // Ends kept: measured on Blender 5.0.1 (Intersect (Knife) with a wall).
     let mut j = grid(8);
@@ -145,7 +145,7 @@ fn open_lines_trim_or_extend() {
     let r = knife_project(&mut j, &line, &o).unwrap();
     sound(&j, 4.0);
     assert_eq!(counts(&j), (76, 95, 170));
-    assert_eq!((r.trimmed, r.skipped), (0, 0));
+    assert_eq!((r.trimmed, r.stubs), (0, 0));
     assert_eq!(r.cut_edges.len(), 13);
     // A line inside one face, joined at both ends.
     let mut j = grid(1);
@@ -225,7 +225,7 @@ fn islands_inside_one_face() {
     let mut m = grid(1);
     let r = knife_project_mesh(&mut m, &cutter, &DOWN).unwrap();
     sound(&m, 4.0);
-    assert_eq!((r.skipped, r.trimmed, r.cut_edges.len()), (0, 0, 12));
+    assert_eq!((r.stubs, r.trimmed, r.cut_edges.len()), (0, 0, 12));
     assert!((area_of(&m, &r.inside) - 0.79).abs() < 1e-5);
 }
 
@@ -261,7 +261,7 @@ fn through_vertices_along_edges_and_crossing_itself() {
     let r = knife_project(&mut m, &b, &DOWN).unwrap();
     sound(&m, 4.0);
     assert!((area_of(&m, &r.inside) - 0.5).abs() < 1e-5);
-    assert_eq!((r.skipped, r.trimmed), (0, 0));
+    assert_eq!((r.stubs, r.trimmed), (0, 0));
     // A figure eight inside one face: its crossing becomes a vertex.
     let mut m = grid(1);
     let e = [
@@ -272,7 +272,7 @@ fn through_vertices_along_edges_and_crossing_itself() {
     ];
     let r = knife_project(&mut m, &e, &DOWN).unwrap();
     sound(&m, 4.0);
-    assert_eq!((r.new_vertices.len(), r.skipped), (5, 0));
+    assert_eq!((r.new_vertices.len(), r.trimmed), (5, 0));
     let a = area_of(&m, &r.inside);
     assert!((a - 0.5).abs() < 1e-5, "{a} {r:?} {:?}", m.positions());
 }
@@ -485,7 +485,7 @@ fn loose_branches_and_stubs() {
     };
     let r = knife_project(&mut m, &t, &o).unwrap();
     sound(&m, 4.0);
-    assert_eq!((m.num_faces(), r.split_faces, r.skipped), (1, 0, 0));
+    assert_eq!((m.num_faces(), r.split_faces, r.trimmed), (1, 0, 0));
     assert!(r.cut_edges.is_empty(), "{r:?}");
     assert!(r.trimmed > 0);
     for ends in [KnifeEnds::Trim, KnifeEnds::Join] {
@@ -494,7 +494,7 @@ fn loose_branches_and_stubs() {
         let p = [[-0.5, 0.08, 0.0], [2e-5, 0.1, 0.0], [-0.5, 0.12, 0.0]];
         let r = knife_project(&mut m, &p, &KnifeProjectOptions { ends, ..DOWN }).unwrap();
         sound(&m, 4.0);
-        assert_eq!((r.trimmed, r.skipped), (0, 0), "{ends:?}");
+        assert_eq!((r.trimmed, r.stubs), (0, 0), "{ends:?}");
         for e in m.edges() {
             let h = e.halfedge(0);
             let (a, b) = (m.position(m.from_vertex(h)), m.position(m.to_vertex(h)));
@@ -542,7 +542,7 @@ fn corners_beside_edges_leave_no_gap() {
                 knife_project(&mut m, &p, &DOWN).unwrap()
             };
             sound(&m, 4.0);
-            assert_eq!((r.trimmed, r.skipped), (0, 0), "{round} {over}");
+            assert_eq!((r.trimmed, r.stubs), (0, 0), "{round} {over}");
             let mut deg = std::collections::HashMap::new();
             for e in &r.cut_edges {
                 let h = e.halfedge(0);
@@ -569,7 +569,6 @@ fn random_cuts_keep_the_surface() {
     };
     for round in 0..200 {
         let mut m = grid(1 + round % 5);
-        let mut skipped = 0;
         for cut in 0..3 {
             let k = 3 + (round + cut) % 9;
             let mut p: Vec<Point3> = (0..k).map(|_| [rnd() * 1.1, rnd() * 1.1, 0.0]).collect();
@@ -585,17 +584,16 @@ fn random_cuts_keep_the_surface() {
                     [(round as usize / 3) % 3],
                 ..DOWN
             };
-            skipped += knife_project(&mut m, &p, &o).unwrap().skipped;
+            let r = knife_project(&mut m, &p, &o).unwrap();
+            let loose = o.closed && r.trimmed + r.stubs > 0;
+            assert!(!loose, "round {round}: {r:?}");
             if cut == 2 {
-                let r = knife_surface(&mut m, &p, &KnifeOptions::default());
-                skipped += r
-                    .unwrap_or_else(|e| panic!("round {round}: {e} ({p:?})"))
-                    .skipped;
+                knife_surface(&mut m, &p, &KnifeOptions::default())
+                    .unwrap_or_else(|e| panic!("round {round}: {e} ({p:?})"));
             }
             m.validate().unwrap();
         }
         upright(&m, 4.0, &format!("round {round}"));
-        assert_eq!(skipped, 0, "round {round}");
     }
 }
 
@@ -660,7 +658,7 @@ fn through_a_concave_corner() {
     let p = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
     let r = knife_surface(&mut m, &p, &KnifeOptions::default()).unwrap();
     upright(&m, 3.0, "surface");
-    assert_eq!((m.num_faces(), r.skipped, r.trimmed), (2, 0, 0));
+    assert_eq!((m.num_faces(), r.stubs, r.trimmed), (2, 0, 0));
     let mut m = ell(2);
     let o = KnifeProjectOptions {
         closed: false,
@@ -717,9 +715,8 @@ fn random_cuts_through_concave_faces() {
                 knife_project(&mut c, &p, &o)
             };
             let what = format!("round {round}, over {over}, {p:?}");
-            let r = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+            r.unwrap_or_else(|e| panic!("{what}: {e}"));
             upright(&c, 4.0, &what);
-            assert_eq!(r.skipped, 0, "{what}");
         }
     }
 }
@@ -829,7 +826,7 @@ fn half_hidden_pieces_go_by_their_middle() {
 }
 
 /// Refused cuts leave the mesh alone, and the prediction (what the command
-/// budget reads) is never below what a cut leaves.
+/// budget reads) is what a cut leaves.
 #[test]
 fn limits_and_predictions() {
     // {1001/500}: half a million crossings, over the limit.
@@ -866,10 +863,11 @@ fn limits_and_predictions() {
                     let most = predict_knife_faces(&m, Ok(&p), &DOWN);
                     (most, knife_project(&mut m, &p, &DOWN))
                 };
-                assert_eq!(r.unwrap().skipped, 0);
+                let r = r.unwrap();
+                assert_eq!((r.trimmed, r.stubs), (0, 0), "{{{n}/{k}}}");
                 upright(&m, 4.0, "star");
                 let (f, most) = (m.num_faces() as u64, most.unwrap());
-                assert!(f <= most && most <= 4 * f, "{{{n}/{k}}}: {f}, {most}");
+                assert_eq!(f, most, "{{{n}/{k}}}, over {over}");
             }
         }
     }
@@ -898,7 +896,7 @@ fn helpers_past_many_nodes() {
     let t = std::time::Instant::now();
     let r = knife_project(&mut m, &ring, &o).unwrap();
     println!("LIMIT slot: {:?}", t.elapsed());
-    assert_eq!((m.num_faces(), r.inside.len(), r.skipped), (3, 1, 0));
+    assert_eq!((m.num_faces(), r.inside.len(), r.trimmed), (3, 1, 0));
     assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
     m.validate().unwrap();
     let now: f32 = m.faces().map(|f| 0.5 * m.face_newell(f)[2]).sum();
@@ -908,15 +906,14 @@ fn helpers_past_many_nodes() {
     let t = std::time::Instant::now();
     let r = knife_project_mesh(&mut m, &windows(100), &DOWN).unwrap();
     println!("LIMIT windows: {:?}", t.elapsed());
-    assert_eq!((r.inside.len(), r.skipped, r.trimmed), (10_000, 0, 0));
+    assert_eq!((r.inside.len(), r.stubs, r.trimmed), (10_000, 0, 0));
     assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
     upright(&m, 4.0, "windows");
 
     let p = star(201, 100, 0.8);
     let mut m = grid(256);
     let r = knife_project(&mut m, &p, &DOWN).unwrap();
-    // (In the middle crossings are closer together than the threshold.)
-    assert!(r.skipped * 1000 < m.num_faces(), "{}", r.skipped);
+    assert_eq!((r.trimmed, r.stubs), (0, 0));
     upright(&m, 4.0, "star over many faces");
 }
 
@@ -1019,7 +1016,8 @@ fn hidden_ends_carried_on_are_predicted() {
     let most = predict_knife_faces(&m, Ok(&p), &o).unwrap();
     knife_project(&mut m, &p, &o).unwrap();
     m.validate().unwrap();
-    assert!(m.num_faces() > 100, "{}", m.num_faces());
+    assert_eq!(m.num_faces() as u64, most);
+    assert!(most > 100, "{most}");
     assert!(m.num_faces() as u64 <= most, "{} > {most}", m.num_faces());
 }
 
@@ -1090,7 +1088,7 @@ fn limits_timing() {
         for (what, p) in &lines {
             let mut m = grid(g);
             let t = std::time::Instant::now();
-            let r = knife_project(&mut m, p, &DOWN).map(|r| (m.num_faces(), r.skipped));
+            let r = knife_project(&mut m, p, &DOWN).map(|r| (m.num_faces(), r.trimmed));
             println!("LIMIT grid {g} {what}: {:?} {r:?}", t.elapsed());
         }
     }
@@ -1115,7 +1113,7 @@ fn limits_timing() {
         let c = windows(k);
         let mut m = grid(1);
         let t = std::time::Instant::now();
-        let r = knife_project_mesh(&mut m, &c, &DOWN).map(|r| (m.num_faces(), r.skipped));
+        let r = knife_project_mesh(&mut m, &c, &DOWN).map(|r| (m.num_faces(), r.trimmed));
         println!("LIMIT islands {}: {:?} {r:?}", k * k, t.elapsed());
     }
 }
@@ -1142,7 +1140,7 @@ fn many_outlines_in_one_face() {
     let mut m = grid(1);
     let r = knife_project_mesh(&mut m, &windows(20), &DOWN).unwrap();
     sound(&m, 4.0);
-    assert_eq!((r.inside.len(), r.skipped, r.trimmed), (400, 0, 0));
+    assert_eq!((r.inside.len(), r.stubs, r.trimmed), (400, 0, 0));
 }
 
 /// Inputs the fuzz target stopped at (they are in `fuzz/regressions/knife`
@@ -1152,7 +1150,14 @@ fn many_outlines_in_one_face() {
 /// where a path was put in at the wrong one. 62fb0645, 8545c405 and c4fa2cfe:
 /// a threshold of 0 at 30,000 from the origin, where the crossings of the
 /// rounded line are not those that had been counted.
-const STOPPED: [(&str, &str); 6] = [
+/// 0000f4f4: a piece of the line was left out of a flat face at an ordinary
+/// size. e609c48d: a part turned over near the origin. 5fde3fab: the point
+/// that spoke for a face lay in a spike narrower than the snapping distance.
+/// 002424e9 and 0017174a: parts whose own triangles overlap. 0000d9a6: so do
+/// those of the face before the cut. d6c60a76: a vertex in the middle of a
+/// new edge took its UV from the edge's ends. 78e07a84: a long line was made
+/// straight bit by bit until it lay over another.
+const STOPPED: [(&str, &str); 14] = [
     (
         "3210ce2d",
         "3a2b75dfb6f6fdffffebef3cb6d9040a240000003a25492a00fff9152dffa2fa54ca4f5bdfb6f6fdffffebef\
@@ -1183,6 +1188,56 @@ const STOPPED: [(&str, &str); 6] = [
         "c4fa2cfe",
         "f27027ff6f0000004bfffe575953003600fffdffffffffbdffffffffffffffcf0000f7280001000027ff70ff\
          ff35aaff4f2ffed82800fffffd00ff379723",
+    ),
+    (
+        "5fde3fab",
+        "5fde3fab74cd2cc3eda62d7bea81a9200cd9e6419c718fa7a62f379c45885742e7d041e798e80055\
+         d049372e68ceafbf987a07b54ca9a03d8290afcc90b6762741bb4edb468d6772adb91bfa96d26521\
+         7d03837764d6",
+    ),
+    (
+        "002424e9",
+        "002424e9e9e96363bfbfc5f1f1074c4c4c4c4c4c4c4cb2737333339595454590901111ebeb878787\
+         9c9c9c9c9c9c9c9c9c9c9c62626243f6f6f6f6f69d942f2f2fa4a4f5f5f5f0f0f073f62222222222\
+         befa0b303055555555558c256001010101011f1f1f565656565656c9c9874a4a4acacacacacacaca\
+         d2d2d2fba6a6",
+    ),
+    (
+        "0017174a",
+        "0017174a4aa437373e8c8c16dc9976b4a3612a2a5cdfdfdf0c0c418d5b96a1effafafac843c6154c\
+         4c4c4cf6f6a169f1c32f1111f19b83afaf03e5e3b392368cdd87a87a888c96df358989acacac060f\
+         0f7e5373c5d665658d827c7cf84f2de1b6b663632c46460465cf06060606da85846bdfdfdf2e43f3\
+         f30606d5d5d5c4c489890687",
+    ),
+    (
+        "0000d9a6",
+        "0000d9a6a4f27b7b7b7b7b7b72728963634d9b9b9b645ddbdb9a9a9a9a9a9a9af0cf303030303a1f\
+         1f1f0ce29090900707949477c8c888003cfa8cbcbebef9f916d4f1f1f1f16a6a",
+    ),
+    (
+        "d6c60a76",
+        "d6c60a76cebdf0f1b35c2ed371e0e5c5ddff758643b999fd355d4fc262ddc0bb6aaead36b5c60852\
+         09e3a4fcad17b6eedf4a9ec9b469b418854f1285ae8960895c33318c3745732fe7326617c6beb442\
+         ff2a91d1299fe2c83f27979bb33a94a4bb1204f62556ceca56c2bd",
+    ),
+    (
+        "78e07a84",
+        "78e07a8465a6910185f29c0d14b2b25619798e6261438beb70af509e230650e1b2420895ea4da85e\
+         2f392c45cf69d2e58428db637c6ed8ccc6aa6ce4c90ab07b21aa9fd289835929524309056930ef10\
+         12188a36a6ec008c28972431e9373117fc8537f48f3a77f8524046d72828340bcfda3254c64501c5\
+         6b2d43e149bdc3a9540ca0ede1fd37a6f4ef2212",
+    ),
+    (
+        "0000f4f4",
+        "0000f4f4f438381313afd5d5d5060606de29b2b2b2727217172adfdf2de9190e878787878773737b\
+         1010c7d88181813a3a3afbfca8e9e9e9a7a744444444444444444a4a4a4a4a4ac7c70808b87d2865\
+         65",
+    ),
+    (
+        "e609c48d",
+        "e609c48db3ff77f0df49fe8536f6da43e060495ddcb913ac5244628e818387fb8dc1482de022f73f\
+         48a08d552ac8b39912f7d2a3b3a79045e0ae0de829a072b0d9d2a683092ba6ccdefc7b1d01a802f8\
+         d2",
     ),
 ];
 
@@ -1215,7 +1270,7 @@ fn a_cutter_finer_than_the_snapping_distance() {
     }
     let r = knife_project_mesh(&mut m, &c, &o).unwrap();
     sound(&m, 4.0);
-    assert_eq!((r.skipped, r.trimmed), (0, 0));
+    assert_eq!((r.stubs, r.trimmed), (0, 0));
     let a = area_of(&m, &r.inside);
     assert!((a - 0.785).abs() < 0.01, "{a}");
 }

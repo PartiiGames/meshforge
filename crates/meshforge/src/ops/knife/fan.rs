@@ -229,6 +229,28 @@ impl Fan {
         [1.0 - x - y, x, y]
     }
 
+    /// The corners of the triangle nearest to `p`, and how much of each is in
+    /// the point there.
+    pub(super) fn shares_at(&self, mesh: &Mesh, p: V) -> ([u32; 3], [f64; 3]) {
+        let mut best = (f64::INFINITY, ([0; 3], [1.0, 0.0, 0.0]));
+        for t in &self.tris {
+            let c = t.map(|c| self.corner(mesh, c));
+            let (a, b, q) = (vsub(c[1], c[0]), vsub(c[2], c[0]), vsub(p, c[0]));
+            let n = vcross(a, b);
+            let nn = vdot(n, n).max(1e-300);
+            let [y, z] = [vcross(q, b), vcross(a, q)].map(|x| vdot(x, n) / nn);
+            let w = [1.0 - y - z, y, z].map(|x| x.max(0.0));
+            let all: f64 = w.iter().sum();
+            let w = w.map(|x| x / all);
+            let at = std::array::from_fn(|k| (0..3).map(|i| w[i] * c[i][k]).sum());
+            let d = vlen(vsub(p, at));
+            if d < best.0 {
+                best = (d, (*t, w));
+            }
+        }
+        best.1
+    }
+
     /// Where a point of triangle `k` is.
     pub(super) fn place(&self, mesh: &Mesh, k: usize, p: [f64; 2]) -> V {
         let w = Self::shares(p);

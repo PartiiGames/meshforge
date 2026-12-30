@@ -4,6 +4,7 @@ use super::edit_c::direction;
 use super::edit_ops::OpOutcome;
 use super::types::*;
 use super::{finite3, Saved, Session};
+use crate::math::Scalar;
 use crate::mesh::Mesh;
 use crate::ops::{
     knife_project, knife_project_mesh, knife_surface, KnifeError, KnifeOptions,
@@ -162,6 +163,9 @@ impl Session {
                 Some(false) => Some(WIDE),
                 None => None,
             };
+            let size = m.bounding_box().map_or(0.0, |b| {
+                b.size().into_iter().fold(0.0f32, Scalar::max)
+            });
             let r = cut(m).map_err(|e| knife_error(op, e, remedy))?;
             let n = m.num_faces() as u64;
             let (over, total) = (n > limit, (total + n).saturating_sub(before));
@@ -192,11 +196,17 @@ impl Session {
                     }
                 ));
             }
-            if r.skipped > 0 {
+            if r.narrow > 0 {
                 warnings.push(format!(
-                    "{op}: {} piece(s) of the line were left out, the mesh is valid without them; {}",
-                    r.skipped,
-                    remedy.unwrap_or("they lie in faces without area or ones whose outline touches itself")
+                    "{op}: {} part(s) are narrower than the snapping distance, slivers where the line crosses itself at a narrow angle or passes close to a corner or edge; {}",
+                    r.narrow,
+                    remedy.unwrap_or("undo and move the line a little, or give a larger threshold so that it snaps")
+                ));
+            }
+            if r.moved > 0.01 * size {
+                warnings.push(format!(
+                    "{op}: the surface of a bent face moved by up to {:.1}% of the object's size, as its parts are split into triangles another way; undo and triangulate those faces first to keep it",
+                    100.0 * r.moved / size
                 ));
             }
             if r.split_faces == 0 {

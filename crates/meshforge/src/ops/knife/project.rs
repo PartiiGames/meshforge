@@ -3,13 +3,13 @@
 
 use super::super::fill_loops::plane_basis;
 use super::super::util::collect;
-use super::arrange::split_segments;
 use super::cells::Cut;
-use super::fan::{pos64, vcross, vlen, vlerp, vsub, At, Bit, Fan, Run, N};
+use super::cross::{crossings, triangles, Edge, P};
+use super::fan::{pos64, vcross, vdot, vlen, vlerp, vsub, At, Bit, Fan, Run, N};
 use super::index::Cells;
-use super::poly::{cross2, dot2, len2, lerp2, nearest_on_seg, sub2, P2};
+use super::poly::{cross2, dot2, len2, nearest_on_seg, point_in_polygon, sub2, P2};
 use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
-use crate::handles::FaceId;
+use crate::handles::{FaceId, HalfEdgeId};
 use crate::hash::FxHashMap;
 use crate::math::{dot, length, normalize, Point3, Vec3};
 use crate::mesh::{Mesh, DEAD, NONE};
@@ -163,33 +163,17 @@ impl Outline {
         if segs.is_empty() {
             return Err(KnifeError::TooSmall);
         }
-        // Split the outlines where they cross; a part with the cutter on
-        // both sides is not outline.
-        let whole = Outline::new(pts.clone(), segs.clone(), true, thr);
-        let (mut parts, _) = split_segments(&mut pts, &segs, thr, &mut Work::new())?;
-        if (parts.len() as u64).saturating_mul(whole.row_len()) > super::MAX_STEPS {
-            return Err(KnifeError::TooComplex);
+        let (pts, mut segs) = border(pts, &segs)?;
+        // (Points nearer than that may come up where parts cross.)
+        let to = weld(&pts, thr);
+        for s in &mut segs {
+            *s = (to[s.0 as usize], to[s.1 as usize]);
         }
-        let keep: Vec<bool> = collect(parts.len(), |i| {
-            let (a, b) = (pts[parts[i].0 as usize], pts[parts[i].1 as usize]);
-            let d = sub2(b, a);
-            let l = len2(d);
-            if l <= thr {
-                return false;
-            }
-            let m = lerp2(a, b, 0.5);
-            let o = [-d[1] / l * thr.max(1e-9 * l), d[0] / l * thr.max(1e-9 * l)];
-            (whole.winding([m[0] + o[0], m[1] + o[1]]) == 0)
-                != (whole.winding([m[0] - o[0], m[1] - o[1]]) == 0)
-        });
-        let mut k = keep.iter();
-        parts.retain(|_| *k.next().expect("one flag per part"));
-        if parts.is_empty() {
+        segs.retain(|s| s.0 != s.1);
+        if segs.is_empty() {
             return Err(KnifeError::TooSmall);
         }
-        // What is left separates inside from outside everywhere, so even-odd
-        // tests work on it.
-        Ok(Outline::new(pts, parts, true, thr))
+        Ok(Outline::new(pts, segs, true, thr))
     }
 
     fn new(pts: Vec<P2>, segs: Vec<(u32, u32)>, closed: bool, pad: f64) -> Outline {
@@ -280,23 +264,13 @@ impl Outline {
         all
     }
 
-    /// How often the outline goes round `q` (the segments' directions
-    /// decide the sign).
-    fn winding(&self, q: P2) -> i32 {
-        self.rays(q, |_, up| if up { 1 } else { -1 })
-    }
-
     /// Even-odd inside test.
     pub(super) fn inside(&self, q: P2) -> bool {
-        self.rays(q, |_, _| 1) % 2 == 1
-    }
-
-    /// Sums `f` over the segments a ray from `q` to +x crosses.
-    fn rays(&self, q: P2, f: impl Fn(u32, bool) -> i32) -> i32 {
         let Some([x0, y0, _, _]) = self.reach(q, q) else {
-            return 0;
+            return false;
         };
-        let mut n = 0;
+        // (Over the segments a ray from `q` to +x crosses.)
+        let mut odd = false;
         for x in x0..self.cells.g {
             let c = y0 * self.cells.g + x;
             for &k in &self.ids[self.start[c] as usize..self.start[c + 1] as usize] {
@@ -307,13 +281,119 @@ impl Outline {
                 let at = a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
                 // A segment lies in several cells: count it where it
                 // crosses the ray's height.
-                if at > q[0] && self.cells.slot(at, 0) == x {
-                    n += f(k, b[1] > a[1]);
-                }
+                odd ^= at > q[0] && self.cells.slot(at, 0) == x;
             }
         }
-        n
+        odd
     }
+}
+
+/// The border of what the closed outlines `segs` go round, some other than
+/// zero times in all: the pieces with that on one side only, new points where
+/// they cross. As the border of an area it is closed itself, whatever the
+/// outlines do: worked out exactly, on a grid finer than an f32.
+#[allow(clippy::type_complexity)]
+fn border(mut pts: Vec<P2>, segs: &[(u32, u32)]) -> Result<(Vec<P2>, Vec<(u32, u32)>), KnifeError> {
+    let (mut lo, mut ext) = ([f64::INFINITY; 2], 0.0f64);
+    let used = || segs.iter().flat_map(|s| [s.0, s.1]);
+    for p in used().map(|i| pts[i as usize]) {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+    }
+    for p in used().map(|i| pts[i as usize]) {
+        ext = ext.max(p[0] - lo[0]).max(p[1] - lo[1]);
+    }
+    // Within a triangle with corners 0, `2 N` and `2 N`, off its sides.
+    let step = ext / (N - 2) as f64;
+    let first = pts.len() as u32;
+    let mut at: Vec<(u32, P)> = vec![
+        (first, [0, 0]),
+        (first + 1, [2 * N, 0]),
+        (first + 2, [0, 2 * N]),
+    ];
+    let mut slot = vec![NONE; pts.len()];
+    let mut same: FxHashMap<P, u32> = FxHashMap::default();
+    for i in used() {
+        if slot[i as usize] == NONE {
+            let p = [0, 1].map(|k| 1 + ((pts[i as usize][k] - lo[k]) / step).round() as i64);
+            slot[i as usize] = *same.entry(p).or_insert_with(|| {
+                at.push((i, p));
+                at.len() as u32 - 1
+            });
+        }
+    }
+    let ways: Vec<Edge<()>> = (segs.iter())
+        .map(|s| ([slot[s.0 as usize], slot[s.1 as usize]], ()))
+        .filter(|s| s.0[0] != s.0[1])
+        .collect();
+    pts.resize(first as usize + 3, [0.0; 2]);
+    let made = |p: [f64; 2]| pts.push([0, 1].map(|k| lo[k] + (p[k] - 1.0) * step));
+    let mut work = Work::new();
+    let (ways, cross) = crossings(&ways, &at, first + 3, made, &mut work)?;
+    // How often more each piece runs up the ids than down.
+    let mut up: Vec<Edge<i32>> = (ways.iter())
+        .map(|(e, _)| {
+            (
+                [e[0].min(e[1]), e[0].max(e[1])],
+                if e[0] < e[1] { 1 } else { -1 },
+            )
+        })
+        .collect();
+    up.sort_unstable();
+    up.dedup_by(|x, kept| {
+        let same = x.0 == kept.0;
+        kept.1 += if same { x.1 } else { 0 };
+        same
+    });
+    let tris = triangles(&at, [0, 1, 2], &cross, &up, &mut work)?;
+    // From the outermost triangle on inwards: over a piece that runs with it
+    // on the left, a triangle is gone round once more than the next one.
+    let mut sides: Vec<([u32; 2], u32, u32)> = Vec::with_capacity(3 * tris.len());
+    for (t, c) in (0..).zip(&tris) {
+        for i in 0..3 {
+            let (a, b) = (c[i], c[(i + 1) % 3]);
+            sides.push(([a.min(b), a.max(b)], u32::from(a > b), t));
+        }
+    }
+    sides.sort_unstable();
+    // Per triangle the next ones, and how much more often those are gone
+    // round.
+    let mut next: Vec<[(u32, i32); 3]> = vec![[(NONE, 0); 3]; tris.len()];
+    let mut start = 0;
+    let more = |e: [u32; 2]| (up.binary_search_by_key(&e, |x| x.0)).map_or(0, |k| up[k].1);
+    for two in sides.chunk_by(|a, b| a.0 == b.0) {
+        let &[(e, _, l), (_, _, r)] = two else {
+            if two[0].0 == [first, first + 1] {
+                start = two[0].2;
+            }
+            continue;
+        };
+        // (`l` has it running up on its left.)
+        let n = more(e);
+        for (t, o, n) in [(l, r, -n), (r, l, n)] {
+            let free = next[t as usize].iter_mut().find(|x| x.0 == NONE);
+            *free.expect("three sides") = (o, n);
+        }
+    }
+    let mut round = vec![i32::MAX; tris.len()];
+    round[start as usize] = 0;
+    let mut open = vec![start];
+    while let Some(t) = open.pop() {
+        for (o, n) in next[t as usize].into_iter().filter(|x| x.0 != NONE) {
+            if round[o as usize] == i32::MAX {
+                round[o as usize] = round[t as usize] + n;
+                open.push(o);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for two in sides.chunk_by(|a, b| a.0 == b.0) {
+        if let &[(e, _, l), (_, _, r)] = two {
+            if (round[l as usize] == 0) != (round[r as usize] == 0) {
+                out.push((e[0], e[1]));
+            }
+        }
+    }
+    Ok((pts, out))
 }
 
 /// For every point itself or, within the threshold, the nearest earlier point
@@ -590,12 +670,76 @@ fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit
     *own = keep;
 }
 
+/// The point that speaks for a face: in it, seen from the viewer too, and not
+/// near the line. (A line there and back, or a tip of it narrower than the
+/// threshold, may run through the middle of a face.)
+fn spot(mesh: &Mesh, view: &View, line: &Outline, f: FaceId, thr: f64) -> [f64; 3] {
+    let mut tris = Vec::new();
+    mesh.triangulate_face_into(f, &mut tris, &mut Vec::new());
+    let at = |h: HalfEdgeId| pos64(mesh, mesh.he[h.index()].from);
+    let normal = mesh.face_newell(f).map(|x| x as f64);
+    let mut large: Vec<(f64, [[f64; 3]; 3])> = (tris.iter())
+        .map(|t| {
+            let p = t.map(at);
+            let [a, b, c] = p.map(|p| view.p64(p));
+            let n = vcross(vsub(p[1], p[0]), vsub(p[2], p[0]));
+            // (Edge-on the largest at all; one the wrong way round is none.)
+            let size = cross2(sub2(b, a), sub2(c, a)).abs() + 1e-6 * vlen(n);
+            (if vdot(n, normal) < 0.0 { 0.0 } else { size }, p)
+        })
+        .collect();
+    large.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let rim: Vec<P2> = mesh
+        .face_vertices(f)
+        .map(|v| view.p(mesh.pos[v.index()]))
+        .collect();
+    let edge_on = large[0].0 <= 2e-6 * vlen(normal);
+    let mut first = None;
+    let mut near = Vec::new();
+    for (_, p) in large.iter().take(16) {
+        for w in [
+            [4, 4, 4],
+            [8, 2, 2],
+            [2, 8, 2],
+            [2, 2, 8],
+            [6, 5, 1],
+            [1, 6, 5],
+            [5, 1, 6],
+        ] {
+            let w = w.map(|x| x as f64 / 12.0);
+            let q: [f64; 3] =
+                std::array::from_fn(|k| w[0] * p[0][k] + w[1] * p[1][k] + w[2] * p[2][k]);
+            let v = view.p64(q);
+            if !edge_on && rim.len() > 3 && !point_in_polygon(&rim, v) {
+                continue;
+            }
+            first = first.or(Some(q));
+            let pad = 2.0 * thr;
+            line.near(
+                [v[0] - pad, v[1] - pad],
+                [v[0] + pad, v[1] + pad],
+                &mut near,
+            );
+            let clear = |&k: &u32| {
+                let (a, b) = line.seg(k as usize);
+                nearest_on_seg(a, b, v).1 > pad
+            };
+            if near.iter().all(clear) {
+                return q;
+            }
+        }
+    }
+    let p = large[0].1;
+    first.unwrap_or_else(|| std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0))
+}
+
 /// Faces inside the closed outline, ascending.
 pub(super) fn inside_faces(
     mesh: &Mesh,
     view: &View,
     line: &Outline,
     hidden: Option<&Hidden>,
+    thr: f64,
 ) -> Vec<FaceId> {
     let is_in: Vec<bool> = collect(mesh.f_he.len(), |f| {
         if mesh.f_he[f] == DEAD || seen(mesh, view, line, f as u32, 0.0).is_none() {
@@ -606,22 +750,8 @@ pub(super) fn inside_faces(
         if hidden.is_some() && !view.front(newell) {
             return false;
         }
-        // The middle of its largest triangle in the view speaks for it.
-        let mut tris = Vec::new();
-        mesh.triangulate_face_into(id, &mut tris, &mut Vec::new());
-        let mut best = (-1.0, [0.0; 3]);
-        for t in tris {
-            let p = t.map(|h| pos64(mesh, mesh.he[h.index()].from));
-            let [a, b, c] = p.map(|p| view.p64(p));
-            let all = vlen(vcross(vsub(p[1], p[0]), vsub(p[2], p[0])));
-            // (Edge-on the largest at all.)
-            let size = cross2(sub2(b, a), sub2(c, a)).abs() + 1e-6 * all;
-            if size > best.0 {
-                let mid = std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
-                best = (size, mid);
-            }
-        }
-        line.inside(view.p64(best.1)) && hidden.is_none_or(|h| !h.hides(best.1))
+        let q = spot(mesh, view, line, id, thr);
+        line.inside(view.p64(q)) && hidden.is_none_or(|h| !h.hides(q))
     });
     (0..is_in.len())
         .filter(|&f| is_in[f])

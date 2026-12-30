@@ -22,7 +22,9 @@ For game code written against rc.1, the short upgrade guide is
   faces (`ends`: trimmed back, extended to the outline, or kept with
   `join` and a helper edge), visible faces only or the whole mesh. A piece
   of the line that is half hidden is cut whole or not at all, by its
-  middle. Lines over 1,048,576 pieces or 262,144 self-crossings
+  middle. Parts narrower than the snapping distance, and a bent face whose
+  surface moves by over 1% of the object's size, are named in a warning.
+  Lines over 1,048,576 pieces or 262,144 self-crossings
   (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`), and ones that take over a
   fixed number of steps to join in one face (over about 10,000 separate
   outlines, fewer with loose ends to join), are refused with the object as

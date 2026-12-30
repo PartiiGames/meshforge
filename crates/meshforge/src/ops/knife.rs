@@ -28,11 +28,20 @@
 //!
 //! New vertices take vertex layers, skin weights and corner layers (UVs,
 //! colours) from where they lie: along the split edge, or inside the face
-//! by mean value coordinates (exact for a planar UV map). Existing handles
-//! stay valid.
+//! from the corners of the triangle they lie in. Existing handles stay
+//! valid.
+//!
+//! **How.** A face is cut as its triangles. In each the line is straight
+//! pieces between whole points (`fan`), whose crossings are worked out
+//! exactly (`cross`); the cells they leave are joined again wherever the line
+//! does not run (`cells`). So no piece of the line is ever left out, and the
+//! number of faces is known before the mesh is touched. The diagonals of the
+//! triangles do not stay: where a face is bent, its parts may be split into
+//! triangles another way than it was, which moves the surface a little
+//! ([`KnifeResult::moved`]).
 
-mod arrange;
 mod cells;
+mod cross;
 mod fan;
 mod index;
 mod poly;
@@ -112,7 +121,7 @@ impl Default for KnifeProjectOptions {
 }
 
 /// What a knife cut did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct KnifeResult {
     /// New vertices.
     pub new_vertices: Vec<VertId>,
@@ -122,24 +131,23 @@ pub struct KnifeResult {
     pub inside: Vec<FaceId>,
     /// Faces that were split.
     pub split_faces: usize,
-    /// Loose parts of the line trimmed.
+    /// Loose parts of the line trimmed, each longer than the snapping
+    /// distance.
     pub trimmed: usize,
+    /// The same, but no longer than that.
+    pub stubs: usize,
     /// Of loose parts those the line takes an even number of times, there and
     /// back. They hang on the rest by one end, so they part nothing; they are
     /// not in `trimmed`.
     pub doubled: usize,
-    /// For measuring: loose ends of up to eight thresholds taken away as
-    /// stubs, from a point of the line and from elsewhere; those of them
-    /// longer than one; the longest in thousandths of the threshold.
-    #[doc(hidden)]
-    pub stubs: [[usize; 2]; 3],
-    /// Pieces of the line left out: in faces without area or no wider than
-    /// a few snapping distances, or whose outline touches itself. The mesh
-    /// is valid without them.
-    pub skipped: usize,
     /// Parts narrower than the snapping distance: slivers where the line
-    /// crosses itself or an edge at a narrow angle.
+    /// crosses itself at a narrow angle or passes close to a corner or edge.
     pub narrow: usize,
+    /// How far at most the surface of a cut face moved: a face whose corners
+    /// are not in a plane is drawn as triangles, and its parts as others.
+    /// Looked up only where it can be over a hundredth of the mesh's size,
+    /// else 0. Triangulate such faces first to keep their surface.
+    pub moved: Scalar,
 }
 
 /// Why a knife refused (the mesh is unchanged).
@@ -197,44 +205,6 @@ impl fmt::Display for KnifeError {
 }
 
 impl std::error::Error for KnifeError {}
-
-/// Where a piece of the line ends on or in a face.
-#[derive(Clone, Copy, Debug)]
-enum End {
-    Vert(u32),
-    /// Fraction along half-edge `2 * e`.
-    Edge {
-        e: u32,
-        t: f64,
-    },
-    /// Inside the face; the same `key` in one face is one point.
-    Inside {
-        key: u32,
-        pos: [f64; 3],
-    },
-}
-
-/// A straight piece of the line within one face.
-#[derive(Clone, Copy, Debug)]
-struct Piece {
-    face: u32,
-    a: End,
-    b: End,
-    /// It runs along the face's outline: nothing to cut.
-    along: bool,
-}
-
-/// Whether the straight way from `a` to `b` is part of one of the edges
-/// `hs`: both ends are on it. (A short way near an edge is not enough: it
-/// may lead from inside the face to the edge.)
-fn along_edge(mesh: &Mesh, hs: &[u32], a: End, b: End) -> bool {
-    let on = |h: u32, x: End| match x {
-        End::Vert(v) => mesh.he[h as usize].from == v || mesh.he[h as usize ^ 1].from == v,
-        End::Edge { e, .. } => e == h >> 1,
-        End::Inside { .. } => false,
-    };
-    hs.iter().any(|&h| on(h, a) && on(h, b))
-}
 
 /// What a cut may still cost. The counts are the same on every machine, so
 /// the same cut is refused everywhere.
@@ -349,10 +319,10 @@ pub fn knife_surface(
     if mesh.num_faces() == 0 {
         return Err(KnifeError::NoFaces);
     }
-    let pieces = surface::pieces(mesh, points, opts.closed, thr)?;
-    let mut res = arrange::apply(mesh, &pieces, thr, opts.ends)?;
+    let cuts = surface::cuts(mesh, points, opts.closed, thr)?;
+    let (mut res, odd) = cells::apply(mesh, cuts, thr, opts.ends, &mut Work::new())?;
     if opts.closed {
-        res.inside = surface::smaller_side(mesh, &res.cut_edges);
+        res.inside = surface::smaller_side(mesh, &odd);
     }
     Ok(res)
 }
@@ -408,14 +378,14 @@ fn cut_outline(
             return Err(KnifeError::TooComplex);
         }
     }
-    let mut res = cells::apply(mesh, cuts, thr, opts.ends, &mut Work::new())?;
+    let (mut res, _) = cells::apply(mesh, cuts, thr, opts.ends, &mut Work::new())?;
     if line.closed {
-        res.inside = project::inside_faces(mesh, view, line, hidden.as_ref());
+        res.inside = project::inside_faces(mesh, view, line, hidden.as_ref(), thr);
     }
     Ok(res)
 }
 
-/// At most how many faces [`knife_project`] (or, given a cutter,
+/// How many faces [`knife_project`] (or, given a cutter,
 /// [`knife_project_mesh`]) leaves. `None` if the cut is refused.
 pub fn predict_knife_faces(
     mesh: &Mesh,
@@ -435,7 +405,7 @@ pub fn predict_knife_faces(
     cells::count_faces(mesh, pieces, thr, opts.ends).ok()
 }
 
-/// At most how many faces [`knife_surface`] leaves. `None` if the cut is
+/// How many faces [`knife_surface`] leaves. `None` if the cut is
 /// refused.
 pub fn predict_knife_surface_faces(
     mesh: &Mesh,
@@ -447,8 +417,8 @@ pub fn predict_knife_surface_faces(
     if mesh.num_faces() == 0 {
         return None;
     }
-    let pieces = surface::pieces(mesh, points, opts.closed, thr).ok()?;
-    arrange::count_faces(mesh, pieces, thr, opts.ends).ok()
+    let cuts = surface::cuts(mesh, points, opts.closed, thr).ok()?;
+    cells::count_faces(mesh, cuts, thr, opts.ends).ok()
 }
 
 // (By this name for the check, which the fuzz target includes.)

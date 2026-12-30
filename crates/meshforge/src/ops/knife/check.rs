@@ -186,20 +186,34 @@ fn below(m: &Mesh, f: FaceId, at: P3) -> f64 {
     dot(at, newell(&face(m, f)))
 }
 
+/// Many numbers, printed as how many, the middle one, the one 95 of 100 are
+/// under, and the largest.
+#[derive(Default)]
+pub struct Shares(Vec<f32>);
+
+impl std::fmt::Debug for Shares {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut x = self.0.clone();
+        x.sort_by(f32::total_cmp);
+        let at = |k: usize| x.get(x.len() * k / 100).or(x.last()).copied();
+        write!(f, "{}: {:?} {:?} {:?}", x.len(), at(50), at(95), at(100))
+    }
+}
+
 /// What [`run`] saw.
 #[derive(Default, Debug)]
 pub struct Seen {
     pub cuts: usize,
     pub refused: usize,
-    /// Cuts with pieces of the line left out.
+    /// Cuts of closed lines right through closed meshes, or over their
+    /// surface, with pieces left out: there should be none.
     pub short: usize,
     /// Cuts of meshes 0.1 to 10 in size within about 100 of the origin, and
     /// those of them with pieces left out: with a threshold given (up to a
     /// hundredth of the size), and with the default one.
     pub near: [usize; 2],
     pub near_short: [usize; 2],
-    /// Cuts with pieces left out although the snapping distance is fine:
-    /// there should be none.
+    /// What is left out in these.
     pub lost: Vec<String>,
     /// Split faces whose parts were laid flat and looked at one by one, how
     /// many of them are bent, and those folded over, which cannot be.
@@ -217,16 +231,20 @@ pub struct Seen {
     /// Cuts of closed lines right through closed meshes that left out pieces
     /// the line takes there and back, each hanging on the rest by one end.
     pub doubled: usize,
-    /// Of the cuts in `near`, for each kind of threshold: stubs taken away
-    /// that start at a point of the line and others, those of them longer
-    /// than one threshold, and the longest as a share of the mesh's size.
-    pub stubs: [[usize; 2]; 2],
-    pub stubs_over_one: [[usize; 2]; 2],
-    pub stub: [[f64; 2]; 2],
-    /// How far at most the triangles of a bent face's parts are from those
-    /// of the face, as a share of its size: for faces of four corners and for
-    /// others; and as a share of how far the face is bent.
-    pub moved: [f64; 3],
+    /// Of the cuts, those over the surface.
+    pub surface: usize,
+    /// Cuts that left out loose pieces no longer than the snapping distance.
+    pub stubs: usize,
+    /// Cut faces that have a triangle the wrong way round before the cut: the
+    /// parts of these cannot be right.
+    pub reversed: usize,
+    /// How far at most the triangles of each bent face's parts are from those
+    /// of the face, as a share of the mesh's size, in the cuts in `near`: for
+    /// faces of four corners and for others.
+    pub moved: [Shares; 2],
+    /// Of the cuts in `near` those said to move the surface by over a
+    /// hundredth of the mesh's size.
+    pub moved_much: usize,
 }
 
 impl Seen {
@@ -248,13 +266,12 @@ impl Seen {
         self.folded += o.folded;
         self.sided += o.sided;
         self.doubled += o.doubled;
-        for (k, i) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            self.stubs[k][i] += o.stubs[k][i];
-            self.stubs_over_one[k][i] += o.stubs_over_one[k][i];
-            self.stub[k][i] = self.stub[k][i].max(o.stub[k][i]);
-        }
-        for (n, o) in self.moved.iter_mut().zip(o.moved) {
-            *n = n.max(o);
+        self.surface += o.surface;
+        self.stubs += o.stubs;
+        self.reversed += o.reversed;
+        self.moved_much += o.moved_much;
+        for (n, o) in self.moved.iter_mut().zip(&o.moved) {
+            n.0.extend_from_slice(&o.0);
         }
     }
 }
@@ -360,52 +377,46 @@ pub fn run(data: &[u8]) -> Seen {
             seen.refused += 1;
             continue;
         };
-        if kind == 0 {
-            // (Lines over the surface still go the old way: the prototype is
-            // for projected ones.)
-            continue;
-        }
         seen.cuts += 1;
         let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
-        assert!(
-            f == most || kind == 0 && f < most,
-            "{what}: {f} faces, {most} predicted"
-        );
+        assert!(f == most, "{what}: {f} faces, {most} predicted");
+        seen.surface += usize::from(kind == 0);
         let whole = closed(&before);
         let mut along = vec![false; m.halfedge_slots() / 2];
         for e in &r.cut_edges {
             along[e.index()] = true;
         }
         let mut thin = [false; 6];
-        let thr = kept(
-            &before, &m, from, threshold, &along, &mut thin, &mut seen, &what,
-        );
-        if kind == 1 && back && o.through {
-            sides(
-                &before, &m, &pts, direction, thr, &r.inside, &mut seen, &what,
-            );
-        }
-        // A closed line right through a closed mesh has no ends anywhere.
-        let ends = whole && o.through && (back || kind == 2);
-        seen.doubled += usize::from(ends && r.doubled > 0);
-        let gone = r.skipped + if ends && kind > 0 { r.trimmed } else { 0 };
-        // Only where faces are no wider than a few snapping distances may a
-        // piece find no place.
-        if gone > 0 && (kind > 0 || thr <= COARSE * s as f64) {
-            seen.lost.push(format!("{what}: {gone} pieces left out"));
-        }
         // At ordinary sizes near the origin.
         let near = far <= 100.0 && (0.1..=10.0).contains(&s);
         let own = usize::from(threshold.is_none());
+        let wrong = reversed(&before);
+        let far = near.then_some(s as f64);
+        let thr = kept(
+            &before, &m, from, threshold, &along, &wrong, far, &mut thin, &mut seen, &what,
+        );
+        if kind == 1 && back && o.through {
+            sides(
+                &before, &m, &pts, direction, thr, &wrong, &r.inside, &mut seen, &what,
+            );
+        }
+        // A closed line right through a closed mesh, or over its surface, has
+        // no ends anywhere.
+        let ends = whole
+            && if kind == 0 {
+                back
+            } else {
+                o.through && (back || kind == 2)
+            };
+        seen.doubled += usize::from(ends && r.doubled > 0);
+        seen.stubs += usize::from(r.stubs > 0);
+        let gone = if ends { r.trimmed + r.stubs } else { 0 };
+        if gone > 0 {
+            seen.lost.push(format!("{what}: {gone} pieces left out"));
+        }
         if near {
             seen.near[own] += 1;
-            let stubs = r.stubs;
-            for i in 0..2 {
-                seen.stubs[own][i] += stubs[0][i];
-                seen.stubs_over_one[own][i] += stubs[1][i];
-                let long = stubs[2][i] as f64 / 1000.0 * thr / s as f64;
-                seen.stub[own][i] = seen.stub[own][i].max(long);
-            }
+            seen.moved_much += usize::from(r.moved as f64 > 0.01 * s as f64);
             for (n, &thin) in seen.narrow[own].iter_mut().zip(&thin) {
                 *n += usize::from(thin);
             }
@@ -430,6 +441,7 @@ fn sides(
     pts: &[Point3],
     direction: Point3,
     thr: f64,
+    wrong: &[bool],
     inside: &[FaceId],
     seen: &mut Seen,
     what: &str,
@@ -453,7 +465,7 @@ fn sides(
             let e = [q[0] - a[0], q[1] - a[1]];
             let t = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300);
             let t = t.clamp(0.0, 1.0);
-            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= 8.0 * thr {
+            if (e[0] - t * d[0]).hypot(e[1] - t * d[1]) <= 4.0 * thr {
                 return None;
             }
             if (a[1] > q[1]) != (b[1] > q[1]) {
@@ -466,7 +478,7 @@ fn sides(
     let of = of.as_i32().unwrap();
     let mut is_flat = vec![false; before.face_slots()];
     for f in before.faces() {
-        is_flat[f.index()] = bent(&face(before, f)) <= thr;
+        is_flat[f.index()] = bent(&face(before, f)) <= thr && !wrong[f.index()];
     }
     let mut found: Vec<Option<bool>> = vec![None; after.face_slots()];
     for t in after.triangulate() {
@@ -475,6 +487,7 @@ fn sides(
             continue;
         }
         let c = t.map(|h| after.position(after.from_vertex(h)).map(|x| x as f64));
+        let poly = face(after, f);
         for s in [
             [1.0, 1.0, 1.0],
             [8.0, 1.0, 1.0],
@@ -486,7 +499,9 @@ fn sides(
         ] {
             let all: f64 = s.iter().sum();
             let p = std::array::from_fn(|k| (0..3).map(|i| s[i] * c[i][k]).sum::<f64>() / all);
-            let Some(q) = parity(flat(p)) else { continue };
+            let Some(q) = parity(flat(p)).filter(|_| on(&poly, p)) else {
+                continue;
+            };
             let known = *found[f.index()].get_or_insert(q);
             assert!(
                 known == q,
@@ -502,6 +517,45 @@ fn sides(
             seen.sided += 1;
         }
     }
+}
+
+/// Whether the point `p` of the flat face `poly` is in its outline. (Its
+/// triangles are not to be trusted: one may be the wrong way round.)
+fn on(poly: &[P3], p: P3) -> bool {
+    let n = newell(poly);
+    let k = (0..3).fold(0, |m, k| if n[k].abs() > n[m].abs() { k } else { m });
+    let (x, y) = ((k + 1) % 3, (k + 2) % 3);
+    let mut odd = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a[y] > p[y]) != (b[y] > p[y]) {
+            odd ^= a[x] + (p[y] - a[y]) / (b[y] - a[y]) * (b[x] - a[x]) > p[x];
+        }
+    }
+    odd
+}
+
+/// The flat faces with a triangle that lies the wrong way round.
+fn reversed(m: &Mesh) -> Vec<bool> {
+    let mut out = vec![false; m.face_slots()];
+    for t in m.triangulate() {
+        let f = m.face(t[0]).unwrap();
+        let p = face(m, f);
+        if p.len() < 5 || out[f.index()] {
+            continue;
+        }
+        let c = t.map(|h| m.position(m.from_vertex(h)).map(|x| x as f64));
+        let n = newell(&p);
+        let long = p
+            .iter()
+            .map(|&a| sub(a, p[0]))
+            .map(|d| dot(d, d))
+            .fold(0.0, f64::max);
+        let far = p.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        let slack = (bent(&p) + 4.0 * far * f32::EPSILON as f64) * long.sqrt();
+        out[f.index()] = dot(newell(&c), unit(n)) < -4.0 * slack;
+    }
+    out
 }
 
 /// Why a part is as narrow as it is: see [`Seen::narrow`].
@@ -588,6 +642,8 @@ fn kept(
     from: Point3,
     threshold: Option<f32>,
     along: &[bool],
+    wrong: &[bool],
+    near: Option<f64>,
     thin: &mut [bool; 6],
     seen: &mut Seen,
     what: &str,
@@ -682,19 +738,15 @@ fn kept(
                 thin[5] = true;
             }
         }
-        if off > thr {
+        if let Some(size) = near.filter(|_| off > thr) {
             let own = &tris[first[f.index()]..][..old.len() - 2];
             let at = |h| before.position(before.from_vertex(h)).map(|x| x as f64);
             let own: Vec<[P3; 3]> = own.iter().map(|t| t.map(at)).collect();
             let new = &new_of[f.index()];
             let far = apart(new, &own).max(apart(&own, new));
-            let long = old
-                .iter()
-                .flat_map(|a| old.iter().map(move |b| sub(*a, *b)));
-            let long = long.fold(0.0f64, |m, d| m.max(dot(d, d))).sqrt();
-            let k = usize::from(old.len() != 4);
-            seen.moved[k] = seen.moved[k].max(far / long);
-            seen.moved[2] = seen.moved[2].max(far / off);
+            seen.moved[usize::from(old.len() != 4)]
+                .0
+                .push((far / size) as f32);
         }
         // However the face lies, its parts' areas as vectors add up to its
         // own: nothing is lost or doubled along the outline.
@@ -718,6 +770,10 @@ fn kept(
                 lies(p, got.map(|x| x as f64), c, w, 2.0 * round + thr)
             });
             assert!(fits, "{what}: {f:?} at {p:?} has UV {got:?}: {old:?}");
+        }
+        if wrong[f.index()] {
+            seen.reversed += 1;
+            continue;
         }
         // Laid on the plane that fits a flat face.
         if off > thr {
@@ -804,7 +860,3 @@ fn lies(p: P3, uv: P2, c: [P3; 3], w: [P2; 3], far: f64) -> bool {
             (x - uv[k]).abs() <= 4.0 * slack * spread + 1e-5 * top
         })
 }
-
-/// A snapping distance this large, as a share of the mesh, may leave pieces
-/// out.
-const COARSE: f64 = 1e-3;
