@@ -1195,6 +1195,7 @@ fn inputs_the_fuzzer_stopped_at() {
         // (c4fa2cfe is refused now: its cutter is narrower than the snapping
         // distance at 30,000 from the origin.)
         assert!(seen.cuts + seen.refused > 0, "{name}: {seen:?}");
+        assert!(seen.lost.is_empty(), "{name}: {seen:?}");
         assert_eq!(seen.cuts == 0, name == "c4fa2cfe", "{name}: {seen:?}");
     }
 }
@@ -1247,10 +1248,12 @@ fn random_cuts_keep_what_they_must() {
             })
             .collect();
         let seen = std::panic::catch_unwind(|| check::run(&data));
-        let Ok(seen) = seen else {
+        let lost = seen.as_ref().map_or(&[][..], |s| &s.lost);
+        if seen.is_err() || !lost.is_empty() {
             let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
-            panic!("round {round} of seed {seed}, input {hex}");
-        };
+            panic!("round {round} of seed {seed}, input {hex}: {lost:?}");
+        }
+        let seen = seen.expect("looked at above");
         sum.add(&seen);
     }
     println!("{rounds} rounds: {sum:?}");

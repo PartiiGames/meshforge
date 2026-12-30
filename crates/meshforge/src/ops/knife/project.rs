@@ -151,7 +151,13 @@ impl Outline {
                 *v = *k;
             }
         }
-        if segs.is_empty() {
+        // Seen edge-on, a flat cutter covers nothing.
+        let at = |s: &(u32, u32)| (pts[s.0 as usize], pts[s.1 as usize]);
+        let (cover, len) = segs.iter().map(at).fold((0.0, 0.0), |(c, l), (a, b)| {
+            let o = pts[segs[0].0 as usize];
+            (c + cross2(sub2(a, o), sub2(b, o)), l + len2(sub2(b, a)))
+        });
+        if segs.is_empty() || cover.abs() <= 1e-9 * len * len {
             return Err(KnifeError::NoOutline);
         }
         // Points within the snapping distance of an earlier one are that

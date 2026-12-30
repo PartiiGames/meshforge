@@ -201,6 +201,9 @@ pub struct Seen {
     /// hundredth of the size), and with the default one.
     pub near: [usize; 2],
     pub near_short: [usize; 2],
+    /// Cuts with pieces left out although the snapping distance is fine:
+    /// there should be none.
+    pub lost: Vec<String>,
     /// Split faces whose parts were laid flat and looked at one by one, how
     /// many of them are bent, and those folded over, which cannot be.
     pub laid: usize,
@@ -218,6 +221,7 @@ impl Seen {
             self.near[k] += o.near[k];
             self.near_short[k] += o.near_short[k];
         }
+        self.lost.extend_from_slice(&o.lost);
         self.laid += o.laid;
         self.laid_bent += o.laid_bent;
         self.folded += o.folded;
@@ -331,11 +335,10 @@ pub fn run(data: &[u8]) -> Seen {
         let thr = kept(&before, &m, from, threshold, &mut seen, &what);
         // Only where faces are no wider than a few snapping distances may a
         // piece find no place.
-        assert!(
-            r.skipped == 0 || thr > COARSE * s as f64,
-            "{what}: {} pieces left out",
-            r.skipped
-        );
+        if r.skipped > 0 && thr <= COARSE * s as f64 {
+            seen.lost
+                .push(format!("{what}: {} pieces left out", r.skipped));
+        }
         // At ordinary sizes near the origin.
         let near = far <= 100.0 && (0.1..=10.0).contains(&s);
         let own = usize::from(threshold.is_none());

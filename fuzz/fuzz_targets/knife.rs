@@ -10,5 +10,6 @@ extern crate meshforge;
 mod check;
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    check::run(data);
+    let seen = check::run(data);
+    assert!(seen.lost.is_empty(), "{:?}", seen.lost);
 });
