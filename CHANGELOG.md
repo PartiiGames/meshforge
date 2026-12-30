@@ -79,8 +79,8 @@ For game code written against rc.1, the short upgrade guide is
   `rock` now take `far` like most kinds. Materials: the sword has `brass`
   for `metal`, the axe `steel` and `brass`, the rock `rock` for `stone`, the
   lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
-  keep the props they had, to the bit. Both looks together add about 0.1 MB to
-  the program and 0.03 MB to the wasm.
+  keep the props they had, to the bit. Both looks together add 0.08 MB to the
+  program and 0.04 MB to the wasm.
 - **`make` can suggest the simpler version of a prop.** Where a ready-made kind
   is over its budget and simplifying it does not get there, the fix now offers
   the version meant for a distance, if the kind has one, and says that it is
