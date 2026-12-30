@@ -140,6 +140,19 @@ impl Walker<'_> {
         unit(vcross(vsub(b, a), vsub(c, a)))
     }
 
+    /// The own normal of face `f`.
+    fn facing(&self, f: u32) -> V {
+        unit(self.mesh.face_newell(FaceId(f)).map(|x| x as f64))
+    }
+
+    /// Of two triangles (by face) at one place, as front and back of a shape
+    /// without thickness are, whether `a` is taken before `b`: by their
+    /// normals, then by their faces'. `None` if either is as good.
+    fn first(&self, a: (u32, u32), b: (u32, u32)) -> Option<bool> {
+        before(self.normal(a.0, a.1), self.normal(b.0, b.1), 1e-6)
+            .or_else(|| before(self.facing(a.0), self.facing(b.0), 1e-6))
+    }
+
     fn place(&self, x: (u32, u32, At)) -> V {
         self.fans[&x.0].point(self.mesh, x.1 as usize, x.2)
     }
@@ -260,18 +273,31 @@ impl Walker<'_> {
             let own = names.tris.iter().take_while(|x| x.1 == 0);
             let mut fs: Vec<u32> = own.map(|x| x.0 .0).collect();
             fs.dedup();
-            let own = fs.iter().fold([0.0; 3], |s, &f| {
-                let n = unit(self.mesh.face_newell(FaceId(f)).map(|x| x as f64));
-                std::array::from_fn(|k| s[k] + n[k])
-            });
-            unit(own)
+            let own: Vec<V> = fs.iter().map(|&f| self.facing(f)).collect();
+            let sum = own.iter().fold([0.0; 3], |s, n| add(s, *n));
+            (
+                Some(unit(sum)).filter(|_| vlen(sum) > 0.01 * own.len() as f64),
+                own,
+            )
         });
-        let [a, b] = normals;
-        let mut n: V = std::array::from_fn(|k| a[k] + b[k]);
+        // (On the edge between front and back of a shape without thickness
+        // they cancel: the other end says on which side it runs, and if that
+        // is on one, too, the lesser of them all.)
+        let [(a, own), (b, more)] = normals;
+        let least = own
+            .into_iter()
+            .chain(more)
+            .reduce(|x, y| match before(y, x, 1e-6) {
+                Some(true) => y,
+                _ => x,
+            });
+        let least = least.unwrap_or([0.0; 3]);
+        let (a, b) = (a.or(b).unwrap_or(least), b.or(a).unwrap_or(least));
+        let mut n = add(a, b);
         let (from, to) = (self.place(here.tris[0].0), self.place(goal.tris[0].0));
         let dir = unit(vsub(to, from));
         let mut plane = vcross(dir, n);
-        let either = vlen(plane) <= 1e-6;
+        let either = vlen(plane) <= 1e-6 || vlen(n) < 0.01;
         if either {
             // (The same from `q` to `p`.)
             n = vsub(a, b);
@@ -290,7 +316,15 @@ impl Walker<'_> {
             if out.len() >= MAX_KNIFE_PIECES {
                 return Err(KnifeError::TooComplex);
             }
-            let last = (here.tris.iter()).find_map(|x| Some((x, goals.get(&(x.0 .0, x.0 .1))?)));
+            let last = (here.tris.iter())
+                .filter_map(|x| Some((x, goals.get(&(x.0 .0, x.0 .1))?)))
+                .reduce(|x, y| {
+                    let [a, b] = [y, x].map(|x| (x.0 .0 .0, x.0 .0 .1));
+                    match self.first(a, b) {
+                        Some(true) => y,
+                        _ => x,
+                    }
+                });
             if let Some((&((f, tri, a), i), &g)) = last {
                 let ((_, _, b), j) = goal.tris[g];
                 self.go_on(&here, i, start, out);
@@ -327,10 +361,12 @@ impl Walker<'_> {
                 // (A shorter step leads to a name of the same point.)
                 let Some(b) = end.filter(long) else { continue };
                 let good = vdot(on, heading);
-                // (Of two ways as straight on the one to the lesser place.)
                 let better = |b: &(f64, V, usize, At)| match good - b.0 {
                     d if d.abs() > 1e-6 => d > 0.0,
-                    _ => before(on, b.1, 1e-3) == Some(true),
+                    _ => {
+                        let (g, k, _) = here.tris[b.2].0;
+                        self.first((f, tri), (g, k)) == Some(true)
+                    }
                 };
                 if best.as_ref().is_none_or(better) {
                     best = Some((good, on, i, b));
@@ -442,6 +478,10 @@ impl Names {
     }
 }
 
+fn add(a: V, b: V) -> V {
+    std::array::from_fn(|k| a[k] + b[k])
+}
+
 /// Whether `a` is the lesser of two places or directions; `None` if they are
 /// the same but for `play`.
 fn before(a: V, b: V, play: f64) -> Option<bool> {
@@ -450,9 +490,16 @@ fn before(a: V, b: V, play: f64) -> Option<bool> {
 }
 
 /// The triangle nearest to `p` and what of it is. Of several as near the one
-/// with the lesser place, there the one with the lesser normal: which it is
-/// does not hang on how the mesh is numbered.
-fn nearest(bvh: &Bvh, p: Point3, thr: f64, work: &mut Work) -> Result<(usize, V), KnifeError> {
+/// with the lesser place, there the one with the lesser normal, its own or
+/// its face's (`facing`): which it is does not hang on how the mesh is
+/// numbered.
+fn nearest(
+    bvh: &Bvh,
+    p: Point3,
+    facing: impl Fn(u32) -> V,
+    thr: f64,
+    work: &mut Work,
+) -> Result<(usize, V), KnifeError> {
     let hit = bvh
         .closest_point_f64(p, f32::INFINITY)
         .ok_or(KnifeError::NoFaces)?;
@@ -473,7 +520,7 @@ fn nearest(bvh: &Bvh, p: Point3, thr: f64, work: &mut Work) -> Result<(usize, V)
     all.sort_unstable_by_key(|x| x.3);
     let best = all.into_iter().reduce(|x, y| {
         let first = before(y.1, x.1, thr).or(before(y.2, x.2, 1e-6));
-        match first {
+        match first.or_else(|| before(facing(y.3), facing(x.3), 1e-6)) {
             Some(true) => y,
             _ => x,
         }
@@ -505,7 +552,7 @@ pub(super) fn cuts(
     // The points on the surface, but for those on top of the last one.
     let mut spots: Vec<(usize, V, Spot)> = Vec::with_capacity(points.len());
     for (i, &p) in points.iter().enumerate() {
-        let (t, p) = nearest(&bvh, p, thr, &mut work)?;
+        let (t, p) = nearest(&bvh, p, |t| walker.facing(face(t as usize)), thr, &mut work)?;
         if spots.last().is_some_and(|x| vlen(vsub(x.1, p)) <= thr) {
             continue;
         }

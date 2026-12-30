@@ -563,7 +563,7 @@ pub fn run_only(
         let aimed = AIMED.get();
         let why = {
             // (Each of the two may be off by the margin.)
-            let far = 2.0 * if kind == 2 { 7.72 } else { 5.72 } * thr;
+            let far = 2.0 * [5.72, 6.72, 7.72][kind as usize] * thr;
             let cut = |m: &mut Mesh| {
                 let back: Vec<Point3> = pts.iter().rev().copied().collect();
                 match (kind, &cutter) {
@@ -594,7 +594,9 @@ pub fn run_only(
             turned(&before, &m, &r, &pts, &over, thr, &what, &mut seen);
         }
         if kind > 0 {
-            let drawn = Drawn::new(direction, &pts, back, cutter.as_ref());
+            let mut drawn = Drawn::new(direction, &pts, back, cutter.as_ref());
+            // (A line drawn is led over its own points beside it, too.)
+            drawn.far += f64::from(kind == 1);
             // (A loose end carried on leaves the line.)
             if shut && o.through || ends != KnifeEnds::Extend {
                 strays(&m, &r.cut_edges, &drawn, thr, &what);
@@ -745,7 +747,7 @@ impl Drawn {
         //   1    points where they cross become one with another this near
         //        (the second `weld`; the first is counted above);
         //   1    it is led over its own points beside it, so that what it
-        //        goes there and back cancels (`cancel`).
+        //        goes there and back cancels (`lead` in `project.rs`).
         // Over the surface the steps are those above, but that the first is
         // where the walk takes a point for a corner or side beside it.
         let mut drawn = Drawn {

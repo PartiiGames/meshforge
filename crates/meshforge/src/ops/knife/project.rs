@@ -100,8 +100,13 @@ pub(super) struct Outline {
 
 impl Outline {
     /// The polyline `points`.
-    pub(super) fn from_points(view: &View, points: &[Point3], closed: bool, thr: f64) -> Outline {
-        let mut pts: Vec<P2> = points.iter().map(|&p| view.p(p)).collect();
+    pub(super) fn from_points(
+        view: &View,
+        points: &[Point3],
+        closed: bool,
+        thr: f64,
+    ) -> Result<Outline, KnifeError> {
+        let pts: Vec<P2> = points.iter().map(|&p| view.p(p)).collect();
         let n = pts.len() as u32;
         let mut segs: Vec<(u32, u32)> = (1..n).map(|i| (i - 1, i)).collect();
         if closed {
@@ -112,27 +117,18 @@ impl Outline {
             *s = (same[s.0 as usize], same[s.1 as usize]);
         }
         segs.retain(|s| s.0 != s.1);
+        // (What it goes there and back must be the same both ways: led over a
+        // corner of the mesh one way alone it would not cancel.)
+        lead(&pts, &mut segs, thr, &mut Work::new())?;
         for s in &mut segs {
             if pts[s.1 as usize] < pts[s.0 as usize] {
                 *s = (s.1, s.0);
             }
         }
         let tips = [same[0], same[n as usize - 1]];
-        // An end just on an edge, or on a face seen edge-on, would reach it or
-        // not by rounding: it goes on by half the threshold. (What of that
-        // hangs over an edge is cut off again; see `Net::trim`.)
-        for tip in tips.into_iter().filter(|_| !closed) {
-            let mut own = segs.iter().filter(|s| s.0 == tip || s.1 == tip);
-            if let (Some(s), None) = (own.next(), own.next()) {
-                let at = pts[tip as usize];
-                let d = sub2(at, pts[(s.0 ^ s.1 ^ tip) as usize]);
-                let r = 0.5 * thr / len2(d).max(1e-300);
-                pts[tip as usize] = std::array::from_fn(|k| at[k] + r * d[k]);
-            }
-        }
         let mut line = Outline::new(pts, segs, closed, thr);
         line.tips = (!closed).then_some(tips);
-        line
+        Ok(line)
     }
 
     /// The outline of `cutter`: its open border, or its silhouette if it is
@@ -201,7 +197,12 @@ impl Outline {
             *s = (to[s.0 as usize], to[s.1 as usize]);
         }
         segs.retain(|s| s.0 != s.1);
-        cancel(&pts, &mut segs, thr, &mut Work::new())?;
+        // What it goes over twice, there and back, as round a face of the
+        // cutter seen edge-on, cancels.
+        lead(&pts, &mut segs, thr, &mut Work::new())?;
+        segs.sort_unstable();
+        let odd = segs.chunk_by(|a, b| a == b).filter(|x| x.len() % 2 == 1);
+        segs = odd.map(|x| x[0]).collect();
         if segs.is_empty() {
             return Err(KnifeError::TooSmall);
         }
@@ -434,11 +435,10 @@ fn border(mut pts: Vec<P2>, segs: &[(u32, u32)]) -> Result<(Vec<P2>, Vec<(u32, u
     Ok((pts, out))
 }
 
-/// Takes out what an outline goes over twice, there and back, as round a face
-/// of the cutter seen edge-on: it is led over its points beside it (within
-/// the threshold, which is where a cut would lead it over them), so that both
-/// ways are the same pieces, and those cancel.
-fn cancel(
+/// Leads an outline over its points beside it (within the threshold, which is
+/// where a cut would lead it over them), so that what it goes over twice,
+/// there and back, is the same pieces both ways.
+fn lead(
     pts: &[P2],
     segs: &mut Vec<(u32, u32)>,
     thr: f64,
@@ -477,10 +477,7 @@ fn cancel(
         }
         led.push((from.min(b), from.max(b)));
     }
-    led.sort_unstable();
-    segs.clear();
-    let odd = led.chunk_by(|a, b| a == b).filter(|x| x.len() % 2 == 1);
-    segs.extend(odd.map(|x| x[0]));
+    *segs = led;
     Ok(())
 }
 
@@ -600,9 +597,12 @@ fn face_bits(
         let len = len2(d);
         let d = d.map(|x| x / len);
         work.add(16 * flat.len() as u64, 0).then_some(())?;
+        // (An end of the line just on an edge, or on a face seen edge-on, would
+        // reach it or not by rounding: it does, up to half the threshold.)
+        let [slack0, slack1] = [id0, id1].map(|x| if is_tip(x) { 0.5 } else { 1e-6 } * thr);
         let out = |r: f64| match r {
-            r if r < -1e-6 * thr => -1,
-            r if r > len + 1e-6 * thr => 1,
+            r if r < -slack0 => -1,
+            r if r > len + slack1 => 1,
             _ => 0,
         };
         corners.clear();
@@ -663,6 +663,13 @@ fn face_bits(
                 continue;
             };
             if a.out == b.out && a.out != 0 {
+                continue;
+            }
+            // (Nor is anything here of an end met where it goes in or later.)
+            let past = |a: Hit, b: Hit| {
+                b.out < 0 && a.r <= 0.0 && is_tip(id0) || b.out > 0 && a.r >= len && is_tip(id1)
+            };
+            if past(a, b) || past(b, a) {
                 continue;
             }
             // From where it is met, or from the end of the segment within: of

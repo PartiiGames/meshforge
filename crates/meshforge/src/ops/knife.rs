@@ -359,7 +359,7 @@ pub fn knife_project(
 ) -> Result<KnifeResult, KnifeError> {
     check_points(points, opts.closed)?;
     let (view, thr) = view_of(mesh, opts)?;
-    let line = project::Outline::from_points(&view, points, opts.closed, thr);
+    let line = project::Outline::from_points(&view, points, opts.closed, thr)?;
     cut_outline(mesh, &view, &line, opts, thr)
 }
 
@@ -485,7 +485,7 @@ pub fn predict_knife_faces(
     let line = match points {
         Ok(p) => {
             check_points(p, opts.closed).ok()?;
-            project::Outline::from_points(&view, p, opts.closed, thr)
+            project::Outline::from_points(&view, p, opts.closed, thr).ok()?
         }
         Err(cutter) => project::Outline::from_mesh(&view, cutter, thr).ok()?,
     };

@@ -625,7 +625,7 @@ fn star(n: u32, k: u32, r: f64) -> Vec<Point3> {
 fn long_segments_do_not_fill_the_index() {
     let view = project::View::new(DOWN.direction);
     for (n, k) in [(4001, 2000), (4001, 1000), (4001, 1)] {
-        let o = project::Outline::from_points(&view, &star(n, k, 0.8), true, 1e-5);
+        let o = project::Outline::from_points(&view, &star(n, k, 0.8), true, 1e-5).unwrap();
         let len = o.index_len();
         assert!(len <= 64 * n as usize + 4096, "{{{n}/{k}}}: {len} entries");
     }
@@ -954,7 +954,7 @@ fn a_refusal_halfway_changes_nothing() {
     for (p, ends) in [line(5, 2), line(31, 15), (star(9, 4, 0.7), KnifeEnds::Join)] {
         let m = grid(12);
         let (view, thr) = view_of(&m, &DOWN).unwrap();
-        let o = project::Outline::from_points(&view, &p, ends == KnifeEnds::Trim, thr);
+        let o = project::Outline::from_points(&view, &p, ends == KnifeEnds::Trim, thr).unwrap();
         let cuts = || project::cuts(&m, &view, &o, None, thr).unwrap();
         let mut whole = m.clone();
         cells::apply(
@@ -1284,7 +1284,7 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 336);
+    assert!(all.len() >= 339);
     let mut bad = 0;
     for hex in &all {
         // ("Kind:" before it: read as cuts of that kind alone.)
@@ -1702,7 +1702,7 @@ fn what_foretelling_costs() {
         };
         let told = least(&mut || predict_knife_faces(&m, Ok(&line), &o).unwrap());
         let (view, thr) = view_of(&m, &o).unwrap();
-        let outline = project::Outline::from_points(&view, &line, true, thr);
+        let outline = project::Outline::from_points(&view, &line, true, thr).unwrap();
         let sides =
             least(&mut || project::inside_faces(&m, &view, &outline, false, thr).len() as u64);
         let mut copies = vec![m.clone(); 5];
@@ -1881,8 +1881,10 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                     let (mut cut, mut same) = (0, true);
                     let spoilt = check::run_only(&data, Some(only), &mut |_, m, r| {
                         // (One along an edge of the mesh changes only what
-                        // is said of it. A warning is no harm.)
-                        let harm = |x: &KnifeResult| (x.cut_edges.clone(), x.inside.clone());
+                        // is said of it. That the knife is unsure is harm, as
+                        // the check stops at it.)
+                        let harm =
+                            |x: &KnifeResult| (x.cut_edges.clone(), x.inside.clone(), x.unsure);
                         same &= clean
                             .get(cut)
                             .is_some_and(|x| x.0 == *m && harm(&x.2) == harm(r));
