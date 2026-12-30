@@ -1252,7 +1252,11 @@ const STOPPED: [(&str, &str); 14] = [
 #[test]
 fn inputs_the_fuzzer_stopped_at() {
     for (name, hex) in STOPPED {
-        let seen = check::run(&unhex(hex));
+        let run = || check::run(&unhex(hex));
+        let seen = std::panic::catch_unwind(run).unwrap_or_else(|e| {
+            println!("BAD old {hex}");
+            panic!("{name}: {}", said(e))
+        });
         // (c4fa2cfe is refused now: its cutter is narrower than the snapping
         // distance at 30,000 from the origin.)
         assert!(seen.cuts + seen.refused > 0, "{name}: {seen:?}");
@@ -1280,7 +1284,7 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 320);
+    assert!(all.len() >= 336);
     let mut bad = 0;
     for hex in &all {
         // ("Kind:" before it: read as cuts of that kind alone.)
@@ -1319,7 +1323,6 @@ fn every_kind_of_cut_by_itself() {
     let bad: Vec<String> = std::thread::scope(|s| {
         let all = kinds.into_iter().map(|only| {
             s.spawn(move || {
-                check::AT_ONE.set(true);
                 let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
                 let mut round = 0;
                 // (A failure counts as a cut, so that this ends.)
@@ -1350,14 +1353,14 @@ fn every_kind_of_cut_by_itself() {
                 out += &format!("  {sum:?}\n");
                 let all = sum.again_near.iter().sum::<usize>().max(1);
                 out += &format!(
-                    "SKIPPED {only:?}: {:.1} % of {all} ordinary cuts not held against the same one numbered otherwise: {:?} (asked, near two places, unsure, not rebuilt)\n",
+                    "SKIPPED {only:?}: {:.1} % of {all} ordinary cuts not held against the same one numbered otherwise: {:?} (asked, unsure, not rebuilt)\n",
                     100.0 * (all - sum.again_near[0].min(all)) as f64 / all as f64,
                     sum.again_near
                 );
                 if only == check::Kind::Surface {
                     out += &format!(
-                        "MOVED {only:?}: {} of {} points as near to two places put at one; {} cuts with a step that could go either way round\n",
-                        sum.put[1], sum.put[0], sum.either
+                        "EITHER {only:?}: {} cuts with a step that could go either way round\n",
+                        sum.either
                     );
                     // (For information: nothing fails by it.)
                     out += &format!(
@@ -1784,7 +1787,6 @@ fn show_a_cut() {
     let only = check::Kind::ALL
         .into_iter()
         .find(|x| format!("{x:?}") == kind);
-    check::AT_ONE.set(std::env::var("KNIFE_AT_ONE").is_ok());
     check::SHOW.set(true);
     let run = || {
         check::run_only(&unhex(hex), only, &mut |x, m, r| {
@@ -1811,7 +1813,6 @@ fn show_a_cut() {
 }
 
 fn find_faults(only: check::Kind) -> Vec<String> {
-    check::AT_ONE.set(true);
     use std::collections::BTreeMap;
     use std::fmt::Write;
     let rounds = std::env::var("KNIFE_SPOIL").map_or(300, |x| x.parse().unwrap());

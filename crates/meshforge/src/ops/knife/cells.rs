@@ -821,6 +821,7 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
                 _ => k,
             };
             let (p, from) = (fan.point(mesh, k, x), fan.point(mesh, k, y));
+            work.step(c.tips.len())?;
             // (Any other point of the line may have one name in one triangle
             // and another in the next: it ends in neither.)
             if !c.tips.iter().any(|&t| vlen(vsub(t, p)) <= 2.0 * thr) {

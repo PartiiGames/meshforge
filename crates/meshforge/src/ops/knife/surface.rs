@@ -7,7 +7,7 @@ use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
 use crate::math::Point3;
 use crate::mesh::{Mesh, NONE};
-use crate::weights::bvh::Bvh;
+use crate::weights::bvh::{closest_on_tri_f64, Bvh};
 
 /// A point on the surface, the same from all triangles it is on.
 #[derive(Clone, Copy, PartialEq)]
@@ -142,6 +142,17 @@ impl Walker<'_> {
 
     fn place(&self, x: (u32, u32, At)) -> V {
         self.fans[&x.0].point(self.mesh, x.1 as usize, x.2)
+    }
+
+    /// Whether `b` goes back over `a`, from one name of a point to another: the
+    /// way to a drawn point may end so and the next one begin so, and nobody
+    /// drew that.
+    fn there_and_back(&self, a: &(u32, Bit), b: &(u32, Bit)) -> bool {
+        let long = |(f, x): &(u32, Bit)| {
+            let [a, b] = [x.a, x.b].map(|at| self.place((*f, x.tri, at)));
+            vlen(vsub(b, a))
+        };
+        (a.0, a.1.tri, a.1.a, a.1.b) == (b.0, b.1.tri, b.1.b, b.1.a) && long(a) <= self.thr
     }
 
     /// Every name the point `s` has: the vertices and the places on edges and
@@ -316,7 +327,12 @@ impl Walker<'_> {
                 // (A shorter step leads to a name of the same point.)
                 let Some(b) = end.filter(long) else { continue };
                 let good = vdot(on, heading);
-                if best.as_ref().is_none_or(|b| good > b.0) {
+                // (Of two ways as straight on the one to the lesser place.)
+                let better = |b: &(f64, V, usize, At)| match good - b.0 {
+                    d if d.abs() > 1e-6 => d > 0.0,
+                    _ => before(on, b.1, 1e-3) == Some(true),
+                };
+                if best.as_ref().is_none_or(better) {
                     best = Some((good, on, i, b));
                 }
             }
@@ -379,10 +395,8 @@ impl Walker<'_> {
                 let more = long(&out[first..]) - long(&other);
                 let start = |way: &[(u32, Bit)]| way.first().map(|(f, x)| at(*f, x, x.a));
                 let (a, b) = (start(&out[first..]), start(&other));
-                let differ = a.zip(b).and_then(|(a, b)| {
-                    (0..3).find_map(|k| Some(a[k] - b[k]).filter(|d| d.abs() > self.thr))
-                });
-                more > self.thr || more >= -self.thr && differ.is_some_and(|d| d > 0.0)
+                let first = a.zip(b).and_then(|(a, b)| before(a, b, self.thr));
+                more > self.thr || more >= -self.thr && first == Some(false)
             }
             _ => back,
         };
@@ -428,6 +442,45 @@ impl Names {
     }
 }
 
+/// Whether `a` is the lesser of two places or directions; `None` if they are
+/// the same but for `play`.
+fn before(a: V, b: V, play: f64) -> Option<bool> {
+    let d = (0..3).map(|k| a[k] - b[k]).find(|d| d.abs() > play);
+    d.map(|d| d < 0.0)
+}
+
+/// The triangle nearest to `p` and what of it is. Of several as near the one
+/// with the lesser place, there the one with the lesser normal: which it is
+/// does not hang on how the mesh is numbered.
+fn nearest(bvh: &Bvh, p: Point3, thr: f64, work: &mut Work) -> Result<(usize, V), KnifeError> {
+    let hit = bvh
+        .closest_point_f64(p, f32::INFINITY)
+        .ok_or(KnifeError::NoFaces)?;
+    let q = p.map(|x| x as f64);
+    let mut all: Vec<(f64, V, V, u32)> = Vec::new();
+    // (That is rounded to f32, by less than the threshold.)
+    let near = (hit.dist2 as f64).sqrt() * (1.0 + 1e-6) + thr;
+    bvh.for_each_within(p, near as f32, |t, c| {
+        let [a, b, c] = c.map(|x| x.map(|x| x as f64));
+        let on = closest_on_tri_f64(q, a, b, c).0;
+        let n = unit(vcross(vsub(b, a), vsub(c, a)));
+        all.push((vlen(vsub(on, q)), on, n, t));
+    });
+    work.step(4 * all.len())?;
+    let least = all.iter().fold(f64::INFINITY, |m, x| m.min(x.0));
+    let size = (q.iter().chain(&hit.point.map(|x| x as f64))).fold(0.0f64, |m, x| m.max(x.abs()));
+    all.retain(|x| x.0 <= least + 64.0 * f64::EPSILON * size);
+    all.sort_unstable_by_key(|x| x.3);
+    let best = all.into_iter().reduce(|x, y| {
+        let first = before(y.1, x.1, thr).or(before(y.2, x.2, 1e-6));
+        match first {
+            Some(true) => y,
+            _ => x,
+        }
+    });
+    best.map(|x| (x.3 as usize, x.1)).ok_or(KnifeError::NoFaces)
+}
+
 /// The bits of the line through `points`, by face, and how many of its steps
 /// could go either way round (see [`Walker::walk`]).
 pub(super) fn cuts(
@@ -452,15 +505,11 @@ pub(super) fn cuts(
     // The points on the surface, but for those on top of the last one.
     let mut spots: Vec<(usize, V, Spot)> = Vec::with_capacity(points.len());
     for (i, &p) in points.iter().enumerate() {
-        let hit = bvh
-            .closest_point_f64(p, f32::INFINITY)
-            .ok_or(KnifeError::NoFaces)?;
-        let p = hit.point.map(|x| x as f64);
+        let (t, p) = nearest(&bvh, p, thr, &mut work)?;
         if spots.last().is_some_and(|x| vlen(vsub(x.1, p)) <= thr) {
             continue;
         }
         // Which triangle of its face: they come one after the other.
-        let t = hit.tri as usize;
         let f = face(t);
         let n = mesh.face_degree(FaceId(f));
         work.step(4 * n)?;
@@ -473,7 +522,7 @@ pub(super) fn cuts(
     while closed && spots.len() > 1 && vlen(vsub(spots[0].1, spots[spots.len() - 1].1)) <= thr {
         spots.pop();
     }
-    let mut bits = Vec::new();
+    let mut bits: Vec<(u32, Bit)> = Vec::new();
     let mut either = 0;
     let n = spots.len();
     let tips = match closed {
@@ -483,9 +532,18 @@ pub(super) fn cuts(
     for i in 0..if closed && n > 1 { n } else { n - 1 } {
         let (p, q) = (&spots[i], &spots[(i + 1) % n]);
         if p.2 != q.2 {
+            let at = bits.len();
             let way = walker.walk(p.2, q.2, &mut work, &mut bits)?;
             either += usize::from(way.ok_or(KnifeError::OffSurface(p.0))?);
+            let n = (0..at.min(bits.len() - at))
+                .take_while(|&k| walker.there_and_back(&bits[at - 1 - k], &bits[at + k]))
+                .count();
+            bits.drain(at - n..at + n);
         }
+    }
+    while closed && bits.len() > 1 && walker.there_and_back(&bits[bits.len() - 1], &bits[0]) {
+        bits.pop();
+        bits.remove(0);
     }
     let mut fans = walker.fans;
     bits.sort_by_key(|x| x.0);

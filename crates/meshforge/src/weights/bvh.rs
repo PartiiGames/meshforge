@@ -768,6 +768,24 @@ impl Bvh {
         }
     }
 
+    /// Calls `f` with every input triangle that may be within `r` of `p`.
+    pub(crate) fn for_each_within(&self, p: Point3, r: f32, mut f: impl FnMut(u32, &[Point3; 3])) {
+        let mut stack: Vec<u32> = (!self.nodes.is_empty()).then_some(0).into_iter().collect();
+        while let Some(ni) = stack.pop() {
+            let node = &self.nodes[ni as usize];
+            if box_dist2(node, p) > r * r {
+                continue;
+            }
+            if node.count > 0 {
+                for i in node.first as usize..(node.first + node.count) as usize {
+                    f(self.tri_id[i], &self.verts[i]);
+                }
+            } else {
+                stack.extend([node.first + 1, node.first]);
+            }
+        }
+    }
+
     /// The closest surface point to `p` within `sqrt(max_dist2)` (pass
     /// `f32::INFINITY` for no limit). Ties go to the lower leaf order.
     pub fn closest_point(&self, p: Point3, max_dist2: f32) -> Option<PointHit> {
@@ -1653,7 +1671,7 @@ fn lerp64(a: D3, d: D3, t: f64) -> D3 {
     [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t]
 }
 
-fn closest_on_tri_f64(p: D3, a: D3, b: D3, c: D3) -> (D3, D3) {
+pub(crate) fn closest_on_tri_f64(p: D3, a: D3, b: D3, c: D3) -> (D3, D3) {
     let ab = sub64(b, a);
     let ac = sub64(c, a);
     let ap = sub64(p, a);

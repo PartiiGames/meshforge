@@ -101,7 +101,7 @@ pub(super) struct Outline {
 impl Outline {
     /// The polyline `points`.
     pub(super) fn from_points(view: &View, points: &[Point3], closed: bool, thr: f64) -> Outline {
-        let pts: Vec<P2> = points.iter().map(|&p| view.p(p)).collect();
+        let mut pts: Vec<P2> = points.iter().map(|&p| view.p(p)).collect();
         let n = pts.len() as u32;
         let mut segs: Vec<(u32, u32)> = (1..n).map(|i| (i - 1, i)).collect();
         if closed {
@@ -118,6 +118,18 @@ impl Outline {
             }
         }
         let tips = [same[0], same[n as usize - 1]];
+        // An end just on an edge, or on a face seen edge-on, would reach it or
+        // not by rounding: it goes on by half the threshold. (What of that
+        // hangs over an edge is cut off again; see `Net::trim`.)
+        for tip in tips.into_iter().filter(|_| !closed) {
+            let mut own = segs.iter().filter(|s| s.0 == tip || s.1 == tip);
+            if let (Some(s), None) = (own.next(), own.next()) {
+                let at = pts[tip as usize];
+                let d = sub2(at, pts[(s.0 ^ s.1 ^ tip) as usize]);
+                let r = 0.5 * thr / len2(d).max(1e-300);
+                pts[tip as usize] = std::array::from_fn(|k| at[k] + r * d[k]);
+            }
+        }
         let mut line = Outline::new(pts, segs, closed, thr);
         line.tips = (!closed).then_some(tips);
         line
@@ -689,7 +701,7 @@ fn face_bits(
         }
         // (What a closed line has hidden goes once it is joined.)
         if let Some(h) = hidden.filter(|_| !line.closed) {
-            visible(mesh, &fan, h, &mut own);
+            visible(mesh, &fan, h, &mut own, &mut tips);
         }
         work.add(0, own.len() as u64).then_some(())?;
         bits.extend(own.iter().map(|x| x.1));
@@ -735,33 +747,59 @@ fn within(fan: &Fan, t: usize, flat: &[P2], q: P2, key: u32, thr: f64) -> [Optio
     [Some(At::In { key, x: x1, y }), None, None, None]
 }
 
-/// Keeps what the viewer sees of the bits of one segment. A run of bits
-/// through the face is judged by its middle, whole: it is in sight if it is on
-/// either side of the line there. (Lines are often drawn just where the edge
-/// of something before them is seen, or end as far on both sides of it; which
-/// side of that the middle itself is on is up to rounding.)
-fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit)>) {
+/// Keeps what the viewer sees of the bits of one segment, and adds to `tips`
+/// where the rest ends. A run of bits through the face is judged by its
+/// middle, whole: it is in sight if it is on either side of the line there,
+/// in any of its layers if the face folds back in the view. (Lines are often
+/// drawn just where the edge of something before them is seen, or end as far
+/// on both sides of it; which side of that the middle itself is on is up to
+/// rounding.)
+fn visible(
+    mesh: &Mesh,
+    fan: &Fan,
+    hidden: &Hidden,
+    own: &mut Vec<([f64; 2], Bit)>,
+    tips: &mut Vec<V>,
+) {
     own.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])));
     let mut keep = Vec::with_capacity(own.len());
-    for run in own.chunk_by(|a, b| a.1.b == b.1.a || b.0[0] < a.0[1] || b.0[0] == b.0[1]) {
-        let (a, b) = (run[0].0[0], run.iter().fold(0.0f64, |m, x| m.max(x.0[1])));
-        let m = 0.5 * (a + b);
-        let (r, x) = (run.iter())
-            .find(|x| x.0[1] >= m && x.0[1] > x.0[0])
-            .unwrap_or(&run[0]);
-        let t = ((m - r[0]) / (r[1] - r[0]).max(1e-300)).clamp(0.0, 1.0);
-        let [p, q] = [x.a, x.b].map(|e| fan.point(mesh, x.tri as usize, e));
-        let c = fan.tris[x.tri as usize].map(|c| fan.corner(mesh, c));
-        let normal = unit(vcross(vsub(c[1], c[0]), vsub(c[2], c[0])));
-        let along = unit(vsub(q, p));
-        let side = vcross(normal, along);
-        // (At no angle that edges have to each other.)
-        let by = 0.1 * hidden.near as f64;
-        let off: V = std::array::from_fn(|k| by * (side[k] + 0.618 * along[k]));
-        let mid = vlerp(p, q, t);
-        let beside = |s: f64| std::array::from_fn(|k| mid[k] + s * off[k]);
-        if !hidden.hides(beside(1.0)) || !hidden.hides(beside(-1.0)) {
+    let mut rest = &own[..];
+    while let Some(first) = rest.first() {
+        // The pieces that overlap or follow on from each other.
+        let (from, mut to, mut end, mut n) = (first.0[0], first.0[1], first.1.b, 1);
+        for (r, x) in &rest[1..] {
+            if r[0] >= to && r[0] < r[1] && x.a != end && x.a != rest[n - 1].1.b {
+                break;
+            }
+            if r[1] >= to {
+                (to, end) = (r[1], x.b);
+            }
+            n += 1;
+        }
+        let run;
+        (run, rest) = rest.split_at(n);
+        let m = 0.5 * (from + to);
+        let see = |(r, x): &([f64; 2], Bit)| {
+            let t = ((m - r[0]) / (r[1] - r[0]).max(1e-300)).clamp(0.0, 1.0);
+            let [p, q] = [x.a, x.b].map(|e| fan.point(mesh, x.tri as usize, e));
+            let c = fan.tris[x.tri as usize].map(|c| fan.corner(mesh, c));
+            let normal = unit(vcross(vsub(c[1], c[0]), vsub(c[2], c[0])));
+            let along = unit(vsub(q, p));
+            let side = vcross(normal, along);
+            // (At no angle that edges have to each other.)
+            let by = 0.1 * hidden.near as f64;
+            let off: V = std::array::from_fn(|k| by * (side[k] + 0.618 * along[k]));
+            let mid = vlerp(p, q, t);
+            let beside = |s: f64| std::array::from_fn(|k| mid[k] + s * off[k]);
+            !hidden.hides(beside(1.0)) || !hidden.hides(beside(-1.0))
+        };
+        let play = 1e-9 * (to - from);
+        let at = |x: &&([f64; 2], Bit)| x.0[0] <= m + play && m <= x.0[1] + play;
+        if run.iter().filter(at).any(see) {
             keep.extend_from_slice(run);
+        } else {
+            let ends = run.iter().flat_map(|(_, x)| [(x.tri, x.a), (x.tri, x.b)]);
+            tips.extend(ends.map(|(k, x)| fan.point(mesh, k as usize, x)));
         }
     }
     *own = keep;

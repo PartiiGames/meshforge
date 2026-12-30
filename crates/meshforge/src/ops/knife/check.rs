@@ -244,15 +244,11 @@ pub struct Seen {
     /// than once; and as they do so inside a face.
     pub parted: [usize; 3],
     /// Cuts held against the same one of the mesh numbered the other way
-    /// round (see [`again`]); not, as a point is as near to two places of the
-    /// surface; as that one could not tell where the line goes on; and as the
-    /// mesh cannot be built from its faces.
-    pub again: [usize; 4],
+    /// round (see [`again`]); not, as one of the two could not tell where the
+    /// line goes on; and as the mesh cannot be built from its faces.
+    pub again: [usize; 3],
     /// The same of those in `near`.
-    pub again_near: [usize; 4],
-    /// Points of lines over the surface, and those of them put at one of two
-    /// places as near (see [`AT_ONE`]).
-    pub put: [usize; 2],
+    pub again_near: [usize; 3],
     /// Lines over the surface with a step that could go either way round.
     pub either: usize,
     /// For information, of lines over the surface with their points in
@@ -332,8 +328,6 @@ impl Seen {
         for (n, o) in self.again_near.iter_mut().zip(o.again_near) {
             *n += o;
         }
-        self.put[0] += o.put[0];
-        self.put[1] += o.put[1];
         self.either += o.either;
         for (n, o) in self.turned.iter_mut().zip(o.turned) {
             *n += o;
@@ -479,7 +473,6 @@ pub fn run_only(
             ends,
             threshold,
         };
-        let mut pts = pts;
         let kind = match (b.u8(), only) {
             (k, None) => k % 3,
             (_, Some(Kind::Surface)) => 0,
@@ -488,20 +481,6 @@ pub fn run_only(
             (k, _) if back => 1 + k % 2,
             _ => 2,
         };
-        // A point as near to two places of the surface may go to either: it is
-        // put at one of them, by place, before anything is cut.
-        if kind == 0 && AT_ONE.get() {
-            let (thr, tris) = (snap(&m, threshold).0, tris(&m));
-            for p in &mut pts {
-                let all = feet(p.map(|x| x as f64), &tris, thr);
-                if all.iter().any(|&q| from_edge(q, [all[0]; 2]) > thr) {
-                    let least = all.iter().min_by(|a, b| a.partial_cmp(b).unwrap());
-                    *p = least.unwrap().map(|x| x as f32);
-                    seen.put[1] += 1;
-                }
-                seen.put[0] += 1;
-            }
-        }
         let what = format!("cut {step} kind {kind} {o:?} {pts:?}");
         // Which face each part comes from.
         let ids = (0..m.face_slots() as i32).collect();
@@ -576,15 +555,7 @@ pub fn run_only(
         );
         #[cfg(test)]
         let aimed = AIMED.get();
-        // (A point as near to two places may go to either.)
-        let tris = tris(&before);
-        let tie = |p: &Point3| {
-            let all = feet(p.map(|x| x as f64), &tris, thr);
-            all.iter().any(|&q| from_edge(q, [all[0]; 2]) > thr)
-        };
-        let why = if kind == 0 && pts.iter().any(tie) {
-            1
-        } else {
+        let why = {
             // (Each of the two may be off by the margin.)
             let far = 2.0 * if kind == 2 { 7.72 } else { 5.72 } * thr;
             let cut = |m: &mut Mesh| {
@@ -690,6 +661,9 @@ pub fn run_only(
         let ends = shut && (kind == 0 || o.through);
         seen.doubled += usize::from(ends && r.doubled > 0);
         seen.stubs += usize::from(r.stubs > 0);
+        // (What a closed line cuts into has one side each.)
+        let parts = kind == 0 || !shut || r.unsure == 0;
+        assert!(parts, "{what}: a part on both sides of the line");
         seen.unsure[0] += usize::from(r.unsure > 0);
         seen.unsure[1] += usize::from(r.unsure > 0 && near);
         let gone = if ends { r.trimmed + r.stubs } else { 0 };
@@ -1025,10 +999,6 @@ thread_local! {
     /// Whether the cut being made is the one of [`again`]: the tests' faults
     /// are for the other.
     pub static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether points as near to two places of the surface are put at one of
-    /// them before the cut. (Not so for the inputs of old, which are to stay
-    /// what they were.)
-    pub static AT_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether [`again`] prints its cut.
     #[allow(dead_code)]
     pub static SHOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1111,6 +1081,24 @@ fn renumbered(m: &Mesh) -> Option<Mesh> {
     Some(out)
 }
 
+/// Whether all of `line` that comes near `x` comes from one side: where it
+/// leaves the ball of twice `far` around that it is at one place, up to `far`.
+fn turns_back(x: P3, line: &[[P3; 2]], far: f64) -> bool {
+    let out: Vec<P3> = (line.iter())
+        .flat_map(|&[p, q]| {
+            let (d, e) = (sub(q, p), sub(p, x));
+            let (a, b) = (dot(d, d).max(1e-300), dot(d, e));
+            let root = b * b - a * (dot(e, e) - 4.0 * far * far);
+            let at = [-1.0, 1.0].map(|s| (s * root.max(0.0).sqrt() - b) / a);
+            let at = at
+                .into_iter()
+                .filter(move |t| root > 0.0 && (0.0..=1.0).contains(t));
+            at.map(move |t| std::array::from_fn(|k| p[k] + t * d[k]))
+        })
+        .collect();
+    out.iter().all(|&p| from_edge(p, [out[0]; 2]) <= far)
+}
+
 /// The same `cut` of the mesh numbered the other way round comes out the
 /// same: the line within `far` all along, its loose ends, and in every face
 /// how much of it is inside. (`either`: or outside.) So what is lost, moved
@@ -1126,7 +1114,7 @@ fn again(
     what: &str,
 ) -> usize {
     let Some(mut m) = renumbered(before) else {
-        return 3;
+        return 2;
     };
     ALONE.set(true);
     let s = cut(&mut m);
@@ -1138,7 +1126,7 @@ fn again(
         }
     }
     if r.unsure + s.unsure > 0 {
-        return 2;
+        return 1;
     }
     let lines = [places(after, &r.cut_edges), places(&m, &s.cut_edges)];
     let met = |want: fn(usize) -> bool| {
@@ -1150,6 +1138,11 @@ fn again(
         })
     };
     let (ends, forks) = (met(|n| n == 1), met(|n| n > 2));
+    let open = before.edges().filter(|e| {
+        let two = [0, 1].map(|k| before.face(e.halfedge(k)).is_none());
+        two[0] || two[1]
+    });
+    let open = places(before, &open.collect::<Vec<_>>());
     for (a, b) in [(0, 1), (1, 0)] {
         let who = ["it", "the same cut numbered otherwise"][a];
         for &[p, q] in &lines[a] {
@@ -1159,16 +1152,20 @@ fn again(
                 assert!(near, "{what}: only {who} cuts at {x:?}");
             }
         }
-        // (An end as near as that to where others of its pieces meet may be
-        // on them in one and stop beside them in the other.)
+        // (Not so at an open border, where a line may stop, nor as near as
+        // that to where others of its pieces meet: it may be on them in one
+        // and stop beside them in the other. Nor where the other does not go
+        // on either, but turns back on itself.)
         for &x in &ends[a] {
             let mut near = ends[b].iter().chain(&forks[b]);
-            let near = near.any(|&y| from_edge(x, [y; 2]) <= far);
+            let near = near.any(|&y| from_edge(x, [y; 2]) <= far)
+                || open.iter().any(|&e| from_edge(x, e) <= far)
+                || turns_back(x, &lines[b], far);
             assert!(near, "{what}: only {who} stops at {x:?}");
         }
     }
-    // What is inside of every face, as an area vector, and by how much that
-    // may be off: `far` all along its outline and the line in it.
+    // What is inside of every face, as an area vector, and how much of the
+    // line is in it: that alone may be off, all along, and round its ends.
     let inner = [(after, r), (&m, &s)].map(|(m, r)| {
         let mut all = vec![([0.0; 3], 0.0); before.face_slots()];
         let of = m.attr(AttrDomain::Face, "part_of").unwrap();
@@ -1176,10 +1173,18 @@ fn again(
         for f in m.faces() {
             let p = face(m, f);
             let own = &mut all[of[f.index()] as usize];
-            let next = p.iter().cycle().skip(1);
-            own.1 += (p.iter().zip(next))
-                .map(|(&a, &b)| from_edge(a, [b; 2]))
-                .sum::<f64>();
+            for h in m.face_halfedges(f) {
+                if r.cut_edges
+                    .binary_search(&EdgeId::new(h.index() as u32 / 2))
+                    .is_ok()
+                {
+                    let [a, b] = places(m, &[EdgeId::new(h.index() as u32 / 2)])[0];
+                    // (Two parts of the face have those inside it.)
+                    let other = m.face(m.twin(h)).map(|g| of[g.index()]);
+                    let one = other != Some(of[f.index()]);
+                    own.1 += [0.5, 1.0][usize::from(one)] * from_edge(a, [b; 2]);
+                }
+            }
             if r.inside.binary_search(&f).is_ok() {
                 let n = newell(&p);
                 own.0 = std::array::from_fn(|k| own.0[k] + n[k]);
@@ -1189,12 +1194,12 @@ fn again(
     });
     let same = |other: bool| {
         before.faces().find(|&f| {
-            let [(a, l), (b, _)] = [&inner[0], &inner[1]].map(|x| x[f.index()]);
+            let [(a, l), (b, o)] = [&inner[0], &inner[1]].map(|x| x[f.index()]);
             let whole = newell(&face(before, f));
             let b = if other { sub(whole, b) } else { b };
             let d = sub(a, b);
             // (Newell's vector is twice the area.)
-            dot(d, d).sqrt() > 2.0 * far * l
+            dot(d, d).sqrt() > 2.0 * far * (l.max(o) + 2.0 * far)
         })
     };
     let wrong = same(false).filter(|_| !either || same(true).is_some());
@@ -1579,29 +1584,6 @@ fn why(
         1 => 3,
         _ => 4,
     }
-}
-
-/// The points of the triangles nearest to `p`: one, or more as near as that.
-fn feet(p: P3, tris: &[(FaceId, [P3; 3])], thr: f64) -> Vec<P3> {
-    let d: Vec<f64> = tris.iter().map(|t| away(p, t.1)).collect();
-    let least = d.iter().fold(f64::INFINITY, |m, &d| m.min(d));
-    let near = tris.iter().zip(&d).filter(|x| *x.1 <= least + 0.1 * thr);
-    near.map(|((_, c), &d)| {
-        let on = (0..3).map(|i| -> P3 {
-            let e = [c[i], c[(i + 1) % 3]];
-            let t = nearest(p, e);
-            std::array::from_fn(|k| e[0][k] + t * (e[1][k] - e[0][k]))
-        });
-        let far = |q: P3| dot(sub(p, q), sub(p, q)).sqrt();
-        let rim: P3 = on.min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap();
-        if far(rim) <= d + 1e-9 * (d + thr) {
-            return rim;
-        }
-        let n = unit(newell(c));
-        let up = dot(n, sub(p, c[0]));
-        std::array::from_fn(|k| p[k] - up * n[k])
-    })
-    .collect()
 }
 
 /// How far `p` is from the triangle `c`.
