@@ -738,6 +738,10 @@ fn ops_lists_every_api_command() {
     assert_eq!(r2.json()["commands"], j["commands"]);
     let r = run_in(&d, &["ops", "select", "--long"], None);
     assert!(r.json()["selector"]["exactly_one_of"].is_array());
+    // The prose is that of the reference, which the program carries packed.
+    let docs = include_str!("../../../docs/command-api.md");
+    let long = r.json()["description"].as_str().unwrap().to_string();
+    assert!(long.len() > 200 && long.lines().all(|l| docs.contains(l)));
     // Short (the default): the selector's keys on one line.
     let r = run_in(&d, &["ops", "select"], None);
     assert!(r.json()["signatures"][0]["selector"]
@@ -1682,13 +1686,14 @@ fn tags_and_edge_selectors_round_trip_through_a_session() {
     assert_eq!(e["error"]["field"], "select.tag");
 }
 
-/// The crate ships a copy of docs/command-api.md (the `ops` help text) and of
-/// the licence files, so `cargo publish` packages them; the copies must match.
+/// The crate ships docs/command-api.md (the `ops` help text), packed, and
+/// copies of the licence files, so `cargo publish` packages them; they must
+/// match. The packed file is compared by its text: another zlib may pack it
+/// differently.
 #[test]
 fn packaged_copies_match_the_repository() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pairs = [
-        ("docs/command-api.md", "crates/meshforge-cli/command-api.md"),
         ("NOTICE", "crates/meshforge-cli/NOTICE"),
         ("NOTICE", "crates/meshforge/NOTICE"),
         ("NOTICE", "crates/meshforge-wasm/NOTICE"),
@@ -1704,6 +1709,26 @@ fn packaged_copies_match_the_repository() {
         let y = std::fs::read(root.join(b)).unwrap();
         assert!(x == y, "{b} differs from {a}: copy it again (cp {a} {b})");
     }
+    let (a, b) = (
+        "docs/command-api.md",
+        "crates/meshforge-cli/command-api.md.z",
+    );
+    let packed = std::fs::read(root.join(b)).unwrap();
+    let text = miniz_oxide::inflate::decompress_to_vec_zlib(&packed)
+        .unwrap_or_else(|e| panic!("{b} does not unpack ({e}): run scripts/pack-docs.sh"));
+    let text = String::from_utf8(text)
+        .unwrap_or_else(|e| panic!("{b} is not text ({e}): run scripts/pack-docs.sh"));
+    let docs = std::fs::read_to_string(root.join(a)).unwrap();
+    assert!(
+        text == docs,
+        "{b} is not {a} packed: run scripts/pack-docs.sh"
+    );
+    // A merge with a branch that edited the old copy can bring it back.
+    let old = "crates/meshforge-cli/command-api.md";
+    assert!(
+        !root.join(old).exists(),
+        "{old} is no longer used: git rm it, then run scripts/pack-docs.sh"
+    );
 }
 
 #[test]

@@ -553,7 +553,8 @@ fn same_nodes(near: &[u8], far: &[u8]) {
     assert_eq!(clips(&a), clips(&b));
 }
 
-/// The time limit is for a release build.
+/// The time limit is for a release build on a machine that has nothing else
+/// to do. (`make_stops_at_its_limits` tests the limit.)
 const SLOW: [&str; 2] = ["--max-seconds", "3600"];
 
 /// An animal passes as it comes, with its own far version and creature.json,
@@ -1093,7 +1094,11 @@ fn make_stops_at_its_limits() {
         r.out
     );
     assert_eq!(r.json()["failed_index"], 5);
-    // Out of time: nothing written, and the usual error.
+    // Out of time: nothing written, and the usual error. A minute is what
+    // it has if nothing is said.
+    let help = mf(&d, &["make", "--help"]).out;
+    let (_, about) = help.split_once("--max-seconds").expect("in the help");
+    assert!(about.contains("[default: 60]"), "{help}");
     let slow = json!({"commands": [
         {"op":"create_primitive","kind":"uv_sphere","name":"a","segments":300,"rings":300},
         {"op":"generate_texture","preset":"wood","size":4096,"object":"a"}]});
@@ -1258,7 +1263,8 @@ fn make_for_an_agent_does_not_need_the_main_stack() {
     }
 }
 
-/// Big, but within the limits: made, and failed by its budget.
+/// Big, but within the limits known beforehand: made, and failed by its
+/// budget. How long that takes is the machine's affair.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow without optimization")]
 fn make_builds_big_models() {
@@ -1278,7 +1284,7 @@ fn make_builds_big_models() {
         ("cubes", cubes, "inside_out"),
     ] {
         let t = std::time::Instant::now();
-        let r = run_make(&d, &recipe, &[]);
+        let r = run_make(&d, &recipe, &SLOW);
         println!("{name}: {:?}", t.elapsed());
         assert_eq!(r.code, 3, "{name}: {}", r.out);
         assert!(failed(&r.json()).contains(&bad), "{name}: {}", r.out);

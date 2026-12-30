@@ -78,7 +78,7 @@ For game code written against rc.1, the short upgrade guide is
   the two fields: a `match` or literal that names them all needs them.
   Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
   x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
-  of the release check are now 19,400,000 and 7,400,000 bytes, with the new
+  of the release check went to 19,400,000 and 7,400,000 bytes, with the new
   props below.
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
@@ -90,6 +90,10 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- **A smaller program**: the command reference that `meshforge ops` prints from
+  is packed inside it and unpacked only when it is asked for: 217,296 bytes
+  less (Linux x86-64). The limit of the release check is now 19,200,000. What
+  `ops` prints is unchanged.
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
   cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
   with their own proportions; all three have a new coat with clean borders.
@@ -98,15 +102,21 @@ For game code written against rc.1, the short upgrade guide is
   `AnimalSpec::new` gives version 2; set `version` to 1 for the old look. In
   version 2 the default `coat2` goes by `pattern`.
 - **`asset`: seven better looking props.** The `staircase` has a landing on
-  four legs and solid rails, the `bridge` bent handrails, a lower rail and
-  braces, the `potion_bottle` is filled to the glass, the `sword` and `axe`
-  have ground edges on dark steel, the `rock` is cut in broad planes with
-  worn edges, and the `lantern` is dark iron with a brass ring. Sizes, fields
-  and tags are as they were. Materials: the sword has `brass` for `metal`, the
-  axe `steel` and `brass`, the rock `rock` for `stone`, the lantern
-  `dark_iron` and `brass` for `metal`.
-  Session files that 0.7.0 saved keep the props they had, to the bit.
-  Both looks together add about 0.1 MB to the program and 0.03 MB to the wasm.
+  four stout legs, solid rails and a baluster on every tread, the `bridge`
+  bent handrails, a lower rail and braces, the `potion_bottle` is filled to
+  the glass, the `sword` and `axe` have ground edges on dark steel, the axe
+  brass inlays and straps down its handle too, the `rock` is bedded stone,
+  broken off in ledges, and the `lantern` is dark iron with a brass ring.
+  Sizes and tags are as they were, and so are the fields, but that `axe` and
+  `rock` now take `far` like most kinds. Materials: the sword has `brass`
+  for `metal`, the axe `steel` and `brass`, the rock `rock` for `stone`, the
+  lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
+  keep the props they had, to the bit. Both looks together add 0.08 MB to the
+  program and 0.04 MB to the wasm.
+- **`make` can suggest the simpler version of a prop.** Where a ready-made kind
+  is over its budget and simplifying it does not get there, the fix now offers
+  the version meant for a distance, if the kind has one, and says that it is
+  that.
 - **`make` offers `"kind":"cat"` and `"kind":"fox"`** beside `"dog"`, now that
   they look as good.
 - **A smaller program: commands are read straight from the JSON** instead of

@@ -1436,7 +1436,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("seed", "int", "tree, rock, market_stall, well: picks the variation; the same seed always builds the same mesh.").def("0").range(0.0, 4294967295.0),
             Field::opt("open", "number", "treasure_chest: degrees the lid is turned open (size is the closed chest's).").def("0").range(0.0, 110.0),
             Field::opt("textures", "bool", "Textured materials (small images named asset_*, shared by every asset of the session); false: flat colours.").def("true"),
-            Field::opt("far", "bool", "The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, axe, rock, boat and trees but the palm: decimate those.").def("false"),
+            Field::opt("far", "bool", "The version for a distance: same outline, size and colours from about a quarter of the triangles; small parts, and a material only they have, left out. Not for potion_bottle, sword, boat and trees but the palm: decimate those.").def("false"),
         ],
         example: r#"{"op":"asset","kind":"house","size":[6,5.5,5],"windows":2}"#,
     },

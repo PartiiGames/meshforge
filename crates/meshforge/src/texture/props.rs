@@ -50,7 +50,7 @@ fn png(w: u32, h: u32, px: &[[u8; 4]], colors: usize) -> Result<Vec<u8>, TexErro
     encode_indexed(w, h, &palette, &index).map_err(|e| TexError(e.0))
 }
 
-/// The maps of preset `name` (or `foliage`) named in `want`, at the
+/// The maps of preset `name` (or `foliage` or `strata`) named in `want`, at the
 /// preset's own size, encoded as palette PNGs: a neutral `base_color`,
 /// `normal` (when the preset has one) and `orm`. Each carries a mark that
 /// [`is_prop_map`] knows it by.
@@ -74,7 +74,10 @@ fn plain_maps(name: &str, want: &[&str]) -> Result<Vec<PropMap>, TexError> {
             png(n, n, &super::foliage(n), 96)?,
         )]);
     }
-    let mut r: Recipe = presets::get(name)?;
+    let mut r: Recipe = match name {
+        "strata" => Recipe::from_json(include_str!("presets/strata.json"))?,
+        _ => presets::get(name)?,
+    };
     if !want.contains(&"normal") {
         r.normal = None;
     }
@@ -233,6 +236,7 @@ mod tests {
             "wood_grain",
             "iron",
             "rock",
+            "strata",
             "masonry",
             "roof_tiles",
             "plaster",
