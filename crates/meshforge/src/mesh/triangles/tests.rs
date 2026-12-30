@@ -752,6 +752,9 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
     let mut rows = vec![[Row::default(); PLACES.len()]; KINDS.len()];
     let (slit, spike) = (12, KINDS.len() - 1);
     let mut left = [0u32; 3];
+    // DUMP=file: the faces, a line of position bits each, to split them on
+    // other machines too.
+    let (dump, mut lines) = (std::env::var("DUMP").ok(), Vec::new());
     for round in 0..rounds {
         for kind in 0..KINDS.len() {
             let mut r = Rng(round.wrapping_mul(1_000_003) ^ ((kind as u64) << 56));
@@ -782,6 +785,10 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
                 }
                 let (now, was) = (split(&m), old(|| split(&m)));
                 rows[kind][how].faces += 1;
+                if dump.is_some() {
+                    let bits = pos.iter().flatten().map(|x| x.to_bits().to_string());
+                    lines.push(bits.collect::<Vec<_>>().join(" "));
+                }
                 for i in 0..3 {
                     let n = reversed(&m, &p, &now[i]);
                     if let Some(was) = &was {
@@ -813,6 +820,9 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
                 KINDS[kind], PLACES[how], r.faces, r.was
             );
         }
+    }
+    if let Some(f) = dump {
+        std::fs::write(f, lines.join("\n")).unwrap();
     }
     println!("LEFT (bent beauty, slits and spikes) {left:?}");
     assert!(rows.iter().flatten().all(|r| r.faces > 0));
@@ -871,20 +881,31 @@ fn workers_split_by_the_rule_of_their_caller() {
     let make = || m.to_triangles();
     let (today, was) = (make(), old(make).unwrap());
     assert_ne!(today, was);
-    assert_eq!(
-        crate::ops::util::join(make, make),
-        (today.clone(), today.clone())
-    );
-    assert_eq!(
-        old(|| crate::ops::util::join(make, make)).unwrap(),
-        (was.clone(), was)
-    );
-    // Back to nobody's after that, on whichever worker.
+    // (Threads of its own: those that all tests share do other work too.)
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let by = |rule: Rule| {
+        pool.install(|| {
+            let _rule = rule.enter();
+            crate::ops::util::join(make, make)
+        })
+    };
     for _ in 0..64 {
-        let r = std::panic::catch_unwind(|| rayon::join(make, make));
+        assert_eq!(by(Rule::Today), (today.clone(), today.clone()));
+        assert_eq!(by(Rule::Old), (was.clone(), was.clone()));
+        // Nobody's after that.
+        let r = std::panic::catch_unwind(|| pool.install(make));
         assert!(r.is_err(), "nobody said which rule");
     }
     assert_eq!(make(), today);
+    // An export is by today's, whoever does it.
+    let scene = crate::Scene::from_mesh("l", m.clone());
+    let glb = || crate::io::gltf::export_glb(&scene).unwrap();
+    assert_eq!(old(glb).unwrap(), glb());
+    let stl = || crate::io::stl::export_stl(&[&m], false).unwrap();
+    assert_eq!(old(stl).unwrap(), stl());
 }
 
 fn volume(m: &Mesh) -> f64 {
@@ -1068,6 +1089,15 @@ fn crossed_outlines_and_holes_are_said() {
         w.as_ref().is_some_and(|w| w.starts_with("2 faces")),
         "{w:?}"
     );
+    // As much of it faces up as down.
+    let bow = [
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let bow = Mesh::from_polygons(&bow, &[[0u32, 1, 2, 3]]).unwrap();
+    assert!(bow.crossed_outlines().is_some());
     let cut = prism(
         &vec![[2.2, 0.9], [2.6, 0.9], [2.6, 1.3], [2.2, 1.3]],
         [0.8, 1.2],

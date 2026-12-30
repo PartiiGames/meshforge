@@ -64,8 +64,9 @@ mod intersect;
 mod tests;
 
 use crate::hash::FxBuild;
+use crate::math::{length, Aabb};
 use crate::mesh::triangles::Rule;
-use crate::mesh::{BuildError, Mesh};
+use crate::mesh::{BuildError, Mesh, NONE};
 use crate::ops::util::join;
 use exact::{cmp_coord, HPoint};
 use input::Operand;
@@ -358,27 +359,74 @@ pub fn boolean_with_report(
     op: BooleanOp,
     opts: &BooleanOptions,
 ) -> Result<BooleanOutput, BooleanError> {
-    let open =
-        |o: &BooleanOutput| (o.mesh.he.iter().filter(|h| h.face == crate::mesh::NONE)).count();
-    let mut out = attempt(a, b, op, opts, false)?;
-    let n = open(&out);
+    let first = attempt(a, b, op, opts, false)?;
+    Ok(without_holes(first, a, b, op, || {
+        attempt(a, b, op, opts, true)
+    }))
+}
+
+/// `first`, or if that has holes, what `again` makes.
+///
+/// A triangle without area along a side (a face with a corner between two
+/// others) is cut in other points than the face behind that side; `again` has
+/// none. It counts if it is closed and about as large as `first`. Else
+/// `first` stays, with a warning.
+fn without_holes(
+    mut first: BooleanOutput,
+    a: &Mesh,
+    b: &Mesh,
+    op: BooleanOp,
+    again: impl FnOnce() -> Result<BooleanOutput, BooleanError>,
+) -> BooleanOutput {
+    let open = |m: &Mesh| m.he.iter().filter(|h| h.face == NONE).count();
+    let n = open(&first.mesh);
     if n == 0 {
-        return Ok(out);
+        return first;
     }
-    // A triangle without area along a side (a face with a corner between
-    // two others) is cut in other points than the face behind that side.
     if !Rule::keeps_reversed() {
-        if let Ok(o) = attempt(a, b, op, opts, true) {
-            if open(&o) == 0 {
-                return Ok(o);
+        if let Ok(o) = again() {
+            if open(&o.mesh) == 0 && as_large(&o.mesh, &first.mesh, a, b, op) {
+                return o;
             }
         }
     }
-    out.warnings.push(format!(
+    first.warnings.push(format!(
         "boolean {}: the result has holes ({n} open edges): an operand passes through itself, or the outline of one of its faces crosses itself",
         op.as_str()
     ));
-    Ok(out)
+    first
+}
+
+/// Whether closed `m` has the volume that `op` can give, and the one of
+/// `first`, which has holes. Seen from their middle, what is missing there
+/// is at most a third of the cube over the diagonal of the box round them. (So
+/// `first` cannot tell whether a cut as small as its holes was made.)
+fn as_large(m: &Mesh, first: &Mesh, a: &Mesh, b: &Mesh, op: BooleanOp) -> bool {
+    let rim = (first.he.iter()).filter(|h| h.face == NONE);
+    let Some(rim) = Aabb::from_points(rim.map(|h| first.pos[h.from as usize])) else {
+        return false;
+    };
+    let c = rim.center();
+    let volume = |m: &Mesh| {
+        let sum: f64 = (m.to_triangles().iter())
+            .map(|t| {
+                let [a, b, c] =
+                    t.map(|v| [0, 1, 2].map(|k| m.pos[v as usize][k] as f64 - c[k] as f64));
+                a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0])
+            })
+            .sum();
+        sum / 6.0
+    };
+    let [v, was, va, vb] = [m, first, a, b].map(volume);
+    let near = 1e-5 * (va.abs() + vb.abs());
+    let (least, most) = match op {
+        BooleanOp::Union => (va.max(vb), va + vb),
+        BooleanOp::Difference => ((va - vb).max(0.0), va),
+        BooleanOp::Intersection => (0.0, va.min(vb)),
+    };
+    let missing = (length(rim.size()) as f64).powi(3) / 3.0;
+    v >= least - near && v <= most + near && (v - was).abs() <= missing + near
 }
 
 /// One go; `no_thin`: with no triangle without area, where a face allows it.

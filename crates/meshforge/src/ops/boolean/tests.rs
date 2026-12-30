@@ -761,3 +761,47 @@ fn dense_coplanar_operands_are_refused_early() {
         })
     );
 }
+
+/// A second go replaces a result with holes only if it is closed and has the
+/// volume: not nothing, a part or the cutter.
+#[test]
+fn a_second_go_must_be_as_large_as_the_first() {
+    // A bar with a corner halfway along two sides, and a cut over one.
+    let bar = [[-1.6, 1.55], [-1.6, 1.0], [-1.05, 1.0], [-0.5, 1.0], [-0.5, 1.55], [-1.05, 1.55f32]];
+    let at = |z: f32| bar.map(|p| [p[0], p[1], z]);
+    let pos = [at(-0.85), at(-0.37)].concat();
+    let mut faces: Vec<Vec<u32>> = vec![(6..12).collect(), (0..6).rev().collect()];
+    faces.extend((0..6).map(|i| vec![i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6]));
+    let a = Mesh::from_polygons(&pos, &faces).unwrap();
+    let mut b = Mesh::cube(0.158);
+    for v in b.vertices().collect::<Vec<_>>() {
+        let p = b.position(v);
+        b.set_position(v, [p[0] - 1.357, p[1] + 1.55, p[2] - 0.37]);
+    }
+    let op = BooleanOp::Difference;
+    let holes = |m: &Mesh| input::boundary_halfedges(m);
+    let first = attempt(&a, &b, op, &opts(), false).unwrap();
+    assert!(holes(&first.mesh) > 0 && first.warnings.is_empty());
+    let go = |m: Mesh| {
+        let second = BooleanOutput {
+            mesh: m,
+            ..first.clone()
+        };
+        without_holes(first.clone(), &a, &b, op, || Ok(second))
+    };
+    let mut part = a.clone();
+    for v in part.vertices().collect::<Vec<_>>() {
+        let p = part.position(v);
+        part.set_position(v, [p[0].min(-0.6), p[1], p[2]]);
+    }
+    for bad in [Mesh::new(), b.clone(), Mesh::cube(0.3), part] {
+        assert_eq!(holes(&bad), 0);
+        let o = go(bad);
+        assert!(holes(&o.mesh) > 0, "the bad one was taken");
+        assert!(o.warnings.len() == 1 && o.warnings[0].contains("has holes"));
+    }
+    let good = boolean_with_report(&a, &b, op, &opts()).unwrap();
+    assert!(holes(&good.mesh) == 0 && good.warnings.is_empty());
+    let want = volume(&a) - volume(&b) / 4.0;
+    assert!((volume(&good.mesh) - want).abs() < 1e-5);
+}

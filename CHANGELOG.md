@@ -197,13 +197,18 @@ For game code written against rc.1, the short upgrade guide is
 - **A face with corners in line could get a reversed triangle** (an L-shaped
   floor plan, a quad with a corner on one of its sides): a diagonal passed
   through a corner and rounding hid it. It showed as a flipped or doubled
-  piece, and `boolean` left holes without a word. Every face whose
+  piece, and `boolean` left holes without a word. A flat face whose
   outline does not cross or touch itself is now split without one, in what is
   drawn and exported, by every command that works on triangles and by
-  `triangulate`; faces that were split right are split the same.
-  Session files that 0.7.1 and older saved open as they were
-  (`Session::set_replay_070`), though modifiers still on an object and exports
-  follow the new rule.
+  `triangulate`; faces that were split right are split the same. Exceptions:
+  quads that are bent, or that lie so far from the origin that rounding bends
+  them, `beauty` on bent faces, polygons that take more work to split than the limit
+  allows, and quads that `triangulate` cuts by a `fixed` or a `shortest` or
+  `longest` diagonal as told.
+  Session files that 0.7.1 and older saved open with the meshes they held
+  (`Session::set_replay_070`). Only the evaluated and exported model can differ
+  from 0.7.1, and only where such a face is still there or is read by a modifier
+  that is still on an object: it is split by the new rule.
 - `boolean` left holes where it cut a flat face that has a corner between two
   others on one side (a bar with a point halfway along an edge); fixed.
 - `boolean` warns if its result has holes. `query` (`validate`) and

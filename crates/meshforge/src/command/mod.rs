@@ -1081,6 +1081,7 @@ impl Session {
     /// together than the session's `max_total_faces`
     /// ([`Session::check_copies`] says which).
     pub fn preview_buffers(&self, name: &str, flat: bool) -> Option<PreviewBuffers> {
+        let _rule = crate::mesh::triangles::Rule::Today.enter();
         let o = self.object(name)?;
         Some(match self.posed_of(o) {
             Some(m) => preview_buffers(&m, flat),
@@ -1176,7 +1177,14 @@ impl Session {
     /// * faces with corners in line can be split into triangles one of which
     ///   is reversed, for every command that works on triangles, modifiers
     ///   that it reads or applies included. Modifiers still on an object, and
-    ///   what is drawn and exported, are today's once this is off.
+    ///   what is drawn and exported, are today's once this is off: exactly
+    ///   there the evaluated model can differ from the one 0.7.1 showed.
+    ///   (The rule belongs to the thread that runs the command. If other
+    ///   threads of the same rayon pool replay such a session meanwhile, work
+    ///   that waits in that pool can be done by one of them, by its rule. The
+    ///   exports and previews of this crate say theirs, so they are safe; for
+    ///   other calls in a pool of your own, such as `Mesh::triangulate`,
+    ///   replay in a pool apart.)
     ///
     /// Of these only the second and the last three hold by 0.6.0's rules: its
     /// import was flat, and every node with a mesh kept its name. With both

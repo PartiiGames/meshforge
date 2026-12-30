@@ -631,7 +631,7 @@ impl Session {
             ));
         }
         let (glb, st) =
-            gltf::export_glb_with_stats(&scene, &opts).map_err(|e| CommandError::Export {
+            gltf::write_glb(&scene, &opts).map_err(|e| CommandError::Export {
                 reason: e.to_string(),
             })?;
         if st.fallback_tangents > 0 {
@@ -796,7 +796,7 @@ impl Session {
                 Src::Built(m) => crate::MeshView::of(m),
             })
             .collect();
-        let stl = crate::io::stl::export_stl_views(&refs, z_up).map_err(|e| CommandError::Export {
+        let stl = crate::io::stl::stl_views(&refs, z_up).map_err(|e| CommandError::Export {
             reason: format!("{e}; export fewer objects or decimate them"),
         })?;
         let tris = (stl.len() - 84) / 50;

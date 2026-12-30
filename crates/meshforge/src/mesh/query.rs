@@ -211,9 +211,13 @@ impl Mesh {
     ///
     /// Triangles are passed through, quads are split along the diagonal that
     /// keeps both halves facing the face normal (shorter one if both do),
-    /// larger polygons are ear-clipped in their best-fit plane. A face whose
-    /// outline does not cross or touch itself in that plane gets no reversed
-    /// triangle, also when corners lie in line (exact signs decide).
+    /// larger polygons are ear-clipped in their best-fit plane. A flat face
+    /// whose outline does not cross or touch itself gets no reversed
+    /// triangle, also when corners lie in line (exact signs decide). Seen in
+    /// that plane, one can be left in a quad that is bent, or bent by the
+    /// rounding of its corners very far from the origin (it is judged along
+    /// its normal), and in a polygon that is so hard to split that it takes
+    /// more than 16 looks at a corner per pair of its corners.
     #[inline]
     pub fn triangulate(&self) -> Vec<[HalfEdgeId; 3]> {
         self.triangulate_at(&self.pos)
@@ -355,11 +359,15 @@ impl Mesh {
                 continue;
             }
             let n = self.face_newell(f);
-            let folds = tris.iter().any(|t| {
+            // Reversed; or they cancel out, as in a bow tie.
+            let (mut least, mut sum) = (0.0f32, 0.0);
+            for t in &tris {
                 let [a, b, c] = t.map(|h| self.pos[self.he[h.index()].from as usize]);
-                dot(cross(sub(b, a), sub(c, a)), n) < -1e-4 * dot(n, n)
-            });
-            if folds {
+                let x = cross(sub(b, a), sub(c, a));
+                least = least.min(dot(x, n));
+                sum += length(x);
+            }
+            if least < -1e-4 * dot(n, n) || length(n) < 1e-4 * sum {
                 bad.push(f.raw());
             }
         }
@@ -522,7 +530,7 @@ impl Mesh {
         }
         let reversed = |t: &[HalfEdgeId; 3]| turn(p2(t[0].0), p2(t[1].0), p2(t[2].0)) < 0.0;
         if out[start..].iter().any(reversed) {
-            return spend(self.split_again(f, &mut out[start..], &|h| p2(h.0)));
+            return self.split_again(f, &mut out[start..], &|h| p2(h.0), &mut spend);
         }
         true
     }
@@ -541,15 +549,15 @@ impl Mesh {
                 [q[u], q[v] * sign]
             };
             if tris.len() > 1 && (tris.iter()).any(|t| turn(at(t[0]), at(t[1]), at(t[2])) <= 0.0) {
-                self.split_again(f, tris, &at);
+                self.split_again(f, tris, &at, &mut |_| true);
             }
         }
     }
 
     /// Replaces the triangles of face `f`, one of which is reversed, by some
     /// that all have an area and are not: not by the old [`Rule`], nor if
-    /// there are none (the outline crosses itself). Returns how many vertices
-    /// it looked at.
+    /// there are none (the outline crosses itself). False once `spend`, told
+    /// how many vertices were looked at since the last call, is.
     #[cold]
     #[inline(never)]
     fn split_again(
@@ -557,20 +565,29 @@ impl Mesh {
         f: FaceId,
         out: &mut [[HalfEdgeId; 3]],
         at: &dyn Fn(HalfEdgeId) -> [f32; 2],
-    ) -> usize {
+        spend: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
         if Rule::keeps_reversed() {
-            return 0;
+            return true;
         }
         let corners: Vec<HalfEdgeId> = self.face_halfedges(f).collect();
         let p: Vec<[f32; 2]> = corners.iter().map(|&h| at(h)).collect();
         let mut tris = Vec::with_capacity(p.len() - 2);
-        let (steps, done) = crate::ops::triangulate::clip(&p, true, &mut tris);
+        let (mut told, mut paid) = (0, true);
+        let most = 16 * (p.len() * p.len()) as u64;
+        let mut go = |steps: u64| {
+            paid = paid && spend((steps - told) as usize);
+            told = steps;
+            paid && steps < most
+        };
+        let (steps, done) = crate::ops::triangulate::clip(&p, Some(&mut go), &mut tris);
+        paid = paid && spend((steps - told) as usize);
         if done {
             for (o, t) in out.iter_mut().zip(tris) {
                 *o = t.map(|i| corners[i as usize]);
             }
         }
-        steps as usize
+        paid
     }
 }
 

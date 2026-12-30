@@ -14,7 +14,9 @@ use std::path::Path;
 /// Files in the corpus.
 const CASES: usize = 57;
 /// Files that 0.7.1 saved.
-const CASES_071: usize = 11;
+const CASES_071: usize = 12;
+/// The one of them that shows another model today.
+const KEPT: &str = "lined_kept";
 
 #[test]
 fn sessions_of_070_open_and_are_what_they_were() {
@@ -38,14 +40,17 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
 /// threads there are.
 #[test]
 fn sessions_of_071_open_and_are_what_they_were() {
+    let cases = || {
+        let mut all = expected("0.7.1", CASES_071);
+        all.retain(|c| c.0 != KEPT);
+        all
+    };
     for n in [1, 4, 0] {
         THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
-        let bad = open_all("0.7.1", expected("0.7.1", CASES_071));
+        let bad = open_all("0.7.1", cases());
         assert!(bad.is_empty(), "{n} threads: {bad}");
     }
-    let bad = open_all_again("0.7.1", expected("0.7.1", CASES_071), |log_060, _| {
-        log_060.clone()
-    });
+    let bad = open_all_again("0.7.1", cases(), |log_060, _| log_060.clone());
     assert!(bad.is_empty(), "{bad}");
 }
 
@@ -160,6 +165,54 @@ fn faces_with_corners_in_line_are_split_right_from_this_version_on() {
     assert_eq!(a, b);
     assert_eq!(a[0]["closed"], true);
     assert_eq!(look("old.mfs", &["b"]), was);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Where a file of 0.7.1 shows another model than 0.7.1 did: a face that came
+/// out with a reversed triangle, and what a modifier that is still on an object
+/// makes of one. What the file holds itself is the same to the bit.
+#[test]
+fn live_modifiers_and_exports_are_todays() {
+    let d = tmpdir("kept");
+    let f = "lined_kept.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let mut all = expected("0.7.1", CASES_071);
+    all.retain(|c| c.0 == KEPT);
+    let was = &all[0].1;
+    let now = holds(&d, f, was).unwrap();
+    let mut out = Vec::new();
+    compare("", was, &now, 1e-12, &mut out);
+    let shown = ["/glb/", "/cage_glb/", "/own/a/modifiers/"];
+    let shown = |x: &String| shown.iter().any(|s| x.starts_with(s));
+    assert!(!out.is_empty() && out.iter().all(shown), "{out:?}");
+    println!("KEPT {}", now["own"]["a"]["modifiers"]);
+    // The cube less the part of the prism in it.
+    let bake = json!([{"op": "apply_modifier", "object": "a", "all": true}]);
+    run_with(&d, &["apply", "-", "--session", f], &bake.to_string()).unwrap();
+    let ask_a = json!({"op": "query", "object": "a", "include": ["volume"]});
+    let r = ask(&d, f, &[ask_a.clone(), ask_a]).unwrap();
+    let q = &r[0]["query"];
+    assert_eq!(q["closed"], true, "{q}");
+    let volume = q["volume"].as_f64().unwrap();
+    assert!((volume - (8.0 - 2.94)).abs() < 1e-4, "{q}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `meshforge check` says when an outline crosses itself.
+#[test]
+fn check_warns_of_crossed_outlines() {
+    let d = tmpdir("crossed");
+    // (0, 0), (1, 1), (1, 0), (0, 1) as one face.
+    let bow = json!([{"op": "import_obj", "name": "bow", "data": "diAwIDAgMAp2IDEgMSAwCnYgMSAwIDAKdiAwIDEgMApmIDEgMiAzIDQK"}]);
+    let args = ["apply", "-", "--session", "bow.mfs"];
+    run_with(&d, &args, &bow.to_string()).unwrap();
+    let out = std::process::Command::new(session_files::BIN)
+        .args(["check", "bow.mfs"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("outline that crosses itself"), "{text}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

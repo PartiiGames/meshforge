@@ -7,7 +7,7 @@ use crate::anim::Trs;
 use crate::io::obj::{export_obj, ObjMaterial, ObjOptions, GROUP};
 use crate::io::part::Part;
 use crate::io::ply::{export_ply, import_ply, ply_face_count, PlyOptions};
-use crate::io::threemf::{export_3mf, ThreemfMaterial};
+use crate::io::threemf::{write_3mf, ThreemfMaterial};
 use crate::ops::NormalMode;
 use crate::scene_graph::{transform_mesh, Affine, NodeContent, NodeTree, TreeNode, SHEAR_TOLERANCE};
 
@@ -539,7 +539,7 @@ impl Session {
             .filter(|_| painted)
             .map(|m| ThreemfMaterial { name: m.name.clone(), color: m.color })
             .collect();
-        let bytes = export_3mf(&parts, &mats, mm).map_err(|e| CommandError::Export { reason: e.to_string() })?;
+        let bytes = write_3mf(&parts, &mats, mm).map_err(|e| CommandError::Export { reason: e.to_string() })?;
         Ok(Self::file_result(op, bytes, &meshes, path, warnings))
     }
 

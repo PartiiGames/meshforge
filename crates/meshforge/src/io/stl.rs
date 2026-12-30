@@ -25,7 +25,7 @@
 
 use crate::hash::FxBuild;
 use crate::math::{cross, normalize, sub, Point3};
-use crate::mesh::{BuildError, Mesh, MeshView};
+use crate::mesh::{triangles::Rule, BuildError, Mesh, MeshView};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -935,6 +935,7 @@ pub fn stl_triangles_checked(meshes: &[&Mesh]) -> Result<usize, StlError> {
 ///
 /// Same bytes as [`export_stl_to`], collected in memory.
 pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
+    let _rule = Rule::Today.enter();
     let n = stl_triangles_checked(meshes)?;
     let mut out = Vec::with_capacity(stl_size(n));
     // Writing to a Vec fails only on a triangle count mismatch.
@@ -953,6 +954,13 @@ pub fn export_stl(meshes: &[&Mesh], z_up: bool) -> Result<Vec<u8>, StlError> {
 /// `EvaluationView::mesh_view`): the same bytes as `export_stl` of the
 /// meshes the views stand for ([`MeshView::to_mesh`]).
 pub fn export_stl_views(meshes: &[MeshView], z_up: bool) -> Result<Vec<u8>, StlError> {
+    let _rule = Rule::Today.enter();
+    stl_views(meshes, z_up)
+}
+
+/// [`export_stl_views`] with triangles by this thread's [`Rule`]: for
+/// commands.
+pub(crate) fn stl_views(meshes: &[MeshView], z_up: bool) -> Result<Vec<u8>, StlError> {
     let tops: Vec<&Mesh> = meshes.iter().map(|v| v.topology()).collect();
     let n = stl_triangles_checked(&tops)?;
     let mut out = Vec::with_capacity(stl_size(n));
@@ -981,6 +989,7 @@ pub fn export_stl_to<W: std::io::Write>(
     z_up: bool,
     mut w: W,
 ) -> std::io::Result<usize> {
+    let _rule = Rule::Today.enter();
     let n = stl_triangles_checked(meshes)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     write_stl(meshes, z_up, n, &mut w)?;
@@ -994,6 +1003,7 @@ pub fn export_stl_views_to<W: std::io::Write>(
     z_up: bool,
     mut w: W,
 ) -> std::io::Result<usize> {
+    let _rule = Rule::Today.enter();
     let tops: Vec<&Mesh> = meshes.iter().map(|v| v.topology()).collect();
     let n = stl_triangles_checked(&tops)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
