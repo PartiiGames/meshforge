@@ -203,7 +203,7 @@ that 0.6.0 left open and leave open some caps that overlapped. If a file went
 on to edit the faces of such a cut, it may open differently, or not at all.) Commands you
 add follow today's rules. The file's `log_060` says how many commands at the
 start of the log are old ones; a file without it was written by 0.6.0 or older,
-or by a development build before 0.7.0. `log_070` says the same of 0.7.0, whose
+or by a development build before 0.7.0. `log_070` says the same of 0.7.0 and 0.7.1, whose
 `import_gltf` mixed up the names of nodes that share a mesh: its commands keep
 the names they gave, so that later ones find their objects. An `animal` of
 those files keeps its look too: one logged without a `version` is version 1 there,
@@ -213,7 +213,7 @@ props that look different since 0.8.0 (`staircase`, `bridge`, `potion_bottle`,
 materials; one you add to such a file is today's. A session
 you go on with keeps each command's own rules.
 
-A file without `log_070` is format 1, and all its commands count as 0.7.0's or
+A file without `log_070` is format 1, and all its commands count as 0.7.x's or
 older. The other way round is not promised: an older meshforge may not open a
 file that a newer one saved. A file becomes format 2 with the first command it
 logs since 0.8.0, and 0.7.0 refuses it from then on, also after `undo` (which

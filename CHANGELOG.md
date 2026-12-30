@@ -123,9 +123,6 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
-- `apply_modifier` needed much more memory than its result, and its reply gave
-  the size (`stats`) as if the modifiers were applied twice; fixed. The baked
-  mesh is the same as before.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a
@@ -174,6 +171,17 @@ For game code written against rc.1, the short upgrade guide is
 - Session files that the released 0.7.0 saved open as they were
   (`tests/sessions_070.rs`), as those of 0.6.0 do.
 - `make.py` of both takes only the released program, by its SHA-256.
+
+## [0.7.1] - 2026-12-30
+
+0.7.0 with one fix. Release notes:
+[docs/releases/0.7.1.md](docs/releases/0.7.1.md).
+
+### Fixed
+
+- `apply_modifier` needed much more memory than its result, and its reply gave
+  the size (`stats`) as if the modifiers were applied twice; fixed. The baked
+  mesh is the same as before.
 
 ## [0.7.0] - 2026-12-28
 
@@ -531,7 +539,6 @@ Linux and wasm32; they are not a promise for other platforms, where the last
 bits can differ. "OUTPUT CHANGE" on stiff cloth, caps, T-shirts and garments
 is against earlier states of the main branch: these features are new since
 0.5.0, so no released output changed.
-
 
 - **`meshforge preview` draws textures** (both styles, sessions and model
   files): base colour maps with their UV transform, wrap modes and filter,
