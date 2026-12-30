@@ -244,12 +244,12 @@ impl Outline {
         (self.ids.len() / self.cells.g + 1) as u64
     }
 
-    /// Entries in the grid.
     #[cfg(test)]
     pub(super) fn all(&self) -> Vec<(P2, P2)> {
         (0..self.segs.len()).map(|k| self.seg(k)).collect()
     }
 
+    /// Entries in the grid.
     #[cfg(test)]
     pub(super) fn index_len(&self) -> usize {
         self.ids.len()
