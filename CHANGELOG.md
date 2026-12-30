@@ -158,7 +158,11 @@ For game code written against rc.1, the short upgrade guide is
 - `look_frames_glb`: corners at a vertex that the builder has to copy, as on
   a closed pillow of two quads, had the UV (0, 0). They keep their own.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces
-  (`recalculate_normals`, `flip_normals`): both copies of the edge keep the mark.
+  (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
+  mark. Up to 0.7.1 at most one did, and joining them again could lose it. So
+  seams, normals and unwraps after such a step can differ in a script that you
+  run again; session files that 0.7.1 and older saved open as they were
+  (`Session::set_replay_070`).
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a

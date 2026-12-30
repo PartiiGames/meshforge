@@ -1330,9 +1330,9 @@ fn rig_weights_swap_hash() -> u64 {
     h
 }
 
-/// `hair_fur` on a cube and on a ball with an unwrap (vertices on UV seams,
-/// alone and shared), with gravity and with fins: FNV-1a 64 over positions,
-/// UVs and normals of shells and fins.
+/// `hair_fur` on a cube and on an ico sphere, neither unwrapped, the second
+/// with gravity and with fins from 20 degrees: FNV-1a 64 over positions, UVs
+/// and normals of shells and fins.
 #[cfg(feature = "command")]
 fn hair_fur_hash() -> u64 {
     use meshforge::attr::{AttrDomain, NORMAL, UV0};

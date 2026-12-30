@@ -219,7 +219,9 @@ those files keeps its look too: one logged without a `version` is version 1 ther
 the same animal to the bit, and a new one is logged with its `version`. The
 props that look different since 0.8.0 (`staircase`, `bridge`, `potion_bottle`,
 `sword`, `axe`, `rock`, `lantern`) keep their look of 0.7.0 there, with its faces and
-materials; one you add to such a file is today's. A session
+materials; one you add to such a file is today's. `flip_normals` and
+`recalculate_normals` there keep a seam or sharp edge that a turned part cuts in
+two on one of its halves at most, as they did up to 0.7.1. A session
 you go on with keeps each command's own rules.
 
 A file without `log_070` is format 1, and all its commands count as 0.7.x's or

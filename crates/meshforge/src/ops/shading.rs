@@ -56,7 +56,7 @@
 use super::corner_normals::{corner_normals_fnorm, hard_cos, NormalMode};
 use super::util::{acos_fast, collect, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, AttrLayers, NORMAL, SHARP_FACE, TANGENT};
-use crate::handles::{EdgeId, FaceId, HalfEdgeId};
+use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::math::{dot, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::{Mesh, Remap, DEAD, NONE};
 
@@ -799,6 +799,16 @@ pub fn winding_conflicts(m: &Mesh) -> usize {
 /// Reverses the winding of `faces` (`None` = every face). Returns the
 /// count and the remap of the rebuild (see [`OrientResult`]).
 pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
+    flip_faces_as(m, faces, false)
+}
+
+/// [`flip_faces`], with the edge marks as `old_marks` says (see
+/// [`rebuild_flipped`]).
+pub(crate) fn flip_faces_as(
+    m: &mut Mesh,
+    faces: Option<&[FaceId]>,
+    old_marks: bool,
+) -> OrientResult {
     if faces.is_none() {
         // Every face: reversed in place, nothing renumbered.
         let n = m.num_faces();
@@ -838,7 +848,7 @@ pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
         };
     }
     let rep = weld_reps(m);
-    let (remap, dropped) = rebuild_flipped(m, &flip, &rep);
+    let (remap, dropped) = rebuild_flipped(m, &flip, &rep, old_marks);
     OrientResult {
         flipped: n,
         regions: 0,
@@ -929,6 +939,17 @@ fn flip_all_in_place(m: &mut Mesh) {
 /// each edge-connected region outwards, or inwards with `inside` (see the
 /// module docs). Only rebuilds when a face turns.
 pub fn recalculate_normals(m: &mut Mesh, inside: bool, faces: Option<&[FaceId]>) -> OrientResult {
+    recalculate_normals_as(m, inside, faces, false)
+}
+
+/// [`recalculate_normals`], with the edge marks as `old_marks` says (see
+/// [`rebuild_flipped`]).
+pub(crate) fn recalculate_normals_as(
+    m: &mut Mesh,
+    inside: bool,
+    faces: Option<&[FaceId]>,
+    old_marks: bool,
+) -> OrientResult {
     let nf = m.face_slots();
     let mut allowed = vec![false; nf];
     match faces {
@@ -1029,7 +1050,7 @@ pub fn recalculate_normals(m: &mut Mesh, inside: bool, faces: Option<&[FaceId]>)
             ..Default::default()
         };
     }
-    let (remap, dropped) = rebuild_flipped(m, &flip, &rep);
+    let (remap, dropped) = rebuild_flipped(m, &flip, &rep, old_marks);
     OrientResult {
         flipped: n,
         regions,
@@ -1042,9 +1063,11 @@ pub fn recalculate_normals(m: &mut Mesh, inside: bool, faces: Option<&[FaceId]>)
 /// onto `rep`. Corner layers follow their corners (a flipped face's corner
 /// normals are negated), face layers their faces; vertex layers and skin
 /// weights come from the representative; stored tangents and vertex
-/// normals are dropped. Seams and sharp edges are carried by vertex pair.
+/// normals are dropped. Seams and sharp edges are carried by vertex pair, to
+/// every edge a pair now has; with `old_marks`, the rule up to 0.7.1, only to
+/// one between the first copies of its vertices, if there is one.
 /// Returns the remap and the number of faces dropped as degenerate.
-fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
+fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32], old_marks: bool) -> (Remap, usize) {
     let nv = m.v_he.len();
     let mut new_id = vec![NONE; nv];
     let mut root_slot: Vec<u32> = Vec::new();
@@ -1149,7 +1172,22 @@ fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
             first[o as usize] = nvx as u32;
         }
     }
-    if m.has_seams() || m.has_sharp() {
+    if old_marks {
+        for (edges, seam) in [(m.seam_edges(), true), (m.sharp_edges(), false)] {
+            for e in edges {
+                let (a, b) = m.edge_vertices(e);
+                let new = |v: VertId| VertId(first[vmap[v.index()] as usize]);
+                let Some(h) = out.find_halfedge(new(a), new(b)) else {
+                    continue;
+                };
+                if seam {
+                    out.set_seam(h.edge(), true);
+                } else {
+                    out.set_sharp(h.edge(), true);
+                }
+            }
+        }
+    } else if m.has_seams() || m.has_sharp() {
         super::merge::carry_edge_flags(m, &vmap, &report.vertex_origin, &mut out);
     }
     let mut faces = vec![NONE; m.f_he.len()];
