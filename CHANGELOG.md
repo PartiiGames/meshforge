@@ -88,6 +88,11 @@ For game code written against rc.1, the short upgrade guide is
   memory without serde's buffered copy: the same values, refusals and error
   texts as `Deserialize`, which stays as it was. Only numbers differ, and only
   if another crate turns on serde_json's `arbitrary_precision` (see its docs).
+- Rust, further new parts that a `match` or literal which names everything
+  needs: `Command` has a variant for every command above, `ModifierKind` also
+  `Remesh`, `Decimate` and `Skin`; `QueryOutput` and `ObjectPose` have
+  `constraints`, `CommandResult` `constraints` and `curve`, `WeightsInfo`
+  `unmatched`, `SceneRow` and `ObjectSummary` `splines`.
 
 ### Changed
 
@@ -151,7 +156,9 @@ For game code written against rc.1, the short upgrade guide is
   when they find it: the result depended on the machine. The releases since
   0.5.0 were made without it.
 - The wasm files no longer hold paths of the machine that built them: panic
-  messages name a dependency's file as `/cargo/registry/...`.
+  messages name a dependency's file as `/cargo/registry/...`. The same holds
+  for the programs in the release archives; `scripts/release-binaries.sh` drops
+  an archive that holds such a path and fails.
 - `meshforge make` paints the textures of a ready-made kind, a car or a
   `preset` of `generate_texture` once for a model, its far version and the
   fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).
@@ -176,7 +183,8 @@ For game code written against rc.1, the short upgrade guide is
   brass inlays and straps down its handle too, the `rock` is bedded stone,
   broken off in ledges, and the `lantern` is dark iron with a brass ring.
   Sizes and tags are as they were, and so are the fields, but that `axe` and
-  `rock` now take `far` like most kinds. Materials: the sword has `brass`
+  `rock` now take `far` like most kinds. Materials: the handrails of the `staircase` and
+  the `bridge` are `wood` instead of `wood_dark`, the sword has `brass`
   for `metal`, the axe `steel` and `brass`, the rock `rock` for `stone`, the
   lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
   keep the props they had, to the bit. Both looks together add 0.08 MB to the

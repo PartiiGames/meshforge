@@ -1,4 +1,4 @@
-# Sourced (bash) by the scripts that build a wasm file which ships.
+# Sourced (bash) by the scripts that build a wasm file or a program that ships.
 #
 # Panic messages name the source file. For a dependency that is its place in the
 # cargo folder, with the home directory of whoever builds it: written as /cargo

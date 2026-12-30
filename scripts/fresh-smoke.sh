@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Fresh-machine smoke: install the CLI from the packaged crates, then run the
-# README quickstart (and the AGENTS.md / SKILL.md examples, the README's Rust
-# snippet and the hero scene) verbatim in empty directories.
+# README quickstart (and the AGENTS.md example, the worked chair of docs/cli.md,
+# the README's Rust snippet and the hero scene) verbatim in empty directories.
 #
 #   scripts/fresh-smoke.sh                 # cargo side
 #   NPM_TGZ=dist/npm/meshforge-0.2.0.tgz scripts/fresh-smoke.sh   # also the npx quickstart
 #
 # Run it on a clean farm job (no --cache). Exits non-zero on the first failure.
 set -euo pipefail
+# A failing command ends a $(...) too: without this a failing line of the
+# README block below would pass.
+shopt -s inherit_errexit
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
 W=$(mktemp -d)
@@ -45,16 +48,27 @@ run_block() {
   echo "$dir"
 }
 
-# Runs the first ```sh block after a heading.
-run_section() {
-  local file=$1 heading=$2 dir
-  dir=$(mktemp -d)
-  awk -v h="$heading" '
+# The first ```LANG block after a heading.
+first_block() { # <file> <heading> <lang>
+  awk -v h="$2" -v l="$3" '
     index($0, h) == 1 {found = 1; next}
-    found && /^```sh/ {on = 1; next}
+    found && $0 == "```" l {on = 1; next}
     on && /^```/ {exit}
-    on {print}' "$file" > "$dir/block.sh"
+    on {print}' "$1"
+}
+
+# Runs the first ```sh block after a heading; with a name, the first ```json
+# block after it is that file.
+run_section() {
+  local file=$1 heading=$2 input=${3:-} dir
+  dir=$(mktemp -d)
+  first_block "$file" "$heading" sh > "$dir/block.sh"
   [ -s "$dir/block.sh" ] || { echo "no sh block after '$heading' in $file"; exit 1; }
+  if [ -n "$input" ]; then
+    grep -qF "\`$input\`:" "$file" || { echo "$file does not name $input"; exit 1; }
+    first_block "$file" "$heading" json > "$dir/$input"
+    [ -s "$dir/$input" ] || { echo "no json block after '$heading' in $file"; exit 1; }
+  fi
   echo "--- $file '$heading' (in $dir):"
   cat "$dir/block.sh"
   (cd "$dir" && grep -v '^meshforge --version || cargo install' block.sh | bash -euo pipefail -x)
@@ -65,19 +79,12 @@ d=$(run_block README.md quickstart | tail -1)
 test -s "$d/crate.glb" && test -s "$d/crate.png"
 meshforge validate "$d/crate.glb" --text
 
-# 3. AGENTS.md and SKILL.md examples, verbatim.
+# 3. The AGENTS.md example, verbatim.
 run_section AGENTS.md '## A complete example (shell)'
 # SKILL.md has no shell example; its JSON examples are checked by the CLI tests (skill_md_common_ops_are_valid_commands).
 
 # 4. The CLI guide's worked chair (docs/cli.md), verbatim.
-d=$(mktemp -d)
-awk '/^`legs.json`:/ {f = 1; next} f && /^```json/ {on = 1; next} on && /^```/ {exit} on {print}' docs/cli.md > "$d/legs.json"
-(cd "$d" && meshforge apply --session chair.mfs -e '[
-  {"op":"create_primitive","kind":"cube","name":"chair"},
-  {"op":"transform","object":"chair","target":"object","scale":[1,0.15,1]}
-]' > /dev/null && meshforge apply legs.json --session chair.mfs > /dev/null \
-  && meshforge preview chair.mfs -o chair.png --wireframe && meshforge apply --session chair.mfs -o chair.glb > /dev/null \
-  && meshforge validate chair.glb --text)
+run_section docs/cli.md '## Worked example: a chair from a cube' chair.json
 
 # 5. The hero image: docs/img/hero.json through the packaged CLI.
 mkdir -p "$REPO/dist/smoke"

@@ -17,7 +17,7 @@
 # wasm-bindgen CLI (see scripts/build-wasm.sh), node >= 20 and npm.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/wasm-env.sh
+. scripts/release-env.sh
 
 VER=${1:-}
 if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(rc|pre|alpha|beta)\.[0-9]+)?$ ]]; then

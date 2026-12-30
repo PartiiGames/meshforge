@@ -115,7 +115,7 @@ panic=abort; the weights builds use copies of it, `release-wasm-weights` and
 `release-wasm-lod`, so the caches stay apart; these two link the cdylib only,
 which enables fat LTO, the others the rlib too), runs `wasm-bindgen --target
 web`. The files are used as they come out of it; no optimiser runs after it.
-The script sets the compiler's flags itself (`scripts/wasm-env.sh`), and cargo
+The script sets the compiler's flags itself (`scripts/release-env.sh`), and cargo
 takes them from one place only: `rustflags` in a cargo config file do not apply
 to these builds, those in `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` do.
 
