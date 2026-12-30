@@ -673,3 +673,42 @@ fn place_positions_hash_is_pinned() {
 }
 
 const PLACE_POS_FNV: &str = "52d7436a09536c12";
+
+/// Failures are listed in full up to 100, then the first 100 in the same
+/// order, with their number beside them.
+#[test]
+fn a_long_list_of_failures_is_cut() {
+    for (cubes, floating) in [(14usize, 0usize), (15, 0), (14, 9), (14, 10), (2, 120)] {
+        let mut s = Session::new();
+        for i in 0..cubes {
+            ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":format!("c{i}"),"center":[0.01 * i as f64, 0.5 + 0.02 * i as f64, 0.03 * i as f64]}));
+        }
+        for i in 0..floating {
+            ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":format!("f{i}"),"center":[3.0 * (i + 1) as f64, 5, 0]}));
+        }
+        let pairs = cubes * (cubes - 1) / 2;
+        let e = err(&mut s, json!({"op":"check_contacts","require":{"floating":0,"intersecting":0}}));
+        let total = floating + pairs;
+        let list = e["failures"].as_array().unwrap();
+        assert_eq!(list.len(), total.min(100), "{cubes} {floating}");
+        let mut want: Vec<(String, String)> = (0..floating).map(|i| (format!("f{i}"), "floating".into())).collect();
+        for i in 0..cubes {
+            for j in i + 1..cubes {
+                want.push((format!("c{i} intersects c{j} "), "intersecting".into()));
+            }
+        }
+        for (f, (name, problem)) in list.iter().zip(&want) {
+            assert_eq!(f["problem"], *problem);
+            assert!(f["detail"].as_str().unwrap().starts_with(name.as_str()), "{f}: {name}");
+        }
+        let hint = e["hint"].as_str().unwrap();
+        let message = e["message"].as_str().unwrap();
+        assert!(message.ends_with(&format!("; and {} more", total - 8)), "{message}");
+        if total <= 100 {
+            assert!(e.get("failures_total").is_none() && hint.starts_with("run each failure's fix"), "{e}");
+        } else {
+            assert_eq!(e["failures_total"], total);
+            assert!(hint.starts_with(&format!("failures lists only the first 100 of {total}; run")), "{hint}");
+        }
+    }
+}

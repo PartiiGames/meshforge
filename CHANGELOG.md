@@ -62,6 +62,14 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- **`check_contacts` lists at most 100 failures.** With `require`, a scene
+  of many objects in each other got a reply that grew with the square of their
+  number (71 MB for 1,000). `failures` now holds the first 100 in the same
+  order; if there are more, `failures_total` says how many and the hint says
+  that the list is cut. Up to 100, the reply is what it was. The same holds for
+  its warnings about open objects and for `weak`, and the memory it needs grows
+  with the objects, not with their pairs. Rust: `CommandError::CheckFailed` has
+  the new field `failures_total`.
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
   cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
   with their own proportions; all three have a new coat with clean borders.

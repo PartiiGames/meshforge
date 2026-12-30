@@ -82,6 +82,8 @@ declare module "meshforge" {
     format?: string;
     /** check_failed: one entry per failing object; detail says what to do, fix is a ready command (or batch) to run. On: check_failed. */
     failures?: { object: string; problem: "floating" | "intersecting"; detail: string; fix?: Command | Command[] }[];
+    /** check_failed: how many failures there are, when `failures` holds only the first 100. On: check_failed. */
+    failures_total?: number;
     /** The collider whose pose the backend refused. On: pose_refused. */
     collider?: number;
     /** Other colliders refused for the same step(), in call order (MeshforgeError.others has their errors). On: pose_refused. */

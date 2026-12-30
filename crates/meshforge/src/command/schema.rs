@@ -3556,8 +3556,8 @@ errors! {
         "this meshforge build was compiled without the cargo feature the op needs (see unavailable_ops); nothing changed";
     OpFailed { op: String::new(), reason: String::new() } =>
         "the kernel refused the edit; reason says why";
-    CheckFailed { op: String::new(), reason: String::new(), failures: Vec::new(), hint: String::new() } =>
-        "a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch)";
+    CheckFailed { op: String::new(), reason: String::new(), failures: Vec::new(), failures_total: Some(0), hint: String::new() } =>
+        "a check command's require was not met (check_contacts: floating or intersecting objects); nothing changed; failures lists each object with detail (what to do) and fix (a ready command or batch), at most 100; failures_total, when present, is how many there are";
     Import { format: String::new(), reason: String::new() } =>
         "decoding an imported file failed";
     Export { reason: String::new() } =>
