@@ -3,7 +3,7 @@
 
 use super::super::fill_loops::plane_basis;
 use super::super::util::collect;
-use super::cells::Cut;
+use super::cells::{Cut, Tip};
 use super::cross::{crossings, triangles, Edge, P};
 use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vsub, At, Bit, Fan, Run, N, V};
 use super::index::{Cells, Segments};
@@ -39,6 +39,10 @@ impl View {
     }
     fn p(&self, x: Point3) -> P2 {
         self.p64(x.map(|x| x as f64))
+    }
+    /// The direction `d` of the view plane.
+    fn dir(&self, d: P2) -> V {
+        std::array::from_fn(|k| d[0] * self.u[k] + d[1] * self.v[k])
     }
     /// Turned towards the viewer.
     fn front(&self, newell: Vec3) -> bool {
@@ -613,7 +617,7 @@ fn face_bits(
         .map(|&v| view.p(mesh.pos[v as usize]))
         .collect();
     let mut bits: Vec<Bit> = Vec::new();
-    let mut tips: Vec<V> = Vec::new();
+    let mut tips: Vec<Tip> = Vec::new();
     let is_tip = |id: u32| line.tips.is_some_and(|t| t.contains(&id));
     // Per bit how far along the segment it starts and ends.
     let mut own: Vec<([f64; 2], Bit)> = Vec::new();
@@ -624,6 +628,12 @@ fn face_bits(
         let d = sub2(q1, q0);
         let len = len2(d);
         let d = d.map(|x| x / len);
+        // (`s`: 1 for the end of what is before it, -1 of what is after it.)
+        let tip = |p: V, s: f64| Tip {
+            p,
+            on: view.dir(d.map(|x| s * x)),
+            up: view.w.map(|x| x as f64),
+        };
         work.add(16 * flat.len() as u64, 0).then_some(())?;
         // (An end of the line just on an edge, or on a face seen edge-on, would
         // reach it or not by rounding: it does, up to half the threshold.)
@@ -727,16 +737,16 @@ fn face_bits(
                 };
                 own.push((r, Bit { tri, a, b, run }));
                 if is_tip(id0) && r[0] <= 2.0 * thr {
-                    tips.push(fan.point(mesh, t, a));
+                    tips.push(tip(fan.point(mesh, t, a), -1.0));
                 }
                 if is_tip(id1) && r[1] >= len - 2.0 * thr {
-                    tips.push(fan.point(mesh, t, b));
+                    tips.push(tip(fan.point(mesh, t, b), 1.0));
                 }
             }
         }
         // (What a closed line has hidden goes once it is joined.)
         if let Some(h) = hidden.filter(|_| !line.closed) {
-            visible(mesh, &fan, h, &mut own, &mut tips);
+            visible(mesh, &fan, h, &mut own, &mut tips, tip);
         }
         work.add(0, own.len() as u64).then_some(())?;
         bits.extend(own.iter().map(|x| x.1));
@@ -794,7 +804,8 @@ fn visible(
     fan: &Fan,
     hidden: &Hidden,
     own: &mut Vec<([f64; 2], Bit)>,
-    tips: &mut Vec<V>,
+    tips: &mut Vec<Tip>,
+    tip: impl Fn(V, f64) -> Tip,
 ) {
     own.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])));
     let mut keep = Vec::with_capacity(own.len());
@@ -833,8 +844,9 @@ fn visible(
         if run.iter().filter(at).any(see) {
             keep.extend_from_slice(run);
         } else {
-            let ends = run.iter().flat_map(|(_, x)| [(x.tri, x.a), (x.tri, x.b)]);
-            tips.extend(ends.map(|(k, x)| fan.point(mesh, k as usize, x)));
+            // (What is before it ends where it begins.)
+            let ends = (run.iter()).flat_map(|(_, x)| [(x.tri, x.a, 1.0), (x.tri, x.b, -1.0)]);
+            tips.extend(ends.map(|(k, x, s)| tip(fan.point(mesh, k as usize, x), s)));
         }
     }
     *own = keep;

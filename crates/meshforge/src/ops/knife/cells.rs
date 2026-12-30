@@ -28,7 +28,16 @@ pub(super) struct Cut {
     pub(super) fan: Fan,
     pub(super) bits: Vec<Bit>,
     /// Where an open line begins and ends in it, as far as it does.
-    pub(super) tips: Vec<V>,
+    pub(super) tips: Vec<Tip>,
+}
+
+/// An end of an open line.
+#[derive(Clone, Copy)]
+pub(super) struct Tip {
+    pub(super) p: V,
+    /// The way on from there, in the plane through the line along `up`.
+    pub(super) on: V,
+    pub(super) up: V,
 }
 
 /// Where a line may stop (but for its own two ends, if it has them).
@@ -788,8 +797,15 @@ fn place(mesh: &Mesh, s: &Split) -> Point3 {
     vlerp(a, b, s.t as f64 / N as f64).map(|x| x as f32)
 }
 
-/// Carries each end of the line inside the face straight on to its outline. An
-/// end on another piece (a line back at its first point) is not loose.
+/// Carries each end of the line inside the face straight on to its outline, the
+/// way it was drawn. An end on another piece (a line back at its first point)
+/// is not loose.
+///
+/// The end may have several names, a rounding step or a snapping distance
+/// apart, and one piece may be there twice: along a diagonal both triangles
+/// have it. So pieces with both ends at the end's place count for nothing, and
+/// neither does the piece itself, again. Nor does the last piece say which way
+/// the line goes: it can be as short as the snapping distance.
 fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), KnifeError> {
     let fan = &c.fan;
     // (One on a diagonal, as the middle of a square is, is inside, too.)
@@ -798,66 +814,72 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
         At::Wire { w, t } if !fan.is_edge(w) => Some((u32::MAX - w, t as u32)),
         _ => None,
     };
-    let mut uses: Vec<(u32, u32)> = (c.bits.iter())
-        .flat_map(|b| [key(b.tri, b.a), key(b.tri, b.b)])
-        .flatten()
-        .collect();
-    uses.sort_unstable();
+    let point = |k: u32, x: At| fan.point(mesh, k as usize, x);
+    let normal = |k: u32| {
+        let [a, b, c] = fan.tris[k as usize].map(|c| fan.corner(mesh, c));
+        unit(vcross(vsub(b, a), vsub(c, a)))
+    };
+    let mut done = Vec::new();
     let mut add = Vec::new();
-    for (i, b) in c.bits.iter().enumerate() {
+    for b in c.bits.iter().filter(|b| b.run.ran) {
         for (x, y) in [(b.a, b.b), (b.b, b.a)] {
-            let Some(id) = key(b.tri, x) else { continue };
-            let first = uses.partition_point(|u| *u < id);
-            if uses.get(first + 1) == Some(&id) {
+            let Some(id) = key(b.tri, x).filter(|id| !done.contains(id)) else {
                 continue;
-            }
-            let k = b.tri as usize;
-            // The triangle it goes on in.
-            let next = match x {
-                At::Wire { w, .. } => {
-                    let two = fan.at[w as usize];
-                    two[usize::from(two[0] == b.tri)] as usize
-                }
-                _ => k,
             };
-            let (p, from) = (fan.point(mesh, k, x), fan.point(mesh, k, y));
+            let p = point(b.tri, x);
             work.step(c.tips.len())?;
             // (Any other point of the line may have one name in one triangle
             // and another in the next: it ends in neither.)
-            if !c.tips.iter().any(|&t| vlen(vsub(t, p)) <= 2.0 * thr) {
+            let tip = (c.tips.iter())
+                .map(|t| (vlen(vsub(t.p, p)), t))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|t| t.0 <= 2.0 * thr);
+            let here = |k: u32, x: At| vlen(vsub(point(k, x), p)) <= thr;
+            let Some((_, tip)) = tip.filter(|_| !here(b.tri, y)) else {
                 continue;
-            }
+            };
+            let two = match x {
+                At::Wire { w, .. } => fan.at[w as usize],
+                _ => [b.tri; 2],
+            };
             work.step(8 * c.bits.len())?;
-            if c.bits.iter().enumerate().any(|(j, o)| {
-                let ends = [o.a, o.b];
+            if c.bits.iter().any(|o| {
+                let same = [(o.a, o.b), (o.b, o.a)].contains(&(x, y));
                 let near = || {
-                    let [a, b] = ends.map(|x| fan.point(mesh, o.tri as usize, x));
+                    let [a, b] = [o.a, o.b].map(|x| point(o.tri, x));
                     vnear(a, b, p).1 <= thr
                 };
-                j != i && [k, next].contains(&(o.tri as usize)) && near()
+                let on = o.run.ran && two.contains(&o.tri) && !same;
+                on && near() && !(here(o.tri, o.a) && here(o.tri, o.b))
             }) {
                 continue;
             }
-            let normal = |k: usize| {
-                let [a, b, c] = fan.tris[k].map(|c| fan.corner(mesh, c));
-                unit(vcross(vsub(b, a), vsub(c, a)))
+            done.push(id);
+            let plane = vcross(tip.on, tip.up);
+            let step = |k: u32, x: At| {
+                let d = vcross(normal(k), plane);
+                let d = d.map(|v| if vdot(d, tip.on) < 0.0 { -v } else { v });
+                // (One along the outline is stepped over: which way it faces
+                // means nothing.)
+                match fan.narrow(mesh, k as usize, thr) {
+                    true => fan.beside(mesh, k as usize, x, point(k, x)),
+                    false => fan.onward(mesh, k as usize, x, d, thr),
+                }
             };
-            let mut dir = vsub(p, from);
-            let plane = vcross(dir, normal(k));
-            if next != k {
-                let d = vcross(normal(next), plane);
-                dir = if vlen(d) > 0.0 { d } else { dir };
+            // Of the triangles here it goes on in the one with most ahead.
+            let ahead = |k: u32| {
+                let to = step(k, x).map(|to| vdot(vsub(point(k, to), p), tip.on));
+                to.unwrap_or(0.0)
+            };
+            let mut k = two[usize::from(ahead(two[1]) > ahead(two[0]))];
+            if ahead(k) <= 0.0 {
+                continue;
             }
-            let (mut k, mut at) = (next, x);
+            let mut at = x;
             for _ in 0..fan.tris.len() + 4 {
-                let back = dir.map(|x| -x);
-                let Some(to) = (fan.onward(mesh, k, at, dir, thr))
-                    .or_else(|| fan.onward(mesh, k, at, back, thr).filter(|_| at != x))
-                else {
-                    break;
-                };
+                let Some(to) = step(k, at) else { break };
                 add.push(Bit {
-                    tri: k as u32,
+                    tri: k,
                     a: at,
                     b: to,
                     run: Run::ODD,
@@ -867,9 +889,7 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
                     break;
                 }
                 let two = fan.at[w as usize];
-                k = two[usize::from(two[0] == k as u32)] as usize;
-                let d = vcross(normal(k), plane);
-                dir = if vlen(d) > 0.0 { d } else { dir };
+                k = two[usize::from(two[0] == k)];
                 at = to;
             }
         }

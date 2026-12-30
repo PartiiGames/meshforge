@@ -1,13 +1,14 @@
 //! Lines over the surface: from point to point, triangle by triangle.
 
-use super::cells::Cut;
-use super::fan::{unit, vcross, vdot, vlen, vnear, vsub, At, Bit, Fan, Run, N, V};
+use super::cells::{Cut, Tip};
+use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vnear, vsub, At, Bit, Fan, Run, N, V};
 use super::{KnifeError, Work, MAX_KNIFE_PIECES};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
 use crate::math::Point3;
 use crate::mesh::{Mesh, NONE};
 use crate::weights::bvh::{closest_on_tri_f64, Bvh};
+use std::cmp::Ordering;
 
 /// A point on the surface, the same from all triangles it is on.
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +93,65 @@ impl Walker<'_> {
             At::In { key, x, y }
         });
         self.spot(f, tri, at)
+    }
+
+    /// `s`, the place of `p`, as the vertex it is within the threshold of, or
+    /// else the edge: the triangle `p` was found in may have only a diagonal
+    /// there, one along the outline or by a corner of it, and a line that ends
+    /// on that is loose.
+    fn outermost(&mut self, s: Spot, p: V, work: &mut Work) -> Result<Spot, KnifeError> {
+        if matches!(s, Spot::Vert(_)) {
+            return Ok(s);
+        }
+        let names = self.names(s, work)?;
+        let at = |s: Spot| match s {
+            Spot::Vert(v) => Some((0, pos64(self.mesh, v))),
+            Spot::Edge { e, t } => {
+                let [a, b] =
+                    [0, 1].map(|k| pos64(self.mesh, self.mesh.he[2 * e as usize + k].from));
+                Some((1, vlerp(a, b, t as f64 / N as f64)))
+            }
+            _ => None,
+        };
+        // (An edge it was found on is as good as another.)
+        let least = usize::from(!matches!(s, Spot::Edge { .. }));
+        let all = names.spots.iter().filter_map(|x| {
+            let (kind, q) = at(x.0).filter(|x| x.0 <= least)?;
+            Some((kind, vlen(vsub(q, p)), q, x.0)).filter(|x| x.1 <= self.thr)
+        });
+        let best = all.reduce(|x, y| {
+            let off = x.1.total_cmp(&y.1).then_with(|| {
+                let first = before(x.2, y.2, 0.0);
+                first.map_or(Ordering::Equal, |x| {
+                    if x {
+                        Ordering::Less
+                    } else {
+                        Ordering::Greater
+                    }
+                })
+            });
+            match x.0.cmp(&y.0).then(off) {
+                Ordering::Greater => y,
+                _ => x,
+            }
+        });
+        Ok(best.map_or(s, |x| x.3))
+    }
+
+    /// The end of a way that has these points, from there on.
+    fn tip(&self, mut way: impl Iterator<Item = (u32, u32, At)>) -> Option<Tip> {
+        let first = way.next()?;
+        let p = self.place(first);
+        let mut on = [0.0; 3];
+        // (The last piece may be as short as the threshold.)
+        for x in way {
+            on = vsub(p, self.place(x));
+            if vlen(on) > 8.0 * self.thr {
+                break;
+            }
+        }
+        let (on, up) = (unit(on), self.facing(first.0));
+        Some(Tip { p, on, up })
     }
 
     /// The triangles at a point, and what it is in each.
@@ -318,10 +378,19 @@ impl Walker<'_> {
             n = vsub(a, b);
             plane = vcross(dir, n);
         }
-        if vlen(plane) <= 1e-6 {
+        // (Straight through from one side to the other: every way round is as
+        // good, and which plane is left is rounding.)
+        if vlen(plane) <= 1e-5 {
             return Ok((false, either));
         }
         let mut plane = unit(plane);
+        // A face both are on is crossed straight, also one that faces away from
+        // the plane's side: if one triangle has both the way does so anyway.
+        let has = |names: &Names, f: u32| names.tris.iter().any(|x| x.0 .0 == f);
+        let mut both: Vec<u32> = (here.tris.iter().map(|x| x.0 .0))
+            .filter(|&f| has(&goal, f))
+            .collect();
+        both.dedup();
         let goals: FxHashMap<(u32, u32), usize> = (goal.tris.iter().enumerate())
             .map(|(i, x)| ((x.0 .0, x.0 .1), i))
             .collect();
@@ -363,31 +432,45 @@ impl Walker<'_> {
             }
             let from = self.place(here.tris[0].0);
             let mut best: Option<(f64, V, usize, At)> = None;
-            for (i, &((f, tri, a), _)) in here.tris.iter().enumerate() {
-                let (fan, k) = (&self.fans[&f], tri as usize);
-                if fan.narrow(self.mesh, k, self.thr) {
-                    continue;
-                }
-                let on = unit(vcross(self.normal(f, tri), plane));
-                let end = fan.onward(self.mesh, k, a, on, self.thr);
-                let long = |b: &At| {
-                    let [a, b] = [a, *b].map(|x| fan.point(self.mesh, k, x));
-                    vlen(vsub(b, a)) > self.thr
-                };
-                // (A shorter step leads to a name of the same point.)
-                let Some(end) = end.filter(long) else {
-                    continue;
-                };
-                let good = vdot(on, heading);
-                let better = |b: &(f64, V, usize, At)| match good - b.0 {
-                    d if d.abs() > 1e-6 => d > 0.0,
-                    _ => {
-                        let (g, k, _) = here.tris[b.2].0;
-                        self.rather((f, tri, end), (g, k, b.3), from, plane)
+            // (Triangles no wider than the threshold only if no other leads on,
+            // by how their face lies.)
+            for slim in [false, true] {
+                for (i, &((f, tri, a), _)) in here.tris.iter().enumerate() {
+                    let (fan, k) = (&self.fans[&f], tri as usize);
+                    if fan.narrow(self.mesh, k, self.thr) != slim {
+                        continue;
                     }
-                };
-                if best.as_ref().is_none_or(better) {
-                    best = Some((good, on, i, end));
+                    let normal = match slim {
+                        true => self.facing(f),
+                        false => self.normal(f, tri),
+                    };
+                    let mut on = unit(vcross(normal, plane));
+                    if vdot(on, heading) < -0.999 && both.contains(&f) {
+                        on = on.map(|x| -x);
+                    }
+                    let end = fan.onward(self.mesh, k, a, on, self.thr);
+                    let long = |b: &At| {
+                        let [a, b] = [a, *b].map(|x| fan.point(self.mesh, k, x));
+                        vlen(vsub(b, a)) > self.thr
+                    };
+                    // (A shorter step leads to a name of the same point.)
+                    let Some(end) = end.filter(long) else {
+                        continue;
+                    };
+                    let good = vdot(on, heading);
+                    let better = |b: &(f64, V, usize, At)| match good - b.0 {
+                        d if d.abs() > 1e-6 => d > 0.0,
+                        _ => {
+                            let (g, k, _) = here.tris[b.2].0;
+                            self.rather((f, tri, end), (g, k, b.3), from, plane)
+                        }
+                    };
+                    if (!slim || good > 0.0) && best.as_ref().is_none_or(better) {
+                        best = Some((good, on, i, end));
+                    }
+                }
+                if best.is_some() {
+                    break;
                 }
             }
             let Some((_, on, i, b)) = best else {
@@ -550,9 +633,17 @@ fn nearest(
         all.push((vlen(vsub(on, q)), on, n, t));
     });
     work.step(4 * all.len())?;
-    let least = all.iter().fold(f64::INFINITY, |m, x| m.min(x.0));
+    let least = (all.iter())
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or((0.0, [0.0; 3]), |x| (x.0, x.1));
     let size = (q.iter().chain(&hit.point.map(|x| x as f64))).fold(0.0f64, |m, x| m.max(x.abs()));
-    all.retain(|x| x.0 <= least + 64.0 * f64::EPSILON * size);
+    // (Front and back at one place are as near but for the rounding of their
+    // corners; elsewhere a surface may be as near by chance alone.)
+    let step = f32::EPSILON as f64 * size;
+    all.retain(|x| {
+        let more = x.0 - least.0;
+        more <= 64.0 * f64::EPSILON * size || more <= step && vlen(vsub(x.1, least.1)) <= step
+    });
     all.sort_unstable_by_key(|x| x.3);
     let best = all.into_iter().reduce(|x, y| {
         let first = before(y.1, x.1, thr).or(before(y.2, x.2, 1e-6));
@@ -599,7 +690,8 @@ pub(super) fn cuts(
         let first = (t.saturating_sub(n)..=t).find(|&k| face(k) == f);
         let tri = (t - first.expect("itself")) as u32;
         walker.fan(f, &mut work)?;
-        spots.push((i, p, walker.locate(f, tri, p, i as u32)));
+        let spot = walker.locate(f, tri, p, i as u32);
+        spots.push((i, p, walker.outermost(spot, p, &mut work)?));
     }
     drop(bvh);
     while closed && spots.len() > 1 && vlen(vsub(spots[0].1, spots[spots.len() - 1].1)) <= thr {
@@ -608,10 +700,6 @@ pub(super) fn cuts(
     let mut bits: Vec<(u32, Bit)> = Vec::new();
     let mut either = 0;
     let n = spots.len();
-    let tips = match closed {
-        true => Vec::new(),
-        false => vec![spots[0].1, spots[n - 1].1],
-    };
     for i in 0..if closed && n > 1 { n } else { n - 1 } {
         let (p, q) = (&spots[i], &spots[(i + 1) % n]);
         if p.2 != q.2 {
@@ -627,6 +715,16 @@ pub(super) fn cuts(
     while closed && bits.len() > 1 && walker.there_and_back(&bits[bits.len() - 1], &bits[0]) {
         bits.pop();
         bits.remove(0);
+    }
+    let ends = |(f, x): &(u32, Bit)| [(*f, x.tri, x.a), (*f, x.tri, x.b)];
+    let back = |x: &(u32, Bit)| {
+        let [a, b] = ends(x);
+        [b, a]
+    };
+    let mut tips = Vec::new();
+    if !closed {
+        tips.extend(walker.tip(bits.iter().flat_map(ends)));
+        tips.extend(walker.tip(bits.iter().rev().flat_map(back)));
     }
     let mut fans = walker.fans;
     bits.sort_by_key(|x| x.0);
