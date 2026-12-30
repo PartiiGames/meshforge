@@ -8,7 +8,7 @@ use crate::mesh::Mesh;
 /// `d[dst] = sum w_i d[src_i]` (weights summing to 1), each component kept
 /// within the sources' range; integer layers take the value of the source
 /// with the largest weight.
-fn blend_into(d: &mut AttrData, src: &[u32], wts: &[f64], dst: usize) {
+pub(super) fn blend_into(d: &mut AttrData, src: &[u32], wts: &[f64], dst: usize) {
     macro_rules! vecs {
         ($v:ident, $n:literal) => {{
             let mut out = [0.0f32; $n];

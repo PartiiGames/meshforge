@@ -428,7 +428,8 @@ fn split_general(
     Step::Failed
 }
 
-fn point_in_polygon(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
+/// Even-odd inside test (points on the outline: either way).
+pub(super) fn point_in_polygon(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
     let mut c = false;
     let n = poly.len();
     for i in 0..n {

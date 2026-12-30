@@ -9,6 +9,7 @@
 //! | [`bevel_edges`], [`bevel_vertices`] | rebuilds; original faces and untouched vertices keep their ids |
 //! | [`bisect`] | in place; existing handles stay valid (cleared faces become tombstones) |
 //! | [`bridge_loops`], [`bridge_chains`], [`bridge_faces`] | in place; the band's faces (and cut rings) are appended; `bridge_faces` tombstones the two regions |
+//! | [`knife_surface`], [`knife_project`], [`knife_project_mesh`] | in place; existing handles stay valid |
 //! | [`extrude_faces`] | in place; existing handles stay valid |
 //! | [`subdivide_catmull_clark`] | replaces the mesh (result maps faces/vertices back) |
 //! | [`mirror`] | in place; mirrored elements are appended |
@@ -94,6 +95,14 @@ pub mod garment;
 pub mod hull;
 mod inset;
 mod join;
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+mod knife;
 pub mod loft;
 mod loop_cut;
 mod merge;
@@ -168,6 +177,18 @@ pub use fill::{fill_fan, fill_holes, grid_fill, FillError, FillResult, MAX_TRIAN
 pub use hull::{convex_hull, convex_hull_mesh_vertices, HullError, HullResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
+#[cfg(any(
+    feature = "cloth",
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+pub use knife::{
+    knife_project, knife_project_mesh, knife_surface, predict_knife_faces,
+    predict_knife_surface_faces, KnifeEnds, KnifeError, KnifeOptions, KnifeProjectOptions,
+    KnifeResult, MAX_KNIFE_CROSSINGS, MAX_KNIFE_PIECES, MAX_KNIFE_POINTS,
+};
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};
 #[cfg(feature = "command")]
 pub(crate) use loop_cut::edge_ring;
