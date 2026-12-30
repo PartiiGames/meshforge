@@ -1252,16 +1252,153 @@ const STOPPED: [(&str, &str); 14] = [
 #[test]
 fn inputs_the_fuzzer_stopped_at() {
     for (name, hex) in STOPPED {
-        let data: Vec<u8> = (0..hex.len() / 2)
-            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
-            .collect();
-        let seen = check::run(&data);
+        let seen = check::run(&unhex(hex));
         // (c4fa2cfe is refused now: its cutter is narrower than the snapping
         // distance at 30,000 from the origin.)
         assert!(seen.cuts + seen.refused > 0, "{name}: {seen:?}");
         assert!(seen.lost.is_empty(), "{name}: {seen:?}");
         assert_eq!(seen.cuts == 0, name == "c4fa2cfe", "{name}: {seen:?}");
     }
+}
+
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// What a caught panic said.
+fn said(e: Box<dyn std::any::Any + Send>) -> String {
+    match e.downcast_ref::<String>() {
+        Some(x) => x.clone(),
+        None => e.downcast_ref::<&str>().unwrap_or(&"?").to_string(),
+    }
+}
+
+/// Cuts at which an earlier knife failed a check, each found at random.
+#[test]
+fn cuts_that_failed_before() {
+    let all = include_str!("../../../../../testdata/knife/cuts.txt");
+    let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
+    assert!(all.len() >= 232);
+    let mut bad = 0;
+    for hex in &all {
+        let why = match std::panic::catch_unwind(|| check::run(&unhex(hex))) {
+            Ok(x) => x.lost.first().cloned(),
+            Err(e) => Some(said(e)),
+        };
+        if let Some(why) = why {
+            bad += 1;
+            let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
+            println!("BAD {hex}\n    {}", &why[end..]);
+        }
+    }
+    assert!(bad == 0, "{bad} of {} fail", all.len());
+}
+
+/// So many cuts of each kind by itself, on other inputs than the tests
+/// above: `KNIFE_CUTS` of each, `KNIFE_SEED`.
+#[test]
+fn every_kind_of_cut_by_itself() {
+    let var = |k: &str, or: usize| std::env::var(k).map_or(or, |x| x.parse().unwrap());
+    let (cuts, seed) = (var("KNIFE_CUTS", 500), var("KNIFE_SEED", 11));
+    let bad: Vec<String> = std::thread::scope(|s| {
+        let all = check::Kind::ALL.map(|only| {
+            s.spawn(move || {
+                let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
+                let mut round = 0;
+                // (A failure counts as a cut, so that this ends.)
+                while sum.cuts + bad.len() < cuts {
+                    round += 1;
+                    let data = random_bytes(((seed as u64) << 40) + round);
+                    let run = || check::run_only(&data, Some(only), &mut |_, _, _| {});
+                    let why = match std::panic::catch_unwind(run) {
+                        Ok(x) => {
+                            sum.add(&x);
+                            x.lost.first().cloned()
+                        }
+                        Err(e) => Some(said(e)),
+                    };
+                    if let Some(why) = why {
+                        let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
+                        bad.push((hex, why));
+                    }
+                }
+                bad.sort_by_key(|x| x.0.len());
+                let mut out = format!("KIND {only:?}: {} cuts, {} failures\n", sum.cuts, bad.len());
+                sum.lost.clear();
+                out += &format!("  {sum:?}\n");
+                for (hex, why) in bad.iter().take(25) {
+                    let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
+                    out += &format!("BAD {only:?}:{hex}\n    {}\n", &why[end..]);
+                }
+                print!("{out}");
+                (!bad.is_empty()).then(|| format!("{only:?}: {} failures", bad.len()))
+            })
+        });
+        all.into_iter().filter_map(|x| x.join().unwrap()).collect()
+    });
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// The one swap of a part's side on a closed shape that the check once
+/// missed: each part of each of its cuts in turn.
+#[test]
+fn a_swapped_side_on_a_closed_shape_is_found() {
+    let data = unhex(
+        "00a6fb7ddadad47c4c4c4c989bb1b1e7e7e7e7e7e786f0444444aaaae4e4e4412bedededd7d71d6a6af6044444\
+         04bdbdbdb15c5c5cbaf77e7e7ececece4040405c4b4b4533a5a5a5b4f5f5f9c5",
+    );
+    let (mut found, mut missed) = (0, 0);
+    for cut in 0..3 {
+        for k in 0..400 {
+            let (mut at, mut what) = (0, None);
+            let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check::run_with(&data, &mut |x, m, r| {
+                    at += 1;
+                    if at != cut + 1 || !x.closed {
+                        return;
+                    }
+                    let had = r.inside.clone();
+                    let Some(narrow) = spoil("swap", k, x, m, r) else {
+                        return;
+                    };
+                    let f = *(had.iter().find(|f| !r.inside.contains(f)))
+                        .or(r.inside.iter().find(|f| !had.contains(f)))
+                        .unwrap();
+                    let on = |h| r.cut_edges.contains(&crate::handles::EdgeId(h));
+                    let sides = m.face_halfedges(f).count();
+                    let cut = m.face_halfedges(f).filter(|h| on(h.0 >> 1)).count();
+                    what = Some(format!(
+                        "cut {at} kind {} closed mesh {} near {} narrow {narrow} {f:?}: {cut} of {sides} edges on the line; inside {} of {}, {} on the line, doubled {} stubs {} narrow {} unsure {}",
+                        x.kind,
+                        check::closed(x.mesh),
+                        x.near,
+                        had.len(),
+                        m.num_faces(),
+                        r.cut_edges.len(),
+                        r.doubled,
+                        r.stubs,
+                        r.narrow,
+                        r.unsure
+                    ));
+                })
+            }));
+            let Some(what) = what else { continue };
+            match seen {
+                Err(_) => found += 1,
+                Ok(x) => {
+                    missed += 1;
+                    println!(
+                        "MISSED {k} {what}: parted {:?} asked {:?}",
+                        x.parted, x.asked[0]
+                    );
+                }
+            }
+        }
+    }
+    println!("{found} found, {missed} missed");
+    assert!(found > 0 && missed == 0, "{missed} missed");
 }
 
 /// A cutter whose outline has edges shorter than the snapping distance: they
@@ -1466,7 +1603,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         let mut by = BTreeMap::<String, usize>::new();
         let mut count = BTreeMap::<String, [usize; 2]>::new();
         // (Of ordinary cuts, in parts with room.)
-        let (mut made, mut missed) = (0, 0);
+        let (mut made, mut missed, mut never) = (0, 0, 0);
         for &round in &good {
             let data = input(round);
             let k = round as usize * 7919 + 13;
@@ -1474,8 +1611,9 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let over = ["line", "line", "cutter"][x.kind];
                 let line = ["open", "closed"][usize::from(x.closed)];
                 let size = ["far off or of odd size: ", ""][usize::from(x.near)];
+                let shape = ["open", "closed"][usize::from(check::closed(x.mesh))];
                 format!(
-                    "{size}{}{over}, {line}",
+                    "{size}{}{over}, {line}, {shape} mesh",
                     ["", "narrow: "][usize::from(narrow)]
                 )
             };
@@ -1515,12 +1653,9 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 })
             }));
             cells::SPOIL.set(None);
-            let why = match &result {
+            let why = match result {
                 Ok(x) => x.lost.first().cloned(),
-                Err(e) => Some(match e.downcast_ref::<String>() {
-                    Some(x) => x.clone(),
-                    None => e.downcast_ref::<&str>().unwrap_or(&"?").to_string(),
-                }),
+                Err(e) => Some(said(e)),
             };
             let Some(at) = at else {
                 assert!(why.is_none(), "without a fault: {why:?}");
@@ -1539,6 +1674,7 @@ fn find_faults(only: check::Kind) -> Vec<String> {
                 let hex: String = data.iter().map(|x| format!("{x:02x}")).collect();
                 writeln!(out, "MISSED {only:?} {kind} {at}: {hex}").unwrap();
                 missed += usize::from(!at.contains(':'));
+                never += usize::from(!at.contains(':') && at.contains("closed mesh"));
             }
         }
         for (at, [found, missed]) in count {
@@ -1557,7 +1693,10 @@ fn find_faults(only: check::Kind) -> Vec<String> {
         )
         .unwrap();
         let ships = matches!(only, check::Kind::Through | check::Kind::Surface);
-        if ships && missed * 100 > made {
+        // (A side taken for the other or a piece of the line lost, on a
+        // closed mesh, may not be missed at all.)
+        let never = ["swap", "piece"].contains(&kind) && never > 0;
+        if ships && (missed * 100 > made || never) {
             bad.push(format!("{only:?} {kind}: {missed} missed of {made}"));
         }
     }

@@ -13,7 +13,8 @@
 //!
 //! The projected cuts reach the front (turned towards the viewer and not
 //! hidden) or, with `through`, every layer of the mesh. Whether a piece of
-//! the line is hidden is judged by its middle: it is cut whole or not at
+//! the line is hidden is judged by its middle (of a closed line by whether at
+//! least half its length is in sight): it is cut whole or not at
 //! all, and a cut does not stop where something in front begins.
 //!
 //! **What a cut does.** The line may cross edges, pass through vertices, run

@@ -178,7 +178,7 @@ fn bent(p: &[P3]) -> f64 {
         .fold(0.0, |s, &q| s.max(dot(sub(q, p[0]), n).abs()))
 }
 
-fn closed(m: &Mesh) -> bool {
+pub fn closed(m: &Mesh) -> bool {
     m.edges().all(|e| !m.is_boundary_edge(e))
 }
 
