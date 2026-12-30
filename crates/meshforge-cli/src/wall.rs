@@ -70,12 +70,18 @@ fn endings(json: bool, saved: bool) -> Box<[Answer; 2]> {
     .map(|e| Answer::error(&e, json)))
 }
 
-/// Runs a command; if it panics or runs out of memory, that is an error like
-/// any other. `session`: it has a session file.
-pub fn guarded<T>(json: bool, session: bool, f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
+/// From here on a process that ends for want of memory, or aborts, says so.
+/// `session`: the command has a session file.
+pub fn arm(json: bool, session: bool) {
     SESSION.store(session, Ordering::SeqCst);
     SAVED.store(false, Ordering::SeqCst);
     answer(Some(endings(json, false)));
+}
+
+/// Runs a command; if it panics or runs out of memory, that is an error like
+/// any other. `session`: it has a session file.
+pub fn guarded<T>(json: bool, session: bool, f: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
+    arm(json, session);
     if cfg!(panic = "abort") {
         // Nothing can catch it: it is said where it happens.
         std::panic::set_hook(Box::new(move |i| {

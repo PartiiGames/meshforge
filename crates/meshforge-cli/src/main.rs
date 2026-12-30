@@ -1105,6 +1105,15 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
     out.map(|o| (o, 0))
 }
 
+/// Prints the reply: there is no other from here on. (Stdout gets its buffer
+/// before that, as this may fail too.)
+fn print_reply(s: &str) {
+    let o = std::io::stdout().lock();
+    wall::answer(None);
+    drop(o);
+    print_stdout(s);
+}
+
 fn print_stdout(s: &str) {
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(s.as_bytes());
@@ -1143,6 +1152,8 @@ fn real_main() -> ExitCode {
                 "--json" | "apply" | "run" | "info" | "validate" | "check" | "make" | "ops" | "commands"
             )
         });
+    // Reading the arguments takes memory too.
+    wall::arm(wants_json, args.iter().any(|a| a.starts_with("--session")));
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
@@ -1172,7 +1183,7 @@ fn real_main() -> ExitCode {
                 "see 'meshforge --help' or 'meshforge <subcommand> --help' for usage and examples",
             );
             if wants_json {
-                print_stdout(&format!("{}\n", err.to_json()));
+                print_reply(&format!("{}\n", err.to_json()));
             }
             eprint!("{msg}");
             return ExitCode::from(2);
@@ -1211,22 +1222,17 @@ fn real_main() -> ExitCode {
                 if let Value::Object(m) = &mut j {
                     m.entry("ok").or_insert(json!(true));
                 }
-                let j = format!("{j}\n");
-                // This is the reply now, so there is no other any more.
-                wall::answer(None);
-                print_stdout(&j);
+                print_reply(&format!("{j}\n"));
             } else {
-                wall::answer(None);
-                print_stdout(&out.text);
+                print_reply(&out.text);
             }
             ExitCode::from(code)
         }
         Err(e) => {
-            let j = json_mode.then(|| format!("{}\n", e.to_json()));
-            wall::answer(None);
-            if let Some(j) = j {
-                print_stdout(&j);
+            if json_mode {
+                print_reply(&format!("{}\n", e.to_json()));
             }
+            wall::answer(None);
             eprintln!("{e}");
             ExitCode::from(e.exit.code())
         }

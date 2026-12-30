@@ -3790,9 +3790,11 @@ fn refused_memory_is_an_error_and_keeps_the_session() {
     let new = std::fs::read(d.join("s.mfs")).unwrap();
     assert_ne!(old, new);
     let (mut refused, mut done) = (0, 0);
-    for mb in [90, 110, 130, 150, 180, 210, 250, 300, 360, 430, 520, 1000, 4000] {
+    let limits = (80..160).step_by(5);
+    for mb in limits.chain([180, 210, 250, 300, 360, 430, 520, 1000, 4000]) {
         std::fs::write(d.join("s.mfs"), &old).unwrap();
         let r = run_walled(&d, &call, mb << 10);
+        assert!(!r.stdout.is_empty(), "{mb} MB: no reply: {}", r.stderr);
         let j = r.json();
         assert_eq!(r.stdout.lines().count(), 1, "{mb}: {}", r.stdout);
         let now = std::fs::read(d.join("s.mfs")).unwrap();
