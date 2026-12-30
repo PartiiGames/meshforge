@@ -331,8 +331,9 @@ fn moved() -> Vec<Value> {
 
 /// Builds `st` as a command does ([`ModifierStack::faces_within`]), without a
 /// limit: each stage's faces, foreseen and made. The same whatever was built
-/// before. (A later stage may fail on what a deform left; it is taken out then.)
-fn foreseen(base: &crate::Mesh, st: &Value) -> Vec<(u64, u64)> {
+/// before. And whether it ran: a later stage may fail on what a deform left
+/// (printed), and passes its input through then.
+fn foreseen(base: &crate::Mesh, st: &Value) -> Vec<(u64, u64, bool)> {
     let entries: Vec<ModifierEntry> =
         serde_json::from_value(st.clone()).unwrap_or_else(|e| panic!("{st}: {e}"));
     let ask = |s: &ModifierStack| {
@@ -347,15 +348,19 @@ fn foreseen(base: &crate::Mesh, st: &Value) -> Vec<(u64, u64)> {
         s.evaluate_until(base, k);
         assert_eq!(ask(&s), all, "{st} with the first {k} built");
     }
-    for (k, x) in fresh.evaluate(base).stages.iter().enumerate() {
-        let deformed = k > 0 && moved().iter().any(|m| m == st);
-        assert!(
-            x.error.is_none() || deformed,
-            "{st}, stage {k}: {:?}",
-            x.error
-        );
+    let stages = fresh.evaluate(base).stages;
+    let deformed = moved().contains(st);
+    let mut out = Vec::new();
+    for (k, ((f, n), x)) in all.into_iter().zip(&stages).enumerate() {
+        if let Some(e) = &x.error {
+            let what = format!("{} faces, {st}, stage {k}: {e}", base.num_faces());
+            assert!(k > 0 && deformed, "{what}");
+            println!("failed: {what}");
+        }
+        out.push((f.unwrap(), n, x.error.is_none()));
     }
-    all.into_iter().map(|(f, n)| (f.unwrap(), n)).collect()
+    assert_eq!(out.len(), entries.len());
+    out
 }
 
 /// The guard for the memory holds: no stage makes more than it is taken for
@@ -364,10 +369,18 @@ fn foreseen(base: &crate::Mesh, st: &Value) -> Vec<(u64, u64)> {
 #[test]
 fn no_stage_makes_more_than_foreseen() {
     let mut worst = BTreeMap::<String, (f64, String)>::new();
+    // The second stages of `moved` that did their work on some shape.
+    let mut worked = BTreeSet::new();
     for s in cages() {
         let base = &s.object("a").unwrap().mesh;
         for st in mixed().into_iter().chain(moved()) {
-            for (k, (most, n)) in foreseen(base, &st).into_iter().enumerate() {
+            let stages = foreseen(base, &st);
+            // (A weld or merge need not find anything to join.)
+            let joins = ["weld", "merge"].iter().any(|t| st[1]["type"] == *t);
+            if stages.len() > 1 && stages[1].2 && (joins || stages[1].1 != stages[0].1) {
+                worked.insert(st[1].to_string());
+            }
+            for (k, (most, n, _)) in stages.into_iter().enumerate() {
                 let what = format!("{} faces, {st}, stage {k}: {n} of {most}", base.num_faces());
                 assert!(n <= most, "{what}");
                 let r = most as f64 / n.max(1) as f64;
@@ -379,6 +392,15 @@ fn no_stage_makes_more_than_foreseen() {
                 }
             }
         }
+    }
+    // (Not those that move vertices themselves.)
+    let moves: BTreeSet<String> = moved().iter().map(|st| st[0].to_string()).collect();
+    for st in moved() {
+        let kind = st[1].to_string();
+        assert!(
+            moves.contains(&kind) || worked.contains(&kind),
+            "{kind} did nothing on any shape"
+        );
     }
     for (kind, (r, what)) in &worst {
         println!("highest for {kind}: {r:.2} times, {what}");
@@ -402,10 +424,10 @@ fn a_bevelled_rim_is_foreseen_to_the_face() {
             let made = u64::from(sides) * (1 + 2 * segments) + 2;
             let st = bevel(segments as u32);
             let mesh = |s: &Session| s.object("a").unwrap().mesh.clone();
-            assert_eq!(foreseen(&mesh(&s), &st), [(made, made)]);
+            assert_eq!(foreseen(&mesh(&s), &st), [(made, made, true)]);
             // Caps of triangles: more edges end at the rim than are told apart.
             ok(&mut s, json!({"op":"triangulate","object":"a"}));
-            let (most, n) = foreseen(&mesh(&s), &st)[0];
+            let (most, n, _) = foreseen(&mesh(&s), &st)[0];
             println!("triangulated, {sides} sides, {segments} segments: {n} of {most}");
             assert!(n <= most && most <= 2 * n);
         }
