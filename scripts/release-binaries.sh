@@ -14,12 +14,20 @@
 # libSystem stubs; macOS binaries are ad-hoc signed by zig's linker and not
 # notarized). Run on a Linux x86_64 farm node with
 #   --needs "rust@1.100.1+target:aarch64-unknown-linux-gnu+target:x86_64-pc-windows-gnu+target:aarch64-apple-darwin+target:x86_64-apple-darwin,zig"
-# cargo-zigbuild is installed with `cargo install --locked` when missing.
+# and Node (for the check of the archives). cargo-zigbuild is installed with
+# `cargo install --locked` when missing.
+#
+# Panic messages name a dependency's file as /cargo/registry/..., not by its
+# place on this machine (scripts/release-env.sh; rustflags of a cargo config
+# file do not apply here), and every archive is searched for such places
+# (scripts/release-clean.mjs).
 #
 # Exit status: non-zero if any REQUIRED target (default: the two Linux ones)
-# failed; the others are reported in targets.txt.
+# failed, or if an archive holds a path of this machine; other targets that
+# failed are reported in targets.txt.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. scripts/release-env.sh
 
 VER=${1:-}
 [ -n "$VER" ] || { echo "usage: $0 <version> [target...]" >&2; exit 2; }
@@ -42,7 +50,8 @@ HOST=$(rustc -vV | awk '/^host:/ {print $2}')
 need_zigbuild() {
   command -v cargo-zigbuild >/dev/null && return 0
   command -v zig >/dev/null || { echo "zig not found" >&2; return 1; }
-  cargo install --locked cargo-zigbuild >&2
+  # Always the same one: a later build of the same commit is compared byte for byte.
+  cargo install --locked cargo-zigbuild --version 0.25.1 >&2
 }
 
 status=0
@@ -77,6 +86,13 @@ for t in "${TARGETS[@]}"; do
     art="$name.tar.gz"
   fi
   rm -rf "$stage"
+  # A file that must not ship does not stay where it could be uploaded.
+  if ! node scripts/release-clean.mjs "$OUT/$art" >&2; then
+    rm -f "$OUT/$art"
+    echo "$t FAILED: $art holds paths of this machine, or could not be checked" | tee -a "$OUT/targets.txt" >&2
+    status=1
+    continue
+  fi
   desc=$(file -b "$bin" 2>/dev/null | cut -c1-90)
   echo "$t built $art ($(wc -c < "$bin" | tr -d ' ') bytes; $desc)" | tee -a "$OUT/targets.txt" >&2
   # Run what this machine can run.
