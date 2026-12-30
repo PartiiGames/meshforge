@@ -224,11 +224,18 @@ impl Canvas {
     }
 
     /// Colours the pixels where `id`, drawn as `v` before, won the depth
-    /// test. Depth and ids stay as they are.
-    pub fn paint(&mut self, v: [Sv; 3], id: u32, mut shade: impl FnMut(f32, f32, f32) -> Rgb) {
+    /// test (`None`: left as it is). Depth and ids stay as they are.
+    pub fn paint(
+        &mut self,
+        v: [Sv; 3],
+        id: u32,
+        mut shade: impl FnMut(f32, f32, f32) -> Option<Rgb>,
+    ) {
         pixels(self.w, self.h, v, |x, y, [w0, w1, w2]| {
             if self.id[y * self.w + x] == id {
-                self.put(x, y, shade(w0, w1, w2).map(to_u8));
+                if let Some(c) = shade(w0, w1, w2) {
+                    self.put(x, y, c.map(to_u8));
+                }
             }
         });
     }
@@ -558,7 +565,7 @@ mod tests {
                 }
             }
             for (id, &(v, _)) in solid {
-                got.paint(v, id as u32, |a, b, c| colour(id, [a, b, c]));
+                got.paint(v, id as u32, |a, b, c| Some(colour(id, [a, b, c])));
                 hidden += usize::from(!got.id.contains(&(id as u32)));
             }
             for (id, &(v, _)) in tris.iter().enumerate().filter(|t| t.1 .1 == Kind::Glass) {

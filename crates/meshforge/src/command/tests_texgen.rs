@@ -392,7 +392,7 @@ fn shared_pictures_change_nothing() {
         for (a, b) in alone.images.iter().zip(&with.images) {
             assert_eq!((&a.name, &a.image, a.width, a.height), (&b.name, &b.image, b.width, b.height), "{r}");
             let b = b.image.data.as_ref().unwrap();
-            shared += usize::from(kept.values().flatten().any(|p| std::sync::Arc::ptr_eq(&p.3, b)));
+            shared += usize::from(kept.iter().flat_map(|p| &p.1).any(|p| std::sync::Arc::ptr_eq(&p.3, b)));
         }
     }
     assert!(shared > 20, "{shared}");

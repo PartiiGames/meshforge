@@ -15,6 +15,11 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- Library: `Session::share_pictures` and `command::Pictures`. Sessions that
+  share one paint a texture of `asset`, `vehicle` or a `preset` of
+  `generate_texture` once between them, with the same results. It holds up to
+  16 MB until it is dropped; triplanar bakes and textures from a `recipe` of
+  your own are not shared.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
   copy location / rotation / scale / transforms, limit location / rotation
@@ -63,7 +68,7 @@ For game code written against rc.1, the short upgrade guide is
 ### Changed
 
 - `meshforge make` paints a texture once for a model, its far version and the
-  fixes it tries (library: `Session::share_pictures`). The files are the same.
+  fixes it tries. The files are the same.
 - The preview and the picture of `make` are drawn faster: a pixel is shaded
   once, for the face that is seen there, and only pixels inside a triangle's
   rows are looked at. The pictures are the same to the byte.

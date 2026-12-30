@@ -464,12 +464,13 @@ struct UndoEntry {
 
 /// The pictures commands painted, by what they were painted from, for
 /// sessions that paint the same ones ([`Session::share_pictures`]). The
-/// sessions and this share the bytes.
+/// sessions and this share the bytes. It holds up to 16 MB until it and all
+/// sessions that share it are dropped; what no longer fits is painted again.
 #[cfg(feature = "texgen")]
 #[derive(Clone, Debug, Default)]
-pub struct Pictures(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Painted>>>);
+pub struct Pictures(std::sync::Arc<std::sync::Mutex<Vec<(String, Painted)>>>);
 
-/// Most bytes of PNG that [`Pictures`] keeps.
+/// Most bytes that [`Pictures`] keeps, keys included.
 #[cfg(feature = "texgen")]
 const MAX_PICTURES: usize = 16 << 20;
 
@@ -1125,8 +1126,9 @@ impl Session {
 
     /// Pictures that `asset`, `vehicle` and `generate_texture` paint are
     /// taken from `from` when a session that shares it has painted the same
-    /// one, and kept there. Every result stays the same; only the time to
-    /// paint them again is saved.
+    /// one, and kept there. (Of `generate_texture` only a `preset` that is not
+    /// `triplanar`.) Every result stays the same; only the time to paint them
+    /// again is saved.
     #[cfg(feature = "texgen")]
     pub fn share_pictures(&mut self, from: &Pictures) {
         self.painted = Some(from.clone());
@@ -1140,14 +1142,15 @@ impl Session {
         };
         let key = key();
         let lock = || all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(p) = lock().get(&key) {
-            return Ok(p.clone());
+        if let Some(p) = lock().iter().find(|p| p.0 == key) {
+            return Ok(p.1.clone());
         }
         let made = paint()?;
         let mut all = lock();
-        let bytes: usize = all.values().flatten().chain(&made).map(|p| p.3.len()).sum();
-        if bytes <= MAX_PICTURES {
-            all.insert(key, made.clone());
+        all.push((key, made.clone()));
+        let bytes: usize = all.iter().map(|(k, p)| k.len() + p.iter().map(|p| p.3.len()).sum::<usize>()).sum();
+        if bytes > MAX_PICTURES {
+            all.pop();
         }
         Ok(made)
     }

@@ -130,6 +130,7 @@ mod imp {
             op: &str,
             a: GenArgs,
         ) -> Result<CommandResult, CommandError> {
+            let own = a.recipe.is_some();
             let mut r = match (a.preset.as_deref(), a.recipe) {
                 (Some(p), None) => texture::presets::get(p).map_err(tex_err)?,
                 (None, Some(r)) => *r,
@@ -358,7 +359,13 @@ mod imp {
                 pngs(&t.maps)?
             } else {
                 let paint = || pngs(&texture::generate(&r).map_err(tex_err)?);
-                self.painted(|| format!("texture {r:?}"), paint)?
+                match a.preset.as_deref().filter(|_| !own) {
+                    Some(p) => {
+                        let key = || format!("texture {p} {w} {h} {} {}", r.seed, r.tileable);
+                        self.painted(key, paint)?
+                    }
+                    None => paint()?,
+                }
             };
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             let ms = t0.elapsed().as_secs_f64() * 1000.0;

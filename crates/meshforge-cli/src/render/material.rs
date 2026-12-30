@@ -814,15 +814,16 @@ impl Tri<'_> {
         self.mat.double_sided
     }
 
-    /// Whether [`Tri::at`] with `solid` can cut pixels out.
+    /// Whether [`Tri::base`] with `solid` can cut pixels out.
     pub fn cuts(&self, solid: bool) -> bool {
         let m = self.mat.mode;
         m == Mode::Mask || (solid && m == Mode::Blend && self.maps[0].is_some())
     }
 
-    /// The material at barycentric weights `w`; `None` where it is cut out.
-    /// `solid`: blended textures are drawn as cut-outs (the debug style).
-    pub fn at(&self, w: [f32; 3], solid: bool) -> Option<Point> {
+    /// The colour (linear) and alpha at barycentric weights `w`; `None` where
+    /// it is cut out. `solid`: blended textures are drawn as cut-outs (the
+    /// debug style).
+    pub fn base(&self, w: [f32; 3], solid: bool) -> Option<[f32; 4]> {
         let m = self.mat;
         let mut c = m.color;
         let mut cutoff = m.cutoff;
@@ -847,9 +848,13 @@ impl Tri<'_> {
                 c[i] *= if x.is_finite() { x.max(0.0) } else { 1.0 };
             }
         }
-        if m.mode == Mode::Mask && c[3] < cutoff {
-            return None;
-        }
+        (m.mode != Mode::Mask || c[3] >= cutoff).then_some(c)
+    }
+
+    /// The material at barycentric weights `w`; `None` as [`Tri::base`].
+    pub fn at(&self, w: [f32; 3], solid: bool) -> Option<Point> {
+        let c = self.base(w, solid)?;
+        let m = self.mat;
         let mr = self.maps[1].as_ref().map_or([1.0; 4], |l| l.sample(w));
         let occlusion = self.maps[3].as_ref().map_or(1.0, |l| {
             // One image often holds both (red: occlusion).
