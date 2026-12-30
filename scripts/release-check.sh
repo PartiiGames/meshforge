@@ -83,6 +83,8 @@ version_everywhere() {
   has examples/partii-jam/index.html "/_partii/meshforge/$VER/meshforge.js"
   has scripts/site/md2html.mjs "meshforge $VER."
   [ -s "docs/releases/$VER.md" ] || { echo "docs/releases/$VER.md is missing"; bad=1; }
+  # What is written while a release is being made.
+  ! grep -nHF -e '(draft' -e '## Maintainer notes' "docs/releases/$VER.md" || bad=1
   return $bad
 }
 
@@ -266,7 +268,7 @@ step wasm-build scripts/build-wasm.sh all
 step wasm-functions wasm_functions
 step wasm-core scripts/build-wasm.sh core
 step wasip1-cli wasip1_cli
-step web-tests node --test web/test/core.test.mjs web/test/wasm-session.test.mjs web/test/wasm-core.test.mjs web/test/cloth.test.mjs
+step web-tests node --test scripts/test/release-clean.test.mjs web/test/core.test.mjs web/test/wasm-session.test.mjs web/test/wasm-core.test.mjs web/test/cloth.test.mjs
 step release-folder env FORCE=1 SKIP_BUILD=1 scripts/partii-release.sh "$VER"
 step runtime-tests env MESHFORGE_DIST="dist/partii/meshforge/$VER" node --test web/runtime/test/runtime.test.mjs
 step lighting lighting

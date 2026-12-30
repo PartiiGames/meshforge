@@ -9,6 +9,7 @@
 // release (.tar.gz, .tgz, .zip), of which every file is looked at and at least
 // one must be a program or a wasm file.
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 
@@ -17,19 +18,40 @@ if (files.length === 0) {
   console.error('usage: release-clean.mjs FILE...');
   process.exit(2);
 }
-// Usual home folders, and where this machine really has its own. /cargo is what
-// the builds write instead (scripts/release-env.sh).
-const text = (p) => Buffer.from(p).toString('latin1').replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-const own = [process.env.HOME, process.env.CARGO_HOME, process.env.RUSTUP_HOME, fileURLToPath(new URL('..', import.meta.url))]
-  .map((p) => (p ?? '').replace(/[/\\]+$/, ''))
-  .filter((p) => p !== '' && p !== '/cargo')
-  // A short one like /src is part of other paths too: not after a name.
-  .map((p) => (/^\/[^/]+$/.test(p) ? String.raw`(?<![\w.-])` : '') + text(p) + String.raw`[/\\]`);
-const usual = String.raw`/home/|/root/|/Users/|[A-Za-z]:\\Users\\|\.cargo[/\\]|\.rustup[/\\]`;
+// Usual home folders and cargo's, and where this machine really has its own.
+// /cargo is what the builds write instead (scripts/release-env.sh). Programs
+// run one text into the next, so nothing is asked of what comes before a path,
+// but that /home/ and the like are no part of a web address.
+const quote = (p) => p.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+const anyCase = (p) => p.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+const notWeb = (p) => String.raw`${p}(?<!https?://[\x21-\x7e]{0,200}${p})`;
+const { HOME, USERPROFILE, CARGO_HOME, RUSTUP_HOME, CARGO_TARGET_DIR } = process.env;
+const own = [HOME, USERPROFILE, CARGO_HOME, RUSTUP_HOME, CARGO_TARGET_DIR, fileURLToPath(new URL('..', import.meta.url))]
+  .filter(Boolean)
+  .map((p) => resolve(p).replace(/[/\\]+$/, ''))
+  .filter((p) => p !== '' && p !== '/cargo');
+// A short one like /src is part of other paths too: not after a name.
+const folder = (p) => (/^\/[^/]+$/.test(p) ? String.raw`(?<![\w.-])` : '') + (/^[a-z]:/i.test(p) ? anyCase(quote(p)) : quote(p)) + String.raw`[/\\]`;
+const usual = ['/home/', '/root/', '/Users/'].map(notWeb).concat(
+  String.raw`[A-Za-z]:[/\\]${anyCase('users')}[/\\]`,
+  String.raw`\.cargo[/\\]`,
+  String.raw`\.rustup[/\\]`,
+  String.raw`(?<!/cargo/)registry[/\\]src[/\\]`,
+);
 const paths = (list) => new RegExp(`(?:${list.join('|')})` + String.raw`[\x20-\x7e]{0,60}`, 'g');
-const inCode = paths([usual, ...own]);
+// The bytes of a name that is not plain ASCII, as `latin1` shows them.
+const bytes = (p) => Buffer.from(p).toString('latin1');
+const inCode = paths([...usual, ...own.map(bytes).map(folder)]);
+const inCode16 = paths([...usual, ...own.map(folder)]);
 // A text may say "~/.cargo/bin".
-const inText = own.length > 0 ? paths(own) : /$^/g;
+const inText = paths(own.map(bytes).map(folder).map(notWeb));
+
+/** The paths in `b`: in a program also those in UTF-16, as Windows has them. */
+function find(b, code) {
+  const found = b.toString('latin1').match(code ? inCode : inText) ?? [];
+  for (const from of code ? [0, 1] : []) found.push(...(b.toString('utf16le', from).match(inCode16) ?? []));
+  return found;
+}
 
 /** 'wasm', 'program', or '' for anything else. */
 function kind(b) {
@@ -108,7 +130,7 @@ function clean(name, b) {
   const is = kind(b);
   const custom = is === 'wasm' ? customSections(b) : [];
   const extra = custom.filter(([n]) => n === 'name' || n === 'producers' || n.startsWith('.debug') || n === 'sourceMappingURL');
-  const found = b.toString('latin1').match(is ? inCode : inText) ?? [];
+  const found = find(b, is);
   if (is || found.length > 0) {
     const sections = is === 'wasm' ? `, sections ${custom.map(([n, s]) => `${n} (${s})`).join(', ') || 'without extras'}` : '';
     console.log(`release-clean: ${name}: ${is || 'text'}, ${b.length} bytes${sections}, ${found.length} paths of a machine`);

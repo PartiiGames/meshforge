@@ -15,7 +15,8 @@
 # notarized). Run on a Linux x86_64 farm node with
 #   --needs "rust@1.100.1+target:aarch64-unknown-linux-gnu+target:x86_64-pc-windows-gnu+target:aarch64-apple-darwin+target:x86_64-apple-darwin,zig"
 # and Node (for the check of the archives). cargo-zigbuild is installed with
-# `cargo install --locked` when missing.
+# `cargo install --locked` when missing; one of another version than the pinned
+# one, or another zig, ends the script before anything is built.
 #
 # Panic messages name a dependency's file as /cargo/registry/..., not by its
 # place on this machine (scripts/release-env.sh; rustflags of a cargo config
@@ -43,16 +44,35 @@ TARGETS=("$@")
 REQUIRED=${REQUIRED:-"x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu"}
 TARGET_DIR=${CARGO_TARGET_DIR:-target}
 OUT=dist/release
-rm -rf "$OUT" && mkdir -p "$OUT"
 HOST=$(rustc -vV | awk '/^host:/ {print $2}')
-: > "$OUT/targets.txt"
 
-need_zigbuild() {
-  command -v cargo-zigbuild >/dev/null && return 0
-  command -v zig >/dev/null || { echo "zig not found" >&2; return 1; }
-  # Always the same one: a later build of the same commit is compared byte for byte.
-  cargo install --locked cargo-zigbuild --version 0.25.1 >&2
+# Always the same tools, those of 0.7.1: a later build of the same commit is
+# compared byte for byte.
+ZIGBUILD=0.25.1
+ZIG=0.13.0
+
+# The version of the zig that cargo-zigbuild takes: it looks in this order.
+zig_version() {
+  if [ -n "${CARGO_ZIGBUILD_ZIG_COMMAND:-}" ]; then
+    # shellcheck disable=SC2086
+    "$CARGO_ZIGBUILD_ZIG_COMMAND" ${CARGO_ZIGBUILD_ZIG_COMMAND_ARGS:-} version
+  else
+    "${CARGO_ZIGBUILD_PYTHON_PATH:-python3}" -m ziglang version 2>/dev/null || "${CARGO_ZIGBUILD_ZIG_PATH:-zig}" version
+  fi
 }
+
+node --version >/dev/null || { echo "node not found: it checks the archives" >&2; exit 2; }
+for t in "${TARGETS[@]}"; do
+  [ "$t" = "$HOST" ] && [[ "$t" != *-linux-gnu ]] && continue
+  have=$(zig_version)
+  [ "$have" = "$ZIG" ] || { echo "zig is '${have:-missing}', not $ZIG" >&2; exit 2; }
+  command -v cargo-zigbuild >/dev/null || cargo install --locked cargo-zigbuild --version "$ZIGBUILD" >&2 || exit 2
+  have=$(cargo-zigbuild --version)
+  [ "$have" = "cargo-zigbuild $ZIGBUILD" ] || { echo "cargo-zigbuild is '${have:-missing}', not $ZIGBUILD" >&2; exit 2; }
+  break
+done
+rm -rf "$OUT" && mkdir -p "$OUT"
+: > "$OUT/targets.txt"
 
 status=0
 for t in "${TARGETS[@]}"; do
@@ -62,9 +82,9 @@ for t in "${TARGETS[@]}"; do
     cargo build --release --locked -p meshforge-cli --target "$t" >"$log" 2>&1
   elif [[ "$t" == *-linux-gnu ]]; then
     # glibc 2.17 floor for every Linux binary, native one included.
-    need_zigbuild && cargo zigbuild --release --locked -p meshforge-cli --target "$t.2.17" >"$log" 2>&1
+    cargo zigbuild --release --locked -p meshforge-cli --target "$t.2.17" >"$log" 2>&1
   else
-    need_zigbuild && cargo zigbuild --release --locked -p meshforge-cli --target "$t" >"$log" 2>&1
+    cargo zigbuild --release --locked -p meshforge-cli --target "$t" >"$log" 2>&1
   fi
   rc=$?
   exe=meshforge; [[ "$t" == *windows* ]] && exe=meshforge.exe
