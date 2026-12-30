@@ -50,7 +50,7 @@ For game code written against rc.1, the short upgrade guide is
   the two fields: a `match` or literal that names them all needs them.
   Constraints and curves add about 0.8 MB to the program (19.3 MB, Linux
   x86-64) and 0.4 MB to the full wasm before `wasm-opt` (7.3 MB); the limits
-  of the release check are now 19,400,000 and 7,400,000 bytes, with the new
+  of the release check went to 19,400,000 and 7,400,000 bytes, with the new
   props below.
 - **`query` and `meshforge info` say which version an animal is**: `animal`
   holds its `species` and `spec_version`. Rust: `QueryOutput` has the new
@@ -62,6 +62,10 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- **A smaller program**: the command reference that `meshforge ops` prints from
+  is packed inside it and unpacked only when it is asked for: 217,296 bytes
+  less (Linux x86-64), and the limit of the release check is as much lower
+  (19,182,704). What `ops` prints is unchanged.
 - **`animal`: better looking animals, as `"version":2`, the new default.** The
   cat and the fox have shaped lids, a mouth and hollow ears like the dog's own,
   with their own proportions; all three have a new coat with clean borders.

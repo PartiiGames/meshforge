@@ -231,8 +231,8 @@ joint). `constraint_add` puts live constraints on joints (`ik`, `copy_*`,
   `scripts/check-features.sh` (every feature set, native and wasm32).
 - Every new `Command` variant needs a budget arm in
   `crates/meshforge/src/command/budget.rs` (the compiler enforces it) and a
-  section in `docs/command-api.md` (copied to `crates/meshforge-cli/command-api.md`;
-  a test checks the two match).
+  section in `docs/command-api.md`; then run `scripts/pack-docs.sh`, which packs
+  it for the CLI crate (a test checks that the two match).
 - Licences: MIT/Apache-2.0 compatible only, recorded in `NOTICE`. Blender is
   GPL: never copy, port or read its source; benchmark it only as an external
   program.
