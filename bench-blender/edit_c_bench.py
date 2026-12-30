@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # meshforge vs Blender: wave-6 edit cases (edit-c track): edge slide, vertex
-# slide, proportional editing, bridge (open chains, curves, merge), dissolve
-# on open borders and limited dissolve with delimits. Imported by blender_bench.py, which merges OPS and GENERATORS
+# slide, proportional editing, knife, knife project, bridge (open chains,
+# curves, merge), dissolve on open borders and limited dissolve with
+# delimits. Imported by blender_bench.py, which merges OPS and GENERATORS
 # into its own tables.
 #
 # Clean-room note: our own code; it drives Blender only through its public
@@ -210,6 +211,77 @@ class Proportional(_VertsOp):
         return c, extra
 
 
+def outline(p):
+    """The cutter's outline points in X and Y."""
+    if p["shape"] == "circle":
+        n, r = int(p["points"]), float(p["radius"])
+        return [(r * math.cos(2 * math.pi * (i + 0.3) / n) + 0.013, r * math.sin(2 * math.pi * (i + 0.3) / n) + 0.007)
+                for i in range(n)]
+    if p["shape"] == "zigzag":
+        n, r = int(p["points"]), float(p["radius"])
+        return [(-r + 2 * r * i / (n - 1), (0.31 if i % 2 else -0.27) * r) for i in range(n)]
+    raise ValueError("unknown shape %r" % p["shape"])
+
+
+class Knife(eb._EditModeOp):
+    """The knife tools need a mouse or a viewport, so the same cut is made
+    with Intersect (Knife): the outline as a wall through the surface,
+    joined in and selected untimed; only the cut is timed. The wall (faces
+    off the surface) is deleted untimed before the result is measured."""
+
+    impl = "bpy.ops.mesh.intersect (SELECT_UNSELECT, separate NONE, solver FLOAT); the outline is a wall of quads"
+
+    zero_what = "the same call, the wall beside the surface"
+
+    def prepare_zero(self, i):
+        self.prepare(i, 10.0)
+
+    def zero(self):
+        self.run()
+
+    def finish_zero(self):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        bb.remove_object(self.obj)
+
+    def prepare(self, i, aside=0.0):
+        out = [(x + aside, y) for x, y in outline(self.p)]
+        m = len(out)
+        closed = bool(self.p.get("closed", False))
+        me = self.base.copy()
+        self.obj = bb.new_object(self.case["name"], me)
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_mode(type="FACE")
+        bpy.ops.mesh.select_all(action="DESELECT")
+        bm = bmesh.from_edit_mesh(me)
+        lo = [bm.verts.new((x, y, -1.0)) for x, y in out]
+        hi = [bm.verts.new((x, y, 1.0)) for x, y in out]
+        for k in range(m if closed else m - 1):
+            q = (k + 1) % m
+            bm.faces.new((lo[k], lo[q], hi[q], hi[k])).select_set(True)
+        bmesh.update_edit_mesh(me)
+
+    def run(self):
+        _done(bpy.ops.mesh.intersect(mode="SELECT_UNSELECT", separate_mode="NONE", solver="FLOAT"), "intersect")
+
+    def clean(self):
+        if self.obj.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bm = bmesh.new()
+        bm.from_mesh(self.obj.data)
+        wall = [f for f in bm.faces if any(abs(v.co.z) > 1e-5 for v in f.verts)]
+        bmesh.ops.delete(bm, geom=wall, context="FACES")
+        bm.to_mesh(self.obj.data)
+        bm.free()
+
+    def dump(self, path):
+        self.clean()
+        bb.write_meshfile(path, self.obj.data)
+
+    def finish(self):
+        self.clean()
+        return super().finish()
+
+
 def _bridge(p, **kw):
     a = dict(number_cuts=int(p.get("cuts", 0)), interpolation=p.get("interpolation", "linear").upper(),
              smoothness=float(p.get("smoothness", 1.0)), twist_offset=0,
@@ -319,6 +391,8 @@ OPS = {
     "edge_slide": {"default": EdgeSlide},
     "vertex_slide": {"default": VertexSlide},
     "proportional_move": {"default": Proportional},
+    "knife": {"default": Knife},
+    "knife_project": {"default": Knife},
     "bridge_chains": {"default": BridgeChains},
     "bridge_curve": {"default": BridgeCurve},
     "bridge_merge": {"default": BridgeMerge},

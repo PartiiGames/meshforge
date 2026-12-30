@@ -1,14 +1,16 @@
 //! Wave-6 edit cases (edit-c track): `edge_slide`, `vertex_slide`,
-//! `proportional_move`, `bridge_chains`, `bridge_curve`, `bridge_merge` and
-//! `limited_dissolve_delimit`. The generator and the element picks mirror
-//! the ones in `bench-blender/edit_c_bench.py`.
+//! `proportional_move`, `knife`, `knife_project`, `bridge_chains`,
+//! `bridge_curve`, `bridge_merge` and `limited_dissolve_delimit`. The
+//! generator, the element picks and the outlines mirror the ones in
+//! `bench-blender/edit_c_bench.py`.
 
 use crate::{f, timed, u, Input, Runner};
 use meshforge::attr::{AttrData, AttrDomain, MATERIAL, UV0};
 use meshforge::ops::{
-    bridge_chains, bridge_loops, edge_slide, limited_dissolve_with, proportional_transform,
-    proportional_weights, vertex_slide, BridgeCurve, BridgeOptions, Delimit, EdgeSlideOptions,
-    Falloff, SlideError, VertexSlideOptions, WeightedTransform,
+    bridge_chains, bridge_loops, edge_slide, knife_project, knife_surface, limited_dissolve_with,
+    proportional_transform, proportional_weights, vertex_slide, BridgeCurve, BridgeOptions,
+    Delimit, EdgeSlideOptions, Falloff, KnifeEnds, KnifeOptions, KnifeProjectOptions, SlideError,
+    VertexSlideOptions, WeightedTransform,
 };
 use meshforge::{HalfEdgeId, Mesh, VertId};
 use serde_json::{json, Value};
@@ -84,6 +86,26 @@ fn uv_drift(m: &Mesh) -> f64 {
     worst
 }
 
+/// The cutter's outline points in X and Y.
+fn outline(p: &Value) -> Result<Vec<[f64; 2]>, String> {
+    let (n, r) = (u(p, "points")?, f(p, "radius", 0.8));
+    match p["shape"].as_str() {
+        Some("circle") => Ok((0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 + 0.3) / n as f64;
+                [r * a.cos() + 0.013, r * a.sin() + 0.007]
+            })
+            .collect()),
+        Some("zigzag") => Ok((0..n)
+            .map(|i| {
+                let y = if i % 2 == 1 { 0.31 } else { -0.27 };
+                [-r + 2.0 * r * i as f64 / (n - 1) as f64, y * r]
+            })
+            .collect()),
+        s => Err(format!("unknown shape {s:?}")),
+    }
+}
+
 /// The two open loops, or an error.
 fn two_loops(m: &Mesh) -> Result<[Vec<HalfEdgeId>; 2], String> {
     let l = m.boundary_loops();
@@ -93,10 +115,12 @@ fn two_loops(m: &Mesh) -> Result<[Vec<HalfEdgeId>; 2], String> {
 
 /// Prepares `op` (`None`: not one of this module's).
 pub fn prepare(op: &str, p: &Value, input: &Value) -> Option<Result<(String, Runner), String>> {
-    const OPS: [&str; 7] = [
+    const OPS: [&str; 9] = [
         "edge_slide",
         "vertex_slide",
         "proportional_move",
+        "knife",
+        "knife_project",
         "bridge_chains",
         "bridge_curve",
         "bridge_merge",
@@ -227,6 +251,52 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
                         }
                         x["flat_err_max"] = json!(worst);
                     }
+                    Ok((t, m, x))
+                }),
+            )
+        }
+        "knife" | "knife_project" => {
+            let pts: Vec<[f32; 3]> = outline(&p)?
+                .into_iter()
+                .map(|[x, y]| [x as f32, y as f32, 0.0])
+                .collect();
+            let closed = p["closed"] == true;
+            let project = op == "knife_project";
+            (
+                format!(
+                    "meshforge::ops::{}",
+                    if project {
+                        "knife_project"
+                    } else {
+                        "knife_surface"
+                    }
+                ),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| {
+                        if project {
+                            let opts = KnifeProjectOptions {
+                                direction: [0.0, 0.0, -1.0],
+                                closed,
+                                ..Default::default()
+                            };
+                            knife_project(&mut m, &pts, &opts)
+                        } else {
+                            let opts = KnifeOptions {
+                                closed,
+                                ends: KnifeEnds::Join,
+                                threshold: None,
+                            };
+                            knife_surface(&mut m, &pts, &opts)
+                        }
+                    });
+                    let r = r.map_err(|e| e.to_string())?;
+                    let x = json!({
+                        "new_vertices": r.new_vertices.len(),
+                        "cut_edges": r.cut_edges.len(),
+                        "split_faces": r.split_faces,
+                        "trimmed": r.trimmed,
+                        "skipped": r.skipped,
+                    });
                     Ok((t, m, x))
                 }),
             )
@@ -416,6 +486,16 @@ fn as_commands(op: &str, p: &Value, q: &Value, m: &Mesh) -> Result<[Vec<Value>; 
             "op": "transform", "object": "m", "vertices": p["vertices"], "translate": p["translate"],
             "proportional": {"radius": p["radius"], "falloff": p["falloff"], "connected": p["connected"]},
         })],
+        "knife" | "knife_project" => {
+            let pts: Vec<[f64; 3]> = outline(p)?.into_iter().map(|[x, y]| [x, y, 0.0]).collect();
+            let mut c = json!({"op": "knife", "object": "m", "points": pts, "closed": p["closed"]});
+            if op == "knife" {
+                c["ends"] = json!("join");
+            } else {
+                c["direction"] = json!([0, 0, -1]);
+            }
+            vec![c]
+        }
         "bridge_chains" => {
             let ends = two_loops(m)?.map(|l| {
                 let up = |h: &HalfEdgeId| {

@@ -260,7 +260,7 @@ Cases with `"phase": "parity-edit"` in `cases.json`. The Blender side is `bench-
 
 `uv_sphere_cut {segments, rings, radius, drop_rows}` is `uv_sphere` with whole face rows dropped (row 0 the north fan, row k the quads between rings k and k+1, row rings-1 the south fan), then the unused vertices removed keeping the order of the rest; `gen_uv_sphere_cut` in `edit_bench.py` and `edit.rs` build it the same way.
 
-## Mesh editing, wave 6: slides, proportional, bridge options, delimits
+## Mesh editing, wave 6: slides, proportional, knife, bridge options, delimits
 
 Cases with `"phase": "edit-c"`; Blender side `bench-blender/edit_c_bench.py`, ours `crates/meshforge-bench/src/edit_c.rs`. Same rules as above: selections, seams, materials and UVs are set untimed on both sides and only the edit is timed.
 
@@ -271,13 +271,15 @@ Cases with `"phase": "edit-c"`; Blender side `bench-blender/edit_c_bench.py`, ou
 | `proportional_move_terrain` | terrain n = 512 | `ops::proportional_weights` + `proportional_transform`: the middle vertex, radius 0.7, smooth | `bpy.ops.transform.translate(use_proportional_edit, SMOOTH, proportional_size=0.7)` | same radius and falloff |
 | `proportional_connected_terrain` | the same | the same, connected | `use_proportional_connected` | both measure over the surface, by different methods |
 | `proportional_connected_grid` | grid n = 512 | the same, connected | the same | flat, so the exact answer is known: `extra.flat_err_max` is each side's largest error |
+| `knife_zigzag_grid` | grid n = 256 | `ops::knife_surface`, 65 points, ends inside faces kept and joined (as Blender does here) | `bpy.ops.mesh.intersect(SELECT_UNSELECT, separate NONE, FLOAT)` with a wall of quads along the line (built and selected untimed, removed untimed) | Blender's Knife is modal and cannot run headless; Intersect (Knife) is its scripted way to the same cut |
+| `knife_project_circle` | grid n = 256 | `ops::knife_project`, 256-point circle, closed | the same, wall closed | Knife Project needs a drawn viewport, so the same stand-in |
 | `bridge_chains_band` | the input of `bridge_sphere_band` | `ops::bridge_chains` on the y >= 0 half of each loop, 7 cuts | `bpy.ops.mesh.bridge_edge_loops`, 7 cuts, LINEAR, those edges selected | |
 | `bridge_elbow` | `two_tubes`: two 1024-sided pipes at a right angle, bend radius 3 | `ops::bridge_loops`, 64 cuts, path curve, smoothness 1 (loop search timed) | `bridge_edge_loops`, 64 cuts, interpolation PATH, smoothness 1, the two rims at the bend selected untimed | `extra.torus_err_*`: the new vertices' distance from the quarter torus that fits both pipes (the curves differ by design) |
 | `bridge_merge_band` | the input of `bridge_sphere_band` | `ops::bridge_loops`, merge at 0.5 (loop search timed) | `bridge_edge_loops(use_merge, merge_factor=0.5)` | |
 | `dissolve_border_verts_grid` | grid n = 512 | `ops::dissolve_verts` on every vertex with i, j multiples of 3, the border's included | `bpy.ops.mesh.dissolve_verts(use_face_split=False, use_boundary_tear=False)` | |
 | `limited_dissolve_delimit_grid` | grid n = 256, a seam every 32 columns, a material per 64 rows | `ops::limited_dissolve_with`, 5 degrees, seam and material | `bpy.ops.mesh.dissolve_limited(5°, delimit NORMAL, SEAM, MATERIAL)` | 32 faces each |
 
-**What a Blender call costs before its own work.** An edit-mode operator also refreshes the whole edit mesh. So each of these cases times a second Blender call as well, `zero_effect` in `blender.json`: the same operator on the same mesh with nothing, or next to nothing, to do (factor 0, a small separate patch; `zero_effect.what` says which). Our side is timed a second time as the JSON command (`json` in `meshforge.json`: parsing, budget check, undo and reply included). `edit_c_table.py DIR` prints them side by side. **Nothing is subtracted**: a zero-effect call may still do part of the operator's own work (proportional editing measures its distances, a slide sets up its edges).
+**What a Blender call costs before its own work.** An edit-mode operator also refreshes the whole edit mesh. So each of these cases times a second Blender call as well, `zero_effect` in `blender.json`: the same operator on the same mesh with nothing, or next to nothing, to do (factor 0, a one-face patch, the knife's wall moved aside; `zero_effect.what` says which). Our side is timed a second time as the JSON command (`json` in `meshforge.json`: parsing, budget check, undo and reply included). `edit_c_table.py DIR` prints them side by side. **Nothing is subtracted**: a zero-effect call may still do part of the operator's own work (proportional editing measures its distances, a slide sets up its edges).
 
 Medians of 3 paired rounds, one 4-CPU AMD EPYC VM, 4 threads, 1-minute load 0.92 at the start and 1.14 at the end, commit cc00a537:
 

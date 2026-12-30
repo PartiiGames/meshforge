@@ -254,7 +254,7 @@ fn a_cutter_with_too_long_an_outline() {
 }
 
 /// All that a command may change in a session, positions bit for bit.
-fn state(s: &Session) -> (Vec<SessionObject>, Vec<[u32; 3]>) {
+fn state(s: &Session) -> (Vec<std::sync::Arc<SessionObject>>, Vec<[u32; 3]>) {
     let at = (s.objects().iter()).flat_map(|o| o.mesh.positions());
     (
         s.objects().to_vec(),

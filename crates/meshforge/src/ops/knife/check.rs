@@ -299,7 +299,14 @@ pub fn run(data: &[u8]) -> Seen {
         let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
         assert!(f <= most, "{what}: {f} faces, {most} predicted");
         let view = (kind > 0).then_some(direction);
-        if kept(&before, &m, from, threshold, view, &what) {
+        if let Some(thr) = kept(&before, &m, from, threshold, view, &what) {
+            // Only where faces are no wider than a few snapping distances
+            // may a piece find no place.
+            assert!(
+                r.skipped == 0 || thr > COARSE * s as f64,
+                "{what}: {} pieces left out",
+                r.skipped
+            );
             seen.skipped += r.skipped;
         }
     }
@@ -307,7 +314,7 @@ pub fn run(data: &[u8]) -> Seen {
 }
 
 /// Compares the mesh before and after a cut, seen along `view` if it was
-/// projected. Returns whether all faces were flat.
+/// projected. Returns the snapping distance if all faces were flat.
 fn kept(
     before: &Mesh,
     after: &Mesh,
@@ -315,7 +322,7 @@ fn kept(
     threshold: Option<f32>,
     view: Option<Point3>,
     what: &str,
-) -> bool {
+) -> Option<f64> {
     if let Err(e) = after.validate() {
         panic!("{what}: {e:?}");
     }
@@ -445,10 +452,13 @@ fn kept(
             );
         }
     }
-    planar
+    planar.then_some(thr)
 }
 
 /// Limits in snapping distances: how far a part may be turned over (its
 /// area by its length) and its edges cross.
-const TURNED: f64 = 1.0;
-const CROSSED: f64 = 2.0;
+const TURNED: f64 = 1.001;
+const CROSSED: f64 = 1.001;
+/// A snapping distance this large, as a share of the mesh, may leave pieces
+/// out.
+const COARSE: f64 = 1e-3;
