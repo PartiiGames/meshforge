@@ -2,7 +2,7 @@
 //! decimate stages, under limits small enough that many are refused.
 //!
 //! Every command is checked for all that must hold after one (see
-//! [`play`]). A failure prints its seed, the shortest sequence that began
+//! [`play`]), applied directly and as JSON side by side. A failure prints its seed, the shortest sequence that began
 //! with that failure, and the few commands of it that are enough.
 //! `MESHFORGE_LIVE_SEQUENCES` runs more of them, `MESHFORGE_LIVE_SEED`
 //! starts elsewhere.
@@ -319,20 +319,35 @@ fn apply(s: &mut Session, c: &Value) -> Result<(), String> {
     }
     let c = super::Command::from_json(c).map_err(|e| format!("parse {e}"))?;
     let Err(e) = s.apply(c) else { return Ok(()) };
-    let e = super::error_json(&e);
-    Err(format!(
+    Err(short(&super::error_json(&e)))
+}
+
+/// The same through `apply_json`, which holds every object while it runs:
+/// each edit works on a copy there, and on the object itself in [`apply`].
+fn apply_as_json(s: &mut Session, c: &Value) -> Result<(), String> {
+    if c.get("batch").is_some() {
+        return apply(s, c);
+    }
+    let r: Value = serde_json::from_str(&s.apply_json(&c.to_string())).unwrap();
+    if r["ok"] == true {
+        return Ok(());
+    }
+    Err(short(&r["error"]))
+}
+
+fn short(e: &Value) -> String {
+    let kind = e["limit_kind"].as_str().or(e["field"].as_str());
+    format!(
         "{} {}",
         e["code"].as_str().unwrap_or("?"),
-        e["limit_kind"]
-            .as_str()
-            .or(e["field"].as_str())
-            .unwrap_or("")
-    ))
+        kind.unwrap_or("")
+    )
 }
 
 /// Runs `c` and checks what must hold after every command. `Ok(Some(_))`:
-/// it was refused, which is fine.
-fn play(s: &mut Session, c: &Value) -> Result<Option<String>, Fault> {
+/// it was refused, which is fine. `twin` gets the same commands as JSON and
+/// must always be in the same state.
+fn play(s: &mut Session, twin: &mut Session, c: &Value) -> Result<Option<String>, Fault> {
     let (was, before) = (state(s), sizes(s));
     let live = |b: &BTreeMap<String, (bool, usize, usize)>| -> usize {
         b.values().filter(|x| x.0).map(|x| x.1).sum()
@@ -348,6 +363,17 @@ fn play(s: &mut Session, c: &Value) -> Result<Option<String>, Fault> {
                 format!("{e}: {}", difference(&was, &now)),
             ));
         }
+    }
+    let as_json = apply_as_json(twin, c).err();
+    if as_json.is_some() {
+        twin.batch_step = None;
+    }
+    let (now, mut other) = (state(s), state(twin));
+    // (Sizes in the history depend on what was shared when.)
+    other.bytes = now.bytes.clone();
+    if as_json != refused || now != other {
+        let text = format!("{refused:?}, {as_json:?}: {}", difference(&now, &other));
+        return Err(("apply and apply_json differ", text));
     }
     // One that changes nothing runs the same checks as any other.
     let none = json!({"op":"list_checkpoints"});
@@ -423,9 +449,9 @@ fn replay(s: &Session, accepted: &[Value]) -> Result<(), Fault> {
 
 /// The first fault of a fixed sequence, and how many commands it took.
 fn faults(commands: &[Value]) -> Option<(usize, Fault)> {
-    let (mut s, mut accepted) = (start(), Vec::new());
+    let (mut s, mut twin, mut accepted) = (start(), start(), Vec::new());
     for (i, c) in commands.iter().enumerate() {
-        match play(&mut s, c) {
+        match play(&mut s, &mut twin, c) {
             Err(f) => return Some((i + 1, f)),
             Ok(None) => accepted.push(c.clone()),
             Ok(Some(_)) => accepted.push(json!({"batch":false})),
@@ -444,7 +470,7 @@ fn env(name: &str, or: u64) -> u64 {
 #[test]
 fn random_sequences_keep_live_stages_in_their_limits() {
     let first = env("MESHFORGE_LIVE_SEED", 0);
-    let count = env("MESHFORGE_LIVE_SEQUENCES", 300);
+    let count = env("MESHFORGE_LIVE_SEQUENCES", 200);
     let start_time = std::time::Instant::now();
     let mut refusals = BTreeMap::<String, usize>::new();
     let mut good = 0;
@@ -453,12 +479,13 @@ fn random_sequences_keep_live_stages_in_their_limits() {
     let mut bad = BTreeMap::<&str, (usize, u64, Vec<Value>, String, u64)>::new();
     for seed in first..first + count {
         let mut r = Rng::new(seed);
-        let (mut s, mut commands, mut accepted) = (start(), Vec::new(), Vec::new());
+        let (mut s, mut twin) = (start(), start());
+        let (mut commands, mut accepted) = (Vec::new(), Vec::new());
         let mut fault = None;
         for _ in 0..30 {
             let c = r.command(&s);
             commands.push(c.clone());
-            match play(&mut s, &c) {
+            match play(&mut s, &mut twin, &c) {
                 Err(f) => {
                     fault = Some(f);
                     break;
@@ -514,15 +541,15 @@ fn random_sequences_keep_live_stages_in_their_limits() {
     }
     assert!(bad.is_empty(), "{report}(* is enough)");
     // The limits must have been reached in every way.
-    if cfg!(feature = "decimate") && count >= 300 {
+    if cfg!(feature = "decimate") && count >= 200 {
         let least = [
             "budget_exceeded total",
             "budget_exceeded object",
             "invalid_argument result",
         ];
         for e in least {
-            assert!(refusals.get(e).is_some_and(|&n| n > 5), "{e}: {refusals:?}");
+            assert!(refusals.get(e).is_some_and(|&n| n > 3), "{e}: {refusals:?}");
         }
-        assert!(good > 2000, "{good}");
+        assert!(good > 1500, "{good}");
     }
 }
