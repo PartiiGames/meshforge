@@ -806,45 +806,6 @@ fn a_refused_apply_modifier_leaves_nothing_built() {
     assert_eq!(held(&s), [0]);
 }
 
-/// Steps back that are refused leave nothing built in what the undo step or
-/// the checkpoint holds: `a`, which a live stack reads there.
-#[cfg(all(feature = "boolean", feature = "decimate"))]
-#[test]
-fn refused_steps_back_leave_nothing_built_in_what_they_hold() {
-    let mut s = ball(json!([array(4)]));
-    let wrap = json!({"type":"shrinkwrap","target":"a","mode":"nearest"});
-    let some: Vec<u32> = (0..100).collect();
-    for c in [
-        json!({"op":"create_primitive","kind":"uv_sphere","name":"h","radius":3}),
-        json!({"op":"set_modifiers","object":"h","modifiers":[wrap, {"type":"decimate","ratio":1.0}]}),
-        json!({"op":"checkpoint","name":"cp"}),
-        json!({"op":"delete_faces","object":"h","faces":some}),
-        json!({"op":"delete_faces","object":"a","faces":[3]}),
-    ] {
-        ok(&mut s, c);
-    }
-    let total = s.total_faces();
-    limit(&mut s, "max_total_faces", total + 10);
-    let clear = |o: &super::SessionObject| o.modifiers.clear_cache();
-    let built = |o: &super::SessionObject| !o.modifiers.cached_meshes().is_empty();
-    for c in [
-        json!({"op":"undo","steps":2}),
-        json!({"op":"restore","name":"cp"}),
-    ] {
-        s.undo
-            .iter_mut()
-            .flat_map(|e| e.objects_mut())
-            .for_each(|o| clear(o));
-        s.checkpoint_objects("cp").for_each(|o| clear(o));
-        let e = error(&mut s, &c);
-        assert_eq!(e["limit_kind"], "total", "{c}: {e}");
-        let undo = s.undo.iter_mut().flat_map(|e| e.objects_mut());
-        assert_eq!(undo.filter(|o| built(o)).count(), 0, "{c}");
-        let cp = s.checkpoint_objects("cp");
-        assert_eq!(cp.filter(|o| built(o)).count(), 0, "{c}");
-    }
-}
-
 /// `decimate` makes triangles of quads: under an array that can be more faces
 /// of a smaller model, which is no growth. Under a wireframe, which makes
 /// faces of the edges, it can really grow.

@@ -95,11 +95,6 @@ fn store_bytes<'a>(cps: impl Iterator<Item = &'a Checkpoint>) -> usize {
 }
 
 impl Session {
-    /// The objects checkpoint `name` holds; none if there is none.
-    pub(super) fn checkpoint_objects<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Arc<SessionObject>> {
-        self.checkpoints.iter().filter(move |c| c.name == name).flat_map(|c| &c.objects)
-    }
-
     /// Approximate bytes held by the named checkpoints (objects shared
     /// between checkpoints counted once).
     pub fn checkpoint_bytes(&self) -> usize {
