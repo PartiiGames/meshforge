@@ -117,6 +117,15 @@ impl Lens {
     }
 }
 
+/// The skin as `lens` shows it, with the vertex layer `rest`: where each
+/// vertex is without the lens, also those that the builder adds as copies.
+fn magnified(lens: &Lens, pos: &[Vec3], tris: &[[u32; 3]]) -> Result<Mesh, ShapeError> {
+    let warped: Vec<Vec3> = pos.iter().map(|&p| lens.apply(p)).collect();
+    let (mut m, report) = Mesh::from_triangles_with_report(&warped, tris.as_flattened()).map_err(|e| bad("skin", e))?;
+    m.set_attr(AttrDomain::Vertex, "rest", AttrData::Vec3(report.carry(pos))).map_err(|_| bad("skin", "vertex count"))?;
+    Ok(m)
+}
+
 /// Eyeball: a sphere with its pole along the gaze.
 fn eyeball(c: Vec3, r: f32, g: Vec3, around: usize, along: usize) -> (Vec<Vec3>, Vec<Vec3>, Vec<[u32; 3]>) {
     let gx = normalize(crate::math::cross([0.0, 1.0, 0.0], g));
@@ -183,12 +192,7 @@ fn build(spec: &AnimalSpec, px: u32) -> Result<AnimalOutput, ShapeError> {
     let soup = field::extract(&l.field, CELL);
     let (pos, tris) = largest_piece(soup.pos, soup.tris);
     let lens = Lens::new(&l, 1.75);
-    let warped: Vec<Vec3> = pos.iter().map(|&p| lens.apply(p)).collect();
-    let flat: Vec<u32> = tris.iter().flatten().copied().collect();
-    let mut m = Mesh::from_triangles(&warped, &flat).map_err(|e| bad("skin", e))?;
-    let mut rest = pos;
-    rest.resize(m.vertex_slots(), [0.0; 3]);
-    m.set_attr(AttrDomain::Vertex, "rest", AttrData::Vec3(rest)).map_err(|_| bad("skin", "vertex count"))?;
+    let mut m = magnified(&lens, &pos, &tris)?;
     let (around, along) = (14, 8);
     let eye_tris = 2 * 2 * around * (along - 1);
     let lid_tris = if l.face.is_some() { face::LID_TRIANGLES } else { 0 };

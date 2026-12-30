@@ -97,6 +97,15 @@ impl BuildReport {
     pub fn is_clean(&self) -> bool {
         self.dropped_faces.is_empty() && self.split_vertices == 0 && self.nonmanifold_edges == 0
     }
+
+    /// A list with one value per input vertex, for the output vertices: a
+    /// copy gets the value of the vertex it was made from.
+    pub(crate) fn carry<T: Copy>(&self, per_vertex: &[T]) -> Vec<T> {
+        self.vertex_origin
+            .iter()
+            .map(|&v| per_vertex[v as usize])
+            .collect()
+    }
 }
 
 impl Mesh {
@@ -105,7 +114,10 @@ impl Mesh {
     /// `&[Vec<u32>]`, `&[[u32; 3]]`, `&[[u32; 4]]`, ...
     ///
     /// Non-manifold input is repaired as described in the module docs; only
-    /// invalid indices or non-finite positions are errors.
+    /// invalid indices or non-finite positions are errors. The repair can add
+    /// copies of vertices after the given ones: whoever has more values per
+    /// vertex than the position takes them across with
+    /// [`BuildReport::vertex_origin`] ([`Mesh::from_polygons_with_report`]).
     pub fn from_polygons<F: AsRef<[u32]>>(
         positions: &[Point3],
         faces: &[F],

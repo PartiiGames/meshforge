@@ -100,6 +100,9 @@ impl FurShells {
     /// first: layer `k` owns vertices `k * V .. (k + 1) * V` (`V` =
     /// [`FurShells::vertices_per_layer`]) and, in triangle order, faces
     /// `k * T .. (k + 1) * T`. [`FurShells::layer_of_vertex`] maps back.
+    /// This holds for what [`shells`] returns. In shells made by hand, a
+    /// vertex whose triangles are not one fan gets copies, and those come
+    /// after all the layers.
     pub fn mesh(&self) -> Mesh {
         let v = self.vertices_per_layer();
         let n = self.positions.len();

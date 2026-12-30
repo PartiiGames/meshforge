@@ -56,7 +56,7 @@
 use super::corner_normals::{corner_normals_fnorm, hard_cos, NormalMode};
 use super::util::{acos_fast, collect, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, AttrLayers, NORMAL, SHARP_FACE, TANGENT};
-use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
+use crate::handles::{EdgeId, FaceId, HalfEdgeId};
 use crate::math::{dot, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::{Mesh, Remap, DEAD, NONE};
 
@@ -1063,12 +1063,6 @@ fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
             }
         })
         .collect();
-    let pair_of = |e: EdgeId| {
-        let (a, b) = m.edge_vertices(e);
-        (vmap[a.index()], vmap[b.index()])
-    };
-    let seams: Vec<(u32, u32)> = m.seam_edges().into_iter().map(pair_of).collect();
-    let sharp: Vec<(u32, u32)> = m.sharp_edges().into_iter().map(pair_of).collect();
     let mut corners: Vec<u32> = Vec::with_capacity(m.he.len() / 2 + 8);
     let mut corner_he: Vec<u32> = Vec::with_capacity(corners.capacity());
     let mut offsets: Vec<u32> = vec![0];
@@ -1155,17 +1149,8 @@ fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
             first[o as usize] = nvx as u32;
         }
     }
-    for (pairs, seam) in [(&seams, true), (&sharp, false)] {
-        for &(a, b) in pairs.iter() {
-            let (a, b) = (VertId(first[a as usize]), VertId(first[b as usize]));
-            if let Some(h) = out.find_halfedge(a, b) {
-                if seam {
-                    out.set_seam(h.edge(), true);
-                } else {
-                    out.set_sharp(h.edge(), true);
-                }
-            }
-        }
+    if m.has_seams() || m.has_sharp() {
+        super::merge::carry_edge_flags(m, &vmap, &report.vertex_origin, &mut out);
     }
     let mut faces = vec![NONE; m.f_he.len()];
     for (nf, &i) in report.face_origin.iter().enumerate() {
