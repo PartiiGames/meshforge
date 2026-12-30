@@ -1489,14 +1489,17 @@ mod tests {
         assert_eq!(max_candidates(usize::MAX), 1 << 26);
     }
 
-    /// Two layers of 300,000 vertices in all: more pairs than small cloth may
-    /// have.
+    /// Fine cloth of about 300,000 vertices, in two layers and in three: the
+    /// three have more pairs than a small cloth may have.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "slow without optimisation")]
-    fn a_fine_cloth_of_two_layers_is_no_heap() {
-        let (n, pairs) = stacked(387, 2, 0.4);
-        eprintln!("{n} vertices, {pairs} pairs, limit {}", max_candidates(n));
-        assert!(n > 300_000 && pairs > 1 << 23, "{n} {pairs}");
+    fn a_fine_cloth_in_layers_is_no_heap() {
+        for (side, layers) in [(387, 2), (315, 3)] {
+            let (n, pairs) = stacked(side, layers, 0.4);
+            eprintln!("{layers} layers: {n} vertices, {pairs} pairs, limit {}", max_candidates(n));
+            assert!(n > 299_000, "{n}");
+            assert_eq!(pairs > max_candidates(0), layers == 3, "{pairs}");
+        }
     }
 
     #[test]
