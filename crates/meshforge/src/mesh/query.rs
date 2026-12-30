@@ -4,6 +4,7 @@ use super::triangles::{plane_axes, settle_quad, surely_left, turn, Rule, THIN};
 use super::{Mesh, DEAD, NONE};
 use crate::handles::{FaceId, HalfEdgeId};
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Aabb, Point3, Vec3};
+use crate::ops::triangulate::{split_exact, EXACT_WORK_FACTOR};
 
 /// Adds the part of the edge from `a` to `b` to the Newell normal `n`.
 #[inline(always)]
@@ -229,7 +230,7 @@ impl Mesh {
     /// rounding of its corners very far from the origin (it is judged along
     /// its normal), and in a polygon that is so hard to split that it takes
     /// more than 16 looks at a corner per pair of its corners, or that touches
-    /// itself and has more than 1024 corners.
+    /// itself, needs triangles without area and has more than 256 corners.
     #[inline]
     pub fn triangulate(&self) -> Vec<[HalfEdgeId; 3]> {
         self.triangulate_at(&self.pos)
@@ -624,13 +625,13 @@ impl Mesh {
         let p: Vec<[f32; 2]> = corners.iter().map(|&h| at(h)).collect();
         let mut tris = Vec::with_capacity(p.len() - 2);
         let (mut told, mut paid) = (0, true);
-        let most = 16 * (p.len() * p.len()) as u64;
+        let most = EXACT_WORK_FACTOR * (p.len() * p.len()) as u64;
         let mut go = |steps: u64| {
             paid = paid && spend((steps - told) as usize);
             told = steps;
             paid && steps < most
         };
-        let (steps, done) = crate::ops::triangulate::split_exact(&p, &mut go, &mut tris);
+        let (steps, done) = split_exact(&p, &mut go, &mut tris);
         paid = paid && spend((steps - told) as usize);
         if done {
             for (o, t) in out.iter_mut().zip(tris) {

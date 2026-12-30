@@ -696,7 +696,11 @@ diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
 wider angles; faces over 4096 corners skip the flips) or `clip` (ear
 clipping only). A convex face becomes a fan when every fan triangle has
 area (straight corners are kept off the fan's apex); otherwise it is
-clipped, so no triangle has zero area. UVs, colours, weights and seams
+clipped, so no triangle has zero area, unless the face's outline touches
+itself: that needs some. Warns if faces with over four corners are left with
+triangles that lie folded over others (the outline crosses itself, or touches
+itself and has too many corners: over 256, or too much work, which was not seen
+up to 128). UVs, colours, weights and seams
 carry over; the new triangles are selected when faces were chosen.
 Clipping a face costs up to 4 x its corners squared: when the chosen
 faces add up to more than 268435456 such steps (one non-convex face of

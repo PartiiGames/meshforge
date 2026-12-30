@@ -274,11 +274,12 @@ For game code written against rc.1, the short upgrade guide is
   counts as `zero_area_faces` once they are faces, and which can still leave holes in
   a `boolean`. Exceptions: quads that are bent, or that lie so far from the
   origin that rounding bends them, `beauty` on bent faces, polygons that take
-  more work to split than the limit allows (outlines that touch themselves:
-  a few of those with more than 128 corners, all with more than 1024, and with
-  `triangulate`, which allows less, about 1 in 200 of the small ones measured),
+  more work to split than the limit allows (outlines that touch themselves and
+  need triangles without area: all with more than 256 corners, and a few from
+  about 128 on),
   and quads that `triangulate` cuts by a `fixed` or a `shortest` or `longest`
-  diagonal as told.
+  diagonal as told. `triangulate` now warns if it leaves folded triangles in
+  faces with over four corners (`TriangulateResult::folded`).
   Session files that 0.7.1 and older saved open with the meshes they held
   (`Session::set_replay_070`). Only the evaluated and exported model can differ
   from 0.7.1, and only where such a face is still there or is read by a modifier
@@ -286,7 +287,9 @@ For game code written against rc.1, the short upgrade guide is
 - `boolean` warns if its result has holes. It can still leave some where it cuts
   a side of a flat face that has a corner between two others on it (a bar with a
   point halfway along an edge). `query` (`validate`) and
-  `meshforge check` (not of glTF, which has triangles) warn of faces whose outline crosses itself.
+  `meshforge check` (not of glTF, which has triangles) warn of
+  faces that are left with triangles folded over others: most whose outline
+  crosses itself, and large ones that touch themselves.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces
   (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
   mark. Up to 0.7.1 at most one did, and joining them again could lose it. So

@@ -696,11 +696,11 @@ fn clipping_again_stays_within_the_work() {
     for p in [star, saw, comb] {
         let bound = CLIP_WORK_FACTOR * (p.len() * p.len()) as u64;
         let first = ear_clip_steps(&p, &mut Vec::new());
-        let (all, _) = clip_within(&p, first);
+        let (all, _) = clip_within(&p, first, &mut 0);
         assert!(all <= bound, "{all} steps of {bound}");
         // However little is left.
         for left in [0, 1, p.len() as u64, 10 * p.len() as u64, bound / 7] {
-            let (all, tris) = clip_within(&p, bound - left);
+            let (all, tris) = clip_within(&p, bound - left, &mut 0);
             assert!(all <= bound && (left > bound / 8 || tris.is_none()), "{all} of {bound}");
         }
     }

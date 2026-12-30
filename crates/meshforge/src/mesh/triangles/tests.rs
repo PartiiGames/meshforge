@@ -918,10 +918,10 @@ fn a_diagonal_through_a_corner_reverses_nothing() {
 /// that lie side by side but were not put together have a slit between them.
 /// With `corners`, some are put on at a corner, once per place (so that the
 /// ways through it do not cross). Corners in line go by chance, so that others
-/// lie on sides.
-fn put_together(r: &mut Rng, corners: bool) -> Option<Vec<P2>> {
+/// lie on sides. `size`: least and most cells of the grid along a side.
+fn put_together(r: &mut Rng, corners: bool, size: [i64; 2]) -> Option<Vec<P2>> {
     type C = (i64, i64);
-    let n = r.int(1, 4);
+    let n = r.int(size[0], size[1]);
     let missing = [0.0, 0.1, 0.3][r.below(3)];
     let stop = [0.0, 0.05, 0.1, 0.2][r.below(4)];
     let mut tris: Vec<[C; 3]> = Vec::new();
@@ -1068,35 +1068,98 @@ fn a_face_that_touches_itself_is_not_folded() {
     }
 }
 
+/// The triangles by the command and how many faces it says are folded.
+fn by_command(m: &Mesh, ngon: NgonMethod) -> (Vec<[u32; 3]>, usize) {
+    let mut m = m.clone();
+    let r = triangulate_faces(&mut m, None, QuadMethod::Beauty, ngon);
+    (m.to_triangles(), r.folded)
+}
+
+/// Checks the face `p` by all methods: whether one of them left it folded.
+/// Such a one is said, others are not.
+fn left_folded(p: &[P2]) -> bool {
+    let m = flat(p);
+    let folded = reversed(&m, p, &m.to_triangles()).0;
+    #[cfg(feature = "command")]
+    assert_eq!(m.crossed_outlines().is_some(), folded, "{p:?}");
+    let mut any = folded;
+    for ngon in [NgonMethod::Clip, NgonMethod::Beauty] {
+        let (tris, said) = by_command(&m, ngon);
+        let folded = reversed(&m, p, &tris).0;
+        assert_eq!(said, folded as usize, "{ngon:?} {p:?} -> {tris:?}");
+        any |= folded;
+    }
+    any
+}
+
 #[test]
 fn outlines_that_touch_themselves_are_split_right() {
-    for (what, corners) in [("over sides", false), ("over corners too", true)] {
+    // Up to here every split can be tried within the limits.
+    const ALWAYS: usize = 64;
+    for (what, corners, size, count) in [
+        ("over sides", false, [1, 4], rounds(300) * 5),
+        ("over corners too", true, [1, 4], rounds(300) * 5),
+        ("large, over sides", false, [7, 12], 40),
+        ("large, over corners too", true, [7, 12], 40),
+    ] {
         let mut r = Rng(11);
-        let (mut all, mut before, mut refused, mut tries) = (0, 0, 0, 0u64);
-        while all < rounds(300) * 5 {
+        let (mut all, mut before, mut left, mut most, mut tries) = (0, 0, 0, 0, 0u64);
+        while all < count {
             tries += 1;
-            assert!(tries < rounds(300) * 100, "{what}: only {all}");
-            let Some(p) = put_together(&mut r, corners) else {
+            assert!(tries < count * 100, "{what}: only {all}");
+            let Some(p) = put_together(&mut r, corners, size) else {
                 continue;
             };
             if is_simple(&p) {
                 continue;
             }
             all += 1;
+            most = most.max(p.len());
             let m = flat(&p);
-            let now = split(&m);
-            assert!(!reversed(&m, &p, &now[0]).0, "{what}: {p:?} -> {now:?}");
-            #[cfg(feature = "command")]
-            assert_eq!(m.crossed_outlines(), None, "{what}: {p:?}");
             before += old(|| m.to_triangles()).is_some_and(|t| reversed(&m, &p, &t).0) as u64;
-            // The command stops at the work that it is charged for.
-            refused += reversed(&m, &p, &now[1]).0 as u64;
+            if left_folded(&p) {
+                assert!(p.len() > ALWAYS, "{what}: {p:?}");
+                left += 1;
+            }
         }
-        println!("TOUCHING {what}: {all} of {tries}, before folded {before}, by the command now {refused}");
-        assert!(refused * 50 <= all, "{what}: {refused} of {all}");
+        println!("TOUCHING {what}: {all} of {tries}, to {most} corners, before folded {before}, now {left}");
         #[cfg(feature = "replay-060")]
-        assert!(before * 10 > all, "{what}: {before} of {all}");
+        assert!(before > 0, "{what}: {before} of {all}");
     }
+}
+
+/// An outline that winds round a place twice can have triangles that are all
+/// turned right but overlap: they are not taken for a split.
+#[test]
+fn triangles_that_overlap_are_refused() {
+    use crate::ops::triangulate::split_exact;
+    let five = [
+        [6.0, 21.0],
+        [16.0, 2.0],
+        [3.0, 28.0],
+        [6.0, 8.0],
+        [29.0, 14.0],
+    ];
+    let six = [
+        [5.0, 0.0],
+        [7.0, 5.0],
+        [1.0, 1.0],
+        [8.0, 3.0],
+        [5.0, 9.0],
+        [5.0, 1.0],
+    ];
+    for p in [&five[..], &six[..]] {
+        let (_, done) = split_exact(p, &mut |_| true, &mut Vec::new());
+        assert!(!done, "{p:?}");
+    }
+    // Rounded signs fold the second one: it stays so, and is said.
+    assert!(left_folded(&six));
+    let m = flat(&six);
+    if let Some(was) = old(|| m.to_triangles()) {
+        assert_eq!(was, m.to_triangles());
+    }
+    #[cfg(feature = "command")]
+    assert!(m.crossed_outlines().is_some());
 }
 
 /// Two parts with `n` corners on their far sides that meet at the origin.
@@ -1116,11 +1179,11 @@ fn too_large_a_face_stays_as_it_was_and_is_said() {
     use crate::ops::triangulate::{split_exact, MAX_SEARCH_CORNERS};
     let p = lobes(30);
     assert!(!reversed(&flat(&p), &p, &flat(&p).to_triangles()).0);
-    let p = lobes(600);
+    let p = lobes(150);
     assert!(p.len() > MAX_SEARCH_CORNERS);
     let m = flat(&p);
     let now = m.to_triangles();
-    assert!(reversed(&m, &p, &now).0);
+    assert!(reversed(&m, &p, &now).0 && left_folded(&p));
     if let Some(was) = old(|| m.to_triangles()) {
         assert!(now == was);
     }
