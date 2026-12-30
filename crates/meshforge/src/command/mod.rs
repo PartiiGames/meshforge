@@ -494,6 +494,22 @@ fn if_shared(o: &Arc<SessionObject>) -> Option<Arc<SessionObject>> {
     (Arc::strong_count(o) > 1).then(|| o.clone())
 }
 
+/// The pictures commands painted, by what they were painted from, for
+/// sessions that paint the same ones ([`Session::share_pictures`]). The
+/// sessions and this share the bytes. It holds up to 16 MB until it and all
+/// sessions that share it are dropped; what no longer fits is painted again.
+#[cfg(feature = "texgen")]
+#[derive(Clone, Debug, Default)]
+pub struct Pictures(std::sync::Arc<std::sync::Mutex<Vec<(String, Painted)>>>);
+
+/// Most bytes that [`Pictures`] keeps, keys included.
+#[cfg(feature = "texgen")]
+const MAX_PICTURES: usize = 16 << 20;
+
+/// Maps: name, width, height, PNG.
+#[cfg(feature = "texgen")]
+type Painted = Vec<(&'static str, u32, u32, std::sync::Arc<[u8]>)>;
+
 /// A modelling session: named objects and skeletons, per-object selections,
 /// and a bounded undo/redo history.
 #[derive(Debug, Default)]
@@ -531,6 +547,9 @@ pub struct Session {
     /// Texture images from `load_image` and imports, by name (not part of
     /// the undo history).
     images: Vec<texture_cmd::SessionImage>,
+    /// Where pictures that commands paint are kept ([`Session::share_pictures`]).
+    #[cfg(feature = "texgen")]
+    painted: Option<Pictures>,
     /// Named checkpoints, oldest first.
     checkpoints: Vec<checkpoints::Checkpoint>,
     /// Actions (keyframed clips), in creation order.
@@ -1149,6 +1168,37 @@ impl Session {
     #[cfg(feature = "replay-060")]
     pub fn set_replay_070(&mut self, on: bool) {
         self.replay_070 = on;
+    }
+
+    /// Pictures that `asset`, `vehicle` and `generate_texture` paint are
+    /// taken from `from` when a session that shares it has painted the same
+    /// one, and kept there. (Of `generate_texture` only a `preset` that is not
+    /// `triplanar`.) Every result stays the same; only the time to paint them
+    /// again is saved.
+    #[cfg(feature = "texgen")]
+    pub fn share_pictures(&mut self, from: &Pictures) {
+        self.painted = Some(from.clone());
+    }
+
+    /// What `paint` makes, or made before for the same `key`.
+    #[cfg(feature = "texgen")]
+    fn painted<E>(&self, key: impl FnOnce() -> String, paint: impl FnOnce() -> Result<Painted, E>) -> Result<Painted, E> {
+        let Some(Pictures(all)) = &self.painted else {
+            return paint();
+        };
+        let key = key();
+        let lock = || all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(p) = lock().iter().find(|p| p.0 == key) {
+            return Ok(p.1.clone());
+        }
+        let made = paint()?;
+        let mut all = lock();
+        all.push((key, made.clone()));
+        let bytes: usize = all.iter().map(|(k, p)| k.len() + p.iter().map(|p| p.3.len()).sum::<usize>()).sum();
+        if bytes > MAX_PICTURES {
+            all.pop();
+        }
+        Ok(made)
     }
 
     /// Whether commands run by the rules 0.7.0 still had

@@ -43,6 +43,11 @@ For game code written against rc.1, the short upgrade guide is
   (7.5 MB); the limits of the release check are now 19,500,000 and 7,550,000
   bytes.
 - New determinism pin `modifiers/remesh`; every existing pin is unchanged.
+- Library: `Session::share_pictures` and `command::Pictures`. Sessions that
+  share one paint a texture of `asset`, `vehicle` or a `preset` of
+  `generate_texture` once between them, with the same results. It holds up to
+  16 MB until it is dropped; triplanar bakes and textures from a `recipe` of
+  your own are not shared.
 - **Rig constraints and inverse kinematics** (`constraint_add`,
   `constraint_set`, `constraint_remove`; library `meshforge::constraints`):
   copy location / rotation / scale / transforms, limit location / rotation
@@ -88,6 +93,13 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
+- `meshforge make` paints the textures of a ready-made kind, a car or a
+  `preset` of `generate_texture` once for a model, its far version and the
+  fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).
+  The files are the same.
+- The preview and the picture of `make` are drawn faster: a pixel is shaded
+  once, for the face that is seen there, and only pixels inside a triangle's
+  rows are looked at. The pictures are the same to the byte.
 - **A smaller program**: the command reference that `meshforge ops` prints from
   is packed inside it and unpacked only when it is asked for: 217,296 bytes
   less (Linux x86-64). What `ops` prints is unchanged.
@@ -188,6 +200,11 @@ For game code written against rc.1, the short upgrade guide is
   seams, normals and unwraps after such a step can differ in a script that you
   run again; session files that 0.7.1 and older saved open as they were
   (`Session::set_replay_070`).
+- `meshforge make` of a dog, cat or fox takes 1.12 to 1.27 times as long as in
+  0.7.1, not 1.46 to 1.58 times (medians of five runs, Linux x86-64, 4 cores),
+  and 1.03 to 1.06 times with `"version":1`, the animals of 0.7.0. Part of it:
+  the distance function no longer tests for bent ears in its innermost loop.
+  Every animal is the same to the bit.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a
