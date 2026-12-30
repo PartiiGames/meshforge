@@ -358,16 +358,33 @@ impl Mesh {
             if tris.len() < 2 {
                 continue;
             }
-            let n = self.face_newell(f);
-            // Reversed; or they cancel out, as in a bow tie.
-            let (mut least, mut sum) = (0.0f32, 0.0);
-            for t in &tris {
-                let [a, b, c] = t.map(|h| self.pos[self.he[h.index()].from as usize]);
-                let x = cross(sub(b, a), sub(c, a));
-                least = least.min(dot(x, n));
-                sum += length(x);
+            let at = |h: HalfEdgeId| self.pos[self.he[h.index()].from as usize];
+            let part = |t: &[HalfEdgeId; 3]| {
+                let [a, b, c] = t.map(|h| at(h).map(f64::from));
+                let d = |p: [f64; 3], k: usize| p[k] - a[k];
+                [(1, 2), (2, 0), (0, 1)].map(|(u, v)| d(b, u) * d(c, v) - d(b, v) * d(c, u))
+            };
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let (mut n, mut most, mut sum) = ([0.0; 3], [0.0; 3], 0.0);
+            for x in tris.iter().map(part) {
+                n = [n[0] + x[0], n[1] + x[1], n[2] + x[2]];
+                sum += dot(x, x).sqrt();
+                if dot(x, x) > dot(most, most) {
+                    most = x;
+                }
             }
-            if least < -1e-4 * dot(n, n) || length(n) < 1e-4 * sum {
+            // If they cancel out, as in a bow tie: seen along the largest.
+            let mut axes = plane_axes(self.face_newell(f));
+            if dot(n, n).sqrt() < 1e-4 * sum {
+                n = most;
+                axes = plane_axes(n.map(|x| x as f32));
+            }
+            let (u, v, sign) = axes;
+            // By more than rounding makes, and (long thin faces) really.
+            if tris.iter().any(|t| {
+                let [a, b, c] = t.map(|h| [at(h)[u], at(h)[v] * sign]);
+                dot(part(t), n) < -1e-4 * dot(n, n) && turn(a, b, c) < 0.0
+            }) {
                 bad.push(f.raw());
             }
         }

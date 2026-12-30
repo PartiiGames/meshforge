@@ -896,7 +896,7 @@ fn workers_split_by_the_rule_of_their_caller() {
         assert_eq!(by(Rule::Today), (today.clone(), today.clone()));
         assert_eq!(by(Rule::Old), (was.clone(), was.clone()));
         // Nobody's after that.
-        let r = std::panic::catch_unwind(|| pool.install(make));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.install(make)));
         assert!(r.is_err(), "nobody said which rule");
     }
     assert_eq!(make(), today);
@@ -1070,6 +1070,7 @@ fn booleans_on_such_faces_are_closed() {
 #[test]
 fn crossed_outlines_and_holes_are_said() {
     use crate::ops::{boolean_with_report, BooleanOp};
+    let mut thin = 0;
     let plain = |p: [f64; 3]| p.map(|x| x as f32);
     let l: Out = vec![
         [2.8, 2.5],
@@ -1099,6 +1100,38 @@ fn crossed_outlines_and_holes_are_said() {
     ];
     let bow = Mesh::from_polygons(&bow, &[[0u32, 1, 2, 3]]).unwrap();
     assert!(bow.crossed_outlines().is_some());
+    // Good ones, long and thin, turned and tiny, with corners in line.
+    let mut r = Rng(5);
+    for width in [1e-2, 1e-3, 3e-4, 1e-4, 1e-5] {
+        for round in 0..200 {
+            let mut o: Out = vec![
+                [0.0, 0.0],
+                [r.range(0.1, 0.9), 0.0],
+                [1.0, 0.0],
+                [1.0, width],
+                [0.0, width],
+            ];
+            if round % 2 == 0 {
+                o.insert(4, [r.range(0.1, 0.9), width]);
+            }
+            let k = r.below(o.len());
+            o.rotate_left(k);
+            let (s, t) = (r.range(0.0, 6.0).sin_cos(), r.range(0.0, 6.0).sin_cos());
+            let size = [10.0, 1.0, 1e-3][r.below(3)];
+            let at = |p: &[f64; 2]| {
+                let (x, y) = (p[0] * s.1 - p[1] * s.0, p[0] * s.0 + p[1] * s.1);
+                [x, y * t.1, y * t.0].map(|c| (c * size) as f32)
+            };
+            let pos: Vec<[f32; 3]> = o.iter().map(at).collect();
+            let m = Mesh::from_polygons(&pos, &[(0..o.len() as u32).collect::<Vec<_>>()]).unwrap();
+            // (Rounding may really cross the thinnest.)
+            if is_simple(&projected(&m)) {
+                thin += 1;
+                assert_eq!(m.crossed_outlines(), None, "{width} {round}: {pos:?}");
+            }
+        }
+    }
+    assert!(thin > 700, "{thin}");
     let cut = prism(
         &vec![[2.2, 0.9], [2.6, 0.9], [2.6, 1.3], [2.2, 1.3]],
         [0.8, 1.2],

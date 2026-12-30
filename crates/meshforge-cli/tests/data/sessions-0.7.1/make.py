@@ -51,6 +51,8 @@ L = [[2.8, 2.5], [1.2, 2.5], [1.2, 1.4], [1.2, 0.3], [2.8, 0.3], [2.8, 1.4], [4.
 TWO = [prism("l0", L), prism("l4", L, 4)]
 # Its last corner lies on the side between the first two.
 QUAD = [[0, 0], [0, 0.2], [-0.0354, 0.1458], [0, 0.0219]]
+# A corner halfway along two sides.
+BAR = [[-1.6, 1.55], [-1.6, 1.0], [-1.05, 1.0], [-0.5, 1.0], [-0.5, 1.55], [-1.05, 1.55]]
 CUT = cube("cut", size=0.4, center=[2.4, 1.1, 1])
 
 
@@ -87,10 +89,13 @@ CASES = {
     # Live stacks that a later command reads, through another live one too.
     "lined_live": [[*TWO, cube("a", size=2, center=[2.4, 1.1, 1]), less("a", "l0"), cube("b", size=3, center=[2.4, 1.1, 1]), less("b", "a"), op("apply_modifier", object="b", all=True)],
                    [op("delete_object", object="a"), *split("b", *BOTH)]],
-    # The one kind of file that shows another model today: such a face, and a
-    # modifier that is still on the object and reads one. (expected.json has what
-    # 0.7.1 showed; `live_modifiers_and_exports_are_todays` says what is new.)
+    # The two kinds of file that show another model today (expected.json has what
+    # 0.7.1 showed; `live_modifiers_and_exports_are_todays` says what is new):
+    # such a face, and a modifier that is still on the object and reads one; and
+    # a boolean one that left holes at a corner halfway along a side, though no
+    # triangle is reversed.
     "lined_kept": [[TWO[0], cube("a", size=2, center=[2.4, 1.1, 1]), less("a", "l0")]],
+    "lined_bar": [[prism("a", BAR), cube("cut", size=0.158, center=[-1.357, 1.55, 1]), less("a", "cut")]],
     "lined_quad": [[prism("q", QUAD), prism("t", QUAD), prism("c", QUAD), cube("bit", size=0.05, center=[-0.01, 0.1, 1]), op("boolean", object="c", mode="difference", **{"with": "bit"}),
                     op("uv_unwrap", object="t"), *split("q", "t", "c")]],
 }

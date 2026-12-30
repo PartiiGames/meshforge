@@ -805,3 +805,90 @@ fn a_second_go_must_be_as_large_as_the_first() {
     let want = volume(&a) - volume(&b) / 4.0;
     assert!((volume(&good.mesh) - want).abs() < 1e-5);
 }
+
+/// Holes at both ends of a part (a pillar with a corner halfway along one
+/// side of both lids, cut through its full height) say as much as one: an
+/// operand as it was, or nothing, is no second result.
+#[test]
+fn holes_far_apart_do_not_let_an_uncut_one_pass() {
+    let o = [
+        [0.0, 0.0],
+        [0.5, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0f32],
+    ];
+    let wide = [[0.2, -0.1], [0.4, -0.1], [0.4, 0.1], [0.2, 0.1f32]];
+    let prism = |o: &[[f32; 2]], k: usize, lo: f32, hi: f32| {
+        let n = o.len();
+        let at = |i: usize| o[(i + k) % n];
+        let pos: Vec<[f32; 3]> = (0..2 * n)
+            .map(|i| [at(i)[0], at(i)[1], if i < n { lo } else { hi }])
+            .collect();
+        let mut faces: Vec<Vec<u32>> = vec![
+            (n as u32..2 * n as u32).collect(),
+            (0..n as u32).rev().collect(),
+        ];
+        faces.extend((0..n).map(|i| {
+            [i, (i + 1) % n, (i + 1) % n + n, i + n]
+                .map(|x| x as u32)
+                .to_vec()
+        }));
+        Mesh::from_polygons(&pos, &faces).unwrap()
+    };
+    let b = prism(&wide, 0, -0.5, 3.5);
+    let mut far = [0; 3];
+    for k in 0..5 {
+        let a = prism(&o, k, 0.0, 3.0);
+        for (i, (op, want)) in [
+            (BooleanOp::Union, 3.0 + 0.16 - 0.06),
+            (BooleanOp::Difference, 3.0 - 0.06),
+            (BooleanOp::Intersection, 0.06),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let good = boolean_with_report(&a, &b, op, &opts()).unwrap();
+            assert!(
+                good.warnings.is_empty(),
+                "{op:?} from {k}: {:?}",
+                good.warnings
+            );
+            assert_eq!(input::boundary_halfedges(&good.mesh), 0, "{op:?} from {k}");
+            assert!((volume(&good.mesh) - want).abs() < 1e-5, "{op:?} from {k}");
+            let first = attempt(&a, &b, op, &opts(), false).unwrap();
+            let rim: Vec<f32> = (first.mesh.boundary_loops().iter().flatten())
+                .map(|&h| first.mesh.position(first.mesh.from_vertex(h))[2])
+                .collect();
+            if rim.is_empty() {
+                continue;
+            }
+            far[i] += u32::from(rim.iter().any(|z| *z < 0.5) && rim.iter().any(|z| *z > 2.5));
+            let both = {
+                let (n, mut pos) = (a.vertex_slots() as u32, a.positions().to_vec());
+                pos.extend_from_slice(b.positions());
+                let mut t = a.to_triangles();
+                t.extend(b.to_triangles().iter().map(|t| t.map(|v| v + n)));
+                Mesh::from_triangles(&pos, &t.concat()).unwrap()
+            };
+            for (what, bad) in [
+                ("a", a.clone()),
+                ("b", b.clone()),
+                ("nothing", Mesh::new()),
+                ("both", both),
+            ] {
+                assert_eq!(input::boundary_halfedges(&bad), 0);
+                let second = BooleanOutput {
+                    mesh: bad,
+                    ..first.clone()
+                };
+                let o = without_holes(first.clone(), &a, &b, op, || Ok(second));
+                assert!(
+                    input::boundary_halfedges(&o.mesh) > 0 && o.warnings.len() == 1,
+                    "{op:?} from {k}: {what} was taken"
+                );
+            }
+        }
+    }
+    assert!(far.iter().all(|n| *n > 0), "no holes at both ends: {far:?}");
+}
