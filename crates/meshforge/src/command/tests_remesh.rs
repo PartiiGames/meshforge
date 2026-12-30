@@ -959,6 +959,28 @@ fn an_array_over_the_limit_is_put_back_whole() {
     );
 }
 
+/// A refused command leaves an object the very one its checkpoint holds:
+/// `restore` finds nothing to do then and makes no undo step (a session
+/// file does not log what was refused, and must replay the same way).
+#[test]
+fn a_refused_command_does_not_part_an_object_from_its_checkpoint() {
+    let mut s = Session::new();
+    for c in [
+        json!({"op":"create_primitive","kind":"cube","name":"a"}),
+        json!({"op":"checkpoint","name":"cp"}),
+    ] {
+        ok(&mut s, c);
+    }
+    let r = run(
+        &mut s,
+        json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"array","count":8,"offset":[2e8,0,0]}]}),
+    );
+    assert_eq!(r["error"]["field"], "result", "{r}");
+    let r = ok(&mut s, json!({"op":"restore","name":"cp"}));
+    assert!(r["warnings"].to_string().contains("nothing changed"), "{r}");
+    assert_eq!(s.history().undo, 1);
+}
+
 /// Steps forward that are refused at the end are all taken back, under the
 /// same low limits that refused them.
 #[cfg(feature = "decimate")]

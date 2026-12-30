@@ -491,6 +491,10 @@ pub struct Session {
     /// with. `None` outside a command and while one is taken back, and then
     /// none of these checks can run.
     live: Option<budget::Live>,
+    /// The objects before the running command that a checkpoint or an undo
+    /// step holds too (the others are only `None` here: holding one more
+    /// reference would make every edit copy its object).
+    shared: Vec<Option<Arc<SessionObject>>>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1318,8 +1322,12 @@ impl Session {
     /// Applies one command. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         self.live = self.live_before(&cmd);
+        let shared = |o: &Arc<SessionObject>| (Arc::strong_count(o) > 1).then(|| o.clone());
+        self.shared.clear();
+        self.shared.extend(self.objects.iter().map(shared));
         let r = self.apply_live(cmd);
         self.live = None;
+        self.shared.clear();
         r
     }
 
@@ -1704,7 +1712,9 @@ impl Session {
     }
 
     /// The end of taking a refused command back, when all it changed has
-    /// been put back as it was: what the stacks derive from that (stage
+    /// been put back as it was. An object that was shared with a checkpoint
+    /// is that one again and no copy of it, as `restore` makes no step when
+    /// it finds the same objects. What the stacks derive from that (stage
     /// limits and operands) is made again from nothing but the state now.
     ///
     /// This cannot fail or refuse: binding has no error, and each check
@@ -1712,6 +1722,11 @@ impl Session {
     /// is gone. `mark`: [`Session::rebound`]'s length before the command.
     fn derive_afresh(&mut self, mark: usize) {
         self.live = None;
+        for (o, was) in self.objects.iter_mut().zip(self.shared.drain(..)) {
+            if let Some(was) = was {
+                *o = was;
+            }
+        }
         for o in &self.objects {
             o.modifiers.set_bind_stamp(0);
         }
