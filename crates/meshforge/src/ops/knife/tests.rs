@@ -1324,7 +1324,7 @@ fn every_kind_of_cut_by_itself() {
         let all = kinds.into_iter().map(|only| {
             s.spawn(move || {
                 let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
-                let mut round = 0;
+                let (mut round, mut passed) = (0, Vec::new());
                 // (A failure counts as a cut, so that this ends.)
                 while sum.cuts + bad.len() < cuts {
                     round += 1;
@@ -1335,6 +1335,10 @@ fn every_kind_of_cut_by_itself() {
                             for (_, what) in &mut x.turned_off {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 *what = format!("{what}\n    {}", hex.collect::<String>());
+                            }
+                            if x.let_pass != [0; 2] {
+                                let hex = data.iter().map(|x| format!("{x:02x}"));
+                                passed.push(hex.collect::<String>());
                             }
                             sum.add(&x);
                             x.lost.first().cloned()
@@ -1357,6 +1361,18 @@ fn every_kind_of_cut_by_itself() {
                     100.0 * (all - sum.again_near[0].min(all)) as f64 / all as f64,
                     sum.again_near
                 );
+                // (A thousandth of the cuts is the most that needs no cause.)
+                let much = sum.let_pass.iter().any(|n| n * 1000 > sum.cuts);
+                out += &format!(
+                    "LET PASS {only:?}: cuts with an end only one of the two has, at an open border {}, where the other turns back {}, of {}{}\n",
+                    sum.let_pass[0],
+                    sum.let_pass[1],
+                    sum.cuts,
+                    ["", ": TOO MANY"][usize::from(much)]
+                );
+                for hex in passed.iter().take(4) {
+                    out += &format!("PASSED {only:?}:{hex}\n");
+                }
                 if only == check::Kind::Surface {
                     out += &format!(
                         "EITHER {only:?}: {} cuts with a step that could go either way round\n",

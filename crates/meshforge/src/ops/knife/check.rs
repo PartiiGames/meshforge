@@ -249,6 +249,10 @@ pub struct Seen {
     pub again: [usize; 3],
     /// The same of those in `near`.
     pub again_near: [usize; 3],
+    /// Of the cuts held against each other those with an end only one of the
+    /// two has, let pass at an open border and where the other turns back on
+    /// itself (see [`again`]).
+    pub let_pass: [usize; 2],
     /// Lines over the surface with a step that could go either way round.
     pub either: usize,
     /// For information, of lines over the surface with their points in
@@ -328,6 +332,8 @@ impl Seen {
         for (n, o) in self.again_near.iter_mut().zip(o.again_near) {
             *n += o;
         }
+        self.let_pass[0] += o.let_pass[0];
+        self.let_pass[1] += o.let_pass[1];
         self.either += o.either;
         for (n, o) in self.turned.iter_mut().zip(o.turned) {
             *n += o;
@@ -569,7 +575,16 @@ pub fn run_only(
                     _ => knife_project(m, &back, &o),
                 }
             };
-            again(&before, &m, &r, &cut, kind == 0, far, &what)
+            again(
+                &before,
+                &m,
+                &r,
+                &cut,
+                kind == 0,
+                far,
+                &what,
+                &mut seen.let_pass,
+            )
         };
         seen.again[why] += 1;
         seen.again_near[why] += usize::from(near);
@@ -1104,6 +1119,7 @@ fn turns_back(x: P3, line: &[[P3; 2]], far: f64) -> bool {
 /// how much of it is inside. (`either`: or outside.) So what is lost, moved
 /// or taken for the other side in one of them shows, whatever the reason; a
 /// fault that both have does not. Returns the place in [`Seen::again`].
+#[allow(clippy::too_many_arguments)]
 fn again(
     before: &Mesh,
     after: &Mesh,
@@ -1112,6 +1128,7 @@ fn again(
     either: bool,
     far: f64,
     what: &str,
+    let_pass: &mut [usize; 2],
 ) -> usize {
     let Some(mut m) = renumbered(before) else {
         return 2;
@@ -1143,6 +1160,7 @@ fn again(
         two[0] || two[1]
     });
     let open = places(before, &open.collect::<Vec<_>>());
+    let mut passed = [false; 2];
     for (a, b) in [(0, 1), (1, 0)] {
         let who = ["it", "the same cut numbered otherwise"][a];
         for &[p, q] in &lines[a] {
@@ -1158,11 +1176,17 @@ fn again(
         // on either, but turns back on itself.)
         for &x in &ends[a] {
             let mut near = ends[b].iter().chain(&forks[b]);
-            let near = near.any(|&y| from_edge(x, [y; 2]) <= far)
-                || open.iter().any(|&e| from_edge(x, e) <= far)
-                || turns_back(x, &lines[b], far);
-            assert!(near, "{what}: only {who} stops at {x:?}");
+            if near.any(|&y| from_edge(x, [y; 2]) <= far) {
+                continue;
+            }
+            let at_border = open.iter().any(|&e| from_edge(x, e) <= far);
+            let pass = at_border || turns_back(x, &lines[b], far);
+            assert!(pass, "{what}: only {who} stops at {x:?}");
+            passed[usize::from(!at_border)] = true;
         }
+    }
+    for (n, passed) in let_pass.iter_mut().zip(passed) {
+        *n += usize::from(passed);
     }
     // What is inside of every face, as an area vector, and how much of the
     // line is in it: that alone may be off, all along, and round its ends.
