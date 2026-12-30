@@ -2572,6 +2572,32 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"vertex_slide","object":"box","vertices":[2],"toward":[0,1,0],"factor":0.25}"#,
     },
     OpSpec {
+        op: "knife",
+        summary: "Cuts faces along a line of points (Blender's Knife): over the surface from point to point, or with direction projected as if drawn in that view. Crossed edges are split; the line may pass through vertices, run along edges and cross itself. closed selects the faces inside. Result: edges (along the line).",
+        fields: &[
+            OBJECT,
+            Field::req("points", "number[3][]", "The line, 2 to 65536 points (3 if closed); over the surface each is moved to the nearest surface point."),
+            Field::opt("closed", "bool", "Join the last point to the first and select the faces inside (over the surface: the smaller side).").def("false"),
+            Field::opt("direction", "number[3]", "Project the line along this viewing direction, e.g. [0,-1,0] from above."),
+            Field::opt("through", "bool", "With direction: cut hidden and back faces too.").def("false"),
+            Field::opt("ends", "string", "A line ending inside a face is trimmed back to its last crossing, extended straight on to the face's outline, or left there and joined to the outline by a helper edge.").def("\"trim\"").enums(&["trim", "extend", "join"]),
+            Field::opt("threshold", "number", "Vertices and edges this close to the line are on it. Default: 5 millionths of the object's size.").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"knife","object":"box","points":[[-0.2,0.5,-0.2],[0.2,0.5,-0.2],[0,0.5,0.2]],"closed":true}"#,
+    },
+    OpSpec {
+        op: "knife_project",
+        summary: "Cuts an object along another object's outline seen along a direction (Blender's Knife Project): an open cutter's border, a closed one's silhouette. Selects the faces inside the outline; the cutter stays. Result: edges (along the outline).",
+        fields: &[
+            OBJECT,
+            Field::req("cutter", "string", "The object whose outline cuts."),
+            Field::req("direction", "number[3]", "Viewing direction, e.g. [0,-1,0] from above."),
+            Field::opt("through", "bool", "Cut every layer, not just the visible one.").def("false"),
+            Field::opt("threshold", "number", "As in knife.").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"knife_project","object":"door","cutter":"window","direction":[0,0,-1],"through":true}"#,
+    },
+    OpSpec {
         op: "shade_smooth",
         summary: "Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.",
         fields: &[

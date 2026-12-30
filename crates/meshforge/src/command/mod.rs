@@ -32,6 +32,7 @@ mod edit_c;
 mod edit_cut;
 mod edit_dissolve;
 mod edit_fill;
+mod knife_cmd;
 mod edit_b;
 
 #[cfg(test)]
@@ -109,6 +110,8 @@ mod tests_cut;
 mod tests_edit_c;
 #[cfg(test)]
 mod tests_edit_tools;
+#[cfg(test)]
+mod tests_knife;
 #[cfg(test)]
 mod tests_fit;
 #[cfg(test)]
@@ -4924,6 +4927,7 @@ impl Session {
             c @ (Command::Bridge { .. } | Command::Fill { .. } | Command::GridFill { .. }) => {
                 self.fill_cmd(tx, op, c)
             }
+            c @ (Command::Knife { .. } | Command::KnifeProject { .. }) => self.knife_cmd(tx, op, c),
             c @ (Command::EdgeSlide { .. } | Command::VertexSlide { .. }) => {
                 self.slide_cmd(tx, op, c)
             }
@@ -5830,6 +5834,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::LimitedDissolve { object, .. }
         | Command::EdgeSlide { object, .. }
         | Command::VertexSlide { object, .. }
+        | Command::Knife { object, .. }
+        | Command::KnifeProject { object, .. }
         | Command::Smooth { object, .. }
         | Command::Separate { object, .. }
         | Command::Triangulate { object, .. }

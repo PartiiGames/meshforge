@@ -1008,6 +1008,75 @@ impl Session {
                         .hint("bisect a smaller mesh (decimate first), or clear one side"),
                 )
             }
+            Command::Knife {
+                object,
+                points,
+                closed,
+                direction: None,
+                ends,
+                threshold,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let o = crate::ops::KnifeOptions {
+                    closed: *closed,
+                    ends: ends.unwrap_or_default().into(),
+                    threshold: *threshold,
+                };
+                let f = crate::ops::predict_knife_surface_faces(m, points, &o)?;
+                Some(
+                    Prediction::grow(m, f)
+                        .field("points")
+                        .hint("use a simpler line, or decimate the object first"),
+                )
+            }
+            Command::Knife {
+                object,
+                points,
+                closed,
+                direction: Some(d),
+                through,
+                ends,
+                threshold,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let o = crate::ops::KnifeProjectOptions {
+                    direction: *d,
+                    through: *through,
+                    closed: *closed,
+                    ends: ends.unwrap_or_default().into(),
+                    threshold: *threshold,
+                };
+                let f = crate::ops::predict_knife_faces(m, Ok(points), &o)?;
+                Some(
+                    Prediction::grow(m, f)
+                        .field("points")
+                        .hint("cut a smaller mesh (decimate first)"),
+                )
+            }
+            Command::KnifeProject {
+                object,
+                cutter,
+                direction,
+                through,
+                threshold,
+            } => {
+                let m = mesh(object)?;
+                let o = crate::ops::KnifeProjectOptions {
+                    direction: *direction,
+                    through: *through,
+                    closed: true,
+                    threshold: *threshold,
+                    ..Default::default()
+                };
+                let f = crate::ops::predict_knife_faces(m, Err(mesh(cutter)?), &o)?;
+                Some(
+                    Prediction::grow(m, f)
+                        .field("cutter")
+                        .hint("use a simpler cutter, or decimate the object first"),
+                )
+            }
             // Dissolving only merges faces.
             Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
             // Merging adds no faces.

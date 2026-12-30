@@ -257,7 +257,10 @@ fn step(
 ) -> Option<Step> {
     let frame = Frame::of(mesh, f)?;
     let dir = vcross(normal(mesh, f), plane);
-    if vlen(dir) <= 1e-6 {
+    // (The plane may lie flat to the face: distances from their common line
+    // count, within the face, not those from the plane.)
+    let slope = vlen(dir);
+    if slope <= 1e-6 {
         return None;
     }
     let dir = unit(dir);
@@ -272,7 +275,7 @@ fn step(
         .iter()
         .map(|&p| {
             let d = vdot(vsub(p, o), plane);
-            if d.abs() <= thr {
+            if d.abs() <= thr * slope {
                 0.0
             } else {
                 d

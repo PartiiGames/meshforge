@@ -5,7 +5,9 @@ use super::super::fill_loops::plane_basis;
 use super::super::loop_cut::{split_edge, split_face};
 use super::super::poly2::{blend_into, blend_vertex};
 use super::index::{close_pairs, Hanging, Net, Segments};
-use super::poly::{cross2, dot2, len2, lerp2, mean_value, nearest_on_seg, seg_cross, sub2, P2};
+use super::poly::{
+    area2, cross2, dot2, len2, lerp2, mean_value, nearest_on_seg, seg_cross, sub2, P2,
+};
 use super::project::Outline;
 use super::{End, KnifeEnds, KnifeError, KnifeResult, Piece, Work};
 use crate::handles::{EdgeId, FaceId, VertId};
@@ -248,6 +250,11 @@ pub(super) fn count_faces(
             })
         };
         let segs: Vec<(u32, u32)> = c.iter().map(|p| (id(p.a), id(p.b))).collect();
+        let mut inner: Vec<bool> = vec![false; pts.len()];
+        for (p, s) in c.iter().zip(&segs) {
+            inner[s.0 as usize] = inside(&p.a);
+            inner[s.1 as usize] = inside(&p.b);
+        }
         let (lo, hi) = pts.iter().fold((pts[0], pts[0]), |(lo, hi), p| {
             (
                 [lo[0].min(p[0]), lo[1].min(p[1])],
@@ -258,16 +265,18 @@ pub(super) fn count_faces(
         let eps = 4.0 * thr.max(1e-7 * len2(sub2(hi, lo)));
         let own = pts.len();
         split_segments(&mut pts, &segs, eps, &mut work)?;
-        if pts.len() == own {
-            continue;
-        }
-        // A crossing makes two edges and a node. One that is welded to a
-        // corner of the face or to another node makes a face more.
+        inner.resize(pts.len(), true);
+        // A node inside pays for one of the edges at it. One that is welded
+        // to the outline or to another node does not: a face more.
         let mut all: Vec<P2> = (mesh.face_vertices(FaceId(c[0].face)))
             .map(|v| frame.p(pos64(mesh, v.0)))
             .collect();
+        all.extend((0..own).filter(|&i| !inner[i]).map(|i| pts[i]));
         let corners = all.len();
-        all.extend(&pts[own..]);
+        all.extend((0..pts.len()).filter(|&i| inner[i]).map(|i| pts[i]));
+        if all.len() == corners {
+            continue;
+        }
         let mut merged = vec![false; all.len()];
         close_pairs(&all, corners, eps, &mut work, |_, hi| {
             merged[hi as usize] = true;
@@ -625,10 +634,97 @@ struct Cutter<'a> {
     nodes: Vec<Node>,
     at: HashMap<u32, P2>,
     new_vertices: Vec<VertId>,
-    split: bool,
+    /// Area and length of the outline of `f` and of each part of it (the
+    /// faces from `first_new` on).
+    parts: Vec<(f64, f64)>,
+    eps: f64,
+}
+
+/// A place in the outline where a path would start.
+struct Fit {
+    hu: u32,
+    hw: u32,
+    /// Area and outline length of the part from `hu` on to `hw`, and of the
+    /// rest.
+    parts: [(f64, f64); 2],
+    /// How far the worse part is from being turned over (below 0: it is).
+    room: f64,
 }
 
 impl Cutter<'_> {
+    /// The index in `parts` of face `f`.
+    fn part(&self, f: u32) -> Option<usize> {
+        if f == self.f {
+            Some(0)
+        } else if f != NONE && f >= self.first_new {
+            Some((f - self.first_new) as usize + 1)
+        } else {
+            None
+        }
+    }
+
+    /// What cutting along `path` from the corner `hu` would leave: `None` if
+    /// the path's end is not on that part.
+    fn fit(&self, hu: u32, path: &[u32], work: &mut Work) -> Result<Option<Fit>, KnifeError> {
+        let m = &*self.mesh;
+        let vw = self.nodes[path[path.len() - 1] as usize].vert;
+        let whole = self.parts[self.part(m.he[hu as usize].face).expect("a part")];
+        let o = self.nodes[path[0] as usize].p;
+        let at = |v: u32| sub2(self.at[&v], o);
+        // Both ways round at once, so the cost is the shorter way.
+        let (mut f, mut b) = (hu, hu);
+        let (mut pf, mut pb) = ([0.0; 2], [0.0; 2]);
+        let (mut sf, mut sb) = ((0.0, 0.0), (0.0, 0.0));
+        let mut steps = 0;
+        let (forward, hw) = loop {
+            steps += 8;
+            f = m.he[f as usize].next;
+            let v = m.he[f as usize].from;
+            let q = at(v);
+            sf = (sf.0 + 0.5 * cross2(pf, q), sf.1 + len2(sub2(q, pf)));
+            pf = q;
+            if v == vw {
+                break (true, f);
+            }
+            if f == b {
+                work.step(steps)?;
+                return Ok(None);
+            }
+            b = m.he[b as usize].prev;
+            let v = m.he[b as usize].from;
+            let q = at(v);
+            sb = (sb.0 + 0.5 * cross2(q, pb), sb.1 + len2(sub2(q, pb)));
+            pb = q;
+            if v == vw {
+                break (false, b);
+            }
+            if f == b {
+                work.step(steps)?;
+                return Ok(None);
+            }
+        };
+        work.step(steps)?;
+        let mut line = (0.0, 0.0);
+        for s in path.windows(2) {
+            let [x, y] = [s[0], s[1]].map(|n| sub2(self.nodes[n as usize].p, o));
+            line = (line.0 + 0.5 * cross2(x, y), line.1 + len2(sub2(y, x)));
+        }
+        // The outline from hu to hw and back along the path; the rest.
+        let near = if forward {
+            (sf.0 - line.0, sf.1 + line.1)
+        } else {
+            (sb.0 + line.0, sb.1 + line.1)
+        };
+        let far = (whole.0 - near.0, whole.1 + 2.0 * line.1 - near.1);
+        let room = |p: (f64, f64)| p.0 / p.1.max(1e-300);
+        Ok(Some(Fit {
+            hu,
+            hw,
+            parts: if forward { [near, far] } else { [far, near] },
+            room: room(near).min(room(far)),
+        }))
+    }
+
     /// Splits the part of the face that the path (node ids; its ends are
     /// mesh vertices, the rest is new) runs through. Returns the path's
     /// edges, or `None` if it does not fit.
@@ -656,27 +752,39 @@ impl Cutter<'_> {
         }
         let d = sub2(self.nodes[path[1] as usize].p, self.nodes[u].p);
         let m = &*self.mesh;
-        let hu = m.vertex_outgoing(VertId(vu)).map(|h| h.0).find(|&h| {
-            let x = m.he[h as usize];
-            if x.face != self.f && (x.face == NONE || x.face < self.first_new) {
-                return false;
+        // The corner the path leads into. Next to edges shorter than the
+        // snapping distance directions say nothing, so no part may come out
+        // turned over: then it is another corner of the same vertex.
+        let mut best: Option<Fit> = None;
+        for wedge in [true, false] {
+            for h in m.vertex_outgoing(VertId(vu)).map(|h| h.0) {
+                let x = m.he[h as usize];
+                if self.part(x.face).is_none() {
+                    continue;
+                }
+                let (n, p) = (m.he[h as usize ^ 1].from, m.he[x.prev as usize].from);
+                let o = self.nodes[u].p;
+                if in_wedge(sub2(self.at[&n], o), d, sub2(self.at[&p], o)) != wedge {
+                    continue;
+                }
+                if let Some(x) = self.fit(h, &path, work)? {
+                    if best.as_ref().is_none_or(|b| x.room > b.room) {
+                        best = Some(x);
+                    }
+                }
             }
-            let (n, p) = (m.he[h as usize ^ 1].from, m.he[x.prev as usize].from);
-            let o = self.nodes[u].p;
-            in_wedge(sub2(self.at[&n], o), d, sub2(self.at[&p], o))
-        });
-        let Some(hu) = hu else { return Ok(None) };
-        // (Splitting the face goes round it as well.)
-        let mut len = 0;
-        let hw = m
-            .loop_halfedges(crate::handles::HalfEdgeId(hu))
-            .inspect(|_| len += 4)
-            .map(|h| h.0)
-            .find(|&h| m.he[h as usize].from == vw);
-        work.step(len + 16 * (path.len() - 2) * self.vs.len())?;
-        let Some(hw) = hw else { return Ok(None) };
-        let (n0, _) = split_face(self.mesh, hu, hw);
-        self.split = true;
+            if best.as_ref().is_some_and(|b| b.room >= -self.eps) {
+                break;
+            }
+        }
+        let Some(fit) = best.filter(|b| b.room >= -self.eps) else {
+            return Ok(None);
+        };
+        work.step(16 * (path.len() - 2) * self.vs.len())?;
+        let part = self.part(m.he[fit.hu as usize].face).expect("a part");
+        let (n0, _) = split_face(self.mesh, fit.hu, fit.hw);
+        self.parts[part] = fit.parts[0];
+        self.parts.push(fit.parts[1]);
         let mut cur = n0 ^ 1;
         let mut out = vec![EdgeId(cur >> 1)];
         let inner = &path[1..path.len() - 1];
@@ -853,9 +961,13 @@ fn cut_face(
             .collect(),
         hs,
         vs,
-        poly,
         new_vertices: Vec::new(),
-        split: false,
+        parts: vec![(
+            0.5 * area2(&poly),
+            (0..n).map(|i| len2(sub2(poly[(i + 1) % n], poly[i]))).sum(),
+        )],
+        eps,
+        poly,
     };
     let cut = edges.len();
     // Nodes already in the mesh, in the order they got there.
@@ -923,6 +1035,9 @@ fn cut_face(
             active.retain(|&u| adj[u as usize].iter().any(|x| !used[x.1 as usize]));
             continue;
         }
+        if used.iter().all(|&u| u) {
+            break;
+        }
         let net = Net {
             pts: &pts,
             edges: &edges,
@@ -960,7 +1075,7 @@ fn cut_face(
         active.sort_unstable_by_key(|&u| place[u as usize]);
         active.dedup();
     }
-    res.split_faces += c.split as usize;
+    res.split_faces += usize::from(c.parts.len() > 1);
     res.new_vertices.append(&mut c.new_vertices);
     Ok(())
 }

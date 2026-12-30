@@ -3557,6 +3557,50 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         correct_uv: Option<bool>,
     },
+    /// Cuts faces along a line of points: over the surface, or projected
+    /// along a direction (Blender's Knife tool).
+    Knife {
+        /// Object name.
+        object: String,
+        /// The line's points. Over the surface, each is moved to the
+        /// nearest surface point first.
+        points: Vec<[f32; 3]>,
+        /// Join the last point to the first and select the faces inside
+        /// (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+        /// Project the line along this viewing direction instead of
+        /// following the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f32; 3]>,
+        /// With direction: cut hidden and back faces too (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        through: bool,
+        /// What happens to ends inside a face (default `trim`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<KnifeEndsArg>,
+        /// Vertices and edges this close to the line are on it (default 5
+        /// millionths of the object's size).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<f32>,
+    },
+    /// Cuts an object along another one's outline seen along a direction
+    /// (Blender's Knife Project).
+    KnifeProject {
+        /// The object to cut.
+        object: String,
+        /// The object whose outline cuts: its open border, or its
+        /// silhouette if it is closed. It stays.
+        cutter: String,
+        /// Viewing direction.
+        direction: [f32; 3],
+        /// Cut hidden and back faces too (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        through: bool,
+        /// As in `knife`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<f32>,
+    },
     /// Merges faces that meet at less than an angle and removes straight
     /// two-edge vertices (Blender's Limited Dissolve).
     LimitedDissolve {
@@ -4731,6 +4775,29 @@ pub enum DissolveDelimit {
     Uv,
 }
 
+/// What `knife` does with an end inside a face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnifeEndsArg {
+    /// Cut back to the line's last crossing.
+    #[default]
+    Trim,
+    /// Carried straight on to the face's outline.
+    Extend,
+    /// Kept, joined to the outline by a helper edge.
+    Join,
+}
+
+impl From<KnifeEndsArg> for crate::ops::KnifeEnds {
+    fn from(e: KnifeEndsArg) -> Self {
+        match e {
+            KnifeEndsArg::Trim => crate::ops::KnifeEnds::Trim,
+            KnifeEndsArg::Extend => crate::ops::KnifeEnds::Extend,
+            KnifeEndsArg::Join => crate::ops::KnifeEnds::Join,
+        }
+    }
+}
+
 /// How `fill` closes a loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5499,6 +5566,8 @@ pub const ALL_OPS: &[&str] = &[
     "limited_dissolve",
     "edge_slide",
     "vertex_slide",
+    "knife",
+    "knife_project",
     "shade_smooth",
     "shade_flat",
     "shade_auto_smooth",
@@ -5646,6 +5715,8 @@ impl Command {
             Command::LimitedDissolve { .. } => "limited_dissolve",
             Command::EdgeSlide { .. } => "edge_slide",
             Command::VertexSlide { .. } => "vertex_slide",
+            Command::Knife { .. } => "knife",
+            Command::KnifeProject { .. } => "knife_project",
             Command::ShapeKeyAdd { .. } => "shape_key_add",
             Command::ShapeKeySet { .. } => "shape_key_set",
             Command::ShapeKeyApply { .. } => "shape_key_apply",

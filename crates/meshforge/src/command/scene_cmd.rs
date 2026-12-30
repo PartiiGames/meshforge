@@ -272,7 +272,7 @@ pub(super) fn named_objects(cmd: &Command) -> Vec<(String, String)> {
     const KEYS: &[&str] = &[
         "object", "objects", "target", "with", "from", "to", "ground", "source", "against", "on",
         "occluders", "colliders", "union_colliders", "pin_to", "rest_object", "target_object",
-        "from_object", "form", "guides",
+        "from_object", "form", "guides", "cutter",
     ];
     fn walk(v: &Value, out: &mut Vec<(String, String)>) {
         match v {

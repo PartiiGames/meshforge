@@ -243,6 +243,8 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "limited_dissolve",
             "edge_slide",
             "vertex_slide",
+            "knife",
+            "knife_project",
             "smooth",
             "separate",
             "triangulate",
