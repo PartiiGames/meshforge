@@ -266,7 +266,8 @@ pub struct Seen {
     /// Cuts that numbered otherwise leave faces in another number of parts:
     /// where so many are narrower than the margin, where they are not, and how
     /// many parts it is in all.
-    pub slivers: [usize; 3],
+    /// Last, those that differ only by edges not of the line.
+    pub slivers: [usize; 4],
     /// Those where they are not.
     pub other_parts: Vec<String>,
     /// Lines over the surface with a step that could go either way round.
@@ -1658,14 +1659,48 @@ fn again(
         *n += usize::from(passed);
     }
     // Faces in more parts in one of the two: are so many narrower than the
-    // margin there?
-    let parts = [after, &m].map(|m| {
+    // margin there? Parts the line does not part count as one: an edge between
+    // them is there so that no face meets a corner twice, or joins a loose end
+    // to the outline, and where it runs hangs on the triangles.
+    let parts = [(after, r), (&m, &s)].map(|(m, r)| {
         let of = m.attr(AttrDomain::Face, "part_of").unwrap();
         let of = of.as_i32().unwrap();
-        let mut all: Vec<Vec<FaceId>> = vec![Vec::new(); before.face_slots()];
-        m.faces().for_each(|f| all[of[f.index()] as usize].push(f));
+        let mut one: Vec<usize> = (0..m.face_slots()).collect();
+        fn top(one: &[usize], mut x: usize) -> usize {
+            while one[x] != x {
+                x = one[x];
+            }
+            x
+        }
+        for e in m.edges().filter(|e| r.cut_edges.binary_search(e).is_err()) {
+            let two = [0, 1].map(|k| m.face(e.halfedge(k)).map(FaceId::index));
+            if let [Some(a), Some(b)] = two {
+                if of[a] == of[b] {
+                    let (a, b) = (top(&one, a), top(&one, b));
+                    one[a] = b;
+                }
+            }
+        }
+        // Per face the parts, and what each consists of.
+        let mut all: Vec<Vec<Vec<FaceId>>> = vec![Vec::new(); before.face_slots()];
+        let mut at = vec![None; m.face_slots()];
+        for f in m.faces() {
+            let own = &mut all[of[f.index()] as usize];
+            let k = *at[top(&one, f.index())].get_or_insert_with(|| {
+                own.push(Vec::new());
+                own.len() - 1
+            });
+            own[k].push(f);
+        }
         all
     });
+    if parts[0]
+        .iter()
+        .zip(&parts[1])
+        .all(|(a, b)| a.len() == b.len())
+    {
+        seen.slivers[3] += usize::from(after.num_faces() != m.num_faces());
+    }
     let (mut more, mut wide) = (0, false);
     for (a, b) in parts[0].iter().zip(&parts[1]) {
         let by = a.len().abs_diff(b.len());
@@ -1674,7 +1709,8 @@ fn again(
         } else {
             (&m, b)
         };
-        let thin = |f: &&FaceId| narrowest(&face(m, **f)) <= 0.5 * far;
+        let slim = |f: &FaceId| narrowest(&face(m, *f)) <= 0.5 * far;
+        let thin = |part: &&Vec<FaceId>| part.iter().all(slim);
         more += by;
         wide |= by > 0 && own.iter().filter(thin).count() < by;
     }

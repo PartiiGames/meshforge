@@ -1400,11 +1400,12 @@ fn every_kind_of_cut_by_itself() {
                     out += &format!("STOPPED {only:?}:{hex} {n:?}\n");
                 }
                 out += &format!(
-                    "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; faces free to start at another corner {}, not flat {}; cut faces with a reversed triangle {}\n",
+                    "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; only by edges not of the line {}; faces free to start at another corner {}, not flat {}; cut faces with a reversed triangle {}\n",
                     sum.slivers[0],
                     sum.slivers[1],
                     sum.cuts,
                     sum.slivers[2],
+                    sum.slivers[3],
                     sum.turns[0],
                     sum.turns[1],
                     sum.reversed
