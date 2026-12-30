@@ -17,6 +17,8 @@ const CASES: usize = 57;
 const CASES_071: usize = 13;
 /// The one of them that shows another model today.
 const KEPT: &str = "lined_kept";
+/// The one of them where this version says more: its boolean leaves holes.
+const HOLES: &str = "lined_bar";
 
 #[test]
 fn sessions_of_070_open_and_are_what_they_were() {
@@ -42,7 +44,7 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
 fn sessions_of_071_open_and_are_what_they_were() {
     let cases = || {
         let mut all = expected("0.7.1", CASES_071);
-        all.retain(|c| c.0 != KEPT);
+        all.retain(|c| c.0 != KEPT && c.0 != HOLES);
         all
     };
     for n in [1, 4, 0] {
@@ -195,6 +197,26 @@ fn live_modifiers_and_exports_are_todays() {
     assert_eq!(q["closed"], true, "{q}");
     let volume = q["volume"].as_f64().unwrap();
     assert!((volume - (8.0 - 2.94)).abs() < 1e-4, "{q}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A live boolean that leaves holes gives what 0.7.1 gave, to the bit, and now
+/// says so: that one warning is all that is new.
+#[test]
+fn a_live_boolean_with_holes_is_the_same_and_says_so() {
+    let d = tmpdir("holes");
+    let f = "lined_bar.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let mut all = expected("0.7.1", CASES_071);
+    all.retain(|c| c.0 == HOLES);
+    let was = &all[0].1;
+    let now = holds(&d, f, was).unwrap();
+    let mut out = Vec::new();
+    compare("", was, &now, 1e-12, &mut out);
+    assert_eq!(out, ["/own/a/modifiers/stages/0/warnings: not there then"]);
+    let said = &now["own"]["a"]["modifiers"]["stages"][0]["warnings"];
+    assert_eq!(said.as_array().map(Vec::len), Some(1), "{said}");
+    assert!(said[0].as_str().unwrap().contains("has holes"), "{said}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

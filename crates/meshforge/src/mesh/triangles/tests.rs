@@ -937,7 +937,9 @@ fn prism(o: &Out, h: [f64; 2], at: &dyn Fn([f64; 3]) -> [f32; 3]) -> Mesh {
 #[test]
 fn booleans_on_such_faces_are_closed_or_say_so() {
     use crate::ops::{boolean_with_report, BooleanOp, BooleanOptions};
-    let (mut cuts, mut before, mut refused, mut holes, mut bad) = (0, 0, 0, 0, Vec::new());
+    // Of the bars, the L and the random solids, each operation by itself: all,
+    // refused, with holes that it says.
+    let (mut count, mut before, mut bad) = ([[0; 3]; 3], 0, Vec::new());
     let mut check = |a: &Mesh, b: &Mesh, what: &str| {
         const SAID: &str = "has holes and says so";
         let ops = [
@@ -945,37 +947,41 @@ fn booleans_on_such_faces_are_closed_or_say_so() {
             BooleanOp::Intersection,
             BooleanOp::Union,
         ];
-        // The volumes, or which one is refused or has holes.
-        let make = || -> Result<Vec<f64>, String> {
-            let one = |op| {
-                let r = boolean_with_report(a, b, op, &BooleanOptions::default());
-                let r = r.map_err(|e| format!("{op:?} {e:?}"))?;
-                let (m, open) = (&r.mesh, !r.mesh.boundary_loops().is_empty());
-                if r.warnings.iter().any(|w| w.contains("has holes")) != open {
-                    return Err(format!("{op:?} is open: {open}, says {:?}", r.warnings));
-                }
-                if open {
-                    return Err(format!("{op:?} {SAID}"));
-                }
-                Ok(if m.num_faces() == 0 { 0.0 } else { volume(m) })
-            };
-            ops.into_iter().map(one).collect()
+        // The volume, or that it is refused or has holes.
+        let one = |op: BooleanOp| -> Result<f64, String> {
+            let r = boolean_with_report(a, b, op, &BooleanOptions::default());
+            let r = r.map_err(|e| format!("{e:?}"))?;
+            let (m, open) = (&r.mesh, !r.mesh.boundary_loops().is_empty());
+            if r.warnings.iter().any(|w| w.contains("has holes")) != open {
+                return Err(format!("is open: {open}, says {:?}", r.warnings));
+            }
+            if open {
+                return Err(SAID.into());
+            }
+            Ok(if m.num_faces() == 0 { 0.0 } else { volume(m) })
         };
+        let (bar, l) = (what.starts_with("bar from"), what.starts_with("L from"));
+        let n = &mut count[if bar { 0 } else { 1 + usize::from(!l) }];
+        before += old(|| ops.map(one)).map_or(0, |r| r.iter().filter(|r| r.is_err()).count());
+        let made = ops.map(one);
+        for (op, r) in ops.iter().zip(&made) {
+            n[0] += 1;
+            match r {
+                Ok(_) => {}
+                // Turned, some prisms cross themselves by their rounding:
+                // refused, as ever.
+                Err(e) if e == "SelfIntersecting" && what.contains("turned") => n[1] += 1,
+                // A triangle without area along a side leaves holes, as ever.
+                Err(e) if e == SAID && !l => n[2] += 1,
+                Err(e) => bad.push(format!("{what}: {op:?} {e}")),
+            }
+        }
         let (va, vb) = (volume(a), volume(b));
-        cuts += 3;
-        before += u32::from(old(make).is_some_and(|r| r.is_err()));
-        match make() {
-            // Turned, some prisms cross themselves by their rounding: refused,
-            // as ever.
-            Err(e) if e.ends_with("Intersecting") && what.contains("turned") => refused += 1,
-            // A triangle without area along a side leaves holes, as ever.
-            Err(e) if e.ends_with(SAID) && !what.starts_with("L from") => holes += 1,
-            Err(e) => bad.push(format!("{what}: {e}")),
-            Ok(v) => {
-                let off = (v[0] + v[1] - va).abs().max((v[2] + v[1] - va - vb).abs());
-                if off > 2e-5 * (va + vb) {
-                    bad.push(format!("{what}: volumes off by {off} of {va} and {vb}"));
-                }
+        let [d, i, u] = made.map(|r| r.unwrap_or(f64::NAN));
+        // (Not a number, so not larger, where one is missing.)
+        for off in [d + i - va, u + i - va - vb, u - d - vb] {
+            if off.abs() > 2e-5 * (va + vb) {
+                bad.push(format!("{what}: volumes off by {off} of {va} and {vb}"));
             }
         }
     };
@@ -1063,13 +1069,17 @@ fn booleans_on_such_faces_are_closed_or_say_so() {
         }
     }
     println!(
-        "CUTS {cuts}, cases refused or with holes before {before}, now {refused} refused, {holes} with holes that it says, {} bad",
+        "CUTS all, refused, with holes that it says: bars {:?}, L {:?}, random {:?}; before {before} refused or with holes; {} bad",
+        count[0],
+        count[1],
+        count[2],
         bad.len()
     );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    let [all, refused, holes] = count[2];
     assert!(
-        (refused + holes) * 20 < cuts,
-        "{refused} refused, {holes} open"
+        all > 300 && (refused + holes) * 100 <= all,
+        "{refused} refused, {holes} open of {all}"
     );
     #[cfg(feature = "replay-060")]
     assert!(before > 0);
