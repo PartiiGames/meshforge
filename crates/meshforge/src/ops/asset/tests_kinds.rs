@@ -1,6 +1,7 @@
 //! Tests for every kind's fit, parts and scorer checks, and a sweep of
 //! sizes and parameters over the kinds added after the first five.
 
+use super::boulder::EYES;
 use super::tests::{bbox, check};
 use super::*;
 use crate::math::Point3;
@@ -94,12 +95,12 @@ fn new_kinds_parts_and_tags() {
     );
     assert_eq!(names(PotionBottle), (5, vec!["bottle", "liquid", "cork"]));
     assert_eq!(names(Sword), (5, vec!["pommel", "grip", "guard", "blade"]));
-    assert_eq!(names(Axe), (5, vec!["handle", "head"]));
+    assert_eq!(names(Axe), (12, vec!["handle", "head"]));
     assert_eq!(names(Shield), (7, vec!["board", "rim", "boss"]));
     assert_eq!(names(Stool), (9, vec!["seat", "legs", "rungs"]));
     assert_eq!(
         names(Staircase),
-        (53, vec!["treads", "stringers", "posts", "handrails"])
+        (67, vec!["treads", "stringers", "posts", "handrails"])
     );
     assert_eq!(
         names(Bridge),
@@ -854,23 +855,52 @@ fn tree_and_rock_parts_follow_their_fields() {
     assert_eq!(e(Table, &|p| p.seed = Some(3)), "seed");
 }
 
+/// A hair more or less than the default size does not add or drop a part.
+#[test]
+fn staircase_parts_are_steady_about_the_default() {
+    let k = AssetKind::Staircase;
+    let parts = |far: bool, size: [f32; 3]| {
+        let p = AssetParams {
+            far,
+            size: Some(size),
+            ..AssetParams::default()
+        };
+        asset(k, &p).unwrap().shells
+    };
+    let size = k.default_size();
+    for (far, n) in [(false, 67), (true, 42)] {
+        assert_eq!(parts(far, size), n);
+        for by in [0.999, 0.999_999, 1.000_001, 1.001] {
+            assert_eq!(parts(far, size.map(|x| x * by)), n, "far {far}: all x {by}");
+            for i in 0..3 {
+                let mut s = size;
+                s[i] *= by;
+                assert_eq!(parts(far, s), n, "far {far}: axis {i} x {by}");
+            }
+        }
+    }
+}
+
 /// 64 seeds of every tree and rock variant at several sizes: closed,
 /// outward, no shared vertices, no zero-area faces, fills the size. Rock
-/// faces all face away from their stone's centre (a lifted bottom never
-/// folds one over).
+/// faces all face away from the point their stone was built around, so none is
+/// folded over; far rocks too, from a quarter of the triangles.
 #[test]
 fn seeds_sweep_tree_and_rock() {
     use AssetKind::*;
     let mut failed = Vec::new();
     // Kind, shape, crowns, pieces.
     type Variant = (AssetKind, Option<AssetShape>, Option<u32>, Option<u32>);
-    let variants: [Variant; 8] = [
+    let variants: [Variant; 10] = [
         (Tree, None, None, None),
         (Tree, None, Some(8), None),
         (Tree, Some(AssetShape::Cone), Some(1), None),
         (Tree, Some(AssetShape::Cone), Some(8), None),
         (Tree, Some(AssetShape::Palm), Some(1), None),
         (Tree, Some(AssetShape::Palm), Some(8), None),
+        (Rock, None, None, Some(1)),
+        (Rock, None, None, Some(6)),
+        // These two far.
         (Rock, None, None, Some(1)),
         (Rock, None, None, Some(6)),
     ];
@@ -880,7 +910,8 @@ fn seeds_sweep_tree_and_rock() {
         Some([10_000.0, 5_000.0, 20.0]),
         Some([0.5, 10.0, 0.5]),
     ];
-    for (k, shape, crowns, pieces) in variants {
+    for (vi, (k, shape, crowns, pieces)) in variants.into_iter().enumerate() {
+        let far = vi >= 8;
         for seed in 0..64u32 {
             for (si, size) in sizes.iter().enumerate() {
                 let p = AssetParams {
@@ -890,29 +921,44 @@ fn seeds_sweep_tree_and_rock() {
                     seed: Some(seed),
                     size: *size,
                     textured: seed % 2 == 1,
+                    far,
                     ..AssetParams::default()
                 };
-                let tag = format!("{k:?} {shape:?} {crowns:?} {pieces:?} seed {seed} size#{si}");
+                let tag = format!(
+                    "{k:?} {shape:?} {crowns:?} {pieces:?} far {far} seed {seed} size#{si}"
+                );
                 let r = std::panic::catch_unwind(|| {
+                    EYES.with_borrow_mut(Vec::clear);
                     let o = asset(k, &p).unwrap();
+                    let eyes = EYES.take();
                     check(&o);
                     no_zero_area_faces(&o, &tag);
                     fits(k, &p, &o);
+                    if far {
+                        let near = AssetParams {
+                            far: false,
+                            ..p.clone()
+                        };
+                        let most = (tris(&asset(k, &near).unwrap()) / 4).max(300);
+                        assert!(tris(&o) <= most, "{tag}: {} of {most}", tris(&o));
+                    }
                     if k == Rock {
                         let m = &o.mesh;
-                        for s in m.shells() {
-                            let n =
-                                s.iter().map(|&f| m.face_vertices(f).count()).sum::<usize>() as f64;
-                            let mut c = [0.0f64; 3];
-                            for &f in &s {
-                                for v in m.face_vertices(f) {
-                                    let q = m.position(v);
-                                    for i in 0..3 {
-                                        c[i] += q[i] as f64 / n;
-                                    }
-                                }
-                            }
-                            for &f in &s {
+                        let mut shells = m.shells();
+                        // In the order they were built.
+                        shells.sort_by_key(|s| s.iter().map(|f| f.index()).min());
+                        assert_eq!(shells.len(), eyes.len(), "{tag}");
+                        let height = size.unwrap_or(k.default_size())[1];
+                        let top = eyes.iter().fold(0.0f32, |a, e| a.max(e[1]));
+                        for (s, eye) in shells.iter().zip(&eyes) {
+                            // The middle of the underside is the stone's last
+                            // vertex; the eye is over it.
+                            let all = s.iter().flat_map(|&f| m.face_vertices(f));
+                            let foot = all.max_by_key(|v| v.index()).unwrap();
+                            let mut c = m.position(foot).map(f64::from);
+                            assert_eq!(c[1], 0.0, "{tag}");
+                            c[1] = f64::from(eye[0]) * f64::from(height) / f64::from(top);
+                            for &f in s {
                                 let q = m.face_centroid(f);
                                 let nn = m.face_normal(f);
                                 let dot: f64 =

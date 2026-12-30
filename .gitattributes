@@ -1,0 +1,3 @@
+# The CLI crate ships this text packed (scripts/pack-docs.sh): the same bytes everywhere.
+docs/command-api.md text eol=lf
+*.z binary

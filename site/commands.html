@@ -2530,14 +2530,15 @@ of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","t
 <tr><td><code>market_stall</code></td><td>[2.2, 2.3, 1.7], counter at +Z</td><td><code>seed</code> (0)</td><td><code>posts</code>, <code>counter</code>, <code>awning</code>, <code>goods</code> (wood, wood_dark, canvas, canvas_red, fruit, greens)</td></tr>
 <tr><td><code>well</code></td><td>[1.6, 2.2, 1.5]</td><td><code>seed</code> (0), <code>segments</code> (32)</td><td><code>stones</code>, <code>water</code>, <code>posts</code>, <code>windlass</code>, <code>bucket</code>, <code>roof</code> (stone, water, wood, wood_dark, metal, rope, roof)</td></tr>
 </tbody></table></div>
-<p><code>"far":true</code> (since 0.7.0) builds the version to draw at a distance: the same outline,
-size, colours and tags from at most about a quarter of the triangles (a
-barrel 796 instead of 3,288). It is built simply, not cut down: flat boards,
-fewer steps around, and small parts such as rivets, straps and hinges left
-out, with their material if nothing else has it (a house's <code>metal</code>). It adds
-no material. <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>rock</code>,
-<code>boat</code> and every <code>tree</code> but the palm have none (an error names <code>far</code>):
-<code>decimate</code> them. <code>meshforge make</code> writes a far version of every kind.</p>
+<p><code>"far":true</code> (since 0.7.0; for <code>axe</code> and <code>rock</code> since 0.8.0) builds the version
+to draw at a distance: the same outline, size, colours and tags from at most
+about a quarter of the triangles (a barrel 796 instead of 3,288). It is built
+simply, not cut down: flat boards, fewer steps around, and small parts such as
+rivets, straps and hinges left out, with their material if nothing else has it
+(a house's <code>metal</code>). Only the <code>rock</code> is the near one cut down to fewer corners.
+It adds no material. <code>potion_bottle</code>, <code>sword</code>, <code>boat</code> and every <code>tree</code> but the
+palm have none (an error names <code>far</code>): <code>decimate</code> them. <code>meshforge make</code> writes
+a far version of every kind.</p>
 <p>House: without <code>size</code>'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
 top and the floors share the walls. Windows too wide for their wall are
