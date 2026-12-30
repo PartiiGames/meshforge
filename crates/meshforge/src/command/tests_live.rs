@@ -22,6 +22,11 @@ struct Rng {
     /// often than when every sequence has a little of everything.
     modifiers: Vec<usize>,
     commands: Vec<usize>,
+    /// What it is about: 0 objects that read each other and a curve that
+    /// changes, 1 steps back and forth, else nothing in particular.
+    about: usize,
+    /// The objects there are.
+    on: Vec<String>,
 }
 
 impl Rng {
@@ -33,13 +38,21 @@ impl Rng {
             state: (z ^ (z >> 27)) | 1,
             modifiers: Vec::new(),
             commands: Vec::new(),
+            about: 0,
+            on: Vec::new(),
         };
         while r.modifiers.is_empty() {
             r.modifiers = (0..16).filter(|_| r.below(2) == 0).collect();
         }
+        r.about = r.below(3);
         // Stacks and limits change in every sequence.
+        let always: &[usize] = match r.about {
+            0 => &[0, 4, 5, 18, 19, 20, 28, 29],
+            1 => &[0, 4, 5, 22, 23, 24, 25, 28, 29],
+            _ => &[0, 4, 5, 28],
+        };
         r.commands = (0..32)
-            .filter(|k| [0, 4, 5, 28].contains(k) || r.below(2) == 0)
+            .filter(|k| always.contains(k) || r.below(2) == 0)
             .collect();
         r
     }
@@ -66,7 +79,8 @@ impl Rng {
     }
 
     fn modifier(&mut self) -> Value {
-        let other = self.of(&["a", "b", "c", "d"]);
+        let on = self.on.clone();
+        let other = self.of(&on);
         let kinds = self.modifiers.clone();
         match self.of(&kinds) {
             0..=2 => json!({"type":"remesh","voxel_size":self.of(&[0.05, 0.1, 0.25])}),
@@ -88,14 +102,15 @@ impl Rng {
 
     fn modifiers(&mut self) -> Value {
         let mut all: Vec<Value> = (0..1 + self.below(4)).map(|_| self.modifier()).collect();
-        // Often an object that reads two others, one of which (or both)
-        // others read too: a change of one then reaches it by two ways.
-        if self.below(4) == 0 {
+        // Often an object that reads two others, which may read the same
+        // curve again: a change of it then reaches the object by two ways.
+        let often = if self.about == 0 { 2 } else { 6 };
+        if self.below(often) == 0 {
+            let on = self.on.clone();
             let at = self.below(all.len() + 1);
-            let target = self.of(&["a", "b", "c", "d"]);
-            all.insert(at, json!({"type":"shrinkwrap","target":target}));
+            all.insert(at, json!({"type":"shrinkwrap","target":self.of(&on)}));
         }
-        if self.below(4) == 0 {
+        if self.below(often) == 0 {
             let curve = json!({"type":"curve_deform","curve":"p","stretch":true,"bounds":true});
             all.insert(0, curve);
         }
@@ -105,6 +120,7 @@ impl Rng {
     fn command(&mut self, s: &Session) -> Value {
         let mut on: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
         on.retain(|n| n != "p");
+        self.on = on.clone();
         if on.len() < 2 || (on.len() < 4 && self.below(12) == 0) {
             let new = self.free(&on);
             return match self.below(3) {
@@ -119,7 +135,12 @@ impl Rng {
         let past = self.below(8) == 0 || stack == 0;
         let i = self.below(stack + usize::from(past));
         let kinds = self.commands.clone();
-        match self.of(&kinds) {
+        let kind = match self.of(&kinds) {
+            // (These need an entry.)
+            9..=15 if stack == 0 => 4,
+            k => k,
+        };
+        match kind {
             0..=3 => {
                 json!({"op":"add_modifier","object":o,"index":self.below(stack + 1),"modifier":self.modifier()})
             }
@@ -151,10 +172,19 @@ impl Rng {
             28 | 29 => {
                 let mut c = json!({"op":"set_limits"});
                 if self.below(2) == 0 {
-                    c["max_faces"] = json!(self.of(&[300, 1000, 3000, 20_000]));
+                    c["max_faces"] = json!(match self.below(6) {
+                        0 => 300,
+                        1 => 3000,
+                        2 => 20_000,
+                        // About what one of the objects has now.
+                        _ => {
+                            let n = s.object(&o).map_or(0, |o| o.evaluated().num_faces());
+                            (n + self.of(&[0, 20, 200])).saturating_sub(10).max(1)
+                        }
+                    });
                 } else {
                     // Little room, or a lot.
-                    let room = self.of(&[0, 100, 500, 40_000]);
+                    let room = self.of(&[0, 50, 100, 500, 40_000]);
                     c["max_total_faces"] = json!(s.total_faces().max(1) + room);
                 }
                 c

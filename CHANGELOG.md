@@ -151,6 +151,11 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Library and browser runtime: after a refused command on an object that a
+  checkpoint holds, a `restore` of that checkpoint made an undo step although
+  nothing had changed. A session replayed from its accepted commands lacked
+  that step, so a later `undo` could leave another scene there. The program
+  and its session files were not affected: a call stops at a refused command.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a
