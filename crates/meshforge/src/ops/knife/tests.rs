@@ -1284,7 +1284,7 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 339);
+    assert!(all.len() >= 340);
     let mut bad = 0;
     for hex in &all {
         // ("Kind:" before it: read as cuts of that kind alone.)
@@ -2129,6 +2129,32 @@ fn an_end_on_a_diagonal_goes_on() {
         let near = |e: &[[f64; 3]; 2]| check::from_edge([0.25, 0.25, 0.0], *e) < 1e-6;
         assert!(line.iter().any(near), "{line:?}");
     }
+}
+
+/// Points within the threshold of each other become the same one whichever way
+/// round the line is drawn, and so does what is led over it.
+#[test]
+fn an_outline_is_the_same_drawn_backwards() {
+    let view = project::View::new(DOWN.direction);
+    let line = [
+        [0.0, 0.0, 0.0],
+        [-0.1, -4.0, 0.0],
+        [2.0, -4.0, 0.0],
+        [-0.1, -2.0, 0.0],
+        [-0.04, -2.0, 0.0],
+        [-0.27, 0.4, 0.0],
+    ];
+    let places = |p: &[Point3]| {
+        let o = project::Outline::from_points(&view, p, true, 0.1).unwrap();
+        let mut all = o.all();
+        all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        all
+    };
+    let back: Vec<Point3> = line.iter().rev().copied().collect();
+    let all = places(&line);
+    assert_eq!(all, places(&back));
+    // (The long side goes over one of the two points beside it.)
+    assert_eq!(all.len(), 6, "{all:?}");
 }
 
 /// A corner the surface passes twice, one way on up and one down, both as

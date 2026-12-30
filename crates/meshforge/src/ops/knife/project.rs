@@ -246,6 +246,11 @@ impl Outline {
 
     /// Entries in the grid.
     #[cfg(test)]
+    pub(super) fn all(&self) -> Vec<(P2, P2)> {
+        (0..self.segs.len()).map(|k| self.seg(k)).collect()
+    }
+
+    #[cfg(test)]
     pub(super) fn index_len(&self) -> usize {
         self.ids.len()
     }
@@ -444,6 +449,11 @@ fn lead(
     thr: f64,
     work: &mut Work,
 ) -> Result<(), KnifeError> {
+    for s in segs.iter_mut() {
+        if pts[s.1 as usize] < pts[s.0 as usize] {
+            *s = (s.1, s.0);
+        }
+    }
     let at = |i: usize| (pts[segs[i].0 as usize], pts[segs[i].1 as usize]);
     let index = Segments::new(segs.len(), at, thr);
     let mut used: Vec<u32> = segs.iter().flat_map(|s| [s.0, s.1]).collect();
@@ -481,32 +491,40 @@ fn lead(
     Ok(())
 }
 
-/// For every point itself or, within the threshold, the nearest earlier point
-/// that stayed itself.
+/// For every point itself or, within the threshold, the nearest lesser point
+/// that stayed itself: by place, so that it is the same whichever way round
+/// the line is drawn.
 fn weld(pts: &[P2], thr: f64) -> Vec<u32> {
     let far = (pts.iter().flatten()).fold(0.0f64, |m, x| m.max(x.abs()));
     let size = thr.max(1e-12 * far).max(1e-300);
     // (Points that stayed are apart, so few share a cell.)
     let mut last: FxHashMap<[i64; 2], u32> = FxHashMap::default();
     let mut before = vec![NONE; pts.len()];
-    let mut to = Vec::with_capacity(pts.len());
-    for (i, &p) in (0..).zip(pts) {
+    let mut to = vec![NONE; pts.len()];
+    let mut order: Vec<u32> = (0..pts.len() as u32).collect();
+    let place = |i: u32| pts[i as usize];
+    order.sort_by(|&a, &b| {
+        let ([ax, ay], [bx, by]) = (place(a), place(b));
+        ax.total_cmp(&bx).then(ay.total_cmp(&by)).then(a.cmp(&b))
+    });
+    for i in order {
+        let p = place(i);
         let c = p.map(|x| (x / size).floor() as i64);
-        let mut best = (f64::INFINITY, i);
+        let mut best = (f64::INFINITY, p, i);
         for k in 0..9 {
             let mut at = last.get(&[c[0] + k % 3 - 1, c[1] + k / 3 - 1]).copied();
             while let Some(q) = at.filter(|&q| q != NONE) {
                 let d = len2(sub2(p, pts[q as usize]));
-                if d <= thr && (d, q) < best {
-                    best = (d, q);
+                if d <= thr && (d, place(q), q) < best {
+                    best = (d, place(q), q);
                 }
                 at = Some(before[q as usize]);
             }
         }
-        if best.1 == i {
+        if best.2 == i {
             before[i as usize] = last.insert(c, i).unwrap_or(NONE);
         }
-        to.push(best.1);
+        to[i as usize] = best.2;
     }
     to
 }
