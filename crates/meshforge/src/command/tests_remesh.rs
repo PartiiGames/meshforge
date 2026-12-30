@@ -1049,7 +1049,7 @@ fn had_an_operand(was_big: bool) -> Session {
     for x in [
         json!({"op":"create_primitive","kind":"cube","name":"a","size":0.5}),
         c(was_big),
-        json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c"}}),
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c","mode":"difference"}}),
         json!({"op":"remove_modifier","object":"a","index":0}),
         json!({"op":"delete_object","object":"c"}),
         c(!was_big),
@@ -1064,7 +1064,7 @@ fn had_an_operand(was_big: bool) -> Session {
 
 #[test]
 fn a_new_entry_is_sized_by_its_operand_as_it_is_now() {
-    let again = json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c"}});
+    let again = json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c","mode":"difference"}});
     // Taken for the cube it was, the sphere would get past the limit.
     refused(&mut had_an_operand(false), again.clone());
     // Taken for the sphere it was, the cube would be refused.
@@ -1078,7 +1078,7 @@ fn a_new_entry_is_sized_by_its_operand_as_it_is_now() {
         for x in [
             json!({"op":"create_primitive","kind":"cube","name":"a","size":0.5}),
             json!({"op":"create_primitive","kind":"cube","name":"c","size":0.4}),
-            json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c"}}),
+            json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c","mode":"difference"}}),
             json!({"op":"remove_modifier","object":"a","index":0}),
             json!({"op":"delete_object","object":"c"}),
             json!({"op":"create_primitive","kind":"uv_sphere","name":"c","radius":0.3}),
@@ -1126,7 +1126,7 @@ fn a_linked_operand_counts_the_same_while_a_command_runs() {
         json!({"op":"scatter","objects":["c"],"on":"ground","count":4,"name":"set"}),
         json!({"op":"create_primitive","kind":"cube","name":"a","size":0.5}),
         json!({"op":"set_modifiers","object":"a","modifiers":[
-            {"type":"boolean","with":"copy"},{"type":"boolean","with":"set"}]}),
+            {"type":"boolean","with":"copy","mode":"difference"},{"type":"boolean","with":"set","mode":"difference"}]}),
     ] {
         ok(&mut s, x);
     }
