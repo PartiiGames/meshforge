@@ -128,8 +128,9 @@ For game code written against rc.1, the short upgrade guide is
   A refusal for this has a hint that names the object and what to change; as
   before, `field` is `modifier` for the commands that set modifiers. Those
   commands check their other arguments first now: a wrong `index` is said
-  before the size. `decimate` is not refused for more faces if it leaves
-  fewer triangles. The `bytes` of a checkpoint count what the stacks have
+  before the size. `decimate` makes triangles of quads: more faces with the
+  modifiers are accepted if the triangles get fewer (not if the mesh itself
+  would go over `max_faces`, or a stage far over it). The `bytes` of a checkpoint count what the stacks have
   built, which is now something else at times: they can be higher or lower
   than before for the same commands.
 - `undo`, `redo` and `restore` may take the last `remesh`, `skin` or `decimate`

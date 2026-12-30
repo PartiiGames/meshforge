@@ -1705,7 +1705,6 @@ impl Session {
                     now = Self::build(o, build_cap(old));
                 }
                 if !matches!(now, Ok(n) if n <= old || Self::decimated(op, o, b)) {
-                    o.modifiers.clear_cache();
                     let (Ok(n) | Err(n)) = now;
                     return Err(CommandError::BudgetExceeded {
                         op: op.into(),

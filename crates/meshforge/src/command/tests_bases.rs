@@ -671,12 +671,22 @@ fn old_logs_run_as_they_did() {
     );
 }
 
-/// Bytes of each object, with what its stack has built.
+/// Bytes of what the stack of each object has built.
 fn held(s: &Session) -> Vec<usize> {
-    s.objects()
-        .iter()
-        .map(|o| super::checkpoints::object_bytes(o))
-        .collect()
+    let bytes = super::checkpoints::object_bytes;
+    let one = |o: &super::SessionObject| {
+        let bare = o.clone();
+        bare.modifiers.clear_cache();
+        bytes(o) - bytes(&bare)
+    };
+    s.objects().iter().map(|o| one(o)).collect()
+}
+
+/// The error of `c` through [`Session::apply`], where nothing but the session
+/// holds the objects (`apply_json` keeps them as they were, to compare).
+fn error(s: &mut Session, c: &Value) -> Value {
+    let e = s.apply(super::Command::from_json(c).unwrap()).unwrap_err();
+    super::error_json(&e)
 }
 
 /// A command refused after its stack was built (for the session's total, or
@@ -687,6 +697,8 @@ fn a_refused_command_leaves_nothing_built() {
     let set = |m: Value| json!({"op":"set_modifiers","object":"a","modifiers":m});
     let add = |m: Value| json!({"op":"add_modifier","object":"a","modifier":m});
     let far = json!({"type":"array","count":8,"offset":[2e8,0,0]});
+    let select = json!({"op":"select","object":"a","select":{"faces":[1,2]}});
+    let shift = json!({"op":"transform","object":"a","target":"object","translate":[1,0,0]});
     for (first, c, kind) in [
         (json!([]), set(json!([array(20)])), "total"),
         (json!([]), add(array(20)), "total"),
@@ -705,33 +717,35 @@ fn a_refused_command_leaves_nothing_built() {
         (json!([array(2)]), subdivide(1), "total"),
         (json!([array(2)]), set(json!([far])), ""),
     ] {
-        for (batch, checkpoint) in [(false, false), (true, false), (false, true)] {
-            let mut s = ball(first.clone());
-            limit(
-                &mut s,
-                "max_total_faces",
-                if kind.is_empty() { 5000 } else { 700 },
-            );
-            if checkpoint {
-                ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
-            }
-            faces(&s, "a");
-            let was = held(&s);
-            let r = run(&mut s, &if batch { json!([c]) } else { c.clone() });
-            assert_eq!(r["ok"], false, "{first}, {c}: {r}");
-            if !kind.is_empty() {
-                assert_eq!(r["error"]["limit_kind"], kind, "{r}");
-                let field = if c["op"] == "subdivide" {
-                    Value::Null
-                } else {
-                    json!("modifier")
+        for how in ["direct", "json", "batch", "after others"] {
+            for checkpoint in [false, true] {
+                let mut s = ball(first.clone());
+                let most = if kind.is_empty() { 5000 } else { 700 };
+                limit(&mut s, "max_total_faces", most);
+                if checkpoint {
+                    ok(&mut s, json!({"op":"checkpoint","name":"cp"}));
+                }
+                faces(&s, "a");
+                let was = held(&s);
+                let e = match how {
+                    "direct" => error(&mut s, &c),
+                    "json" => run(&mut s, &c)["error"].clone(),
+                    "batch" => run(&mut s, &json!([c]))["error"].clone(),
+                    _ => run(&mut s, &json!([select, shift, c]))["error"].clone(),
                 };
-                assert_eq!(r["error"]["field"], field, "{r}");
-            }
-            let now = held(&s);
-            assert!(now[0] <= was[0], "{first}, {c}: {was:?} bytes, now {now:?}");
-            if first == json!([]) {
-                assert!(s.object("a").unwrap().modifiers.cached_meshes().is_empty());
+                let what = format!("{first}, {c}, {how}, {checkpoint}: {e}");
+                assert!(e["code"].is_string(), "{what}");
+                if !kind.is_empty() {
+                    assert_eq!(e["limit_kind"], kind, "{what}");
+                    let field = match c["op"] == "subdivide" {
+                        true => Value::Null,
+                        false => json!("modifier"),
+                    };
+                    assert_eq!(e["field"], field, "{what}");
+                }
+                let now = held(&s);
+                assert!(now[0] <= was[0], "{what}: {was:?} bytes, now {now:?}");
+                assert!(first != json!([]) || now == [0], "{what}: {now:?} bytes");
             }
         }
     }
@@ -741,25 +755,81 @@ fn a_refused_command_leaves_nothing_built() {
 #[cfg(feature = "boolean")]
 #[test]
 fn a_refused_command_leaves_nothing_built_in_other_stacks() {
-    let mut s = ball(json!([]));
+    for direct in [true, false] {
+        let mut s = ball(json!([]));
+        for c in [
+            json!({"op":"create_primitive","kind":"cube","name":"h","size":3}),
+            json!({"op":"add_modifier","object":"h","modifier":{"type":"boolean","mode":"union","with":"a"}}),
+        ] {
+            ok(&mut s, c);
+        }
+        limit(&mut s, "max_total_faces", 1500);
+        faces(&s, "a");
+        faces(&s, "h");
+        let was = held(&s);
+        let c = json!({"op":"set_modifiers","object":"a","modifiers":[array(20)]});
+        let e = match direct {
+            true => error(&mut s, &c),
+            false => run(&mut s, &c)["error"].clone(),
+        };
+        assert_eq!(e["limit_kind"], "total", "{e}");
+        let now = held(&s);
+        assert!(
+            now.iter().zip(&was).all(|(n, w)| n <= w),
+            "direct {direct}: {was:?} bytes, now {now:?}"
+        );
+    }
+}
+
+/// `apply_modifier` with `all` builds the stack to count it.
+#[test]
+fn a_refused_apply_modifier_leaves_nothing_built() {
+    let mut s = ball(json!([array(8)]));
+    limit(&mut s, "max_faces", 500);
+    s.object("a").unwrap().modifiers.clear_cache();
+    let c = json!({"op":"apply_modifier","object":"a","all":true});
+    let e = error(&mut s, &c);
+    assert_eq!(e["estimated_faces"], 1024, "{e}");
+    assert_eq!(held(&s), [0]);
+}
+
+/// Steps back that are refused leave nothing built in what the undo step or
+/// the checkpoint holds: `a`, which a live stack reads there.
+#[cfg(all(feature = "boolean", feature = "decimate"))]
+#[test]
+fn refused_steps_back_leave_nothing_built_in_what_they_hold() {
+    let mut s = ball(json!([array(4)]));
+    let wrap = json!({"type":"shrinkwrap","target":"a","mode":"nearest"});
+    let some: Vec<u32> = (0..100).collect();
     for c in [
-        json!({"op":"create_primitive","kind":"cube","name":"h","size":3}),
-        json!({"op":"add_modifier","object":"h","modifier":{"type":"boolean","mode":"union","with":"a"}}),
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"h","radius":3}),
+        json!({"op":"set_modifiers","object":"h","modifiers":[wrap, {"type":"decimate","ratio":1.0}]}),
+        json!({"op":"checkpoint","name":"cp"}),
+        json!({"op":"delete_faces","object":"h","faces":some}),
+        json!({"op":"delete_faces","object":"a","faces":[3]}),
     ] {
         ok(&mut s, c);
     }
-    limit(&mut s, "max_total_faces", 1500);
-    faces(&s, "a");
-    faces(&s, "h");
-    let was = held(&s);
-    let c = json!({"op":"set_modifiers","object":"a","modifiers":[array(20)]});
-    let r = run(&mut s, &c);
-    assert_eq!(r["error"]["limit_kind"], "total", "{r}");
-    let now = held(&s);
-    assert!(
-        now.iter().zip(&was).all(|(n, w)| n <= w),
-        "{was:?} bytes, now {now:?}"
-    );
+    let total = s.total_faces();
+    limit(&mut s, "max_total_faces", total + 10);
+    let clear = |o: &super::SessionObject| o.modifiers.clear_cache();
+    let built = |o: &super::SessionObject| !o.modifiers.cached_meshes().is_empty();
+    for c in [
+        json!({"op":"undo","steps":2}),
+        json!({"op":"restore","name":"cp"}),
+    ] {
+        s.undo
+            .iter_mut()
+            .flat_map(|e| e.objects_mut())
+            .for_each(|o| clear(o));
+        s.checkpoint_objects("cp").for_each(|o| clear(o));
+        let e = error(&mut s, &c);
+        assert_eq!(e["limit_kind"], "total", "{c}: {e}");
+        let undo = s.undo.iter_mut().flat_map(|e| e.objects_mut());
+        assert_eq!(undo.filter(|o| built(o)).count(), 0, "{c}");
+        let cp = s.checkpoint_objects("cp");
+        assert_eq!(cp.filter(|o| built(o)).count(), 0, "{c}");
+    }
 }
 
 /// `decimate` makes triangles of quads: under an array that can be more faces

@@ -2893,10 +2893,19 @@ impl ModifierStack {
 
     /// A number that changes when the cache is given a mesh it did not hold:
     /// for telling whether a refused command left one
-    /// ([`clear_cache`](Self::clear_cache) drops it).
+    /// ([`clear_if_built_since`](Self::clear_if_built_since) drops it).
     #[cfg(feature = "command")]
     pub(crate) fn times_built(&self) -> u64 {
         self.times_built.load(Ordering::Relaxed)
+    }
+
+    /// Drops every cached stage if one is newer than when
+    /// [`times_built`](Self::times_built) was `before`.
+    #[cfg(feature = "command")]
+    pub(crate) fn clear_if_built_since(&self, before: u64) {
+        if self.times_built() != before {
+            self.clear_cache();
+        }
     }
 
     /// Drops every cached stage.

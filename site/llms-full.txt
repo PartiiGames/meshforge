@@ -1460,6 +1460,11 @@ through JSON commands. The same contract works natively
   copies, fewer levels, taking the modifier off; the `message` adds the higher
   limit. An object that is over already, because the limit was lowered, can
   still be moved, painted, separated or made smaller, but not made larger.
+  `decimate` is judged by triangles there: it makes triangles of quads, so
+  under an `array` a smaller model can have more faces, also more than
+  `max_faces`. It is refused if the triangles do not get fewer, if a stage
+  would pass the 4 times above, or if the mesh itself would go over
+  `max_faces`.
   Imports are checked from the file header before decoding, and fail
   with `budget_exceeded` (field `data`) too.
 * **Session face budget.** `max_total_faces` (default 1000000, at most
