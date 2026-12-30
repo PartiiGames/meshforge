@@ -142,7 +142,7 @@ fn case(ty: &str) -> Option<(&'static [&'static str], &'static str, [f64; 2])> {
         "skin" => (
             &[],
             r#"{"type":"skin","points":[[0,0,0],[1,0,0],[1,1,0]],"radius":0.2}"#,
-            [8.0, 4.0],
+            [6.0, 4.0],
         ),
         _ => return None,
     })

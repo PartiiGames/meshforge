@@ -75,7 +75,8 @@ impl Rng {
         let o = self.of(&on);
         let stack = s.object(&o).map_or(0, |o| o.modifiers.len());
         // Now and then one past the end.
-        let i = self.below(stack + usize::from(self.below(8) == 0 || stack == 0));
+        let past = self.below(8) == 0 || stack == 0;
+        let i = self.below(stack + usize::from(past));
         match self.below(32) {
             0..=3 => {
                 json!({"op":"add_modifier","object":o,"index":self.below(stack + 1),"modifier":self.modifier()})
