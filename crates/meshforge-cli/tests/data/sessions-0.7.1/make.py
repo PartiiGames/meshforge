@@ -59,6 +59,11 @@ def split(*names):
     return [op("triangulate", object=n) for n in names]
 
 
+def lids(*names):
+    """The same, without the triangles deciding what is left."""
+    return [op("delete_faces", object=n, faces=[0, 1]) for n in names]
+
+
 def less(host, what):
     return op("add_modifier", object=host, modifier={"type": "boolean", "with": what, "mode": "difference"})
 
@@ -73,11 +78,11 @@ CASES = {
     "lined_triangulate": [[*TWO, *split(*BOTH), prism("e0", L), prism("e4", L, 4), *[op("triangulate", object=n, ngon_method="clip") for n in ("e0", "e4")]]],
     "lined_boolean": [[*TWO, CUT, *[op("boolean", object=n, mode="difference", **{"with": "cut"}) for n in BOTH], *split(*BOTH)]],
     "lined_decimate": [[*TWO, *[op("decimate", object=n, ratio=0.75) for n in BOTH], *split(*BOTH)]],
-    "lined_unwrap": [[*TWO, *[op("uv_unwrap", object=n) for n in BOTH], *split(*BOTH)]],
+    "lined_unwrap": [[*TWO, *[op("uv_unwrap", object=n) for n in BOTH], *lids(*BOTH)]],
     "lined_weights": [[*TWO, op("create_skeleton", name="rig", joints=[{"name": "low", "head": [2, 0.3, 0.5]}, {"name": "high", "parent": "low", "head": [2, 1.4, 0.5], "tail": [4.4, 2, 0.5]}]),
-                       op("auto_weights", objects=list(BOTH), skeleton="rig"), *split(*BOTH)]],
-    "lined_fur": [[*TWO, *[op("hair_fur", object=n, layers=3, length=0.05, texture={"size": 32}) for n in BOTH], *split(*BOTH)]],
-    "lined_scatter": [[*TWO, cube("die", size=0.1), *[op("scatter", objects=["die"], on=n, name="on_" + n, count=24, seed=11) for n in BOTH], *split(*BOTH)]],
+                       op("auto_weights", objects=list(BOTH), skeleton="rig"), *lids(*BOTH)]],
+    "lined_fur": [[*TWO, *[op("hair_fur", object=n, layers=3, length=0.05, texture={"size": 32}) for n in BOTH], *lids(*BOTH)]],
+    "lined_scatter": [[*TWO, cube("die", size=0.1), *[op("scatter", objects=["die"], on=n, name="on_" + n, count=24, seed=11) for n in BOTH], *lids(*BOTH)]],
     "lined_modifier": [[*TWO, CUT, *[c for n in BOTH for c in (less(n, "cut"), op("apply_modifier", object=n, all=True))], *split(*BOTH)]],
     # Live stacks that a later command reads, through another live one too.
     "lined_live": [[*TWO, cube("a", size=2, center=[2.4, 1.1, 1]), less("a", "l0"), cube("b", size=3, center=[2.4, 1.1, 1]), less("b", "a"), op("apply_modifier", object="b", all=True)],

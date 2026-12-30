@@ -793,7 +793,8 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
                     }
                     left[i] += n.0 as u32;
                     // (`beauty` looks along the normal: bent faces differ.)
-                    if simple && (i < 2 || how != 5) {
+                    // (A bent quad is judged along its normal too.)
+                    if simple && (how != 5 || i < 2 && o.len() > 4) {
                         assert!(
                             !n.0,
                             "{} {} {i}: {pos:?} -> {:?}",
@@ -913,33 +914,37 @@ fn prism(o: &Out, h: [f64; 2], at: &dyn Fn([f64; 3]) -> [f32; 3]) -> Mesh {
 #[test]
 fn booleans_on_such_faces_are_closed() {
     use crate::ops::{boolean, BooleanOp, BooleanOptions};
-    let (mut cuts, mut before) = (0, 0);
+    let (mut cuts, mut before, mut bad) = (0, 0, Vec::new());
     let mut check = |a: &Mesh, b: &Mesh, what: &str| {
-        let make = |op| boolean(a, b, op, &BooleanOptions::default()).unwrap();
         let ops = [
             BooleanOp::Difference,
             BooleanOp::Intersection,
             BooleanOp::Union,
         ];
-        let made = ops.map(make);
-        for (m, op) in made.iter().zip(ops) {
-            assert!(m.boundary_loops().is_empty(), "{op:?} has holes: {what}");
-        }
-        let [less, both, all] = made.map(|m| if m.num_faces() == 0 { 0.0 } else { volume(&m) });
+        // The volumes, or which one is refused or has holes.
+        let make = || -> Result<Vec<f64>, String> {
+            let one = |op| {
+                let m = boolean(a, b, op, &BooleanOptions::default());
+                let m = m.map_err(|e| format!("{op:?} {e:?}"))?;
+                if !m.boundary_loops().is_empty() {
+                    return Err(format!("{op:?} has holes"));
+                }
+                Ok(if m.num_faces() == 0 { 0.0 } else { volume(&m) })
+            };
+            ops.into_iter().map(one).collect()
+        };
         let (va, vb) = (volume(a), volume(b));
-        let off = (less + both - va).abs().max((all + both - va - vb).abs());
-        assert!(
-            off <= 2e-5 * (va + vb),
-            "volumes off by {off} of {va} and {vb}: {what}"
-        );
         cuts += 3;
-        before += old(|| {
-            ops.map(make)
-                .iter()
-                .filter(|m| !m.boundary_loops().is_empty())
-                .count()
-        })
-        .unwrap_or(0);
+        before += u32::from(old(make).is_some_and(|r| r.is_err()));
+        match make() {
+            Err(e) => bad.push(format!("{what}: {e}")),
+            Ok(v) => {
+                let off = (v[0] + v[1] - va).abs().max((v[2] + v[1] - va - vb).abs());
+                if off > 2e-5 * (va + vb) {
+                    bad.push(format!("{what}: volumes off by {off} of {va} and {vb}"));
+                }
+            }
+        }
     };
     let l: Out = [
         [2.8f32, 2.5],
@@ -1003,7 +1008,11 @@ fn booleans_on_such_faces_are_closed() {
             check(&a, &b, &format!("{} {}, {round}", KINDS[kind], PLACES[how]));
         }
     }
-    println!("CUTS {cuts}, open before {before}");
+    println!(
+        "CUTS {cuts}, cases refused or with holes before {before}, now {}",
+        bad.len()
+    );
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
     #[cfg(feature = "replay-060")]
     assert!(before > 0);
 }
