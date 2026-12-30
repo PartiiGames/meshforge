@@ -133,6 +133,9 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Animals are built as fast as in 0.7.1 again (main took up to half as long
+  again): the distance function no longer tests for bent ears in its innermost
+  loop. Every animal is the same to the bit.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a
