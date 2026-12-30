@@ -215,6 +215,12 @@ impl Session {
                     r.unsure
                 ));
             }
+            if r.either > 0 {
+                warnings.push(format!(
+                    "{op}: {} step(s) of the line lead to a place that faces the opposite way, so the line could go round either side and took the shorter; add a point in between to say which",
+                    r.either
+                ));
+            }
             if r.moved > 0.01 * size {
                 warnings.push(format!(
                     "{op}: the surface of a bent face moved by up to {:.1}% of the object's size, as its parts are split into triangles another way; undo and triangulate those faces first to keep it",

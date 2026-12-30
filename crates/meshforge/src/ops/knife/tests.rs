@@ -1280,7 +1280,7 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 244);
+    assert!(all.len() >= 320);
     let mut bad = 0;
     for hex in &all {
         // ("Kind:" before it: read as cuts of that kind alone.)
@@ -1300,7 +1300,7 @@ fn cuts_that_failed_before() {
         if let Some(why) = why {
             bad += 1;
             let end = why.char_indices().rev().nth(200).map_or(0, |x| x.0);
-            println!("BAD {hex}\n    {}", &why[end..]);
+            println!("BAD old {hex}\n    {}", &why[end..]);
         }
     }
     assert!(bad == 0, "{bad} of {} fail", all.len());
@@ -1319,6 +1319,7 @@ fn every_kind_of_cut_by_itself() {
     let bad: Vec<String> = std::thread::scope(|s| {
         let all = kinds.into_iter().map(|only| {
             s.spawn(move || {
+                check::AT_ONE.set(true);
                 let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
                 let mut round = 0;
                 // (A failure counts as a cut, so that this ends.)
@@ -1354,6 +1355,10 @@ fn every_kind_of_cut_by_itself() {
                     sum.again_near
                 );
                 if only == check::Kind::Surface {
+                    out += &format!(
+                        "MOVED {only:?}: {} of {} points as near to two places put at one; {} cuts with a step that could go either way round\n",
+                        sum.put[1], sum.put[0], sum.either
+                    );
                     // (For information: nothing fails by it.)
                     out += &format!(
                         "REVERSED {only:?}: {:?} (the same, off, off and aimed anew, refused, stopped by an assertion)\n",
@@ -1650,6 +1655,49 @@ fn the_check_finds_faults() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// What foretelling a cut costs against making it, and how much of that is
+/// asking which faces are inside: a line round the middle of a large ball.
+/// (Printed: a time is no test.)
+#[test]
+fn what_foretelling_costs() {
+    let line = [
+        [-0.4, -0.3, 0.0],
+        [0.5, -0.35, 0.0],
+        [0.45, 0.4, 0.0],
+        [-0.3, 0.5, 0.0],
+    ];
+    let o = KnifeProjectOptions {
+        through: true,
+        closed: true,
+        ..Default::default()
+    };
+    for [seg, rings] in [[64, 32], [700, 360]] {
+        let m = Mesh::uv_sphere(1.0, seg, rings);
+        let least = |f: &mut dyn FnMut() -> u64| {
+            let all = (0..5).map(|_| {
+                let t = std::time::Instant::now();
+                assert!(f() > 0);
+                t.elapsed().as_secs_f64() * 1e3
+            });
+            all.fold(f64::INFINITY, f64::min)
+        };
+        let told = least(&mut || predict_knife_faces(&m, Ok(&line), &o).unwrap());
+        let (view, thr) = view_of(&m, &o).unwrap();
+        let outline = project::Outline::from_points(&view, &line, true, thr);
+        let sides =
+            least(&mut || project::inside_faces(&m, &view, &outline, false, thr).len() as u64);
+        let mut copies = vec![m.clone(); 5];
+        let cut = least(&mut || {
+            let mut m = copies.pop().unwrap();
+            knife_project(&mut m, &line, &o).unwrap().split_faces as u64
+        });
+        println!(
+            "FORETOLD {} faces: {told:.3} ms, of that {sides:.3} ms which are inside; the cut {cut:.3} ms",
+            m.num_faces()
+        );
+    }
+}
+
 /// How a cut hangs together: faces, pieces of the line, their loose ends and
 /// how many ways round they have.
 fn shape(m: &Mesh, r: &KnifeResult) -> [usize; 4] {
@@ -1736,6 +1784,8 @@ fn show_a_cut() {
     let only = check::Kind::ALL
         .into_iter()
         .find(|x| format!("{x:?}") == kind);
+    check::AT_ONE.set(std::env::var("KNIFE_AT_ONE").is_ok());
+    check::SHOW.set(true);
     let run = || {
         check::run_only(&unhex(hex), only, &mut |x, m, r| {
             println!("SHOW thr {} kind {} closed {}", x.thr, x.kind, x.closed);
@@ -1761,6 +1811,7 @@ fn show_a_cut() {
 }
 
 fn find_faults(only: check::Kind) -> Vec<String> {
+    check::AT_ONE.set(true);
     use std::collections::BTreeMap;
     use std::fmt::Write;
     let rounds = std::env::var("KNIFE_SPOIL").map_or(300, |x| x.parse().unwrap());

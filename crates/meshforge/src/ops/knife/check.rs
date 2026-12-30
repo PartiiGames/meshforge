@@ -250,6 +250,11 @@ pub struct Seen {
     pub again: [usize; 4],
     /// The same of those in `near`.
     pub again_near: [usize; 4],
+    /// Points of lines over the surface, and those of them put at one of two
+    /// places as near (see [`AT_ONE`]).
+    pub put: [usize; 2],
+    /// Lines over the surface with a step that could go either way round.
+    pub either: usize,
     /// For information, of lines over the surface with their points in
     /// reverse: as good as the same; farther off than twice the margin; so,
     /// too, but aimed anew on one of the two ways by more than the snapping
@@ -327,6 +332,9 @@ impl Seen {
         for (n, o) in self.again_near.iter_mut().zip(o.again_near) {
             *n += o;
         }
+        self.put[0] += o.put[0];
+        self.put[1] += o.put[1];
+        self.either += o.either;
         for (n, o) in self.turned.iter_mut().zip(o.turned) {
             *n += o;
         }
@@ -471,6 +479,7 @@ pub fn run_only(
             ends,
             threshold,
         };
+        let mut pts = pts;
         let kind = match (b.u8(), only) {
             (k, None) => k % 3,
             (_, Some(Kind::Surface)) => 0,
@@ -479,6 +488,20 @@ pub fn run_only(
             (k, _) if back => 1 + k % 2,
             _ => 2,
         };
+        // A point as near to two places of the surface may go to either: it is
+        // put at one of them, by place, before anything is cut.
+        if kind == 0 && AT_ONE.get() {
+            let (thr, tris) = (snap(&m, threshold).0, tris(&m));
+            for p in &mut pts {
+                let all = feet(p.map(|x| x as f64), &tris, thr);
+                if all.iter().any(|&q| from_edge(q, [all[0]; 2]) > thr) {
+                    let least = all.iter().min_by(|a, b| a.partial_cmp(b).unwrap());
+                    *p = least.unwrap().map(|x| x as f32);
+                    seen.put[1] += 1;
+                }
+                seen.put[0] += 1;
+            }
+        }
         let what = format!("cut {step} kind {kind} {o:?} {pts:?}");
         // Which face each part comes from.
         let ids = (0..m.face_slots() as i32).collect();
@@ -538,6 +561,7 @@ pub fn run_only(
         let (f, most) = (m.num_faces() as u64, most.expect("predicted"));
         assert!(f == most, "{what}: {f} faces, {most} predicted");
         seen.surface += usize::from(kind == 0);
+        seen.either += usize::from(r.either > 0);
         named(&before, &m, &r, &what);
         let mut along = vec![false; m.halfedge_slots() / 2];
         for e in &r.cut_edges {
@@ -946,16 +970,21 @@ fn ends_nowhere(after: &Mesh, along: &[EdgeId], what: &str) {
     }
 }
 
-/// The vertices with one edge of the line.
-fn loose_ends(m: &Mesh, along: &[EdgeId]) -> Vec<VertId> {
+/// How many edges of the line each vertex has.
+fn ways_at(m: &Mesh, along: &[EdgeId]) -> Vec<usize> {
     let mut n = vec![0; m.vertex_slots()];
     for e in along {
         for k in [0, 1] {
             n[m.from_vertex(e.halfedge(k)).index()] += 1;
         }
     }
-    let one = (0..n.len()).filter(|&v| n[v] == 1);
-    one.map(|v| VertId::new(v as u32)).collect()
+    n
+}
+
+/// The vertices with one.
+fn loose_ends(m: &Mesh, along: &[EdgeId]) -> Vec<VertId> {
+    let all = ways_at(m, along).into_iter().zip(0..);
+    all.filter(|x| x.0 == 1).map(|x| VertId::new(x.1)).collect()
 }
 
 /// How far `q` is from a side.
@@ -996,6 +1025,13 @@ thread_local! {
     /// Whether the cut being made is the one of [`again`]: the tests' faults
     /// are for the other.
     pub static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether points as near to two places of the surface are put at one of
+    /// them before the cut. (Not so for the inputs of old, which are to stay
+    /// what they were.)
+    pub static AT_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether [`again`] prints its cut.
+    #[allow(dead_code)]
+    pub static SHOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How often a way over the surface was aimed at its end anew by more
     /// than the snapping distance there.
     #[allow(dead_code)] // (Only the library's own tests count.)
@@ -1096,14 +1132,24 @@ fn again(
     let s = cut(&mut m);
     ALONE.set(false);
     let s = s.unwrap_or_else(|e| panic!("{what}: numbered otherwise it is refused: {e:?}"));
+    if SHOW.get() {
+        for [a, b] in places(&m, &s.cut_edges) {
+            println!("SHOW other {a:?} {b:?}");
+        }
+    }
     if r.unsure + s.unsure > 0 {
         return 2;
     }
     let lines = [places(after, &r.cut_edges), places(&m, &s.cut_edges)];
-    let ends = [(after, r), (&m, &s)].map(|(m, r)| -> Vec<P3> {
-        let all = loose_ends(m, &r.cut_edges).into_iter();
-        all.map(|v| m.position(v).map(|x| x as f64)).collect()
-    });
+    let met = |want: fn(usize) -> bool| {
+        [(after, r), (&m, &s)].map(|(m, r)| -> Vec<P3> {
+            let all = ways_at(m, &r.cut_edges).into_iter().zip(0..);
+            all.filter(|x| want(x.0))
+                .map(|x| m.position(VertId::new(x.1)).map(|x| x as f64))
+                .collect()
+        })
+    };
+    let (ends, forks) = (met(|n| n == 1), met(|n| n > 2));
     for (a, b) in [(0, 1), (1, 0)] {
         let who = ["it", "the same cut numbered otherwise"][a];
         for &[p, q] in &lines[a] {
@@ -1113,8 +1159,11 @@ fn again(
                 assert!(near, "{what}: only {who} cuts at {x:?}");
             }
         }
+        // (An end as near as that to where others of its pieces meet may be
+        // on them in one and stop beside them in the other.)
         for &x in &ends[a] {
-            let near = ends[b].iter().any(|&y| from_edge(x, [y; 2]) <= far);
+            let mut near = ends[b].iter().chain(&forks[b]);
+            let near = near.any(|&y| from_edge(x, [y; 2]) <= far);
             assert!(near, "{what}: only {who} stops at {x:?}");
         }
     }
@@ -1802,13 +1851,30 @@ fn lies(p: P3, uv: P2, c: [P3; 3], w: [P2; 3], far: f64) -> bool {
     // Its smallest height; across less than `far` any share is as good.
     let high = nn.sqrt() / long.max(1e-300);
     let slack = far / high.max(1e-300) + 1e-6;
-    if slack >= 1.0 {
-        // (A triangle without width: near its corners' box is all there is.)
-        let near = |k: usize| {
-            let x = c.map(|c| c[k]);
-            p[k] >= x[0].min(x[1]).min(x[2]) - far && p[k] <= x[0].max(x[1]).max(x[2]) + far
-        };
-        return (0..3).all(near);
+    if slack >= 0.05 {
+        // A triangle hardly wider than that is a line, its longest side: `p`
+        // is on it, with the UV of that place, but for how far the third
+        // corner's is from what the side has beside it.
+        let (i, l) = (0..3).fold((0, -1.0), |m, i| {
+            let e = sub(c[(i + 1) % 3], c[i]);
+            let l = dot(e, e).sqrt();
+            if l > m.1 {
+                (i, l)
+            } else {
+                m
+            }
+        });
+        let (j, o) = ((i + 1) % 3, (i + 2) % 3);
+        let e = [c[i], c[j]];
+        let (t, s) = (nearest(p, e), nearest(c[o], e));
+        return from_edge(p, e) <= high + 2.0 * far
+            && (0..2).all(|k| {
+                let d = w[j][k] - w[i][k];
+                let off = (w[o][k] - w[i][k] - s * d).abs();
+                let top = w.iter().fold(0.0f64, |m, w| m.max(w[k].abs()));
+                let play = 4.0 * far / l.max(far) * d.abs() + off + 1e-5 * top;
+                (w[i][k] + t * d - uv[k]).abs() <= play
+            });
     }
     let (y, z) = (dot(cross(q, b), n) / nn, dot(cross(a, q), n) / nn);
     let s = [1.0 - y - z, y, z];

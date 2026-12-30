@@ -154,6 +154,11 @@ pub struct KnifeResult {
     /// line where only faces seen edge-on join its pieces, and in more ways
     /// than one; of a closed one a part of a face that is on both sides.
     pub unsure: usize,
+    /// Steps of a line over the surface between two places that face opposite
+    /// ways, as the top and the bottom of a box: nothing drawn says on which
+    /// side to go round, and the shorter of two ways was taken. A point in
+    /// between says it.
+    pub either: usize,
     /// How far at most the surface of a cut face moved: a face whose corners
     /// are not in a plane is drawn as triangles, and its parts as others.
     /// Looked up only where it can be over a hundredth of the mesh's size,
@@ -330,7 +335,7 @@ pub fn knife_surface(
     if mesh.num_faces() == 0 {
         return Err(KnifeError::NoFaces);
     }
-    let cuts = surface::cuts(mesh, points, opts.closed, thr)?;
+    let (cuts, either) = surface::cuts(mesh, points, opts.closed, thr)?;
     let (mut res, odd) = cells::apply(
         mesh,
         cuts,
@@ -339,6 +344,7 @@ pub fn knife_surface(
         over(opts.closed),
         &mut Work::new(),
     )?;
+    res.either = either;
     if opts.closed {
         res.inside = surface::smaller_side(mesh, &odd);
     }
@@ -506,7 +512,7 @@ pub fn predict_knife_surface_faces(
     if mesh.num_faces() == 0 {
         return None;
     }
-    let cuts = surface::cuts(mesh, points, opts.closed, thr).ok()?;
+    let (cuts, _) = surface::cuts(mesh, points, opts.closed, thr).ok()?;
     cells::count_faces(mesh, cuts, thr, opts.ends, over(opts.closed)).ok()
 }
 

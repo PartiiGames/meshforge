@@ -27,6 +27,8 @@ use crate::mesh::{Mesh, NONE};
 pub(super) struct Cut {
     pub(super) fan: Fan,
     pub(super) bits: Vec<Bit>,
+    /// Where an open line begins and ends in it, as far as it does.
+    pub(super) tips: Vec<V>,
 }
 
 /// Where a line may stop (but for its own two ends, if it has them).
@@ -786,7 +788,7 @@ fn place(mesh: &Mesh, s: &Split) -> Point3 {
     vlerp(a, b, s.t as f64 / N as f64).map(|x| x as f32)
 }
 
-/// Carries every loose end inside the face straight on to its outline. An
+/// Carries each end of the line inside the face straight on to its outline. An
 /// end on another piece (a line back at its first point) is not loose.
 fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), KnifeError> {
     let fan = &c.fan;
@@ -819,6 +821,11 @@ fn extend(mesh: &Mesh, c: &mut Cut, thr: f64, work: &mut Work) -> Result<(), Kni
                 _ => k,
             };
             let (p, from) = (fan.point(mesh, k, x), fan.point(mesh, k, y));
+            // (Any other point of the line may have one name in one triangle
+            // and another in the next: it ends in neither.)
+            if !c.tips.iter().any(|&t| vlen(vsub(t, p)) <= 2.0 * thr) {
+                continue;
+            }
             work.step(8 * c.bits.len())?;
             if c.bits.iter().enumerate().any(|(j, o)| {
                 let ends = [o.a, o.b];

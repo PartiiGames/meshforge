@@ -231,17 +231,20 @@ impl Walker<'_> {
     /// wider than the threshold faces: no step crosses one, as all its points
     /// have a name on its longest side. (Where there are only such, the names
     /// themselves lead on.)
-    fn walk(
+    ///
+    /// Returns whether it got there, and whether the surface faces opposite
+    /// ways at `p` and `q`: then it does not say which plane, or which way
+    /// round, is meant (see [`Walker::walk`]).
+    fn way(
         &mut self,
         p: Spot,
         q: Spot,
         work: &mut Work,
         out: &mut Vec<(u32, Bit)>,
-    ) -> Result<Option<()>, KnifeError> {
+    ) -> Result<(bool, bool), KnifeError> {
         let mut here = self.names(p, work)?;
         let goal = self.names(q, work)?;
-        let mut n = [0.0; 3];
-        for names in [&here, &goal] {
+        let normals = [&here, &goal].map(|names| {
             // Each face at the point itself once, by its own normal.
             let own = names.tris.iter().take_while(|x| x.1 == 0);
             let mut fs: Vec<u32> = own.map(|x| x.0 .0).collect();
@@ -250,17 +253,21 @@ impl Walker<'_> {
                 let n = unit(self.mesh.face_newell(FaceId(f)).map(|x| x as f64));
                 std::array::from_fn(|k| s[k] + n[k])
             });
-            let own = unit(own);
-            n = std::array::from_fn(|k| n[k] + own[k]);
-        }
+            unit(own)
+        });
+        let [a, b] = normals;
+        let mut n: V = std::array::from_fn(|k| a[k] + b[k]);
         let (from, to) = (self.place(here.tris[0].0), self.place(goal.tris[0].0));
         let dir = unit(vsub(to, from));
         let mut plane = vcross(dir, n);
-        if vlen(plane) <= 1e-6 {
-            plane = vcross(dir, self.normal(here.tris[0].0 .0, here.tris[0].0 .1));
+        let either = vlen(plane) <= 1e-6;
+        if either {
+            // (The same from `q` to `p`.)
+            n = vsub(a, b);
+            plane = vcross(dir, n);
         }
         if vlen(plane) <= 1e-6 {
-            return Ok(None);
+            return Ok((false, either));
         }
         let mut plane = unit(plane);
         let goals: FxHashMap<(u32, u32), usize> = (goal.tris.iter().enumerate())
@@ -281,7 +288,7 @@ impl Walker<'_> {
                     out.push((f, Bit { tri, a, b, run }));
                 }
                 goal.back(j, out);
-                return Ok(Some(()));
+                return Ok((true, either));
             }
             work.step(32 * here.tris.len())?;
             // (Snapping to a corner moves the line; aim at the end again.)
@@ -326,7 +333,7 @@ impl Walker<'_> {
                     }
                 }
                 let Some(((f, tri, x), i)) = far.1 else {
-                    return Ok(None);
+                    return Ok((false, either));
                 };
                 self.go_on(&here, i, start, out);
                 here = self.names(self.spot(f, tri, x), work)?;
@@ -339,7 +346,54 @@ impl Walker<'_> {
             heading = on;
             here = self.names(self.spot(f, tri, b), work)?;
         }
-        Ok(None)
+        Ok((false, either))
+    }
+
+    /// The way from `p` to `q`, `None` if there is none. Where the surface
+    /// faces opposite ways at the two, one from `p` and one from `q` go round
+    /// it on two sides: the shorter is taken, of equal ones that from the
+    /// lesser place. So it is the same whichever of them comes first, and
+    /// however the mesh is numbered. Returns whether it was so.
+    fn walk(
+        &mut self,
+        p: Spot,
+        q: Spot,
+        work: &mut Work,
+        out: &mut Vec<(u32, Bit)>,
+    ) -> Result<Option<bool>, KnifeError> {
+        let first = out.len();
+        let (there, either) = self.way(p, q, work, out)?;
+        if !either {
+            return Ok(there.then_some(false));
+        }
+        let mut other = Vec::new();
+        let (back, _) = self.way(q, p, work, &mut other)?;
+        let turn = match (there, back) {
+            (false, false) => return Ok(None),
+            (true, true) => {
+                let at = |f: u32, bit: &Bit, x: At| self.place((f, bit.tri, x));
+                let long = |way: &[(u32, Bit)]| -> f64 {
+                    let step = |(f, x): &(u32, Bit)| vlen(vsub(at(*f, x, x.b), at(*f, x, x.a)));
+                    way.iter().map(step).sum()
+                };
+                let more = long(&out[first..]) - long(&other);
+                let start = |way: &[(u32, Bit)]| way.first().map(|(f, x)| at(*f, x, x.a));
+                let (a, b) = (start(&out[first..]), start(&other));
+                let differ = a.zip(b).and_then(|(a, b)| {
+                    (0..3).find_map(|k| Some(a[k] - b[k]).filter(|d| d.abs() > self.thr))
+                });
+                more > self.thr || more >= -self.thr && differ.is_some_and(|d| d > 0.0)
+            }
+            _ => back,
+        };
+        if turn {
+            out.truncate(first);
+            out.extend(other.iter().rev().map(|&(f, x)| {
+                let (a, b) = (x.b, x.a);
+                (f, Bit { a, b, ..x })
+            }));
+        }
+        Ok(Some(true))
     }
 }
 
@@ -374,13 +428,14 @@ impl Names {
     }
 }
 
-/// The bits of the line through `points`, by face.
+/// The bits of the line through `points`, by face, and how many of its steps
+/// could go either way round (see [`Walker::walk`]).
 pub(super) fn cuts(
     mesh: &Mesh,
     points: &[Point3],
     closed: bool,
     thr: f64,
-) -> Result<Vec<Cut>, KnifeError> {
+) -> Result<(Vec<Cut>, usize), KnifeError> {
     let tris = mesh.triangulate();
     let ids: Vec<[u32; 3]> = tris
         .iter()
@@ -419,22 +474,30 @@ pub(super) fn cuts(
         spots.pop();
     }
     let mut bits = Vec::new();
+    let mut either = 0;
     let n = spots.len();
+    let tips = match closed {
+        true => Vec::new(),
+        false => vec![spots[0].1, spots[n - 1].1],
+    };
     for i in 0..if closed && n > 1 { n } else { n - 1 } {
         let (p, q) = (&spots[i], &spots[(i + 1) % n]);
         if p.2 != q.2 {
-            (walker.walk(p.2, q.2, &mut work, &mut bits)?).ok_or(KnifeError::OffSurface(p.0))?;
+            let way = walker.walk(p.2, q.2, &mut work, &mut bits)?;
+            either += usize::from(way.ok_or(KnifeError::OffSurface(p.0))?);
         }
     }
     let mut fans = walker.fans;
     bits.sort_by_key(|x| x.0);
-    Ok((bits.chunk_by(|a, b| a.0 == b.0))
+    let cuts = (bits.chunk_by(|a, b| a.0 == b.0))
         .map(|own| {
             let fan = fans.remove(&own[0].0).expect("walked over");
             let bits = by_corners(mesh, &fan, own.iter().map(|x| x.1).collect(), thr);
-            Cut { fan, bits }
+            let tips = tips.clone();
+            Cut { fan, bits, tips }
         })
-        .collect())
+        .collect();
+    Ok((cuts, either))
 }
 
 /// The bits with those along the longest side of a triangle no wider than the

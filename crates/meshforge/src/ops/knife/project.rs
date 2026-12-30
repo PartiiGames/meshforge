@@ -5,7 +5,7 @@ use super::super::fill_loops::plane_basis;
 use super::super::util::collect;
 use super::cells::Cut;
 use super::cross::{crossings, triangles, Edge, P};
-use super::fan::{pos64, vcross, vdot, vlen, vlerp, vsub, At, Bit, Fan, Run, N, V};
+use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vsub, At, Bit, Fan, Run, N, V};
 use super::index::{Cells, Segments};
 use super::poly::{cross2, dot2, len2, nearest_on_seg, point_in_polygon, sub2, P2};
 use super::{rounding, KnifeError, SharedWork, Work, MAX_KNIFE_POINTS};
@@ -86,7 +86,11 @@ impl Hidden {
 /// Straight segments in the view plane, found by box through a grid.
 pub(super) struct Outline {
     pts: Vec<P2>,
+    /// (Each from the lesser end, by place: which way it was drawn makes no
+    /// difference to the cut.)
     segs: Vec<(u32, u32)>,
+    /// The first and last point of an open one.
+    tips: Option<[u32; 2]>,
     pub(super) closed: bool,
     cells: Cells,
     /// Per cell: the range of `ids` with its segments.
@@ -108,7 +112,15 @@ impl Outline {
             *s = (same[s.0 as usize], same[s.1 as usize]);
         }
         segs.retain(|s| s.0 != s.1);
-        Outline::new(pts, segs, closed, thr)
+        for s in &mut segs {
+            if pts[s.1 as usize] < pts[s.0 as usize] {
+                *s = (s.1, s.0);
+            }
+        }
+        let tips = [same[0], same[n as usize - 1]];
+        let mut line = Outline::new(pts, segs, closed, thr);
+        line.tips = (!closed).then_some(tips);
+        line
     }
 
     /// The outline of `cutter`: its open border, or its silhouette if it is
@@ -206,6 +218,7 @@ impl Outline {
         Outline {
             pts,
             segs,
+            tips: None,
             closed,
             cells,
             start,
@@ -563,6 +576,8 @@ fn face_bits(
         .map(|&v| view.p(mesh.pos[v as usize]))
         .collect();
     let mut bits: Vec<Bit> = Vec::new();
+    let mut tips: Vec<V> = Vec::new();
+    let is_tip = |id: u32| line.tips.is_some_and(|t| t.contains(&id));
     // Per bit how far along the segment it starts and ends.
     let mut own: Vec<([f64; 2], Bit)> = Vec::new();
     let mut corners: Vec<(f64, Hit)> = Vec::with_capacity(flat.len());
@@ -664,6 +679,12 @@ fn face_bits(
                     false => ([b, a], [rb, ra]),
                 };
                 own.push((r, Bit { tri, a, b, run }));
+                if is_tip(id0) && r[0] <= 2.0 * thr {
+                    tips.push(fan.point(mesh, t, a));
+                }
+                if is_tip(id1) && r[1] >= len - 2.0 * thr {
+                    tips.push(fan.point(mesh, t, b));
+                }
             }
         }
         // (What a closed line has hidden goes once it is joined.)
@@ -673,7 +694,7 @@ fn face_bits(
         work.add(0, own.len() as u64).then_some(())?;
         bits.extend(own.iter().map(|x| x.1));
     }
-    (!bits.is_empty()).then_some(Cut { fan, bits })
+    (!bits.is_empty()).then_some(Cut { fan, bits, tips })
 }
 
 /// Where the point `q` of the line is in triangle `t`: at a corner, or on a
@@ -715,7 +736,10 @@ fn within(fan: &Fan, t: usize, flat: &[P2], q: P2, key: u32, thr: f64) -> [Optio
 }
 
 /// Keeps what the viewer sees of the bits of one segment. A run of bits
-/// through the face is judged by its middle, whole.
+/// through the face is judged by its middle, whole: it is in sight if it is on
+/// either side of the line there. (Lines are often drawn just where the edge
+/// of something before them is seen, or end as far on both sides of it; which
+/// side of that the middle itself is on is up to rounding.)
 fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit)>) {
     own.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])));
     let mut keep = Vec::with_capacity(own.len());
@@ -727,7 +751,16 @@ fn visible(mesh: &Mesh, fan: &Fan, hidden: &Hidden, own: &mut Vec<([f64; 2], Bit
             .unwrap_or(&run[0]);
         let t = ((m - r[0]) / (r[1] - r[0]).max(1e-300)).clamp(0.0, 1.0);
         let [p, q] = [x.a, x.b].map(|e| fan.point(mesh, x.tri as usize, e));
-        if !hidden.hides(vlerp(p, q, t)) {
+        let c = fan.tris[x.tri as usize].map(|c| fan.corner(mesh, c));
+        let normal = unit(vcross(vsub(c[1], c[0]), vsub(c[2], c[0])));
+        let along = unit(vsub(q, p));
+        let side = vcross(normal, along);
+        // (At no angle that edges have to each other.)
+        let by = 0.1 * hidden.near as f64;
+        let off: V = std::array::from_fn(|k| by * (side[k] + 0.618 * along[k]));
+        let mid = vlerp(p, q, t);
+        let beside = |s: f64| std::array::from_fn(|k| mid[k] + s * off[k]);
+        if !hidden.hides(beside(1.0)) || !hidden.hides(beside(-1.0)) {
             keep.extend_from_slice(run);
         }
     }
