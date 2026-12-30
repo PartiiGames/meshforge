@@ -469,6 +469,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn place(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -654,6 +655,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn align(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -721,6 +723,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn check_contacts(
         &self,
         op: &str,

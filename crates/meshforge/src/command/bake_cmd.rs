@@ -320,6 +320,7 @@ impl Session {
         })
     }
 
+    #[inline(never)]
     pub(super) fn bake_ao(&mut self, c: BakeCommon, a: BakeAoArgs) -> Result<CommandResult, CommandError> {
         use crate::bake::{bake_ao, AoOptions, BakeError, MAX_BAKE_SAMPLES, MASK_BAKED, MAX_DENOISE_PASSES};
         let denoise = a.denoise.unwrap_or(0);
@@ -409,6 +410,7 @@ impl Session {
         })
     }
 
+    #[inline(never)]
     pub(super) fn bake_normal(&mut self, c: BakeCommon, a: BakeNormalArgs) -> Result<CommandResult, CommandError> {
         use crate::bake::{bake_normal, BakeError, BakeSurface, NormalOptions, NormalSpace};
         if a.source.is_empty() {
@@ -563,6 +565,7 @@ impl Session {
         })
     }
 
+    #[inline(never)]
     pub(super) fn bake_curvature(
         &mut self,
         c: BakeCommon,
@@ -624,6 +627,7 @@ impl Session {
         })
     }
 
+    #[inline(never)]
     pub(super) fn bake_thickness(&mut self, c: BakeCommon, distance: Option<f32>) -> Result<CommandResult, CommandError> {
         use crate::bake::{bake_thickness, BakeError, ThicknessOptions, MASK_BAKED, MAX_BAKE_SAMPLES};
         let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "thickness", 1, crate::bake::BYTES_PER_TEXEL_1CH)?;
@@ -678,6 +682,7 @@ impl Session {
         })
     }
 
+    #[inline(never)]
     pub(super) fn bake_lightmap(&mut self, a: BakeLightmapArgs) -> Result<CommandResult, CommandError> {
         use crate::attr::{AttrDomain, MATERIAL};
         use super::texture_cmd::{MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES};

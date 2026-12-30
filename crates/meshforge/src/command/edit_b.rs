@@ -239,6 +239,7 @@ impl Session {
         }
     }
 
+    #[inline(never)]
     pub(super) fn edit_b_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

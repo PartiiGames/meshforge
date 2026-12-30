@@ -129,6 +129,7 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn asset_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

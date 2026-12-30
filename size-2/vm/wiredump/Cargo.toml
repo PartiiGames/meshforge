@@ -1,0 +1,9 @@
+[package]
+name = "wiredump"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+meshforge = { path = "MF", features = ["command", "replay-060"] }
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }

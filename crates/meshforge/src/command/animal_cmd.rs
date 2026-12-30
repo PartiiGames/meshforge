@@ -70,6 +70,7 @@ impl Session {
     }
 
     #[cfg(all(feature = "decimate", feature = "uv", feature = "weights"))]
+    #[inline(never)]
     pub(super) fn animal_cmd(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -241,6 +242,7 @@ impl Session {
     /// clips it was made with go too, as far as nothing else uses them.
     /// Nothing a user made goes: not a skeleton it was bound to later, not a
     /// clip made or changed for its skeleton, and not the skeleton then.
+    #[inline(never)]
     pub(super) fn delete_animal(&mut self, tx: &mut Vec<Saved>, gone: &SessionObject, res: &mut CommandResult) {
         let Some(info) = &gone.creature else { return };
         // The skeleton it was made with. It may be bound to another by now

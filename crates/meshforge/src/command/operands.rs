@@ -434,6 +434,7 @@ impl Session {
     /// so a stack read back with `query` can always be set again.
     /// `field(i)` names entry `i`'s field prefix in errors (e.g.
     /// `"modifier"`, `"modifiers[2]"`).
+    #[inline(never)]
     pub(super) fn check_boolean_entries(
         &self,
         idx: usize,

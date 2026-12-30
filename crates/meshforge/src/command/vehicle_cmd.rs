@@ -143,6 +143,7 @@ fn mesh_of(o: &VehicleObject, materials: &[i32; 4]) -> Mesh {
 }
 
 impl Session {
+    #[inline(never)]
     pub(super) fn vehicle_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

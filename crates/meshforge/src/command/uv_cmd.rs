@@ -25,6 +25,7 @@ fn uv_layer(layer: Option<String>) -> Result<String, CommandError> {
 impl Session {
     /// `mark_seam`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn mark_seam(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -122,6 +123,7 @@ impl Session {
     /// `uv_pin`.
     #[cfg(feature = "uv")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn uv_pin(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -198,6 +200,7 @@ impl Session {
 
     /// `uv_relax`.
     #[cfg(feature = "uv")]
+    #[inline(never)]
     pub(super) fn uv_relax(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -296,6 +299,7 @@ impl Session {
     /// `uv_lightmap`.
     #[cfg(feature = "uv")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn uv_lightmap(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -408,6 +412,7 @@ impl Session {
     /// `uv_stitch`.
     #[cfg(feature = "uv")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn uv_stitch(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -507,6 +512,7 @@ impl Session {
     /// `uv_align`.
     #[cfg(feature = "uv")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn uv_align(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -598,6 +604,7 @@ impl Session {
     /// `uv_texel`.
     #[cfg(feature = "uv")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn uv_texel(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -727,6 +734,7 @@ impl Session {
     /// `uv_udim`.
     #[cfg(feature = "uv")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn uv_udim(
         &mut self,
         tx: &mut Vec<Saved>,

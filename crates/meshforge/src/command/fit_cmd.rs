@@ -44,6 +44,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn shrinkwrap(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -151,6 +152,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn snap_to_surface(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -271,6 +273,7 @@ impl Session {
         Ok(res)
     }
 
+    #[inline(never)]
     pub(super) fn check_poke_through(
         &self,
         op: &str,

@@ -514,6 +514,7 @@ impl Session {
 
     #[cfg(feature = "weights")]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn auto_weights(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -660,6 +661,7 @@ impl Session {
     }
 
     #[cfg(feature = "weights")]
+    #[inline(never)]
     pub(super) fn transfer_weights(
         &mut self,
         tx: &mut Vec<Saved>,

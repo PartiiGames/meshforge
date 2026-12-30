@@ -1189,6 +1189,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn constraint_add(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1287,6 +1288,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn constraint_set(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1420,6 +1422,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn constraint_remove(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -1762,6 +1765,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn constraint_bake(
         &mut self,
         tx: &mut Vec<Saved>,

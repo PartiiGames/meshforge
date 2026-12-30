@@ -354,6 +354,7 @@ impl Session {
         }
     }
 
+    #[inline(never)]
     pub(super) fn hair_cmd(
         &mut self,
         tx: &mut Vec<Saved>,

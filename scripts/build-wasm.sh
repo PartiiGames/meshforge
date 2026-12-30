@@ -77,7 +77,7 @@ build() {
   # and peak process memory in Node even though the raw module is smaller.
   local args=(build)
   case "$label" in
-    weights|lod) args=(rustc --lib --crate-type cdylib) ;;
+    full|weights|lod) args=(rustc --lib --crate-type cdylib) ;;
   esac
   ${MF_CARGO:-cargo} "${args[@]}" -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
   mkdir -p "$out"

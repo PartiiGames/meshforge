@@ -1,7 +1,7 @@
 use serde::de::value::{MapDeserializer, SeqDeserializer};
 use serde::de::{
-    DeserializeSeed, Deserializer, EnumAccess, Error as _, Expected, IntoDeserializer, Unexpected,
-    VariantAccess, Visitor,
+    DeserializeSeed, Deserializer, EnumAccess, Error as _, Expected, IntoDeserializer, MapAccess,
+    Unexpected, VariantAccess, Visitor,
 };
 use serde::forward_to_deserialize_any;
 use serde_json::{Error, Map, Value};
@@ -98,10 +98,10 @@ impl<'de> VariantAccess<'de> for TaggedFields<'de> {
 
     fn struct_variant<V: Visitor<'de>>(
         self,
-        _: &'static [&'static str],
+        names: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        self.0.deserialize_any(visitor)
+        self.0.deserialize_struct("", names, visitor)
     }
 }
 
@@ -125,6 +125,8 @@ pub(crate) enum Fields<'a> {
     /// Without this key, the tag's.
     Tagged(&'a Map<String, Value>, &'static str),
     All(&'a Map<String, Value>),
+    /// A list whose elements are the fields of these names, in order.
+    Listed(&'a [Value], &'static [&'static str]),
 }
 
 /// What a number no `f64` holds (`1e400`) reads as: an object, as serde_json
@@ -157,10 +159,13 @@ impl<'a> From<&'a Value> for Node<'a> {
     }
 }
 
-pub(crate) struct FieldsIter<'a> {
-    fields: serde_json::map::Iter<'a>,
-    /// The tag, while it is still to come.
-    tag: Option<&'static str>,
+pub(crate) enum FieldsIter<'a> {
+    Object {
+        fields: serde_json::map::Iter<'a>,
+        /// The tag, while it is still to come.
+        tag: Option<&'static str>,
+    },
+    Listed(&'a [Value], &'static [&'static str]),
 }
 
 impl<'a> Fields<'a> {
@@ -168,8 +173,9 @@ impl<'a> Fields<'a> {
         let (m, tag) = match self {
             Fields::Tagged(m, tag) => (m, Some(tag)),
             Fields::All(m) => (m, None),
+            Fields::Listed(items, names) => return FieldsIter::Listed(items, names),
         };
-        FieldsIter {
+        FieldsIter::Object {
             fields: m.iter(),
             tag,
         }
@@ -180,18 +186,28 @@ impl<'a> Iterator for FieldsIter<'a> {
     type Item = (Node<'a>, Node<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let (k, v) = self.fields.next()?;
-            if self.tag == Some(k.as_str()) {
-                self.tag = None;
-                continue;
+        match self {
+            FieldsIter::Object { fields, tag } => loop {
+                let (k, v) = fields.next()?;
+                if *tag == Some(k.as_str()) {
+                    *tag = None;
+                    continue;
+                }
+                return Some((Node::Str(k), Node::from(v)));
+            },
+            FieldsIter::Listed(items, names) => {
+                let ((v, rest), (k, more)) = (items.split_first()?, names.split_first()?);
+                (*items, *names) = (rest, more);
+                Some((Node::Str(k), Node::from(v)))
             }
-            return Some((Node::Str(k), Node::from(v)));
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let n = self.fields.len() - self.tag.is_some() as usize;
+        let n = match self {
+            FieldsIter::Object { fields, tag } => fields.len() - tag.is_some() as usize,
+            FieldsIter::Listed(items, names) => items.len().min(names.len()),
+        };
         (n, Some(n))
     }
 }
@@ -229,6 +245,61 @@ fn visit_seq<'de, V: Visitor<'de>>(items: &'de [Value], visitor: V) -> Result<V:
     Ok(value)
 }
 
+/// Reads a struct with these fields from a list. It goes through `visit_map`,
+/// so that no struct needs a second reader for lists (0.2 MB in the browser
+/// build); the errors are those of a list.
+fn visit_listed<'de, V: Visitor<'de>>(
+    items: &'de [Value],
+    names: &'static [&'static str],
+    visitor: V,
+) -> Result<V::Value, Error> {
+    let mut expected = String::new();
+    if items.len() < names.len() {
+        expected = expecting(&visitor);
+    }
+    let mut map = MapDeserializer::new(Fields::Listed(items, names).iter());
+    match visitor.visit_map(&mut map) {
+        Ok(v) if items.len() <= names.len() => Ok(v),
+        Ok(_) => Err(too_many(items.len(), names.len())),
+        // Every element was read: a field after them is missing.
+        Err(e)
+            if items.len() < names.len() && map.next_key::<serde::de::IgnoredAny>()?.is_none() =>
+        {
+            Err(too_few(e, items.len(), names, &expected))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[inline(never)]
+fn expecting(v: &dyn Expected) -> String {
+    v.to_string()
+}
+
+#[cold]
+#[inline(never)]
+fn too_many(got: usize, taken: usize) -> Error {
+    let s = if taken == 1 { "" } else { "s" };
+    Error::invalid_length(got, &format!("{taken} element{s} in sequence").as_str())
+}
+
+#[cold]
+#[inline(never)]
+fn too_few(e: Error, got: usize, names: &[&str], expected: &str) -> Error {
+    let text = e.to_string();
+    let missing = text
+        .strip_prefix("missing field `")
+        .and_then(|t| t.strip_suffix('`'));
+    match missing.and_then(|m| names.iter().skip(got).position(|n| *n == m)) {
+        Some(i) => Error::invalid_length(
+            got + i,
+            &format!("{expected} with {} elements", names.len()).as_str(),
+        ),
+        None => e,
+    }
+}
+
+#[inline(never)]
 fn visit_map<'de, V: Visitor<'de>>(fields: Fields<'de>, visitor: V) -> Result<V::Value, Error> {
     let mut map = MapDeserializer::new(fields.iter());
     let value = visitor.visit_map(&mut map)?;
@@ -379,11 +450,11 @@ impl<'de> Deserializer<'de> for Node<'de> {
     fn deserialize_struct<V: Visitor<'de>>(
         self,
         _: &'static str,
-        _: &'static [&'static str],
+        names: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
         match self {
-            Node::Seq(items) => visit_seq(items, visitor),
+            Node::Seq(items) => visit_listed(items, names, visitor),
             Node::Map(fields) => visit_map(fields, visitor),
             v => Err(v.invalid_type(&visitor)),
         }
@@ -485,12 +556,12 @@ impl<'de> VariantAccess<'de> for PlainValue<'de> {
 
     fn struct_variant<V: Visitor<'de>>(
         self,
-        _: &'static [&'static str],
+        names: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
         match self.0 {
             Some(Node::Map(fields)) => visit_map(fields, visitor),
-            Some(Node::Seq(items)) => visit_seq(items, visitor),
+            Some(Node::Seq(items)) => visit_listed(items, names, visitor),
             _ => Err(self.wrong("struct variant")),
         }
     }
