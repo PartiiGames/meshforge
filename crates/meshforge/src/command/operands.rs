@@ -175,9 +175,7 @@ impl Session {
             if !self.as_070() {
                 o.modifiers.retain_operands();
             }
-            if !self.fits_without_live(o, &mut out) {
-                continue;
-            } else if o.modifiers.needs_face_limit() {
+            if o.modifiers.needs_face_limit() {
                 if o.modifiers.set_face_limit(Some(limit)) {
                     out.changed.push(o.name.clone());
                 }
@@ -206,7 +204,8 @@ impl Session {
         out
     }
 
-    /// False when `o` lost its last live stage and what is left of its stack
+    /// False when `o`, whose stages still have a limit for its operands, lost
+    /// its last live stage and what is left of its stack
     /// would be over `max_faces` on the mesh it has now: only the stage
     /// limit held it back, so that stays until the refused command is taken
     /// back. Always true without a running command (`self.live`).
@@ -495,7 +494,7 @@ impl Session {
     /// `host`'s predicted size with its current bindings (a refused or
     /// missing binding counts as pass-through).
     fn host_faces(host: &SessionObject) -> u64 {
-        super::budget::stack_faces(&host.mesh, host.modifiers.entries(), true, &|n| {
+        super::budget::stack_faces(&host.mesh, host.modifiers.entries(), &|n| {
             match host.modifiers.bound_operand(n) {
                 Some(Operand::Mesh(m)) => Some(face_tris(&m)),
                 _ => None,
@@ -545,7 +544,7 @@ impl Session {
     ) -> Result<(), u64> {
         let st = host.modifiers.entries();
         let earlier = |n: &str| accepted.iter().find(|(a, _)| *a == n).map(|(_, x)| *x);
-        let with = super::budget::stack_faces(&host.mesh, st, true, &|n| {
+        let with = super::budget::stack_faces(&host.mesh, st, &|n| {
             if n == name {
                 Some(ft)
             } else {
@@ -555,7 +554,7 @@ impl Session {
         if with <= limit {
             return Ok(());
         }
-        let without = super::budget::stack_faces(&host.mesh, st, true, &earlier);
+        let without = super::budget::stack_faces(&host.mesh, st, &earlier);
         if with > without {
             Err(with)
         } else {

@@ -231,68 +231,217 @@ fn taking_off_what_held_a_stack_back_is_refused() {
     );
 }
 
-/// What a stack makes is never more than what it is taken for, also where
-/// one stage leaves other faces than the next was counted from.
-#[test]
-fn stacks_are_not_larger_than_predicted() {
+/// Stacks where a stage gets another kind of mesh than the base: more sharp
+/// edges, quads for triangles, borders closed.
+fn mixed() -> Vec<Value> {
     let sub = |l: u32| json!({"type":"subdivide","levels":l});
-    let bevel = json!({"type":"bevel","width":0.001});
-    let smooth = |n: u32| json!({"type":"bevel","width":0.001,"segments":n});
-    let wire = json!({"type":"wireframe","thickness":0.001});
-    let stacks = [
+    let bevel = |n: u32| json!({"type":"bevel","width":0.001,"segments":n});
+    let sharp = |n: u32| json!({"type":"bevel","width":0.001,"segments":n,"angle_deg":30});
+    let wire = json!({"type":"wireframe","thickness":0.01});
+    let solid = json!({"type":"solidify","thickness":0.01});
+    let wave = json!({"type":"wave","height":0.5,"width":0.2,"narrowness":4.0});
+    let mut all = vec![
         json!([sub(1), sub(1), sub(1)]),
         json!([sub(2), array(3), sub(1)]),
-        json!([sub(1), bevel, sub(1)]),
-        json!([bevel, bevel, sub(1)]),
+        json!([sub(1), bevel(1), sub(1)]),
+        json!([bevel(1), bevel(1), sub(1)]),
+        json!([bevel(2), bevel(2)]),
         json!([sub(1), wire]),
         json!([wire, sub(1), sub(1)]),
-        json!([sub(1), wire, bevel]),
-        json!([smooth(3), sub(1)]),
-        json!([smooth(5), sub(2)]),
-        json!([sub(1), smooth(8)]),
-        json!([sub(1), smooth(7), sub(1)]),
-        json!([{"type":"solidify","thickness":0.01}, sub(1), sub(1)]),
+        json!([sub(1), wire, bevel(1)]),
+        json!([bevel(3), sub(1)]),
+        json!([sub(1), bevel(8)]),
+        json!([sub(1), bevel(7), sub(1)]),
+        json!([solid, sub(1), sub(1)]),
     ];
-    for kind in ["ico_sphere", "cube", "uv_sphere", "cylinder"] {
-        for st in &stacks {
-            let mut s = Session::new();
-            limit(&mut s, "max_faces", 10_000_000);
-            limit(&mut s, "max_total_faces", 10_000_000);
-            let mut c = json!({"op":"create_primitive","kind":kind,"name":"a"});
-            if kind == "ico_sphere" {
-                c["subdivisions"] = json!(1);
+    for first in [&solid, &wire, &wave] {
+        for n in [1, 2, 5] {
+            all.push(json!([first, sharp(n)]));
+            all.push(json!([first, sharp(n), array(3)]));
+        }
+    }
+    all
+}
+
+/// The objects to put them on: closed and open, of triangles, quads and
+/// larger faces, and loose quads.
+fn cages() -> Vec<Session> {
+    let make = |c: Value| {
+        let mut s = Session::new();
+        limit(&mut s, "max_faces", 10_000_000);
+        limit(&mut s, "max_total_faces", 40_000_000);
+        ok(&mut s, c);
+        s
+    };
+    let ico = json!({"op":"create_primitive","kind":"ico_sphere","name":"a","subdivisions":1});
+    let cube = json!({"op":"create_primitive","kind":"cube","name":"a"});
+    let ball =
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":8,"rings":4});
+    let can = json!({"op":"create_primitive","kind":"cylinder","name":"a","segments":8});
+    let grid = |n: u32| json!({"op":"create_primitive","kind":"grid","name":"a","nx":n,"ny":n});
+    let mut loose = make(grid(1));
+    ok(
+        &mut loose,
+        json!({"op":"array","object":"a","count":9,"offset":[3,0,0]}),
+    );
+    let mut all = vec![loose];
+    all.extend([grid(1), grid(6), ico, cube, ball, can].map(make));
+    all
+}
+
+/// The guard for the memory holds: no stage makes more than it is taken for
+/// from its real input. And it is not much too high, or it would refuse what
+/// fits.
+#[test]
+fn no_stage_makes_more_than_foreseen() {
+    use crate::modifiers::{foreseen, ModifierEntry, ModifierStack};
+    let mut worst = (0.0f64, String::new());
+    for s in cages() {
+        let base = &s.object("a").unwrap().mesh;
+        for st in mixed() {
+            let entries: Vec<ModifierEntry> = serde_json::from_value(st.clone()).unwrap();
+            let stack = ModifierStack::from_entries(entries.clone());
+            for (k, e) in entries.iter().enumerate() {
+                let input = stack.evaluate_until(base, k).mesh;
+                let out = stack.evaluate_until(base, k + 1);
+                let most = foreseen(&e.kind, &input).unwrap();
+                let n = out.mesh.num_faces() as u64;
+                let what = format!("{} faces, {st}, stage {k}: {n} of {most}", base.num_faces());
+                assert!(n <= most, "{what}");
+                assert!(out.stages[k].error.is_none(), "{what}: {:?}", out.stages[k]);
+                let r = most as f64 / n as f64;
+                assert!(r <= 4.0, "{what}");
+                if r > worst.0 {
+                    worst = (r, what);
+                }
             }
-            ok(&mut s, c);
+        }
+    }
+    println!("highest: {:.2} times, {}", worst.0, worst.1);
+}
+
+/// The real number of faces decides, to the face: also of a stack whose
+/// later stages find more edges than the mesh has.
+#[test]
+fn the_real_count_decides() {
+    for mut s in cages() {
+        let edit = json!({"op":"extrude","object":"a","faces":[0],"distance":0.1});
+        for st in mixed() {
             let set = json!({"op":"set_modifiers","object":"a","modifiers":st});
-            let most = s
-                .predict_faces(&super::Command::from_json(&set).unwrap())
-                .unwrap();
-            let r = ok(&mut s, set);
-            let n = faces(&s, "a") as u64;
-            assert!(n <= most, "{kind} {st}: {n} of {most}; {}", r["warnings"]);
-            println!("{kind} {st}: {n} of {most}");
+            ok(&mut s, set.clone());
+            let first = faces(&s, "a") as u64;
+            if first == s.object("a").unwrap().mesh.num_faces() as u64 {
+                continue;
+            }
+            ok(&mut s, edit.clone());
+            let second = faces(&s, "a") as u64;
+            ok(&mut s, json!({"op":"undo","steps":2}));
+            assert!(second > first, "{st}");
+            limit(&mut s, "max_faces", first - 1);
+            let e = refused(&mut s, set.clone(), "object");
+            assert_eq!(e["field"], "modifier", "{e}");
+            limit(&mut s, "max_faces", first);
+            ok(&mut s, set);
+            limit(&mut s, "max_faces", second - 1);
+            refused(&mut s, edit.clone(), "object");
+            limit(&mut s, "max_faces", second);
+            ok(&mut s, edit.clone());
+            assert_eq!(s.total_faces(), second, "{st}");
+            limit(&mut s, "max_faces", 10_000_000);
+            ok(&mut s, json!({"op":"undo","steps":2}));
         }
     }
 }
 
-/// A bevel that finds no edge leaves the triangles as they are: no more is
-/// counted for the next stage than 0.7.1 did.
+/// One quad, 1.7 million faces: the bevel finds the edges solidify made.
 #[test]
-fn a_bevel_of_few_edges_does_not_make_quads() {
+fn edges_that_an_earlier_stage_made_are_counted() {
     let mut s = Session::new();
     ok(
         &mut s,
-        json!({"op":"create_primitive","kind":"ico_sphere","name":"a","subdivisions":3}),
+        json!({"op":"create_primitive","kind":"grid","name":"a","nx":1,"ny":1}),
     );
-    limit(&mut s, "max_faces", 320 * 3);
-    for n in [1, 6] {
-        let bevel = json!({"type":"bevel","width":0.001,"segments":n,"angle_deg":170});
-        ok(
-            &mut s,
-            json!({"op":"set_modifiers","object":"a","modifiers":[bevel, {"type":"subdivide","levels":1}]}),
-        );
-        assert_eq!(faces(&s, "a"), 960);
+    let bevel = json!({"type":"bevel","width":0.001,"segments":16,"angle_deg":30});
+    let solid = json!({"type":"solidify","thickness":0.01});
+    let set = json!({"op":"set_modifiers","object":"a","modifiers":[solid, bevel, array(1000)]});
+    let e = refused(&mut s, set, "object");
+    assert!(e["estimated_faces"].as_u64().unwrap() > 1_000_000, "{e}");
+    assert!(s.object("a").unwrap().modifiers.cached_meshes().is_empty());
+}
+
+/// The parts of an object over the limit come from it: nothing grew.
+#[test]
+fn an_object_over_the_limit_can_be_taken_apart() {
+    let mut s = Session::new();
+    for c in [
+        json!({"op":"create_primitive","kind":"cube","name":"a"}),
+        json!({"op":"array","object":"a","count":3,"offset":[2,0,0]}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[array(20)]}),
+    ] {
+        ok(&mut s, c);
     }
+    limit(&mut s, "max_faces", 100);
+    limit(&mut s, "max_total_faces", 200);
+    let r = ok(&mut s, json!({"op":"separate","object":"a","by":"loose"}));
+    assert_eq!(r["created_objects"].as_array().unwrap().len(), 2);
+    assert_eq!(s.total_faces(), 360);
+}
+
+/// What an old log left counts by the old estimate, and is not built for
+/// the total; a command that changes it counts it.
+#[cfg(feature = "replay-060")]
+#[test]
+fn an_object_of_an_old_log_is_not_built_for_the_total() {
+    let mut s = Session::new();
+    s.set_replay_070(true);
+    let bevel = json!({"type":"bevel","width":0.001});
+    for c in [
+        json!({"op":"create_primitive","kind":"cube","name":"a"}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[bevel, array(10)]}),
+        json!({"op":"create_primitive","kind":"cube","name":"b"}),
+        json!({"op":"set_modifiers","object":"b","modifiers":[array(2)]}),
+    ] {
+        ok(&mut s, c);
+    }
+    s.set_replay_070(false);
+    let old = s.total_faces() - 12;
+    // 6 faces, 12 edges, 8 corners: taken for 42 a copy.
+    assert_eq!(old, 420);
+    s.object("a").unwrap().modifiers.clear_cache();
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"b","faces":[0],"distance":0.1}),
+    );
+    assert_eq!(s.total_faces(), old + 20);
+    let a = s.object("a").unwrap();
+    assert!(a.modifiers.cached_meshes().is_empty());
+    assert_eq!(a.built, None);
+    // Looking at it changes nothing.
+    assert_eq!(faces(&s, "a"), 260);
+    s.preview_buffers("a", false);
+    ok(&mut s, json!({"op":"query","object":"a"}));
+    assert_eq!(s.total_faces(), old + 20);
+    let shift = json!({"op":"transform","object":"a","target":"object","translate":[0,1,0]});
+    ok(&mut s, shift);
+    assert_eq!(s.total_faces(), 260 + 20);
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.total_faces(), old + 20);
+    ok(&mut s, json!({"op":"redo"}));
+    assert_eq!(s.total_faces(), 260 + 20);
+}
+
+/// Adding `decimate` to a stack over the limit can be undone.
+#[cfg(feature = "decimate")]
+#[test]
+fn a_live_stage_on_a_stack_over_the_limit_can_be_undone() {
+    let mut s = ball(json!([array(8)]));
+    limit(&mut s, "max_faces", 500);
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"a","index":0,"modifier":{"type":"decimate","ratio":0.05}}),
+    );
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!((faces(&s, "a"), s.total_faces()), (1024, 1024));
 }
 
 /// The commands of 0.7.1 run as they did.

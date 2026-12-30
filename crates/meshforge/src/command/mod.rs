@@ -314,6 +314,12 @@ pub struct SessionObject {
     /// that is not a mesh of its own (`None`: a root at the scene origin;
     /// see [`SessionObject::node`]).
     pub(crate) node: Option<Box<ObjectNode>>,
+    /// The faces of its modifier stack as the last command that changed the
+    /// object counted them, for `max_total_faces`: part of its state, so undo,
+    /// checkpoints and copies carry it, and never made by looking at it.
+    /// `None`: no modifiers, a stage has a limit of its own, or the command
+    /// was one of 0.7.1 or older; then the total takes an estimate.
+    pub(crate) built: Option<u64>,
     /// Stamp of this state (see [`Gen`]).
     pub(crate) gen: Gen,
 }
@@ -410,6 +416,7 @@ enum Saved {
         name: String,
         positions: Vec<Point3>,
         selection: Selection,
+        built: Option<u64>,
     },
     /// Whole skeleton (`None` = it did not exist).
     Skeleton {
@@ -421,6 +428,7 @@ enum Saved {
     Modifiers {
         name: String,
         entries: Vec<ModifierEntry>,
+        built: Option<u64>,
     },
     /// An object's pose only.
     Pose {
@@ -1165,8 +1173,9 @@ impl Session {
     ///   operand as it was when the modifier was removed;
     /// * an edit of a mesh is measured against the limits without the
     ///   modifiers on it, also when they make it larger than `max_faces`;
-    /// * several `subdivide`, `bevel` or `wireframe` modifiers on triangles
-    ///   are taken for fewer faces than they make.
+    /// * modifiers that read no other object count as an estimate made from
+    ///   the mesh, not as the faces they really make (until a command without
+    ///   this setting changes the object).
     ///
     /// Of these only the second and the last four hold by 0.6.0's rules: its
     /// import was flat, and every node with a mesh kept its name. With both
@@ -1460,7 +1469,7 @@ impl Session {
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     self.settle_scene(&mut tx, &mut r, &lifted)?;
                     self.drop_keys(&mut tx, &mut r, remade);
-                    // Before anything reads the evaluated stacks.
+                    // Before anything else reads the evaluated stacks.
                     let stack_grew = self.check_bases(op, &tx)?;
                     if !left_out.is_empty() {
                         // Said once, and with the real reason.
@@ -1689,6 +1698,7 @@ impl Session {
             name: o.name.clone(),
             positions: o.mesh.positions().to_vec(),
             selection: o.selection.clone(),
+            built: o.built,
         });
     }
 
@@ -1712,29 +1722,31 @@ impl Session {
                 name,
                 positions,
                 selection,
+                built,
             } => {
                 let i = self.find(&name).expect("history is linear: object exists");
                 let o = self.obj_mut(i);
                 debug_assert_eq!(o.mesh.pos.len(), positions.len());
                 let p = std::mem::replace(&mut o.mesh.pos, positions);
                 let s = std::mem::replace(&mut o.selection, selection);
+                let built = std::mem::replace(&mut o.built, built);
                 Saved::Positions {
                     name,
                     positions: p,
                     selection: s,
+                    built,
                 }
             }
-            Saved::Modifiers { name, entries } => {
+            Saved::Modifiers { name, entries, built } => {
                 let i = self.find(&name).expect("history is linear: object exists");
-                let cur = std::mem::replace(self.obj_mut(i).modifiers.entries_mut(), entries);
-                Saved::Modifiers { name, entries: cur }
+                let o = self.obj_mut(i);
+                let entries = std::mem::replace(o.modifiers.entries_mut(), entries);
+                let built = std::mem::replace(&mut o.built, built);
+                Saved::Modifiers { name, entries, built }
             }
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
             Saved::Rename { from, to, .. } => {
                 let i = self.find(&to).expect("history is linear: object exists");
-                if let Some(l) = &mut self.live {
-                    l.renamed(&to, &from);
-                }
                 let copied = self.rename_at(i, &from);
                 Saved::Rename {
                     from: to,
@@ -2328,6 +2340,7 @@ impl Session {
             creature: None,
             hidden: false,
             node: None,
+            built: None,
             gen: Gen::fresh(),
         }));
     }
@@ -2360,6 +2373,7 @@ impl Session {
             creature: None,
             hidden: false,
             node: None,
+            built: None,
             gen: Gen::fresh(),
         }));
     }
@@ -2369,6 +2383,7 @@ impl Session {
         tx.push(Saved::Modifiers {
             name: o.name.clone(),
             entries: o.modifiers.entries().to_vec(),
+            built: o.built,
         });
     }
 

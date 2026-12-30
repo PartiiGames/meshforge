@@ -12,7 +12,8 @@
 //! left from another state (1), a copy left in the history when several
 //! steps back are refused (453), stacks over `max_faces` (142) and live
 //! stages over the total (204) when the last live stage goes, a refused
-//! command that made a later `restore` an undo step (178). It has NOT found a
+//! command that made a later `restore` an undo step (178). (Those were
+//! measured with fewer kinds of modifiers and commands.) It has NOT found a
 //! rollback that itself was cut or refused by a limit in 10,000: only
 //! `an_array_over_the_limit_is_put_back_whole` and
 //! `refused_steps_forward_are_all_taken_back` in `tests_remesh.rs` cover
@@ -24,6 +25,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+/// What the unlimited stacks are counted as, by name.
+type Counts = Vec<(String, Option<u64>)>;
+/// The commands that were accepted, and the counts after each.
+type Log = Vec<(Value, Counts)>;
 /// What went wrong: a short kind, and the details.
 type Fault = (&'static str, String);
 
@@ -59,7 +64,7 @@ impl Rng {
             next: Vec::new(),
         };
         while r.modifiers.is_empty() {
-            r.modifiers = (0..18).filter(|_| r.below(2) == 0).collect();
+            r.modifiers = (0..24).filter(|_| r.below(2) == 0).collect();
         }
         r.about = r.below(4);
         // Stacks and limits change in every sequence.
@@ -115,6 +120,13 @@ impl Rng {
             11 | 12 => json!({"type":"curve_deform","curve":"p","stretch":true,"bounds":true}),
             13 | 14 => json!({"type":"shrinkwrap","target":other}),
             15 => json!({"type":"smooth"}),
+            18 => json!({"type":"bevel","width":0.01,"segments":1 + self.below(3)}),
+            19 | 20 => {
+                json!({"type":"bevel","width":0.01,"segments":1 + self.below(3),"angle_deg":30})
+            }
+            21 => json!({"type":"solidify","thickness":0.02}),
+            22 => json!({"type":"wireframe","thickness":0.02}),
+            23 => json!({"type":"wave","height":0.3,"width":0.2,"narrowness":4.0}),
             _ => {
                 json!({"type":"boolean","with":other,"mode":self.of(&["difference", "union"])})
             }
@@ -503,9 +515,12 @@ fn short(e: &Value) -> String {
 fn play(
     s: &mut Session,
     twin: &mut Session,
-    log: &mut Vec<Value>,
+    log: &mut Log,
     c: &Value,
 ) -> Result<Option<String>, Fault> {
+    if s.batch_step.is_none() && log.len() % 2 == 0 {
+        look(s, log.len() / 2);
+    }
     let refused = if let Some(all) = c.as_array() {
         let (on, off) = (json!({"batch":true}), json!({"batch":false}));
         let mut refused = step(s, log, &on)?;
@@ -537,7 +552,7 @@ fn play(
     Ok(refused)
 }
 
-fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<String>, Fault> {
+fn step(s: &mut Session, log: &mut Log, c: &Value) -> Result<Option<String>, Fault> {
     let (was, before) = (state(s), sizes(s));
     let live_before = live_after_renames(s, c);
     let live = |b: &BTreeMap<String, (bool, usize, usize)>| -> usize {
@@ -547,7 +562,7 @@ fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<Strin
     if let Some(e) = &refused {
         // It ends a batch.
         s.batch_step = None;
-        log.push(json!({"batch":false}));
+        log.push((json!({"batch":false}), counted(s)));
         let now = state(s);
         if now != was {
             return Err((
@@ -556,7 +571,7 @@ fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<Strin
             ));
         }
     } else {
-        log.push(c.clone());
+        log.push((c.clone(), counted(s)));
     }
     if !s.bindings_are_current() {
         return Err((
@@ -581,10 +596,12 @@ fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<Strin
     }
     let max = s.max_faces() as usize;
     let after = sizes(s);
+    let back = matches!(c["op"].as_str(), Some("undo" | "redo" | "restore"));
     let mut lost = false;
     for o in &s.objects {
         let (is_live, n, cage) = after[&o.name];
-        let was_live = refused.is_none() && live_before.contains(&o.name);
+        // (A step back may take a live stage off, whatever that leaves.)
+        let was_live = refused.is_none() && !back && live_before.contains(&o.name);
         lost |= was_live && !is_live;
         // (An input over a lowered limit passes through.)
         if n > max && n > cage && (is_live || was_live) {
@@ -600,10 +617,20 @@ fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<Strin
                 format!("'{}': {:?}", o.name, o.modifiers.face_limit()),
             ));
         }
+        let counted = (!limited && !o.modifiers.is_empty()).then_some(n as u64);
+        if o.built != counted {
+            return Err((
+                "a stack is counted as it is not",
+                format!("'{}': {:?}, not {counted:?}", o.name, o.built),
+            ));
+        }
     }
     // Edits, new objects and new stacks; steps back and forth only go to
     // what was accepted once.
-    let edit = !matches!(c["op"].as_str(), None | Some("undo" | "redo" | "restore" | "rename_object"));
+    let edit = !matches!(
+        c["op"].as_str(),
+        None | Some("undo" | "redo" | "restore" | "rename_object")
+    );
     let mut grew = false;
     for o in s.objects.iter().filter(|_| refused.is_none() && edit) {
         let had = before.get(&o.name).map_or(0, |x| x.1);
@@ -635,12 +662,39 @@ fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<Strin
     Ok(refused)
 }
 
-/// The commands that were accepted, run again, make the same scene.
-fn replay(s: &Session, accepted: &[Value]) -> Result<(), Fault> {
+fn counted(s: &Session) -> Counts {
+    s.objects
+        .iter()
+        .map(|o| (o.name.clone(), o.built))
+        .collect()
+}
+
+/// Reads objects as a program that shows them does, between commands: none of
+/// it may show in what follows.
+fn look(s: &mut Session, k: usize) {
+    let Some(o) = s.objects.get(k % s.objects.len().max(1)) else {
+        return;
+    };
+    let name = o.name.clone();
+    let _ = s.preview_buffers(&name, k % 2 == 0);
+    let _ = s.apply_json(&json!({"op":"query","object":name}).to_string());
+    let _ = s.apply_json(r#"{"op":"set_limits"}"#);
+}
+
+/// The commands that were accepted, run again without anything looked at in
+/// between, make the same scene, and each counts it the same.
+fn replay(s: &Session, accepted: &[(Value, Counts)]) -> Result<(), Fault> {
     let mut again = start();
-    for c in accepted {
+    for (c, was) in accepted {
         if let Err(e) = apply(&mut again, c) {
             return Err(("the replay is refused", format!("{e}: {c}")));
+        }
+        let now = counted(&again);
+        if *was != now {
+            return Err((
+                "the replay counts otherwise",
+                format!("{was:?}, now {now:?}: {c}"),
+            ));
         }
     }
     let (mut a, b) = (state(s), state(&again));
@@ -677,6 +731,8 @@ fn random_sequences_keep_live_stages_in_their_limits() {
     let start_time = std::time::Instant::now();
     let mut refusals = BTreeMap::<String, usize>::new();
     let mut good = 0;
+    // Of all counts: the same with any number of threads.
+    let mut digest = std::hash::DefaultHasher::new();
     // By kind: how many failed so, seed, commands and details of the
     // shortest, and how many sequences it took to find the first.
     let mut bad = BTreeMap::<&str, (usize, u64, Vec<Value>, String, u64)>::new();
@@ -697,6 +753,7 @@ fn random_sequences_keep_live_stages_in_their_limits() {
                 Ok(Some(e)) => *refusals.entry(e).or_default() += 1,
             }
         }
+        std::hash::Hash::hash(&(counted(&s), s.total_faces()), &mut digest);
         if let Some((kind, text)) = fault.or_else(|| replay(&s, &accepted).err()) {
             let b = bad.entry(kind).or_insert((
                 0,
@@ -715,6 +772,7 @@ fn random_sequences_keep_live_stages_in_their_limits() {
         "{count} sequences in {:?}: {good} commands accepted; refused: {refusals:?}",
         start_time.elapsed()
     );
+    println!("counts {:016x}", std::hash::Hasher::finish(&digest));
     let mut report = String::new();
     for (kind, (n, seed, commands, text, needed)) in &bad {
         // Which of the commands are enough: drop one after the other.

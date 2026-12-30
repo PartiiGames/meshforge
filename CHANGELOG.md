@@ -35,7 +35,7 @@ For game code written against rc.1, the short upgrade guide is
   within `max_faces`, as stacks with a boolean do. Its result lies further from the
   input than Blender's (1.158 against 0.970% at a tenth of the faces).
   Such stacks count by their real faces in the session total; a command
-  (undo, redo and restore too) that makes them grow past `max_total_faces`
+  (undo, redo and restore too) that makes live ones grow past `max_total_faces`
   is refused, and so is taking off the last such stage when it alone kept
   the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
@@ -93,20 +93,21 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
-- **An edit counts with the modifiers on the mesh.** `subdivide` (or any other
-  edit) of a mesh whose modifier stack would then be over `max_faces`, or take
-  the session over `max_total_faces`, is refused with `budget_exceeded` and
-  changes nothing. Before, only the mesh itself was counted: three levels under
-  an `array` of 300 made 9.5 million faces and took 1.4 GB. An object that is over already can be made smaller, and
-  undo, redo and restore are never refused for it. Several `subdivide`,
-  `bevel` or `wireframe` modifiers on triangles are no longer taken for fewer
-  faces than they make. The count is still an estimate, and on the high side:
-  close to the limit, a stack that would just fit can now be refused where
-  0.7.1 took it, such as a `bevel` of three or more segments together with a
-  `subdivide` on triangles, or an edit of a small open mesh under a
-  `subdivide` (`set_limits` raises the limit). Session files of 0.7.1 and older open as they were; a
-  program that runs its own list of such commands needs
-  `Session::set_replay_070`.
+- **An edit counts with the modifiers on the mesh, by the faces they really
+  make.** `subdivide` (or any other edit) of a mesh whose modifier stack would
+  then be over `max_faces`, or take the session over `max_total_faces`, is
+  refused with `budget_exceeded` and changes nothing. Before, only the mesh
+  itself was counted: three levels under an `array` of 300 made 9.5 million
+  faces and took 1.4 GB. An object that is over already can be made smaller or
+  separated. Modifiers that read no other object are built up to a bound on
+  the memory and their real faces counted, where an estimate from the mesh
+  decided before: too low for a `bevel` by angle after `solidify`, and so high
+  for a plain `bevel` that stacks were refused that fit. `total_faces` gives
+  the real count for them too. Session files of 0.7.1 and older open as they
+  were, and what they hold counts as before until it is changed; a program
+  that runs its own list of such commands needs `Session::set_replay_070`.
+- `undo`, `redo` and `restore` may take the last `remesh`, `skin` or `decimate`
+  stage off a stack whatever is left of it: it was accepted once.
 - `meshforge make` paints the textures of a ready-made kind, a car or a
   `preset` of `generate_texture` once for a model, its far version and the
   fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).

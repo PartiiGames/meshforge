@@ -858,7 +858,7 @@ fn what_a_live_stage_held_back_is_checked_on_apply() {
 
 #[cfg(feature = "decimate")]
 #[test]
-fn what_a_live_stage_held_back_is_checked_on_undo() {
+fn undo_may_take_off_what_held_a_stack_back() {
     let mut s = Session::new();
     for c in [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}),
@@ -873,14 +873,7 @@ fn what_a_live_stage_held_back_is_checked_on_undo() {
     );
     ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
     let undo = json!({"op":"undo"});
-    refused_by(&mut s, undo.clone(), "object");
-    let r = run(&mut s, undo.clone());
-    let hint = r["error"]["hint"].as_str().unwrap();
-    assert!(
-        hint.ends_with("raise max_faces with set_limits, then undo again"),
-        "{r}"
-    );
-    ok(&mut s, json!({"op":"set_limits","max_faces":5000}));
+    // (It was accepted once.)
     ok(&mut s, undo);
     assert!(state(&s).0 == was);
 }
@@ -901,10 +894,10 @@ fn what_a_live_stage_held_back_is_checked_against_the_total() {
 }
 
 /// The same when one object loses its live stage and another gets one in a
-/// single step: the number of live stacks does not change.
+/// single step: what is live after it does not grow.
 #[cfg(feature = "decimate")]
 #[test]
-fn a_live_stage_lost_beside_a_new_one_is_checked_on_undo() {
+fn undo_may_take_a_live_stage_off_beside_a_new_one() {
     let mut s = held_back("a", &[copies(2)]);
     s.opts.batch_undo_step = true;
     let live = json!({"type":"decimate","ratio":0.01});
@@ -922,13 +915,14 @@ fn a_live_stage_lost_beside_a_new_one_is_checked_on_undo() {
             {"op":"add_modifier","object":"b","index":0,"modifier":live}]),
     );
     total_limit(&mut s, 3000);
-    refused(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.total_faces() > 4096);
 }
 
-/// A step back over a rename still knows which stack was live.
+/// The same with a rename in the step.
 #[cfg(feature = "decimate")]
 #[test]
-fn a_live_stage_lost_under_another_name_is_checked_on_undo() {
+fn undo_may_take_a_live_stage_off_under_another_name() {
     let mut s = Session::new();
     s.opts.batch_undo_step = true;
     for c in [
@@ -940,7 +934,8 @@ fn a_live_stage_lost_under_another_name_is_checked_on_undo() {
     ] {
         ok(&mut s, c);
     }
-    refused_by(&mut s, json!({"op":"undo"}), "object");
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(held(&s), 4096);
 }
 
 /// Taking a refused command back has no limit of its own: an array that was

@@ -58,12 +58,15 @@ through JSON commands. The same contract works natively
   `{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}`.
   Commands that do not add faces (transform, delete, merge, ...) never hit
   it. An object counts with its modifiers: an edit of its mesh that would take
-  the whole stack over `max_faces` is refused too, before the stack is built
-  (`subdivide` under an `array` of 300 multiplies all 300 copies). The `hint`
-  names what helps, the best first: fewer copies, fewer levels, taking the
-  modifier off, a higher limit. An object that is over already, because the
-  limit was lowered, can still be moved, painted or made smaller, but not
-  made larger. Imports are checked from the file header before decoding, and fail
+  the whole stack over `max_faces` is refused too (`subdivide` under an `array`
+  of 300 multiplies all 300 copies). The faces the modifiers really make
+  decide; `estimated_faces` is that count, or an estimate where the work was
+  stopped before a stage that would make more than 4 times `max_faces` (at most
+  4 million more than it). The `hint` names what helps, the best first: fewer
+  copies, fewer levels, taking the modifier off; the `message` adds the higher
+  limit. An object that is over already, because the limit was lowered, can
+  still be moved, painted, separated or made smaller, but not made larger.
+  Imports are checked from the file header before decoding, and fail
   with `budget_exceeded` (field `data`) too.
 * **Session face budget.** `max_total_faces` (default 1000000, at most
   67108864) caps the faces of all objects together, counting each object's
@@ -2228,9 +2231,9 @@ largest face count one object may reach through any command, and
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current `total_faces`. Lowering a limit
 below what the session already holds succeeds with a warning, and undo, redo
-and restore still go back to it, whatever its size; only an `undo`,
-`redo` or `restore` that would then bring live `remesh`, `skin` or
-`decimate` stages back over it is refused until it is raised. Not recorded
+and restore still go back to it, whatever its size; only one that would make
+live `remesh`, `skin` or `decimate` stages grow past `max_total_faces` is
+refused until that is raised. Not recorded
 in undo history. The CLI's `--max-faces` and `--max-total-faces` set the
 same values.
 
@@ -2670,12 +2673,9 @@ command is one step; a session made with `batch_undo_step` (the browser
 runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (`"create_primitive drill (+2 more)"`). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
-oldest steps are dropped first). A step that would bring live `remesh`,
-`skin` or `decimate` stages, or what they kept small, back over a limit
-(`max_faces`, `max_total_faces`) lowered since is refused and changes
-nothing: raise the limit with `set_limits`, then undo again. So undoing
-an `add_modifier` of `decimate` on a stack that was over `max_faces` without
-it is refused until `max_faces` is raised.
+oldest steps are dropped first). A step that would make live `remesh`, `skin`
+or `decimate` stages grow past a `max_total_faces` lowered since is refused and
+changes nothing: raise the limit with `set_limits`, then undo again.
 
 ```json
 {"op":"undo"}

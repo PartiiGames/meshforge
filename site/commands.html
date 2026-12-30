@@ -247,12 +247,15 @@ anything. Over the session's <code>max_faces</code> (default 200000, see
 <code>{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}</code>.
 Commands that do not add faces (transform, delete, merge, ...) never hit
 it. An object counts with its modifiers: an edit of its mesh that would take
-the whole stack over <code>max_faces</code> is refused too, before the stack is built
-(<code>subdivide</code> under an <code>array</code> of 300 multiplies all 300 copies). The <code>hint</code>
-names what helps, the best first: fewer copies, fewer levels, taking the
-modifier off, a higher limit. An object that is over already, because the
-limit was lowered, can still be moved, painted or made smaller, but not
-made larger. Imports are checked from the file header before decoding, and fail
+the whole stack over <code>max_faces</code> is refused too (<code>subdivide</code> under an <code>array</code>
+of 300 multiplies all 300 copies). The faces the modifiers really make
+decide; <code>estimated_faces</code> is that count, or an estimate where the work was
+stopped before a stage that would make more than 4 times <code>max_faces</code> (at most
+4 million more than it). The <code>hint</code> names what helps, the best first: fewer
+copies, fewer levels, taking the modifier off; the <code>message</code> adds the higher
+limit. An object that is over already, because the limit was lowered, can
+still be moved, painted, separated or made smaller, but not made larger.
+Imports are checked from the file header before decoding, and fail
 with <code>budget_exceeded</code> (field <code>data</code>) too.</li>
 <li><strong>Session face budget.</strong> <code>max_total_faces</code> (default 1000000, at most
 67108864) caps the faces of all objects together, counting each object's
@@ -1927,9 +1930,9 @@ largest face count one object may reach through any command, and
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current <code>total_faces</code>. Lowering a limit
 below what the session already holds succeeds with a warning, and undo, redo
-and restore still go back to it, whatever its size; only an <code>undo</code>,
-<code>redo</code> or <code>restore</code> that would then bring live <code>remesh</code>, <code>skin</code> or
-<code>decimate</code> stages back over it is refused until it is raised. Not recorded
+and restore still go back to it, whatever its size; only one that would make
+live <code>remesh</code>, <code>skin</code> or <code>decimate</code> stages grow past <code>max_total_faces</code> is
+refused until that is raised. Not recorded
 in undo history. The CLI's <code>--max-faces</code> and <code>--max-total-faces</code> set the
 same values.</p>
 <pre><code>{"op":"set_limits","max_faces":500000}</code></pre>
@@ -2229,12 +2232,9 @@ command is one step; a session made with <code>batch_undo_step</code> (the brows
 runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (<code>"create_primitive drill (+2 more)"</code>). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
-oldest steps are dropped first). A step that would bring live <code>remesh</code>,
-<code>skin</code> or <code>decimate</code> stages, or what they kept small, back over a limit
-(<code>max_faces</code>, <code>max_total_faces</code>) lowered since is refused and changes
-nothing: raise the limit with <code>set_limits</code>, then undo again. So undoing
-an <code>add_modifier</code> of <code>decimate</code> on a stack that was over <code>max_faces</code> without
-it is refused until <code>max_faces</code> is raised.</p>
+oldest steps are dropped first). A step that would make live <code>remesh</code>, <code>skin</code>
+or <code>decimate</code> stages grow past a <code>max_total_faces</code> lowered since is refused and
+changes nothing: raise the limit with <code>set_limits</code>, then undo again.</p>
 <pre><code>{"op":"undo"}</code></pre>
 <pre><code>{"op":"redo","steps":1}</code></pre>
 <p>Result: <code>reverted</code> for undo, <code>reapplied</code> for redo (labels such as
