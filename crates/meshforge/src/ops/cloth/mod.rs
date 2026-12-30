@@ -1694,6 +1694,18 @@ impl ClothSim {
     /// Counts the frame, checks stability and updates speeds and rest.
     fn end_frame(&mut self) -> Result<(), ClothError> {
         self.frame += 1;
+        if self.selfc.as_ref().is_some_and(|c| c.too_many) {
+            return Err(ClothError::BadOption(
+                "self_collision",
+                format!(
+                    "at frame {} more than {} pairs of a vertex and a triangle are near each other: \
+                     parts of the cloth lie in each other, or dozens of layers at one place; \
+                     move the parts apart, simulate them one at a time, or turn self_collision off",
+                    self.frame,
+                    selfcol::MAX_CANDIDATES
+                ),
+            ));
+        }
         // Speeds and stability.
         let mut sum = 0.0f64;
         let mut substep_sum = 0.0f64;

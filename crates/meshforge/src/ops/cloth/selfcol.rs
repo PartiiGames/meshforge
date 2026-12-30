@@ -91,6 +91,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::math::{add, cross, dot, length, scale, sub, Point3};
 
@@ -109,6 +110,14 @@ pub(super) const RING_CAP: usize = 128;
 /// sheet has none or a few (its own triangles are left out); where layers
 /// meet the nearest are the other layer's.
 pub(super) const REST_CAND_CAP: usize = 64;
+
+/// Most candidate pairs in all. Pairs are never left out to stay below it:
+/// the simulation ends with an error. A cloth with this many has dozens of
+/// layers or whole parts at one place, where the pairs grow with the square
+/// of the parts (8 bytes each, held twice while the lists are built).
+/// Ordinary cloth has far fewer (see the test
+/// `ordinary_cloth_is_far_below_the_candidate_limit`).
+pub(super) const MAX_CANDIDATES: usize = 1 << 24;
 
 /// Grid levels: level `L` has cells `4^L` times the base cell, and each
 /// triangle is binned at the lowest level where it spans at most three
@@ -174,6 +183,9 @@ pub(super) struct SelfCollision {
     /// Most candidates a vertex keeps (the nearest): [`REST_CAND_CAP`]
     /// with the rest exclusion, unbounded with the rings.
     cand_cap: usize,
+    /// There were more than [`MAX_CANDIDATES`]: nothing is held apart any
+    /// more, and the frame ends with an error.
+    pub(super) too_many: bool,
     /// The cloth's edges (each once, lower slot first).
     edges: Vec<[u32; 2]>,
     /// Connected piece of the cloth each vertex slot is in.
@@ -264,6 +276,7 @@ impl SelfCollision {
             cand_start: Vec::new(),
             cand: Vec::new(),
             cand_cap,
+            too_many: false,
             edges,
             shell,
             region: vec![0; n],
@@ -628,12 +641,18 @@ impl SelfCollision {
         let this = &*self;
         let n = x.len();
         let find2 = find;
+        // Candidates found by all groups so far.
+        let all = AtomicUsize::new(0);
+        let all = &all;
         // One group: its vertices against the triangles of the 27 cells
         // around theirs. Returns (free index, triangle, side).
         // One group's result: (free index, count) per vertex with any
         // candidates, and the candidates (triangle, side) in that order.
         type Found = (Vec<(u32, u32)>, Vec<(u32, f32)>);
         let run = |&(g0, g1): &(u32, u32)| -> Found {
+            if all.load(Relaxed) > MAX_CANDIDATES {
+                return Default::default();
+            }
             let c0 = vs[g0 as usize].1;
             let group = &vs[g0 as usize..g1 as usize];
             let lo = [
@@ -780,6 +799,9 @@ impl SelfCollision {
                         cur.sort_unstable_by_key(|a| a.0);
                     }
                     if !cur.is_empty() {
+                        if all.fetch_add(cur.len(), Relaxed) + cur.len() > MAX_CANDIDATES {
+                            return Default::default();
+                        }
                         counts.push((k, cur.len() as u32));
                         out.extend(cur.iter().map(|&(t, side, _)| (t, side)));
                     }
@@ -795,9 +817,13 @@ impl SelfCollision {
         };
         #[cfg(not(feature = "rayon"))]
         let per: Vec<Found> = groups.iter().map(run).collect();
+        self.cand_start.resize(free.len() + 1, 0);
+        if all.load(Relaxed) > MAX_CANDIDATES {
+            self.too_many = true;
+            return;
+        }
         // Candidates by free index: each vertex is in one group, its
         // candidates there already sorted by triangle.
-        self.cand_start.resize(free.len() + 1, 0);
         for (counts, _) in &per {
             for &(k, c) in counts {
                 self.cand_start[k as usize + 1] = c;
@@ -851,10 +877,17 @@ impl SelfCollision {
         self.region[i as usize] != 0 || tv.iter().any(|&v| self.region[v as usize] != 0)
     }
 
+    /// Candidates in the list now.
+    #[cfg(test)]
+    pub(super) fn candidates(&self) -> usize {
+        self.cand.len()
+    }
+
     /// Forgets the history (candidates, sides, crossed regions) after the
     /// cloth was put in a new shape: the next solve analyses and builds
     /// afresh.
     pub(super) fn forget(&mut self) {
+        self.too_many = false;
         self.built_at.clear();
         self.cand_start.clear();
         self.cand.clear();
@@ -874,7 +907,7 @@ impl SelfCollision {
         free: &[u32],
         friction: f32,
     ) {
-        if free.is_empty() {
+        if free.is_empty() || self.too_many {
             self.contacts = 0;
             return;
         }

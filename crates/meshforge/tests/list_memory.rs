@@ -115,8 +115,31 @@ fn contacts() {
     });
 }
 
+/// Self-collision of parts in each other is refused before their pairs fill
+/// the memory.
+fn cloth() {
+    let cmd = json!({"op":"cloth_simulate","object":"a","frames":1,"self_collision":true});
+    let mut peaks = Vec::new();
+    for n in [600, 1200] {
+        let (r, peak) = measured(&mut cubes(n, true), &cmd);
+        eprintln!("cloth, {n}: peak {peak} bytes");
+        let e = r["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"));
+        assert!(
+            e.contains("lie in each other") && e.contains("nothing was changed"),
+            "{e}"
+        );
+        peaks.push(peak);
+    }
+    // The limit's 16 million pairs of 8 bytes, in vectors that grow by
+    // doubling, and the cloth.
+    assert!(peaks.iter().all(|&p| p < 400 << 20), "{peaks:?}");
+}
+
 /// One test, so that nothing else allocates while it measures.
 #[test]
 fn memory_follows_the_objects_not_their_pairs() {
     contacts();
+    cloth();
 }
