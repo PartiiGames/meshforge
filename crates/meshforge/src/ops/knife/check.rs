@@ -252,10 +252,11 @@ pub struct Seen {
     /// two has, let pass at an open border and where the other turns back on
     /// itself (see [`again`]).
     pub let_pass: [usize; 2],
-    /// Loose ends of lines where nothing else ends them, let pass as the line
-    /// was drawn there and back, as the loose piece is no longer than the
-    /// margin, and as the rim of what is in sight is as near as that.
-    pub stops: [usize; 3],
+    /// Loose ends of lines where nothing else ends them, let pass: the line
+    /// goes on there and back and the cut says that this is left out; it turns
+    /// back there; the loose piece is no longer than the margin; the rim of
+    /// what is in sight is as near as that.
+    pub stops: [usize; 4],
     /// Faces of the meshes numbered otherwise that may start at another corner,
     /// and that are not flat.
     pub turns: [usize; 2],
@@ -632,7 +633,7 @@ pub fn run_only(
                 let ends = [pts[0], pts[n - 1]].map(|p| drawn.at(p.map(|x| x as f64)));
                 let ends = if shut { &[][..] } else { &ends[..] };
                 let at = ends_at(&before, &drawn, ends, thr);
-                let near = (!(shut && o.through)).then_some((&before, &drawn, thr));
+                let near = (!(shut && o.through)).then_some((&before, &drawn, thr, r.doubled > 0));
                 ends_nowhere(&m, &r.cut_edges, plain, &at, near, &mut seen, &what);
                 let n = covered(&before, &m, &along, &drawn, ends, thr, plain, &what);
                 *(match plain {
@@ -1044,17 +1045,18 @@ fn ends_at(m: &Mesh, drawn: &Drawn, ends: &[P2], thr: f64) -> Vec<bool> {
 /// either (`plain`), and an open one only in or beside a face where it was
 /// drawn to (`at`, by [`ends_at`]).
 ///
-/// With `near` (the mesh before, what was drawn, the threshold), for all but
-/// the first, a stop is let pass and counted in [`Seen::stops`] where the line
-/// was drawn there and back, as that is left out as far as it is in a face,
-/// where the loose piece is no longer than the margin, and where the rim of
-/// what is in sight is as near as that.
+/// With `near` (the mesh before, what was drawn, the threshold, and whether the
+/// cut says that it left out what was drawn there and back), for all but the
+/// first, a stop is let pass and counted in [`Seen::stops`]: where the line
+/// goes on there and back, if the cut says so, and must not be otherwise;
+/// where it turns back; where the loose piece is no longer than the margin;
+/// and where the rim of what is in sight is as near as that.
 fn ends_nowhere(
     after: &Mesh,
     along: &[EdgeId],
     plain: Option<&[bool]>,
     at: &[bool],
-    near: Option<(&Mesh, &Drawn, f64)>,
+    near: Option<(&Mesh, &Drawn, f64, bool)>,
     seen: &mut Seen,
     what: &str,
 ) {
@@ -1072,7 +1074,7 @@ fn ends_nowhere(
             continue;
         }
         let p = after.position(v);
-        let why = near.and_then(|(before, drawn, thr)| {
+        let why = near.and_then(|(before, drawn, thr, says)| {
             let far = drawn.far * thr;
             let q = drawn.at(p.map(|x| x as f64));
             // (An open border, or an edge with a face not all in sight.)
@@ -1085,12 +1087,18 @@ fn ends_nowhere(
                     open && off(places(before, &[e])[0].map(|p| drawn.at(p)), q) <= far
                 })
             };
-            if there_and_back(drawn, q, thr) {
-                Some(0)
-            } else if loose_length(after, along, v) <= far {
-                Some(1)
-            } else {
-                rim().then_some(2)
+            let (long, kept) = loose_piece(after, along, v);
+            match beyond(drawn, q, drawn.at(kept), thr) {
+                Some(true) => {
+                    assert!(
+                        says,
+                        "{what}: the line goes on there and back at {p:?} and is left out unsaid"
+                    );
+                    Some(0)
+                }
+                Some(false) => Some(1),
+                None if long <= far => Some(2),
+                None => rim().then_some(3),
             }
         });
         let Some(why) = why else {
@@ -1100,44 +1108,65 @@ fn ends_nowhere(
     }
 }
 
-/// Whether the line is drawn twice at `q`: two pieces of it pass within two
-/// snapping distances and are as near to each other a margin further on, or
-/// where the first of them ends.
-fn there_and_back(drawn: &Drawn, q: P2, thr: f64) -> bool {
+/// Of a line that stops at `q`, whose piece there comes from towards `kept`:
+/// whether it was drawn there and back beyond `q` (two pieces of it, and as
+/// near to each other a margin further on, or where the first of them ends),
+/// or turns back at `q`, so that nothing is beyond. `None` if neither.
+fn beyond(drawn: &Drawn, q: P2, kept: P2, thr: f64) -> Option<bool> {
     let by = 2.0 * thr;
     let own: Vec<[P2; 2]> = (drawn.line.iter().copied())
         .filter(|&e| off(e, q) <= by)
         .collect();
-    own.iter().enumerate().any(|(i, &[a, b])| {
+    let back = [kept[0] - q[0], kept[1] - q[1]];
+    // Per way on from `q` along a piece: if it is not back along what is
+    // there, and if another piece is beside it.
+    let mut ways = Vec::new();
+    for (i, &[a, b]) in own.iter().enumerate() {
         let d = [b[0] - a[0], b[1] - a[1]];
         let long = d[0].hypot(d[1]).max(1e-300);
         let t = ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / long;
-        [-1.0, 1.0].iter().any(|s| {
+        for s in [-1.0, 1.0] {
             let t = (t + s * drawn.far * thr).clamp(0.0, long) / long;
             let z = [a[0] + t * d[0], a[1] + t * d[1]];
-            let on = (z[0] - q[0]).hypot(z[1] - q[1]) > 2.0 * by;
-            on && (own.iter().enumerate()).any(|(k, &e)| k != i && off(e, z) <= by)
-        })
-    })
+            let to = [z[0] - q[0], z[1] - q[1]];
+            let len = to[0].hypot(to[1]);
+            if len > 2.0 * by {
+                let along = to[0] * back[0] + to[1] * back[1];
+                let two = (own.iter().enumerate()).any(|(k, &e)| k != i && off(e, z) <= by);
+                ways.push((along <= 0.5 * len * back[0].hypot(back[1]), two));
+            }
+        }
+    }
+    let on = ways.iter().any(|w| w.0);
+    if ways.contains(&(true, true)) {
+        Some(true)
+    } else {
+        (!on && ways.contains(&(false, true))).then_some(false)
+    }
 }
 
-/// How long the line is from its loose end `v` to where it ends or parts.
-fn loose_length(m: &Mesh, along: &[EdgeId], v: VertId) -> f64 {
+/// How long the line is from its loose end `v` to where it ends or parts, and
+/// the other end of its first edge.
+fn loose_piece(m: &Mesh, along: &[EdgeId], v: VertId) -> (f64, P3) {
     let ways = ways_at(m, along);
     let two = |e: EdgeId| [0, 1].map(|k| m.from_vertex(e.halfedge(k)));
+    let place = |v: VertId| m.position(v).map(|x| x as f64);
     let (mut at, mut last, mut long) = (v, None, 0.0);
+    let mut first = None;
     loop {
         let mut next = along.iter().copied();
         let next = next.find(|&e| Some(e) != last && two(e).contains(&at));
-        let Some(e) = next else { return long };
-        let [a, b] = places(m, &[e])[0];
-        long += from_edge(a, [b; 2]);
+        let Some(e) = next else { break };
         let [x, y] = two(e);
-        (at, last) = (if x == at { y } else { x }, Some(e));
+        let to = if x == at { y } else { x };
+        long += from_edge(place(at), [place(to); 2]);
+        first.get_or_insert(place(to));
+        (at, last) = (to, Some(e));
         if ways[at.index()] != 2 {
-            return long;
+            break;
         }
     }
+    (long, first.unwrap_or(place(v)))
 }
 
 /// How many edges of the line each vertex has.

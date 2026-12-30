@@ -1284,7 +1284,7 @@ fn said(e: Box<dyn std::any::Any + Send>) -> String {
 fn cuts_that_failed_before() {
     let all = include_str!("../../../../../testdata/knife/cuts.txt");
     let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(all.len() >= 341);
+    assert!(all.len() >= 344);
     let mut bad = 0;
     for hex in &all {
         // ("Kind:" before it: read as cuts of that kind alone.)
@@ -1325,6 +1325,7 @@ fn every_kind_of_cut_by_itself() {
             s.spawn(move || {
                 let (mut sum, mut bad) = (check::Seen::default(), Vec::new());
                 let (mut round, mut passed) = (0, Vec::new());
+                let mut stopped = Vec::new();
                 // (A failure counts as a cut, so that this ends.)
                 while sum.cuts + bad.len() < cuts {
                     round += 1;
@@ -1339,6 +1340,10 @@ fn every_kind_of_cut_by_itself() {
                             if x.let_pass != [0; 2] {
                                 let hex = data.iter().map(|x| format!("{x:02x}"));
                                 passed.push(hex.collect::<String>());
+                            }
+                            if x.stops != [0; 4] {
+                                let hex = data.iter().map(|x| format!("{x:02x}"));
+                                stopped.push((x.stops, hex.collect::<String>()));
                             }
                             sum.add(&x);
                             x.lost.first().cloned()
@@ -1371,10 +1376,21 @@ fn every_kind_of_cut_by_itself() {
                     sum.cuts,
                     ["", ": TOO MANY"][usize::from(much)]
                 );
+                // (Ten of them, spread over the run.)
+                let share = 100.0 * stopped.len() as f64 / sum.cuts.max(1) as f64;
                 out += &format!(
-                    "STOPS {only:?}: loose ends let pass where the line is drawn there and back {}, of pieces no longer than the margin {}, as near as that to the rim of what is in sight {}, in {} cuts\n",
-                    sum.stops[0], sum.stops[1], sum.stops[2], sum.cuts
+                    "STOPS {only:?}: loose ends let pass where the line goes on there and back and the cut says so {}, turns back {}, of pieces no longer than the margin {}, as near as that to the rim of what is in sight {}, in {} of {} cuts, {share:.2} %\n",
+                    sum.stops[0],
+                    sum.stops[1],
+                    sum.stops[2],
+                    sum.stops[3],
+                    stopped.len(),
+                    sum.cuts
                 );
+                for k in 0..stopped.len().min(10) {
+                    let (n, hex) = &stopped[k * stopped.len() / stopped.len().min(10)];
+                    out += &format!("STOPPED {only:?}:{hex} {n:?}\n");
+                }
                 out += &format!(
                     "SLIVERS {only:?}: cuts with other parts than numbered otherwise: only ones narrower than the margin {}, wider ones too {}, of {}; {} parts in all; faces free to start at another corner {}, not flat {}; cut faces with a reversed triangle {}\n",
                     sum.slivers[0],
