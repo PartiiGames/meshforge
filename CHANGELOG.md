@@ -163,6 +163,10 @@ For game code written against rc.1, the short upgrade guide is
   nothing had changed. A session replayed from its accepted commands lacked
   that step, so a later `undo` could leave another scene there. The program
   and its session files were not affected: a call stops at a refused command.
+- A boolean modifier added again after its operand had changed was measured
+  against the limits by the operand as it was when the modifier was removed.
+  It could be refused although it fits, or accepted although it takes the
+  session past `max_total_faces`. Sessions of 0.7.x still open as they were.
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a

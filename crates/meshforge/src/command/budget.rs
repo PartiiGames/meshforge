@@ -1337,26 +1337,26 @@ impl Session {
 
     /// Estimated faces after the enabled modifiers of `stack` run on `m`
     /// (see [`stack_faces`]), for an object whose current stack is
-    /// `bound`. A boolean stage counts what `bound` binds its operand to
-    /// (nothing when the binding is refused: that stage passes its input
-    /// through), or, for an operand not bound yet, that object's
-    /// evaluated mesh from the session.
+    /// `bound`. A boolean stage counts what its operand is now
+    /// ([`Session::operand_now`]).
     pub(super) fn stack_prediction(
         &self,
         m: &Mesh,
         stack: &[crate::modifiers::ModifierEntry],
         bound: &crate::modifiers::ModifierStack,
     ) -> Prediction {
-        use crate::modifiers::Operand;
-        let f = stack_faces(m, stack, &|with| match bound.bound_operand(with) {
-            Some(Operand::Mesh(b)) => Some(super::operands::face_tris(&b)),
-            // A curve deform moves vertices only.
-            Some(Operand::Curve(_)) => Some((0, 0)),
-            Some(Operand::Unavailable(_)) => None,
-            None => self
-                .operand_mesh(with)
-                .map(|b| super::operands::face_tris(&b)),
-        });
+        self.stack_prediction_by(m, stack, bound, &|n| self.objects.iter().position(|o| o.name == n))
+    }
+
+    /// The same; `find` gives an object's index by name.
+    fn stack_prediction_by(
+        &self,
+        m: &Mesh,
+        stack: &[crate::modifiers::ModifierEntry],
+        bound: &crate::modifiers::ModifierStack,
+        find: &dyn Fn(&str) -> Option<usize>,
+    ) -> Prediction {
+        let f = stack_faces(m, stack, &|with| self.operand_now(bound, with, find(with)));
         Prediction::grow(m, f)
             .field("modifier")
             .hint("lower the modifier's segments/count/levels, or disable it")
@@ -1367,6 +1367,15 @@ impl Session {
     /// no prediction from the base holds
     /// ([`needs_face_limit`](crate::modifiers::ModifierStack::needs_face_limit)).
     fn object_total_faces(&self, o: &super::SessionObject) -> u64 {
+        self.object_total_faces_by(o, &|n| self.objects.iter().position(|o| o.name == n))
+    }
+
+    /// The same; `find` gives an object's index by name.
+    fn object_total_faces_by(
+        &self,
+        o: &super::SessionObject,
+        find: &dyn Fn(&str) -> Option<usize>,
+    ) -> u64 {
         if let Some((s, _)) = o.shared() {
             // Stored once, however many copies show it.
             return s.mesh.num_faces() as u64;
@@ -1376,7 +1385,7 @@ impl Session {
         } else if o.modifiers.needs_face_limit() {
             o.modifiers.faces_at(Self::state_stamp(o), &o.mesh)
         } else {
-            self.stack_prediction(&o.mesh, o.modifiers.entries(), &o.modifiers)
+            self.stack_prediction_by(&o.mesh, o.modifiers.entries(), &o.modifiers, find)
                 .faces
         }
     }
@@ -1518,11 +1527,14 @@ impl Session {
     /// [`Session::total_faces`] of the objects `keep` accepts.
     fn faces_where(&self, keep: impl Fn(&super::SessionObject) -> bool) -> u64 {
         let mut seen = std::collections::HashSet::new();
+        // (Built once, when the first object asks: not a scan per host.)
+        let index = std::cell::OnceCell::new();
+        let find = |n: &str| index.get_or_init(|| self.name_index()).get(n).copied();
         self.objects
             .iter()
             .filter(|o| keep(o))
             .filter(|o| o.shared().is_none_or(|(s, _)| seen.insert(Arc::as_ptr(s))))
-            .map(|o| self.object_total_faces(o))
+            .map(|o| self.object_total_faces_by(o, &find))
             .fold(0, u64::saturating_add)
     }
 

@@ -1035,6 +1035,113 @@ fn refused_steps_do_not_part_the_history_from_its_checkpoint() {
 /// An array over the limit that was renamed is not the new object with a
 /// live stage that has its name since.
 #[cfg(feature = "decimate")]
+/// `a` had a boolean with `c`, a sphere of 512 faces or a cube of 6, and
+/// `c` is the other one now.
+fn had_an_operand(was_big: bool) -> Session {
+    let c = |big: bool| {
+        if big {
+            json!({"op":"create_primitive","kind":"uv_sphere","name":"c","radius":0.3})
+        } else {
+            json!({"op":"create_primitive","kind":"cube","name":"c","size":0.4})
+        }
+    };
+    let mut s = Session::new();
+    for x in [
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":0.5}),
+        c(was_big),
+        json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c"}}),
+        json!({"op":"remove_modifier","object":"a","index":0}),
+        json!({"op":"delete_object","object":"c"}),
+        c(!was_big),
+    ] {
+        ok(&mut s, x);
+        assert!(s.bindings_are_current());
+    }
+    let n = s.total_faces();
+    total_limit(&mut s, n + 400);
+    s
+}
+
+#[test]
+fn a_new_entry_is_sized_by_its_operand_as_it_is_now() {
+    let again = json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c"}});
+    // Taken for the cube it was, the sphere would get past the limit.
+    refused(&mut had_an_operand(false), again.clone());
+    // Taken for the sphere it was, the cube would be refused.
+    ok(&mut had_an_operand(true), again.clone());
+    // 0.7.0 took it for what it was: its logs still open.
+    #[cfg(feature = "replay-060")]
+    {
+        let mut s = Session::new();
+        s.set_replay_070(true);
+        let mut from = had_an_operand(false);
+        for x in [
+            json!({"op":"create_primitive","kind":"cube","name":"a","size":0.5}),
+            json!({"op":"create_primitive","kind":"cube","name":"c","size":0.4}),
+            json!({"op":"add_modifier","object":"a","modifier":{"type":"boolean","with":"c"}}),
+            json!({"op":"remove_modifier","object":"a","index":0}),
+            json!({"op":"delete_object","object":"c"}),
+            json!({"op":"create_primitive","kind":"uv_sphere","name":"c","radius":0.3}),
+        ] {
+            ok(&mut s, x);
+        }
+        total_limit(&mut s, from.max_total_faces());
+        ok(&mut s, again.clone());
+        // The rest of the session by today's rules.
+        s.set_replay_070(false);
+        ok(&mut s, json!({"op":"remove_modifier","object":"a","index":0}));
+        refused(&mut s, again.clone());
+        refused(&mut from, again);
+    }
+}
+
+/// The array takes `a` out of the coordinate range, after its operand was
+/// bound.
+#[test]
+fn a_refused_command_leaves_no_binding() {
+    let mut s = had_an_operand(false);
+    let c = json!({"op":"set_modifiers","object":"a","modifiers":[
+        {"type":"shrinkwrap","target":"c"},
+        {"type":"array","count":8,"offset":[2e8,0,0]}]});
+    let e = refused_directly(&mut s, &c);
+    assert!(e.contains("result"), "{e}");
+    assert!(s.bindings_are_current());
+    assert_eq!(run(&mut s, c)["ok"], false);
+    assert!(s.bindings_are_current());
+}
+
+/// A command that names a linked object works on a plain copy of it. What
+/// was bound from the object holds for the copy: a set of instances is no
+/// operand, before and while it is copied.
+#[test]
+fn a_linked_operand_counts_the_same_while_a_command_runs() {
+    let mut s = Session::new();
+    for x in [
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"c","radius":0.3}),
+        json!({"op":"duplicate","object":"c","name":"copy","linked":true}),
+        json!({"op":"create_primitive","kind":"grid","name":"ground","nx":3,"ny":3}),
+        json!({"op":"scatter","objects":["c"],"on":"ground","count":4,"name":"set"}),
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":0.5}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[
+            {"type":"boolean","with":"copy"},{"type":"boolean","with":"set"}]}),
+    ] {
+        ok(&mut s, x);
+    }
+    let size = |s: &Session| {
+        let a = s.object("a").unwrap();
+        s.stack_prediction(&a.mesh, a.modifiers.entries(), &a.modifiers)
+            .faces
+    };
+    let was = size(&s);
+    let names = json!({"op":"join","objects":["copy","set"]});
+    let names = super::Command::from_json(&names).unwrap();
+    let (lifted, _) = s.lift_links(&names).unwrap();
+    assert_eq!(lifted.len(), 2);
+    assert_eq!(size(&s), was);
+    s.restore_lifted(lifted);
+    assert_eq!(size(&s), was);
+}
+
 #[test]
 fn a_new_object_under_an_old_name_is_not_what_it_was() {
     let mut s = Session::new();

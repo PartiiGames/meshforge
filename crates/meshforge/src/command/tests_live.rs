@@ -40,6 +40,8 @@ struct Rng {
     about: usize,
     /// The objects there are.
     on: Vec<String>,
+    /// Commands that come next, the last one first.
+    next: Vec<Value>,
 }
 
 impl Rng {
@@ -53,6 +55,7 @@ impl Rng {
             commands: Vec::new(),
             about: 0,
             on: Vec::new(),
+            next: Vec::new(),
         };
         while r.modifiers.is_empty() {
             r.modifiers = (0..18).filter(|_| r.below(2) == 0).collect();
@@ -133,7 +136,41 @@ impl Rng {
         json!(all)
     }
 
+    /// What steps back over a checkpoint need: the stack of `o` changes, a
+    /// checkpoint, `o` changes as a whole, a lower limit, several steps
+    /// back, room again, a step back, the checkpoint.
+    fn over_a_checkpoint(&mut self, o: &str, stack: usize) {
+        let edit = match self.below(3) {
+            0 => json!({"op":"remesh","object":o,"voxel_size":0.1}),
+            1 => json!({"op":"decimate","object":o,"ratio":0.5}),
+            _ => json!({"op":"subdivide","object":o,"levels":1}),
+        };
+        let change = match self.below(3) {
+            0 if stack > 0 => json!({"op":"remove_modifier","object":o,"index":0}),
+            1 => json!({"op":"set_modifiers","object":o,"modifiers":self.modifiers()}),
+            _ => json!({"op":"add_modifier","object":o,"index":0,"modifier":self.modifier()}),
+        };
+        self.next = vec![
+            json!({"op":"restore","name":"cp"}),
+            json!({"op":"undo","steps":1}),
+            json!({"op":"set_limits","max_faces":100_000,"max_total_faces":200_000}),
+            json!({"op":"undo","steps":2 + self.below(2)}),
+            json!({"op":"set_limits","max_faces":o}),
+            edit,
+            json!({"op":"checkpoint","name":"cp"}),
+            change,
+        ];
+    }
+
     fn command(&mut self, s: &Session) -> Value {
+        if let Some(mut c) = self.next.pop() {
+            // (About what that object has now.)
+            if let Some(o) = c["max_faces"].as_str() {
+                let n = s.object(o).map_or(0, |o| o.evaluated().num_faces());
+                c["max_faces"] = json!(n + self.of(&[1, 20, 200]));
+            }
+            return c;
+        }
         let mut on: Vec<String> = s.objects().iter().map(|o| o.name.clone()).collect();
         on.retain(|n| n != "p");
         self.on = on.clone();
@@ -147,6 +184,10 @@ impl Rng {
         }
         let o = self.of(&on);
         let stack = s.object(&o).map_or(0, |o| o.modifiers.len());
+        if self.about == 1 && self.below(12) == 0 {
+            self.over_a_checkpoint(&o, stack);
+            return self.command(s);
+        }
         // Now and then one past the end.
         let past = self.below(8) == 0 || stack == 0;
         let i = self.below(stack + usize::from(past));
@@ -479,6 +520,9 @@ fn play(
     if as_json.is_some() {
         twin.batch_step = None;
     }
+    if !twin.bindings_are_current() {
+        return Err(("a binding is left from another state", "as JSON".into()));
+    }
     let (now, mut other) = (state(s), state(twin));
     // (Sizes in the history depend on what was shared when.)
     other.bytes = now.bytes.clone();
@@ -509,6 +553,12 @@ fn step(s: &mut Session, log: &mut Vec<Value>, c: &Value) -> Result<Option<Strin
         }
     } else {
         log.push(c.clone());
+    }
+    if !s.bindings_are_current() {
+        return Err((
+            "a binding is left from another state",
+            format!("after {refused:?}"),
+        ));
     }
     // One that changes nothing runs the same checks as any other.
     let none = json!({"op":"list_checkpoints"});

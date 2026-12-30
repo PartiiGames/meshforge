@@ -2545,6 +2545,12 @@ impl ModifierStack {
         lock(&self.operands).retain(|b| names.contains(&b.name));
     }
 
+    /// How many names are bound, with an entry or without.
+    #[cfg(all(test, feature = "command"))]
+    pub(crate) fn num_bound(&self) -> usize {
+        lock(&self.operands).len()
+    }
+
     /// The binding of `name` and its key.
     fn operand(&self, name: &str) -> (Operand, u64) {
         lock(&self.operands)

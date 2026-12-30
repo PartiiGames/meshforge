@@ -323,14 +323,23 @@ pub struct SessionObject {
 /// changed. Always equal under `==`, so it never changes how objects
 /// compare.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Gen(pub(crate) u64);
+pub(crate) struct Gen {
+    pub(crate) now: u64,
+    /// For the plain copy that stands in for a linked object while a command
+    /// runs: the linked object's stamp (0 for any other). Bindings made
+    /// from that object hold for its copy.
+    pub(crate) linked: u64,
+}
 
 impl Gen {
     /// A value no object has had (never 0).
     pub(crate) fn fresh() -> Gen {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Gen(NEXT.fetch_add(1, Ordering::Relaxed))
+        Gen {
+            now: NEXT.fetch_add(1, Ordering::Relaxed),
+            linked: 0,
+        }
     }
 }
 
