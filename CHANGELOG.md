@@ -133,6 +133,24 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `hair_fur` failed with an internal error on an object whose UVs agree at a
+  corner but differ along the edges beside it, as on a plain cube: such a
+  vertex now gets one copy per group of faces in each shell layer
+  (`hair_cards::fur::shells`). Fur that worked before is the same.
+- `hair::HairCards::to_mesh` and `to_scene`: where a card's winding turns
+  between two rows, the mesh has copies of the vertices there, and those had
+  no UVs, normals or weights. They now carry the vertex's own.
+- `animal`: should the skin ever have a vertex that the builder must copy, the
+  copy now keeps its place instead of jumping to the origin. No animal known
+  has one, and all of them are the same to the bit.
+- `look_frames_glb`: corners at a vertex that the builder has to copy, as on
+  a closed pillow of two quads, had the UV (0, 0). They keep their own.
+- Turning faces so that a seam or a sharp edge ends up on two pairs of faces
+  (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
+  mark. Up to 0.7.1 at most one did, and joining them again could lose it. So
+  seams, normals and unwraps after such a step can differ in a script that you
+  run again; session files that 0.7.1 and older saved open as they were
+  (`Session::set_replay_070`).
 - Browser runtime: `toThree` tries an image at a URL again if it failed to
   load before, at the earliest 1 second after the failure; that wait doubles
   with each failure, up to 60 seconds, and nothing is asked for without a

@@ -92,7 +92,7 @@ impl TriMesh {
             None => Mesh::from_triangles(&self.positions, &self.indices),
             Some(n) => {
                 let (mut m, r) = Mesh::from_triangles_with_report(&self.positions, &self.indices)?;
-                let layer: Vec<Vec3> = r.vertex_origin.iter().map(|&o| n[o as usize]).collect();
+                let layer: Vec<Vec3> = r.carry(n);
                 m.set_attr(AttrDomain::Vertex, NORMAL, AttrData::Vec3(layer))
                     .expect("length matches");
                 Ok(m)

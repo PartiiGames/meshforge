@@ -69,8 +69,12 @@ fn bake(n: usize, how: &str) -> (usize, usize) {
 }
 
 /// What stays in the session: the baked mesh (the one before it was there
-/// already, and is now the undo step's).
-const MAX_KEPT: f64 = 1.3;
+/// already, and is now the undo step's). Tight, because this is what tells
+/// a second evaluation of a type that only moves vertices: such a type
+/// keeps 1.01 x the mesh, and 1.11 x with its positions held once more. A
+/// second evaluation of `weld` shows in neither number: it finds nothing
+/// left to weld.
+const MAX_KEPT: f64 = 1.05;
 
 /// For a type: commands before the modifier, the modifier, and the most
 /// `apply_modifier` may peak at with `index` and with `all`, in sizes of the

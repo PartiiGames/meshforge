@@ -1,6 +1,7 @@
 //! The same promise as in `sessions_060.rs` for the files meshforge 0.7.0
 //! saved: `data/sessions-0.7.0` (`make.py` there makes them) covers what
 //! 0.7.0 added or changed, and files of 0.6.0 that it went on with.
+//! `data/sessions-0.7.1` has one that 0.7.1 saved, whose rules are the same.
 
 mod session_files;
 
@@ -26,6 +27,65 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
         log_060.clone()
     });
     assert!(bad.is_empty(), "{bad}");
+}
+
+/// Seams and sharp edges on a part that was turned, and turned back.
+#[test]
+fn sessions_of_071_open_and_are_what_they_were() {
+    let bad = open_all("0.7.1", expected("0.7.1", 1));
+    assert!(bad.is_empty(), "{bad}");
+    let bad = open_all_again("0.7.1", expected("0.7.1", 1), |log_060, _| log_060.clone());
+    assert!(bad.is_empty(), "{bad}");
+}
+
+/// Up to 0.7.1 turning a part and turning it back lost the marks on its
+/// border. The commands in such a file still do, new ones keep the marks.
+#[test]
+fn turned_parts_keep_their_marks_from_this_version_on() {
+    let d = tmpdir("marks");
+    let f = "turned_marks.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let read =
+        |f: &str| -> Value { serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap() };
+    // How many seams and sharp edges each object has.
+    let marks = |f: &str, objects: &[&str]| -> Vec<[usize; 2]> {
+        let q = |n: &&str| json!({"op": "query", "object": n, "include": ["seams", "shading"]});
+        let mut cmds = vec![json!({"op": "query"})];
+        cmds.extend(objects.iter().map(q));
+        let r = ask(&d, f, &cmds).unwrap();
+        let n = |v: &Value| v["edges"].as_array().map_or(0, Vec::len);
+        (r[1..].iter())
+            .map(|x| [n(&x["query"]["seams"]), n(&x["query"]["shading"])])
+            .collect()
+    };
+    let names = ["seam", "both", "cut", "sharp"];
+    assert_eq!(marks(f, &names), [[0, 0]; 4]);
+    let log = read(f)["log"].as_array().unwrap().clone();
+    // The same commands today: one edge again, or both halves of the cut one.
+    let apply = |f: &str, c: Vec<Value>| {
+        run_with(&d, &["apply", "-", "--session", f], &json!(c).to_string()).unwrap()
+    };
+    apply("new.mfs", log.clone());
+    assert_eq!(marks("new.mfs", &names), [[1, 0], [1, 1], [2, 2], [0, 1]]);
+    // And in the old file, whose own commands keep their rule.
+    let mut again: Vec<Value> = (log.iter())
+        .filter(|c| c["name"] == "both" || c["object"] == "both")
+        .cloned()
+        .collect();
+    for c in &mut again {
+        let key = if c["name"] == "both" {
+            "name"
+        } else {
+            "object"
+        };
+        c[key] = json!("late");
+    }
+    assert_eq!(again.len(), 6);
+    apply(f, again);
+    assert_eq!(read(f)["log_070"], json!(log.len()));
+    let all = ["seam", "both", "cut", "sharp", "late"];
+    assert_eq!(marks(f, &all), [[0, 0], [0, 0], [0, 0], [0, 0], [1, 1]]);
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Per object of `file`, the one it is parented to.

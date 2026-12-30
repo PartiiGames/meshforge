@@ -257,6 +257,33 @@ fn rig_weights_swap_hash() -> u64 {
     h
 }
 
+/// `hair_fur` on a cube and on an ico sphere, neither unwrapped, the second
+/// with gravity and with fins from 20 degrees: FNV-1a 64 over positions, UVs
+/// and normals of shells and fins.
+fn hair_fur_hash() -> u64 {
+    use meshforge::attr::{AttrDomain, NORMAL, UV0};
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c","size":0.2},{"op":"create_primitive","kind":"ico_sphere","name":"b","radius":0.1,"subdivisions":2},{"op":"hair_fur","object":"c","length":0.02,"layers":4,"texture":{"size":16}},{"op":"hair_fur","object":"b","length":0.02,"layers":3,"uv_scale":8,"gravity":0.7,"fin_min_angle_deg":20,"texture":{"size":16}}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["c_fur", "c_fur_fins", "b_fur", "b_fur_fins"] {
+        let m = &s.object(name).unwrap().mesh;
+        let uv = m.attr(AttrDomain::Corner, UV0).and_then(|a| a.as_vec2()).unwrap();
+        let n = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()).unwrap();
+        for f in m.faces() {
+            for e in m.face_halfedges(f) {
+                let (p, e) = (m.position(m.from_vertex(e)), e.index());
+                for x in p.iter().chain(&uv[e]).chain(&n[e]) {
+                    fnv(&mut h, &x.to_bits().to_le_bytes());
+                }
+            }
+        }
+        fnv(&mut h, &(m.vertex_slots() as u32).to_le_bytes());
+    }
+    h
+}
+
 /// The wave-2 edit commands on libm/IEEE-only inputs (an ico sphere, grids
 /// and cubes): `smooth` (plain and Taubin), `symmetrize`, `convex_hull`,
 /// `spin`, `screw`, `triangulate`, `tris_to_quads` and `separate`. FNV-1a
@@ -921,6 +948,7 @@ pub fn run() {
         rig_weights_mirror_hash()
     );
     println!("    (\"rig/weights_swap\", 0x{:016x}),", rig_weights_swap_hash());
+    println!("    (\"hair/fur\", 0x{:016x}),", hair_fur_hash());
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
