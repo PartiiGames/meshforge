@@ -539,7 +539,7 @@ mod tests {
         );
         // Not saved: what was said stays.
         let (h, saved) = run(true, || {
-            assert!(saving(true, || Err(std::io::ErrorKind::NotFound.into())).is_err());
+            assert!(saving(true, || Err(CliError::io("no"))).is_err());
         });
         assert!(
             h.contains("as it was before this call") && saved == false,
