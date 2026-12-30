@@ -91,16 +91,21 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed
 
-- The full browser build starts faster and takes less memory: the first small
-  job in Node takes 11.7 instead of 22.0 ms and the process 94 instead of
-  174 MB, later jobs take the same time. The file shrinks by 2% (7,473,106 to
-  7,319,366 bytes before `wasm-opt`; gzip 2,444,664 to 2,438,254), but the
-  brotli download is 0.4% larger (1,802,042 to 1,809,424). The program is
-  0.2 MB smaller (19.4 MB, Linux x86-64) and as fast as before. Results,
-  replies and error texts are the same. The limits of the release check are
-  now 7,400,000 bytes for the wasm and 19,400,000 for the program, and a new
-  one: no function of the browser build may be over 150,000 bytes
-  (`scripts/wasm-functions.mjs`; the largest was 466,155, now 78,954).
+- The full browser build starts faster and takes less memory: from the file to
+  the result of a first small job 26.7 instead of 36.5 ms, and the process at
+  94 instead of 174 MB after a small and a medium job (Node 24, medians of 15
+  rounds, old and new in turn on one VM). Repeated jobs take the same time.
+  The download is 0.4% larger with brotli (1,802,042 to 1,809,424 bytes) and
+  0.3% smaller with gzip (2,444,664 to 2,438,254); the unpacked file goes from
+  7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
+  x86-64) and as fast as before. Results, replies and error texts are the same.
+- The limits of the release check are now 7,400,000 bytes for the full wasm
+  and 19,400,000 for the program, and there is a new one: no function of the
+  full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
+  largest was 466,155, now 78,954).
+- `scripts/build-wasm.sh` and `scripts/npm-package.sh` no longer run `wasm-opt`
+  when they find it: the result depended on the machine. The releases since
+  0.5.0 were made without it.
 - `meshforge make` paints the textures of a ready-made kind, a car or a
   `preset` of `generate_texture` once for a model, its far version and the
   fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).

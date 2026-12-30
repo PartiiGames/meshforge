@@ -86,4 +86,10 @@ for (const [size, n] of bodies.slice(0, 5)) {
 }
 const largest = bodies[0][0];
 console.log(`wasm-functions: largest ${largest} bytes${at < 0 ? '' : ` (limit ${max})`}, ${bodies.length} functions`);
-process.exit(largest > max ? 1 : 0);
+if (largest > max) {
+  console.error(`wasm-functions: the largest function is over the limit. Split it, do not raise the limit:
+- Session::dispatch: move long arms (7 or more lines) into functions of their own,
+  #[inline(never)] fn op_<name>(&mut self, op, tx, cmd), in crates/meshforge/src/command;
+- another function that has grown by inlining: mark the long functions it calls #[inline(never)].`);
+  process.exit(1);
+}

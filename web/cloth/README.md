@@ -192,7 +192,8 @@ shirt; the CHANGELOG has the pattern shirt's timing) on the turning form, cotton
 noted; headless Chromium 143 in a module Worker. One default boat VM (4
 vCPU, 8 GB), sandbox bx_x75esvu9, commit 27bba1f. "Shipped" is the exact
 file the release folder serves (web/pkg-cloth/meshforge_cloth_bg.wasm,
-opt-level 3 then `wasm-opt -O3`, Binaryen 125; byte-identical to
+opt-level 3 then `wasm-opt -O3`, Binaryen 125, which builds no longer
+use; byte-identical to
 meshforge-cloth_bg.wasm, sha256 168b6290...). The 1-minute load average
 was 0.93 to 0.98 at the start of every run and 0.96 to 1.16 at the end.
 Logs: bench-runs/cloth-web-27bba1f/gate.log in the modelii workspace.
@@ -237,8 +238,8 @@ threads, and no vertex inside the form.
 
 ## Size
 
-wasm bytes after wasm-opt (Binaryen 125; -O3 for the cloth builds, -Oz
-for the others), raw and gzip -9, the same boat run (bx_x75esvu9).
+wasm bytes after wasm-opt, which builds no longer use (Binaryen 125; -O3
+for the cloth builds, -Oz for the others), raw and gzip -9, the same boat run (bx_x75esvu9).
 
 | build | raw | gzip |
 |---|---|---|

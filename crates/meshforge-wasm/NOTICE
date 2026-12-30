@@ -150,7 +150,7 @@ Runtime dependencies of crates/meshforge-wasm (in addition to the above):
   feature "no-bundler"; rayon 1 (listed above); js-sys, web-sys (MIT OR Apache-2.0); wasm_sync
   (MIT OR Apache-2.0); futures-util, futures-core, futures-task (MIT OR Apache-2.0);
   pin-project-lite (Apache-2.0 OR MIT); slab (MIT).
-- Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0), Binaryen wasm-opt (Apache-2.0).
+- Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0).
 
 Runtime dependencies of crates/meshforge-cli (binary `meshforge`), in addition
 to crates/meshforge with features "command" and "rayon" (listed above). All pure Rust, no C:

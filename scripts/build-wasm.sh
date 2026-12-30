@@ -33,8 +33,10 @@
 #   the "gpu" cloth backend). Experimental (docs/gpu-cloth.md).
 #
 # Needs the wasm32-unknown-unknown target and the wasm-bindgen CLI at the
-# exact version pinned in crates/meshforge-wasm/Cargo.toml. Runs wasm-opt -Oz
-# when it is on PATH (or set WASM_OPT=/path/to/wasm-opt; WASM_OPT=none skips it).
+# exact version pinned in crates/meshforge-wasm/Cargo.toml.
+# The files are used as wasm-bindgen writes them, so that a build doesn't depend
+# on the tools that happen to be installed. An optimiser that inlines after the
+# link undoes the work on small functions (scripts/wasm-functions.mjs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -52,23 +54,11 @@ if [ "$want" != "$have" ]; then
   echo "Install the matching CLI: cargo install wasm-bindgen-cli --version $want" >&2
   exit 1
 fi
-WASM_OPT=${WASM_OPT:-$(command -v wasm-opt || true)}
-
-# Binaryen 108 (Ubuntu 24.04) caps wasm-bindgen's externref table, so
-# even a successful build throws in __wbindgen_init_externref_table.
-if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
-  if [[ $("$WASM_OPT" --version) =~ ^wasm-opt[[:space:]]version[[:space:]]108($|[[:space:]]) ]]; then
-    echo "wasm-opt 108 breaks module initialization; skipping (use e.g. 123)" >&2
-    WASM_OPT=none
-  fi
-fi
 
 SIZES=()
 
 # build <label> <profile> <out dir> <out name> [cargo feature args...]
 # MF_CARGO (default cargo) runs the build: the threads build passes nightly.
-# MF_WASM_OPT_LEVEL (default -Oz) is wasm-opt's level: the cloth builds,
-# compiled for speed (opt-level 3), pass -O3 so wasm-opt keeps them fast.
 build() {
   local label=$1 profile=$2 out=$3 name=$4
   shift 4
@@ -90,21 +80,10 @@ build() {
     --out-dir "$out" --out-name "$name" \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/meshforge_wasm.wasm"
   local wasm="$out/${name}_bg.wasm"
-  local bindgen
-  bindgen=$(wc -c < "$wasm" | tr -d ' ')
-  if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
-    "$WASM_OPT" "${MF_WASM_OPT_LEVEL:--Oz}" --strip-debug --strip-producers \
-      --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-      --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-threads \
-      "$wasm" -o "$wasm.opt"
-    mv "$wasm.opt" "$wasm"
-  else
-    echo "wasm-opt disabled or unavailable; skipped" >&2
-  fi
   local raw gz
   raw=$(wc -c < "$wasm" | tr -d ' ')
   gz=$(gzip -9 -c "$wasm" | wc -c | tr -d ' ')
-  SIZES+=("$(printf '%-8s %-52s %10s %10s %10s' "$label" "$wasm" "$bindgen" "$raw" "$gz")")
+  SIZES+=("$(printf '%-8s %-52s %10s %10s' "$label" "$wasm" "$raw" "$gz")")
 }
 
 if [ "$WHICH" = all ] || [ "$WHICH" = full ]; then
@@ -123,7 +102,7 @@ if [ "$WHICH" = all ] || [ "$WHICH" = lod ]; then
 fi
 
 if [ "$WHICH" = all ] || [ "$WHICH" = cloth ]; then
-  MF_WASM_OPT_LEVEL=-O3 build cloth release-wasm-cloth web/pkg-cloth meshforge_cloth \
+  build cloth release-wasm-cloth web/pkg-cloth meshforge_cloth \
     --no-default-features --features cloth-only
 fi
 if [ "$WHICH" = cloth-gpu ]; then
@@ -139,7 +118,6 @@ if [ "$WHICH" = cloth-threads ]; then
   (
     export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
     MF_CARGO="cargo +${NIGHTLY:-nightly}"
-    MF_WASM_OPT_LEVEL=-O3
     build cloth-mt release-wasm-cloth-mt web/pkg-cloth-threads meshforge_cloth_threads \
       --no-default-features --features threads -Z build-std=panic_abort,std
     echo "${SIZES[-1]}" > "$row"
@@ -149,5 +127,5 @@ if [ "$WHICH" = cloth-threads ]; then
 fi
 
 echo
-printf '%-8s %-52s %10s %10s %10s\n' build file bindgen shipped gzip-9
+printf '%-8s %-52s %10s %10s\n' build file bytes gzip-9
 for s in "${SIZES[@]}"; do echo "$s"; done

@@ -179,8 +179,7 @@ program_size() {
   scripts/size-check.sh
 }
 
-# The full browser wasm as wasm-bindgen writes it, before wasm-opt (which is
-# optional), from the size table of the wasm-build step.
+# The full browser wasm as it ships, from the size table of the wasm-build step.
 MAX_WASM_BYTES=7400000
 wasm_size() {
   awk -v max="$MAX_WASM_BYTES" '$1 == "full" && $3 + 0 > 0 { n = $3 }
@@ -189,8 +188,7 @@ wasm_size() {
 
 # The largest function of the full browser wasm as cargo links it: one huge
 # function starts slowly and takes memory, and the size limit above does not
-# notice it (scripts/wasm-functions.mjs). For more room, move code out of the
-# function it names rather than raising the limit.
+# notice it (scripts/wasm-functions.mjs, which says what to do).
 MAX_WASM_FUNCTION=150000
 wasm_functions() {
   node scripts/wasm-functions.mjs "$TD/wasm32-unknown-unknown/release-wasm/meshforge_wasm.wasm" --max "$MAX_WASM_FUNCTION"
