@@ -864,11 +864,12 @@ fn inputs_the_fuzzer_stopped_at() {
             println!("BAD old {hex}");
             panic!("{name}: {}", said(e))
         });
-        // (c4fa2cfe is refused now: its cutter is narrower than the snapping
-        // distance at 30,000 from the origin.)
+        // (Those two are refused: at 30,000 from the origin their cutters are
+        // 0.39 and 0.22 snapping distances wide.)
         assert!(seen.cuts + seen.refused > 0, "{name}: {seen:?}");
         assert!(seen.lost.is_empty(), "{name}: {seen:?}");
-        assert_eq!(seen.cuts == 0, name == "c4fa2cfe", "{name}: {seen:?}");
+        let narrow = ["c4fa2cfe", "62fb0645"].contains(&name);
+        assert_eq!(seen.cuts == 0, narrow, "{name}: {seen:?}");
     }
 }
 

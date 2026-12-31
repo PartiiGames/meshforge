@@ -128,8 +128,6 @@ pub(super) struct Fan {
     /// The corners at the ends of each wire: first the edges, from corner i
     /// to i + 1 or, where the face runs against the mesh edge, back.
     pub(super) wires: Vec<[u32; 2]>,
-    /// The triangles at each wire.
-    pub(super) at: Vec<[u32; 2]>,
 }
 
 impl Fan {
@@ -156,7 +154,6 @@ impl Fan {
                 _ => [j, i],
             })
             .collect();
-        let mut at = vec![[NONE; 2]; n];
         let mut sides = vec![[NONE; 3]; tris.len()];
         let mut inner: Vec<([u32; 2], u32, usize)> = Vec::new();
         for (k, t) in tris.iter().enumerate() {
@@ -164,7 +161,6 @@ impl Fan {
                 let (p, q) = (t[s], t[(s + 1) % 3]);
                 if q == (p + 1) % n as u32 {
                     sides[k][s] = p;
-                    at[p as usize][0] = k as u32;
                 } else {
                     inner.push(([p.min(q), p.max(q)], k as u32, s));
                 }
@@ -175,7 +171,6 @@ impl Fan {
             debug_assert!(two.len() == 2, "a diagonal between two triangles");
             let w = wires.len() as u32;
             wires.push(two[0].0);
-            at.push([two[0].1, two[two.len() - 1].1]);
             for x in two {
                 sides[x.1 as usize][x.2] = w;
             }
@@ -187,7 +182,6 @@ impl Fan {
             tris,
             sides,
             wires,
-            at,
         }
     }
 

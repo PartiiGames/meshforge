@@ -984,14 +984,6 @@ thread_local! {
     pub static SHOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The triangles with the faces they are of.
-fn tris(m: &Mesh) -> Vec<(FaceId, [P3; 3])> {
-    let at = |h| m.position(m.from_vertex(h)).map(|x| x as f64);
-    (m.triangulate().iter())
-        .map(|t| (m.face(t[0]).unwrap(), t.map(at)))
-        .collect()
-}
-
 /// The least width of a flat outline: across a line through two of its
 /// corners, as of all directions the narrowest is along one of those.
 fn narrowest(p: &[P3]) -> f64 {
