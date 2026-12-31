@@ -16,13 +16,13 @@ use super::super::util::dup_face;
 use super::cross::{crossings, triangles, Edge, P};
 use super::fan::{pos64, unit, vcross, vdot, vlen, vlerp, vnear, vsub, At, Bit, Fan, Run, N, V};
 use super::index::Segments;
-use super::project::{Hidden, Sides};
+use super::project::{Hidden, Sides, FAR};
 use super::{KnifeEnds, KnifeError, KnifeResult, Work};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::hash::FxHashMap;
 use crate::math::{Point3, Scalar};
 use crate::mesh::{Mesh, NONE};
-use std::collections::VecDeque;
+use std::collections::{hash_map::Entry, VecDeque};
 
 /// A face and the bits of the line in it.
 pub(super) struct Cut {
@@ -281,6 +281,9 @@ impl Plan {
             Stop::Sides(sides) => (&sides.goes_on[..], sides.hidden),
             _ => (&[][..], None),
         };
+        if !matches!(stop, Stop::Sides(_)) {
+            book_once(&mut nets);
+        }
         let (doubled, spurs) = drop_spurs(&mut nets, past, mesh, &splits, goes_on, thr);
         // (Once it is joined and what hangs loose is gone.)
         if let Some(hidden) = hidden {
@@ -302,16 +305,19 @@ impl Plan {
             net.connect(&cells, &line);
             let mut parts = net.parts(mesh, ends, work)?;
             if let Some(cells) = inside.next() {
-                // (Where a hidden piece was left out a part has both.)
-                let mut all = vec![true; cells.len()];
-                for (mut c, own) in cells.into_iter().enumerate() {
+                // (Where a hidden piece was left out a part has both: how far
+                // each goes from the line.)
+                let mut most = vec![[-1.0f64; 2]; cells.len()];
+                for (mut c, (own, off)) in cells.into_iter().enumerate() {
                     while parts.net.up[c] as usize != c {
                         c = parts.net.up[c] as usize;
                     }
-                    all[c] &= own;
+                    let most = &mut most[c][usize::from(own)];
+                    *most = most.max(off);
                 }
                 let own = parts.cells.iter().map(|&d| parts.net.cell(d));
-                parts.inside = own.map(|c| all[c as usize]).collect();
+                let is_in = |[out, own]: [f64; 2]| own > out && out <= FAR * thr;
+                parts.inside = own.map(|c| is_in(most[c as usize])).collect();
             }
             faces.push((c.fan, parts));
         }
@@ -510,6 +516,41 @@ fn pair_up(
         }
     }
     (keep, unsure)
+}
+
+/// Has what the line runs along an edge of the mesh in the first of its two
+/// faces alone, however often in each: there and back may be once in either,
+/// which neither can tell. (What [`by_sides`] finds both have.)
+fn book_once(nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)]) {
+    let mut had: FxHashMap<[u32; 2], [usize; 2]> = FxHashMap::default();
+    for f in 0..nets.len() {
+        let (first, rest) = nets.split_at_mut(f);
+        let (net, _, line) = &mut rest[0];
+        let n = net.ring.len();
+        for i in 0..n {
+            let two = [net.ring[i], net.ring[(i + 1) % n]];
+            let e = [two[0].min(two[1]), two[0].max(two[1])];
+            let Ok(k) = line.binary_search_by_key(&e, |x| x.0) else {
+                continue;
+            };
+            let [a, b] = two.map(|x| net.verts[x as usize]);
+            match had.entry([a.min(b), a.max(b)]) {
+                Entry::Occupied(at) if at.get()[0] < f => {
+                    let [g, j] = *at.get();
+                    let run = std::mem::replace(&mut line[k].1, Run::LINK);
+                    let to = &mut first[g].2[j].1;
+                    (to.ran, to.odd) = (to.ran || run.ran, to.odd != run.odd);
+                }
+                Entry::Occupied(_) => {}
+                Entry::Vacant(at) => {
+                    at.insert([f, k]);
+                }
+            }
+        }
+    }
+    for (_, _, line) in nets {
+        line.retain(|x| x.1.ran || x.1.odd);
+    }
 }
 
 /// Leaves out what the line takes there and back and hangs on the rest by
@@ -730,7 +771,7 @@ fn by_sides(
     cuts: &[Cut],
     nets: &mut [(Net, Vec<Vec<u32>>, Vec<Edge<Run>>)],
     sides: &Sides,
-) -> (Vec<Vec<bool>>, usize) {
+) -> (Vec<Vec<(bool, f64)>>, usize) {
     let mut inside = Vec::with_capacity(nets.len());
     let mut unsure = 0;
     // Every stretch of the outlines by the edge it is on: its side here, and
@@ -776,15 +817,16 @@ fn by_sides(
             both[k][usize::from(is_in)] |= sure;
         }
         unsure += both.iter().filter(|x| **x == [true; 2]).count();
-        let own: Vec<bool> = (0..cells.len() as u32)
-            .map(|c| best[top(&mut of, c) as usize].1)
+        let own: Vec<(bool, f64)> = (0..cells.len() as u32)
+            .map(|c| best[top(&mut of, c) as usize])
+            .map(|(off, is_in)| (is_in, off))
             .collect();
         let at = |e: [u32; 2]| two.partition_point(|x| x.0 < e);
         line.retain_mut(|(e, run)| {
             let k = at(*e);
             // (Those of the outline follow, with the face over there.)
             let parts = match two.get(k + 1).filter(|x| x.0 == *e) {
-                Some(x) => own[two[k].1 as usize] != own[x.1 as usize],
+                Some(x) => own[two[k].1 as usize].0 != own[x.1 as usize].0,
                 None => false,
             };
             *run = Run {
@@ -804,7 +846,7 @@ fn by_sides(
             }
             let [a, b] = two_ends.map(|x| net.verts[x as usize]);
             let k = at([two_ends[0].min(two_ends[1]), two_ends[0].max(two_ends[1])]);
-            let own = own[two[k].1 as usize];
+            let own = own[two[k].1 as usize].0;
             ring.push(((e, [a.min(b), a.max(b)]), own, [f, i]));
         }
         inside.push(own);
@@ -1362,7 +1404,8 @@ impl Net {
         let back = self.prev[on as usize];
         let (a, b) = (self.from[back as usize], self.to(on));
         let joined = |a: u32, b: u32| self.darts(a).any(|d| self.to(d) == b);
-        let same = self.line[on as usize] == self.line[back as usize];
+        let how = |d: u32| (self.line[d as usize], self.run[d as usize].odd);
+        let same = how(on) == how(back);
         (same && a != b && !joined(a, b) && !joined(b, a)).then_some(on)
     }
 

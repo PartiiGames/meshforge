@@ -1525,9 +1525,9 @@ bad.len()
                     out += &format!("PARTS {what}\n");
                 }
                 if only == check::Kind::Sight {
-                    let [asked, between, dim] = sum.shared;
+                    let [asked, between, dim, both] = sum.shared;
                     out += &format!(
-                        "HALVES {only:?}: of {asked} parts inside {between} are between two and three fifths in sight, {:.2} % ({dim} of them known by less than four fifths); numbered otherwise {} of {} cuts differ by such; faces asked for the line cut {}, left out {}, and not as it meets itself {}\n",
+                        "HALVES {only:?}: of {asked} parts inside {between} are between two and three fifths in sight, {:.2} % ({dim} of them known by less than four fifths), {both} not named as they go on outside; numbered otherwise {} of {} cuts differ by such; faces asked for the line cut {}, left out {}, and not as it meets itself {}\n",
                         100.0 * between as f64 / asked.max(1) as f64,
                         sum.halves,
                         sum.cuts,
@@ -1540,6 +1540,11 @@ bad.len()
                     out += &format!("PASSED {only:?}:{hex} {n:?}\n");
                 }
                 if only == check::Kind::Surface {
+                    out += &format!(
+                        "SHORT {only:?}: {} of {} ends not reached, left out as there and back\n",
+                        sum.short_of,
+                        2 * sum.joined
+                    );
                     out += &format!(
                         "EITHER {only:?}: {} cuts with a step that could go either way round\n",
                         sum.either

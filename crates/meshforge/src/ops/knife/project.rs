@@ -868,7 +868,7 @@ fn face_bits(
         if corners.iter().filter(|c| c.0 == 0.0).count() > 2 {
             let (links, ran): (Vec<Bit>, _) = own.iter().map(|x| x.1).partition(|x| x.run.link);
             bits.extend(links);
-            bits.extend(over_corners(mesh, &fan, ran, &corners));
+            bits.extend(over_corners(&fan, ran, &flat, &corners));
         } else {
             bits.extend(own.iter().map(|x| x.1));
         }
@@ -880,8 +880,10 @@ fn face_bits(
 /// The bits of one segment, led over the corners it touches: where those are
 /// all three of a triangle, it goes along two of its sides. The triangle
 /// beside it has it along the third, a diagonal, which is there or not by how
-/// the face is split.
-fn over_corners(mesh: &Mesh, fan: &Fan, bits: Vec<Bit>, corners: &[(f64, Hit)]) -> Vec<Bit> {
+/// the face is split. (Points go to the nearest place there as the viewer sees
+/// it: a triangle seen edge-on may be wide, and what is nearest in it off the
+/// line.)
+fn over_corners(fan: &Fan, bits: Vec<Bit>, flat: &[P2], corners: &[(f64, Hit)]) -> Vec<Bit> {
     let mut over: Vec<Option<usize>> = vec![None; fan.wires.len()];
     let mut thin = vec![false; fan.tris.len()];
     for (t, tri) in fan.tris.iter().enumerate() {
@@ -899,7 +901,8 @@ fn over_corners(mesh: &Mesh, fan: &Fan, bits: Vec<Bit>, corners: &[(f64, Hit)]) 
             }
         }
     }
-    super::surface::lead_over(mesh, fan, bits, &over, &thin)
+    let at = |c: u32| [flat[c as usize][0], flat[c as usize][1], 0.0];
+    super::surface::lead_over(fan, at, bits, &over, &thin)
 }
 
 /// Where the point `q` of the line is in triangle `t`: at a corner, or on a
@@ -1094,7 +1097,7 @@ impl Sides<'_> {
 /// Nearer to the line than so many snapping distances the cut may have a
 /// point on its other side: it moves by that much at most (`Drawn::new` in
 /// `check.rs` counts them).
-const FAR: f64 = 8.0;
+pub(super) const FAR: f64 = 8.0;
 
 /// Which faces are inside the closed outline. `None`: not known, as they face
 /// away and only the others are to be cut (`front`).

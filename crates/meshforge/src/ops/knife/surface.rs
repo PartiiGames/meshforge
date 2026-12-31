@@ -63,9 +63,8 @@ impl Walker<'_> {
         }
     }
 
-    /// The vertex, side or inside of a triangle at `p`, and `p` itself as a
-    /// point inside.
-    fn locate(&self, f: u32, tri: u32, p: V, key: u32) -> [Spot; 2] {
+    /// The vertex, side or inside of a triangle at `p`.
+    fn locate(&self, f: u32, tri: u32, p: V, key: u32) -> Spot {
         let fan = &self.fans[&f];
         let k = tri as usize;
         let c = fan.tris[k].map(|c| fan.corner(self.mesh, c));
@@ -85,32 +84,27 @@ impl Walker<'_> {
                 }
             }
         }
-        let own = {
+        let at = best.1.unwrap_or_else(|| {
             let (a, b, q) = (vsub(c[1], c[0]), vsub(c[2], c[0]), vsub(p, c[0]));
             let n = vcross(a, b);
             let part = |x: V| ((vdot(x, n) / vdot(n, n) * N as f64).round() as i64).clamp(1, N - 2);
             let x = part(vcross(q, b));
             let y = part(vcross(a, q)).min(N - 1 - x);
             At::In { key, x, y }
-        };
-        [best.1.unwrap_or(own), own].map(|at| self.spot(f, tri, at))
+        });
+        self.spot(f, tri, at)
     }
 
     /// `s`, the place of `p`, as the vertex `p` is within the threshold of, or
     /// else the edge: the triangle `p` was found in may have only a diagonal
     /// there, one along the outline or by a corner of it, and a line that ends
-    /// on that is loose. (What is near `own`, `p` itself, counts: what is near
-    /// `s` hangs on which diagonal took it.)
-    fn outermost(
-        &mut self,
-        [s, own]: [Spot; 2],
-        p: V,
-        work: &mut Work,
-    ) -> Result<Spot, KnifeError> {
+    /// on that is loose. (What is near `p` itself counts: what is near `s`
+    /// hangs on which diagonal took it.)
+    fn outermost(&mut self, s: Spot, p: V, work: &mut Work) -> Result<Spot, KnifeError> {
         if matches!(s, Spot::Vert(_)) {
             return Ok(s);
         }
-        let names = self.names(own, work)?;
+        let names = self.names(s, Some(p), work)?;
         let at = |s: Spot| match s {
             Spot::Vert(v) => Some((0, pos64(self.mesh, v))),
             Spot::Edge { e, t } => {
@@ -240,7 +234,8 @@ impl Walker<'_> {
     /// Every name the point `s` has: the vertices and the places on edges and
     /// diagonals within the threshold of it, each reached from the last
     /// through a triangle that has both; and all triangles at any of them.
-    fn names(&mut self, s: Spot, work: &mut Work) -> Result<Names, KnifeError> {
+    /// (`near`: within that of this point, not of `s`.)
+    fn names(&mut self, s: Spot, near: Option<V>, work: &mut Work) -> Result<Names, KnifeError> {
         let mut names = Names {
             spots: vec![(s, None)],
             tris: Vec::new(),
@@ -251,7 +246,7 @@ impl Walker<'_> {
             self.around(names.spots[i].0, &mut at, work)?;
             work.step(16 * at.len())?;
             if i == 0 {
-                p = self.place(at[0]);
+                p = near.unwrap_or_else(|| self.place(at[0]));
             }
             for &(f, tri, x) in &at {
                 if seen.insert((f, tri), ()).is_some() {
@@ -335,8 +330,8 @@ impl Walker<'_> {
         work: &mut Work,
         out: &mut Vec<(u32, Bit)>,
     ) -> Result<(bool, bool), KnifeError> {
-        let mut here = self.names(p, work)?;
-        let goal = self.names(q, work)?;
+        let mut here = self.names(p, None, work)?;
+        let goal = self.names(q, None, work)?;
         let normals = [&here, &goal].map(|names| {
             // Each face at the point itself once, by its own normal.
             let own = names.tris.iter().take_while(|x| x.1 == 0);
@@ -493,7 +488,7 @@ impl Walker<'_> {
                     return Ok((false, either));
                 };
                 self.go_on(&here, i, start, out);
-                here = self.names(self.spot(f, tri, x), work)?;
+                here = self.names(self.spot(f, tri, x), None, work)?;
                 continue;
             };
             let ((f, tri, a), i) = here.tris[i];
@@ -501,7 +496,7 @@ impl Walker<'_> {
             let run = Run::ODD;
             out.push((f, Bit { tri, a, b, run }));
             heading = on;
-            here = self.names(self.spot(f, tri, b), work)?;
+            here = self.names(self.spot(f, tri, b), None, work)?;
         }
         Ok((false, either))
     }
@@ -771,14 +766,15 @@ fn by_corners(mesh: &Mesh, fan: &Fan, bits: Vec<Bit>, thr: f64) -> Vec<Bit> {
             over[w as usize].get_or_insert(k);
         }
     }
-    lead_over(mesh, fan, bits, &over, &thin)
+    lead_over(fan, |c| fan.corner(mesh, c), bits, &over, &thin)
 }
 
 /// The bits along a wire that a triangle is `over` led along that one's other
-/// two sides, and those across a `thin` one, too.
+/// two sides, and those across a `thin` one, too: each point to the nearest
+/// one there, the corners being `at`.
 pub(super) fn lead_over(
-    mesh: &Mesh,
     fan: &Fan,
+    at: impl Fn(u32) -> V,
     bits: Vec<Bit>,
     over: &[Option<usize>],
     thin: &[bool],
@@ -822,9 +818,11 @@ pub(super) fn lead_over(
             if two.iter().any(|&w| on(w, x)) {
                 return x;
             }
-            let p = fan.point(mesh, k, x);
+            let (c, by) = (fan.tris[k].map(&at), fan.coords(k, x));
+            let by = Fan::shares(by.map(|x| x as f64));
+            let p = std::array::from_fn(|i| (0..3).map(|j| by[j] * c[j][i]).sum());
             let near = two.map(|w| {
-                let [a, b] = fan.wires[w as usize].map(|c| fan.corner(mesh, c));
+                let [a, b] = fan.wires[w as usize].map(&at);
                 let (r, d) = vnear(a, b, p);
                 (d, fan.on(w, (r * N as f64).round() as i64))
             });

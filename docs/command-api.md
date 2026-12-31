@@ -6069,14 +6069,16 @@ a piece is each straight stretch, and its middle must be in sight. Of a
 closed line, or a cutter's outline, a piece runs from the face's outline (or
 where the line crosses itself) to the next such place, bends included, and
 is cut if at least half its length is in sight. The faces inside are selected
-if at least half of each, as large as it looks, is in sight. Both are measured
+if at least half of each, as large as it looks, is in sight, but not a part
+that goes on outside the line where a hidden piece was not cut. Both are measured
 at some places: between 40% and 60% in sight it can go either way. Subdivide
 first where that is too coarse.
 An end inside a face is trimmed back to the last crossing; with
 `"ends":"extend"` it is carried straight on to the face's outline, and
 with `"join"` it stays where it is, joined to the outline by a helper edge.
-A stretch drawn there and back inside a face parts nothing and is left out,
-with a warning.
+A stretch drawn there and back that hangs on the rest by one end (such as the
+way to a drawn point from which the line returns the same way) parts nothing
+and is left out, with a warning.
 `closed` joins the last point to the first and selects the faces inside
 (over the surface: the smaller side; a line with less on one side than its
 length times about six times `threshold` is refused, as it runs there and

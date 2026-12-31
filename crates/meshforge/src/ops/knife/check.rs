@@ -247,8 +247,13 @@ pub struct Seen {
     pub asked: [[usize; 3]; 2],
     /// Parts inside a line of a cut of what is in sight, asked how much of them
     /// is (see [`shown`]); between two and three fifths, so that they may be
-    /// named or not; and of those the ones where a fifth or more is not known.
-    pub shared: [usize; 3],
+    /// named or not; of those the ones where a fifth or more is not known; and
+    /// parts in sight that are not named, as some of them is outside the line,
+    /// beyond the margin: a hidden piece of it was left out.
+    pub shared: [usize; 4],
+    /// Lines over the surface that do not get to where their first or last
+    /// point is, as the cut says that a stretch there and back is left out.
+    pub short_of: usize,
     /// Of such cuts, faces that have the line on them where it was cut, asked
     /// the same of that; parts on both sides of it, asked the same of what
     /// was left out; and not, as it meets itself there.
@@ -414,6 +419,7 @@ impl Seen {
         self.covered += o.covered;
         self.covered_in_sight += o.covered_in_sight;
         self.joined += o.joined;
+        self.short_of += o.short_of;
         self.doubled += o.doubled;
         self.surface += o.surface;
         self.stubs += o.stubs;
@@ -862,7 +868,7 @@ pub fn run_only(
         } else {
             let folded: Vec<usize> = (0..reversed.len()).filter(|&f| reversed[f]).collect();
             let what = format!("{what} (reversed triangles in {folded:?})");
-            joined(&before, &m, &r, &pts, thr, &what);
+            joined(&before, &m, &r, &pts, thr, &mut seen, &what);
             seen.joined += 1;
             if flat {
                 // Over a flat rectangle the way from point to point is
@@ -1872,13 +1878,19 @@ fn shares(all: impl Iterator<Item = (Option<bool>, f64)>) -> [f64; 2] {
 }
 
 /// The same of a part of a face, as large as it looks along `w`: some 400
-/// places spread evenly over its triangles, not those the knife asks.
+/// places, not those the knife asks.
 fn shown(tris: &[[P3; 3]], w: P3, sight: &dyn Fn(P3) -> Option<bool>) -> [f64; 2] {
-    let size = |c: &[P3; 3]| dot(newell(c), w).abs();
+    shares(places(tris, w, 400.0).map(|(p, own)| (sight(p), own)))
+}
+
+/// Some `many` places spread evenly over triangles as they look along `w`,
+/// each with how large what it stands for looks.
+fn places(tris: &[[P3; 3]], w: P3, many: f64) -> impl Iterator<Item = (P3, f64)> + '_ {
+    let size = move |c: &[P3; 3]| dot(newell(c), w).abs();
     let all: f64 = tris.iter().map(size).sum();
-    shares(tris.iter().flat_map(|c| {
+    tris.iter().flat_map(move |c| {
         let own = size(c);
-        let n = (400.0 * own / all.max(1e-300)).sqrt().ceil().max(1.0) as usize;
+        let n = (many * own / all.max(1e-300)).sqrt().ceil().max(1.0) as usize;
         // (Its middles, cut into n by n of its own shape.)
         (0..n * n).map(move |k| {
             let (i, j) = (k / n, k % n);
@@ -1894,9 +1906,9 @@ fn shown(tris: &[[P3; 3]], w: P3, sight: &dyn Fn(P3) -> Option<bool>) -> [f64; 2
             let p = std::array::from_fn(|k| {
                 c[0][k] + x * (c[1][k] - c[0][k]) + y * (c[2][k] - c[0][k])
             });
-            (sight(p), own / (n * n) as f64)
+            (p, own / (n * n) as f64)
         })
-    }))
+    })
 }
 
 /// The same `cut` of the mesh numbered the other way round comes out the
@@ -2208,7 +2220,18 @@ fn again(
 
 /// A line over the surface hangs together and gets to the faces its first and
 /// last point are on.
-fn joined(before: &Mesh, after: &Mesh, r: &KnifeResult, pts: &[Point3], thr: f64, what: &str) {
+///
+/// If it goes there and back the same way that stretch is left out, and the
+/// cut says so: see [`Seen::short_of`].
+fn joined(
+    before: &Mesh,
+    after: &Mesh,
+    r: &KnifeResult,
+    pts: &[Point3],
+    thr: f64,
+    seen: &mut Seen,
+    what: &str,
+) {
     let along = &r.cut_edges[..];
     let mut up: Vec<usize> = (0..after.vertex_slots()).collect();
     fn top(up: &mut [usize], mut x: usize) -> usize {
@@ -2240,8 +2263,9 @@ fn joined(before: &Mesh, after: &Mesh, r: &KnifeResult, pts: &[Point3], thr: f64
             let q = after.position(VertId::new(v as u32)).map(|x| x as f64);
             (tris.iter()).any(|t| own.contains(&t.0) && away(q, t.1) <= 5.72 * thr)
         });
+        seen.short_of += usize::from(!there && r.doubled > 0);
         assert!(
-            there,
+            there || r.doubled > 0,
             "{what}: the line does not get to {own:?}, where {p:?} is"
         );
     }
@@ -2394,7 +2418,9 @@ fn hidden(tris: &[[P3; 3]], w: P3, p: P3, near: f64) -> Option<bool> {
 /// point, may be off where they are in its plane.
 ///
 /// A part that faces the viewer has to be named if three fifths of it are in
-/// sight, and must not be if as much is hidden: see [`MOST`].
+/// sight, and must not be if as much is hidden: see [`MOST`]. (But one with
+/// some of it outside, where a hidden piece of the line was left out, is not
+/// inside.)
 #[allow(clippy::too_many_arguments)]
 fn sides(
     before: &Mesh,
@@ -2513,7 +2539,14 @@ fn sides(
                     _ => shown(&tris[f.index()], w, &|p| sight(&p)),
                 };
                 seen.shared[0] += 1;
-                if sure.iter().all(|&x| x < MOST) {
+                let out = |p: P3| {
+                    let q = drawn.at(p);
+                    drawn.off(q) > far && drawn.holds(q) != found[1]
+                };
+                let both = || places(&tris[f.index()], w, 20_000.0).any(|x| out(x.0));
+                if !said && sure[0] >= MOST && both() {
+                    seen.shared[3] += 1;
+                } else if sure.iter().all(|&x| x < MOST) {
                     seen.shared[1] += 1;
                     seen.shared[2] += usize::from(sure[0] + sure[1] < 0.8);
                 } else {
