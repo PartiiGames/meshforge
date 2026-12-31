@@ -148,7 +148,7 @@ error: malformed JSON in &lt;stdin&gt; at line 3, column 11: expected value at l
 <h2 id="commands">Commands</h2>
 <h3 id="apply-alias-run">apply (alias: run)</h3>
 <pre><code>meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|.obj|.ply|.stl|.3mf]
-                [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
+                [--session FILE.mfs [--no-session-backup]] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]</code></pre>
 <ul>
@@ -246,9 +246,33 @@ so the session is meshforge's own format: a JSON log of every state-changing
 command (file imports embedded), replayed through the command API on load.
 The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
-<code>undo</code> works across calls. <code>query</code> and <code>export_glb</code> are not logged. To
+<code>undo</code> works across calls. <code>query</code> and <code>export_glb</code> are not logged; a call that logs nothing leaves the file alone. To
 check a whole build in one call, <code>{"op":"query","objects":"*","include":["volume","closed"]}</code>
 returns a row per object (see "query" in <code>docs/command-api.md</code>).</p>
+<p><strong>Calls at the same time.</strong> A call reads the file, works, and replaces it. If
+another call has saved or removed the file in between, it does not: it ends
+with exit code 1, code <code>session_changed</code> and <code>"session_saved":false</code>, and the
+file keeps what the other call saved. Run it again; it then starts from the
+file as it is now. (meshforge 0.8.0 and older replaced the file and so
+dropped the other call's commands.) A room that many callers edit should still
+send one call per file at a time, or some of them have to be repeated. A
+call that only looks (<code>query</code>, <code>-o</code>) is not refused and refuses nobody. On
+Linux and macOS two calls that save at the same moment wait for each other: a
+lock on the file (<code>flock</code>) that the system releases when a call ends, however it ends,
+and that is waited for at most two seconds or so. On Windows, and on a network
+drive without such locks, there is a gap: a file replaced in the moment between the
+last look at it and the rename, some microseconds, is still overwritten. An
+older meshforge or another program does not take part in this at all.</p>
+<p><strong>A copy for older versions.</strong> The first change to a file of 0.7.1 or older
+raises its format (below), and those versions cannot open it any more. So that call
+keeps the file as it was, as <code>crate.mfs.v1.bak</code> beside it, and the reply says
+<code>"session_backup":"crate.mfs.v1.bak"</code>. It never replaces a file: when that
+name is taken by something else, the copy is <code>crate.mfs.v1-2.bak</code> and so on. If it cannot be made
+the call ends (code <code>io</code>, <code>"session_saved":false</code>) and the session is
+untouched. <code>--no-session-backup</code> saves without it. To go back, copy it
+to a name that ends in <code>.mfs</code>; what was done since is only in the newer file.
+meshforge never deletes these copies. <code>query</code> without an <code>object</code> and
+<code>info</code> say which format a file has, as <code>session_format</code>.</p>
 <p><strong>Older files open.</strong> Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
 animations (since 0.7.0; <code>tests/sessions_060.rs</code> checks files that 0.6.0
@@ -286,8 +310,8 @@ you go on with keeps each command's own rules.</p>
 older. The other way round is not promised: an older meshforge may not open a
 file that a newer one saved. A file becomes format 2 with the first command it
 logs since 0.8.0, and 0.7.0 refuses it from then on, also after <code>undo</code> (which
-is logged too): "session format version 2, this meshforge reads 1". Keep a
-copy of a file you still need in 0.7.0. Queries leave it format 1.</p>
+is logged too): "session format version 2, this meshforge reads 1". The call that raises it
+keeps a copy (above). Queries leave it format 1.</p>
 <p>Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
 planned once the core can serialize a <code>Session</code> (objects, selections and the
@@ -848,7 +872,7 @@ object: counts, <code>shells</code>, <code>boundary_loops</code>, <code>boundary
 <code>attributes</code>, <code>skinned</code>, <code>max_influences</code>, <code>import</code> repairs:
 non-manifold edges cut, vertices split, degenerate faces dropped;
 <code>selection</code>: domain and count). For a <code>.mfs</code>, also <code>session</code>
-(<code>logged_commands</code>, <code>max_faces</code>, <code>history</code>).</p>
+(<code>session_format</code>, <code>logged_commands</code>, <code>max_faces</code>, <code>history</code>).</p>
 <h3 id="validate">validate</h3>
 <pre><code>meshforge validate prop.glb [--text]      # also takes a .mfs</code></pre>
 <p>Imports the file and lists problems, each with <code>severity</code> (error, warning,

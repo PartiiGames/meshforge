@@ -26,6 +26,10 @@ const CLI_ERROR_CODES: &[(&str, &str)] = &[
         "a .mfs session file could not be replayed by this meshforge version",
     ),
     (
+        "session_changed",
+        "another call saved the --session file while this one ran; nothing was saved, run it again",
+    ),
+    (
         "empty",
         "nothing to render or export: the session has no faces / objects",
     ),

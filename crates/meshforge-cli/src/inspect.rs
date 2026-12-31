@@ -34,7 +34,7 @@ fn load(path: &str) -> CliResult<Loaded> {
             format: "mfs",
             bytes: std::fs::metadata(path).map_or(0, |m| m.len() as usize),
             session_info: Some(
-                json!({"logged_commands": sf.log.len(), "max_faces": sf.max_faces,
+                json!({"session_format": sf.version(), "logged_commands": sf.log.len(), "max_faces": sf.max_faces,
                 "max_total_faces": sf.max_total_faces, "total_faces": session.total_faces(),
                 "history": {"undo": h.undo, "redo": h.redo}}),
             ),

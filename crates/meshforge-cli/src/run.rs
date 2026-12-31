@@ -19,6 +19,8 @@ pub struct RunArgs {
     pub commands: Option<String>,
     pub exprs: Vec<String>,
     pub session: Option<String>,
+    /// Keep a copy of a session file whose format this call raises.
+    pub session_backup: bool,
     pub dry_run: bool,
     pub max_faces: Option<u64>,
     pub max_total_faces: Option<u64>,
@@ -628,6 +630,7 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     }
 
     let mut extra = Map::new();
+    let mut session_format = sfile.as_ref().and_then(SessionFile::version);
     if a.dry_run {
         let mut objs = Vec::new();
         for o in session
@@ -758,12 +761,21 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
             extra.insert("preview".into(), pv);
         }
         if let Some(f) = &sfile {
-            if f.existed
-                || !f.log.is_empty()
-                || a.max_faces.is_some()
-                || a.max_total_faces.is_some()
-            {
-                f.save()?;
+            if f.grown() || a.max_faces.is_some() || a.max_total_faces.is_some() {
+                let saved = f.save(a.session_backup).map_err(|mut e| {
+                    e.body.insert("session_saved".into(), json!(false));
+                    e
+                })?;
+                session_format = Some(saved.version);
+                if let Some(b) = saved.backup {
+                    eprintln!("kept {b} (the session in its older format)");
+                    extra.insert("session_backup".into(), json!(b));
+                }
+                if !brief_reply {
+                    extra.insert("session".into(), json!(f.path));
+                }
+            } else if f.existed() {
+                // Nothing to add: the file stays as it is.
                 if !brief_reply {
                     extra.insert("session".into(), json!(f.path));
                 }
@@ -778,6 +790,10 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
                 extra.insert("session_saved".into(), json!(false));
             }
         }
+    }
+    let of_all = |c: &Value| c["op"] == "query" && c.get("object").is_none_or(Value::is_null);
+    if let Some(n) = session_format.filter(|_| cmds.iter().any(of_all)) {
+        extra.insert("session_format".into(), json!(n));
     }
     let results: Vec<Value> = match reply.get("results") {
         Some(Value::Array(r)) => r.clone(),

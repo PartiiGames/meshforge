@@ -118,12 +118,12 @@ fn bug(text: &str) -> CliError {
 /// `save` writes the session file and puts it in place. The answers say so
 /// from the moment it has; they are made before it starts, so that a refusal
 /// leaves nothing half written.
-pub fn saving(json: bool, save: impl FnOnce() -> CliResult<()>) -> CliResult<()> {
+pub fn saving<T>(json: bool, save: impl FnOnce() -> CliResult<T>) -> CliResult<T> {
     let after = endings(json, true);
-    save()?;
+    let saved = save()?;
     SAVED.store(true, Ordering::SeqCst);
     answer(Some(after));
-    Ok(())
+    Ok(saved)
 }
 
 /// Runs `f`; a panic in it (a bug) is the error that `say` makes of its text.

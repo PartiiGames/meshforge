@@ -90,7 +90,7 @@ error: malformed JSON in <stdin> at line 3, column 11: expected value at line 3 
 
 ```
 meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|.obj|.ply|.stl|.3mf]
-                [--session FILE.mfs] [--dry-run] [--object NAME] [--max-faces N]
+                [--session FILE.mfs [--no-session-backup]] [--dry-run] [--object NAME] [--max-faces N]
                 [--max-total-faces N] [--preview OUT.png [--wireframe] [--highlight-selection] [--style debug|beauty]]
                 [--keep-base64] [--brief | --full]
 ```
@@ -197,9 +197,35 @@ so the session is meshforge's own format: a JSON log of every state-changing
 command (file imports embedded), replayed through the command API on load.
 The kernel is deterministic, so replay restores the exact state: quads,
 object names, face and vertex ids, selections and the undo/redo history.
-`undo` works across calls. `query` and `export_glb` are not logged. To
+`undo` works across calls. `query` and `export_glb` are not logged; a call that logs nothing leaves the file alone. To
 check a whole build in one call, `{"op":"query","objects":"*","include":["volume","closed"]}`
 returns a row per object (see "query" in `docs/command-api.md`).
+
+**Calls at the same time.** A call reads the file, works, and replaces it. If
+another call has saved or removed the file in between, it does not: it ends
+with exit code 1, code `session_changed` and `"session_saved":false`, and the
+file keeps what the other call saved. Run it again; it then starts from the
+file as it is now. (meshforge 0.8.0 and older replaced the file and so
+dropped the other call's commands.) A room that many callers edit should still
+send one call per file at a time, or some of them have to be repeated. A
+call that only looks (`query`, `-o`) is not refused and refuses nobody. On
+Linux and macOS two calls that save at the same moment wait for each other: a
+lock on the file (`flock`) that the system releases when a call ends, however it ends,
+and that is waited for at most two seconds or so. On Windows, and on a network
+drive without such locks, there is a gap: a file replaced in the moment between the
+last look at it and the rename, some microseconds, is still overwritten. An
+older meshforge or another program does not take part in this at all.
+
+**A copy for older versions.** The first change to a file of 0.7.1 or older
+raises its format (below), and those versions cannot open it any more. So that call
+keeps the file as it was, as `crate.mfs.v1.bak` beside it, and the reply says
+`"session_backup":"crate.mfs.v1.bak"`. It never replaces a file: when that
+name is taken by something else, the copy is `crate.mfs.v1-2.bak` and so on. If it cannot be made
+the call ends (code `io`, `"session_saved":false`) and the session is
+untouched. `--no-session-backup` saves without it. To go back, copy it
+to a name that ends in `.mfs`; what was done since is only in the newer file.
+meshforge never deletes these copies. `query` without an `object` and
+`info` say which format a file has, as `session_format`.
 
 **Older files open.** Every session file that meshforge 0.6.0 could save opens
 in later versions, with the same objects, faces, ids, bounds, materials and
@@ -239,8 +265,8 @@ A file without `log_070` is format 1, and all its commands count as 0.7.x's or
 older. The other way round is not promised: an older meshforge may not open a
 file that a newer one saved. A file becomes format 2 with the first command it
 logs since 0.8.0, and 0.7.0 refuses it from then on, also after `undo` (which
-is logged too): "session format version 2, this meshforge reads 1". Keep a
-copy of a file you still need in 0.7.0. Queries leave it format 1.
+is logged too): "session format version 2, this meshforge reads 1". The call that raises it
+keeps a copy (above). Queries leave it format 1.
 
 Loading replays the whole log; that is fast for props (milliseconds for a
 few hundred commands). Snapshots every N steps (to skip the replay) are
@@ -869,7 +895,7 @@ object: counts, `shells`, `boundary_loops`, `boundary_edges`, `closed`,
 `attributes`, `skinned`, `max_influences`, `import` repairs:
 non-manifold edges cut, vertices split, degenerate faces dropped;
 `selection`: domain and count). For a `.mfs`, also `session`
-(`logged_commands`, `max_faces`, `history`).
+(`session_format`, `logged_commands`, `max_faces`, `history`).
 
 ### validate
 

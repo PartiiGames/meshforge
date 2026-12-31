@@ -13,6 +13,28 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+### Added
+
+- `apply --session` keeps a copy of a file of 0.7.1 or older before the first
+  change, which raises it to a format those versions cannot open:
+  `FILE.mfs.v1.bak`, named in the reply as `session_backup`. If the copy
+  cannot be made, the call ends and the session is untouched;
+  `--no-session-backup` saves without it.
+- `session_format` in `info` and in the reply to a `query` without an
+  `object`: the format of the `--session` file.
+
+### Fixed
+
+- Two `apply` calls on one session file at the same time: the one that saved
+  last dropped what the other had saved, without a word. It now ends with the
+  error `session_changed` and saves nothing; run it again. On Windows a gap of
+  some microseconds is left (docs/cli.md, "Session files").
+
+### Changed
+
+- An `apply --session` that logs nothing (only `query`, exports) no longer
+  writes the session file again.
+
 ## [0.8.0] - 2026-12-31
 
 ### Added

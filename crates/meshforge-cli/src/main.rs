@@ -122,6 +122,10 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         /// Persist state in this .mfs session file (created if missing).
         #[arg(long, value_name = "FILE.mfs")]
         session: Option<String>,
+        /// Do not keep a copy (FILE.mfs.v1.bak) when this call raises the session
+        /// file to a format that older versions of meshforge cannot open.
+        #[arg(long, requires = "session")]
+        no_session_backup: bool,
         /// Apply in memory and report counts/bbox, but write nothing (no -o, no export paths, no session save).
         #[arg(long)]
         dry_run: bool,
@@ -914,6 +918,7 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
             commands,
             exprs,
             session,
+            no_session_backup,
             dry_run,
             inputs,
             out,
@@ -932,6 +937,7 @@ fn dispatch(cmd: Cmd) -> CliResult<(Out, u8)> {
             commands,
             exprs,
             session,
+            session_backup: !no_session_backup,
             dry_run,
             max_faces,
             max_total_faces,

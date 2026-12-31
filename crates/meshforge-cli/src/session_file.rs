@@ -27,10 +27,19 @@
 //!
 //! The next version that changes a rule must add a count of its own and
 //! raise [`VERSION`] again, for the same reason.
+//!
+//! [`SessionFile::save`] replaces only the file that was opened: if another
+//! call has saved it since, this one ends with `session_changed` instead of
+//! dropping the other's commands. The first save in a later format keeps the
+//! old file as `FILE.v1.bak`, for the versions that cannot read the new one.
 
 use crate::error::{read_file, CliError, CliResult};
 use meshforge::command::Session;
 use serde_json::{json, Value};
+use std::fs::{self, File};
+use std::hash::Hasher;
+use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
 
 pub const FORMAT: &str = "meshforge-session";
 pub const VERSION: u64 = 2;
@@ -47,9 +56,9 @@ const READ_ONLY: &[&str] = &[
 
 pub struct SessionFile {
     pub path: String,
-    /// The file existed when opened (a new session is only written once it
-    /// has something in it).
-    pub existed: bool,
+    /// What the file was when opened; none: a new session, which is only
+    /// written once it has something in it.
+    opened: Option<Opened>,
     pub log: Vec<Value>,
     /// How many commands at the start of `log` replay by the rules of
     /// meshforge 0.6.0.
@@ -58,6 +67,40 @@ pub struct SessionFile {
     log_070: usize,
     pub max_faces: Option<u64>,
     pub max_total_faces: Option<u64>,
+}
+
+struct Opened {
+    version: u64,
+    stamp: (usize, u64),
+    /// Commands in the log.
+    logged: usize,
+}
+
+/// What [`SessionFile::save`] did.
+pub struct Saved {
+    pub version: u64,
+    /// The copy of the file in its older format.
+    pub backup: Option<String>,
+}
+
+/// Tells one content from another (within this process).
+fn stamp(bytes: &[u8]) -> (usize, u64) {
+    let mut h = std::hash::DefaultHasher::new();
+    h.write(bytes);
+    (bytes.len(), h.finish())
+}
+
+/// Tells whether a file was replaced, without reading it. (On Unix while the
+/// old one is held open: then its number is not given to a new file.)
+fn identity(m: &fs::Metadata) -> (u64, Option<std::time::SystemTime>, [u64; 2]) {
+    #[cfg(unix)]
+    let number = {
+        use std::os::unix::fs::MetadataExt;
+        [m.dev(), m.ino()]
+    };
+    #[cfg(not(unix))]
+    let number = [0; 2];
+    (m.len(), m.modified().ok(), number)
 }
 
 /// True if `path` starts like a session file (whatever its extension).
@@ -137,7 +180,7 @@ impl SessionFile {
     pub fn open(path: &str) -> CliResult<(SessionFile, Session)> {
         let mut sf = SessionFile {
             path: path.to_string(),
-            existed: std::path::Path::new(path).exists(),
+            opened: None,
             log: Vec::new(),
             log_060: 0,
             log_070: 0,
@@ -145,7 +188,7 @@ impl SessionFile {
             max_total_faces: None,
         };
         let mut session = Session::new();
-        if !std::path::Path::new(path).exists() {
+        if !Path::new(path).exists() {
             return Ok((sf, session));
         }
         let bytes = read_file(path)?;
@@ -181,6 +224,11 @@ impl SessionFile {
             pin_legacy(cmd);
         }
         let n = sf.log.len();
+        sf.opened = Some(Opened {
+            version: version.unwrap_or(VERSION),
+            stamp: stamp(&bytes),
+            logged: n,
+        });
         let old = |key: &str, last: &str| match v.get(key) {
             // Format 1 without it: older than the field.
             None if version == Some(1) => Ok(n),
@@ -231,15 +279,34 @@ impl SessionFile {
         }
     }
 
-    /// Writes the file atomically (temp file + rename).
-    pub fn save(&self) -> CliResult<()> {
+    /// The file was there when it was opened.
+    pub fn existed(&self) -> bool {
+        self.opened.is_some()
+    }
+
+    /// The format of the file that was opened.
+    pub fn version(&self) -> Option<u64> {
+        self.opened.as_ref().map(|o| o.version)
+    }
+
+    /// Commands were logged since it was opened.
+    pub fn grown(&self) -> bool {
+        self.log.len() > self.opened.as_ref().map_or(0, |o| o.logged)
+    }
+
+    /// Writes the file: a temporary one that takes its place in one step, if
+    /// it still is the one that was opened. `keep`: when this raises its
+    /// format, the old one stays as a copy.
+    pub fn save(&self, keep: bool) -> CliResult<Saved> {
         let mut v = json!({
             "format": FORMAT, "version": VERSION, "meshforge": env!("CARGO_PKG_VERSION"),
             "max_faces": self.max_faces, "max_total_faces": self.max_total_faces, "log_060": self.log_060,
             "log_070": self.log_070, "log": self.log,
         });
+        let mut version = VERSION;
         if self.log_070 == self.log.len() {
             // Nothing in it is newer than 0.7.0: as that wrote it.
+            version = 1;
             v["version"] = json!(1);
             v.as_object_mut().expect("an object").remove("log_070");
         }
@@ -247,14 +314,136 @@ impl SessionFile {
         let text = v.to_string();
         let json = crate::make::JSON.load(std::sync::atomic::Ordering::SeqCst);
         crate::wall::saving(json, || {
-            crate::error::write_file(&tmp, text.as_bytes())?;
-            std::fs::rename(&tmp, &self.path).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                CliError::io(format!("cannot write session '{}': {e}", self.path))
-                    .hint("check that the directory is writable")
-            })
+            let r = crate::error::write_file(&tmp, text.as_bytes())
+                .and_then(|()| self.replace(&tmp, version, keep));
+            if r.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+            r.map(|backup| Saved { version, backup })
         })
     }
+
+    /// Puts `tmp` in the place of the file that was opened.
+    fn replace(&self, tmp: &str, version: u64, keep: bool) -> CliResult<Option<String>> {
+        let path = &self.path;
+        let cannot = |e: std::io::Error| {
+            CliError::io(format!("cannot write session '{path}': {e}"))
+                .hint("check that the directory is writable")
+        };
+        let Some(was) = &self.opened else {
+            // A second name for a file is refused where there is one.
+            match fs::hard_link(tmp, path) {
+                Ok(()) => drop(fs::remove_file(tmp)),
+                Err(_) if Path::new(path).exists() => return Err(self.changed()),
+                // (No hard links here, or a link to nothing.)
+                Err(_) => fs::rename(tmp, path).map_err(cannot)?,
+            }
+            return Ok(None);
+        };
+        let mut now = File::open(path).map_err(|e| match e.kind() {
+            ErrorKind::NotFound => self.changed(),
+            _ => cannot(e),
+        })?;
+        lock(&now);
+        let id = identity(&now.metadata().map_err(cannot)?);
+        let mut bytes = Vec::new();
+        now.read_to_end(&mut bytes).map_err(cannot)?;
+        if stamp(&bytes) != was.stamp {
+            return Err(self.changed());
+        }
+        let backup = (keep && was.version < version)
+            .then(|| back_up(path, was.version, &bytes))
+            .transpose()?;
+        // Windows may refuse to replace a file that is open.
+        #[cfg(not(unix))]
+        drop(now);
+        if !fs::metadata(path).is_ok_and(|m| identity(&m) == id) {
+            return Err(self.changed());
+        }
+        fs::rename(tmp, path).map_err(cannot)?;
+        Ok(backup)
+    }
+
+    fn changed(&self) -> CliError {
+        CliError::command(
+            "session_changed",
+            format!(
+                "'{}' is not the file this call opened: another call saved or removed it meanwhile",
+                self.path
+            ),
+        )
+        .hint(
+            "run it again: it then starts from the file as it is now. Nothing of this call is in \
+             the session, and files it wrote (-o, exports) lack the other call's changes. Run one \
+             call per session file at a time to avoid this",
+        )
+    }
+}
+
+/// Waits until no other meshforge is replacing this file. The system lets go
+/// of the lock when its holder ends, however that happens. If one holds it
+/// for long (a stopped process) or there are no locks here, the save goes on
+/// with its checks alone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(unsafe_code)]
+fn lock(f: &File) {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn flock(fd: i32, how: i32) -> i32;
+    }
+    const EXCLUSIVE_NOW: i32 = 2 | 4;
+    for _ in 0..1000 {
+        // SAFETY: takes two numbers; the file is open.
+        if unsafe { flock(f.as_raw_fd(), EXCLUSIVE_NOW) } == 0
+            || std::io::Error::last_os_error().kind() != ErrorKind::WouldBlock
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn lock(_: &File) {}
+
+/// Keeps `bytes`, the session file at `path` in format `version`, as
+/// `PATH.v1.bak`, or `PATH.v1-2.bak` and so on where another file has that
+/// name. A copy that is there already is not made again.
+fn back_up(path: &str, version: u64, bytes: &[u8]) -> CliResult<String> {
+    let tmp = format!("{path}.v{version}.bak.tmp{}", tmp_suffix());
+    let write = |mut f: File| f.write_all(bytes).and_then(|()| f.sync_all());
+    let made = File::create(&tmp).and_then(write).and_then(|()| {
+        for i in 1.. {
+            let more = if i > 1 {
+                format!("-{i}")
+            } else {
+                String::new()
+            };
+            let name = format!("{path}.v{version}{more}.bak");
+            // (Unlike a rename, a link never takes the place of a file.)
+            let r = fs::hard_link(&tmp, &name).or_else(|e| {
+                if e.kind() == ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+                // No hard links here.
+                let f = File::create_new(&name)?;
+                write(f).inspect_err(|_| drop(fs::remove_file(&name)))
+            });
+            match r {
+                Ok(()) => return Ok(name),
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+                Err(_) if fs::read(&name).is_ok_and(|b| b == bytes) => return Ok(name),
+                Err(_) => {}
+            }
+        }
+        unreachable!("a name is free")
+    });
+    let _ = fs::remove_file(&tmp);
+    made.map_err(|e| {
+        CliError::io(format!(
+            "cannot keep a copy of session '{path}', which this call would raise from format {version}: {e}"
+        ))
+        .hint("make room or allow new files in its folder; --no-session-backup saves without the copy, and then older versions of meshforge cannot open the session any more")
+    })
 }
 
 /// A suffix that keeps concurrent writers' temp files apart: the process id
