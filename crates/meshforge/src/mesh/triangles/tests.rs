@@ -4,7 +4,7 @@
 //! More of them: `ROUNDS=3000 cargo test --profile loop -p meshforge
 //! --features replay-060,rayon --lib triangles:: -- --nocapture`.
 
-use super::{turn, Rule};
+use super::{surely_left, turn, Rule};
 use crate::ops::{triangulate_faces, NgonMethod, QuadMethod};
 use crate::Mesh;
 use std::collections::BTreeMap;
@@ -691,6 +691,7 @@ fn projected(m: &Mesh) -> Vec<P2> {
 }
 
 /// Whether a triangle is reversed, and by how much of the outline's area.
+/// Panics if they do not cover it, each side used as it should be.
 fn reversed(m: &Mesh, at: &[P2], tris: &[[u32; 3]]) -> (bool, f64) {
     assert_eq!(tris.len(), at.len() - 2);
     let first: Vec<usize> = m
@@ -702,13 +703,32 @@ fn reversed(m: &Mesh, at: &[P2], tris: &[[u32; 3]]) -> (bool, f64) {
         by[v] = at[k];
     }
     let (mut bad, mut sum, mut neg) = (false, 0.0, 0.0);
+    let mut sides = std::collections::BTreeSet::new();
     for t in tris {
         let [a, b, c] = t.map(|i| by[i as usize]);
         let x = turn(a, b, c);
         bad |= x < 0.0;
         sum += x;
         neg -= x.min(0.0);
+        for k in 0..3 {
+            let side = (t[k] as usize, t[(k + 1) % 3] as usize);
+            assert!(sides.insert(side), "{side:?} twice: {tris:?}");
+        }
     }
+    // Each side of the outline once, each other one there and back.
+    let next = |k: usize| (first[k], first[(k + 1) % first.len()]);
+    for side in (0..first.len()).map(next) {
+        assert!(sides.remove(&side), "{side:?} missing: {tris:?}");
+    }
+    let back = |s: &(usize, usize)| sides.contains(&(s.1, s.0));
+    assert!(sides.iter().all(back), "{tris:?}");
+    // They have the area that the outline has.
+    let parts = (2..at.len()).map(|k| turn(at[0], at[k - 1], at[k]));
+    let (area, size) = parts.fold((0.0, 0.0), |s, x| (s.0 + x, s.1 + x.abs()));
+    assert!(
+        (sum - area).abs() <= 1e-9 * (size + 2.0 * neg + sum.abs()),
+        "{sum}, {area}"
+    );
     (bad, neg / sum.abs().max(1e-300))
 }
 
@@ -828,6 +848,38 @@ fn no_triangle_is_reversed_and_good_ones_stay() {
     assert!(rows.iter().flatten().all(|r| r.faces > 0));
 }
 
+/// The quick test never calls a flat or right turn a left one, at any size
+/// and place, and knows an ordinary left turn.
+#[test]
+fn surely_left_is_left() {
+    let r = &mut Rng(7);
+    let (mut sure, mut flat) = (0, 0);
+    for _ in 0..rounds(200) * 500 {
+        let size = 10f64.powf(r.range(-24.0, 6.0));
+        let far = size * 10f64.powf(r.range(-1.0, 3.0));
+        let o = [r.range(-far, far), r.range(-far, far)];
+        let mut p = || [r.range(-size, size), r.range(-size, size)];
+        let (a, b, e) = (p(), p(), p());
+        let (t, off) = (r.range(-0.5, 1.5), 10f64.powf(r.range(-9.0, 0.0)));
+        let c = [0, 1].map(|k| a[k] + (b[k] - a[k]) * t + e[k] * off);
+        let [a, b, c] = [a, b, c].map(|q| [(q[0] + o[0]) as f32, (q[1] + o[1]) as f32]);
+        let exact = turn(a, b, c);
+        if surely_left(a, b, c) {
+            assert!(exact > 0.0, "{a:?} {b:?} {c:?}");
+            sure += 1;
+        } else if exact > 0.0 {
+            flat += 1;
+        }
+    }
+    assert!(sure > 0 && flat > 0, "{sure} sure, {flat} not");
+    assert!(surely_left([0.0, 0.0], [1.0, 0.0], [1.0, 1.0]));
+    // Products or corners that are too large, or no number: not sure.
+    let (big, inf, nan) = (3e38, f32::INFINITY, f32::NAN);
+    assert!(!surely_left([0.0, 0.0], [big, 0.0], [big, big]));
+    assert!(!surely_left([0.0, 0.0], [inf, 0.0], [1.0, 1.0]));
+    assert!(!surely_left([0.0, 0.0], [nan, 0.0], [1.0, 1.0]));
+}
+
 /// The faces the fault was found on, from every first corner.
 #[test]
 fn a_diagonal_through_a_corner_reverses_nothing() {
@@ -858,6 +910,344 @@ fn a_diagonal_through_a_corner_reverses_nothing() {
         #[cfg(feature = "replay-060")]
         assert_eq!(before, faulty);
         let _ = (before, faulty);
+    }
+}
+
+/// A random outline that touches itself but does not cross itself, from
+/// triangles of a grid put together over their sides, each at most once; two
+/// that lie side by side but were not put together have a slit between them.
+/// With `corners`, some are put on at a corner, once per place (so that the
+/// ways through it do not cross). Corners in line go by chance, so that others
+/// lie on sides. `size`: least and most cells of the grid along a side.
+fn put_together(r: &mut Rng, corners: bool, size: [i64; 2]) -> Option<Vec<P2>> {
+    type C = (i64, i64);
+    let n = r.int(size[0], size[1]);
+    let missing = [0.0, 0.1, 0.3][r.below(3)];
+    let stop = [0.0, 0.05, 0.1, 0.2][r.below(4)];
+    let mut tris: Vec<[C; 3]> = Vec::new();
+    for x in 0..n {
+        for y in 0..n {
+            let q = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
+            let s = r.below(2);
+            for k in [0, 2] {
+                if r.unit() >= missing {
+                    tris.push([0, 1, 2].map(|i| q[(s + k + i) % 4]));
+                }
+            }
+        }
+    }
+    if tris.is_empty() {
+        return None;
+    }
+    let mut o = tris.swap_remove(r.below(tris.len())).to_vec();
+    let mut taken: Vec<C> = Vec::new();
+    while r.unit() >= stop {
+        let (mut sides, mut tips) = (Vec::new(), Vec::new());
+        for (k, &a) in o.iter().enumerate() {
+            let b = o[(k + 1) % o.len()];
+            for (j, t) in tris.iter().enumerate() {
+                for h in 0..3 {
+                    if (t[h], t[(h + 1) % 3]) == (b, a) {
+                        sides.push((k, j, h));
+                    }
+                    if corners && t[h] == a && !taken.contains(&a) {
+                        tips.push((k, j, h));
+                    }
+                }
+            }
+        }
+        if !tips.is_empty() && (sides.is_empty() || r.unit() < 0.3) {
+            let (k, j, h) = tips[r.below(tips.len())];
+            let t = tris.swap_remove(j);
+            taken.push(o[k]);
+            let _ = o.splice(k + 1..k + 1, [t[(h + 1) % 3], t[(h + 2) % 3], t[h]]);
+        } else if !sides.is_empty() {
+            let (k, j, h) = sides[r.below(sides.len())];
+            o.insert(k + 1, tris.swap_remove(j)[(h + 2) % 3]);
+        } else {
+            break;
+        }
+    }
+    let gone = [0.0, 0.3, 0.6, 1.0][r.below(4)];
+    let mut i = 0;
+    while i < o.len() && o.len() > 4 {
+        let (a, b, c) = (o[(i + o.len() - 1) % o.len()], o[i], o[(i + 1) % o.len()]);
+        let (d, e) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+        let straight = d.0 * e.1 == d.1 * e.0 && d.0 * e.0 + d.1 * e.1 > 0;
+        if straight && r.unit() < gone {
+            o.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    if o.len() < 5 {
+        return None;
+    }
+    // Sheared and stretched by whole numbers: exact in `f32`.
+    let mut a = [0; 4].map(|_| r.int(-9, 9));
+    if a[0] * a[3] - a[1] * a[2] <= 0 {
+        a = [1, 0, 0, 1];
+    }
+    let k = r.below(o.len());
+    o.rotate_left(k);
+    let map = |p: &C| [p.0 * a[0] + p.1 * a[1], p.0 * a[2] + p.1 * a[3]].map(|x| x as f32);
+    Some(o.iter().map(map).collect())
+}
+
+fn flat(p: &[P2]) -> Mesh {
+    let pos: Vec<[f32; 3]> = p.iter().map(|q| [q[0], q[1], 0.0]).collect();
+    Mesh::from_polygons(&pos, &[(0..p.len() as u32).collect::<Vec<_>>()]).unwrap()
+}
+
+/// What `knife` and `boolean` can leave, from every first corner: two parts
+/// that meet at a corner (the second as it occurred), one with two corners on
+/// other sides, one with slits. Old logs keep what they had.
+#[test]
+fn a_face_that_touches_itself_is_not_folded() {
+    let six: &[P2] = &[
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [0.0, 2.0],
+        [2.0, 4.0],
+        [0.0, 4.0],
+        [0.0, 2.0],
+    ];
+    let seven: &[P2] = &[
+        [29999.771, -14999.758],
+        [29999.883, -14999.752],
+        [29999.771, -14999.623],
+        [29999.924, -14999.686],
+        [29999.924, -14999.475],
+        [29999.771, -14999.475],
+        [29999.771, -14999.623],
+    ];
+    let whole = |o: &[[i8; 2]]| o.iter().map(|p| p.map(f32::from)).collect::<Vec<P2>>();
+    let on_sides = whole(&[[1, 0], [2, 0], [2, 2], [1, 1], [0, 2], [0, 1], [2, 1]]);
+    let slits = whole(&[
+        [1, 3],
+        [2, 3],
+        [1, 3],
+        [1, 2],
+        [1, 4],
+        [0, 4],
+        [0, 1],
+        [1, 1],
+        [2, 2],
+        [1, 1],
+        [2, 1],
+        [0, 1],
+        [0, 0],
+        [3, 0],
+        [3, 1],
+        [3, 0],
+        [4, 0],
+        [4, 1],
+        [3, 2],
+        [4, 1],
+        [4, 4],
+        [3, 3],
+        [4, 4],
+        [1, 4],
+    ]);
+    for (o, faulty) in [(six, 5), (seven, 6), (&on_sides[..], 7), (&slits[..], 24)] {
+        let mut before = 0;
+        for k in 0..o.len() {
+            let mut p = o.to_vec();
+            p.rotate_left(k);
+            let m = flat(&p);
+            for t in split(&m) {
+                assert!(!reversed(&m, &p, &t).0, "from corner {k}: {t:?}");
+            }
+            #[cfg(feature = "command")]
+            assert_eq!(m.crossed_outlines(), None, "from corner {k}");
+            before += old(|| m.to_triangles()).is_some_and(|t| reversed(&m, &p, &t).0) as u32;
+        }
+        #[cfg(feature = "replay-060")]
+        assert_eq!(before, faulty);
+        let _ = (before, faulty);
+    }
+}
+
+/// The triangles by the command and how many faces it says are folded.
+fn by_command(m: &Mesh, ngon: NgonMethod) -> (Vec<[u32; 3]>, usize) {
+    let mut m = m.clone();
+    let r = triangulate_faces(&mut m, None, QuadMethod::Beauty, ngon);
+    (m.to_triangles(), r.folded)
+}
+
+/// Checks the face `p` by all methods: whether one of them left it folded.
+/// Such a one is said, others are not.
+fn left_folded(p: &[P2]) -> bool {
+    let m = flat(p);
+    let folded = reversed(&m, p, &m.to_triangles()).0;
+    #[cfg(feature = "command")]
+    assert_eq!(m.crossed_outlines().is_some(), folded, "{p:?}");
+    let mut any = folded;
+    for ngon in [NgonMethod::Clip, NgonMethod::Beauty] {
+        let (tris, said) = by_command(&m, ngon);
+        let folded = reversed(&m, p, &tris).0;
+        assert_eq!(said, folded as usize, "{ngon:?} {p:?} -> {tris:?}");
+        any |= folded;
+    }
+    any
+}
+
+#[test]
+fn outlines_that_touch_themselves_are_split_right() {
+    // Up to here every split can be tried within the limits.
+    const ALWAYS: usize = 64;
+    for (what, corners, size, count) in [
+        ("over sides", false, [1, 4], rounds(300) * 5),
+        ("over corners too", true, [1, 4], rounds(300) * 5),
+        ("large, over sides", false, [7, 12], 40),
+        ("large, over corners too", true, [7, 12], 40),
+    ] {
+        let mut r = Rng(11);
+        let (mut all, mut before, mut left, mut most, mut tries) = (0, 0, 0, 0, 0u64);
+        while all < count {
+            tries += 1;
+            assert!(tries < count * 100, "{what}: only {all}");
+            let Some(p) = put_together(&mut r, corners, size) else {
+                continue;
+            };
+            if is_simple(&p) {
+                continue;
+            }
+            all += 1;
+            most = most.max(p.len());
+            let m = flat(&p);
+            before += old(|| m.to_triangles()).is_some_and(|t| reversed(&m, &p, &t).0) as u64;
+            if left_folded(&p) {
+                assert!(p.len() > ALWAYS, "{what}: {p:?}");
+                left += 1;
+            }
+        }
+        println!("TOUCHING {what}: {all} of {tries}, to {most} corners, before folded {before}, now {left}");
+        #[cfg(feature = "replay-060")]
+        assert!(before > 0, "{what}: {before} of {all}");
+    }
+}
+
+/// An outline that winds round a place twice can have triangles that are all
+/// turned right but overlap: they are not taken for a split.
+#[test]
+fn triangles_that_overlap_are_refused() {
+    use crate::ops::triangulate::split_exact;
+    let five = [
+        [6.0, 21.0],
+        [16.0, 2.0],
+        [3.0, 28.0],
+        [6.0, 8.0],
+        [29.0, 14.0],
+    ];
+    let six = [
+        [5.0, 0.0],
+        [7.0, 5.0],
+        [1.0, 1.0],
+        [8.0, 3.0],
+        [5.0, 9.0],
+        [5.0, 1.0],
+    ];
+    for p in [&five[..], &six[..]] {
+        let (_, done) = split_exact(p, &mut |_| true, &mut Vec::new());
+        assert!(!done, "{p:?}");
+    }
+    // Rounded signs fold the second one: it stays so, and is said.
+    assert!(left_folded(&six));
+    let m = flat(&six);
+    if let Some(was) = old(|| m.to_triangles()) {
+        assert_eq!(was, m.to_triangles());
+    }
+    #[cfg(feature = "command")]
+    assert!(m.crossed_outlines().is_some());
+    // Two halves that cancel out leave no normal: said as well.
+    let eight = [[0.0, 0.0], [2.0, 2.0], [2.0, 1.0], [2.0, 0.0], [0.0, 2.0]];
+    let m = flat(&eight);
+    #[cfg(feature = "command")]
+    assert!(m.crossed_outlines().is_some());
+    for ngon in [NgonMethod::Clip, NgonMethod::Beauty] {
+        assert_eq!(by_command(&m, ngon).1, 1, "{ngon:?}");
+        // Without a normal one plane is looked at first: this one is in it.
+        let up = eight.map(|p| [0.0, p[0], p[1]]);
+        let mut m = Mesh::from_polygons(&up, &[(0..5).collect::<Vec<u32>>()]).unwrap();
+        let r = triangulate_faces(&mut m, None, QuadMethod::Beauty, ngon);
+        assert_eq!(r.folded, 1, "{ngon:?}");
+        // All in line has no area to fold.
+        let line = eight.map(|p| [p[0] + p[1], 0.0, 0.0]);
+        let mut m = Mesh::from_polygons(&line, &[(0..5).collect::<Vec<u32>>()]).unwrap();
+        let r = triangulate_faces(&mut m, None, QuadMethod::Beauty, ngon);
+        assert_eq!(r.folded, 0, "{ngon:?}");
+    }
+}
+
+/// Two parts with `n` corners on their far sides that meet at the origin.
+fn lobes(n: i32) -> Vec<P2> {
+    let y = |x: i32| (2 * n) as f32 + (x * (2 * n - x)) as f32 / 1024.0;
+    let mut o: Vec<P2> = (0..=n).map(|i| [(2 * i) as f32, -y(2 * i)]).collect();
+    o.push([0.0, 0.0]);
+    o.extend((0..=n).rev().map(|i| [(2 * i) as f32, y(2 * i)]));
+    o.push([0.0, 0.0]);
+    o
+}
+
+/// A face that is too large to be split right keeps the triangles that it had,
+/// and it is said; the search ends when it is told to.
+#[test]
+fn too_large_a_face_stays_as_it_was_and_is_said() {
+    use crate::ops::triangulate::{split_exact, MAX_SEARCH_CORNERS};
+    let p = lobes(30);
+    assert!(!reversed(&flat(&p), &p, &flat(&p).to_triangles()).0);
+    let p = lobes(150);
+    assert!(p.len() > MAX_SEARCH_CORNERS);
+    let m = flat(&p);
+    let now = m.to_triangles();
+    assert!(reversed(&m, &p, &now).0 && left_folded(&p));
+    if let Some(was) = old(|| m.to_triangles()) {
+        assert!(now == was);
+    }
+    #[cfg(feature = "command")]
+    {
+        let w = m.crossed_outlines().unwrap();
+        assert!(w.contains("touches itself and has too many corners"), "{w}");
+    }
+    let square = |p: &[P2]| (p.len() * p.len()) as u64;
+    let mut out = Vec::new();
+    let (steps, done) = split_exact(&p, &mut |s| s < 16 * square(&p), &mut out);
+    assert!(!done && steps <= 17 * square(&p), "{steps}");
+    // However little it may take.
+    let p = lobes(30);
+    let (all, done) = split_exact(&p, &mut |_| true, &mut Vec::new());
+    assert!(done && all <= 16 * square(&p), "{all}");
+    for most in [0, 1, 100, all / 2, all - 1] {
+        let (steps, done) = split_exact(&p, &mut |s| s < most, &mut Vec::new());
+        let over = steps.saturating_sub(most);
+        assert!(over <= 2 * p.len() as u64, "{steps} of {most}");
+        assert!(!done || most == all - 1, "{most} of {all}");
+    }
+}
+
+/// The search is for outlines that touch themselves: clipping is enough for
+/// all others.
+#[test]
+fn simple_outlines_need_no_search() {
+    let mut r = Rng(13);
+    let mut all = 0;
+    while all < rounds(300) * 10 {
+        let kind = r.below(KINDS.len());
+        let o = outline(&mut r, kind);
+        let mut p: Vec<P2> = o.iter().map(|q| q.map(|x| x as f32)).collect();
+        if p.len() < 4 || !is_simple(&p) {
+            continue;
+        }
+        let around: f64 = (2..p.len()).map(|i| turn(p[0], p[i - 1], p[i])).sum();
+        if around < 0.0 {
+            p.reverse();
+        }
+        let k = r.below(p.len());
+        p.rotate_left(k);
+        let (_, done) = crate::ops::triangulate::clip(&p, Some(&mut |_| true), &mut Vec::new());
+        assert!(done, "{p:?}");
+        all += 1;
     }
 }
 

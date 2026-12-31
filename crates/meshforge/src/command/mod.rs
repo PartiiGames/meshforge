@@ -126,6 +126,8 @@ mod tests_hair_fur;
 #[cfg(test)]
 mod tests_edit_b;
 #[cfg(test)]
+mod tests_bases;
+#[cfg(test)]
 mod tests_live;
 #[cfg(test)]
 mod tests_remesh;
@@ -315,6 +317,12 @@ pub struct SessionObject {
     /// that is not a mesh of its own (`None`: a root at the scene origin;
     /// see [`SessionObject::node`]).
     pub(crate) node: Option<Box<ObjectNode>>,
+    /// The faces of its modifier stack as the last command that changed the
+    /// object counted them, for `max_total_faces`: part of its state, so undo,
+    /// checkpoints and copies carry it, and never made by looking at it.
+    /// `None`: no modifiers, a stage has a limit of its own, or the command
+    /// was one of 0.7.1 or older; then the total takes an estimate.
+    pub(crate) built: Option<u64>,
     /// Stamp of this state (see [`Gen`]).
     pub(crate) gen: Gen,
 }
@@ -411,6 +419,7 @@ enum Saved {
         name: String,
         positions: Vec<Point3>,
         selection: Selection,
+        built: Option<u64>,
     },
     /// Whole skeleton (`None` = it did not exist).
     Skeleton {
@@ -422,6 +431,7 @@ enum Saved {
     Modifiers {
         name: String,
         entries: Vec<ModifierEntry>,
+        built: Option<u64>,
     },
     /// An object's pose only.
     Pose {
@@ -539,8 +549,9 @@ pub struct Session {
     live: Option<budget::Live>,
     /// The objects before the running command, where they are shared
     /// ([`if_shared`]), and each one's
-    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp).
-    shared: Vec<(Option<Arc<SessionObject>>, u64)>,
+    /// [bind stamp](crate::modifiers::ModifierStack::bind_stamp) and
+    /// [`times_built`](crate::modifiers::ModifierStack::times_built).
+    shared: Vec<(Option<Arc<SessionObject>>, u64, u64)>,
     materials: Vec<MaterialInfo>,
     /// While a batch runs with `batch_undo_step`: `Some(true)` once the
     /// batch has opened its undo step (later commands join it).
@@ -1179,6 +1190,11 @@ impl Session {
     ///   and the memory for them;
     /// * a boolean modifier added again is measured against the limits by its
     ///   operand as it was when the modifier was removed;
+    /// * an edit of a mesh is measured against the limits without the
+    ///   modifiers on it, also when they make it larger than `max_faces`;
+    /// * modifiers that read no other object count as an estimate made from
+    ///   the mesh, not as the faces they really make (until a command without
+    ///   this setting changes the object).
     /// * faces with corners in line can be split into triangles one of which
     ///   is reversed, for every command that works on triangles, modifiers
     ///   that it reads or applies included. Modifiers still on an object, and
@@ -1191,7 +1207,7 @@ impl Session {
     ///   other calls in a pool of your own, such as `Mesh::triangulate`,
     ///   replay in a pool apart.)
     ///
-    /// Of these only the second and the last four hold by 0.6.0's rules: its
+    /// Of these only the second and the last six hold by 0.6.0's rules: its
     /// import was flat, and every node with a mesh kept its name. With both
     /// on, 0.6.0's rules hold.
     #[cfg(feature = "replay-060")]
@@ -1445,7 +1461,7 @@ impl Session {
     pub fn apply(&mut self, cmd: Command) -> Result<CommandResult, CommandError> {
         let _rule = self.triangle_rule().enter();
         self.live = self.live_before(&cmd);
-        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp());
+        let kept = |o: &Arc<SessionObject>| (if_shared(o), o.modifiers.bind_stamp(), o.modifiers.times_built());
         self.shared.clear();
         self.shared.extend(self.objects.iter().map(kept));
         let r = self.apply_live(cmd);
@@ -1477,6 +1493,8 @@ impl Session {
                 let (lifted, left_out) = self.lift_links(&cmd)?;
                 if let Err(e) = self.check_budget(&cmd) {
                     self.restore_lifted(lifted);
+                    // (`apply_modifier` with `all` was built to be counted.)
+                    self.derive_afresh(mark);
                     return Err(e);
                 }
                 let mut tx = Vec::new();
@@ -1495,6 +1513,8 @@ impl Session {
                 match self.dispatch(cmd, &mut tx).and_then(|mut r| {
                     self.settle_scene(&mut tx, &mut r, &lifted)?;
                     self.drop_keys(&mut tx, &mut r, remade);
+                    // Before anything else reads the evaluated stacks.
+                    let stack_grew = self.check_bases(op, &tx)?;
                     if !left_out.is_empty() {
                         // Said once, and with the real reason.
                         r.warnings.retain(|w| {
@@ -1514,6 +1534,15 @@ impl Session {
                     r.warnings.extend(b.warnings);
                     // Before anything else reads every evaluated stack.
                     self.check_live(op, b.stop)?;
+                    if stack_grew {
+                        self.check_bases_total(op, &tx)?;
+                    }
+                    if let (None, Some(o)) = (&r.stats, r.object.as_ref().and_then(|n| self.object(n))) {
+                        // It was over the limit before, and still is.
+                        if self.is_over(o) {
+                            r.stats = Some(object_stats(o));
+                        }
+                    }
                     if self.live.is_some() && r.limits.is_some() {
                         r.limits = Some(self.limits());
                     }
@@ -1713,6 +1742,7 @@ impl Session {
             name: o.name.clone(),
             positions: o.mesh.positions().to_vec(),
             selection: o.selection.clone(),
+            built: o.built,
         });
     }
 
@@ -1736,29 +1766,31 @@ impl Session {
                 name,
                 positions,
                 selection,
+                built,
             } => {
                 let i = self.find(&name).expect("history is linear: object exists");
                 let o = self.obj_mut(i);
                 debug_assert_eq!(o.mesh.pos.len(), positions.len());
                 let p = std::mem::replace(&mut o.mesh.pos, positions);
                 let s = std::mem::replace(&mut o.selection, selection);
+                let built = std::mem::replace(&mut o.built, built);
                 Saved::Positions {
                     name,
                     positions: p,
                     selection: s,
+                    built,
                 }
             }
-            Saved::Modifiers { name, entries } => {
+            Saved::Modifiers { name, entries, built } => {
                 let i = self.find(&name).expect("history is linear: object exists");
-                let cur = std::mem::replace(self.obj_mut(i).modifiers.entries_mut(), entries);
-                Saved::Modifiers { name, entries: cur }
+                let o = self.obj_mut(i);
+                let entries = std::mem::replace(o.modifiers.entries_mut(), entries);
+                let built = std::mem::replace(&mut o.built, built);
+                Saved::Modifiers { name, entries, built }
             }
             Saved::Materials(m) => Saved::Materials(std::mem::replace(&mut self.materials, m)),
             Saved::Rename { from, to, .. } => {
                 let i = self.find(&to).expect("history is linear: object exists");
-                if let Some(l) = &mut self.live {
-                    l.renamed(&to, &from);
-                }
                 let copied = self.rename_at(i, &from);
                 Saved::Rename {
                     from: to,
@@ -1838,14 +1870,18 @@ impl Session {
     /// been put back as it was. An object that was shared with a checkpoint
     /// is that one again and no copy of it, as `restore` makes no step when
     /// it finds the same objects. What the stacks derive from that (stage
-    /// limits and operands) is made again from nothing but the state now.
+    /// limits and operands) is made again from nothing but the state now, and
+    /// what the command built of them is dropped: it could be large, and
+    /// nothing would push it out of a stack that has no modifiers now. (Not
+    /// in the undo step or checkpoint that refused steps back read: an operand
+    /// there may keep the stages of its own modifiers.)
     ///
     /// This cannot fail or refuse: binding has no error, and each check
     /// that can stop it, or keep a limit, compares with `self.live`, which
     /// is gone. `mark`: [`Session::rebound`]'s length before the command.
     fn derive_afresh(&mut self, mark: usize) {
         self.live = None;
-        for (o, (was, stamp)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
+        for (o, (was, stamp, built)) in self.objects.iter_mut().zip(self.shared.drain(..)) {
             if let Some(was) = was {
                 *o = was;
             }
@@ -1854,6 +1890,7 @@ impl Session {
             if o.modifiers.bind_stamp() != stamp {
                 o.modifiers.set_bind_stamp(0);
             }
+            o.modifiers.clear_if_built_since(built);
         }
         self.bind_operands();
         self.rebound.truncate(mark);
@@ -2273,7 +2310,9 @@ impl Session {
             object: Some(o.name.clone()),
             counts: Some(object_counts(o)),
             selection: Some(o.selection.info()),
-            stats: Some(object_stats(o)),
+            // (Not of a stack that is too large to build: `check_bases`
+            // refuses the command, or asks for them.)
+            stats: (!self.is_over(o)).then(|| object_stats(o)),
             ..Default::default()
         }
     }
@@ -2352,6 +2391,7 @@ impl Session {
             creature: None,
             hidden: false,
             node: None,
+            built: None,
             gen: Gen::fresh(),
         }));
     }
@@ -2384,6 +2424,7 @@ impl Session {
             creature: None,
             hidden: false,
             node: None,
+            built: None,
             gen: Gen::fresh(),
         }));
     }
@@ -2393,6 +2434,7 @@ impl Session {
         tx.push(Saved::Modifiers {
             name: o.name.clone(),
             entries: o.modifiers.entries().to_vec(),
+            built: o.built,
         });
     }
 
@@ -2581,7 +2623,14 @@ impl Session {
     }
 
     #[inline(never)]
-    fn modifier_result(&mut self, op: &str, idx: usize) -> CommandResult {
+    fn modifier_result(
+        &mut self,
+        tx: &[Saved],
+        op: &str,
+        idx: usize,
+    ) -> Result<CommandResult, CommandError> {
+        // (Binding evaluates it when another object reads it.)
+        self.check_bases(op, tx)?;
         // A new or changed boolean entry reads its operand now; objects
         // that use this one as an operand change with it.
         let users = self.bind_operands();
@@ -2610,7 +2659,7 @@ impl Session {
             }
         }
         res.modifiers = Some(info);
-        res
+        Ok(res)
     }
 
     /// Resolves `bevel`'s target to edges or vertices.
@@ -3063,7 +3112,7 @@ impl Session {
                 self.check_modifier_index("index", idx, index)?;
                 self.save_modifiers(tx, idx);
                 self.obj_mut(idx).modifiers.entries_mut().remove(index);
-                Ok(self.modifier_result(op, idx))
+                self.modifier_result(tx, op, idx)
             }
             cmd @ Command::MoveModifier { .. } => self.op_move_modifier(op, tx, cmd),
             cmd @ Command::SetModifiers { .. } => self.op_set_modifiers(op, tx, cmd),
@@ -4662,7 +4711,7 @@ impl Session {
             .modifiers
             .entries_mut()
             .insert(at, modifier);
-        let mut res = self.modifier_result(op, idx);
+        let mut res = self.modifier_result(tx, op, idx)?;
         res.warnings.extend(self.visible_operand_tip(&bound));
         Ok(res)
     }
@@ -4755,7 +4804,7 @@ impl Session {
         if let Some(b) = enabled {
             e.enabled = b;
         }
-        let mut res = self.modifier_result(op, idx);
+        let mut res = self.modifier_result(tx, op, idx)?;
         res.warnings.extend(self.visible_operand_tip(&bound));
         Ok(res)
     }
@@ -4776,7 +4825,7 @@ impl Session {
         self.check_modifier_index("to", idx, to)?;
         self.save_modifiers(tx, idx);
         self.obj_mut(idx).modifiers.move_entry(from, to);
-        Ok(self.modifier_result(op, idx))
+        self.modifier_result(tx, op, idx)
     }
 
     /// `set_modifiers`.
@@ -4825,7 +4874,7 @@ impl Session {
         let bound = self.newly_bound(idx, &modifiers);
         self.save_modifiers(tx, idx);
         *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
-        let mut res = self.modifier_result(op, idx);
+        let mut res = self.modifier_result(tx, op, idx)?;
         res.warnings.extend(self.visible_operand_tip(&bound));
         Ok(res)
     }
@@ -4859,6 +4908,7 @@ impl Session {
         if !all {
             self.check_modifier_index("index", idx, index)?;
         }
+        let one = if all { None } else { self.one_entry(op, idx, index)? };
         let mut stack = self.objects[idx].modifiers.clone();
         let mut warnings = Vec::new();
         let mut renumbered = false;
@@ -4879,9 +4929,16 @@ impl Session {
                     "modifier {index} was applied on its own; the {index} modifier(s) before it are not baked in"
                 ));
             }
-            let out = stack
-                .apply_entry(&mut o.mesh, index)
-                .map_err(|e| edit_ops::failed("apply_modifier", e))?;
+            let out = match one {
+                Some((m, out)) => {
+                    o.mesh = m;
+                    stack.entries_mut().remove(index);
+                    out
+                }
+                None => stack
+                    .apply_entry(&mut o.mesh, index)
+                    .map_err(|e| edit_ops::failed("apply_modifier", e))?,
+            };
             renumbered |= out.renumbered;
             warnings.extend(out.warnings);
         }
@@ -4889,6 +4946,8 @@ impl Session {
         // its stats evaluate the stack, so they would be evaluated
         // a second time.
         *o.modifiers.entries_mut() = stack.entries().to_vec();
+        // (The reply builds what is left of the stack.)
+        self.check_bases(op, tx)?;
         let outcome = edit_ops::OpOutcome {
             keep_normals: true,
             ..Default::default()

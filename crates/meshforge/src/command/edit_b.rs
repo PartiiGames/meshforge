@@ -355,6 +355,15 @@ impl Session {
                     Ok(OpOutcome {
                         remap: Some(remap_of(&r.vertex_map, &r.face_map)),
                         select_faces: (!all).then_some(r.new_faces),
+                        warnings: (r.folded > 0)
+                            .then(|| {
+                                format!(
+                                    "triangulate: {} faces have triangles that lie folded over others: their outline crosses itself, or touches itself and has too many corners to split it right, or they are bent that far; undo and split them first (bisect), or booleans may leave holes there",
+                                    r.folded
+                                )
+                            })
+                            .into_iter()
+                            .collect(),
                         ..Default::default()
                     })
                 })

@@ -20,11 +20,13 @@
 //! Every triangle keeps the face layers of its source face and the corner
 //! layers of the source corner at each vertex. Only original polygon edges
 //! keep their seam marks; new diagonals are never seams. A flat face whose
-//! outline does not cross or touch itself gets no reversed triangle, whichever
-//! way its corners line up. Not so: `Fixed`, `FixedAlternate` and the two
-//! diagonal lengths, which cut a quad as they say; a quad that is bent, or bent
+//! outline does not cross itself gets no reversed triangle, whichever way its
+//! corners line up; if it touches itself, some have no area. Not so: `Fixed`,
+//! `FixedAlternate` and the two diagonal lengths, which cut a quad as they say; a quad that is bent, or bent
 //! by rounding far from the origin; `Beauty`'s flips on a bent face; and a
-//! polygon that would take more than [`triangulate_work`] to clip once more.
+//! polygon that is too much work to split once more (some of those with over
+//! 64 corners whose outline touches itself). [`TriangulateResult::folded`]
+//! counts the polygons in which one is left.
 //!
 //! [`tris_to_quads`] does the opposite: it joins pairs of adjacent triangles
 //! into quads, best pairs first. A pair is a candidate when the angle
@@ -44,7 +46,7 @@ use super::rebuild::{rebuild, soup_of, Soup, Src};
 use crate::attr::{AttrData, AttrDomain, COLOR0, MATERIAL, NORMAL, UV0};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, length, sub, Point3, Vec3};
-use crate::mesh::triangles::{plane_axes, settle_quad, turn, turn_call, Rule};
+use crate::mesh::triangles::{any_folded, plane_axes, settle_quad, turn, turn_call, Rule};
 use crate::mesh::{BuildReport, Mesh, NONE};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -91,6 +93,11 @@ pub struct TriangulateResult {
     pub new_faces: Vec<FaceId>,
     /// Number of faces split.
     pub triangulated: usize,
+    /// How many of them, of those with over four corners, have a triangle that
+    /// lies reversed over others: their outline crosses itself, or touches
+    /// itself and has too many corners, or they are bent that far. (Not told
+    /// where a session of 0.7.1 or older is replayed.)
+    pub folded: usize,
 }
 
 /// Settings for [`tris_to_quads`]. Thresholds are in degrees, valid
@@ -178,6 +185,7 @@ pub fn triangulate_faces(
             face_map,
             new_faces: Vec::new(),
             triangulated: 0,
+            folded: 0,
         };
     }
     let (mut soup, vid) = soup_of(mesh, |_| false);
@@ -185,6 +193,7 @@ pub fn triangulate_faces(
     let mut corners: Vec<u32> = Vec::new();
     let mut pts: Vec<Point3> = Vec::new();
     let mut tris: Vec<[u32; 3]> = Vec::new();
+    let (mut pool, mut folded) = (EXACT_POOL, 0);
     let from = |h: u32| mesh.from_vertex(HalfEdgeId::new(h)).index();
     for f in mesh.faces() {
         corners.clear();
@@ -201,7 +210,7 @@ pub fn triangulate_faces(
         pts.extend(corners.iter().map(|&h| mesh.pos[from(h)]));
         let n = mesh.face_newell(f);
         tris.clear();
-        split_polygon(&pts, n, quad, ngon, &mut tris);
+        folded += split_polygon(&pts, n, quad, ngon, &mut pool, &mut tris) as usize;
         let m = corners.len() as u32;
         for t in &tris {
             for k in 0..3 {
@@ -229,6 +238,7 @@ pub fn triangulate_faces(
         face_map,
         new_faces,
         triangulated,
+        folded,
     }
 }
 
@@ -566,20 +576,22 @@ fn quad_shape_error(q: &[Point3; 4]) -> Option<f32> {
 // ----- splitting one polygon -------------------------------------------------
 
 /// Triangles (local corner indices, counter-clockwise about `n`) of the
-/// polygon `pts` with Newell normal `n`.
+/// polygon `pts` with Newell normal `n`. Whether one is left that lies
+/// reversed over others (not told of quads). `pool`: see [`EXACT_POOL`].
 fn split_polygon(
     pts: &[Point3],
     n: Vec3,
     quad: QuadMethod,
     ngon: NgonMethod,
+    pool: &mut u64,
     out: &mut Vec<[u32; 3]>,
-) {
+) -> bool {
     let m = pts.len();
     if m < 4 {
         if m == 3 {
             out.push([0, 1, 2]);
         }
-        return;
+        return false;
     }
     if m == 4 {
         let alt = quad_uses_alternate(pts, n, quad);
@@ -588,7 +600,7 @@ fn split_polygon(
         } else {
             out.extend([[0, 1, 2], [0, 2, 3]]);
         }
-        return;
+        return false;
     }
     let (u, v, sign) = plane_axes(n);
     let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
@@ -599,15 +611,18 @@ fn split_polygon(
     if flips {
         flips_left -= lawson_flips(pts, n, out, flips_left);
     }
+    let folded =
+        |tris: &[[u32; 3]]| any_folded(n, tris.len(), &|k| tris[k].map(|i| pts[i as usize]));
     if !any_reversed(&p2, out) || Rule::keeps_reversed() {
-        return;
+        // (Without a normal, as in a bow tie, the signs say nothing.)
+        return folded(out) && !Rule::keeps_reversed();
     }
-    // Clipped once more with exact signs, if it was the clipping, with the
-    // work that is left of [`triangulate_work`]. It stays as it was if that
-    // runs out or finds no ears: the outline crosses itself.
+    // Split once more with exact signs, if it was the clipping, with the
+    // work that is left of [`triangulate_work`] and the pool. It stays as it
+    // was if that runs out or finds nothing: the outline crosses itself.
     if !flips || any_reversed(&p2, &clipped) {
-        let Some(tris) = clip_within(&p2, steps).1 else {
-            return;
+        let Some(tris) = clip_within(&p2, steps, pool).1 else {
+            return folded(out);
         };
         out.clone_from(&tris);
         clipped = tris;
@@ -619,17 +634,21 @@ fn split_polygon(
     if flips && any_reversed(&p2, out) && is_flat(pts, n) {
         *out = clipped;
     }
+    folded(out)
 }
 
-/// [`clip`] with exact signs, for a polygon on which [`ear_clip_steps`] took
-/// `steps`: all steps together, at most [`CLIP_WORK_FACTOR`] `m²`, and the
-/// triangles if it finished.
-fn clip_within(p2: &[[f32; 2]], steps: u64) -> (u64, Option<Vec<[u32; 3]>>) {
+/// [`split_exact`] for a polygon on which [`ear_clip_steps`] took
+/// `steps`: all steps together, and the triangles if it finished. At most
+/// [`CLIP_WORK_FACTOR`] `m²`; what is over it comes out of `pool`, up to
+/// [`EXACT_WORK_FACTOR`] `m²`.
+fn clip_within(p2: &[[f32; 2]], steps: u64, pool: &mut u64) -> (u64, Option<Vec<[u32; 3]>>) {
     let m = p2.len() as u64;
-    let left = (CLIP_WORK_FACTOR * m * m).saturating_sub(steps);
+    let own = (CLIP_WORK_FACTOR * m * m).saturating_sub(steps);
+    let left = (own + *pool).min(EXACT_WORK_FACTOR * m * m);
     let mut tris = Vec::with_capacity(p2.len() - 2);
     // (A test and the turn to the next take two steps per corner and one.)
-    let (more, done) = clip(p2, Some(&mut |s| s + 2 * m < left), &mut tris);
+    let (more, done) = split_exact(p2, &mut |s| s + 2 * m < left, &mut tris);
+    *pool = pool.saturating_sub(more.saturating_sub(own));
     (steps + more, done.then_some(tris))
 }
 
@@ -789,6 +808,136 @@ fn ear_clip_steps(p2: &[[f32; 2]], out: &mut Vec<[u32; 3]>) -> u64 {
         return m as u64;
     }
     m as u64 + clip(p2, None, out).0
+}
+
+/// Splits `p2` (counter-clockwise) with exact signs so that no triangle is
+/// reversed: [`clip`], and where that finds no ear, [`search`]. Returns the
+/// steps, and whether there is such a split; also stops once `go`, told the
+/// steps so far, says no.
+pub(crate) fn split_exact(
+    p2: &[[f32; 2]],
+    go: &mut dyn FnMut(u64) -> bool,
+    out: &mut Vec<[u32; 3]>,
+) -> (u64, bool) {
+    let (mut steps, mut done) = clip(p2, Some(&mut *go), out);
+    if !done {
+        out.clear();
+        done = search(p2, &mut steps, go, out);
+    }
+    (steps, done)
+}
+
+/// Most steps of [`split_exact`] for one face, per corner squared.
+pub(crate) const EXACT_WORK_FACTOR: u64 = 16;
+
+/// Steps that all faces of one [`triangulate_faces`] together, in their order,
+/// may take in [`split_exact`] beyond what [`triangulate_work`] counts.
+const EXACT_POOL: u64 = 1 << 24;
+
+/// Most corners of an outline that [`search`] takes: that is under 3 million
+/// steps, and it notes two bits per pair of them (16 KB).
+pub(crate) const MAX_SEARCH_CORNERS: usize = 256;
+
+/// Finds triangles of `p2` of which none is reversed, some without area, if
+/// there are any: an outline that touches itself needs such, and a clipped ear
+/// can lie outside of it or leave a rest that has none. Such triangles cover
+/// every point as often as the outline winds round it: if two overlap, it
+/// winds twice there, so it crosses itself, and they are refused.
+///
+/// The part from corner `i` to `j` is split by the first corner `k` between
+/// them that turns left or lies in line and leaves two parts that can be
+/// split. What is known of a part is noted, so none is looked at twice: at
+/// most `m³/6` steps, and `m²` for the triangles and their overlaps.
+#[cold]
+fn search(
+    p2: &[[f32; 2]],
+    steps: &mut u64,
+    go: &mut dyn FnMut(u64) -> bool,
+    out: &mut Vec<[u32; 3]>,
+) -> bool {
+    const YES: u64 = 1;
+    const NO: u64 = 2;
+    let m = p2.len();
+    if m > MAX_SEARCH_CORNERS {
+        return false;
+    }
+    let mut notes = vec![0u64; m * m / 32 + 1];
+    let slot = |i: usize, j: usize| ((i * m + j) / 32, (i * m + j) % 32 * 2);
+    let known = |notes: &[u64], i: usize, j: usize| {
+        let (at, shift) = slot(i, j);
+        if j - i < 2 {
+            YES
+        } else {
+            (notes[at] >> shift) & 3
+        }
+    };
+    let turns = |i: usize, k: usize, j: usize| turn_call(p2[i], p2[k], p2[j]) >= 0.0;
+    // Parts under way: from, to, the corner between, and whether it fits.
+    let mut parts = vec![(0, m - 1, 1, false)];
+    while let Some((i, j, k, fits)) = parts.pop() {
+        let (at, shift) = slot(i, j);
+        if k == j {
+            notes[at] |= NO << shift;
+            continue;
+        }
+        if !fits {
+            if !go(*steps) {
+                return false;
+            }
+            *steps += 1;
+        }
+        let half = [(i, k), (k, j)].map(|(a, b)| (known(&notes, a, b), a, b));
+        if half.iter().any(|h| h.0 == NO) || !(fits || turns(i, k, j)) {
+            parts.push((i, j, k + 1, false));
+        } else if let Some(&(_, a, b)) = half.iter().find(|h| h.0 != YES) {
+            parts.push((i, j, k, true));
+            parts.push((a, b, a + 1, false));
+        } else {
+            notes[at] |= YES << shift;
+        }
+    }
+    if known(&notes, 0, m - 1) != YES {
+        return false;
+    }
+    let mut parts = vec![(0, m - 1)];
+    while let Some((i, j)) = parts.pop() {
+        if j - i < 2 {
+            continue;
+        }
+        let good = |a, b| known(&notes, a, b) == YES;
+        // The same corner as above.
+        let Some(k) = (i + 1..j).find(|&k| good(i, k) && good(k, j) && turns(i, k, j)) else {
+            return false;
+        };
+        if !go(*steps) {
+            return false;
+        }
+        *steps += (k - i) as u64;
+        out.push([i as u32, k as u32, j as u32]);
+        parts.extend([(k, j), (i, k)]);
+    }
+    let corners = |t: &[u32; 3]| t.map(|i| p2[i as usize]);
+    let solid: Vec<_> = out
+        .iter()
+        .map(corners)
+        .filter(|t| turn_call(t[0], t[1], t[2]) > 0.0)
+        .collect();
+    // Apart if all of one lies on the outer side of a side of the other.
+    let outside = |s: &[[f32; 2]; 3], t: &[[f32; 2]; 3]| {
+        (0..3).any(|k| t.iter().all(|&q| turn_call(s[k], s[(k + 1) % 3], q) <= 0.0))
+    };
+    for (n, s) in solid.iter().enumerate() {
+        for t in &solid[..n] {
+            if !go(*steps) {
+                return false;
+            }
+            *steps += 1;
+            if !outside(s, t) && !outside(t, s) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Clips the ears of `p2` (counter-clockwise) in the order of its corners.

@@ -175,9 +175,7 @@ impl Session {
             if !self.as_070() {
                 o.modifiers.retain_operands();
             }
-            if !self.fits_without_live(o, &mut out) {
-                continue;
-            } else if o.modifiers.needs_face_limit() {
+            if o.modifiers.needs_face_limit() {
                 if o.modifiers.set_face_limit(Some(limit)) {
                     out.changed.push(o.name.clone());
                 }
@@ -206,7 +204,8 @@ impl Session {
         out
     }
 
-    /// False when `o` lost its last live stage and what is left of its stack
+    /// False when `o`, whose stages still have a limit for its operands, lost
+    /// its last live stage and what is left of its stack
     /// would be over `max_faces` on the mesh it has now: only the stage
     /// limit held it back, so that stays until the refused command is taken
     /// back. Always true without a running command (`self.live`).

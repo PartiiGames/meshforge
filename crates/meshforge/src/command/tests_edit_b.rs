@@ -588,3 +588,43 @@ fn triangulate_big_ngons_fan_or_refuse() {
     ok(&mut s, json!({"op":"triangulate","object":"st"}));
     assert_eq!(s.objects[0].mesh.num_faces(), 198);
 }
+
+/// Triangles folded over others are said, however the outline is split.
+#[test]
+fn triangulate_warns_of_folded_faces() {
+    let face = |p: &[[f32; 2]]| {
+        let pos: Vec<[f32; 3]> = p.iter().map(|q| [q[0], q[1], 0.0]).collect();
+        Mesh::from_polygons(&pos, &[(0..p.len() as u32).collect::<Vec<_>>()]).unwrap()
+    };
+    // Winds round some of its inside twice.
+    let twice = [
+        [5.0, 0.0],
+        [7.0, 5.0],
+        [1.0, 1.0],
+        [8.0, 3.0],
+        [5.0, 9.0],
+        [5.0, 1.0],
+    ];
+    // Two parts that meet at a corner.
+    let touching = [
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [0.0, 2.0],
+        [2.0, 4.0],
+        [0.0, 4.0],
+        [0.0, 2.0],
+    ];
+    for method in ["beauty", "clip"] {
+        for (p, folds) in [(&twice, true), (&touching, false)] {
+            let mut s = session_with("f", face(p));
+            let r = ok(
+                &mut s,
+                json!({"op":"triangulate","object":"f","ngon_method":method}),
+            );
+            let said = r["warnings"]
+                .to_string()
+                .contains("1 faces have triangles that lie folded");
+            assert_eq!(said, folds, "{method}: {r}");
+        }
+    }
+}

@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents meshforge 0.7.1.</strong> Features marked "since 0.7.0" are new in 0.7.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.8.0.</strong> Features marked "since 0.8.0" are new in 0.8.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#how-it-works">How it works</a></li>
 <li class="l3"><a href="#conventions">Conventions</a></li>
@@ -248,7 +248,21 @@ anything. Over the session's <code>max_faces</code> (default 200000, see
 <code>set_limits</code>) it fails with <code>budget_exceeded</code> and changes nothing:
 <code>{"code":"budget_exceeded","op":"create_primitive","estimated_faces":16777216,"limit":200000,"field":"segments","hint":"lower segments/rings","message":"..."}</code>.
 Commands that do not add faces (transform, delete, merge, ...) never hit
-it. Imports are checked from the file header before decoding, and fail
+it. An object counts with its modifiers: an edit of its mesh that would take
+the whole stack over <code>max_faces</code> is refused too (<code>subdivide</code> under an <code>array</code>
+of 300 multiplies all 300 copies). The faces the modifiers really make
+decide; <code>estimated_faces</code> is that count, or an estimate where the work was
+stopped before a stage that would make more than 4 times <code>max_faces</code> (at most
+4 million more than it). The <code>hint</code> names what helps, the best first: fewer
+copies, fewer levels, taking the modifier off; the <code>message</code> adds the higher
+limit. An object that is over already, because the limit was lowered, can
+still be moved, painted, separated or made smaller, but not made larger.
+<code>decimate</code> is judged by triangles there: it makes triangles of quads, so
+under an <code>array</code> a smaller model can have more faces, also more than
+<code>max_faces</code>. It is refused if the triangles do not get fewer, if a stage
+would pass the 4 times above, or if the mesh itself would go over
+<code>max_faces</code>.
+Imports are checked from the file header before decoding, and fail
 with <code>budget_exceeded</code> (field <code>data</code>) too.</li>
 <li><strong>Session face budget.</strong> <code>max_total_faces</code> (default 1000000, at most
 67108864) caps the faces of all objects together, counting each object's
@@ -725,13 +739,18 @@ diagonal giving the larger smallest angle), <code>fixed</code> (corner 0 to 2),
 wider angles; faces over 4096 corners skip the flips) or <code>clip</code> (ear
 clipping only). A convex face becomes a fan when every fan triangle has
 area (straight corners are kept off the fan's apex); otherwise it is
-clipped, so no triangle has zero area. UVs, colours, weights and seams
+clipped, so no triangle has zero area, unless the face's outline touches
+itself: that needs some. Warns if faces with over four corners are left with
+triangles that lie folded over others: most whose outline crosses itself, and
+those that touch themselves and have too many corners (over 256, or too much
+work, which was not seen up to 128). UVs, colours, weights and seams
 carry over; the new triangles are selected when faces were chosen.
 Clipping a face costs up to 4 x its corners squared: when the chosen
 faces add up to more than 268435456 such steps (one non-convex face of
 about 8000 corners) it fails with
 <code>budget_exceeded</code> (<code>limit_kind</code> <code>triangulate_work</code>, field <code>faces</code>) before
-anything changes.</p>
+anything changes. Faces that touch themselves can take up to 16777216 steps
+more in all, which this does not count.</p>
 <pre><code>{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}</code></pre>
 <h3 id="tris_to_quads">tris_to_quads</h3>
 <p>(since 0.6.0) Joins pairs of neighbouring triangles into quads, flattest and squarest
@@ -770,7 +789,7 @@ is not welded to the faces that stay (they can cross it). The result's
 faces, interior_points}</code> (<code>triangles</code> before joining, <code>faces</code> after).</p>
 <pre><code>{"op":"convex_hull","object":"tyre","name":"tyre_collider"}</code></pre>
 <h3 id="remesh">remesh</h3>
-<p>Rebuilds the object as an even grid of quads over the same volume (the voxel
+<p>(since 0.8.0) Rebuilds the object as an even grid of quads over the same volume (the voxel
 method, Blender's Voxel Remesh): the surface is sampled on a grid of <code>voxel_size</code>, the quads'
 approximate edge length (it is adjusted a little along each axis, by up to
 half a voxel over the whole length, so that the grid fits the bounding box). One clean skin comes out, whatever went in, for
@@ -810,7 +829,7 @@ warning).</li>
 <pre><code>{"op":"create_primitive","kind":"ico_sphere","name":"statue","radius":0.5,"subdivisions":3}</code></pre>
 <pre><code>{"op":"remesh","object":"statue","voxel_size":0.02,"project":true}</code></pre>
 <h3 id="skin_mesh">skin_mesh</h3>
-<p>Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
+<p>(since 0.8.0) Creates a mesh of square tubes around a skeleton (Blender's Skin modifier):
 <code>points</code> (<code>[[x,y,z],...]</code>), <code>edges</code> (<code>[[a,b],...]</code> point indices; default a
 chain through the points in order) and half the tube's width: <code>radius</code>
 (0.25) for all points or <code>radii</code>, one per point. Ends get a flat cap at
@@ -1135,7 +1154,7 @@ project-only fields are refused with other modes.</li>
 <li>Not supported: Blender's Target Normal Project mode, the projection's
 temporary subdivision levels and auxiliary target, and vertex groups.</li>
 </ul>
-<p>A <code>remesh</code> modifier is a live <a href="#remesh"><code>remesh</code></a>, a <code>decimate</code>
+<p>(Since 0.8.0.) A <code>remesh</code> modifier is a live <a href="#remesh"><code>remesh</code></a>, a <code>decimate</code>
 modifier a live <a href="#decimate"><code>decimate</code></a> and a <code>skin</code> modifier a live
 <a href="#skin_mesh"><code>skin_mesh</code></a>; the fields mean the same. They re-evaluate when
 the mesh or an earlier modifier changes, so mirror, remesh and decimate can
@@ -1922,9 +1941,10 @@ largest face count one object may reach through any command, and
 <code>max_total_faces</code> (1..=67108864, default 1000000): the most faces all
 objects may have together (evaluated stacks included). Without fields it
 only reports the limits and the current <code>total_faces</code>. Lowering a limit
-below what the session already holds succeeds with a warning; an <code>undo</code>,
-<code>redo</code> or <code>restore</code> that would then bring live <code>remesh</code>, <code>skin</code> or
-<code>decimate</code> stages back over it is refused until it is raised. Not recorded
+below what the session already holds succeeds with a warning, and undo, redo
+and restore still go back to it, whatever its size; only one that would make
+live <code>remesh</code>, <code>skin</code> or <code>decimate</code> stages grow past <code>max_total_faces</code> is
+refused until that is raised. Not recorded
 in undo history. The CLI's <code>--max-faces</code> and <code>--max-total-faces</code> set the
 same values.</p>
 <pre><code>{"op":"set_limits","max_faces":500000}</code></pre>
@@ -2224,12 +2244,9 @@ command is one step; a session made with <code>batch_undo_step</code> (the brows
 runtime's sessions) records a whole batch (a JSON array) as one step,
 labelled after its first command (<code>"create_primitive drill (+2 more)"</code>). The
 history is bounded (256 steps and about 256 MB of snapshots by default; the
-oldest steps are dropped first). A step that would bring live <code>remesh</code>,
-<code>skin</code> or <code>decimate</code> stages, or what they kept small, back over a limit
-(<code>max_faces</code>, <code>max_total_faces</code>) lowered since is refused and changes
-nothing: raise the limit with <code>set_limits</code>, then undo again. So undoing
-an <code>add_modifier</code> of <code>decimate</code> on a stack that was over <code>max_faces</code> without
-it is refused until <code>max_faces</code> is raised.</p>
+oldest steps are dropped first). A step that would make live <code>remesh</code>, <code>skin</code>
+or <code>decimate</code> stages grow past a <code>max_total_faces</code> lowered since is refused and
+changes nothing: raise the limit with <code>set_limits</code>, then undo again.</p>
 <pre><code>{"op":"undo"}</code></pre>
 <pre><code>{"op":"redo","steps":1}</code></pre>
 <p>Result: <code>reverted</code> for undo, <code>reapplied</code> for redo (labels such as
@@ -2996,7 +3013,7 @@ cover its band as a dome (0.2..4 x the band's radius high) (all
 <code>pattern</code>, naming the panel and edge); <code>form</code> or T-shirt sizes with
 <code>cap</code>, or cap fields with another kind (<code>kind</code>).</p>
 <h3 id="curve_create-curve_edit-curve_to_mesh">curve_create / curve_edit / curve_to_mesh</h3>
-<p>A curve object holds splines, not faces: rails, cables, horns, roads,
+<p>(since 0.8.0) A curve object holds splines, not faces: rails, cables, horns, roads,
 logos. <code>curve_to_mesh</code> makes a mesh of it, a <code>curve_deform</code> modifier lays
 another mesh along it, and <code>create_text</code> with <code>curve</code> sets text on it. The
 curve stays, so you can move a point with <code>curve_edit</code> and make the mesh
@@ -3802,7 +3819,7 @@ Errors: <code>invalid_argument</code> with a hint: field <code>object</code> (no
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), <code>reset</code> (with rotations or merge).</p>
 <h3 id="weights_normalize-weights_limit-weights_clean-weights_adjust-weights_mirror-weights_smooth">weights_normalize / weights_limit / weights_clean / weights_adjust / weights_mirror / weights_smooth</h3>
-<p>(since 0.6.0) Weight editing: Blender's vertex-group tools for a skinned object's
+<p>(since 0.6.0; <code>weights_adjust</code> and <code>weights_mirror</code> since 0.8.0) Weight editing: Blender's vertex-group tools for a skinned object's
 weights (after <code>auto_weights</code>, <code>transfer_weights</code>, an import, or weights
 assigned by hand). A <strong>group</strong> is a joint of the object's skeleton (its
 skin weights: at most 8 joints per vertex) or a weight layer
@@ -4010,7 +4027,7 @@ deleting an object deletes its channels (with a warning; undo restores them),
 so a new object of the same name starts without keys.
 <code>export_glb</code> writes actions as glTF animations, <code>import_gltf</code> reads them.</p>
 <h3 id="constraint_add-constraint_set-constraint_remove-constraint_bake">constraint_add / constraint_set / constraint_remove / constraint_bake</h3>
-<p>Rig constraints move joints by rule: a hand reaches a target (<code>ik</code>), a
+<p>(since 0.8.0) Rig constraints move joints by rule: a hand reaches a target (<code>ik</code>), a
 turret follows a joint (<code>damped_track</code>), a door stops at its hinge
 (<code>limit_rotation</code>). They are stored on the object with its pose and run on
 top of it whenever it is shown, after its keys or <code>pose</code> rotations;
@@ -4959,7 +4976,7 @@ every vertex goes along its edge as it was.</p>
 <code>toward</code> (missing, or given with <code>edges</code>), <code>edges</code> (a vertex with two
 ends) and <code>factor</code>; <code>edge_not_found</code>.</p>
 <h3 id="knife">knife</h3>
-<p>(since 0.8.0) Cuts faces along a line of points, like Blender's Knife. Without
+<p>(since 0.9.0) Cuts faces along a line of points, like Blender's Knife. Without
 <code>direction</code> the line runs over the surface: every point is moved to the
 nearest surface point, and between two points the cut goes straight on
 over the faces. With <code>direction</code> the line is projected as if drawn in that
@@ -5015,7 +5032,7 @@ times; also over about 10,000 separate outlines in one face, fewer if they
 are tangled or have loose ends to join: the steps a cut may take are limited,
 to a few seconds, and counted, so the same cut is refused everywhere), <code>direction</code> (zero), <code>through</code> without <code>direction</code>, <code>threshold</code>.</p>
 <h3 id="knife_project">knife_project</h3>
-<p>(since 0.8.0) Cuts an object along another object's outline seen along <code>direction</code>,
+<p>(since 0.9.0) Cuts an object along another object's outline seen along <code>direction</code>,
 like Blender's Knife Project: an open cutter's border edges, a closed
 one's silhouette. <code>through</code> cuts every layer instead of only the visible
 one (piece by piece, each if at least half its length is in sight, as in <code>knife</code>). The faces inside the outline are selected (ready to extrude, tag or

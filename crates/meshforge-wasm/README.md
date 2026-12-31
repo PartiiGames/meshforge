@@ -115,14 +115,16 @@ panic=abort; the weights builds use copies of it, `release-wasm-weights` and
 `release-wasm-lod`, so the caches stay apart; these two link the cdylib only,
 which enables fat LTO, the others the rlib too), runs `wasm-bindgen --target
 web`. The files are used as they come out of it; no optimiser runs after it.
-The script sets the compiler's flags itself (`scripts/wasm-env.sh`), and cargo
+The script sets the compiler's flags itself (`scripts/release-env.sh`), and cargo
 takes them from one place only: `rustflags` in a cargo config file do not apply
 to these builds, those in `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` do.
 
 ## Size
 
-In 0.7.1 the full build is 7,658,406 bytes (2,404,129 gzipped), weights-only
-796,123 (309,701).
+The release check allows the full build 7,450,000 bytes (`MAX_WASM_BYTES` in
+`scripts/release-check.sh`). In 0.7.1 it was 7,658,406 bytes (2,404,129
+gzipped), weights-only 796,123 (309,701); the sizes of a release are in its notes
+on GitHub.
 
 The split by feature below was measured on 2026-11-27 (0.1.x, M-series Mac, rustc
 1.98, wasm-bindgen 0.2.122, Binaryen 125), after `wasm-opt -Oz`, which builds no longer use:

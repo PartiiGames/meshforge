@@ -21,8 +21,8 @@ For game code written against rc.1, the short upgrade guide is
   another object's outline; through vertices, along edges, ending inside
   faces (`ends`: trimmed back, extended to the outline, or kept with
   `join` and a helper edge), visible faces only or the whole mesh. A piece
-  of the line that is half hidden is cut whole or not at all, by its
-  middle. Parts narrower than the snapping distance, and a bent face whose
+  of the line that is partly hidden is cut whole, if at least half of it is
+  in sight, or not at all; the same goes for the faces it selects. Parts narrower than the snapping distance, and a bent face whose
   surface moves by over 1% of the object's size, are named in a warning.
   Lines over 1,048,576 pieces or 262,144 self-crossings
   (`MAX_KNIFE_PIECES`, `MAX_KNIFE_CROSSINGS`), and ones that take over a
@@ -31,6 +31,11 @@ For game code written against rc.1, the short upgrade guide is
   it was. Rust: `Command` has the two new variants, so a `match` that names
   them all needs them. Fuzz target `knife`; new determinism pin
   `edit/knife`, every existing pin is unchanged.
+
+## [0.8.0] - 2026-12-31
+
+### Added
+
 - **Voxel remesh** (`remesh`, op and modifier; library
   `ops::voxel_remesh`): any mesh rebuilt as an even grid of quads over the
   same volume, closed and manifold. Overlapping parts become their union,
@@ -51,7 +56,7 @@ For game code written against rc.1, the short upgrade guide is
   within `max_faces`, as stacks with a boolean do. Its result lies further from the
   input than Blender's (1.158 against 0.970% at a tenth of the faces).
   Such stacks count by their real faces in the session total; a command
-  (undo, redo and restore too) that makes them grow past `max_total_faces`
+  (undo, redo and restore too) that makes live ones grow past `max_total_faces`
   is refused, and so is taking off the last such stage when it alone kept
   the rest of the stack below `max_faces`.
 - Voxel remesh, the live `decimate` and skin add about 0.3 MB to the program
@@ -104,6 +109,11 @@ For game code written against rc.1, the short upgrade guide is
   memory without serde's buffered copy: the same values, refusals and error
   texts as `Deserialize`, which stays as it was. Only numbers differ, and only
   if another crate turns on serde_json's `arbitrary_precision` (see its docs).
+- Rust, further new parts that a `match` or literal which names everything
+  needs: `Command` has a variant for every command above, `ModifierKind` also
+  `Remesh`, `Decimate` and `Skin`; `QueryOutput` and `ObjectPose` have
+  `constraints`, `CommandResult` `constraints` and `curve`, `WeightsInfo`
+  `unmatched`, `SceneRow` and `ObjectSummary` `splines`.
 
 ### Changed
 
@@ -123,6 +133,34 @@ For game code written against rc.1, the short upgrade guide is
   its warnings about open objects and for `weak`, and the memory it needs grows
   with the objects, not with their pairs; the time still grows with the pairs. Rust: `CommandError::CheckFailed` has
   the new field `failures_total`.
+- **An edit counts with the modifiers on the mesh, by the faces they really
+  make.** `subdivide` (or any other edit) of a mesh whose modifier stack would
+  then be over `max_faces`, or take the session over `max_total_faces`, is
+  refused with `budget_exceeded` and changes nothing. Before, only the mesh
+  itself was counted: three levels under an `array` of 300 made 9.5 million
+  faces and took 1.4 GB. An object that is over already can be made smaller or
+  separated. Modifiers that read no other object are built up to a bound on
+  the memory and their real faces counted, where an estimate from the mesh
+  decided before: too low for a `bevel` by angle after `solidify`, and so high
+  for a plain `bevel` that stacks were refused that fit. The same for one entry
+  baked with `apply_modifier`. `total_faces` gives
+  the real count for them too. Session files of 0.7.1 and older open as they
+  were, and what they hold counts as before until it is changed; a program
+  that runs its own list of such commands needs `Session::set_replay_070`.
+  Editing a session of many objects with modifiers is faster too, as the count
+  of the others is kept: with 200 of them, an `extrude` takes 0.86 instead of
+  2.68 ms, and 1,000 mixed commands 629 instead of 1,043 ms (medians of 9 runs
+  each on one VM).
+  A refusal for this has a hint that names the object and what to change; as
+  before, `field` is `modifier` for the commands that set modifiers. Those
+  commands check their other arguments first now: a wrong `index` is said
+  before the size. `decimate` makes triangles of quads: more faces with the
+  modifiers are accepted if the triangles get fewer (not if the mesh itself
+  would go over `max_faces`, or a stage far over it). The `bytes` of a checkpoint count what the stacks have
+  built, which is now something else at times: they can be higher or lower
+  than before for the same commands.
+- `undo`, `redo` and `restore` may take the last `remesh`, `skin` or `decimate`
+  stage off a stack whatever is left of it: it was accepted once.
 - The full browser build starts faster and takes less memory: from the file to
   the result of a first small job 26.7 instead of 36.5 ms, and the process at
   94 instead of 174 MB after a small and a medium job (Node 24, medians of 15
@@ -131,15 +169,17 @@ For game code written against rc.1, the short upgrade guide is
   0.3% smaller with gzip (2,444,664 to 2,438,254); the unpacked file goes from
   7,473,106 to 7,319,366. The program is 0.2 MB smaller (19.4 MB, Linux
   x86-64) and as fast as before. Results, replies and error texts are the same.
-- The limits of the release check are now 7,400,000 bytes for the full wasm
-  and 19,400,000 for the program, and there is a new one: no function of the
+- The limits of the release check are now 7,450,000 bytes for the full wasm
+  and 19,450,000 for the program, and there is a new one: no function of the
   full wasm may be over 150,000 bytes (`scripts/wasm-functions.mjs`; the
   largest was 466,155, now 78,954).
 - `scripts/build-wasm.sh` and `scripts/npm-package.sh` no longer run `wasm-opt`
   when they find it: the result depended on the machine. The releases since
   0.5.0 were made without it.
 - The wasm files no longer hold paths of the machine that built them: panic
-  messages name a dependency's file as `/cargo/registry/...`.
+  messages name a dependency's file as `/cargo/registry/...`. The same holds
+  for the programs in the release archives; `scripts/release-binaries.sh` drops
+  an archive that holds such a path and fails.
 - `meshforge make` paints the textures of a ready-made kind, a car or a
   `preset` of `generate_texture` once for a model, its far version and the
   fixes it tries (not those of a `recipe` of your own, nor `triplanar` ones).
@@ -164,7 +204,8 @@ For game code written against rc.1, the short upgrade guide is
   brass inlays and straps down its handle too, the `rock` is bedded stone,
   broken off in ledges, and the `lantern` is dark iron with a brass ring.
   Sizes and tags are as they were, and so are the fields, but that `axe` and
-  `rock` now take `far` like most kinds. Materials: the sword has `brass`
+  `rock` now take `far` like most kinds. Materials: the handrails of the `staircase` and
+  the `bridge` are `wood` instead of `wood_dark`, the sword has `brass`
   for `metal`, the axe `steel` and `brass`, the rock `rock` for `stone`, the
   lantern `dark_iron` and `brass` for `metal`. Session files that 0.7.0 saved
   keep the props they had, to the bit. Both looks together add 0.08 MB to the
@@ -214,6 +255,8 @@ For game code written against rc.1, the short upgrade guide is
   sword (`steel`, `brass`). There is no `version` field as `animal` has. **What
   to do:** select by tag, which has not changed, and name the new materials;
   in Rust `set_replay_070(true)` gives the props of 0.7.0.
+- Rust: `ops::triangulate::TriangulateResult` has the new public field
+  `folded` (breaking for code that writes or matches it without `..`).
 
 ### Fixed
 
@@ -259,16 +302,23 @@ For game code written against rc.1, the short upgrade guide is
 - `look_frames_glb`: corners at a vertex that the builder has to copy, as on
   a closed pillow of two quads, had the UV (0, 0). They keep their own.
 - **A face with corners in line could get a reversed triangle** (an L-shaped
-  floor plan, a quad with a corner on one of its sides): a diagonal passed
-  through a corner and rounding hid it. It showed as a flipped or doubled
-  piece, and `boolean` left holes without a word. A flat face whose
-  outline does not cross or touch itself is now split without one, in what is
-  drawn and exported, by every command that works on triangles and by
-  `triangulate`; faces that were split right are split the same. Exceptions:
-  quads that are bent, or that lie so far from the origin that rounding bends
-  them, `beauty` on bent faces, polygons that take more work to split than the limit
-  allows, and quads that `triangulate` cuts by a `fixed` or a `shortest` or
-  `longest` diagonal as told.
+  floor plan, a quad with a corner on one of its sides), and so did most faces
+  whose outline touches itself (two parts that meet at a corner): a diagonal
+  passed through a corner, or outside the face. It showed as a flipped or
+  doubled piece, and `boolean` left holes without a word. A flat face whose
+  outline does not cross itself is now split without one, in what is drawn and
+  exported, by every command that works on triangles and by `triangulate`;
+  faces that were split right are split the same. An outline that touches
+  itself needs some triangles without area, which `query` with `validate`
+  counts as `zero_area_faces` once they are faces, and which can still leave holes in
+  a `boolean`. Exceptions: quads that are bent, or that lie so far from the
+  origin that rounding bends them, `beauty` on bent faces, polygons that take
+  more work to split than the limit allows (outlines that touch themselves and
+  need triangles without area: all with more than 256 corners, and a few from
+  about 128 on),
+  and quads that `triangulate` cuts by a `fixed` or a `shortest` or `longest`
+  diagonal as told. `triangulate` now warns if it leaves folded triangles in
+  faces with over four corners (`TriangulateResult::folded`).
   Session files that 0.7.1 and older saved open with the meshes they held
   (`Session::set_replay_070`). Only the evaluated and exported model can differ
   from 0.7.1, and only where such a face is still there or is read by a modifier
@@ -276,7 +326,9 @@ For game code written against rc.1, the short upgrade guide is
 - `boolean` warns if its result has holes. It can still leave some where it cuts
   a side of a flat face that has a corner between two others on it (a bar with a
   point halfway along an edge). `query` (`validate`) and
-  `meshforge check` (not of glTF, which has triangles) warn of faces whose outline crosses itself.
+  `meshforge check` (not of glTF, which has triangles) warn of
+  faces that are left with triangles folded over others: most whose outline
+  crosses itself, and large ones that touch themselves.
 - Turning faces so that a seam or a sharp edge ends up on two pairs of faces
   (`recalculate_normals`, `flip_normals`): both copies of the edge keep the
   mark. Up to 0.7.1 at most one did, and joining them again could lose it. So

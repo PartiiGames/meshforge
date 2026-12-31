@@ -14,7 +14,7 @@ use std::path::Path;
 /// Files in the corpus.
 const CASES: usize = 57;
 /// Files that 0.7.1 saved.
-const CASES_071: usize = 14;
+const CASES_071: usize = 18;
 /// The one of them that shows another model today.
 const KEPT: &str = "lined_kept";
 /// The one of them where this version says more: its boolean leaves holes.
@@ -38,8 +38,10 @@ fn sessions_of_070_open_again_after_this_version_saved_them() {
 }
 
 /// Seams and sharp edges on a part that was turned, and turned back; faces
-/// that 0.7.1 split into triangles one of which was reversed, however many
-/// threads there are; and a cloth that is refused today.
+/// that 0.7.1 split into triangles one of which was reversed, those that touch
+/// themselves too, however many threads there are; commands of 0.7.1 that no
+/// older file has; a cloth that is refused today; and edits that took a
+/// modifier stack over `max_faces`.
 #[test]
 fn sessions_of_071_open_and_are_what_they_were() {
     let cases = || {
@@ -192,6 +194,58 @@ fn faces_with_corners_in_line_are_split_right_from_this_version_on() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The same commands on faces whose outline touches itself: entered anew, each
+/// of the four kinds makes something else than in the file (which is what it
+/// was: `sessions_of_071_open_and_are_what_they_were`), and `triangulate` folds
+/// nothing.
+#[test]
+fn faces_that_touch_themselves_are_split_right_from_this_version_on() {
+    let d = tmpdir("touching");
+    let f = "touching.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let mut new: Value = serde_json::from_slice(&std::fs::read(d.join(f)).unwrap()).unwrap();
+    new["version"] = json!(2);
+    new["log_070"] = json!(0);
+    std::fs::write(d.join("new.mfs"), new.to_string()).unwrap();
+    let all = expected("0.7.1", CASES_071);
+    let was = &all.iter().find(|c| c.0 == "touching").unwrap().1;
+    let now = holds(&d, "new.mfs", was).unwrap();
+    let meshes = |v: &Value| v["glb"]["meshes"].as_array().unwrap().clone();
+    let (a, b) = (meshes(was), meshes(&now));
+    assert_eq!(a.len(), b.len());
+    for kind in ["tri", "cut", "uv", "dec"] {
+        let of_kind = a.iter().zip(&b).filter(|(m, _)| {
+            let name = m["name"].as_str().unwrap();
+            name.starts_with(kind)
+        });
+        let other: Vec<&Value> = (of_kind.filter(|(m, n)| m != n))
+            .map(|(m, _)| &m["name"])
+            .collect();
+        println!("TOUCHING {kind}: {other:?}");
+        assert!(!other.is_empty(), "{kind}: all as in 0.7.1");
+    }
+    // Lid, bottom and sides of a prism of height 1; a folded lid has more.
+    let area = |file: &str, name: &str| -> f64 {
+        let q = json!({"op": "query", "object": name, "include": ["volume"]});
+        let r = ask(&d, file, &[q.clone(), q]).unwrap();
+        r[0]["query"]["area"].as_f64().unwrap()
+    };
+    let six = 8.0 + 8.0 + 32f64.sqrt();
+    let on_sides = 3.0 + 6.0 + 18f64.sqrt();
+    let mut folded = 0;
+    for (name, want) in (0..6)
+        .map(|k| (format!("tri6_{k}"), six))
+        .chain([("trisides".to_string(), on_sides)])
+    {
+        let (old, new) = (area(f, &name), area("new.mfs", &name));
+        assert!((new - want).abs() < 1e-4, "{name}: {new}, not {want}");
+        folded += usize::from(old > want + 0.1);
+    }
+    println!("TOUCHING folded in the file: {folded} of 7");
+    assert!(folded > 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Where a file of 0.7.1 shows another model than 0.7.1 did: a face that came
 /// out with a reversed triangle, and what a modifier that is still on an object
 /// makes of one. What the file holds itself is the same to the bit.
@@ -280,6 +334,30 @@ fn parents(d: &Path, file: &str) -> Result<Vec<(String, Value)>, String> {
         .enumerate()
         .map(|(i, n)| (n, up(i)))
         .collect())
+}
+
+/// Up to 0.7.1 an edit could take the modifiers on a mesh over `max_faces`.
+/// Such a file opens; what is added to it is held to the limit, but may
+/// make the object smaller.
+#[test]
+fn stacks_over_the_limit_open_and_cannot_grow() {
+    let d = tmpdir("grown");
+    let f = "grown_stacks.mfs";
+    std::fs::copy(data("0.7.1").join(f), d.join(f)).unwrap();
+    let apply =
+        |f: &str, c: Value| run_with(&d, &["apply", "-", "--session", f], &json!([c]).to_string());
+    let was = std::fs::read(d.join(f)).unwrap();
+    let grow = json!({"op": "subdivide", "object": "a", "levels": 1});
+    apply(f, grow).unwrap_err();
+    assert!(std::fs::read(d.join(f)).unwrap() == was, "it was saved");
+    // The extrude that 0.7.1 undid: going back to it is no new edit.
+    apply(f, json!({"op": "redo"})).unwrap();
+    apply(
+        f,
+        json!({"op": "delete_faces", "object": "a", "faces": [3]}),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A file with commands of 0.6.0, of 0.7.0 and of this version: each import

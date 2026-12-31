@@ -221,7 +221,12 @@ impl Glb {
                             "targets": targets})
                     })
                     .collect();
-                json!({"name": m["name"], "weights": m["weights"], "primitives": ps})
+                let mut out = json!({"name": m["name"], "weights": m["weights"], "primitives": ps});
+                let names = &m["extras"]["targetNames"];
+                if !names.is_null() {
+                    out["target_names"] = names.clone();
+                }
+                out
             })
             .collect();
         let clips: Vec<Value> = list(&d["animations"])
@@ -429,7 +434,9 @@ pub fn compare(at: &str, was: &Value, now: &Value, near: f64, out: &mut Vec<Stri
                     );
                 }
             }
-            for k in b.keys().filter(|k| !a.contains_key(*k)) {
+            // (The older corpora do not say what the shape keys are called.)
+            let new = |k: &&String| !a.contains_key(*k) && *k != "target_names";
+            for k in b.keys().filter(new) {
                 out.push(format!("{at}/{k}: not there then"));
             }
         }

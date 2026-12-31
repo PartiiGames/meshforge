@@ -858,7 +858,7 @@ fn what_a_live_stage_held_back_is_checked_on_apply() {
 
 #[cfg(feature = "decimate")]
 #[test]
-fn what_a_live_stage_held_back_is_checked_on_undo() {
+fn undo_may_take_off_what_held_a_stack_back() {
     let mut s = Session::new();
     for c in [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}),
@@ -873,14 +873,7 @@ fn what_a_live_stage_held_back_is_checked_on_undo() {
     );
     ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
     let undo = json!({"op":"undo"});
-    refused_by(&mut s, undo.clone(), "object");
-    let r = run(&mut s, undo.clone());
-    let hint = r["error"]["hint"].as_str().unwrap();
-    assert!(
-        hint.ends_with("raise max_faces with set_limits, then undo again"),
-        "{r}"
-    );
-    ok(&mut s, json!({"op":"set_limits","max_faces":5000}));
+    // (It was accepted once.)
     ok(&mut s, undo);
     assert!(state(&s).0 == was);
 }
@@ -901,10 +894,10 @@ fn what_a_live_stage_held_back_is_checked_against_the_total() {
 }
 
 /// The same when one object loses its live stage and another gets one in a
-/// single step: the number of live stacks does not change.
+/// single step: what is live after it does not grow.
 #[cfg(feature = "decimate")]
 #[test]
-fn a_live_stage_lost_beside_a_new_one_is_checked_on_undo() {
+fn undo_may_take_a_live_stage_off_beside_a_new_one() {
     let mut s = held_back("a", &[copies(2)]);
     s.opts.batch_undo_step = true;
     let live = json!({"type":"decimate","ratio":0.01});
@@ -922,13 +915,14 @@ fn a_live_stage_lost_beside_a_new_one_is_checked_on_undo() {
             {"op":"add_modifier","object":"b","index":0,"modifier":live}]),
     );
     total_limit(&mut s, 3000);
-    refused(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.total_faces() > 4096);
 }
 
-/// A step back over a rename still knows which stack was live.
+/// The same with a rename in the step.
 #[cfg(feature = "decimate")]
 #[test]
-fn a_live_stage_lost_under_another_name_is_checked_on_undo() {
+fn undo_may_take_a_live_stage_off_under_another_name() {
     let mut s = Session::new();
     s.opts.batch_undo_step = true;
     for c in [
@@ -940,7 +934,8 @@ fn a_live_stage_lost_under_another_name_is_checked_on_undo() {
     ] {
         ok(&mut s, c);
     }
-    refused_by(&mut s, json!({"op":"undo"}), "object");
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(held(&s), 4096);
 }
 
 /// Taking a refused command back has no limit of its own: an array that was
@@ -950,12 +945,12 @@ fn a_live_stage_lost_under_another_name_is_checked_on_undo() {
 #[test]
 fn an_array_over_the_limit_is_put_back_whole() {
     let mut s = Session::new();
-    s.set_max_faces(5000);
     for c in [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
         json!({"op":"set_modifiers","object":"a","modifiers":[copies(8)]}),
         json!({"op":"subdivide","object":"a","levels":1}),
         json!({"op":"subdivide","object":"a","levels":1}),
+        json!({"op":"set_limits","max_faces":5000}),
     ] {
         ok(&mut s, c);
     }
@@ -1006,14 +1001,15 @@ fn a_refused_command_does_not_part_an_object_from_its_checkpoint() {
 #[cfg(feature = "decimate")]
 #[test]
 fn refused_steps_do_not_part_the_history_from_its_checkpoint() {
-    let limit = |n: u32| json!({"op":"set_limits","max_faces":n});
+    let limit = |n: u32| json!({"op":"set_limits","max_total_faces":n});
+    let ratio = |r: f32| json!({"op":"set_modifier","object":"a","index":0,"modifier":{"type":"decimate","ratio":r}});
     let commands = [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a"}),
-        json!({"op":"set_modifiers","object":"a","modifiers":[copies(8)]}),
-        json!({"op":"add_modifier","object":"a","index":0,"modifier":{"type":"decimate","ratio":0.1}}),
+        json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"decimate","ratio":1}, copies(8)]}),
+        ratio(0.05),
         json!({"op":"checkpoint","name":"cp"}),
         json!({"op":"subdivide","object":"a","levels":1}),
-        limit(500),
+        limit(900),
         json!({"op":"undo","steps":2}),
         limit(200_000),
         json!({"op":"undo"}),
@@ -1023,7 +1019,7 @@ fn refused_steps_do_not_part_the_history_from_its_checkpoint() {
     let (mut s, mut again) = (Session::new(), Session::new());
     for (i, c) in commands.iter().enumerate() {
         if i == 6 {
-            refused_by(&mut s, c.clone(), "object");
+            refused_by(&mut s, c.clone(), "total");
         } else {
             ok(&mut s, c.clone());
             ok(&mut again, c.clone());
@@ -1303,16 +1299,16 @@ fn no_command_gets_a_live_stack_over_its_limit() {
     }
 }
 
-/// A stack that never was live is treated as it always was, also when an
-/// edit of its base took it over the limit.
+/// A stack that never was live gets no stage limit, also when the limit is
+/// lowered to less than it makes.
 #[test]
 fn stacks_without_live_stages_are_left_alone() {
     let mut s = Session::new();
-    s.set_max_faces(5000);
     for c in [
         json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}),
         json!({"op":"set_modifiers","object":"a","modifiers":[{"type":"smooth"}, copies(8)]}),
         json!({"op":"subdivide","object":"a","levels":1}),
+        json!({"op":"set_limits","max_faces":5000}),
         json!({"op":"remove_modifier","object":"a","index":0}),
         json!({"op":"undo"}),
         json!({"op":"redo"}),

@@ -38,10 +38,10 @@
 # on the tools that happen to be installed. An optimiser that inlines after the
 # link undoes the work on small functions (scripts/wasm-functions.mjs).
 # rustflags of a cargo config file do not apply here: pass them in RUSTFLAGS
-# (scripts/wasm-env.sh).
+# (scripts/release-env.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. scripts/wasm-env.sh
+. scripts/release-env.sh
 
 WHICH=${1:-all}
 case "$WHICH" in

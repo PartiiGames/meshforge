@@ -331,6 +331,7 @@ impl Session {
             creature: None,
             hidden: false,
             node: None,
+            built: None,
             gen: super::Gen::fresh(),
         }));
         self.objects.len() - 1
